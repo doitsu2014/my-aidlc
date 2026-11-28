@@ -1,6 +1,6 @@
 # dtech-aidlc operating guidelines
 
-This document explains how a project owner and AI coding assistant should use dtech-aidlc in an onboarded project. It complements the machine-selected directives and the normative contracts in [`../core/methodology/README.md`](../core/methodology/README.md) and [`../core/methodology/contracts.md`](../core/methodology/contracts.md). If a summary here differs from a current CLI directive or contract, stop and resolve the discrepancy; do not invent workflow state or skip a gate.
+This document explains how a project owner and AI coding assistant should use dtech-aidlc in an onboarded project. New users should start with the [user guide](user-guide.md). It complements the machine-selected directives and the normative contracts in [`../core/methodology/README.md`](../core/methodology/README.md) and [`../core/methodology/contracts.md`](../core/methodology/contracts.md). If a summary here differs from a current CLI directive or contract, stop and resolve the discrepancy; do not invent workflow state or skip a gate.
 
 ## 1. Roles and authority
 
@@ -145,73 +145,11 @@ Never copy credentials or sensitive material into artifacts unless necessary and
 
 ## 9. CLI command reference
 
-Run every command from the project root. Add `--project DIR` to target a different project root. Output is JSON-oriented workflow data the assistant reads; the owner reads the assistant's summary, not raw CLI output. `dtech-aidlc help` is the authority for exact syntax.
-
-### Setup and health
-
-- `dtech-aidlc onboard --harness claude --scope solo` — first-time project initialization. `--harness` is required the first time (`claude` or `deepseek`). Use `--scope solo|team|enterprise` to set lifecycle coverage, `--docs <path>` (repeatable) to register a source, `--no-detect` to skip name-based doc detection. Owner decides harness and scope; assistant runs the command once.
-- `dtech-aidlc init ...` — alias of `onboard`. Same flags and rules.
-- `dtech-aidlc onboard --rescan [--docs <path>...]` — re-scan an initialized project and report documentation changes. Safe to run any time; review new detections before registering them.
-- `dtech-aidlc status [--intent ID]` — show the current intent, completed stages, current stage, and gate state. Start here whenever resuming work or answering "where are we?".
-- `dtech-aidlc doctor` — validate the phase graph, workflow state, config, projection, knowledge, and audit log. Run after onboarding, after upgrading, and whenever `orchestrate` errors or state looks wrong. Fix what it reports before continuing.
-- `dtech-aidlc scope [NAME] [--depth NAME]` — with no args, list scopes; with a scope name, show its phases and stages. Add `--depth full|standard|fast` to preview which stages that depth keeps. Read-only planning aid for the owner choosing scope and depth.
-
-### Workflow engine (assistant-driven)
-
-- `dtech-aidlc orchestrate next [--intent TEXT] [--intent-file PATH|-] [--description TEXT] [--scope NAME] [--depth NAME] [--mode ai|human] [--approved-by NAME] [--detail TEXT]` — get the next directive. Starting a new intent requires `--intent`, `--intent-file`, or stdin (`-`); prefer `--intent-file .aidlc/request.md` to avoid shell quoting. Continuing an intent takes no intent argument. `--mode` overrides the configured default for the new intent; like scope and depth, it is fixed once the intent starts. The assistant owns these calls; the owner never needs to run them directly.
-- `dtech-aidlc orchestrate report --result complete|blocked|skipped [--stage ID] [--detail TEXT] [--approval approved --approved-by NAME [--approval-note TEXT]]` — report the current stage. `--stage` defaults to the current stage; pass it explicitly when in doubt. A phase's final stage is a gate: in human mode it requires `--approval approved --approved-by "<approver>"` after the owner's explicit approval, and the assistant must never supply the approver name itself. In AI mode the agent approves with `--approved-by "AI Orchestrator"` only after writing its `gate-recommendation.md`; the CLI rejects human names in AI mode and rejects the AI name in human mode. `blocked` with `--detail` pauses for owner input; `skipped` with `--detail` records why a stage was legitimately unnecessary.
-
-### Intent management (owner decisions, assistant executes)
-
-- `dtech-aidlc intent list` — list every intent with its status. `paused` means "not the active intent of this checkout".
-- `dtech-aidlc intent pause [--detail TEXT]` — park the active intent without deleting it.
-- `dtech-aidlc intent resume <id>` — make a paused intent active again.
-- `dtech-aidlc intent abandon [<id>] --detail TEXT` — close an intent without completing it; `--detail` (the reason) is required. Use only when the owner explicitly drops the work.
-- `dtech-aidlc intent depth NAME --approved-by NAME --detail TEXT` — change rigor mid-intent. Requires an approver and a recorded rationale; surface residual risks of dropping stages.
-- `dtech-aidlc intent assign NAME` — name the person responsible for the active intent.
-
-### Configuration
-
-- `dtech-aidlc config scope [NAME]` — show the default scope for new intents, or set it by naming one. Owner decision.
-- `dtech-aidlc config mode [ai|human]` — show the default orchestration mode for new intents, or set it. `human` pauses every gate for owner approval; `ai` lets the agent approve gates after research, audited as `"AI Orchestrator"`. Owner decision; override per intent with `orchestrate next --mode`.
-- `dtech-aidlc config agents` — list the effective agent-to-model preferences.
-- `dtech-aidlc config agents set <agent-id> <opus|sonnet|haiku|fable>` — set a model preference (Claude harness projects only). This is a preference, not a model switch and never a grant of authority; use only models the environment actually provides.
-- `dtech-aidlc config agents reset <agent-id>` — clear an override back to the graph default.
-
-### Knowledge
-
-- `dtech-aidlc knowledge init` — create `PROJECT.md` and `.aidlc/knowledge/` if missing. Onboarding-adjacent; safe to re-run.
-- `dtech-aidlc knowledge sources [--kind KIND] [--description TEXT]` — list registered sources. Narrow with `--kind` (`project`, `docs`, `requirements`, `architecture`, `adr`, `api-spec`, `runbook`, `conventions`, `readme`).
-- `dtech-aidlc knowledge sources add <id> <path> --kind KIND [--description TEXT]` — register a project file by relative path. The file is read in place, never copied. Usage: `knowledge sources add <id> <path> --kind KIND`.
-- `dtech-aidlc knowledge sources remove <id>` — unregister a source. Usage: `knowledge sources remove <id>`.
-- `dtech-aidlc knowledge list` — list knowledge records from closed intents.
-- `dtech-aidlc knowledge show <id>` — show one record in full.
-- `dtech-aidlc knowledge check` — validate records and sources; run before relying on knowledge for a new intent.
-- `dtech-aidlc knowledge index` — regenerate `.aidlc/knowledge/_index.md`.
-
-### Harnesses
-
-- `dtech-aidlc harness status` — report whether projected skill files match this engine version. Run after every upgrade.
-- `dtech-aidlc harness refresh [NAME] [--dry-run] [--force]` — update projected skill files. Preview with `--dry-run`; local edits are preserved unless `--force` is used (which saves backups — review them).
-- `dtech-aidlc harness add NAME` — project another harness (`claude` or `deepseek`) into the project.
-
-### Dependency repositories and work items
-
-- `dtech-aidlc repos add <name> <url> [--ref REF]` — register a dependency repository for input reading.
-- `dtech-aidlc repos list` — list registered dependency repositories.
-- `dtech-aidlc repos pull [name] [--file FILE]` — clone missing checkouts or fast-forward clean ones under `.aidlc/repos/`. Refuses dirty checkouts, non-fast-forward updates, and unmanaged paths. Review upstream changes before relying on them; checkouts are workflow inputs, not executable trust.
-- `dtech-aidlc repos remove <name>` — unregister only; the checkout on disk is preserved.
-- `dtech-aidlc deps add <id> <dependency-id>`, `dtech-aidlc deps list`, `dtech-aidlc deps pull <id>` — manage the workflow-item dependency graph (which item depends on which) and inspect direct dependencies and their status. This graph does not clone repositories; `repos` does that.
-
-### Shell and meta
-
-- `dtech-aidlc completion zsh` — print the zsh completion function; wire it into your shell setup to complete commands and flags.
-- `dtech-aidlc help [command]` — full syntax reference; consult before guessing flags.
-- `dtech-aidlc version` — engine version; include it when reporting problems.
+Every command and parameter is listed in the [CLI cheatsheet](cheatsheet.md). Run commands from the project root, or add `--project DIR`. Output is JSON-oriented workflow data the assistant reads; the owner reads the assistant's summary, not raw CLI output. `dtech-aidlc help` is the authority for exact syntax.
 
 ## 10. Using the slash command in Claude Code
 
-The Claude projection exposes the whole workflow as `/dtech-aidlc`. You type the request in plain language; the assistant translates it into the CLI calls from section 9. You never need to run `orchestrate` yourself.
+The Claude projection exposes the whole workflow as `/dtech-aidlc`. You type the request in plain language; the assistant translates it into the CLI calls listed in the [cheatsheet](cheatsheet.md). You never need to run `orchestrate` yourself.
 
 ```text
 /dtech-aidlc Add pagination to the customer API

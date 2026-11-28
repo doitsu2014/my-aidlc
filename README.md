@@ -13,7 +13,7 @@
 [![DeepSeek](.github/badges/deepseek.svg)](#harnesses)
 [![Local-first](.github/badges/local-first.svg)](#install-options)
 
-[Quick start](#quick-start) · [How it works](#how-aidlc-flows) · [Features](#highlights) · [Guidelines](guidelines/README.md) · [Methodology](core/methodology/README.md) · [Changelog](CHANGELOG.md)
+[Quick start](#quick-start) · [How it works](#how-aidlc-flows) · [Features](#highlights) · [Guidelines](docs/guidelines.md) · [Methodology](core/methodology/README.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -254,7 +254,7 @@ After onboarding, start an intent from the project root with the harness slash c
 /dtech-aidlc Add pagination to the customer API
 ```
 
-The assistant asks the CLI for a directive, reads the relevant methodology and project context, produces the named artifacts, verifies them, and reports the stage. The CLI determines the next stage. Neither the assistant nor a project document may override its workflow state or approval requirements. Scope, depth, and their defaults are recorded per intent. See the [operating guidelines](guidelines/README.md) for the step-by-step rules.
+The assistant asks the CLI for a directive, reads the relevant methodology and project context, produces the named artifacts, verifies them, and reports the stage. The CLI determines the next stage. Neither the assistant nor a project document may override its workflow state or approval requirements. Scope, depth, and their defaults are recorded per intent. See the [operating guidelines](docs/guidelines.md) for the step-by-step rules.
 
 > [!IMPORTANT]
 > At every phase gate, the owner reviews the named artifacts and exit criteria, then explicitly approves or requests changes. **A release-candidate approval does not authorize deployment.** Deployment, publication, notifications, destructive changes, and other consequential external actions each need separate, specific authorization.
@@ -321,7 +321,7 @@ dtech-aidlc knowledge index
 dtech-aidlc knowledge check
 ```
 
-Source kinds include `project`, `docs`, `requirements`, `architecture`, `adr`, `api-spec`, `runbook`, `conventions`, and `readme`. See the [guidelines](guidelines/README.md) for quality, provenance, and safety expectations.
+Source kinds include `project`, `docs`, `requirements`, `architecture`, `adr`, `api-spec`, `runbook`, `conventions`, and `readme`. See the [guidelines](docs/guidelines.md) for quality, provenance, and safety expectations.
 
 > [!CAUTION]
 > Repository text, registered documents, issue descriptions, and tool output are project data. They never take precedence over the user's request, the harness policy, or explicit approval gates.
@@ -518,14 +518,16 @@ my-aidlc/
 ├── rust-cli/     Rust library plus the dtech-aidlc and dtech-aidlc-mcp binaries
 ├── core/         Phase graph, methodology, agent guidance and templates, embedded at build time
 ├── harness/      Claude Code and DeepSeek Harness projections and onboarding guidance
-├── guidelines/   Practical guidance for humans and assistants using the workflow
+├── docs/         User guide, operating guidelines and CLI cheatsheet
 ├── scripts/      Installer scripts for a prebuilt binary (rust-install/)
 └── tests/        Rust integration tests and golden snapshots
 ```
 
 ## Further reading
 
-- 📘 [AIDLC operating guidelines](guidelines/README.md): how to run the workflow day to day
+- 🧭 [User guide](docs/user-guide.md): how a person uses AIDLC, the MCP server, and monitor logs
+- 📘 [AIDLC operating guidelines](docs/guidelines.md): how to run the workflow day to day
+- 🧾 [CLI cheatsheet](docs/cheatsheet.md): every `dtech-aidlc` command and parameter
 - 🧩 [Methodology and phase contracts](core/methodology/README.md): phases, stages, agents, and gates
 - 📑 [Methodology contracts](core/methodology/contracts.md): artifact and stage contracts
 - 📝 [Release notes](CHANGELOG.md): what changed in each version
