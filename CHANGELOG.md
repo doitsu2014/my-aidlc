@@ -2,6 +2,11 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 1.3.1
+
+- The Claude Code skill now prefers the `dtech-aidlc-mcp` tools when the session has them, so those calls appear in `dtech-aidlc monitor`. `status`, `queue` and `report` always go through MCP. `next` goes through MCP only when the project declares no environment prerequisites, because checks never run over MCP. Starting an intent and every other command stay on the CLI. The skill also covers redacted paths in MCP results, MCP error codes, and keeps delegates off the `next` and `report` tools. Projects show the skill as behind the engine; run `dtech-aidlc harness refresh`. The new skill hash is appended to `core/data/projection-history.json`.
+- Golden snapshots changed only for the version, the projected Claude skill and its hash. The pinned `Cargo.lock` hash in `tests/mcp_packaging.rs` follows the version bump.
+
 ## 1.3.0
 
 - Added the `dtech-aidlc-mcp` binary, a local stdio MCP server with the tools `status`, `queue`, `next` and `report` over the same library behaviour as the CLI, which is unchanged. The server, telemetry and monitor are local optional capabilities; the CLI works without them. The minimum Rust version is 1.100. Approver names are self-asserted by the host. The README MCP section is no longer labelled proposed: CI passed on Windows, macOS and Linux, and a live Claude Code `tools/call` succeeded. Not verified: DeepSeek Harness, and host launch of the `.exe` on Windows.

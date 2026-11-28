@@ -106,6 +106,8 @@ The server accepts only two options, in any order:
 
 If the host can't find the binary, make sure `~/.cargo/bin` (or `%USERPROFILE%\.cargo\bin` on Windows) is on its `PATH`, or give the full path as `command`. For DeepSeek Harness, see the README's [MCP server](../README.md#mcp-server) section.
 
+Once the server is connected, the `/dtech-aidlc` skill uses `status`, `queue` and `report` over MCP on its own. It uses `next` over MCP only when the project declares no prerequisites (`dtech-aidlc config prerequisite` prints `[]`), because prerequisite checks never run over MCP. Starting an intent and every other command still go through the CLI, so those appear only in `.aidlc/audit.jsonl`, not in the monitor. After upgrading, run `dtech-aidlc harness refresh` so the project gets this version of the skill.
+
 ### The four tools
 
 | Tool | Changes state? | Inputs |

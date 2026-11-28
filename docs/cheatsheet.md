@@ -1,6 +1,6 @@
 # dtech-aidlc CLI cheatsheet
 
-This page lists every command and parameter of `dtech-aidlc` 1.3.0 and of the `dtech-aidlc-mcp` server. For a walkthrough, see the [user guide](user-guide.md). The rules for running the workflow are in the [operating guidelines](guidelines.md). If this page and `dtech-aidlc help` disagree, `dtech-aidlc help` is the authority. Where the help text and the code disagree, this page follows the code and says so in a footnote.
+This page lists every command and parameter of `dtech-aidlc` 1.3.1 and of the `dtech-aidlc-mcp` server. For a walkthrough, see the [user guide](user-guide.md). The rules for running the workflow are in the [operating guidelines](guidelines.md). If this page and `dtech-aidlc help` disagree, `dtech-aidlc help` is the authority. Where the help text and the code disagree, this page follows the code and says so in a footnote.
 
 Global option on every command: `--project DIR` sets the project root. The default is the current directory.
 
@@ -494,7 +494,7 @@ dtech-aidlc completion zsh > "${fpath[1]}/_dtech-aidlc"
 | Command | Parameter | Type | Required | Values / default | Meaning |
 |---|---|---|---|---|---|
 | help | (none) | | | | Full help. There is no per-command help: `help <cmd>` and `<cmd> --help` print the same text. |
-| version | (none) | | | | Prints `dtech-aidlc 1.3.0`. |
+| version | (none) | | | | Prints `dtech-aidlc 1.3.1`. |
 | completion | `shell` | positional | yes | `zsh` | Print the completion function. `--project` is ignored. |
 
 ## Slash command forms
