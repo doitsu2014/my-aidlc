@@ -2,6 +2,11 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 1.3.2
+
+- Bundle the delegation policy and result contract with both Claude Code and DeepSeek harness skills. Conductors are instructed to consult them before delegation, validate handoffs, and retain integration and workflow authority. Existing projects receive the files on `dtech-aidlc harness refresh`; CLI/MCP does not mechanically validate delegate results.
+- Remove the standalone delegation documents from `docs/`; the harness bundles are the maintained copies.
+
 ## 1.3.1
 
 - The Claude Code skill now prefers the `dtech-aidlc-mcp` tools when the session has them, so those calls appear in `dtech-aidlc monitor`. `status`, `queue` and `report` always go through MCP. `next` goes through MCP only when the project declares no environment prerequisites, because checks never run over MCP. Starting an intent and every other command stay on the CLI. The skill also covers redacted paths in MCP results, MCP error codes, and keeps delegates off the `next` and `report` tools. Projects show the skill as behind the engine; run `dtech-aidlc harness refresh`. The new skill hash is appended to `core/data/projection-history.json`.

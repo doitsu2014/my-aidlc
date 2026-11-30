@@ -745,7 +745,7 @@ fn harness_add_matches_golden() {
         result_of(&added).0["harnesses"],
         json!(["claude", "deepseek"])
     );
-    assert_eq!(result_of(&added).0["filesCreated"], 2);
+    assert_eq!(result_of(&added).0["filesCreated"], 4);
     expect_ok(&pair.step(&["harness", "add", "deepseek"]));
     pair.each(|root| fs::remove_file(root.join(".dsh/skills/aidlc/onboarding.md")).unwrap());
     let again = pair.step(&["harness", "add", "deepseek"]);
