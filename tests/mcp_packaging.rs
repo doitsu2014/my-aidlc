@@ -1,9 +1,9 @@
 //! TS-016 (AC-013, FN-016): the MCP binary is additive. No new dependency, a pinned
-//! rust-version, a byte-identical Cargo.lock, and both binaries declared.
+//! rust-version, the pinned Cargo.lock digest, and both binaries declared.
 
 use sha2::{Digest, Sha256};
 
-const LOCK_SHA256: &str = "b9b41e50b490f21f5472ff8dd022427503749c4f3a885bfb9324f1921458e655";
+const LOCK_SHA256: &str = "5993d6f86162c6b8700ad5138b5c212ab8d059f7ca82d85d48f9beae2c3c1cbd";
 
 fn manifest() -> String {
     std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))

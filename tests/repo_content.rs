@@ -1541,6 +1541,75 @@ fn every_dtech_aidlc_command_in_a_readme_sh_block_is_listed_by_help() {
 }
 
 #[test]
+fn delegation_contract_is_projected_and_used_by_both_harnesses() {
+    for (harness, skill_dir) in [
+        ("claude", ".claude/skills/dtech-aidlc"),
+        ("deepseek", ".dsh/skills/aidlc"),
+    ] {
+        let skill = read_lf(&format!("harness/{harness}/skills/aidlc/SKILL.md"));
+        for required in [
+            "## Delegation policy and result contract",
+            "delegation-policy.md",
+            "delegation-result-contract.md",
+            "before any delegation",
+            "assignment reference and attempt",
+            "checks actually run",
+            "independently review",
+            "partial, stale, malformed, unsafe",
+        ] {
+            assert!(
+                skill.contains(required),
+                "{harness} skill missing {required}"
+            );
+        }
+        let project = TempDir::new("delegation-projection");
+        init_project(project.path(), "solo", harness);
+        for name in ["delegation-policy.md", "delegation-result-contract.md"] {
+            let embedded = read_lf(&format!("harness/{harness}/skills/aidlc/{name}"));
+            assert!(!embedded.is_empty(), "{harness} {name} must be bundled");
+            let projected = fs::read_to_string(project.path().join(skill_dir).join(name))
+                .unwrap_or_else(|e| panic!("{harness} projected {name}: {e}"));
+            assert_eq!(projected.replace("\r\n", "\n"), embedded);
+        }
+    }
+}
+
+#[test]
+fn bundled_delegation_docs_preserve_scope_contract() {
+    let policy = read_lf("harness/claude/skills/aidlc/delegation-policy.md");
+    for needle in [
+        "stages and work-unit steps included in the active intent's selected scope",
+        "Haiku is the intended conductor",
+        "The conductor retains responsibility",
+        "Fail closed",
+        "not a workflow report",
+        "cannot guarantee",
+    ] {
+        assert!(
+            policy.contains(needle),
+            "delegation policy is missing `{needle}`"
+        );
+    }
+
+    let contract = read_lf("harness/claude/skills/aidlc/delegation-result-contract.md");
+    for needle in [
+        "Assignment reference",
+        "Reported result",
+        "Outputs and omissions",
+        "Checks and evidence",
+        "Limitations, uncertainty, and safety",
+        "Handoff suggestion",
+        "not a machine schema",
+        "CLI or MCP",
+    ] {
+        assert!(
+            contract.contains(needle),
+            "delegation result contract is missing `{needle}`"
+        );
+    }
+}
+
+#[test]
 fn changelog_has_a_section_for_each_release_and_the_crate_version() {
     let changelog = read_lf("CHANGELOG.md");
     let crate_version = env!("CARGO_PKG_VERSION");

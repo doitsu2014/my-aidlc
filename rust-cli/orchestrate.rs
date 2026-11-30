@@ -5131,6 +5131,11 @@ mod tests {
         for (source, target) in [
             ("skills/aidlc/SKILL.md", "SKILL.md"),
             ("onboarding.md", "onboarding.md"),
+            ("skills/aidlc/delegation-policy.md", "delegation-policy.md"),
+            (
+                "skills/aidlc/delegation-result-contract.md",
+                "delegation-result-contract.md",
+            ),
         ] {
             let bytes = crate::scope::embedded_asset(&format!("harness/claude/{source}")).unwrap();
             let rel = format!(".claude/skills/dtech-aidlc/{target}");

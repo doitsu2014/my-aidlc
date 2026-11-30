@@ -1185,7 +1185,7 @@ mod tests {
         let (out, code) = run("harness add", &t.0, &["deepseek".into()], &no_flags()).unwrap();
         assert_eq!(code, 0);
         assert_eq!(out["harnesses"], json!(["claude", "deepseek"]));
-        assert_eq!(out["filesCreated"], 2);
+        assert_eq!(out["filesCreated"], 4);
         let config: Value =
             serde_json::from_slice(&fs::read(t.0.join(".aidlc/config.json")).unwrap()).unwrap();
         assert_eq!(config["custom"], 1);
