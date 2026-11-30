@@ -1,4 +1,4 @@
-//! Read-only projections for `config scope`, `config mode`, and `config gate-mode`.
+//! Read-only projections for `config scope`, `config mode`, `config depth`, and `config gate-mode`.
 //!
 //! These helpers mirror the corresponding Node CLI queries and never mutate the
 //! configuration. Callers provide the effective configured status (scope and
@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 const SCOPES: &[&str] = &["solo", "team", "enterprise"];
 const MODES: &[&str] = &["human", "ai"];
+const DEPTHS: &[&str] = &["full", "standard", "fast"];
 /// Return the effective default scope and whether the project is configured.
 pub fn scope(config: &Value, configured: bool) -> Value {
     let scope = if configured
@@ -33,6 +34,19 @@ pub fn mode(config: &Value, configured: bool) -> Result<Value, String> {
         return Err("mode must be human or ai".into());
     }
     Ok(json!({"mode": value.and_then(Value::as_str).unwrap_or("human"), "configured": configured}))
+}
+
+/// Return the default depth (full when unset) and configured flag.
+pub fn depth(config: &Value, configured: bool) -> Result<Value, String> {
+    let value = config.get("depth");
+    if value.is_some()
+        && !value
+            .and_then(Value::as_str)
+            .is_some_and(|s| DEPTHS.contains(&s))
+    {
+        return Err("depth must be full, standard, or fast".into());
+    }
+    Ok(json!({"depth": value.and_then(Value::as_str).unwrap_or("full"), "configured": configured}))
 }
 
 /// List gate pins, or query one gate's effective configured override.

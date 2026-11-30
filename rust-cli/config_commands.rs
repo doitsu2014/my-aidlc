@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 const SCOPES: &[&str] = &["solo", "team", "enterprise"];
 const MODES: &[&str] = &["human", "ai"];
+const DEPTHS: &[&str] = &["full", "standard", "fast"];
 const MODEL_ALIASES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
 const GATE_MODE_OVERRIDES: &[&str] = &["human"];
 const INVALID_CONFIG: &str =
@@ -48,11 +49,12 @@ pub fn run(
     match section {
         "scope" => scope(&root, args).map(|value| (value, 0)),
         "mode" => mode(&root, args).map(|value| (value, 0)),
+        "depth" => depth(&root, args).map(|value| (value, 0)),
         "gate-mode" => gate_mode(&root, args, &engine_graph()?).map(|value| (value, 0)),
         "prerequisite" => prerequisite(&root, args, flags, &engine_graph()?),
         "agents" => agents(&root, args, &engine_graph()?).map(|value| (value, 0)),
         _ => Err(
-            "Use config agents, config scope, config mode, config gate-mode, or config prerequisite"
+            "Use config agents, config scope, config mode, config depth, config gate-mode, or config prerequisite"
                 .into(),
         ),
     }
@@ -208,6 +210,37 @@ fn mode(root: &Path, args: &[String]) -> Result<Value, String> {
         )?;
     }
     Ok(json!({"mode": requested, "appliesTo": "new intents"}))
+}
+
+// ---------------------------------------------------------------------------
+// config depth
+// ---------------------------------------------------------------------------
+
+fn depth(root: &Path, args: &[String]) -> Result<Value, String> {
+    let (has_config, mut config) = load_lenient(root);
+    let configured = is_configured(&config);
+    // `config.depth ?? 'full'`: Node echoes a stored value without validating it here.
+    let current = match config.get("depth") {
+        None | Some(Value::Null) => json!("full"),
+        Some(value) => value.clone(),
+    };
+    let Some(requested) = args.first() else {
+        return Ok(json!({"depth": current, "configured": configured}));
+    };
+    if !DEPTHS.contains(&requested.as_str()) {
+        return Err(format!("depth must be {}", DEPTHS.join(", ")));
+    }
+    require_configured(has_config, configured, "the default depth")?;
+    if current.as_str() != Some(requested.as_str()) {
+        config["depth"] = json!(requested);
+        write_config(root, &config)?;
+        crate::audit::audit(
+            root,
+            "config.depth.changed",
+            json!({"from": current, "to": requested}),
+        )?;
+    }
+    Ok(json!({"depth": requested, "appliesTo": "new intents"}))
 }
 
 // ---------------------------------------------------------------------------
