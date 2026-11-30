@@ -4,6 +4,7 @@
   "harness": {
     "claude": {
       "SKILL.md": [
+        "a130fff889abc0e8aa4bc6fe0ebc83aa5441d60e6b9f9ca166495245a9f0168b",
         "1b6aebe53308e796d0ac355ae067c142e8cdd220037ffa6e0c4cfdbb8154f637",
         "89b889881b09d4c665bef9a0accdfa85e20e5ef81cb6bdfaed10780a16c95b77",
         "cefb675bfd8665a0ad7be8e8ee36fb755b52e5b25f9673682d53fc870bf44199",
@@ -27,6 +28,7 @@
     },
     "deepseek": {
       "SKILL.md": [
+        "f4ffa2aab7a4f521faabb86a86f41665bba6d912ce9fb169e7eeddcb71bc1b04",
         "3bb520857d050379a73200ad54958b67c93efe1f86686e111cf6a99ec4982589",
         "87d17d89a43b9f3432e1c1abc5c9a1eefb0dc157fe5c11c067bfec3930dcada6",
         "debd57b6c3a928168c06487f432e3ba71dfd78d165ccd1a22f0dd0d7210ff44f",
