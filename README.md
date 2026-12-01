@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src=".github/banner.svg" alt="dtech-aidlc: the AI-native SDLC loop — Plan, Design, Build, Test, Deploy, Maintain around Claude, with a human gate between every stage" width="100%">
+<img src=".github/banner.svg" alt="dtech-aidlc: the AI-native SDLC loop — Plan, Design, Build, Test, Deploy, Maintain around the harness, with a human gate between every stage" width="100%">
 
 <br>
 
