@@ -2,6 +2,19 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.0.0
+
+Rewrite around the AI-native SDLC loop from Anthropic's playbook (`docs/ai-native-sdlc-playbook.md`). Not compatible with 1.x projects.
+
+- Six stages: plan → design → build → test → deploy → maintain. Each has one slash command (`/dtech-aidlc-<stage>`), one subagent (`dtech-aidlc-planner`, `-designer`, `-builder`, `-tester`, `-releaser`, `-operator`) and one artifact (`intent.md`, `spec.md`, `plan.md`, `test-report.md`, `review.md`, `maintain.md`).
+- State moves to `.dtech-aidlc/`. One flat folder per intent, at most seven files.
+- Removed: scope, depth, AI gate mode, work units, ID registry, regression sweep, prerequisites, knowledge store, onboarding, the DeepSeek harness. Skip a stage with `dtech-aidlc skip <id> <stage> --reason`.
+- Gates (`approve`, `reject`, `skip`) are CLI only. `install` adds Bash deny rules so the agent cannot run them by mistake; each gate records whether it ran inside a Claude Code session.
+- Model per agent: `dtech-aidlc config model <agent> <model>` writes `.dtech-aidlc/config.json` and the installed subagent's `model:` frontmatter.
+- MCP tools: `start`, `status`, `next`, `report`.
+- Telemetry is written by the core for CLI and MCP: trace = intent, span = stage, ids and timings only.
+- All 1.x tests and goldens replaced by a new suite.
+
 ## 1.3.2
 
 - Bundle the delegation policy and result contract with both Claude Code and DeepSeek harness skills. Conductors are instructed to consult them before delegation, validate handoffs, and retain integration and workflow authority. Existing projects receive the files on `dtech-aidlc harness refresh`; CLI/MCP does not mechanically validate delegate results.

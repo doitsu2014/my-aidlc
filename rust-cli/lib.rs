@@ -1,35 +1,12 @@
-//! The dtech-aidlc CLI library: every command of the `dtech-aidlc` binary is routed to a
-//! module here.
+//! dtech-aidlc: the AI-native SDLC loop (plan → design → build → test → deploy → maintain).
+//! One library behind the `dtech-aidlc` CLI and the `dtech-aidlc-mcp` server.
 
-pub mod application;
-pub mod args;
-pub mod artifacts;
-pub mod audit;
-pub mod config_commands;
-pub mod config_read;
-pub mod dependencies;
-pub mod doctor;
-pub mod gate;
-pub mod harness_commands;
-pub mod identity;
-pub mod ids;
-pub mod intent_commands;
-pub mod knowledge;
-pub mod knowledge_commands;
+pub mod artifact;
+pub mod config;
+pub mod install;
+pub mod intent;
 pub mod mcp;
 pub mod monitor;
-pub mod onboarding;
-pub mod orchestrate;
-pub mod orchestration_assets;
-pub mod orchestration_context;
-pub mod orchestration_policy;
-pub mod orchestration_report_validation;
-pub mod prerequisites;
-pub mod regression;
-pub mod scope;
-pub mod state_migration;
-pub mod status;
+pub mod stages;
 pub mod telemetry;
-pub mod unit_commands;
-pub mod work_units;
-pub mod workflow;
+pub mod util;
