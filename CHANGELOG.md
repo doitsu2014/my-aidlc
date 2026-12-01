@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.0.4
+
+- Default agent models changed: `dtech-aidlc-planner` sonnet → opus, `dtech-aidlc-builder` opus → sonnet. Designer stays opus; tester, releaser and operator stay sonnet. Models set with `dtech-aidlc config model` still win. Rerun `cargo install` and `dtech-aidlc install` to pick it up.
+
 ## 2.0.3
 
 - `dtech-aidlc monitor` page redesign. New: summary tiles (events, errors, error rate), an Intents table with a six-block stage bar and marked errors, a per-intent timeline grouped by `span_id` with gaps, an agent-by-model table, and filters (outcome, event, agent, text). Times show in local time in one format, with the UTC offset in the header. The Origin column is gone (the text filter still matches it). Auto-refresh has a pause checkbox. Read-only, 127.0.0.1 only, token and CSP unchanged; no new telemetry fields. Rerun `cargo install` to pick it up.

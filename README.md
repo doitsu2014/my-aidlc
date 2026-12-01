@@ -26,9 +26,9 @@ Each stage ends with one committed artifact, and the next stage starts by readin
 
 | | Stage | Command | Subagent | Artifact |
 |:-:|---|---|---|---|
-| 1 | **Plan** | `/dtech-aidlc-plan <idea>` | `dtech-aidlc-planner` · sonnet | `intent.md` |
+| 1 | **Plan** | `/dtech-aidlc-plan <idea>` | `dtech-aidlc-planner` · opus | `intent.md` |
 | 2 | **Design** | `/dtech-aidlc-design` | `dtech-aidlc-designer` · opus | `spec.md` |
-| 3 | **Build** | `/dtech-aidlc-build` | `dtech-aidlc-builder` · opus | `plan.md` + commits |
+| 3 | **Build** | `/dtech-aidlc-build` | `dtech-aidlc-builder` · sonnet | `plan.md` + commits |
 | 4 | **Test** | `/dtech-aidlc-test` | `dtech-aidlc-tester` · sonnet | `test-report.md` |
 | 5 | **Deploy** | `/dtech-aidlc-deploy` | `dtech-aidlc-releaser` · sonnet | `review.md` + PR |
 | 6 | **Maintain** | `/dtech-aidlc-maintain` | `dtech-aidlc-operator` · sonnet | `maintain.md` → next intent |

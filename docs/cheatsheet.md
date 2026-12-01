@@ -65,7 +65,7 @@ dtech-aidlc config model dtech-aidlc-tester default   # back to the prompt's def
 ```
 
 Values: `opus` · `sonnet` · `haiku` · `fable` · `inherit` · a full id such as `claude-opus-5-5` · `default`.
-Defaults: designer and builder `opus`, the rest `sonnet`.
+Defaults: planner and designer `opus`, the rest `sonnet`.
 
 ## Stage status
 

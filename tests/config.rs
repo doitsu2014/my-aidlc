@@ -42,7 +42,7 @@ fn bad_agent_model_or_file_is_an_error() {
 fn set_rewrites_the_installed_agent_file() {
     let root = tmp();
     install::install(&root, "claude").unwrap();
-    let r = config::set(&root, "dtech-aidlc-builder", "sonnet").unwrap();
+    let r = config::set(&root, "dtech-aidlc-builder", "opus").unwrap();
     assert_eq!(r["updated"], serde_json::json!([".claude/agents/dtech-aidlc-builder.md"]));
-    assert!(read(&root, ".claude/agents/dtech-aidlc-builder.md").contains("\nmodel: sonnet\n"));
+    assert!(read(&root, ".claude/agents/dtech-aidlc-builder.md").contains("\nmodel: opus\n"));
 }

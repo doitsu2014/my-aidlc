@@ -24,7 +24,7 @@ fn operations_emit_trace_and_span_with_agent_and_model() {
     assert_eq!(reported["trace_id"], id.as_str());
     assert_eq!(reported["span_id"], format!("{id}/plan"));
     assert_eq!(reported["agent"], "dtech-aidlc-planner");
-    assert_eq!(reported["model"], "sonnet");
+    assert_eq!(reported["model"], "opus");
     assert_eq!(reported["via"], "mcp");
     assert_eq!(ev[3]["outcome"], "error");
     // ids only: titles and notes never reach telemetry
