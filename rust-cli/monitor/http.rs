@@ -364,3 +364,54 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
         Err((status, code)) => Response::err(status, code),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The CSP allows no inline script or style and Trusted Types 'none' (spec R9, AC18).
+    #[test]
+    fn assets_are_csp_safe() {
+        let banned = [
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+            "style=",
+            ".style.",
+            "http://",
+            "https://",
+            "url(",
+            "@import",
+        ];
+        for (name, text) in [
+            ("index.html", INDEX),
+            ("app.js", APP_JS),
+            ("app.css", APP_CSS),
+        ] {
+            for b in banned {
+                assert!(!text.contains(b), "{name} contains {b}");
+            }
+            for (i, _) in text.match_indices("<script") {
+                let tag = &text[i..i + text[i..].find('>').unwrap_or(text.len() - i)];
+                assert!(tag.contains("src="), "{name} has an inline <script>");
+            }
+        }
+    }
+
+    /// The token goes only into the Authorization header: never a link, title, #msg or console.
+    #[test]
+    fn token_stays_in_the_header() {
+        for line in APP_JS.lines().filter(|l| l.contains("token")) {
+            let l = line.trim();
+            let ok = l.starts_with("//")
+                || l == "const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';"
+                || (l.matches("token").count() == 1 && l.contains("'Bearer ' + token"));
+            assert!(ok, "app.js uses the token outside the header: {l}");
+        }
+        for b in ["console.", "localStorage", "sessionStorage"] {
+            assert!(!APP_JS.contains(b), "app.js contains {b}");
+        }
+    }
+}

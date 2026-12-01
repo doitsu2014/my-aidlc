@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.0.3
+
+- `dtech-aidlc monitor` page redesign. New: summary tiles (events, errors, error rate), an Intents table with a six-block stage bar and marked errors, a per-intent timeline grouped by `span_id` with gaps, an agent-by-model table, and filters (outcome, event, agent, text). Times show in local time in one format, with the UTC offset in the header. The Origin column is gone (the text filter still matches it). Auto-refresh has a pause checkbox. Read-only, 127.0.0.1 only, token and CSP unchanged; no new telemetry fields. Rerun `cargo install` to pick it up.
+
 ## 2.0.2
 
 - New human gate: `dtech-aidlc close <id> --reason "…"` ends an intent at any stage. `state.json` gets a `closed` entry (reason, stage, by, origin, time), `stage` becomes `closed`, and the intent takes no more gates. Stage statuses and artifacts stay. `next` without an id skips closed intents. Telemetry event: `intent.closed`. CLI only; `install` adds a fifth deny rule, `Bash(dtech-aidlc close:*)`. Rerun `dtech-aidlc install` to pick it up.

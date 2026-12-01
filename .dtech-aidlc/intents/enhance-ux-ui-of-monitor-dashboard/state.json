@@ -1,0 +1,99 @@
+{
+  "id": "enhance-ux-ui-of-monitor-dashboard",
+  "title": "Enhance UX/UI of monitor dashboard",
+  "parent": null,
+  "created": "2026-12-01T08:53:43.217Z",
+  "stage": "closed",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-01T09:11:21.841Z"
+    },
+    "design": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-01T09:21:33.808Z"
+    },
+    "build": {
+      "status": "ready"
+    },
+    "test": {
+      "status": "pending"
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-01T08:53:43.218Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T08:56:10.888Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T09:11:21.841Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T09:20:46.228Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T09:21:33.808Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T09:42:42.525Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T09:49:00.100Z",
+      "action": "close",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session",
+      "note": "Shipped in 2.0.3; build accepted without test/deploy stages"
+    }
+  ],
+  "closed": {
+    "reason": "Shipped in 2.0.3; build accepted without test/deploy stages",
+    "at_stage": "build",
+    "by": "ductranhuu",
+    "origin": "claude-session",
+    "at": "2026-12-01T09:49:00.100Z"
+  }
+}
