@@ -1,128 +1,160 @@
 <div align="center">
 
-# dtech-aidlc
+<img src=".github/banner.svg" alt="dtech-aidlc: the AI-native SDLC loop — Plan, Design, Build, Test, Deploy, Maintain around Claude, with a human gate between every stage" width="100%">
 
-### The AI-native SDLC loop, governed by humans.
+<br>
 
 [![Version](.github/badges/version.svg)](CHANGELOG.md)
 [![Rust](.github/badges/rust.svg)](https://www.rust-lang.org/)
-[![Claude Code](.github/badges/claude-code.svg)](#install)
-[![Local-first](.github/badges/local-first.svg)](#state)
+[![Claude Code](.github/badges/claude-code.svg)](#-install)
+[![Local-first](.github/badges/local-first.svg)](#-state)
+
+**[Quick start](#-quick-start)** · **[Guidelines](docs/guidelines.md)** · **[Cheatsheet](docs/cheatsheet.md)** · **[Playbook](docs/ai-native-sdlc-playbook.md)** · **[Changelog](CHANGELOG.md)**
 
 </div>
 
-dtech-aidlc runs a change through the six-stage loop from Anthropic's
-[AI-Native SDLC Playbook](docs/ai-native-sdlc-playbook.md). Claude does the work at each stage. A person approves each gate.
+---
 
-```
-plan → design → build → test → deploy → maintain ─┐
-  ↑                                                │
-  └──────────── next intent (parent = this one) ───┘
-```
+**dtech-aidlc** runs every change through the six-stage loop from Anthropic's
+[AI-Native SDLC Playbook](docs/ai-native-sdlc-playbook.md). Claude does the work. You approve each gate.
+Each stage ends with one committed artifact, and the next stage starts by reading it.
 
-Each stage has one slash command, one subagent and one artifact:
+> [!TIP]
+> New here? Read the [guidelines](docs/guidelines.md) once, then keep the [cheatsheet](docs/cheatsheet.md) open.
 
-| Stage | Command | Subagent (default model) | Artifact |
-|---|---|---|---|
-| Plan | `/dtech-aidlc-plan <idea>` | `dtech-aidlc-planner` (sonnet) | `intent.md` |
-| Design | `/dtech-aidlc-design` | `dtech-aidlc-designer` (opus) | `spec.md` |
-| Build | `/dtech-aidlc-build` | `dtech-aidlc-builder` (opus) | `plan.md` + commits |
-| Test | `/dtech-aidlc-test` | `dtech-aidlc-tester` (sonnet) | `test-report.md` |
-| Deploy | `/dtech-aidlc-deploy` | `dtech-aidlc-releaser` (sonnet) | `review.md` + PR |
-| Maintain | `/dtech-aidlc-maintain` | `dtech-aidlc-operator` (sonnet) | `maintain.md` |
+## 🔁 The loop
 
-`/dtech-aidlc-status` shows open intents and the next action.
+| | Stage | Command | Subagent | Artifact |
+|:-:|---|---|---|---|
+| 1 | **Plan** | `/dtech-aidlc-plan <idea>` | `dtech-aidlc-planner` · sonnet | `intent.md` |
+| 2 | **Design** | `/dtech-aidlc-design` | `dtech-aidlc-designer` · opus | `spec.md` |
+| 3 | **Build** | `/dtech-aidlc-build` | `dtech-aidlc-builder` · opus | `plan.md` + commits |
+| 4 | **Test** | `/dtech-aidlc-test` | `dtech-aidlc-tester` · sonnet | `test-report.md` |
+| 5 | **Deploy** | `/dtech-aidlc-deploy` | `dtech-aidlc-releaser` · sonnet | `review.md` + PR |
+| 6 | **Maintain** | `/dtech-aidlc-maintain` | `dtech-aidlc-operator` · sonnet | `maintain.md` → next intent |
 
-## Install
+`/dtech-aidlc-status` shows open intents and the one next action.
+
+## ✨ Why
+
+- 🧭 **One shape per stage.** One command, one subagent, one artifact, one gate. Nothing to configure before you start.
+- ✅ **Humans decide.** Approve, reject and skip exist only on the CLI. Claude cannot reach them over MCP, and deny rules block them in its shell.
+- 🎛️ **Model per agent.** Opus where mistakes cost most, Sonnet or Haiku elsewhere. Written to the subagent file, so Claude Code applies it natively.
+- 📜 **Audit trail for free.** Artifacts plus `state.json` history record who asked, what the agent made and who approved it.
+- 📈 **Telemetry built in.** Trace = intent, span = stage, from both CLI and MCP, with a local dashboard.
+- 🦀 **Small and local.** One Rust crate, one dependency, no network calls.
+
+## 📦 Install
 
 ```sh
-cargo install --path . --locked     # installs dtech-aidlc and dtech-aidlc-mcp
-cd your-project
-dtech-aidlc install                 # Claude Code is the default (and only) harness today
+git clone https://github.com/doitsu2014/my-aidlc && cd my-aidlc
+cargo install --path . --locked        # installs dtech-aidlc and dtech-aidlc-mcp
+
+cd ~/your-project
+dtech-aidlc install                    # Claude Code (default harness); safe to rerun
 ```
 
-`install` writes, and is safe to rerun:
+`install` writes the 6 subagents and 7 slash commands to `.claude/`, adds the gate deny rules to `.claude/settings.json` and registers the MCP server in `.mcp.json`. Your other settings and servers stay. Restart Claude Code and approve the `dtech-aidlc` server.
 
-- `.claude/agents/dtech-aidlc-*.md`: the 6 subagents, with the model from your config
-- `.claude/commands/dtech-aidlc-*.md`: the 7 slash commands
-- `.claude/settings.json`: deny rules for `dtech-aidlc approve|reject|skip` (other settings are kept)
-- `.mcp.json`: the `dtech-aidlc` MCP server (other servers are kept)
+## 🚀 Quick start
 
-Restart Claude Code and approve the MCP server when asked.
-
-## How a loop runs
-
-1. `/dtech-aidlc-plan Add pagination to the customer API` starts an intent. The planner writes `intent.md`, and the command checks it with `report`.
-2. You read the artifact, then approve or reject it in your shell (or with `!` in Claude Code):
-   ```sh
-   dtech-aidlc approve add-pagination-to-the-customer-api plan
-   dtech-aidlc reject  add-pagination-to-the-customer-api plan --note "who are the users?"
-   ```
-3. Run the next stage's command. Repeat until maintain. If `maintain.md` names a next intent, start it with `/dtech-aidlc-plan --parent <id> <idea>`.
-
-Reject an earlier stage (for example `design` while at build) to send it back. Every later stage returns to pending too. Skip a stage you do not need with `dtech-aidlc skip <id> <stage> --reason "..."`.
-
-## CLI
-
+```text
+/dtech-aidlc-plan Add pagination to the customer API
 ```
+
+Claude starts an intent, the planner writes `intent.md`, and the command checks its sections. Read it, then decide:
+
+```sh
+! dtech-aidlc approve add-pagination-to-the-customer-api plan
+! dtech-aidlc reject  add-pagination-to-the-customer-api plan --note "Name the API consumers"
+```
+
+Run `/dtech-aidlc-design`, and repeat to the end of the loop. When `maintain.md` names a next intent:
+
+```text
+/dtech-aidlc-plan --parent add-pagination-to-the-customer-api Cache the first page
+```
+
+> [!NOTE]
+> Reject an earlier stage to send it back. Every later stage returns to `pending`, and the agent revises its artifact from your note. Skip a stage you do not need with `dtech-aidlc skip <id> <stage> --reason "…"`.
+
+## ⌨️ CLI
+
+```text
 dtech-aidlc install [--harness claude]
-dtech-aidlc config model [<agent> <model>]    opus | sonnet | haiku | fable | inherit | claude-<id> | default
+dtech-aidlc config model [<agent> <model>]          opus | sonnet | haiku | fable | inherit | claude-<id> | default
+
 dtech-aidlc start "<idea>" [--parent <id>]
 dtech-aidlc status [<id>]
 dtech-aidlc next [<id>]
 dtech-aidlc report [<id>] <stage>
-dtech-aidlc approve <id> <stage> [--note "..."]     # people only
-dtech-aidlc reject  <id> <stage> --note "..."       # people only
-dtech-aidlc skip    <id> <stage> --reason "..."     # people only
+
+dtech-aidlc approve <id> <stage> [--note "…"]       people only
+dtech-aidlc reject  <id> <stage> --note "…"         people only
+dtech-aidlc skip    <id> <stage> --reason "…"       people only
+
 dtech-aidlc monitor [--port <n>]
 ```
 
-Add `--json` to any command for machine-readable output.
+Add `--json` to any command. MCP tools: `start`, `status`, `next`, `report`. Full table and error fixes: [cheatsheet](docs/cheatsheet.md).
 
-**MCP tools** (`dtech-aidlc-mcp`): `start`, `status`, `next`, `report`. The gates are not exposed over MCP.
-
-## Who approves
-
-Only people run the gates. Two layers enforce this:
-
-- The installed deny rules stop Claude's Bash tool from running `dtech-aidlc approve|reject|skip`. Claude Code documents Bash rules as a guard against mistakes, not a security boundary: `sh -c '…'` is not matched.
-- Every gate records `by` (`$DTECH_AIDLC_ACTOR` or the OS user) and `origin` (`claude-session` when run inside Claude Code, otherwise `terminal`) in `state.json` and telemetry, so a gate run from a session is visible.
-
-## Model per agent
+## 🎛️ Model per agent
 
 ```sh
-dtech-aidlc config model dtech-aidlc-tester haiku     # writes .dtech-aidlc/config.json and the subagent file
-dtech-aidlc config model dtech-aidlc-tester default   # back to the prompt's default
-dtech-aidlc config model                              # list
+dtech-aidlc config model                               # list
+dtech-aidlc config model dtech-aidlc-tester haiku      # set
+dtech-aidlc config model dtech-aidlc-tester default    # reset
 ```
 
-Claude Code reads the model from the subagent's frontmatter, so no prompt has to repeat it.
+The choice goes to `.dtech-aidlc/config.json` and to the `model:` line of the installed subagent. See [choosing models](docs/guidelines.md#choosing-models).
 
-## State
+## 🛡️ Who approves
 
-```
+| Layer | What it does |
+|---|---|
+| **No gate tools over MCP** | Claude's MCP tools stop at `report`. |
+| **Deny rules** | `.claude/settings.json` blocks `dtech-aidlc approve\|reject\|skip` in Claude's Bash tool. |
+| **Recorded origin** | Each gate stores `by` and `origin` (`claude-session` or `terminal`) in `state.json` and telemetry. |
+
+Claude Code documents Bash rules as a guard against mistakes, not a security boundary. The recorded origin makes any exception visible.
+
+## 🗂️ State
+
+```text
 .dtech-aidlc/
-  config.json          model per agent
-  lessons.md           lessons from maintain, read by plan and design
-  telemetry/           events-<date>.jsonl (git-ignored)
-  intents/<id>/
-    state.json
-    intent.md spec.md plan.md test-report.md review.md maintain.md
+├── config.json            model per agent
+├── lessons.md             lessons from maintain, read by plan and design
+├── telemetry/             events-<date>.jsonl (git-ignored)
+└── intents/<id>/
+    ├── state.json         stage status + history
+    ├── intent.md   spec.md   plan.md
+    └── test-report.md   review.md   maintain.md
 ```
 
-Commit `intents/` and `lessons.md`: the chain of artifacts is the audit trail.
+Commit `intents/`, `lessons.md` and `config.json`: the chain of artifacts is the audit trail.
 
-## Telemetry
+## 📈 Telemetry
 
-The core writes one JSON line per operation, from the CLI and from MCP. Trace = intent (`trace_id`), span = stage (`span_id`). Fields: event, stage, agent, model, via (`cli`/`mcp`), origin, outcome, ms. Titles, notes and artifact text are never recorded. Turn it off with `DTECH_AIDLC_TELEMETRY=off`.
+One JSON line per operation: `event`, `trace_id` (intent), `span_id` (intent/stage), `agent`, `model`, `via`, `origin`, `outcome`, `ms`. Titles, notes and artifact text are never written. Turn it off with `DTECH_AIDLC_TELEMETRY=off`.
 
-`dtech-aidlc monitor` serves a read-only dashboard on `127.0.0.1`, guarded by a random token.
+```sh
+dtech-aidlc monitor        # read-only dashboard on 127.0.0.1, token-guarded
+```
 
-## Develop
+## 📚 Docs
+
+| Doc | For |
+|---|---|
+| [Guidelines](docs/guidelines.md) | How to run each stage and gate well, what to commit, how to start small |
+| [Cheatsheet](docs/cheatsheet.md) | Every command, section, status and common error on one page |
+| [AI-Native SDLC Playbook](docs/ai-native-sdlc-playbook.md) | The source method, as markdown |
+| [Changelog](CHANGELOG.md) | What changed in each release |
+
+## 🧑‍💻 Develop
 
 ```sh
 cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-Agent prompts, commands and artifact templates live in `core/` and are embedded at build time. Required artifact sections are the `## ` headings of each template.
+Agent prompts, commands and artifact templates live in [`core/`](core) and are embedded at build time. The required sections of each artifact are the `## ` headings of its template.
