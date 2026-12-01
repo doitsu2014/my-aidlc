@@ -22,6 +22,7 @@ Gates (people only)
   dtech-aidlc approve <id> <stage> [--note \"...\"]
   dtech-aidlc reject  <id> <stage> --note \"...\"
   dtech-aidlc skip    <id> <stage> --reason \"...\"
+  dtech-aidlc close   <id> --reason \"...\"           end the intent at any stage
 
 Telemetry
   dtech-aidlc monitor [--port <n>]             read-only dashboard on 127.0.0.1
@@ -102,6 +103,11 @@ fn run(a: &Args) -> Result<Value, String> {
             a.only(&["--reason"])?;
             let reason = a.flag("--reason").ok_or("skip needs --reason \"why\"")?;
             intent::skip(&root, id, stage, reason)
+        }
+        ["close", id] => {
+            a.only(&["--reason"])?;
+            let reason = a.flag("--reason").ok_or("close needs --reason \"why\"")?;
+            intent::close(&root, id, reason)
         }
         ["monitor"] => {
             a.only(&["--port"])?;

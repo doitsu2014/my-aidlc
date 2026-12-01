@@ -24,10 +24,11 @@ pub const HARNESSES: [Harness; 1] = [Harness {
 
 /// Bash rules that stop the agent from running the human gates. The rules stop mistakes, not
 /// a determined agent (`sh -c` is not matched); gate entries also record their origin.
-pub const DENY: [&str; 3] = [
+pub const DENY: [&str; 4] = [
     "Bash(dtech-aidlc approve:*)",
     "Bash(dtech-aidlc reject:*)",
     "Bash(dtech-aidlc skip:*)",
+    "Bash(dtech-aidlc close:*)",
 ];
 
 pub fn harness(name: &str) -> Result<&'static Harness, String> {

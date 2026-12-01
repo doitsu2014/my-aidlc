@@ -3,7 +3,7 @@
 //! history and recorded as a telemetry event (trace = intent, span = stage).
 //!
 //! `start`, `status`, `next` and `report` serve the CLI and the MCP server. The gates
-//! (`approve`, `reject`, `skip`) are CLI only: a human decides.
+//! (`approve`, `reject`, `skip`, `close`) are CLI only: a human decides.
 
 use crate::stages::{self, Stage, STAGES};
 use crate::{artifact, config, telemetry, util};
@@ -16,6 +16,7 @@ const READY: &str = "ready";
 const APPROVED: &str = "approved";
 const SKIPPED: &str = "skipped";
 pub const DONE: &str = "done";
+pub const CLOSED: &str = "closed";
 
 pub fn intents_dir(root: &Path) -> PathBuf {
     root.join(".dtech-aidlc").join("intents")
@@ -59,8 +60,12 @@ fn status_of<'a>(st: &'a Value, stage: &str) -> &'a str {
     st["stages"][stage]["status"].as_str().unwrap_or(PENDING)
 }
 
-/// The first stage that is neither approved nor skipped, or `done`.
+/// `closed` if a human closed the intent; else the first stage that is neither approved nor
+/// skipped, or `done`.
 pub fn current(st: &Value) -> &'static str {
+    if st["closed"].is_object() {
+        return CLOSED;
+    }
     STAGES
         .iter()
         .find(|s| !matches!(status_of(st, s.id), APPROVED | SKIPPED))
@@ -146,7 +151,7 @@ fn resolve(root: &Path, id: Option<&str>) -> Result<String, String> {
     }
     let open: Vec<String> = all(root)
         .iter()
-        .filter(|s| current(s) != DONE)
+        .filter(|s| !matches!(current(s), DONE | CLOSED))
         .map(id_of)
         .collect();
     match open.as_slice() {
@@ -205,7 +210,7 @@ pub fn status(root: &Path, id: Option<&str>) -> Result<Value, String> {
             .iter()
             .map(|st| {
                 let cur = current(st);
-                let status = if cur == DONE { DONE } else { status_of(st, cur) };
+                let status = if matches!(cur, DONE | CLOSED) { cur } else { status_of(st, cur) };
                 json!({"id": st["id"], "stage": cur, "status": status, "title": st["title"]})
             })
             .collect();
@@ -244,6 +249,12 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
     let id = id_of(st);
     let title = st["title"].as_str().unwrap_or_default();
     let cur = current(st);
+    if cur == CLOSED {
+        return Ok(json!({
+            "id": id, "title": title, "stage": CLOSED, "reason": st["closed"]["reason"],
+            "action": format!("Closed. If work remains, start a new loop with /dtech-aidlc-plan --parent {id} <idea>."),
+        }));
+    }
     let Some(s) = stages::get(cur) else {
         return Ok(json!({
             "id": id, "title": title, "stage": DONE,
@@ -351,6 +362,9 @@ pub fn reject(root: &Path, id: &str, stage_id: &str, note: &str) -> Result<Value
             return Err("reject needs a note that says what to change".into());
         }
         let mut st = load(root, id)?;
+        if current(&st) == CLOSED {
+            return Err(format!("{id} is closed"));
+        }
         let s = stage(stage_id)?;
         let idx = stages::index(s.id).expect("known stage");
         if idx > position(&st) {
@@ -394,5 +408,26 @@ pub fn skip(root: &Path, id: &str, stage_id: &str, reason: &str) -> Result<Value
         save(root, &mut st)?;
         let next = brief(root, &st)?;
         Ok(json!({"id": id, "stage": s.id, "status": SKIPPED, "next": next["stage"], "action": next["action"]}))
+    })
+}
+
+/// Human gate: close the intent at any stage, with a reason. Stage statuses and artifacts
+/// stay as they are; a closed intent takes no more gates.
+pub fn close(root: &Path, id: &str, reason: &str) -> Result<Value, String> {
+    traced(root, "cli", "intent.closed", Some(id), None, || {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err("close needs a reason".into());
+        }
+        let mut st = load(root, id)?;
+        let cur = current(&st);
+        if cur == CLOSED {
+            return Err(format!("{id} is already closed"));
+        }
+        st["closed"] = json!({"reason": reason, "at_stage": cur, "by": util::who(), "origin": util::origin(), "at": util::now_iso()});
+        log(&mut st, "cli", "close", cur, Some(reason));
+        save(root, &mut st)?;
+        let next = brief(root, &st)?;
+        Ok(json!({"id": id, "stage": CLOSED, "at_stage": cur, "action": next["action"]}))
     })
 }

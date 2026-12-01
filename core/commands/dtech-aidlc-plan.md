@@ -19,4 +19,4 @@ Then stop. Show the user the artifact path and a 3-line summary, and tell them t
 - `! dtech-aidlc approve <id> plan`
 - `! dtech-aidlc reject <id> plan --note "..."`
 
-You must not run approve, reject or skip yourself.
+You must not run approve, reject, skip or close yourself.

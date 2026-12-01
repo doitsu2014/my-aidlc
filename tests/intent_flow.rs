@@ -123,3 +123,26 @@ fn an_intent_folder_holds_at_most_seven_files() {
     let n = std::fs::read_dir(intent::intent_dir(&root, &id)).unwrap().count();
     assert_eq!(n, 7);
 }
+
+#[test]
+fn close_ends_the_intent_at_any_stage_and_blocks_more_gates() {
+    let root = tmp();
+    let id = intent::start(&root, "cli", "dropped", None).unwrap()["id"].as_str().unwrap().to_owned();
+    pass_stage(&root, &id, "plan");
+    assert!(intent::close(&root, &id, " ").unwrap_err().contains("reason"));
+    let r = intent::close(&root, &id, "no longer needed").unwrap();
+    assert_eq!(r["at_stage"], "design");
+    let st = state(&root, &id);
+    assert_eq!(st["stage"], "closed");
+    assert_eq!(st["closed"]["reason"], "no longer needed");
+    assert_eq!(st["stages"]["plan"]["status"], "approved"); // stage history stays
+    assert_eq!(st["history"].as_array().unwrap().last().unwrap()["action"], "close");
+    assert!(intent::close(&root, &id, "again").unwrap_err().contains("already closed"));
+    assert!(intent::reject(&root, &id, "plan", "x").unwrap_err().contains("closed"));
+    assert!(intent::skip(&root, &id, "design", "x").unwrap_err().contains("closed"));
+    assert_eq!(intent::next(&root, "cli", Some(&id)).unwrap()["stage"], "closed");
+    // a closed intent is not open: next without an id ignores it
+    assert!(intent::next(&root, "cli", None).unwrap_err().contains("no open intent"));
+    let list = intent::status(&root, None).unwrap();
+    assert_eq!(list["intents"][0]["status"], "closed");
+}

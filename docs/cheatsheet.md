@@ -50,6 +50,7 @@ dtech-aidlc install                  # in your project; safe to rerun
 | `dtech-aidlc approve <id> <stage> [--note "…"]` | **you only** | `ready` → `approved`, opens the next stage |
 | `dtech-aidlc reject <id> <stage> --note "…"` | **you only** | stage and every later one → `pending` |
 | `dtech-aidlc skip <id> <stage> --reason "…"` | **you only** | current stage → `skipped` |
+| `dtech-aidlc close <id> --reason "…"` | **you only** | ends the intent at any stage → `closed` |
 | `dtech-aidlc config model [<agent> <model>]` | you | list, or set a model |
 | `dtech-aidlc monitor [--port <n>]` | you | telemetry dashboard on 127.0.0.1 |
 
@@ -75,7 +76,7 @@ Defaults: designer and builder `opus`, the rest `sonnet`.
 | `approved` | you accepted it |
 | `skipped` | you skipped it, with a reason |
 
-An intent's `stage` is the first stage that is not approved or skipped, or `done`.
+An intent's `stage` is `closed` if you closed it; otherwise the first stage that is not approved or skipped, or `done`.
 
 ## Common errors
 

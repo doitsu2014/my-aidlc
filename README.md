@@ -38,7 +38,7 @@ Each stage ends with one committed artifact, and the next stage starts by readin
 ## ✨ Why
 
 - 🧭 **One shape per stage.** One command, one subagent, one artifact, one gate. Nothing to configure before you start.
-- ✅ **Humans decide.** Approve, reject and skip exist only on the CLI. Claude cannot reach them over MCP, and deny rules block them in its shell.
+- ✅ **Humans decide.** Approve, reject, skip and close exist only on the CLI. Claude cannot reach them over MCP, and deny rules block them in its shell.
 - 🎛️ **Model per agent.** Opus where mistakes cost most, Sonnet or Haiku elsewhere. Written to the subagent file, so Claude Code applies it natively.
 - 📜 **Audit trail for free.** Artifacts plus `state.json` history record who asked, what the agent made and who approved it.
 - 📈 **Telemetry built in.** Trace = intent, span = stage, from both CLI and MCP, with a local dashboard.
@@ -92,6 +92,7 @@ dtech-aidlc report [<id>] <stage>
 dtech-aidlc approve <id> <stage> [--note "…"]       people only
 dtech-aidlc reject  <id> <stage> --note "…"         people only
 dtech-aidlc skip    <id> <stage> --reason "…"       people only
+dtech-aidlc close   <id> --reason "…"               people only
 
 dtech-aidlc monitor [--port <n>]
 ```
@@ -113,7 +114,7 @@ The choice goes to `.dtech-aidlc/config.json` and to the `model:` line of the in
 | Layer | What it does |
 |---|---|
 | **No gate tools over MCP** | Claude's MCP tools stop at `report`. |
-| **Deny rules** | `.claude/settings.json` blocks `dtech-aidlc approve\|reject\|skip` in Claude's Bash tool. |
+| **Deny rules** | `.claude/settings.json` blocks `dtech-aidlc approve\|reject\|skip\|close` in Claude's Bash tool. |
 | **Recorded origin** | Each gate stores `by` and `origin` (`claude-session` or `terminal`) in `state.json` and telemetry. |
 
 Claude Code documents Bash rules as a guard against mistakes, not a security boundary. The recorded origin makes any exception visible.

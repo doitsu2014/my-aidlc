@@ -37,7 +37,7 @@ fn rerun_keeps_user_settings_and_writes_nothing_new() {
     let s: Value = serde_json::from_str(&read(&root, ".claude/settings.json")).unwrap();
     assert_eq!(s["model"], "opus");
     assert_eq!(s["permissions"]["allow"], json!(["Bash(make:*)"]));
-    assert_eq!(s["permissions"]["deny"].as_array().unwrap().len(), 4);
+    assert_eq!(s["permissions"]["deny"].as_array().unwrap().len(), 5);
     let m: Value = serde_json::from_str(&read(&root, ".mcp.json")).unwrap();
     assert_eq!(m["mcpServers"]["other"]["command"], "x");
 }

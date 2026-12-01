@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.0.2
+
+- New human gate: `dtech-aidlc close <id> --reason "…"` ends an intent at any stage. `state.json` gets a `closed` entry (reason, stage, by, origin, time), `stage` becomes `closed`, and the intent takes no more gates. Stage statuses and artifacts stay. `next` without an id skips closed intents. Telemetry event: `intent.closed`. CLI only; `install` adds a fifth deny rule, `Bash(dtech-aidlc close:*)`. Rerun `dtech-aidlc install` to pick it up.
+
 ## 2.0.1
 
 - `spec.md` has a new required section, `## Diagrams`: Mermaid use case and sequence diagrams, plus class / ER / state when the design changes them, or "none" and why. `report <id> design` fails while it is empty. Existing specs must add it. The designer agent draws the diagrams to match the Design section. Rerun `cargo install` and `dtech-aidlc install` to pick it up.

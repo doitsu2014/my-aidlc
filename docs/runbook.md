@@ -21,8 +21,8 @@ plan → design → build → test → deploy → maintain ─┐
 
 | Who | Does | Never does |
 |---|---|---|
-| **You** | Start intents, read artifacts, approve, reject or skip, authorize production changes | Write the artifacts yourself (correct them instead) |
-| **Claude** (main session) | Runs the stage command, hands work to the subagent, checks the artifact with `report` | Approves, rejects or skips |
+| **You** | Start intents, read artifacts, approve, reject, skip or close, authorize production changes | Write the artifacts yourself (correct them instead) |
+| **Claude** (main session) | Runs the stage command, hands work to the subagent, checks the artifact with `report` | Approves, rejects, skips or closes |
 | **Subagent** | Does one stage's work, writes one artifact | Touches another stage's artifact |
 | **dtech-aidlc** | Owns state, checks sections, records history and telemetry | Decides anything |
 
@@ -210,9 +210,11 @@ Check each signal of success against real data after release.
 
 **Skip** only with a real reason, for example "one-line fix, the intent is the spec". dtech-aidlc records the reason. Prefer skipping design for tiny changes. Do not skip test.
 
+**Close** ends an intent at any stage: `! dtech-aidlc close <id> --reason "…"`. Use it when the work is dropped, replaced by another intent, or finished outside the loop. Stage statuses and artifacts stay; the intent takes no more gates. If work remains later, start a new intent with `--parent <id>`.
+
 ### Why Claude cannot approve
 
-`dtech-aidlc install` adds deny rules to `.claude/settings.json` for `approve`, `reject` and `skip`, and the MCP server does not offer them. Claude Code treats Bash rules as a guard against mistakes, not a security boundary, so each gate also records:
+`dtech-aidlc install` adds deny rules to `.claude/settings.json` for `approve`, `reject`, `skip` and `close`, and the MCP server does not offer them. Claude Code treats Bash rules as a guard against mistakes, not a security boundary, so each gate also records:
 
 - `by`: `$DTECH_AIDLC_ACTOR` or your OS user
 - `origin`: `claude-session` when the command ran inside Claude Code, otherwise `terminal`
