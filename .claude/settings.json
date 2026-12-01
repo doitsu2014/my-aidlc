@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(dtech-aidlc approve:*)",
+      "Bash(dtech-aidlc reject:*)",
+      "Bash(dtech-aidlc skip:*)"
+    ]
+  }
+}
