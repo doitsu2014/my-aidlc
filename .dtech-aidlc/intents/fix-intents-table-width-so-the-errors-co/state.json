@@ -1,0 +1,110 @@
+{
+  "id": "fix-intents-table-width-so-the-errors-co",
+  "title": "Fix Intents table width so the Errors column shows, and use Tailwind CSS to mark up the monitor dashboard",
+  "parent": "enhance-ux-ui-of-monitor-dashboard",
+  "created": "2026-12-01T09:50:22.290Z",
+  "stage": "closed",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-01T09:57:26.623Z"
+    },
+    "design": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-01T10:21:27.268Z"
+    },
+    "build": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-01T10:43:33.425Z"
+    },
+    "test": {
+      "status": "pending"
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-01T09:50:22.290Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T09:51:42.361Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T09:57:26.623Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T10:08:16.962Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T10:21:27.268Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T10:42:33.999Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T10:43:33.425Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T10:45:30.028Z",
+      "action": "close",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session",
+      "note": "Shipped in 2.0.5; build checked all ACs, test stage skipped"
+    }
+  ],
+  "closed": {
+    "reason": "Shipped in 2.0.5; build checked all ACs, test stage skipped",
+    "at_stage": "test",
+    "by": "ductranhuu",
+    "origin": "claude-session",
+    "at": "2026-12-01T10:45:30.028Z"
+  }
+}

@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.0.5
+
+- `dtech-aidlc monitor`: the Intents table no longer cuts off the Errors column. The tables sit in a wrapping row and stack when an intent id is long. The page markup now uses Tailwind CSS utility classes. `app.css` is generated from `rust-cli/monitor/assets/tailwind.css` with the Tailwind CLI 4.3.5 and committed, so `cargo install` still needs no Node. The look, the CSP, the token check and the telemetry are unchanged. The asset guard test now allows only the exact Tailwind banner at the start of `app.css`. Rerun `cargo install` to pick it up.
+
 ## 2.0.4
 
 - Default agent models changed: `dtech-aidlc-planner` sonnet → opus, `dtech-aidlc-builder` opus → sonnet. Designer stays opus; tester, releaser and operator stay sonnet. Models set with `dtech-aidlc config model` still win. Rerun `cargo install` and `dtech-aidlc install` to pick it up.

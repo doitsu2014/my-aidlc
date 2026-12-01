@@ -1,0 +1,54 @@
+/* Tailwind source for app.css (Tailwind CLI 4.3.5). Not served. After a change here or in index.html,
+   rebuild from the repo root and commit tailwind.css, index.html and app.css together:
+   T=$(mktemp -d) && npm i -s --no-save --prefix "$T" tailwindcss@4.3.5 @tailwindcss/cli@4.3.5 && NODE_PATH="$T/node_modules" "$T/node_modules/.bin/tailwindcss" -i rust-cli/monitor/assets/tailwind.css -o rust-cli/monitor/assets/app.css --minify; rm -rf "$T"
+   No preflight: browser defaults (headings, bold, margins, lists) stay as in 2.0.3. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./index.html";
+
+@theme static {
+  --font-sans: system-ui, sans-serif;
+  --color-bg: #ffffff;
+  --color-fg: #191919;
+  --color-muted: #595959;
+  --color-error: #b3261e;
+  --color-line: #d0d0d0;
+  --color-surface-2: #f4f4f4;
+}
+
+/* app.js makes these elements, so their style lives here. */
+@layer base {
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --color-bg: #191919;
+      --color-fg: #efefef;
+      --color-muted: #a8a8a8;
+      --color-error: #ff8a80;
+      --color-line: #3a3a3a;
+      --color-surface-2: #242424;
+    }
+  }
+  :root { color-scheme: light dark; font: 16px/1.5 var(--font-sans); }
+  th, td { text-align: left; padding: .3rem .6rem; border-bottom: 1px solid var(--color-line); white-space: nowrap; }
+  button, select, input:not([type="checkbox"]) {
+    font: inherit; color: inherit; padding: .4rem .7rem;
+    border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-surface-2);
+  }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--color-fg); outline-offset: 2px; }
+}
+
+/* Class names that app.js sets. */
+@layer components {
+  .num { @apply text-right tabular-nums; }
+  .err { @apply text-error font-bold; }
+  .has-error > td:first-child { @apply border-l-4 border-l-error; }
+  ol.stages { @apply inline-flex gap-[3px] list-none my-0 ml-0 mr-2 p-0 align-middle; }
+  ol.stages li { @apply box-border size-[.9rem] border border-line rounded-xs; }
+  ol.stages li.done { @apply bg-fg border-fg; }
+  ol.stages li.current { @apply border-2 border-fg; }
+  .label { @apply text-[14px]; }
+  #timeline li.span { @apply font-bold mt-3 py-1 border-b border-line; }
+  #timeline li.step { @apply flex flex-wrap gap-x-4 py-[.2rem] pr-0 pl-4 tabular-nums; }
+}

@@ -7,46 +7,46 @@
 <link rel="stylesheet" href="/app.css">
 <script src="/app.js" defer></script>
 </head>
-<body>
-<main>
-  <header>
-    <h1>dtech-aidlc monitor</h1>
-    <span id="tz" class="muted"></span>
+<body class="m-0 bg-bg text-fg">
+<main class="max-w-360 mx-auto px-4 pb-4">
+  <header class="flex flex-wrap gap-x-4 gap-y-3 items-center py-3 border-b border-line">
+    <h1 class="text-[1.25rem] m-0">dtech-aidlc monitor</h1>
+    <span id="tz" class="text-muted"></span>
     <label><input id="auto" type="checkbox" checked> Auto-refresh (5 s)</label>
     <button id="refresh" type="button">Refresh</button>
-    <span id="msg" class="muted" role="status"></span>
+    <span id="msg" class="text-muted" role="status"></span>
   </header>
-  <section id="summary">
-    <div class="tile"><span class="muted">Events</span><strong id="s-total"></strong></div>
-    <div class="tile"><span class="muted">Errors</span><strong id="s-errors"></strong></div>
-    <div class="tile"><span class="muted">Error rate</span><strong id="s-rate"></strong></div>
+  <section id="summary" class="flex flex-wrap gap-x-4 gap-y-3 items-center mt-4">
+    <div class="bg-surface-2 rounded-md px-4 py-2 min-w-32"><span class="text-muted">Events</span><strong class="block text-[1.5rem] tabular-nums" id="s-total"></strong></div>
+    <div class="bg-surface-2 rounded-md px-4 py-2 min-w-32"><span class="text-muted">Errors</span><strong class="block text-[1.5rem] tabular-nums" id="s-errors"></strong></div>
+    <div class="bg-surface-2 rounded-md px-4 py-2 min-w-32"><span class="text-muted">Error rate</span><strong class="block text-[1.5rem] tabular-nums" id="s-rate"></strong></div>
   </section>
-  <div class="grid">
-    <section>
-      <h2>Intents</h2>
-      <div class="box"><table id="intents"><thead><tr><th>Intent</th><th>Progress</th><th>Last event</th><th class="num">Events</th><th class="num">Errors</th></tr></thead><tbody></tbody></table></div>
+  <div class="flex flex-wrap gap-x-6">
+    <section class="flex-auto min-w-0">
+      <h2 class="text-[1.1rem] mt-5 mb-2">Intents</h2>
+      <div class="overflow-x-auto"><table id="intents" class="border-collapse"><thead><tr><th>Intent</th><th>Progress</th><th>Last event</th><th class="text-right tabular-nums">Events</th><th class="text-right tabular-nums">Errors</th></tr></thead><tbody></tbody></table></div>
     </section>
-    <section>
-      <h2>Agents and models</h2>
-      <div class="box"><table id="agents"><thead><tr><th>Stage</th><th>Agent</th><th>Model</th><th class="num">Events</th><th class="num">Errors</th><th class="num">Time (ms)</th></tr></thead><tbody></tbody></table></div>
+    <section class="flex-auto min-w-0">
+      <h2 class="text-[1.1rem] mt-5 mb-2">Agents and models</h2>
+      <div class="overflow-x-auto"><table id="agents" class="border-collapse"><thead><tr><th>Stage</th><th>Agent</th><th>Model</th><th class="text-right tabular-nums">Events</th><th class="text-right tabular-nums">Errors</th><th class="text-right tabular-nums">Time (ms)</th></tr></thead><tbody></tbody></table></div>
     </section>
   </div>
-  <section id="filters">
+  <section id="filters" class="flex flex-wrap gap-x-4 gap-y-3 items-center mt-5">
     <label>Intent <select id="trace"><option value="">all</option></select></label>
     <label>Outcome <select id="f-outcome"><option value="">all</option><option value="ok">ok</option><option value="error">error</option></select></label>
     <label>Event <select id="f-event"><option value="">all</option></select></label>
     <label>Agent <select id="f-agent"><option value="">all</option></select></label>
     <label>Search <input id="f-text" type="search"></label>
     <button id="f-clear" type="button">Clear filters</button>
-    <span id="count" class="muted"></span>
+    <span id="count" class="text-muted"></span>
   </section>
   <section id="timeline" hidden>
-    <h2>Timeline</h2>
-    <ol></ol>
+    <h2 class="text-[1.1rem] mt-5 mb-2">Timeline</h2>
+    <ol class="list-none m-0 p-0"></ol>
   </section>
   <section id="events">
-    <h2>Events</h2>
-    <div class="scroll"><table><thead><tr><th>Time</th><th>Event</th><th>Intent</th><th>Stage</th><th>Agent</th><th>Model</th><th>Via</th><th>Outcome</th><th class="num">ms</th></tr></thead><tbody></tbody></table></div>
+    <h2 class="text-[1.1rem] mt-5 mb-2">Events</h2>
+    <div class="scroll max-h-[70vh] overflow-auto"><table class="border-collapse"><thead><tr class="*:sticky *:top-0 *:bg-surface-2"><th>Time</th><th>Event</th><th>Intent</th><th>Stage</th><th>Agent</th><th>Model</th><th>Via</th><th>Outcome</th><th class="text-right tabular-nums">ms</th></tr></thead><tbody></tbody></table></div>
   </section>
 </main>
 </body>

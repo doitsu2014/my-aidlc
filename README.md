@@ -157,4 +157,6 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
+Monitor styles: after a change to `rust-cli/monitor/assets/tailwind.css` or `index.html`, rebuild `app.css` (Tailwind CLI 4.3.5, Node only on your machine) and commit all three: `T=$(mktemp -d) && npm i -s --no-save --prefix "$T" tailwindcss@4.3.5 @tailwindcss/cli@4.3.5 && NODE_PATH="$T/node_modules" "$T/node_modules/.bin/tailwindcss" -i rust-cli/monitor/assets/tailwind.css -o rust-cli/monitor/assets/app.css --minify; rm -rf "$T"`
+
 Agent prompts, commands and artifact templates live in [`core/`](core) and are embedded at build time. The required sections of each artifact are the `## ` headings of its template.

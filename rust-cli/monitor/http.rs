@@ -385,11 +385,22 @@ mod tests {
             "url(",
             "@import",
         ];
-        for (name, text) in [
-            ("index.html", INDEX),
-            ("app.js", APP_JS),
-            ("app.css", APP_CSS),
-        ] {
+        // app.css is Tailwind output: only its exact licence banner at byte 0 may hold a URL.
+        let pre = "/*! tailwindcss v";
+        assert!(
+            APP_CSS.starts_with(pre),
+            "app.css must start with the Tailwind banner"
+        );
+        let end = APP_CSS.find("*/").expect("app.css banner has no end") + 2;
+        let (head, css) = APP_CSS.split_at(end);
+        let ver = head[pre.len()..]
+            .strip_suffix(" | MIT License | https://tailwindcss.com */")
+            .expect("app.css banner is not the Tailwind banner");
+        assert!(
+            !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || c == '.'),
+            "app.css banner has a bad version: {ver}"
+        );
+        for (name, text) in [("index.html", INDEX), ("app.js", APP_JS), ("app.css", css)] {
             for b in banned {
                 assert!(!text.contains(b), "{name} contains {b}");
             }
