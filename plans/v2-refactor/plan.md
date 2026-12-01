@@ -27,7 +27,7 @@ Nguồn: *The AI-Native SDLC Playbook* (Anthropic). Mục tiêu: 6 stage, 6 agen
 `prerequisites`, `state_migration`, `onboarding` + `unicode_tables` (slug chỉ cần ASCII),
 `knowledge` store (thay bằng `CLAUDE.md` + `lessons.md` như PDF), `gate-recommendation.md`,
 **toàn bộ `tests/`** (~30 file test + 124 file golden, viết lại từ đầu, xem mục 9b), `core/methodology/` cũ, `docs/cheatsheet.md`, `plans/mcp-server-enhancement/`,
-các intent cũ trong `.dtech-aidlc/intents/` (vẫn còn trong git history).
+thư mục state v1 cùng các intent cũ của repo này (vẫn còn trong git history).
 
 Thay scope/depth bằng **một** hành động: `skip <stage> --reason`. Stage nào không cần thì người bỏ, có lý do, có log.
 
@@ -202,8 +202,6 @@ Eval trong CI bằng `claude -p`, `claude-code-action` cho PR, script phát hi�
 Claude Tag, xuất OTLP, hook chặn sửa code khi `spec.md` chưa approve.
 
 ## 13. Đã quyết (2026-12-01)
-
-0. Thư mục state: `.dtech-aidlc/` (v1 dùng `.aidlc/`). Không migrate: v2 không đọc `.aidlc/` cũ, `install` chỉ in cảnh báo nếu thấy nó.
 
 1. Bỏ knowledge store → `CLAUDE.md` + `.dtech-aidlc/lessons.md`.
 2. Approve / reject / skip: chỉ người, chỉ qua CLI.
