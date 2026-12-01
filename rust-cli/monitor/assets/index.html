@@ -7,46 +7,49 @@
 <link rel="stylesheet" href="/app.css">
 <script src="/app.js" defer></script>
 </head>
-<body class="m-0 bg-bg text-fg">
-<main class="max-w-360 mx-auto px-4 pb-4">
-  <header class="flex flex-wrap gap-x-4 gap-y-3 items-center py-3 border-b border-line">
-    <h1 class="text-[1.25rem] m-0">dtech-aidlc monitor</h1>
-    <span id="tz" class="text-muted"></span>
-    <label><input id="auto" type="checkbox" checked> Auto-refresh (5 s)</label>
-    <button id="refresh" type="button">Refresh</button>
-    <span id="msg" class="text-muted" role="status"></span>
-  </header>
-  <section id="summary" class="flex flex-wrap gap-x-4 gap-y-3 items-center mt-4">
-    <div class="bg-surface-2 rounded-md px-4 py-2 min-w-32"><span class="text-muted">Events</span><strong class="block text-[1.5rem] tabular-nums" id="s-total"></strong></div>
-    <div class="bg-surface-2 rounded-md px-4 py-2 min-w-32"><span class="text-muted">Errors</span><strong class="block text-[1.5rem] tabular-nums" id="s-errors"></strong></div>
-    <div class="bg-surface-2 rounded-md px-4 py-2 min-w-32"><span class="text-muted">Error rate</span><strong class="block text-[1.5rem] tabular-nums" id="s-rate"></strong></div>
+<body class="m-0 bg-bg text-fg antialiased">
+<header class="sticky top-0 z-10 border-b border-line bg-surface">
+  <div class="max-w-360 mx-auto px-4 py-3 flex flex-wrap gap-x-4 gap-y-2 items-center">
+    <h1 class="m-0 text-lg font-semibold tracking-tight flex items-center gap-2"><span class="size-2.5 rounded-full bg-accent"></span>dtech-aidlc monitor</h1>
+    <span id="tz" class="text-sm text-muted"></span>
+    <span class="flex-1"></span>
+    <span id="msg" class="text-sm text-muted" role="status"></span>
+    <label class="text-sm flex items-center gap-2"><input id="auto" type="checkbox" checked> Auto-refresh (5 s)</label>
+    <button id="refresh" type="button" class="btn-primary">Refresh</button>
+  </div>
+</header>
+<main class="max-w-360 mx-auto px-4 py-6 flex flex-col gap-6">
+  <section id="summary" class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+    <div class="card tile"><span class="tile-label">Events</span><strong class="tile-num" id="s-total"></strong></div>
+    <div class="card tile"><span class="tile-label">Errors</span><strong class="tile-num" id="s-errors"></strong></div>
+    <div class="card tile"><span class="tile-label">Error rate</span><strong class="tile-num" id="s-rate"></strong></div>
   </section>
-  <div class="flex flex-wrap gap-x-6">
-    <section class="flex-auto min-w-0">
-      <h2 class="text-[1.1rem] mt-5 mb-2">Intents</h2>
-      <div class="overflow-x-auto"><table id="intents" class="border-collapse"><thead><tr><th>Intent</th><th>Progress</th><th>Last event</th><th class="text-right tabular-nums">Events</th><th class="text-right tabular-nums">Errors</th></tr></thead><tbody></tbody></table></div>
+  <div class="flex flex-wrap gap-6">
+    <section class="card flex-auto min-w-0">
+      <h2 class="card-title">Intents</h2>
+      <div class="overflow-x-auto"><table id="intents" class="w-full border-collapse"><thead><tr><th>Intent</th><th>Progress</th><th>Last event</th><th class="text-right tabular-nums">Events</th><th class="text-right tabular-nums">Errors</th></tr></thead><tbody></tbody></table></div>
     </section>
-    <section class="flex-auto min-w-0">
-      <h2 class="text-[1.1rem] mt-5 mb-2">Agents and models</h2>
-      <div class="overflow-x-auto"><table id="agents" class="border-collapse"><thead><tr><th>Stage</th><th>Agent</th><th>Model</th><th class="text-right tabular-nums">Events</th><th class="text-right tabular-nums">Errors</th><th class="text-right tabular-nums">Time (ms)</th></tr></thead><tbody></tbody></table></div>
+    <section class="card flex-auto min-w-0">
+      <h2 class="card-title">Agents and models</h2>
+      <div class="overflow-x-auto"><table id="agents" class="w-full border-collapse"><thead><tr><th>Stage</th><th>Agent</th><th>Model</th><th class="text-right tabular-nums">Events</th><th class="text-right tabular-nums">Errors</th><th class="text-right tabular-nums">Time (ms)</th></tr></thead><tbody></tbody></table></div>
     </section>
   </div>
-  <section id="filters" class="flex flex-wrap gap-x-4 gap-y-3 items-center mt-5">
-    <label>Intent <select id="trace"><option value="">all</option></select></label>
-    <label>Outcome <select id="f-outcome"><option value="">all</option><option value="ok">ok</option><option value="error">error</option></select></label>
-    <label>Event <select id="f-event"><option value="">all</option></select></label>
-    <label>Agent <select id="f-agent"><option value="">all</option></select></label>
-    <label>Search <input id="f-text" type="search"></label>
+  <section id="filters" class="card flex flex-wrap gap-x-4 gap-y-3 items-end">
+    <label class="field">Intent <select id="trace"><option value="">all</option></select></label>
+    <label class="field">Outcome <select id="f-outcome"><option value="">all</option><option value="ok">ok</option><option value="error">error</option></select></label>
+    <label class="field">Event <select id="f-event"><option value="">all</option></select></label>
+    <label class="field">Agent <select id="f-agent"><option value="">all</option></select></label>
+    <label class="field grow">Search <input id="f-text" type="search" placeholder="Filter events…"></label>
     <button id="f-clear" type="button">Clear filters</button>
-    <span id="count" class="text-muted"></span>
+    <span id="count" class="text-sm text-muted self-center"></span>
   </section>
-  <section id="timeline" hidden>
-    <h2 class="text-[1.1rem] mt-5 mb-2">Timeline</h2>
+  <section id="timeline" class="card" hidden>
+    <h2 class="card-title">Timeline</h2>
     <ol class="list-none m-0 p-0"></ol>
   </section>
-  <section id="events">
-    <h2 class="text-[1.1rem] mt-5 mb-2">Events</h2>
-    <div class="scroll max-h-[70vh] overflow-auto"><table class="border-collapse"><thead><tr class="*:sticky *:top-0 *:bg-surface-2"><th>Time</th><th>Event</th><th>Intent</th><th>Stage</th><th>Agent</th><th>Model</th><th>Via</th><th>Outcome</th><th class="text-right tabular-nums">ms</th></tr></thead><tbody></tbody></table></div>
+  <section id="events" class="card">
+    <h2 class="card-title">Events</h2>
+    <div class="scroll max-h-[70vh] overflow-auto"><table class="w-full border-collapse"><thead><tr class="*:sticky *:top-0 *:z-1"><th>Time</th><th>Event</th><th>Intent</th><th>Stage</th><th>Agent</th><th>Model</th><th>Via</th><th>Outcome</th><th class="text-right tabular-nums">ms</th></tr></thead><tbody></tbody></table></div>
   </section>
 </main>
 </body>

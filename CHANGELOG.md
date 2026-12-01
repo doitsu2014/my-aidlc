@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.0.6
+
+- `dtech-aidlc monitor` has a new look: a sticky header with a primary Refresh button, card sections, larger summary tiles, table headers with row hover and tinted error rows, blue stage bars, and labelled filter fields. New light and dark palettes; all measured text is 4.5:1 or more. Only `index.html`, `tailwind.css` and the generated `app.css` change; `app.js`, the CSP, the token check and telemetry are unchanged. Rerun `cargo install` to pick it up.
+
 ## 2.0.5
 
 - `dtech-aidlc monitor`: the Intents table no longer cuts off the Errors column. The tables sit in a wrapping row and stack when an intent id is long. The page markup now uses Tailwind CSS utility classes. `app.css` is generated from `rust-cli/monitor/assets/tailwind.css` with the Tailwind CLI 4.3.5 and committed, so `cargo install` still needs no Node. The look, the CSP, the token check and the telemetry are unchanged. The asset guard test now allows only the exact Tailwind banner at the start of `app.css`. Rerun `cargo install` to pick it up.
