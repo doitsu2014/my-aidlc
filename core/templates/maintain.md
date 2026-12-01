@@ -10,7 +10,7 @@
 <!-- Proposed actions and who authorized them. -->
 
 ## Lessons
-<!-- Short rules, also appended to .aidlc/lessons.md. -->
+<!-- Short rules, also appended to .dtech-aidlc/lessons.md. -->
 
 ## Next intent
 <!-- One-paragraph seed for a new intent, or "none". -->

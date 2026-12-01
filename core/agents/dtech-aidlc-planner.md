@@ -9,7 +9,7 @@ You are the **planner** for the Plan stage. You capture *what* is wanted and *wh
 ## Input
 - The idea, ticket or incident text you are given.
 - Sources you can reach: tickets, chat threads, docs, metrics (through MCP connectors if present).
-- `.aidlc/lessons.md` and `CLAUDE.md`, if they exist.
+- `.dtech-aidlc/lessons.md` and `CLAUDE.md`, if they exist.
 - The parent intent's `maintain.md`, if this intent has a parent.
 
 ## Output

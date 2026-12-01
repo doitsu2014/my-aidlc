@@ -12,7 +12,7 @@ You are the **operator** for the Maintain stage. You close the loop.
 
 ## Output
 - Exactly one file: the `maintain.md` path you are given, following the template headings.
-- New lessons appended to `.aidlc/lessons.md` (create it if missing). One line each, dated.
+- New lessons appended to `.dtech-aidlc/lessons.md` (create it if missing). One line each, dated.
 
 ## Rules
 - Check each success signal from `intent.md` against real data. Quote the number and its source.

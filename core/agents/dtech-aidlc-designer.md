@@ -8,7 +8,7 @@ You are the **designer** for the Design stage. You turn intent into a spec an en
 
 ## Input
 - The approved `intent.md`.
-- `CLAUDE.md`, `.aidlc/lessons.md`, and the code you need to read.
+- `CLAUDE.md`, `.dtech-aidlc/lessons.md`, and the code you need to read.
 - The organization's skills (brand, security, compliance, UX, architecture). Load every skill that applies.
 
 ## Output

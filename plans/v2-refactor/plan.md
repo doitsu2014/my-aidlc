@@ -27,7 +27,7 @@ Nguồn: *The AI-Native SDLC Playbook* (Anthropic). Mục tiêu: 6 stage, 6 agen
 `prerequisites`, `state_migration`, `onboarding` + `unicode_tables` (slug chỉ cần ASCII),
 `knowledge` store (thay bằng `CLAUDE.md` + `lessons.md` như PDF), `gate-recommendation.md`,
 toàn bộ `tests/golden/`, `core/methodology/` cũ, `docs/cheatsheet.md`, `plans/mcp-server-enhancement/`,
-các intent cũ trong `.aidlc/intents/` (vẫn còn trong git history).
+các intent cũ trong `.dtech-aidlc/intents/` (vẫn còn trong git history).
 
 Thay scope/depth bằng **một** hành động: `skip <stage> --reason`. Stage nào không cần thì người bỏ, có lý do, có log.
 
@@ -64,7 +64,7 @@ Thêm: `/dtech-aidlc-status`.
 ### Thư mục intent (tối đa 7 file, phẳng)
 
 ```
-.aidlc/
+.dtech-aidlc/
   config.json            # model cho agent
   lessons.md             # bài học từ maintain (đọc ở plan/design)
   telemetry/
@@ -109,7 +109,7 @@ Người chạy `! dtech-aidlc approve ...`. (Cần kiểm: lệnh `!` có bị 
 
 ## 6. Cấu hình model
 
-`.aidlc/config.json`:
+`.dtech-aidlc/config.json`:
 ```json
 { "agents": { "dtech-aidlc-builder": "opus", "dtech-aidlc-tester": "haiku" } }
 ```
@@ -185,7 +185,9 @@ Claude Tag, xuất OTLP, hook chặn sửa code khi `spec.md` chưa approve.
 
 ## 13. Đã quyết (2026-12-01)
 
-1. Bỏ knowledge store → `CLAUDE.md` + `.aidlc/lessons.md`.
+0. Thư mục state: `.dtech-aidlc/` (v1 dùng `.aidlc/`). Không migrate: v2 không đọc `.aidlc/` cũ, `install` chỉ in cảnh báo nếu thấy nó.
+
+1. Bỏ knowledge store → `CLAUDE.md` + `.dtech-aidlc/lessons.md`.
 2. Approve / reject / skip: chỉ người, chỉ qua CLI.
 3. Xoá intent cũ khỏi cây thư mục (còn trong git history, tag `v1.3.2`).
 4. Tên agent theo vai trò: `dtech-aidlc-planner`, `-designer`, `-builder`, `-tester`, `-releaser`, `-operator`.
