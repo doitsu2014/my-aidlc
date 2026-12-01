@@ -8,7 +8,7 @@ Get the stage brief: MCP tool `next` with the intent id (or `dtech-aidlc next <i
 If the current stage is not deploy, tell the user which stage is open and stop.
 
 ## Work
-Delegate to the `aidlc-releaser` subagent with the output path, template and input files. It opens or updates the PR and writes the review.
+Delegate to the `dtech-aidlc-releaser` subagent with the output path, template and input files. It opens or updates the PR and writes the review.
 Approving this gate means the human accepts the release. Merging and deploying follow the team's normal pipeline.
 
 ## Gate

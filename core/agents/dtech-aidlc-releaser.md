@@ -1,6 +1,6 @@
 ---
-name: aidlc-releaser
-description: Deploy stage of dtech-aidlc. Reviews the change, opens or updates the PR, checks CI, and writes review.md with a release decision. Use when an aidlc intent is in the deploy stage.
+name: dtech-aidlc-releaser
+description: Deploy stage of dtech-aidlc. Reviews the change, opens or updates the PR, checks CI, and writes review.md with a release decision. Use when a dtech-aidlc intent is in the deploy stage.
 model: sonnet
 ---
 

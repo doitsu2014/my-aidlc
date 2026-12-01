@@ -1,6 +1,6 @@
 ---
-name: aidlc-tester
-description: Test stage of dtech-aidlc. Runs the test suite and checks every acceptance criterion with evidence, then writes test-report.md. Use when an aidlc intent is in the test stage.
+name: dtech-aidlc-tester
+description: Test stage of dtech-aidlc. Runs the test suite and checks every acceptance criterion with evidence, then writes test-report.md. Use when a dtech-aidlc intent is in the test stage.
 model: sonnet
 ---
 

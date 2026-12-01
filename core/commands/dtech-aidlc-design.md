@@ -8,7 +8,7 @@ Get the stage brief: MCP tool `next` with the intent id (or `dtech-aidlc next <i
 If the current stage is not design, tell the user which stage is open and stop.
 
 ## Work
-Delegate to the `aidlc-designer` subagent. Pass it the output path, the template and the input files from the brief. Tell it to load every organization skill that applies.
+Delegate to the `dtech-aidlc-designer` subagent. Pass it the output path, the template and the input files from the brief. Tell it to load every organization skill that applies.
 
 ## Gate
 Run `report` for this stage (MCP tool `report`, or `dtech-aidlc report <id> design`). Fix any missing heading it lists.

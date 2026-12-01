@@ -1,6 +1,6 @@
 ---
-name: aidlc-operator
-description: Maintain stage of dtech-aidlc. Checks the shipped change in production against its success signals, diagnoses problems, records lessons, and drafts the next intent. Use when an aidlc intent is in the maintain stage.
+name: dtech-aidlc-operator
+description: Maintain stage of dtech-aidlc. Checks the shipped change in production against its success signals, diagnoses problems, records lessons, and drafts the next intent. Use when a dtech-aidlc intent is in the maintain stage.
 model: sonnet
 ---
 

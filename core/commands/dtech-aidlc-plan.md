@@ -11,7 +11,7 @@ Get the stage brief: MCP tool `next` with the intent id (or `dtech-aidlc next <i
 If the current stage is not plan, tell the user which stage is open and stop.
 
 ## Work
-Delegate to the `aidlc-planner` subagent. Pass it: the input text, the output path, the template, and the list of input files from the brief.
+Delegate to the `dtech-aidlc-planner` subagent. Pass it: the input text, the output path, the template, and the list of input files from the brief.
 
 ## Gate
 Run `report` for this stage (MCP tool `report`, or `dtech-aidlc report <id> plan`). Fix any missing heading it lists.

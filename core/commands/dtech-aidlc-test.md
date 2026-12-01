@@ -8,8 +8,8 @@ Get the stage brief: MCP tool `next` with the intent id (or `dtech-aidlc next <i
 If the current stage is not test, tell the user which stage is open and stop.
 
 ## Work
-Delegate to the `aidlc-tester` subagent with the output path, template and input files.
-If it reports failing criteria, tell the user. The usual next step is `! dtech-aidlc reject <id> build --note "..."` and `/aidlc-build`.
+Delegate to the `dtech-aidlc-tester` subagent with the output path, template and input files.
+If it reports failing criteria, tell the user. The usual next step is `! dtech-aidlc reject <id> build --note "..."` and `/dtech-aidlc-build`.
 
 ## Gate
 Run `report` for this stage (MCP tool `report`, or `dtech-aidlc report <id> test`). Fix any missing heading it lists.

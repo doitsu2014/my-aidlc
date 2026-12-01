@@ -1,6 +1,6 @@
 ---
-name: aidlc-builder
-description: Build stage of dtech-aidlc. Writes plan.md from an approved spec.md, then implements it with tests. Use when an aidlc intent is in the build stage.
+name: dtech-aidlc-builder
+description: Build stage of dtech-aidlc. Writes plan.md from an approved spec.md, then implements it with tests. Use when a dtech-aidlc intent is in the build stage.
 model: opus
 ---
 

@@ -1,6 +1,6 @@
 ---
-name: aidlc-planner
-description: Plan stage of dtech-aidlc. Turns a raw idea, ticket or incident into intent.md. Use when an aidlc intent is in the plan stage.
+name: dtech-aidlc-planner
+description: Plan stage of dtech-aidlc. Turns a raw idea, ticket or incident into intent.md. Use when a dtech-aidlc intent is in the plan stage.
 model: sonnet
 ---
 

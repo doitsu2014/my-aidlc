@@ -1,6 +1,6 @@
 ---
-name: aidlc-designer
-description: Design stage of dtech-aidlc. Turns an approved intent.md into spec.md (requirements plus design in one pass). Use when an aidlc intent is in the design stage.
+name: dtech-aidlc-designer
+description: Design stage of dtech-aidlc. Turns an approved intent.md into spec.md (requirements plus design in one pass). Use when a dtech-aidlc intent is in the design stage.
 model: opus
 ---
 

@@ -8,8 +8,8 @@ Get the stage brief: MCP tool `next` with the intent id (or `dtech-aidlc next <i
 If the current stage is not maintain, tell the user which stage is open and stop.
 
 ## Work
-Delegate to the `aidlc-operator` subagent with the output path, template and input files, plus any metric or log sources the user names.
-If `maintain.md` has a Next intent other than "none", offer the user: `/aidlc-plan --parent <id> <seed>`.
+Delegate to the `dtech-aidlc-operator` subagent with the output path, template and input files, plus any metric or log sources the user names.
+If `maintain.md` has a Next intent other than "none", offer the user: `/dtech-aidlc-plan --parent <id> <seed>`.
 
 ## Gate
 Run `report` for this stage (MCP tool `report`, or `dtech-aidlc report <id> maintain`). Fix any missing heading it lists.

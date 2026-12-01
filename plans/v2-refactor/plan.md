@@ -43,14 +43,14 @@ Mỗi stage: **1 command, 1 agent, 1 artifact, 1 gate người duyệt.** Artifa
 
 | Stage | Command | Agent (model mặc định) | Đầu vào | Artifact đầu ra | Tính năng harness dùng (theo PDF) |
 |---|---|---|---|---|---|
-| Plan | `/aidlc-plan <ý tưởng>` | `aidlc-planner` (sonnet) | ý tưởng, ticket, nguồn qua MCP | `intent.md` | MCP connector đọc nguồn |
-| Design | `/aidlc-design` | `aidlc-designer` (opus) | `intent.md`, `CLAUDE.md`, skills của tổ chức | `spec.md` | Skills làm ràng buộc |
-| Build | `/aidlc-build` | `aidlc-builder` (opus) | `spec.md` | `plan.md` + commit code | Plan mode, worktree |
-| Test | `/aidlc-test` | `aidlc-tester` (sonnet) | `plan.md`, diff | `test-report.md` | Lệnh test cục bộ (feedback loop) |
-| Deploy | `/aidlc-deploy` | `aidlc-releaser` (sonnet) | diff, `test-report.md` | `review.md` + PR | Review agentic, hook làm gate |
-| Maintain | `/aidlc-maintain` | `aidlc-operator` (sonnet) | metrics, sự cố, `review.md` | `maintain.md` (+ intent mới) | Headless `claude -p`, MCP |
+| Plan | `/dtech-aidlc-plan <ý tưởng>` | `dtech-aidlc-planner` (sonnet) | ý tưởng, ticket, nguồn qua MCP | `intent.md` | MCP connector đọc nguồn |
+| Design | `/dtech-aidlc-design` | `dtech-aidlc-designer` (opus) | `intent.md`, `CLAUDE.md`, skills của tổ chức | `spec.md` | Skills làm ràng buộc |
+| Build | `/dtech-aidlc-build` | `dtech-aidlc-builder` (opus) | `spec.md` | `plan.md` + commit code | Plan mode, worktree |
+| Test | `/dtech-aidlc-test` | `dtech-aidlc-tester` (sonnet) | `plan.md`, diff | `test-report.md` | Lệnh test cục bộ (feedback loop) |
+| Deploy | `/dtech-aidlc-deploy` | `dtech-aidlc-releaser` (sonnet) | diff, `test-report.md` | `review.md` + PR | Review agentic, hook làm gate |
+| Maintain | `/dtech-aidlc-maintain` | `dtech-aidlc-operator` (sonnet) | metrics, sự cố, `review.md` | `maintain.md` (+ intent mới) | Headless `claude -p`, MCP |
 
-Thêm: `/aidlc-status`.
+Thêm: `/dtech-aidlc-status`.
 
 ### Hợp đồng artifact (heading bắt buộc, CLI chỉ kiểm heading)
 
@@ -111,17 +111,17 @@ Người chạy `! dtech-aidlc approve ...`. (Cần kiểm: lệnh `!` có bị 
 
 `.aidlc/config.json`:
 ```json
-{ "agents": { "aidlc-builder": "opus", "aidlc-tester": "haiku" } }
+{ "agents": { "dtech-aidlc-builder": "opus", "dtech-aidlc-tester": "haiku" } }
 ```
-`install` (và `config model`) ghi lại frontmatter `model:` trong `.claude/agents/aidlc-*.md`.
+`install` (và `config model`) ghi lại frontmatter `model:` trong `.claude/agents/dtech-aidlc-*.md`.
 Vậy Claude Code dùng model đúng **một cách gốc**, không cần prompt nhắc.
 
 ## 7. Install cho harness
 
 Nguồn trong repo:
 ```
-core/agents/aidlc-*.md            # 6 prompt agent (frontmatter: name, description, model)
-core/commands/aidlc-*.md          # 7 slash command
+core/agents/dtech-aidlc-*.md            # 6 prompt agent (frontmatter: name, description, model)
+core/commands/dtech-aidlc-*.md          # 7 slash command
 core/templates/*.md               # 6 template artifact
 harness/claude/manifest.json      # nơi đặt file
 harness/deepseek/manifest.json
@@ -130,8 +130,8 @@ Rust nhúng bằng `include_str!`. Không còn `phase-graph.json`: 6 stage là b
 
 Claude Code sau khi install:
 ```
-.claude/agents/aidlc-{planner,designer,builder,tester,releaser,operator}.md
-.claude/commands/aidlc-{plan,design,build,test,deploy,maintain,status}.md
+.claude/agents/dtech-aidlc-{planner,designer,builder,tester,releaser,operator}.md
+.claude/commands/dtech-aidlc-{plan,design,build,test,deploy,maintain,status}.md
 .claude/settings.json   # permissions.deny ở mục 5
 .mcp.json               # server dtech-aidlc
 ```
@@ -188,4 +188,4 @@ Claude Tag, xuất OTLP, hook chặn sửa code khi `spec.md` chưa approve.
 1. Bỏ knowledge store → `CLAUDE.md` + `.aidlc/lessons.md`.
 2. Approve / reject / skip: chỉ người, chỉ qua CLI.
 3. Xoá intent cũ khỏi cây thư mục (còn trong git history, tag `v1.3.2`).
-4. Tên agent theo vai trò: `aidlc-planner`, `-designer`, `-builder`, `-tester`, `-releaser`, `-operator`.
+4. Tên agent theo vai trò: `dtech-aidlc-planner`, `-designer`, `-builder`, `-tester`, `-releaser`, `-operator`.
