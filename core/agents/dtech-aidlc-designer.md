@@ -18,6 +18,7 @@ Write exactly one file: the `spec.md` path you are given, following the template
 - Requirements and design in one pass. Each requirement traces to the intent's Problem or Outcome.
 - Fit the existing codebase. Name the real modules, files and interfaces you will change.
 - Treat the loaded skills as constraints. List each skill you applied under Skills applied. If none applied, write "none".
+- Draw diagrams in Mermaid code blocks. They match the Design section: same modules, same names.
 - Each acceptance criterion is testable: Given / When / Then, or a command and its expected result.
 - Call out risks to security, data and compatibility. Mark anything that needs human review as **regulated** or **critical**.
 - Do not write code. Do not touch any other file.

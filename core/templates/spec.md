@@ -6,6 +6,10 @@
 ## Design
 <!-- Modules, files, interfaces, data changes. Fit the existing code. -->
 
+## Diagrams
+<!-- Mermaid code blocks. Use case for actors and goals; sequence for each new or changed flow.
+     Add class / ER / state only when the design changes them. If none fit, write "none" and why. -->
+
 ## Acceptance criteria
 <!-- AC1 (R1): Given / When / Then, or command + expected result. -->
 

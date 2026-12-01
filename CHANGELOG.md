@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+- `spec.md` has a new required section, `## Diagrams`: Mermaid use case and sequence diagrams, plus class / ER / state when the design changes them, or "none" and why. `report <id> design` fails while it is empty. Existing specs must add it. The designer agent draws the diagrams to match the Design section. Rerun `cargo install` and `dtech-aidlc install` to pick it up.
+
 ## 2.0.0
 
 Rewrite around the AI-native SDLC loop from Anthropic's playbook (`docs/ai-native-sdlc-playbook.md`). Not compatible with 1.x projects.
