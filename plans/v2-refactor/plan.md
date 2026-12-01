@@ -26,7 +26,7 @@ Nguồn: *The AI-Native SDLC Playbook* (Anthropic). Mục tiêu: 6 stage, 6 agen
 `scope`, `depth`, gate mode AI, `orchestrate*`, `work_units`, `regression`, `ids`, `dependencies`,
 `prerequisites`, `state_migration`, `onboarding` + `unicode_tables` (slug chỉ cần ASCII),
 `knowledge` store (thay bằng `CLAUDE.md` + `lessons.md` như PDF), `gate-recommendation.md`,
-toàn bộ `tests/golden/`, `core/methodology/` cũ, `docs/cheatsheet.md`, `plans/mcp-server-enhancement/`,
+**toàn bộ `tests/`** (~30 file test + 124 file golden, viết lại từ đầu, xem mục 9b), `core/methodology/` cũ, `docs/cheatsheet.md`, `plans/mcp-server-enhancement/`,
 các intent cũ trong `.dtech-aidlc/intents/` (vẫn còn trong git history).
 
 Thay scope/depth bằng **một** hành động: `skip <stage> --reason`. Stage nào không cần thì người bỏ, có lý do, có log.
@@ -158,13 +158,31 @@ rust-cli/
   monitor/
 ```
 
+## 9b. Test (viết lại từ đầu)
+
+Xoá hết `tests/` cũ ở bước 2, trước khi viết code mới. Không port test cũ, không giữ golden.
+Test mới chỉ kiểm hành vi v2, mỗi file một mục đích:
+
+```
+tests/
+  intent_flow.rs   # state machine: start/next/report/approve/reject/skip, reject lùi stage, parent
+  artifact.rs      # report thiếu heading → lỗi nêu đúng heading
+  config.rs        # model cho agent: set, inherit, alias sai → lỗi
+  install.rs       # repo tạm: đủ 6 agent, 7 command, .mcp.json, deny rules, frontmatter model đúng
+  mcp.rs           # stdio: 4 tool chạy được, không có approve/reject/skip
+  telemetry.rs     # event đúng trace_id/stage/actor, có redact
+  e2e.rs           # đi hết 6 stage qua CLI và qua MCP, state.json giống nhau
+```
+
+Unit test nhỏ đặt ngay trong module (`#[cfg(test)]`). Không dùng snapshot/golden.
+
 ## 10. Thứ tự làm
 
 | Bước | Việc | Xong khi |
 |---|---|---|
 | 0 | Tag `v1.3.2`, mở nhánh `v2` | Có tag |
 | 1 | Viết `core/stages/*` (6 agent, 6 command, 6 template). **Bạn duyệt.** | Bạn approve nội dung |
-| 2 | Xoá module cũ, viết `stages/intent/artifact/config` + test state machine | `cargo test` xanh |
+| 2 | Xoá module cũ **và toàn bộ `tests/`**, viết `stages/intent/artifact/config` + `tests/intent_flow.rs`, `artifact.rs`, `config.rs` | `cargo test` xanh |
 | 3 | MCP 4 tool + telemetry từ core | Test stdio xanh |
 | 4 | `install` cho claude (+ deepseek) | Repo trống sau install: `/agents` thấy 6 agent đúng model |
 | 5 | Test e2e, viết lại README/docs, xoá file thừa, bump 2.0.0 | Mục 11 đạt |
@@ -175,7 +193,7 @@ rust-cli/
 - E2E: `start → … → maintain → start --parent` trên thư mục tạm, chạy qua CLI và qua MCP, `state.json` giống nhau.
 - AI gọi `dtech-aidlc approve` qua Bash tool → bị deny.
 - `report` thiếu heading → lỗi, chỉ rõ heading thiếu.
-- Rust < 6k dòng (từ 44.6k), test < 1.5k dòng, không còn golden.
+- Rust < 6k dòng (từ 44.6k), test < 1.5k dòng, không còn file test hay golden nào của v1.
 - Mỗi intent ≤ 7 file.
 
 ## 12. Ngoài phạm vi (làm sau, khi cần)
