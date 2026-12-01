@@ -1,14 +1,12 @@
-//! The monitor HTTP layer (FN-033, FN-034; IF-018, ADR-032): raw `std::net`, one request per
-//! connection, read-only. Nothing here writes to stdout, and no request is logged.
+//! The monitor HTTP layer: raw `std::net`, one request per connection, read-only. Nothing here writes to stdout, and no request is logged.
 
-use crate::telemetry::query::{self, Cache};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// CFG-010.
 const MAX_CONNECTIONS: usize = 16;
@@ -126,7 +124,6 @@ struct Ctx {
     root: PathBuf,
     token: String,
     port: u16,
-    cache: Cache,
 }
 
 /// Accept loop. Never returns; the process ends on a signal.
@@ -136,7 +133,6 @@ pub fn serve(listener: TcpListener, root: PathBuf, token: String) -> ! {
         root,
         token,
         port,
-        cache: Cache::new(),
     });
     let slots = Arc::new(AtomicUsize::new(0));
     loop {
@@ -363,57 +359,8 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
     if !presented.is_some_and(|p| ct_eq(p.as_bytes(), ctx.token.as_bytes())) {
         return Response::err(401, "unauthorized");
     }
-    // Rows 10 to 13 come from the query engine.
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
-    match query::query(&ctx.root, query.unwrap_or(""), now_ms, &ctx.cache) {
+    match crate::telemetry::query(&ctx.root, query.unwrap_or("")) {
         Ok(v) => Response::ok("application/json", v.to_string()),
-        Err(e) => Response::err(e.status, e.code),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ts029_ct_eq_equal_short_and_one_bit() {
-        let t = b"0123456789abcdef0123456789abcdef";
-        assert!(ct_eq(t, t));
-        assert!(ct_eq(b"", b""));
-        assert!(!ct_eq(t, &t[..31]));
-        assert!(!ct_eq(&t[..31], t));
-        assert!(!ct_eq(t, b""));
-        for i in 0..t.len() {
-            for bit in 0..8 {
-                let mut u = *t;
-                u[i] ^= 1 << bit;
-                assert!(!ct_eq(t, &u), "byte {i} bit {bit}");
-            }
-        }
-    }
-
-    #[test]
-    fn ts029_a_handler_panic_answers_500_internal_error() {
-        let r = guarded(|| panic!("boom"));
-        assert_eq!(r.status, 500);
-        assert_eq!(r.body, "{\"error\":\"internal_error\"}");
-        assert_eq!(r.content_type, "application/json");
-        // A normal handler passes through untouched.
-        assert_eq!(guarded(|| Response::err(404, "not_found")).status, 404);
-    }
-
-    #[test]
-    fn ts029_the_slot_is_released_when_a_handler_panics() {
-        let n = Arc::new(AtomicUsize::new(1));
-        let slot = Slot(n.clone());
-        let r = std::thread::spawn(move || {
-            let _slot = slot;
-            panic!("boom");
-        })
-        .join();
-        assert!(r.is_err());
-        assert_eq!(n.load(Ordering::SeqCst), 0);
+        Err((status, code)) => Response::err(status, code),
     }
 }

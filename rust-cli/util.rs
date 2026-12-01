@@ -1,0 +1,184 @@
+//! Small shared helpers: time, ids, who acted and from where, OS randomness.
+
+use std::io;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ` (UTC).
+pub fn iso(ms: i64) -> String {
+    let (secs, milli) = (ms.div_euclid(1000), ms.rem_euclid(1000));
+    let (days, sod) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{milli:03}Z",
+        sod / 3600,
+        sod % 3600 / 60,
+        sod % 60
+    )
+}
+
+pub fn now_iso() -> String {
+    iso(now_ms())
+}
+
+/// Howard Hinnant's days-to-civil algorithm.
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Latin letters with diacritics (Vietnamese first) folded to ASCII.
+fn fold(c: char) -> Option<char> {
+    const GROUPS: [(&str, char); 6] = [
+        ("àáạảãâầấậẩẫăằắặẳẵäå", 'a'),
+        ("èéẹẻẽêềếệểễë", 'e'),
+        ("ìíịỉĩïî", 'i'),
+        ("òóọỏõôồốộổỗơờớợởỡöø", 'o'),
+        ("ùúụủũưừứựửữüû", 'u'),
+        ("ỳýỵỷỹÿ", 'y'),
+    ];
+    let lc = c.to_lowercase().next()?;
+    if lc == 'đ' {
+        return Some('d');
+    }
+    GROUPS
+        .iter()
+        .find(|(set, _)| set.contains(lc))
+        .map(|(_, base)| *base)
+}
+
+/// Intent id from a title: lowercase ASCII words joined by `-`, at most 40 bytes.
+pub fn slug(title: &str) -> String {
+    let mut s = String::new();
+    for c in title.chars() {
+        let c = if c.is_ascii() { Some(c.to_ascii_lowercase()) } else { fold(c) };
+        match c {
+            Some(c) if c.is_ascii_alphanumeric() => s.push(c),
+            _ if !s.is_empty() && !s.ends_with('-') => s.push('-'),
+            _ => {}
+        }
+        if s.len() >= 40 {
+            break;
+        }
+    }
+    let s = s.trim_end_matches('-');
+    if s.is_empty() { "intent".into() } else { s.into() }
+}
+
+/// Ids that may become a directory name: `[a-z0-9-]`, 1..=64, no leading `-`.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('-')
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Who acts: `DTECH_AIDLC_ACTOR`, else the OS user.
+pub fn who() -> String {
+    ["DTECH_AIDLC_ACTOR", "USER", "USERNAME"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// Where a command ran: inside a Claude Code session (`CLAUDECODE` set) or a plain terminal.
+pub fn origin() -> &'static str {
+    match std::env::var_os("CLAUDECODE") {
+        Some(v) if !v.is_empty() => "claude-session",
+        _ => "terminal",
+    }
+}
+
+/// Path relative to `root`, with `/` separators, for messages and briefs.
+pub fn rel(root: &Path, p: &Path) -> String {
+    p.strip_prefix(root)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Write via a temp file and rename, so a crash never leaves half a file.
+pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Fills `buf` from the OS random source. No fallback generator (fail closed).
+#[cfg(unix)]
+pub fn os_random(buf: &mut [u8]) -> io::Result<()> {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom")?.read_exact(buf)
+}
+
+#[cfg(windows)]
+pub fn os_random(buf: &mut [u8]) -> io::Result<()> {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(alg: *mut std::ffi::c_void, buf: *mut u8, len: u32, flags: u32) -> i32;
+    }
+    const USE_SYSTEM_PREFERRED_RNG: u32 = 0x2;
+    let len = u32::try_from(buf.len()).map_err(|_| io::Error::other("buffer too large"))?;
+    // SAFETY: `buf` is valid for `len` writable bytes; a null algorithm handle is allowed
+    // with BCRYPT_USE_SYSTEM_PREFERRED_RNG.
+    let status =
+        unsafe { BCryptGenRandom(std::ptr::null_mut(), buf.as_mut_ptr(), len, USE_SYSTEM_PREFERRED_RNG) };
+    if status < 0 {
+        Err(io::Error::other("BCryptGenRandom failed"))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn os_random(_buf: &mut [u8]) -> io::Result<()> {
+    Err(io::Error::other("no OS random source"))
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iso_formats_known_instants() {
+        assert_eq!(iso(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso(951_782_400_123), "2000-02-29T00:00:00.123Z");
+    }
+
+    #[test]
+    fn slug_folds_vietnamese_and_caps_length() {
+        assert_eq!(slug("Thêm phân trang cho API khách hàng"), "them-phan-trang-cho-api-khach-hang");
+        assert_eq!(slug("Đổi tên  --  ổn định!"), "doi-ten-on-dinh");
+        assert_eq!(slug("!!!"), "intent");
+        assert!(slug(&"a".repeat(100)).len() <= 40);
+    }
+
+    #[test]
+    fn valid_id_rejects_paths() {
+        assert!(valid_id("add-port-2"));
+        for bad in ["", "../x", "a/b", "-a", "A", "a b", &"a".repeat(65)] {
+            assert!(!valid_id(bad), "{bad}");
+        }
+    }
+}

@@ -87,7 +87,7 @@ Reject một stage đã qua (ví dụ `reject <id> design` khi đang ở build):
 
 CLI (người và AI):
 ```
-dtech-aidlc install --harness claude|deepseek
+dtech-aidlc install [--harness claude]   # claude là mặc định và là harness duy nhất hiện tại
 dtech-aidlc start "<ý tưởng>" [--parent <id>]
 dtech-aidlc status [<id>]
 dtech-aidlc next [<id>]            # stage, agent, model, đầu vào, đường dẫn đầu ra, template
@@ -105,7 +105,13 @@ MCP tools: `start`, `status`, `next`, `report`. **Không** có `approve/reject/s
 
 Chặn AI tự duyệt: `install` thêm vào `.claude/settings.json`
 `permissions.deny: ["Bash(dtech-aidlc approve:*)", "Bash(dtech-aidlc reject:*)", "Bash(dtech-aidlc skip:*)"]`.
-Người chạy `! dtech-aidlc approve ...`. (Cần kiểm: lệnh `!` có bị luật deny chặn không.)
+Người chạy `! dtech-aidlc approve ...` hoặc chạy ở terminal riêng.
+
+Theo tài liệu Claude Code (permissions): luật deny chặn cả lệnh ghép (`cd x && …`), nhưng **không** chặn `sh -c '…'`
+hay đường dẫn đầy đủ. Tài liệu nói luật Bash "không phải ranh giới bảo mật". Vậy luật deny chỉ chặn nhầm lẫn, không chặn
+một agent cố ý lách. Lớp thứ hai: mỗi lần approve/reject/skip ghi `via` (`claude-session` nếu có biến `CLAUDECODE`,
+ngược lại `terminal`) vào `state.json` và telemetry, để người thấy được. Tài liệu không nói luật deny có chặn lệnh `!` không:
+kiểm bằng tay ở bước 4.
 
 ## 6. Cấu hình model
 
@@ -118,15 +124,20 @@ Vậy Claude Code dùng model đúng **một cách gốc**, không cần prompt 
 
 ## 7. Install cho harness
 
+**Phạm vi hiện tại: chỉ harness Claude Code.** Thiết kế vẫn cho nhiều harness: `install.rs` có một bảng `const HARNESSES`
+(tên + đường dẫn agent, command, settings, MCP). Thêm harness = thêm một dòng vào bảng, khi cần.
+Xoá `harness/` (cả `claude` lẫn `deepseek`) cùng file `manifest.json`: bảng `const` thay cho manifest.
+
 Nguồn trong repo:
 ```
-core/agents/dtech-aidlc-*.md            # 6 prompt agent (frontmatter: name, description, model)
-core/commands/dtech-aidlc-*.md          # 7 slash command
+core/agents/dtech-aidlc-*.md      # 6 prompt agent (frontmatter: name, description, model)
+core/commands/dtech-aidlc-*.md    # 7 slash command
 core/templates/*.md               # 6 template artifact
-harness/claude/manifest.json      # nơi đặt file
-harness/deepseek/manifest.json
 ```
 Rust nhúng bằng `include_str!`. Không còn `phase-graph.json`: 6 stage là bảng `const` trong `stages.rs`.
+
+Slash command dùng dạng `.claude/commands/<name>.md`. Tài liệu gọi đây là "dạng cũ" (khuyên dùng skills) nhưng vẫn hỗ trợ.
+Chuyển sang skills khi dạng cũ bị bỏ.
 
 Claude Code sau khi install:
 ```
@@ -135,7 +146,7 @@ Claude Code sau khi install:
 .claude/settings.json   # permissions.deny ở mục 5
 .mcp.json               # server dtech-aidlc
 ```
-DeepSeek: cùng nội dung, đường dẫn theo manifest. Tôi chưa rõ định dạng subagent của harness này. Cần kiểm trước bước 4.
+Harness khác (DeepSeek, …): ngoài phạm vi hiện tại.
 
 ## 8. Telemetry
 
@@ -181,12 +192,14 @@ Unit test nhỏ đặt ngay trong module (`#[cfg(test)]`). Không dùng snapshot
 | Bước | Việc | Xong khi |
 |---|---|---|
 | 0 | Tag `v1.3.2`, mở nhánh `v2` | Có tag |
-| 1 | Viết `core/stages/*` (6 agent, 6 command, 6 template). **Bạn duyệt.** | Bạn approve nội dung |
+| 1 | Viết `core/agents`, `core/commands`, `core/templates`. **Bạn duyệt.** | Bạn approve nội dung |
 | 2 | Xoá module cũ **và toàn bộ `tests/`**, viết `stages/intent/artifact/config` + `tests/intent_flow.rs`, `artifact.rs`, `config.rs` | `cargo test` xanh |
 | 3 | MCP 4 tool + telemetry từ core | Test stdio xanh |
-| 4 | `install` cho claude (+ deepseek) | Repo trống sau install: `/agents` thấy 6 agent đúng model |
+| 4 | `install` cho Claude Code | Repo trống sau install: `/agents` thấy 6 agent đúng model |
 | 5 | Test e2e, viết lại README/docs, xoá file thừa, bump 2.0.0 | Mục 11 đạt |
 | 6 | Dogfood: chạy một thay đổi thật của repo này qua đủ 6 stage | Có 1 intent hoàn chỉnh trong git |
+
+Trạng thái (2026-12-01): bước 0–5 xong trên nhánh `v2`. Còn mở: kiểm tay luật deny với lệnh `!` và `/agents` trong Claude Code (bước 4), dogfood (bước 6).
 
 ## 11. Tiêu chí đạt / không đạt
 
@@ -199,7 +212,7 @@ Unit test nhỏ đặt ngay trong module (`#[cfg(test)]`). Không dùng snapshot
 ## 12. Ngoài phạm vi (làm sau, khi cần)
 
 Eval trong CI bằng `claude -p`, `claude-code-action` cho PR, script phát hiện vượt ngưỡng metric tự sinh intent,
-Claude Tag, xuất OTLP, hook chặn sửa code khi `spec.md` chưa approve.
+Claude Tag, xuất OTLP, hook chặn sửa code khi `spec.md` chưa approve, harness khác ngoài Claude Code.
 
 ## 13. Đã quyết (2026-12-01)
 
@@ -207,3 +220,4 @@ Claude Tag, xuất OTLP, hook chặn sửa code khi `spec.md` chưa approve.
 2. Approve / reject / skip: chỉ người, chỉ qua CLI.
 3. Xoá intent cũ khỏi cây thư mục (còn trong git history, tag `v1.3.2`).
 4. Tên agent theo vai trò: `dtech-aidlc-planner`, `-designer`, `-builder`, `-tester`, `-releaser`, `-operator`.
+5. Thiết kế cho nhiều harness, nhưng hiện chỉ làm Claude Code.

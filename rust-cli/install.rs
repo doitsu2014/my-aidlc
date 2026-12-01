@@ -1,0 +1,143 @@
+//! Project the stage agents, slash commands, gate guard and MCP server into a harness.
+//! One row per harness; only Claude Code exists today. Add a row to support another.
+
+use crate::stages::{self, AGENTS, COMMANDS};
+use crate::{config, util};
+use serde_json::{json, Value};
+use std::path::Path;
+
+pub struct Harness {
+    pub name: &'static str,
+    pub agents_dir: &'static str,
+    pub commands_dir: &'static str,
+    pub settings: &'static str,
+    pub mcp: &'static str,
+}
+
+pub const HARNESSES: [Harness; 1] = [Harness {
+    name: "claude",
+    agents_dir: ".claude/agents",
+    commands_dir: ".claude/commands",
+    settings: ".claude/settings.json",
+    mcp: ".mcp.json",
+}];
+
+/// Bash rules that stop the agent from running the human gates. The rules stop mistakes, not
+/// a determined agent (`sh -c` is not matched); gate entries also record their origin.
+pub const DENY: [&str; 3] = [
+    "Bash(dtech-aidlc approve:*)",
+    "Bash(dtech-aidlc reject:*)",
+    "Bash(dtech-aidlc skip:*)",
+];
+
+pub fn harness(name: &str) -> Result<&'static Harness, String> {
+    HARNESSES.iter().find(|h| h.name == name).ok_or_else(|| {
+        let names: Vec<&str> = HARNESSES.iter().map(|h| h.name).collect();
+        format!("unknown harness {name}; harnesses: {}", names.join(", "))
+    })
+}
+
+/// The agent prompt with its frontmatter `model:` set to `model`.
+pub fn with_model(text: &str, model: &str) -> String {
+    let Some(fm) = stages::frontmatter(text) else {
+        return text.to_owned();
+    };
+    let new_fm: Vec<String> = fm
+        .lines()
+        .map(|l| if l.starts_with("model:") { format!("model: {model}") } else { l.to_owned() })
+        .collect();
+    text.replacen(fm, &new_fm.join("\n"), 1)
+}
+
+fn read_json(root: &Path, rel: &str) -> Result<Value, String> {
+    match std::fs::read_to_string(root.join(rel)) {
+        Ok(t) => match serde_json::from_str::<Value>(&t) {
+            Ok(v @ Value::Object(_)) => Ok(v),
+            _ => Err(format!("{rel} is not a JSON object; fix it, then rerun install")),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(format!("cannot read {rel}: {e}")),
+    }
+}
+
+fn write(root: &Path, rel: &str, text: &str, written: &mut Vec<String>) -> Result<(), String> {
+    let p = root.join(rel);
+    if std::fs::read_to_string(&p).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    util::write_atomic(&p, text).map_err(|e| format!("cannot write {rel}: {e}"))?;
+    written.push(rel.to_owned());
+    Ok(())
+}
+
+fn pretty(v: &Value) -> String {
+    serde_json::to_string_pretty(v).expect("json") + "\n"
+}
+
+/// Install or refresh everything. Re-running is safe: other settings and MCP servers are kept.
+pub fn install(root: &Path, name: &str) -> Result<Value, String> {
+    let h = harness(name)?;
+    config::load(root)?; // fail early on a broken config
+    let mut written = Vec::new();
+    for (agent, text) in AGENTS {
+        let (model, _) = config::model_for(root, agent)?;
+        write(root, &format!("{}/{agent}.md", h.agents_dir), &with_model(text, &model), &mut written)?;
+    }
+    for (cmd, text) in COMMANDS {
+        write(root, &format!("{}/{cmd}.md", h.commands_dir), text, &mut written)?;
+    }
+
+    let mut settings = read_json(root, h.settings)?;
+    if !settings["permissions"].is_object() {
+        settings["permissions"] = json!({});
+    }
+    let deny = &mut settings["permissions"]["deny"];
+    if !deny.is_array() {
+        *deny = json!([]);
+    }
+    let list = deny.as_array_mut().expect("array");
+    for rule in DENY {
+        if !list.iter().any(|r| r == rule) {
+            list.push(json!(rule));
+        }
+    }
+    write(root, h.settings, &pretty(&settings), &mut written)?;
+
+    let mut mcp = read_json(root, h.mcp)?;
+    if !mcp["mcpServers"].is_object() {
+        mcp["mcpServers"] = json!({});
+    }
+    mcp["mcpServers"]["dtech-aidlc"] = json!({"command": "dtech-aidlc-mcp", "args": ["--project", "."]});
+    write(root, h.mcp, &pretty(&mcp), &mut written)?;
+
+    std::fs::create_dir_all(crate::intent::intents_dir(root))
+        .map_err(|e| format!("cannot create .dtech-aidlc/intents: {e}"))?;
+    Ok(json!({
+        "harness": h.name, "written": written,
+        "action": "Restart Claude Code (approve the dtech-aidlc MCP server when asked), then run /dtech-aidlc-plan <idea>.",
+    }))
+}
+
+/// Rewrite the `model:` of an installed agent file in every harness that has it. Returns the
+/// files changed; nothing to do when the harness is not installed yet.
+pub fn sync_agent(root: &Path, agent: &str, model: &str) -> Result<Vec<String>, String> {
+    let mut written = Vec::new();
+    for h in &HARNESSES {
+        let rel = format!("{}/{agent}.md", h.agents_dir);
+        if let Ok(text) = std::fs::read_to_string(root.join(&rel)) {
+            write(root, &rel, &with_model(&text, model), &mut written)?;
+        }
+    }
+    Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_model_changes_only_the_frontmatter() {
+        let t = "---\nname: a\nmodel: opus\n---\nmodel: opus in body\n";
+        assert_eq!(with_model(t, "haiku"), "---\nname: a\nmodel: haiku\n---\nmodel: opus in body\n");
+    }
+}

@@ -1,0 +1,138 @@
+//! The six stages of the loop. Agent prompts, commands and templates live in `core/` and are
+//! embedded here; required headings and default models are read from those files, so `core/`
+//! is the single source of truth.
+
+pub struct Stage {
+    pub id: &'static str,
+    pub agent: &'static str,
+    pub artifact: &'static str,
+    /// What the agent reads. Plain names are files in the intent folder; `@CLAUDE.md` is at the
+    /// project root; `@lessons` is `.dtech-aidlc/lessons.md`; `@parent/<f>` is in the parent intent.
+    pub inputs: &'static [&'static str],
+    pub template: &'static str,
+}
+
+pub const STAGES: [Stage; 6] = [
+    Stage {
+        id: "plan",
+        agent: "dtech-aidlc-planner",
+        artifact: "intent.md",
+        inputs: &["@parent/maintain.md", "@lessons", "@CLAUDE.md"],
+        template: include_str!("../core/templates/intent.md"),
+    },
+    Stage {
+        id: "design",
+        agent: "dtech-aidlc-designer",
+        artifact: "spec.md",
+        inputs: &["intent.md", "@lessons", "@CLAUDE.md"],
+        template: include_str!("../core/templates/spec.md"),
+    },
+    Stage {
+        id: "build",
+        agent: "dtech-aidlc-builder",
+        artifact: "plan.md",
+        inputs: &["spec.md", "@CLAUDE.md"],
+        template: include_str!("../core/templates/plan.md"),
+    },
+    Stage {
+        id: "test",
+        agent: "dtech-aidlc-tester",
+        artifact: "test-report.md",
+        inputs: &["spec.md", "plan.md"],
+        template: include_str!("../core/templates/test-report.md"),
+    },
+    Stage {
+        id: "deploy",
+        agent: "dtech-aidlc-releaser",
+        artifact: "review.md",
+        inputs: &["spec.md", "plan.md", "test-report.md", "@CLAUDE.md"],
+        template: include_str!("../core/templates/review.md"),
+    },
+    Stage {
+        id: "maintain",
+        agent: "dtech-aidlc-operator",
+        artifact: "maintain.md",
+        inputs: &["intent.md", "review.md", "@lessons"],
+        template: include_str!("../core/templates/maintain.md"),
+    },
+];
+
+/// `(agent name, prompt file)`, installed as harness subagents.
+pub const AGENTS: [(&str, &str); 6] = [
+    ("dtech-aidlc-planner", include_str!("../core/agents/dtech-aidlc-planner.md")),
+    ("dtech-aidlc-designer", include_str!("../core/agents/dtech-aidlc-designer.md")),
+    ("dtech-aidlc-builder", include_str!("../core/agents/dtech-aidlc-builder.md")),
+    ("dtech-aidlc-tester", include_str!("../core/agents/dtech-aidlc-tester.md")),
+    ("dtech-aidlc-releaser", include_str!("../core/agents/dtech-aidlc-releaser.md")),
+    ("dtech-aidlc-operator", include_str!("../core/agents/dtech-aidlc-operator.md")),
+];
+
+/// `(command name, command file)`, installed as harness slash commands.
+pub const COMMANDS: [(&str, &str); 7] = [
+    ("dtech-aidlc-plan", include_str!("../core/commands/dtech-aidlc-plan.md")),
+    ("dtech-aidlc-design", include_str!("../core/commands/dtech-aidlc-design.md")),
+    ("dtech-aidlc-build", include_str!("../core/commands/dtech-aidlc-build.md")),
+    ("dtech-aidlc-test", include_str!("../core/commands/dtech-aidlc-test.md")),
+    ("dtech-aidlc-deploy", include_str!("../core/commands/dtech-aidlc-deploy.md")),
+    ("dtech-aidlc-maintain", include_str!("../core/commands/dtech-aidlc-maintain.md")),
+    ("dtech-aidlc-status", include_str!("../core/commands/dtech-aidlc-status.md")),
+];
+
+pub fn get(id: &str) -> Option<&'static Stage> {
+    STAGES.iter().find(|s| s.id == id)
+}
+
+pub fn index(id: &str) -> Option<usize> {
+    STAGES.iter().position(|s| s.id == id)
+}
+
+pub fn ids() -> String {
+    STAGES.map(|s| s.id).join(", ")
+}
+
+impl Stage {
+    pub fn command(&self) -> String {
+        format!("/dtech-aidlc-{}", self.id)
+    }
+
+    /// Required sections: the `## ` headings of the template.
+    pub fn headings(&self) -> Vec<&'static str> {
+        crate::artifact::headings(self.template)
+    }
+}
+
+/// The `model:` value in the agent prompt's frontmatter.
+pub fn default_model(agent: &str) -> Option<&'static str> {
+    let (_, text) = AGENTS.iter().find(|(name, _)| *name == agent)?;
+    frontmatter(text)?
+        .lines()
+        .find_map(|l| l.strip_prefix("model:"))
+        .map(str::trim)
+}
+
+/// The text between the leading `---` lines, if any.
+pub fn frontmatter(text: &str) -> Option<&str> {
+    let body = text.strip_prefix("---\n")?;
+    body.find("\n---").map(|end| &body[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_stage_has_an_agent_prompt_command_and_headings() {
+        for s in &STAGES {
+            assert!(default_model(s.agent).is_some(), "{} has no model", s.agent);
+            assert!(COMMANDS.iter().any(|(c, _)| format!("/{c}") == s.command()));
+            assert!(s.headings().len() >= 3, "{} template", s.id);
+        }
+    }
+
+    #[test]
+    fn agent_names_match_their_frontmatter() {
+        for (name, text) in AGENTS {
+            assert!(frontmatter(text).unwrap().contains(&format!("name: {name}\n")));
+        }
+    }
+}
