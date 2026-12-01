@@ -2,7 +2,7 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
-## Unreleased
+## 2.0.1
 
 - `spec.md` has a new required section, `## Diagrams`: Mermaid use case and sequence diagrams, plus class / ER / state when the design changes them, or "none" and why. `report <id> design` fails while it is empty. Existing specs must add it. The designer agent draws the diagrams to match the Design section. Rerun `cargo install` and `dtech-aidlc install` to pick it up.
 
