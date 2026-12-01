@@ -1,6 +1,6 @@
 # dtech-aidlc cheatsheet
 
-One page. For the why, read the [guidelines](guidelines.md).
+One page. For the why, read the [runbook](runbook.md).
 
 ## The loop
 
@@ -13,7 +13,7 @@ plan → design → build → test → deploy → maintain ─┐
 | Stage | Slash command | Subagent | Artifact | Required sections |
 |---|---|---|---|---|
 | Plan | `/dtech-aidlc-plan <idea>` | `dtech-aidlc-planner` | `intent.md` | Problem · Who · Outcome · Signals of success · Out of scope |
-| Design | `/dtech-aidlc-design` | `dtech-aidlc-designer` | `spec.md` | Requirements · Design · Acceptance criteria · Risks · Skills applied |
+| Design | `/dtech-aidlc-design` | `dtech-aidlc-designer` | `spec.md` | Requirements · Design · Diagrams · Acceptance criteria · Risks · Skills applied |
 | Build | `/dtech-aidlc-build` | `dtech-aidlc-builder` | `plan.md` | Steps · Files touched · Test approach |
 | Test | `/dtech-aidlc-test` | `dtech-aidlc-tester` | `test-report.md` | Commands run · Results · Acceptance criteria check · Gaps |
 | Deploy | `/dtech-aidlc-deploy` | `dtech-aidlc-releaser` | `review.md` | PR · Findings · CI status · Release decision |

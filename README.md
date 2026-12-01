@@ -9,18 +9,18 @@
 [![Claude Code](.github/badges/claude-code.svg)](#-install)
 [![Local-first](.github/badges/local-first.svg)](#-state)
 
-**[Quick start](#-quick-start)** · **[Guidelines](docs/guidelines.md)** · **[Cheatsheet](docs/cheatsheet.md)** · **[Playbook](docs/ai-native-sdlc-playbook.md)** · **[Changelog](CHANGELOG.md)**
+**[Quick start](#-quick-start)** · **[Runbook](docs/runbook.md)** · **[Cheatsheet](docs/cheatsheet.md)** · **[Changelog](CHANGELOG.md)**
 
 </div>
 
 ---
 
 **dtech-aidlc** runs every change through the six-stage loop from Anthropic's
-[AI-Native SDLC Playbook](docs/ai-native-sdlc-playbook.md). Claude does the work. You approve each gate.
+[AI-Native SDLC Playbook](https://assets.claude.com/5f640b0ae71b855ddd9989d43952da707f62866f.pdf). Claude does the work. You approve each gate.
 Each stage ends with one committed artifact, and the next stage starts by reading it.
 
 > [!TIP]
-> New here? Read the [guidelines](docs/guidelines.md) once, then keep the [cheatsheet](docs/cheatsheet.md) open.
+> New here? Read the [runbook](docs/runbook.md) once, then keep the [cheatsheet](docs/cheatsheet.md) open.
 
 ## 🔁 The loop
 
@@ -106,7 +106,7 @@ dtech-aidlc config model dtech-aidlc-tester haiku      # set
 dtech-aidlc config model dtech-aidlc-tester default    # reset
 ```
 
-The choice goes to `.dtech-aidlc/config.json` and to the `model:` line of the installed subagent. See [choosing models](docs/guidelines.md#choosing-models).
+The choice goes to `.dtech-aidlc/config.json` and to the `model:` line of the installed subagent. See [choosing models](docs/runbook.md#choosing-models).
 
 ## 🛡️ Who approves
 
@@ -145,9 +145,8 @@ dtech-aidlc monitor        # read-only dashboard on 127.0.0.1, token-guarded
 
 | Doc | For |
 |---|---|
-| [Guidelines](docs/guidelines.md) | How to run each stage and gate well, what to commit, how to start small |
+| [Runbook](docs/runbook.md) | How to run each stage and gate, setup beyond dtech-aidlc, what to measure, how to start small |
 | [Cheatsheet](docs/cheatsheet.md) | Every command, section, status and common error on one page |
-| [AI-Native SDLC Playbook](docs/ai-native-sdlc-playbook.md) | The source method, as markdown |
 | [Changelog](CHANGELOG.md) | What changed in each release |
 
 ## 🧑‍💻 Develop
