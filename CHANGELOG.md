@@ -2,6 +2,12 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.4.1
+
+- README, runbook and the 2.0.0 changelog entry no longer link to the external SDLC PDF. README has a new License section and footer.
+- New `LICENSE` file (MIT); `Cargo.toml` has `license = "MIT"`.
+- New logo `.github/logo-fancy.svg`, used in the README and the monitor sidebar.
+
 ## 2.4.0
 
 - The monitor header has a `Dark: on` / `Dark: off` button. The page follows the OS until you press it. The choice is not saved (the page keeps no storage), so a reload follows the OS again.
