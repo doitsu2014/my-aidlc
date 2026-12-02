@@ -2,6 +2,16 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.0.9
+
+Review fixes for 2.0.8. Rerun `cargo install`, then `dtech-aidlc install` in each project.
+
+- The collector hook command is now `dtech-aidlc telemetry collect-session --hook || true`. A Stop hook that exits 2 keeps the turn going, and 2.0.6 and older exit 2 on the unknown `--hook` option, so a stale binary on PATH blocked every turn. `dtech-aidlc install` upgrades the exact 2.0.8 command in place. The repo's own `.claude/settings.json` uses the new command.
+- `dtech-aidlc install` stops with an error, and does not change the file, when `hooks` is not an object or `hooks.Stop`/`hooks.SessionEnd` is not an array. 2.0.8 replaced such values and could drop the user's own hooks. Any existing command that contains `collect-session` and `--hook` (an absolute path, a hand-written entry) counts as the collector, so install adds no second one.
+- Install adds removed collector entries back on every run; `DTECH_AIDLC_TELEMETRY=off` is the lasting off switch. Docs now say so.
+- `collect-session` marks coverage incomplete (`unsupported_transcript`) when a row of an unknown type (not `assistant`, `user`, `system` or `progress`) carries `message.usage`, so such a row cannot pass as complete.
+- `dtech-aidlc monitor`: the Events, Errors and Error rate tiles and the Agents table count workflow operations only, not `session.usage` snapshots. A bad `ts` or a non-string `session_id` no longer breaks the Session token usage card.
+
 ## 2.0.8
 
 - `dtech-aidlc telemetry collect-session` now reads real Claude Code transcripts. Before, any row type other than `user`, `system`, `progress` or `assistant` (for example `attachment` or `api-request`) set `usage_status` to `partial` with `unsupported_transcript` and all four token counts to `null`. Every real session failed this way. Now only `assistant` rows count and all other rows are skipped. Checked on 20 real transcripts: input, output, cache read and cache creation totals match an independent count.

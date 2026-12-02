@@ -255,7 +255,7 @@ Every operation from the CLI or MCP writes one event: trace = intent, span = sta
 
 Checked against 20 real Claude Code transcripts. The fixtures below and in `tests/session_usage.rs` / `rust-cli/session_usage.rs` were constructed for this change, not captured or sanitized from real conversations. Synthetic passes validate only an assumed adapter contract; no real fixture is required for these tests, and no real-version support claim follows from them.
 
-Assumed JSONL shape: top-level `type: "assistant"`, owner `sessionId`, object `message` with stable `id` and object `usage`. Its four independently optional fields are `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`. Synthetic exclusions use boolean top-level `isSidechain: true` and `isSubagent: true`; these spellings are fixture conventions, not verified real-version aliases. Known `user`, `system`, and `progress` records are ignored. Foreign owners are excluded; absent ownership/ID or unsupported assistant shape invalidates exact coverage.
+Assumed JSONL shape: top-level `type: "assistant"`, owner `sessionId`, object `message` with stable `id` and object `usage`. Its four independently optional fields are `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`. Synthetic exclusions use boolean top-level `isSidechain: true` and `isSubagent: true`; these spellings are fixture conventions, not verified real-version aliases. Rows of any other `type` are skipped. A row of an unknown type (not `user`, `system` or `progress`) that carries a `message.usage` object invalidates exact coverage (`unsupported_transcript`). Foreign owners are excluded; absent ownership/ID or unsupported assistant shape invalidates exact coverage.
 
 Fresh input excludes cache reads and writes. Output is the source's reported output, including any reported thinking already; never add thinking again. Cached tokens mean reads/hits, not creation/writes. Aggregate cache creation is not added to its five-minute/one-hour breakdowns. Processed input = fresh input + reads + creation only when all three are known. Counts must be nonnegative JSON integers fitting `u64`, summed with overflow checks. Numeric zero means explicitly reported zero; `null` means unavailable, never a fabricated zero or a lower partial sum. Each category is independently nullable, unless missing coverage invalidates all totals.
 
@@ -326,16 +326,16 @@ The same endpoint accepts `trace=<existing-intent>&session=Synthetic_A` and appl
 
 ### Stop and SessionEnd hooks
 
-`dtech-aidlc install` merges the collector into the **project** `.claude/settings.json`: one `Stop` and one `SessionEnd` entry, each `dtech-aidlc telemetry collect-session --hook` with a five-second timeout. Existing hooks, permissions, status line and other settings stay. Rerunning install adds no duplicate. Restart Claude Code or review `/hooks` to load them.
+`dtech-aidlc install` merges the collector into the **project** `.claude/settings.json`: one `Stop` and one `SessionEnd` entry, each `dtech-aidlc telemetry collect-session --hook || true` with a five-second timeout. `|| true` keeps a stale 2.0.6 or older binary (which exits 2 on `--hook`) from blocking every turn. Install treats any existing Stop/SessionEnd command containing `collect-session` and `--hook` as the collector, and stops with an error instead of overwriting a `hooks` value that is not an object or a `Stop`/`SessionEnd` value that is not an array. Existing hooks, permissions, status line and other settings stay. Rerunning install adds no duplicate. Restart Claude Code or review `/hooks` to load them.
 
 ```json
 {
   "hooks": {
     "Stop": [
-      {"hooks": [{"type": "command", "command": "dtech-aidlc telemetry collect-session --hook", "timeout": 5}]}
+      {"hooks": [{"type": "command", "command": "dtech-aidlc telemetry collect-session --hook || true", "timeout": 5}]}
     ],
     "SessionEnd": [
-      {"hooks": [{"type": "command", "command": "dtech-aidlc telemetry collect-session --hook", "timeout": 5}]}
+      {"hooks": [{"type": "command", "command": "dtech-aidlc telemetry collect-session --hook || true", "timeout": 5}]}
     ]
   }
 }
@@ -343,7 +343,7 @@ The same endpoint accepts `trace=<existing-intent>&session=Synthetic_A` and appl
 
 Requirements: `dtech-aidlc` is on the hook's PATH; the hook's working directory is the project; the source is a regular non-symlink file at `$CLAUDE_CONFIG_DIR/projects/<single-directory>/<session_id>.jsonl` (or `$HOME/.claude/projects/...`). To turn collection off without editing settings, set `DTECH_AIDLC_TELEMETRY=off`.
 
-To remove, read current settings again, remove **only** the exact collector command objects from Stop/SessionEnd (and empty wrappers introduced solely for them), preserve all other entries, and validate JSON/schema/diff again. Restore a backup only if doing so cannot erase subsequent user edits. MCP and permissions need no change.
+To stop collection for good, set `DTECH_AIDLC_TELEMETRY=off`: `dtech-aidlc install` adds the hooks back on every run. To remove the entries anyway, read current settings again, remove **only** the exact collector command objects from Stop/SessionEnd (and empty wrappers introduced solely for them), preserve all other entries, and validate JSON/schema/diff again. Restore a backup only if doing so cannot erase subsequent user edits. MCP and permissions need no change.
 
 Hook mode is valueless `--hook`, incompatible with `--json`, exits 0 with no stdout or content-bearing stderr even for invalid input, unavailable sources or failed persistence, and emits no hook decision. Explicit mode reports sanitized validation errors nonzero; a valid safe envelope with missing/unreadable source returns an unavailable all-null observation. Arbitrary envelope fields, content, paths, titles, notes and credentials are never forwarded. Stdin is limited to 64 KiB, lines to 4 MiB; limits withhold exact totals. Full rescans can exceed the five-second timeout. A missing binary/PATH, hook timeout, disabled hooks, crashes or abrupt exit can leave observations stale/absent; SessionEnd is not a durability guarantee.
 

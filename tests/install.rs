@@ -62,6 +62,33 @@ fn rerun_keeps_user_settings_and_writes_nothing_new() {
 }
 
 #[test]
+fn hooks_are_never_overwritten_or_duplicated() {
+    let root = tmp();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    // A malformed Stop value is an error and the file stays as it was.
+    let bad = r#"{"hooks":{"Stop":{"hooks":[{"type":"command","command":"mine"}]}}}"#;
+    std::fs::write(root.join(".claude/settings.json"), bad).unwrap();
+    assert!(install::install(&root, "claude").unwrap_err().contains("hooks.Stop is not an array"));
+    assert_eq!(read(&root, ".claude/settings.json"), bad);
+    // An older or hand-written collector form counts as present.
+    let old = "/usr/local/bin/dtech-aidlc telemetry collect-session --hook";
+    let s = json!({"hooks":{"Stop":[{"hooks":[{"type":"command","command":old}]}]}});
+    std::fs::write(root.join(".claude/settings.json"), s.to_string()).unwrap();
+    install::install(&root, "claude").unwrap();
+    let s: Value = serde_json::from_str(&read(&root, ".claude/settings.json")).unwrap();
+    assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    assert_eq!(s["hooks"]["SessionEnd"][0]["hooks"][0]["command"], install::HOOK);
+    assert_eq!(s["hooks"]["Stop"][0]["hooks"][0]["command"], old, "a hand-written path is kept");
+    // The exact 2.0.8 command is upgraded in place, not duplicated.
+    let v208 = json!({"hooks":{"Stop":[{"hooks":[{"type":"command","command":"dtech-aidlc telemetry collect-session --hook","timeout":5}]}]}});
+    std::fs::write(root.join(".claude/settings.json"), v208.to_string()).unwrap();
+    install::install(&root, "claude").unwrap();
+    let s: Value = serde_json::from_str(&read(&root, ".claude/settings.json")).unwrap();
+    assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    assert_eq!(s["hooks"]["Stop"][0]["hooks"][0]["command"], install::HOOK);
+}
+
+#[test]
 fn unknown_harness_and_broken_json_are_errors() {
     let root = tmp();
     assert!(install::install(&root, "deepseek").unwrap_err().contains("harnesses: claude"));

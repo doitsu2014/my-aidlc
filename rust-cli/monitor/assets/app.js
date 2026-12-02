@@ -98,10 +98,12 @@
     const f = filters();
     const isErr = (e) => e.outcome === 'error';
 
-    const nErr = events.filter(isErr).length;
-    $('s-total').textContent = events.length;
+    // Tiles and the agents table count workflow operations; session snapshots have their own card.
+    const ops = events.filter((e) => e.event !== 'session.usage');
+    const nErr = ops.filter(isErr).length;
+    $('s-total').textContent = ops.length;
     $('s-errors').textContent = nErr;
-    $('s-rate').textContent = (events.length ? (nErr / events.length) * 100 : 0).toFixed(1) + '%';
+    $('s-rate').textContent = (ops.length ? (nErr / ops.length) * 100 : 0).toFixed(1) + '%';
 
     const byTrace = new Map();
     for (const e of events) {
@@ -117,7 +119,7 @@
     });
 
     const byAgent = new Map();
-    for (const e of events) {
+    for (const e of ops) {
       const key = (e.agent || '') + '\n' + (e.model || '');
       const a = byAgent.get(key) || { stage: e.agent ? e.stage : null, agent: e.agent || '(no agent)', model: e.model, n: 0, err: 0, ms: 0 };
       a.n++;
@@ -136,17 +138,20 @@
     for (const e of events) {
       if (e.event !== 'session.usage' || !e.session_id) continue;
       const old = bySession.get(e.session_id);
-      if (!old || Date.parse(e.ts) >= Date.parse(old.ts)) bySession.set(e.session_id, e);
+      // A bad ts never pins a stale row: !(a < b) lets the later file row win.
+      if (!old || !(Date.parse(e.ts) < Date.parse(old.ts))) bySession.set(e.session_id, e);
     }
     $('sessions').hidden = bySession.size === 0;
     // null is unknown, not zero.
     const tok = (v) => el('td', v == null ? 'unknown' : Number(v).toLocaleString('en-US'), v == null ? 'num label' : 'num');
     fill($('sessions').querySelector('table'), (tb) => {
-      const list = [...bySession.values()].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts));
+      const t = (x) => Date.parse(x.ts) || 0;
+      const list = [...bySession.values()].sort((a, b) => t(b) - t(a));
       for (const s of list) {
         const ok = s.usage_status === 'available';
-        const id = el('td', s.session_id.slice(0, 8));
-        id.title = s.session_id;
+        const sid = String(s.session_id);
+        const id = el('td', sid.slice(0, 8));
+        id.title = sid;
         row(tb, [id, fmt(s.ts), s.checkpoint, ok ? s.usage_status : el('td', s.usage_status + ' (' + s.usage_reason + ')', 'err'),
           num(s.usage_record_count), tok(s.input_tokens), tok(s.output_tokens),
           tok(s.cache_read_input_tokens), tok(s.cache_creation_input_tokens)], ok ? '' : 'has-error');

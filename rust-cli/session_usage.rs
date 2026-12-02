@@ -93,7 +93,13 @@ fn normalize(mut reader: impl BufRead, session: &str, checkpoint: &str) -> Value
             }
         };
         // Real transcripts carry many non-usage row types (attachment, api-request, ...).
+        // An unknown row type that carries usage is a shape we do not know: totals would be short.
         if row["type"] != "assistant" {
+            let known = matches!(row["type"].as_str(), Some("user" | "system" | "progress"));
+            if !known && row["message"]["usage"].is_object() {
+                reason = reason.min(3);
+                incomplete = true;
+            }
             continue;
         }
         // Synthetic marker conventions, not guessed real-version aliases.
@@ -297,6 +303,11 @@ mod tests {
         let v = scan(&rows);
         assert_eq!(v["usage_status"], "available");
         assert_eq!(totals(&v), vec![json!(100), json!(20), json!(300), json!(40)]);
+        // An unknown row type that carries usage must not pass as complete.
+        rows.push(json!({"type":"assistant_partial","message":{"id":"r2","usage":counts()}}));
+        let v = scan(&rows);
+        assert_eq!(v["usage_reason"], "unsupported_transcript");
+        assert!(totals(&v).iter().all(Value::is_null));
     }
 
     #[test]
