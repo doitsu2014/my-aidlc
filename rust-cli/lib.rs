@@ -8,6 +8,7 @@ pub mod intent;
 pub mod mcp;
 pub mod monitor;
 pub mod stages;
+pub mod store;
 pub mod session_usage;
 pub mod telemetry;
 pub mod util;

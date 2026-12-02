@@ -32,6 +32,7 @@ Gates for Claude after a question
 Telemetry
   dtech-aidlc monitor [--port <n>]             read-only dashboard on 127.0.0.1
   dtech-aidlc telemetry collect-session [--hook]  session envelope on stdin; --hook is silent
+  dtech-aidlc usage <id> [--json]              token usage, sessions, events and errors of one intent
 
 Add --json to any command for machine-readable output.";
 
@@ -200,14 +201,16 @@ fn collect_session(raw: Vec<String>) -> ExitCode {
         if bytes.len() > 65536 { return Err("session envelope exceeds limit".into()); }
         let input: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid session envelope JSON")?;
         let root = PathBuf::from(".");
-        let snapshot = session_usage::collect(&root, &input)?;
+        let (snapshot, rows) = session_usage::collect(&root, &input)?;
         if snapshot["disabled"] != true {
             let mut fields = snapshot.as_object().expect("snapshot object").clone();
             fields.insert("via".into(), serde_json::json!("cli"));
             fields.insert("origin".into(), serde_json::json!(util::origin()));
             fields.insert("ms".into(), serde_json::json!(started.elapsed().as_millis().min(u64::MAX as u128) as u64));
             fields.insert("outcome".into(), serde_json::json!(if snapshot["usage_status"] == "available" {"ok"} else {"error"}));
-            telemetry::record(&root, fields);
+            let session = snapshot["session_id"].as_str().unwrap_or_default();
+            // Any store error is ignored: the hook never fails.
+            let _ = dtech_aidlc::store::record_session(&root, &telemetry::stamp(fields), session, &rows);
         }
         Ok((snapshot,args.json))
     })();
@@ -221,6 +224,35 @@ fn collect_session(raw: Vec<String>) -> ExitCode {
             }
         }
         Err(e) => { eprintln!("dtech-aidlc: {e}"); return ExitCode::FAILURE; }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `usage <id>`: unlike generic rendering, unknown (`null`) counts print as `unknown`.
+fn usage_report(a: &Args) -> ExitCode {
+    let result = a.only(&[]).and_then(|_| match a.pos.as_slice() {
+        [_, id] => telemetry::usage_report(&PathBuf::from("."), id),
+        _ => Err("usage needs one intent id".into()),
+    });
+    match result {
+        Ok(v) if a.json => println!("{}", serde_json::to_string_pretty(&v).expect("json")),
+        Ok(v) => {
+            let show = |x: &Value| x.as_str().map(str::to_owned).unwrap_or_else(|| if x.is_null() { "unknown".into() } else { x.to_string() });
+            for (k, x) in v.as_object().expect("report object") {
+                if k != "sessions" {
+                    println!("{k}: {}", show(x));
+                }
+            }
+            for s in v["sessions"].as_array().into_iter().flatten() {
+                let toks: Vec<String> = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+                    .iter().map(|k| format!("{k}={}", show(&s[*k]))).collect();
+                println!("session {}: turns={} {}", show(&s["session"]), show(&s["turns"]), toks.join(" "));
+            }
+        }
+        Err(e) => {
+            eprintln!("dtech-aidlc: {e}");
+            return ExitCode::FAILURE;
+        }
     }
     ExitCode::SUCCESS
 }
@@ -252,6 +284,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.pos.first().map(String::as_str) == Some("usage") {
+        return usage_report(&args);
+    }
     match run(&args) {
         Ok(v) if args.json => {
             println!("{}", serde_json::to_string_pretty(&v).expect("json"));

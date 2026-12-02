@@ -261,7 +261,7 @@ Every operation from the CLI or MCP writes one event: trace = intent, span = sta
 
 Checked against 20 real Claude Code transcripts. The fixtures below and in `tests/session_usage.rs` / `rust-cli/session_usage.rs` were constructed for this change, not captured or sanitized from real conversations. Synthetic passes validate only an assumed adapter contract; no real fixture is required for these tests, and no real-version support claim follows from them.
 
-Assumed JSONL shape: top-level `type: "assistant"`, owner `sessionId`, object `message` with stable `id` and object `usage`. Its four independently optional fields are `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`. Synthetic exclusions use boolean top-level `isSidechain: true` and `isSubagent: true`; these spellings are fixture conventions, not verified real-version aliases. Rows of any other `type` are skipped. A row of an unknown type (not `user`, `system` or `progress`) that carries a `message.usage` object invalidates exact coverage (`unsupported_transcript`). Foreign owners are excluded; absent ownership/ID or unsupported assistant shape invalidates exact coverage.
+Assumed transcript row shape: top-level `type: "assistant"`, owner `sessionId`, object `message` with stable `id` and object `usage`. Its four independently optional fields are `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`. Synthetic exclusions use boolean top-level `isSidechain: true` and `isSubagent: true`; these spellings are fixture conventions, not verified real-version aliases. Rows of any other `type` are skipped. A row of an unknown type (not `user`, `system` or `progress`) that carries a `message.usage` object invalidates exact coverage (`unsupported_transcript`). Foreign owners are excluded; absent ownership/ID or unsupported assistant shape invalidates exact coverage.
 
 Fresh input excludes cache reads and writes. Output is the source's reported output, including any reported thinking already; never add thinking again. Cached tokens mean reads/hits, not creation/writes. Aggregate cache creation is not added to its five-minute/one-hour breakdowns. Processed input = fresh input + reads + creation only when all three are known. Counts must be nonnegative JSON integers fitting `u64`, summed with overflow checks. Numeric zero means explicitly reported zero; `null` means unavailable, never a fabricated zero or a lower partial sum. Each category is independently nullable, unless missing coverage invalidates all totals.
 
@@ -271,7 +271,7 @@ Response identity is `(sessionId, message.id)`: last usage object replaces earli
 
 Resume with the same session ID recomputes retained responses plus new IDs. New/forked IDs are independent, and foreign/fork-ancestor records are excluded. Stop marks a completed turn, not the end of the session; SessionEnd is a graceful-end checkpoint, not guaranteed capture of every background request or abrupt crash. Source deletion, rewriting, retention or truncation can lower a later snapshot; there is no durable ledger, automatic backfill or reconstruction of lost history.
 
-Snapshots are **replacements, not deltas**. Select the newest `ts` for the session; for ties use the last event in returned file order. Never sum snapshots, and never conceal a newer unavailable observation with an older available one. Queries retain oldest-first order within the selected newest window: newest 31 daily files, default 1,000 events, maximum 5,000. Session/trace filters are ANDed before the event limit, legacy events without session IDs are skipped by session queries, and absent events mean unknown, not zero. The monitor's Session token usage card applies this rule: one row per session, newest snapshot; raw JSONL and the authenticated API expose every field.
+Snapshots are **replacements, not deltas**. Select the newest `ts` for the session; for ties use the last event in returned order. Never sum snapshots, and never conceal a newer unavailable observation with an older available one. Queries retain oldest-first order within the selected newest window: default 1,000 events, maximum 5,000. Session/trace filters are ANDed before the event limit, legacy events without session IDs are skipped by session queries, and absent events mean unknown, not zero. The monitor's Session token usage card applies this rule: one row per session, newest snapshot; the SQLite store and the authenticated API expose every field.
 
 ### Synthetic manual collection
 
@@ -309,8 +309,9 @@ python3 -I - <<'PY'
 import json, os
 from pathlib import Path
 base = Path(os.environ['SYNTHETIC'])
-files = sorted((base / 'project/.dtech-aidlc/telemetry').glob('events-*.jsonl'))
-event = json.loads(files[-1].read_text().splitlines()[-1])
+import sqlite3
+db = sqlite3.connect(base / 'project/.dtech-aidlc/telemetry/telemetry.db')
+event = json.loads(db.execute('SELECT json FROM events ORDER BY id DESC LIMIT 1').fetchone()[0])
 keys = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
 assert [event[k] for k in keys] == [150, 30, 500, 40]
 assert event['usage_record_count'] == 2 and event['usage_status'] == 'available'
@@ -319,7 +320,7 @@ print(json.dumps(event, indent=2))
 PY
 ```
 
-The explicit JSON and persisted version-1 JSONL both contain `(150, 30, 500, 40)`, two responses, `complete`, `main_transcript`; processed input is 690, not fresh input 690 or cache reads 540. Repeating collection produces another replacement with identical totals. Change the synthetic envelope event to `SessionEnd` to obtain `checkpoint: "session_end"`.
+The explicit JSON and persisted version-1 SQLite event both contain `(150, 30, 500, 40)`, two responses, `complete`, `main_transcript`; processed input is 690, not fresh input 690 or cache reads 540. Repeating collection produces another replacement with identical totals. Change the synthetic envelope event to `SessionEnd` to obtain `checkpoint: "session_end"`.
 
 For API inspection, run `dtech-aidlc monitor --port 8765` **in the disposable project** in another terminal. Copy its displayed bearer token into `TOKEN` locally (do not put it in a URL), then query:
 
@@ -372,3 +373,12 @@ You do not need all six stages on day one.
 - [Hooks guide](https://code.claude.com/docs/en/hooks-guide) · [Hooks reference](https://code.claude.com/docs/en/hooks)
 - [Skills](https://code.claude.com/docs/en/skills) · [Plugin marketplaces](https://code.claude.com/docs/en/plugin-marketplaces)
 - [Monitoring (OpenTelemetry)](https://code.claude.com/docs/en/monitoring-usage)
+
+## Usage per intent
+
+`dtech-aidlc telemetry collect-session` (the Stop and SessionEnd hook) also splits the session's usage per turn and stores one row per turn in `usage_turns` in `.dtech-aidlc/telemetry/telemetry.db`. The owner of a turn is the intent id named in its `/dtech-aidlc-* <id>` slash command or in a dtech-aidlc tool call (MCP tools and `dtech-aidlc` CLI calls). A turn that names no id goes to the last intent the session named, or to `(unattributed)`. A turn that names two or more intents goes to `(shared)`. Files in `<session>/subagents/agent-*.jsonl` are counted too (since 2.2.0), owned by the id in the subagent's first prompt. A newer snapshot replaces the older rows of the same session. Unknown counts stay `NULL`, shown as `unknown`.
+
+- CLI: `dtech-aidlc usage <id> [--json]`.
+- API: `GET /api/usage` (all owners) or `GET /api/usage?trace=<id>`, same bearer token as `/api/events`.
+- Monitor: the Intents table has Input, Output, Cache read and Cache write columns. A `*` means some turns are unknown and the number adds the known turns only.
+- Old `events-*.jsonl` files are imported once on the first open and left in place. Use `/api/events` or the `sqlite3` tool to read events.

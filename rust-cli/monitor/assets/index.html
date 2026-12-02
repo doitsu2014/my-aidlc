@@ -27,7 +27,7 @@
   <div class="flex flex-wrap gap-6">
     <section class="card flex-auto min-w-0">
       <h2 class="card-title">Intents</h2>
-      <div class="overflow-x-auto"><table id="intents" class="w-full border-collapse"><thead><tr><th>Intent</th><th>Progress</th><th>Last event</th><th class="text-right tabular-nums">Events</th><th class="text-right tabular-nums">Errors</th></tr></thead><tbody></tbody></table></div>
+      <div class="overflow-x-auto"><table id="intents" class="w-full border-collapse"><thead><tr><th>Intent</th><th>Progress</th><th>Last event</th><th class="text-right tabular-nums">Events</th><th class="text-right tabular-nums">Errors</th><th class="text-right tabular-nums">Input</th><th class="text-right tabular-nums">Output</th><th class="text-right tabular-nums">Cache read</th><th class="text-right tabular-nums">Cache write</th></tr></thead><tbody></tbody></table></div>
     </section>
     <section class="card flex-auto min-w-0">
       <h2 class="card-title">Agents and models</h2>
@@ -35,7 +35,7 @@
     </section>
   </div>
   <section id="sessions" class="card" hidden>
-    <h2 class="card-title">Session token usage (latest snapshot per session)</h2>
+    <h2 class="card-title">Session token usage (main transcript, latest snapshot per session)</h2>
     <div class="overflow-x-auto"><table class="w-full border-collapse"><thead><tr><th>Session</th><th>Updated</th><th>Checkpoint</th><th>Status</th><th class="text-right tabular-nums">Responses</th><th class="text-right tabular-nums">Input</th><th class="text-right tabular-nums">Output</th><th class="text-right tabular-nums">Cache read</th><th class="text-right tabular-nums">Cache write</th></tr></thead><tbody></tbody></table></div>
   </section>
   <section id="filters" class="card flex flex-wrap gap-x-4 gap-y-3 items-end">

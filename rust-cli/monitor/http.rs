@@ -336,7 +336,7 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
     {
         return Response::err(403, "origin_rejected");
     }
-    // Row 8: exact raw target, no percent-decoding, query only on /api/events.
+    // Row 8: exact raw target, no percent-decoding, query only on /api/events and /api/usage.
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (target, None),
@@ -347,7 +347,7 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
             return Response::ok("text/javascript; charset=utf-8", APP_JS.to_owned())
         }
         ("/app.css", None) => return Response::ok("text/css; charset=utf-8", APP_CSS.to_owned()),
-        ("/api/events", _) => {}
+        ("/api/events" | "/api/usage", _) => {}
         _ => return Response::err(404, "not_found"),
     }
     // Row 9: exactly one `Authorization: Bearer <token>`.
@@ -359,7 +359,13 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
     if !presented.is_some_and(|p| ct_eq(p.as_bytes(), ctx.token.as_bytes())) {
         return Response::err(401, "unauthorized");
     }
-    match crate::telemetry::query(&ctx.root, query.unwrap_or("")) {
+    let q = query.unwrap_or("");
+    let result = if path == "/api/usage" {
+        crate::telemetry::usage(&ctx.root, q)
+    } else {
+        crate::telemetry::query(&ctx.root, q)
+    };
+    match result {
         Ok(v) => Response::ok("application/json", v.to_string()),
         Err((status, code)) => Response::err(status, code),
     }
@@ -393,7 +399,16 @@ mod tests {
             ("GET","/other?session=A","127.0.0.1:12345",auth,404),
             ("GET","/api/events?session=../x","127.0.0.1:12345",auth,400),
             ("GET","/api/events?session=A&unknown=1","127.0.0.1:12345",auth,400),
+            ("GET","/api/usage?x=1","127.0.0.1:12345",auth,400),
+            ("GET","/api/usage?trace=../x","127.0.0.1:12345",auth,400),
+            ("GET","/api/usage","127.0.0.1:12345","",401),
+            ("GET","/api/usage","localhost:12345",auth,421),
+            ("GET","/api/usage","127.0.0.1:12345","Origin: https://invalid.example\r\n",403),
+            ("POST","/api/usage","127.0.0.1:12345",auth,405),
         ] {assert_eq!(request(method,target,host,headers).status,status,"{method} {target}");}
+        let ok=request("GET","/api/usage","127.0.0.1:12345",auth);
+        assert_eq!(ok.status,200);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&ok.body).unwrap(),serde_json::json!({"usage":[]}));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -436,6 +451,18 @@ mod tests {
                 let tag = &text[i..i + text[i..].find('>').unwrap_or(text.len() - i)];
                 assert!(tag.contains("src="), "{name} has an inline <script>");
             }
+        }
+    }
+
+    /// The Intents table has the four usage columns and the page loads `/api/usage`.
+    #[test]
+    fn intents_table_shows_usage() {
+        assert!(APP_JS.contains("/api/usage"));
+        let start = INDEX.find("id=\"intents\"").unwrap();
+        let table = &INDEX[start..start + INDEX[start..].find("</tr>").unwrap()];
+        assert_eq!(table.matches("<th>").count() + table.matches("<th ").count(), 9, "{table}");
+        for h in ["Input", "Output", "Cache read", "Cache write"] {
+            assert!(table.contains(&format!(">{h}</th>")), "{h}");
         }
     }
 

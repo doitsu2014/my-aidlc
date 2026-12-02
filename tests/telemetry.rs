@@ -28,9 +28,7 @@ fn operations_emit_trace_and_span_with_agent_and_model() {
     assert_eq!(reported["via"], "mcp");
     assert_eq!(ev[3]["outcome"], "error");
     // ids only: titles and notes never reach telemetry
-    let raw = std::fs::read_dir(telemetry::dir(&root)).unwrap().flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".jsonl"))
-        .map(|e| std::fs::read_to_string(e.path()).unwrap()).collect::<String>();
+    let raw = String::from_utf8_lossy(&std::fs::read(telemetry::dir(&root).join("telemetry.db")).unwrap()).into_owned();
     assert!(!raw.contains("ACME") && !raw.contains("private note"));
     assert_eq!(read(&root, ".dtech-aidlc/telemetry/.gitignore"), "*\n");
 }
@@ -40,13 +38,10 @@ fn operations_emit_trace_and_span_with_agent_and_model() {
 fn writer_rejects_symlink_destinations_including_dangling_links() {
     use std::os::unix::fs::symlink;
     for target_exists in [false,true] {
-        for destination in [".dtech-aidlc", ".dtech-aidlc/telemetry", ".dtech-aidlc/telemetry/.gitignore", "daily"] {
+        for destination in [".dtech-aidlc", ".dtech-aidlc/telemetry", ".dtech-aidlc/telemetry/.gitignore", ".dtech-aidlc/telemetry/telemetry.db"] {
             let root=tmp(); let outside=tmp(); let sentinel=outside.join("sentinel");
             if target_exists { std::fs::write(&sentinel,"unchanged").unwrap(); }
-            let dest=if destination=="daily" {
-                let date=dtech_aidlc::util::iso(dtech_aidlc::util::now_ms());
-                root.join(format!(".dtech-aidlc/telemetry/events-{}.jsonl",&date[..10]))
-            } else { root.join(destination) };
+            let dest=root.join(destination);
             std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
             symlink(&sentinel,&dest).unwrap();
             telemetry::record(&root,serde_json::json!({"event":"synthetic"}).as_object().unwrap().clone());
@@ -65,7 +60,10 @@ fn session_filters_preserve_snapshots_legacy_order_and_limits() {
         json!({"v":1,"session_id":"B","trace_id":"existing"}),
         json!({"v":1,"session_id":"A_Z-9","ts":"same","input_tokens":null,"usage_status":"unavailable"})];
     std::fs::write(dir.join("events-2026-01-01.jsonl"),rows.iter().map(|v| format!("{v}\n")).collect::<String>()).unwrap();
-    assert_eq!(events(&root),rows);
+    let many=(0..5100).map(|i| format!("{}\n",json!({"session_id":"A","i":i}))).collect::<String>();
+    std::fs::write(dir.join("events-2026-01-02.jsonl"),many).unwrap();
+    // the import runs once, on the first read, so both files are written first
+    assert_eq!(telemetry::query(&root,"trace=existing").unwrap()["events"],json!([rows[0],rows[1],rows[2]]));
     let v=telemetry::query(&root,"session=A_Z-9").unwrap(); assert_eq!(v["events"],json!([rows[1],rows[3]]));
     assert_eq!(telemetry::query(&root,"trace=existing&session=A_Z-9&limit=1").unwrap()["events"],json!([rows[1]]));
     assert_eq!(telemetry::query(&root,"session=A_Z-9&limit=1").unwrap()["events"],json!([rows[3]]));
@@ -73,20 +71,95 @@ fn session_filters_preserve_snapshots_legacy_order_and_limits() {
     for q in ["session=".to_owned(),"session=../x".to_owned(),"session=a.b".to_owned(),"session=é".to_owned(),format!("session={}","x".repeat(129)),"session=A&unknown=x".to_owned(),"trace=A_Z-9".to_owned()] {
         assert_eq!(telemetry::query(&root,&q).unwrap_err(),(400,"bad_query"),"{q}");
     }
-    let many=(0..5100).map(|i| format!("{}\n",json!({"session_id":"A","i":i}))).collect::<String>();
-    std::fs::write(dir.join("events-2026-01-02.jsonl"),many).unwrap();
     let default=telemetry::query(&root,"session=A").unwrap(); assert_eq!(default["events"].as_array().unwrap().len(),1000); assert_eq!(default["events"][0]["i"],4100);
     let max=telemetry::query(&root,"session=A&limit=5000").unwrap(); assert_eq!(max["events"].as_array().unwrap().len(),5000); assert_eq!(max["events"][0]["i"],100);
 }
 
 #[test]
-fn session_query_keeps_newest_31_files_in_file_order() {
-    let root=tmp(); let dir=telemetry::dir(&root); std::fs::create_dir_all(&dir).unwrap();
-    for i in 0..33 {
-        std::fs::write(dir.join(format!("events-{i:03}.jsonl")),format!("{}\n",serde_json::json!({"session_id":"A","i":i,"ts":"tie"}))).unwrap();
+fn query_reads_sqlite_and_keeps_contract() {
+    let root=tmp();
+    for i in 0..6 {
+        let mut f=serde_json::Map::new();
+        f.insert("event".into(),serde_json::json!("e"));
+        f.insert("i".into(),serde_json::json!(i));
+        f.insert("trace_id".into(),serde_json::json!(if i%2==0 {"even"} else {"odd"}));
+        f.insert("session_id".into(),serde_json::json!(if i<3 {"S1"} else {"S2"}));
+        telemetry::record(&root,f);
     }
-    let v=telemetry::query(&root,"session=A").unwrap(); assert_eq!(v["events"].as_array().unwrap().len(),31);
-    assert_eq!(v["events"][0]["i"],2); assert_eq!(v["events"][30]["i"],32);
+    let all=telemetry::query(&root,"limit=5000").unwrap();
+    let idx:Vec<i64>=all["events"].as_array().unwrap().iter().map(|e| e["i"].as_i64().unwrap()).collect();
+    assert_eq!(idx,[0,1,2,3,4,5]);
+    assert_eq!(all["events"][0]["v"],1);
+    assert!(all["events"][0]["ts"].is_string());
+    // filters AND before the limit; newest rows, oldest first
+    let v=telemetry::query(&root,"trace=even&session=S1").unwrap(); assert_eq!(v["events"].as_array().unwrap().len(),2);
+    let v=telemetry::query(&root,"trace=even&limit=2").unwrap(); assert_eq!(v["events"][0]["i"],2); assert_eq!(v["events"][1]["i"],4);
+    let v=telemetry::query(&root,"session=S2&limit=1").unwrap(); assert_eq!(v["events"][0]["i"],5);
+    assert_eq!(telemetry::query(&root,"").unwrap()["events"].as_array().unwrap().len(),6);
+    for bad in ["x=1","limit=0","limit=99999","trace=../x","trace"] {
+        assert_eq!(telemetry::query(&root,bad).unwrap_err(),(400,"bad_query"),"{bad}");
+    }
+    // reads need no jsonl file
+    assert!(!std::fs::read_dir(telemetry::dir(&root)).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".jsonl")));
+}
+
+#[test]
+fn writes_go_to_sqlite_not_jsonl() {
+    let root=tmp();
+    intent::start(&root,"cli","x",None).unwrap();
+    let names:Vec<String>=db(&root).prepare("SELECT event FROM events ORDER BY id").unwrap().query_map([],|r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(names,["intent.started"]);
+    let files:Vec<String>=std::fs::read_dir(telemetry::dir(&root)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(!files.iter().any(|f| f.ends_with(".jsonl")),"{files:?}");
+}
+
+#[test]
+fn a_fresh_folder_reads_empty_and_creates_nothing() {
+    let root=tmp();
+    assert_eq!(telemetry::query(&root,"").unwrap()["events"],serde_json::json!([]));
+    assert!(!telemetry::dir(&root).exists());
+}
+
+#[test]
+fn telemetry_off_creates_no_folder() {
+    // runs the CLI so the env var does not leak into other tests
+    let root=tmp();
+    let out=std::process::Command::new(env!("CARGO_BIN_EXE_dtech-aidlc")).args(["start","x"]).current_dir(&root)
+        .env("DTECH_AIDLC_TELEMETRY","off").output().unwrap();
+    assert!(out.status.success());
+    assert!(!telemetry::dir(&root).exists());
+}
+
+#[test]
+fn concurrent_writers_do_not_lose_events() {
+    let root=tmp();
+    drop(dtech_aidlc::store::open(&root).unwrap());
+    let hs:Vec<_>=(0..2).map(|g| { let root=root.clone(); std::thread::spawn(move || {
+        for i in 0..50 {
+            let mut f=serde_json::Map::new();
+            f.insert("event".into(),serde_json::json!("w")); f.insert("g".into(),serde_json::json!(g)); f.insert("i".into(),serde_json::json!(i));
+            telemetry::record(&root,f);
+        }
+    })}).collect();
+    for h in hs { h.join().unwrap(); }
+    assert_eq!(count(&db(&root),"SELECT COUNT(*) FROM events"),100);
+}
+
+#[test]
+fn store_failures_never_fail_a_stage_command() {
+    // a directory where the database file should be
+    let root=tmp();
+    std::fs::create_dir_all(telemetry::dir(&root).join("telemetry.db")).unwrap();
+    assert!(intent::start(&root,"cli","still works",None).is_ok());
+    // a lock held longer than the busy timeout (2 s)
+    let root=tmp();
+    drop(dtech_aidlc::store::open(&root).unwrap());
+    let c=db(&root);
+    c.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let t=std::time::Instant::now();
+    assert!(intent::start(&root,"cli","locked",None).is_ok());
+    assert!(t.elapsed()<std::time::Duration::from_secs(5));
+    c.execute_batch("ROLLBACK").unwrap();
 }
 
 #[test]
@@ -122,8 +195,145 @@ fn gates_record_via_and_the_new_events_without_notes() {
     assert_eq!(find("plan.accepted")["via"], "ask");
     assert_eq!(find("plan.accepted")["stage"], "build");
     assert_eq!(find("gate.back")["via"], "ask");
-    let raw = std::fs::read_dir(telemetry::dir(&root)).unwrap().flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".jsonl"))
-        .map(|e| std::fs::read_to_string(e.path()).unwrap()).collect::<String>();
+    let raw = String::from_utf8_lossy(&std::fs::read(telemetry::dir(&root).join("telemetry.db")).unwrap()).into_owned();
     assert!(!raw.contains("secret back note"));
+}
+
+fn db(root: &std::path::Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(telemetry::dir(root).join("telemetry.db")).unwrap()
+}
+fn count(c: &rusqlite::Connection, sql: &str) -> i64 {
+    c.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn legacy_jsonl_is_imported_once_and_kept() {
+    let root = tmp();
+    let dir = telemetry::dir(&root);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("events-2026-12-02.jsonl");
+    std::fs::write(&file, "{\"v\":1,\"event\":\"a\",\"trace_id\":\"t\"}\nnot json\n{\"v\":1,\"event\":\"b\",\"ms\":5}\n").unwrap();
+    let before = std::fs::read(&file).unwrap();
+    for _ in 0..2 {
+        drop(dtech_aidlc::store::open(&root).unwrap());
+    }
+    // a file that appears after the import is not imported
+    std::fs::write(dir.join("events-2026-12-03.jsonl"), "{\"v\":1,\"event\":\"late\"}\n").unwrap();
+    drop(dtech_aidlc::store::open(&root).unwrap());
+    let c = db(&root);
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM events"), 2);
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM meta WHERE key='jsonl_imported'"), 1);
+    assert_eq!(count(&c, "PRAGMA user_version"), 1);
+    let names: Vec<String> = c.prepare("SELECT event FROM events ORDER BY id").unwrap()
+        .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(count(&c, "SELECT ms FROM events WHERE event='b'"), 5);
+    assert_eq!(std::fs::read(&file).unwrap(), before, "legacy file must stay untouched");
+}
+
+fn put_usage(root: &std::path::Path, owner: &str, session: &str, turn: i64, counts: [Option<i64>; 4], status: &str) {
+    drop(dtech_aidlc::store::open(root).unwrap());
+    db(root).execute(
+        "INSERT INTO usage_turns(session_id,source,turn,owner,ts,input_tokens,output_tokens,cache_read_input_tokens,cache_creation_input_tokens,status,reason) VALUES(?1,'main',?2,?3,'t',?4,?5,?6,?7,?8,'x')",
+        rusqlite::params![session, turn, owner, counts[0], counts[1], counts[2], counts[3], status],
+    ).unwrap();
+}
+fn owner_usage(root: &std::path::Path, q: &str, owner: &str) -> Option<Value> {
+    telemetry::usage(root, q).unwrap()["usage"].as_array().unwrap().iter().find(|u| u["owner"] == owner).cloned()
+}
+
+#[test]
+fn unknown_stays_unknown() {
+    let root = tmp();
+    put_usage(&root, "alpha", "S", 0, [None; 4], "unavailable");
+    put_usage(&root, "beta", "S", 1, [Some(0), Some(0), Some(0), Some(0)], "available");
+    let a = owner_usage(&root, "", "alpha").unwrap();
+    for k in ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"] {
+        assert!(a[k].is_null(), "{k} must be null, never 0");
+    }
+    assert_eq!((a["status"].as_str(), a["turns"].as_i64(), a["sessions"].as_i64()), (Some("unavailable"), Some(1), Some(1)));
+    // a known zero stays 0
+    assert_eq!(owner_usage(&root, "", "beta").unwrap()["input_tokens"], 0);
+    // the unknown row is no zero in the database
+    assert_eq!(count(&db(&root), "SELECT COUNT(*) FROM usage_turns WHERE status!='available' AND (input_tokens=0 OR output_tokens=0)"), 0);
+}
+
+#[test]
+fn partial_status_for_mixed_rows() {
+    let root = tmp();
+    put_usage(&root, "alpha", "S", 0, [Some(10), Some(1), Some(2), Some(3)], "available");
+    put_usage(&root, "alpha", "S", 1, [Some(5), Some(1), Some(1), Some(1)], "available");
+    put_usage(&root, "alpha", "T", 0, [None; 4], "unavailable");
+    put_usage(&root, "beta", "S", 2, [Some(1), None, Some(1), Some(1)], "partial");
+    let a = owner_usage(&root, "trace=alpha", "alpha").unwrap();
+    assert_eq!((a["status"].as_str(), a["input_tokens"].as_i64(), a["turns"].as_i64(), a["sessions"].as_i64()), (Some("partial"), Some(15), Some(3), Some(2)));
+    assert!(owner_usage(&root, "trace=alpha", "beta").is_none(), "trace= returns one owner");
+    let b = owner_usage(&root, "", "beta").unwrap();
+    assert_eq!((b["status"].as_str(), b["output_tokens"].is_null()), (Some("partial"), true));
+}
+
+#[test]
+fn usage_query_keeps_the_guards() {
+    let root = tmp();
+    assert_eq!(telemetry::usage(&root, "").unwrap(), serde_json::json!({"usage": []}));
+    assert!(!telemetry::dir(&root).exists());
+    for bad in ["x=1", "session=A", "trace=../x", "trace", "trace=a&limit=1"] {
+        assert_eq!(telemetry::usage(&root, bad).unwrap_err(), (400, "bad_query"), "{bad}");
+    }
+}
+
+fn cli(root: &std::path::Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_dtech-aidlc")).args(args).current_dir(root).output().unwrap()
+}
+
+#[test]
+fn usage_report_matches_api_and_sql() {
+    let root = tmp();
+    let id = intent::start(&root, "cli", "report", None).unwrap()["id"].as_str().unwrap().to_owned();
+    intent::approve(&root, &id, "plan", None).unwrap_err(); // one error event
+    put_usage(&root, &id, "S1234567890", 0, [Some(10), Some(2), Some(30), Some(4)], "available");
+    put_usage(&root, &id, "S1234567890", 1, [Some(5), Some(1), Some(0), Some(0)], "available");
+    put_usage(&root, "(unattributed)", "S1234567890", 2, [Some(99), Some(99), Some(99), Some(99)], "available");
+    let out = cli(&root, &["usage", &id, "--json"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let api = owner_usage(&root, &format!("trace={id}"), &id).unwrap();
+    let sql: (i64, i64, i64, i64) = db(&root).query_row(
+        "SELECT SUM(input_tokens),SUM(output_tokens),SUM(cache_read_input_tokens),SUM(cache_creation_input_tokens) FROM usage_turns WHERE owner=?1",
+        [&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+    assert_eq!(sql, (15, 3, 30, 4));
+    for (k, n) in ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].iter().zip([15, 3, 30, 4]) {
+        assert_eq!((&v[*k], &api[*k]), (&Value::from(n), &Value::from(n)), "{k}");
+    }
+    let ev = telemetry::query(&root, &format!("trace={id}")).unwrap()["events"].as_array().unwrap().clone();
+    assert_eq!(v["events"], ev.len());
+    assert_eq!(v["errors"], ev.iter().filter(|e| e["outcome"] == "error").count());
+    assert!(v["errors"].as_i64().unwrap() >= 1);
+    assert_eq!((v["id"].as_str(), v["status"].as_str(), v["turns"].as_i64()), (Some(id.as_str()), Some("available"), Some(2)));
+    assert_eq!(v["sessions"][0]["session"], "S1234567");
+    assert_eq!(v["sessions"][0]["turns"], 2);
+    assert_eq!(v["sessions"][0]["input_tokens"], 15);
+    // bad id and missing intent
+    for bad in ["../x", "nope"] {
+        let out = cli(&root, &["usage", bad]);
+        assert_eq!(out.status.code(), Some(1), "{bad}");
+    }
+}
+
+#[test]
+fn usage_text_says_unknown_never_zero() {
+    let root = tmp();
+    let id = intent::start(&root, "cli", "unknown", None).unwrap()["id"].as_str().unwrap().to_owned();
+    put_usage(&root, &id, "S", 0, [None; 4], "unavailable");
+    let text = String::from_utf8(cli(&root, &["usage", &id]).stdout).unwrap();
+    for k in ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"] {
+        assert!(text.contains(&format!("{k}: unknown")), "{text}");
+    }
+    let v: Value = serde_json::from_slice(&cli(&root, &["usage", &id, "--json"]).stdout).unwrap();
+    assert!(v["input_tokens"].is_null());
+    // an intent with no usage rows at all is unknown too
+    let id2 = intent::start(&root, "cli", "empty", None).unwrap()["id"].as_str().unwrap().to_owned();
+    let v: Value = serde_json::from_slice(&cli(&root, &["usage", &id2, "--json"]).stdout).unwrap();
+    assert!(v["input_tokens"].is_null());
+    assert_eq!((v["status"].as_str(), v["turns"].as_i64()), (Some("unavailable"), Some(0)));
 }

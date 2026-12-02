@@ -1,8 +1,11 @@
-//! Main-transcript snapshots. Only `assistant` rows carry usage; every other row type is skipped.
+//! Transcript snapshots plus per-intent usage rows. Only `assistant` rows carry usage.
+//! Turns are split by the intent ids the transcript names (slash commands and dtech-aidlc
+//! tool calls); subagent files are counted by the ids in their first prompt. Only ids are
+//! kept, never transcript text.
 
-use crate::telemetry;
+use crate::{intent, telemetry, util};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -57,10 +60,110 @@ fn snapshot(
     v
 }
 
-fn normalize(mut reader: impl BufRead, session: &str, checkpoint: &str) -> Value {
-    let mut responses: HashMap<String, Option<Value>> = HashMap::new();
+/// One row of `usage_turns`. `None` is unknown, never zero.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageRow {
+    pub session: String,
+    pub source: String,
+    pub turn: usize,
+    pub owner: String,
+    pub ts: String,
+    pub counts: [Option<u64>; 4],
+    pub status: &'static str,
+    pub reason: &'static str,
+}
+
+pub const UNATTRIBUTED: &str = "(unattributed)";
+pub const SHARED: &str = "(shared)";
+const MAX_SUBAGENTS: usize = 256;
+
+fn row_of(session: &str, source: &str, turn: usize, owner: &str, mut counts: [Option<u64>; 4], reason: &'static str) -> UsageRow {
+    // SQLite integers are i64: a larger count is stored as unknown.
+    let big = counts.iter().any(|c| c.is_some_and(|n| n > i64::MAX as u64));
+    for c in counts.iter_mut() {
+        *c = c.filter(|n| *n <= i64::MAX as u64);
+    }
+    let status = if counts.iter().all(Option::is_some) {
+        "available"
+    } else if counts.iter().any(Option::is_some) {
+        "partial"
+    } else {
+        "unavailable"
+    };
+    UsageRow {
+        session: session.into(),
+        source: source.into(),
+        turn,
+        owner: owner.into(),
+        ts: String::new(),
+        counts,
+        status,
+        reason: if big { "overflow" } else { reason },
+    }
+}
+
+fn text_of(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().map(text_of).collect::<Vec<_>>().join("\n"),
+        Value::Object(o) => o.get("text").or_else(|| o.get("content")).map(text_of).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Whole-token match against the known ids (`[a-z0-9-]` runs).
+fn mentions<'a>(ids: &[String], toks: impl Iterator<Item = &'a str>, out: &mut BTreeSet<String>) {
+    for t in toks {
+        if ids.iter().any(|i| i == t) {
+            out.insert(t.to_owned());
+        }
+    }
+}
+
+fn id_tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+        .filter(|t| !t.is_empty())
+}
+
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let from = text.find(open)? + open.len();
+    let len = text[from..].find(close)?;
+    Some(&text[from..from + len])
+}
+
+/// The id a `start` call created: the `id` field of its result (JSON or `id: <id>` line).
+fn started_id(text: &str, ids: &[String]) -> Option<String> {
+    let from_json = serde_json::from_str::<Value>(text).ok().and_then(|v| {
+        v["id"].as_str().or_else(|| v["structuredContent"]["id"].as_str()).map(str::to_owned)
+    });
+    let id = from_json.or_else(|| {
+        text.lines().find_map(|l| l.strip_prefix("id:")).map(|v| v.trim().to_owned())
+    })?;
+    ids.contains(&id).then_some(id)
+}
+
+fn is_cli(tok: &str) -> bool {
+    tok == "dtech-aidlc" || tok.ends_with("/dtech-aidlc")
+}
+
+fn slot(v: &mut Vec<BTreeSet<String>>, turn: usize) -> &mut BTreeSet<String> {
+    if v.len() <= turn {
+        v.resize_with(turn + 1, BTreeSet::new);
+    }
+    &mut v[turn]
+}
+
+/// Read one transcript. Returns the snapshot and the per-turn rows (main file), or one row
+/// (subagent file, `main == false`, which also counts `isSidechain` rows).
+fn scan(mut reader: impl BufRead, session: &str, checkpoint: &str, ids: &[String], main: bool) -> (Value, Vec<UsageRow>) {
+    // response id -> (usage, turn of its last row that carries usage)
+    let mut responses: HashMap<String, (Option<Value>, usize)> = HashMap::new();
     let mut reason = 9usize;
     let mut incomplete = false;
+    let mut starts = 0usize; // user rows that are not tool results
+    let mut turn_ids: Vec<BTreeSet<String>> = Vec::new();
+    let mut pending_start: HashSet<String> = HashSet::new();
+    let mut first_prompt: Option<BTreeSet<String>> = None;
     loop {
         let mut line = Vec::new();
         let read = reader
@@ -92,6 +195,41 @@ fn normalize(mut reader: impl BufRead, session: &str, checkpoint: &str) -> Value
                 continue;
             }
         };
+        let sidechain = row["isSidechain"] == true || row["isSubagent"] == true;
+        let foreign = row["sessionId"].as_str().is_some_and(|id| id != session);
+        let turn = starts.saturating_sub(1);
+        if row["type"] == "user" && !(main && sidechain) && !foreign {
+            let content = &row["message"]["content"];
+            let results: Vec<&Value> = content
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|b| b["type"] == "tool_result")
+                .collect();
+            if results.is_empty() {
+                starts += 1;
+                let text = text_of(content);
+                let set = slot(&mut turn_ids, starts - 1);
+                if first_prompt.is_none() {
+                    let mut f = BTreeSet::new();
+                    mentions(ids, id_tokens(&text), &mut f);
+                    first_prompt = Some(f);
+                }
+                if let Some(name) = between(&text, "<command-name>", "</command-name>") {
+                    if name.starts_with("/dtech-aidlc-") {
+                        mentions(ids, id_tokens(between(&text, "<command-args>", "</command-args>").unwrap_or("")), set);
+                    }
+                }
+            } else {
+                for b in results {
+                    if b["tool_use_id"].as_str().is_some_and(|t| pending_start.remove(t)) {
+                        if let Some(id) = started_id(&text_of(&b["content"]), ids) {
+                            slot(&mut turn_ids, turn).insert(id);
+                        }
+                    }
+                }
+            }
+        }
         // Real transcripts carry many non-usage row types (attachment, api-request, ...).
         // An unknown row type that carries usage is a shape we do not know: totals would be short.
         if row["type"] != "assistant" {
@@ -103,10 +241,10 @@ fn normalize(mut reader: impl BufRead, session: &str, checkpoint: &str) -> Value
             continue;
         }
         // Synthetic marker conventions, not guessed real-version aliases.
-        if row["isSidechain"] == true || row["isSubagent"] == true {
+        if main && sidechain {
             continue;
         }
-        if row["sessionId"].as_str().is_some_and(|id| id != session) {
+        if foreign {
             continue;
         }
         if !row["message"].is_object() {
@@ -120,15 +258,39 @@ fn normalize(mut reader: impl BufRead, session: &str, checkpoint: &str) -> Value
             incomplete = true;
             continue;
         }
+        let set = slot(&mut turn_ids, turn);
+        for b in row["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
+            let name = b["name"].as_str().unwrap_or("");
+            let mut start = false;
+            if name.starts_with("mcp__dtech-aidlc__") {
+                if let Some(i) = b["input"]["id"].as_str() {
+                    mentions(ids, std::iter::once(i), set);
+                }
+                start = name.ends_with("__start");
+            } else if name == "Bash" {
+                let cmd = b["input"]["command"].as_str().unwrap_or("");
+                let toks: Vec<&str> = cmd
+                    .split(|c: char| c.is_whitespace() || ";|&".contains(c))
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                if toks.iter().any(|t| is_cli(t)) {
+                    mentions(ids, toks.iter().copied(), set);
+                    start = toks.windows(2).any(|w| is_cli(w[0]) && w[1] == "start");
+                }
+            }
+            if let (true, Some(tid)) = (start, b["id"].as_str()) {
+                pending_start.insert(tid.to_owned());
+            }
+        }
         let entry = responses.entry(id.unwrap().to_owned()).or_default();
         if row["message"]["usage"].is_object() {
-            *entry = Some(row["message"]["usage"].clone());
+            *entry = (Some(row["message"]["usage"].clone()), turn);
         }
     }
     let mut sums = [Some(0u64); 4];
     let mut known = [true; 4];
     let mut usable = false;
-    for usage in responses.values() {
+    for (usage, _) in responses.values() {
         let Some(usage) = usage else {
             reason = reason.min(7);
             incomplete = true;
@@ -162,14 +324,56 @@ fn normalize(mut reader: impl BufRead, session: &str, checkpoint: &str) -> Value
         reason = reason.min(8);
         incomplete = true;
     }
-    let totals = std::array::from_fn(|i| {
+    let totals: [Option<u64>; 4] = std::array::from_fn(|i| {
         if incomplete || !known[i] {
             None
         } else {
             sums[i]
         }
     });
-    snapshot(session, checkpoint, responses.len(), totals, usable, reason)
+    let snap = snapshot(session, checkpoint, responses.len(), totals, usable, reason);
+    if !main {
+        // Subagent file: one row; the owner comes from the ids in its first prompt.
+        let found = first_prompt.unwrap_or_default();
+        let owner = match found.len() {
+            0 => UNATTRIBUTED,
+            1 => found.iter().next().expect("one id"),
+            _ => SHARED,
+        };
+        return (snap, vec![row_of(session, "main", 0, owner, totals, REASONS[reason])]);
+    }
+    // A turn's usage is the sum of its responses: the delta of the running totals.
+    let last_resp = responses.values().map(|(_, t)| *t + 1).max().unwrap_or(0);
+    let nturns = starts.max(1).max(last_resp).max(turn_ids.len());
+    let mut per = vec![[Some(0u64); 4]; nturns];
+    for (usage, t) in responses.values().filter_map(|(u, t)| u.as_ref().map(|u| (u, *t))) {
+        for (i, key) in TOKEN_FIELDS.iter().enumerate() {
+            if let Some(n) = usage.get(*key).and_then(Value::as_u64) {
+                per[t][i] = per[t][i].and_then(|s| s.checked_add(n));
+            }
+        }
+    }
+    let mut last: Option<String> = None;
+    let mut rows = Vec::with_capacity(nturns);
+    for (t, sum) in per.iter().enumerate() {
+        let found = turn_ids.get(t).cloned().unwrap_or_default();
+        let owner = match found.len() {
+            0 => last.clone().unwrap_or_else(|| UNATTRIBUTED.into()),
+            1 => {
+                last = found.iter().next().cloned();
+                last.clone().expect("one id")
+            }
+            _ => SHARED.into(),
+        };
+        let counts = std::array::from_fn(|i| if totals[i].is_none() { None } else { sum[i] });
+        rows.push(row_of(session, "main", t, &owner, counts, REASONS[reason]));
+    }
+    (snap, rows)
+}
+
+#[cfg(test)]
+fn normalize(reader: impl BufRead, session: &str, checkpoint: &str) -> Value {
+    scan(reader, session, checkpoint, &[], true).0
 }
 
 fn source_path(config: &Path, source: &Path, session: &str) -> Result<PathBuf, String> {
@@ -223,9 +427,9 @@ fn source_path(config: &Path, source: &Path, session: &str) -> Result<PathBuf, S
 }
 
 /// Observe only the explicitly supplied main file. Returns no persistence guarantee.
-pub fn collect(root: &Path, input: &Value) -> Result<Value, String> {
+pub fn collect(root: &Path, input: &Value) -> Result<(Value, Vec<UsageRow>), String> {
     if !telemetry::enabled() {
-        return Ok(json!({"disabled":true}));
+        return Ok((json!({"disabled":true}), vec![]));
     }
     if !input.is_object() {
         return Err("expected session envelope object".into());
@@ -265,10 +469,68 @@ pub fn collect(root: &Path, input: &Value) -> Result<Value, String> {
             .ok_or("invalid transcript path")?,
     );
     let path = source_path(&config, source, session)?;
-    Ok(match std::fs::File::open(path) {
-        Ok(f) => normalize(BufReader::new(f), session, checkpoint),
-        Err(_) => snapshot(session, checkpoint, 0, [None; 4], false, 0),
-    })
+    let known = known_ids(root);
+    let (snap, mut rows) = match std::fs::File::open(&path) {
+        Ok(f) => scan(BufReader::new(f), session, checkpoint, &known, true),
+        Err(_) => (
+            snapshot(session, checkpoint, 0, [None; 4], false, 0),
+            vec![row_of(session, "main", 0, UNATTRIBUTED, [None; 4], REASONS[0])],
+        ),
+    };
+    rows.extend(subagent_rows(&path, session, checkpoint, &known));
+    let ts = util::now_iso();
+    for r in &mut rows {
+        r.ts.clone_from(&ts);
+    }
+    Ok((snap, rows))
+}
+
+/// Intent ids: the folder names under the intents folder.
+fn known_ids(root: &Path) -> Vec<String> {
+    std::fs::read_dir(intent::intents_dir(root))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| util::valid_id(n))
+        .collect()
+}
+
+/// `<main file dir>/<session>/subagents/agent-*.jsonl`: regular files only, no symlinks.
+fn subagent_rows(main: &Path, session: &str, checkpoint: &str, ids: &[String]) -> Vec<UsageRow> {
+    let Some(parent) = main.parent() else {
+        return vec![];
+    };
+    let dir = parent.join(session).join("subagents");
+    let plain = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+    if !plain(&parent.join(session)) || !plain(&dir) {
+        return vec![];
+    }
+    let mut files: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let stem = name.strip_prefix("agent-")?.strip_suffix(".jsonl")?.to_owned();
+            let ok = std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink());
+            (ok && !stem.is_empty() && valid_session_id(&stem)).then(|| (format!("agent-{stem}"), e.path()))
+        })
+        .collect();
+    files.sort();
+    let mut rows = vec![];
+    for (source, path) in files.iter().take(MAX_SUBAGENTS) {
+        let (_, mut r) = match std::fs::File::open(path) {
+            Ok(f) => scan(BufReader::new(f), session, checkpoint, ids, false),
+            Err(_) => (Value::Null, vec![row_of(session, "main", 0, UNATTRIBUTED, [None; 4], REASONS[0])]),
+        };
+        r[0].source.clone_from(source);
+        rows.extend(r);
+    }
+    if files.len() > MAX_SUBAGENTS {
+        rows.push(row_of(session, "subagents-overflow", 0, UNATTRIBUTED, [None; 4], "collection_limit"));
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -553,5 +815,159 @@ mod tests {
         for s in ["", "a.b", "../a", "é", &"x".repeat(129)] {
             assert!(!valid_session_id(s));
         }
+    }
+
+    // ---- per-intent attribution (synthetic rows shaped like the real transcript) ----
+    fn user(text: &str) -> Value {
+        json!({"type":"user","sessionId":"A","message":{"role":"user","content":text}})
+    }
+    fn slash(cmd: &str, args: &str) -> Value {
+        user(&format!("<command-message>x</command-message>\n<command-name>/{cmd}</command-name>\n<command-args>{args}</command-args>"))
+    }
+    fn tool_result(id: &str, text: &str) -> Value {
+        json!({"type":"user","sessionId":"A","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":text}]}})
+    }
+    fn mcp(tid: &str, name: &str, input: Value) -> Value {
+        json!({"type":"tool_use","id":tid,"name":format!("mcp__dtech-aidlc__{name}"),"input":input})
+    }
+    fn bash(tid: &str, cmd: &str) -> Value {
+        json!({"type":"tool_use","id":tid,"name":"Bash","input":{"command":cmd}})
+    }
+    fn reply(id: &str, input: u64, uses: Vec<Value>) -> Value {
+        let mut r = response(id, json!({"input_tokens":input,"output_tokens":1,"cache_read_input_tokens":2,"cache_creation_input_tokens":3}));
+        r["message"]["content"] = Value::Array(uses);
+        r
+    }
+    fn ids() -> Vec<String> {
+        ["alpha", "beta", "gamma"].iter().map(|s| s.to_string()).collect()
+    }
+    fn run(rows: &[Value]) -> (Value, Vec<UsageRow>) {
+        let text = rows.iter().map(|r| format!("{r}\n")).collect::<String>();
+        super::scan(Cursor::new(text), "A", "turn", &ids(), true)
+    }
+    fn owners(rows: &[UsageRow]) -> Vec<&str> {
+        rows.iter().map(|r| r.owner.as_str()).collect()
+    }
+
+    #[test]
+    fn turn_split_uses_deltas_and_last_intent() {
+        let (v, rows) = run(&[
+            slash("dtech-aidlc-design", "alpha"),
+            reply("r1", 10, vec![]),
+            user("more please"),
+            reply("r2", 20, vec![]),
+            slash("dtech-aidlc-build", "beta"),
+            reply("r3", 30, vec![]),
+            user("and"),
+            reply("r4", 40, vec![]),
+        ]);
+        assert_eq!(owners(&rows), ["alpha", "alpha", "beta", "beta"]);
+        // running totals after each turn: 10, 30, 60, 100; each row is the difference
+        let running = [10u64, 30, 60, 100];
+        for (k, row) in rows.iter().enumerate() {
+            let before = if k == 0 { 0 } else { running[k - 1] };
+            assert_eq!(row.counts[0], Some(running[k] - before), "turn {k}");
+            assert_eq!(row.turn, k);
+            assert_eq!((row.source.as_str(), row.status, row.reason), ("main", "available", "complete"));
+        }
+        assert_eq!(v["input_tokens"], 100);
+    }
+
+    #[test]
+    fn unattributed_and_shared_rows() {
+        let (v, rows) = run(&[
+            user("no id here, alpha in free text"),
+            reply("r1", 1, vec![]),
+            slash("dtech-aidlc-plan", "alpha"),
+            reply("r2", 2, vec![]),
+            slash("dtech-aidlc-plan", "alpha beta"),
+            reply("r3", 4, vec![]),
+            user("no id again"),
+            reply("r4", 8, vec![]),
+        ]);
+        // shared does not move `last`: turn 4 goes back to alpha
+        assert_eq!(owners(&rows), ["(unattributed)", "alpha", "(shared)", "alpha"]);
+        // invariant: owner rows add up to the snapshot, difference 0
+        for i in 0..4 {
+            let sum: u64 = rows.iter().map(|r| r.counts[i].unwrap()).sum();
+            assert_eq!(Value::from(sum), v[TOKEN_FIELDS[i]], "{}", TOKEN_FIELDS[i]);
+        }
+    }
+
+    #[test]
+    fn unknown_totals_never_become_zero_rows() {
+        let mut bad = counts();
+        bad["cache_read_input_tokens"] = Value::Null;
+        let (v, rows) = run(&[slash("dtech-aidlc-plan", "alpha"), response("r1", counts()), response("r2", bad)]);
+        assert!(v["cache_read_input_tokens"].is_null());
+        assert!(rows.iter().all(|r| r.counts[2].is_none()));
+        assert!(rows.iter().all(|r| r.counts[0] == Some(200)));
+        assert_eq!(rows[0].status, "partial");
+        let (_, rows) = run(&[]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].counts, rows[0].status), ([None; 4], "unavailable"));
+        // a count above i64::MAX cannot be stored: unknown with reason overflow
+        let mut huge = counts();
+        huge["input_tokens"] = json!(u64::MAX - 1);
+        let (_, rows) = run(&[response("r1", huge)]);
+        assert_eq!((rows[0].counts[0], rows[0].reason), (None, "overflow"));
+    }
+
+    #[test]
+    fn attribution_reads_commands_and_dtech_tool_calls() {
+        let (_, rows) = run(&[
+            slash("dtech-aidlc-design", "alpha"),
+            reply("r1", 1, vec![]),
+            user("go"),
+            reply("r2", 1, vec![mcp("t1", "next", json!({"id":"beta"}))]),
+            tool_result("t1", "ok"),
+            user("go"),
+            reply("r3", 1, vec![bash("t2", "cd x && dtech-aidlc report beta design")]),
+            tool_result("t2", "ok"),
+            user("alpha, please look"),
+            reply("r4", 1, vec![bash("t3", "cat .dtech-aidlc/intents/alpha/intent.md")]),
+            tool_result("t3", "alpha"),
+        ]);
+        assert_eq!(owners(&rows), ["alpha", "beta", "beta", "beta"]);
+    }
+
+    #[test]
+    fn attribution_ignores_other_slash_commands_agent_calls_and_unknown_ids() {
+        let agent = json!({"type":"tool_use","id":"t","name":"Agent","input":{"id":"alpha","prompt":"alpha"}});
+        let (_, rows) = run(&[
+            slash("other-command", "alpha"),
+            reply("r1", 1, vec![agent]),
+            user("go"),
+            reply("r2", 1, vec![mcp("t9", "next", json!({"id":"nope"})), bash("t8", "dtech-aidlc status zeta")]),
+            tool_result("t9", "alpha"),
+        ]);
+        assert_eq!(owners(&rows), ["(unattributed)", "(unattributed)"]);
+    }
+
+    #[test]
+    fn start_result_names_the_new_intent() {
+        let (_, rows) = run(&[
+            slash("dtech-aidlc-plan", "some idea"),
+            reply("r1", 1, vec![mcp("s1", "start", json!({"title":"x"}))]),
+            tool_result("s1", "{\"id\":\"gamma\",\"stage\":\"plan\"}"),
+            user("next"),
+            reply("r2", 1, vec![bash("s2", "dtech-aidlc start \"idea\"")]),
+            tool_result("s2", "id: beta\nstage: plan\ntitle: alpha"),
+        ]);
+        assert_eq!(owners(&rows), ["gamma", "beta"]);
+    }
+
+    #[test]
+    fn subagent_scan_counts_sidechain_rows_and_reads_the_prompt() {
+        let sub = |first: Value| {
+            let mut r = response("s", counts());
+            r["isSidechain"] = json!(true);
+            let text = [first, r].iter().map(|r| format!("{r}\n")).collect::<String>();
+            super::scan(Cursor::new(text), "A", "turn", &ids(), false)
+        };
+        let (v, rows) = sub(user("work on alpha now"));
+        assert_eq!((rows.len(), owners(&rows)[0], v["input_tokens"].as_u64()), (1, "alpha", Some(100)));
+        assert_eq!(owners(&sub(user("no id")).1), ["(unattributed)"]);
+        assert_eq!(owners(&sub(user("alpha and beta")).1), ["(shared)"]);
     }
 }

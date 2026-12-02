@@ -42,7 +42,7 @@ Each stage ends with one committed artifact, and the next stage starts by readin
 - 🎛️ **Model per agent.** Opus where mistakes cost most, Sonnet or Haiku elsewhere. Written to the subagent file, so Claude Code applies it natively.
 - 📜 **Audit trail for free.** Artifacts plus `state.json` history record who asked, what the agent made and who approved it.
 - 📈 **Telemetry built in.** Trace = intent, span = stage, from both CLI and MCP, with a local dashboard.
-- 🦀 **Small and local.** One Rust crate, one dependency, no network calls.
+- 🦀 **Small and local.** One Rust crate, two dependencies (`serde_json` and `rusqlite` with bundled SQLite; building needs a C compiler), no network calls.
 
 ## 📦 Install
 
@@ -131,7 +131,7 @@ Claude Code documents Bash rules as a guard against mistakes, not a security bou
 .dtech-aidlc/
 ├── config.json            model per agent
 ├── lessons.md             lessons from maintain, read by plan and design
-├── telemetry/             events-<date>.jsonl (git-ignored)
+├── telemetry/             telemetry.db (SQLite, git-ignored; old events-<date>.jsonl files are imported once)
 └── intents/<id>/
     ├── state.json         stage status + history
     ├── intent.md   spec.md   plan.md
@@ -152,7 +152,7 @@ dtech-aidlc monitor        # read-only dashboard on 127.0.0.1, token-guarded
 
 Checked against 20 real Claude Code transcripts: totals match an independent count. Fixtures and examples are constructed synthetic data, not captured real transcripts. `available` means exact within the assumed adapter contract only, not billing completeness.
 
-`dtech-aidlc telemetry collect-session --json` reads a session envelope on stdin and observes only the supplied main transcript. The [copyable synthetic example](docs/runbook.md#synthetic-manual-collection) creates disposable project/config roots and yields fresh input **150**, output **30**, cache reads **500**, cache creation **40**, two responses. It also shows persisted JSONL and authenticated `/api/events?session=Synthetic_A` inspection. `dtech-aidlc install` adds the [Stop and SessionEnd hooks](docs/runbook.md#stop-and-sessionend-hooks) to project settings and keeps existing hooks and status lines.
+`dtech-aidlc telemetry collect-session --json` reads a session envelope on stdin and observes only the supplied main transcript. The [copyable synthetic example](docs/runbook.md#synthetic-manual-collection) creates disposable project/config roots and yields fresh input **150**, output **30**, cache reads **500**, cache creation **40**, two responses. It also shows the persisted SQLite event and authenticated `/api/events?session=Synthetic_A` inspection. `dtech-aidlc install` adds the [Stop and SessionEnd hooks](docs/runbook.md#stop-and-sessionend-hooks) to project settings and keeps existing hooks and status lines.
 
 - Input is fresh/uncached; output includes source-reported thinking already, with no extra addition. Cache reads are hits, cache creation is writes; processed input is input + reads + creation (**690** in the example), only when all three are known.
 - Numeric `0` is reported zero; `null` is unknown. `usage_status` is `available`, `partial`, or `unavailable`; `usage_reason` explains missing/invalid fields, coverage failures, limits, overflow, or source unavailability.

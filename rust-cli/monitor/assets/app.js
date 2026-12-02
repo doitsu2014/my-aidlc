@@ -7,6 +7,7 @@
   const STAGES = ['plan', 'design', 'build', 'test', 'deploy', 'maintain'];
   const TEXT_FIELDS = ['event', 'trace_id', 'span_id', 'stage', 'agent', 'model', 'via', 'origin', 'outcome', 'session_id'];
   let events = [];
+  let usage = new Map(); // owner -> /api/usage row; empty when the fetch failed
 
   // One time format for the whole page: YYYY-MM-DD HH:MM:SS, browser local time.
   const pad = (n) => String(n).padStart(2, '0');
@@ -35,6 +36,20 @@
     return x;
   }
   const num = (v) => el('td', v, 'num');
+  // null is unknown, not zero.
+  const tok = (v) => el('td', v == null ? 'unknown' : Number(v).toLocaleString('en-US'), v == null ? 'num label' : 'num');
+  const TOKENS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
+  // Four token cells for one owner. A partial owner adds only its known turns: mark it.
+  function usageCells(u) {
+    return TOKENS.map((k) => {
+      const td = tok(u ? u[k] : null);
+      if (u && u.status === 'partial' && u[k] != null) {
+        td.textContent += ' *';
+        td.title = 'some turns unknown; sum of known turns';
+      }
+      return td;
+    });
+  }
   const errors = (n) => n > 0 ? el('td', '! ' + n + (n === 1 ? ' error' : ' errors'), 'num err') : num(0);
   // Cells are values (empty when missing) or ready <td> elements.
   function row(tbody, cells, cls) {
@@ -114,7 +129,11 @@
     fill($('intents'), (tb) => {
       for (const [id, list] of byTrace) {
         const n = list.filter(isErr).length;
-        row(tb, [id, progress(list), fmt(list[list.length - 1].ts), num(list.length), errors(n)], n > 0 ? 'has-error' : '');
+        row(tb, [id, progress(list), fmt(list[list.length - 1].ts), num(list.length), errors(n), ...usageCells(usage.get(id))], n > 0 ? 'has-error' : '');
+      }
+      // Turns that name no single intent follow the intents.
+      for (const owner of ['(unattributed)', '(shared)']) {
+        if (usage.has(owner)) row(tb, [owner, '', '', '', '', ...usageCells(usage.get(owner))]);
       }
     });
 
@@ -142,8 +161,6 @@
       if (!old || !(Date.parse(e.ts) < Date.parse(old.ts))) bySession.set(e.session_id, e);
     }
     $('sessions').hidden = bySession.size === 0;
-    // null is unknown, not zero.
-    const tok = (v) => el('td', v == null ? 'unknown' : Number(v).toLocaleString('en-US'), v == null ? 'num label' : 'num');
     fill($('sessions').querySelector('table'), (tb) => {
       const t = (x) => Date.parse(x.ts) || 0;
       const list = [...bySession.values()].sort((a, b) => t(b) - t(a));
@@ -207,6 +224,12 @@
       data = await res.json();
     } catch (e) { $('msg').textContent = 'Monitor not reachable'; return; }
     events = data.events || [];
+    // A failed usage fetch leaves the events working; the token cells then say unknown.
+    usage = new Map();
+    try {
+      const ur = await fetch('/api/usage', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
+      if (ur.ok) for (const u of (await ur.json()).usage || []) usage.set(u.owner, u);
+    } catch (e) { /* keep the empty map */ }
     options($('trace'), unique('trace_id'));
     options($('f-event'), unique('event').sort());
     options($('f-agent'), unique('agent').sort((a, b) => STAGES.indexOf(events.find((e) => e.agent === a).stage) - STAGES.indexOf(events.find((e) => e.agent === b).stage)));

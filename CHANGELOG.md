@@ -2,6 +2,16 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.2.0
+
+- Telemetry now lives in SQLite: `.dtech-aidlc/telemetry/telemetry.db` (git-ignored). `record`, `/api/events` and the monitor read and write the database. No new `events-*.jsonl` line is written.
+- Old `events-*.jsonl` files are imported once into the database on the first open and left in place, untouched. The import has no file cap. Use `/api/events` or the `sqlite3` tool instead of grep on JSONL.
+- Usage per intent. The Stop and SessionEnd hook finds intent ids in the transcript (slash commands, dtech-aidlc MCP and CLI calls) and splits usage per turn. Turns with no id go to the last named intent, else `(unattributed)`; turns naming two or more intents go to `(shared)`. The monitor Intents table shows Input, Output, Cache read and Cache write.
+- Subagent transcripts (`<session>/subagents/agent-*.jsonl`) are now counted per intent. This reverses the 2.0.8 limit. The Session token usage card still shows the main transcript only. Old sessions are not backfilled.
+- New command `dtech-aidlc usage <id> [--json]` and new route `GET /api/usage[?trace=<id>]`.
+- Unknown counts stay unknown (`null`, `unknown` in text and monitor); a `*` marks an intent that adds only the known turns.
+- Upgrade `dtech-aidlc` and `dtech-aidlc-mcp` together: an old binary still writes JSONL, and the new one does not read it after the import. Building needs a C compiler (bundled SQLite via `rusqlite` 0.32.1).
+
 ## 2.1.0
 
 - Each stage command now ends with a question (AskUserQuestion): Approve, Reject, Go back, Skip or close. Claude runs the gate with the new `dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note "..."]` only after you answer. `decide` is not in the deny list, and `install` adds no allow rule, so the Claude Code permission prompt stays on. A regulated team can put `Bash(dtech-aidlc decide:*)` in managed `ask` or `deny`. Deploy asks a second question ("Accept the release?").

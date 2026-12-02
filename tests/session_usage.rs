@@ -526,3 +526,122 @@ fn malformed_and_partial_sources_remain_visible() {
     assert_eq!(events.last().unwrap()["outcome"], "error");
     assert!(events.last().unwrap()["input_tokens"].is_null());
 }
+
+// ---- per-intent usage rows (steps 5 to 7) ----
+fn user_row(text: &str) -> Value {
+    json!({"type":"user","sessionId":"A","message":{"role":"user","content":text}})
+}
+fn slash_row(args: &str) -> Value {
+    user_row(&format!("<command-name>/dtech-aidlc-design</command-name>\n<command-args>{args}</command-args>"))
+}
+fn db(f: &Synthetic) -> rusqlite::Connection {
+    rusqlite::Connection::open(telemetry::dir(&f.root).join("telemetry.db")).unwrap()
+}
+fn make_intents(f: &Synthetic, names: &[&str]) {
+    for n in names {
+        std::fs::create_dir_all(f.root.join(".dtech-aidlc/intents").join(n)).unwrap();
+    }
+}
+fn subagent(f: &Synthetic, name: &str, prompt: &str, usage: [u64; 4]) {
+    let dir = f.source.parent().unwrap().join("A/subagents");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut r = response("s", usage[0], usage[1], usage[2], usage[3]);
+    r["isSidechain"] = json!(true);
+    let mut p = user_row(prompt);
+    p["isSidechain"] = json!(true);
+    std::fs::write(dir.join(name), format!("{p}\n{r}\n")).unwrap();
+}
+fn usage_rows(f: &Synthetic) -> Vec<(String, String, i64, String, Option<i64>)> {
+    db(f).prepare("SELECT session_id, source, turn, owner, input_tokens FROM usage_turns ORDER BY source, turn").unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().map(Result::unwrap).collect()
+}
+
+#[test]
+fn owner_rows_sum_to_session_total() {
+    let f = Synthetic::new();
+    make_intents(&f, &["alpha", "beta"]);
+    f.rows(&[slash_row("alpha"), response("r1", 100, 20, 300, 40), user_row("more"), response("r2", 50, 10, 200, 0),
+        slash_row("beta"), response("r3", 7, 1, 2, 3)]);
+    let snap = f.collect();
+    let c = db(&f);
+    for (i, k) in ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].iter().enumerate() {
+        let sum: i64 = c.query_row(&format!("SELECT SUM({k}) FROM usage_turns WHERE session_id='A' AND source='main'"), [], |r| r.get(0)).unwrap();
+        let event: i64 = c.query_row(&format!("SELECT json_extract(json,'$.{k}') FROM events WHERE session_id='A' ORDER BY id DESC LIMIT 1"), [], |r| r.get(0)).unwrap();
+        assert_eq!(sum, event, "{k} row sum vs event");
+        assert_eq!(Value::from(sum), snap[*k], "{i}");
+    }
+    let owners: Vec<String> = usage_rows(&f).into_iter().map(|r| r.3).collect();
+    assert_eq!(owners, ["alpha", "alpha", "beta"]);
+}
+
+#[test]
+fn snapshots_replace_and_reruns_are_idempotent() {
+    let f = Synthetic::new();
+    make_intents(&f, &["alpha"]);
+    let mut seen = vec![];
+    for total in [100u64, 150, 180] {
+        f.rows(&[slash_row("alpha"), response("r1", total, 1, 1, 1)]);
+        f.collect();
+        let sum: i64 = db(&f).query_row("SELECT SUM(input_tokens) FROM usage_turns WHERE session_id='A' AND source='main'", [], |r| r.get(0)).unwrap();
+        seen.push(sum);
+    }
+    assert_eq!(seen, [100, 150, 180]);
+    let before = usage_rows(&f);
+    f.collect();
+    assert_eq!(usage_rows(&f), before);
+    // events still keep every snapshot
+    assert_eq!(f.events().len(), 4);
+}
+
+#[test]
+fn private_text_never_reaches_the_database() {
+    let f = Synthetic::new();
+    make_intents(&f, &["alpha"]);
+    f.rows(&[user_row("PRIVATE_CONTENT alpha"), slash_row("alpha PRIVATE_CONTENT"), response("r1", 1, 1, 1, 1)]);
+    f.collect();
+    let bytes = std::fs::read(telemetry::dir(&f.root).join("telemetry.db")).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE_"));
+}
+
+#[test]
+fn subagent_files_are_counted_by_prompt_id() {
+    let f = Synthetic::new();
+    make_intents(&f, &["alpha", "beta"]);
+    f.rows(&[slash_row("alpha"), response("r1", 1000, 1, 1, 1)]);
+    subagent(&f, "agent-x1.jsonl", "please do alpha work", [10, 2, 30, 4]);
+    subagent(&f, "agent-x2.jsonl", "no intent named", [5, 1, 0, 0]);
+    subagent(&f, "agent-x3.jsonl", "alpha and beta", [7, 7, 7, 7]);
+    let snap = f.collect();
+    assert_eq!(snap["input_tokens"], 1000, "main total has no double count");
+    let rows = usage_rows(&f);
+    let sub: Vec<_> = rows.iter().filter(|r| r.1 != "main").map(|r| (r.1.as_str(), r.3.as_str(), r.4)).collect();
+    assert_eq!(sub, [("agent-x1", "alpha", Some(10)), ("agent-x2", "(unattributed)", Some(5)), ("agent-x3", "(shared)", Some(7))]);
+    f.collect();
+    assert_eq!(usage_rows(&f), rows, "a second run gives the same rows");
+}
+
+#[test]
+fn subagent_guards_and_cap() {
+    let f = Synthetic::new();
+    make_intents(&f, &["alpha"]);
+    f.rows(&[response("r1", 1, 1, 1, 1)]);
+    subagent(&f, "agent-ok.jsonl", "alpha", [1, 1, 1, 1]);
+    subagent(&f, "child.jsonl", "alpha", [99, 99, 99, 99]);
+    #[cfg(unix)]
+    {
+        let dir = f.source.parent().unwrap().join("A/subagents");
+        let outside = f.root.join("outside.jsonl");
+        std::fs::write(&outside, format!("{}\n", response("s", 99, 99, 99, 99))).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("agent-link.jsonl")).unwrap();
+    }
+    f.collect();
+    let sources: Vec<String> = usage_rows(&f).into_iter().map(|r| r.1).collect();
+    assert_eq!(sources, ["agent-ok", "main"]);
+    for i in 0..256 {
+        subagent(&f, &format!("agent-n{i:03}.jsonl"), "no id", [1, 1, 1, 1]);
+    }
+    f.collect();
+    let rows = db(&f).prepare("SELECT input_tokens, status, reason FROM usage_turns WHERE source='subagents-overflow'").unwrap()
+        .query_map([], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+    assert_eq!(rows, [(None, "unavailable".to_owned(), "collection_limit".to_owned())]);
+}
