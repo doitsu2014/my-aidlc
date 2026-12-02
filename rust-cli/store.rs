@@ -1,5 +1,5 @@
 //! SQLite store for telemetry: `.dtech-aidlc/telemetry/telemetry.db`.
-//! One file, default rollback journal, 2 s busy timeout (the hook limit is 5 s).
+//! One file in WAL mode, 2 s busy timeout (the hook limit is 5 s).
 //! Old `events-*.jsonl` files are imported once on the first open and are never changed.
 
 use rusqlite::{params, Connection};
@@ -73,6 +73,9 @@ pub fn open(root: &Path) -> Res<Connection> {
     }
     let c = Connection::open(db_path(root)).map_err(s)?;
     c.busy_timeout(std::time::Duration::from_millis(2000)).map_err(s)?;
+    // WAL: readers never wait on a writer, and no journal file is deleted per write (Windows).
+    // Persistent; a no-op once set. On failure the default journal still works.
+    let _ = c.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()));
     let ready = |c: &Connection| {
         c.query_row("SELECT 1 FROM meta WHERE key='jsonl_imported'", [], |_| Ok(()))
             .is_ok()
@@ -152,7 +155,17 @@ pub(crate) fn insert_event(c: &Connection, v: &Value) -> rusqlite::Result<()> {
 
 /// Insert one event. The caller ignores the error: telemetry never fails an operation.
 pub fn record_event(root: &Path, event: &Value) -> Res<()> {
-    insert_event(&open(root)?, event).map_err(s)
+    let c = open(root)?;
+    // IMMEDIATE takes the write lock first, so the busy timeout applies. A plain INSERT
+    // upgrades a read lock, and two writers can then fail at once with no retry.
+    c.execute_batch("BEGIN IMMEDIATE").map_err(s)?;
+    match insert_event(&c, event) {
+        Ok(()) => c.execute_batch("COMMIT").map_err(s),
+        Err(e) => {
+            let _ = c.execute_batch("ROLLBACK");
+            Err(s(e))
+        }
+    }
 }
 
 /// One transaction per snapshot: the `session.usage` event, then the session's usage rows

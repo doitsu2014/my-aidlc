@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.2.2
+
+- Fix: telemetry writes take the write lock first (`BEGIN IMMEDIATE`) and the database uses WAL mode. Two processes writing at once no longer lose an event, and a held lock no longer makes a stage command wait past the busy timeout. WAL adds `telemetry.db-wal` and `telemetry.db-shm` beside the database; the folder's `.gitignore` already covers them.
+
 ## 2.2.1
 
 - `usage_turns.ts` is now the transcript time of the turn (the earliest row time of the turn), not the time the collector ran. A rerun on an unchanged transcript leaves every row the same.
