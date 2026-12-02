@@ -431,12 +431,12 @@ fn opt_out_precedes_any_source_access_with_bounded_fifo_trap() {
         let mut command = f.command(&args);
         command.env("DTECH_AIDLC_TELEMETRY", "off");
         let mut child = command.spawn().unwrap();
-        child
+        // The disabled process exits before consuming stdin, so a closed pipe is expected.
+        let _ = child
             .stdin
             .take()
             .unwrap()
-            .write_all(f.envelope().to_string().as_bytes())
-            .unwrap();
+            .write_all(f.envelope().to_string().as_bytes());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while child.try_wait().unwrap().is_none() {
             if std::time::Instant::now() > deadline {

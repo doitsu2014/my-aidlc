@@ -177,11 +177,11 @@ fn source_path(config: &Path, source: &Path, session: &str) -> Result<PathBuf, S
     if !source.is_absolute()
         || source
             .components()
-            .any(|c| !matches!(c, Component::RootDir | Component::Normal(_)))
+            .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
         || source
             .to_string_lossy()
-            .split('/')
-            .any(|s| s == "." || s == "..")
+            .split(['/', '\\'])
+            .any(|part| part == "." || part == "..")
     {
         return Err(bad());
     }

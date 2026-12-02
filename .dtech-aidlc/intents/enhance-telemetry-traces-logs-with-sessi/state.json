@@ -1,0 +1,72 @@
+{
+  "id": "enhance-telemetry-traces-logs-with-sessi",
+  "title": "Enhance telemetry traces/logs with session input, output, and cached token counts",
+  "parent": null,
+  "created": "2026-12-01T13:36:50.968Z",
+  "stage": "design",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "doitsu2014",
+      "origin": "claude-session",
+      "at": "2026-12-01T13:43:37.809Z"
+    },
+    "design": {
+      "status": "ready"
+    },
+    "build": {
+      "status": "pending"
+    },
+    "test": {
+      "status": "pending"
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-01T13:36:50.968Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "doitsu2014",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T13:42:04.253Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "doitsu2014",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T13:43:37.809Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "doitsu2014",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T14:09:27.625Z",
+      "action": "report",
+      "stage": "design",
+      "by": "doitsu2014",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-01T14:31:54.857Z",
+      "action": "report",
+      "stage": "design",
+      "by": "doitsu2014",
+      "via": "mcp",
+      "origin": "claude-session"
+    }
+  ]
+}
