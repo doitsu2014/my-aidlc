@@ -251,6 +251,108 @@ Every operation from the CLI or MCP writes one event: trace = intent, span = sta
 
 `dtech-aidlc monitor` shows events per intent on `127.0.0.1`. Use it to see where intents wait: a long gap before `gate.approved` is a review bottleneck, not a coding one.
 
+### Session usage contract and limits
+
+**Compatibility with real Claude Code 2.1.333 transcripts is unverified.** The fixtures below and in `tests/session_usage.rs` / `rust-cli/session_usage.rs` were constructed for this change, not captured or sanitized from real conversations. Synthetic passes validate only an assumed adapter contract; no real fixture is required for these tests, and no real-version support claim follows from them.
+
+Assumed JSONL shape: top-level `type: "assistant"`, owner `sessionId`, object `message` with stable `id` and object `usage`. Its four independently optional fields are `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`. Synthetic exclusions use boolean top-level `isSidechain: true` and `isSubagent: true`; these spellings are fixture conventions, not verified real-version aliases. Known `user`, `system`, and `progress` records are ignored. Foreign owners are excluded; absent ownership/ID or unsupported assistant shape invalidates exact coverage.
+
+Fresh input excludes cache reads and writes. Output is the source's reported output, including any reported thinking already; never add thinking again. Cached tokens mean reads/hits, not creation/writes. Aggregate cache creation is not added to its five-minute/one-hour breakdowns. Processed input = fresh input + reads + creation only when all three are known. Counts must be nonnegative JSON integers fitting `u64`, summed with overflow checks. Numeric zero means explicitly reported zero; `null` means unavailable, never a fabricated zero or a lower partial sum. Each category is independently nullable, unless missing coverage invalidates all totals.
+
+Status is `available` for four exact components under this synthetic contract, `partial` for some usable data with unknown totals, otherwise `unavailable`. Fixed reason priority (first applicable): `source_unavailable`, `collection_limit`, `malformed_transcript`, `unsupported_transcript`, `missing_identity`, `overflow`, `invalid_usage`, `missing_fields`, `no_usage`, `complete`.
+
+Response identity is `(sessionId, message.id)`: last usage object replaces earlier copies in full, with no inheritance of missing/invalid fields; duplicate assistant content blocks and hook deliveries do not inflate counts. Distinct retry/model-response IDs count once. Only the explicitly supplied main transcript is rescanned; child/sidechain/subagent files, independent teammates and auxiliary/background/unrecorded failed requests are not discovered or included. This is not account/billing reconciliation. No fake intent trace, stage span, configured model or agent is attached to a session snapshot.
+
+Resume with the same session ID recomputes retained responses plus new IDs. New/forked IDs are independent, and foreign/fork-ancestor records are excluded. Stop marks a completed turn, not the end of the session; SessionEnd is a graceful-end checkpoint, not guaranteed capture of every background request or abrupt crash. Source deletion, rewriting, retention or truncation can lower a later snapshot; there is no durable ledger, automatic backfill or reconstruction of lost history.
+
+Snapshots are **replacements, not deltas**. Select the newest `ts` for the session; for ties use the last event in returned file order. Never sum snapshots, and never conceal a newer unavailable observation with an older available one. Queries retain oldest-first order within the selected newest window: newest 31 daily files, default 1,000 events, maximum 5,000. Session/trace filters are ANDed before the event limit, legacy events without session IDs are skipped by session queries, and absent events mean unknown, not zero. The existing monitor stays operation-oriented; raw JSONL and its authenticated API expose session fields without a dashboard redesign.
+
+### Synthetic manual collection
+
+Install/build the new binary first. This exact shell example requires `dtech-aidlc` on PATH, Python 3 and `mktemp`; it uses only disposable synthetic roots, no live transcript, settings, account or model request. Keep the terminal open until inspection is finished.
+
+```sh
+# SYNTHETIC ONLY: constructed assumed adapter shape, never a real transcript.
+SYNTHETIC=$(mktemp -d)
+export SYNTHETIC
+python3 -I - <<'PY'
+import json, os
+from pathlib import Path
+base = Path(os.environ['SYNTHETIC']).resolve()
+project = base / 'project'
+config = base / 'config'
+project.mkdir()
+source = config / 'projects' / 'custom-synthetic-directory' / 'Synthetic_A.jsonl'
+source.parent.mkdir(parents=True)
+def record(response, input, output, reads, creation):
+    return {'type': 'assistant', 'sessionId': 'Synthetic_A', 'message': {
+        'id': response, 'usage': {'input_tokens': input, 'output_tokens': output,
+        'cache_read_input_tokens': reads, 'cache_creation_input_tokens': creation}}}
+rows = [record('r1', 100, 5, 300, 40), record('r1', 100, 20, 300, 40),
+        record('r1', 100, 20, 300, 40), record('r2', 50, 10, 200, 0)]
+source.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+(base / 'envelope.json').write_text(json.dumps({'session_id': 'Synthetic_A',
+    'transcript_path': str(source), 'cwd': str(project), 'hook_event_name': 'Stop'}))
+PY
+(
+  cd "$SYNTHETIC/project" || exit 1
+  CLAUDE_CONFIG_DIR="$SYNTHETIC/config" DTECH_AIDLC_TELEMETRY=on \
+    dtech-aidlc telemetry collect-session --json < "$SYNTHETIC/envelope.json"
+)
+python3 -I - <<'PY'
+import json, os
+from pathlib import Path
+base = Path(os.environ['SYNTHETIC'])
+files = sorted((base / 'project/.dtech-aidlc/telemetry').glob('events-*.jsonl'))
+event = json.loads(files[-1].read_text().splitlines()[-1])
+keys = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
+assert [event[k] for k in keys] == [150, 30, 500, 40]
+assert event['usage_record_count'] == 2 and event['usage_status'] == 'available'
+assert event['usage_scope'] == 'main_transcript' and event['checkpoint'] == 'turn'
+print(json.dumps(event, indent=2))
+PY
+```
+
+The explicit JSON and persisted version-1 JSONL both contain `(150, 30, 500, 40)`, two responses, `complete`, `main_transcript`; processed input is 690, not fresh input 690 or cache reads 540. Repeating collection produces another replacement with identical totals. Change the synthetic envelope event to `SessionEnd` to obtain `checkpoint: "session_end"`.
+
+For API inspection, run `dtech-aidlc monitor --port 8765` **in the disposable project** in another terminal. Copy its displayed bearer token into `TOKEN` locally (do not put it in a URL), then query:
+
+```sh
+curl --silent --show-error --header "Authorization: Bearer $TOKEN" \
+  'http://127.0.0.1:8765/api/events?session=Synthetic_A&limit=1000'
+```
+
+The same endpoint accepts `trace=<existing-intent>&session=Synthetic_A` and applies both filters; a whole-session snapshot has no invented trace, so that combination normally excludes it. Session IDs allow 1–128 ASCII letters/digits/underscores/hyphens. Stop the disposable monitor, then remove only the disposable root with `rm -rf -- "$SYNTHETIC"`.
+
+### Optional Stop and SessionEnd hooks
+
+**Human opt-in and execution/privacy review are required before enabling transcript-reading hooks or using real transcripts.** Normal `dtech-aidlc install` does not add collector hooks. These entries are documentation only, not installed by this change. Real 2.1.333 compatibility remains unverified.
+
+1. Review the installed binary/command and environment. Confirm `dtech-aidlc` is on the hook's PATH and its working directory canonicalizes to the envelope project. Source must be a regular non-symlink file at `$CLAUDE_CONFIG_DIR/projects/<single-directory>/<session_id>.jsonl`, or `$HOME/.claude/projects/...` when unset. Custom/truncated project-directory names work because the path is supplied, not guessed. Source symlinks below the trusted config root, traversal, filename/session mismatch, child files and non-regular sources are rejected before opening. Trusted config root aliases can be canonicalized; no protection against concurrent same-user path swaps is claimed.
+2. Read and back up existing **project** `.claude/settings.json`. Do not overwrite global settings, status line, hooks, permissions (allow/deny/ask), unrelated values, or `.mcp.json`. Review all effective settings sources for duplicate `collect-session` commands before appending. If the file is malformed, stop and repair it with its owner before merging.
+3. Merge these entries into existing Stop/SessionEnd arrays; this is a **fragment**, not a replacement settings file. Preserve every other entry; do not add a tool matcher to these lifecycle events.
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "dtech-aidlc telemetry collect-session --hook", "timeout": 5}]}
+    ],
+    "SessionEnd": [
+      {"hooks": [{"type": "command", "command": "dtech-aidlc telemetry collect-session --hook", "timeout": 5}]}
+    ]
+  }
+}
+```
+
+4. Before saving/enabling, parse the merged copy as JSON and review it against the installed Claude Code settings schema and `/hooks`. Check `hooks.Stop[]` and `hooks.SessionEnd[]` contain nested `hooks[]` command objects, `type: "command"`, exact command, numeric `timeout: 5`, no duplicate collector, and no decision-output fields. Compare the diff with the backup: unrelated hooks/settings, permissions, MCP and status line must be unchanged. This schema/nesting review does not validate the real transcript adapter.
+5. Pipe the synthetic envelope above through `dtech-aidlc telemetry collect-session --hook` in the disposable project with its synthetic `CLAUDE_CONFIG_DIR`. Assert exit 0, empty stdout/stderr, and inspect the newly appended JSONL, not just silence. Also test malformed synthetic input: silent success, no rejected-identity event. Never test with private transcripts without separate permission. Reload/review through `/hooks` or restart; lifecycle firing itself occurs outside this manual test.
+6. To remove, read current settings again, remove **only** the exact collector command objects from Stop/SessionEnd (and empty wrappers introduced solely for them), preserve all other entries, and validate JSON/schema/diff again. Restore a backup only if doing so cannot erase subsequent user edits. MCP and permissions need no change.
+
+Hook mode is valueless `--hook`, incompatible with `--json`, exits 0 with no stdout or content-bearing stderr even for invalid input, unavailable sources or failed persistence, and emits no hook decision. Explicit mode reports sanitized validation errors nonzero; a valid safe envelope with missing/unreadable source returns an unavailable all-null observation. Arbitrary envelope fields, content, paths, titles, notes and credentials are never forwarded. Stdin is limited to 64 KiB, lines to 4 MiB; limits withhold exact totals. Full rescans can exceed the five-second timeout. A missing binary/PATH, hook timeout, disabled hooks, crashes or abrupt exit can leave observations stale/absent; SessionEnd is not a durability guarantee.
+
+`DTECH_AIDLC_TELEMETRY=off` prevents transcript access and telemetry creation, with a disabled result containing no token numbers in explicit mode and silence in hook mode. Writes remain local, metadata-only, git-ignored and best effort; directory, daily output and `.gitignore` symlinks are rejected. Storage failure does not fail workflow operations or imply that explicit output was saved. No automatic source scanning, backfill, settings mutation or hook enablement occurs.
+
 ## Start small
 
 You do not need all six stages on day one.

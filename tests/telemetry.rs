@@ -35,6 +35,60 @@ fn operations_emit_trace_and_span_with_agent_and_model() {
     assert_eq!(read(&root, ".dtech-aidlc/telemetry/.gitignore"), "*\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn writer_rejects_symlink_destinations_including_dangling_links() {
+    use std::os::unix::fs::symlink;
+    for target_exists in [false,true] {
+        for destination in [".dtech-aidlc", ".dtech-aidlc/telemetry", ".dtech-aidlc/telemetry/.gitignore", "daily"] {
+            let root=tmp(); let outside=tmp(); let sentinel=outside.join("sentinel");
+            if target_exists { std::fs::write(&sentinel,"unchanged").unwrap(); }
+            let dest=if destination=="daily" {
+                let date=dtech_aidlc::util::iso(dtech_aidlc::util::now_ms());
+                root.join(format!(".dtech-aidlc/telemetry/events-{}.jsonl",&date[..10]))
+            } else { root.join(destination) };
+            std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            symlink(&sentinel,&dest).unwrap();
+            telemetry::record(&root,serde_json::json!({"event":"synthetic"}).as_object().unwrap().clone());
+            if target_exists { assert_eq!(std::fs::read_to_string(&sentinel).unwrap(),"unchanged"); }
+            else { assert!(!sentinel.exists()); }
+        }
+    }
+}
+
+#[test]
+fn session_filters_preserve_snapshots_legacy_order_and_limits() {
+    use serde_json::json;
+    let root=tmp(); let dir=telemetry::dir(&root); std::fs::create_dir_all(&dir).unwrap();
+    let rows=[json!({"v":1,"trace_id":"existing","event":"legacy"}),
+        json!({"v":1,"session_id":"A_Z-9","trace_id":"existing","ts":"same","input_tokens":10}),
+        json!({"v":1,"session_id":"B","trace_id":"existing"}),
+        json!({"v":1,"session_id":"A_Z-9","ts":"same","input_tokens":null,"usage_status":"unavailable"})];
+    std::fs::write(dir.join("events-2026-01-01.jsonl"),rows.iter().map(|v| format!("{v}\n")).collect::<String>()).unwrap();
+    assert_eq!(events(&root),rows);
+    let v=telemetry::query(&root,"session=A_Z-9").unwrap(); assert_eq!(v["events"],json!([rows[1],rows[3]]));
+    assert_eq!(telemetry::query(&root,"trace=existing&session=A_Z-9&limit=1").unwrap()["events"],json!([rows[1]]));
+    assert_eq!(telemetry::query(&root,"session=A_Z-9&limit=1").unwrap()["events"],json!([rows[3]]));
+    for id in ["absent".to_owned(),"x".repeat(128)] {assert_eq!(telemetry::query(&root,&format!("session={id}")).unwrap()["events"],json!([]));}
+    for q in ["session=".to_owned(),"session=../x".to_owned(),"session=a.b".to_owned(),"session=é".to_owned(),format!("session={}","x".repeat(129)),"session=A&unknown=x".to_owned(),"trace=A_Z-9".to_owned()] {
+        assert_eq!(telemetry::query(&root,&q).unwrap_err(),(400,"bad_query"),"{q}");
+    }
+    let many=(0..5100).map(|i| format!("{}\n",json!({"session_id":"A","i":i}))).collect::<String>();
+    std::fs::write(dir.join("events-2026-01-02.jsonl"),many).unwrap();
+    let default=telemetry::query(&root,"session=A").unwrap(); assert_eq!(default["events"].as_array().unwrap().len(),1000); assert_eq!(default["events"][0]["i"],4100);
+    let max=telemetry::query(&root,"session=A&limit=5000").unwrap(); assert_eq!(max["events"].as_array().unwrap().len(),5000); assert_eq!(max["events"][0]["i"],100);
+}
+
+#[test]
+fn session_query_keeps_newest_31_files_in_file_order() {
+    let root=tmp(); let dir=telemetry::dir(&root); std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..33 {
+        std::fs::write(dir.join(format!("events-{i:03}.jsonl")),format!("{}\n",serde_json::json!({"session_id":"A","i":i,"ts":"tie"}))).unwrap();
+    }
+    let v=telemetry::query(&root,"session=A").unwrap(); assert_eq!(v["events"].as_array().unwrap().len(),31);
+    assert_eq!(v["events"][0]["i"],2); assert_eq!(v["events"][30]["i"],32);
+}
+
 #[test]
 fn query_filters_by_trace_and_limits() {
     let root = tmp();

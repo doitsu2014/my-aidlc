@@ -21,6 +21,8 @@ fn install_writes_every_file_with_the_configured_model() {
     }
     let settings: Value = serde_json::from_str(&read(&root, ".claude/settings.json")).unwrap();
     assert_eq!(settings["permissions"]["deny"], json!(install::DENY));
+    assert!(settings.get("hooks").is_none());
+    assert!(!settings.to_string().contains("collect-session"));
     let mcp: Value = serde_json::from_str(&read(&root, ".mcp.json")).unwrap();
     assert_eq!(mcp["mcpServers"]["dtech-aidlc"]["command"], "dtech-aidlc-mcp");
 }
@@ -29,13 +31,23 @@ fn install_writes_every_file_with_the_configured_model() {
 fn rerun_keeps_user_settings_and_writes_nothing_new() {
     let root = tmp();
     std::fs::create_dir_all(root.join(".claude")).unwrap();
-    std::fs::write(root.join(".claude/settings.json"), r#"{"model":"opus","permissions":{"deny":["Read(.env)"],"allow":["Bash(make:*)"]}}"#).unwrap();
+    let before=json!({"model":"opus","permissions":{"deny":["Read(.env)"],"allow":["Bash(make:*)"],"ask":["Bash(deploy:*)"]},
+        "hooks":{"Stop":[{"hooks":[{"type":"command","command":"existing-stop"}]}],
+        "SessionEnd":[{"hooks":[{"type":"command","command":"existing-end"}]}]},
+        "statusLine":{"type":"command","command":"existing-status"},"unrelated":{"keep":true}});
+    std::fs::write(root.join(".claude/settings.json"),before.to_string()).unwrap();
     std::fs::write(root.join(".mcp.json"), r#"{"mcpServers":{"other":{"command":"x"}}}"#).unwrap();
     install::install(&root, "claude").unwrap();
     let again = install::install(&root, "claude").unwrap();
     assert_eq!(again["written"], json!([]));
     let s: Value = serde_json::from_str(&read(&root, ".claude/settings.json")).unwrap();
     assert_eq!(s["model"], "opus");
+    for key in ["hooks","statusLine","unrelated"] {assert_eq!(s[key],before[key]);}
+    assert_eq!(s["permissions"]["ask"],before["permissions"]["ask"]);
+    assert!(!s.to_string().contains("collect-session"));
+    let saved=read(&root,".claude/settings.json"); let saved_mcp=read(&root,".mcp.json");
+    install::install(&root,"claude").unwrap();
+    assert_eq!(read(&root,".claude/settings.json"),saved); assert_eq!(read(&root,".mcp.json"),saved_mcp);
     assert_eq!(s["permissions"]["allow"], json!(["Bash(make:*)"]));
     assert_eq!(s["permissions"]["deny"].as_array().unwrap().len(), 5);
     let m: Value = serde_json::from_str(&read(&root, ".mcp.json")).unwrap();
