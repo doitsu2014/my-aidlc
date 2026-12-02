@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src=".github/logo.svg" alt="dtech-aidlc logo: a Rust crab walking the six stages of the loop" width="112">
+<img src=".github/logo-fancy.svg" alt="dtech-aidlc logo: a Rust crab walking the six stages of the loop" width="112">
 
 <img src=".github/banner.svg" alt="dtech-aidlc: the AI-native SDLC loop — Plan, Design, Build, Test, Deploy, Maintain around the harness, with a human gate between every stage" width="100%">
 
