@@ -230,8 +230,8 @@ fn next_lists_stale_artifacts_and_report_clears_them() {
     intent::back(&root, &id, "design", "rework").unwrap();
     pass_stage(&root, &id, "design");
     let dir = intent::intent_dir(&root, &id);
-    let plan = format!("{}/plan.md", dir.strip_prefix(&root).unwrap().display());
-    let report = format!("{}/test-report.md", dir.strip_prefix(&root).unwrap().display());
+    let plan = dtech_aidlc::util::rel(&root, &dir.join("plan.md"));
+    let report = dtech_aidlc::util::rel(&root, &dir.join("test-report.md"));
 
     let b = intent::next(&root, "cli", Some(&id)).unwrap();
     assert_eq!(b["stage"], "build");
