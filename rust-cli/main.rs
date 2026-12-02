@@ -22,8 +22,12 @@ Loop (people and agents)
 Gates (people only)
   dtech-aidlc approve <id> <stage> [--note \"...\"]
   dtech-aidlc reject  <id> <stage> --note \"...\"
+  dtech-aidlc back    <id> <stage> --note \"...\"     go back to an earlier stage
   dtech-aidlc skip    <id> <stage> --reason \"...\"
   dtech-aidlc close   <id> --reason \"...\"           end the intent at any stage
+
+Gates for Claude after a question
+  dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note \"...\"]
 
 Telemetry
   dtech-aidlc monitor [--port <n>]             read-only dashboard on 127.0.0.1
@@ -101,6 +105,15 @@ fn run(a: &Args) -> Result<Value, String> {
             a.only(&["--note"])?;
             let note = a.flag("--note").ok_or("reject needs --note \"what to change\"")?;
             intent::reject(&root, id, stage, note)
+        }
+        ["back", id, stage] => {
+            a.only(&["--note"])?;
+            let note = a.flag("--note").ok_or("back needs --note \"what to change\"")?;
+            intent::back(&root, id, stage, note)
+        }
+        ["decide", id, action, rest @ ..] if rest.len() <= 1 => {
+            a.only(&["--note"])?;
+            intent::decide(&root, id, action, rest.first().copied(), a.flag("--note"))
         }
         ["skip", id, stage] => {
             a.only(&["--reason"])?;

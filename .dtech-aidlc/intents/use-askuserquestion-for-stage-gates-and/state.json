@@ -1,0 +1,129 @@
+{
+  "id": "use-askuserquestion-for-stage-gates-and",
+  "title": "Use AskUserQuestion for stage gates and build plan review; add a way to go back to an earlier stage",
+  "parent": null,
+  "created": "2026-12-02T02:23:24.516Z",
+  "stage": "closed",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-02T02:26:12.861Z"
+    },
+    "design": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-02T02:39:24.439Z"
+    },
+    "build": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-02T02:54:36.639Z"
+    },
+    "test": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-02T03:32:45.087Z"
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-02T02:23:24.516Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T02:25:18.950Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T02:26:12.861Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T02:33:05.899Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T02:39:24.439Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T02:50:23.275Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T02:54:36.639Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T03:31:49.023Z",
+      "action": "report",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T03:32:45.087Z",
+      "action": "approve",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T03:33:19.172Z",
+      "action": "close",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session",
+      "note": "Done"
+    }
+  ],
+  "closed": {
+    "reason": "Done",
+    "at_stage": "deploy",
+    "by": "ductranhuu",
+    "origin": "claude-session",
+    "at": "2026-12-02T03:33:19.172Z"
+  }
+}

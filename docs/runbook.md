@@ -21,8 +21,8 @@ plan → design → build → test → deploy → maintain ─┐
 
 | Who | Does | Never does |
 |---|---|---|
-| **You** | Start intents, read artifacts, approve, reject, skip or close, authorize production changes | Write the artifacts yourself (correct them instead) |
-| **Claude** (main session) | Runs the stage command, hands work to the subagent, checks the artifact with `report` | Approves, rejects, skips or closes |
+| **You** | Start intents, read artifacts, answer the gate question (approve, reject, go back, skip or close), authorize production changes | Write the artifacts yourself (correct them instead) |
+| **Claude** (main session) | Runs the stage command, hands work to the subagent, checks the artifact with `report`, asks the gate question, runs `dtech-aidlc decide` after your answer | Decides a gate without your answer; runs the typed verbs |
 | **Subagent** | Does one stage's work, writes one artifact | Touches another stage's artifact |
 | **dtech-aidlc** | Owns state, checks sections, records history and telemetry | Decides anything |
 
@@ -42,10 +42,13 @@ plan → design → build → test → deploy → maintain ─┐
 ```sh
 /dtech-aidlc-<stage> [<id>]                     # 1. Claude: brief → subagent → artifact → report
 # 2. you read .dtech-aidlc/intents/<id>/<artifact>
-! dtech-aidlc approve <id> <stage>              # 3a. accept
-! dtech-aidlc reject  <id> <stage> --note "…"   # 3b. or send back
+# 3. Claude asks the gate question (AskUserQuestion): Approve, Reject, Go back, Skip or close
+#    you answer; Claude runs `dtech-aidlc decide <id> …`
 /dtech-aidlc-<next stage>                       # 4. go on
 ```
+
+No AskUserQuestion in your harness? Claude prints the typed gates. Run them yourself:
+`! dtech-aidlc approve <id> <stage>`, `! dtech-aidlc reject <id> <stage> --note "…"`, `! dtech-aidlc back <id> <stage> --note "…"`.
 
 Each stage below lists: what to give Claude, when to approve, what to set up beyond dtech-aidlc, and how to measure it.
 
@@ -208,20 +211,23 @@ Check each signal of success against real data after release.
 
 **Reject** with a note that says *what to change*, not just "wrong". You can reject an earlier stage: rejecting `design` while at build sends design, build and every later stage back to `pending`. The artifacts stay, and the agent revises them with your note.
 
+**Go back** revises an earlier stage: `! dtech-aidlc back <id> <stage> --note "…"`, or choose Go back at the gate. The stage must be earlier than the open one (for the open stage, use reject). That stage and every later stage return to `pending`, and the stage note reads `back: <note>`. Artifacts stay on disk. A later stage that has an artifact is marked `stale`: `next` lists those files and the agent rewrites them from the new inputs. Reporting the stage clears its mark. In build, the plan has its own question (Accept, Change, Go back to design); Accept is recorded as `plan-accept` in `history`.
+
 **Skip** only with a real reason, for example "one-line fix, the intent is the spec". dtech-aidlc records the reason. Prefer skipping design for tiny changes. Do not skip test.
 
 **Close** ends an intent at any stage: `! dtech-aidlc close <id> --reason "…"`. Use it when the work is dropped, replaced by another intent, or finished outside the loop. Stage statuses and artifacts stay; the intent takes no more gates. If work remains later, start a new intent with `--parent <id>`.
 
 ### Why Claude cannot approve
 
-`dtech-aidlc install` adds deny rules to `.claude/settings.json` for `approve`, `reject`, `skip` and `close`, and the MCP server does not offer them. Claude Code treats Bash rules as a guard against mistakes, not a security boundary, so each gate also records:
+Claude runs a gate only with `dtech-aidlc decide`, and only after you answer the gate question. `dtech-aidlc install` adds deny rules to `.claude/settings.json` for the typed verbs `approve`, `reject`, `back`, `skip` and `close` (rerun `install` to get the `back` rule), and the MCP server offers none of them. `decide` is not denied. `install` adds no allow rule for it, so the Claude Code permission prompt for `Bash(dtech-aidlc decide:*)` stays on by default: your answer is the first human step and the prompt is the second. Claude Code treats Bash rules as a guard against mistakes, not a security boundary, so each gate also records:
 
 - `by`: `$DTECH_AIDLC_ACTOR` or your OS user
-- `origin`: `claude-session` when the command ran inside Claude Code, otherwise `terminal`
+- `origin`: `claude-session` when the command ran inside Claude Code, otherwise `terminal`. Claude Code sets the same variable for a typed `!` command, so `origin` cannot tell a typed gate from a Claude gate.
+- `via`: `ask` for a gate run by `decide`, `cli` for a typed verb, `mcp` for `report`. This is the field to check. Old entries show `cli` for every gate.
 
-Run gates from your own terminal, or with `!` in Claude Code. Check `history` in `state.json` if in doubt.
+The deploy command asks a second question ("Accept the release?") before it approves.
 
-For a regulated team, put the deny rules and hooks in managed settings that engineers cannot change. See [settings](https://code.claude.com/docs/en/settings).
+If you add `Bash(dtech-aidlc decide:*)` to `allow`, your answer is the only human step. For a regulated team, put `Bash(dtech-aidlc decide:*)` in managed `ask` (always prompt) or `deny` (typed `!` gates only), and put the deny rules and hooks in managed settings that engineers cannot change. See [settings](https://code.claude.com/docs/en/settings). Check `history` in `state.json` if in doubt.
 
 ## Writing good artifacts
 

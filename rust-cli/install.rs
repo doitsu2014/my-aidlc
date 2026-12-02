@@ -22,11 +22,14 @@ pub const HARNESSES: [Harness; 1] = [Harness {
     mcp: ".mcp.json",
 }];
 
-/// Bash rules that stop the agent from running the human gates. The rules stop mistakes, not
-/// a determined agent (`sh -c` is not matched); gate entries also record their origin.
-pub const DENY: [&str; 4] = [
+/// Bash rules that stop the agent from running the typed gates. `decide` is not denied: it is
+/// the entry Claude runs after the user answers a question, behind the harness permission
+/// prompt (install adds no allow rule). The rules stop mistakes, not a determined agent
+/// (`sh -c` is not matched); gate entries also record their origin and `via`.
+pub const DENY: [&str; 5] = [
     "Bash(dtech-aidlc approve:*)",
     "Bash(dtech-aidlc reject:*)",
+    "Bash(dtech-aidlc back:*)",
     "Bash(dtech-aidlc skip:*)",
     "Bash(dtech-aidlc close:*)",
 ];

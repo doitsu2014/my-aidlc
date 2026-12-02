@@ -1,5 +1,5 @@
 //! MCP server over stdio. Four tools: `start`, `status`, `next`, `report`. The gates
-//! (approve, reject, skip) are deliberately absent: a human runs them with the CLI.
+//! (approve, reject, back, skip, close) and `decide` are deliberately absent: they are CLI only.
 
 pub mod protocol;
 

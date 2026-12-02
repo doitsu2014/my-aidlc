@@ -3,7 +3,8 @@
 //! history and recorded as a telemetry event (trace = intent, span = stage).
 //!
 //! `start`, `status`, `next` and `report` serve the CLI and the MCP server. The gates
-//! (`approve`, `reject`, `skip`, `close`) are CLI only: a human decides.
+//! (`approve`, `reject`, `back`, `skip`, `close`) are CLI only: a human decides. Claude runs a
+//! gate only through `decide`, after the user answered a question; history records `via: ask`.
 
 use crate::stages::{self, Stage, STAGES};
 use crate::{artifact, config, telemetry, util};
@@ -227,7 +228,8 @@ pub fn status(root: &Path, id: Option<&str>) -> Result<Value, String> {
                 "stage": s.id,
                 "status": status_of(&st, s.id),
                 "artifact": if p.is_file() { util::rel(root, &p) } else { "-".into() },
-                "note": e["note"].as_str().or(e["reason"].as_str()).unwrap_or(""),
+                "note": e["note"].as_str().or(e["reason"].as_str())
+                    .unwrap_or(if e["stale"] == true { "stale" } else { "" }),
             })
         })
         .collect();
@@ -281,7 +283,12 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
         })
         .collect();
     let output = util::rel(root, &dir.join(s.artifact));
-    let action = if status == READY {
+    let stale: Vec<String> = STAGES
+        .iter()
+        .filter(|x| st["stages"][x.id]["stale"] == true)
+        .map(|x| util::rel(root, &dir.join(x.artifact)))
+        .collect();
+    let mut action = if status == READY {
         format!("{output} is ready for review. A human runs: dtech-aidlc approve {id} {cur}   or   dtech-aidlc reject {id} {cur} --note \"...\"")
     } else {
         format!(
@@ -290,11 +297,14 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
             s.agent
         )
     };
+    if !stale.is_empty() {
+        action += &format!(" Stale, rewrite from the current inputs when the stage runs again: {}.", stale.join(", "));
+    }
     Ok(json!({
         "id": id, "title": title, "stage": cur, "status": status,
         "agent": s.agent, "model": model, "model_source": source, "command": s.command(),
         "inputs": inputs, "output": output, "headings": s.headings(),
-        "note": st["stages"][cur]["note"],
+        "note": st["stages"][cur]["note"], "stale": stale,
         "template": s.template.replace("{{title}}", title),
         "action": action,
     }))
@@ -319,6 +329,9 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
             return Err(format!("{rel} is incomplete:\n- {}", problems.join("\n- ")));
         }
         st["stages"][s.id]["status"] = json!(READY);
+        if let Some(e) = st["stages"][s.id].as_object_mut() {
+            e.remove("stale");
+        }
         log(&mut st, via, "report", s.id, None);
         save(root, &mut st)?;
         Ok(json!({
@@ -330,7 +343,11 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
 
 /// Human gate: accept the current stage's reported artifact.
 pub fn approve(root: &Path, id: &str, stage_id: &str, note: Option<&str>) -> Result<Value, String> {
-    traced(root, "cli", "gate.approved", Some(id), Some(stage_id), || {
+    approve_via(root, "cli", id, stage_id, note)
+}
+
+fn approve_via(root: &Path, via: &str, id: &str, stage_id: &str, note: Option<&str>) -> Result<Value, String> {
+    traced(root, via, "gate.approved", Some(id), Some(stage_id), || {
         let mut st = load(root, id)?;
         let s = stage(stage_id)?;
         let cur = current(&st);
@@ -346,7 +363,7 @@ pub fn approve(root: &Path, id: &str, stage_id: &str, note: Option<&str>) -> Res
             entry["note"] = json!(n);
         }
         st["stages"][s.id] = entry;
-        log(&mut st, "cli", "approve", s.id, note);
+        log(&mut st, via, "approve", s.id, note);
         save(root, &mut st)?;
         let next = brief(root, &st)?;
         Ok(json!({"id": id, "stage": s.id, "status": APPROVED, "next": next["stage"], "action": next["action"]}))
@@ -356,10 +373,31 @@ pub fn approve(root: &Path, id: &str, stage_id: &str, note: Option<&str>) -> Res
 /// Human gate: send a stage back with a note. Every later stage returns to pending too;
 /// artifacts stay on disk for the agent to revise.
 pub fn reject(root: &Path, id: &str, stage_id: &str, note: &str) -> Result<Value, String> {
-    traced(root, "cli", "gate.rejected", Some(id), Some(stage_id), || {
+    reject_via(root, "cli", id, stage_id, note)
+}
+
+fn reject_via(root: &Path, via: &str, id: &str, stage_id: &str, note: &str) -> Result<Value, String> {
+    send_back(root, via, id, stage_id, note, "reject")
+}
+
+/// Human gate: go back to an earlier stage than the open one. Same reset as `reject`.
+pub fn back(root: &Path, id: &str, stage_id: &str, note: &str) -> Result<Value, String> {
+    back_via(root, "cli", id, stage_id, note)
+}
+
+fn back_via(root: &Path, via: &str, id: &str, stage_id: &str, note: &str) -> Result<Value, String> {
+    send_back(root, via, id, stage_id, note, "back")
+}
+
+/// The shared reset for `reject` and `back`: the stage gets a note, every later stage goes
+/// to pending, and a later stage whose artifact is on disk is marked stale.
+fn send_back(root: &Path, via: &str, id: &str, stage_id: &str, note: &str, action: &str) -> Result<Value, String> {
+    let is_back = action == "back";
+    let event = if is_back { "gate.back" } else { "gate.rejected" };
+    traced(root, via, event, Some(id), Some(stage_id), || {
         let note = note.trim();
         if note.is_empty() {
-            return Err("reject needs a note that says what to change".into());
+            return Err(format!("{action} needs a note that says what to change"));
         }
         let mut st = load(root, id)?;
         if current(&st) == CLOSED {
@@ -370,18 +408,27 @@ pub fn reject(root: &Path, id: &str, stage_id: &str, note: &str) -> Result<Value
         if idx > position(&st) {
             return Err(format!("{} is not reached yet; {id} is at stage {}", s.id, current(&st)));
         }
-        if status_of(&st, s.id) == PENDING {
+        if is_back && idx == position(&st) {
+            return Err(format!("{} is the open stage or not reached; use reject", s.id));
+        }
+        if !is_back && status_of(&st, s.id) == PENDING {
             return Err(format!("{} has nothing to reject yet", s.id));
         }
-        st["stages"][s.id] = json!({"status": PENDING, "note": format!("rejected: {note}")});
+        let prefix = if is_back { "back" } else { "rejected" };
+        st["stages"][s.id] = json!({"status": PENDING, "note": format!("{prefix}: {note}")});
+        let dir = intent_dir(root, id);
         let mut reset = Vec::new();
         for later in &STAGES[idx + 1..] {
             if status_of(&st, later.id) != PENDING {
                 reset.push(later.id);
             }
-            st["stages"][later.id] = json!({ "status": PENDING });
+            st["stages"][later.id] = if dir.join(later.artifact).is_file() {
+                json!({"status": PENDING, "stale": true})
+            } else {
+                json!({"status": PENDING})
+            };
         }
-        log(&mut st, "cli", "reject", s.id, Some(note));
+        log(&mut st, via, action, s.id, Some(note));
         save(root, &mut st)?;
         Ok(json!({
             "id": id, "stage": s.id, "status": PENDING, "reset": reset,
@@ -392,7 +439,11 @@ pub fn reject(root: &Path, id: &str, stage_id: &str, note: &str) -> Result<Value
 
 /// Human gate: skip the current stage, with a reason.
 pub fn skip(root: &Path, id: &str, stage_id: &str, reason: &str) -> Result<Value, String> {
-    traced(root, "cli", "stage.skipped", Some(id), Some(stage_id), || {
+    skip_via(root, "cli", id, stage_id, reason)
+}
+
+fn skip_via(root: &Path, via: &str, id: &str, stage_id: &str, reason: &str) -> Result<Value, String> {
+    traced(root, via, "stage.skipped", Some(id), Some(stage_id), || {
         let reason = reason.trim();
         if reason.is_empty() {
             return Err("skip needs a reason".into());
@@ -404,7 +455,7 @@ pub fn skip(root: &Path, id: &str, stage_id: &str, reason: &str) -> Result<Value
             return Err(format!("{id} is at stage {cur}, not {}", s.id));
         }
         st["stages"][s.id] = json!({"status": SKIPPED, "reason": reason, "by": util::who(), "origin": util::origin(), "at": util::now_iso()});
-        log(&mut st, "cli", "skip", s.id, Some(reason));
+        log(&mut st, via, "skip", s.id, Some(reason));
         save(root, &mut st)?;
         let next = brief(root, &st)?;
         Ok(json!({"id": id, "stage": s.id, "status": SKIPPED, "next": next["stage"], "action": next["action"]}))
@@ -414,7 +465,11 @@ pub fn skip(root: &Path, id: &str, stage_id: &str, reason: &str) -> Result<Value
 /// Human gate: close the intent at any stage, with a reason. Stage statuses and artifacts
 /// stay as they are; a closed intent takes no more gates.
 pub fn close(root: &Path, id: &str, reason: &str) -> Result<Value, String> {
-    traced(root, "cli", "intent.closed", Some(id), None, || {
+    close_via(root, "cli", id, reason)
+}
+
+fn close_via(root: &Path, via: &str, id: &str, reason: &str) -> Result<Value, String> {
+    traced(root, via, "intent.closed", Some(id), None, || {
         let reason = reason.trim();
         if reason.is_empty() {
             return Err("close needs a reason".into());
@@ -425,9 +480,55 @@ pub fn close(root: &Path, id: &str, reason: &str) -> Result<Value, String> {
             return Err(format!("{id} is already closed"));
         }
         st["closed"] = json!({"reason": reason, "at_stage": cur, "by": util::who(), "origin": util::origin(), "at": util::now_iso()});
-        log(&mut st, "cli", "close", cur, Some(reason));
+        log(&mut st, via, "close", cur, Some(reason));
         save(root, &mut st)?;
         let next = brief(root, &st)?;
         Ok(json!({"id": id, "stage": CLOSED, "at_stage": cur, "action": next["action"]}))
+    })
+}
+
+const DECIDE_ACTIONS: &str = "approve, reject, back, skip, close, plan-accept";
+
+/// The one gate entry Claude may run, after the user answered a question. Same gates as the
+/// typed verbs, recorded with `via: ask`. For `skip` and `close` the note is the reason.
+pub fn decide(
+    root: &Path,
+    id: &str,
+    action: &str,
+    stage_id: Option<&str>,
+    note: Option<&str>,
+) -> Result<Value, String> {
+    let need_stage = || stage_id.ok_or(format!("{action} needs a stage"));
+    let text = note.unwrap_or("");
+    match action {
+        "approve" => approve_via(root, "ask", id, need_stage()?, note),
+        "reject" => reject_via(root, "ask", id, need_stage()?, text),
+        "back" => back_via(root, "ask", id, need_stage()?, text),
+        "skip" => skip_via(root, "ask", id, need_stage()?, text),
+        "close" => close_via(root, "ask", id, text),
+        "plan-accept" => plan_accept(root, id),
+        _ => Err(format!("unknown action {action}; actions: {DECIDE_ACTIONS}")),
+    }
+}
+
+/// The user accepted `plan.md` at the build stage. A history entry and an event only: no
+/// stage status changes.
+fn plan_accept(root: &Path, id: &str) -> Result<Value, String> {
+    traced(root, "ask", "plan.accepted", Some(id), Some("build"), || {
+        let mut st = load(root, id)?;
+        let cur = current(&st);
+        if cur != "build" {
+            return Err(format!("plan-accept needs the build stage; {id} is at stage {cur}"));
+        }
+        let path = intent_dir(root, id).join("plan.md");
+        if !path.is_file() {
+            return Err(format!("{} does not exist; write it first", util::rel(root, &path)));
+        }
+        log(&mut st, "ask", "plan-accept", "build", None);
+        save(root, &mut st)?;
+        Ok(json!({
+            "id": id, "stage": "build", "status": status_of(&st, "build"),
+            "action": "Plan accepted. Run pass 2: the builder implements plan.md.",
+        }))
     })
 }

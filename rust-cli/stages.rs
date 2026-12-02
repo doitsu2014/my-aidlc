@@ -135,4 +135,17 @@ mod tests {
             assert!(frontmatter(text).unwrap().contains(&format!("name: {name}\n")));
         }
     }
+
+    #[test]
+    fn stage_commands_ask_a_question_and_run_decide() {
+        let text = |name: &str| COMMANDS.iter().find(|(c, _)| *c == name).unwrap().1;
+        for s in &STAGES {
+            let t = text(&format!("dtech-aidlc-{}", s.id));
+            for want in ["AskUserQuestion", "dtech-aidlc decide", "Go back"] {
+                assert!(t.contains(want), "{} lacks {want}", s.id);
+            }
+        }
+        assert!(text("dtech-aidlc-build").contains("decide <id> plan-accept"));
+        assert!(text("dtech-aidlc-deploy").contains("Accept the release"));
+    }
 }

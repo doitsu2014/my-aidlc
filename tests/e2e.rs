@@ -70,3 +70,31 @@ fn install_then_config_via_cli() {
     let (_, out, _) = cli(&root, &["config", "model"]);
     assert!(out.contains("dtech-aidlc-operator") && out.contains("haiku"), "{out}");
 }
+
+#[test]
+fn decide_and_back_through_the_cli() {
+    let root = tmp();
+    let (_, out, _) = cli(&root, &["start", "decide", "flow", "--json"]);
+    let id: String = serde_json::from_str::<Value>(&out).unwrap()["id"].as_str().unwrap().into();
+    for s in ["plan", "design"] {
+        write_artifact(&root, &id, s);
+        assert!(cli(&root, &["report", &id, s]).0);
+        let (ok, _, err) = cli(&root, &["decide", &id, "approve", s]);
+        assert!(ok, "{err}");
+    }
+    assert_eq!(state(&root, &id)["history"][2]["via"], "ask");
+    let (ok, _, err) = cli(&root, &["back", &id, "design"]);
+    assert!(!ok && err.contains("--note"), "{err}");
+    let (ok, _, err) = cli(&root, &["back", &id, "design", "--note", "spec gap"]);
+    assert!(ok, "{err}");
+    assert_eq!(state(&root, &id)["stage"], "design");
+    let (ok, _, err) = cli(&root, &["decide", &id, "frob", "design"]);
+    assert!(!ok && err.contains("plan-accept"), "{err}");
+    let (ok, _, err) = cli(&root, &["decide", &id, "reject", "design"]);
+    assert!(!ok && err.contains("note"), "{err}");
+    let (ok, _, err) = cli(&root, &["decide", &id, "close", "--note", "done"]);
+    assert!(ok, "{err}");
+    assert_eq!(state(&root, &id)["stage"], "closed");
+    let (_, out, _) = cli(&root, &["help"]);
+    assert!(out.contains("back ") && out.contains("decide"));
+}

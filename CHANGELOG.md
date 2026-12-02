@@ -2,6 +2,14 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.1.0
+
+- Each stage command now ends with a question (AskUserQuestion): Approve, Reject, Go back, Skip or close. Claude runs the gate with the new `dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note "..."]` only after you answer. `decide` is not in the deny list, and `install` adds no allow rule, so the Claude Code permission prompt stays on. A regulated team can put `Bash(dtech-aidlc decide:*)` in managed `ask` or `deny`. Deploy asks a second question ("Accept the release?").
+- New gate `dtech-aidlc back <id> <stage> --note "..."` goes back to an earlier stage. A later stage that has an artifact is marked `stale` (also after `reject`). `next` lists the stale files, `status` shows `stale` in the note column, and `report` clears the mark.
+- The build command asks about `plan.md` (Accept, Change, Go back to design). Accept is recorded as `plan-accept` in `history` and as telemetry event `plan.accepted`. New event `gate.back`. Field `via` now has the value `ask`.
+- The deny list grows from 4 to 5 rules (`back`). Rerun `dtech-aidlc install` to get it. The generated `.claude/commands/` also need `dtech-aidlc install`.
+- Known limit: after a go back, the monitor page still shows the later stage (`reject` already did this).
+
 ## 2.0.9
 
 Review fixes for 2.0.8. Rerun `cargo install`, then `dtech-aidlc install` in each project.

@@ -38,7 +38,7 @@ Each stage ends with one committed artifact, and the next stage starts by readin
 ## ✨ Why
 
 - 🧭 **One shape per stage.** One command, one subagent, one artifact, one gate. Nothing to configure before you start.
-- ✅ **Humans decide.** Approve, reject, skip and close exist only on the CLI. Claude cannot reach them over MCP, and deny rules block them in its shell.
+- ✅ **Humans decide.** Each stage ends with a question (AskUserQuestion): Approve, Reject, Go back, Skip or close. Claude runs the gate with `dtech-aidlc decide` only after you answer, and the Claude Code permission prompt for `decide` stays on by default. The typed verbs exist only on the CLI: Claude cannot reach them over MCP, and deny rules block them in its shell.
 - 🎛️ **Model per agent.** Opus where mistakes cost most, Sonnet or Haiku elsewhere. Written to the subagent file, so Claude Code applies it natively.
 - 📜 **Audit trail for free.** Artifacts plus `state.json` history record who asked, what the agent made and who approved it.
 - 📈 **Telemetry built in.** Trace = intent, span = stage, from both CLI and MCP, with a local dashboard.
@@ -54,7 +54,7 @@ cd ~/your-project
 dtech-aidlc install                    # Claude Code (default harness); safe to rerun
 ```
 
-`install` writes the 6 subagents and 7 slash commands to `.claude/`, adds the gate deny rules to `.claude/settings.json` and registers the MCP server in `.mcp.json`. Your other settings and servers stay. Restart Claude Code and approve the `dtech-aidlc` server.
+`install` writes the 6 subagents and 7 slash commands to `.claude/`, adds the 5 typed-gate deny rules to `.claude/settings.json` and registers the MCP server in `.mcp.json`. Your other settings and servers stay. Restart Claude Code and approve the `dtech-aidlc` server.
 
 ## 🚀 Quick start
 
@@ -62,7 +62,7 @@ dtech-aidlc install                    # Claude Code (default harness); safe to 
 /dtech-aidlc-plan Add pagination to the customer API
 ```
 
-Claude starts an intent, the planner writes `intent.md`, and the command checks its sections. Read it, then decide:
+Claude starts an intent, the planner writes `intent.md`, and the command checks its sections. Read it, then answer the gate question that Claude asks. If your harness has no AskUserQuestion, type the gate yourself:
 
 ```sh
 ! dtech-aidlc approve add-pagination-to-the-customer-api plan
@@ -76,7 +76,7 @@ Run `/dtech-aidlc-design`, and repeat to the end of the loop. When `maintain.md`
 ```
 
 > [!NOTE]
-> Reject an earlier stage to send it back. Every later stage returns to `pending`, and the agent revises its artifact from your note. Skip a stage you do not need with `dtech-aidlc skip <id> <stage> --reason "…"`.
+> Choose Go back at a gate, or run `dtech-aidlc back <id> <stage> --note "…"`, to revise an earlier stage. That stage and every later stage return to `pending`. Later artifacts stay on disk and are marked `stale`; the agent rewrites them from your note. `reject` does the same for the open stage or an earlier one. Skip a stage you do not need with `dtech-aidlc skip <id> <stage> --reason "…"`.
 
 ## ⌨️ CLI
 
@@ -91,8 +91,11 @@ dtech-aidlc report [<id>] <stage>
 
 dtech-aidlc approve <id> <stage> [--note "…"]       people only
 dtech-aidlc reject  <id> <stage> --note "…"         people only
+dtech-aidlc back    <id> <stage> --note "…"         people only: go back to an earlier stage
 dtech-aidlc skip    <id> <stage> --reason "…"       people only
 dtech-aidlc close   <id> --reason "…"               people only
+
+dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note "…"]   Claude, after you answer a question
 
 dtech-aidlc monitor [--port <n>]
 dtech-aidlc telemetry collect-session [--hook]      JSON envelope on stdin
@@ -115,10 +118,12 @@ The choice goes to `.dtech-aidlc/config.json` and to the `model:` line of the in
 | Layer | What it does |
 |---|---|
 | **No gate tools over MCP** | Claude's MCP tools stop at `report`. |
-| **Deny rules** | `.claude/settings.json` blocks `dtech-aidlc approve\|reject\|skip\|close` in Claude's Bash tool. |
-| **Recorded origin** | Each gate stores `by` and `origin` (`claude-session` or `terminal`) in `state.json` and telemetry. |
+| **Your answer** | Claude asks an AskUserQuestion at each gate and runs `dtech-aidlc decide` only after you answer. |
+| **Permission prompt** | `decide` is not denied and `install` adds no allow rule, so Claude Code asks you before it runs. A regulated team can put `Bash(dtech-aidlc decide:*)` in managed `ask` or `deny`. A team that adds it to `allow` leaves your answer as the only human step. |
+| **Deny rules** | `.claude/settings.json` blocks `dtech-aidlc approve\|reject\|back\|skip\|close` in Claude's Bash tool. |
+| **Recorded origin and via** | Each gate stores `by`, `origin` (`claude-session` or `terminal`) and `via` in `state.json` and telemetry. `via: ask` is a gate run by `decide`; `via: cli` is a typed verb. `origin` cannot tell a typed `!` command from Claude, so use `via`. |
 
-Claude Code documents Bash rules as a guard against mistakes, not a security boundary. The recorded origin makes any exception visible.
+Claude Code documents Bash rules as a guard against mistakes, not a security boundary. The recorded `via` makes any exception visible. Rerun `dtech-aidlc install` to get the `back` deny rule.
 
 ## 🗂️ State
 
