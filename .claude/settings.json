@@ -17,15 +17,6 @@
             "timeout": 5
           }
         ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "dtech-aidlc telemetry collect-session --hook",
-            "timeout": 5
-          }
-        ]
       }
     ],
     "SessionEnd": [
@@ -34,15 +25,6 @@
           {
             "type": "command",
             "command": "dtech-aidlc telemetry collect-session --hook || true",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "dtech-aidlc telemetry collect-session --hook",
             "timeout": 5
           }
         ]
