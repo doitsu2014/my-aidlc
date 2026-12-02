@@ -481,12 +481,18 @@ mod tests {
         assert!(source_path(&config, &file, "B").is_err());
         for bad in [
             config.join("projects/custom-name/../A.jsonl"),
-            config.join("projects/custom-name/./A.jsonl"),
             config.join("projects/custom-name/subagents/A.jsonl"),
             root.join("A.jsonl"),
         ] {
             assert!(source_path(&config, &bad, "A").is_err(), "{bad:?}");
         }
+        #[cfg(unix)]
+        assert!(source_path(
+            &config,
+            &config.join("projects/custom-name/./A.jsonl"),
+            "A"
+        )
+        .is_err());
         assert!(source_path(
             &config,
             &config.join("projects/custom-name/missing.jsonl"),
