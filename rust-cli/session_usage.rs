@@ -67,7 +67,8 @@ pub struct UsageRow {
     pub source: String,
     pub turn: usize,
     pub owner: String,
-    pub ts: String,
+    /// Transcript time of the turn; `None` when the transcript gives no usable time.
+    pub ts: Option<String>,
     pub counts: [Option<u64>; 4],
     pub status: &'static str,
     pub reason: &'static str,
@@ -95,7 +96,7 @@ fn row_of(session: &str, source: &str, turn: usize, owner: &str, mut counts: [Op
         source: source.into(),
         turn,
         owner: owner.into(),
-        ts: String::new(),
+        ts: None,
         counts,
         status,
         reason: if big { "overflow" } else { reason },
@@ -153,6 +154,24 @@ fn slot(v: &mut Vec<BTreeSet<String>>, turn: usize) -> &mut BTreeSet<String> {
     &mut v[turn]
 }
 
+/// Fixed-width ISO times only (`2026-01-01T00:00:00.000Z`): odd transcript text stays out of the database.
+fn valid_ts(s: &str) -> bool {
+    (20..=30).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || b"-:.TZ".contains(&b))
+}
+
+/// Keep the smallest valid `timestamp` of a turn (string order is time order for fixed-width ISO).
+fn note(stamps: &mut Vec<Option<String>>, turn: usize, row: &Value) {
+    let Some(t) = row["timestamp"].as_str().filter(|t| valid_ts(t)) else {
+        return;
+    };
+    if stamps.len() <= turn {
+        stamps.resize(turn + 1, None);
+    }
+    if stamps[turn].as_deref().is_none_or(|old| t < old) {
+        stamps[turn] = Some(t.to_owned());
+    }
+}
+
 /// Read one transcript. Returns the snapshot and the per-turn rows (main file), or one row
 /// (subagent file, `main == false`, which also counts `isSidechain` rows).
 fn scan(mut reader: impl BufRead, session: &str, checkpoint: &str, ids: &[String], main: bool) -> (Value, Vec<UsageRow>) {
@@ -164,6 +183,7 @@ fn scan(mut reader: impl BufRead, session: &str, checkpoint: &str, ids: &[String
     let mut turn_ids: Vec<BTreeSet<String>> = Vec::new();
     let mut pending_start: HashSet<String> = HashSet::new();
     let mut first_prompt: Option<BTreeSet<String>> = None;
+    let mut stamps: Vec<Option<String>> = Vec::new(); // smallest row time per turn
     loop {
         let mut line = Vec::new();
         let read = reader
@@ -208,6 +228,7 @@ fn scan(mut reader: impl BufRead, session: &str, checkpoint: &str, ids: &[String
                 .collect();
             if results.is_empty() {
                 starts += 1;
+                note(&mut stamps, starts - 1, &row);
                 let text = text_of(content);
                 let set = slot(&mut turn_ids, starts - 1);
                 if first_prompt.is_none() {
@@ -258,6 +279,7 @@ fn scan(mut reader: impl BufRead, session: &str, checkpoint: &str, ids: &[String
             incomplete = true;
             continue;
         }
+        note(&mut stamps, turn, &row);
         let set = slot(&mut turn_ids, turn);
         for b in row["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
             let name = b["name"].as_str().unwrap_or("");
@@ -340,7 +362,9 @@ fn scan(mut reader: impl BufRead, session: &str, checkpoint: &str, ids: &[String
             1 => found.iter().next().expect("one id"),
             _ => SHARED,
         };
-        return (snap, vec![row_of(session, "main", 0, owner, totals, REASONS[reason])]);
+        let mut r = row_of(session, "main", 0, owner, totals, REASONS[reason]);
+        r.ts = stamps.iter().flatten().min().cloned();
+        return (snap, vec![r]);
     }
     // A turn's usage is the sum of its responses: the delta of the running totals.
     let last_resp = responses.values().map(|(_, t)| *t + 1).max().unwrap_or(0);
@@ -366,7 +390,9 @@ fn scan(mut reader: impl BufRead, session: &str, checkpoint: &str, ids: &[String
             _ => SHARED.into(),
         };
         let counts = std::array::from_fn(|i| if totals[i].is_none() { None } else { sum[i] });
-        rows.push(row_of(session, "main", t, &owner, counts, REASONS[reason]));
+        let mut r = row_of(session, "main", t, &owner, counts, REASONS[reason]);
+        r.ts = stamps.get(t).cloned().flatten();
+        rows.push(r);
     }
     (snap, rows)
 }
@@ -478,10 +504,6 @@ pub fn collect(root: &Path, input: &Value) -> Result<(Value, Vec<UsageRow>), Str
         ),
     };
     rows.extend(subagent_rows(&path, session, checkpoint, &known));
-    let ts = util::now_iso();
-    for r in &mut rows {
-        r.ts.clone_from(&ts);
-    }
     Ok((snap, rows))
 }
 

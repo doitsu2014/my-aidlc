@@ -64,6 +64,25 @@ impl Synthetic {
         assert!(out.stderr.is_empty());
         serde_json::from_slice(&out.stdout).unwrap()
     }
+    /// Same project and config, another session id (own transcript file, own envelope).
+    fn rows_as(&self, id: &str, rows: &[Value]) {
+        let path = self.config.join(format!("projects/custom-project/{id}.jsonl"));
+        let text: String = rows
+            .iter()
+            .map(|v| {
+                let mut v = v.clone();
+                v["sessionId"] = json!(id);
+                format!("{v}\n")
+            })
+            .collect();
+        std::fs::write(path, text).unwrap();
+    }
+    fn collect_as(&self, id: &str) {
+        let env = json!({"session_id":id,"cwd":self.root,"hook_event_name":"Stop",
+            "transcript_path":self.config.join(format!("projects/custom-project/{id}.jsonl"))});
+        let out = self.run(&["telemetry", "collect-session", "--json"], env.to_string().as_bytes());
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
     fn events(&self) -> Vec<Value> {
         telemetry::query(&self.root, "session=A").unwrap()["events"]
             .as_array()
@@ -556,6 +575,23 @@ fn usage_rows(f: &Synthetic) -> Vec<(String, String, i64, String, Option<i64>)> 
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().map(Result::unwrap).collect()
 }
 
+fn at(mut row: Value, ts: &str) -> Value {
+    row["timestamp"] = json!(ts);
+    row
+}
+/// Every column of every row, as SQL literals (`NULL` stays distinct from text).
+fn usage_dump(f: &Synthetic) -> Vec<Vec<String>> {
+    let cols = ["session_id", "source", "turn", "owner", "ts", "input_tokens", "output_tokens",
+        "cache_read_input_tokens", "cache_creation_input_tokens", "status", "reason"];
+    let sql = format!("SELECT {} FROM usage_turns ORDER BY session_id, source, turn",
+        cols.iter().map(|c| format!("quote({c})")).collect::<Vec<_>>().join(","));
+    db(f).prepare(&sql).unwrap()
+        .query_map([], |r| (0..cols.len()).map(|i| r.get::<_, String>(i)).collect()).unwrap().map(Result::unwrap).collect()
+}
+fn main_ts(f: &Synthetic) -> Vec<Option<String>> {
+    db(f).prepare("SELECT ts FROM usage_turns WHERE session_id='A' AND source='main' ORDER BY turn").unwrap()
+        .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+}
 #[test]
 fn owner_rows_sum_to_session_total() {
     let f = Synthetic::new();
@@ -576,21 +612,113 @@ fn owner_rows_sum_to_session_total() {
 
 #[test]
 fn snapshots_replace_and_reruns_are_idempotent() {
+    const T0: &str = "2020-01-01T00:00:00.000Z";
     let f = Synthetic::new();
     make_intents(&f, &["alpha"]);
     let mut seen = vec![];
     for total in [100u64, 150, 180] {
-        f.rows(&[slash_row("alpha"), response("r1", total, 1, 1, 1)]);
+        f.rows(&[at(slash_row("alpha"), T0), at(response("r1", total, 1, 1, 1), "2020-01-01T00:00:01.000Z")]);
         f.collect();
         let sum: i64 = db(&f).query_row("SELECT SUM(input_tokens) FROM usage_turns WHERE session_id='A' AND source='main'", [], |r| r.get(0)).unwrap();
         seen.push(sum);
     }
     assert_eq!(seen, [100, 150, 180]);
-    let before = usage_rows(&f);
+    let before = usage_dump(&f);
+    assert!(!before.is_empty());
+    assert!(before.iter().all(|r| r[4] == format!("'{T0}'")), "ts is the transcript time: {before:?}");
     f.collect();
-    assert_eq!(usage_rows(&f), before);
+    assert_eq!(usage_dump(&f), before, "a rerun changes no column, ts included");
     // events still keep every snapshot
     assert_eq!(f.events().len(), 4);
+}
+
+#[test]
+fn turn_ts_comes_from_the_transcript() {
+    let f = Synthetic::new();
+    make_intents(&f, &["alpha"]);
+    let rows = |extra: Option<Value>| {
+        let mut v = vec![
+            // turn 0: no user time; the later row is listed first, the earlier row wins
+            slash_row("alpha"),
+            at(response("r1", 1, 1, 1, 1), "2020-01-01T00:00:09.000Z"),
+            at(response("r2", 1, 1, 1, 1), "2020-01-01T00:00:07.000Z"),
+            // turn 1: the user row time is the smallest
+            at(user_row("more"), "2020-01-01T00:00:20.000Z"),
+            at(response("r3", 1, 1, 1, 1), "2020-01-01T00:00:21.000Z"),
+        ];
+        v.extend(extra); // grows turn 1
+        v.extend([
+            // turn 2: no timestamp at all
+            user_row("no time"),
+            response("r4", 1, 1, 1, 1),
+            // turn 3: bad values, one with an injection and private text
+            at(user_row("bad"), "x'; PRIVATE_"),
+            at(response("r5", 1, 1, 1, 1), "x'; DROP"),
+        ]);
+        v
+    };
+    f.rows(&rows(None));
+    f.collect();
+    let ts = main_ts(&f);
+    assert_eq!(ts, [Some("2020-01-01T00:00:07.000Z"), Some("2020-01-01T00:00:20.000Z"), None, None]
+        .map(|x| x.map(str::to_owned)), "{ts:?}");
+    // turn 1 grows between snapshots: its ts stays
+    f.rows(&rows(Some(at(response("r6", 5, 5, 5, 5), "2020-01-01T00:00:55.000Z"))));
+    f.collect();
+    assert_eq!(main_ts(&f), ts, "a grown turn keeps its ts");
+    // a subagent row gets the smallest time of its file
+    let dir = f.source.parent().unwrap().join("A/subagents");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = response("s", 1, 1, 1, 1);
+    s["isSidechain"] = json!(true);
+    let mut p = user_row("alpha");
+    p["isSidechain"] = json!(true);
+    std::fs::write(dir.join("agent-t.jsonl"), format!("{}\n{}\n", at(p, "2020-01-01T00:00:40.000Z"), at(s, "2020-01-01T00:00:30.000Z"))).unwrap();
+    std::fs::write(dir.join("agent-u.jsonl"), format!("{}\n", response("s", 1, 1, 1, 1))).unwrap();
+    f.collect();
+    let sub: Vec<(String, Option<String>)> = db(&f).prepare("SELECT source, ts FROM usage_turns WHERE source LIKE 'agent-%' ORDER BY source").unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+    assert_eq!(sub, [("agent-t".to_owned(), Some("2020-01-01T00:00:30.000Z".to_owned())), ("agent-u".to_owned(), None)]);
+    // an unreadable (missing) transcript stores NULL
+    f.collect_as("B");
+    let missing: Vec<Option<String>> = db(&f).prepare("SELECT ts FROM usage_turns WHERE session_id='B'").unwrap()
+        .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(missing, [None]);
+    // the overflow row stores NULL
+    for i in 0..256 {
+        subagent(&f, &format!("agent-n{i:03}.jsonl"), "no id", [1, 1, 1, 1]);
+    }
+    f.collect();
+    let overflow: Vec<Option<String>> = db(&f).prepare("SELECT ts FROM usage_turns WHERE source='subagents-overflow'").unwrap()
+        .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(overflow, [None]);
+    // every stored time is a fixture time or NULL: nothing comes from the run clock
+    let all: Vec<Option<String>> = db(&f).prepare("SELECT ts FROM usage_turns").unwrap()
+        .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert!(all.iter().flatten().all(|t| t.starts_with("2020-01-01T00:00:")), "{all:?}");
+    let bytes = std::fs::read(telemetry::dir(&f.root).join("telemetry.db")).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE_"));
+}
+
+#[test]
+fn usage_session_order_survives_a_rerun() {
+    let f = Synthetic::new();
+    make_intents(&f, &["alpha"]);
+    let rows = |day: &str| [at(slash_row("alpha"), &format!("2020-01-{day}T00:00:00.000Z")), at(response("r1", 10, 1, 1, 1), &format!("2020-01-{day}T00:00:01.000Z"))];
+    f.rows(&rows("01"));
+    f.rows_as("B", &rows("02"));
+    f.collect();
+    f.collect_as("B");
+    let order = |f: &Synthetic| -> Vec<String> {
+        let out = f.run(&["usage", "alpha", "--json"], b"");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["sessions"].as_array().unwrap().iter().map(|s| s["session"].as_str().unwrap().to_owned()).collect()
+    };
+    let before = order(&f);
+    assert_eq!(before, ["A", "B"]);
+    f.collect();
+    assert_eq!(order(&f), before, "a rerun on the first session keeps the order");
 }
 
 #[test]

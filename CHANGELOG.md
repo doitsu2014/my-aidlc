@@ -2,6 +2,13 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.2.1
+
+- `usage_turns.ts` is now the transcript time of the turn (the earliest row time of the turn), not the time the collector ran. A rerun on an unchanged transcript leaves every row the same.
+- A row with no usable transcript time stores `NULL`. The collector never uses its own clock.
+- Sessions in `dtech-aidlc usage` keep their order after a rerun.
+- Rows written by 2.2.0 keep their run-time `ts` until their session is collected again. No schema change.
+
 ## 2.2.0
 
 - Telemetry now lives in SQLite: `.dtech-aidlc/telemetry/telemetry.db` (git-ignored). `record`, `/api/events` and the monitor read and write the database. No new `events-*.jsonl` line is written.

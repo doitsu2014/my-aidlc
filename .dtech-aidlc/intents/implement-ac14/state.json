@@ -1,0 +1,121 @@
+{
+  "id": "implement-ac14",
+  "title": "Implement AC14",
+  "parent": "show-usage-per-intent-in-dashboard-and-s",
+  "created": "2026-12-02T04:55:42.026Z",
+  "stage": "deploy",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-02T04:58:22.111Z"
+    },
+    "design": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-02T05:02:53.101Z"
+    },
+    "build": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-02T06:16:15.253Z"
+    },
+    "test": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-02T06:21:21.878Z"
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-02T04:55:42.026Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T04:57:37.660Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T04:58:22.111Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T05:02:33.768Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T05:02:53.101Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T06:07:26.287Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T06:12:05.803Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T06:16:15.253Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T06:19:20.112Z",
+      "action": "report",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T06:21:21.878Z",
+      "action": "approve",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session"
+    }
+  ]
+}
