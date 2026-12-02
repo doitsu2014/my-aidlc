@@ -369,6 +369,34 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
 mod tests {
     use super::*;
 
+    #[test]
+    fn authenticated_session_queries_preserve_route_protections() {
+        let root = std::env::temp_dir().join(format!("dtech-http-session-{}-{}",std::process::id(),crate::util::now_ms()));
+        std::fs::create_dir_all(crate::telemetry::dir(&root)).unwrap();
+        std::fs::write(crate::telemetry::dir(&root).join("events-2026-01-01.jsonl"),
+            "{\"v\":1,\"session_id\":\"A_Z-9\",\"input_tokens\":150}\n{\"v\":1,\"trace_id\":\"legacy\"}\n").unwrap();
+        let ctx=Ctx {root:root.clone(),token:"synthetic-token".into(),port:12345};
+        let request=|method: &str,target: &str,host: &str,extra: &str| {
+            route(format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n{extra}").trim_end_matches("\r\n").as_bytes(),&ctx)
+        };
+        let auth="Authorization: Bearer synthetic-token\r\n";
+        let response=request("GET","/api/events?session=A_Z-9","127.0.0.1:12345",auth);
+        assert_eq!(response.status,200);
+        let body:serde_json::Value=serde_json::from_str(&response.body).unwrap();
+        assert_eq!(body["events"].as_array().unwrap().len(),1); assert_eq!(body["events"][0]["input_tokens"],150);
+        for (method,target,host,headers,status) in [
+            ("GET","/api/events?session=A","127.0.0.1:12345","",401),
+            ("GET","/api/events?session=A","127.0.0.1:12345","Authorization: Bearer wrong\r\n",401),
+            ("GET","/api/events?session=A","localhost:12345",auth,421),
+            ("GET","/api/events?session=A","127.0.0.1:12345","Origin: https://invalid.example\r\n",403),
+            ("POST","/api/events?session=A","127.0.0.1:12345",auth,405),
+            ("GET","/other?session=A","127.0.0.1:12345",auth,404),
+            ("GET","/api/events?session=../x","127.0.0.1:12345",auth,400),
+            ("GET","/api/events?session=A&unknown=1","127.0.0.1:12345",auth,400),
+        ] {assert_eq!(request(method,target,host,headers).status,status,"{method} {target}");}
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// The CSP allows no inline script or style and Trusted Types 'none' (spec R9, AC18).
     #[test]
     fn assets_are_csp_safe() {

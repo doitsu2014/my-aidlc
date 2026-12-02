@@ -56,6 +56,34 @@ dtech-aidlc install                  # in your project; safe to rerun
 
 Add `--json` to any command. `<id>` is optional for `next` and `report` when only one intent is open.
 
+## Session usage (explicit or human-enabled hooks)
+
+**Compatibility with real Claude Code 2.1.333 transcripts is unverified.** All fixtures/examples are constructed synthetic data; `available` validates the assumed adapter contract, not real-version/billing compatibility.
+
+```sh
+dtech-aidlc telemetry collect-session --json < synthetic-envelope.json
+dtech-aidlc telemetry collect-session --hook < synthetic-envelope.json  # silent, exit 0
+```
+
+Use the [copyable synthetic setup](runbook.md#synthetic-manual-collection), not live transcripts. It produces `(input, output, cache reads, cache creation) = (150, 30, 500, 40)`, two responses; it includes raw JSONL and authenticated `/api/events?session=Synthetic_A` inspection. Session and trace filters are ANDed; legacy events lacking a session ID are skipped. IDs accept 1–128 ASCII letters/digits/underscores/hyphens.
+
+| Meaning | Rule |
+|---|---|
+| Input / output | Fresh input; source output already includes reported thinking, never add it twice |
+| Cached / writes | Cache reads are hits; aggregate cache creation is separate, not a hit or sum of its subcategories |
+| Processed input | Input + reads + creation = 690 in the synthetic example, only if all are known |
+| Zero / null | Explicit `0` versus unknown `null`; inspect `usage_status` and allowlisted `usage_reason` |
+| Deduplication | Owning session + response ID, last usage object replaces earlier objects |
+| Scope | Main transcript only; excludes foreign/fork ancestors, sidechains/subagents, teammates and unrecorded/background requests |
+| Lifecycle | Same-ID resume rescans retained history; new/forked ID is separate; Stop = turn, SessionEnd = graceful end |
+| Snapshots | Replacements, not deltas: newest timestamp, returned order for ties; never sum or hide newer unavailable data |
+| History/window | Truncation can lower counts; no automatic backfill; newest 31 files, default 1,000 / max 5,000 events after filtering |
+| Failure/privacy | Sanitized errors, local metadata-only git-ignored best-effort writes; explicit output is not a save guarantee |
+
+`DTECH_AIDLC_TELEMETRY=off` prevents transcript reads and telemetry writes. Explicit errors exit nonzero; valid unavailable observations return null counts. `--hook` is valueless, silent even on failure, and incompatible with `--json`. Stdin is bounded to 64 KiB, transcript lines to 4 MiB. PATH failure, hook timeout/crash/disablement can leave stale or absent snapshots. The monitor remains operation-oriented; inspect session fields through JSONL/API.
+
+Normal install **does not enable hooks**. [Human-reviewed optional Stop/SessionEnd entries](runbook.md#optional-stop-and-sessionend-hooks) use five-second timeouts. Merge, do not replace: preserve hooks, permissions, status line and MCP; validate JSON/schema, check duplicates, test synthetically, and remove only the exact collector entries to disable.
+
 ## Models
 
 ```sh

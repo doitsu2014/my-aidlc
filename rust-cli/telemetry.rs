@@ -37,17 +37,22 @@ pub fn record(root: &Path, fields: Map<String, Value>) {
         return;
     }
     let ignore = d.join(".gitignore");
+    let ms = util::now_ms();
+    let ts = util::iso(ms);
+    let file = d.join(format!("events-{}.jsonl", &ts[..10]));
+    for p in [&ignore, &file] {
+        if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+            return;
+        }
+    }
     if !ignore.exists() {
         let _ = std::fs::write(&ignore, "*\n");
     }
-    let ms = util::now_ms();
-    let ts = util::iso(ms);
     let mut m = Map::new();
     m.insert("v".into(), json!(1));
     m.insert("ts".into(), json!(ts));
     m.extend(fields);
     let line = Value::Object(m).to_string() + "\n";
-    let file = d.join(format!("events-{}.jsonl", &ts[..10]));
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -55,14 +60,17 @@ pub fn record(root: &Path, fields: Map<String, Value>) {
         .and_then(|mut f| f.write_all(line.as_bytes()));
 }
 
-/// Read events for the monitor. Query: `trace=<intent id>`, `limit=<1..=5000>` (default 1000).
+/// Read events for the monitor. Query: `trace=<intent id>`, `session=<session id>`,
+/// `limit=<1..=5000>` (default 1000). Filters are ANDed before the event limit.
 /// Returns the newest `limit` events, oldest first. Errors are `(http status, code)`.
 pub fn query(root: &Path, q: &str) -> Result<Value, (u16, &'static str)> {
     let mut trace = None;
+    let mut session = None;
     let mut limit = 1000usize;
     for pair in q.split('&').filter(|p| !p.is_empty()) {
         match pair.split_once('=') {
             Some(("trace", v)) if util::valid_id(v) => trace = Some(v),
+            Some(("session", v)) if crate::session_usage::valid_session_id(v) => session = Some(v),
             Some(("limit", v)) => {
                 limit = v
                     .parse()
@@ -95,7 +103,7 @@ pub fn query(root: &Path, q: &str) -> Result<Value, (u16, &'static str)> {
             let Ok(v @ Value::Object(_)) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
-            if trace.is_some_and(|t| v["trace_id"] != t) {
+            if trace.is_some_and(|t| v["trace_id"] != t) || session.is_some_and(|s| v["session_id"] != s) {
                 continue;
             }
             events.push(v);

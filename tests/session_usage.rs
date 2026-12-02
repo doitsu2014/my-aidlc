@@ -1,0 +1,528 @@
+//! Constructed synthetic fixtures only. Real Claude Code 2.1.333 compatibility is unverified.
+mod common;
+use common::*;
+use dtech_aidlc::telemetry;
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+struct Synthetic {
+    root: PathBuf,
+    config: PathBuf,
+    source: PathBuf,
+}
+impl Synthetic {
+    fn new() -> Self {
+        let root = tmp();
+        let config = root.join("synthetic-config");
+        let source = config.join("projects/custom-project/A.jsonl");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, "").unwrap();
+        Self {
+            root,
+            config,
+            source,
+        }
+    }
+    fn envelope(&self) -> Value {
+        json!({"session_id":"A","cwd":self.root,"transcript_path":self.source,"hook_event_name":"Stop",
+            "last_assistant_message":"PRIVATE_CONTENT","title":"PRIVATE_TITLE","reason":"PRIVATE_REASON","unknown":"PRIVATE_UNKNOWN"})
+    }
+    fn rows(&self, rows: &[Value]) {
+        std::fs::write(
+            &self.source,
+            rows.iter().map(|v| format!("{v}\n")).collect::<String>(),
+        )
+        .unwrap();
+    }
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_dtech-aidlc"));
+        c.args(args)
+            .current_dir(&self.root)
+            .env("CLAUDE_CONFIG_DIR", &self.config)
+            .env("HOME", self.root.join("synthetic-home"))
+            .env("DTECH_AIDLC_TELEMETRY", "on")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        c
+    }
+    fn run(&self, args: &[&str], input: &[u8]) -> Output {
+        run_input(self.command(args), input)
+    }
+    fn collect(&self) -> Value {
+        let out = self.run(
+            &["telemetry", "collect-session", "--json"],
+            self.envelope().to_string().as_bytes(),
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.stderr.is_empty());
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+    fn events(&self) -> Vec<Value> {
+        telemetry::query(&self.root, "session=A").unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+}
+impl Drop for Synthetic {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+fn run_input(mut command: Command, input: &[u8]) -> Output {
+    let mut child = command.spawn().unwrap();
+    // A rejected envelope can close stdin early; this is not a harness failure.
+    let _ = child.stdin.take().unwrap().write_all(input);
+    child.wait_with_output().unwrap()
+}
+fn response(id: &str, input: u64, output: u64, read: u64, creation: u64) -> Value {
+    json!({"type":"assistant","sessionId":"A","message":{"id":id,"model":"synthetic-model",
+        "content":[{"type":"text","text":"PRIVATE_CONTENT"}],"usage":{"input_tokens":input,"output_tokens":output,
+        "cache_read_input_tokens":read,"cache_creation_input_tokens":creation}}})
+}
+fn assert_silent(out: &Output) {
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(out.stderr.is_empty());
+}
+fn assert_counts(v: &Value, expected: [u64; 4]) {
+    for (k, n) in [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .iter()
+    .zip(expected)
+    {
+        assert_eq!(v[*k], n, "{k}");
+    }
+}
+
+#[test]
+fn synthetic_ac1_duplicates_resumes_isolation_and_privacy() {
+    let f = Synthetic::new();
+    let first = response("r1", 100, 20, 300, 40);
+    let second = response("r2", 50, 10, 200, 0);
+    let mut foreign = first.clone();
+    foreign["sessionId"] = json!("B");
+    let mut side = response("side", 99999, 99999, 99999, 99999);
+    side["isSidechain"] = json!(true);
+    let child = f.source.parent().unwrap().join("subagents/child.jsonl");
+    std::fs::create_dir_all(child.parent().unwrap()).unwrap();
+    std::fs::write(
+        child,
+        format!("{}\n", response("child", 99999, 99999, 99999, 99999)),
+    )
+    .unwrap();
+    f.rows(&[
+        response("r1", 100, 5, 300, 40),
+        first.clone(),
+        first.clone(),
+        second.clone(),
+        foreign,
+        side,
+    ]);
+    for _ in 0..2 {
+        assert_counts(&f.collect(), [150, 30, 500, 40]);
+    }
+    let out = f.run(
+        &["telemetry", "collect-session", "--hook"],
+        f.envelope().to_string().as_bytes(),
+    );
+    assert_silent(&out);
+    let events = f.events();
+    assert_eq!(events.len(), 3);
+    for event in events {
+        assert_counts(&event, [150, 30, 500, 40]);
+        assert_eq!(event["v"], 1);
+        assert_eq!(event["via"], "cli");
+        assert_eq!(event["usage_record_count"], 2);
+        assert_eq!(event["outcome"], "ok");
+        let mut keys: Vec<_> = event
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+                "checkpoint",
+                "event",
+                "input_tokens",
+                "ms",
+                "origin",
+                "outcome",
+                "output_tokens",
+                "session_id",
+                "ts",
+                "usage_kind",
+                "usage_reason",
+                "usage_record_count",
+                "usage_scope",
+                "usage_source",
+                "usage_status",
+                "v",
+                "via"
+            ]
+        );
+        let raw = event.to_string();
+        for secret in ["PRIVATE_", "synthetic-model", f.root.to_str().unwrap()] {
+            assert!(!raw.contains(secret));
+        }
+    }
+    // Start with one response, then retained resume, then graceful end. Each process rescans.
+    f.rows(std::slice::from_ref(&first));
+    assert_counts(&f.collect(), [100, 20, 300, 40]);
+    f.rows(&[first, second, response("retry", 1, 2, 3, 4)]);
+    assert_counts(&f.collect(), [151, 32, 503, 44]);
+    let mut end = f.envelope();
+    end["hook_event_name"] = json!("SessionEnd");
+    assert_silent(&f.run(
+        &["telemetry", "collect-session", "--hook"],
+        end.to_string().as_bytes(),
+    ));
+    let events = f.events();
+    assert_eq!(events[3]["checkpoint"], "turn");
+    assert_eq!(events[4]["checkpoint"], "turn");
+    assert_eq!(events[5]["checkpoint"], "session_end");
+    assert_counts(&events[5], [151, 32, 503, 44]);
+    // Source history loss lowers the next replacement; never reuses an older count.
+    f.rows(&[]);
+    let unavailable = f.collect();
+    assert_eq!(unavailable["usage_status"], "unavailable");
+    assert!(f.events().last().unwrap()["input_tokens"].is_null());
+    let b = f.source.with_file_name("B.jsonl");
+    let mut row = response("new", 7, 8, 9, 0);
+    row["sessionId"] = json!("B");
+    std::fs::write(&b, format!("{row}\n")).unwrap();
+    let mut env = f.envelope();
+    env["session_id"] = json!("B");
+    env["transcript_path"] = json!(b);
+    let out = f.run(
+        &["telemetry", "collect-session", "--json"],
+        env.to_string().as_bytes(),
+    );
+    assert!(out.status.success());
+    assert_counts(
+        &serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        [7, 8, 9, 0],
+    );
+}
+
+#[test]
+fn cli_hook_errors_are_silent_and_explicit_errors_are_sanitized() {
+    let f = Synthetic::new();
+    let mut invalid = vec![
+        b"not-json PRIVATE_SECRET".to_vec(),
+        b"[]".to_vec(),
+        vec![b' '; 65537],
+    ];
+    for (key, val) in [
+        ("session_id", json!("../PRIVATE_SECRET")),
+        ("cwd", json!("/PRIVATE_SECRET")),
+        ("hook_event_name", json!("PRIVATE_SECRET")),
+        ("transcript_path", json!("/PRIVATE_SECRET")),
+    ] {
+        let mut env = f.envelope();
+        env[key] = val;
+        invalid.push(env.to_string().into_bytes());
+    }
+    for input in invalid {
+        assert_silent(&f.run(&["telemetry", "collect-session", "--hook"], &input));
+        let out = f.run(&["telemetry", "collect-session", "--json"], &input);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(!err.contains("PRIVATE_") && !err.contains(f.root.to_str().unwrap()));
+    }
+    for flags in [
+        vec!["--hook", "--json"],
+        vec!["--hook", "--PRIVATE_SECRET"],
+        vec!["--hook", "--port"],
+        vec!["--hook", "--port", "123"],
+        vec!["--hook", "extra"],
+        vec!["--hook=PRIVATE_SECRET"],
+    ] {
+        let mut args = vec!["telemetry", "collect-session"];
+        args.extend(flags);
+        assert_silent(&f.run(&args, b"{}"));
+    }
+    for flags in [
+        vec!["--PRIVATE_SECRET"],
+        vec!["extra"],
+        vec!["--port", "123"],
+    ] {
+        let mut args = vec!["telemetry", "collect-session"];
+        args.extend(flags);
+        let out = f.run(&args, b"{}");
+        assert!(!out.status.success());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE_"));
+    }
+    assert!(telemetry::query(&f.root, "").unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let out = f.run(&["status", "--hook"], b"");
+    assert!(!out.status.success());
+    assert!(!out.stderr.is_empty());
+    let env = f.envelope().to_string();
+    let exact = format!("{env}{}", " ".repeat(65536 - env.len()));
+    let out = f.run(
+        &["telemetry", "collect-session", "--json"],
+        exact.as_bytes(),
+    );
+    assert!(out.status.success());
+    let human = f.run(&["telemetry", "collect-session"], env.as_bytes());
+    assert!(human.status.success());
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("input_tokens: null"));
+}
+
+#[test]
+fn safe_missing_source_and_failed_storage_are_observations_not_validation_errors() {
+    let f = Synthetic::new();
+    std::fs::remove_file(&f.source).unwrap();
+    let v = f.collect();
+    assert_eq!(v["usage_status"], "unavailable");
+    assert_eq!(v["usage_reason"], "source_unavailable");
+    assert!(v["input_tokens"].is_null());
+    f.rows(&[response("r", 0, 0, 0, 0)]);
+    assert_counts(&f.collect(), [0; 4]);
+    std::fs::remove_dir_all(telemetry::dir(&f.root)).unwrap();
+    std::fs::write(telemetry::dir(&f.root), "blocked").unwrap();
+    assert_silent(&f.run(
+        &["telemetry", "collect-session", "--hook"],
+        f.envelope().to_string().as_bytes(),
+    ));
+    assert_counts(&f.collect(), [0; 4]);
+    assert_eq!(
+        std::fs::read_to_string(telemetry::dir(&f.root)).unwrap(),
+        "blocked"
+    );
+}
+
+#[test]
+fn envelope_and_default_config_validation() {
+    let f = Synthetic::new();
+    for id in ["A_Z-9".to_owned(), "x".repeat(128)] {
+        let mut env = f.envelope();
+        env["session_id"] = json!(id);
+        env["transcript_path"] = json!(f.source.with_file_name(format!("{id}.jsonl")));
+        let out = f.run(
+            &["telemetry", "collect-session", "--json"],
+            env.to_string().as_bytes(),
+        );
+        assert!(out.status.success());
+    }
+    for id in ["".to_owned(), "é".to_owned(), "x".repeat(129)] {
+        let mut env = f.envelope();
+        env["session_id"] = json!(id);
+        assert!(!f
+            .run(
+                &["telemetry", "collect-session", "--json"],
+                env.to_string().as_bytes()
+            )
+            .status
+            .success());
+    }
+    for path in [
+        f.source.with_file_name("B.jsonl"),
+        f.source.join("child"),
+        f.source.parent().unwrap().join("subagents/A.jsonl"),
+    ] {
+        let mut env = f.envelope();
+        env["transcript_path"] = json!(path);
+        assert!(!f
+            .run(
+                &["telemetry", "collect-session", "--json"],
+                env.to_string().as_bytes()
+            )
+            .status
+            .success());
+    }
+    let default = f
+        .root
+        .join("synthetic-home/.claude/projects/another-custom/A.jsonl");
+    std::fs::create_dir_all(default.parent().unwrap()).unwrap();
+    std::fs::write(&default, format!("{}\n", response("r", 1, 2, 3, 4))).unwrap();
+    let mut env = f.envelope();
+    env["transcript_path"] = json!(default);
+    let mut command = f.command(&["telemetry", "collect-session", "--json"]);
+    command.env_remove("CLAUDE_CONFIG_DIR");
+    let out = run_input(command, env.to_string().as_bytes());
+    assert!(out.status.success());
+    assert_counts(
+        &serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        [1, 2, 3, 4],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_nonregular_sources_and_unreadable_sources() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let f = Synthetic::new();
+    let external = tmp();
+    let sentinel = external.join("PRIVATE_PATH");
+    std::fs::write(&sentinel, "PRIVATE_SECRET").unwrap();
+    std::fs::remove_file(&f.source).unwrap();
+    symlink(&sentinel, &f.source).unwrap();
+    let out = f.run(
+        &["telemetry", "collect-session", "--json"],
+        f.envelope().to_string().as_bytes(),
+    );
+    assert!(!out.status.success());
+    assert_silent(&f.run(
+        &["telemetry", "collect-session", "--hook"],
+        f.envelope().to_string().as_bytes(),
+    ));
+    assert!(!telemetry::dir(&f.root).exists());
+    assert_eq!(
+        std::fs::read_to_string(&sentinel).unwrap(),
+        "PRIVATE_SECRET"
+    );
+    std::fs::remove_file(&f.source).unwrap();
+    std::fs::create_dir(&f.source).unwrap();
+    assert!(!f
+        .run(
+            &["telemetry", "collect-session", "--json"],
+            f.envelope().to_string().as_bytes()
+        )
+        .status
+        .success());
+    std::fs::remove_dir(&f.source).unwrap();
+    f.rows(&[response("r", 1, 2, 3, 4)]);
+    std::fs::set_permissions(&f.source, std::fs::Permissions::from_mode(0o0)).unwrap();
+    let v = f.collect();
+    std::fs::set_permissions(&f.source, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(v["usage_reason"], "source_unavailable");
+    std::fs::remove_dir_all(external).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn opt_out_precedes_any_source_access_with_bounded_fifo_trap() {
+    let f = Synthetic::new();
+    std::fs::remove_file(&f.source).unwrap();
+    // Opening a FIFO for reading blocks without a writer. Disabled collection must not touch it.
+    assert!(Command::new("mkfifo")
+        .arg(&f.source)
+        .status()
+        .unwrap()
+        .success());
+    for hook in [false, true] {
+        let args = if hook {
+            vec!["telemetry", "collect-session", "--hook"]
+        } else {
+            vec!["telemetry", "collect-session", "--json"]
+        };
+        let mut command = f.command(&args);
+        command.env("DTECH_AIDLC_TELEMETRY", "off");
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(f.envelope().to_string().as_bytes())
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > deadline {
+                child.kill().unwrap();
+                let _ = child.wait();
+                panic!("disabled collector accessed FIFO");
+            }
+            std::thread::yield_now();
+        }
+        let out = child.wait_with_output().unwrap();
+        if hook {
+            assert_silent(&out);
+        } else {
+            assert!(out.status.success());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+                json!({"disabled":true})
+            );
+        }
+    }
+    assert!(!telemetry::dir(&f.root).exists());
+}
+
+#[test]
+fn synthetic_collection_limits_and_component_validation_reach_persisted_events() {
+    let f = Synthetic::new();
+    for bad in [
+        Value::Null,
+        json!(-1),
+        json!(1.25),
+        json!("3"),
+        json!(true),
+        serde_json::from_str("18446744073709551616").unwrap(),
+    ] {
+        let mut row = response("r", 1, 2, 3, 4);
+        row["message"]["usage"]["output_tokens"] = bad;
+        f.rows(&[row]);
+        let v = f.collect();
+        assert_eq!(v["usage_reason"], "invalid_usage");
+        assert!(v["output_tokens"].is_null());
+        assert_eq!(v["input_tokens"], 1);
+        assert!(f.events().last().unwrap()["output_tokens"].is_null());
+    }
+    f.rows(&[response("r", 1, 2, 3, 4)]);
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&f.source)
+        .unwrap();
+    file.write_all(&vec![b' '; 4 * 1024 * 1024 + 1]).unwrap();
+    file.write_all(b"\n").unwrap();
+    drop(file);
+    let v = f.collect();
+    assert_eq!(v["usage_reason"], "collection_limit");
+    assert!(v["input_tokens"].is_null());
+    assert_eq!(f.events().last().unwrap()["outcome"], "error");
+    // Hook stdout remains empty for the same incomplete observation.
+    assert_silent(&f.run(
+        &["telemetry", "collect-session", "--hook"],
+        f.envelope().to_string().as_bytes(),
+    ));
+}
+
+#[test]
+fn malformed_and_partial_sources_remain_visible() {
+    let f = Synthetic::new();
+    let mut row = response("r", 1, 2, 3, 4);
+    row["message"]["usage"]
+        .as_object_mut()
+        .unwrap()
+        .remove("cache_read_input_tokens");
+    f.rows(&[row]);
+    let v = f.collect();
+    assert_eq!(v["usage_status"], "partial");
+    assert_eq!(v["usage_reason"], "missing_fields");
+    assert_eq!(v["input_tokens"], 1);
+    assert!(v["cache_read_input_tokens"].is_null());
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&f.source)
+        .unwrap()
+        .write_all(b"{truncated")
+        .unwrap();
+    let v = f.collect();
+    assert_eq!(v["usage_reason"], "malformed_transcript");
+    assert_eq!(v["outcome"], Value::Null);
+    let events = f.events();
+    assert_eq!(events.last().unwrap()["outcome"], "error");
+    assert!(events.last().unwrap()["input_tokens"].is_null());
+}

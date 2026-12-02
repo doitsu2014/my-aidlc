@@ -1,6 +1,7 @@
 //! `dtech-aidlc` CLI. Runs in the current folder. `--json` prints the raw result.
 
-use dtech_aidlc::{config, install, intent, monitor};
+use dtech_aidlc::{config, install, intent, monitor, session_usage, telemetry, util};
+use std::io::Read;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -26,6 +27,7 @@ Gates (people only)
 
 Telemetry
   dtech-aidlc monitor [--port <n>]             read-only dashboard on 127.0.0.1
+  dtech-aidlc telemetry collect-session [--hook]  session envelope on stdin; --hook is silent
 
 Add --json to any command for machine-readable output.";
 
@@ -42,6 +44,7 @@ impl Args {
         while let Some(x) = it.next() {
             match x.as_str() {
                 "--json" => a.json = true,
+                "--hook" => a.flags.push((x, String::new())),
                 "--parent" | "--note" | "--reason" | "--harness" | "--port" => {
                     let v = it.next().ok_or(format!("{x} needs a value"))?;
                     a.flags.push((x, v));
@@ -168,8 +171,56 @@ fn render(v: &Value) -> String {
     out.trim_end().into()
 }
 
+fn collect_session(raw: Vec<String>) -> ExitCode {
+    // Recognize hook intent before parsing, so even malformed options stay silent.
+    let hook = raw.iter().any(|s| s == "--hook" || s.starts_with("--hook="));
+    let result = (|| -> Result<(Value, bool), String> {
+        let args = Args::parse(raw).map_err(|_| "invalid collector arguments")?;
+        args.only(&["--hook"]).map_err(|_| "invalid collector arguments")?;
+        if args.pos != ["telemetry", "collect-session"] || (hook && args.json) {
+            return Err("invalid collector arguments".into());
+        }
+        let started = std::time::Instant::now();
+        if !telemetry::enabled() { return Ok((serde_json::json!({"disabled":true}), args.json)); }
+        let mut bytes = Vec::new();
+        std::io::stdin().take(65537).read_to_end(&mut bytes).map_err(|_| "cannot read session envelope")?;
+        if bytes.len() > 65536 { return Err("session envelope exceeds limit".into()); }
+        let input: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid session envelope JSON")?;
+        let root = PathBuf::from(".");
+        let snapshot = session_usage::collect(&root, &input)?;
+        if snapshot["disabled"] != true {
+            let mut fields = snapshot.as_object().expect("snapshot object").clone();
+            fields.insert("via".into(), serde_json::json!("cli"));
+            fields.insert("origin".into(), serde_json::json!(util::origin()));
+            fields.insert("ms".into(), serde_json::json!(started.elapsed().as_millis().min(u64::MAX as u128) as u64));
+            fields.insert("outcome".into(), serde_json::json!(if snapshot["usage_status"] == "available" {"ok"} else {"error"}));
+            telemetry::record(&root, fields);
+        }
+        Ok((snapshot,args.json))
+    })();
+    if hook { return ExitCode::SUCCESS; }
+    match result {
+        Ok((v,true)) => println!("{}",serde_json::to_string_pretty(&v).expect("json")),
+        Ok((v,false)) => {
+            // Unlike generic workflow rendering, unknown counts must remain visible.
+            for (k,x) in v.as_object().expect("snapshot object") {
+                println!("{k}: {}", x.as_str().map(str::to_owned).unwrap_or_else(|| x.to_string()));
+            }
+        }
+        Err(e) => { eprintln!("dtech-aidlc: {e}"); return ExitCode::FAILURE; }
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.iter().take(2).map(String::as_str).eq(["telemetry", "collect-session"]) {
+        return collect_session(raw);
+    }
+    if raw.iter().any(|s| s == "--hook") {
+        eprintln!("dtech-aidlc: --hook does not apply to this command");
+        return ExitCode::from(2);
+    }
     match raw.first().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => {
             println!("{HELP}");

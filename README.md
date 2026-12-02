@@ -95,6 +95,7 @@ dtech-aidlc skip    <id> <stage> --reason "…"       people only
 dtech-aidlc close   <id> --reason "…"               people only
 
 dtech-aidlc monitor [--port <n>]
+dtech-aidlc telemetry collect-session [--hook]      JSON envelope on stdin
 ```
 
 Add `--json` to any command. MCP tools: `start`, `status`, `next`, `report`. Full table and error fixes: [cheatsheet](docs/cheatsheet.md).
@@ -141,6 +142,19 @@ One JSON line per operation: `event`, `trace_id` (intent), `span_id` (intent/sta
 ```sh
 dtech-aidlc monitor        # read-only dashboard on 127.0.0.1, token-guarded
 ```
+
+### Session token snapshots (opt-in)
+
+**Compatibility with real Claude Code 2.1.333 transcripts is unverified.** Fixtures and examples are constructed synthetic data, not captured real transcripts. `available` means exact within the assumed adapter contract only, not billing completeness.
+
+`dtech-aidlc telemetry collect-session --json` reads a session envelope on stdin and observes only the supplied main transcript. The [copyable synthetic example](docs/runbook.md#synthetic-manual-collection) creates disposable project/config roots and yields fresh input **150**, output **30**, cache reads **500**, cache creation **40**, two responses. It also shows persisted JSONL and authenticated `/api/events?session=Synthetic_A` inspection. [Optional hooks](docs/runbook.md#optional-stop-and-sessionend-hooks) require human opt-in; normal install never enables them or changes existing hooks/status lines.
+
+- Input is fresh/uncached; output includes source-reported thinking already, with no extra addition. Cache reads are hits, cache creation is writes; processed input is input + reads + creation (**690** in the example), only when all three are known.
+- Numeric `0` is reported zero; `null` is unknown. `usage_status` is `available`, `partial`, or `unavailable`; `usage_reason` explains missing/invalid fields, coverage failures, limits, overflow, or source unavailability.
+- Deduplicate by owning session and response ID, replacing repeated usage blocks rather than summing them. Resume with the same ID rescans retained history; new/forked IDs are independent. Sidechains/subagents, foreign owners, teammates, and unrecorded/background requests are excluded.
+- Stop is a completed-turn checkpoint; SessionEnd is graceful-end observation, not crash recovery. Snapshots are **replacements, not deltas**: select newest `ts`, breaking ties by returned order. Never sum snapshots or hide a newer unavailable observation behind older counts.
+- Source history loss/truncation can lower later counts; no automatic backfill. Queries cover newest **31 files**, default **1,000** events, maximum **5,000**, filtering before limits. Absence is unknown, never zero.
+- Collection remains local, metadata-only, git-ignored, and best effort. Explicit output describes an observation, not guaranteed persistence. Errors are sanitized; `DTECH_AIDLC_TELEMETRY=off` prevents transcript access. Hook failures are silent; PATH, timeouts, crashes, and disabled hooks can leave stale/absent observations. The monitor UI remains operation-oriented; session fields are in JSONL/API, not fake intent/stage traces.
 
 ## 📚 Docs
 
