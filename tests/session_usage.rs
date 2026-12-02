@@ -1,4 +1,4 @@
-//! Constructed synthetic fixtures only. Real Claude Code 2.1.333 compatibility is unverified.
+//! Constructed synthetic fixtures only. Real transcripts are checked by hand (see CHANGELOG 2.0.8).
 mod common;
 use common::*;
 use dtech_aidlc::telemetry;

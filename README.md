@@ -143,7 +143,7 @@ One JSON line per operation: `event`, `trace_id` (intent), `span_id` (intent/sta
 dtech-aidlc monitor        # read-only dashboard on 127.0.0.1, token-guarded
 ```
 
-### Session token snapshots (opt-in)
+### Session token snapshots (on after `dtech-aidlc install`)
 
 Checked against 20 real Claude Code transcripts: totals match an independent count. Fixtures and examples are constructed synthetic data, not captured real transcripts. `available` means exact within the assumed adapter contract only, not billing completeness.
 
