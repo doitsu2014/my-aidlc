@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src=".github/logo.svg" alt="dtech-aidlc logo: a Rust crab walking the six stages of the loop" width="112">
+
 <img src=".github/banner.svg" alt="dtech-aidlc: the AI-native SDLC loop — Plan, Design, Build, Test, Deploy, Maintain around the harness, with a human gate between every stage" width="100%">
 
 <br>
@@ -43,6 +45,20 @@ Each stage ends with one committed artifact, and the next stage starts by readin
 - 📜 **Audit trail for free.** Artifacts plus `state.json` history record who asked, what the agent made and who approved it.
 - 📈 **Telemetry built in.** Trace = intent, span = stage, from both CLI and MCP, with a local dashboard.
 - 🦀 **Small and local.** One Rust crate, two dependencies (`serde_json` and `rusqlite` with bundled SQLite; building needs a C compiler), no network calls.
+
+## 📊 Watch the loop live
+
+`dtech-aidlc monitor` opens a local dashboard: every intent, where it waits, how much agent time and how many tokens it used, and what failed.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/screenshots/monitor-dark.png">
+  <img src=".github/screenshots/monitor-light.png" alt="dtech-aidlc monitor: intents with stage progress in a sidebar, tiles for sessions, agent time, tokens and errors, an activity chart by agent, and token usage per session" width="100%">
+</picture>
+
+- 🗂️ **Every intent in one sidebar**, with its stage progress.
+- ⏱️ **Sessions, agent time, tokens and errors** for 7, 30 or 90 days, with the change from the period before.
+- 📈 **Activity by agent or by stage**, so you see which stage takes the time.
+- 🌗 **Dark and light**, with one button. Local only: `127.0.0.1`, token-guarded, no CDN.
 
 ## 📦 Install
 

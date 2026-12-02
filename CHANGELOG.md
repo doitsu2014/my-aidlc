@@ -2,6 +2,12 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.4.0
+
+- The monitor header has a `Dark: on` / `Dark: off` button. The page follows the OS until you press it. The choice is not saved (the page keeps no storage), so a reload follows the OS again.
+- New logo: a Rust crab walking the six stages of the loop (`.github/logo.svg`). The monitor sidebar shows it inline; the CSP still loads no images.
+- README: logo, and a "Watch the loop live" section with dark and light screenshots of the monitor.
+
 ## 2.3.0
 
 - The monitor page has a new look: sidebar of intents, four tiles (Sessions, Agent time, Tokens, Errors) with sparklines and % change, a stacked area chart (Agent time or Tokens, by agent or stage), dark by default and light with the OS setting.

@@ -555,8 +555,17 @@
     render();
   });
   $('sessions-q').addEventListener('input', render);
-  // A theme change repaints the canvases.
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
+  // Theme: the OS decides until the button is used. Not saved: the page keeps no storage.
+  const osDark = window.matchMedia('(prefers-color-scheme: dark)');
+  const isDark = () => (document.documentElement.dataset.theme || (osDark.matches ? 'dark' : 'light')) === 'dark';
+  const showTheme = () => { $('theme').textContent = isDark() ? 'Dark: on' : 'Dark: off'; };
+  $('theme').addEventListener('click', () => {
+    document.documentElement.dataset.theme = isDark() ? 'light' : 'dark';
+    showTheme();
+    render(); // a theme change repaints the canvases
+  });
+  osDark.addEventListener('change', () => { showTheme(); render(); });
+  showTheme();
   for (const id of ['trace', 'f-outcome', 'f-event', 'f-agent']) $(id).addEventListener('change', render);
   $('f-text').addEventListener('input', render);
   $('f-clear').addEventListener('click', () => {

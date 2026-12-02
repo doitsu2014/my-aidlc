@@ -8,7 +8,8 @@
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./index.html";
 
-/* Dark is the default. Light follows the OS in the base layer below. */
+/* Dark is the default. Light follows the OS in the base layer below, unless the
+   theme button set data-theme on <html>. */
 @theme static {
   --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
   --color-bg: #060606;
@@ -38,8 +39,36 @@
 
 /* app.js makes these elements, so their style lives here. */
 @layer base {
+  /* Known limit: light values are written twice (OS light, and the button's light); keep both blocks the same. */
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --color-bg: #f5f5f3;
+    --color-panel: #ffffff;
+    --color-surface: #ffffff;
+    --color-card-b: #fbfbfa;
+    --color-surface-2: #f1f1ee;
+    --color-fg: #1d1c1a;
+    --color-muted: #66645e;
+    --color-line: #ebeae6;
+    --color-accent: #2f7d3b;
+    --color-on-accent: #ffffff;
+    --color-ok: #2f7d3b;
+    --color-bad: #b4401b;
+    --color-okbg: #e8f5e9;
+    --color-badbg: #fcebe4;
+    --series-1: #1fa04f;
+    --series-2: #5566e8;
+    --series-3: #0f9d8c;
+    --series-4: #d9660f;
+    --series-5: #d63e92;
+    --series-6: #b8860b;
+    --series-7: #1d8fc9;
+    --series-8: #8a45d6;
+    --series-other: #8a8a85;
+  }
+  :root[data-theme="dark"] { color-scheme: dark; }
   @media (prefers-color-scheme: light) {
-    :root {
+    :root:not([data-theme="dark"]) {
       --color-bg: #f5f5f3;
       --color-panel: #ffffff;
       --color-surface: #ffffff;
