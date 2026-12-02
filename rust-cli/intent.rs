@@ -44,7 +44,7 @@ fn load(root: &Path, id: &str) -> Result<Value, String> {
     }
 }
 
-// ponytail: no file lock; two writers racing on one intent can lose an update. Add a lock
+// Known limit: no file lock; two writers racing on one intent can lose an update. Add a lock
 // file if CLI and MCP ever write the same intent at the same moment in practice.
 fn save(root: &Path, st: &mut Value) -> Result<(), String> {
     st["stage"] = json!(current(st));

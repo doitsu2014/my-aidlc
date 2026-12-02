@@ -1,0 +1,162 @@
+{
+  "id": "redesign-monitor-dashboard-b",
+  "title": "Redesign monitor dashboard",
+  "parent": null,
+  "created": "2026-12-02T07:03:59.336Z",
+  "stage": "closed",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-02T07:20:45.797Z"
+    },
+    "design": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-02T07:37:39.248Z"
+    },
+    "build": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-02T08:09:29.745Z"
+    },
+    "test": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-02T08:24:15.287Z"
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-02T07:03:59.336Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T07:06:35.666Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T07:07:00.810Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T07:18:34.488Z",
+      "action": "back",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "note": "Show chart from chart library not use svg"
+    },
+    {
+      "at": "2026-12-02T07:19:57.053Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T07:20:45.797Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T07:34:10.680Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T07:37:39.248Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T07:42:46.508Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T08:07:19.696Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T08:09:29.745Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T08:23:44.225Z",
+      "action": "report",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T08:24:15.287Z",
+      "action": "approve",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-02T08:27:54.452Z",
+      "action": "close",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "note": "Close this intent, increase version"
+    }
+  ],
+  "closed": {
+    "reason": "Close this intent, increase version",
+    "at_stage": "deploy",
+    "by": "ductranhuu",
+    "origin": "claude-session",
+    "at": "2026-12-02T08:27:54.452Z"
+  }
+}

@@ -6,6 +6,12 @@
   const $ = (id) => document.getElementById(id);
   const STAGES = ['plan', 'design', 'build', 'test', 'deploy', 'maintain'];
   const TEXT_FIELDS = ['event', 'trace_id', 'span_id', 'stage', 'agent', 'model', 'via', 'origin', 'outcome', 'session_id'];
+  const DAY = 86400000;
+  const LIMIT = 5000;
+  let range = 30; // days; 0 is All
+  let metric = 'ms'; // 'ms' or 'tokens'
+  let group = 'agent'; // 'agent' or 'stage'
+  const charts = {};
   let events = [];
   let usage = new Map(); // owner -> /api/usage row; empty when the fetch failed
 
@@ -75,7 +81,7 @@
   const unique = (key) => [...new Set(events.map((e) => e[key]).filter(Boolean))];
 
   // Stage position of one intent, from its events only (spec Rules).
-  function progress(list) {
+  function progress(list, tag) {
     let cur = -1;
     for (const e of list) cur = Math.max(cur, STAGES.indexOf(e.stage));
     const okAt = (name) => list.some((e) => e.event === name && e.outcome === 'ok' && e.stage === STAGES[cur]);
@@ -89,7 +95,7 @@
     });
     let label = cur < 0 ? '' : curDone && cur === STAGES.length - 1 ? 'done 6/6' : STAGES[cur] + ' ' + (cur + 1) + '/6';
     if (closed) label += (label ? ', ' : '') + 'closed';
-    const td = el('td');
+    const td = el(tag || 'td');
     td.appendChild(ol);
     td.appendChild(el('span', label, 'label'));
     return td;
@@ -109,16 +115,263 @@
     return !f.text || TEXT_FIELDS.map((k) => e[k] == null ? '' : String(e[k])).join(' ').toLowerCase().includes(f.text);
   }
 
+  const isErr = (e) => e.outcome === 'error';
+  const full = (n) => Number(n).toLocaleString('en-US');
+  const compact = (n) => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+  const tsOf = (e) => Date.parse(e.ts);
+  const sum = (list, f) => list.reduce((a, e) => a + f(e), 0);
+  // Colours live in tailwind.css; the page only reads them.
+  const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const series = (i) => css('--series-' + (i + 1));
+  function rgba(hex, a) {
+    const n = parseInt(hex.slice(1), 16);
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+  const agentOrder = () => unique('agent').sort((a, b) =>
+    STAGES.indexOf(events.find((e) => e.agent === a).stage) - STAGES.indexOf(events.find((e) => e.agent === b).stage));
+
+  // Current period and the equal period before it; All has no previous period and no filter.
+  function periods() {
+    if (!range) return { cur: null, prev: null };
+    const now = Date.now(), D = range * DAY;
+    return { cur: [now - D, now + 1], prev: [now - 2 * D, now - D] };
+  }
+  const pick = (list, p) => !p ? list : list.filter((e) => { const t = tsOf(e); return t >= p[0] && t < p[1]; });
+
+  // A snapshot holds a running total per session. Amount per snapshot = rise over the previous known one.
+  // A snapshot with an unknown count adds nothing.
+  function tokenDeltas() {
+    const by = new Map();
+    for (const e of events) {
+      if (e.event !== 'session.usage' || !e.session_id || e.input_tokens == null || e.output_tokens == null) continue;
+      if (!by.has(e.session_id)) by.set(e.session_id, []);
+      by.get(e.session_id).push(e);
+    }
+    const out = [];
+    for (const [session, list] of by) {
+      list.sort((a, b) => (tsOf(a) || 0) - (tsOf(b) || 0));
+      let prev = 0;
+      for (const e of list) {
+        const total = Number(e.input_tokens) + Number(e.output_tokens);
+        out.push({ ts: e.ts, session, v: Math.max(0, total - prev) });
+        prev = total;
+      }
+    }
+    return out;
+  }
+
+  function buckets(lo, hi, hourly) {
+    const out = [], d = new Date(lo);
+    if (hourly) d.setMinutes(0, 0, 0); else d.setHours(0, 0, 0, 0);
+    while (d.getTime() <= hi) {
+      out.push(d.getTime());
+      if (hourly) d.setHours(d.getHours() + 1); else d.setDate(d.getDate() + 1);
+    }
+    return out;
+  }
+  // Index of the last bucket that starts at or before t; -1 when none (or t is not a time).
+  function slot(starts, t) {
+    let lo = 0, hi = starts.length - 1, r = -1;
+    while (lo <= hi) {
+      const m = (lo + hi) >> 1;
+      if (starts[m] <= t) { r = m; lo = m + 1; } else hi = m - 1;
+    }
+    return r;
+  }
+  const label = (t, hourly) => {
+    const d = new Date(t);
+    return hourly ? pad(d.getHours()) + ':00' : pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  };
+
+  // Chart.js objects are made once and updated without animation.
+  const glow = {
+    id: 'glow',
+    beforeDatasetDraw(c, a) {
+      const col = c.data.datasets[a.index].borderColor;
+      c.ctx.save();
+      c.ctx.shadowBlur = 8;
+      c.ctx.shadowColor = typeof col === 'string' && col[0] === '#' ? rgba(col, 0.5) : 'transparent';
+    },
+    afterDatasetDraw(c) { c.ctx.restore(); },
+  };
+  const area = (a0, a1) => (c) => {
+    const ch = c.chart, ar = ch.chartArea, col = c.dataset.borderColor;
+    if (!ar || typeof col !== 'string') return 'transparent';
+    const g = ch.ctx.createLinearGradient(0, ar.top, 0, ar.bottom);
+    g.addColorStop(0, rgba(col, a0));
+    g.addColorStop(1, rgba(col, a1));
+    return g;
+  };
+  function spark(id) {
+    return new Chart($(id), {
+      type: 'line',
+      data: { labels: [], datasets: [{ data: [], fill: true, tension: 0.35, borderWidth: 2, pointRadius: 0, backgroundColor: area(0.4, 0.02) }] },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false, events: [],
+        plugins: { legend: { display: false }, tooltip: { enabled: false } },
+        scales: { x: { display: false }, y: { display: false, beginAtZero: true } },
+      },
+      plugins: [glow],
+    });
+  }
+  function makeCharts() {
+    if (!window.Chart || charts.main) return;
+    for (const k of ['sessions', 'ms', 'tokens', 'errors']) charts[k] = spark('spark-' + k);
+    charts.main = new Chart($('chart'), {
+      type: 'line',
+      data: { labels: [], datasets: [] },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { position: 'top', labels: { usePointStyle: true, boxWidth: 8 } },
+          tooltip: {
+            mode: 'index', intersect: false, borderWidth: 1,
+            callbacks: { label: (c) => c.dataset.label + ': ' + (metric === 'ms' ? dur(Math.round(c.parsed.y)) : full(Math.round(c.parsed.y))) },
+          },
+        },
+        scales: {
+          x: { grid: { display: false }, ticks: { maxTicksLimit: 10, maxRotation: 0 } },
+          y: { stacked: true, beginAtZero: true, grid: {}, ticks: { callback: (v) => metric === 'ms' ? dur(Math.round(v)) : compact(v) } },
+        },
+      },
+      plugins: [glow],
+    });
+  }
+
+  function chg(k, curV, prevV, invert) {
+    let text = '–', cls = 'chg';
+    if (prevV != null) {
+      if (prevV === 0 && curV > 0) { text = 'new'; cls += invert ? ' chg-down' : ' chg-up'; }
+      else if (prevV > 0) {
+        const p = ((curV - prevV) / prevV) * 100;
+        text = (p >= 0 ? '▲ +' : '▼ ') + Math.round(p) + '%';
+        if (p !== 0) cls += (p > 0) !== invert ? ' chg-up' : ' chg-down';
+      }
+    }
+    $('chg-' + k).textContent = text;
+    $('chg-' + k).className = cls;
+  }
+
+  function draw(P, curOps, curUsage, curDeltas, totalsCur, totalsPrev) {
+    const now = Date.now();
+    const stamped = [...curOps, ...curUsage].map(tsOf).filter((t) => !isNaN(t));
+    let starts = [], hourly = false;
+    if (stamped.length) {
+      const min = stamped.reduce((a, b) => Math.min(a, b)), max = stamped.reduce((a, b) => Math.max(a, b));
+      hourly = max - min <= 2 * DAY;
+      starts = hourly || !range ? buckets(min, max, hourly) : buckets(now - range * DAY, now, false);
+    }
+    $('chart-empty').hidden = stamped.length > 0 || !!curOps.length || !!curUsage.length;
+    $('chart-empty').textContent = $('chart-empty').hidden ? '' : 'No events in this range. Pick All.';
+    const labels = starts.map((t) => label(t, hourly));
+    const zeros = () => starts.map(() => 0);
+    const per = { ms: zeros(), errors: zeros(), tokens: zeros() };
+    const seen = starts.map(() => new Set());
+    for (const e of curOps) {
+      const i = slot(starts, tsOf(e));
+      if (i < 0) continue;
+      per.ms[i] += e.ms || 0;
+      if (isErr(e)) per.errors[i]++;
+    }
+    for (const e of curUsage) { const i = slot(starts, tsOf(e)); if (i >= 0 && e.session_id) seen[i].add(e.session_id); }
+    for (const d of curDeltas) { const i = slot(starts, tsOf(d)); if (i >= 0) per.tokens[i] += d.v; }
+
+    const C = { fg: css('--color-fg'), muted: css('--color-muted'), line: css('--color-line'), surface: css('--color-surface-2') };
+
+    // Tiles (numbers first, so they show even without Chart.js).
+    $('val-sessions').textContent = totalsCur.sessions;
+    $('val-ms').textContent = dur(totalsCur.ms) || '0 ms';
+    $('val-ms').title = $('tile-ms').title = full(totalsCur.ms) + ' ms';
+    $('val-tokens').textContent = compact(totalsCur.tokens);
+    $('val-tokens').title = $('tile-tokens').title = full(totalsCur.tokens);
+    $('val-errors').textContent = totalsCur.errors;
+    const pv = totalsPrev;
+    chg('sessions', totalsCur.sessions, pv && pv.sessions, false);
+    chg('ms', totalsCur.ms, pv && pv.ms, false);
+    chg('tokens', totalsCur.tokens, pv && pv.tokens, false);
+    chg('errors', totalsCur.errors, pv && pv.errors, true);
+
+    if (!window.Chart) return;
+    makeCharts();
+    const sparkData = { sessions: seen.map((s) => s.size), ms: per.ms, tokens: per.tokens, errors: per.errors };
+    const sparkCol = { sessions: '--series-2', ms: '--series-1', tokens: '--series-3', errors: '--color-bad' };
+    for (const k of Object.keys(sparkData)) {
+      const c = charts[k];
+      c.data.labels = labels;
+      c.data.datasets[0].data = sparkData[k];
+      c.data.datasets[0].borderColor = css(sparkCol[k]);
+      c.update('none');
+    }
+
+    // Main chart: one stacked series per agent or stage (time) or per session (tokens). Up to `top` own
+    // colours by fixed index, the rest fold into grey Other.
+    const top = metric === 'tokens' ? 7 : 8;
+    const sets = new Map();
+    const add = (si, name, i, v) => {
+      if (i < 0) return;
+      if (!sets.has(si)) sets.set(si, { name, data: zeros() });
+      sets.get(si).data[i] += v;
+    };
+    if (metric === 'ms') {
+      const names = group === 'stage' ? STAGES : agentOrder();
+      for (const e of curOps) {
+        const k = names.indexOf(group === 'stage' ? e.stage : e.agent);
+        const si = k >= 0 && k < top ? k : top;
+        add(si, si < top ? names[si] : 'Other', slot(starts, tsOf(e)), e.ms || 0);
+      }
+    } else {
+      const tot = new Map();
+      for (const d of curDeltas) tot.set(d.session, (tot.get(d.session) || 0) + d.v);
+      const rank = [...tot.keys()].sort((a, b) => tot.get(b) - tot.get(a));
+      for (const d of curDeltas) {
+        const k = rank.indexOf(d.session);
+        const si = k < top ? k : top;
+        add(si, si < top ? String(d.session).slice(0, 8) : 'Other', slot(starts, tsOf(d)), d.v);
+      }
+    }
+    const grey = css('--series-other');
+    const main = charts.main;
+    main.data.labels = labels;
+    main.data.datasets = [...sets.entries()].sort((a, b) => a[0] - b[0]).map(([si, s]) => {
+      const col = si < top ? series(si) : grey;
+      return {
+        label: s.name, data: s.data, borderColor: col, backgroundColor: area(0.55, 0.08), fill: 'stack', tension: 0.35,
+        borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, pointHoverBackgroundColor: col,
+        pointHoverBorderColor: C.surface, pointHoverBorderWidth: 2,
+      };
+    });
+    const o = main.options;
+    o.plugins.legend.display = main.data.datasets.length >= 2;
+    o.plugins.legend.labels.color = C.fg;
+    o.plugins.tooltip.backgroundColor = C.surface;
+    o.plugins.tooltip.titleColor = C.fg;
+    o.plugins.tooltip.bodyColor = C.fg;
+    o.plugins.tooltip.borderColor = C.line;
+    o.scales.x.ticks.color = C.muted;
+    o.scales.y.ticks.color = C.muted;
+    o.scales.y.grid.color = C.line;
+    $('chart').setAttribute('aria-label', 'Stacked area chart of ' +
+      (metric === 'ms' ? 'agent time by ' + group : 'tokens by session') + ' per ' + (hourly ? 'hour' : 'day'));
+    main.update('none');
+  }
+
   function render() {
     const f = filters();
-    const isErr = (e) => e.outcome === 'error';
+    const P = periods();
 
     // Tiles and the agents table count workflow operations; session snapshots have their own card.
     const ops = events.filter((e) => e.event !== 'session.usage');
-    const nErr = ops.filter(isErr).length;
-    $('s-total').textContent = ops.length;
-    $('s-errors').textContent = nErr;
-    $('s-rate').textContent = (ops.length ? (nErr / ops.length) * 100 : 0).toFixed(1) + '%';
+    const usageEvents = events.filter((e) => e.event === 'session.usage');
+    const deltas = tokenDeltas();
+    const curOps = pick(ops, P.cur), curUsage = pick(usageEvents, P.cur), curDeltas = pick(deltas, P.cur);
+    const totals = (p) => {
+      const o = pick(ops, p);
+      return {
+        sessions: new Set(pick(usageEvents, p).map((e) => e.session_id).filter(Boolean)).size,
+        ms: sum(o, (e) => e.ms || 0), errors: o.filter(isErr).length, tokens: sum(pick(deltas, p), (d) => d.v),
+      };
+    };
 
     const byTrace = new Map();
     for (const e of events) {
@@ -126,10 +379,37 @@
       if (!byTrace.has(e.trace_id)) byTrace.set(e.trace_id, []);
       byTrace.get(e.trace_id).push(e);
     }
+
+    // Sidebar: every intent, newest last event first. Counts follow the range.
+    const side = $('side');
+    clear(side);
+    const sideItem = (id, dot, count, list) => {
+      const b = el('button', null, 'side-item');
+      b.type = 'button';
+      b.setAttribute('aria-current', String($('trace').value === id));
+      const t = el('span', null, 'side-top');
+      if (dot) t.appendChild(el('span', null, 'dot ' + dot));
+      t.appendChild(el('span', id || 'All intents', 'side-name'));
+      t.appendChild(el('span', count, 'side-count'));
+      b.appendChild(t);
+      if (list) b.appendChild(progress(list, 'span'));
+      b.addEventListener('click', () => { $('trace').value = id; render(); });
+      side.appendChild(b);
+    };
+    sideItem('', '', pick(events, P.cur).length, null);
+    const first = [...byTrace.keys()];
+    const lastTs = (l) => Date.parse(l[l.length - 1].ts) || 0;
+    for (const [id, list] of [...byTrace.entries()].sort((a, b) => lastTs(b[1]) - lastTs(a[1]))) {
+      const i = first.indexOf(id);
+      sideItem(id, i < 8 ? 'dot-' + i : 'dot-other', pick(list, P.cur).length, list);
+    }
+
     fill($('intents'), (tb) => {
       for (const [id, list] of byTrace) {
-        const n = list.filter(isErr).length;
-        row(tb, [id, progress(list), fmt(list[list.length - 1].ts), num(list.length), errors(n), ...usageCells(usage.get(id))], n > 0 ? 'has-error' : '');
+        const r = pick(list, P.cur);
+        if (!r.length) continue;
+        const n = r.filter(isErr).length;
+        row(tb, [id, progress(list), fmt(r[r.length - 1].ts), num(r.length), errors(n), ...usageCells(usage.get(id))], n > 0 ? 'has-error' : '');
       }
       // Turns that name no single intent follow the intents.
       for (const owner of ['(unattributed)', '(shared)']) {
@@ -138,7 +418,7 @@
     });
 
     const byAgent = new Map();
-    for (const e of ops) {
+    for (const e of curOps) {
       const key = (e.agent || '') + '\n' + (e.model || '');
       const a = byAgent.get(key) || { stage: e.agent ? e.stage : null, agent: e.agent || '(no agent)', model: e.model, n: 0, err: 0, ms: 0 };
       a.n++;
@@ -152,26 +432,33 @@
       for (const a of agents) row(tb, [a.stage, a.agent, a.model, num(a.n), num(a.err), num(a.ms)]);
     });
 
-    // Snapshots replace each other: keep the newest per session (file order breaks ties).
+    // Snapshots replace each other: keep the newest per session in the range (file order breaks ties).
     const bySession = new Map();
-    for (const e of events) {
-      if (e.event !== 'session.usage' || !e.session_id) continue;
+    for (const e of curUsage) {
+      if (!e.session_id) continue;
       const old = bySession.get(e.session_id);
       // A bad ts never pins a stale row: !(a < b) lets the later file row win.
       if (!old || !(Date.parse(e.ts) < Date.parse(old.ts))) bySession.set(e.session_id, e);
     }
     $('sessions').hidden = bySession.size === 0;
+    const q = $('sessions-q').value.toLowerCase();
+    const outcomeOf = (s) => s.outcome || (s.usage_status === 'available' ? 'ok' : 'error');
     fill($('sessions').querySelector('table'), (tb) => {
       const t = (x) => Date.parse(x.ts) || 0;
       const list = [...bySession.values()].sort((a, b) => t(b) - t(a));
       for (const s of list) {
-        const ok = s.usage_status === 'available';
+        const oc = outcomeOf(s);
+        const hay = [s.session_id, s.checkpoint, oc, s.usage_status].map((x) => x == null ? '' : String(x)).join(' ').toLowerCase();
+        if (q && !hay.includes(q)) continue;
         const sid = String(s.session_id);
         const id = el('td', sid.slice(0, 8));
         id.title = sid;
-        row(tb, [id, fmt(s.ts), s.checkpoint, ok ? s.usage_status : el('td', s.usage_status + ' (' + s.usage_reason + ')', 'err'),
+        const badge = el('td');
+        badge.appendChild(el('span', oc, oc === 'error' ? 'badge-err' : 'badge-ok'));
+        if (s.usage_status !== 'available') badge.appendChild(el('span', ' ' + s.usage_status + ' (' + s.usage_reason + ')', 'label'));
+        row(tb, [id, fmt(s.ts), s.checkpoint, badge,
           num(s.usage_record_count), tok(s.input_tokens), tok(s.output_tokens),
-          tok(s.cache_read_input_tokens), tok(s.cache_creation_input_tokens)], ok ? '' : 'has-error');
+          tok(s.cache_read_input_tokens), tok(s.cache_creation_input_tokens)], oc === 'error' ? 'has-error' : '');
       }
     });
 
@@ -206,20 +493,24 @@
       }
     }
 
+    // Newest 1000 rows only: the 5 s rebuild stays cheap with 5000 events.
+    const inRange = pick(events, P.cur);
     const shown = fill($('events').querySelector('table'), (tb) => {
-      for (const e of events.filter((x) => matches(x, f)).reverse()) {
+      for (const e of inRange.filter((x) => matches(x, f)).reverse().slice(0, 1000)) {
         row(tb, [fmt(e.ts), e.event, e.trace_id, e.stage, e.agent, e.model, e.via,
           isErr(e) ? el('td', '! error', 'err') : e.outcome, el('td', dur(e.ms), 'num')], isErr(e) ? 'has-error' : '');
       }
     }).rows.length;
-    $('count').textContent = 'Showing ' + shown + ' of ' + events.length + ' events';
+    $('count').textContent = 'Showing ' + shown + ' of ' + inRange.length + ' events';
+
+    draw(P, curOps, curUsage, curDeltas, totals(P.cur), P.prev ? totals(P.prev) : null);
   }
 
   async function load(force) {
     if (force !== true && !$('auto').checked) return;
     let data;
     try {
-      const res = await fetch('/api/events?limit=1000', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
+      const res = await fetch('/api/events?limit=' + LIMIT, { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
       if (!res.ok) { $('msg').textContent = 'Error ' + res.status; return; }
       data = await res.json();
     } catch (e) { $('msg').textContent = 'Monitor not reachable'; return; }
@@ -232,11 +523,40 @@
     } catch (e) { /* keep the empty map */ }
     options($('trace'), unique('trace_id'));
     options($('f-event'), unique('event').sort());
-    options($('f-agent'), unique('agent').sort((a, b) => STAGES.indexOf(events.find((e) => e.agent === a).stage) - STAGES.indexOf(events.find((e) => e.agent === b).stage)));
-    $('msg').textContent = 'Updated ' + fmt(Date.now()) + (events.length === 1000 ? ' (latest 1000 only)' : '');
+    options($('f-agent'), agentOrder());
+    $('msg').textContent = 'Updated ' + fmt(Date.now()) + (events.length === LIMIT ? ' (latest 5000 only, older data may be missing)' : '');
     render();
   }
 
+  const press = (box, key, val) => {
+    for (const b of $(box).querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset[key] === String(val)));
+  };
+  $('range').addEventListener('click', (ev) => {
+    const b = ev.target.closest('button');
+    if (!b) return;
+    range = Number(b.dataset.range);
+    press('range', 'range', range);
+    render();
+  });
+  $('metric').addEventListener('click', (ev) => {
+    const b = ev.target.closest('button');
+    if (!b) return;
+    metric = b.dataset.metric;
+    press('metric', 'metric', metric);
+    for (const g of $('group').querySelectorAll('button')) g.disabled = metric === 'tokens';
+    $('group-note').hidden = metric !== 'tokens';
+    render();
+  });
+  $('group').addEventListener('click', (ev) => {
+    const b = ev.target.closest('button');
+    if (!b || b.disabled) return;
+    group = b.dataset.group;
+    press('group', 'group', group);
+    render();
+  });
+  $('sessions-q').addEventListener('input', render);
+  // A theme change repaints the canvases.
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
   for (const id of ['trace', 'f-outcome', 'f-event', 'f-agent']) $(id).addEventListener('change', render);
   $('f-text').addEventListener('input', render);
   $('f-clear').addEventListener('click', () => {

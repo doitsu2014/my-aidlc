@@ -1,60 +1,92 @@
 /* Tailwind source for app.css (Tailwind CLI 4.3.5). Not served. After a change here or in index.html,
    rebuild from the repo root and commit tailwind.css, index.html and app.css together:
    T=$(mktemp -d) && npm i -s --no-save --prefix "$T" tailwindcss@4.3.5 @tailwindcss/cli@4.3.5 && NODE_PATH="$T/node_modules" "$T/node_modules/.bin/tailwindcss" -i rust-cli/monitor/assets/tailwind.css -o rust-cli/monitor/assets/app.css --minify; rm -rf "$T"
-   No preflight: browser defaults (headings, bold, margins, lists) stay as in 2.0.3. */
+   No preflight: browser defaults (headings, bold, margins, lists) stay as in 2.0.3.
+   Colours live here only. app.js reads --series-N and --color-* with getComputedStyle and writes no style. */
 @layer theme, base, components, utilities;
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./index.html";
 
+/* Dark is the default. Light follows the OS in the base layer below. */
 @theme static {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --color-bg: #f6f7f9;
-  --color-surface: #ffffff;
-  --color-surface-2: #f1f3f6;
-  --color-fg: #101828;
-  --color-muted: #5b6472;
-  --color-line: #e4e7ec;
-  --color-accent: #2563eb;
-  --color-on-accent: #ffffff;
-  --color-error: #b42318;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --color-bg: #060606;
+  --color-panel: #0c0c0c;
+  --color-surface: #0f0f0f;
+  --color-card-b: #090909;
+  --color-surface-2: #181818;
+  --color-fg: #f3f2ee;
+  --color-muted: #8d8b84;
+  --color-line: #1c1c1b;
+  --color-accent: #5fe08a;
+  --color-on-accent: #06210f;
+  --color-ok: #5fe08a;
+  --color-bad: #ff6b5b;
+  --color-okbg: #122016;
+  --color-badbg: #2a1210;
+  --series-1: #5fe08a;
+  --series-2: #7c8cff;
+  --series-3: #2fd4c0;
+  --series-4: #ff8a3d;
+  --series-5: #ff6fb5;
+  --series-6: #ffd166;
+  --series-7: #4cc3ff;
+  --series-8: #b26bff;
+  --series-other: #6f6e69;
 }
 
 /* app.js makes these elements, so their style lives here. */
 @layer base {
-  @media (prefers-color-scheme: dark) {
+  @media (prefers-color-scheme: light) {
     :root {
-      --color-bg: #0d1015;
-      --color-surface: #151922;
-      --color-surface-2: #1c212b;
-      --color-fg: #e7e9ee;
-      --color-muted: #9ba4b4;
-      --color-line: #2a303c;
-      --color-accent: #7aa2ff;
-      --color-on-accent: #0b1020;
-      --color-error: #ff8a80;
+      --color-bg: #f5f5f3;
+      --color-panel: #ffffff;
+      --color-surface: #ffffff;
+      --color-card-b: #fbfbfa;
+      --color-surface-2: #f1f1ee;
+      --color-fg: #1d1c1a;
+      --color-muted: #66645e;
+      --color-line: #ebeae6;
+      --color-accent: #2f7d3b;
+      --color-on-accent: #ffffff;
+      --color-ok: #2f7d3b;
+      --color-bad: #b4401b;
+      --color-okbg: #e8f5e9;
+      --color-badbg: #fcebe4;
+      --series-1: #1fa04f;
+      --series-2: #5566e8;
+      --series-3: #0f9d8c;
+      --series-4: #d9660f;
+      --series-5: #d63e92;
+      --series-6: #b8860b;
+      --series-7: #1d8fc9;
+      --series-8: #8a45d6;
+      --series-other: #8a8a85;
     }
   }
-  :root { color-scheme: light dark; font: 16px/1.5 var(--font-sans); }
-  th, td { text-align: left; padding: .5rem .75rem; border-bottom: 1px solid var(--color-line); white-space: nowrap; }
+  :root { color-scheme: dark light; font: 16px/1.5 var(--font-mono); }
+  th, td { text-align: left; padding: .5rem .75rem; border-bottom: 1px solid var(--color-line); white-space: nowrap; font-size: .8125rem; }
   th { @apply bg-surface-2 text-xs font-semibold uppercase tracking-wide text-muted; }
   thead th:first-child { @apply rounded-l-lg; }
   thead th:last-child { @apply rounded-r-lg; }
   tbody tr:last-child td { border-bottom: 0; }
   tbody tr:hover td { @apply bg-surface-2; }
   button, select, input:not([type="checkbox"]) {
-    font: inherit; color: inherit; padding: .4rem .7rem;
+    font: inherit; color: inherit; padding: .35rem .7rem; font-size: .8125rem;
     border: 1px solid var(--color-line); border-radius: 8px; background: var(--color-surface);
   }
   button { cursor: pointer; @apply font-medium; }
   button:hover { @apply bg-surface-2; }
+  button[aria-pressed="true"], button[aria-pressed="true"]:hover { @apply bg-accent border-accent text-on-accent; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
   input[type="checkbox"] { accent-color: var(--color-accent); }
   :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 }
 
 @layer components {
   /* Used in index.html. */
-  .card { @apply bg-surface border border-line rounded-xl shadow-sm p-4; }
+  .card { @apply border border-line rounded-xl shadow-sm p-4; background: linear-gradient(160deg, var(--color-surface), var(--color-card-b)); }
   .card-title { @apply mt-0 mb-3 text-sm font-semibold uppercase tracking-wide text-muted; }
   .tile { @apply flex flex-col gap-1; }
   .tile-label { @apply text-sm text-muted; }
@@ -66,9 +98,9 @@
 
   /* Class names that app.js sets. */
   .num { @apply text-right tabular-nums; }
-  .err { @apply text-error font-semibold; }
-  .has-error > td { @apply bg-error/5; }
-  .has-error > td:first-child { @apply border-l-4 border-l-error; }
+  .err { @apply text-bad font-semibold; }
+  .has-error > td { @apply bg-bad/5; }
+  .has-error > td:first-child { @apply border-l-4 border-l-bad; }
   ol.stages { @apply inline-flex gap-[3px] list-none my-0 ml-0 mr-2 p-0 align-middle; }
   ol.stages li { @apply box-border size-3 border border-line rounded-sm; }
   ol.stages li.done { @apply bg-accent border-accent; }
@@ -76,4 +108,33 @@
   .label { @apply text-sm text-muted; }
   #timeline li.span { @apply font-semibold mt-3 py-1 border-b border-line; }
   #timeline li.step { @apply flex flex-wrap gap-x-4 py-[.2rem] pr-0 pl-4 tabular-nums; }
+
+  /* Tile change text. chg-up is the good colour and chg-down the bad one, whatever the arrow (Errors flips them). */
+  .chg { @apply text-xs font-semibold tabular-nums text-muted; }
+  .chg-up { @apply text-ok; }
+  .chg-down { @apply text-bad; }
+
+  /* Sidebar items. */
+  .side-item { @apply flex flex-col gap-1 w-full text-left p-2 rounded-lg border-transparent bg-transparent; }
+  .side-item:hover { @apply bg-surface-2; }
+  .side-item[aria-current="true"] { @apply bg-surface-2 border-line; }
+  .side-top { @apply flex items-center gap-2; }
+  .side-name { @apply flex-1 min-w-0 truncate; }
+  .side-count { @apply text-xs text-muted tabular-nums; }
+
+  /* Colour dots by first-seen intent index. */
+  .dot { @apply inline-block size-2.5 rounded-full flex-none; }
+  .dot-0 { background: var(--series-1); }
+  .dot-1 { background: var(--series-2); }
+  .dot-2 { background: var(--series-3); }
+  .dot-3 { background: var(--series-4); }
+  .dot-4 { background: var(--series-5); }
+  .dot-5 { background: var(--series-6); }
+  .dot-6 { background: var(--series-7); }
+  .dot-7 { background: var(--series-8); }
+  .dot-other { background: var(--series-other); }
+
+  /* Outcome badges. */
+  .badge-ok { @apply inline-block rounded-full px-2 text-xs font-semibold bg-okbg text-ok; }
+  .badge-err { @apply inline-block rounded-full px-2 text-xs font-semibold bg-badbg text-bad; }
 }

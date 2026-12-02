@@ -200,5 +200,5 @@ Set-up for all checks. `T` is a temp project. `F56` is the owner's sample log (5
 <!-- Skill names (and versions if known), or "none". -->
 
 - `dataviz` (bundled skill, Claude Code 2.1.333): form choice (stat tiles and tables, no chart, for headline numbers and many classes); status colour never alone (icon + label + border for errors); text in text colours, not series colours; selected dark-mode values checked against the dark surface; contrast 4.5:1 for body text; table view first. Base surfaces and text inks taken from its reference palette (`#ffffff`/`#191919`, `#191919`/`#efefef`); its critical red (`#dc3c3d`, 4.41:1) is below 4.5:1 on white, so the error text uses darker `#b3261e`. No categorical palette, so the palette validator does not apply.
-- `ponytail` (full, session mode): no framework, no new files, no new route, no chart library; one fetch and in-browser grouping; one guard test for the assets; skipped extras listed under Design.
+- Lean mode (session): no framework, no new files, no new route, no chart library; one fetch and in-browser grouping; one guard test for the assets; skipped extras listed under Design.
 - No organization security, brand, compliance or architecture skill exists in this workspace. Security rules come from the intent constraints and the `CSP` in `rust-cli/monitor/http.rs`.

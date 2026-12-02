@@ -237,7 +237,7 @@ Setup for the collector criteria: a synthetic project root and synthetic `CLAUDE
 
 ## Skills applied
 
-none. I checked the repo (no `SKILL.md`, no project skills folder) and the user skills folder (`orca-*`, `orchestration`, `reverse-engineer-anything`, `synced`): none covers brand, security, compliance, UX or architecture for this change. The `ponytail` rule (smallest working change) guided the design: one new module, no new abstraction layer, no MCP tool, no WAL, no export.
+none. I checked the repo (no `SKILL.md`, no project skills folder) and the user skills folder (`orca-*`, `orchestration`, `reverse-engineer-anything`, `synced`): none covers brand, security, compliance, UX or architecture for this change. The lean rule (smallest working change) guided the design: one new module, no new abstraction layer, no MCP tool, no WAL, no export.
 
 ## Decisions to confirm at the gate
 

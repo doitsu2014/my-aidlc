@@ -21,6 +21,12 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; conn
 const INDEX: &str = include_str!("assets/index.html");
 const APP_JS: &str = include_str!("assets/app.js");
 const APP_CSS: &str = include_str!("assets/app.css");
+/// Vendored Chart.js 4.6.2, unchanged bytes of `dist/chart.umd.min.js` from `npm pack chart.js@4.6.2`.
+/// sha256 3f288f4f26882c26b58931fb586a9b4f30370b5de38d69dc005b0bd05b08e113.
+/// Update by hand at each release: check `npm view chart.js version` and the GitHub advisories, re-vendor with
+/// `npm pack chart.js@X` in an empty dir (run nothing from it), then update this comment, the sha256 and the banner
+/// in `assets_are_csp_safe`.
+const CHART_JS: &str = include_str!("assets/chart.umd.min.js");
 
 pub struct Response {
     status: u16,
@@ -346,6 +352,9 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
         ("/app.js", None) => {
             return Response::ok("text/javascript; charset=utf-8", APP_JS.to_owned())
         }
+        ("/chart.umd.min.js", None) => {
+            return Response::ok("text/javascript; charset=utf-8", CHART_JS.to_owned())
+        }
         ("/app.css", None) => return Response::ok("text/css; charset=utf-8", APP_CSS.to_owned()),
         ("/api/events" | "/api/usage", _) => {}
         _ => return Response::err(404, "not_found"),
@@ -452,6 +461,33 @@ mod tests {
                 assert!(tag.contains("src="), "{name} has an inline <script>");
             }
         }
+        // Vendored Chart.js: exact version banner, its own ban list, one https string. `.style.` is allowed
+        // here only (CSSOM writes pass `style-src 'self'`).
+        let banner = "/*!\n * Chart.js v4.6.2\n * https://www.chartjs.org\n * (c) 2026 Chart.js Contributors\n * Released under the MIT License\n */";
+        assert!(CHART_JS.starts_with(banner), "chart.umd.min.js is not Chart.js v4.6.2");
+        let body = &CHART_JS[banner.len()..];
+        for b in [
+            "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
+            "style=", "http://", "url(", "@import",
+        ] {
+            assert!(!body.contains(b), "chart.umd.min.js contains {b}");
+        }
+        assert!(
+            !body.replace("https://github.com/kurkle/color#readme", "").contains("https://"),
+            "chart.umd.min.js contains an unexpected https://"
+        );
+    }
+
+    /// `/chart.umd.min.js` is served like `/app.js`: no auth, no query.
+    #[test]
+    fn chart_js_is_served() {
+        let ctx = Ctx { root: std::env::temp_dir(), token: "synthetic-token".into(), port: 12345 };
+        let get = |target: &str| route(format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:12345").as_bytes(), &ctx);
+        let ok = get("/chart.umd.min.js");
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.content_type, "text/javascript; charset=utf-8");
+        assert!(ok.body.starts_with("/*!\n * Chart.js v4.6.2"));
+        assert_eq!(get("/chart.umd.min.js?x=1").status, 404);
     }
 
     /// The Intents table has the four usage columns and the page loads `/api/usage`.

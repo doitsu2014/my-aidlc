@@ -160,5 +160,5 @@ Set-up: as in the parent spec. `T` is a temp project; copy `.dtech-aidlc/intents
 - **Data and telemetry.** None. No data, field, event or route change (AC8, AC14).
 
 ## Skills applied
-- ponytail (full mode, active in this session): fewest files, `app.js` unchanged, no preflight, no CI step, no `build.rs`.
+- Lean mode (active in this session): fewest files, `app.js` unchanged, no preflight, no CI step, no `build.rs`.
 - No brand, security, compliance, UX or architecture skill is in the organization skill list for this repo. The parent spec rules (CSP, colors and contrast, read-only, token) are used as the constraints.

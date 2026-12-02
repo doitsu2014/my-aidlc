@@ -2,6 +2,14 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.3.0
+
+- The monitor page has a new look: sidebar of intents, four tiles (Sessions, Agent time, Tokens, Errors) with sparklines and % change, a stacked area chart (Agent time or Tokens, by agent or stage), dark by default and light with the OS setting.
+- New range picker 7d, 30d (default), 90d, All. It filters tiles, chart, sidebar counts and the tables in the browser.
+- New route `GET /chart.umd.min.js` serves the vendored Chart.js 4.6.2 from the binary. CSP is unchanged; no CDN, no new crate. The binary grows by about 207 KB.
+- The page now asks for `limit=5000` events and says `latest 5000 only` when it gets that many. The Events table shows the newest 1000 rows.
+- The Session token usage table has an `Outcome` badge and a search box.
+
 ## 2.2.2
 
 - Fix: telemetry writes take the write lock first (`BEGIN IMMEDIATE`) and the database uses WAL mode. Two processes writing at once no longer lose an event, and a held lock no longer makes a stage command wait past the busy timeout. WAL adds `telemetry.db-wal` and `telemetry.db-shm` beside the database; the folder's `.gitignore` already covers them.

@@ -5,56 +5,107 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>dtech-aidlc monitor</title>
 <link rel="stylesheet" href="/app.css">
+<script src="/chart.umd.min.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body class="m-0 bg-bg text-fg antialiased">
-<header class="sticky top-0 z-10 border-b border-line bg-surface">
-  <div class="max-w-360 mx-auto px-4 py-3 flex flex-wrap gap-x-4 gap-y-2 items-center">
-    <h1 class="m-0 text-lg font-semibold tracking-tight flex items-center gap-2"><span class="size-2.5 rounded-full bg-accent"></span>dtech-aidlc monitor</h1>
-    <span id="tz" class="text-sm text-muted"></span>
-    <span class="flex-1"></span>
-    <span id="msg" class="text-sm text-muted" role="status"></span>
-    <label class="text-sm flex items-center gap-2"><input id="auto" type="checkbox" checked> Auto-refresh (5 s)</label>
-    <button id="refresh" type="button" class="btn-primary">Refresh</button>
+<div class="grid lg:grid-cols-[264px_minmax(0,1fr)] min-h-screen">
+  <aside class="bg-panel border-b lg:border-b-0 lg:border-r border-line p-4 flex flex-col gap-4 lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto">
+    <h1 class="m-0 text-base font-semibold tracking-tight flex items-center gap-2"><span class="size-2.5 rounded-full bg-accent"></span>dtech-aidlc monitor</h1>
+    <nav id="side" aria-label="Intents" class="flex flex-col gap-1"></nav>
+    <p class="mt-auto mb-0 text-xs text-muted">Charts: Chart.js (MIT).</p>
+  </aside>
+  <div class="min-w-0 flex flex-col">
+    <header class="sticky top-0 z-10 border-b border-line bg-bg">
+      <div class="px-4 py-3 flex flex-wrap gap-x-4 gap-y-2 items-center">
+        <div id="range" class="flex gap-1" role="group" aria-label="Range">
+          <button type="button" data-range="7" aria-pressed="false">7d</button>
+          <button type="button" data-range="30" aria-pressed="true">30d</button>
+          <button type="button" data-range="90" aria-pressed="false">90d</button>
+          <button type="button" data-range="0" aria-pressed="false">All</button>
+        </div>
+        <span class="flex-1"></span>
+        <span id="msg" class="text-sm text-muted" role="status"></span>
+        <span id="tz" class="text-sm text-muted"></span>
+        <label class="text-sm flex items-center gap-2"><input id="auto" type="checkbox" checked> Auto-refresh (5 s)</label>
+        <button id="refresh" type="button" class="btn-primary">Refresh</button>
+      </div>
+    </header>
+    <main class="px-4 py-6 flex flex-col gap-6">
+      <section id="tiles" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div id="tile-sessions" class="card tile">
+          <span class="tile-label">Sessions</span>
+          <div class="flex items-baseline gap-2"><strong id="val-sessions" class="tile-num"></strong><span id="chg-sessions" class="chg"></span></div>
+          <div class="relative h-10 mt-1"><canvas id="spark-sessions" aria-hidden="true"></canvas></div>
+        </div>
+        <div id="tile-ms" class="card tile">
+          <span class="tile-label">Agent time</span>
+          <div class="flex items-baseline gap-2"><strong id="val-ms" class="tile-num"></strong><span id="chg-ms" class="chg"></span></div>
+          <div class="relative h-10 mt-1"><canvas id="spark-ms" aria-hidden="true"></canvas></div>
+        </div>
+        <div id="tile-tokens" class="card tile">
+          <span class="tile-label">Tokens</span>
+          <div class="flex items-baseline gap-2"><strong id="val-tokens" class="tile-num"></strong><span id="chg-tokens" class="chg"></span></div>
+          <div class="relative h-10 mt-1"><canvas id="spark-tokens" aria-hidden="true"></canvas></div>
+        </div>
+        <div id="tile-errors" class="card tile">
+          <span class="tile-label">Errors</span>
+          <div class="flex items-baseline gap-2"><strong id="val-errors" class="tile-num"></strong><span id="chg-errors" class="chg"></span></div>
+          <div class="relative h-10 mt-1"><canvas id="spark-errors" aria-hidden="true"></canvas></div>
+        </div>
+      </section>
+      <div class="grid xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] gap-6">
+        <section class="card min-w-0">
+          <div class="flex flex-wrap gap-x-4 gap-y-2 items-center mb-3">
+            <h2 class="card-title m-0 flex-1">Activity</h2>
+            <span id="group-note" class="text-xs text-muted" hidden>Tokens are per session</span>
+            <div id="group" class="flex gap-1" role="group" aria-label="Group by">
+              <button type="button" data-group="agent" aria-pressed="true">Agent</button>
+              <button type="button" data-group="stage" aria-pressed="false">Stage</button>
+            </div>
+            <div id="metric" class="flex gap-1" role="group" aria-label="Metric">
+              <button type="button" data-metric="ms" aria-pressed="true">Agent time</button>
+              <button type="button" data-metric="tokens" aria-pressed="false">Tokens</button>
+            </div>
+          </div>
+          <p id="chart-empty" class="m-0 mb-2 text-sm text-muted" hidden></p>
+          <div class="relative h-72"><canvas id="chart" role="img" aria-label="Chart"></canvas></div>
+        </section>
+        <section class="card min-w-0">
+          <h2 class="card-title">Agents and models</h2>
+          <div class="overflow-x-auto"><table id="agents" class="w-full border-collapse"><thead><tr><th>Stage</th><th>Agent</th><th>Model</th><th class="text-right tabular-nums">Events</th><th class="text-right tabular-nums">Errors</th><th class="text-right tabular-nums">Time (ms)</th></tr></thead><tbody></tbody></table></div>
+        </section>
+      </div>
+      <section id="sessions" class="card" hidden>
+        <div class="flex flex-wrap gap-x-4 gap-y-2 items-center mb-3">
+          <h2 class="card-title m-0 flex-1">Session token usage (main transcript, latest snapshot per session)</h2>
+          <input id="sessions-q" type="search" placeholder="Search sessions…" aria-label="Search sessions">
+        </div>
+        <div class="overflow-x-auto"><table class="w-full border-collapse"><thead><tr><th>Session</th><th>Updated</th><th>Checkpoint</th><th>Outcome</th><th class="text-right tabular-nums">Responses</th><th class="text-right tabular-nums">Input</th><th class="text-right tabular-nums">Output</th><th class="text-right tabular-nums">Cache read</th><th class="text-right tabular-nums">Cache write</th></tr></thead><tbody></tbody></table></div>
+      </section>
+      <section class="card">
+        <h2 class="card-title">Intents (events and errors follow the range; progress and tokens are all-time)</h2>
+        <div class="overflow-x-auto"><table id="intents" class="w-full border-collapse"><thead><tr><th>Intent</th><th>Progress</th><th>Last event</th><th class="text-right tabular-nums">Events</th><th class="text-right tabular-nums">Errors</th><th class="text-right tabular-nums">Input</th><th class="text-right tabular-nums">Output</th><th class="text-right tabular-nums">Cache read</th><th class="text-right tabular-nums">Cache write</th></tr></thead><tbody></tbody></table></div>
+      </section>
+      <section id="filters" class="card flex flex-wrap gap-x-4 gap-y-3 items-end">
+        <label class="field">Intent <select id="trace"><option value="">all</option></select></label>
+        <label class="field">Outcome <select id="f-outcome"><option value="">all</option><option value="ok">ok</option><option value="error">error</option></select></label>
+        <label class="field">Event <select id="f-event"><option value="">all</option></select></label>
+        <label class="field">Agent <select id="f-agent"><option value="">all</option></select></label>
+        <label class="field grow">Search <input id="f-text" type="search" placeholder="Filter events…"></label>
+        <button id="f-clear" type="button">Clear filters</button>
+        <span id="count" class="text-sm text-muted self-center"></span>
+      </section>
+      <section id="timeline" class="card" hidden>
+        <h2 class="card-title">Timeline</h2>
+        <ol class="list-none m-0 p-0"></ol>
+      </section>
+      <section id="events" class="card">
+        <h2 class="card-title">Events</h2>
+        <div class="scroll max-h-[70vh] overflow-auto"><table class="w-full border-collapse"><thead><tr class="*:sticky *:top-0 *:z-1"><th>Time</th><th>Event</th><th>Intent</th><th>Stage</th><th>Agent</th><th>Model</th><th>Via</th><th>Outcome</th><th class="text-right tabular-nums">ms</th></tr></thead><tbody></tbody></table></div>
+      </section>
+    </main>
   </div>
-</header>
-<main class="max-w-360 mx-auto px-4 py-6 flex flex-col gap-6">
-  <section id="summary" class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-    <div class="card tile"><span class="tile-label">Events</span><strong class="tile-num" id="s-total"></strong></div>
-    <div class="card tile"><span class="tile-label">Errors</span><strong class="tile-num" id="s-errors"></strong></div>
-    <div class="card tile"><span class="tile-label">Error rate</span><strong class="tile-num" id="s-rate"></strong></div>
-  </section>
-  <div class="flex flex-wrap gap-6">
-    <section class="card flex-auto min-w-0">
-      <h2 class="card-title">Intents</h2>
-      <div class="overflow-x-auto"><table id="intents" class="w-full border-collapse"><thead><tr><th>Intent</th><th>Progress</th><th>Last event</th><th class="text-right tabular-nums">Events</th><th class="text-right tabular-nums">Errors</th><th class="text-right tabular-nums">Input</th><th class="text-right tabular-nums">Output</th><th class="text-right tabular-nums">Cache read</th><th class="text-right tabular-nums">Cache write</th></tr></thead><tbody></tbody></table></div>
-    </section>
-    <section class="card flex-auto min-w-0">
-      <h2 class="card-title">Agents and models</h2>
-      <div class="overflow-x-auto"><table id="agents" class="w-full border-collapse"><thead><tr><th>Stage</th><th>Agent</th><th>Model</th><th class="text-right tabular-nums">Events</th><th class="text-right tabular-nums">Errors</th><th class="text-right tabular-nums">Time (ms)</th></tr></thead><tbody></tbody></table></div>
-    </section>
-  </div>
-  <section id="sessions" class="card" hidden>
-    <h2 class="card-title">Session token usage (main transcript, latest snapshot per session)</h2>
-    <div class="overflow-x-auto"><table class="w-full border-collapse"><thead><tr><th>Session</th><th>Updated</th><th>Checkpoint</th><th>Status</th><th class="text-right tabular-nums">Responses</th><th class="text-right tabular-nums">Input</th><th class="text-right tabular-nums">Output</th><th class="text-right tabular-nums">Cache read</th><th class="text-right tabular-nums">Cache write</th></tr></thead><tbody></tbody></table></div>
-  </section>
-  <section id="filters" class="card flex flex-wrap gap-x-4 gap-y-3 items-end">
-    <label class="field">Intent <select id="trace"><option value="">all</option></select></label>
-    <label class="field">Outcome <select id="f-outcome"><option value="">all</option><option value="ok">ok</option><option value="error">error</option></select></label>
-    <label class="field">Event <select id="f-event"><option value="">all</option></select></label>
-    <label class="field">Agent <select id="f-agent"><option value="">all</option></select></label>
-    <label class="field grow">Search <input id="f-text" type="search" placeholder="Filter events…"></label>
-    <button id="f-clear" type="button">Clear filters</button>
-    <span id="count" class="text-sm text-muted self-center"></span>
-  </section>
-  <section id="timeline" class="card" hidden>
-    <h2 class="card-title">Timeline</h2>
-    <ol class="list-none m-0 p-0"></ol>
-  </section>
-  <section id="events" class="card">
-    <h2 class="card-title">Events</h2>
-    <div class="scroll max-h-[70vh] overflow-auto"><table class="w-full border-collapse"><thead><tr class="*:sticky *:top-0 *:z-1"><th>Time</th><th>Event</th><th>Intent</th><th>Stage</th><th>Agent</th><th>Model</th><th>Via</th><th>Outcome</th><th class="text-right tabular-nums">ms</th></tr></thead><tbody></tbody></table></div>
-  </section>
-</main>
+</div>
 </body>
 </html>
