@@ -154,7 +154,7 @@ Checked against 20 real Claude Code transcripts: totals match an independent cou
 - Deduplicate by owning session and response ID, replacing repeated usage blocks rather than summing them. Resume with the same ID rescans retained history; new/forked IDs are independent. Sidechains/subagents, foreign owners, teammates, and unrecorded/background requests are excluded.
 - Stop is a completed-turn checkpoint; SessionEnd is graceful-end observation, not crash recovery. Snapshots are **replacements, not deltas**: select newest `ts`, breaking ties by returned order. Never sum snapshots or hide a newer unavailable observation behind older counts.
 - Source history loss/truncation can lower later counts; no automatic backfill. Queries cover newest **31 files**, default **1,000** events, maximum **5,000**, filtering before limits. Absence is unknown, never zero.
-- Collection remains local, metadata-only, git-ignored, and best effort. Explicit output describes an observation, not guaranteed persistence. Errors are sanitized; `DTECH_AIDLC_TELEMETRY=off` prevents transcript access. Hook failures are silent; PATH, timeouts, crashes, and disabled hooks can leave stale/absent observations. The monitor UI remains operation-oriented; session fields are in JSONL/API, not fake intent/stage traces.
+- Collection remains local, metadata-only, git-ignored, and best effort. Explicit output describes an observation, not guaranteed persistence. Errors are sanitized; `DTECH_AIDLC_TELEMETRY=off` prevents transcript access. Hook failures are silent; PATH, timeouts, crashes, and disabled hooks can leave stale/absent observations. The monitor shows a Session token usage card with the newest snapshot per session; session events are not shown as intent/stage traces.
 
 ## 📚 Docs
 

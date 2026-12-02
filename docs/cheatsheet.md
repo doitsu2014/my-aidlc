@@ -80,7 +80,7 @@ Use the [copyable synthetic setup](runbook.md#synthetic-manual-collection), not 
 | History/window | Truncation can lower counts; no automatic backfill; newest 31 files, default 1,000 / max 5,000 events after filtering |
 | Failure/privacy | Sanitized errors, local metadata-only git-ignored best-effort writes; explicit output is not a save guarantee |
 
-`DTECH_AIDLC_TELEMETRY=off` prevents transcript reads and telemetry writes. Explicit errors exit nonzero; valid unavailable observations return null counts. `--hook` is valueless, silent even on failure, and incompatible with `--json`. Stdin is bounded to 64 KiB, transcript lines to 4 MiB. PATH failure, hook timeout/crash/disablement can leave stale or absent snapshots. The monitor remains operation-oriented; inspect session fields through JSONL/API.
+`DTECH_AIDLC_TELEMETRY=off` prevents transcript reads and telemetry writes. Explicit errors exit nonzero; valid unavailable observations return null counts. `--hook` is valueless, silent even on failure, and incompatible with `--json`. Stdin is bounded to 64 KiB, transcript lines to 4 MiB. PATH failure, hook timeout/crash/disablement can leave stale or absent snapshots. The monitor's Session token usage card shows the newest snapshot per session; `unknown` means `null`.
 
 Install **adds the [Stop/SessionEnd hooks](runbook.md#stop-and-sessionend-hooks)** (five-second timeout) to project settings, once, keeping other hooks, permissions, status line and MCP. To disable, remove only the exact collector entries or set `DTECH_AIDLC_TELEMETRY=off`.
 

@@ -6,6 +6,7 @@ Each release lists the behaviour changes a user or a script can notice.
 
 - `dtech-aidlc telemetry collect-session` now reads real Claude Code transcripts. Before, any row type other than `user`, `system`, `progress` or `assistant` (for example `attachment` or `api-request`) set `usage_status` to `partial` with `unsupported_transcript` and all four token counts to `null`. Every real session failed this way. Now only `assistant` rows count and all other rows are skipped. Checked on 20 real transcripts: input, output, cache read and cache creation totals match an independent count.
 - `dtech-aidlc install` now adds the collector as a `Stop` and a `SessionEnd` hook in the project `.claude/settings.json` (`dtech-aidlc telemetry collect-session --hook`, timeout 5). Existing hooks, permissions, status line and other settings stay; a rerun adds no duplicate. `DTECH_AIDLC_TELEMETRY=off` turns collection off. Subagent transcripts (`<session>/subagents/*.jsonl`) are still not counted. Rerun `cargo install`, then `dtech-aidlc install` in each project.
+- `dtech-aidlc monitor` has a Session token usage card: one row per session with its newest `session.usage` snapshot (updated time, checkpoint, status, responses, input, output, cache read, cache write). A `null` count shows as `unknown`; a `partial` or `unavailable` row shows its reason as an error row. The card stays hidden when there are no session events. The event search also matches `session_id`.
 
 ## 2.0.7
 

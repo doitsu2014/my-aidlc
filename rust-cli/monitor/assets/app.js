@@ -5,7 +5,7 @@
   const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
   const $ = (id) => document.getElementById(id);
   const STAGES = ['plan', 'design', 'build', 'test', 'deploy', 'maintain'];
-  const TEXT_FIELDS = ['event', 'trace_id', 'span_id', 'stage', 'agent', 'model', 'via', 'origin', 'outcome'];
+  const TEXT_FIELDS = ['event', 'trace_id', 'span_id', 'stage', 'agent', 'model', 'via', 'origin', 'outcome', 'session_id'];
   let events = [];
 
   // One time format for the whole page: YYYY-MM-DD HH:MM:SS, browser local time.
@@ -129,6 +129,28 @@
     const agents = [...byAgent.values()].sort((a, b) => order(a) - order(b) || String(a.model || '').localeCompare(String(b.model || '')));
     fill($('agents'), (tb) => {
       for (const a of agents) row(tb, [a.stage, a.agent, a.model, num(a.n), num(a.err), num(a.ms)]);
+    });
+
+    // Snapshots replace each other: keep the newest per session (file order breaks ties).
+    const bySession = new Map();
+    for (const e of events) {
+      if (e.event !== 'session.usage' || !e.session_id) continue;
+      const old = bySession.get(e.session_id);
+      if (!old || Date.parse(e.ts) >= Date.parse(old.ts)) bySession.set(e.session_id, e);
+    }
+    $('sessions').hidden = bySession.size === 0;
+    // null is unknown, not zero.
+    const tok = (v) => el('td', v == null ? 'unknown' : Number(v).toLocaleString('en-US'), v == null ? 'num label' : 'num');
+    fill($('sessions').querySelector('table'), (tb) => {
+      const list = [...bySession.values()].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts));
+      for (const s of list) {
+        const ok = s.usage_status === 'available';
+        const id = el('td', s.session_id.slice(0, 8));
+        id.title = s.session_id;
+        row(tb, [id, fmt(s.ts), s.checkpoint, ok ? s.usage_status : el('td', s.usage_status + ' (' + s.usage_reason + ')', 'err'),
+          num(s.usage_record_count), tok(s.input_tokens), tok(s.output_tokens),
+          tok(s.cache_read_input_tokens), tok(s.cache_creation_input_tokens)], ok ? '' : 'has-error');
+      }
     });
 
     const tl = $('timeline');
