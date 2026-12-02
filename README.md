@@ -17,8 +17,7 @@
 
 ---
 
-**dtech-aidlc** runs every change through the six-stage loop from Anthropic's
-[AI-Native SDLC Playbook](https://assets.claude.com/5f640b0ae71b855ddd9989d43952da707f62866f.pdf). Claude does the work. You approve each gate.
+**dtech-aidlc** runs every change through a six-stage loop. Claude does the work. You approve each gate.
 Each stage ends with one committed artifact, and the next stage starts by reading it.
 
 > [!TIP]
@@ -195,3 +194,13 @@ cargo clippy --all-targets -- -D warnings
 Monitor styles: after a change to `rust-cli/monitor/assets/tailwind.css` or `index.html`, rebuild `app.css` (Tailwind CLI 4.3.5, Node only on your machine) and commit all three: `T=$(mktemp -d) && npm i -s --no-save --prefix "$T" tailwindcss@4.3.5 @tailwindcss/cli@4.3.5 && NODE_PATH="$T/node_modules" "$T/node_modules/.bin/tailwindcss" -i rust-cli/monitor/assets/tailwind.css -o rust-cli/monitor/assets/app.css --minify; rm -rf "$T"`
 
 Agent prompts, commands and artifact templates live in [`core/`](core) and are embedded at build time. The required sections of each artifact are the `## ` headings of its template.
+
+## 📄 License
+
+[MIT](LICENSE) © 2026 Duc Tran Huu
+
+---
+
+<div align="center">
+<sub>Built with <a href="https://claude.com/claude-code">Claude Code</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="#top">Back to top ↑</a></sub>
+</div>

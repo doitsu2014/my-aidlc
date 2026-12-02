@@ -1,7 +1,7 @@
 # dtech-aidlc runbook
 
 How to run a change through the loop, stage by stage. Commands are on the [cheatsheet](cheatsheet.md).
-The method comes from Anthropic's [AI-Native SDLC Playbook](https://assets.claude.com/5f640b0ae71b855ddd9989d43952da707f62866f.pdf) (Louis Claxton). This runbook keeps the parts you can act on. Each stage says what dtech-aidlc does for you and what you must set up yourself.
+This runbook keeps the parts you can act on. Each stage says what dtech-aidlc does for you and what you must set up yourself.
 
 ## The idea in five lines
 

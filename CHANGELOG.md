@@ -94,7 +94,7 @@ Review fixes for 2.0.8. Rerun `cargo install`, then `dtech-aidlc install` in eac
 
 ## 2.0.0
 
-Rewrite around the AI-native SDLC loop from Anthropic's playbook (`docs/ai-native-sdlc-playbook.md`). Not compatible with 1.x projects.
+Rewrite around the AI-native SDLC loop. Not compatible with 1.x projects.
 
 - Six stages: plan → design → build → test → deploy → maintain. Each has one slash command (`/dtech-aidlc-<stage>`), one subagent (`dtech-aidlc-planner`, `-designer`, `-builder`, `-tester`, `-releaser`, `-operator`) and one artifact (`intent.md`, `spec.md`, `plan.md`, `test-report.md`, `review.md`, `maintain.md`).
 - State moves to `.dtech-aidlc/`. One flat folder per intent, at most seven files.
