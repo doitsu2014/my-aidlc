@@ -56,7 +56,10 @@ fn rerun_keeps_user_settings_and_writes_nothing_new() {
     install::install(&root,"claude").unwrap();
     assert_eq!(read(&root,".claude/settings.json"),saved); assert_eq!(read(&root,".mcp.json"),saved_mcp);
     assert_eq!(s["permissions"]["allow"], json!(["Bash(make:*)"]));
-    assert_eq!(s["permissions"]["deny"].as_array().unwrap().len(), 5);
+    let deny = s["permissions"]["deny"].as_array().unwrap();
+    assert_eq!(deny.len(), 6);
+    assert!(deny.contains(&json!("Bash(dtech-aidlc back:*)")));
+    assert!(!deny.iter().any(|r| r.as_str().unwrap().contains("decide")));
     let m: Value = serde_json::from_str(&read(&root, ".mcp.json")).unwrap();
     assert_eq!(m["mcpServers"]["other"]["command"], "x");
 }

@@ -100,3 +100,30 @@ fn query_filters_by_trace_and_limits() {
     let last = telemetry::query(&root, "limit=1").unwrap();
     assert_eq!(last["events"][0]["event"], "stage.next");
 }
+
+#[test]
+fn gates_record_via_and_the_new_events_without_notes() {
+    let root = tmp();
+    let id = intent::start(&root, "cli", "gates", None).unwrap()["id"].as_str().unwrap().to_owned();
+    write_artifact(&root, &id, "plan");
+    intent::report(&root, "mcp", Some(&id), "plan").unwrap();
+    intent::approve(&root, &id, "plan", None).unwrap(); // typed: via cli
+    write_artifact(&root, &id, "design");
+    intent::report(&root, "mcp", Some(&id), "design").unwrap();
+    intent::decide(&root, &id, "approve", Some("design"), None).unwrap(); // via ask
+    write_artifact(&root, &id, "build");
+    intent::decide(&root, &id, "plan-accept", None, None).unwrap();
+    intent::decide(&root, &id, "back", Some("design"), Some("secret back note")).unwrap();
+
+    let ev = events(&root);
+    let find = |name: &str| ev.iter().find(|e| e["event"] == name).unwrap_or_else(|| panic!("{name}"));
+    let approvals: Vec<&Value> = ev.iter().filter(|e| e["event"] == "gate.approved").collect();
+    assert_eq!((approvals[0]["via"].as_str(), approvals[1]["via"].as_str()), (Some("cli"), Some("ask")));
+    assert_eq!(find("plan.accepted")["via"], "ask");
+    assert_eq!(find("plan.accepted")["stage"], "build");
+    assert_eq!(find("gate.back")["via"], "ask");
+    let raw = std::fs::read_dir(telemetry::dir(&root)).unwrap().flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".jsonl"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap()).collect::<String>();
+    assert!(!raw.contains("secret back note"));
+}
