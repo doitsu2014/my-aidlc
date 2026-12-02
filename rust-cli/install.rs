@@ -32,7 +32,9 @@ pub const DENY: [&str; 4] = [
 ];
 
 /// Session token usage collector, run by Claude Code on `Stop` and `SessionEnd`. Silent, exit 0.
-pub const HOOK: &str = "dtech-aidlc telemetry collect-session --hook";
+/// `|| true`: a Stop hook that exits 2 keeps the turn going, and 2.0.6 and older exit 2 on
+/// the unknown `--hook` option, so a stale binary on PATH must not block every turn.
+pub const HOOK: &str = "dtech-aidlc telemetry collect-session --hook || true";
 
 pub fn harness(name: &str) -> Result<&'static Harness, String> {
     HARNESSES.iter().find(|h| h.name == name).ok_or_else(|| {
@@ -105,17 +107,33 @@ pub fn install(root: &Path, name: &str) -> Result<Value, String> {
             list.push(json!(rule));
         }
     }
-    if !settings["hooks"].is_object() {
+    // Never overwrite a user's malformed hooks: that would drop their entries.
+    let bad = |what: &str| format!("{}: {what}; fix it, then rerun install", h.settings);
+    if settings["hooks"].is_null() {
         settings["hooks"] = json!({});
+    }
+    if !settings["hooks"].is_object() {
+        return Err(bad("hooks is not an object"));
     }
     for event in ["Stop", "SessionEnd"] {
         let groups = &mut settings["hooks"][event];
-        if !groups.is_array() {
+        if groups.is_null() {
             *groups = json!([]);
         }
-        let list = groups.as_array_mut().expect("array");
+        let list = groups.as_array_mut().ok_or_else(|| bad(&format!("hooks.{event} is not an array")))?;
+        // 2.0.8 wrote the command without `|| true`; upgrade that exact string in place.
+        for x in list.iter_mut().filter_map(|g| g["hooks"].as_array_mut()).flatten() {
+            if x["command"] == "dtech-aidlc telemetry collect-session --hook" {
+                x["command"] = json!(HOOK);
+            }
+        }
+        // Any existing collector counts: older installs, absolute paths, hand-written entries.
         let present = list.iter().any(|g| {
-            g["hooks"].as_array().is_some_and(|hs| hs.iter().any(|x| x["command"] == HOOK))
+            g["hooks"].as_array().is_some_and(|hs| {
+                hs.iter().any(|x| {
+                    x["command"].as_str().is_some_and(|c| c.contains("collect-session") && c.contains("--hook"))
+                })
+            })
         });
         if !present {
             list.push(json!({"hooks": [{"type": "command", "command": HOOK, "timeout": 5}]}));
