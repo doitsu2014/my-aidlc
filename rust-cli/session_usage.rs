@@ -1,5 +1,4 @@
-//! Main-transcript snapshots under a constructed synthetic adapter contract.
-//! Compatibility with real Claude Code 2.1.333 transcripts is unverified.
+//! Main-transcript snapshots. Only `assistant` rows carry usage; every other row type is skipped.
 
 use crate::telemetry;
 use serde_json::{json, Value};
@@ -93,14 +92,9 @@ fn normalize(mut reader: impl BufRead, session: &str, checkpoint: &str) -> Value
                 continue;
             }
         };
-        match row["type"].as_str() {
-            Some("user" | "system" | "progress") => continue,
-            Some("assistant") => {}
-            _ => {
-                reason = reason.min(3);
-                incomplete = true;
-                continue;
-            }
+        // Real transcripts carry many non-usage row types (attachment, api-request, ...).
+        if row["type"] != "assistant" {
+            continue;
         }
         // Synthetic marker conventions, not guessed real-version aliases.
         if row["isSidechain"] == true || row["isSubagent"] == true {
@@ -290,6 +284,19 @@ mod tests {
     }
     fn totals(v: &Value) -> Vec<Value> {
         TOKEN_FIELDS.iter().map(|k| v[*k].clone()).collect()
+    }
+
+    #[test]
+    fn non_assistant_row_types_are_ignored() {
+        let mut rows: Vec<Value> = ["attachment", "api-request", "last-prompt", "ai-title", "file-history-snapshot"]
+            .iter()
+            .map(|t| json!({"type": t}))
+            .collect();
+        rows.push(json!({"no_type": true}));
+        rows.push(response("r1", counts()));
+        let v = scan(&rows);
+        assert_eq!(v["usage_status"], "available");
+        assert_eq!(totals(&v), vec![json!(100), json!(20), json!(300), json!(40)]);
     }
 
     #[test]

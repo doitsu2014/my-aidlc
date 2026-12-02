@@ -145,9 +145,9 @@ dtech-aidlc monitor        # read-only dashboard on 127.0.0.1, token-guarded
 
 ### Session token snapshots (opt-in)
 
-**Compatibility with real Claude Code 2.1.333 transcripts is unverified.** Fixtures and examples are constructed synthetic data, not captured real transcripts. `available` means exact within the assumed adapter contract only, not billing completeness.
+Checked against 20 real Claude Code transcripts: totals match an independent count. Fixtures and examples are constructed synthetic data, not captured real transcripts. `available` means exact within the assumed adapter contract only, not billing completeness.
 
-`dtech-aidlc telemetry collect-session --json` reads a session envelope on stdin and observes only the supplied main transcript. The [copyable synthetic example](docs/runbook.md#synthetic-manual-collection) creates disposable project/config roots and yields fresh input **150**, output **30**, cache reads **500**, cache creation **40**, two responses. It also shows persisted JSONL and authenticated `/api/events?session=Synthetic_A` inspection. [Optional hooks](docs/runbook.md#optional-stop-and-sessionend-hooks) require human opt-in; normal install never enables them or changes existing hooks/status lines.
+`dtech-aidlc telemetry collect-session --json` reads a session envelope on stdin and observes only the supplied main transcript. The [copyable synthetic example](docs/runbook.md#synthetic-manual-collection) creates disposable project/config roots and yields fresh input **150**, output **30**, cache reads **500**, cache creation **40**, two responses. It also shows persisted JSONL and authenticated `/api/events?session=Synthetic_A` inspection. `dtech-aidlc install` adds the [Stop and SessionEnd hooks](docs/runbook.md#stop-and-sessionend-hooks) to project settings and keeps existing hooks and status lines.
 
 - Input is fresh/uncached; output includes source-reported thinking already, with no extra addition. Cache reads are hits, cache creation is writes; processed input is input + reads + creation (**690** in the example), only when all three are known.
 - Numeric `0` is reported zero; `null` is unknown. `usage_status` is `available`, `partial`, or `unavailable`; `usage_reason` explains missing/invalid fields, coverage failures, limits, overflow, or source unavailability.

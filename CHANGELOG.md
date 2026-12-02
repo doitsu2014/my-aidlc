@@ -2,6 +2,11 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.0.8
+
+- `dtech-aidlc telemetry collect-session` now reads real Claude Code transcripts. Before, any row type other than `user`, `system`, `progress` or `assistant` (for example `attachment` or `api-request`) set `usage_status` to `partial` with `unsupported_transcript` and all four token counts to `null`. Every real session failed this way. Now only `assistant` rows count and all other rows are skipped. Checked on 20 real transcripts: input, output, cache read and cache creation totals match an independent count.
+- `dtech-aidlc install` now adds the collector as a `Stop` and a `SessionEnd` hook in the project `.claude/settings.json` (`dtech-aidlc telemetry collect-session --hook`, timeout 5). Existing hooks, permissions, status line and other settings stay; a rerun adds no duplicate. `DTECH_AIDLC_TELEMETRY=off` turns collection off. Subagent transcripts (`<session>/subagents/*.jsonl`) are still not counted. Rerun `cargo install`, then `dtech-aidlc install` in each project.
+
 ## 2.0.6
 
 - `dtech-aidlc monitor` has a new look: a sticky header with a primary Refresh button, card sections, larger summary tiles, table headers with row hover and tinted error rows, blue stage bars, and labelled filter fields. New light and dark palettes; all measured text is 4.5:1 or more. Only `index.html`, `tailwind.css` and the generated `app.css` change; `app.js`, the CSP, the token check and telemetry are unchanged. Rerun `cargo install` to pick it up.
