@@ -31,6 +31,9 @@ pub const DENY: [&str; 4] = [
     "Bash(dtech-aidlc close:*)",
 ];
 
+/// Session token usage collector, run by Claude Code on `Stop` and `SessionEnd`. Silent, exit 0.
+pub const HOOK: &str = "dtech-aidlc telemetry collect-session --hook";
+
 pub fn harness(name: &str) -> Result<&'static Harness, String> {
     HARNESSES.iter().find(|h| h.name == name).ok_or_else(|| {
         let names: Vec<&str> = HARNESSES.iter().map(|h| h.name).collect();
@@ -100,6 +103,22 @@ pub fn install(root: &Path, name: &str) -> Result<Value, String> {
     for rule in DENY {
         if !list.iter().any(|r| r == rule) {
             list.push(json!(rule));
+        }
+    }
+    if !settings["hooks"].is_object() {
+        settings["hooks"] = json!({});
+    }
+    for event in ["Stop", "SessionEnd"] {
+        let groups = &mut settings["hooks"][event];
+        if !groups.is_array() {
+            *groups = json!([]);
+        }
+        let list = groups.as_array_mut().expect("array");
+        let present = list.iter().any(|g| {
+            g["hooks"].as_array().is_some_and(|hs| hs.iter().any(|x| x["command"] == HOOK))
+        });
+        if !present {
+            list.push(json!({"hooks": [{"type": "command", "command": HOOK, "timeout": 5}]}));
         }
     }
     write(root, h.settings, &pretty(&settings), &mut written)?;

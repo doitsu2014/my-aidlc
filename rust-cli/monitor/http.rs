@@ -442,11 +442,17 @@ mod tests {
     /// The token goes only into the Authorization header: never a link, title, #msg or console.
     #[test]
     fn token_stays_in_the_header() {
-        for line in APP_JS.lines().filter(|l| l.contains("token")) {
+        // Whole word only: usage fields such as `input_tokens` are not the auth token.
+        let words = |l: &str| {
+            l.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .filter(|w| *w == "token")
+                .count()
+        };
+        for line in APP_JS.lines().filter(|l| words(l) > 0) {
             let l = line.trim();
             let ok = l.starts_with("//")
                 || l == "const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';"
-                || (l.matches("token").count() == 1 && l.contains("'Bearer ' + token"));
+                || (words(l) == 1 && l.contains("'Bearer ' + token"));
             assert!(ok, "app.js uses the token outside the header: {l}");
         }
         for b in ["console.", "localStorage", "sessionStorage"] {

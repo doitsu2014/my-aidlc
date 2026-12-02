@@ -21,8 +21,9 @@ fn install_writes_every_file_with_the_configured_model() {
     }
     let settings: Value = serde_json::from_str(&read(&root, ".claude/settings.json")).unwrap();
     assert_eq!(settings["permissions"]["deny"], json!(install::DENY));
-    assert!(settings.get("hooks").is_none());
-    assert!(!settings.to_string().contains("collect-session"));
+    for e in ["Stop", "SessionEnd"] {
+        assert_eq!(settings["hooks"][e][0]["hooks"][0]["command"], install::HOOK, "{e}");
+    }
     let mcp: Value = serde_json::from_str(&read(&root, ".mcp.json")).unwrap();
     assert_eq!(mcp["mcpServers"]["dtech-aidlc"]["command"], "dtech-aidlc-mcp");
 }
@@ -42,9 +43,15 @@ fn rerun_keeps_user_settings_and_writes_nothing_new() {
     assert_eq!(again["written"], json!([]));
     let s: Value = serde_json::from_str(&read(&root, ".claude/settings.json")).unwrap();
     assert_eq!(s["model"], "opus");
-    for key in ["hooks","statusLine","unrelated"] {assert_eq!(s[key],before[key]);}
+    for key in ["statusLine","unrelated"] {assert_eq!(s[key],before[key]);}
     assert_eq!(s["permissions"]["ask"],before["permissions"]["ask"]);
-    assert!(!s.to_string().contains("collect-session"));
+    // Existing hooks stay first; ours is added once, even after reruns.
+    for e in ["Stop","SessionEnd"] {
+        let groups = s["hooks"][e].as_array().unwrap();
+        assert_eq!(groups.len(), 2, "{e}");
+        assert_eq!(groups[0], before["hooks"][e][0]);
+        assert_eq!(groups[1]["hooks"][0]["command"], install::HOOK);
+    }
     let saved=read(&root,".claude/settings.json"); let saved_mcp=read(&root,".mcp.json");
     install::install(&root,"claude").unwrap();
     assert_eq!(read(&root,".claude/settings.json"),saved); assert_eq!(read(&root,".mcp.json"),saved_mcp);
