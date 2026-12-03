@@ -55,7 +55,8 @@ pub fn with_model(text: &str, model: &str) -> String {
         .lines()
         .map(|l| if l.starts_with("model:") { format!("model: {model}") } else { l.to_owned() })
         .collect();
-    text.replacen(fm, &new_fm.join("\n"), 1)
+    let newline = if fm.contains("\r\n") { "\r\n" } else { "\n" };
+    text.replacen(fm, &new_fm.join(newline), 1)
 }
 
 fn read_json(root: &Path, rel: &str) -> Result<Value, String> {

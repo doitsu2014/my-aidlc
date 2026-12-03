@@ -464,8 +464,9 @@ mod tests {
         // Vendored Chart.js: exact version banner, its own ban list, one https string. `.style.` is allowed
         // here only (CSSOM writes pass `style-src 'self'`).
         let banner = "/*!\n * Chart.js v4.6.2\n * https://www.chartjs.org\n * (c) 2026 Chart.js Contributors\n * Released under the MIT License\n */";
-        assert!(CHART_JS.starts_with(banner), "chart.umd.min.js is not Chart.js v4.6.2");
-        let body = &CHART_JS[banner.len()..];
+        let normalized_chart = CHART_JS.replace("\r\n", "\n");
+        assert!(normalized_chart.starts_with(banner), "chart.umd.min.js is not Chart.js v4.6.2");
+        let body = &normalized_chart[banner.len()..];
         for b in [
             "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
             "style=", "http://", "url(", "@import",
@@ -486,7 +487,7 @@ mod tests {
         let ok = get("/chart.umd.min.js");
         assert_eq!(ok.status, 200);
         assert_eq!(ok.content_type, "text/javascript; charset=utf-8");
-        assert!(ok.body.starts_with("/*!\n * Chart.js v4.6.2"));
+        assert!(ok.body.replace("\r\n", "\n").starts_with("/*!\n * Chart.js v4.6.2"));
         assert_eq!(get("/chart.umd.min.js?x=1").status, 404);
     }
 

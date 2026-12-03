@@ -12,7 +12,7 @@ fn install_writes_every_file_with_the_configured_model() {
     assert_eq!(r["written"].as_array().unwrap().len(), 6 + 7 + 2);
     for a in ["planner", "designer", "builder", "tester", "releaser", "operator"] {
         let t = read(&root, &format!(".claude/agents/dtech-aidlc-{a}.md"));
-        assert!(t.starts_with(&format!("---\nname: dtech-aidlc-{a}\n")), "{a}");
+        assert!(t.lines().take(2).eq(["---", &format!("name: dtech-aidlc-{a}")]), "{a}");
     }
     assert!(read(&root, ".claude/agents/dtech-aidlc-tester.md").contains("\nmodel: haiku\n"));
     assert!(read(&root, ".claude/agents/dtech-aidlc-designer.md").contains("\nmodel: opus\n"));

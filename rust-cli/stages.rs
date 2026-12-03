@@ -112,7 +112,9 @@ pub fn default_model(agent: &str) -> Option<&'static str> {
 
 /// The text between the leading `---` lines, if any.
 pub fn frontmatter(text: &str) -> Option<&str> {
-    let body = text.strip_prefix("---\n")?;
+    let body = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))?;
     body.find("\n---").map(|end| &body[..end])
 }
 
@@ -132,7 +134,7 @@ mod tests {
     #[test]
     fn agent_names_match_their_frontmatter() {
         for (name, text) in AGENTS {
-            assert!(frontmatter(text).unwrap().contains(&format!("name: {name}\n")));
+            assert!(frontmatter(text).unwrap().lines().any(|line| line == format!("name: {name}")));
         }
     }
 
