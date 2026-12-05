@@ -37,6 +37,41 @@ plan → design → build → test → deploy → maintain ─┐
 4. **Back hard rules with hooks.** A skill is advice; a hook in `.claude/settings.json` blocks the action. Use hooks for protected paths, secrets in the diff, and edits to test files during a fix.
 5. **Pick one source of truth per artifact.** If Jira or another tool already holds the record, either make the repo the source and link to it, or make the tool the source and keep the markdown as a copy. At the minimum, each artifact names the ticket id and each ticket names the commit.
 
+## Project-specific agent knowledge and templates
+
+The standard prompts and required artifact sections remain the default. You can opt in to project-specific additions beneath the project root:
+
+- `.dtech-aidlc/agents/<agent>.md` supplements one exact standard agent: `planner`, `designer`, `builder`, `tester`, `releaser`, or `operator`.
+- `.dtech-aidlc/templates/<stage>.md` adds required sections for one exact stage: `plan`, `design`, `build`, `test`, `deploy`, or `maintain`. Use one or more top-level `## ` headings with substantive bodies. Do not repeat standard or extension headings, even with different capitalization; the fragment adds section requirements, not text automatically copied into the artifact.
+
+Standard instructions take precedence over extension guidance. Extensions are project-authored Markdown, not an enforcement/security boundary, and conflicts with standard constraints or human gates must be surfaced for review. Missing files mean no extension. A present unreadable, invalid UTF-8, malformed, or project-root-escaping file causes a path-specific error; there is no silent fallback or home/global lookup. Extension content is read from the current project on each `next`/`report` and is not stored in state or telemetry. Since reports use the current template, edits made after a brief may change section requirements and cause report failure; refresh the brief and update the artifact.
+
+For example, these optional extensions request a grounded, illustrative design mockup:
+
+`.dtech-aidlc/agents/designer.md`:
+
+```markdown
+When useful, create a supporting HTML mockup at `mockups/design-preview.html`
+under the current intent directory. Never overwrite an existing file. Make it
+self-contained and locally previewable without network access, external fonts,
+CDNs, remote scripts/services, credentials, or real personal data. Use clearly
+illustrative data. In the spec's `## Screen designs`, link every depicted screen
+and interaction to requirement IDs and relevant system paths; explicitly identify
+missing evidence rather than inventing it. The mockup is supplementary; preserve
+the standard spec and human gate.
+```
+
+`.dtech-aidlc/templates/design.md`:
+
+```markdown
+## Screen designs
+For every screen/interaction in an optional mockup, list requirement IDs and
+system paths that ground it, or explicitly state that evidence is missing. Label
+the mockup illustrative and supplementary.
+```
+
+After `/dtech-aidlc-design`, inspect the spec's relative artifact link and mapping, then open the HTML locally. Verify that the mockup is grounded in supplied requirements and system files, uses only illustrative data and local resources, does not overwrite existing files, and looks correct. Automated section/link checks cannot establish visual correctness or semantic grounding; a human must review before approval. These extensions stay in the project and are not installed into `.claude`; rerun `dtech-aidlc install` after upgrading the binary to refresh the embedded standard commands and agents.
+
 ## Each stage, the same four steps
 
 ```sh

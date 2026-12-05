@@ -1,6 +1,7 @@
 //! The whole loop through the CLI binary, and again through MCP: same resulting state.
 mod common;
 use common::*;
+use dtech_aidlc::intent;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -45,6 +46,56 @@ fn loop_via_cli_and_via_mcp_end_in_the_same_state() {
     assert_eq!(state(&cli_root, &id)["stage"], "done");
     let (_, out, _) = cli(&cli_root, &["status"]);
     assert!(out.contains(&id) && out.contains("done"), "{out}");
+}
+
+#[test]
+fn project_designer_extensions_produce_grounded_mockup_contract_in_isolation() {
+    let root = tmp();
+    let other = tmp();
+    let agent = "When useful, create mockups/design-preview.html under this intent directory; never overwrite. Use local-only HTML and illustrative data. In `## Screen designs`, map every screen and interaction to requirement IDs and system paths, or explicitly state when evidence is missing.";
+    std::fs::create_dir_all(root.join(".dtech-aidlc/agents")).unwrap();
+    std::fs::create_dir_all(root.join(".dtech-aidlc/templates")).unwrap();
+    std::fs::write(root.join(".dtech-aidlc/agents/designer.md"), agent).unwrap();
+    std::fs::write(
+        root.join(".dtech-aidlc/templates/design.md"),
+        "## Screen designs\nMap each screen to requirements and system paths or identify missing evidence.\n",
+    )
+    .unwrap();
+    let (ok, out, err) = cli(&root, &["start", "Mockup example", "--json"]);
+    assert!(ok, "{err}");
+    let id: String = serde_json::from_str::<Value>(&out).unwrap()["id"].as_str().unwrap().into();
+    // Advance to design so the opt-in example is exercised at its intended stage.
+    write_artifact(&root, &id, "plan");
+    assert!(cli(&root, &["report", &id, "plan"]).0);
+    assert!(cli(&root, &["approve", &id, "plan"]).0);
+    let (ok, brief, err) = cli(&root, &["next", &id]);
+    assert!(ok, "{err}");
+    assert!(brief.contains("Screen designs") && brief.contains("agent_extension"), "{brief}");
+    assert!(!cli(&other, &["next", &id]).0, "other project must not see this intent or its extensions");
+
+    let artifact = format!(
+        "# Design\n\n## Summary\nDesign overview.\n\n## Requirements\nR1: display status.\n\n## Screen designs\n- Status screen — requirement R1; system evidence: `src/status.rs`. [Preview](mockups/design-preview.html)\n- Export interaction — requirement R2; system evidence missing. [Preview](mockups/design-preview.html)\n"
+    );
+    let dir = intent::intent_dir(&root, &id);
+    std::fs::create_dir_all(dir.join("mockups")).unwrap();
+    std::fs::write(dir.join("spec.md"), artifact).unwrap();
+    std::fs::write(
+        dir.join("mockups/design-preview.html"),
+        "<!doctype html><meta charset=\"utf-8\"><title>Illustrative status</title><h1>Example status</h1><p>Illustrative data only</p>",
+    )
+    .unwrap();
+    let spec = read(&root, &format!(".dtech-aidlc/intents/{id}/spec.md"));
+    assert!(spec.contains("[Preview](mockups/design-preview.html)"));
+    assert!(spec.contains("requirement R1") && spec.contains("src/status.rs"));
+    assert!(spec.contains("requirement R2") && spec.contains("evidence missing"));
+    assert!(read(&root, &format!(".dtech-aidlc/intents/{id}/mockups/design-preview.html")).contains("Illustrative data only"));
+    let (ok, _, err) = cli(&root, &["report", &id, "design"]);
+    assert!(ok, "{err}");
+
+    assert!(cli(&root, &["install"]).0);
+    assert!(read(&root, ".claude/agents/dtech-aidlc-designer.md").contains("designer"));
+    assert!(!root.join(".claude/agents/designer.md").exists());
+    assert!(read(&other, ".dtech-aidlc/intents").is_empty());
 }
 
 #[test]

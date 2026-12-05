@@ -69,7 +69,42 @@ cd ~/your-project
 dtech-aidlc install                    # Claude Code (default harness); safe to rerun
 ```
 
-`install` writes the 6 subagents and 7 slash commands to `.claude/`, adds the 5 typed-gate deny rules to `.claude/settings.json` and registers the MCP server in `.mcp.json`. Your other settings and servers stay. Restart Claude Code and approve the `dtech-aidlc` server.
+`install` writes the 6 subagents and 7 slash commands to `.claude/`, adds the 5 typed-gate deny rules to `.claude/settings.json` and registers the MCP server in `.mcp.json`. Your other settings and servers stay. Restart Claude Code and approve the `dtech-aidlc` server. Project-specific agent knowledge and template additions are optional files under `.dtech-aidlc/`; see [Project-specific guidance](#project-specific-guidance). Rerun `dtech-aidlc install` after upgrading the binary to refresh installed prompts and commands.
+
+## Project-specific guidance
+
+Optional project-authored guidance is read from the project root on each stage invocation:
+
+- `.dtech-aidlc/agents/<agent>.md` supplements the exact standard agent name (`planner`, `designer`, `builder`, `tester`, `releaser`, or `operator`).
+- `.dtech-aidlc/templates/<stage>.md` adds required artifact sections for the exact stage (`plan`, `design`, `build`, `test`, `deploy`, or `maintain`). A fragment uses one or more `## ` headings with substantive bodies. Headings must be unique (case-insensitively) and cannot duplicate standard sections. These headings become required sections; guidance in a fragment is not copied automatically into the artifact.
+
+For example, to request an opt-in design mockup, create `.dtech-aidlc/agents/designer.md`:
+
+```markdown
+When useful to explain the design, create a supporting HTML mockup at
+`mockups/design-preview.html` under the current intent directory. Do not overwrite
+an existing file. Keep it self-contained and locally previewable: no network,
+CDN, external fonts, remote scripts, services, credentials, or real personal data.
+Use clearly illustrative sample data. In the spec's `## Screen designs` section,
+link each depicted screen and interaction to requirement IDs and relevant system
+paths; explicitly mark missing system evidence instead of inventing it. The mockup
+is supplementary; the spec and human review remain authoritative.
+```
+
+Create `.dtech-aidlc/templates/design.md`:
+
+```markdown
+## Screen designs
+For each screen or interaction in an optional mockup, link the requirement IDs and
+system file paths that ground it. State explicitly when evidence is missing. Identify
+mockups as illustrative and supplementary.
+```
+
+Run the usual design stage. The resulting spec should link to the mockup using a relative path, map each depicted screen/interaction to requirements and system evidence (or say evidence is missing), and never replace an existing project file. Open the HTML locally and review grounding, illustrative data, local-only behavior, appearance, and consistency with the spec before approval. Heading validation cannot establish visual or semantic correctness.
+
+Standard agent and stage instructions take precedence over project guidance; conflicts must be surfaced for human review. Extensions are trusted project-authored Markdown, not a security boundary. Missing files mean no extension. Present unreadable, invalid UTF-8, malformed, or project-root-escaping extension files produce an error rather than silently falling back. Paths are resolved only from known stage/agent names under the current project root; no home/global fallback is used. Extension contents are not persisted in state or telemetry.
+
+The current files are re-read for each `next` and `report`. Changing a template after a brief can change required headings and make report fail; obtain a fresh brief and ensure the artifact matches. Extensions are project files, not installed prompts. To receive updated built-in commands and agents after upgrading dtech-aidlc, rerun `dtech-aidlc install`.
 
 ## 🚀 Quick start
 
