@@ -40,7 +40,10 @@ fn load(root: &Path, id: &str) -> Result<Value, String> {
     })?;
     match serde_json::from_str::<Value>(&text) {
         Ok(v) if v["stages"].is_object() => Ok(v),
-        _ => Err(format!("{} is not a valid intent state", util::rel(root, &p))),
+        _ => Err(format!(
+            "{} is not a valid intent state",
+            util::rel(root, &p)
+        )),
     }
 }
 
@@ -108,8 +111,13 @@ fn traced(
     let t0 = Instant::now();
     let r = f();
     let ok = r.as_ref().ok();
-    let id = ok.and_then(|v| v["id"].as_str()).or(id).filter(|i| util::valid_id(i));
-    let stage = stage.or(ok.and_then(|v| v["stage"].as_str())).and_then(stages::get);
+    let id = ok
+        .and_then(|v| v["id"].as_str())
+        .or(id)
+        .filter(|i| util::valid_id(i));
+    let stage = stage
+        .or(ok.and_then(|v| v["stage"].as_str()))
+        .and_then(stages::get);
     let mut m = Map::new();
     m.insert("event".into(), json!(event));
     if let Some(id) = id {
@@ -127,7 +135,10 @@ fn traced(
     }
     m.insert("via".into(), json!(via));
     m.insert("origin".into(), json!(util::origin()));
-    m.insert("outcome".into(), json!(if r.is_ok() { "ok" } else { "error" }));
+    m.insert(
+        "outcome".into(),
+        json!(if r.is_ok() { "ok" } else { "error" }),
+    );
     m.insert("ms".into(), json!(t0.elapsed().as_millis() as u64));
     telemetry::record(root, m);
     r
@@ -183,7 +194,9 @@ pub fn start(root: &Path, via: &str, title: &str, parent: Option<&str>) -> Resul
         for n in 2.. {
             match std::fs::create_dir(dir.join(&id)) {
                 Ok(()) => break,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => id = format!("{base}-{n}"),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    id = format!("{base}-{n}")
+                }
                 Err(e) => return Err(format!("cannot create the intent folder: {e}")),
             }
         }
@@ -211,7 +224,11 @@ pub fn status(root: &Path, id: Option<&str>) -> Result<Value, String> {
             .iter()
             .map(|st| {
                 let cur = current(st);
-                let status = if matches!(cur, DONE | CLOSED) { cur } else { status_of(st, cur) };
+                let status = if matches!(cur, DONE | CLOSED) {
+                    cur
+                } else {
+                    status_of(st, cur)
+                };
                 json!({"id": st["id"], "stage": cur, "status": status, "title": st["title"]})
             })
             .collect();
@@ -247,6 +264,26 @@ pub fn next(root: &Path, via: &str, id: Option<&str>) -> Result<Value, String> {
     })
 }
 
+fn extension(root: &Path, rel: &str) -> Result<Option<String>, String> {
+    let path = root.join(rel);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let root_abs = root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve project root: {e}"))?;
+    let actual = path
+        .canonicalize()
+        .map_err(|e| format!("cannot read {rel}: {e}"))?;
+    if !actual.starts_with(&root_abs) {
+        return Err(format!("extension escapes project root: {rel}"));
+    }
+    let bytes = std::fs::read(&actual).map_err(|e| format!("cannot read {rel}: {e}"))?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| format!("extension is not valid UTF-8: {rel}"))
+}
+
 fn brief(root: &Path, st: &Value) -> Result<Value, String> {
     let id = id_of(st);
     let title = st["title"].as_str().unwrap_or_default();
@@ -265,9 +302,17 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
     };
     let status = status_of(st, cur);
     let (model, source) = config::model_for(root, s.agent)?;
+    let agent_rel = format!(".dtech-aidlc/agents/{}.md", s.agent);
+    let agent_extension = extension(root, &agent_rel)?;
+    let template_rel = format!(".dtech-aidlc/templates/{}.md", s.id);
+    let template_extension = extension(root, &template_rel)?;
+    let added_headings = match template_extension.as_deref() {
+        Some(text) => artifact::extension_headings(text, &s.headings())?,
+        None => Vec::new(),
+    };
     let dir = intent_dir(root, &id);
     let parent = st["parent"].as_str().filter(|p| util::valid_id(p));
-    let inputs: Vec<String> = s
+    let mut inputs: Vec<String> = s
         .inputs
         .iter()
         .filter_map(|i| {
@@ -282,6 +327,9 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
             p.is_file().then(|| util::rel(root, &p))
         })
         .collect();
+    if agent_extension.is_some() {
+        inputs.push(agent_rel.clone());
+    }
     let output = util::rel(root, &dir.join(s.artifact));
     let stale: Vec<String> = STAGES
         .iter()
@@ -298,14 +346,18 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
         )
     };
     if !stale.is_empty() {
-        action += &format!(" Stale, rewrite from the current inputs when the stage runs again: {}.", stale.join(", "));
+        action += &format!(
+            " Stale, rewrite from the current inputs when the stage runs again: {}.",
+            stale.join(", ")
+        );
     }
     Ok(json!({
         "id": id, "title": title, "stage": cur, "status": status,
         "agent": s.agent, "model": model, "model_source": source, "command": s.command(),
-        "inputs": inputs, "output": output, "headings": s.headings(),
+        "inputs": inputs, "output": output, "headings": s.headings().into_iter().chain(added_headings.iter().map(String::as_str)).collect::<Vec<_>>(),
+        "agent_extension": agent_extension.as_ref().map(|_| agent_rel),
         "note": st["stages"][cur]["note"], "stale": stale,
-        "template": s.template.replace("{{title}}", title),
+        "template": format!("{}{}", s.template.replace("{{title}}", title), template_extension.as_deref().map(|x| format!("\n{x}")).unwrap_or_default()),
         "action": action,
     }))
 }
@@ -324,7 +376,18 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
         let rel = util::rel(root, &path);
         let text = std::fs::read_to_string(&path)
             .map_err(|_| format!("{rel} does not exist; write it first"))?;
-        let problems = artifact::check(&text, &s.headings());
+        let template_rel = format!(".dtech-aidlc/templates/{}.md", s.id);
+        let extension_text = extension(root, &template_rel)?;
+        let extra = match extension_text.as_deref() {
+            Some(fragment) => artifact::extension_headings(fragment, &s.headings())?,
+            None => Vec::new(),
+        };
+        let required: Vec<&str> = s
+            .headings()
+            .into_iter()
+            .chain(extra.iter().map(String::as_str))
+            .collect();
+        let problems = artifact::check(&text, &required);
         if !problems.is_empty() {
             return Err(format!("{rel} is incomplete:\n- {}", problems.join("\n- ")));
         }
@@ -346,7 +409,13 @@ pub fn approve(root: &Path, id: &str, stage_id: &str, note: Option<&str>) -> Res
     approve_via(root, "cli", id, stage_id, note)
 }
 
-fn approve_via(root: &Path, via: &str, id: &str, stage_id: &str, note: Option<&str>) -> Result<Value, String> {
+fn approve_via(
+    root: &Path,
+    via: &str,
+    id: &str,
+    stage_id: &str,
+    note: Option<&str>,
+) -> Result<Value, String> {
     traced(root, via, "gate.approved", Some(id), Some(stage_id), || {
         let mut st = load(root, id)?;
         let s = stage(stage_id)?;
@@ -356,7 +425,10 @@ fn approve_via(root: &Path, via: &str, id: &str, stage_id: &str, note: Option<&s
         }
         let status = status_of(&st, s.id);
         if status != READY {
-            return Err(format!("{} is {status}; its artifact must be reported first", s.id));
+            return Err(format!(
+                "{} is {status}; its artifact must be reported first",
+                s.id
+            ));
         }
         let mut entry = json!({"status": APPROVED, "by": util::who(), "origin": util::origin(), "at": util::now_iso()});
         if let Some(n) = note {
@@ -366,7 +438,9 @@ fn approve_via(root: &Path, via: &str, id: &str, stage_id: &str, note: Option<&s
         log(&mut st, via, "approve", s.id, note);
         save(root, &mut st)?;
         let next = brief(root, &st)?;
-        Ok(json!({"id": id, "stage": s.id, "status": APPROVED, "next": next["stage"], "action": next["action"]}))
+        Ok(
+            json!({"id": id, "stage": s.id, "status": APPROVED, "next": next["stage"], "action": next["action"]}),
+        )
     })
 }
 
@@ -376,7 +450,13 @@ pub fn reject(root: &Path, id: &str, stage_id: &str, note: &str) -> Result<Value
     reject_via(root, "cli", id, stage_id, note)
 }
 
-fn reject_via(root: &Path, via: &str, id: &str, stage_id: &str, note: &str) -> Result<Value, String> {
+fn reject_via(
+    root: &Path,
+    via: &str,
+    id: &str,
+    stage_id: &str,
+    note: &str,
+) -> Result<Value, String> {
     send_back(root, via, id, stage_id, note, "reject")
 }
 
@@ -391,9 +471,20 @@ fn back_via(root: &Path, via: &str, id: &str, stage_id: &str, note: &str) -> Res
 
 /// The shared reset for `reject` and `back`: the stage gets a note, every later stage goes
 /// to pending, and a later stage whose artifact is on disk is marked stale.
-fn send_back(root: &Path, via: &str, id: &str, stage_id: &str, note: &str, action: &str) -> Result<Value, String> {
+fn send_back(
+    root: &Path,
+    via: &str,
+    id: &str,
+    stage_id: &str,
+    note: &str,
+    action: &str,
+) -> Result<Value, String> {
     let is_back = action == "back";
-    let event = if is_back { "gate.back" } else { "gate.rejected" };
+    let event = if is_back {
+        "gate.back"
+    } else {
+        "gate.rejected"
+    };
     traced(root, via, event, Some(id), Some(stage_id), || {
         let note = note.trim();
         if note.is_empty() {
@@ -406,10 +497,17 @@ fn send_back(root: &Path, via: &str, id: &str, stage_id: &str, note: &str, actio
         let s = stage(stage_id)?;
         let idx = stages::index(s.id).expect("known stage");
         if idx > position(&st) {
-            return Err(format!("{} is not reached yet; {id} is at stage {}", s.id, current(&st)));
+            return Err(format!(
+                "{} is not reached yet; {id} is at stage {}",
+                s.id,
+                current(&st)
+            ));
         }
         if is_back && idx == position(&st) {
-            return Err(format!("{} is the open stage or not reached; use reject", s.id));
+            return Err(format!(
+                "{} is the open stage or not reached; use reject",
+                s.id
+            ));
         }
         if !is_back && status_of(&st, s.id) == PENDING {
             return Err(format!("{} has nothing to reject yet", s.id));
@@ -442,7 +540,13 @@ pub fn skip(root: &Path, id: &str, stage_id: &str, reason: &str) -> Result<Value
     skip_via(root, "cli", id, stage_id, reason)
 }
 
-fn skip_via(root: &Path, via: &str, id: &str, stage_id: &str, reason: &str) -> Result<Value, String> {
+fn skip_via(
+    root: &Path,
+    via: &str,
+    id: &str,
+    stage_id: &str,
+    reason: &str,
+) -> Result<Value, String> {
     traced(root, via, "stage.skipped", Some(id), Some(stage_id), || {
         let reason = reason.trim();
         if reason.is_empty() {
@@ -458,7 +562,9 @@ fn skip_via(root: &Path, via: &str, id: &str, stage_id: &str, reason: &str) -> R
         log(&mut st, via, "skip", s.id, Some(reason));
         save(root, &mut st)?;
         let next = brief(root, &st)?;
-        Ok(json!({"id": id, "stage": s.id, "status": SKIPPED, "next": next["stage"], "action": next["action"]}))
+        Ok(
+            json!({"id": id, "stage": s.id, "status": SKIPPED, "next": next["stage"], "action": next["action"]}),
+        )
     })
 }
 
@@ -507,28 +613,42 @@ pub fn decide(
         "skip" => skip_via(root, "ask", id, need_stage()?, text),
         "close" => close_via(root, "ask", id, text),
         "plan-accept" => plan_accept(root, id),
-        _ => Err(format!("unknown action {action}; actions: {DECIDE_ACTIONS}")),
+        _ => Err(format!(
+            "unknown action {action}; actions: {DECIDE_ACTIONS}"
+        )),
     }
 }
 
 /// The user accepted `plan.md` at the build stage. A history entry and an event only: no
 /// stage status changes.
 fn plan_accept(root: &Path, id: &str) -> Result<Value, String> {
-    traced(root, "ask", "plan.accepted", Some(id), Some("build"), || {
-        let mut st = load(root, id)?;
-        let cur = current(&st);
-        if cur != "build" {
-            return Err(format!("plan-accept needs the build stage; {id} is at stage {cur}"));
-        }
-        let path = intent_dir(root, id).join("plan.md");
-        if !path.is_file() {
-            return Err(format!("{} does not exist; write it first", util::rel(root, &path)));
-        }
-        log(&mut st, "ask", "plan-accept", "build", None);
-        save(root, &mut st)?;
-        Ok(json!({
-            "id": id, "stage": "build", "status": status_of(&st, "build"),
-            "action": "Plan accepted. Run pass 2: the builder implements plan.md.",
-        }))
-    })
+    traced(
+        root,
+        "ask",
+        "plan.accepted",
+        Some(id),
+        Some("build"),
+        || {
+            let mut st = load(root, id)?;
+            let cur = current(&st);
+            if cur != "build" {
+                return Err(format!(
+                    "plan-accept needs the build stage; {id} is at stage {cur}"
+                ));
+            }
+            let path = intent_dir(root, id).join("plan.md");
+            if !path.is_file() {
+                return Err(format!(
+                    "{} does not exist; write it first",
+                    util::rel(root, &path)
+                ));
+            }
+            log(&mut st, "ask", "plan-accept", "build", None);
+            save(root, &mut st)?;
+            Ok(json!({
+                "id": id, "stage": "build", "status": status_of(&st, "build"),
+                "action": "Plan accepted. Run pass 2: the builder implements plan.md.",
+            }))
+        },
+    )
 }
