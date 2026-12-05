@@ -26,6 +26,24 @@ fn start_next_report_over_stdio() {
 }
 
 #[test]
+fn extensions_have_mcp_cli_parity_and_surface_errors() {
+    let root = tmp();
+    let started = mcp(&root, &[init(), call(1, "start", json!({"title":"MCP extension"}))]);
+    let id = started[1]["result"]["structuredContent"]["id"].as_str().unwrap();
+    let dir = root.join(".dtech-aidlc/templates");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("plan.md"), "## Extra\nGuidance").unwrap();
+    let result = mcp(&root, &[init(), call(2, "next", json!({"id":id}))]);
+    let brief = &result[1]["result"]["structuredContent"];
+    assert_eq!(brief["headings"][5], "Extra");
+    assert!(brief["template"].as_str().unwrap().contains("## Extra"));
+    std::fs::write(dir.join("plan.md"), "## Problem\nconflict").unwrap();
+    let result = mcp(&root, &[init(), call(3, "next", json!({"id":id}))]);
+    assert_eq!(result[1]["result"]["isError"], true);
+    assert!(result[1]["result"]["structuredContent"]["error"].as_str().unwrap().contains("duplicate template heading"));
+}
+
+#[test]
 fn gate_tools_are_unknown_and_errors_are_tool_errors() {
     let root = tmp();
     let r = mcp(&root, &[init(), call(1, "approve", json!({"id": "x", "stage": "plan"})), call(2, "report", json!({"stage": "plan"})), call(3, "start", json!({"title": 5}))]);
