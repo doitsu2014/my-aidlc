@@ -75,10 +75,10 @@ dtech-aidlc install                    # Claude Code (default harness); safe to 
 
 Optional project-authored guidance is read from the project root on each stage invocation:
 
-- `.dtech-aidlc/agents/<agent>.md` supplements the exact standard agent name (`planner`, `designer`, `builder`, `tester`, `releaser`, or `operator`).
+- `.dtech-aidlc/agents/<agent>.md` supplements the exact standard agent name (`dtech-aidlc-planner`, `dtech-aidlc-designer`, `dtech-aidlc-builder`, `dtech-aidlc-tester`, `dtech-aidlc-releaser`, or `dtech-aidlc-operator`).
 - `.dtech-aidlc/templates/<stage>.md` adds required artifact sections for the exact stage (`plan`, `design`, `build`, `test`, `deploy`, or `maintain`). A fragment uses one or more `## ` headings with substantive bodies. Headings must be unique (case-insensitively) and cannot duplicate standard sections. These headings become required sections; guidance in a fragment is not copied automatically into the artifact.
 
-For example, to request an opt-in design mockup, create `.dtech-aidlc/agents/designer.md`:
+For example, to request an opt-in design mockup, create `.dtech-aidlc/agents/dtech-aidlc-designer.md`:
 
 ```markdown
 When useful to explain the design, create a supporting HTML mockup at

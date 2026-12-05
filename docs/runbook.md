@@ -41,14 +41,14 @@ plan → design → build → test → deploy → maintain ─┐
 
 The standard prompts and required artifact sections remain the default. You can opt in to project-specific additions beneath the project root:
 
-- `.dtech-aidlc/agents/<agent>.md` supplements one exact standard agent: `planner`, `designer`, `builder`, `tester`, `releaser`, or `operator`.
+- `.dtech-aidlc/agents/<agent>.md` supplements one exact standard agent: `dtech-aidlc-planner`, `dtech-aidlc-designer`, `dtech-aidlc-builder`, `dtech-aidlc-tester`, `dtech-aidlc-releaser`, or `dtech-aidlc-operator`.
 - `.dtech-aidlc/templates/<stage>.md` adds required sections for one exact stage: `plan`, `design`, `build`, `test`, `deploy`, or `maintain`. Use one or more top-level `## ` headings with substantive bodies. Do not repeat standard or extension headings, even with different capitalization; the fragment adds section requirements, not text automatically copied into the artifact.
 
 Standard instructions take precedence over extension guidance. Extensions are project-authored Markdown, not an enforcement/security boundary, and conflicts with standard constraints or human gates must be surfaced for review. Missing files mean no extension. A present unreadable, invalid UTF-8, malformed, or project-root-escaping file causes a path-specific error; there is no silent fallback or home/global lookup. Extension content is read from the current project on each `next`/`report` and is not stored in state or telemetry. Since reports use the current template, edits made after a brief may change section requirements and cause report failure; refresh the brief and update the artifact.
 
 For example, these optional extensions request a grounded, illustrative design mockup:
 
-`.dtech-aidlc/agents/designer.md`:
+`.dtech-aidlc/agents/dtech-aidlc-designer.md`:
 
 ```markdown
 When useful, create a supporting HTML mockup at `mockups/design-preview.html`

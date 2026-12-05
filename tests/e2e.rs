@@ -55,7 +55,7 @@ fn project_designer_extensions_produce_grounded_mockup_contract_in_isolation() {
     let agent = "When useful, create mockups/design-preview.html under this intent directory; never overwrite. Use local-only HTML and illustrative data. In `## Screen designs`, map every screen and interaction to requirement IDs and system paths, or explicitly state when evidence is missing.";
     std::fs::create_dir_all(root.join(".dtech-aidlc/agents")).unwrap();
     std::fs::create_dir_all(root.join(".dtech-aidlc/templates")).unwrap();
-    std::fs::write(root.join(".dtech-aidlc/agents/designer.md"), agent).unwrap();
+    std::fs::write(root.join(".dtech-aidlc/agents/dtech-aidlc-designer.md"), agent).unwrap();
     std::fs::write(
         root.join(".dtech-aidlc/templates/design.md"),
         "## Screen designs\nMap each screen to requirements and system paths or identify missing evidence.\n",
@@ -68,13 +68,15 @@ fn project_designer_extensions_produce_grounded_mockup_contract_in_isolation() {
     write_artifact(&root, &id, "plan");
     assert!(cli(&root, &["report", &id, "plan"]).0);
     assert!(cli(&root, &["approve", &id, "plan"]).0);
-    let (ok, brief, err) = cli(&root, &["next", &id]);
+    let (ok, brief, err) = cli(&root, &["next", &id, "--json"]);
     assert!(ok, "{err}");
-    assert!(brief.contains("Screen designs") && brief.contains("agent_extension"), "{brief}");
+    let brief: Value = serde_json::from_str(&brief).unwrap();
+    assert!(brief["headings"].as_array().unwrap().iter().any(|h| h == "Screen designs"));
+    assert_eq!(brief["agent_extension"], ".dtech-aidlc/agents/dtech-aidlc-designer.md");
     assert!(!cli(&other, &["next", &id]).0, "other project must not see this intent or its extensions");
 
     let artifact = format!(
-        "# Design\n\n## Summary\nDesign overview.\n\n## Requirements\nR1: display status.\n\n## Screen designs\n- Status screen — requirement R1; system evidence: `src/status.rs`. [Preview](mockups/design-preview.html)\n- Export interaction — requirement R2; system evidence missing. [Preview](mockups/design-preview.html)\n"
+        "# Design\n\n## Requirements\nR1: display status.\n\n## Design\nDesign overview.\n\n## Diagrams\nNo diagrams.\n\n## Acceptance criteria\nStatus is displayed.\n\n## Risks\nEvidence may be incomplete.\n\n## Skills applied\nNone.\n\n## Screen designs\n- Status screen — requirement R1; system evidence: `src/status.rs`. [Preview](mockups/design-preview.html)\n- Export interaction — requirement R2; system evidence missing. [Preview](mockups/design-preview.html)\n"
     );
     let dir = intent::intent_dir(&root, &id);
     std::fs::create_dir_all(dir.join("mockups")).unwrap();
@@ -95,7 +97,7 @@ fn project_designer_extensions_produce_grounded_mockup_contract_in_isolation() {
     assert!(cli(&root, &["install"]).0);
     assert!(read(&root, ".claude/agents/dtech-aidlc-designer.md").contains("designer"));
     assert!(!root.join(".claude/agents/designer.md").exists());
-    assert!(read(&other, ".dtech-aidlc/intents").is_empty());
+    assert!(!other.join(".dtech-aidlc/intents").exists());
 }
 
 #[test]
