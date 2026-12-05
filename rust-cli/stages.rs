@@ -139,6 +139,25 @@ mod tests {
     }
 
     #[test]
+    fn stage_prompts_and_commands_support_project_extensions() {
+        for (name, prompt) in AGENTS {
+            assert!(prompt.contains("agent_extension"), "{name} lacks extension handling");
+            assert!(prompt.contains("human approval gates"), "{name} lacks precedence");
+            assert!(prompt.contains("Surface any conflict"), "{name} lacks conflict handling");
+        }
+        for stage in &STAGES {
+            let command_name = format!("dtech-aidlc-{}", stage.id);
+            let command = COMMANDS.iter().find(|(name, _)| *name == command_name).unwrap().1;
+            assert!(command.contains("agent_extension"), "{} lacks extension propagation", stage.id);
+            assert!(command.contains("composed template"), "{} lacks composed template", stage.id);
+            assert!(command.to_lowercase().contains("require it to read"), "{} lacks read requirement", stage.id);
+        }
+        let designer = AGENTS.iter().find(|(name, _)| *name == "dtech-aidlc-designer").unwrap().1;
+        assert!(designer.contains("current intent directory"));
+        assert!(designer.contains("Link each supporting artifact from the spec"));
+        assert!(designer.contains("never overwrite existing project files"));
+    }
+    #[test]
     fn stage_commands_ask_a_question_and_run_decide() {
         let text = |name: &str| COMMANDS.iter().find(|(c, _)| *c == name).unwrap().1;
         for s in &STAGES {

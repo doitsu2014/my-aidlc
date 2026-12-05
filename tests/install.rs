@@ -15,6 +15,20 @@ fn install_writes_every_file_with_the_configured_model() {
         assert!(t.lines().take(2).eq(["---", &format!("name: dtech-aidlc-{a}")]), "{a}");
     }
     assert!(read(&root, ".claude/agents/dtech-aidlc-tester.md").contains("\nmodel: haiku\n"));
+    for a in ["planner", "designer", "builder", "tester", "releaser", "operator"] {
+        let installed = read(&root, &format!(".claude/agents/dtech-aidlc-{a}.md"));
+        assert!(installed.contains("agent_extension"), "{a} prompt lacks extension handling");
+        assert!(installed.contains("human approval gates"), "{a} prompt lacks precedence");
+    }
+    let designer = read(&root, ".claude/agents/dtech-aidlc-designer.md");
+    assert!(designer.contains("current intent directory"));
+    assert!(designer.contains("Link each supporting artifact from the spec"));
+    for c in ["plan", "design", "build", "test", "deploy", "maintain"] {
+        let command = read(&root, &format!(".claude/commands/dtech-aidlc-{c}.md"));
+        assert!(command.contains("agent_extension"), "{c} command lacks extension propagation");
+        assert!(command.contains("composed template"), "{c} command lacks composed template propagation");
+        assert!(command.to_lowercase().contains("require it to read"), "{c} command lacks read requirement");
+    }
     assert!(read(&root, ".claude/agents/dtech-aidlc-designer.md").contains("\nmodel: opus\n"));
     for c in ["plan", "design", "build", "test", "deploy", "maintain", "status"] {
         assert!(root.join(format!(".claude/commands/dtech-aidlc-{c}.md")).is_file(), "{c}");
