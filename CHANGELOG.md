@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.5.0
+
+- Projects can add Markdown knowledge extensions for each agent and optional stage-template sections without changing the standard AIDLC workflow. Extensions are project-root scoped, validated, and documented with an opt-in designer mockup example.
+
 ## 2.4.1
 
 - README, runbook and the 2.0.0 changelog entry no longer link to the external SDLC PDF. README has a new License section and footer.
