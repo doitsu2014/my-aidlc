@@ -1,7 +1,7 @@
 {
   "agents": {
     "dtech-aidlc-planner": "opus",
-    "dtech-aidlc-designer": "sonnet",
-    "dtech-aidlc-builder": "sonnet"
+    "dtech-aidlc-designer": "opus",
+    "dtech-aidlc-builder": "opus"
   }
 }
