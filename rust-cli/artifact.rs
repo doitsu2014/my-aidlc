@@ -10,7 +10,7 @@ pub fn extension_headings(text: &str, standard: &[&str]) -> Result<Vec<String>, 
     let mut body = String::new();
     for line in text.lines() {
         if let Some(name) = line.strip_prefix("## ") {
-            if current && check(&format!("## x\n{body}"), &["x"]).len() > 0 {
+            if current && !check(&format!("## x\n{body}"), &["x"]).is_empty() {
                 return Err("template extension contains an empty section".into());
             }
             let name = name.trim();

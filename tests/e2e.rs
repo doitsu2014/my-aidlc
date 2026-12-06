@@ -75,9 +75,7 @@ fn project_designer_extensions_produce_grounded_mockup_contract_in_isolation() {
     assert_eq!(brief["agent_extension"], ".dtech-aidlc/agents/dtech-aidlc-designer.md");
     assert!(!cli(&other, &["next", &id]).0, "other project must not see this intent or its extensions");
 
-    let artifact = format!(
-        "# Design\n\n## Requirements\nR1: display status.\n\n## Design\nDesign overview.\n\n## Diagrams\nNo diagrams.\n\n## Acceptance criteria\nStatus is displayed.\n\n## Risks\nEvidence may be incomplete.\n\n## Skills applied\nNone.\n\n## Screen designs\n- Status screen — requirement R1; system evidence: `src/status.rs`. [Preview](mockups/design-preview.html)\n- Export interaction — requirement R2; system evidence missing. [Preview](mockups/design-preview.html)\n"
-    );
+    let artifact = "# Design\n\n## Requirements\nR1: display status.\n\n## Design\nDesign overview.\n\n## Diagrams\nNo diagrams.\n\n## Acceptance criteria\nStatus is displayed.\n\n## Risks\nEvidence may be incomplete.\n\n## Skills applied\nNone.\n\n## Screen designs\n- Status screen — requirement R1; system evidence: `src/status.rs`. [Preview](mockups/design-preview.html)\n- Export interaction — requirement R2; system evidence missing. [Preview](mockups/design-preview.html)\n";
     let dir = intent::intent_dir(&root, &id);
     std::fs::create_dir_all(dir.join("mockups")).unwrap();
     std::fs::write(dir.join("spec.md"), artifact).unwrap();
