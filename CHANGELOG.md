@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.6.0
+
+- New `/dtech-aidlc-expand` command provides read-only guidance for setting up and checking optional project-specific extensions. Run `dtech-aidlc install` after upgrading to install or refresh the command.
+
 ## 2.5.0
 
 - Projects can add Markdown knowledge extensions for each agent and optional stage-template sections without changing the standard AIDLC workflow. Extensions are project-root scoped, validated, and documented with an opt-in designer mockup example.
