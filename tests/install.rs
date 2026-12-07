@@ -1,7 +1,7 @@
 //! Claude Code install: agents, commands, deny rules, MCP server; safe to rerun.
 mod common;
 use common::*;
-use dtech_aidlc::{config, install};
+use dtech_aidlc::{config, install, stages};
 use serde_json::{json, Value};
 
 #[test]
@@ -9,7 +9,7 @@ fn install_writes_every_file_with_the_configured_model() {
     let root = tmp();
     config::set(&root, "dtech-aidlc-tester", "haiku").unwrap();
     let r = install::install(&root, "claude").unwrap();
-    assert_eq!(r["written"].as_array().unwrap().len(), 6 + 7 + 2);
+    assert_eq!(r["written"].as_array().unwrap().len(), 6 + 8 + 2);
     for a in ["planner", "designer", "builder", "tester", "releaser", "operator"] {
         let t = read(&root, &format!(".claude/agents/dtech-aidlc-{a}.md"));
         assert!(t.lines().take(2).eq(["---", &format!("name: dtech-aidlc-{a}")]), "{a}");
@@ -40,6 +40,32 @@ fn install_writes_every_file_with_the_configured_model() {
     }
     let mcp: Value = serde_json::from_str(&read(&root, ".mcp.json")).unwrap();
     assert_eq!(mcp["mcpServers"]["dtech-aidlc"]["command"], "dtech-aidlc-mcp");
+}
+
+#[test]
+fn expand_command_installs_and_refreshes_without_changing_extensions() {
+    let root = tmp();
+    let command_path = ".claude/commands/dtech-aidlc-expand.md";
+    let embedded = stages::COMMANDS.iter().find(|(name, _)| *name == "dtech-aidlc-expand").unwrap().1;
+    install::install(&root, "claude").unwrap();
+    let installed = read(&root, command_path);
+    assert_eq!(installed, embedded);
+    assert!(stages::frontmatter(&installed).unwrap().contains("description:"));
+    assert!(installed.contains("guidance only"));
+
+    for (path, content) in [
+        (".dtech-aidlc/agents/dtech-aidlc-designer.md", "Existing agent instructions\n"),
+        (".dtech-aidlc/templates/design.md", "## Existing section\nKeep this guidance.\n"),
+    ] {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, content).unwrap();
+    }
+    std::fs::write(root.join(command_path), "old built-in command").unwrap();
+    install::install(&root, "claude").unwrap();
+    assert_eq!(read(&root, command_path), embedded);
+    assert_eq!(read(&root, ".dtech-aidlc/agents/dtech-aidlc-designer.md"), "Existing agent instructions\n");
+    assert_eq!(read(&root, ".dtech-aidlc/templates/design.md"), "## Existing section\nKeep this guidance.\n");
 }
 
 #[test]
