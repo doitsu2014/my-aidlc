@@ -69,11 +69,11 @@ cd ~/your-project
 dtech-aidlc install                    # Claude Code (default harness); safe to rerun
 ```
 
-`install` writes the 6 subagents and 7 slash commands to `.claude/`, adds the 5 typed-gate deny rules to `.claude/settings.json` and registers the MCP server in `.mcp.json`. Your other settings and servers stay. Restart Claude Code and approve the `dtech-aidlc` server. Project-specific agent knowledge and template additions are optional files under `.dtech-aidlc/`; see [Project-specific guidance](#project-specific-guidance). Rerun `dtech-aidlc install` after upgrading the binary to refresh installed prompts and commands.
+`install` writes the 6 subagents and 8 slash commands to `.claude/`, adds the 5 typed-gate deny rules to `.claude/settings.json` and registers the MCP server in `.mcp.json`. Your other settings and servers stay. Restart Claude Code and approve the `dtech-aidlc` server. Project-specific agent knowledge and template additions are optional files under `.dtech-aidlc/`; see [Project-specific guidance](#project-specific-guidance). Rerun `dtech-aidlc install` after upgrading the binary to refresh installed prompts and commands.
 
 ## Project-specific guidance
 
-Optional project-authored guidance is read from the project root on each stage invocation. For a full how-to covering when to use agent and template extensions, authoring and validation rules, workflow steps, review safeguards, and the mockup example, see the [Project guidance extensions guide](docs/project-guidance.md).
+Use `/dtech-aidlc-expand` for read-only guidance on choosing and checking optional agent and template extensions; you create or edit any files yourself. Optional project-authored guidance is read from the project root on each stage invocation. For a full how-to covering when to use agent and template extensions, authoring and validation rules, workflow steps, review safeguards, and the mockup example, see the [Project guidance extensions guide](docs/project-guidance.md).
 
 
 For the supported agent/stage names, authoring rules, validation and error behavior, workflow, safety guidance, and an opt-in designer mockup example, see the [Project guidance extensions guide](docs/project-guidance.md).

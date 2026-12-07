@@ -2,6 +2,8 @@
 
 Use project guidance extensions when a team needs an agent to apply local conventions or produce additional project-specific artifact sections without changing my-aidlc's standard workflow.
 
+Run `/dtech-aidlc-expand` for guidance on choosing, writing, and checking extensions. It is guidance only: you create or edit files yourself, and the normal stage and human gate remain unchanged. The manual instructions below remain available.
+
 ## When to use each extension
 
 - Add `.dtech-aidlc/agents/<agent>.md` when one standard agent needs extra project context or instructions. Supported names are `dtech-aidlc-planner`, `dtech-aidlc-designer`, `dtech-aidlc-builder`, `dtech-aidlc-tester`, `dtech-aidlc-releaser`, and `dtech-aidlc-operator`.
