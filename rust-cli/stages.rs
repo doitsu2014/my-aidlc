@@ -68,7 +68,7 @@ pub const AGENTS: [(&str, &str); 6] = [
 ];
 
 /// `(command name, command file)`, installed as harness slash commands.
-pub const COMMANDS: [(&str, &str); 7] = [
+pub const COMMANDS: [(&str, &str); 8] = [
     ("dtech-aidlc-plan", include_str!("../core/commands/dtech-aidlc-plan.md")),
     ("dtech-aidlc-design", include_str!("../core/commands/dtech-aidlc-design.md")),
     ("dtech-aidlc-build", include_str!("../core/commands/dtech-aidlc-build.md")),
@@ -76,6 +76,7 @@ pub const COMMANDS: [(&str, &str); 7] = [
     ("dtech-aidlc-deploy", include_str!("../core/commands/dtech-aidlc-deploy.md")),
     ("dtech-aidlc-maintain", include_str!("../core/commands/dtech-aidlc-maintain.md")),
     ("dtech-aidlc-status", include_str!("../core/commands/dtech-aidlc-status.md")),
+    ("dtech-aidlc-expand", include_str!("../core/commands/dtech-aidlc-expand.md")),
 ];
 
 pub fn get(id: &str) -> Option<&'static Stage> {
@@ -128,6 +129,24 @@ mod tests {
             assert!(default_model(s.agent).is_some(), "{} has no model", s.agent);
             assert!(COMMANDS.iter().any(|(c, _)| format!("/{c}") == s.command()));
             assert!(s.headings().len() >= 3, "{} template", s.id);
+        }
+    }
+
+    #[test]
+    fn expand_command_is_unique_and_guides_safe_extensions() {
+        let commands: Vec<_> = COMMANDS.iter().filter(|(name, _)| *name == "dtech-aidlc-expand").collect();
+        assert_eq!(commands.len(), 1);
+        let text = commands[0].1;
+        assert_eq!(text, include_str!("../core/commands/dtech-aidlc-expand.md"));
+        assert!(frontmatter(text).unwrap().contains("description:"));
+        for phrase in ["agent instruction", "template section", "both", "none", "active project root", "unreadable", "case-insensitive", "not automatically copied", "human approval gates", "stage report", "Do not create, modify, or overwrite", "interactive questions are unavailable"] {
+            assert!(text.contains(phrase), "missing {phrase}");
+        }
+        for (name, _) in AGENTS {
+            assert!(text.contains(name), "missing {name}");
+        }
+        for stage in &STAGES {
+            assert!(text.contains(&format!("`{}`", stage.id)), "missing {}", stage.id);
         }
     }
 
