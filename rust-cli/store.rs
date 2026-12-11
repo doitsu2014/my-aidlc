@@ -5,8 +5,16 @@
 use rusqlite::{params, Connection};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 type Res<T> = Result<T, String>;
+
+// Serialize telemetry writes within a process. SQLite still protects against external
+// processes, while this avoids Windows connection/WAL races and keeps stage commands bounded.
+fn write_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS events(
@@ -155,17 +163,33 @@ pub(crate) fn insert_event(c: &Connection, v: &Value) -> rusqlite::Result<()> {
 
 /// Insert one event. The caller ignores the error: telemetry never fails an operation.
 pub fn record_event(root: &Path, event: &Value) -> Res<()> {
-    let c = open(root)?;
-    // IMMEDIATE takes the write lock first, so the busy timeout applies. A plain INSERT
-    // upgrades a read lock, and two writers can then fail at once with no retry.
-    c.execute_batch("BEGIN IMMEDIATE").map_err(s)?;
-    match insert_event(&c, event) {
-        Ok(()) => c.execute_batch("COMMIT").map_err(s),
-        Err(e) => {
-            let _ = c.execute_batch("ROLLBACK");
-            Err(s(e))
+    // Serialize in-process writers; SQLite still protects against writers from other processes.
+    let _guard = write_lock().lock().map_err(|_| "telemetry write lock poisoned".to_owned())?;
+    // Windows can report a transient lock while a connection is opening and switching the
+    // database to WAL. Retry once because telemetry callers intentionally ignore write errors.
+    for attempt in 0..=1 {
+        let result = (|| {
+            let c = open(root)?;
+            // IMMEDIATE takes the write lock first, so the busy timeout applies. A plain INSERT
+            // upgrades a read lock, and two writers can then fail at once with no retry.
+            c.execute_batch("BEGIN IMMEDIATE").map_err(s)?;
+            match insert_event(&c, event) {
+                Ok(()) => c.execute_batch("COMMIT").map_err(s),
+                Err(e) => {
+                    let _ = c.execute_batch("ROLLBACK");
+                    Err(s(e))
+                }
+            }
+        })();
+        match result {
+            Ok(()) => return Ok(()),
+            Err(e) if attempt < 1 && e.to_ascii_lowercase().contains("locked") => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(e),
         }
     }
+    unreachable!()
 }
 
 /// One transaction per snapshot: the `session.usage` event, then the session's usage rows
