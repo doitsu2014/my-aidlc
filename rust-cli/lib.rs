@@ -5,6 +5,7 @@ pub mod artifact;
 pub mod config;
 pub mod install;
 pub mod intent;
+pub mod repos;
 pub mod mcp;
 pub mod monitor;
 pub mod stages;

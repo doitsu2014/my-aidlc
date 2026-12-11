@@ -69,7 +69,19 @@ cd ~/your-project
 dtech-aidlc install                    # Claude Code (default harness); safe to rerun
 ```
 
-`install` writes the 6 subagents and 8 slash commands to `.claude/`, adds the 5 typed-gate deny rules to `.claude/settings.json` and registers the MCP server in `.mcp.json`. Your other settings and servers stay. Restart Claude Code and approve the `dtech-aidlc` server. Project-specific agent knowledge and template additions are optional files under `.dtech-aidlc/`; see [Project-specific guidance](#project-specific-guidance). Rerun `dtech-aidlc install` after upgrading the binary to refresh installed prompts and commands.
+`install` writes the 6 subagents and 8 slash commands to `.claude/`, adds the 5 typed-gate deny rules to `.claude/settings.json` and registers the MCP server in `.mcp.json`. If `.dtech-aidlc/config.json` is missing, it is created as `{}`; an existing file is left unchanged. Related git repositories belong in `.dtech-aidlc/repos.json` (user-edited; `dtech-aidlc repos` lists them). Install never creates or rewrites `repos.json`. Your other settings and servers stay. Restart Claude Code and approve the `dtech-aidlc` server. Project-specific agent knowledge and template additions are optional files under `.dtech-aidlc/`; see [Project-specific guidance](#project-specific-guidance). Rerun `dtech-aidlc install` after upgrading the binary to refresh installed prompts and commands.
+
+For example, edit `.dtech-aidlc/repos.json` to declare repository dependencies:
+
+```json
+{
+  "repos": [
+    { "name": "payments-api", "url": "https://github.com/org/payments-api.git" }
+  ]
+}
+```
+
+The required `repos` array contains entries with a unique, non-empty `name` and a non-empty `url`. Run `dtech-aidlc repos` to list them. URLs are listed only; repositories are not cloned or fetched.
 
 ## Project-specific guidance
 
@@ -105,6 +117,7 @@ Run `/dtech-aidlc-design`, and repeat to the end of the loop. When `maintain.md`
 ```text
 dtech-aidlc install [--harness claude]
 dtech-aidlc config model [<agent> <model>]          opus | sonnet | haiku | fable | inherit | claude-<id> | default
+dtech-aidlc repos                                   list .dtech-aidlc/repos.json
 
 dtech-aidlc start "<idea>" [--parent <id>]
 dtech-aidlc status [<id>]

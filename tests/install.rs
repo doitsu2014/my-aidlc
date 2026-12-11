@@ -138,3 +138,51 @@ fn unknown_harness_and_broken_json_are_errors() {
     std::fs::write(root.join(".mcp.json"), "not json").unwrap();
     assert!(install::install(&root, "claude").unwrap_err().contains(".mcp.json is not a JSON object"));
 }
+
+#[test]
+fn install_creates_missing_config_json_as_empty_object() {
+    for directory_exists in [false, true] {
+        let root = tmp();
+        if directory_exists {
+            std::fs::create_dir_all(root.join(".dtech-aidlc")).unwrap();
+        }
+        let r = install::install(&root, "claude").unwrap();
+        let written = r["written"].as_array().unwrap();
+        assert!(written.iter().any(|x| x == ".dtech-aidlc/config.json"));
+        assert_eq!(read(&root, ".dtech-aidlc/config.json"), "{}\n");
+        let rows = config::list(&root).unwrap();
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), 6);
+        assert!(rows.iter().all(|row| row["source"] == "default"));
+        assert!(!root.join(".dtech-aidlc/repos.json").exists());
+    }
+}
+
+#[test]
+fn install_leaves_existing_config_and_repos_bytes_unchanged() {
+    let root = tmp();
+    std::fs::create_dir_all(root.join(".dtech-aidlc")).unwrap();
+    let cfg = r#"{"agents":{"dtech-aidlc-tester":"haiku"}}"#;
+    let repos = r#"{"repos":[{"name":"other","url":"git@github.com:org/other.git"}]}"#;
+    std::fs::write(config::path(&root), cfg).unwrap();
+    std::fs::write(root.join(".dtech-aidlc/repos.json"), repos).unwrap();
+    let r = install::install(&root, "claude").unwrap();
+    let written = r["written"].as_array().unwrap();
+    assert!(!written.iter().any(|x| x == ".dtech-aidlc/config.json"));
+    assert_eq!(read(&root, ".dtech-aidlc/config.json"), cfg);
+    assert_eq!(read(&root, ".dtech-aidlc/repos.json"), repos);
+    assert_eq!(
+        config::model_for(&root, "dtech-aidlc-tester").unwrap(),
+        ("haiku".into(), "config")
+    );
+}
+
+#[test]
+fn install_fails_on_broken_config_and_does_not_replace_it() {
+    let root = tmp();
+    std::fs::create_dir_all(root.join(".dtech-aidlc")).unwrap();
+    std::fs::write(config::path(&root), "[1]").unwrap();
+    let err = install::install(&root, "claude").unwrap_err();
+    assert!(err.contains("not a JSON object"));
+    assert_eq!(read(&root, ".dtech-aidlc/config.json"), "[1]");
+}

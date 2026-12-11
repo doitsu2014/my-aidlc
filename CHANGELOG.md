@@ -2,6 +2,11 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.7.0
+
+- `dtech-aidlc install` creates `.dtech-aidlc/config.json` as an empty object when missing and preserves an existing config.
+- Configure collaborative repository dependencies in `.dtech-aidlc/repos.json`; `dtech-aidlc repos` validates and lists the configured repositories without cloning them.
+
 ## 2.6.0
 
 - New `/dtech-aidlc-expand` command provides read-only guidance for setting up and checking optional project-specific extensions. Run `dtech-aidlc install` after upgrading to install or refresh the command.

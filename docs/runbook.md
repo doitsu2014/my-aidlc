@@ -282,7 +282,7 @@ If you add `Bash(dtech-aidlc decide:*)` to `allow`, your answer is the only huma
 
 ## What to commit
 
-Commit `.dtech-aidlc/intents/`, `.dtech-aidlc/lessons.md`, `.dtech-aidlc/config.json`, `.claude/settings.json`, `.mcp.json`, `CLAUDE.md` and `.claude/skills/`. Review changes to `CLAUDE.md` and skills like code.
+Commit `.dtech-aidlc/intents/`, `.dtech-aidlc/lessons.md`, `.dtech-aidlc/config.json`, `.dtech-aidlc/repos.json` (related git repositories; `dtech-aidlc repos` lists them), `.claude/settings.json`, `.mcp.json`, `CLAUDE.md` and `.claude/skills/`. Missing `config.json` is created as `{}` on `dtech-aidlc install`. Review changes to `CLAUDE.md` and skills like code.
 
 dtech-aidlc tells git to ignore `.dtech-aidlc/telemetry/`.
 

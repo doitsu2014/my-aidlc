@@ -56,6 +56,7 @@ No AskUserQuestion? Type the gate: `! dtech-aidlc approve <id> <stage>`, `! dtec
 | `dtech-aidlc skip <id> <stage> --reason "…"` | **you only** | current stage → `skipped` |
 | `dtech-aidlc close <id> --reason "…"` | **you only** | ends the intent at any stage → `closed` |
 | `dtech-aidlc config model [<agent> <model>]` | you | list, or set a model |
+| `dtech-aidlc repos` | you | list `.dtech-aidlc/repos.json` repository dependencies |
 | `dtech-aidlc monitor [--port <n>]` | you | telemetry dashboard on 127.0.0.1 |
 
 Add `--json` to any command. `<id>` is optional for `next` and `report` when only one intent is open.
@@ -129,7 +130,8 @@ An intent's `stage` is `closed` if you closed it; otherwise the first stage that
 ## Files
 
 ```
-.dtech-aidlc/config.json            model per agent              commit
+.dtech-aidlc/config.json            model per agent              commit (created as {} on install if missing)
+.dtech-aidlc/repos.json             related git repositories     commit (user-edited; install does not write it)
 .dtech-aidlc/lessons.md             lessons from maintain        commit
 .dtech-aidlc/intents/<id>/          state.json + 6 artifacts     commit
 .dtech-aidlc/telemetry/             telemetry.db                  ignored

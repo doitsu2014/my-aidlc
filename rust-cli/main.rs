@@ -1,6 +1,6 @@
 //! `dtech-aidlc` CLI. Runs in the current folder. `--json` prints the raw result.
 
-use dtech_aidlc::{config, install, intent, monitor, session_usage, telemetry, util};
+use dtech_aidlc::{config, install, intent, monitor, repos, session_usage, telemetry, util};
 use std::io::Read;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -9,9 +9,10 @@ use std::process::ExitCode;
 const HELP: &str = "dtech-aidlc — the AI-native SDLC loop: plan → design → build → test → deploy → maintain
 
 Setup
-  dtech-aidlc install [--harness claude]       agents, slash commands, gate guard, MCP server
+  dtech-aidlc install [--harness claude]       agents, slash commands, gate guard, MCP server; creates missing .dtech-aidlc/config.json as {}
   dtech-aidlc config model                     model per agent
   dtech-aidlc config model <agent> <model>     opus | sonnet | haiku | fable | inherit | claude-<id> | default
+  dtech-aidlc repos                            list .dtech-aidlc/repos.json repository dependencies
 
 Loop (people and agents)
   dtech-aidlc start \"<idea>\" [--parent <id>]
@@ -86,6 +87,7 @@ fn run(a: &Args) -> Result<Value, String> {
             a.only(&["--harness"])?;
             install::install(&root, a.flag("--harness").unwrap_or("claude"))
         }
+        ["repos"] => repos::list(&root),
         ["config", "model"] => config::list(&root),
         ["config", "model", agent, model] => config::set(&root, agent, model),
         ["start", title @ ..] if !title.is_empty() => {
@@ -288,7 +290,7 @@ fn main() -> ExitCode {
         return usage_report(&args);
     }
     match run(&args) {
-        Ok(v) if args.json => {
+        Ok(v) if args.json || args.pos == ["repos"] => {
             println!("{}", serde_json::to_string_pretty(&v).expect("json"));
             ExitCode::SUCCESS
         }

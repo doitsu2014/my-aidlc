@@ -89,6 +89,12 @@ pub fn install(root: &Path, name: &str) -> Result<Value, String> {
     let h = harness(name)?;
     config::load(root)?; // fail early on a broken config
     let mut written = Vec::new();
+    let cfg_rel = ".dtech-aidlc/config.json";
+    if !config::path(root).exists() {
+        util::write_atomic(&config::path(root), "{}\n")
+            .map_err(|e| format!("cannot write {cfg_rel}: {e}"))?;
+        written.push(cfg_rel.to_owned());
+    }
     for (agent, text) in AGENTS {
         let (model, _) = config::model_for(root, agent)?;
         write(root, &format!("{}/{agent}.md", h.agents_dir), &with_model(text, &model), &mut written)?;
