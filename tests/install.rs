@@ -10,12 +10,12 @@ fn install_writes_every_file_with_the_configured_model() {
     config::set(&root, "dtech-aidlc-tester", "haiku").unwrap();
     let r = install::install(&root, "claude").unwrap();
     assert_eq!(r["written"].as_array().unwrap().len(), 7 + 9 + 2);
-    for a in ["planner", "designer", "builder", "tester", "releaser", "operator", "doer"] {
+    for a in ["planner", "designer", "builder", "tester", "releaser", "operator", "loop-manager"] {
         let t = read(&root, &format!(".claude/agents/dtech-aidlc-{a}.md"));
         assert!(t.lines().take(2).eq(["---", &format!("name: dtech-aidlc-{a}")]), "{a}");
     }
     assert!(read(&root, ".claude/agents/dtech-aidlc-tester.md").contains("\nmodel: haiku\n"));
-    for a in ["planner", "designer", "builder", "tester", "releaser", "operator", "doer"] {
+    for a in ["planner", "designer", "builder", "tester", "releaser", "operator", "loop-manager"] {
         let installed = read(&root, &format!(".claude/agents/dtech-aidlc-{a}.md"));
         assert!(installed.contains("agent_extension"), "{a} prompt lacks extension handling");
         assert!(installed.contains("human approval gates"), "{a} prompt lacks precedence");

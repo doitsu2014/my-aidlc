@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.10.0
+
+- The loop coordinator agent is renamed from `dtech-aidlc-doer` to `dtech-aidlc-loop-manager` (new prompt file). Run `dtech-aidlc install` to refresh installed agents.
+
 ## 2.9.0
 
 - `/dtech-aidlc-loop` delegates to `dtech-aidlc-doer`, which diagnoses recoverable current-stage work problems, states a fix, and retries (at most 2 repairs per stage). Unrecoverable failures, Deploy/Maintain and the Test boundary still stop the loop. This is not Claude Code `/loop` and has no interval or schedule.

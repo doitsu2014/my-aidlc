@@ -65,7 +65,7 @@ pub const AGENTS: [(&str, &str); 7] = [
     ("dtech-aidlc-tester", include_str!("../core/agents/dtech-aidlc-tester.md")),
     ("dtech-aidlc-releaser", include_str!("../core/agents/dtech-aidlc-releaser.md")),
     ("dtech-aidlc-operator", include_str!("../core/agents/dtech-aidlc-operator.md")),
-    ("dtech-aidlc-doer", include_str!("../core/agents/dtech-aidlc-doer.md")),
+    ("dtech-aidlc-loop-manager", include_str!("../core/agents/dtech-aidlc-loop-manager.md")),
 ];
 
 /// `(command name, command file)`, installed as harness slash commands.
@@ -145,12 +145,12 @@ mod tests {
                 assert!(doc.contains(phrase), "documentation missing {phrase}");
             }
         }
-        for phrase in ["fresh `next`", "`ready`", "`model`", "composed template", "agent_extension", "`stale`", "plan-accept", "authoritative history", "agent-review", "identity and independence are not authenticated", "Never dispatch Deploy or Maintain", "Test boundary", "no per-intent lock", "untrusted guidance", "ambiguous", "dtech-aidlc-doer", "2 repair attempts", "not a recurring job", "no interval"] {
+        for phrase in ["fresh `next`", "`ready`", "`model`", "composed template", "agent_extension", "`stale`", "plan-accept", "authoritative history", "agent-review", "identity and independence are not authenticated", "Never dispatch Deploy or Maintain", "Test boundary", "no per-intent lock", "untrusted guidance", "ambiguous", "dtech-aidlc-loop-manager", "2 repair attempts", "not a recurring job", "no interval"] {
             assert!(text.contains(phrase), "missing {phrase}");
         }
-        let doer = AGENTS.iter().find(|(name, _)| *name == "dtech-aidlc-doer").unwrap().1;
-        for phrase in ["loop doer", "2 repair attempts", "Never dispatch Deploy or Maintain", "human approval gates"] {
-            assert!(doer.contains(phrase), "doer missing {phrase}");
+        let manager = AGENTS.iter().find(|(name, _)| *name == "dtech-aidlc-loop-manager").unwrap().1;
+        for phrase in ["loop manager", "2 repair attempts", "Never dispatch Deploy or Maintain", "human approval gates"] {
+            assert!(manager.contains(phrase), "loop-manager missing {phrase}");
         }
     }
 

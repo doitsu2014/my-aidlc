@@ -6,7 +6,7 @@ Run `/dtech-aidlc-expand` for guidance on choosing, writing, and checking extens
 
 ## When to use each extension
 
-- Add `.dtech-aidlc/agents/<agent>.md` when one standard agent needs extra project context or instructions. Supported names are `dtech-aidlc-planner`, `dtech-aidlc-designer`, `dtech-aidlc-builder`, `dtech-aidlc-tester`, `dtech-aidlc-releaser`, `dtech-aidlc-operator`, and `dtech-aidlc-doer`.
+- Add `.dtech-aidlc/agents/<agent>.md` when one standard agent needs extra project context or instructions. Supported names are `dtech-aidlc-planner`, `dtech-aidlc-designer`, `dtech-aidlc-builder`, `dtech-aidlc-tester`, `dtech-aidlc-releaser`, `dtech-aidlc-operator`, and `dtech-aidlc-loop-manager`.
 - Add `.dtech-aidlc/templates/<stage>.md` when that stage's output must include additional required sections. Supported stages are `plan`, `design`, `build`, `test`, `deploy`, and `maintain`.
 - Use both when the agent needs instructions and the resulting artifact needs a validated section, as in the optional designer mockup example below.
 
