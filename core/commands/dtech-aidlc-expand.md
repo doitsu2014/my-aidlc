@@ -7,7 +7,7 @@ Ask what project-specific instruction or required artifact section is needed. Of
 
 Identify the active project root. For each chosen type, ask which relevant name applies, then inspect its existing extension file and the relevant standard agent prompt or stage template before suggesting changes, using only permissions available to the harness. Show the user the applicable existing content, or clearly say it is absent. If a file is unreadable, invalid UTF-8, or cannot be inspected, say so; do not assume it is absent or suggest overwriting it. Review existing content and standard headings for conflicts; surface conflicts for human review, not an override.
 
-- Agent instructions use `.dtech-aidlc/agents/<agent-name>.md`. Supported agent names: `dtech-aidlc-planner`, `dtech-aidlc-designer`, `dtech-aidlc-builder`, `dtech-aidlc-tester`, `dtech-aidlc-releaser`, `dtech-aidlc-operator`.
+- Agent instructions use `.dtech-aidlc/agents/<agent-name>.md`. Supported agent names: `dtech-aidlc-planner`, `dtech-aidlc-designer`, `dtech-aidlc-builder`, `dtech-aidlc-tester`, `dtech-aidlc-releaser`, `dtech-aidlc-operator`, `dtech-aidlc-doer`.
 - Artifact sections use `.dtech-aidlc/templates/<stage>.md`. Supported stage names: `plan`, `design`, `build`, `test`, `deploy`, `maintain`.
 
 Give a tailored Markdown example and the exact project-relative destination for each selected type, adapted to the user's need and existing content. For example, an agent instruction at `.dtech-aidlc/agents/dtech-aidlc-designer.md` could say:

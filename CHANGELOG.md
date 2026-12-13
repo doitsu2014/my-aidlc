@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.9.0
+
+- `/dtech-aidlc-loop` delegates to `dtech-aidlc-doer`, which diagnoses recoverable current-stage work problems, states a fix, and retries (at most 2 repairs per stage). Unrecoverable failures, Deploy/Maintain and the Test boundary still stop the loop. This is not Claude Code `/loop` and has no interval or schedule.
+
 ## 2.8.0
 
 - New `/dtech-aidlc-loop <id>` coordinates intent stages through Test with delegated agent review and approval, including Build plan acceptance. Reviewer identity and independence are not authenticated.
