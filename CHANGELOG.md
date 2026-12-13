@@ -2,6 +2,11 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.8.0
+
+- New `/dtech-aidlc-loop <id>` coordinates intent stages through Test with delegated agent review and approval, including Build plan acceptance. Reviewer identity and independence are not authenticated.
+- Agent decisions record revision-bound review evidence separately from human decisions; the loop stops on rejected, missing or stale evidence and does not start Deploy or Maintain.
+
 ## 2.7.0
 
 - `dtech-aidlc install` creates `.dtech-aidlc/config.json` as an empty object when missing and preserves an existing config.

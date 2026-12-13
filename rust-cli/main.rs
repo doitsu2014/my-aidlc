@@ -19,6 +19,7 @@ Loop (people and agents)
   dtech-aidlc status [<id>]
   dtech-aidlc next [<id>]                      brief for the current stage
   dtech-aidlc report [<id>] <stage>            check the artifact, mark it ready for review
+  dtech-aidlc review <id> <stage> <approve|reject|plan-accept> <revision> [--note \"...\"]
 
 Gates (people only)
   dtech-aidlc approve <id> <stage> [--note \"...\"]
@@ -100,6 +101,10 @@ fn run(a: &Args) -> Result<Value, String> {
         ["next", id] => intent::next(&root, "cli", Some(id)),
         ["report", stage] => intent::report(&root, "cli", None, stage),
         ["report", id, stage] => intent::report(&root, "cli", Some(id), stage),
+        ["review", id, stage, decision, revision] => {
+            a.only(&["--note"])?;
+            intent::agent_review(&root, id, stage, decision, revision, a.flag("--note"))
+        }
         ["approve", id, stage] => {
             a.only(&["--note"])?;
             intent::approve(&root, id, stage, a.flag("--note"))

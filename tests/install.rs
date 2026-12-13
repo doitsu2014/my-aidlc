@@ -9,7 +9,7 @@ fn install_writes_every_file_with_the_configured_model() {
     let root = tmp();
     config::set(&root, "dtech-aidlc-tester", "haiku").unwrap();
     let r = install::install(&root, "claude").unwrap();
-    assert_eq!(r["written"].as_array().unwrap().len(), 6 + 8 + 2);
+    assert_eq!(r["written"].as_array().unwrap().len(), 6 + 9 + 2);
     for a in ["planner", "designer", "builder", "tester", "releaser", "operator"] {
         let t = read(&root, &format!(".claude/agents/dtech-aidlc-{a}.md"));
         assert!(t.lines().take(2).eq(["---", &format!("name: dtech-aidlc-{a}")]), "{a}");
@@ -40,6 +40,24 @@ fn install_writes_every_file_with_the_configured_model() {
     }
     let mcp: Value = serde_json::from_str(&read(&root, ".mcp.json")).unwrap();
     assert_eq!(mcp["mcpServers"]["dtech-aidlc"]["command"], "dtech-aidlc-mcp");
+}
+
+#[test]
+fn loop_command_installs_and_refreshes_without_changing_extensions() {
+    let root = tmp();
+    let path = ".claude/commands/dtech-aidlc-loop.md";
+    let embedded = stages::COMMANDS.iter().find(|(name, _)| *name == "dtech-aidlc-loop").unwrap().1;
+    install::install(&root, "claude").unwrap();
+    assert_eq!(read(&root, path), embedded);
+    let existing = read(&root, ".claude/commands/dtech-aidlc-build.md");
+    let extension = root.join(".dtech-aidlc/agents/dtech-aidlc-builder.md");
+    std::fs::create_dir_all(extension.parent().unwrap()).unwrap();
+    std::fs::write(&extension, "Existing extension\n").unwrap();
+    std::fs::write(root.join(path), "old command").unwrap();
+    install::install(&root, "claude").unwrap();
+    assert_eq!(read(&root, path), embedded);
+    assert_eq!(read(&root, ".claude/commands/dtech-aidlc-build.md"), existing);
+    assert_eq!(std::fs::read_to_string(extension).unwrap(), "Existing extension\n");
 }
 
 #[test]

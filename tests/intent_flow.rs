@@ -4,6 +4,116 @@ use common::*;
 use dtech_aidlc::intent;
 
 #[test]
+fn interruption_and_human_gates_remain_observable() {
+    let root = tmp();
+    let id = intent::start(&root, "cli", "resume safely", None).unwrap()["id"].as_str().unwrap().to_owned();
+    assert!(intent::report(&root, "cli", Some(&id), "plan").is_err());
+    assert_eq!(intent::next(&root, "cli", Some(&id)).unwrap()["stage"], "plan");
+    write_artifact(&root, &id, "plan");
+    intent::report(&root, "cli", Some(&id), "plan").unwrap();
+    assert_eq!(intent::next(&root, "cli", Some(&id)).unwrap()["status"], "ready");
+    assert!(intent::approve(&root, &id, "design", None).is_err());
+    intent::approve(&root, &id, "plan", None).unwrap();
+    let resumed = intent::next(&root, "cli", Some(&id)).unwrap();
+    assert_eq!(resumed["stage"], "design");
+    assert_eq!(state(&root, &id)["stages"]["plan"]["status"], "approved");
+}
+
+#[test]
+fn agent_review_is_revision_bound_attributed_and_rejects_stale_evidence() {
+    let root = tmp();
+    let id = intent::start(&root, "cli", "agent review", None).unwrap()["id"].as_str().unwrap().to_owned();
+    write_artifact(&root, &id, "plan");
+    intent::report(&root, "cli", Some(&id), "plan").unwrap();
+    let revision = intent::next(&root, "cli", Some(&id)).unwrap()["revision"].as_str().unwrap().to_owned();
+    assert!(intent::agent_review(&root, &id, "plan", "approve", "missing", None).is_err());
+    std::fs::write(intent::intent_dir(&root, &id).join("intent.md"), "changed revision").unwrap();
+    assert!(intent::agent_review(&root, &id, "plan", "approve", &revision, None).unwrap_err().contains("stale"));
+    write_artifact(&root, &id, "plan");
+    intent::report(&root, "cli", Some(&id), "plan").unwrap();
+    let revision = intent::next(&root, "cli", Some(&id)).unwrap()["revision"].as_str().unwrap().to_owned();
+    intent::agent_review(&root, &id, "plan", "approve", &revision, Some("Reviewed independently")).unwrap();
+    let st = state(&root, &id);
+    assert_eq!(st["stages"]["plan"]["status"], "approved");
+    assert_eq!(st["stages"]["plan"]["via"], "agent-review");
+    assert_eq!(st["stages"]["plan"]["by"], "delegated-agent-reviewer");
+    assert_eq!(st["stages"]["plan"]["revision"], revision);
+    assert_eq!(st["stages"]["plan"]["identity_authenticated"], false);
+    assert_eq!(st["history"].as_array().unwrap().last().unwrap()["via"], "agent-review");
+}
+
+#[test]
+fn build_plan_accept_requires_current_reported_revision() {
+    let root = tmp();
+    let id = intent::start(&root, "cli", "plan acceptance", None).unwrap()["id"].as_str().unwrap().to_owned();
+    write_artifact(&root, &id, "plan");
+    intent::report(&root, "cli", Some(&id), "plan").unwrap();
+    let r = intent::next(&root, "cli", Some(&id)).unwrap()["revision"].as_str().unwrap().to_owned();
+    intent::agent_review(&root, &id, "plan", "approve", &r, None).unwrap();
+    write_artifact(&root, &id, "design");
+    intent::report(&root, "cli", Some(&id), "design").unwrap();
+    let r = intent::next(&root, "cli", Some(&id)).unwrap()["revision"].as_str().unwrap().to_owned();
+    intent::agent_review(&root, &id, "design", "approve", &r, None).unwrap();
+    assert_eq!(intent::next(&root, "cli", Some(&id)).unwrap()["stage"], "build");
+    write_artifact(&root, &id, "build");
+    assert!(intent::agent_review(&root, &id, "build", "plan-accept", "", None).is_err());
+    intent::report(&root, "cli", Some(&id), "build").unwrap();
+    let revision = intent::next(&root, "cli", Some(&id)).unwrap()["revision"].as_str().unwrap().to_owned();
+    std::fs::write(intent::intent_dir(&root, &id).join("plan.md"), "updated plan").unwrap();
+    assert!(intent::agent_review(&root, &id, "build", "plan-accept", &revision, None).unwrap_err().contains("stale"));
+}
+
+#[test]
+fn build_gate_evidence_covers_plan_and_repository_implementation_revision() {
+    let root = tmp();
+    let run = |args: &[&str]| {
+        let output = std::process::Command::new("git").arg("-C").arg(&root).args(args).output().unwrap();
+        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        output
+    };
+    run(&["init", "-q"]);
+    run(&["config", "user.email", "test@example.invalid"]);
+    run(&["config", "user.name", "Test"]);
+    std::fs::write(root.join("src.rs"), "baseline\n").unwrap();
+    run(&["add", "src.rs"]);
+    run(&["commit", "-qm", "baseline"]);
+
+    let id = intent::start(&root, "cli", "implementation review", None).unwrap()["id"].as_str().unwrap().to_owned();
+    write_artifact(&root, &id, "plan");
+    intent::report(&root, "cli", Some(&id), "plan").unwrap();
+    let rev = intent::next(&root, "cli", Some(&id)).unwrap()["revision"].as_str().unwrap().to_owned();
+    intent::agent_review(&root, &id, "plan", "approve", &rev, None).unwrap();
+    write_artifact(&root, &id, "design");
+    intent::report(&root, "cli", Some(&id), "design").unwrap();
+    let rev = intent::next(&root, "cli", Some(&id)).unwrap()["revision"].as_str().unwrap().to_owned();
+    intent::agent_review(&root, &id, "design", "approve", &rev, None).unwrap();
+    write_artifact(&root, &id, "build");
+    intent::report(&root, "cli", Some(&id), "build").unwrap();
+    let plan_revision = intent::next(&root, "cli", Some(&id)).unwrap()["revision"].as_str().unwrap().to_owned();
+    intent::agent_review(&root, &id, "build", "plan-accept", &plan_revision, None).unwrap();
+    std::fs::write(root.join("src.rs"), "implemented\n").unwrap();
+    intent::report(&root, "cli", Some(&id), "build").unwrap();
+    let report = intent::next(&root, "cli", Some(&id)).unwrap();
+    let combined = report["review_revision"].as_str().unwrap().to_owned();
+    assert!(combined.starts_with("build:"));
+    assert_ne!(combined, plan_revision);
+    assert!(intent::agent_review(&root, &id, "build", "approve", &plan_revision, None).unwrap_err().contains("stale"));
+    std::fs::write(root.join("src.rs"), "post-report change\n").unwrap();
+    assert!(intent::agent_review(&root, &id, "build", "approve", &combined, None).unwrap_err().contains("stale"));
+    intent::report(&root, "cli", Some(&id), "build").unwrap();
+    let current_brief = intent::next(&root, "cli", Some(&id)).unwrap();
+    assert_eq!(current_brief["stage"], "build");
+    let current = current_brief["review_revision"].as_str().unwrap().to_owned();
+    intent::agent_review(&root, &id, "build", "approve", &current, Some("Reviewed code and plan")).unwrap();
+    assert_eq!(state(&root, &id)["stages"]["build"]["revision"], current);
+    let history = state(&root, &id)["history"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(history["action"], "approve");
+    assert_eq!(history["revision"], current);
+    std::fs::write(root.join("src.rs"), "post-review change\n").unwrap();
+    assert!(intent::agent_review(&root, &id, "build", "approve", &current, None).is_err());
+}
+
+#[test]
 fn extensions_are_project_scoped_and_report_reads_them_fresh() {
     let root = tmp();
     let id = intent::start(&root, "cli", "extension", None).unwrap()["id"].as_str().unwrap().to_owned();

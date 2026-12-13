@@ -15,6 +15,32 @@ fn shape(root: &Path, id: &str) -> Value {
     json!({"stage": st["stage"], "statuses": statuses, "actions": actions})
 }
 
+// Simulates artifacts and human CLI decisions; this does not execute the model-driven command.
+#[test]
+fn human_decisions_through_test_leave_later_work_unstarted() {
+    let root = tmp();
+    let (ok, out, err) = cli(&root, &["start", "Test boundary", "--json"]);
+    assert!(ok, "{err}");
+    let id: String = serde_json::from_str::<Value>(&out).unwrap()["id"].as_str().unwrap().into();
+    for stage in ["plan", "design", "build", "test"] {
+        let brief: Value = serde_json::from_str(&cli(&root, &["next", &id, "--json"]).1).unwrap();
+        assert_eq!(brief["stage"], stage);
+        write_artifact(&root, &id, stage);
+        if stage == "build" {
+            assert!(cli(&root, &["decide", &id, "plan-accept"]).0);
+            assert_eq!(state(&root, &id)["stage"], "build");
+        }
+        assert!(cli(&root, &["report", &id, stage]).0);
+        assert_eq!(serde_json::from_str::<Value>(&cli(&root, &["next", &id, "--json"]).1).unwrap()["status"], "ready");
+        assert!(cli(&root, &["approve", &id, stage]).0);
+    }
+    let st = state(&root, &id);
+    assert_eq!(st["stage"], "deploy");
+    assert_eq!(st["stages"]["deploy"]["status"], "pending");
+    assert!(!intent::intent_dir(&root, &id).join("review.md").exists());
+    assert!(!intent::intent_dir(&root, &id).join("maintain.md").exists());
+}
+
 #[test]
 fn loop_via_cli_and_via_mcp_end_in_the_same_state() {
     let cli_root = tmp();

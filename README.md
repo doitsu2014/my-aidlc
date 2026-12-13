@@ -36,6 +36,8 @@ Each stage ends with one committed artifact, and the next stage starts by readin
 
 `/dtech-aidlc-status` shows open intents and the one next action.
 
+`/dtech-aidlc-loop <id>` coordinates the current intent through Test and reports its current stage and stopping reason. In this command only, delegated reviewers decide Plan, Design, Build and Test gates, including a separate Build plan acceptance decision; separate reviewer identity and independence are not authenticated or security guarantees. A decision is tied to the exact artifact revision, and missing, rejected, stale or ambiguous evidence stops the loop. Existing human workflows outside the loop are unchanged. Resume after a decision to read current state instead of repeating completed stages. It never starts Deploy or Maintain. Do not run concurrent operations on the same intent; there is no per-intent lock.
+
 ## ✨ Why
 
 - 🧭 **One shape per stage.** One command, one subagent, one artifact, one gate. Nothing to configure before you start.

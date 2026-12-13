@@ -354,7 +354,10 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
     Ok(json!({
         "id": id, "title": title, "stage": cur, "status": status,
         "agent": s.agent, "model": model, "model_source": source, "command": s.command(),
-        "inputs": inputs, "output": output, "headings": s.headings().into_iter().chain(added_headings.iter().map(String::as_str)).collect::<Vec<_>>(),
+        "inputs": inputs, "output": output,
+        "revision": if dir.join(s.artifact).is_file() { Some(if s.id == "build" { build_plan_revision(&dir.join("plan.md"))? } else { artifact_revision(&dir.join(s.artifact))? }) } else { None },
+        "review_revision": if dir.join(s.artifact).is_file() { review_revision(root, &id, s, st).ok() } else { None },
+        "headings": s.headings().into_iter().chain(added_headings.iter().map(String::as_str)).collect::<Vec<_>>(),
         "agent_extension": agent_extension.as_ref().map(|_| agent_rel),
         "note": st["stages"][cur]["note"], "stale": stale,
         "template": format!("{}{}", s.template.replace("{{title}}", title), template_extension.as_deref().map(|x| format!("\n{x}")).unwrap_or_default()),
@@ -362,7 +365,93 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
     }))
 }
 
-/// Check the current stage's artifact and mark it ready for human review.
+fn log_agent_review(st: &mut Value, action: &str, stage: &str, revision: &str, note: Option<&str>) {
+    let mut event = json!({"at": util::now_iso(), "action": action, "stage": stage, "by": "delegated-agent-reviewer", "via": "agent-review", "origin": "workflow" , "revision": revision, "identity_authenticated": false, "independence_authenticated": false});
+    if let Some(note) = note { event["note"] = json!(note); }
+    if !st["history"].is_array() { st["history"] = json!([]); }
+    st["history"].as_array_mut().expect("array").push(event);
+}
+
+/// Stable content fingerprint used to bind review evidence to the exact artifact bytes.
+/// This is a revision identifier, not a cryptographic integrity or identity guarantee.
+fn fingerprint(bytes: &[u8]) -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("fnv1a64:{:016x}:{}", hash, bytes.len())
+}
+
+fn artifact_revision(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read artifact: {e}"))?;
+    Ok(fingerprint(&bytes))
+}
+
+/// Fingerprint tracked changes (including staged changes) and untracked file contents.
+/// Fail closed if Git cannot describe the repository or reports an unresolved merge.
+fn build_implementation_revision(root: &Path, id: &str) -> Result<String, String> {
+    let run_git = |args: &[&str]| -> Result<Vec<u8>, String> {
+        let out = std::process::Command::new("git")
+            .arg("-C").arg(root).args(args).output()
+            .map_err(|e| format!("cannot inspect repository implementation changes: {e}"))?;
+        if !out.status.success() {
+            return Err("cannot establish Build implementation revision; a working Git repository is required".into());
+        }
+        Ok(out.stdout)
+    };
+    let status = run_git(&["status", "--porcelain=v1", "--untracked-files=all"])?;
+    let status_text = String::from_utf8_lossy(&status);
+    if status_text.lines().any(|line| line.len() >= 2 && (line.as_bytes()[0] == b'U' || line.as_bytes()[1] == b'U')) {
+        return Err("cannot review Build implementation with unresolved Git conflicts".into());
+    }
+    let diff = run_git(&["diff", "HEAD", "--binary", "--", ".", ":(exclude).dtech-aidlc/**", ":(exclude)target/**"])?;
+    let untracked = run_git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let intent_prefix = format!(".dtech-aidlc/intents/{id}/");
+    let unmerged = run_git(&["ls-files", "-u", "-z"])?;
+    if !unmerged.is_empty() {
+        return Err("cannot review Build implementation with unresolved Git conflicts".into());
+    }
+    let changed_paths = run_git(&["diff", "HEAD", "--name-only", "-z", "--", ".", ":(exclude).dtech-aidlc/**", ":(exclude)target/**"])?;
+    if changed_paths.split(|b| *b == 0).filter(|p| !p.is_empty()).any(|p| String::from_utf8_lossy(p).starts_with(&intent_prefix)) {
+        return Err("Build changes include an intent artifact; cannot isolate implementation revision".into());
+    }
+    let mut evidence = diff;
+    for path in untracked.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let path_text = String::from_utf8(path.to_vec()).map_err(|_| "untracked path is not valid UTF-8".to_owned())?;
+        if path_text.starts_with(".dtech-aidlc/") || path_text.starts_with("target/") { continue; }
+        let bytes = std::fs::read(root.join(&path_text)).map_err(|e| format!("cannot read untracked implementation file {path_text}: {e}"))?;
+        evidence.extend_from_slice(&(path.len() as u64).to_le_bytes());
+        evidence.extend_from_slice(path);
+        evidence.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        evidence.extend_from_slice(&bytes);
+    }
+    let plan = artifact_revision(&intent_dir(root, id).join("plan.md"))?;
+    evidence.extend_from_slice(plan.as_bytes());
+    Ok(format!("build:{}", fingerprint(&evidence)))
+}
+
+fn build_plan_revision(path: &Path) -> Result<String, String> {
+    Ok(format!("plan:{}", artifact_revision(path)?))
+}
+
+fn build_revision(root: &Path, id: &str) -> Result<String, String> {
+    let implementation = build_implementation_revision(root, id)?;
+    let plan = build_plan_revision(&intent_dir(root, id).join("plan.md"))?;
+    Ok(format!("{}:{}", implementation, plan))
+}
+
+fn review_revision(root: &Path, id: &str, stage: &Stage, state: &Value) -> Result<String, String> {
+    if stage.id == "build" && state["stages"]["build"]["plan_accepted_revision"].is_string() {
+        build_revision(root, id)
+    } else if stage.id == "build" {
+        build_plan_revision(&intent_dir(root, id).join("plan.md"))
+    } else {
+        artifact_revision(&intent_dir(root, id).join(stage.artifact))
+    }
+}
+
+/// Check the current stage's artifact and mark it ready for review.
 pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Result<Value, String> {
     traced(root, via, "stage.reported", id, Some(stage_id), || {
         let id = resolve(root, id)?;
@@ -392,6 +481,16 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
             return Err(format!("{rel} is incomplete:\n- {}", problems.join("\n- ")));
         }
         st["stages"][s.id]["status"] = json!(READY);
+        let artifact_revision = artifact_revision(&path)?;
+        st["stages"][s.id]["artifact_revision"] = json!(artifact_revision);
+        let revision = if s.id == "build" { build_plan_revision(&path)? } else { artifact_revision };
+        st["stages"][s.id]["revision"] = json!(revision);
+        if s.id == "build" && st["stages"][s.id]["plan_accepted_revision"].is_string() {
+            st["stages"][s.id]["review_revision"] = json!(build_revision(root, &id)?);
+        } else {
+            st["stages"][s.id]["review_revision"] = json!(review_revision(root, &id, s, &st)?);
+            if s.id == "build" { st["stages"][s.id]["plan_accepted_revision"] = Value::Null; }
+        }
         if let Some(e) = st["stages"][s.id].as_object_mut() {
             e.remove("stale");
         }
@@ -399,7 +498,8 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
         save(root, &mut st)?;
         Ok(json!({
             "id": id, "stage": s.id, "status": READY, "artifact": rel,
-            "action": format!("A human reviews {rel} and runs: dtech-aidlc approve {id} {}   or   dtech-aidlc reject {id} {} --note \"...\"", s.id, s.id),
+            "revision": revision,
+            "action": format!("A reviewer checks {rel} at this revision; use agent-review evidence for loop decisions, or the existing human CLI gate."),
         }))
     })
 }
@@ -594,6 +694,80 @@ fn close_via(root: &Path, via: &str, id: &str, reason: &str) -> Result<Value, St
 }
 
 const DECIDE_ACTIONS: &str = "approve, reject, back, skip, close, plan-accept";
+
+/// Record a loop-only delegated reviewer decision against the exact reported artifact bytes.
+/// `agent-review` is a workflow attribution, not authenticated identity or independence.
+pub fn agent_review(
+    root: &Path,
+    id: &str,
+    stage_id: &str,
+    decision: &str,
+    revision: &str,
+    note: Option<&str>,
+) -> Result<Value, String> {
+    if !matches!(stage_id, "plan" | "design" | "build" | "test") {
+        return Err("agent review is available only for Plan, Design, Build, and Test".into());
+    }
+    if !matches!(decision, "approve" | "reject" | "plan-accept") {
+        return Err("review decision must be approve, reject, or plan-accept".into());
+    }
+    let s = stage(stage_id)?;
+    traced(root, "agent-review", "gate.reviewed", Some(id), Some(stage_id), || {
+        let mut st = load(root, id)?;
+        if current(&st) != s.id {
+            return Err(format!("{} must be the current stage before agent review", s.id));
+        }
+        if decision == "plan-accept" {
+            if stage_id != "build" { return Err("plan-accept is only valid for the Build plan".into()); }
+            let actual = build_plan_revision(&intent_dir(root, id).join("plan.md"))?;
+            if revision.is_empty() || revision != actual {
+                return Err("plan review evidence is missing or stale for the current plan.md revision".into());
+            }
+            if st["stages"]["build"]["revision"] != actual {
+                return Err("Build plan revision was not reported or changed after report".into());
+            }
+            log_agent_review(&mut st, "plan-accept", "build", &actual, None);
+            st["stages"]["build"]["plan_accepted_revision"] = json!(actual);
+            save(root, &mut st)?;
+            return Ok(json!({"id": id, "stage": "build", "status": status_of(&st, "build"), "revision": actual, "action": "Plan accepted for this revision. Run Build pass 2."}));
+        }
+        if status_of(&st, s.id) != READY {
+            return Err(format!("{} must be the current ready stage before agent review", s.id));
+        }
+        let actual = review_revision(root, id, s, &st)?;
+        let expected = if s.id == "build" { &st["stages"][s.id]["review_revision"] } else { &st["stages"][s.id]["revision"] };
+        if revision.is_empty() || revision != actual || expected != revision {
+            return Err("review evidence is missing or stale for the current artifact revision".into());
+        }
+        let note = note.unwrap_or("").trim();
+        if decision == "reject" && note.is_empty() {
+            return Err("a rejected review needs a note".into());
+        }
+        if decision == "approve" {
+            st["stages"][s.id] = json!({
+                "status": APPROVED, "by": "delegated-agent-reviewer", "via": "agent-review",
+                "revision": actual, "note": note, "at": util::now_iso(),
+                "identity_authenticated": false, "independence_authenticated": false
+            });
+            log_agent_review(&mut st, "approve", s.id, &actual, Some(note));
+            let next = brief(root, &st)?;
+            save(root, &mut st)?;
+            Ok(json!({"id": id, "stage": s.id, "status": APPROVED, "revision": actual, "next": next["stage"], "action": next["action"]}))
+        } else {
+            let idx = stages::index(s.id).expect("known stage");
+            st["stages"][s.id] = json!({"status": PENDING, "note": format!("rejected: {note}"), "review_revision": actual});
+            let dir = intent_dir(root, id);
+            let mut reset = Vec::new();
+            for later in &STAGES[idx + 1..] {
+                if status_of(&st, later.id) != PENDING { reset.push(later.id); }
+                st["stages"][later.id] = if dir.join(later.artifact).is_file() { json!({"status": PENDING, "stale": true}) } else { json!({"status": PENDING}) };
+            }
+            log_agent_review(&mut st, "reject", s.id, &actual, Some(note));
+            save(root, &mut st)?;
+            Ok(json!({"id": id, "stage": s.id, "status": PENDING, "reset": reset, "revision": actual, "action": format!("Rerun {} {id}; the agent reads the review note and revises {}.", s.command(), s.artifact)}))
+        }
+    })
+}
 
 /// The one gate entry Claude may run, after the user answered a question. Same gates as the
 /// typed verbs, recorded with `via: ask`. For `skip` and `close` the note is the reason.

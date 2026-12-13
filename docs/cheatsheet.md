@@ -21,6 +21,8 @@ plan → design → build → test → deploy → maintain ─┐
 
 `/dtech-aidlc-status` lists open intents and the next action.
 
+`/dtech-aidlc-loop <id>` coordinates through Test, showing the current stage and stopping reason. Within this loop only, delegated reviewers decide Plan, Design, Build and Test gates, plus separate Build plan acceptance. Decisions are tied to the reviewed artifact revision; rejection or missing, stale or ambiguous evidence stops. Reviewer identity and independence are not authenticated or security guarantees. Existing human workflows outside the loop remain unchanged. Resume after a decision to re-read state. It never starts Deploy or Maintain. Do not run concurrent operations on the same intent: no per-intent lock exists.
+
 ## Setup
 
 ```sh

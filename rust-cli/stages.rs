@@ -68,7 +68,8 @@ pub const AGENTS: [(&str, &str); 6] = [
 ];
 
 /// `(command name, command file)`, installed as harness slash commands.
-pub const COMMANDS: [(&str, &str); 8] = [
+pub const COMMANDS: [(&str, &str); 9] = [
+    ("dtech-aidlc-loop", include_str!("../core/commands/dtech-aidlc-loop.md")),
     ("dtech-aidlc-plan", include_str!("../core/commands/dtech-aidlc-plan.md")),
     ("dtech-aidlc-design", include_str!("../core/commands/dtech-aidlc-design.md")),
     ("dtech-aidlc-build", include_str!("../core/commands/dtech-aidlc-build.md")),
@@ -129,6 +130,22 @@ mod tests {
             assert!(default_model(s.agent).is_some(), "{} has no model", s.agent);
             assert!(COMMANDS.iter().any(|(c, _)| format!("/{c}") == s.command()));
             assert!(s.headings().len() >= 3, "{} template", s.id);
+        }
+    }
+
+    #[test]
+    fn loop_command_preserves_human_gates_and_test_boundary() {
+        let commands: Vec<_> = COMMANDS.iter().filter(|(name, _)| *name == "dtech-aidlc-loop").collect();
+        assert_eq!(commands.len(), 1);
+        let text = commands[0].1;
+        assert!(frontmatter(text).unwrap().contains("description:"));
+        for doc in [include_str!("../README.md"), include_str!("../docs/cheatsheet.md")] {
+            for phrase in ["/dtech-aidlc-loop <id>", "stopping reason", "plan acceptance", "delegated reviewer", "concurrent"] {
+                assert!(doc.contains(phrase), "documentation missing {phrase}");
+            }
+        }
+        for phrase in ["fresh `next`", "`ready`", "`model`", "composed template", "agent_extension", "`stale`", "plan-accept", "authoritative history", "agent-review", "identity and independence are not authenticated", "Never dispatch Deploy or Maintain", "Test boundary", "no per-intent lock", "untrusted guidance", "ambiguous"] {
+            assert!(text.contains(phrase), "missing {phrase}");
         }
     }
 
