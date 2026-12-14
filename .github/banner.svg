@@ -1,17 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="440" viewBox="0 0 1200 440" role="img" aria-labelledby="t d">
 <title id="t">dtech-aidlc</title>
-<desc id="d">The AI-native SDLC loop: Plan, Design, Build, Test, Deploy, Maintain around the harness, with a human gate between every stage.</desc>
+<desc id="d">The AI-native SDLC loop: six stages with human gates, or a loop manager with delegated reviewers through Test and bounded stage repairs.</desc>
 <defs><marker id="ah" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6b7280"/></marker></defs>
 <rect x="1" y="1" width="1198" height="438" rx="24" fill="#ffffff" stroke="#e5e7eb" stroke-width="2"/>
 <circle cx="890" cy="220" r="205" fill="none" stroke="#f3f4f6" stroke-width="2"/>
 <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
 <text x="72" y="150" font-size="60" font-weight="800" fill="#111827" letter-spacing="-1">dtech-aidlc</text>
-<text x="74" y="196" font-size="23" fill="#374151">The AI-native SDLC loop, governed by humans.</text>
-<text x="74" y="246" font-size="18" fill="#6b7280">Your harness does the work at every stage.</text>
-<text x="74" y="274" font-size="18" fill="#6b7280">You approve every gate.</text>
+<text x="74" y="196" font-size="23" fill="#374151">The AI-native SDLC, from intent to release.</text>
+<text x="74" y="246" font-size="18" fill="#6b7280">Human gates, or delegated review through Test.</text>
+<text x="74" y="274" font-size="18" fill="#6b7280">Loop manager repairs current-stage failures.</text>
 <rect x="74" y="318" width="97" height="32" rx="16" fill="#f3f4f6" stroke="#e5e7eb"/><text x="122" y="339" font-size="14" font-weight="600" fill="#374151" text-anchor="middle">6 stages</text>
-<rect x="180.8" y="318" width="123" height="32" rx="16" fill="#f3f4f6" stroke="#e5e7eb"/><text x="242" y="339" font-size="14" font-weight="600" fill="#374151" text-anchor="middle">6 subagents</text>
-<rect x="313.4" y="318" width="123" height="32" rx="16" fill="#f3f4f6" stroke="#e5e7eb"/><text x="375" y="339" font-size="14" font-weight="600" fill="#374151" text-anchor="middle">6 artifacts</text>
+<rect x="180.8" y="318" width="123" height="32" rx="16" fill="#f3f4f6" stroke="#e5e7eb"/><text x="242" y="339" font-size="14" font-weight="600" fill="#374151" text-anchor="middle">loop manager</text>
+<rect x="313.4" y="318" width="123" height="32" rx="16" fill="#f3f4f6" stroke="#e5e7eb"/><text x="375" y="339" font-size="14" font-weight="600" fill="#374151" text-anchor="middle">stage artifacts</text>
 <rect x="446.0" y="318" width="54" height="32" rx="16" fill="#f3f4f6" stroke="#e5e7eb"/><text x="473" y="339" font-size="14" font-weight="600" fill="#374151" text-anchor="middle">MCP</text>
 <rect x="509.8" y="318" width="105" height="32" rx="16" fill="#f3f4f6" stroke="#e5e7eb"/><text x="562" y="339" font-size="14" font-weight="600" fill="#374151" text-anchor="middle">telemetry</text>
 <path d="M943.8 80.0 A150 150 0 0 1 984.4 103.4" fill="none" stroke="#d1d5db" stroke-width="3" stroke-linecap="round" marker-end="url(#ah)"/>
@@ -33,5 +33,5 @@
 <circle cx="890.0" cy="370.0" r="44" fill="#ffffff" stroke="#111827" stroke-width="2.5"/><text x="890.0" y="375.0" font-size="15" font-weight="700" fill="#111827" text-anchor="middle">Test</text>
 <circle cx="760.1" cy="295.0" r="44" fill="#ffffff" stroke="#111827" stroke-width="2.5"/><text x="760.1" y="300.0" font-size="15" font-weight="700" fill="#111827" text-anchor="middle">Deploy</text>
 <circle cx="760.1" cy="145.0" r="44" fill="#ffffff" stroke="#111827" stroke-width="2.5"/><text x="760.1" y="150.0" font-size="14" font-weight="700" fill="#111827" text-anchor="middle">Maintain</text>
-<circle cx="1068" cy="408" r="7" fill="#111827"/><text x="1082" y="413" font-size="13" fill="#6b7280">human gate</text>
+<circle cx="1030" cy="408" r="7" fill="#111827"/><text x="1044" y="413" font-size="13" fill="#6b7280">stage gate</text>
 </g></svg>

@@ -2,7 +2,7 @@
 
 <img src=".github/logo-fancy.svg" alt="dtech-aidlc logo: a Rust crab walking the six stages of the loop" width="112">
 
-<img src=".github/banner.svg" alt="dtech-aidlc: the AI-native SDLC loop — Plan, Design, Build, Test, Deploy, Maintain around the harness, with a human gate between every stage" width="100%">
+<img src=".github/banner.svg" alt="dtech-aidlc: six SDLC stages with human gates or loop-manager delegated review through Test" width="100%">
 
 <br>
 
@@ -17,8 +17,8 @@
 
 ---
 
-**dtech-aidlc** runs every change through a six-stage loop. Claude does the work. You approve each gate.
-Each stage ends with one committed artifact, and the next stage starts by reading it.
+**dtech-aidlc** organizes changes into a six-stage loop. Claude does the work and you approve the gates in the standard workflow. The optional loop manager delegates review through Test.
+Stages produce artifacts that carry context forward.
 
 > [!TIP]
 > New here? Read the [runbook](docs/runbook.md) once, then keep the [cheatsheet](docs/cheatsheet.md) open.
@@ -38,10 +38,38 @@ Each stage ends with one committed artifact, and the next stage starts by readin
 
 `/dtech-aidlc-loop <id>` coordinates the current intent through Test via `dtech-aidlc-loop-manager` and reports its current stage and stopping reason. It is not a recurring job and has no interval. In this command only, delegated reviewers decide Plan, Design, Build and Test gates, including a separate Build plan acceptance decision; separate reviewer identity and independence are not authenticated or security guarantees. A decision is tied to the exact artifact revision. Recoverable current-stage failures are diagnosed and retried by the loop manager (at most 2 repairs per stage); missing, stale or ambiguous evidence still stops the loop. Existing human workflows outside the loop are unchanged. Resume after a decision to read current state instead of repeating completed stages. It never starts Deploy or Maintain. Do not run concurrent operations on the same intent; there is no per-intent lock.
 
+## 🏗️ Architecture
+
+```mermaid
+flowchart TB
+    User["User"] --> Commands["Claude Code commands &amp; stage agents"]
+    User -->|"Optional: /dtech-aidlc-loop"| Manager["Loop manager"]
+    Manager -->|"Delegate work and review: Plan–Test"| Commands
+    Manager -->|"Repair current stage: up to 2 attempts"| Commands
+
+    Commands -->|"start / status / next / report"| MCP["MCP server (stdio)"]
+    Commands -->|"CLI fallback and gate decisions"| CLI["dtech-aidlc CLI"]
+    MCP --> Core["Shared Rust workflow"]
+    CLI --> Core
+    Core <--> State["Local intent state &amp; stage artifacts"]
+    Core --> Telemetry["Local SQLite telemetry"]
+    Telemetry --> Monitor["Read-only localhost monitor"]
+
+    Plan["Plan: intent.md"] --> Design["Design: spec.md"]
+    Design --> Build["Build: plan.md + commits"]
+    Build --> Test["Test: test-report.md"]
+    Test --> Deploy["Deploy: review.md + PR"]
+    Deploy --> Maintain["Maintain: maintain.md"]
+    Maintain -. "lessons / next intent" .-> Plan
+    State --- Plan
+```
+
+In the standard workflow, a human directs gate decisions through the CLI. The optional loop manager uses delegated reviewers for Plan through Test, including a separate Build plan acceptance decision; it stops at the Test gate and never starts Deploy or Maintain. Review decisions are tied to artifact revisions, but reviewer independence is not a security guarantee. MCP exposes no gate-decision tools. Missing, stale or ambiguous evidence stops the loop, and concurrent operations on the same intent are unsupported.
+
 ## ✨ Why
 
 - 🧭 **One shape per stage.** One command, one subagent, one artifact, one gate. Nothing to configure before you start.
-- ✅ **Humans decide.** Each stage ends with a question (AskUserQuestion): Approve, Reject, Go back, Skip or close. Claude runs the gate with `dtech-aidlc decide` only after you answer, and the Claude Code permission prompt for `decide` stays on by default. The typed verbs exist only on the CLI: Claude cannot reach them over MCP, and deny rules block them in its shell.
+- ✅ **Explicit gates.** In the standard workflow, each stage ends with a question (AskUserQuestion): Approve, Reject, Go back, Skip or close. Claude runs `dtech-aidlc decide` after you answer, with its permission prompt on by default. The optional loop delegates decisions through Test as described above; typed gate verbs remain CLI-only.
 - 🎛️ **Model per agent.** Opus where mistakes cost most, Sonnet or Haiku elsewhere. Written to the subagent file, so Claude Code applies it natively.
 - 📜 **Audit trail for free.** Artifacts plus `state.json` history record who asked, what the agent made and who approved it.
 - 📈 **Telemetry built in.** Trace = intent, span = stage, from both CLI and MCP, with a local dashboard.
