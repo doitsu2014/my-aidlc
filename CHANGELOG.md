@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.11.0
+
+- `/dtech-aidlc-loop` accepts a new idea as well as an intent id: when `dtech-aidlc status <arg>` reports no intent, it runs `start` with the argument as title and loops the new intent from Plan. Run `dtech-aidlc install` to refresh installed commands.
+
 ## 2.10.0
 
 - The loop coordinator agent is renamed from `dtech-aidlc-doer` to `dtech-aidlc-loop-manager` (new prompt file). Run `dtech-aidlc install` to refresh installed agents.

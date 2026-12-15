@@ -24,7 +24,7 @@
   <rect x="1.5" y="1.5" width="1197" height="377" rx="26.5" fill="none" stroke="#ffffff" stroke-opacity=".08"/>
 
   <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-    <text x="64" y="74" fill="#ff8a3d" font-size="13" font-weight="700" letter-spacing="3.2">DTECH · 2.10.0</text>
+    <text x="64" y="74" fill="#ff8a3d" font-size="13" font-weight="700" letter-spacing="3.2">DTECH · 2.11.0</text>
     <text x="64" y="128" fill="#f8fafc" font-size="52" font-weight="800" letter-spacing="-1.6">dtech-aidlc</text>
     <text x="64" y="172" fill="#c5d0e3" font-size="20">Claude does the work. You keep the gates.</text>
     <text x="64" y="204" fill="#8b98b3" font-size="16">Six stages through Maintain. Loop manager through Test.</text>
