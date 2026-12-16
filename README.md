@@ -103,6 +103,19 @@ With exactly one hub registered, `dtech-aidlc-app serve` opens the board at `htt
 
 A `human` stage stops the loop: agent review is refused there, and a person decides on the board or with the CLI. A policy change applies only to stages that have not started.
 
+### Hub mode: the runner (Unix)
+
+`dtech-aidlc-app serve` on a hub also runs intents: it spawns `claude -p` sessions, at most `max_parallel` at a time, each limited by `stage_timeout`. The second startup line, `runner: <n> queued, max_parallel <m>`, shows the queue.
+
+- 💸 **Cost**: a new task intent (`start --task` or the board's Add intent) is queued at once, so a running serve starts a session for it straight away. Plain intents run only after **Run** on the intent page.
+- 🔁 **States**: `queued`, `running`, `awaiting_approval` (a `human` stage, Deploy or Maintain waits for you), `blocked` (timeout, or a session that exited without moving the stage; the reason and log tail are on the intent page) and `done`. **Retry** queues a blocked run again; nothing respawns on its own.
+- 🗂️ **Affected repos**: for task intents, Design writes an `## Affected repos` table; approving Design freezes it. From Build on, each repo gets a worktree at `<hub>/.dtech-aidlc/worktrees/<id>/<repo>` on branch `aidlc/<id>`, from the repo's `path` clone or a hub clone in `<hub>/.dtech-aidlc/repos/`.
+- 🔑 **GitHub**: Settings, Repos has **Check access** (`push`, `read-only`, `not-found`, via `gh repo view`). Settings, GitHub lists the machine `gh` accounts with Switch and Sign out; sign in with `dtech-aidlc-app github login` in a terminal. The hub never merges a PR.
+- 🔒 **Limits**: a session gets an allowlisted env without `ANTHROPIC_API_KEY`, `CLAUDE_CODE_*`, `GH_TOKEN` or `GITHUB_TOKEN`, so log in with `claude` once first. Its settings deny the gate commands, the token and edits to the hub files that decide gates. Deny rules stop mistakes, not a determined agent, and a session uses the machine `gh` account, which can push.
+- 🙈 A hub kept in git should ignore `.dtech-aidlc/intents/*/runs/`, `.dtech-aidlc/worktrees/` and `.dtech-aidlc/repos/`.
+
+Binaries: `DTECH_AIDLC_CLAUDE` (else the hub `config.json` `claude_bin`, else `claude`), `DTECH_AIDLC_GH` (else `gh`; switch needs gh 2.40+), `DTECH_AIDLC_GITHUB_URL` (clone prefix, default `https://github.com/`). The runner sets `DTECH_AIDLC_ROOT` for each session.
+
 ## 📦 Install
 
 ```sh
@@ -185,6 +198,7 @@ dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [
 dtech-aidlc monitor [--port <n>] [--hub <name>]     alias of dtech-aidlc-app serve
 dtech-aidlc-app serve [--port <n>] [--hub <name>]   dashboard for all registered repos (default port 7420); board in hub mode
 dtech-aidlc-app token show|rotate                   print or replace the fixed access token
+dtech-aidlc-app github status [--json] | login | logout [--user <l>]   [--hub <name>]: the machine gh accounts
 dtech-aidlc telemetry collect-session [--hook]      JSON envelope on stdin
 ```
 

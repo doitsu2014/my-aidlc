@@ -273,6 +273,20 @@ A hub (`dtech-aidlc init --hub <dir>`) has a gate policy per stage in its `confi
 - Each human decision adds `decision`, `actor: "local"`, `revision` and `reason` to its `history` entry. A board decision has `via: "board"` and `origin: "app"`; the timeline shows `agent-review` as "delegated" and `ask` as "cli (ask)".
 - An invalid `config.json` blocks every transition that keeps an intent open (since 2.15.0, also in Mode 1). Fix the file to continue; `close` still works.
 
+### The runner in a hub (Unix)
+
+`dtech-aidlc-app serve` on a hub runs intents by spawning `claude -p`, one session per stage, at most `max_parallel` at a time; a session past `stage_timeout` loses its process group and the run is `blocked`. Serve prints `runner: <n> queued, max_parallel <m>` as its second startup line.
+
+1. Log in once with `claude` (sessions do not get `ANTHROPIC_API_KEY`) and with `gh auth login`, or `dtech-aidlc-app github login`, if the hub clones private repos. Check repos on Settings, Repos with **Check access**: Design refuses a repo that is `read-only` or `not-found`.
+2. New task intents (`dtech-aidlc start "<idea>" --task <id>` or the board's Add intent) are queued at once and start as soon as a slot is free. This costs tokens straight away. Other intents start with **Run** on `/board/intent/<id>`.
+3. Plan..Test with policy `delegated` are decided by the session's agent review. A `human` stage, Deploy and Maintain end as `awaiting_approval`: decide on the board or with the CLI, and the next stage is queued.
+4. A `blocked` run shows its reason and log tail on the intent page. Fix the cause, then press **Retry**; nothing respawns on its own. A Build that needs a different repo set shows the `dtech-aidlc back <id> design --note "…"` command to run.
+5. From Build on, the session works in `<hub>/.dtech-aidlc/worktrees/<id>/<repo>` on branch `aidlc/<id>`, made from the repo's `path` clone (a fetch, a branch and a worktree entry are added there) or a hub clone in `<hub>/.dtech-aidlc/repos/`. dtech-aidlc removes only folders under `worktrees/<id>/` and never deletes a branch.
+
+Binaries and URLs come from `DTECH_AIDLC_CLAUDE` (else the hub `config.json` `claude_bin`, else `claude`), `DTECH_AIDLC_GH` (else `gh`; account switch needs gh 2.40+) and `DTECH_AIDLC_GITHUB_URL` (default `https://github.com/`). The runner sets `DTECH_AIDLC_ROOT` to the hub for each session; the CLI uses it as the project root. `dtech-aidlc-app github status|login|logout` manages the machine `gh` accounts from a terminal; Settings, GitHub offers Switch and Sign out. Account changes are audited on the hub, never with token values.
+
+Security limits: a session runs with `allow: Bash`, an allowlisted env and deny rules for the gate commands, `decide`, the token, `gh pr merge` and edits to the hub's `config.json`, `repos.json`, `settings-audit.jsonl`, `state.json`, `runner.json` and session settings. Deny rules stop mistakes, not a determined agent (`sh -c` or a `gh api` call is not matched). A session uses the machine `gh` account, so it can push wherever that account can. The hub itself never merges.
+
 If you add `Bash(dtech-aidlc decide:*)` to `allow`, your answer is the only human step. For a regulated team, put `Bash(dtech-aidlc decide:*)` in managed `ask` (always prompt) or `deny` (typed `!` gates only), and put the deny rules and hooks in managed settings that engineers cannot change. See [settings](https://code.claude.com/docs/en/settings). Check `history` in `state.json` if in doubt.
 
 ## Writing good artifacts
@@ -296,6 +310,8 @@ If you add `Bash(dtech-aidlc decide:*)` to `allow`, your answer is the only huma
 Commit `.dtech-aidlc/intents/`, `.dtech-aidlc/lessons.md`, `.dtech-aidlc/config.json`, `.dtech-aidlc/repos.json` (related git repositories; `dtech-aidlc repos` lists them), `.claude/settings.json`, `.mcp.json`, `CLAUDE.md` and `.claude/skills/`. Missing `config.json` is created as `{}` on `dtech-aidlc install`. Review changes to `CLAUDE.md` and skills like code.
 
 dtech-aidlc tells git to ignore `.dtech-aidlc/telemetry/`.
+
+A hub kept in git should ignore `.dtech-aidlc/intents/*/runs/`, `.dtech-aidlc/worktrees/` and `.dtech-aidlc/repos/` (session logs, worktrees and hub clones).
 
 ## Telemetry
 
