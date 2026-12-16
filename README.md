@@ -93,7 +93,8 @@ In the standard workflow, a human directs gate decisions through the CLI. The op
 
 ```sh
 git clone https://github.com/doitsu2014/my-aidlc && cd my-aidlc
-cargo install --path . --locked        # installs dtech-aidlc and dtech-aidlc-mcp
+cargo install --path crates/cli --locked   # installs dtech-aidlc and dtech-aidlc-mcp (alias)
+cargo install --path crates/app --locked   # installs dtech-aidlc-app (mcp, serve)
 
 cd ~/your-project
 dtech-aidlc install                    # Claude Code (default harness); safe to rerun
@@ -241,9 +242,9 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-Monitor styles: after a change to `rust-cli/monitor/assets/tailwind.css` or `index.html`, rebuild `app.css` (Tailwind CLI 4.3.5, Node only on your machine) and commit all three: `T=$(mktemp -d) && npm i -s --no-save --prefix "$T" tailwindcss@4.3.5 @tailwindcss/cli@4.3.5 && NODE_PATH="$T/node_modules" "$T/node_modules/.bin/tailwindcss" -i rust-cli/monitor/assets/tailwind.css -o rust-cli/monitor/assets/app.css --minify; rm -rf "$T"`
+Monitor styles: after a change to `crates/app/src/monitor/assets/tailwind.css` or `index.html`, rebuild `app.css` (Tailwind CLI 4.3.5, Node only on your machine) and commit all three: `T=$(mktemp -d) && npm i -s --no-save --prefix "$T" tailwindcss@4.3.5 @tailwindcss/cli@4.3.5 && NODE_PATH="$T/node_modules" "$T/node_modules/.bin/tailwindcss" -i crates/app/src/monitor/assets/tailwind.css -o crates/app/src/monitor/assets/app.css --minify; rm -rf "$T"`
 
-Agent prompts, commands and artifact templates live in [`core/`](core) and are embedded at build time. The required sections of each artifact are the `## ` headings of its template.
+The Rust code is a Cargo workspace: `crates/core` (library), `crates/app` (`dtech-aidlc-app`) and `crates/cli` (`dtech-aidlc`). Agent prompts, commands and artifact templates live in [`assets/`](assets) and are embedded at build time. The required sections of each artifact are the `## ` headings of its template.
 
 ## 📄 License
 

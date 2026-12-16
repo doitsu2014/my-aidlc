@@ -28,7 +28,7 @@ plan → design → build → test → deploy → maintain ─┐
 
 ## One-time setup
 
-1. **Install.** `cargo install --path . --locked`, then `dtech-aidlc install` in your project. Restart Claude Code and approve the `dtech-aidlc` MCP server.
+1. **Install.** `cargo install --path crates/cli --locked` (and `cargo install --path crates/app --locked` for `dtech-aidlc-app`), then `dtech-aidlc install` in your project. Restart Claude Code and approve the `dtech-aidlc` MCP server.
 2. **Write `CLAUDE.md`** at the repo root. Run `/init`, then cut it to one page:
    - one command each for build, test and lint, with an example of healthy output;
    - the conventions that matter;
@@ -292,11 +292,11 @@ Every operation from the CLI or MCP writes one event: trace = intent, span = sta
 
 `dtech-aidlc monitor` shows events per intent on `127.0.0.1`. Use it to see where intents wait: a long gap before `gate.approved` is a review bottleneck, not a coding one.
 
-The page shows tiles, a chart and a sidebar of intents, with a 7d / 30d / 90d / All range picker (default 30d). It reads the newest 5000 events and says `latest 5000 only` when older data may be missing. Chart.js 4.6.2 is vendored in `rust-cli/monitor/assets/chart.umd.min.js` and served at `/chart.umd.min.js`; at each release check `npm view chart.js version` and its advisories, then re-vendor (steps in the comment above `CHART_JS` in `http.rs`).
+The page shows tiles, a chart and a sidebar of intents, with a 7d / 30d / 90d / All range picker (default 30d). It reads the newest 5000 events and says `latest 5000 only` when older data may be missing. Chart.js 4.6.2 is vendored in `crates/app/src/monitor/assets/chart.umd.min.js` and served at `/chart.umd.min.js`; at each release check `npm view chart.js version` and its advisories, then re-vendor (steps in the comment above `CHART_JS` in `http.rs`).
 
 ### Session usage contract and limits
 
-Checked against 20 real Claude Code transcripts. The fixtures below and in `tests/session_usage.rs` / `rust-cli/session_usage.rs` were constructed for this change, not captured or sanitized from real conversations. Synthetic passes validate only an assumed adapter contract; no real fixture is required for these tests, and no real-version support claim follows from them.
+Checked against 20 real Claude Code transcripts. The fixtures below and in `tests/session_usage.rs` / `crates/core/src/session_usage.rs` were constructed for this change, not captured or sanitized from real conversations. Synthetic passes validate only an assumed adapter contract; no real fixture is required for these tests, and no real-version support claim follows from them.
 
 Assumed transcript row shape: top-level `type: "assistant"`, owner `sessionId`, object `message` with stable `id` and object `usage`. Its four independently optional fields are `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`. Synthetic exclusions use boolean top-level `isSidechain: true` and `isSubagent: true`; these spellings are fixture conventions, not verified real-version aliases. Rows of any other `type` are skipped. A row of an unknown type (not `user`, `system` or `progress`) that carries a `message.usage` object invalidates exact coverage (`unsupported_transcript`). Foreign owners are excluded; absent ownership/ID or unsupported assistant shape invalidates exact coverage.
 

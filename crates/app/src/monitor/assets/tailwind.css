@@ -1,6 +1,6 @@
 /* Tailwind source for app.css (Tailwind CLI 4.3.5). Not served. After a change here or in index.html,
    rebuild from the repo root and commit tailwind.css, index.html and app.css together:
-   T=$(mktemp -d) && npm i -s --no-save --prefix "$T" tailwindcss@4.3.5 @tailwindcss/cli@4.3.5 && NODE_PATH="$T/node_modules" "$T/node_modules/.bin/tailwindcss" -i rust-cli/monitor/assets/tailwind.css -o rust-cli/monitor/assets/app.css --minify; rm -rf "$T"
+   T=$(mktemp -d) && npm i -s --no-save --prefix "$T" tailwindcss@4.3.5 @tailwindcss/cli@4.3.5 && NODE_PATH="$T/node_modules" "$T/node_modules/.bin/tailwindcss" -i crates/app/src/monitor/assets/tailwind.css -o crates/app/src/monitor/assets/app.css --minify; rm -rf "$T"
    No preflight: browser defaults (headings, bold, margins, lists) stay as in 2.0.3.
    Colours live here only. app.js reads --series-N and --color-* with getComputedStyle and writes no style. */
 @layer theme, base, components, utilities;

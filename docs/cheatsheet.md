@@ -26,7 +26,8 @@ plan → design → build → test → deploy → maintain ─┐
 ## Setup
 
 ```sh
-cargo install --path . --locked      # dtech-aidlc + dtech-aidlc-mcp
+cargo install --path crates/cli --locked   # installs dtech-aidlc and dtech-aidlc-mcp (alias)
+cargo install --path crates/app --locked   # installs dtech-aidlc-app (mcp, serve)
 dtech-aidlc install                  # in your project; safe to rerun
 ```
 

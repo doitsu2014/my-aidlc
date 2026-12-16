@@ -2,6 +2,13 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.13.0
+
+- New binary `dtech-aidlc-app` with two commands: `dtech-aidlc-app mcp [--project <dir>]` (the stdio MCP server, same output as `dtech-aidlc-mcp`) and `dtech-aidlc-app serve [--port <n>]` (the read-only dashboard, same as `dtech-aidlc monitor`).
+- `dtech-aidlc-mcp` is deprecated. It stays through 2.13.x as a binary of `crates/cli`, and `dtech-aidlc install` still writes it into `.mcp.json`. The release that removes it must first switch `install` to `dtech-aidlc-app` with `["mcp","--project","."]`.
+- New install commands: `cargo install --path crates/cli --locked` (installs `dtech-aidlc` and `dtech-aidlc-mcp`) and `cargo install --path crates/app --locked` (installs `dtech-aidlc-app`). `cargo install --path .` no longer works.
+- The markdown prompts, commands and templates moved from `core/` to `assets/`, and the Rust code moved into the Cargo workspace `crates/{core,app,cli}`.
+
 ## 2.12.0
 
 - Build must be complete before Test in `/dtech-aidlc-loop`: `review <id> build approve` is refused unless the current `plan.md` revision has a `plan-accept`. A `plan.md` changed after acceptance loses it at `report` and must be plan-accepted again. The loop manager may revise and re-accept the plan as a Build repair.
