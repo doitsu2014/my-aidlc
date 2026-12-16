@@ -9,8 +9,25 @@ call="__DIR__/calls/$n"
 printf '%s\0' "$0" "$@" > "$call/argv"
 pwd -P > "$call/cwd"
 env > "$call/env"
+# Keep this call's --settings file (the runner rewrites it per spawn).
+prev=
+for a in "$@"; do
+  [ "$prev" = --settings ] && cp "$a" "$call/settings.json"
+  prev=$a
+done
 
 mode=$(cat "__DIR__/fake.mode" 2>/dev/null)
+# With __DIR__/fake.id: the stage from `dtech-aidlc next`, and a per-stage mode when one is set.
+if [ -f "__DIR__/fake.id" ]; then
+  id=$(cat "__DIR__/fake.id")
+  intent="$DTECH_AIDLC_ROOT/.dtech-aidlc/intents/$id"
+  stage=$(dtech-aidlc next "$id" --json | sed -n 's/^  "stage": "\([a-z]*\)",*$/\1/p' | head -n 1)
+  echo "$stage" > "$call/stage"
+  [ -d "$DTECH_AIDLC_ROOT/.dtech-aidlc/worktrees/$id" ] && : > "$call/had-worktrees"
+  [ -f "__DIR__/fake.mode.$stage" ] && mode=$(cat "__DIR__/fake.mode.$stage")
+fi
+rev() { dtech-aidlc next "$id" --json | sed -n 's/^  "review_revision": "\(.*\)",*$/\1/p' | head -n 1; }
+
 case "$mode" in
   exit1) exit 1 ;;
   sleep)
@@ -25,5 +42,22 @@ case "$mode" in
     echo "fake: last line"
     sleep 3600 &
     wait ;;
+  happy)
+    # Write the stage artifact, report, and decide Plan..Test as the delegated reviewer.
+    cp "__DIR__/artifacts/$stage.md" "$intent/$(cat "__DIR__/artifacts/$stage.name")"
+    dtech-aidlc report "$id" "$stage" || exit 3
+    if [ "$stage" = build ]; then
+      dtech-aidlc review "$id" build plan-accept "$(rev)" || exit 4
+      for wt in */; do echo "fake change" >> "$wt/FAKE.md"; done
+      dtech-aidlc report "$id" build || exit 5
+    fi
+    case "$stage" in
+      plan|design|build|test) dtech-aidlc review "$id" "$stage" approve "$(rev)" ;;
+      deploy) gh pr create --title x --body y ;;
+    esac
+    exit 0 ;;
+  repos-change)
+    echo "add c: needed for the change" > "$intent/repos-change.md"
+    exit 0 ;;
   *) exit 0 ;;
 esac

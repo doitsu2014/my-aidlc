@@ -333,3 +333,246 @@ fn spawn_records_argv_cwd_env() {
     tick_until_exit(&mut r2, &fx2, &id2);
     assert_eq!(calls(&fx), before + 1, "the configured claude_bin was not spawned");
 }
+
+// ---- Step 12: the autonomous flow with gates and worktrees ----
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-C"])
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A hub with two `file://` remotes `acme/a` and `acme/b`; `a` has an existing path clone, `b`
+/// is cloned into the hub at Build.
+fn flow_fixture(cfg: &[(&str, Value)]) -> Fx {
+    let fx = hub_fixture(cfg);
+    for name in ["a", "b"] {
+        let seed = fx.dir.join(format!("seed-{name}"));
+        std::fs::create_dir_all(&seed).unwrap();
+        git(&seed, &["init", "-q"]);
+        std::fs::write(seed.join("README.md"), format!("{name}\n")).unwrap();
+        git(&seed, &["add", "README.md"]);
+        git(&seed, &["commit", "-q", "-m", "seed"]);
+        let remotes = fx.dir.join("remotes/acme");
+        std::fs::create_dir_all(&remotes).unwrap();
+        git(&fx.dir, &["clone", "-q", "--bare", &seed.display().to_string(), &remotes.join(format!("{name}.git")).display().to_string()]);
+    }
+    let clone_a = fx.dir.join("clones/a");
+    std::fs::create_dir_all(clone_a.parent().unwrap()).unwrap();
+    git(&fx.dir, &["clone", "-q", &format!("file://{}/remotes/acme/a.git", fx.dir.display()), &clone_a.display().to_string()]);
+    let repos = json!({"repos": [
+        {"name": "a", "github": "acme/a", "description": "Repo A", "path": clone_a.display().to_string()},
+        {"name": "b", "github": "acme/b", "description": "Repo B"},
+    ]});
+    std::fs::write(dtech_aidlc_core::repos::path(&fx.hub), repos.to_string()).unwrap();
+    fx
+}
+
+/// The happy fake for `id`: one artifact per stage (Affected repos `a`, `b` at Design) and the
+/// fake gh first on PATH.
+fn flow_tools(fx: &Fx, id: &str) -> Tools {
+    let mut t = fake(fx, "happy");
+    std::fs::write(fx.dir.join("fake.id"), id).unwrap();
+    let gh = fx.dir.join("fakebin/gh");
+    std::fs::write(&gh, include_str!("fixtures/fake-gh.sh").replace("__DIR__", &fx.dir.display().to_string())).unwrap();
+    Command::new("chmod").arg("755").arg(&gh).status().unwrap();
+    t.gh = gh;
+    let arts = fx.dir.join("artifacts");
+    std::fs::create_dir_all(&arts).unwrap();
+    for s in dtech_aidlc_core::stages::STAGES {
+        let mut text = format!("# {}\n", s.id);
+        for h in s.headings() {
+            text += &format!("\n## {h}\nContent for {h}.\n");
+        }
+        if s.id == "design" {
+            text += "\n## Affected repos\n| Repo | Why | Deploy order |\n|---|---|---|\n| a | api change | 1 |\n| b | client change | 2 |\n";
+        }
+        std::fs::write(arts.join(format!("{}.md", s.id)), text).unwrap();
+        std::fs::write(arts.join(format!("{}.name", s.id)), s.artifact).unwrap();
+    }
+    checked(fx, t)
+}
+
+fn flow_env(fx: &Fx) -> Vec<(String, String)> {
+    let mut env = base_env(fx);
+    env.push(("GH_CONFIG_DIR".into(), fx.dir.join("ghconfig").display().to_string()));
+    env.push(("DTECH_AIDLC_GITHUB_URL".into(), format!("file://{}/remotes/", fx.dir.display())));
+    env
+}
+
+/// Ticks until `id` is neither running nor queued, for at most 120 s.
+fn drive(r: &mut Runner, fx: &Fx, id: &str) -> Run {
+    let t = Instant::now();
+    loop {
+        r.tick(util::now_ms());
+        let x = run(fx, id);
+        if !matches!(x.state.as_str(), "running" | "queued") {
+            return x;
+        }
+        assert!(t.elapsed() < Duration::from_secs(120), "{id} stuck: {x:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn call_stages(fx: &Fx) -> Vec<String> {
+    (1..=calls(fx)).map(|n| std::fs::read_to_string(fx.dir.join(format!("calls/{n}/stage"))).unwrap().trim().to_owned()).collect()
+}
+
+fn revision(fx: &Fx, id: &str) -> String {
+    intent::next(&fx.hub, "cli", Some(id)).unwrap()["revision"].as_str().unwrap().to_owned()
+}
+
+fn holds(dir: &Path, needle: &[u8]) -> Option<PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = holds(&p, needle) {
+                return Some(f);
+            }
+        } else if std::fs::read(&p).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle)) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// AC8, AC10, AC11, AC12, AC20: Plan..Test run unattended, Deploy and Maintain wait for a person.
+#[test]
+fn delegated_flow_to_done() {
+    let fx = flow_fixture(&[]);
+    let id = add(&fx, "Flow", 1);
+    let tools = flow_tools(&fx, &id);
+    let mut r = runner_for(&fx, tools.clone(), flow_env(&fx));
+    let x = drive(&mut r, &fx, &id);
+    let tail = runner::log_tail(&intent::intent_dir(&fx.hub, &id), &x).unwrap_or_default();
+    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "deploy"), "{x:?}\n{tail}");
+    let st = common::state(&fx.hub, &id);
+    for s in ["plan", "design", "build", "test"] {
+        let ok = st["history"].as_array().unwrap().iter().any(|h| h["action"] == "approve" && h["stage"] == s && h["via"] == "agent-review");
+        assert!(ok, "{s} not approved by agent review");
+    }
+    let n = calls(&fx);
+    for _ in 0..3 {
+        r.tick(util::now_ms());
+    }
+    assert_eq!((calls(&fx), run(&fx, &id).state.as_str()), (n, "awaiting_approval"));
+    intent::gate(&fx.hub, "board", &id, "deploy", "approve", Some(&revision(&fx, &id)), None).unwrap();
+    r.tick(util::now_ms());
+    let m = run(&fx, &id);
+    assert_eq!((m.state.as_str(), m.stage.as_str(), m.spawns, m.retries), ("running", "maintain", 1, 0));
+    let x = drive(&mut r, &fx, &id);
+    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "maintain"));
+    intent::gate(&fx.hub, "board", &id, "maintain", "approve", Some(&revision(&fx, &id)), None).unwrap();
+    r.tick(util::now_ms());
+    assert_eq!(run(&fx, &id).state, "done");
+
+    assert_eq!(call_stages(&fx), ["plan", "design", "build", "test", "deploy", "maintain"]);
+    let idir = intent::intent_dir(&fx.hub, &id);
+    let wts = fx.hub.join(".dtech-aidlc/worktrees").join(&id);
+    let clone_a = fx.dir.join("clones/a");
+    let home = fx.home.display().to_string();
+    for (i, stage) in call_stages(&fx).iter().enumerate() {
+        let n = i + 1;
+        let (argv, cwd, env) = call(&fx, n);
+        let early = matches!(stage.as_str(), "plan" | "design");
+        let had = fx.dir.join(format!("calls/{n}/had-worktrees")).exists();
+        if early {
+            assert_eq!((cwd.as_str(), had), (idir.display().to_string().as_str(), false), "{stage}");
+        } else {
+            assert_eq!(cwd, wts.display().to_string(), "{stage}");
+        }
+        let loop_text = dtech_aidlc_app::spawn::prompt("plan", &id);
+        if matches!(stage.as_str(), "deploy" | "maintain") {
+            assert_eq!(argv[2], dtech_aidlc_app::spawn::prompt(stage, &id));
+            assert_ne!(argv[2], loop_text);
+        } else {
+            assert_eq!(argv[2], loop_text, "{stage}");
+        }
+        let settings: Value = serde_json::from_str(&std::fs::read_to_string(fx.dir.join(format!("calls/{n}/settings.json"))).unwrap()).unwrap();
+        let deny: Vec<&str> = settings["permissions"]["deny"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        for c in ["approve", "reject", "back", "skip", "close", "decide"] {
+            assert!(deny.contains(&format!("Bash(dtech-aidlc {c}:*)").as_str()), "{stage}: {c}");
+        }
+        for rule in ["Bash(dtech-aidlc-app token:*)", "Bash(gh pr merge:*)", "Read(~/.dtech-aidlc/token)", &format!("Read(/{home}/token)")] {
+            assert!(deny.contains(&rule), "{stage}: {rule}");
+        }
+        let state_rule = format!("Edit(/{}/.dtech-aidlc/intents/*/state.json)", fx.hub.display());
+        assert!(deny.contains(&state_rule.as_str()), "{stage}");
+        let clone_rule = format!("Edit(/{}/**)", clone_a.display());
+        assert_eq!(deny.contains(&clone_rule.as_str()), early, "{stage}: base clone rule");
+        if stage == "deploy" {
+            let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
+            assert!(path.starts_with(&fx.dir.join("fakebin").display().to_string()), "{path}");
+            for k in ["HOME", "GH_CONFIG_DIR"] {
+                assert!(env.iter().any(|(e, _)| e == k), "{k} missing at deploy");
+            }
+        }
+    }
+    for name in ["a", "b"] {
+        assert_eq!(git(&wts.join(name), &["rev-parse", "--abbrev-ref", "HEAD"]), format!("aidlc/{id}"));
+    }
+    let gh = std::fs::read_to_string(fx.dir.join("gh.log")).unwrap();
+    assert!(gh.lines().any(|l| l.starts_with("pr create")), "{gh}");
+    let token = home::token(&fx.home).unwrap();
+    for d in [&idir, &wts] {
+        assert_eq!(holds(d, token.as_bytes()), None, "token found");
+    }
+}
+
+/// AC8: a human Design gate stops the run; a board reject runs Design again.
+#[test]
+fn human_design_waits() {
+    let gates = json!({"plan": "delegated", "design": "human", "build": "delegated", "test": "delegated", "deploy": "human", "maintain": "human"});
+    let fx = flow_fixture(&[("gates", gates)]);
+    let id = add(&fx, "Human", 1);
+    let mut r = runner_for(&fx, flow_tools(&fx, &id), flow_env(&fx));
+    let x = drive(&mut r, &fx, &id);
+    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "design"), "{x:?}");
+    assert_eq!(common::state(&fx.hub, &id)["stages"]["design"]["status"], "ready");
+    intent::gate(&fx.hub, "board", &id, "design", "reject", Some(&revision(&fx, &id)), Some("x")).unwrap();
+    r.tick(util::now_ms());
+    let again = run(&fx, &id);
+    assert_eq!((again.state.as_str(), again.stage.as_str(), again.spawns), ("running", "design", 2));
+    let x = drive(&mut r, &fx, &id);
+    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "design"));
+    assert_eq!(call_stages(&fx), ["plan", "design", "design"]);
+}
+
+/// AC17 runner half: Build asking for another repo set is blocked with the `back` hint.
+#[test]
+fn repos_change_blocks() {
+    let fx = flow_fixture(&[]);
+    let id = add(&fx, "Change", 1);
+    let mut r = runner_for(&fx, flow_tools(&fx, &id), flow_env(&fx));
+    std::fs::write(fx.dir.join("fake.mode.build"), "repos-change").unwrap();
+    let x = drive(&mut r, &fx, &id);
+    assert_eq!((x.state.as_str(), x.stage.as_str()), ("blocked", "build"), "{x:?}");
+    assert!(x.reason.as_deref().unwrap().contains(&format!("dtech-aidlc back {id} design")), "{x:?}");
+    assert_eq!(call_stages(&fx), ["plan", "design", "build"]);
+}
+
+/// Note 3: Build with no frozen repos (Design skipped) is blocked without a session.
+#[test]
+fn design_skipped_blocks_build() {
+    let fx = hub_fixture(&[]);
+    let task_id = add(&fx, "Skipped", 1);
+    let plain = intent::start(&fx.hub, "cli", "Plain", None).unwrap()["id"].as_str().unwrap().to_owned();
+    for id in [&task_id, &plain] {
+        common::pass_stage(&fx.hub, id, "plan");
+        intent::skip(&fx.hub, id, "design", "x").unwrap();
+    }
+    runner::run(&fx.hub, &plain, 2).unwrap();
+    let mut r = runner_for(&fx, fake(&fx, ""), base_env(&fx));
+    r.tick(util::now_ms());
+    for id in [&task_id, &plain] {
+        let x = run(&fx, id);
+        assert_eq!(x.state, "blocked", "{id}");
+        assert!(x.reason.as_deref().unwrap().starts_with("no affected repos frozen"), "{x:?}");
+    }
+    assert_eq!(calls(&fx), 0);
+}
