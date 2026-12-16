@@ -138,12 +138,13 @@ svg .zone-agent{fill:#1a1820;stroke:none}
     <ol>
       <li><a href="#overview">Overview</a></li>
       <li><a href="#crates">1 · Crate layout</a></li>
-      <li><a href="#mode1">2 · Mode 1 — Installed in a repo</a></li>
-      <li><a href="#mode2">3 · Mode 2 — Standalone hub</a></li>
-      <li><a href="#flow">4 · Mode 2 — end-to-end flow</a></li>
-      <li><a href="#expand">5 · Expand — layered extensions</a></li>
-      <li><a href="#runner">6 · Runner + gate flow</a></li>
-      <li><a href="#security">7 · Approval security boundary</a></li>
+      <li><a href="#appserve">2 · App serve — routes &amp; screens</a></li>
+      <li><a href="#mode1">3 · Mode 1 — Installed in a repo</a></li>
+      <li><a href="#mode2">4 · Mode 2 — Standalone hub</a></li>
+      <li><a href="#flow">5 · Mode 2 — end-to-end flow</a></li>
+      <li><a href="#expand">6 · Expand — layered extensions</a></li>
+      <li><a href="#runner">7 · Runner + gate flow</a></li>
+      <li><a href="#security">8 · Approval security boundary</a></li>
     </ol>
   </nav>
 
@@ -237,8 +238,131 @@ svg .zone-agent{fill:#1a1820;stroke:none}
     </section>
 
     <!-- 2 -->
+    <section class="diagram" id="appserve" aria-labelledby="h-appserve">
+      <h2 id="h-appserve"><span class="num">02</span>App serve — routes &amp; screens</h2>
+      <p>One <code>dtech-aidlc-app serve</code> process hosts every screen. The telemetry monitor is folded in as <code>/monitor</code>, next to the board and the extensions editor. All screens share one nav, one token and one set of APIs.</p>
+      <figure>
+        <div class="svg-wrap">
+        <svg viewBox="0 0 1100 630" role="img" aria-labelledby="d2t d2d">
+          <title id="d2t">app serve routes, screens, APIs and data sources</title>
+          <desc id="d2d">The serve process exposes a shared nav to five screens: board, task, intent with Stages and Telemetry tabs, extensions and monitor. Below are the APIs and, at the bottom, the hub folder, the machine registry and each root's telemetry.db.</desc>
+          <rect class="box-accent" x="20" y="14" width="1060" height="60" rx="6"/>
+          <text class="t-title mono" x="40" y="40">dtech-aidlc-app serve</text>
+          <text class="t-small" x="40" y="62">127.0.0.1 · bearer token · Host/Origin check</text>
+          <text class="t-small" x="1060" y="48" text-anchor="end">one process · localhost HTTP</text>
+          <path class="arr-muted" d="M550 74 V96" marker-end="url(#ahm)"/>
+          <rect class="box" x="380" y="100" width="340" height="34" rx="6"/>
+          <text class="t-body" x="550" y="122" text-anchor="middle" style="fill:#e6edf3">shared nav: Board · Monitor · Extensions</text>
+          <path class="arr-muted" d="M550 134 C550 156 118 154 118 176" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M550 134 C550 156 334 154 334 176" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M550 134 V176" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M550 134 C550 156 766 154 766 176" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M550 134 C550 156 982 154 982 176" marker-end="url(#ahm)"/>
+
+          <text class="t-label" x="20" y="172">SCREENS</text>
+          <rect class="box" x="20" y="180" width="196" height="100" rx="6"/>
+          <text class="t-title mono" x="34" y="206">/board</text>
+          <text class="t-small" x="34" y="230">task kanban</text>
+          <text class="t-small" x="34" y="250">New · Active · Done</text>
+          <rect class="box" x="236" y="180" width="196" height="100" rx="6"/>
+          <text class="t-title mono" x="250" y="206">/board/task/&lt;id&gt;</text>
+          <text class="t-small" x="250" y="230">intents table</text>
+          <text class="t-small" x="250" y="250">+ usage summary</text>
+          <rect class="box" x="452" y="180" width="196" height="100" rx="6"/>
+          <text class="t-title mono" x="466" y="206">/board/intent/&lt;id&gt;</text>
+          <text class="t-small" x="466" y="230">tabs: Stages | Telemetry</text>
+          <text class="t-small" x="466" y="250">approve → gate API</text>
+          <rect class="box" x="668" y="180" width="196" height="100" rx="6"/>
+          <text class="t-title mono" x="682" y="206">/board/extensions</text>
+          <text class="t-small" x="682" y="230">hub · repo layers</text>
+          <text class="t-small" x="682" y="250">validate · save</text>
+          <rect class="box-accent" x="884" y="180" width="196" height="100" rx="6"/>
+          <text class="t-title mono" x="898" y="206">/monitor</text>
+          <text class="t-small" x="898" y="230">tiles · activity · tables</text>
+          <text class="t-small" x="898" y="250">events · timeline</text>
+
+          <!-- cross-links -->
+          <path class="arr" style="stroke-dasharray:6 5" d="M920 280 C920 336 610 336 610 284" marker-end="url(#ah)"/>
+          <circle cx="833" cy="318" r="11" fill="#143433" stroke="#4fd1c5"/><text class="t-small mono t-accent" x="833" y="322" text-anchor="middle">1</text>
+          <path class="arr" style="stroke-dasharray:6 5" d="M520 280 V386" marker-end="url(#ah)"/>
+          <circle cx="520" cy="322" r="11" fill="#143433" stroke="#4fd1c5"/><text class="t-small mono t-accent" x="520" y="326" text-anchor="middle">2</text>
+          <path class="arr" d="M334 280 V386" marker-end="url(#ah)"/>
+          <circle cx="334" cy="322" r="11" fill="#143433" stroke="#4fd1c5"/><text class="t-small mono t-accent" x="334" y="326" text-anchor="middle">3</text>
+          <path class="arr-muted" d="M118 280 V386" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M766 280 V386" marker-end="url(#ahm)"/>
+
+          <text class="t-label" x="1080" y="380" text-anchor="end">APIS · BEARER TOKEN ON EVERY CALL</text>
+          <rect class="box-plain" x="20" y="390" width="196" height="64" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="32" y="414">/api/tasks</text>
+          <text class="t-small" x="32" y="438">hub only</text>
+          <rect class="box-plain" x="236" y="390" width="196" height="64" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="248" y="414">/api/usage</text>
+          <text class="t-small mono" x="248" y="438">?root=&lt;name&gt;</text>
+          <rect class="box-plain" x="452" y="390" width="196" height="64" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="464" y="414">/api/events</text>
+          <text class="t-small mono" x="464" y="438">?root=&lt;name&gt;</text>
+          <rect class="box-plain" x="668" y="390" width="196" height="64" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="680" y="414">/api/extensions/*</text>
+          <text class="t-small" x="680" y="438">GET · PUT hub layer</text>
+          <rect class="box-plain" x="884" y="390" width="196" height="64" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="896" y="414">/api/intents/&lt;id&gt;/gate</text>
+          <text class="t-small" x="896" y="438">POST · hub only</text>
+
+          <!-- data -->
+          <path class="arr-muted" d="M118 454 V496" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M334 454 V496" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M520 454 V496" marker-end="url(#ahm)"/>
+          <text class="t-label" x="1080" y="490" text-anchor="end">DATA SOURCES</text>
+          <rect class="box" x="20" y="500" width="196" height="96" rx="6"/>
+          <text class="t-small mono" x="32" y="524" style="fill:#e6edf3">&lt;hub&gt;/.dtech-aidlc/</text>
+          <text class="t-small mono" x="32" y="546">tasks/ · intents/</text>
+          <text class="t-small mono" x="32" y="566">agents|templates/</text>
+          <text class="t-small" x="32" y="586">Mode 2 only</text>
+          <rect class="box" x="236" y="500" width="196" height="96" rx="6"/>
+          <text class="t-small mono" x="248" y="524" style="fill:#e6edf3">~/.dtech-aidlc/</text>
+          <text class="t-small mono" x="248" y="546" style="fill:#e6edf3">registry.json</text>
+          <text class="t-small" x="248" y="570">lists all roots</text>
+          <path class="arr" d="M432 548 H448" marker-end="url(#ah)"/>
+          <rect class="box-plain" x="452" y="500" width="148" height="96" rx="6"/>
+          <text class="t-small mono" x="464" y="530" style="fill:#e6edf3">payments-api/</text>
+          <text class="t-small mono" x="464" y="552">telemetry.db</text>
+          <rect class="box-plain" x="610" y="500" width="148" height="96" rx="6"/>
+          <text class="t-small mono" x="622" y="530" style="fill:#e6edf3">ledger-core/</text>
+          <text class="t-small mono" x="622" y="552">telemetry.db</text>
+          <rect class="box-plain" x="768" y="500" width="148" height="96" rx="6"/>
+          <text class="t-small mono" x="780" y="530" style="fill:#e6edf3">web-portal/</text>
+          <text class="t-small mono" x="780" y="552">telemetry.db</text>
+          <rect class="box-plain" x="926" y="500" width="148" height="96" rx="6"/>
+          <text class="t-small mono" x="938" y="530" style="fill:#e6edf3">infra-tools/</text>
+          <text class="t-small mono" x="938" y="552">telemetry.db</text>
+          <text class="t-small" x="452" y="618">read per root · no central DB</text>
+        </svg>
+        </div>
+        <figcaption>Figure 2 — Every screen sits behind the same nav and token. Telemetry is read straight from each root's <code>telemetry.db</code>; hub state comes from the hub folder.</figcaption>
+      </figure>
+      <div class="notes">
+        <div class="note"><h3>1 · Monitor → intent</h3><p>Clicking a row in the Monitor's Intents table opens <code>/board/intent/&lt;id&gt;</code> (Mode 2).</p></div>
+        <div class="note"><h3>2 · Telemetry tab</h3><p>The Telemetry tab on <code>/board/intent/&lt;id&gt;</code> reads <code>/api/events?root=&lt;repo&gt;</code> for that intent.</p></div>
+        <div class="note"><h3>3 · Task usage</h3><p><code>/board/task/&lt;id&gt;</code> shows tokens, agent time and reruns aggregated over its intents via <code>/api/usage</code>.</p></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <caption>Table 1 — Mode 1 vs Mode 2</caption>
+          <thead><tr><th scope="col">Route</th><th scope="col">Mode 1 · installed in a repo</th><th scope="col">Mode 2 · standalone hub</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">/monitor</td><td>yes · default screen</td><td>yes</td></tr>
+            <tr><td class="mono">/board*</td><td>no</td><td>yes · default screen</td></tr>
+            <tr><td class="mono">/board/extensions</td><td>read-only</td><td>read + edit hub layer</td></tr>
+            <tr><td class="mono">/api/events, /api/usage</td><td>yes</td><td>yes</td></tr>
+            <tr><td class="mono">/api/tasks, gate, extensions writes</td><td>no</td><td>yes</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 3 -->
     <section class="diagram" id="mode1" aria-labelledby="h-mode1">
-      <h2 id="h-mode1"><span class="num">02</span>Mode 1 — “Installed in a repo”</h2>
+      <h2 id="h-mode1"><span class="num">03</span>Mode 1 — “Installed in a repo”</h2>
       <p>Each repository carries its own <code>.dtech-aidlc/</code> folder. Claude Code in that repo talks to its own <code>app mcp</code> over stdio. A single <code>app serve</code> per machine discovers every root through the registry and reads each repo’s <code>telemetry.db</code> directly.</p>
       <figure>
         <div class="svg-wrap">
@@ -310,9 +434,9 @@ svg .zone-agent{fill:#1a1820;stroke:none}
 
           <!-- serve + registry -->
           <rect class="box-accent" x="30" y="420" width="760" height="96" rx="6"/>
-          <text class="t-title mono" x="48" y="448">app serve</text>
-          <text class="t-body" x="140" y="448">one per machine · localhost HTTP</text>
-          <text class="t-body" x="48" y="474">Shared monitor across all registered repos</text>
+          <text class="t-title mono" x="48" y="448">app serve → /monitor</text>
+          <text class="t-body mono" x="246" y="448">(repo filter: All repos | &lt;root&gt;)</text>
+          <text class="t-body" x="48" y="474">Shared monitor across all registered repos · one per machine</text>
           <text class="t-small" x="48" y="496">reads telemetry.db files in place — read-only aggregation, no copy</text>
 
           <path class="arr" d="M150 330 V416" marker-end="url(#ah)"/>
@@ -330,13 +454,13 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <text class="t-small" x="810" y="458" text-anchor="middle">roots</text>
         </svg>
         </div>
-        <figcaption>Figure 2 — Many repos, one monitor. Installing into a repo registers its root in <code>registry.json</code>.</figcaption>
+        <figcaption>Figure 3 — Many repos, one monitor. Installing into a repo registers its root in <code>registry.json</code>.</figcaption>
       </figure>
     </section>
 
-    <!-- 3 -->
+    <!-- 4 -->
     <section class="diagram" id="mode2" aria-labelledby="h-mode2">
-      <h2 id="h-mode2"><span class="num">03</span>Mode 2 — “Standalone hub” (octopus)</h2>
+      <h2 id="h-mode2"><span class="num">04</span>Mode 2 — “Standalone hub” (octopus)</h2>
       <p>A hub folder owns user-created <strong>tasks</strong>. A task fans out into intents, and each intent targets one repo. The hub’s runner spawns <code>claude -p</code> inside a git worktree for every stage. The board is served by <code>app serve</code>.</p>
       <figure>
         <div class="svg-wrap">
@@ -419,13 +543,13 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <text class="t-small" x="738" y="452">clone</text>
         </svg>
         </div>
-        <figcaption>Figure 3 — The hub is the only place that knows about tasks. Target repos only ever see a worktree and a <code>claude -p</code> process.</figcaption>
+        <figcaption>Figure 4 — The hub is the only place that knows about tasks. Target repos only ever see a worktree and a <code>claude -p</code> process.</figcaption>
       </figure>
     </section>
 
-    <!-- 4 -->
+    <!-- 5 -->
     <section class="diagram" id="flow" aria-labelledby="h-flow">
-      <h2 id="h-flow"><span class="num">04</span>Mode 2 — end-to-end flow</h2>
+      <h2 id="h-flow"><span class="num">05</span>Mode 2 — end-to-end flow</h2>
       <p>One task, from creation to Done, as it moves through the hub. The sequence shows who talks to whom; the state machines show the three independent pieces of state that the board displays.</p>
       <h3 style="font-size:var(--fs-h3);margin:var(--s4) 0 var(--s2)">A · Sequence</h3>
       <figure>
@@ -563,7 +687,7 @@ svg .zone-agent{fill:#1a1820;stroke:none}
 <text class="t-body" x="284" y="1698">maintain.md drafts next intent → suggestion</text>
         </svg>
         </div>
-        <figcaption>Figure 4 — The agent lane (shaded) never sees the board token. Every gate decision, from board, CLI or loop manager, lands in the same core function and the intent's audit.</figcaption>
+        <figcaption>Figure 5 — The agent lane (shaded) never sees the board token. Every gate decision, from board, CLI or loop manager, lands in the same core function and the intent's audit.</figcaption>
       </figure>
       <h3 style="font-size:var(--fs-h3);margin:var(--s5) 0 var(--s2)">B · State machines</h3>
       <figure>
@@ -637,16 +761,16 @@ svg .zone-agent{fill:#1a1820;stroke:none}
 <text class="t-small" x="918" y="350" text-anchor="start">Maintain approved</text>
         </svg>
         </div>
-        <figcaption>Figure 5 — Three state machines shown side by side.</figcaption>
+        <figcaption>Figure 6 — Three state machines shown side by side.</figcaption>
       </figure>
       <div class="notes">
         <div class="note" style="grid-column:1/-1"><h3>Legend · two independent axes</h3><p><strong>Stage</strong> (Plan → Maintain) says <em>what</em> the intent is working on; <strong>runner state</strong> (queued / running / awaiting_approval / blocked / done) says <em>how</em> that work is going. They are stored separately: <code>INT-0142</code> can be (Deploy, awaiting_approval) while <code>INT-0144</code> is (Test, blocked). The runner state cycles once per stage. The task status only moves when a user confirms.</p></div>
       </div>
     </section>
 
-    <!-- 5 -->
+    <!-- 6 -->
     <section class="diagram" id="expand" aria-labelledby="h-expand">
-      <h2 id="h-expand"><span class="num">05</span>Expand — layered extensions</h2>
+      <h2 id="h-expand"><span class="num">06</span>Expand — layered extensions</h2>
       <p>An extension is a markdown file layered on top of a standard prompt. There are two kinds: an <strong>agent instruction</strong> <code>.dtech-aidlc/agents/&lt;agent&gt;.md</code> and a <strong>template section</strong> <code>.dtech-aidlc/templates/&lt;stage&gt;.md</code>. Extensions only add; they never replace or outrank the standard workflow.</p>
       <h3 style="font-size:var(--fs-h3);margin:var(--s4) 0 var(--s2)">A · Layering pipeline</h3>
       <figure>
@@ -725,7 +849,7 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <text class="t-small mono" x="836" y="350">same resolve()</text>
         </svg>
         </div>
-        <figcaption>Figure 6 — Layers stack left to right. <code>resolve()</code> either produces one brief with recorded revisions, or refuses and blocks the stage.</figcaption>
+        <figcaption>Figure 7 — Layers stack left to right. <code>resolve()</code> either produces one brief with recorded revisions, or refuses and blocks the stage.</figcaption>
       </figure>
       <div class="notes">
         <div class="note"><h3>Agent instruction · <code>agents/&lt;agent&gt;.md</code></h3><p class="mono" style="font-size:12px">dtech-aidlc-planner · -designer · -builder · -tester · -releaser · -operator · -loop-manager</p></div>
@@ -810,13 +934,13 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <text class="t-small" x="638" y="472">whose worktree is created from a later base</text>
         </svg>
         </div>
-        <figcaption>Figure 7 — The agent can edit extension files in its own working copy, but those edits never reach a later stage brief.</figcaption>
+        <figcaption>Figure 8 — The agent can edit extension files in its own working copy, but those edits never reach a later stage brief.</figcaption>
       </figure>
     </section>
 
-    <!-- 6 -->
+    <!-- 7 -->
     <section class="diagram" id="runner" aria-labelledby="h-runner">
-      <h2 id="h-runner"><span class="num">06</span>Runner + gate flow</h2>
+      <h2 id="h-runner"><span class="num">07</span>Runner + gate flow</h2>
       <p>The runner state is tracked separately from the stage. An intent can be in stage <em>Deploy</em> while its runner is <code>awaiting_approval</code>, or in stage <em>Build</em> while it is <code>blocked</code>.</p>
       <figure>
         <div class="svg-wrap">
@@ -862,7 +986,7 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <text class="t-small t-danger" x="560" y="320">reject → rework in same stage (counts as a repair)</text>
         </svg>
         </div>
-        <figcaption>Figure 8 — <code>queued → running → awaiting_approval | blocked → running → … → done</code></figcaption>
+        <figcaption>Figure 9 — <code>queued → running → awaiting_approval | blocked → running → … → done</code></figcaption>
       </figure>
 
       <div class="table-wrap">
@@ -886,9 +1010,9 @@ svg .zone-agent{fill:#1a1820;stroke:none}
       </div>
     </section>
 
-    <!-- 7 -->
+    <!-- 8 -->
     <section class="diagram" id="security" aria-labelledby="h-sec">
-      <h2 id="h-sec"><span class="num">07</span>Approval security boundary</h2>
+      <h2 id="h-sec"><span class="num">08</span>Approval security boundary</h2>
       <p>An agent must never be able to approve its own work. The board token is the only credential that can pass a human gate, and it never enters the agent sandbox.</p>
       <figure>
         <div class="svg-wrap">
@@ -959,7 +1083,7 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <path class="arr-muted" d="M840 256 V296" marker-end="url(#ahm)"/>
         </svg>
         </div>
-        <figcaption>Figure 9 — Board and CLI are two front doors to the same core function. The sandbox can produce artifacts but can never decide on them.</figcaption>
+        <figcaption>Figure 10 — Board and CLI are two front doors to the same core function. The sandbox can produce artifacts but can never decide on them.</figcaption>
       </figure>
       <div class="notes">
         <div class="note" style="grid-column:1/-1">

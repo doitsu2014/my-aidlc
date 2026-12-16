@@ -5,7 +5,7 @@ Trạng thái: **ready**. Đã chốt toàn bộ quyết định, sẵn sàng l�
 ## Thiết kế
 
 - [architecture.html](architecture.html): 5 sơ đồ gồm crate layout, Mode 1, Mode 2 (hub), runner + gate flow và ranh giới bảo mật khi approve.
-- [mockup.html](mockup.html): mockup bấm được của board với các màn hình `/board`, `/board/task/<id>`, `/board/intent/<id>` và `/board/extensions`.
+- [mockup.html](mockup.html): mockup bấm được của board với các màn hình `/board`, `/board/task/<id>`, `/board/intent/<id>`, `/board/extensions` và `/monitor`.
 
 Cả hai được tạo bằng OpenDesign, là file tĩnh tự chứa và mở trực tiếp bằng trình duyệt.
 
@@ -87,6 +87,7 @@ tests/              ← giữ nguyên, trỏ sang crate mới
 - `dtech-aidlc-app serve` đọc registry, mở `telemetry.db` của từng root (dùng `store::open_existing`) và gộp lại khi hiển thị.
 - **Không gom về một DB chung**, nên không cần migrate dữ liệu. Root đã bị xoá thì hiển thị là "missing", không báo lỗi.
 - Giữ nguyên bảo mật của monitor: bearer token, chỉ bind 127.0.0.1, kiểm tra Host/Origin.
+- Chuyển UI monitor hiện tại thành màn `/monitor` của app, thêm bộ lọc Repo (xem "Monitor trong app").
 
 ### P2: Mode 2, hub độc lập
 
@@ -103,6 +104,7 @@ tests/              ← giữ nguyên, trỏ sang crate mới
   - `/board/task/<id>`: danh sách intent của task.
   - `/board/intent/<id>`: kanban 6 stage, kèm trạng thái gate và link artifact.
   - `/board/extensions`: xem, sửa và validate extension 2 tầng (xem "Expand (extension) trong hub").
+  - Liên kết với `/monitor`: tab Telemetry trên board intent, usage gộp trên màn task (xem "Monitor trong app").
 
 ## Quyết định (chốt 2026-12-16)
 
@@ -141,6 +143,46 @@ Phần này đổi hai nguyên tắc cũ: "chỉ CLI mới quyết định đư�
 `queued` → `running` → (`awaiting_approval` | `blocked`) → `running` → ... → `done`
 
 Trạng thái này tách riêng khỏi stage: stage cho biết intent đang ở bước nào trong 6 bước, runner state cho biết process có đang chạy hay không.
+
+## Monitor trong app
+
+Monitor hiện tại (`rust-cli/monitor/assets/`) được chuyển nguyên vào `app serve` và trở thành một màn hình của app, cạnh Board và Extensions.
+
+### Nav và route của `app serve`
+
+| Route | Mode 1 | Mode 2 (hub) |
+|---|---|---|
+| `/monitor` | có (màn mặc định) | có |
+| `/board`, `/board/task/<id>`, `/board/intent/<id>` | không | có (màn mặc định) |
+| `/board/extensions` | chỉ đọc | đọc + sửa tầng hub |
+| `/api/events`, `/api/usage` | có | có |
+| `/api/tasks`, `/api/intents/<id>/gate`, `/api/extensions/*` | không | có |
+
+- Nav chung: **Board · Monitor · Extensions**. Mode 1 ẩn Board.
+- Mọi route dùng chung bảo mật hiện có: chỉ bind 127.0.0.1, bearer token, kiểm tra Host/Origin.
+
+### `/monitor`
+
+- Giữ đủ các phần đang có:
+  - các ô số liệu: tokens, thời gian, lỗi, số session;
+  - biểu đồ theo metric, khoảng thời gian và nhóm;
+  - các bảng agents, intents, sessions, events có filter;
+  - timeline/trace, auto refresh, theme, timezone.
+- Thêm bộ lọc **Repo** lấy từ `~/.dtech-aidlc/registry.json`: "All repos" hoặc từng root. Repo đã bị xoá hiện là "missing", không báo lỗi.
+- Thêm cột **Repo** trong bảng intents và events khi đang xem "All repos".
+- `/api/events` và `/api/usage` nhận thêm tham số `root=<name>`, được validate giống các tham số hiện có (từ chối tham số lạ, chặn path traversal).
+
+### Liên kết Board ↔ Monitor
+
+- Board intent (`/board/intent/<id>`) có tab **Telemetry**: tokens, thời gian và events của intent đó, chia theo stage.
+- Bảng intents trong Monitor: bấm một dòng sẽ mở board của intent (chỉ Mode 2; Mode 1 mở chi tiết intent ngay trong monitor).
+- Màn task (`/board/task/<id>`) hiện **usage gộp** của mọi intent trong task: tokens, thời gian, số lần chạy lại.
+- Runner state (`running`, `blocked`, ...) hiện trên cả Board và bảng intents của Monitor.
+
+### Core / app
+
+- Các hàm `telemetry::query` / `telemetry::usage` nhận danh sách root thay vì một root. Mode 1 truyền một root, hub truyền các root trong registry.
+- Usage theo task gộp từ usage của các intent; không lưu thêm dữ liệu mới.
 
 ## Expand (extension) trong hub
 

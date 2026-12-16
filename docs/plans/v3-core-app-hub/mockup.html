@@ -197,6 +197,79 @@ dialog[open]{animation:pop 200ms var(--ease-out)}
 .dlg-foot{padding:var(--s4) var(--s5);border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:var(--s2)}
 .toast{position:fixed;right:var(--s5);bottom:var(--s5);background:var(--surface-3);border:1px solid var(--border-strong);border-radius:var(--r);padding:10px var(--s4);font-size:14px;z-index:20}
 
+/* chart series — one per agent/stage; light theme overrides below */
+:root{--c1:#4fd1c5;--c2:#e3b341;--c3:#6cb6ff;--c4:#f47067;--c5:#b083f0;--c6:#6cc07a}
+/* light theme (monitor "Dark" toggle off) */
+:root.light{
+  --bg:#f6f8fa; --surface:#ffffff; --surface-2:#f0f3f6; --surface-3:#e6ebf0; --border:#d0d7de; --border-strong:#b6c0ca;
+  --text:#1f2328; --muted:#57606a; --faint:#6e7781;
+  --accent:#0f7b72; --accent-ink:#ffffff; --accent-dim:#ddf4f1;
+  --warn:#9a6700; --warn-dim:#fff4d4; --danger:#cf222e; --danger-dim:#ffebe9; --ok:#1a7f37; --ok-dim:#dafbe1;
+  --c1:#0f7b72;--c2:#b07d00;--c3:#0969da;--c4:#cf222e;--c5:#8250df;--c6:#1a7f37;
+  color-scheme:light;
+}
+:root{color-scheme:dark}
+.light .stage.current{background:var(--warn-dim)}
+.light .stage.current.cur-running{background:var(--accent-dim)}
+.light .stage.current.cur-blocked{background:var(--danger-dim)}
+@media (hover:hover){.light .btn-primary:not(:disabled):hover{background:#0b5f58;border-color:#0b5f58}}
+.light dialog::backdrop{background:rgba(31,35,40,.45)}
+
+/* monitor */
+.mon-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3) var(--s4);background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:var(--s3) var(--s4);margin-bottom:var(--s4)}
+.mon-toolbar .stamp{margin-left:auto;font-family:var(--mono);font-size:12px;color:var(--faint)}
+.switch{display:inline-flex;align-items:center;gap:var(--s2);font-size:13px;color:var(--muted);cursor:pointer;white-space:nowrap}
+.switch input{accent-color:var(--accent);width:16px;height:16px}
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s4);margin-bottom:var(--s4)}
+.tile{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:var(--s4)}
+.tile-k{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.tile-v{font-family:var(--mono);font-size:clamp(22px,2.2vw,28px);font-weight:600;white-space:nowrap}
+.tile-s{font-size:12px;color:var(--faint)}
+.mon-stack{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s4)}
+.mon-2{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:var(--s4)}
+.mon-stack > *,.mon-2 > *{min-width:0}
+.mon-stack > .panel + .panel,.mon-2 > .panel + .panel{margin-top:0}
+.panel-head{display:flex;align-items:center;gap:var(--s3) var(--s4);flex-wrap:wrap;margin-bottom:var(--s3)}
+.panel-head h2{margin:0}
+.panel-head .note-r{margin-left:auto;font-size:12px;color:var(--faint)}
+.panel .table-wrap{border-color:var(--border)}
+table.dense{font-size:13px}
+table.dense th,table.dense td{padding:8px var(--s3)}
+table.dense td.n,table.dense th.n{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums}
+table.dense tbody tr[aria-selected="true"]{background:var(--accent-dim)}
+table.dense tbody tr.static{cursor:default}
+.tbl-foot{font-size:12px;color:var(--faint);margin-top:var(--s2)}
+.chart svg{display:block;width:100%;height:auto}
+.chart text{font-family:var(--mono);font-size:11px;fill:var(--faint)}
+.chart .grid{stroke:var(--border);stroke-width:1}
+.legend{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);font-size:12px;color:var(--muted);margin-top:var(--s2)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:10px;height:10px;border-radius:2px;flex:none}
+.filters{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s3);align-items:center;margin-bottom:var(--s3)}
+.filters input[type=text]{width:200px}
+.oc-ok{color:var(--ok);font-family:var(--mono)} .oc-error{color:var(--danger);font-family:var(--mono)} .oc-running{color:var(--accent);font-family:var(--mono)}
+.oc-error::before{content:"✗ "} .oc-ok::before{content:"✓ "} .oc-running::before{content:"▸ "}
+.tl svg{display:block;width:100%;height:auto;min-width:720px}
+.tl{overflow-x:auto}
+.tl text{font-family:var(--mono);font-size:11px;fill:var(--text)}
+.tl .seg-r{fill:var(--surface-2);stroke:var(--border-strong);cursor:pointer}
+.tl .seg-r.sel{stroke:var(--accent);stroke-width:2}
+.tl .tick{stroke:var(--muted);stroke-width:1.5} .tl .tick.err{stroke:var(--danger);stroke-width:2}
+.subtabs{display:flex;gap:var(--s1);border-bottom:1px solid var(--border);margin-bottom:var(--s4)}
+.subtab{background:none;border:0;border-bottom:2px solid transparent;padding:8px var(--s4);color:var(--muted);cursor:pointer;font-size:14px;margin-bottom:-1px}
+.subtab[aria-selected="true"]{color:var(--text);border-bottom-color:var(--accent)}
+@media (hover:hover){.subtab:hover{color:var(--text)}}
+.usage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:var(--s5);margin-bottom:var(--s5)}
+.usage .tiles{grid-template-columns:repeat(3,minmax(0,1fr));margin:0}
+.mini{display:grid;grid-template-columns:72px minmax(0,1fr) 64px;gap:var(--s2) var(--s3);align-items:center;font-size:12px}
+.mini .bar{height:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;overflow:hidden}
+.mini .bar > div{height:100%;background:var(--accent)}
+.mini .v{text-align:right;font-family:var(--mono);color:var(--muted)}
+.ev-list{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:12px;font-family:var(--mono);color:var(--muted)}
+.ro-note{font-size:13px;color:var(--warn);border:1px solid var(--warn);background:var(--warn-dim);border-radius:var(--r);padding:6px var(--s3)}
+@media (max-width:1180px){ .mon-2,.usage{grid-template-columns:minmax(0,1fr)} }
+@media (max-width:1023px){ .tiles{grid-template-columns:repeat(2,minmax(0,1fr))} }
+
 /* extensions */
 .seg{display:inline-flex;align-items:center;border:1px solid var(--border-strong);border-radius:var(--r);overflow:hidden}
 .seg button{background:none;border:0;padding:7px 14px;cursor:pointer;color:var(--muted);font-size:14px}
@@ -286,8 +359,11 @@ dialog.wide{width:min(760px,calc(100vw - 32px))}
 <header class="app-header">
   <div class="hdr">
     <span class="brand">dtech-<b>aidlc</b> hub</span>
-    <span class="hub-path mono" title="Hub path">~/hubs/payments</span>
+    <span class="hub-path mono" id="hubPath" title="Hub path">~/hubs/payments</span>
     <div class="hdr-right">
+      <label class="field-inline">Mode:
+        <select id="modeSel" aria-label="Mode"><option value="hub">Hub</option><option value="repo">Repo (Mode 1)</option></select>
+      </label>
       <label class="field-inline">Repos
         <select id="repoFilter" aria-label="Filter by repo"></select>
       </label>
@@ -296,8 +372,7 @@ dialog.wide{width:min(760px,calc(100vw - 32px))}
   </div>
   <nav class="tabs" aria-label="Screens">
     <button class="tab" data-view="board" type="button">Board</button>
-    <button class="tab" data-view="task" type="button">Task</button>
-    <button class="tab" data-view="intent" type="button">Intent</button>
+    <button class="tab" data-view="monitor" type="button">Monitor</button>
     <button class="tab" data-view="extensions" type="button">Extensions</button>
     <span class="route mono" id="route"></span>
   </nav>
@@ -308,6 +383,7 @@ dialog.wide{width:min(760px,calc(100vw - 32px))}
   <section id="view-task" hidden></section>
   <section id="view-intent" hidden></section>
   <section id="view-extensions" hidden></section>
+  <section id="view-monitor" hidden></section>
 </main>
 
 <dialog id="dlgWizard" class="wide" aria-labelledby="dlgWizardTitle">
@@ -375,9 +451,9 @@ const ARTIFACTS = ['intent.md','spec.md','plan.md + commits','test-report.md','r
 const POLICY = ['delegated','delegated','delegated','delegated','human','human'];
 
 const REPOS = [
-  { name:'api-gateway', path:'~/src/api-gateway' },
-  { name:'web-console', path:'~/src/web-console' },
-  { name:'billing-svc', url:'git@github.com:acme-pay/billing-svc.git' },
+  { name:'payments-api', path:'~/src/payments-api' },
+  { name:'web-portal', path:'~/src/web-portal' },
+  { name:'infra-tools', url:'git@github.com:acme-pay/infra-tools.git' },
   { name:'ledger-core', url:'git@github.com:acme-pay/ledger-core.git' },
 ];
 const repoKind = n => (REPOS.find(r => r.name === n) || {}).path ? 'worktree' : 'cloned';
@@ -405,18 +481,18 @@ function makeIntent(id, taskId, title, repo, stage, runner, updated, extra = {})
 }
 
 const tasks = [
-  { id:'T-0010', title:'Audit log CSV export', desc:'Let finance export gate audit entries as CSV from the console.', status:'New', repo:'web-console' },
-  { id:'T-0009', title:'Migrate auth to OIDC', desc:'Replace session cookies with OIDC tokens issued by the identity provider.', status:'New', repo:'api-gateway' },
-  { id:'T-0007', title:'Rate-limit public API', desc:'Per-key token bucket on the gateway, with clear 429 hints in the console and an exemption for internal billing callbacks.', status:'Active', repo:'api-gateway' },
-  { id:'T-0006', title:'Invoice PDF redesign', desc:'New invoice layout with tax breakdown and a download button in the console.', status:'Active', repo:'billing-svc' },
+  { id:'T-0010', title:'Audit log CSV export', desc:'Let finance export gate audit entries as CSV from the console.', status:'New', repo:'web-portal' },
+  { id:'T-0009', title:'Migrate auth to OIDC', desc:'Replace session cookies with OIDC tokens issued by the identity provider.', status:'New', repo:'payments-api' },
+  { id:'T-0007', title:'Rate-limit public API', desc:'Per-key token bucket in payments-api, clear 429 hints in the web portal, and limiter settings in the infra-tools Terraform modules.', status:'Active', repo:'payments-api' },
+  { id:'T-0006', title:'Invoice PDF redesign', desc:'New invoice layout with tax breakdown and a download button in the console.', status:'Active', repo:'payments-api' },
   { id:'T-0008', title:'Ledger reconciliation job', desc:'Nightly job that reconciles ledger entries against PSP settlement files.', status:'Active', repo:'ledger-core' },
-  { id:'T-0003', title:'Bump tokio to 1.42', desc:'Toolchain and runtime update across Rust services.', status:'Done', repo:'api-gateway' },
-  { id:'T-0002', title:'Health-check endpoint', desc:'Expose /healthz with dependency checks for the load balancer.', status:'Done', repo:'api-gateway' },
+  { id:'T-0003', title:'Bump tokio to 1.42', desc:'Toolchain and runtime update across Rust services.', status:'Done', repo:'payments-api' },
+  { id:'T-0002', title:'Health-check endpoint', desc:'Expose /healthz with dependency checks for the load balancer.', status:'Done', repo:'payments-api' },
 ];
 
 const intents = [
-  makeIntent('INT-0150','T-0010','CSV export endpoint + button','web-console',0,'queued','2026-12-16 08:55'),
-  makeIntent('INT-0142','T-0007','Token-bucket limiter middleware','api-gateway',4,'awaiting_approval','2026-12-16 09:26', {
+  makeIntent('INT-0150','T-0010','CSV export endpoint + button','web-portal',0,'queued','2026-12-16 08:55'),
+  makeIntent('INT-0142','T-0007','Token-bucket limiter middleware','payments-api',4,'awaiting_approval','2026-12-16 09:26', {
     pid:48213, elapsedMin:13, retries:1,
     log:[
       '[09:18:04] gate test → approved (delegated, 9d2e6f1)',
@@ -426,14 +502,14 @@ const intents = [
       '[09:26:10] gh pr create → #418',
       '[09:26:11] gate deploy policy=human → awaiting_approval',
       '[09:26:11] waiting for approval on board or CLI…'] }),
-  makeIntent('INT-0143','T-0007','Show 429 retry hint in console','web-console',2,'running','2026-12-16 09:29'),
-  makeIntent('INT-0144','T-0007','Exempt internal billing callbacks','billing-svc',3,'blocked','2026-12-16 08:41'),
-  makeIntent('INT-0138','T-0006','Invoice PDF template v2','billing-svc',5,'done','2026-12-15 17:12'),
-  makeIntent('INT-0139','T-0006','Invoice download button','web-console',5,'done','2026-12-15 17:40'),
+  makeIntent('INT-0143','T-0007','Show 429 retry hint in console','web-portal',2,'running','2026-12-16 09:29'),
+  makeIntent('INT-0144','T-0007','Limiter settings in Terraform module','infra-tools',3,'blocked','2026-12-16 08:41'),
+  makeIntent('INT-0138','T-0006','Invoice PDF template v2','payments-api',5,'done','2026-12-15 17:12'),
+  makeIntent('INT-0139','T-0006','Invoice download button','web-portal',5,'done','2026-12-15 17:40'),
   makeIntent('INT-0147','T-0008','Settlement file parser','ledger-core',0,'queued','2026-12-16 09:02'),
-  makeIntent('INT-0121','T-0003','tokio 1.42 in gateway','api-gateway',5,'done','2026-12-10 11:20'),
+  makeIntent('INT-0121','T-0003','tokio 1.42 in payments-api','payments-api',5,'done','2026-12-10 11:20'),
   makeIntent('INT-0122','T-0003','tokio 1.42 in ledger','ledger-core',5,'done','2026-12-10 14:05'),
-  makeIntent('INT-0110','T-0002','/healthz endpoint','api-gateway',5,'done','2026-12-04 10:31'),
+  makeIntent('INT-0110','T-0002','/healthz endpoint','payments-api',5,'done','2026-12-04 10:31'),
 ];
 // Brief's example state for INT-0142
 (function(){
@@ -449,7 +525,10 @@ const intents = [
   ];
 })();
 
-const state = { view:'board', taskId:'T-0007', intentId:'INT-0142', repo:'all' };
+intents.push(
+  makeIntent('INT-0098', null, 'Rotate Terraform state bucket keys', 'infra-tools', 5, 'done', '2026-10-02 15:40'),
+  makeIntent('INT-0071', null, 'Ledger snapshot compaction', 'ledger-core', 5, 'done', '2026-08-20 11:05'));
+const state = { view:'board', taskId:'T-0007', intentId:'INT-0142', repo:'all', mode:'hub', intentTab:'stages', dark:true };
 const intentsOf = tid => intents.filter(i => i.taskId === tid);
 const getTask = id => tasks.find(t => t.id === id);
 const getIntent = id => intents.find(i => i.id === id);
@@ -485,7 +564,7 @@ function renderBoard(){
     return `<div class="col"><div class="col-head"><h2>${status}</h2><span class="count">${list.length}</span></div><div class="cards">${cards}</div></div>`;
   };
   document.getElementById('view-board').innerHTML = `
-    <div class="page-head"><h1 id="board-title">Tasks</h1><span class="sub">${tasks.length} tasks · ${intents.length} intents · max_parallel 1</span>
+    <div class="page-head"><h1 id="board-title">Tasks</h1><span class="sub">${tasks.length} tasks · ${intents.filter(i => i.taskId).length} intents · max_parallel 1</span>
       <div class="actions"><button class="btn btn-primary" type="button" id="btnNewTask">+ New task</button></div></div>
     <div class="kanban">${col('New')}${col('Active')}${col('Done')}</div>`;
 }
@@ -504,6 +583,7 @@ function renderTask(){
     </div>
     <p class="task-desc">${esc(t.desc)}</p>
     ${allFinished(t) && t.status !== 'Done' ? `<div class="banner" style="margin:0 0 var(--s5)"><span>All intents finished Maintain — Mark Done?</span><button class="btn btn-primary" type="button" data-confirm-done="${t.id}">Confirm</button></div>` : ''}
+    ${usageCard(t)}
     <div class="table-wrap"><table>
       <thead><tr><th scope="col">ID</th><th scope="col">Title</th><th scope="col">Target repo</th><th scope="col">Stage</th><th scope="col">Runner</th><th scope="col">Last update</th></tr></thead>
       <tbody>${its.map(i => `<tr data-open-intent="${i.id}">
@@ -578,8 +658,11 @@ function renderIntent(){
     </div>
     <div class="intent-layout">
       <div>
-        <div class="stages">${stageCols}</div>
-        ${approval}
+        <div class="subtabs" role="tablist" aria-label="Intent views">
+          <button class="subtab" type="button" role="tab" data-intent-tab="stages" aria-selected="${state.intentTab === 'stages'}">Stages</button>
+          <button class="subtab" type="button" role="tab" data-intent-tab="telemetry" aria-selected="${state.intentTab === 'telemetry'}">Telemetry</button>
+        </div>
+        ${state.intentTab === 'telemetry' ? telemetryHtml(it) : `<div class="stages">${stageCols}</div>${approval}`}
       </div>
       <aside>
         <div class="panel" aria-labelledby="rnTitle">
@@ -617,9 +700,9 @@ REPOS.forEach(r => EXT.repo[r.name] = { agent:{}, template:{} });
 EXT.hub.agent['dtech-aidlc-designer'] = { rev:'3f9a1c2', text:"Explain how the design addresses the project's accessibility requirements." };
 EXT.hub.template.design = { rev:'c41d9e7', text:'## Accessibility considerations\nDescribe the accessibility requirements and how the design addresses them.' };
 EXT.hub.template.deploy = { rev:'5e07b3a', text:'## Rollback plan\nState the exact rollback command and expected recovery time.' };
-EXT.repo['api-gateway'].agent['dtech-aidlc-builder'] = { rev:'8b2e0d1', text:'Run `cargo clippy -- -D warnings` and `cargo test` before reporting Build complete.' };
-EXT.repo['web-console'].template.design = { rev:'71ab3c5', text:'## Visual regression\nAttach Storybook snapshots for every changed component.' };
-EXT.repo['billing-svc'].agent['dtech-aidlc-tester'] = { rev:'0e6f2d8', text:'Include a golden-file comparison for every generated invoice PDF.' };
+EXT.repo['payments-api'].agent['dtech-aidlc-builder'] = { rev:'8b2e0d1', text:'Run `cargo clippy -- -D warnings` and `cargo test` before reporting Build complete.' };
+EXT.repo['web-portal'].template.design = { rev:'71ab3c5', text:'## Visual regression\nAttach Storybook snapshots for every changed component.' };
+EXT.repo['infra-tools'].agent['dtech-aidlc-tester'] = { rev:'0e6f2d8', text:'Run terraform validate and tflint on every changed module before reporting Test complete.' };
 EXT.repo['ledger-core'].template.design = { rev:'d92f4a0', text:'## Accessibility considerations\nAuditor exports must be readable with a screen reader.\n\n## Reconciliation invariants\nList the balances that must match after every run.' };
 const extAudit = [
   { layer:'hub', kind:'agent', name:'dtech-aidlc-designer', rev:'3f9a1c2', actor:'local', at:'2026-12-14 16:20' },
@@ -687,7 +770,7 @@ function saveHub(kind, name, text){
   return rev;
 }
 function rowHtml(kind, name){
-  const h = getExt('hub', kind, name), r = getExt('repo', kind, name, ES.repo);
+  const h = state.mode === 'repo' ? null : getExt('hub', kind, name), r = getExt('repo', kind, name, ES.repo);
   const conflict = validate(kind, name, h ? h.text : '', r ? r.text : '').some(x => x.conflict);
   const label = kind === 'agent' ? name : name + '.md';
   return `<li><button class="ext-row" type="button" data-ext-item="${kind}:${name}" aria-current="${ES.kind === kind && ES.name === name}" title="${extPath(kind, name)}">
@@ -698,19 +781,20 @@ function rowHtml(kind, name){
 function renderExtensions(){
   const { kind, name, repo } = ES;
   const saved = getExt('hub', kind, name), repoExt = getExt('repo', kind, name, repo);
-  const draft = hubDraft(), rt = repoExt ? repoExt.text : '';
+  const m1 = state.mode === 'repo';
+  const draft = m1 ? '' : hubDraft(), rt = repoExt ? repoExt.text : '';
   const v = validate(kind, name, draft, rt);
   const head = t => `<h3 style="font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:8px">${t}</h3>`;
   document.getElementById('view-extensions').innerHTML = `
     <div class="page-head"><h1>Extensions</h1><span class="sub">Markdown layered on top of the standard prompts — never replaces them</span>
-      <div class="actions"><button class="btn btn-primary" type="button" id="btnWizard">Expand wizard</button></div></div>
+      <div class="actions">${state.mode === 'repo' ? '<span class="ro-note">read-only in Mode 1</span>' : '<button class="btn btn-primary" type="button" id="btnWizard">Expand wizard</button>'}</div></div>
     <div class="ext-bar">
       <div class="seg" role="group" aria-label="Layer">
-        <button type="button" data-layer-tab="hub" aria-pressed="${ES.layer === 'hub'}">Hub</button>
-        <span class="seg-repo"><button type="button" data-layer-tab="repo" aria-pressed="${ES.layer === 'repo'}">Repo:</button>
+        <button type="button" data-layer-tab="hub" aria-pressed="${!m1 && ES.layer === 'hub'}" ${m1 ? 'disabled title="No hub in Mode 1"' : ''}>Hub</button>
+        <span class="seg-repo"><button type="button" data-layer-tab="repo" aria-pressed="${m1 || ES.layer === 'repo'}">Repo:</button>
           <select id="extRepo" aria-label="Repo for the repo layer">${REPOS.map(r => `<option value="${r.name}" ${r.name === repo ? 'selected' : ''}>${r.name}</option>`).join('')}</select></span>
       </div>
-      <p class="hint">${ES.layer === 'hub' ? 'Hub layer · <span class="mono">~/hubs/payments/.dtech-aidlc/</span> · editable here' : `Repo layer · <span class="mono">${repo}:.dtech-aidlc/</span> · read-only, read from each worktree's base commit`}</p>
+      <p class="hint">${m1 ? `Mode 1 · one layer: <span class="mono">${repo}:.dtech-aidlc/</span> · read-only here` : ES.layer === 'hub' ? 'Hub layer · <span class="mono">~/hubs/payments/.dtech-aidlc/</span> · editable here' : `Repo layer · <span class="mono">${repo}:.dtech-aidlc/</span> · read-only, read from each worktree's base commit`}</p>
     </div>
     <div class="ext-layout">
       <nav class="ext-list" aria-label="Extension files">
@@ -722,17 +806,17 @@ function renderExtensions(){
         <div class="ext-head"><h2>${extPath(kind, name)}</h2><span class="tag">${kind === 'agent' ? 'agent instruction' : 'template section'}</span></div>
         <div class="ext-cols">
           <div class="ext-col"><h3>Standard <span class="tag">read-only</span></h3><span class="sub mono">assets/${extPath(kind, name).slice(13)}</span><pre>${esc(stdText(kind, name))}</pre></div>
-          <div class="ext-col ${ES.layer === 'hub' ? 'focus' : ''}"><h3><label for="hubEdit">Hub layer</label><span class="tag badge-delegated">editable</span></h3><span class="sub mono">${saved ? 'rev ' + saved.rev : 'absent — type to create'}</span>
-            <textarea id="hubEdit" spellcheck="false" placeholder="${kind === 'template' ? '## Section heading&#10;What the agent must add…' : 'Extra instruction for this agent…'}">${esc(draft)}</textarea></div>
-          <div class="ext-col ${ES.layer === 'repo' ? 'focus' : ''}"><h3>Repo layer <span class="tag">read-only</span></h3><span class="sub mono">${repo}${repoExt ? ' · rev ' + repoExt.rev : ''}</span>
+          <div class="ext-col ${!m1 && ES.layer === 'hub' ? 'focus' : ''}"><h3><label for="hubEdit">Hub layer</label>${state.mode === 'repo' ? '<span class="tag">read-only</span>' : '<span class="tag badge-delegated">editable</span>'}</h3><span class="sub mono">${m1 ? 'not used in Mode 1' : saved ? 'rev ' + saved.rev : 'absent — type to create'}</span>
+            ${m1 ? '<pre class="absent">no hub layer in Mode 1</pre>' : ''}<textarea id="hubEdit" spellcheck="false" ${m1 ? 'hidden' : ''} placeholder="${kind === 'template' ? '## Section heading&#10;What the agent must add…' : 'Extra instruction for this agent…'}">${esc(draft)}</textarea></div>
+          <div class="ext-col ${m1 || ES.layer === 'repo' ? 'focus' : ''}"><h3>Repo layer <span class="tag">read-only</span></h3><span class="sub mono">${repo}${repoExt ? ' · rev ' + repoExt.rev : ''}</span>
             <pre class="${repoExt ? '' : 'absent'}">${repoExt ? esc(repoExt.text) : 'absent'}</pre><span class="sub">Edit via commit/PR in the repo — read from base commit.</span></div>
           <div class="ext-col"><h3>Resolved brief</h3><span class="sub">what claude -p receives</span><pre id="resolvedPre">${esc(resolved(kind, name, draft, rt, repo))}</pre></div>
         </div>
         <div class="ext-foot">
           <div>${head('Validation')}<ul class="vlist" id="vlist" aria-live="polite">${vHtml(v)}</ul>
-            <div class="save-row"><button class="btn btn-primary" type="button" id="btnSaveExt" ${hasErr(v) ? 'disabled' : ''}>Save hub layer</button><span class="saved" id="savedMsg" role="status">${ES.saved}</span></div>
-            <p class="hint" id="extHint">${hasErr(v) ? 'Save is disabled while validation errors exist.' : `Saves via PUT /api/extensions/hub/${kind}/${name} · bearer token + Origin`}</p></div>
-          <div>${head('Audit')}<ol class="ext-audit">${extAudit.slice().reverse().slice(0, 6).map(a => `<li>${a.at} · ${a.layer}/${a.kind}/${a.name} · rev ${a.rev} · ${a.actor}</li>`).join('')}</ol></div>
+            <div class="save-row">${state.mode === 'repo' ? '<span class="ro-note">read-only in Mode 1 — no hub layer to save</span>' : `<button class="btn btn-primary" type="button" id="btnSaveExt" ${hasErr(v) ? 'disabled' : ''}>Save hub layer</button>`}<span class="saved" id="savedMsg" role="status">${ES.saved}</span></div>
+            <p class="hint" id="extHint">${m1 ? 'Mode 1 resolves standard + repo layer only.' : hasErr(v) ? 'Save is disabled while validation errors exist.' : `Saves via PUT /api/extensions/hub/${kind}/${name} · bearer token + Origin`}</p></div>
+          <div>${head('Audit')}${m1 ? '<p class="hint" style="margin:0">Mode 1 has no hub audit — repo-layer changes are tracked in the repo\'s git history.</p>' : ''}<ol class="ext-audit" ${m1 ? 'hidden' : ''}>${extAudit.slice().reverse().slice(0, 6).map(a => `<li>${a.at} · ${a.layer}/${a.kind}/${a.name} · rev ${a.rev} · ${a.actor}</li>`).join('')}</ol></div>
         </div>
       </div>
     </div>`;
@@ -894,12 +978,285 @@ document.addEventListener('input', e => {
   else if (t.dataset.wzText){ const [k, n] = t.dataset.wzText.split(':'); WZ.texts[wzKey(k, n)] = t.value; document.getElementById('wzv-' + k).innerHTML = vHtml(wzValidate(k, n)); }
 });
 
+/* ---------- Telemetry (sample data, deterministic per intent/stage) ---------- */
+const MISSING_ROOT = 'old-service';
+const MODELS = ['claude-opus-4-5','claude-sonnet-4-5','claude-haiku-4-5'];
+const STAGE_MODEL = [0, 0, 1, 1, 1, 2];
+const NOW = new Date(2026, 11, 16, 9, 30).getTime();
+const DAY = 864e5;
+const EV_TYPES = ['session_start','mcp_call','tool_error','repair','artifact_write','gate_decision','stage_timeout','session_end'];
+const toMs = s => { const [d, t] = s.split(' '); const [Y, Mo, D] = d.split('-').map(Number); const [h, mi] = t.split(':').map(Number); return new Date(Y, Mo - 1, D, h, mi).getTime(); };
+function rng(seed){ let x = parseInt(hash(seed), 16) % 2147483647 || 1; return () => (x = x * 16807 % 2147483647) / 2147483647; }
+const short = a => a.replace('dtech-aidlc-', '');
+const fmtMs = ms => { const s = Math.round(ms / 1000), h = Math.floor(s / 3600), mi = Math.floor(s % 3600 / 60), ss = s % 60; return h ? `${h}h ${String(mi).padStart(2,'0')}m` : `${mi}m ${String(ss).padStart(2,'0')}s`; };
+const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n);
+const fmtInt = n => n.toLocaleString('en-US');
+function fmtT(ms, opts){ const o = opts || { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false }; if (M.tz !== 'local') o.timeZone = M.tz; return new Intl.DateTimeFormat('en-GB', o).format(ms); }
+
+function stageRuns(it){
+  if (it.runner === 'queued') return [];
+  const last = it.runner === 'done' ? 5 : it.stage;
+  const runs = []; let t = toMs(it.updated);
+  for (let i = last; i >= 0; i--){
+    const r = rng(it.id + ':' + i), cur = i === last && it.runner !== 'done';
+    const dur = Math.round((cur && it.runner === 'blocked' ? 30 : 5 + r() * 20) * 60000 + r() * 59000);
+    const tin = Math.round(30000 + r() * 220000), tout = Math.round(3000 + r() * 26000);
+    const retries = it.id === 'INT-0142' && i === 2 ? 1 : cur && it.runner === 'blocked' ? 2 : (r() < 0.1 ? 1 : 0);
+    const outcome = !cur ? 'ok' : it.runner === 'running' ? 'running' : it.runner === 'blocked' ? 'error' : 'ok';
+    const st = STAGES[i].toLowerCase();
+    runs.unshift({ intent:it.id, repo:it.repo, stage:i, agent:STAGE_AGENT[i], model:MODELS[STAGE_MODEL[i]], start:t - dur, end:t, dur, tin, tout,
+      cr:Math.round(tin * (1.2 + r() * 2.5)), cw:Math.round(tin * (0.1 + r() * 0.3)), retries, outcome, cur,
+      session:'s-' + hash(it.id + 's' + i), responses:6 + Math.floor(r() * 36),
+      checkpoint: cur ? st + (it.runner === 'awaiting_approval' ? ':awaiting' : it.runner === 'blocked' ? ':timeout' : ':working') : st + ':gate passed' });
+    t = t - dur - Math.round((0.3 + r() * 4) * 3600000);
+  }
+  return runs;
+}
+function runEvents(run){
+  const r = rng(run.session + 'e'), ev = [], span = run.end - run.start;
+  const push = (f, event, via, outcome = 'ok') => ev.push({ t:run.start + Math.round(span * f), repo:run.repo, event, intent:run.intent, stage:STAGES[run.stage], agent:run.agent, model:run.model, via, outcome, session:run.session });
+  push(0, 'session_start', 'runner');
+  const n = 2 + Math.floor(r() * 3);
+  for (let k = 1; k <= n; k++) push(k / (n + 3), 'mcp_call', 'mcp');
+  for (let k = 0; k < run.retries; k++){ push(0.55 + k * 0.1, 'tool_error', 'mcp', 'error'); push(0.6 + k * 0.1, 'repair', 'delegated'); }
+  if (run.outcome === 'ok') push(0.85, 'artifact_write', 'mcp');
+  if (!run.cur) push(0.95, 'gate_decision', POLICY[run.stage] === 'human' ? 'board' : 'delegated');
+  if (run.cur && run.outcome === 'error') push(1, 'stage_timeout', 'runner', 'error');
+  if (run.outcome === 'ok') push(1, 'session_end', 'runner');
+  return ev;
+}
+const sum = (a, f) => a.reduce((s, x) => s + f(x), 0);
+const ocSpan = o => `<span class="oc-${o}">${o}</span>`;
+
+/* ---------- Monitor ---------- */
+const M = { range:'30d', tz:'local', auto:false, metric:'time', group:'agent', f:{ intent:'', outcome:'all', event:'', agent:'', q:'' }, sel:'INT-0142', selSession:'', refreshed:NOW, timer:null };
+function repoOptions(){
+  return `<option value="all" ${state.repo === 'all' ? 'selected' : ''}>All repos (${REPOS.length})</option>` +
+    REPOS.map(r => `<option value="${r.name}" ${state.repo === r.name ? 'selected' : ''}>${r.name}</option>`).join('') +
+    `<option value="${MISSING_ROOT}" disabled style="color:var(--faint)">${MISSING_ROOT} — missing</option>`;
+}
+function monData(){
+  const days = { '7d':7, '30d':30, '90d':90, all:Infinity }[M.range];
+  const from = NOW - days * DAY;
+  const its = intents.filter(i => state.repo === 'all' || i.repo === state.repo);
+  const runs = its.flatMap(stageRuns).filter(r => r.end >= from);
+  const events = runs.flatMap(runEvents).filter(e => e.t >= from).sort((a, b) => b.t - a.t);
+  return { its, runs, events, from };
+}
+function activitySvg(runs, from){
+  const W = 1000, H = 240, L = 56, B = 26, T = 24, R = 8;
+  const start = isFinite(from) ? from : Math.min(NOW - 7 * DAY, ...runs.map(r => r.start));
+  const spanDays = Math.max(1, Math.ceil((NOW - start) / DAY));
+  const step = spanDays <= 31 ? 1 : 7, n = Math.ceil(spanDays / step), b0 = NOW - n * step * DAY;
+  const keys = M.group === 'agent' ? STAGE_AGENT : STAGES;
+  const val = r => M.metric === 'time' ? r.dur / 60000 : (r.tin + r.tout) / 1000;
+  const bk = Array.from({ length:n }, () => ({}));
+  runs.forEach(r => { const i = Math.min(n - 1, Math.max(0, Math.floor((r.end - b0) / (step * DAY)))); const k = M.group === 'agent' ? r.agent : STAGES[r.stage]; bk[i][k] = (bk[i][k] || 0) + val(r); });
+  const max = Math.max(1, ...bk.map(b => sum(Object.values(b), x => x)));
+  const pow = Math.pow(10, Math.floor(Math.log10(max))), yMax = Math.ceil(max / pow) * pow;
+  const unit = M.metric === 'time' ? 'min' : 'k tok';
+  const pw = (W - L - R) / n, ph = H - T - B, y = v => T + ph - v / yMax * ph;
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Activity: ${M.metric === 'time' ? 'agent time in minutes' : 'tokens in thousands'} per ${step === 1 ? 'day' : 'week'}, grouped by ${M.group}">`;
+  s += `<text x="4" y="12">${unit}</text>`;
+  [0, 0.5, 1].forEach(f => { const v = yMax * f; s += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${fmtInt(Math.round(v))}</text>`; });
+  const every = Math.ceil(n / 8);
+  bk.forEach((b, i) => {
+    let acc = 0; const x = L + i * pw + pw * 0.15, w = Math.max(2, pw * 0.7);
+    keys.forEach((k, ki) => { const v = b[k] || 0; if (!v) return; const h = v / yMax * ph;
+      s += `<rect x="${x.toFixed(1)}" y="${(y(acc) - h).toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" style="fill:var(--c${ki + 1})"><title>${fmtT(b0 + i * step * DAY, { month:'short', day:'numeric' })} · ${M.group === 'agent' ? short(k) : k}: ${Math.round(v)} ${unit}</title></rect>`; acc += v; });
+    if (i % every === 0) s += `<text x="${(L + i * pw + pw / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle">${fmtT(b0 + i * step * DAY, { month:'short', day:'numeric' })}</text>`;
+  });
+  if (!runs.length) s += `<text x="${W / 2}" y="${H / 2}" text-anchor="middle">No sessions in this range</text>`;
+  return s + '</svg>';
+}
+function timelineSvg(id){
+  const it = getIntent(id); const runs = it ? stageRuns(it) : [];
+  if (!runs.length) return `<p class="empty-note" style="margin:0">No sessions yet for ${esc(id)} — ${it ? it.runner : 'unknown'}.</p>`;
+  const W = 1000, segW = (W - 20) / runs.length;
+  let s = `<svg viewBox="0 0 ${W} 96" role="img" aria-label="Timeline of ${id}: ${runs.length} sessions">`;
+  runs.forEach((r, i) => {
+    const x = 10 + i * segW, w = segW - 8, evs = runEvents(r);
+    s += `<g data-tl-session="${r.session}" data-tl-intent="${r.intent}"><rect class="seg-r ${M.selSession === r.session ? 'sel' : ''}" x="${x}" y="8" width="${w}" height="44" rx="4"><title>${r.session} · ${STAGES[r.stage]} · ${fmtMs(r.dur)}</title></rect>
+      <text x="${x + 8}" y="26">${STAGES[r.stage]}</text><text x="${x + 8}" y="44" style="fill:var(--muted)">${fmtMs(r.dur)} · ${r.outcome}</text></g>`;
+    evs.forEach(e => { const ex = x + 4 + (w - 8) * ((e.t - r.start) / Math.max(1, r.end - r.start)); s += `<line class="tick ${e.outcome === 'error' ? 'err' : ''}" x1="${ex.toFixed(1)}" x2="${ex.toFixed(1)}" y1="60" y2="${e.outcome === 'error' ? 76 : 70}"><title>${e.event} · ${fmtT(e.t)}</title></line>`; });
+    s += `<text x="${x}" y="92" style="fill:var(--faint)">${fmtT(r.start)}</text>`;
+  });
+  return s + '</svg>';
+}
+function eventsTable(D){
+  const all = state.repo === 'all', f = M.f, q = f.q.trim().toLowerCase();
+  const rows = D.events.filter(e => (!f.intent || e.intent === f.intent) && (f.outcome === 'all' || e.outcome === f.outcome) && (!f.event || e.event === f.event) && (!f.agent || e.agent === f.agent) &&
+    (!q || [e.event, e.intent, e.stage, e.agent, e.model, e.via, e.repo, e.session].join(' ').toLowerCase().includes(q)));
+  const shown = rows.slice(0, 40);
+  return `<div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Time</th>${all ? '<th scope="col">Repo</th>' : ''}<th scope="col">Event</th><th scope="col">Intent</th><th scope="col">Stage</th><th scope="col">Agent</th><th scope="col">Model</th><th scope="col">Via</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>${shown.map(e => `<tr class="static"><td class="mono">${fmtT(e.t)}</td>${all ? `<td class="mono">${e.repo}</td>` : ''}<td class="mono">${e.event}</td><td class="mono">${e.intent}</td><td>${e.stage}</td><td class="mono">${short(e.agent)}</td><td class="mono">${e.model}</td><td class="mono">${e.via}</td><td>${ocSpan(e.outcome)}</td></tr>`).join('') ||
+      `<tr class="static"><td colspan="${all ? 9 : 8}" class="empty-note">No events match these filters.</td></tr>`}</tbody></table></div>
+    <p class="tbl-foot">Showing ${shown.length} of ${rows.length} events${rows.length !== D.events.length ? ` (filtered from ${D.events.length})` : ''}.</p>`;
+}
+function renderMonitor(){
+  const D = monData(), all = state.repo === 'all';
+  const tok = sum(D.runs, r => r.tin + r.tout), time = sum(D.runs, r => r.dur), errs = D.events.filter(e => e.outcome === 'error').length;
+  const am = {};
+  D.runs.forEach(r => { const k = r.stage + '|' + r.model; const ev = runEvents(r).filter(e => e.t >= D.from);
+    am[k] = am[k] || { stage:r.stage, agent:r.agent, model:r.model, ev:0, err:0, ms:0 }; am[k].ev += ev.length; am[k].err += ev.filter(e => e.outcome === 'error').length; am[k].ms += r.dur; });
+  const sessions = D.runs.slice().sort((a, b) => b.end - a.end);
+  const itRows = D.its.map(it => { const rs = D.runs.filter(r => r.intent === it.id), ev = D.events.filter(e => e.intent === it.id); return { it, rs, ev }; })
+    .filter(x => x.rs.length || x.it.runner !== 'done').sort((a, b) => toMs(b.it.updated) - toMs(a.it.updated));
+  if (!itRows.some(x => x.it.id === M.sel) && itRows.length) M.sel = (itRows.find(x => x.rs.length) || itRows[0]).it.id;
+  const tzs = [['local','Local'],['UTC','UTC'],['Asia/Ho_Chi_Minh','Asia/Ho_Chi_Minh'],['Europe/London','Europe/London'],['America/New_York','America/New_York']];
+  const sel = (id, label, opts, v) => `<label class="field-inline">${label}<select id="${id}">${opts.map(([val, l]) => `<option value="${val}" ${val === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+  document.getElementById('view-monitor').innerHTML = `
+    <div class="page-head"><h1>Monitor</h1><span class="sub">Telemetry read from each root's telemetry.db — no central DB</span></div>
+    <div class="mon-toolbar" role="toolbar" aria-label="Monitor controls">
+      <label class="field-inline">Repo <select id="monRepo">${repoOptions()}</select></label>
+      <div class="seg" role="group" aria-label="Range">${['7d','30d','90d','all'].map(r => `<button type="button" data-range="${r}" aria-pressed="${M.range === r}">${r === 'all' ? 'All' : r}</button>`).join('')}</div>
+      <button class="btn" type="button" id="monRefresh">Refresh</button>
+      <label class="switch"><input type="checkbox" id="monAuto" ${M.auto ? 'checked' : ''}>Auto refresh</label>
+      ${sel('monTz', 'Timezone', tzs, M.tz)}
+      <label class="switch"><input type="checkbox" id="monDark" ${state.dark ? 'checked' : ''}>Dark</label>
+      <span class="stamp" id="monStamp" role="status">refreshed ${fmtT(M.refreshed, { hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false })}${M.auto ? ' · auto 15s' : ''}</span>
+    </div>
+    <div class="tiles">
+      <div class="tile od-stat"><span class="tile-k">Sessions</span><span class="tile-v">${D.runs.length}</span><span class="tile-s">claude -p runs</span></div>
+      <div class="tile od-stat"><span class="tile-k">Agent time</span><span class="tile-v">${fmtMs(time)}</span><span class="tile-s">sum of session time</span></div>
+      <div class="tile od-stat"><span class="tile-k">Tokens</span><span class="tile-v">${fmtTok(tok)}</span><span class="tile-s">input + output</span></div>
+      <div class="tile od-stat"><span class="tile-k">Errors</span><span class="tile-v" style="${errs ? 'color:var(--danger)' : ''}">${errs}</span><span class="tile-s">${fmtInt(D.events.length)} events</span></div>
+    </div>
+    <div class="mon-stack">
+      <div class="panel chart">
+        <div class="panel-head"><h2>Activity</h2>${sel('monMetric', 'Metric', [['time','Agent time'],['tokens','Tokens']], M.metric)}${sel('monGroup', 'Group', [['agent','Agent'],['stage','Stage']], M.group)}<span class="note-r">Tokens are per session</span></div>
+        ${activitySvg(D.runs, D.from)}
+        <div class="legend">${(M.group === 'agent' ? STAGE_AGENT.map(short) : STAGES).map((k, i) => `<span><i class="sw" style="background:var(--c${i + 1})"></i>${k}</span>`).join('')}</div>
+      </div>
+      <div class="mon-stack">
+        <div class="panel"><div class="panel-head"><h2>Agents and models</h2></div>
+          <div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Stage</th><th scope="col">Agent</th><th scope="col">Model</th><th scope="col" class="n">Events</th><th scope="col" class="n">Errors</th><th scope="col" class="n">Time (ms)</th></tr></thead>
+          <tbody>${Object.values(am).sort((a, b) => a.stage - b.stage).map(a => `<tr class="static"><td>${STAGES[a.stage]}</td><td class="mono">${short(a.agent)}</td><td class="mono">${a.model}</td><td class="n">${a.ev}</td><td class="n">${a.err}</td><td class="n">${fmtInt(a.ms)}</td></tr>`).join('') || '<tr class="static"><td colspan="6" class="empty-note">No sessions in this range.</td></tr>'}</tbody></table></div></div>
+        <div class="panel"><div class="panel-head"><h2>Sessions</h2><span class="note-r">click a row to show its timeline</span></div>
+          <div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Session</th><th scope="col">Updated</th><th scope="col">Checkpoint</th><th scope="col">Outcome</th><th scope="col" class="n">Responses</th><th scope="col" class="n">Input</th><th scope="col" class="n">Output</th><th scope="col" class="n">Cache read</th><th scope="col" class="n">Cache write</th></tr></thead>
+          <tbody>${sessions.slice(0, 10).map(r => `<tr data-mon-session="${r.session}" data-mon-sint="${r.intent}" aria-selected="${M.selSession === r.session}" tabindex="0"><td class="mono">${r.session}</td><td class="mono">${fmtT(r.end)}</td><td class="mono">${r.checkpoint}</td><td>${ocSpan(r.outcome)}</td><td class="n">${r.responses}</td><td class="n">${fmtTok(r.tin)}</td><td class="n">${fmtTok(r.tout)}</td><td class="n">${fmtTok(r.cr)}</td><td class="n">${fmtTok(r.cw)}</td></tr>`).join('') || '<tr class="static"><td colspan="9" class="empty-note">No sessions in this range.</td></tr>'}</tbody></table></div>
+          <p class="tbl-foot">Showing ${Math.min(10, sessions.length)} of ${sessions.length} sessions.</p></div>
+      </div>
+      <div class="panel"><div class="panel-head"><h2>Intents</h2><span class="note-r">${state.mode === 'hub' ? 'click a row to open the intent on the board' : 'click a row to show its timeline'}</span></div>
+        <div class="table-wrap"><table class="dense"><thead><tr>${all ? '<th scope="col">Repo</th>' : ''}<th scope="col">Intent</th><th scope="col">Progress</th><th scope="col">Runner</th><th scope="col">Last event</th><th scope="col" class="n">Events</th><th scope="col" class="n">Errors</th><th scope="col" class="n">Input</th><th scope="col" class="n">Output</th><th scope="col" class="n">Cache read</th><th scope="col" class="n">Cache write</th></tr></thead>
+        <tbody>${itRows.map(({ it, rs, ev }) => `<tr data-mon-intent="${it.id}" tabindex="0" aria-selected="${M.sel === it.id}">${all ? `<td class="mono">${it.repo}</td>` : ''}<td style="white-space:normal;min-width:240px"><span class="mono">${it.id}</span> <span style="color:var(--muted)">${esc(it.title)}</span>${it.taskId ? '' : ' <span class="tag">repo install</span>'}</td>
+          <td><span class="dots" aria-label="${it.runner === 'done' ? 'done' : STAGES[it.stage]}">${dots(it)}</span></td><td>${pill(it.runner)}</td><td class="mono">${ev.length ? fmtT(ev[0].t) : '—'}</td>
+          <td class="n">${ev.length}</td><td class="n">${ev.filter(e => e.outcome === 'error').length}</td><td class="n">${fmtTok(sum(rs, r => r.tin))}</td><td class="n">${fmtTok(sum(rs, r => r.tout))}</td><td class="n">${fmtTok(sum(rs, r => r.cr))}</td><td class="n">${fmtTok(sum(rs, r => r.cw))}</td></tr>`).join('') ||
+          `<tr class="static"><td colspan="${all ? 11 : 10}" class="empty-note">No intents in this range.</td></tr>`}</tbody></table></div></div>
+      <div class="panel"><div class="panel-head"><h2>Events</h2></div>
+        <div class="filters" role="group" aria-label="Event filters">
+          ${sel('fIntent', 'Intent', [['', 'All']].concat(D.its.map(i => [i.id, i.id])), M.f.intent)}
+          ${sel('fOutcome', 'Outcome', [['all','all'],['ok','ok'],['error','error']], M.f.outcome)}
+          ${sel('fEvent', 'Event', [['', 'All']].concat(EV_TYPES.map(e => [e, e])), M.f.event)}
+          ${sel('fAgent', 'Agent', [['', 'All']].concat(AGENTS.map(a => [a, short(a)])), M.f.agent)}
+          <label class="field-inline">Search <input type="text" id="fSearch" value="${esc(M.f.q)}" placeholder="session, model, via…" autocomplete="off"></label>
+          <button class="btn" type="button" id="fClear">Clear filters</button>
+        </div>
+        <div id="monEvents">${eventsTable(D)}</div></div>
+      <div class="panel"><div class="panel-head"><h2>Timeline</h2>${sel('tlIntent', 'Intent', D.its.map(i => [i.id, i.id + ' · ' + i.repo]), M.sel)}<span class="note-r">segments equal width · idle gaps hidden · ticks = events, red = error</span></div>
+        <div class="tl">${timelineSvg(M.sel)}</div></div>
+    </div>`;
+}
+
+/* ---------- Intent telemetry tab + task usage ---------- */
+function telemetryHtml(it){
+  const runs = stageRuns(it);
+  if (!runs.length) return `<div class="panel"><h2>Telemetry</h2><p class="empty-note" style="margin:0">No sessions yet — this intent is ${it.runner}.</p></div>`;
+  const evs = runs.flatMap(runEvents).sort((a, b) => b.t - a.t);
+  const maxTok = Math.max(...runs.map(r => r.tin + r.tout));
+  const bars = `<svg viewBox="0 0 420 ${runs.length * 28 + 8}" role="img" aria-label="Tokens by stage">${runs.map((r, i) => {
+    const w = (r.tin + r.tout) / maxTok * 250; return `<text x="0" y="${i * 28 + 20}">${STAGES[r.stage]}</text><rect x="80" y="${i * 28 + 8}" width="${w.toFixed(1)}" height="16" rx="2" style="fill:var(--c${r.stage + 1})"/><text x="${(86 + w).toFixed(1)}" y="${i * 28 + 20}">${fmtTok(r.tin + r.tout)}</text>`; }).join('')}</svg>`;
+  return `<div class="panel">
+      <div class="panel-head"><h2>Telemetry · per stage</h2><button class="btn" type="button" data-open-monitor="${it.id}" style="margin-left:auto">Open in Monitor →</button></div>
+      <div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Stage</th><th scope="col">Agent</th><th scope="col">Model</th><th scope="col" class="n">Agent time</th><th scope="col" class="n">Tokens in / out</th><th scope="col" class="n">Retries</th><th scope="col">Outcome</th></tr></thead>
+      <tbody>${runs.map(r => `<tr class="static"><td>${STAGES[r.stage]}</td><td class="mono">${short(r.agent)}</td><td class="mono">${r.model}</td><td class="n">${fmtMs(r.dur)}</td><td class="n">${fmtTok(r.tin)} / ${fmtTok(r.tout)}</td><td class="n">${r.retries}</td><td>${ocSpan(r.outcome)}</td></tr>`).join('')}</tbody></table></div>
+    </div>
+    <div class="mon-2" style="margin-top:var(--s4)">
+      <div class="panel chart"><h2>Tokens by stage</h2>${bars}</div>
+      <div class="panel"><h2>Events · latest ${Math.min(12, evs.length)} of ${evs.length}</h2>
+        <ul class="ev-list">${evs.slice(0, 12).map(e => `<li>${fmtT(e.t)} · ${e.event} · ${e.stage} · ${e.via} · ${ocSpan(e.outcome)}</li>`).join('')}</ul></div>
+    </div>`;
+}
+function usageCard(t){
+  const per = intentsOf(t.id).map(i => { const rs = stageRuns(i); return { i, tok:sum(rs, r => r.tin + r.tout), time:sum(rs, r => r.dur), re:sum(rs, r => r.retries) }; });
+  const max = Math.max(1, ...per.map(p => p.tok));
+  return `<div class="panel usage" aria-label="Usage summary">
+    <div class="tiles">
+      <div class="tile od-stat"><span class="tile-k">Tokens</span><span class="tile-v">${fmtTok(sum(per, p => p.tok))}</span><span class="tile-s">all intents</span></div>
+      <div class="tile od-stat"><span class="tile-k">Agent time</span><span class="tile-v">${fmtMs(sum(per, p => p.time))}</span><span class="tile-s">claude -p sessions</span></div>
+      <div class="tile od-stat"><span class="tile-k">Reruns</span><span class="tile-v">${sum(per, p => p.re)}</span><span class="tile-s">repairs + retries</span></div>
+    </div>
+    <div><h2>Tokens per intent</h2><div class="mini">${per.map(p => `<span class="mono">${p.i.id}</span><div class="bar" role="img" aria-label="${p.i.id}: ${fmtTok(p.tok)} tokens"><div style="width:${(p.tok / max * 100).toFixed(1)}%"></div></div><span class="v">${p.tok ? fmtTok(p.tok) : '—'}</span>`).join('') || '<span class="empty-note">No intents yet.</span>'}</div></div>
+  </div>`;
+}
+
+/* ---------- Monitor + mode events ---------- */
+function monRefresh(full = true){
+  M.refreshed = Date.now();
+  if (state.view !== 'monitor') return;
+  if (full) return renderMonitor();
+  const s = document.getElementById('monStamp');   // auto tick: update in place, keep focus and scroll
+  if (s) s.textContent = `refreshed ${fmtT(M.refreshed, { hour:"2-digit", minute:"2-digit", second:"2-digit", hour12:false })}${M.auto ? " · auto 15s" : ""}`;
+}
+function setTheme(){ document.documentElement.classList.toggle('light', !state.dark); }
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-range],#monRefresh,#fClear,[data-mon-intent],[data-mon-session],[data-tl-session],[data-open-monitor],[data-intent-tab]');
+  if (!el) return;
+  if (el.dataset.range){ M.range = el.dataset.range; renderMonitor(); document.querySelector(`[data-range="${M.range}"]`).focus(); return; }
+  if (el.id === 'monRefresh'){ monRefresh(); document.getElementById('monRefresh').focus(); toast('Refreshed from ' + (state.repo === 'all' ? REPOS.length + ' roots' : state.repo)); return; }
+  if (el.id === 'fClear'){ M.f = { intent:'', outcome:'all', event:'', agent:'', q:'' }; renderMonitor(); document.getElementById('fClear').focus(); return; }
+  if (el.dataset.monIntent){
+    const it = getIntent(el.dataset.monIntent);
+    if (state.mode === 'hub' && it.taskId) return go('intent', { intentId:it.id, intentTab:'stages' });
+    if (state.mode === 'hub') toast(`${it.id} comes from a repo install (Mode 1) — not managed by this hub`);
+    M.sel = it.id; M.selSession = ''; renderMonitor(); document.querySelector(`[data-mon-intent="${it.id}"]`)?.focus(); return;
+  }
+  if (el.dataset.monSession || el.dataset.tlSession){
+    M.selSession = el.dataset.monSession || el.dataset.tlSession; M.sel = el.dataset.monSint || el.dataset.tlIntent; renderMonitor();
+    document.querySelector(`[data-mon-session="${M.selSession}"]`)?.focus(); return;
+  }
+  if (el.dataset.openMonitor){
+    const it = getIntent(el.dataset.openMonitor);
+    state.repo = it.repo; document.getElementById('repoFilter').value = it.repo;
+    M.f = { intent:it.id, outcome:'all', event:'', agent:'', q:'' }; M.sel = it.id; M.selSession = ''; M.range = 'all';
+    return go('monitor');
+  }
+  if (el.dataset.intentTab){ state.intentTab = el.dataset.intentTab; renderIntent(); document.querySelector(`[data-intent-tab="${state.intentTab}"]`).focus(); }
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const row = e.target.closest && e.target.closest('tr[data-mon-intent],tr[data-mon-session]');
+  if (row && row === e.target){ e.preventDefault(); row.click(); }
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  const map = { monMetric:'metric', monGroup:'group', monTz:'tz', tlIntent:'sel' };
+  const fmap = { fIntent:'intent', fOutcome:'outcome', fEvent:'event', fAgent:'agent' };
+  if (t.id === 'monRepo'){ state.repo = t.value; document.getElementById('repoFilter').value = t.value; M.f.intent = ''; renderMonitor(); document.getElementById('monRepo').focus(); }
+  else if (map[t.id]){ M[map[t.id]] = t.value; if (t.id === 'tlIntent') M.selSession = ''; renderMonitor(); document.getElementById(t.id).focus(); }
+  else if (fmap[t.id]){ M.f[fmap[t.id]] = t.value; document.getElementById('monEvents').innerHTML = eventsTable(monData()); }
+  else if (t.id === 'monAuto'){ M.auto = t.checked; clearInterval(M.timer); if (M.auto) M.timer = setInterval(() => monRefresh(false), 15000); monRefresh(false); }
+  else if (t.id === 'monDark'){ state.dark = t.checked; setTheme(); }
+  else if (t.id === 'modeSel'){
+    state.mode = t.value;
+    if (state.mode === 'repo' && ['board','task','intent'].includes(state.view)) state.view = 'monitor';
+    if (state.mode === 'hub' && state.view === 'monitor') state.view = 'board';
+    render(); toast(state.mode === 'repo' ? 'Mode 1 · repo install — Monitor is the default screen' : 'Mode 2 · hub — Board is the default screen');
+  }
+});
+document.addEventListener('input', e => { if (e.target.id === 'fSearch'){ M.f.q = e.target.value; document.getElementById('monEvents').innerHTML = eventsTable(monData()); } });
+
 /* ---------- Routing ---------- */
 function render(){
-  for (const v of ['board','task','intent','extensions']) document.getElementById('view-' + v).hidden = v !== state.view;
-  document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-current', b.dataset.view === state.view ? 'page' : 'false'));
-  document.getElementById('route').textContent = { board:'/board', task:'/board/task/' + state.taskId, intent:'/board/intent/' + state.intentId, extensions:'/board/extensions' }[state.view];
-  ({ board:renderBoard, task:renderTask, intent:renderIntent, extensions:renderExtensions })[state.view]();
+  const repoMode = state.mode === 'repo';
+  if (repoMode && ['board','task','intent'].includes(state.view)) state.view = 'monitor';
+  for (const v of ['board','task','intent','extensions','monitor']) document.getElementById('view-' + v).hidden = v !== state.view;
+  const navOf = { board:'board', task:'board', intent:'board', extensions:'extensions', monitor:'monitor' }[state.view];
+  document.querySelectorAll('.tab').forEach(b => { b.setAttribute('aria-current', b.dataset.view === navOf ? 'page' : 'false'); if (b.dataset.view === 'board') b.hidden = repoMode; });
+  document.getElementById('hubPath').textContent = repoMode ? 'registry · ~/.dtech-aidlc/registry.json' : '~/hubs/payments';
+  document.getElementById('modeSel').value = state.mode;
+  document.getElementById('route').textContent = { board:'/board', task:'/board/task/' + state.taskId, intent:'/board/intent/' + state.intentId, extensions:'/board/extensions', monitor:'/monitor' }[state.view];
+  ({ board:renderBoard, task:renderTask, intent:renderIntent, extensions:renderExtensions, monitor:renderMonitor })[state.view]();
 }
 function go(view, patch = {}){ Object.assign(state, patch, { view }); render(); window.scrollTo(0, 0); }
 
@@ -1005,7 +1362,8 @@ const repoOpts = REPOS.map(r => `<option value="${r.name}">${r.name} — ${r.pat
 document.getElementById('ntRepo').innerHTML = repoOpts;
 document.getElementById('niRepo').innerHTML = repoOpts;
 const rf = document.getElementById('repoFilter');
-rf.innerHTML = '<option value="all">All repos (' + REPOS.length + ')</option>' + REPOS.map(r => `<option value="${r.name}">${r.name}</option>`).join('');
+rf.innerHTML = repoOptions();
+setTheme();
 rf.addEventListener('change', () => { state.repo = rf.value; render(); });
 render();
 </script>
