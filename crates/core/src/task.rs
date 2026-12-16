@@ -3,7 +3,7 @@
 //! once the first intent starts, and `Done` only on an explicit user action (final in P2a).
 //! Errors are `(HTTP status, message)`.
 
-use crate::{intent, repos, util};
+use crate::{intent, repos, runner, util};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -134,6 +134,7 @@ pub fn add_intent(root: &Path, via: &str, task_id: &str, title: &str, hints: Opt
         return Err((400, "a title is required".into()));
     }
     let out = intent::start_in_task(root, via, title, None, Some((task_id, hints))).map_err(|e| (500, e))?;
+    runner::enqueue(root, out["id"].as_str().unwrap_or_default(), util::now_ms()).map_err(|e| (500, e))?;
     if !t["intents"].is_array() {
         t["intents"] = json!([]);
     }

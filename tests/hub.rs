@@ -446,3 +446,15 @@ fn task_text_output() {
     let (_, out, _) = cli(&root, &["task", "list"]);
     assert!(out.contains("t-0001") && out.contains("(1 intents)"), "{out}");
 }
+
+/// R3/D5: intents started under a task are queued for the runner; plain `start` is not managed.
+#[test]
+fn task_intents_auto_queue() {
+    let root = hub_with_repos();
+    ok_json(&root, &["task", "new", "Refunds", "--hints", "payments-api"]);
+    let a = ok_json(&root, &["start", "A", "--task", "t-0001"])["id"].as_str().unwrap().to_owned();
+    let run: serde_json::Value = serde_json::from_str(&read(&root, &format!(".dtech-aidlc/intents/{a}/runner.json"))).unwrap();
+    assert_eq!((run["state"].clone(), run["stage"].clone(), run["spawns"].clone()), (json!("queued"), json!("plan"), json!(0)));
+    let b = ok_json(&root, &["start", "B"])["id"].as_str().unwrap().to_owned();
+    assert!(!intent::intent_dir(&root, &b).join("runner.json").exists());
+}

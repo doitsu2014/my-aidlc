@@ -71,9 +71,14 @@ fn save(root: &Path, st: &mut Value) -> Result<(), String> {
     util::write_atomic(&p, &text).map_err(|e| format!("cannot write {}: {e}", util::rel(root, &p)))
 }
 
+/// The intent's `state.json`, for the hub runner and HTTP.
+pub fn state(root: &Path, id: &str) -> Result<Value, String> {
+    load(root, id)
+}
+
 /// The stage's snapshot policy, else the current config value (an intent from before the hub
 /// had `gates`), else none (Mode 1).
-fn effective_policy(root: &Path, st: &Value, stage: &str) -> Result<Option<String>, String> {
+pub fn effective_policy(root: &Path, st: &Value, stage: &str) -> Result<Option<String>, String> {
     match st["stages"][stage]["policy"].as_str() {
         Some(p) => Ok(Some(p.to_owned())),
         None => Ok(config::gate_policy(root, stage)?.map(str::to_owned)),
