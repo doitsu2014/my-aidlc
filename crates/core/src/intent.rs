@@ -552,7 +552,14 @@ fn artifact_revision(path: &Path) -> Result<String, String> {
 
 /// Fingerprint tracked changes (including staged changes) and untracked file contents.
 /// Fail closed if Git cannot describe the repository or reports an unresolved merge.
-fn build_implementation_revision(root: &Path, id: &str) -> Result<String, String> {
+fn build_implementation_revision(root: &Path, id: &str, st: &Value) -> Result<String, String> {
+    // Hub task intents with frozen repos: evidence comes from their worktrees, not the hub root.
+    let frozen = crate::worktree::frozen(root, st)?;
+    if !frozen.is_empty() {
+        let mut evidence = crate::worktree::evidence(root, id, &frozen)?;
+        evidence.extend_from_slice(artifact_revision(&intent_dir(root, id).join("plan.md"))?.as_bytes());
+        return Ok(format!("build:{}", fingerprint(&evidence)));
+    }
     let run_git = |args: &[&str]| -> Result<Vec<u8>, String> {
         let out = std::process::Command::new("git")
             .arg("-C").arg(root).args(args).output()
@@ -597,15 +604,15 @@ fn build_plan_revision(path: &Path) -> Result<String, String> {
     Ok(format!("plan:{}", artifact_revision(path)?))
 }
 
-fn build_revision(root: &Path, id: &str) -> Result<String, String> {
-    let implementation = build_implementation_revision(root, id)?;
+fn build_revision(root: &Path, id: &str, st: &Value) -> Result<String, String> {
+    let implementation = build_implementation_revision(root, id, st)?;
     let plan = build_plan_revision(&intent_dir(root, id).join("plan.md"))?;
     Ok(format!("{}:{}", implementation, plan))
 }
 
 fn review_revision(root: &Path, id: &str, stage: &Stage, state: &Value) -> Result<String, String> {
     if stage.id == "build" && state["stages"]["build"]["plan_accepted_revision"].is_string() {
-        build_revision(root, id)
+        build_revision(root, id, state)
     } else if stage.id == "build" {
         build_plan_revision(&intent_dir(root, id).join("plan.md"))
     } else {
@@ -654,7 +661,7 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
         st["stages"][s.id]["revision"] = json!(revision);
         // A plan edited after acceptance needs plan-accept again before implementation review.
         if s.id == "build" && st["stages"][s.id]["plan_accepted_revision"] == json!(revision) {
-            st["stages"][s.id]["review_revision"] = json!(build_revision(root, &id)?);
+            st["stages"][s.id]["review_revision"] = json!(build_revision(root, &id, &st)?);
         } else {
             if s.id == "build" { st["stages"][s.id]["plan_accepted_revision"] = Value::Null; }
             st["stages"][s.id]["review_revision"] = json!(review_revision(root, &id, s, &st)?);
@@ -1223,5 +1230,57 @@ mod tests {
         let h = last_history(&root, &id);
         assert_eq!((h["action"].clone(), h["revision"].clone(), h["reason"].clone()), (json!("reject"), json!(rev), json!("redo")));
         assert_eq!(load(&root, &id).unwrap()["stages"]["design"]["note"], "rejected: redo");
+    }
+
+    /// A hub with remotes `a`, `b`, a task intent `x` with both frozen and prepared; `(hub, st)`.
+    fn frozen_build(name: &str) -> (PathBuf, Value) {
+        use crate::worktree::tests as w;
+        let t = w::tmp(name);
+        w::remote(&t, "acme/a");
+        w::remote(&t, "acme/b");
+        let hub = t.join("hub");
+        std::fs::create_dir_all(intent_dir(&hub, "x")).unwrap();
+        std::fs::write(repos::path(&hub), r#"{"repos":[{"name":"a","github":"acme/a"},{"name":"b","github":"acme/b"}]}"#).unwrap();
+        std::fs::write(intent_dir(&hub, "x").join("plan.md"), "# plan\n").unwrap();
+        let st = json!({"id": "x", "repos": [
+            {"name": "a", "why": "w", "deploy_order": 1, "branch": "aidlc/x"},
+            {"name": "b", "why": "w", "deploy_order": 2, "branch": "aidlc/x"},
+        ]});
+        let frozen = crate::worktree::frozen(&hub, &st).unwrap();
+        crate::worktree::prepare(&hub, "x", &frozen, &w::github_url(&t)).unwrap();
+        (hub, st)
+    }
+
+    #[test]
+    fn build_revision_tracks_worktrees() {
+        use crate::worktree::tests::sh;
+        let (hub, st) = frozen_build("buildrev");
+        let wt = |n: &str| hub.join(".dtech-aidlc/worktrees/x").join(n);
+        let rev = |st: &Value| build_revision(&hub, "x", st).unwrap();
+        let r0 = rev(&st);
+        assert!(r0.starts_with("build:fnv1a64:"), "{r0}");
+        assert_eq!(rev(&st), r0);
+        let mut reversed = st.clone();
+        reversed["repos"].as_array_mut().unwrap().reverse();
+        assert_eq!(rev(&reversed), r0);
+        std::fs::write(wt("b").join("README.md"), "changed\n").unwrap();
+        let r1 = rev(&st);
+        assert_ne!(r1, r0);
+        std::fs::write(wt("a").join("new.txt"), "new\n").unwrap();
+        let r2 = rev(&st);
+        assert_ne!(r2, r1);
+        sh(&wt("a"), &["add", "new.txt"]);
+        sh(&wt("a"), &["commit", "-q", "-m", "new"]);
+        let r3 = rev(&st);
+        assert_ne!(r3, r2);
+        assert_eq!(rev(&st), r3);
+    }
+
+    #[test]
+    fn build_revision_fails_closed() {
+        let (hub, st) = frozen_build("buildrev-closed");
+        std::fs::remove_dir_all(hub.join(".dtech-aidlc/worktrees/x/a")).unwrap();
+        let e = build_revision(&hub, "x", &st).unwrap_err();
+        assert!(e.contains("a: worktree") && e.contains("missing"), "{e}");
     }
 }

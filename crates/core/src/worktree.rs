@@ -28,12 +28,81 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn run(cmd: &mut Command) -> Result<String, String> {
+    run_bytes(cmd).map(|b| String::from_utf8_lossy(&b).trim_end().to_owned())
+}
+
+fn run_bytes(cmd: &mut Command) -> Result<Vec<u8>, String> {
     let out = cmd.output().map_err(|e| format!("cannot run git: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(err.lines().next().unwrap_or("git failed").to_owned());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
+    Ok(out.stdout)
+}
+
+/// `repo.default_branch`, else `origin/HEAD` of the clone `b`.
+fn default_branch(b: &Path, repo: &HubRepo) -> Result<String, String> {
+    match &repo.default_branch {
+        Some(d) => Ok(d.clone()),
+        None => git(b, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+            .ok()
+            .and_then(|r| r.strip_prefix("origin/").map(str::to_owned))
+            .ok_or(format!("{}: default branch unknown; run Check access", repo.name)),
+    }
+}
+
+/// The frozen `st.repos` of an intent as `(repo, deploy_order)`; a frozen repo missing from
+/// `repos.json` is an error.
+pub fn frozen(hub: &Path, st: &serde_json::Value) -> Result<Vec<(HubRepo, u32)>, String> {
+    let Some(rows) = st["repos"].as_array().filter(|a| !a.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let all = crate::repos::load_hub(hub)?;
+    rows.iter()
+        .map(|r| {
+            let name = r["name"].as_str().unwrap_or_default();
+            let repo = all.iter().find(|h| h.name == name).ok_or(format!("frozen repo {name} is not in repos.json"))?;
+            Ok((repo.clone(), r["deploy_order"].as_u64().unwrap_or(0) as u32))
+        })
+        .collect()
+}
+
+/// Build evidence over the frozen worktrees, repos by name: per repo its name, the diff from the
+/// merge base with `origin/<default>` (committed and uncommitted), and each untracked file as
+/// length-prefixed path and contents. Fails closed on a missing worktree, conflicts or a git error.
+pub fn evidence(hub: &Path, id: &str, frozen: &[(HubRepo, u32)]) -> Result<Vec<u8>, String> {
+    let mut repos: Vec<&HubRepo> = frozen.iter().map(|(r, _)| r).collect();
+    repos.sort_by(|x, y| x.name.cmp(&y.name));
+    let mut out = Vec::new();
+    let push = |out: &mut Vec<u8>, b: &[u8]| {
+        out.extend_from_slice(&(b.len() as u64).to_le_bytes());
+        out.extend_from_slice(b);
+    };
+    for repo in repos {
+        let name = &repo.name;
+        let wt = intent_worktrees(hub, id).join(name);
+        if !wt.is_dir() {
+            return Err(format!("{name}: worktree {} is missing", wt.display()));
+        }
+        let g = |args: &[&str]| run_bytes(Command::new("git").arg("-C").arg(&wt).args(args)).map_err(|e| format!("{name}: {e}"));
+        if !g(&["ls-files", "-u", "-z"])?.is_empty() {
+            return Err(format!("{name}: cannot review Build implementation with unresolved Git conflicts"));
+        }
+        let db = default_branch(&wt, repo)?;
+        let mb = String::from_utf8_lossy(&g(&["merge-base", "HEAD", &format!("origin/{db}")])?).trim().to_owned();
+        push(&mut out, name.as_bytes());
+        push(&mut out, &g(&["diff", &mb, "--binary", "--", ".", ":(exclude).dtech-aidlc/**", ":(exclude)target/**"])?);
+        for path in g(&["ls-files", "--others", "--exclude-standard", "-z"])?.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+            if path.starts_with(b".dtech-aidlc/") || path.starts_with(b"target/") {
+                continue;
+            }
+            let rel = String::from_utf8_lossy(path);
+            let bytes = std::fs::read(wt.join(&*rel)).map_err(|e| format!("{name}: cannot read untracked file {rel}: {e}"))?;
+            push(&mut out, path);
+            push(&mut out, &bytes);
+        }
+    }
+    Ok(out)
 }
 
 /// Clones `<github_url><owner>/<repo>.git` into the base when the base folder is missing.
@@ -60,13 +129,7 @@ pub fn prepare(hub: &Path, id: &str, frozen: &[(HubRepo, u32)], github_url: &str
         let name = &repo.name;
         let b = ensure_clone(hub, repo, github_url)?;
         git(&b, &["fetch", "-q", "origin"]).map_err(|e| format!("{name}: fetch failed: {e}"))?;
-        let db = match &repo.default_branch {
-            Some(d) => d.clone(),
-            None => git(&b, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-                .ok()
-                .and_then(|r| r.strip_prefix("origin/").map(str::to_owned))
-                .ok_or(format!("{name}: default branch unknown; run Check access"))?,
-        };
+        let db = default_branch(&b, repo)?;
         let wt = intent_worktrees(hub, id).join(name);
         let reuse = wt.exists() && git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]).as_deref() == Ok(branch.as_str());
         if !reuse {
