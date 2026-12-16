@@ -3,6 +3,7 @@
 
 pub mod artifact;
 pub mod config;
+pub mod home;
 pub mod install;
 pub mod intent;
 pub mod repos;
