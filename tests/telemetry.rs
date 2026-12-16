@@ -125,7 +125,7 @@ fn telemetry_off_creates_no_folder() {
     // runs the CLI so the env var does not leak into other tests
     let root=tmp();
     let out=std::process::Command::new(env!("CARGO_BIN_EXE_dtech-aidlc")).args(["start","x"]).current_dir(&root)
-        .env("DTECH_AIDLC_TELEMETRY","off").output().unwrap();
+        .env("DTECH_AIDLC_HOME", test_home(&root)).env("DTECH_AIDLC_TELEMETRY","off").output().unwrap();
     assert!(out.status.success());
     assert!(!telemetry::dir(&root).exists());
 }
@@ -283,7 +283,7 @@ fn usage_query_keeps_the_guards() {
 }
 
 fn cli(root: &std::path::Path, args: &[&str]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_dtech-aidlc")).args(args).current_dir(root).output().unwrap()
+    std::process::Command::new(env!("CARGO_BIN_EXE_dtech-aidlc")).args(args).current_dir(root).env("DTECH_AIDLC_HOME", test_home(root)).output().unwrap()
 }
 
 #[test]

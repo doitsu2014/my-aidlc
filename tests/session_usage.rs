@@ -42,6 +42,7 @@ impl Synthetic {
             .current_dir(&self.root)
             .env("CLAUDE_CONFIG_DIR", &self.config)
             .env("HOME", self.root.join("synthetic-home"))
+            .env("DTECH_AIDLC_HOME", test_home(&self.root))
             .env("DTECH_AIDLC_TELEMETRY", "on")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

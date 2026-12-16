@@ -45,12 +45,19 @@ pub fn read(root: &Path, rel: &str) -> String {
     std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
 }
 
+/// The `DTECH_AIDLC_HOME` for spawns on `root`: a sibling temp dir, never the real home.
+pub fn test_home(root: &Path) -> PathBuf {
+    let name = root.file_name().unwrap().to_string_lossy();
+    root.parent().unwrap().join(format!("{name}.home"))
+}
+
 /// Run the MCP server on `root` with the given JSON-RPC lines; returns one reply per request.
 pub fn mcp(root: &Path, lines: &[Value]) -> Vec<Value> {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let mut child = Command::new(env!("CARGO_BIN_EXE_dtech-aidlc-mcp"))
         .args(["--project", root.to_str().unwrap()])
+        .env("DTECH_AIDLC_HOME", test_home(root))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -78,6 +85,7 @@ pub fn cli(root: &Path, args: &[&str]) -> (bool, String, String) {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_dtech-aidlc"))
         .args(args)
         .current_dir(root)
+        .env("DTECH_AIDLC_HOME", test_home(root))
         .output()
         .unwrap();
     (out.status.success(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
