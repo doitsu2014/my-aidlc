@@ -111,7 +111,41 @@ pub fn validate(cfg: &Map<String, Value>) -> Result<(), (String, String)> {
             return bad("stage_timeout", "must look like 30m or 2h, from 1m to 24h");
         }
     }
+    if let Some(v) = cfg.get("claude_bin") {
+        let ok = v.as_str().is_some_and(|s| (1..=4096).contains(&s.chars().count()) && Path::new(s).is_absolute());
+        if !ok {
+            return bad("claude_bin", "must be an absolute path");
+        }
+    }
     Ok(())
+}
+
+/// A hub config is one with `gates`.
+pub fn hub_mode(root: &Path) -> Result<bool, String> {
+    Ok(load(root)?.contains_key("gates"))
+}
+
+/// `(max_parallel, stage_timeout in ms)`, defaults `(1, 30m)`.
+pub fn runner_limits(root: &Path) -> (u64, i64) {
+    // ponytail: an unreadable or invalid config gives the defaults so the runner keeps going;
+    // `load` errors still surface on every stage transition.
+    let cfg = load(root).unwrap_or_default();
+    let max = cfg.get("max_parallel").and_then(Value::as_u64).unwrap_or(1);
+    let ms = cfg.get("stage_timeout").and_then(Value::as_str).and_then(|t| {
+        let (n, unit) = t.split_at_checked(t.len().checked_sub(1)?)?;
+        let n: i64 = n.parse().ok()?;
+        match unit {
+            "m" => Some(n * 60_000),
+            "h" => Some(n * 3_600_000),
+            _ => None,
+        }
+    });
+    (max, ms.unwrap_or(1_800_000))
+}
+
+/// The configured `claude` binary, if any.
+pub fn claude_bin(root: &Path) -> Option<String> {
+    load(root).ok()?.get("claude_bin")?.as_str().map(str::to_owned)
 }
 
 /// The stage's gate policy from `gates`; `None` when the config has no `gates` (Mode 1).
@@ -259,5 +293,46 @@ mod tests {
         write(&root, &cfg).unwrap();
         assert_eq!(gate_policy(&root, "deploy"), Ok(Some("human")));
         assert_eq!(gate_policy(&root, "plan"), Ok(Some("delegated")));
+    }
+
+    #[test]
+    fn claude_bin_validates() {
+        for bad in [json!("relative"), json!(""), json!(5)] {
+            assert_eq!(field(json!({"claude_bin": bad})), Err("claude_bin".into()), "{bad}");
+        }
+        let (_, m) = validate(json!({"claude_bin": "x"}).as_object().unwrap()).unwrap_err();
+        assert_eq!(m, "claude_bin must be an absolute path");
+        assert_eq!(field(json!({"claude_bin": "/usr/local/bin/claude"})), Ok(()));
+        let root = tmp("claude-bin");
+        assert_eq!(claude_bin(&root), None);
+        std::fs::write(path(&root), r#"{"claude_bin":"/usr/local/bin/claude"}"#).unwrap();
+        assert_eq!(claude_bin(&root).as_deref(), Some("/usr/local/bin/claude"));
+    }
+
+    #[test]
+    fn runner_limits_defaults() {
+        let root = tmp("limits");
+        assert_eq!(runner_limits(&root), (1, 1_800_000));
+        let mut cfg = Map::new();
+        cfg.insert("gates".into(), gates());
+        write(&root, &cfg).unwrap();
+        assert_eq!(runner_limits(&root), (1, 1_800_000));
+        std::fs::write(path(&root), r#"{"max_parallel":2,"stage_timeout":"1m"}"#).unwrap();
+        assert_eq!(runner_limits(&root), (2, 60_000));
+        std::fs::write(path(&root), r#"{"stage_timeout":"2h"}"#).unwrap();
+        assert_eq!(runner_limits(&root), (1, 7_200_000));
+        std::fs::write(path(&root), r#"{"max_parallel":0}"#).unwrap();
+        assert_eq!(runner_limits(&root), (1, 1_800_000));
+    }
+
+    #[test]
+    fn hub_mode_table() {
+        let root = tmp("hub-mode");
+        std::fs::write(path(&root), "{}").unwrap();
+        assert_eq!(hub_mode(&root), Ok(false));
+        let mut cfg = Map::new();
+        cfg.insert("gates".into(), gates());
+        write(&root, &cfg).unwrap();
+        assert_eq!(hub_mode(&root), Ok(true));
     }
 }

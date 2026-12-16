@@ -157,6 +157,7 @@ mod tests {
         let cfg = config::load(&h).unwrap();
         assert_eq!(cfg["gates"]["deploy"], "human");
         assert_eq!((cfg["max_parallel"].clone(), cfg["stage_timeout"].clone()), (json!(1), json!("30m")));
+        assert_eq!(config::runner_limits(&h), (1, 1_800_000));
         let before = std::fs::read(config::path(&h)).unwrap();
         let again = init(&home, &h, Some("Other")).unwrap();
         assert_eq!((again["created"].clone(), again["name"].clone()), (json!(false), json!("Hub")));
