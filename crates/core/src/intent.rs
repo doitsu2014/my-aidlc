@@ -539,63 +539,159 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
     })
 }
 
-/// Human gate: accept the current stage's reported artifact.
-pub fn approve(root: &Path, id: &str, stage_id: &str, note: Option<&str>) -> Result<Value, String> {
-    approve_via(root, "cli", id, stage_id, note)
+/// Why a gate decision was refused: an HTTP status, a stable code and the human message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateError {
+    pub status: u16,
+    pub code: &'static str,
+    pub message: String,
 }
 
-fn approve_via(
+impl From<GateError> for String {
+    fn from(e: GateError) -> String {
+        e.message
+    }
+}
+
+fn refuse(status: u16, code: &'static str, message: impl Into<String>) -> GateError {
+    GateError { status, code, message: message.into() }
+}
+
+/// The one human gate: `approve`, `reject`, `decide` and the board all call it (spec D1).
+/// `revision` binds the decision to the reviewed artifact; `None` keeps the 2.14.0 checks.
+pub fn gate(
     root: &Path,
     via: &str,
     id: &str,
     stage_id: &str,
-    note: Option<&str>,
-) -> Result<Value, String> {
-    traced(root, via, "gate.approved", Some(id), Some(stage_id), || {
-        let mut st = load(root, id)?;
-        let s = stage(stage_id)?;
-        let cur = current(&st);
+    decision: &str,
+    revision: Option<&str>,
+    reason: Option<&str>,
+) -> Result<Value, GateError> {
+    let event = if decision == "reject" { "gate.rejected" } else { "gate.approved" };
+    let mut refused = None;
+    traced(root, via, event, Some(id), Some(stage_id), || {
+        gate_inner(root, via, id, stage_id, decision, revision, reason).map_err(|e| {
+            let m = e.message.clone();
+            refused = Some(e);
+            m
+        })
+    })
+    .map_err(|m| refused.take().unwrap_or_else(|| refuse(500, "gate_failed", m)))
+}
+
+fn gate_inner(
+    root: &Path,
+    via: &str,
+    id: &str,
+    stage_id: &str,
+    decision: &str,
+    revision: Option<&str>,
+    reason: Option<&str>,
+) -> Result<Value, GateError> {
+    let approving = match decision {
+        "approve" => true,
+        "reject" => false,
+        _ => return Err(refuse(400, "bad_decision", format!("unknown decision {decision}; decisions: approve, reject"))),
+    };
+    let s = stage(stage_id).map_err(|m| refuse(400, "unknown_stage", m))?;
+    // A reject's note is trimmed (2.14.0); an approve's note is kept as given.
+    let note = if approving { reason } else { reason.map(str::trim) };
+    if !approving && note.unwrap_or("").is_empty() {
+        return Err(refuse(400, "reason_required", "reject needs a note that says what to change"));
+    }
+    if note.is_some_and(|n| n.trim().chars().count() > 2000) {
+        return Err(refuse(400, "reason_too_long", "the reason is longer than 2000 characters"));
+    }
+    let mut st = load(root, id).map_err(|m| {
+        let missing = !util::valid_id(id) || !intent_dir(root, id).join("state.json").exists();
+        if missing { refuse(404, "no_intent", m) } else { refuse(500, "gate_failed", m) }
+    })?;
+    let cur = current(&st);
+    if cur == CLOSED {
+        let m = if approving { format!("{id} is at stage closed, not {}", s.id) } else { format!("{id} is closed") };
+        return Err(refuse(409, "intent_closed", m));
+    }
+    let status = status_of(&st, s.id);
+    let not_current = || format!("{id} is at stage {cur}, not {}", s.id);
+    let not_ready = || format!("{} is {status}; its artifact must be reported first", s.id);
+    let stored = if s.id == "build" { &st["stages"][s.id]["review_revision"] } else { &st["stages"][s.id]["revision"] };
+    let expected = stored.as_str().map(str::to_owned);
+    if let Some(r) = revision {
         if cur != s.id {
-            return Err(format!("{id} is at stage {cur}, not {}", s.id));
+            return Err(refuse(409, "not_current_stage", not_current()));
         }
-        let status = status_of(&st, s.id);
         if status != READY {
-            return Err(format!(
-                "{} is {status}; its artifact must be reported first",
-                s.id
-            ));
+            return Err(refuse(409, "not_ready", not_ready()));
         }
-        let mut entry = json!({"status": APPROVED, "by": util::who(), "origin": util::origin(), "at": util::now_iso()});
+        let actual = review_revision(root, id, s, &st).map_err(|m| refuse(500, "gate_failed", m))?;
+        if expected.as_deref() != Some(r) || actual != r {
+            return Err(refuse(409, "stale_revision", "the artifact changed since this revision; reload and review the current revision"));
+        }
+    }
+    if via == "board" && effective_policy(root, &st, s.id).map_err(|m| refuse(500, "gate_failed", m))?.as_deref() == Some("delegated") {
+        return Err(refuse(409, "policy_delegated", format!("stage {} is delegated to the loop's agent review; the board cannot decide it", s.id)));
+    }
+    let idx = stages::index(s.id).expect("known stage");
+    if revision.is_none() {
+        if approving && cur != s.id {
+            return Err(refuse(409, "gate_refused", not_current()));
+        }
+        if approving && status != READY {
+            return Err(refuse(409, "gate_refused", not_ready()));
+        }
+        if !approving && idx > position(&st) {
+            return Err(refuse(409, "gate_refused", format!("{} is not reached yet; {id} is at stage {cur}", s.id)));
+        }
+        if !approving && status == PENDING {
+            return Err(refuse(409, "gate_refused", format!("{} has nothing to reject yet", s.id)));
+        }
+    }
+    let rev = revision.map(str::to_owned).or(expected);
+    let origin = if via == "board" { "app" } else { util::origin() };
+    let mut reset = Vec::new();
+    if approving {
+        let mut entry = json!({"status": APPROVED, "by": util::who(), "origin": origin, "at": util::now_iso()});
         if let Some(n) = note {
             entry["note"] = json!(n);
         }
+        entry["revision"] = json!(rev);
         if let Some(p) = st["stages"][s.id].get("policy") {
             entry["policy"] = p.clone();
         }
         st["stages"][s.id] = entry;
-        log(&mut st, via, "approve", s.id, note);
-        save(root, &mut st)?;
-        let next = brief(root, &st)?;
-        Ok(
-            json!({"id": id, "stage": s.id, "status": APPROVED, "next": next["stage"], "action": next["action"]}),
-        )
-    })
+    } else {
+        reset = reset_from(&mut st, &intent_dir(root, id), idx, "rejected", note.unwrap_or(""));
+    }
+    log(&mut st, via, decision, s.id, note);
+    let h = st["history"].as_array_mut().and_then(|a| a.last_mut()).expect("logged");
+    h["decision"] = json!(decision);
+    h["actor"] = json!("local");
+    h["revision"] = json!(rev);
+    h["reason"] = json!(note);
+    h["origin"] = json!(origin);
+    save(root, &mut st).map_err(|m| refuse(500, "gate_failed", m))?;
+    if approving {
+        let next = brief(root, &st).map_err(|m| refuse(500, "gate_failed", m))?;
+        Ok(json!({"id": id, "stage": s.id, "status": APPROVED, "next": next["stage"], "action": next["action"], "revision": rev}))
+    } else {
+        Ok(json!({
+            "id": id, "stage": s.id, "status": PENDING, "reset": reset,
+            "action": format!("Rerun {} {id}; the agent reads the note and revises {}.", s.command(), s.artifact),
+            "revision": rev,
+        }))
+    }
+}
+
+/// Human gate: accept the current stage's reported artifact.
+pub fn approve(root: &Path, id: &str, stage_id: &str, note: Option<&str>) -> Result<Value, String> {
+    gate(root, "cli", id, stage_id, "approve", None, note).map_err(String::from)
 }
 
 /// Human gate: send a stage back with a note. Every later stage returns to pending too;
 /// artifacts stay on disk for the agent to revise.
 pub fn reject(root: &Path, id: &str, stage_id: &str, note: &str) -> Result<Value, String> {
-    reject_via(root, "cli", id, stage_id, note)
-}
-
-fn reject_via(
-    root: &Path,
-    via: &str,
-    id: &str,
-    stage_id: &str,
-    note: &str,
-) -> Result<Value, String> {
-    send_back(root, via, id, stage_id, note, "reject")
+    gate(root, "cli", id, stage_id, "reject", None, Some(note)).map_err(String::from)
 }
 
 /// Human gate: go back to an earlier stage than the open one. Same reset as `reject`.
@@ -604,29 +700,10 @@ pub fn back(root: &Path, id: &str, stage_id: &str, note: &str) -> Result<Value, 
 }
 
 fn back_via(root: &Path, via: &str, id: &str, stage_id: &str, note: &str) -> Result<Value, String> {
-    send_back(root, via, id, stage_id, note, "back")
-}
-
-/// The shared reset for `reject` and `back`: the stage gets a note, every later stage goes
-/// to pending, and a later stage whose artifact is on disk is marked stale.
-fn send_back(
-    root: &Path,
-    via: &str,
-    id: &str,
-    stage_id: &str,
-    note: &str,
-    action: &str,
-) -> Result<Value, String> {
-    let is_back = action == "back";
-    let event = if is_back {
-        "gate.back"
-    } else {
-        "gate.rejected"
-    };
-    traced(root, via, event, Some(id), Some(stage_id), || {
+    traced(root, via, "gate.back", Some(id), Some(stage_id), || {
         let note = note.trim();
         if note.is_empty() {
-            return Err(format!("{action} needs a note that says what to change"));
+            return Err("back needs a note that says what to change".into());
         }
         let mut st = load(root, id)?;
         if current(&st) == CLOSED {
@@ -641,36 +718,39 @@ fn send_back(
                 current(&st)
             ));
         }
-        if is_back && idx == position(&st) {
+        if idx == position(&st) {
             return Err(format!(
                 "{} is the open stage or not reached; use reject",
                 s.id
             ));
         }
-        if !is_back && status_of(&st, s.id) == PENDING {
-            return Err(format!("{} has nothing to reject yet", s.id));
-        }
-        let prefix = if is_back { "back" } else { "rejected" };
-        st["stages"][s.id] = json!({"status": PENDING, "note": format!("{prefix}: {note}")});
-        let dir = intent_dir(root, id);
-        let mut reset = Vec::new();
-        for later in &STAGES[idx + 1..] {
-            if status_of(&st, later.id) != PENDING {
-                reset.push(later.id);
-            }
-            st["stages"][later.id] = if dir.join(later.artifact).is_file() {
-                json!({"status": PENDING, "stale": true})
-            } else {
-                json!({"status": PENDING})
-            };
-        }
-        log(&mut st, via, action, s.id, Some(note));
+        let reset = reset_from(&mut st, &intent_dir(root, id), idx, "back", note);
+        log(&mut st, via, "back", s.id, Some(note));
         save(root, &mut st)?;
         Ok(json!({
             "id": id, "stage": s.id, "status": PENDING, "reset": reset,
             "action": format!("Rerun {} {id}; the agent reads the note and revises {}.", s.command(), s.artifact),
         }))
     })
+}
+
+/// The shared reset for `reject` and `back`: the stage gets a note, every later stage goes
+/// to pending, and a later stage whose artifact is on disk is marked stale. Returns the later
+/// stages that were not pending.
+fn reset_from(st: &mut Value, dir: &Path, idx: usize, prefix: &str, note: &str) -> Vec<&'static str> {
+    st["stages"][STAGES[idx].id] = json!({"status": PENDING, "note": format!("{prefix}: {note}")});
+    let mut reset = Vec::new();
+    for later in &STAGES[idx + 1..] {
+        if status_of(st, later.id) != PENDING {
+            reset.push(later.id);
+        }
+        st["stages"][later.id] = if dir.join(later.artifact).is_file() {
+            json!({"status": PENDING, "stale": true})
+        } else {
+            json!({"status": PENDING})
+        };
+    }
+    reset
 }
 
 /// Human gate: skip the current stage, with a reason.
@@ -830,8 +910,8 @@ pub fn decide(
     let need_stage = || stage_id.ok_or(format!("{action} needs a stage"));
     let text = note.unwrap_or("");
     match action {
-        "approve" => approve_via(root, "ask", id, need_stage()?, note),
-        "reject" => reject_via(root, "ask", id, need_stage()?, text),
+        "approve" => gate(root, "ask", id, need_stage()?, "approve", None, note).map_err(String::from),
+        "reject" => gate(root, "ask", id, need_stage()?, "reject", None, Some(text)).map_err(String::from),
         "back" => back_via(root, "ask", id, need_stage()?, text),
         "skip" => skip_via(root, "ask", id, need_stage()?, text),
         "close" => close_via(root, "ask", id, text),
@@ -874,4 +954,133 @@ fn plan_accept(root: &Path, id: &str) -> Result<Value, String> {
             }))
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dtech-aidlc-intent-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
+        d.canonicalize().unwrap()
+    }
+
+    fn set_gates(root: &Path, over: &[(&str, &str)]) {
+        let mut g: Map<String, Value> = config::DEFAULT_GATES.iter().map(|(k, v)| ((*k).into(), json!(v))).collect();
+        for (k, v) in over {
+            g.insert((*k).into(), json!(v));
+        }
+        let mut cfg = Map::new();
+        cfg.insert("gates".into(), Value::Object(g));
+        config::write(root, &cfg).unwrap();
+    }
+
+    fn write_artifact(root: &Path, id: &str, stage: &str) {
+        let s = stages::get(stage).unwrap();
+        let mut text = format!("# {stage}\n");
+        for h in s.headings() {
+            text += &format!("\n## {h}\nContent for {h}.\n");
+        }
+        std::fs::write(intent_dir(root, id).join(s.artifact), text).unwrap();
+    }
+
+    fn new_intent(root: &Path, title: &str) -> String {
+        start(root, "cli", title, None).unwrap()["id"].as_str().unwrap().to_owned()
+    }
+
+    /// An intent with Design `ready`; returns `(id, revision)`.
+    fn at_design(root: &Path, title: &str) -> (String, String) {
+        let id = new_intent(root, title);
+        write_artifact(root, &id, "plan");
+        report(root, "cli", Some(&id), "plan").unwrap();
+        approve(root, &id, "plan", None).unwrap();
+        write_artifact(root, &id, "design");
+        let rev = report(root, "cli", Some(&id), "design").unwrap()["revision"].as_str().unwrap().to_owned();
+        (id, rev)
+    }
+
+    fn bytes(root: &Path) -> Vec<Vec<u8>> {
+        let mut v: Vec<_> = std::fs::read_dir(intents_dir(root)).unwrap().flatten()
+            .map(|e| (e.file_name(), std::fs::read(e.path().join("state.json")).unwrap()))
+            .collect();
+        v.sort();
+        v.into_iter().map(|(_, b)| b).collect()
+    }
+
+    fn last_history(root: &Path, id: &str) -> Value {
+        load(root, id).unwrap()["history"].as_array().unwrap().last().unwrap().clone()
+    }
+
+    #[test]
+    fn gate_codes_table() {
+        let root = tmp("codes");
+        set_gates(&root, &[]);
+        let (id, rev) = at_design(&root, "a");
+        let pending = new_intent(&root, "b");
+        let closed = new_intent(&root, "c");
+        close(&root, &closed, "gone").unwrap();
+        let long = "x".repeat(2001);
+        type Case<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, Option<&'a str>, u16, &'a str);
+        let cases: Vec<Case> = vec![
+            (&id, "design", "maybe", Some(&rev), None, 400, "bad_decision"),
+            (&id, "ship", "approve", Some(&rev), None, 400, "unknown_stage"),
+            (&id, "design", "reject", Some(&rev), Some("  "), 400, "reason_required"),
+            (&id, "design", "approve", Some(&rev), Some(&long), 400, "reason_too_long"),
+            ("nope", "design", "approve", Some(&rev), None, 404, "no_intent"),
+            ("BAD..", "design", "approve", Some(&rev), None, 404, "no_intent"),
+            (&closed, "plan", "approve", Some("r"), None, 409, "intent_closed"),
+            (&id, "plan", "approve", Some(&rev), None, 409, "not_current_stage"),
+            (&pending, "plan", "approve", Some("r"), None, 409, "not_ready"),
+            (&id, "design", "approve", Some("wrong"), None, 409, "stale_revision"),
+            (&id, "design", "approve", Some(&rev), None, 409, "policy_delegated"),
+        ];
+        let before = bytes(&root);
+        for (i, s, d, r, why, status, code) in cases {
+            let e = gate(&root, "board", i, s, d, r, why).unwrap_err();
+            assert_eq!((e.status, e.code), (status, code), "{i} {s} {d}: {}", e.message);
+            assert_eq!(bytes(&root), before, "{code} changed state");
+        }
+        // Legacy messages stay 2.14.0's.
+        assert_eq!(String::from(gate(&root, "cli", &closed, "plan", "approve", None, None).unwrap_err()), format!("{closed} is at stage closed, not plan"));
+        assert_eq!(String::from(gate(&root, "cli", &closed, "plan", "reject", None, Some("x")).unwrap_err()), format!("{closed} is closed"));
+        assert_eq!(String::from(gate(&root, "cli", &id, "design", "reject", None, Some(" ")).unwrap_err()), "reject needs a note that says what to change");
+        // The CLI may decide a delegated stage.
+        gate(&root, "cli", &id, "design", "approve", Some(&rev), None).unwrap();
+    }
+
+    #[test]
+    fn gate_history_fields() {
+        let root = tmp("history");
+        set_gates(&root, &[("design", "human")]);
+        let (id, rev) = at_design(&root, "a");
+        let out = gate(&root, "board", &id, "design", "approve", Some(&rev), Some("ok")).unwrap();
+        assert_eq!(out["revision"], json!(rev));
+        let h = last_history(&root, &id);
+        for (k, v) in [("action", json!("approve")), ("decision", json!("approve")), ("actor", json!("local")), ("via", json!("board")),
+                       ("origin", json!("app")), ("revision", json!(rev)), ("reason", json!("ok")), ("note", json!("ok"))] {
+            assert_eq!(h[k], v, "{k}");
+        }
+        assert!(h["at"].is_string());
+        let e = &load(&root, &id).unwrap()["stages"]["design"];
+        for (k, v) in [("status", json!("approved")), ("origin", json!("app")), ("revision", json!(rev)), ("policy", json!("human"))] {
+            assert_eq!(e[k], v, "{k}");
+        }
+    }
+
+    #[test]
+    fn legacy_revision_is_stored_expected() {
+        let root = tmp("legacy");
+        let (id, rev) = at_design(&root, "a");
+        approve(&root, &id, "design", None).unwrap();
+        let h = last_history(&root, &id);
+        assert_eq!((h["via"].clone(), h["revision"].clone(), h["reason"].clone()), (json!("cli"), json!(rev), Value::Null));
+        assert_eq!(load(&root, &id).unwrap()["stages"]["design"]["revision"], json!(rev));
+        let out = reject(&root, &id, "design", "redo").unwrap();
+        assert_eq!(out["revision"], json!(rev));
+        let h = last_history(&root, &id);
+        assert_eq!((h["action"].clone(), h["revision"].clone(), h["reason"].clone()), (json!("reject"), json!(rev), json!("redo")));
+        assert_eq!(load(&root, &id).unwrap()["stages"]["design"]["note"], "rejected: redo");
+    }
 }

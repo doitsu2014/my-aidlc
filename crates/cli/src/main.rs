@@ -24,8 +24,8 @@ Loop (people and agents)
   dtech-aidlc review <id> <stage> <approve|reject|plan-accept> <revision> [--note \"...\"]
 
 Gates (people only)
-  dtech-aidlc approve <id> <stage> [--note \"...\"]
-  dtech-aidlc reject  <id> <stage> --note \"...\"
+  dtech-aidlc approve <id> <stage> [--note \"...\"] [--revision <r>]
+  dtech-aidlc reject  <id> <stage> --note \"...\" [--revision <r>]
   dtech-aidlc back    <id> <stage> --note \"...\"     go back to an earlier stage
   dtech-aidlc skip    <id> <stage> --reason \"...\"
   dtech-aidlc close   <id> --reason \"...\"           end the intent at any stage
@@ -83,6 +83,16 @@ fn usage(msg: &str) -> Result<Value, String> {
     Err(format!("{msg}\nRun `dtech-aidlc help` for usage."))
 }
 
+/// Text output of `approve`/`reject` stays 2.14.0's; `--json` keeps the new `revision` key.
+fn text_drops_revision(a: &Args, mut v: Value) -> Value {
+    if !a.json {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("revision");
+        }
+    }
+    v
+}
+
 fn run(a: &Args) -> Result<Value, String> {
     let root = PathBuf::from(".");
     let p: Vec<&str> = a.pos.iter().map(String::as_str).collect();
@@ -126,13 +136,15 @@ fn run(a: &Args) -> Result<Value, String> {
             intent::agent_review(&root, id, stage, decision, revision, a.flag("--note"))
         }
         ["approve", id, stage] => {
-            a.only(&["--note"])?;
-            intent::approve(&root, id, stage, a.flag("--note"))
+            a.only(&["--note", "--revision"])?;
+            let r = intent::gate(&root, "cli", id, stage, "approve", a.flag("--revision"), a.flag("--note"));
+            Ok(text_drops_revision(a, r?))
         }
         ["reject", id, stage] => {
-            a.only(&["--note"])?;
+            a.only(&["--note", "--revision"])?;
             let note = a.flag("--note").ok_or("reject needs --note \"what to change\"")?;
-            intent::reject(&root, id, stage, note)
+            let r = intent::gate(&root, "cli", id, stage, "reject", a.flag("--revision"), Some(note));
+            Ok(text_drops_revision(a, r?))
         }
         ["back", id, stage] => {
             a.only(&["--note"])?;
