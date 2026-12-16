@@ -296,8 +296,7 @@ pub fn status(root: &Path, id: Option<&str>) -> Result<Value, String> {
                 "note": e["note"].as_str().or(e["reason"].as_str())
                     .unwrap_or(if e["stale"] == true { "stale" } else { "" }),
             });
-            let revision = if s.id == "build" { &e["review_revision"] } else { &e["revision"] };
-            for (k, v) in [("policy", &e["policy"]), ("revision", revision)] {
+            for (k, v) in [("policy", &e["policy"]), ("revision", row_revision(&st, s))] {
                 if v.is_string() {
                     row[k] = v.clone();
                 }
@@ -315,6 +314,23 @@ pub fn status(root: &Path, id: Option<&str>) -> Result<Value, String> {
         }
     }
     Ok(out)
+}
+
+/// The revision a reviewer decides on (spec D9): Build's `review_revision` (plan plus
+/// implementation), else the stage's reported `revision`.
+fn row_revision<'a>(st: &'a Value, s: &Stage) -> &'a Value {
+    let e = &st["stages"][s.id];
+    if s.id == "build" { &e["review_revision"] } else { &e["revision"] }
+}
+
+/// One stage's artifact for the board viewer: `{stage, path, revision, text}`; `text` is null
+/// when the file does not exist.
+pub fn artifact(root: &Path, id: &str, stage_id: &str) -> Result<Value, String> {
+    let s = stage(stage_id)?;
+    let st = load(root, id)?;
+    let p = intent_dir(root, id).join(s.artifact);
+    Ok(json!({"stage": s.id, "path": util::rel(root, &p), "revision": row_revision(&st, s),
+              "text": std::fs::read_to_string(&p).ok()}))
 }
 
 /// The intent's current stage, `done` or `closed`.
@@ -652,8 +668,7 @@ fn gate_inner(
     let status = status_of(&st, s.id);
     let not_current = || format!("{id} is at stage {cur}, not {}", s.id);
     let not_ready = || format!("{} is {status}; its artifact must be reported first", s.id);
-    let stored = if s.id == "build" { &st["stages"][s.id]["review_revision"] } else { &st["stages"][s.id]["revision"] };
-    let expected = stored.as_str().map(str::to_owned);
+    let expected = row_revision(&st, s).as_str().map(str::to_owned);
     if let Some(r) = revision {
         if cur != s.id {
             return Err(refuse(409, "not_current_stage", not_current()));

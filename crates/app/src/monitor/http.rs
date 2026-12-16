@@ -468,7 +468,10 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             ("/api/settings/general", Ok(obj)) => put_general(ctx, &obj),
             ("/api/settings/repos", Ok(obj)) => put_repos(ctx, &obj),
             ("/api/settings/workflow", Ok(obj)) => put_workflow(ctx, &obj),
-            _ => Response::err(404, "not_found"),
+            (p, Ok(obj)) => match &ctx.hub {
+                Some(h) if hub_api(p) => post_hub(h, p, &obj),
+                _ => Response::err(404, "not_found"),
+            },
         };
     }
     if !matches!(path, "/api/events" | "/api/usage") {
@@ -480,7 +483,10 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             "/api/settings/registry" => get_registry(ctx),
             "/api/app" => get_app(ctx),
             "/api/settings/general" | "/api/settings/repos" | "/api/settings/workflow" => get_hub_settings(ctx, path),
-            _ => Response::err(404, "not_found"),
+            p => match &ctx.hub {
+                Some(h) if hub_api(p) => get_hub(h, p),
+                _ => Response::err(404, "not_found"),
+            },
         };
     }
     let q = query.unwrap_or("");
@@ -740,6 +746,129 @@ fn put_repos(ctx: &Ctx, o: &Obj) -> Response {
         Err((400, field)) => Response::field_err(400, field),
         Err((500, _)) => Response::err(503, "settings_unavailable"),
         Err((status, code)) => Response::err(status, code),
+    }
+}
+
+/// Core task errors `(status, message)` as HTTP codes; a 400 names its field.
+fn task_err((status, message): dtech_aidlc_core::task::Error) -> Response {
+    match status {
+        404 => Response::err(404, "no_task"),
+        409 => Response::err(409, "task_done"),
+        400 => Response::field_err(400, if message.contains("repo hint") { "repo_hints" } else { "title" }),
+        _ => Response::err(500, "task_failed"),
+    }
+}
+
+/// Intent read errors: a missing intent is 404, anything else 500.
+fn intent_err(message: String) -> Response {
+    if message.starts_with("no intent ") {
+        Response::err(404, "no_intent")
+    } else {
+        Response::err(500, "intent_unavailable")
+    }
+}
+
+/// True when `o` has every key of `need` and nothing outside `need` and `opt`.
+fn shape(o: &Obj, need: &[&str], opt: &[&str]) -> bool {
+    need.iter().all(|k| o.contains_key(*k)) && o.keys().all(|k| need.contains(&k.as_str()) || opt.contains(&k.as_str()))
+}
+
+/// An optional string-array field: absent is `Some(None)`, a string array `Some(Some(v))`, anything else `None`.
+fn opt_strings(o: &Obj, k: &str) -> Option<Option<Vec<String>>> {
+    match o.get(k) {
+        None => Some(None),
+        Some(v) => v.as_array()?.iter().map(|s| s.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>().map(Some),
+    }
+}
+
+/// GET of a task or intent route. Only reached in hub mode with valid ids (row 8).
+fn get_hub(h: &home::Root, path: &str) -> Response {
+    use dtech_aidlc_core::{intent, stages, task};
+    match segments(path)[..] {
+        ["api", "tasks"] => task::list(&h.path).map_or_else(task_err, Response::json),
+        ["api", "tasks", id] => match task::show(&h.path, id) {
+            Ok(mut t) => {
+                let detail: Vec<serde_json::Value> = t["intents"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|i| i.as_str())
+                    .map(|i| match intent::status(&h.path, Some(i)) {
+                        Ok(s) => {
+                            let cur = s["stage"].clone();
+                            let row = s["stages"].as_array().and_then(|rows| rows.iter().find(|r| r["stage"] == cur));
+                            let status = row.map_or(cur.clone(), |r| r["status"].clone());
+                            let repos = s.get("repos").cloned().unwrap_or_else(|| serde_json::json!([]));
+                            serde_json::json!({"id": i, "title": s["title"], "stage": cur, "status": status, "repos": repos})
+                        }
+                        Err(_) => serde_json::json!({"id": i, "title": null, "stage": null, "status": "unreadable", "repos": []}),
+                    })
+                    .collect();
+                t["intents_detail"] = detail.into();
+                Response::json(t)
+            }
+            Err(e) => task_err(e),
+        },
+        ["api", "intents", id] => match intent::status(&h.path, Some(id)) {
+            Ok(mut v) => {
+                // Every row carries `policy` and `revision` (null when absent) for the board.
+                for row in v["stages"].as_array_mut().into_iter().flatten() {
+                    for k in ["policy", "revision"] {
+                        if row.get(k).is_none() {
+                            row[k] = serde_json::Value::Null;
+                        }
+                    }
+                }
+                Response::json(v)
+            }
+            Err(e) => intent_err(e),
+        },
+        ["api", "intents", id, "artifacts", stage] if stages::get(stage).is_some() => {
+            intent::artifact(&h.path, id, stage).map_or_else(intent_err, Response::json)
+        }
+        _ => Response::err(404, "not_found"),
+    }
+}
+
+/// POST of a task or gate route. Only reached in hub mode with valid ids (row 8).
+fn post_hub(h: &home::Root, path: &str, o: &Obj) -> Response {
+    use dtech_aidlc_core::task;
+    let title = o.get("title").and_then(|v| v.as_str());
+    match segments(path)[..] {
+        ["api", "tasks"] => {
+            let description = o.get("description").map_or(Some(""), |v| v.as_str());
+            match (shape(o, &["title"], &["description", "repo_hints"]), title, description, opt_strings(o, "repo_hints")) {
+                (true, Some(t), Some(d), Some(hints)) => task::new(&h.path, t, d, hints.unwrap_or_default()).map_or_else(task_err, Response::json),
+                _ => bad(),
+            }
+        }
+        ["api", "tasks", id, "intents"] => match (shape(o, &["title"], &["repo_hints"]), title, opt_strings(o, "repo_hints")) {
+            (true, Some(t), Some(hints)) => task::add_intent(&h.path, "board", id, t, hints).map_or_else(task_err, Response::json),
+            _ => bad(),
+        },
+        ["api", "tasks", id, "done"] if o.is_empty() => task::done(&h.path, id).map_or_else(task_err, Response::json),
+        ["api", "intents", id, "gate"] => post_gate(h, id, o),
+        _ => bad(),
+    }
+}
+
+/// Exactly `stage`, `decision`, a non-empty `revision`, and an optional `reason` (string or null).
+/// The same `intent::gate` as `dtech-aidlc approve|reject`, with `via "board"`.
+fn post_gate(h: &home::Root, id: &str, o: &Obj) -> Response {
+    let s = |k: &str| o.get(k).and_then(|v| v.as_str());
+    let reason = match o.get("reason") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(r)) => Some(r.as_str()),
+        Some(_) => return bad(),
+    };
+    let (true, Some(stage), Some(decision), Some(revision)) =
+        (shape(o, &["stage", "decision", "revision"], &["reason"]), s("stage"), s("decision"), s("revision").filter(|r| !r.is_empty()))
+    else {
+        return bad();
+    };
+    match dtech_aidlc_core::intent::gate(&h.path, "board", id, stage, decision, Some(revision), reason) {
+        Ok(v) => Response::json(v),
+        Err(e) => Response::err(e.status, e.code),
     }
 }
 
@@ -1166,7 +1295,7 @@ mod tests {
         // Not JSON: 400 only after the whole body was read; a complete valid body reaches the handler.
         assert!(send("{nope", 2).starts_with("HTTP/1.1 400 "));
         let out = send(r#"{"title":"Refunds"}"#, 3);
-        assert!(!out.starts_with("HTTP/1.1 400 ") && !out.starts_with("HTTP/1.1 408 "), "{out}");
+        assert!(out.starts_with("HTTP/1.1 200 ") && out.contains("\"t-0001\""), "{out}");
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -1372,6 +1501,302 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    use dtech_aidlc_core::{intent, stages};
+
+    fn hub_path(ctx: &Ctx) -> PathBuf {
+        ctx.hub.as_ref().unwrap().path.clone()
+    }
+
+    /// A complete artifact (every required heading has content) for `stage`.
+    fn write_art(hub: &std::path::Path, id: &str, stage: &str) {
+        let s = stages::get(stage).unwrap();
+        let mut text = format!("# {stage}\n");
+        for h in s.headings() {
+            text += &format!("\n## {h}\nContent for {h}.\n");
+        }
+        std::fs::write(intent::intent_dir(hub, id).join(s.artifact), text).unwrap();
+    }
+
+    /// Write, report and approve one stage (CLI path).
+    fn pass(hub: &std::path::Path, id: &str, stage: &str) {
+        write_art(hub, id, stage);
+        intent::report(hub, "cli", Some(id), stage).unwrap();
+        intent::approve(hub, id, stage, None).unwrap();
+    }
+
+    /// A new hub intent with every stage before `upto` passed and `upto` reported.
+    fn intent_at(ctx: &Ctx, title: &str, upto: &str) -> String {
+        let hub = hub_path(ctx);
+        let id = intent::start(&hub, "cli", title, None).unwrap()["id"].as_str().unwrap().to_owned();
+        for s in stages::STAGES.iter().take_while(|s| s.id != upto) {
+            pass(&hub, &id, s.id);
+        }
+        write_art(&hub, &id, upto);
+        intent::report(&hub, "cli", Some(&id), upto).unwrap();
+        id
+    }
+
+    fn st_bytes(ctx: &Ctx, id: &str) -> Vec<u8> {
+        std::fs::read(intent::intent_dir(&hub_path(ctx), id).join("state.json")).unwrap()
+    }
+
+    fn st(ctx: &Ctx, id: &str) -> serde_json::Value {
+        serde_json::from_slice(&st_bytes(ctx, id)).unwrap()
+    }
+
+    fn gate_body(stage: &str, decision: &str, revision: &str, reason: Option<&str>) -> String {
+        let mut v = serde_json::json!({"stage": stage, "decision": decision, "revision": revision});
+        if let Some(r) = reason {
+            v["reason"] = r.into();
+        }
+        v.to_string()
+    }
+
+    /// AC18: the gate route status table; every non-200 row leaves every state unchanged.
+    #[test]
+    fn gate_status_table() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let id = intent_at(&ctx, "gate table", "deploy");
+        let rev = st(&ctx, &id)["stages"]["deploy"]["revision"].as_str().unwrap().to_owned();
+        assert_eq!(st(&ctx, &id)["stages"]["deploy"]["policy"], "human");
+        // Current stage pending: Test approved, Deploy not reported.
+        let pending = intent_at(&ctx, "gate pending", "test");
+        intent::approve(&hub_path(&ctx), &pending, "test", None).unwrap();
+        // A delegated stage (Test, by default) that is ready.
+        let deleg = intent_at(&ctx, "gate delegated", "test");
+        let deleg_rev = st(&ctx, &deleg)["stages"]["test"]["revision"].as_str().unwrap().to_owned();
+        let ids = [id.clone(), pending.clone(), deleg.clone()];
+        let snapshot = || ids.iter().map(|i| st_bytes(&ctx, i)).collect::<Vec<_>>();
+        let before = snapshot();
+        let gate = format!("/api/intents/{id}/gate");
+        let ok = gate_body("deploy", "approve", &rev, Some("ok"));
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        let cl = |b: &str| format!("Content-Length: {}\r\n", b.len());
+        let raw = |method: &str, path: &str, host: &str, headers: String, body: &str| {
+            request(&ctx, method, path, host, &headers, body.as_bytes())
+        };
+        let h = "127.0.0.1:12345";
+        let rows: Vec<(&str, Response, u16, Option<&str>)> = vec![
+            ("no auth", raw("POST", &gate, h, [ORIGIN, CT, &cl(&ok)].concat(), &ok), 401, None),
+            ("wrong token", raw("POST", &gate, h, ["Authorization: Bearer nope\r\n", ORIGIN, CT, &cl(&ok)].concat(), &ok), 401, None),
+            ("evil origin", raw("POST", &gate, h, [&auth, "Origin: http://evil.example\r\n", CT, &cl(&ok)].concat(), &ok), 403, None),
+            ("no origin", raw("POST", &gate, h, [&auth, CT, &cl(&ok)].concat(), &ok), 403, None),
+            ("bad host", raw("POST", &gate, "localhost:12345", [&auth, ORIGIN, CT, &cl(&ok)].concat(), &ok), 421, None),
+            ("GET", get_or(&ctx, "GET", &gate, &token), 405, None),
+            ("PUT", get_or(&ctx, "PUT", &gate, &token), 405, None),
+            ("text/plain", raw("POST", &gate, h, [&auth, ORIGIN, "Content-Type: text/plain\r\n", &cl(&ok)].concat(), &ok), 415, None),
+            ("5000", raw("POST", &gate, h, [&auth, ORIGIN, CT, "Content-Length: 5000\r\n"].concat(), ""), 413, None),
+            ("nope!", post(&ctx, &gate, "nope!", &token), 400, None),
+            ("[]", post(&ctx, &gate, "[]", &token), 400, None),
+            ("unknown key", post(&ctx, &gate, r#"{"stage":"deploy","decision":"approve","revision":"r","x":1}"#, &token), 400, None),
+            ("ship", post(&ctx, &gate, &gate_body("ship", "approve", &rev, None), &token), 400, Some("unknown_stage")),
+            ("maybe", post(&ctx, &gate, &gate_body("deploy", "maybe", &rev, None), &token), 400, Some("bad_decision")),
+            ("no revision", post(&ctx, &gate, r#"{"stage":"deploy","decision":"approve"}"#, &token), 400, None),
+            ("empty revision", post(&ctx, &gate, &gate_body("deploy", "approve", "", None), &token), 400, None),
+            ("revision number", post(&ctx, &gate, r#"{"stage":"deploy","decision":"approve","revision":1}"#, &token), 400, None),
+            ("reason number", post(&ctx, &gate, &format!(r#"{{"stage":"deploy","decision":"approve","revision":"{rev}","reason":1}}"#), &token), 400, None),
+            ("no intent", post(&ctx, "/api/intents/nope/gate", &ok, &token), 404, Some("no_intent")),
+            ("not current", post(&ctx, &gate, &gate_body("design", "approve", &rev, None), &token), 409, Some("not_current_stage")),
+            ("not ready", post(&ctx, &format!("/api/intents/{pending}/gate"), &gate_body("deploy", "approve", "r", None), &token), 409, Some("not_ready")),
+            ("delegated", post(&ctx, &format!("/api/intents/{deleg}/gate"), &gate_body("test", "approve", &deleg_rev, None), &token), 409, Some("policy_delegated")),
+            ("stale", post(&ctx, &gate, &gate_body("deploy", "approve", "fnv1a64:0:0", None), &token), 409, Some("stale_revision")),
+        ];
+        for (name, r, status, code) in rows {
+            assert_eq!(r.status, status, "{name}: {}", r.body);
+            if status == 405 {
+                assert_eq!(allow(&r), Some("POST"), "{name}");
+            }
+            if let Some(c) = code {
+                assert_eq!(json(&r), serde_json::json!({ "error": c }), "{name}");
+            }
+            assert!(!r.body.contains(&token), "{name}");
+            assert_eq!(snapshot(), before, "{name} changed state");
+        }
+        let r = post(&ctx, &gate, &ok, &token);
+        assert_eq!((r.status, &json(&r)["revision"]), (200, &serde_json::json!(rev)), "{}", r.body);
+        assert_eq!(st(&ctx, &id)["stages"]["deploy"]["status"], "approved");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC16: the board history entry, and a blank reject reason is refused without a change.
+    #[test]
+    fn board_approve_history() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let id = intent_at(&ctx, "history", "deploy");
+        let rev = st(&ctx, &id)["stages"]["deploy"]["revision"].as_str().unwrap().to_owned();
+        let gate = format!("/api/intents/{id}/gate");
+        let before = st_bytes(&ctx, &id);
+        let r = post(&ctx, &gate, &gate_body("deploy", "reject", &rev, Some("  ")), &token);
+        assert_eq!((r.status, json(&r)), (400, serde_json::json!({"error": "reason_required"})));
+        let r = post(&ctx, &gate, &gate_body("deploy", "reject", &rev, None), &token);
+        assert_eq!((r.status, json(&r)), (400, serde_json::json!({"error": "reason_required"})));
+        assert_eq!(st_bytes(&ctx, &id), before);
+        assert_eq!(post(&ctx, &gate, &gate_body("deploy", "approve", &rev, Some("ok")), &token).status, 200);
+        let s = st(&ctx, &id);
+        let last = s["history"].as_array().unwrap().last().unwrap().clone();
+        for (k, v) in [("decision", "approve"), ("actor", "local"), ("via", "board"), ("origin", "app"), ("reason", "ok"), ("note", "ok")] {
+            assert_eq!(last[k], v, "{k}");
+        }
+        assert_eq!(last["revision"], rev.as_str());
+        assert!(last["at"].is_string());
+        assert_eq!((&s["stages"]["deploy"]["origin"], &s["stages"]["deploy"]["policy"]), (&serde_json::json!("app"), &serde_json::json!("human")));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC17: an artifact edited after report makes the loaded revision stale.
+    #[test]
+    fn stale_revision_board() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let id = intent_at(&ctx, "stale", "design");
+        let r1 = st(&ctx, &id)["stages"]["design"]["revision"].as_str().unwrap().to_owned();
+        let spec = intent::intent_dir(&hub_path(&ctx), &id).join("spec.md");
+        std::fs::write(&spec, std::fs::read_to_string(&spec).unwrap() + "\nedited\n").unwrap();
+        let before = st_bytes(&ctx, &id);
+        let r = post(&ctx, &format!("/api/intents/{id}/gate"), &gate_body("design", "approve", &r1, None), &token);
+        assert_eq!((r.status, json(&r)), (409, serde_json::json!({"error": "stale_revision"})));
+        assert_eq!(st_bytes(&ctx, &id), before);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC9 board half: a policy change never alters a stage that already opened.
+    #[test]
+    fn snapshot_vs_board() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let x = intent_at(&ctx, "before change", "deploy");
+        let body = workflow_body(&ctx, &token, |v| v["gates"]["deploy"] = "delegated".into());
+        assert_eq!(put(&ctx, "/api/settings/workflow", &body, &token).status, 200);
+        let rows = json(&get(&ctx, &format!("/api/intents/{x}"), &token))["stages"].clone();
+        assert_eq!(rows[4]["stage"], "deploy");
+        assert_eq!(rows[4]["policy"], "human");
+        let y = intent_at(&ctx, "after change", "deploy");
+        assert_eq!(st(&ctx, &y)["stages"]["deploy"]["policy"], "delegated");
+        let yrev = st(&ctx, &y)["stages"]["deploy"]["revision"].as_str().unwrap().to_owned();
+        let r = post(&ctx, &format!("/api/intents/{y}/gate"), &gate_body("deploy", "approve", &yrev, None), &token);
+        assert_eq!((r.status, json(&r)), (409, serde_json::json!({"error": "policy_delegated"})));
+        let xrev = rows[4]["revision"].as_str().unwrap().to_owned();
+        let r = post(&ctx, &format!("/api/intents/{x}/gate"), &gate_body("deploy", "approve", &xrev, None), &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let e = &st(&ctx, &x)["stages"]["deploy"];
+        assert_eq!((&e["status"], &e["policy"]), (&serde_json::json!("approved"), &serde_json::json!("human")));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC13: six rows with policy and revision; Build posts `review_revision` (git-backed hub).
+    #[test]
+    fn intent_rows_and_build_revision() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-C"])
+                .arg(&hub)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q"]);
+        std::fs::write(hub.join("README"), "hub\n").unwrap();
+        git(&["add", "README"]);
+        git(&["commit", "-q", "-m", "init"]);
+        let id = intent::start(&hub, "cli", "build rows", None).unwrap()["id"].as_str().unwrap().to_owned();
+        pass(&hub, &id, "plan");
+        let body = workflow_body(&ctx, &token, |v| v["gates"]["build"] = "human".into());
+        assert_eq!(put(&ctx, "/api/settings/workflow", &body, &token).status, 200);
+        pass(&hub, &id, "design");
+        write_art(&hub, &id, "build");
+        let plan_rev = intent::report(&hub, "cli", Some(&id), "build").unwrap()["revision"].as_str().unwrap().to_owned();
+        intent::agent_review(&hub, &id, "build", "plan-accept", &plan_rev, None).unwrap();
+        std::fs::write(hub.join("feature.txt"), "implemented\n").unwrap();
+        intent::report(&hub, "cli", Some(&id), "build").unwrap();
+        let v = json(&get(&ctx, &format!("/api/intents/{id}"), &token));
+        let rows = v["stages"].as_array().unwrap();
+        assert_eq!(rows.len(), 6);
+        for r in rows {
+            for k in ["stage", "status", "artifact", "policy", "revision"] {
+                assert!(r.get(k).is_some(), "{k} in {r}");
+            }
+        }
+        assert!(v["history"].is_array());
+        let s = st(&ctx, &id);
+        assert_eq!(rows[0]["revision"], s["stages"]["plan"]["revision"]);
+        assert_eq!(rows[2]["policy"], "human");
+        let build_rev = rows[2]["revision"].as_str().unwrap().to_owned();
+        assert_eq!(build_rev, s["stages"]["build"]["review_revision"].as_str().unwrap());
+        assert!(build_rev.starts_with("build:"), "{build_rev}");
+        assert_eq!((&rows[5]["policy"], &rows[5]["revision"]), (&serde_json::Value::Null, &serde_json::Value::Null));
+        // The artifact viewer: text, path and the same revision; a missing file is null.
+        let a = json(&get(&ctx, &format!("/api/intents/{id}/artifacts/build"), &token));
+        assert_eq!((&a["stage"], &a["revision"]), (&serde_json::json!("build"), &serde_json::json!(build_rev)));
+        assert!(a["text"].as_str().unwrap().starts_with("# build"));
+        assert_eq!(a["path"], format!(".dtech-aidlc/intents/{id}/plan.md"));
+        assert_eq!(json(&get(&ctx, &format!("/api/intents/{id}/artifacts/maintain"), &token))["text"], serde_json::Value::Null);
+        assert_eq!(get(&ctx, &format!("/api/intents/{id}/artifacts/ship"), &token).status, 404);
+        let r = get(&ctx, "/api/intents/nope/artifacts/plan", &token);
+        assert_eq!((r.status, json(&r)), (404, serde_json::json!({"error": "no_intent"})));
+        let r = get(&ctx, "/api/intents/nope", &token);
+        assert_eq!((r.status, json(&r)), (404, serde_json::json!({"error": "no_intent"})));
+        let r = post(&ctx, &format!("/api/intents/{id}/gate"), &gate_body("build", "approve", &build_rev, None), &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(st(&ctx, &id)["stages"]["build"]["status"], "approved");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC6 HTTP half and the task route errors.
+    #[test]
+    fn tasks_api() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let add = r#"{"add":{"name":"payments-api","github":"acme/pay","description":"API"}}"#;
+        assert_eq!(put(&ctx, "/api/settings/repos", add, &token).status, 200);
+        let r = post(&ctx, "/api/tasks", r#"{"title":"Refunds","repo_hints":["payments-api"]}"#, &token);
+        assert_eq!((r.status, &json(&r)["id"], &json(&r)["status"]), (200, &serde_json::json!("t-0001"), &serde_json::json!("New")));
+        for (body, field) in [(r#"{"title":"  "}"#, "title"), (r#"{"title":"x","repo_hints":["nope"]}"#, "repo_hints")] {
+            let r = post(&ctx, "/api/tasks", body, &token);
+            assert_eq!((r.status, json(&r)), (400, serde_json::json!({"error": "invalid_field", "field": field})), "{body}");
+        }
+        for body in [r#"{"title":1}"#, r#"{"title":"x","y":1}"#, r#"{"title":"x","repo_hints":"a"}"#, r#"{"description":"d"}"#, r#"{"title":"x","description":2}"#] {
+            assert_eq!(json(&post(&ctx, "/api/tasks", body, &token)), serde_json::json!({"error": "bad_request"}), "{body}");
+        }
+        let start = |t: &str, title: &str| {
+            let r = post(&ctx, &format!("/api/tasks/{t}/intents"), &format!(r#"{{"title":"{title}"}}"#), &token);
+            assert_eq!(r.status, 200, "{}", r.body);
+            json(&r)["id"].as_str().unwrap().to_owned()
+        };
+        let a = start("t-0001", "One");
+        let b = start("t-0001", "Two");
+        assert_eq!(st(&ctx, &a)["repo_hints"], serde_json::json!(["payments-api"]));
+        for s in ["plan", "design", "build", "test"] {
+            pass(&hub, &a, s);
+        }
+        for s in ["deploy", "maintain"] {
+            intent::skip(&hub, &a, s, "not needed").unwrap();
+        }
+        pass(&hub, &b, "plan");
+        let list = || json(&get(&ctx, "/api/tasks", &token))[0].clone();
+        assert_eq!((&list()["suggest_done"], &list()["status"]), (&serde_json::json!(false), &serde_json::json!("Active")));
+        intent::close(&hub, &b, "dropped").unwrap();
+        assert_eq!((&list()["suggest_done"], &list()["status"]), (&serde_json::json!(true), &serde_json::json!("Active")));
+        let t = json(&get(&ctx, "/api/tasks/t-0001", &token));
+        let detail = t["intents_detail"].as_array().unwrap();
+        assert_eq!(detail.len(), 2);
+        assert_eq!(detail[0], serde_json::json!({"id": a, "title": "One", "stage": "done", "status": "done", "repos": []}));
+        assert_eq!((&detail[1]["stage"], &detail[1]["status"]), (&serde_json::json!("closed"), &serde_json::json!("closed")));
+        assert_eq!(post(&ctx, "/api/tasks", r#"{"title":"Twin"}"#, &token).status, 200);
+        let r = post(&ctx, "/api/tasks/t-0002/done", "{}", &token);
+        assert_eq!((r.status, &json(&r)["status"]), (200, &serde_json::json!("Done")));
+        assert_eq!(post(&ctx, "/api/tasks/t-0002/done", r#"{"x":1}"#, &token).status, 400);
+        let r = post(&ctx, "/api/tasks/t-0002/intents", r#"{"title":"Late"}"#, &token);
+        assert_eq!((r.status, json(&r)), (409, serde_json::json!({"error": "task_done"})));
+        let r = post(&ctx, "/api/tasks/t-0002/intents", r#"{"title":"Late","repo_hints":[],"x":1}"#, &token);
+        assert_eq!(r.status, 400);
+        for (method, path) in [("GET", "/api/tasks/t-0009"), ("POST", "/api/tasks/t-0009/done"), ("POST", "/api/tasks/t-0009/intents")] {
+            let r = if method == "GET" { get(&ctx, path, &token) } else { post(&ctx, path, if path.ends_with("done") { "{}" } else { r#"{"title":"x"}"# }, &token) };
+            assert_eq!((r.status, json(&r)), (404, serde_json::json!({"error": "no_task"})), "{path}");
+        }
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
     #[test]
     fn ct_eq_table() {
         for (a, b, want) in [("abc", "abc", true), ("abc", "abd", false), ("abc", "abcd", false), ("", "", true), ("", "a", false)] {
@@ -1397,6 +1822,39 @@ mod tests {
         bodies.push(put(&ctx, "/api/settings/access", r#"{"port":7500}"#, &token).body);
         bodies.push(put(&ctx, "/api/settings/registry", r#"{"remove":"a"}"#, &token).body);
         bodies.push(put(&ctx, "/api/settings/access", r#"{"rotate":true,"current":"wrong"}"#, &token).body);
+        // Every hub route, GET and POST/PUT, valid and invalid (AC20).
+        let (hctx, hparent, htoken) = fixture_hub(&[]);
+        let id = intent_at(&hctx, "token check", "deploy");
+        let rev = st(&hctx, &id)["stages"]["deploy"]["revision"].as_str().unwrap().to_owned();
+        let mut hub_bodies = vec![];
+        for (path, body) in [
+            ("/api/tasks", r#"{"title":"T"}"#), ("/api/tasks", r#"{"title":""}"#), ("/api/tasks", "nope"),
+            ("/api/tasks/t-0001/intents", r#"{"title":"I"}"#), ("/api/tasks/t-0001/intents", r#"{"x":1}"#),
+            ("/api/tasks/t-0001/done", "{}"), ("/api/tasks/t-0009/done", "{}"),
+            (&format!("/api/intents/{id}/gate"), &gate_body("deploy", "approve", "stale", None)),
+            (&format!("/api/intents/{id}/gate"), r#"{"stage":"deploy"}"#),
+            (&format!("/api/intents/{id}/gate"), &gate_body("deploy", "approve", &rev, Some("ok"))),
+        ] {
+            hub_bodies.push(post(&hctx, path, body, &htoken).body);
+            hub_bodies.push(post(&hctx, path, body, "wrong").body);
+        }
+        for (path, body) in [
+            ("/api/settings/general", r#"{"name":"N","description":""}"#), ("/api/settings/general", r#"{"name":""}"#),
+            ("/api/settings/repos", r#"{"add":{"name":"a","github":"acme/a","description":"d"}}"#), ("/api/settings/repos", "{}"),
+            ("/api/settings/workflow", r#"{"gates":{}}"#),
+        ] {
+            hub_bodies.push(put(&hctx, path, body, &htoken).body);
+        }
+        for t in ["/board", "/board/task/t-0001", &format!("/board/intent/{id}"), "/hub.js", "/api/app", "/api/tasks", "/api/tasks/t-0001",
+            &format!("/api/intents/{id}"), &format!("/api/intents/{id}/artifacts/deploy"), "/api/intents/nope",
+            "/api/settings/general", "/api/settings/repos", "/api/settings/workflow"] {
+            hub_bodies.push(get(&hctx, t, &htoken).body);
+            hub_bodies.push(get(&hctx, t, "wrong").body);
+        }
+        for b in &hub_bodies {
+            assert!(!b.contains(&htoken), "token leaked: {}", &b[..b.len().min(200)]);
+        }
+        std::fs::remove_dir_all(hparent).unwrap();
         for b in &bodies {
             assert!(!b.contains(&token), "token leaked: {}", &b[..b.len().min(200)]);
         }
