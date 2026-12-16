@@ -1,7 +1,7 @@
 //! Model per agent.
 mod common;
 use common::*;
-use dtech_aidlc::{config, install};
+use dtech_aidlc_core::{config, install};
 
 #[test]
 fn defaults_come_from_the_agent_prompts() {

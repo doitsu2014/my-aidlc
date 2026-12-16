@@ -1,7 +1,7 @@
 //! Every operation leaves one event: trace = intent, span = intent/stage, no free text.
 mod common;
 use common::*;
-use dtech_aidlc::{intent, telemetry};
+use dtech_aidlc_core::{intent, telemetry};
 use serde_json::Value;
 
 fn events(root: &std::path::Path) -> Vec<Value> {
@@ -133,7 +133,7 @@ fn telemetry_off_creates_no_folder() {
 #[test]
 fn concurrent_writers_do_not_lose_events() {
     let root=tmp();
-    drop(dtech_aidlc::store::open(&root).unwrap());
+    drop(dtech_aidlc_core::store::open(&root).unwrap());
     let hs:Vec<_>=(0..2).map(|g| { let root=root.clone(); std::thread::spawn(move || {
         for i in 0..50 {
             let mut f=serde_json::Map::new();
@@ -153,7 +153,7 @@ fn store_failures_never_fail_a_stage_command() {
     assert!(intent::start(&root,"cli","still works",None).is_ok());
     // a lock held longer than the busy timeout (2 s)
     let root=tmp();
-    drop(dtech_aidlc::store::open(&root).unwrap());
+    drop(dtech_aidlc_core::store::open(&root).unwrap());
     let c=db(&root);
     c.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let t=std::time::Instant::now();
@@ -215,11 +215,11 @@ fn legacy_jsonl_is_imported_once_and_kept() {
     std::fs::write(&file, "{\"v\":1,\"event\":\"a\",\"trace_id\":\"t\"}\nnot json\n{\"v\":1,\"event\":\"b\",\"ms\":5}\n").unwrap();
     let before = std::fs::read(&file).unwrap();
     for _ in 0..2 {
-        drop(dtech_aidlc::store::open(&root).unwrap());
+        drop(dtech_aidlc_core::store::open(&root).unwrap());
     }
     // a file that appears after the import is not imported
     std::fs::write(dir.join("events-2026-12-03.jsonl"), "{\"v\":1,\"event\":\"late\"}\n").unwrap();
-    drop(dtech_aidlc::store::open(&root).unwrap());
+    drop(dtech_aidlc_core::store::open(&root).unwrap());
     let c = db(&root);
     assert_eq!(count(&c, "SELECT COUNT(*) FROM events"), 2);
     assert_eq!(count(&c, "SELECT COUNT(*) FROM meta WHERE key='jsonl_imported'"), 1);
@@ -232,7 +232,7 @@ fn legacy_jsonl_is_imported_once_and_kept() {
 }
 
 fn put_usage(root: &std::path::Path, owner: &str, session: &str, turn: i64, counts: [Option<i64>; 4], status: &str) {
-    drop(dtech_aidlc::store::open(root).unwrap());
+    drop(dtech_aidlc_core::store::open(root).unwrap());
     db(root).execute(
         "INSERT INTO usage_turns(session_id,source,turn,owner,ts,input_tokens,output_tokens,cache_read_input_tokens,cache_creation_input_tokens,status,reason) VALUES(?1,'main',?2,?3,'t',?4,?5,?6,?7,?8,'x')",
         rusqlite::params![session, turn, owner, counts[0], counts[1], counts[2], counts[3], status],

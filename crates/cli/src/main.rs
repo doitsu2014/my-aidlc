@@ -1,6 +1,7 @@
 //! `dtech-aidlc` CLI. Runs in the current folder. `--json` prints the raw result.
 
-use dtech_aidlc::{config, install, intent, monitor, repos, session_usage, telemetry, util};
+use dtech_aidlc_core::{config, install, intent, repos, session_usage, telemetry, util};
+use dtech_aidlc_app::monitor;
 use std::io::Read;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -217,7 +218,7 @@ fn collect_session(raw: Vec<String>) -> ExitCode {
             fields.insert("outcome".into(), serde_json::json!(if snapshot["usage_status"] == "available" {"ok"} else {"error"}));
             let session = snapshot["session_id"].as_str().unwrap_or_default();
             // Any store error is ignored: the hook never fails.
-            let _ = dtech_aidlc::store::record_session(&root, &telemetry::stamp(fields), session, &rows);
+            let _ = dtech_aidlc_core::store::record_session(&root, &telemetry::stamp(fields), session, &rows);
         }
         Ok((snapshot,args.json))
     })();

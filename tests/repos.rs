@@ -1,7 +1,7 @@
 //! `.dtech-aidlc/repos.json` load and list.
 mod common;
 use common::*;
-use dtech_aidlc::repos;
+use dtech_aidlc_core::repos;
 use serde_json::json;
 
 #[test]

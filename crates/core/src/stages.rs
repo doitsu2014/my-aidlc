@@ -18,67 +18,67 @@ pub const STAGES: [Stage; 6] = [
         agent: "dtech-aidlc-planner",
         artifact: "intent.md",
         inputs: &["@parent/maintain.md", "@lessons", "@CLAUDE.md"],
-        template: include_str!("../assets/templates/intent.md"),
+        template: include_str!("../../../assets/templates/intent.md"),
     },
     Stage {
         id: "design",
         agent: "dtech-aidlc-designer",
         artifact: "spec.md",
         inputs: &["intent.md", "@lessons", "@CLAUDE.md"],
-        template: include_str!("../assets/templates/spec.md"),
+        template: include_str!("../../../assets/templates/spec.md"),
     },
     Stage {
         id: "build",
         agent: "dtech-aidlc-builder",
         artifact: "plan.md",
         inputs: &["spec.md", "@CLAUDE.md"],
-        template: include_str!("../assets/templates/plan.md"),
+        template: include_str!("../../../assets/templates/plan.md"),
     },
     Stage {
         id: "test",
         agent: "dtech-aidlc-tester",
         artifact: "test-report.md",
         inputs: &["spec.md", "plan.md"],
-        template: include_str!("../assets/templates/test-report.md"),
+        template: include_str!("../../../assets/templates/test-report.md"),
     },
     Stage {
         id: "deploy",
         agent: "dtech-aidlc-releaser",
         artifact: "review.md",
         inputs: &["spec.md", "plan.md", "test-report.md", "@CLAUDE.md"],
-        template: include_str!("../assets/templates/review.md"),
+        template: include_str!("../../../assets/templates/review.md"),
     },
     Stage {
         id: "maintain",
         agent: "dtech-aidlc-operator",
         artifact: "maintain.md",
         inputs: &["intent.md", "review.md", "@lessons"],
-        template: include_str!("../assets/templates/maintain.md"),
+        template: include_str!("../../../assets/templates/maintain.md"),
     },
 ];
 
 /// `(agent name, prompt file)`, installed as harness subagents.
 pub const AGENTS: [(&str, &str); 7] = [
-    ("dtech-aidlc-planner", include_str!("../assets/agents/dtech-aidlc-planner.md")),
-    ("dtech-aidlc-designer", include_str!("../assets/agents/dtech-aidlc-designer.md")),
-    ("dtech-aidlc-builder", include_str!("../assets/agents/dtech-aidlc-builder.md")),
-    ("dtech-aidlc-tester", include_str!("../assets/agents/dtech-aidlc-tester.md")),
-    ("dtech-aidlc-releaser", include_str!("../assets/agents/dtech-aidlc-releaser.md")),
-    ("dtech-aidlc-operator", include_str!("../assets/agents/dtech-aidlc-operator.md")),
-    ("dtech-aidlc-loop-manager", include_str!("../assets/agents/dtech-aidlc-loop-manager.md")),
+    ("dtech-aidlc-planner", include_str!("../../../assets/agents/dtech-aidlc-planner.md")),
+    ("dtech-aidlc-designer", include_str!("../../../assets/agents/dtech-aidlc-designer.md")),
+    ("dtech-aidlc-builder", include_str!("../../../assets/agents/dtech-aidlc-builder.md")),
+    ("dtech-aidlc-tester", include_str!("../../../assets/agents/dtech-aidlc-tester.md")),
+    ("dtech-aidlc-releaser", include_str!("../../../assets/agents/dtech-aidlc-releaser.md")),
+    ("dtech-aidlc-operator", include_str!("../../../assets/agents/dtech-aidlc-operator.md")),
+    ("dtech-aidlc-loop-manager", include_str!("../../../assets/agents/dtech-aidlc-loop-manager.md")),
 ];
 
 /// `(command name, command file)`, installed as harness slash commands.
 pub const COMMANDS: [(&str, &str); 9] = [
-    ("dtech-aidlc-loop", include_str!("../assets/commands/dtech-aidlc-loop.md")),
-    ("dtech-aidlc-plan", include_str!("../assets/commands/dtech-aidlc-plan.md")),
-    ("dtech-aidlc-design", include_str!("../assets/commands/dtech-aidlc-design.md")),
-    ("dtech-aidlc-build", include_str!("../assets/commands/dtech-aidlc-build.md")),
-    ("dtech-aidlc-test", include_str!("../assets/commands/dtech-aidlc-test.md")),
-    ("dtech-aidlc-deploy", include_str!("../assets/commands/dtech-aidlc-deploy.md")),
-    ("dtech-aidlc-maintain", include_str!("../assets/commands/dtech-aidlc-maintain.md")),
-    ("dtech-aidlc-status", include_str!("../assets/commands/dtech-aidlc-status.md")),
-    ("dtech-aidlc-expand", include_str!("../assets/commands/dtech-aidlc-expand.md")),
+    ("dtech-aidlc-loop", include_str!("../../../assets/commands/dtech-aidlc-loop.md")),
+    ("dtech-aidlc-plan", include_str!("../../../assets/commands/dtech-aidlc-plan.md")),
+    ("dtech-aidlc-design", include_str!("../../../assets/commands/dtech-aidlc-design.md")),
+    ("dtech-aidlc-build", include_str!("../../../assets/commands/dtech-aidlc-build.md")),
+    ("dtech-aidlc-test", include_str!("../../../assets/commands/dtech-aidlc-test.md")),
+    ("dtech-aidlc-deploy", include_str!("../../../assets/commands/dtech-aidlc-deploy.md")),
+    ("dtech-aidlc-maintain", include_str!("../../../assets/commands/dtech-aidlc-maintain.md")),
+    ("dtech-aidlc-status", include_str!("../../../assets/commands/dtech-aidlc-status.md")),
+    ("dtech-aidlc-expand", include_str!("../../../assets/commands/dtech-aidlc-expand.md")),
 ];
 
 pub fn get(id: &str) -> Option<&'static Stage> {
@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(commands.len(), 1);
         let text = commands[0].1;
         assert!(frontmatter(text).unwrap().contains("description:"));
-        for doc in [include_str!("../README.md"), include_str!("../docs/cheatsheet.md")] {
+        for doc in [include_str!("../../../README.md"), include_str!("../../../docs/cheatsheet.md")] {
             for phrase in ["/dtech-aidlc-loop <id>", "stopping reason", "plan acceptance", "delegated reviewer", "concurrent"] {
                 assert!(doc.contains(phrase), "documentation missing {phrase}");
             }
@@ -159,7 +159,7 @@ mod tests {
         let commands: Vec<_> = COMMANDS.iter().filter(|(name, _)| *name == "dtech-aidlc-expand").collect();
         assert_eq!(commands.len(), 1);
         let text = commands[0].1;
-        assert_eq!(text, include_str!("../assets/commands/dtech-aidlc-expand.md"));
+        assert_eq!(text, include_str!("../../../assets/commands/dtech-aidlc-expand.md"));
         assert!(frontmatter(text).unwrap().contains("description:"));
         for phrase in ["agent instruction", "template section", "both", "none", "active project root", "unreadable", "case-insensitive", "not automatically copied", "human approval gates", "stage report", "Do not create, modify, or overwrite", "interactive questions are unavailable"] {
             assert!(text.contains(phrase), "missing {phrase}");

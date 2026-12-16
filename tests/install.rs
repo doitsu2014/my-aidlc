@@ -1,7 +1,7 @@
 //! Claude Code install: agents, commands, deny rules, MCP server; safe to rerun.
 mod common;
 use common::*;
-use dtech_aidlc::{config, install, stages};
+use dtech_aidlc_core::{config, install, stages};
 use serde_json::{json, Value};
 
 #[test]

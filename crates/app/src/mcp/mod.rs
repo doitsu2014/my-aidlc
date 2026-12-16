@@ -3,7 +3,7 @@
 
 pub mod protocol;
 
-use crate::intent;
+use dtech_aidlc_core::intent;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ pub struct Ctx {
 
 pub fn tool_list() -> Value {
     let id = json!({"type": "string", "description": "Intent id. Optional when exactly one intent is open."});
-    let stage = json!({"type": "string", "enum": crate::stages::STAGES.map(|s| s.id)});
+    let stage = json!({"type": "string", "enum": dtech_aidlc_core::stages::STAGES.map(|s| s.id)});
     json!([
         {
             "name": "start",

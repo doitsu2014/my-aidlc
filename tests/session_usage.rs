@@ -1,7 +1,7 @@
 //! Constructed synthetic fixtures only. Real transcripts are checked by hand (see CHANGELOG 2.0.8).
 mod common;
 use common::*;
-use dtech_aidlc::telemetry;
+use dtech_aidlc_core::telemetry;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::PathBuf;

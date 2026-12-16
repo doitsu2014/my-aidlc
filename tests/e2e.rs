@@ -1,7 +1,7 @@
 //! The whole loop through the CLI binary, and again through MCP: same resulting state.
 mod common;
 use common::*;
-use dtech_aidlc::intent;
+use dtech_aidlc_core::intent;
 use serde_json::{json, Value};
 use std::path::Path;
 

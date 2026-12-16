@@ -1,7 +1,7 @@
 //! State machine: start, next, report, approve, reject, skip, parent links.
 mod common;
 use common::*;
-use dtech_aidlc::intent;
+use dtech_aidlc_core::intent;
 
 #[test]
 fn interruption_and_human_gates_remain_observable() {

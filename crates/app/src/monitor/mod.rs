@@ -17,8 +17,8 @@ pub fn parse_port(value: &str) -> Result<u16, String> {
 pub fn run(root: &Path, port: Option<&str>) -> Result<u8, String> {
     let fixed = port.map(parse_port).transpose()?;
     let mut bytes = [0u8; 16];
-    crate::util::os_random(&mut bytes).map_err(|_| "cannot create a monitor token".to_owned())?;
-    let token = crate::util::hex(&bytes);
+    dtech_aidlc_core::util::os_random(&mut bytes).map_err(|_| "cannot create a monitor token".to_owned())?;
+    let token = dtech_aidlc_core::util::hex(&bytes);
     let listener = TcpListener::bind(("127.0.0.1", fixed.unwrap_or(0))).map_err(|_| match fixed {
         Some(n) => format!("cannot bind 127.0.0.1:{n} (port in use or not permitted)"),
         None => "cannot bind a loopback port".to_owned(),

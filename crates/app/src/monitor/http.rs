@@ -370,9 +370,9 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
     }
     let q = query.unwrap_or("");
     let result = if path == "/api/usage" {
-        crate::telemetry::usage(&ctx.root, q)
+        dtech_aidlc_core::telemetry::usage(&ctx.root, q)
     } else {
-        crate::telemetry::query(&ctx.root, q)
+        dtech_aidlc_core::telemetry::query(&ctx.root, q)
     };
     match result {
         Ok(v) => Response::ok("application/json", v.to_string()),
@@ -386,9 +386,9 @@ mod tests {
 
     #[test]
     fn authenticated_session_queries_preserve_route_protections() {
-        let root = std::env::temp_dir().join(format!("dtech-http-session-{}-{}",std::process::id(),crate::util::now_ms()));
-        std::fs::create_dir_all(crate::telemetry::dir(&root)).unwrap();
-        std::fs::write(crate::telemetry::dir(&root).join("events-2026-01-01.jsonl"),
+        let root = std::env::temp_dir().join(format!("dtech-http-session-{}-{}",std::process::id(),dtech_aidlc_core::util::now_ms()));
+        std::fs::create_dir_all(dtech_aidlc_core::telemetry::dir(&root)).unwrap();
+        std::fs::write(dtech_aidlc_core::telemetry::dir(&root).join("events-2026-01-01.jsonl"),
             "{\"v\":1,\"session_id\":\"A_Z-9\",\"input_tokens\":150}\n{\"v\":1,\"trace_id\":\"legacy\"}\n").unwrap();
         let ctx=Ctx {root:root.clone(),token:"synthetic-token".into(),port:12345};
         let request=|method: &str,target: &str,host: &str,extra: &str| {

@@ -1,0 +1,60 @@
+[package]
+name = "dtech-aidlc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+default-run = "dtech-aidlc"
+
+[dependencies]
+dtech-aidlc-core = { path = "../core" }
+dtech-aidlc-app = { path = "../app" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+rusqlite = { workspace = true }
+
+[[bin]]
+name = "dtech-aidlc"
+path = "src/main.rs"
+
+[[bin]]
+name = "dtech-aidlc-mcp"
+path = "src/bin/dtech-aidlc-mcp.rs"
+
+[[test]]
+name = "artifact"
+path = "../../tests/artifact.rs"
+
+[[test]]
+name = "config"
+path = "../../tests/config.rs"
+
+[[test]]
+name = "e2e"
+path = "../../tests/e2e.rs"
+
+[[test]]
+name = "install"
+path = "../../tests/install.rs"
+
+[[test]]
+name = "intent_flow"
+path = "../../tests/intent_flow.rs"
+
+[[test]]
+name = "mcp"
+path = "../../tests/mcp.rs"
+
+[[test]]
+name = "repos"
+path = "../../tests/repos.rs"
+
+[[test]]
+name = "session_usage"
+path = "../../tests/session_usage.rs"
+
+[[test]]
+name = "telemetry"
+path = "../../tests/telemetry.rs"

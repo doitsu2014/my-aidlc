@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 //! Shared test helpers: a fresh project folder and complete artifacts.
 
-use dtech_aidlc::{intent, stages};
+use dtech_aidlc_core::{intent, stages};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
