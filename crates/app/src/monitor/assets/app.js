@@ -1,9 +1,22 @@
 'use strict';
-// Read-only view of .dtech-aidlc/telemetry. The token comes from the URL fragment.
+// Telemetry of every registered repo, plus the Access and Registry settings.
+// The token comes from the URL fragment and lives only in a variable (no storage).
 // No HTML string parsing anywhere: the page runs under Trusted Types 'none'.
 (function () {
-  const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+  let token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
   const $ = (id) => document.getElementById(id);
+  const SIGNIN = 'Token changed or missing. Open the link printed by dtech-aidlc-app serve, or run dtech-aidlc-app token show.';
+  const NOREPOS = 'No repos registered. Run dtech-aidlc install in a repo.';
+  function auth() { return { Authorization: 'Bearer ' + token }; }
+  // Every fetch goes through here: bearer header, no cache, and the sign-in message on a 401.
+  async function req(path, init) {
+    const opts = Object.assign({ cache: 'no-store' }, init);
+    opts.headers = Object.assign(auth(), opts.headers);
+    const res = await fetch(path, opts);
+    if (res.status === 401) $('msg').textContent = SIGNIN;
+    return res;
+  }
+  const PUT = (body) => ({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
   const STAGES = ['plan', 'design', 'build', 'test', 'deploy', 'maintain'];
   const TEXT_FIELDS = ['event', 'trace_id', 'span_id', 'stage', 'agent', 'model', 'via', 'origin', 'outcome', 'session_id'];
   const DAY = 86400000;
@@ -13,7 +26,11 @@
   let group = 'agent'; // 'agent' or 'stage'
   const charts = {};
   let events = [];
-  let usage = new Map(); // owner -> /api/usage row; empty when the fetch failed
+  let usage = new Map(); // owner (repo/owner under All repos) -> /api/usage row; empty when the fetch failed
+  let repo = ''; // '' is All repos
+  let registry = []; // /api/settings/registry roots
+  // Intents are keyed by repo/id under All repos, so the same id in two repos stays apart.
+  const key = (e) => repo === '' ? e.repo + '/' + e.trace_id : e.trace_id;
 
   // One time format for the whole page: YYYY-MM-DD HH:MM:SS, browser local time.
   const pad = (n) => String(n).padStart(2, '0');
@@ -62,6 +79,7 @@
     const tr = el('tr', null, cls);
     for (const c of cells) tr.appendChild(c instanceof Node ? c : el('td', c));
     tbody.appendChild(tr);
+    return tr;
   }
   // A fresh tbody swapped in at once keeps the scroll position across refreshes.
   function fill(table, build) {
@@ -108,7 +126,7 @@
     };
   }
   function matches(e, f) {
-    if (f.trace && e.trace_id !== f.trace) return false;
+    if (f.trace && (!e.trace_id || key(e) !== f.trace)) return false;
     if (f.outcome && e.outcome !== f.outcome) return false;
     if (f.event && e.event !== f.event) return false;
     if (f.agent && e.agent !== f.agent) return false;
@@ -376,44 +394,29 @@
     const byTrace = new Map();
     for (const e of events) {
       if (!e.trace_id) continue;
-      if (!byTrace.has(e.trace_id)) byTrace.set(e.trace_id, []);
-      byTrace.get(e.trace_id).push(e);
+      if (!byTrace.has(key(e))) byTrace.set(key(e), []);
+      byTrace.get(key(e)).push(e);
     }
 
-    // Sidebar: every intent, newest last event first. Counts follow the range.
-    const side = $('side');
-    clear(side);
-    const sideItem = (id, dot, count, list) => {
-      const b = el('button', null, 'side-item');
-      b.type = 'button';
-      b.setAttribute('aria-current', String($('trace').value === id));
-      const t = el('span', null, 'side-top');
-      if (dot) t.appendChild(el('span', null, 'dot ' + dot));
-      t.appendChild(el('span', id || 'All intents', 'side-name'));
-      t.appendChild(el('span', count, 'side-count'));
-      b.appendChild(t);
-      if (list) b.appendChild(progress(list, 'span'));
-      b.addEventListener('click', () => { $('trace').value = id; render(); });
-      side.appendChild(b);
-    };
-    sideItem('', '', pick(events, P.cur).length, null);
-    const first = [...byTrace.keys()];
-    const lastTs = (l) => Date.parse(l[l.length - 1].ts) || 0;
-    for (const [id, list] of [...byTrace.entries()].sort((a, b) => lastTs(b[1]) - lastTs(a[1]))) {
-      const i = first.indexOf(id);
-      sideItem(id, i < 8 ? 'dot-' + i : 'dot-other', pick(list, P.cur).length, list);
-    }
+    // The Repo column shows only under All repos.
+    $('intents-repo').hidden = repo !== '';
+    $('events-repo').hidden = repo !== '';
+    const all = repo === '';
 
     fill($('intents'), (tb) => {
       for (const [id, list] of byTrace) {
         const r = pick(list, P.cur);
         if (!r.length) continue;
         const n = r.filter(isErr).length;
-        row(tb, [id, progress(list), fmt(r[r.length - 1].ts), num(r.length), errors(n), ...usageCells(usage.get(id))], n > 0 ? 'has-error' : '');
+        const lead = all ? [list[0].repo, list[0].trace_id] : [id];
+        const tr = row(tb, [...lead, progress(list), fmt(r[r.length - 1].ts), num(r.length), errors(n), ...usageCells(usage.get(id))], n > 0 ? 'has-error' : '');
+        tr.addEventListener('click', () => { $('trace').value = id; render(); });
       }
-      // Turns that name no single intent follow the intents.
+      // Turns that name no single intent follow the intents, one row per repo.
       for (const owner of ['(unattributed)', '(shared)']) {
-        if (usage.has(owner)) row(tb, [owner, '', '', '', '', ...usageCells(usage.get(owner))]);
+        for (const u of usage.values()) {
+          if (u.owner === owner) row(tb, [...(all ? [u.repo] : []), owner, '', '', '', '', ...usageCells(u)]);
+        }
       }
     });
 
@@ -497,7 +500,7 @@
     const inRange = pick(events, P.cur);
     const shown = fill($('events').querySelector('table'), (tb) => {
       for (const e of inRange.filter((x) => matches(x, f)).reverse().slice(0, 1000)) {
-        row(tb, [fmt(e.ts), e.event, e.trace_id, e.stage, e.agent, e.model, e.via,
+        row(tb, [...(all ? [e.repo] : []), fmt(e.ts), e.event, e.trace_id, e.stage, e.agent, e.model, e.via,
           isErr(e) ? el('td', '! error', 'err') : e.outcome, el('td', dur(e.ms), 'num')], isErr(e) ? 'has-error' : '');
       }
     }).rows.length;
@@ -506,11 +509,36 @@
     draw(P, curOps, curUsage, curDeltas, totals(P.cur), P.prev ? totals(P.prev) : null);
   }
 
+  // Fills #repo from the registry (missing roots disabled). False after a 401.
+  async function loadRepos() {
+    let roots;
+    try {
+      const res = await req('/api/settings/registry');
+      if (res.status === 401) return false;
+      if (!res.ok) return true;
+      roots = (await res.json()).roots || [];
+    } catch (e) { return true; }
+    registry = roots;
+    const sel = $('repo');
+    const keep = sel.value;
+    while (sel.options.length > 1) sel.remove(1);
+    for (const r of roots) {
+      const o = new Option(r.status === 'missing' ? r.name + ' (missing)' : r.name, r.name);
+      o.disabled = r.status === 'missing';
+      sel.add(o);
+    }
+    sel.value = roots.some((r) => r.name === keep && r.status !== 'missing') ? keep : '';
+    repo = sel.value;
+    return true;
+  }
+
   async function load(force) {
     if (force !== true && !$('auto').checked) return;
     let data;
     try {
-      const res = await fetch('/api/events?limit=' + LIMIT, { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
+      if (!(await loadRepos())) return;
+      const res = await req('/api/events?limit=' + LIMIT + (repo !== '' ? '&root=' + repo : ''));
+      if (res.status === 401) return;
       if (!res.ok) { $('msg').textContent = 'Error ' + res.status; return; }
       data = await res.json();
     } catch (e) { $('msg').textContent = 'Monitor not reachable'; return; }
@@ -518,15 +546,101 @@
     // A failed usage fetch leaves the events working; the token cells then say unknown.
     usage = new Map();
     try {
-      const ur = await fetch('/api/usage', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
-      if (ur.ok) for (const u of (await ur.json()).usage || []) usage.set(u.owner, u);
+      const ur = await req('/api/usage' + (repo !== '' ? '?root=' + repo : ''));
+      if (ur.ok) for (const u of (await ur.json()).usage || []) usage.set(repo === '' ? u.repo + '/' + u.owner : u.owner, u);
     } catch (e) { /* keep the empty map */ }
-    options($('trace'), unique('trace_id'));
+    options($('trace'), [...new Set(events.filter((e) => e.trace_id).map(key))]);
     options($('f-event'), unique('event').sort());
     options($('f-agent'), agentOrder());
-    $('msg').textContent = 'Updated ' + fmt(Date.now()) + (events.length === LIMIT ? ' (latest 5000 only, older data may be missing)' : '');
+    $('msg').textContent = registry.length === 0 ? NOREPOS
+      : 'Updated ' + fmt(Date.now()) + (events.length === LIMIT ? ' (latest 5000 only, older data may be missing)' : '');
     render();
   }
+
+  // Settings: Access (masked value, port, rotate) and Registry (remove missing roots).
+  const note = (text) => { $('settings-msg').textContent = text; };
+  async function loadSettings() {
+    try {
+      const res = await req('/api/settings/access');
+      if (res.status === 401) return;
+      if (!res.ok) { note('Error ' + res.status); return; }
+      const a = await res.json();
+      $('token-masked').textContent = a.token_masked;
+      $('port').value = a.port_saved == null ? '' : String(a.port_saved);
+      $('port').placeholder = String(a.port_default);
+      if (!(await loadRepos())) return;
+    } catch (e) { note('Monitor not reachable'); return; }
+    fill($('registry'), (tb) => {
+      for (const r of registry) {
+        const tr = row(tb, [r.name, r.path, r.status]);
+        const td = el('td');
+        if (r.status === 'missing') {
+          const b = el('button', 'Remove');
+          b.type = 'button';
+          b.addEventListener('click', () => removeRoot(r.name));
+          td.appendChild(b);
+        }
+        tr.appendChild(td);
+      }
+    });
+  }
+  async function removeRoot(name) {
+    try {
+      const res = await req('/api/settings/registry', PUT(JSON.stringify({ remove: name })));
+      if (res.status === 401) return;
+      note(res.ok ? 'Removed ' + name : 'Error ' + res.status);
+    } catch (e) { note('Monitor not reachable'); }
+    loadSettings();
+  }
+  $('copy-access').addEventListener('click', () => {
+    navigator.clipboard.writeText(token);
+  });
+  $('copy-new').addEventListener('click', () => navigator.clipboard.writeText($('rotate-new').value));
+  $('port-save').addEventListener('click', async () => {
+    const v = $('port').value.trim();
+    const port = v === '' ? null : Number(v);
+    if (port !== null && !(Number.isInteger(port) && port >= 1 && port <= 65535)) { note('Port must be 1 to 65535'); return; }
+    try {
+      const res = await req('/api/settings/access', PUT(JSON.stringify({ port })));
+      if (res.status === 401) return;
+      note(res.ok ? 'Saved. Restart dtech-aidlc-app serve to use it.' : 'Error ' + res.status);
+    } catch (e) { note('Monitor not reachable'); }
+  });
+  $('rotate').addEventListener('click', async () => {
+    let res;
+    try {
+      res = await req('/api/settings/access', PUT(JSON.stringify({ rotate: true, current: $('rotate-current').value })));
+    } catch (e) { note('Monitor not reachable'); return; }
+    if (res.status === 401) return;
+    if (!res.ok) { note(res.status === 403 ? 'Rotate refused: the current value does not match.' : 'Error ' + res.status); return; }
+    const body = await res.json();
+    token = body.token;
+    $('rotate-new').value = body.token;
+    $('rotate-out').hidden = false;
+    $('rotate-current').value = '';
+    note('Rotated. Other open tabs must sign in again.');
+    loadSettings();
+  });
+
+  // Top nav: switch views client-side so the URL fragment survives.
+  function show() {
+    const settings = location.pathname === '/settings';
+    $('view-monitor').hidden = settings;
+    $('view-settings').hidden = !settings;
+    for (const a of document.querySelectorAll('#topbar nav a')) {
+      a.setAttribute('aria-current', String(a.pathname === (settings ? '/settings' : '/monitor')));
+    }
+    if (settings) loadSettings();
+  }
+  document.querySelector('#topbar nav').addEventListener('click', (ev) => {
+    const a = ev.target.closest('a');
+    if (!a) return;
+    ev.preventDefault();
+    history.pushState(null, '', a.pathname + location.hash);
+    show();
+  });
+  window.addEventListener('popstate', show);
+  $('repo').addEventListener('change', () => { repo = $('repo').value; load(true); });
 
   const press = (box, key, val) => {
     for (const b of $(box).querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset[key] === String(val)));
@@ -573,6 +687,7 @@
     render();
   });
   $('refresh').addEventListener('click', () => load(true));
+  show();
   load(true);
   setInterval(load, 5000);
 })();

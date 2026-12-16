@@ -968,10 +968,58 @@ mod tests {
         assert!(APP_JS.contains("/api/usage"));
         let start = INDEX.find("id=\"intents\"").unwrap();
         let table = &INDEX[start..start + INDEX[start..].find("</tr>").unwrap()];
-        assert_eq!(table.matches("<th>").count() + table.matches("<th ").count(), 9, "{table}");
+        assert_eq!(table.matches("<th>").count() + table.matches("<th ").count(), 10, "{table}");
         for h in ["Input", "Output", "Cache read", "Cache write"] {
             assert!(table.contains(&format!(">{h}</th>")), "{h}");
         }
+    }
+
+    #[test]
+    fn pages_and_top_nav() {
+        let (ctx, parent, _) = fixture(&[]);
+        for t in ["/", "/monitor", "/settings"] {
+            let r = request(&ctx, "GET", t, "127.0.0.1:12345", "", b"");
+            assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"), "{t}");
+        }
+        assert_eq!(request(&ctx, "GET", "/monitor?x=1", "127.0.0.1:12345", "", b"").status, 404);
+        let top = INDEX.find("id=\"topbar\"").unwrap();
+        let end = top + INDEX[top..].find("</header>").unwrap();
+        let bar = &INDEX[top..end];
+        assert!(bar.contains("href=\"/monitor\"") && bar.contains("href=\"/settings\""));
+        assert!(!INDEX.contains("/board") && !INDEX.contains("id=\"side\""));
+        let sel = bar.find("<select id=\"repo\"").expect("#repo inside #topbar");
+        let first = &bar[sel..][bar[sel..].find("<option").unwrap()..];
+        assert!(first.starts_with("<option value=\"\">All repos</option>"), "{first}");
+        assert!(APP_JS.contains("/api/settings/registry") && !APP_JS.contains("$('side')"));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn repo_column_only_under_all_repos() {
+        let start = INDEX.find("id=\"intents\"").unwrap();
+        assert!(INDEX[start..].split("</tr>").next().unwrap().contains("<th id=\"intents-repo\" hidden>Repo</th>"));
+        let start = INDEX.find("id=\"events\"").unwrap();
+        assert!(INDEX[start..].split("</tr>").next().unwrap().contains("<th id=\"events-repo\" hidden>Repo</th>"));
+        assert!(APP_JS.contains("$('intents-repo').hidden = repo !== '';"));
+        assert!(APP_JS.contains("$('events-repo').hidden = repo !== '';"));
+    }
+
+    #[test]
+    fn settings_view_is_mode1_subset() {
+        let start = INDEX.find("<main id=\"view-settings\"").unwrap();
+        let view = &INDEX[start..start + INDEX[start..].find("</main>").unwrap()];
+        for id in ["token-masked", "port", "rotate-current", "rotate-new", "registry", "copy-access", "copy-new"] {
+            assert!(view.contains(&format!("id=\"{id}\"")), "{id}");
+        }
+        assert!(view.contains("restart required"));
+        for banned in ["GitHub", "AI profile", "Workflow", "Hub name", "Repos.json"] {
+            assert!(!view.contains(banned), "{banned}");
+        }
+    }
+
+    #[test]
+    fn unauthorized_shows_sign_in_again() {
+        assert!(APP_JS.contains("401") && APP_JS.contains("dtech-aidlc-app token show"));
     }
 
     /// The token goes only into the Authorization header: never a link, title, #msg or console.
@@ -986,8 +1034,17 @@ mod tests {
         for line in APP_JS.lines().filter(|l| words(l) > 0) {
             let l = line.trim();
             let ok = l.starts_with("//")
-                || l == "const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';"
-                || (words(l) == 1 && l.contains("'Bearer ' + token"));
+                || (words(l) == 1 && l.contains("'Bearer ' + token"))
+                || [
+                    "let token = new URLSearchParams(location.hash.slice(1)).get('token') || '';",
+                    "token = body.token;",
+                    "$('rotate-new').value = body.token;",
+                    "navigator.clipboard.writeText(token);",
+                    // These two carry no token value: an element id and the 401 text.
+                    "$('token-masked').textContent = a.token_masked;",
+                    "const SIGNIN = 'Token changed or missing. Open the link printed by dtech-aidlc-app serve, or run dtech-aidlc-app token show.';",
+                ]
+                .contains(&l);
             assert!(ok, "app.js uses the token outside the header: {l}");
         }
         for b in ["console.", "localStorage", "sessionStorage"] {
