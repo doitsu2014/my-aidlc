@@ -252,3 +252,36 @@ fn two_hubs_prints_several_line() {
     let _ = g.0.wait();
     assert!(first.starts_with(&format!("monitor: hub \"Hub b\" → http://127.0.0.1:{p}/board#token=")), "{first}");
 }
+
+/// `github status|logout` go through the seam to `DTECH_AIDLC_GH`, and a logout is audited once.
+#[cfg(unix)]
+#[test]
+fn github_cli_against_fake() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tmp();
+    let home = hubs(&t, &["pay"]);
+    let gh = t.join("gh");
+    std::fs::write(&gh, include_str!("../../../tests/fixtures/fake-gh.sh").replace("__DIR__", &t.display().to_string())).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut c = app(&home, &["github", "status", "--json"]);
+    c.env("DTECH_AIDLC_GH", &gh);
+    let out = run_bounded(c);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["accounts"], serde_json::json!([{"login": "alice", "active": true}, {"login": "bob", "active": false}]));
+    let mut c = app(&home, &["github", "status"]);
+    c.env("DTECH_AIDLC_GH", &gh);
+    assert_eq!(String::from_utf8(run_bounded(c).stdout).unwrap(), "alice (active)\nbob\n");
+    let mut c = app(&home, &["github", "logout", "--user", "bob"]);
+    c.env("DTECH_AIDLC_GH", &gh);
+    let out = run_bounded(c);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let log = std::fs::read_to_string(t.join("gh.log")).unwrap();
+    assert!(log.lines().any(|l| l == "auth logout --hostname github.com --user bob"), "{log}");
+    let audit = std::fs::read_to_string(t.join("pay/.dtech-aidlc/settings-audit.jsonl")).unwrap();
+    let lines: Vec<&str> = audit.lines().collect();
+    assert_eq!(lines.len(), 1, "{audit}");
+    let a: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!((a["group"].as_str(), a["key"].as_str()), (Some("github"), Some("account")));
+    assert!(!audit.contains("gho_") && !audit.contains("token"), "{audit}");
+}

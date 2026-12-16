@@ -3,6 +3,7 @@
 
 pub mod artifact;
 pub mod config;
+pub mod github;
 pub mod home;
 pub mod hub;
 pub mod install;
