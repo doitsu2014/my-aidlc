@@ -72,6 +72,13 @@ impl Response {
     fn json(v: serde_json::Value) -> Response {
         Response::ok("application/json", v.to_string())
     }
+
+    /// `{"error":"invalid_field","field":"<f>"}`.
+    fn field_err(status: u16, field: &str) -> Response {
+        let mut r = Response::err(status, "invalid_field");
+        r.body = serde_json::json!({"error": "invalid_field", "field": field}).to_string();
+        r
+    }
 }
 
 fn not_allowed(allow: &'static str) -> Response {
@@ -458,6 +465,9 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             (_, Err(r)) => r,
             ("/api/settings/access", Ok(obj)) => put_access(ctx, &token, &obj),
             ("/api/settings/registry", Ok(obj)) => put_registry(ctx, &obj),
+            ("/api/settings/general", Ok(obj)) => put_general(ctx, &obj),
+            ("/api/settings/repos", Ok(obj)) => put_repos(ctx, &obj),
+            ("/api/settings/workflow", Ok(obj)) => put_workflow(ctx, &obj),
             _ => Response::err(404, "not_found"),
         };
     }
@@ -469,6 +479,7 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             "/api/settings/access" => get_access(ctx, &token),
             "/api/settings/registry" => get_registry(ctx),
             "/api/app" => get_app(ctx),
+            "/api/settings/general" | "/api/settings/repos" | "/api/settings/workflow" => get_hub_settings(ctx, path),
             _ => Response::err(404, "not_found"),
         };
     }
@@ -620,11 +631,116 @@ fn put_access(ctx: &Ctx, token: &str, o: &Obj) -> Response {
             return Response::err(403, "confirm_failed");
         }
         return match home::rotate_token(&ctx.home) {
-            Ok(t) => Response::json(serde_json::json!({ "token": t })),
+            Ok(t) => {
+                if let Some(h) = &ctx.hub {
+                    audited(h, "access", vec![("token".into(), serde_json::Value::Null, "token rotated".into())]);
+                }
+                Response::json(serde_json::json!({ "token": t }))
+            }
             Err(_) => Response::err(503, "token_unavailable"),
         };
     }
     bad()
+}
+
+/// Appends one settings-audit line per change. A failed append is logged without values; the
+/// write it follows has already succeeded (known limit, D10).
+fn audited(h: &home::Root, group: &str, changes: Vec<hub::Change>) {
+    for (key, old, new) in changes {
+        if hub::audit(&h.path, group, &key, old, new).is_err() {
+            eprintln!("monitor: settings audit append failed for {group}");
+            return;
+        }
+    }
+}
+
+/// GET of a hub settings group. Only reached in hub mode (row 8).
+fn get_hub_settings(ctx: &Ctx, path: &str) -> Response {
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    let v = match path {
+        "/api/settings/general" => hub::general(&h.path),
+        "/api/settings/workflow" => hub::workflow(&h.path),
+        _ => dtech_aidlc_core::repos::list_hub(&h.path).map(|r| serde_json::json!({ "repos": r })),
+    };
+    match v {
+        Ok(v) => Response::json(v),
+        Err(_) => Response::err(503, "settings_unavailable"),
+    }
+}
+
+/// Maps a hub setting write result: `(400, field)` is `invalid_field`, anything else 503.
+fn hub_write(h: &home::Root, group: &str, r: Result<Vec<hub::Change>, (u16, String)>) -> Option<Response> {
+    match r {
+        Ok(changes) => {
+            audited(h, group, changes);
+            None
+        }
+        Err((400, field)) => Some(Response::field_err(400, &field)),
+        Err(_) => Some(Response::err(503, "settings_unavailable")),
+    }
+}
+
+/// Exactly `{name, description}`, both strings.
+fn put_general(ctx: &Ctx, o: &Obj) -> Response {
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    if !keys(o, &["name", "description"]) {
+        return bad();
+    }
+    let (Some(name), Some(description)) = (o["name"].as_str(), o["description"].as_str()) else {
+        return Response::field_err(400, if o["name"].is_string() { "description" } else { "name" });
+    };
+    hub_write(h, "general", hub::set_general(&h.path, name, description))
+        .unwrap_or_else(|| get_hub_settings(ctx, "/api/settings/general"))
+}
+
+/// Exactly `{gates, max_parallel, stage_timeout}` with full values.
+fn put_workflow(ctx: &Ctx, o: &Obj) -> Response {
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    if !keys(o, &["gates", "max_parallel", "stage_timeout"]) {
+        return bad();
+    }
+    hub_write(h, "workflow", hub::set_workflow(&h.path, &serde_json::Value::Object(o.clone())))
+        .unwrap_or_else(|| get_hub_settings(ctx, "/api/settings/workflow"))
+}
+
+/// Exactly one of `{"add": repo}`, `{"edit": {"name", "repo"}}`, `{"delete": name}`; returns the list.
+fn put_repos(ctx: &Ctx, o: &Obj) -> Response {
+    use dtech_aidlc_core::repos;
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    let edit = o.get("edit").and_then(|e| e.as_object()).filter(|e| keys(e, &["name", "repo"]));
+    let r = if keys(o, &["add"]) {
+        repos::add_hub(&h.path, &o["add"])
+    } else if let (true, Some(e)) = (keys(o, &["edit"]), edit) {
+        let Some(name) = e["name"].as_str() else {
+            return bad();
+        };
+        repos::edit_hub(&h.path, name, &e["repo"])
+    } else if let (true, Some(name)) = (keys(o, &["delete"]), o.get("delete").and_then(|v| v.as_str())) {
+        repos::delete_hub(&h.path, name)
+    } else {
+        return bad();
+    };
+    match r {
+        Ok((old, new)) => {
+            if old != new {
+                let key = new.get("name").or_else(|| old.get("name")).and_then(|n| n.as_str()).unwrap_or("").to_owned();
+                audited(h, "repos", vec![(key, old, new)]);
+            }
+            get_hub_settings(ctx, "/api/settings/repos")
+        }
+        Err((400, "bad_request")) => bad(),
+        Err((400, field)) => Response::field_err(400, field),
+        Err((500, _)) => Response::err(503, "settings_unavailable"),
+        Err((status, code)) => Response::err(status, code),
+    }
 }
 
 /// `{"remove": "<name>"}` drops a missing root and returns the registry.
@@ -1094,6 +1210,165 @@ mod tests {
         assert_eq!((app.status, &json(&app)["hub"]["name"]), (200, &serde_json::json!("payments-hub")));
         assert_eq!(get(&ctx, "/api/events", &token).status, 200);
         assert_eq!(request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").status, 200);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    fn audit_lines(ctx: &Ctx) -> Vec<serde_json::Value> {
+        let p = ctx.hub.as_ref().unwrap().path.join(".dtech-aidlc/settings-audit.jsonl");
+        std::fs::read_to_string(p).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    /// The current workflow with `f` applied, as a PUT body.
+    fn workflow_body(ctx: &Ctx, token: &str, f: impl Fn(&mut serde_json::Value)) -> String {
+        let mut v = json(&get(ctx, "/api/settings/workflow", token));
+        f(&mut v);
+        v.to_string()
+    }
+
+    #[test]
+    fn workflow_put_field_errors() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let cfg = || std::fs::read(parent.join("payments-hub/.dtech-aidlc/config.json")).unwrap();
+        let before = cfg();
+        let wf = "/api/settings/workflow";
+        for (f, field) in [
+            (Box::new(|v: &mut serde_json::Value| v["gates"]["build"] = "auto".into()) as Box<dyn Fn(&mut serde_json::Value)>, "gates.build"),
+            (Box::new(|v| v["max_parallel"] = 0.into()), "max_parallel"),
+            (Box::new(|v| v["stage_timeout"] = "30".into()), "stage_timeout"),
+            (Box::new(|v| { v["gates"].as_object_mut().unwrap().remove("test"); }), "gates"),
+        ] {
+            let r = put(&ctx, wf, &workflow_body(&ctx, &token, f), &token);
+            assert_eq!((r.status, json(&r)), (400, serde_json::json!({"error": "invalid_field", "field": field})), "{field}");
+        }
+        assert_eq!(put(&ctx, wf, r#"{"gates":{},"max_parallel":1}"#, &token).status, 400);
+        assert_eq!(cfg(), before);
+        assert!(audit_lines(&ctx).is_empty());
+        let r = put(&ctx, wf, &workflow_body(&ctx, &token, |v| v["max_parallel"] = 4.into()), &token);
+        assert_eq!((r.status, &json(&r)["max_parallel"]), (200, &serde_json::json!(4)));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn general_put_and_api_app() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let g = "/api/settings/general";
+        assert_eq!(json(&get(&ctx, g, &token)), serde_json::json!({"name": "Payments Hub", "description": ""}));
+        let r = put(&ctx, g, r#"{"name":"Pay Hub","description":"d"}"#, &token);
+        assert_eq!((r.status, json(&r)), (200, serde_json::json!({"name": "Pay Hub", "description": "d"})));
+        assert_eq!(json(&get(&ctx, "/api/app", &token))["hub"]["name"], "Pay Hub");
+        let row = json(&get(&ctx, "/api/settings/registry", &token))["roots"][0].clone();
+        assert_eq!((&row["kind"], &row["hub_name"], &row["description"]),
+            (&serde_json::json!("hub"), &serde_json::json!("Pay Hub"), &serde_json::json!("d")));
+        let long = "x".repeat(81);
+        for body in [r#"{"name":"","description":"d"}"#.to_owned(), format!(r#"{{"name":"{long}","description":"d"}}"#),
+            r#"{"name":1,"description":"d"}"#.to_owned()] {
+            let r = put(&ctx, g, &body, &token);
+            assert_eq!((r.status, json(&r)), (400, serde_json::json!({"error": "invalid_field", "field": "name"})), "{body}");
+        }
+        assert_eq!(put(&ctx, g, r#"{"name":"x"}"#, &token).status, 400);
+        assert_eq!(put(&ctx, g, r#"{"name":"x","description":"d","y":1}"#, &token).status, 400);
+        assert_eq!(json(&get(&ctx, "/api/app", &token))["hub"]["name"], "Pay Hub");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn hub_settings_404_in_mode1() {
+        let (ctx, parent, token) = fixture(&["a"]);
+        for g in ["general", "repos", "workflow"] {
+            let p = format!("/api/settings/{g}");
+            assert_eq!(get(&ctx, &p, &token).status, 404, "{p}");
+            assert_eq!(put(&ctx, &p, r#"{"delete":"a"}"#, &token).status, 404, "{p}");
+        }
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn audit_three_lines_then_rotate() {
+        let (ctx, parent, token) = fixture_hub(&["m"]);
+        std::fs::remove_dir_all(parent.join("m")).unwrap();
+        assert_eq!(put(&ctx, "/api/settings/general", r#"{"name":"Pay Hub","description":""}"#, &token).status, 200);
+        let add = r#"{"add":{"name":"payments-api","github":"acme/pay","description":"API"}}"#;
+        assert_eq!(put(&ctx, "/api/settings/repos", add, &token).status, 200);
+        let body = workflow_body(&ctx, &token, |v| v["gates"]["deploy"] = "delegated".into());
+        assert_eq!(put(&ctx, "/api/settings/workflow", &body, &token).status, 200);
+        // Writes that change nothing append nothing.
+        assert_eq!(put(&ctx, "/api/settings/workflow", &body, &token).status, 200);
+        assert_eq!(put(&ctx, "/api/settings/general", r#"{"name":"Pay Hub","description":""}"#, &token).status, 200);
+        let lines = audit_lines(&ctx);
+        assert_eq!(lines.iter().map(|l| l["key"].as_str().unwrap()).collect::<Vec<_>>(), ["name", "payments-api", "gates.deploy"]);
+        for l in &lines {
+            let mut k: Vec<_> = l.as_object().unwrap().keys().map(String::as_str).collect();
+            k.sort();
+            assert_eq!(k, ["actor", "at", "group", "key", "new", "old"]);
+            assert_eq!(l["actor"], "local");
+        }
+        assert_eq!((&lines[0]["group"], &lines[0]["old"], &lines[0]["new"]),
+            (&serde_json::json!("general"), &serde_json::json!("Payments Hub"), &serde_json::json!("Pay Hub")));
+        assert_eq!((&lines[1]["group"], &lines[1]["old"], &lines[1]["new"]["github"]),
+            (&serde_json::json!("repos"), &serde_json::Value::Null, &serde_json::json!("acme/pay")));
+        assert_eq!((&lines[2]["group"], &lines[2]["old"], &lines[2]["new"]),
+            (&serde_json::json!("workflow"), &serde_json::json!("human"), &serde_json::json!("delegated")));
+        // Port and registry writes are machine-level: no hub audit line.
+        assert_eq!(put(&ctx, "/api/settings/access", r#"{"port":7500}"#, &token).status, 200);
+        assert_eq!(put(&ctx, "/api/settings/registry", r#"{"remove":"m"}"#, &token).status, 200);
+        assert_eq!(audit_lines(&ctx).len(), 3);
+        let r = put(&ctx, "/api/settings/access", &format!(r#"{{"rotate":true,"current":"{token}"}}"#), &token);
+        let new = json(&r)["token"].as_str().unwrap().to_owned();
+        let lines = audit_lines(&ctx);
+        assert_eq!(lines.len(), 4);
+        assert_eq!((&lines[3]["group"], &lines[3]["key"], &lines[3]["old"], &lines[3]["new"]),
+            (&serde_json::json!("access"), &serde_json::json!("token"), &serde_json::Value::Null, &serde_json::json!("token rotated")));
+        let text = std::fs::read_to_string(parent.join("payments-hub/.dtech-aidlc/settings-audit.jsonl")).unwrap();
+        assert!(!text.contains(&token) && !text.contains(&new));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn repos_rows_not_checked() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        assert_eq!(json(&get(&ctx, "/api/settings/repos", &token)), serde_json::json!({"repos": []}));
+        for (n, g) in [("a", "acme/a"), ("b", "acme/b")] {
+            let body = format!(r#"{{"add":{{"name":"{n}","github":"{g}","description":"d"}}}}"#);
+            assert_eq!(put(&ctx, "/api/settings/repos", &body, &token).status, 200);
+        }
+        let rows = json(&get(&ctx, "/api/settings/repos", &token))["repos"].clone();
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert!(rows.as_array().unwrap().iter().all(|r| r["access"] == "not checked"));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn repos_put_shapes() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let r = "/api/settings/repos";
+        let names = |resp: &Response| json(resp)["repos"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let a = put(&ctx, r, r#"{"add":{"name":"a","github":"acme/a","description":"d"}}"#, &token);
+        assert_eq!((a.status, names(&a)), (200, vec!["a".to_owned()]));
+        let e = put(&ctx, r, r#"{"edit":{"name":"a","repo":{"name":"a2","github":"https://github.com/acme/a.git","description":"d2"}}}"#, &token);
+        assert_eq!((e.status, names(&e)), (200, vec!["a2".to_owned()]));
+        assert_eq!(json(&e)["repos"][0]["github"], "acme/a");
+        for (body, status, field) in [
+            (r#"{"edit":{"name":"nope","repo":{"name":"x","github":"acme/x","description":"d"}}}"#, 404, None),
+            (r#"{"delete":"nope"}"#, 404, None),
+            (r#"{"add":{"name":"b","github":"acme","description":"d"}}"#, 400, Some("github")),
+            (r#"{"add":{"name":"b","github":"ACME/A","description":"d"}}"#, 400, Some("github")),
+            (r#"{"add":{"name":"b","github":"acme/b","description":""}}"#, 400, Some("description")),
+            (r#"{"add":{"name":"b","github":"acme/b","description":"d","x":1}}"#, 400, None),
+            (r#"{"add":{"name":"b","github":"acme/b","description":"d"},"delete":"a2"}"#, 400, None),
+            (r#"{"edit":{"name":"a2"}}"#, 400, None),
+            (r#"{"delete":1}"#, 400, None),
+            (r#"{}"#, 400, None),
+        ] {
+            let resp = put(&ctx, r, body, &token);
+            assert_eq!(resp.status, status, "{body}");
+            if let Some(f) = field {
+                assert_eq!(json(&resp), serde_json::json!({"error": "invalid_field", "field": f}), "{body}");
+            }
+        }
+        let d = put(&ctx, r, r#"{"delete":"a2"}"#, &token);
+        assert_eq!((d.status, names(&d)), (200, Vec::<String>::new()));
+        let keys: Vec<_> = audit_lines(&ctx).iter().map(|l| l["key"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(keys, ["a", "a2", "a2"]);
         std::fs::remove_dir_all(parent).unwrap();
     }
 
