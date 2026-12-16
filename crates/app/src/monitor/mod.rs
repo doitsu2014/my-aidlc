@@ -4,8 +4,12 @@
 
 pub mod http;
 
+use crate::spawn::Tools;
+#[cfg(unix)]
+use dtech_aidlc_core::{config, runner, util};
 use dtech_aidlc_core::{home, hub};
 use std::net::{Ipv4Addr, TcpListener};
+use std::path::Path;
 
 /// The only address the monitor listens on.
 pub const BIND: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -29,6 +33,8 @@ pub fn run(port: Option<&str>, hub: Option<&str>) -> Result<u8, String> {
     let listener = TcpListener::bind((BIND, port)).map_err(|_| {
         format!("cannot bind 127.0.0.1:{port} (port in use or not permitted); start with --port <n> to pick another")
     })?;
+    let env: Vec<(String, String)> = std::env::vars().collect();
+    let tools = Tools::from_env(active.as_ref().map_or(&home, |h| &h.path), &env);
     match &active {
         Some(h) => {
             let name = hub::general(&h.path)
@@ -36,6 +42,7 @@ pub fn run(port: Option<&str>, hub: Option<&str>) -> Result<u8, String> {
                 .and_then(|g| g["name"].as_str().map(str::to_owned))
                 .unwrap_or_else(|| h.name.clone());
             eprintln!("monitor: hub \"{name}\" → http://127.0.0.1:{port}/board#token={token}  (Ctrl+C to stop; hubs registered later need a restart)");
+            start_runner(h, &home, &tools, &env);
         }
         None => eprintln!("monitor: http://127.0.0.1:{port}/monitor#token={token}  (Ctrl+C to stop)"),
     }
@@ -49,5 +56,26 @@ pub fn run(port: Option<&str>, hub: Option<&str>) -> Result<u8, String> {
             eprintln!("monitor: {} is not registered; run dtech-aidlc install there", cwd.display());
         }
     }
-    http::serve(listener, home, active)
+    http::serve(listener, home, active, tools, env)
+}
+
+/// Prints the runner line and starts the loop: `recover` once, then a tick every second.
+#[cfg(unix)]
+fn start_runner(h: &home::Root, home: &Path, tools: &Tools, env: &[(String, String)]) {
+    let (max, _) = config::runner_limits(&h.path);
+    let queued = runner::queued_order(&runner::all(&h.path)).len();
+    eprintln!("runner: {queued} queued, max_parallel {max}");
+    let mut r = crate::runner::Runner::new(h.path.clone(), home.to_path_buf(), tools.clone(), env.to_vec());
+    std::thread::spawn(move || {
+        r.recover();
+        loop {
+            r.tick(util::now_ms());
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+}
+
+#[cfg(not(unix))]
+fn start_runner(_: &home::Root, _: &Path, _: &Tools, _: &[(String, String)]) {
+    eprintln!("runner: not supported on this platform");
 }

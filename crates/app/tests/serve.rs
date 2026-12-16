@@ -30,6 +30,8 @@ fn free_port() -> u16 {
 fn app(home: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(BIN);
     c.args(args).env("DTECH_AIDLC_HOME", home);
+    // A serve started by a test can never reach a real `claude` or `gh`.
+    c.env("DTECH_AIDLC_CLAUDE", home.join("missing-claude")).env("DTECH_AIDLC_GH", home.join("missing-gh"));
     c
 }
 
@@ -197,6 +199,34 @@ fn hub_startup_line() {
         lines.push(l);
     }
     assert_eq!(lines.join("\n").matches(&token).count(), 1, "{lines:?}");
+}
+
+/// The runner thread starts with serve: its line comes second, and a missing claude fails closed.
+#[test]
+fn hub_startup_runner_line() {
+    use dtech_aidlc_core::{intent, runner, util};
+    let t = tmp();
+    let home = hubs(&t, &["pay"]);
+    let hub = t.join("pay");
+    let id = intent::start(&hub, "cli", "Queued", None).unwrap()["id"].as_str().unwrap().to_owned();
+    runner::run(&hub, &id, util::now_ms()).unwrap();
+    let p = free_port();
+    let mut c = app(&home, &["serve", "--port", &p.to_string()]);
+    c.current_dir(&t);
+    let (_g, rx) = spawn_lines(c);
+    assert!(next_line(&rx).starts_with("monitor: hub \"Hub pay\""));
+    assert_eq!(next_line(&rx), "runner: 1 queued, max_parallel 1");
+    let start = Instant::now();
+    loop {
+        let r = runner::load(&hub, &id).unwrap().unwrap();
+        if r.state == "blocked" {
+            assert!(r.reason.as_deref().unwrap().starts_with("cannot start"), "{r:?}");
+            assert!(r.reason.unwrap().contains("missing-claude"));
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(3), "{r:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]

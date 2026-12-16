@@ -3,6 +3,7 @@
 //! deadline. Board pages and the hub API exist only when serve opened a hub (`Ctx.hub`). Nothing
 //! here writes to stdout, and no request is logged.
 
+use crate::spawn::Tools;
 use dtech_aidlc_core::{home, hub, util};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -156,12 +157,17 @@ struct Ctx {
     port: u16,
     /// The hub resolved once at startup; `None` is Mode 1.
     hub: Option<home::Root>,
+    /// The external tools and the base env for sessions and `gh` (read by the step-15 routes).
+    #[allow(dead_code)]
+    tools: Tools,
+    #[allow(dead_code)]
+    base_env: Vec<(String, String)>,
 }
 
 /// Accept loop. Never returns; the process ends on a signal.
-pub fn serve(listener: TcpListener, home: PathBuf, hub: Option<home::Root>) -> ! {
+pub fn serve(listener: TcpListener, home: PathBuf, hub: Option<home::Root>, tools: Tools, base_env: Vec<(String, String)>) -> ! {
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-    let ctx = Arc::new(Ctx { home, port, hub });
+    let ctx = Arc::new(Ctx { home, port, hub, tools, base_env });
     let slots = Arc::new(AtomicUsize::new(0));
     loop {
         let mut stream = match listener.accept() {
@@ -903,7 +909,12 @@ mod tests {
             assert_eq!(home::register(&home, &parent.join(n), false).unwrap().name, *n);
         }
         let token = home::token_or_create(&home).unwrap();
-        (Ctx { home, port: 12345, hub: None }, parent, token)
+        (Ctx { home, port: 12345, hub: None, tools: test_tools(&parent), base_env: vec![] }, parent, token)
+    }
+
+    /// Tools that can never reach a real binary: missing paths inside the test temp dir.
+    fn test_tools(dir: &std::path::Path) -> Tools {
+        Tools { claude: dir.join("missing-claude"), gh: dir.join("missing-gh"), github_url: format!("file://{}/remotes/", dir.display()) }
     }
 
     fn request(ctx: &Ctx, method: &str, target: &str, host: &str, extra: &str, body: &[u8]) -> Response {
@@ -1174,7 +1185,8 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let home = ctx.home.clone();
-        std::thread::spawn(move || serve(listener, home, None));
+        let tools = test_tools(&parent);
+        std::thread::spawn(move || serve(listener, home, None, tools, vec![]));
         let body = r#"{"port":7500}"#;
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(s, "PUT /api/settings/access HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), &body[..3]).unwrap();
@@ -1281,7 +1293,8 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let (home, hub) = (ctx.home.clone(), ctx.hub.clone());
-        std::thread::spawn(move || serve(listener, home, hub));
+        let tools = test_tools(&parent);
+        std::thread::spawn(move || serve(listener, home, hub, tools, vec![]));
         let send = |body: &str, split: usize| {
             let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
             write!(s, "POST /api/tasks HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), &body[..split]).unwrap();

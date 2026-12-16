@@ -255,6 +255,9 @@ impl Server {
             .current_dir(home)
             .env("DTECH_AIDLC_HOME", home)
             .env("DTECH_AIDLC_ACTOR", "tester")
+            // The runner can never reach a real binary from a test serve.
+            .env("DTECH_AIDLC_CLAUDE", home.join("missing-claude"))
+            .env("DTECH_AIDLC_GH", home.join("missing-gh"))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .spawn()
