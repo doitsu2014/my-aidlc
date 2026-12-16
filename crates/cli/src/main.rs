@@ -110,8 +110,23 @@ fn text_drops_revision(a: &Args, mut v: Value) -> Value {
     v
 }
 
+/// The folder commands run on: `.` (Mode 1, unchanged), or `DTECH_AIDLC_ROOT` when set, which
+/// must be a registered hub (runner sessions work in worktrees outside the hub).
+fn cli_root() -> Result<PathBuf, String> {
+    let Some(v) = std::env::var_os("DTECH_AIDLC_ROOT").filter(|v| !v.is_empty()) else {
+        return Ok(PathBuf::from("."));
+    };
+    let shown = PathBuf::from(&v);
+    let err = || format!("DTECH_AIDLC_ROOT {} is not a registered hub", shown.display());
+    let p = shown.canonicalize().map_err(|_| err())?;
+    match hub::find(&home::dir()?, &p) {
+        Some(h) if h == p => Ok(p),
+        _ => Err(err()),
+    }
+}
+
 fn run(a: &Args) -> Result<Value, String> {
-    let root = PathBuf::from(".");
+    let root = cli_root()?;
     let p: Vec<&str> = a.pos.iter().map(String::as_str).collect();
     match p.as_slice() {
         ["install"] => {
@@ -308,7 +323,7 @@ fn collect_session(raw: Vec<String>) -> ExitCode {
         std::io::stdin().take(65537).read_to_end(&mut bytes).map_err(|_| "cannot read session envelope")?;
         if bytes.len() > 65536 { return Err("session envelope exceeds limit".into()); }
         let input: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid session envelope JSON")?;
-        let root = PathBuf::from(".");
+        let root = cli_root()?;
         let (snapshot, rows) = session_usage::collect(&root, &input)?;
         if snapshot["disabled"] != true {
             let mut fields = snapshot.as_object().expect("snapshot object").clone();

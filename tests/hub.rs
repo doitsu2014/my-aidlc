@@ -458,3 +458,44 @@ fn task_intents_auto_queue() {
     let b = ok_json(&root, &["start", "B"])["id"].as_str().unwrap().to_owned();
     assert!(!intent::intent_dir(&root, &b).join("runner.json").exists());
 }
+
+/// The CLI in `dir`, with the test home of `hub` and `DTECH_AIDLC_ROOT` when given.
+fn cli_root_env(dir: &Path, hub: &Path, root_env: Option<&str>, args: &[&str]) -> (bool, String, String) {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_dtech-aidlc"));
+    c.args(args).current_dir(dir).env("DTECH_AIDLC_HOME", test_home(hub)).env_remove("DTECH_AIDLC_ROOT");
+    if let Some(r) = root_env {
+        c.env("DTECH_AIDLC_ROOT", r);
+    }
+    let out = c.output().unwrap();
+    (out.status.success(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+}
+
+/// R9: `DTECH_AIDLC_ROOT` points the CLI at the hub from any folder.
+#[test]
+fn root_env_reaches_hub() {
+    let root = hub_with_repos();
+    ok_json(&root, &["task", "new", "Refunds", "--hints", "payments-api"]);
+    let id = ok_json(&root, &["start", "A", "--task", "t-0001"])["id"].as_str().unwrap().to_owned();
+    let dir = intent::intent_dir(&root, &id);
+    let (ok, out, err) = cli_root_env(&dir, &root, Some(root.to_str().unwrap()), &["next", &id, "--json"]);
+    assert!(ok, "{err}");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["id"], id.as_str());
+    let (ok, _, _) = cli_root_env(&dir, &root, None, &["next", &id, "--json"]);
+    assert!(!ok);
+}
+
+#[test]
+fn root_env_not_a_hub() {
+    let root = hub_with_repos();
+    let other = tmp();
+    let x = other.join("x");
+    std::fs::create_dir_all(&x).unwrap();
+    for p in [x.clone(), other.join("missing")] {
+        let (ok, _, err) = cli_root_env(&root, &root, Some(p.to_str().unwrap()), &["status"]);
+        assert!(!ok && err.contains("is not a registered hub"), "{p:?}: {err}");
+    }
+    // A folder inside the hub is not the hub itself.
+    let sub = root.join(".dtech-aidlc");
+    let (ok, _, err) = cli_root_env(&root, &root, Some(sub.to_str().unwrap()), &["status"]);
+    assert!(!ok && err.contains("is not a registered hub"), "{err}");
+}
