@@ -1533,6 +1533,13 @@ mod tests {
         for h in s.headings() {
             text += &format!("\n## {h}\nContent for {h}.\n");
         }
+        // Hub task intents (state has `repos`) need an Affected repos table at Design.
+        if stage == "design" && intent::state(hub, id).unwrap().get("repos").is_some() {
+            text += "\n## Affected repos\n| Repo | Why | Deploy order |\n|---|---|---|\n";
+            for r in dtech_aidlc_core::repos::load_hub(hub).unwrap() {
+                text += &format!("| {} | test | 1 |\n", r.name);
+            }
+        }
         std::fs::write(intent::intent_dir(hub, id).join(s.artifact), text).unwrap();
     }
 
@@ -1799,7 +1806,8 @@ mod tests {
         let t = json(&get(&ctx, "/api/tasks/t-0001", &token));
         let detail = t["intents_detail"].as_array().unwrap();
         assert_eq!(detail.len(), 2);
-        assert_eq!(detail[0], serde_json::json!({"id": a, "title": "One", "stage": "done", "status": "done", "repos": []}));
+        assert_eq!(detail[0], serde_json::json!({"id": a, "title": "One", "stage": "done", "status": "done",
+            "repos": [{"name": "payments-api", "why": "test", "deploy_order": 1, "branch": format!("aidlc/{a}")}]}));
         assert_eq!((&detail[1]["stage"], &detail[1]["status"]), (&serde_json::json!("closed"), &serde_json::json!("closed")));
         assert_eq!(post(&ctx, "/api/tasks", r#"{"title":"Twin"}"#, &token).status, 200);
         let r = post(&ctx, "/api/tasks/t-0002/done", "{}", &token);

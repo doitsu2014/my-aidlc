@@ -17,7 +17,7 @@ fn file(root: &Path, id: &str) -> PathBuf {
     tasks_dir(root).join(id).join("task.json")
 }
 
-fn load(root: &Path, id: &str) -> Result<Value, Error> {
+pub(crate) fn load(root: &Path, id: &str) -> Result<Value, Error> {
     let missing = || (404, format!("no task {id}; run dtech-aidlc task list"));
     if !util::valid_id(id) {
         return Err(missing());

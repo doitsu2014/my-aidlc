@@ -7,7 +7,7 @@
 //! gate only through `decide`, after the user answered a question; history records `via: ask`.
 
 use crate::stages::{self, Stage, STAGES};
-use crate::{artifact, config, telemetry, util};
+use crate::{artifact, config, repos, task, telemetry, util};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -449,7 +449,7 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
             stale.join(", ")
         );
     }
-    Ok(json!({
+    let mut out = json!({
         "id": id, "title": title, "stage": cur, "status": status,
         "agent": s.agent, "model": model, "model_source": source, "command": s.command(),
         "inputs": inputs, "output": output,
@@ -460,7 +460,71 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
         "note": st["stages"][cur]["note"], "stale": stale,
         "template": format!("{}{}", s.template.replace("{{title}}", title), template_extension.as_deref().map(|x| format!("\n{x}")).unwrap_or_default()),
         "action": action,
-    }))
+    });
+    if is_task_intent(st) {
+        hub_brief(root, st, s, &mut out)?;
+    }
+    Ok(out)
+}
+
+/// A hub task intent (`start --task`, board "Add intent"): its state has `repos`.
+/// Only these get the Affected repos rules; Mode 1 and plain hub intents keep 2.15.0 behaviour.
+fn is_task_intent(st: &Value) -> bool {
+    st.get("repos").is_some()
+}
+
+/// The task and the hub repos for a task intent's brief; at Design the Affected repos section.
+fn hub_brief(root: &Path, st: &Value, s: &Stage, out: &mut Value) -> Result<(), String> {
+    let t = st["task"].as_str().and_then(|t| task::load(root, t).ok()).unwrap_or(Value::Null);
+    out["task"] = json!({"id": st["task"], "title": t["title"], "description": t["description"], "repo_hints": t["repo_hints"]});
+    let id = id_of(st);
+    let from_build = stages::index(s.id) >= stages::index("build");
+    let frozen = frozen_names(st);
+    let rows: Vec<Value> = repos::load_hub(root)?
+        .iter()
+        .map(|r| {
+            let base = repos::base(root, r);
+            let mut row = json!({"name": r.name, "description": r.description, "github": r.github,
+                "access": r.access.as_deref().unwrap_or("not-checked"),
+                "clone": base.is_dir().then(|| base.to_string_lossy().into_owned())});
+            if from_build && frozen.contains(&r.name.as_str()) {
+                row["worktree"] = json!(root.join(".dtech-aidlc/worktrees").join(&id).join(&r.name).to_string_lossy());
+            }
+            row
+        })
+        .collect();
+    out["repos"] = Value::Array(rows);
+    if s.id == "design" {
+        let template = out["template"].as_str().unwrap_or_default().to_owned();
+        out["template"] = json!(format!("{template}\n{}", stages::HUB_SPEC_SECTION));
+        if let Some(h) = out["headings"].as_array_mut() {
+            h.push(json!(AFFECTED));
+        }
+    }
+    Ok(())
+}
+
+const AFFECTED: &str = "Affected repos";
+
+/// Names in the frozen `st.repos`.
+fn frozen_names(st: &Value) -> Vec<&str> {
+    st["repos"].as_array().map(|a| a.iter().filter_map(|r| r["name"].as_str()).collect()).unwrap_or_default()
+}
+
+/// Re-parses spec.md and writes the frozen repo set into `st` (not saved here).
+fn freeze_repos(root: &Path, st: &mut Value, revision: &str) -> Result<(), String> {
+    let id = id_of(st);
+    let path = intent_dir(root, &id).join("spec.md");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read spec.md: {e}"))?;
+    let mut rows = repos::affected(&text, &repos::load_hub(root)?).map_err(|e| format!("spec.md: {AFFECTED}: {e}"))?;
+    rows.sort_by(|a, b| (a.deploy_order, &a.name).cmp(&(b.deploy_order, &b.name)));
+    let branch = format!("aidlc/{id}");
+    st["repos"] = rows
+        .iter()
+        .map(|a| json!({"name": a.name, "why": a.why, "deploy_order": a.deploy_order, "branch": branch}))
+        .collect();
+    st["repos_revision"] = json!(revision);
+    Ok(())
 }
 
 fn log_agent_review(st: &mut Value, action: &str, stage: &str, revision: &str, note: Option<&str>) {
@@ -569,14 +633,19 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
             Some(fragment) => artifact::extension_headings(fragment, &s.headings())?,
             None => Vec::new(),
         };
+        let hub_design = s.id == "design" && is_task_intent(&st);
         let required: Vec<&str> = s
             .headings()
             .into_iter()
             .chain(extra.iter().map(String::as_str))
+            .chain(hub_design.then_some(AFFECTED))
             .collect();
         let problems = artifact::check(&text, &required);
         if !problems.is_empty() {
             return Err(format!("{rel} is incomplete:\n- {}", problems.join("\n- ")));
+        }
+        if hub_design {
+            repos::affected(&text, &repos::load_hub(root)?).map_err(|e| format!("spec.md: {AFFECTED}: {e}"))?;
         }
         st["stages"][s.id]["status"] = json!(READY);
         let artifact_revision = artifact_revision(&path)?;
@@ -713,6 +782,9 @@ fn gate_inner(
     let rev = revision.map(str::to_owned).or(expected);
     let origin = if via == "board" { "app" } else { util::origin() };
     let mut reset = Vec::new();
+    if approving && s.id == "design" && is_task_intent(&st) {
+        freeze_repos(root, &mut st, rev.as_deref().unwrap_or_default()).map_err(|m| refuse(409, "affected_repos_invalid", m))?;
+    }
     if approving {
         let mut entry = json!({"status": APPROVED, "by": util::who(), "origin": origin, "at": util::now_iso()});
         if let Some(n) = note {
@@ -802,6 +874,9 @@ fn back_via(root: &Path, via: &str, id: &str, stage_id: &str, note: &str) -> Res
 /// stages that were not pending.
 fn reset_from(st: &mut Value, dir: &Path, idx: usize, prefix: &str, note: &str) -> Vec<&'static str> {
     st["stages"][STAGES[idx].id] = json!({"status": PENDING, "note": format!("{prefix}: {note}")});
+    if is_task_intent(st) && dir.join(STAGES[idx].artifact).is_file() {
+        st["stages"][STAGES[idx].id]["stale"] = json!(true);
+    }
     let mut reset = Vec::new();
     for later in &STAGES[idx + 1..] {
         if status_of(st, later.id) != PENDING {
@@ -932,6 +1007,9 @@ pub fn agent_review(
             return Err("Build is not complete: accept the current plan.md revision with plan-accept, implement it, and report before approval".into());
         }
         if decision == "approve" {
+            if s.id == "design" && is_task_intent(&st) {
+                freeze_repos(root, &mut st, &actual)?;
+            }
             let policy = st["stages"][s.id].get("policy").cloned();
             st["stages"][s.id] = json!({
                 "status": APPROVED, "by": "delegated-agent-reviewer", "via": "agent-review",

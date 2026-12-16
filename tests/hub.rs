@@ -499,3 +499,193 @@ fn root_env_not_a_hub() {
     let (ok, _, err) = cli_root_env(&root, &root, Some(sub.to_str().unwrap()), &["status"]);
     assert!(!ok && err.contains("is not a registered hub"), "{err}");
 }
+
+/// Sets `gates.design` on a hub.
+fn set_design_gate(root: &Path, policy: &str) {
+    let mut w = hub::workflow(root).unwrap();
+    w["gates"]["design"] = json!(policy);
+    hub::set_workflow(root, &w).unwrap();
+}
+
+/// A new task intent under `t-0001` (created when missing), with Plan approved.
+fn task_intent_at_design(root: &Path, title: &str) -> String {
+    if !root.join(".dtech-aidlc/tasks/t-0001").exists() {
+        ok_json(root, &["task", "new", "Refunds", "--hints", "payments-api"]);
+    }
+    let id = ok_json(root, &["start", title, "--task", "t-0001"])["id"].as_str().unwrap().to_owned();
+    pass_stage(root, &id, "plan");
+    id
+}
+
+/// A complete spec.md whose Affected repos table has `rows` (`None`: no section at all).
+fn write_spec(root: &Path, id: &str, rows: Option<&str>) {
+    let mut text = "# design\n".to_owned();
+    for h in dtech_aidlc_core::stages::get("design").unwrap().headings() {
+        text += &format!("\n## {h}\nContent for {h}.\n");
+    }
+    if let Some(rows) = rows {
+        text += &format!("\n## Affected repos\n| Repo | Why | Deploy order |\n|---|---|---|\n{rows}");
+    }
+    std::fs::write(intent::intent_dir(root, id).join("spec.md"), text).unwrap();
+}
+
+const TWO_ROWS: &str = "| ledger | entries | 2 |\n| `payments-api` | refund endpoint | 1 |\n";
+
+/// AC13: a hub task intent's Design brief carries the task, the repos and the Affected repos section.
+#[test]
+fn design_brief_has_affected_repos() {
+    let root = hub_with_repos();
+    let id = task_intent_at_design(&root, "Refund API");
+    let b = ok_json(&root, &["next", &id]);
+    let headings = b["headings"].as_array().unwrap();
+    assert_eq!(headings.last().unwrap(), "Affected repos");
+    assert_eq!(headings.len(), dtech_aidlc_core::stages::get("design").unwrap().headings().len() + 1);
+    assert!(b["template"].as_str().unwrap().contains("| Repo | Why | Deploy order |"));
+    assert_eq!(b["task"], json!({"id": "t-0001", "title": "Refunds", "description": "", "repo_hints": ["payments-api"]}));
+    assert_eq!(
+        b["repos"],
+        json!([
+            {"name": "payments-api", "description": "API", "github": "acme/payments-api", "access": "not-checked", "clone": null},
+            {"name": "ledger", "description": "Ledger", "github": "acme/ledger", "access": "not-checked", "clone": null},
+        ])
+    );
+}
+
+/// The Design brief of `id` with the template checked and removed.
+fn design_brief_without_template(root: &Path, id: &str, title: &str) -> serde_json::Value {
+    let mut b = ok_json(root, &["next", id]);
+    let s = dtech_aidlc_core::stages::get("design").unwrap();
+    assert_eq!(b["template"], s.template.replace("{{title}}", title));
+    assert_eq!(b["headings"], json!(s.headings()));
+    b.as_object_mut().unwrap().remove("template");
+    b
+}
+
+/// AC13: Mode 1 and plain hub intents keep the 2.15.0 Design brief.
+#[test]
+fn mode1_and_plain_next_unchanged() {
+    let keys = ["action", "agent", "agent_extension", "command", "headings", "id", "inputs", "model", "model_source",
+        "note", "output", "review_revision", "revision", "stage", "stale", "status", "title"];
+    let root = tmp();
+    let id = intent::start(&root, "cli", "Mode one", None).unwrap()["id"].as_str().unwrap().to_owned();
+    pass_stage(&root, &id, "plan");
+    let b = design_brief_without_template(&root, &id, "Mode one");
+    let mut k: Vec<&str> = b.as_object().unwrap().keys().map(String::as_str).collect();
+    k.sort();
+    assert_eq!(k, keys);
+    // Captured from 2.15.0.
+    assert_eq!(b, json!({
+        "id": "mode-one", "title": "Mode one", "stage": "design", "status": "pending",
+        "agent": "dtech-aidlc-designer", "model": "opus", "model_source": "default", "command": "/dtech-aidlc-design",
+        "inputs": [".dtech-aidlc/intents/mode-one/intent.md"], "output": ".dtech-aidlc/intents/mode-one/spec.md",
+        "revision": null, "review_revision": null,
+        "headings": dtech_aidlc_core::stages::get("design").unwrap().headings(),
+        "agent_extension": null, "note": null, "stale": [],
+        "action": "Run /dtech-aidlc-design mode-one: the dtech-aidlc-designer subagent writes .dtech-aidlc/intents/mode-one/spec.md, then call report for mode-one design.",
+    }));
+    let hub = hub_with_repos();
+    let plain = intent::start(&hub, "cli", "Plain", None).unwrap()["id"].as_str().unwrap().to_owned();
+    pass_stage(&hub, &plain, "plan");
+    let b = design_brief_without_template(&hub, &plain, "Plain");
+    let mut k: Vec<&str> = b.as_object().unwrap().keys().map(String::as_str).collect();
+    k.sort();
+    assert_eq!(k, keys);
+}
+
+/// AC14: Design report on a hub task intent checks the Affected repos table.
+#[test]
+fn design_report_checks_section() {
+    let root = hub_with_repos();
+    let id = task_intent_at_design(&root, "Refund API");
+    let report = |root: &Path| cli(root, &["report", &id, "design"]);
+    write_spec(&root, &id, None);
+    let (ok, _, err) = report(&root);
+    assert!(!ok && err.contains("Affected repos"), "{err}");
+    write_spec(&root, &id, Some("| ghost | x | 1 |\n"));
+    let (ok, _, err) = report(&root);
+    assert!(!ok && err.contains("spec.md: Affected repos: unknown repo ghost"), "{err}");
+    dtech_aidlc_core::repos::set_access(&root, "ledger", "read-only", None).unwrap();
+    write_spec(&root, &id, Some(TWO_ROWS));
+    let (ok, _, err) = report(&root);
+    assert!(!ok && err.contains("repo ledger: access is read-only"), "{err}");
+    assert_eq!(state(&root, &id)["stages"]["design"]["status"], "pending");
+    dtech_aidlc_core::repos::set_access(&root, "ledger", "push", None).unwrap();
+    let (ok, _, err) = report(&root);
+    assert!(ok, "{err}");
+    assert_eq!(state(&root, &id)["stages"]["design"]["status"], "ready");
+}
+
+/// The frozen repos for `TWO_ROWS`.
+fn frozen(id: &str) -> serde_json::Value {
+    let b = format!("aidlc/{id}");
+    json!([
+        {"name": "payments-api", "why": "refund endpoint", "deploy_order": 1, "branch": b},
+        {"name": "ledger", "why": "entries", "deploy_order": 2, "branch": b},
+    ])
+}
+
+/// A task intent with `TWO_ROWS` reported at Design; returns `(id, review revision)`.
+fn reported_design(root: &Path, title: &str) -> (String, String) {
+    let id = task_intent_at_design(root, title);
+    write_spec(root, &id, Some(TWO_ROWS));
+    let (ok, _, err) = cli(root, &["report", &id, "design"]);
+    assert!(ok, "{err}");
+    let rev = ok_json(root, &["next", &id])["review_revision"].as_str().unwrap().to_owned();
+    (id, rev)
+}
+
+/// Drops `ledger` from the hub's repos.json.
+fn drop_ledger(root: &Path) {
+    std::fs::write(
+        dtech_aidlc_core::repos::path(root),
+        r#"{"repos":[{"name":"payments-api","github":"acme/payments-api","description":"API"}]}"#,
+    )
+    .unwrap();
+}
+
+/// AC15: a Design approve (agent review or board) freezes the Affected repos; a bad table refuses it.
+#[test]
+fn freeze_on_agent_review_and_board() {
+    let root = hub_with_repos();
+    set_design_gate(&root, "delegated");
+    let (id, rev) = reported_design(&root, "Refund API");
+    let (ok, _, err) = cli(&root, &["review", &id, "design", "approve", &rev]);
+    assert!(ok, "{err}");
+    let st = state(&root, &id);
+    assert_eq!((st["repos"].clone(), st["repos_revision"].clone()), (frozen(&id), json!(rev)));
+    let (bad, rev2) = reported_design(&root, "Refund UI");
+    drop_ledger(&root);
+    let before = state_bytes(&root, &bad);
+    let (ok, _, err) = cli(&root, &["review", &bad, "design", "approve", &rev2]);
+    assert!(!ok && err.contains("unknown repo ledger"), "{err}");
+    assert_eq!(state_bytes(&root, &bad), before);
+
+    let root = hub_with_repos();
+    set_design_gate(&root, "human");
+    let (id, rev) = reported_design(&root, "Refund API");
+    intent::gate(&root, "board", &id, "design", "approve", Some(&rev), None).unwrap();
+    let st = state(&root, &id);
+    assert_eq!((st["repos"].clone(), st["repos_revision"].clone()), (frozen(&id), json!(rev)));
+    let (bad, rev2) = reported_design(&root, "Refund UI");
+    drop_ledger(&root);
+    let before = state_bytes(&root, &bad);
+    let e = intent::gate(&root, "board", &bad, "design", "approve", Some(&rev2), None).unwrap_err();
+    assert_eq!((e.status, e.code), (409, "affected_repos_invalid"));
+    assert!(e.message.contains("unknown repo ledger"), "{}", e.message);
+    assert_eq!(state_bytes(&root, &bad), before);
+}
+
+/// AC17 (stale half): going back to Design marks a hub task intent's spec stale.
+#[test]
+fn back_marks_design_stale() {
+    let root = hub_with_repos();
+    let id = task_intent_at_design(&root, "Refund API");
+    pass_stage(&root, &id, "design");
+    intent::back(&root, &id, "design", "add the ledger").unwrap();
+    assert_eq!(state(&root, &id)["stages"]["design"]["stale"], true);
+    let plain = intent::start(&root, "cli", "Plain", None).unwrap()["id"].as_str().unwrap().to_owned();
+    pass_stage(&root, &plain, "plan");
+    pass_stage(&root, &plain, "design");
+    intent::back(&root, &plain, "design", "redo").unwrap();
+    assert!(state(&root, &plain)["stages"]["design"].get("stale").is_none());
+}
