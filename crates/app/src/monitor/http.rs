@@ -2076,4 +2076,21 @@ mod tests {
         assert!(HUB_JS.contains("history.pushState(null, '', path + location.hash);"));
         assert!(APP_JS.contains("history.replaceState(null, '', '/board' + location.hash);"));
     }
+
+    /// AC2 (board half): a gate on a missing intent is 404 and records no event.
+    #[test]
+    fn gate_on_missing_intent_records_nothing() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        intent::start(&hub_path(&ctx), "cli", "real", None).unwrap();
+        let roots = home::roots(&ctx.home).unwrap();
+        let count = || dtech_aidlc_core::telemetry::query(&roots, "limit=5000").unwrap()["events"].as_array().unwrap().len();
+        let n = count();
+        assert!(n > 0);
+        let r = post(&ctx, "/api/intents/nope/gate", &gate_body("plan", "approve", "r", None), &token);
+        assert_eq!((r.status, json(&r)["error"].clone()), (404, serde_json::json!("no_intent")), "{}", r.body);
+        assert_eq!(count(), n);
+        let ev = json(&get(&ctx, "/api/events?limit=5000", &token));
+        assert!(ev["events"].as_array().unwrap().iter().all(|e| e["trace_id"] != "nope"));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
 }

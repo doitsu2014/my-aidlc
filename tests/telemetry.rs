@@ -396,3 +396,29 @@ fn missing_root_is_skipped() {
     let v = telemetry::usage(&roots, "root=b").unwrap();
     assert_eq!(v, serde_json::json!({"usage": [], "skipped": ["b"]}));
 }
+
+/// AC2 (Mode 1): a command naming a missing intent fails and records no event; an error on an
+/// existing intent still records one.
+#[test]
+fn missing_intent_records_no_event() {
+    let root = tmp();
+    let id = intent::start(&root, "cli", "real", None).unwrap()["id"].as_str().unwrap().to_owned();
+    let n = events(&root).len();
+    for args in [
+        vec!["next", "nope"],
+        vec!["report", "nope", "plan"],
+        vec!["approve", "nope", "plan"],
+        vec!["reject", "nope", "plan", "--note", "x"],
+        vec!["back", "nope", "plan", "--note", "x"],
+        vec!["skip", "nope", "plan", "--reason", "x"],
+        vec!["close", "nope", "--reason", "x"],
+        vec!["decide", "nope", "approve", "plan"],
+        vec!["review", "nope", "plan", "approve", "r"],
+    ] {
+        assert!(!cli(&root, &args).status.success(), "{args:?}");
+        assert_eq!(events(&root).len(), n, "{args:?}");
+    }
+    assert!(events(&root).iter().all(|e| e["trace_id"] != "nope"));
+    assert!(!cli(&root, &["reject", &id, "plan", "--note", "x"]).status.success());
+    assert_eq!(events(&root).len(), n + 1);
+}

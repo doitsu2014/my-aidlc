@@ -134,6 +134,12 @@ fn traced(
 ) -> Result<Value, String> {
     let t0 = Instant::now();
     let r = f();
+    // A failed command on an intent that does not exist leaves no event (no "ghost" intent).
+    if let (Err(_), Some(i)) = (&r, id) {
+        if !util::valid_id(i) || !intent_dir(root, i).join("state.json").is_file() {
+            return r;
+        }
+    }
     let ok = r.as_ref().ok();
     let id = ok
         .and_then(|v| v["id"].as_str())
