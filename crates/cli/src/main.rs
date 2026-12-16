@@ -1,6 +1,6 @@
 //! `dtech-aidlc` CLI. Runs in the current folder. `--json` prints the raw result.
 
-use dtech_aidlc_core::{config, install, intent, repos, session_usage, telemetry, util};
+use dtech_aidlc_core::{config, home, install, intent, repos, session_usage, telemetry, util};
 use dtech_aidlc_app::monitor;
 use std::io::Read;
 use serde_json::Value;
@@ -87,7 +87,13 @@ fn run(a: &Args) -> Result<Value, String> {
     match p.as_slice() {
         ["install"] => {
             a.only(&["--harness"])?;
-            install::install(&root, a.flag("--harness").unwrap_or("claude"))
+            // Resolve and validate the home first, so a failure leaves the repo untouched.
+            let home = home::dir()?;
+            home::roots(&home)?;
+            let mut out = install::install(&root, a.flag("--harness").unwrap_or("claude"))?;
+            let r = home::register(&home, &root)?;
+            out["registry"] = serde_json::json!({"name": r.name, "path": r.path});
+            Ok(out)
         }
         ["repos"] => repos::list(&root),
         ["config", "model"] => config::list(&root),

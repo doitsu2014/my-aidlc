@@ -58,3 +58,7 @@ path = "../../tests/session_usage.rs"
 [[test]]
 name = "telemetry"
 path = "../../tests/telemetry.rs"
+
+[[test]]
+name = "registry"
+path = "../../tests/registry.rs"
