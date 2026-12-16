@@ -1,6 +1,6 @@
 //! `dtech-aidlc` CLI. Runs in the current folder. `--json` prints the raw result.
 
-use dtech_aidlc_core::{config, home, install, intent, repos, session_usage, telemetry, util};
+use dtech_aidlc_core::{config, home, hub, install, intent, repos, session_usage, telemetry, util};
 use dtech_aidlc_app::monitor;
 use std::io::Read;
 use serde_json::Value;
@@ -14,6 +14,7 @@ Setup
   dtech-aidlc config model                     model per agent
   dtech-aidlc config model <agent> <model>     opus | sonnet | haiku | fable | inherit | claude-<id> | default
   dtech-aidlc repos                            list .dtech-aidlc/repos.json repository dependencies
+  dtech-aidlc init --hub <dir> [--name \"<n>\"]   create a hub (tasks, board, gate policy) and register it
 
 Loop (people and agents)
   dtech-aidlc start \"<idea>\" [--parent <id>]
@@ -53,7 +54,8 @@ impl Args {
             match x.as_str() {
                 "--json" => a.json = true,
                 "--hook" => a.flags.push((x, String::new())),
-                "--parent" | "--note" | "--reason" | "--harness" | "--port" => {
+                "--parent" | "--note" | "--reason" | "--harness" | "--port" | "--hub" | "--name" | "--task"
+                | "--hints" | "--description" | "--revision" => {
                     let v = it.next().ok_or(format!("{x} needs a value"))?;
                     a.flags.push((x, v));
                 }
@@ -94,6 +96,14 @@ fn run(a: &Args) -> Result<Value, String> {
             let r = home::register(&home, &root, false)?;
             out["registry"] = serde_json::json!({"name": r.name, "path": r.path});
             Ok(out)
+        }
+        ["init"] => {
+            a.only(&["--hub", "--name"])?;
+            let dir = a.flag("--hub").ok_or("init needs --hub <dir>")?;
+            // An invalid registry fails before any write.
+            let home = home::dir()?;
+            home::roots(&home)?;
+            hub::init(&home, std::path::Path::new(dir), a.flag("--name"))
         }
         ["repos"] => repos::list(&root),
         ["config", "model"] => config::list(&root),
