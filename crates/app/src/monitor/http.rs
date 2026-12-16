@@ -369,10 +369,11 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
         return Response::err(401, "unauthorized");
     }
     let q = query.unwrap_or("");
+    let roots = [dtech_aidlc_core::home::Root { name: "r".into(), path: ctx.root.clone() }];
     let result = if path == "/api/usage" {
-        dtech_aidlc_core::telemetry::usage(&ctx.root, q)
+        dtech_aidlc_core::telemetry::usage(&roots, q)
     } else {
-        dtech_aidlc_core::telemetry::query(&ctx.root, q)
+        dtech_aidlc_core::telemetry::query(&roots, q)
     };
     match result {
         Ok(v) => Response::ok("application/json", v.to_string()),
@@ -417,7 +418,7 @@ mod tests {
         ] {assert_eq!(request(method,target,host,headers).status,status,"{method} {target}");}
         let ok=request("GET","/api/usage","127.0.0.1:12345",auth);
         assert_eq!(ok.status,200);
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&ok.body).unwrap(),serde_json::json!({"usage":[]}));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&ok.body).unwrap(),serde_json::json!({"usage":[],"skipped":[]}));
         std::fs::remove_dir_all(root).unwrap();
     }
 

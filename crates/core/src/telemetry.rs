@@ -6,7 +6,7 @@
 //! nothing to redact. `DTECH_AIDLC_TELEMETRY=off` turns it off. A write failure never fails
 //! the operation.
 
-use crate::{store, util};
+use crate::{home, store, util};
 use rusqlite::params_from_iter;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -36,17 +36,62 @@ pub fn record(root: &Path, fields: Map<String, Value>) {
     }
 }
 
+type Fail = (u16, &'static str);
+/// Rows per root name, plus the skipped names.
+type PerRoot = (Vec<(String, Vec<Value>)>, Vec<String>);
+
+/// Validates one `root=<name>`: at most once, a valid id, a registered name.
+fn set_root<'a>(root: &mut Option<&'a str>, v: &'a str, roots: &[home::Root]) -> Result<(), Fail> {
+    if root.is_some() || !util::valid_id(v) || !roots.iter().any(|r| r.name == v) {
+        return Err((400, "bad_query"));
+    }
+    *root = Some(v);
+    Ok(())
+}
+
+/// Runs `one` on each selected root and tags its rows with `"repo"`. Missing roots, and under
+/// "All repos" (no `root=`) roots whose store fails, go to `skipped`. Lists keep registry order.
+fn per_root(
+    roots: &[home::Root],
+    sel: Option<&str>,
+    one: impl Fn(&Path) -> Result<Vec<Value>, Fail>,
+) -> Result<PerRoot, Fail> {
+    let (mut lists, mut skipped) = (Vec::new(), Vec::new());
+    for r in roots.iter().filter(|r| sel.is_none_or(|s| s == r.name)) {
+        if home::status(r) == "missing" {
+            skipped.push(r.name.clone());
+            continue;
+        }
+        match one(&r.path) {
+            Ok(mut rows) => {
+                for row in &mut rows {
+                    if let Some(o) = row.as_object_mut() {
+                        o.insert("repo".into(), json!(r.name));
+                    }
+                }
+                lists.push((r.name.clone(), rows));
+            }
+            Err(e) if sel.is_some() => return Err(e),
+            Err(_) => skipped.push(r.name.clone()),
+        }
+    }
+    Ok((lists, skipped))
+}
+
 /// Read events for the monitor. Query: `trace=<intent id>`, `session=<session id>`,
-/// `limit=<1..=5000>` (default 1000). Filters are ANDed before the event limit.
-/// Returns the newest `limit` events, oldest first. Errors are `(http status, code)`.
-pub fn query(root: &Path, q: &str) -> Result<Value, (u16, &'static str)> {
+/// `limit=<1..=5000>` (default 1000), `root=<registered name>`. Filters are ANDed before the
+/// event limit. Returns the newest `limit` events over the selected roots, oldest first, each
+/// with `"repo"`, plus `"skipped"` root names. Errors are `(http status, code)`.
+pub fn query(roots: &[home::Root], q: &str) -> Result<Value, Fail> {
     let mut trace = None;
     let mut session = None;
+    let mut root = None;
     let mut limit = 1000usize;
     for pair in q.split('&').filter(|p| !p.is_empty()) {
         match pair.split_once('=') {
             Some(("trace", v)) if util::valid_id(v) => trace = Some(v),
             Some(("session", v)) if crate::session_usage::valid_session_id(v) => session = Some(v),
+            Some(("root", v)) => set_root(&mut root, v, roots)?,
             Some(("limit", v)) => {
                 limit = v
                     .parse()
@@ -57,9 +102,33 @@ pub fn query(root: &Path, q: &str) -> Result<Value, (u16, &'static str)> {
             _ => return Err((400, "bad_query")),
         }
     }
+    let (lists, skipped) = per_root(roots, root, |p| query_one(p, trace, session, limit))?;
+    // k-way merge by `ts` (missing = ""), ties to the earlier root, so each root's own order
+    // is kept (legacy rows may lack or share `ts`).
+    let ts = |v: &Value| v.get("ts").and_then(Value::as_str).unwrap_or("").to_owned();
+    let mut heads: Vec<_> = lists.into_iter().map(|(_, l)| l.into_iter().peekable()).collect();
+    let mut events = Vec::new();
+    loop {
+        let mut best: Option<(usize, String)> = None;
+        for (i, h) in heads.iter_mut().enumerate() {
+            if let Some(t) = h.peek().map(ts) {
+                if best.as_ref().is_none_or(|(_, b)| t < *b) {
+                    best = Some((i, t));
+                }
+            }
+        }
+        let Some((i, _)) = best else { break };
+        events.extend(heads[i].next());
+    }
+    events.drain(..events.len().saturating_sub(limit));
+    Ok(json!({ "events": events, "skipped": skipped }))
+}
+
+/// One root's newest `limit` events, oldest first; no store is an empty list.
+fn query_one(root: &Path, trace: Option<&str>, session: Option<&str>, limit: usize) -> Result<Vec<Value>, Fail> {
     let unavailable = |_| (503, "store_unavailable");
     let Some(c) = store::open_existing(root).map_err(|_| (503, "store_unavailable"))? else {
-        return Ok(json!({ "events": [] }));
+        return Ok(Vec::new());
     };
     let mut args: Vec<String> = vec![];
     let mut sql = String::from("SELECT json FROM events WHERE 1=1");
@@ -83,24 +152,34 @@ pub fn query(root: &Path, q: &str) -> Result<Value, (u16, &'static str)> {
         }
     }
     events.reverse();
-    Ok(json!({ "events": events }))
+    Ok(events)
 }
 
-/// Usage per owner (an intent id, `(unattributed)` or `(shared)`) from `usage_turns`.
-/// Query: `trace=<intent id>` only. A total is `null` when every row is unknown, never 0.
-/// `status`: `available` when every row is, `unavailable` when no count of any row is known,
-/// else `partial` (the totals add the known counts only).
-pub fn usage(root: &Path, q: &str) -> Result<Value, (u16, &'static str)> {
+/// Usage per (repo, owner); an owner is an intent id, `(unattributed)` or `(shared)`, from
+/// `usage_turns`. Query: `trace=<intent id>`, `root=<registered name>`. Rows are never summed
+/// across repos: roots sorted by name, owners sorted within each. A total is `null` when every
+/// row is unknown, never 0. `status`: `available` when every row is, `unavailable` when no count
+/// of any row is known, else `partial` (the totals add the known counts only).
+pub fn usage(roots: &[home::Root], q: &str) -> Result<Value, Fail> {
     let mut trace = None;
+    let mut root = None;
     for pair in q.split('&').filter(|p| !p.is_empty()) {
         match pair.split_once('=') {
             Some(("trace", v)) if util::valid_id(v) => trace = Some(v),
+            Some(("root", v)) => set_root(&mut root, v, roots)?,
             _ => return Err((400, "bad_query")),
         }
     }
+    let (mut lists, skipped) = per_root(roots, root, |p| usage_one(p, trace))?;
+    lists.sort_by(|a, b| a.0.cmp(&b.0));
+    let usage: Vec<Value> = lists.into_iter().flat_map(|(_, l)| l).collect();
+    Ok(json!({ "usage": usage, "skipped": skipped }))
+}
+
+fn usage_one(root: &Path, trace: Option<&str>) -> Result<Vec<Value>, Fail> {
     let unavailable = |_| (503, "store_unavailable");
     let Some(c) = store::open_existing(root).map_err(|_| (503, "store_unavailable"))? else {
-        return Ok(json!({ "usage": [] }));
+        return Ok(Vec::new());
     };
     let mut stmt = c
         .prepare(
@@ -122,8 +201,7 @@ pub fn usage(root: &Path, q: &str) -> Result<Value, (u16, &'static str)> {
                 "status": status, "turns": turns, "sessions": r.get::<_, i64>(7)?}))
         })
         .map_err(unavailable)?;
-    let usage = rows.collect::<Result<Vec<_>, _>>().map_err(unavailable)?;
-    Ok(json!({ "usage": usage }))
+    rows.collect::<Result<Vec<_>, _>>().map_err(unavailable)
 }
 
 /// Report for one intent: its usage totals, sessions, event and error counts.
@@ -133,7 +211,7 @@ pub fn usage_report(root: &Path, id: &str) -> Result<Value, String> {
         return Err(format!("no such intent: {id}"));
     }
     let fail = |e: &dyn std::fmt::Display| format!("telemetry store unavailable: {e}");
-    let mut out = usage(root, &format!("trace={id}")).map_err(|(_, c)| fail(&c))?["usage"][0].clone();
+    let mut out = usage_one(root, Some(id)).map_err(|(_, c)| fail(&c))?.into_iter().next().unwrap_or(Value::Null);
     if out.is_null() {
         out = json!({"input_tokens": null, "output_tokens": null, "cache_read_input_tokens": null,
             "cache_creation_input_tokens": null, "status": "unavailable", "turns": 0, "sessions": 0});
@@ -182,10 +260,12 @@ mod tests {
 
     #[test]
     fn query_rejects_unknown_keys_and_bad_values() {
-        let root = std::env::temp_dir().join("dtech-aidlc-no-such-project");
-        assert_eq!(query(&root, "").unwrap(), json!({"events": []}));
-        for bad in ["x=1", "limit=0", "limit=99999", "trace=../x", "trace"] {
-            assert_eq!(query(&root, bad).unwrap_err(), (400, "bad_query"), "{bad}");
+        let path = std::env::temp_dir().join("dtech-aidlc-no-such-project");
+        let roots = [home::Root { name: "a".into(), path }];
+        assert_eq!(query(&roots, "").unwrap(), json!({"events": [], "skipped": ["a"]}));
+        let bad = ["x=1", "limit=0", "limit=99999", "trace=../x", "trace", "root=../x", "root=", "root=nope", "root=a&root=a"];
+        for bad in bad {
+            assert_eq!(query(&roots, bad).unwrap_err(), (400, "bad_query"), "{bad}");
         }
     }
 }

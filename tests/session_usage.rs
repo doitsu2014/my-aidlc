@@ -85,7 +85,7 @@ impl Synthetic {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
     fn events(&self) -> Vec<Value> {
-        telemetry::query(&self.root, "session=A").unwrap()["events"]
+        query(&self.root, "session=A").unwrap()["events"]
             .as_array()
             .unwrap()
             .clone()
@@ -290,7 +290,7 @@ fn cli_hook_errors_are_silent_and_explicit_errors_are_sanitized() {
         assert!(!out.status.success());
         assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE_"));
     }
-    assert!(telemetry::query(&f.root, "").unwrap()["events"]
+    assert!(query(&f.root, "").unwrap()["events"]
         .as_array()
         .unwrap()
         .is_empty());

@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 //! Shared test helpers: a fresh project folder and complete artifacts.
 
-use dtech_aidlc_core::{intent, stages};
+use dtech_aidlc_core::{home, intent, stages, telemetry};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -89,4 +89,29 @@ pub fn cli(root: &Path, args: &[&str]) -> (bool, String, String) {
         .output()
         .unwrap();
     (out.status.success(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+}
+
+/// `root` as the single registered root `r`.
+pub fn one(root: &Path) -> Vec<home::Root> {
+    vec![home::Root { name: "r".into(), path: root.to_path_buf() }]
+}
+
+/// Asserts every row is tagged `repo: "r"` and nothing is skipped, then strips both, so the
+/// single-root assertions stay as they were.
+fn strip(v: Result<Value, (u16, &'static str)>, key: &str) -> Result<Value, (u16, &'static str)> {
+    let mut v = v?;
+    assert_eq!(v["skipped"], serde_json::json!([]));
+    v.as_object_mut().unwrap().remove("skipped");
+    for row in v[key].as_array_mut().unwrap() {
+        assert_eq!(row.as_object_mut().unwrap().remove("repo"), Some(Value::from("r")));
+    }
+    Ok(v)
+}
+
+pub fn query(root: &Path, q: &str) -> Result<Value, (u16, &'static str)> {
+    strip(telemetry::query(&one(root), q), "events")
+}
+
+pub fn usage(root: &Path, q: &str) -> Result<Value, (u16, &'static str)> {
+    strip(telemetry::usage(&one(root), q), "usage")
 }
