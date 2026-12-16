@@ -33,7 +33,7 @@ Gates for Claude after a question
   dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note \"...\"]
 
 Telemetry
-  dtech-aidlc monitor [--port <n>]             read-only dashboard on 127.0.0.1
+  dtech-aidlc monitor [--port <n>]             same as dtech-aidlc-app serve (all registered repos)
   dtech-aidlc telemetry collect-session [--hook]  session envelope on stdin; --hook is silent
   dtech-aidlc usage <id> [--json]              token usage, sessions, events and errors of one intent
 
@@ -142,7 +142,7 @@ fn run(a: &Args) -> Result<Value, String> {
         }
         ["monitor"] => {
             a.only(&["--port"])?;
-            monitor::run(&root, a.flag("--port")).map(|_| Value::Null)
+            monitor::run(a.flag("--port")).map(|_| Value::Null)
         }
         [] => usage("no command given"),
         [cmd, ..] => usage(&format!("unknown command or wrong arguments: {cmd}")),

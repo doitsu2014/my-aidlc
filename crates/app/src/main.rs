@@ -2,7 +2,6 @@
 
 use dtech_aidlc_app::{mcp, monitor};
 use std::ffi::OsString;
-use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
@@ -23,7 +22,7 @@ fn main() -> ExitCode {
                 },
                 _ => return usage_error(),
             };
-            match monitor::run(Path::new("."), port) {
+            match monitor::run(port) {
                 Ok(c) => ExitCode::from(c),
                 Err(e) => {
                     eprintln!("dtech-aidlc-app: {e}");

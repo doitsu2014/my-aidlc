@@ -1,5 +1,6 @@
 //! The monitor HTTP layer: raw `std::net`, one request per connection, read-only. Nothing here writes to stdout, and no request is logged.
 
+use dtech_aidlc_core::home;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -127,19 +128,14 @@ impl Drop for Slot {
 }
 
 struct Ctx {
-    root: PathBuf,
-    token: String,
+    home: PathBuf,
     port: u16,
 }
 
 /// Accept loop. Never returns; the process ends on a signal.
-pub fn serve(listener: TcpListener, root: PathBuf, token: String) -> ! {
+pub fn serve(listener: TcpListener, home: PathBuf) -> ! {
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-    let ctx = Arc::new(Ctx {
-        root,
-        token,
-        port,
-    });
+    let ctx = Arc::new(Ctx { home, port });
     let slots = Arc::new(AtomicUsize::new(0));
     loop {
         let mut stream = match listener.accept() {
@@ -348,7 +344,9 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
         None => (target, None),
     };
     match (path, query) {
-        ("/", None) => return Response::ok("text/html; charset=utf-8", INDEX.to_owned()),
+        ("/" | "/monitor" | "/settings", None) => {
+            return Response::ok("text/html; charset=utf-8", INDEX.to_owned())
+        }
         ("/app.js", None) => {
             return Response::ok("text/javascript; charset=utf-8", APP_JS.to_owned())
         }
@@ -359,17 +357,23 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
         ("/api/events" | "/api/usage", _) => {}
         _ => return Response::err(404, "not_found"),
     }
-    // Row 9: exactly one `Authorization: Bearer <token>`.
+    // Row 9: exactly one `Authorization: Bearer <token>`, checked against the token file on
+    // every request, so a rotate takes effect at once.
+    let Ok(token) = home::token(&ctx.home) else {
+        return Response::err(503, "token_unavailable");
+    };
     let auth = all("authorization");
     let presented = match auth[..] {
         [one] => one.strip_prefix("Bearer "),
         _ => None,
     };
-    if !presented.is_some_and(|p| ct_eq(p.as_bytes(), ctx.token.as_bytes())) {
+    if !presented.is_some_and(|p| ct_eq(p.as_bytes(), token.as_bytes())) {
         return Response::err(401, "unauthorized");
     }
     let q = query.unwrap_or("");
-    let roots = [dtech_aidlc_core::home::Root { name: "r".into(), path: ctx.root.clone() }];
+    let Ok(roots) = home::roots(&ctx.home) else {
+        return Response::err(503, "registry_unavailable");
+    };
     let result = if path == "/api/usage" {
         dtech_aidlc_core::telemetry::usage(&roots, q)
     } else {
@@ -385,21 +389,51 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
 mod tests {
     use super::*;
 
+    /// A parent temp dir with `home/` and one registered dir per name, plus the created token.
+    fn fixture(names: &[&str]) -> (Ctx, PathBuf, String) {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let parent = std::env::temp_dir().join(format!(
+            "dtech-http-{}-{}-{}",
+            std::process::id(),
+            dtech_aidlc_core::util::now_ms(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let home = parent.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        for n in names {
+            std::fs::create_dir_all(parent.join(n)).unwrap();
+            assert_eq!(home::register(&home, &parent.join(n)).unwrap().name, *n);
+        }
+        let token = home::token_or_create(&home).unwrap();
+        (Ctx { home, port: 12345 }, parent, token)
+    }
+
+    fn request(ctx: &Ctx, method: &str, target: &str, host: &str, extra: &str) -> Response {
+        route(format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n{extra}").trim_end_matches("\r\n").as_bytes(), ctx)
+    }
+
+    fn get(ctx: &Ctx, target: &str, token: &str) -> Response {
+        request(ctx, "GET", target, "127.0.0.1:12345", &format!("Authorization: Bearer {token}\r\n"))
+    }
+
+    fn json(r: &Response) -> serde_json::Value {
+        serde_json::from_str(&r.body).unwrap()
+    }
+
     #[test]
     fn authenticated_session_queries_preserve_route_protections() {
-        let root = std::env::temp_dir().join(format!("dtech-http-session-{}-{}",std::process::id(),dtech_aidlc_core::util::now_ms()));
+        let (ctx, parent, token) = fixture(&["a"]);
+        let root = parent.join("a");
         std::fs::create_dir_all(dtech_aidlc_core::telemetry::dir(&root)).unwrap();
         std::fs::write(dtech_aidlc_core::telemetry::dir(&root).join("events-2026-01-01.jsonl"),
             "{\"v\":1,\"session_id\":\"A_Z-9\",\"input_tokens\":150}\n{\"v\":1,\"trace_id\":\"legacy\"}\n").unwrap();
-        let ctx=Ctx {root:root.clone(),token:"synthetic-token".into(),port:12345};
-        let request=|method: &str,target: &str,host: &str,extra: &str| {
-            route(format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n{extra}").trim_end_matches("\r\n").as_bytes(),&ctx)
-        };
-        let auth="Authorization: Bearer synthetic-token\r\n";
+        let request=|method: &str,target: &str,host: &str,extra: &str| request(&ctx,method,target,host,extra);
+        let auth=&format!("Authorization: Bearer {token}\r\n");
         let response=request("GET","/api/events?session=A_Z-9","127.0.0.1:12345",auth);
         assert_eq!(response.status,200);
-        let body:serde_json::Value=serde_json::from_str(&response.body).unwrap();
+        let body=json(&response);
         assert_eq!(body["events"].as_array().unwrap().len(),1); assert_eq!(body["events"][0]["input_tokens"],150);
+        assert_eq!(body["events"][0]["repo"],"a");
         for (method,target,host,headers,status) in [
             ("GET","/api/events?session=A","127.0.0.1:12345","",401),
             ("GET","/api/events?session=A","127.0.0.1:12345","Authorization: Bearer wrong\r\n",401),
@@ -415,11 +449,91 @@ mod tests {
             ("GET","/api/usage","localhost:12345",auth,421),
             ("GET","/api/usage","127.0.0.1:12345","Origin: https://invalid.example\r\n",403),
             ("POST","/api/usage","127.0.0.1:12345",auth,405),
+            ("GET","/api/events?root=../x","127.0.0.1:12345",auth,400),
+            ("GET","/api/events?root=nope","127.0.0.1:12345",auth,400),
+            ("GET","/api/events?root=a&root=a","127.0.0.1:12345",auth,400),
+            ("GET","/api/events?root=","127.0.0.1:12345",auth,400),
+            ("GET","/api/usage?root=../x","127.0.0.1:12345",auth,400),
+            ("GET","/api/usage?root=","127.0.0.1:12345",auth,400),
+            ("GET","/api/events?root=a","127.0.0.1:12345",auth,200),
+            ("GET","/api/usage?root=a","127.0.0.1:12345",auth,200),
         ] {assert_eq!(request(method,target,host,headers).status,status,"{method} {target}");}
         let ok=request("GET","/api/usage","127.0.0.1:12345",auth);
         assert_eq!(ok.status,200);
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&ok.body).unwrap(),serde_json::json!({"usage":[],"skipped":[]}));
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(json(&ok),serde_json::json!({"usage":[],"skipped":[]}));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn missing_root_is_listed_and_all_repos_still_ok() {
+        let (ctx, parent, token) = fixture(&["a", "m"]);
+        dtech_aidlc_core::store::record_event(&parent.join("a"), &serde_json::json!({"v":1,"ts":"t","event":"e"})).unwrap();
+        std::fs::remove_dir_all(parent.join("m")).unwrap();
+        let ev = get(&ctx, "/api/events", &token);
+        assert_eq!(ev.status, 200);
+        let v = json(&ev);
+        assert_eq!((v["events"].as_array().unwrap().len(), &v["events"][0]["repo"]), (1, &serde_json::json!("a")));
+        assert_eq!(v["skipped"], serde_json::json!(["m"]));
+        let us = get(&ctx, "/api/usage", &token);
+        assert_eq!(us.status, 200);
+        assert_eq!(json(&us)["skipped"], serde_json::json!(["m"]));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    fn listing(dir: &std::path::Path) -> Vec<PathBuf> {
+        let mut out = vec![];
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                out.extend(listing(&p));
+            }
+            out.push(p);
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn reads_create_no_db_under_roots_or_home() {
+        let (ctx, parent, token) = fixture(&["r"]);
+        std::fs::create_dir_all(parent.join("r").join(".dtech-aidlc")).unwrap();
+        let before = listing(&parent);
+        for t in ["/api/events", "/api/usage", "/api/events?root=r"] {
+            assert_eq!(get(&ctx, t, &token).status, 200, "{t}");
+        }
+        let after = listing(&parent);
+        assert_eq!(before, after);
+        for p in &after {
+            let n = p.to_string_lossy();
+            assert!(![".db", ".db-wal", ".db-shm"].iter().any(|x| n.ends_with(x)), "{n}");
+        }
+        let home: Vec<_> = std::fs::read_dir(&ctx.home).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let mut home: Vec<_> = home.iter().map(|n| n.to_string_lossy().into_owned()).collect();
+        home.sort();
+        assert_eq!(home, ["registry.json", "token"]);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn rotate_invalidates_old_token_at_once() {
+        let (ctx, parent, t1) = fixture(&["a"]);
+        assert_eq!(get(&ctx, "/api/events", &t1).status, 200);
+        let t2 = home::rotate_token(&ctx.home).unwrap();
+        assert_eq!(get(&ctx, "/api/events", &t1).status, 401);
+        assert_eq!(get(&ctx, "/api/events", &t2).status, 200);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn invalid_registry_or_token_is_503() {
+        let (ctx, parent, token) = fixture(&["a"]);
+        std::fs::write(ctx.home.join("registry.json"), "garbage").unwrap();
+        assert_eq!(get(&ctx, "/api/events", &token).status, 503);
+        std::fs::write(ctx.home.join("registry.json"), "{\"roots\":[]}").unwrap();
+        assert_eq!(get(&ctx, "/api/events", &token).status, 200);
+        std::fs::write(ctx.home.join("token"), "corrupt\n").unwrap();
+        assert_eq!(get(&ctx, "/api/events", &token).status, 503);
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// The CSP allows no inline script or style and Trusted Types 'none' (spec R9, AC18).
@@ -483,13 +597,14 @@ mod tests {
     /// `/chart.umd.min.js` is served like `/app.js`: no auth, no query.
     #[test]
     fn chart_js_is_served() {
-        let ctx = Ctx { root: std::env::temp_dir(), token: "synthetic-token".into(), port: 12345 };
+        let (ctx, parent, _) = fixture(&[]);
         let get = |target: &str| route(format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:12345").as_bytes(), &ctx);
         let ok = get("/chart.umd.min.js");
         assert_eq!(ok.status, 200);
         assert_eq!(ok.content_type, "text/javascript; charset=utf-8");
         assert!(ok.body.replace("\r\n", "\n").starts_with("/*!\n * Chart.js v4.6.2"));
         assert_eq!(get("/chart.umd.min.js?x=1").status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// The Intents table has the four usage columns and the page loads `/api/usage`.

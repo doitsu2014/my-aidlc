@@ -1,10 +1,11 @@
-//! `dtech-aidlc monitor`: a read-only telemetry dashboard on 127.0.0.1, guarded by a random
-//! token printed on stderr.
+//! `dtech-aidlc-app serve` (and its alias `dtech-aidlc monitor`): one telemetry dashboard on
+//! 127.0.0.1 for every root in the machine-wide registry, guarded by the fixed token in the
+//! home dir (`home::token`). Port: `--port`, else `app.json`, else 7420; a busy port is an error.
 
 pub mod http;
 
+use dtech_aidlc_core::home;
 use std::net::TcpListener;
-use std::path::Path;
 
 pub fn parse_port(value: &str) -> Result<u16, String> {
     match value.parse::<u16>() {
@@ -13,17 +14,22 @@ pub fn parse_port(value: &str) -> Result<u16, String> {
     }
 }
 
-/// Serves until the process is stopped.
-pub fn run(root: &Path, port: Option<&str>) -> Result<u8, String> {
-    let fixed = port.map(parse_port).transpose()?;
-    let mut bytes = [0u8; 16];
-    dtech_aidlc_core::util::os_random(&mut bytes).map_err(|_| "cannot create a monitor token".to_owned())?;
-    let token = dtech_aidlc_core::util::hex(&bytes);
-    let listener = TcpListener::bind(("127.0.0.1", fixed.unwrap_or(0))).map_err(|_| match fixed {
-        Some(n) => format!("cannot bind 127.0.0.1:{n} (port in use or not permitted)"),
-        None => "cannot bind a loopback port".to_owned(),
+/// Serves until the process is stopped. An invalid registry or `app.json` is a startup error.
+pub fn run(port: Option<&str>) -> Result<u8, String> {
+    let flag = port.map(parse_port).transpose()?;
+    let home = home::dir()?;
+    let roots = home::roots(&home)?;
+    let token = home::token_or_create(&home)?;
+    let port = home::effective_port(flag, &home)?;
+    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|_| {
+        format!("cannot bind 127.0.0.1:{port} (port in use or not permitted); start with --port <n> to pick another")
     })?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    eprintln!("monitor: http://127.0.0.1:{port}/#token={token}  (Ctrl+C to stop)");
-    http::serve(listener, root.to_path_buf(), token)
+    eprintln!("monitor: http://127.0.0.1:{port}/monitor#token={token}  (Ctrl+C to stop)");
+    if let Ok(cwd) = std::env::current_dir().and_then(|d| d.canonicalize()) {
+        let home_c = home.canonicalize().unwrap_or_else(|_| home.clone());
+        if cwd.join(".dtech-aidlc").is_dir() && cwd.join(".dtech-aidlc") != home_c && !roots.iter().any(|r| r.path == cwd) {
+            eprintln!("monitor: {} is not registered; run dtech-aidlc install there", cwd.display());
+        }
+    }
+    http::serve(listener, home)
 }
