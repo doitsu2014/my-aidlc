@@ -145,7 +145,7 @@ Nothing is built without an accepted plan.
 2. You accept the plan in the chat, or say what to change. Ask: what can this break, which step is most risky, what did you choose not to do?
 3. **Implement pass.** The builder follows the plan, tests each step and commits with the intent id.
 
-**Sections:** Steps · Files touched · Test approach.
+**Sections:** Steps · Files touched · Risks · Proof.
 
 **Accept the plan when:** an engineer who missed the conversation could build from it alone.
 

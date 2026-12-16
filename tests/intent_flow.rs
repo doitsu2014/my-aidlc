@@ -90,6 +90,7 @@ fn build_gate_evidence_covers_plan_and_repository_implementation_revision() {
     write_artifact(&root, &id, "build");
     intent::report(&root, "cli", Some(&id), "build").unwrap();
     let plan_revision = intent::next(&root, "cli", Some(&id)).unwrap()["revision"].as_str().unwrap().to_owned();
+    assert!(intent::agent_review(&root, &id, "build", "approve", &plan_revision, None).unwrap_err().contains("not complete"));
     intent::agent_review(&root, &id, "build", "plan-accept", &plan_revision, None).unwrap();
     std::fs::write(root.join("src.rs"), "implemented\n").unwrap();
     intent::report(&root, "cli", Some(&id), "build").unwrap();
@@ -100,6 +101,13 @@ fn build_gate_evidence_covers_plan_and_repository_implementation_revision() {
     assert!(intent::agent_review(&root, &id, "build", "approve", &plan_revision, None).unwrap_err().contains("stale"));
     std::fs::write(root.join("src.rs"), "post-report change\n").unwrap();
     assert!(intent::agent_review(&root, &id, "build", "approve", &combined, None).unwrap_err().contains("stale"));
+    // Revising the plan after acceptance drops acceptance until the new plan is accepted again.
+    std::fs::write(intent::intent_dir(&root, &id).join("plan.md"), std::fs::read_to_string(intent::intent_dir(&root, &id).join("plan.md")).unwrap() + "\nrevised step\n").unwrap();
+    intent::report(&root, "cli", Some(&id), "build").unwrap();
+    let revised = intent::next(&root, "cli", Some(&id)).unwrap()["review_revision"].as_str().unwrap().to_owned();
+    assert!(revised.starts_with("plan:"));
+    assert!(intent::agent_review(&root, &id, "build", "approve", &revised, None).unwrap_err().contains("not complete"));
+    intent::agent_review(&root, &id, "build", "plan-accept", &revised, None).unwrap();
     intent::report(&root, "cli", Some(&id), "build").unwrap();
     let current_brief = intent::next(&root, "cli", Some(&id)).unwrap();
     assert_eq!(current_brief["stage"], "build");

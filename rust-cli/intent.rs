@@ -485,11 +485,12 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
         st["stages"][s.id]["artifact_revision"] = json!(artifact_revision);
         let revision = if s.id == "build" { build_plan_revision(&path)? } else { artifact_revision };
         st["stages"][s.id]["revision"] = json!(revision);
-        if s.id == "build" && st["stages"][s.id]["plan_accepted_revision"].is_string() {
+        // A plan edited after acceptance needs plan-accept again before implementation review.
+        if s.id == "build" && st["stages"][s.id]["plan_accepted_revision"] == json!(revision) {
             st["stages"][s.id]["review_revision"] = json!(build_revision(root, &id)?);
         } else {
-            st["stages"][s.id]["review_revision"] = json!(review_revision(root, &id, s, &st)?);
             if s.id == "build" { st["stages"][s.id]["plan_accepted_revision"] = Value::Null; }
+            st["stages"][s.id]["review_revision"] = json!(review_revision(root, &id, s, &st)?);
         }
         if let Some(e) = st["stages"][s.id].as_object_mut() {
             e.remove("stale");
@@ -742,6 +743,10 @@ pub fn agent_review(
         let note = note.unwrap_or("").trim();
         if decision == "reject" && note.is_empty() {
             return Err("a rejected review needs a note".into());
+        }
+        if decision == "approve" && s.id == "build"
+            && st["stages"]["build"]["plan_accepted_revision"] != json!(build_plan_revision(&intent_dir(root, id).join("plan.md"))?) {
+            return Err("Build is not complete: accept the current plan.md revision with plan-accept, implement it, and report before approval".into());
         }
         if decision == "approve" {
             st["stages"][s.id] = json!({

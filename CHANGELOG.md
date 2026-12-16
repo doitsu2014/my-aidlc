@@ -2,6 +2,11 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.12.0
+
+- Build must be complete before Test in `/dtech-aidlc-loop`: `review <id> build approve` is refused unless the current `plan.md` revision has a `plan-accept`. A `plan.md` changed after acceptance loses it at `report` and must be plan-accepted again. The loop manager may revise and re-accept the plan as a Build repair.
+- The `plan.md` template follows the AI-native SDLC playbook: a `From:` line, and headings Steps · Files touched · Risks · Proof (`Test approach` is now `Proof`). `report` checks the new headings, so a Build plan written from the old template must be rewritten. The builder states risks, writes a self-contained plan, and updates `plan.md` in the same commit as a deviation. Run `dtech-aidlc install` to refresh installed files.
+
 ## 2.11.0
 
 - `/dtech-aidlc-loop` accepts a new idea as well as an intent id: when `dtech-aidlc status <arg>` reports no intent, it runs `start` with the argument as title and loops the new intent from Plan. Run `dtech-aidlc install` to refresh installed commands.

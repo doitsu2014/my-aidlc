@@ -14,7 +14,7 @@ plan → design → build → test → deploy → maintain ─┐
 |---|---|---|---|---|
 | Plan | `/dtech-aidlc-plan <idea>` | `dtech-aidlc-planner` | `intent.md` | Problem · Who · Outcome · Signals of success · Out of scope |
 | Design | `/dtech-aidlc-design` | `dtech-aidlc-designer` | `spec.md` | Requirements · Design · Diagrams · Acceptance criteria · Risks · Skills applied |
-| Build | `/dtech-aidlc-build` | `dtech-aidlc-builder` | `plan.md` | Steps · Files touched · Test approach |
+| Build | `/dtech-aidlc-build` | `dtech-aidlc-builder` | `plan.md` | Steps · Files touched · Risks · Proof |
 | Test | `/dtech-aidlc-test` | `dtech-aidlc-tester` | `test-report.md` | Commands run · Results · Acceptance criteria check · Gaps |
 | Deploy | `/dtech-aidlc-deploy` | `dtech-aidlc-releaser` | `review.md` | PR · Findings · CI status · Release decision |
 | Maintain | `/dtech-aidlc-maintain` | `dtech-aidlc-operator` | `maintain.md` | Observed · Diagnosis · Action · Lessons · Next intent |
