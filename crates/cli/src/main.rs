@@ -91,7 +91,7 @@ fn run(a: &Args) -> Result<Value, String> {
             let home = home::dir()?;
             home::roots(&home)?;
             let mut out = install::install(&root, a.flag("--harness").unwrap_or("claude"))?;
-            let r = home::register(&home, &root)?;
+            let r = home::register(&home, &root, false)?;
             out["registry"] = serde_json::json!({"name": r.name, "path": r.path});
             Ok(out)
         }

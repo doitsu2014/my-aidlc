@@ -93,7 +93,7 @@ pub fn cli(root: &Path, args: &[&str]) -> (bool, String, String) {
 
 /// `root` as the single registered root `r`.
 pub fn one(root: &Path) -> Vec<home::Root> {
-    vec![home::Root { name: "r".into(), path: root.to_path_buf() }]
+    vec![home::Root { name: "r".into(), path: root.to_path_buf(), hub: false }]
 }
 
 /// Asserts every row is tagged `repo: "r"` and nothing is skipped, then strips both, so the

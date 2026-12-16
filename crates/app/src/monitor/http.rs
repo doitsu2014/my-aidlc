@@ -579,7 +579,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         for n in names {
             std::fs::create_dir_all(parent.join(n)).unwrap();
-            assert_eq!(home::register(&home, &parent.join(n)).unwrap().name, *n);
+            assert_eq!(home::register(&home, &parent.join(n), false).unwrap().name, *n);
         }
         let token = home::token_or_create(&home).unwrap();
         (Ctx { home, port: 12345 }, parent, token)

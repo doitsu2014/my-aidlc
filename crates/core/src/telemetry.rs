@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn query_rejects_unknown_keys_and_bad_values() {
         let path = std::env::temp_dir().join("dtech-aidlc-no-such-project");
-        let roots = [home::Root { name: "a".into(), path }];
+        let roots = [home::Root { name: "a".into(), path, hub: false }];
         assert_eq!(query(&roots, "").unwrap(), json!({"events": [], "skipped": ["a"]}));
         let bad = ["x=1", "limit=0", "limit=99999", "trace=../x", "trace", "root=../x", "root=", "root=nope", "root=a&root=a"];
         for bad in bad {

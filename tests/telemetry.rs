@@ -344,7 +344,7 @@ fn two_roots() -> (std::path::PathBuf, Vec<dtech_aidlc_core::home::Root>) {
         .iter()
         .map(|n| {
             std::fs::create_dir_all(t.join(n)).unwrap();
-            dtech_aidlc_core::home::Root { name: (*n).into(), path: t.join(n) }
+            dtech_aidlc_core::home::Root { name: (*n).into(), path: t.join(n), hub: false }
         })
         .collect();
     (t, roots)

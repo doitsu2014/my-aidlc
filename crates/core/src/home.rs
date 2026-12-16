@@ -36,6 +36,8 @@ pub fn dir() -> Result<PathBuf, String> {
 pub struct Root {
     pub name: String,
     pub path: PathBuf,
+    /// `"kind":"hub"` in `registry.json`; a missing `kind` (P1) is a repo.
+    pub hub: bool,
 }
 
 pub fn status(r: &Root) -> &'static str {
@@ -83,7 +85,13 @@ pub fn roots(home: &Path) -> Result<Vec<Root>, String> {
         if !paths.insert(path.to_owned()) {
             return Err(format!("{f}: duplicate path {path}"));
         }
-        out.push(Root { name: name.into(), path: path.into() });
+        let hub = match o.get("kind") {
+            None => false,
+            Some(Value::String(k)) if k == "repo" => false,
+            Some(Value::String(k)) if k == "hub" => true,
+            Some(v) => return Err(format!("{f}: invalid kind {v}")),
+        };
+        out.push(Root { name: name.into(), path: path.into(), hub });
     }
     Ok(out)
 }
@@ -108,7 +116,13 @@ fn ensure_dir(home: &Path) -> Result<(), String> {
 fn write_roots(home: &Path, list: &[Root]) -> Result<(), String> {
     let rows: Vec<Value> = list
         .iter()
-        .map(|r| json!({"path": r.path.to_string_lossy(), "name": r.name}))
+        .map(|r| {
+            let mut row = json!({"path": r.path.to_string_lossy(), "name": r.name});
+            if r.hub {
+                row["kind"] = json!("hub");
+            }
+            row
+        })
         .collect();
     let text = serde_json::to_string_pretty(&json!({"roots": rows})).map_err(|e| e.to_string())? + "\n";
     ensure_dir(home)?;
@@ -116,13 +130,17 @@ fn write_roots(home: &Path, list: &[Root]) -> Result<(), String> {
     util::write_atomic(&p, &text).map_err(|e| format!("cannot write {}: {e}", p.display()))
 }
 
-/// Adds `root` (canonicalized) once; an already registered path is returned unchanged.
-pub fn register(home: &Path, root: &Path) -> Result<Root, String> {
+/// Adds `root` (canonicalized) once; an already registered path is returned unchanged
+/// (so `install` in a hub never downgrades it). A hub on a registered repo path is an error.
+pub fn register(home: &Path, root: &Path, hub: bool) -> Result<Root, String> {
     let path = root
         .canonicalize()
         .map_err(|e| format!("cannot resolve {}: {e}", root.display()))?;
     let mut list = roots(home)?;
     if let Some(r) = list.iter().find(|r| r.path == path) {
+        if hub && !r.hub {
+            return Err(format!("{} is registered as a repo; a hub must be its own folder", path.display()));
+        }
         return Ok(r.clone());
     }
     let base = path
@@ -135,11 +153,29 @@ pub fn register(home: &Path, root: &Path) -> Result<Root, String> {
         name = format!("{base}-{n}");
         n += 1;
     }
-    let r = Root { name, path };
+    let r = Root { name, path, hub };
     list.push(r.clone());
     // ponytail: last-write-wins on concurrent installs; re-run install repairs it; add a lock file only if reported
     write_roots(home, &list)?;
     Ok(r)
+}
+
+/// The hub `serve` opens: `pick` names a registered hub; without it, the only hub, if exactly one.
+pub fn active_hub(roots: &[Root], pick: Option<&str>) -> Result<Option<Root>, String> {
+    match pick {
+        Some(n) => match roots.iter().find(|r| r.name == n) {
+            None => Err(format!("no registered hub named {n}")),
+            Some(r) if !r.hub => Err(format!("{n} is a repo, not a hub")),
+            Some(r) => Ok(Some(r.clone())),
+        },
+        None => {
+            let mut hubs = roots.iter().filter(|r| r.hub);
+            match (hubs.next(), hubs.next()) {
+                (Some(h), None) => Ok(Some(h.clone())),
+                _ => Ok(None),
+            }
+        }
+    }
 }
 
 /// Drops a root whose path is gone. Errors are `(status, code)` for the HTTP layer.
@@ -294,12 +330,12 @@ mod tests {
         let (a, b) = (t.join("x").join("My_Repo"), t.join("y").join("my-repo"));
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
-        let ra = register(&home, &a).unwrap();
-        let rb = register(&home, &b).unwrap();
+        let ra = register(&home, &a, false).unwrap();
+        let rb = register(&home, &b, false).unwrap();
         assert_eq!((ra.name.as_str(), rb.name.as_str()), ("my-repo", "my-repo-2"));
         assert!(util::valid_id(&ra.name) && util::valid_id(&rb.name));
         let before = std::fs::read(home.join("registry.json")).unwrap();
-        assert_eq!(register(&home, &a).unwrap().name, "my-repo");
+        assert_eq!(register(&home, &a, false).unwrap().name, "my-repo");
         assert_eq!(std::fs::read(home.join("registry.json")).unwrap(), before);
         assert_eq!(roots(&home).unwrap().len(), 2);
     }
@@ -318,7 +354,7 @@ mod tests {
             std::fs::write(&p, text).unwrap();
             let e = roots(&home).unwrap_err();
             assert!(e.contains("registry.json"), "{e}");
-            let e = register(&home, &repo).unwrap_err();
+            let e = register(&home, &repo, false).unwrap_err();
             assert!(e.contains("registry.json"), "{e}");
             assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
         }
@@ -331,14 +367,86 @@ mod tests {
         let (a, m) = (t.join("a"), t.join("m"));
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&m).unwrap();
-        register(&home, &a).unwrap();
-        register(&home, &m).unwrap();
+        register(&home, &a, false).unwrap();
+        register(&home, &m, false).unwrap();
         std::fs::remove_dir_all(&m).unwrap();
         assert_eq!(remove_missing(&home, "nope"), Err((400, "bad_request")));
         assert_eq!(remove_missing(&home, "a"), Err((409, "root_present")));
         let left = remove_missing(&home, "m").unwrap();
         assert_eq!(left.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["a"]);
         assert_eq!(roots(&home).unwrap(), left);
+    }
+
+    #[test]
+    fn p1_registry_loads_as_repos_and_round_trips() {
+        let home = tmp("p1").join("home");
+        let list = vec![
+            Root { name: "a".into(), path: "/x/a".into(), hub: false },
+            Root { name: "b".into(), path: "/x/b".into(), hub: false },
+        ];
+        write_roots(&home, &list).unwrap();
+        let p = home.join("registry.json");
+        let before = std::fs::read(&p).unwrap();
+        assert!(!String::from_utf8_lossy(&before).contains("kind"));
+        let loaded = roots(&home).unwrap();
+        assert!(loaded.iter().all(|r| !r.hub));
+        write_roots(&home, &loaded).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), before);
+        std::fs::write(&p, r#"{"roots":[{"path":"/a","name":"a","kind":"repo"}]}"#).unwrap();
+        assert!(!roots(&home).unwrap()[0].hub);
+    }
+
+    #[test]
+    fn bad_kind_is_an_error() {
+        let home = tmp("kind").join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        for k in [r#""other""#, "5"] {
+            std::fs::write(home.join("registry.json"), format!(r#"{{"roots":[{{"path":"/a","name":"a","kind":{k}}}]}}"#)).unwrap();
+            let e = roots(&home).unwrap_err();
+            assert!(e.contains("registry.json") && e.contains("invalid kind"), "{e}");
+        }
+    }
+
+    #[test]
+    fn hub_on_a_repo_path_fails() {
+        let t = tmp("hubrepo");
+        let home = t.join("home");
+        let (repo, hub) = (t.join("repo"), t.join("hub"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        register(&home, &repo, false).unwrap();
+        let before = std::fs::read(home.join("registry.json")).unwrap();
+        let e = register(&home, &repo, true).unwrap_err();
+        assert!(e.contains("registered as a repo"), "{e}");
+        assert_eq!(std::fs::read(home.join("registry.json")).unwrap(), before);
+        let h = register(&home, &hub, true).unwrap();
+        assert!(h.hub);
+        assert_eq!(register(&home, &hub, false).unwrap(), h);
+    }
+
+    #[test]
+    fn hub_entry_writes_kind() {
+        let t = tmp("hubkind");
+        let home = t.join("home");
+        let hub = t.join("hub");
+        std::fs::create_dir_all(&hub).unwrap();
+        register(&home, &hub, true).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(home.join("registry.json")).unwrap()).unwrap();
+        assert_eq!(v["roots"][0]["kind"], "hub");
+        assert!(roots(&home).unwrap()[0].hub);
+    }
+
+    #[test]
+    fn active_hub_table() {
+        let r = |n: &str, hub| Root { name: n.into(), path: format!("/{n}").into(), hub };
+        assert_eq!(active_hub(&[r("x", false)], None), Ok(None));
+        let one = [r("x", false), r("a", true)];
+        assert_eq!(active_hub(&one, None), Ok(Some(r("a", true))));
+        let two = [r("x", false), r("a", true), r("b", true)];
+        assert_eq!(active_hub(&two, None), Ok(None));
+        assert_eq!(active_hub(&two, Some("b")), Ok(Some(r("b", true))));
+        assert!(active_hub(&two, Some("nope")).unwrap_err().contains("no registered hub named nope"));
+        assert!(active_hub(&two, Some("x")).unwrap_err().contains("x is a repo, not a hub"));
     }
 
     #[test]
