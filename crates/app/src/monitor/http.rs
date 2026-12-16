@@ -1,9 +1,9 @@
-//! The monitor HTTP layer: raw `std::net`, one request per connection. GET everywhere; PUT only on
-//! `/api/settings/access` and `/api/settings/registry`, with a JSON body capped at 4 KiB
-//! (`MAX_BODY`) and read within the head deadline. Nothing here writes to stdout, and no request
-//! is logged.
+//! The monitor HTTP layer: raw `std::net`, one request per connection. Each path has its methods
+//! (`allowed`); PUT and POST carry a JSON body capped at 4 KiB (`MAX_BODY`), read within the head
+//! deadline. Board pages and the hub API exist only when serve opened a hub (`Ctx.hub`). Nothing
+//! here writes to stdout, and no request is logged.
 
-use dtech_aidlc_core::home;
+use dtech_aidlc_core::{home, hub, util};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -26,6 +26,7 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; conn
 const INDEX: &str = include_str!("assets/index.html");
 const APP_JS: &str = include_str!("assets/app.js");
 const APP_CSS: &str = include_str!("assets/app.css");
+const HUB_JS: &str = include_str!("assets/hub.js");
 /// Vendored Chart.js 4.6.2, unchanged bytes of `dist/chart.umd.min.js` from `npm pack chart.js@4.6.2`.
 /// sha256 3f288f4f26882c26b58931fb586a9b4f30370b5de38d69dc005b0bd05b08e113.
 /// Update by hand at each release: check `npm view chart.js version` and the GitHub advisories, re-vendor with
@@ -146,12 +147,14 @@ impl Drop for Slot {
 struct Ctx {
     home: PathBuf,
     port: u16,
+    /// The hub resolved once at startup; `None` is Mode 1.
+    hub: Option<home::Root>,
 }
 
 /// Accept loop. Never returns; the process ends on a signal.
-pub fn serve(listener: TcpListener, home: PathBuf) -> ! {
+pub fn serve(listener: TcpListener, home: PathBuf, hub: Option<home::Root>) -> ! {
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-    let ctx = Arc::new(Ctx { home, port });
+    let ctx = Arc::new(Ctx { home, port, hub });
     let slots = Arc::new(AtomicUsize::new(0));
     loop {
         let mut stream = match listener.accept() {
@@ -268,11 +271,11 @@ fn bad() -> Response {
     Response::err(400, "bad_request")
 }
 
-/// `Some(n)` when the head is a PUT with exactly one `Content-Length` in `1..=MAX_BODY`.
+/// `Some(n)` when the head is a PUT or POST with exactly one `Content-Length` in `1..=MAX_BODY`.
 /// Everything else is left to `route`, the single place for the rules.
-fn put_body_len(head: &[u8]) -> Option<usize> {
+fn body_len(head: &[u8]) -> Option<usize> {
     let text = std::str::from_utf8(head).ok()?;
-    if !text.starts_with("PUT ") {
+    if !text.starts_with("PUT ") && !text.starts_with("POST ") {
         return None;
     }
     let lens: Vec<&str> = text
@@ -296,7 +299,7 @@ fn process(s: &mut TcpStream, ctx: &Ctx) -> Response {
         Head::TooLarge => return Response::err(431, "header_too_large"),
         Head::Closed => return silent(),
     };
-    match put_body_len(&head) {
+    match body_len(&head) {
         Some(n) => {
             let mut chunk = [0u8; 2048];
             while body.len() < n {
@@ -365,17 +368,17 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             value.trim_matches(|c| c == ' ' || c == '\t'),
         ));
     }
-    // Row 4: GET everywhere, PUT also on the two settings paths; anything else is 405 with
-    // `Allow`. Only a settings PUT body is read (the drain delivers other replies).
+    // Row 4: the method table; anything else is 405 with `Allow`. Only a PUT or POST body is
+    // read (the drain delivers other replies).
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (target, None),
     };
-    let settings = matches!(path, "/api/settings/access" | "/api/settings/registry");
-    let put = method == "PUT";
-    if method != "GET" && !(put && settings) {
-        return not_allowed(if settings { "GET, PUT" } else { "GET" });
+    let allow = allowed(path);
+    if !allow.split(", ").any(|m| m == method) {
+        return not_allowed(allow);
     }
+    let (put, post) = (method == "PUT", method == "POST");
     let all = |name: &str| -> Vec<&str> {
         headers
             .iter()
@@ -383,13 +386,13 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             .map(|(_, v)| *v)
             .collect()
     };
-    // Row 5. A GET carries no body; a PUT at most one `Content-Length`.
+    // Row 5. A GET carries no body; a PUT or POST at most one `Content-Length`.
     let hosts = all("host");
     let lens = all("content-length");
     if hosts.len() > 1
         || !all("transfer-encoding").is_empty()
-        || (!put && lens.iter().any(|v| *v != "0"))
-        || (put && lens.len() > 1)
+        || (method == "GET" && lens.iter().any(|v| *v != "0"))
+        || ((put || post) && lens.len() > 1)
     {
         return bad();
     }
@@ -406,8 +409,8 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
     {
         return Response::err(403, "origin_rejected");
     }
-    // A PUT must also carry exactly one Origin, ours.
-    if put && all("origin")[..] != [origin.as_str()] {
+    // A PUT or POST must also carry exactly one Origin, ours.
+    if (put || post) && all("origin")[..] != [origin.as_str()] {
         return Response::err(403, "origin_rejected");
     }
     // Row 8: exact raw target, no percent-decoding, query only on /api/events and /api/usage.
@@ -422,7 +425,14 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             return Response::ok("text/javascript; charset=utf-8", CHART_JS.to_owned())
         }
         ("/app.css", None) => return Response::ok("text/css; charset=utf-8", APP_CSS.to_owned()),
-        ("/api/events" | "/api/usage" | "/api/settings/access" | "/api/settings/registry", _) => {}
+        ("/hub.js", None) => {
+            return Response::ok("text/javascript; charset=utf-8", HUB_JS.to_owned())
+        }
+        ("/api/events" | "/api/usage" | "/api/settings/access" | "/api/settings/registry" | "/api/app", _) => {}
+        (p, None) if ctx.hub.is_some() && board_page(p) => {
+            return Response::ok("text/html; charset=utf-8", INDEX.to_owned())
+        }
+        (p, _) if ctx.hub.is_some() && hub_api(p) => {}
         _ => return Response::err(404, "not_found"),
     }
     // Row 9: exactly one `Authorization: Bearer <token>`, checked against the token file on
@@ -438,21 +448,28 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
     if !presented.is_some_and(|p| ct_eq(p.as_bytes(), token.as_bytes())) {
         return Response::err(401, "unauthorized");
     }
-    if put {
-        return match json_body(&all, body) {
-            Ok(obj) if path == "/api/settings/access" => put_access(ctx, &token, &obj),
-            Ok(obj) => put_registry(ctx, &obj),
-            Err(r) => r,
+    if let Some(h) = ctx.hub.as_ref().filter(|_| hub_api(path)) {
+        if !h.path.is_dir() {
+            return Response::err(503, "hub_unavailable");
+        }
+    }
+    if put || post {
+        return match (path, json_body(&all, body)) {
+            (_, Err(r)) => r,
+            ("/api/settings/access", Ok(obj)) => put_access(ctx, &token, &obj),
+            ("/api/settings/registry", Ok(obj)) => put_registry(ctx, &obj),
+            _ => Response::err(404, "not_found"),
         };
     }
-    if settings {
+    if !matches!(path, "/api/events" | "/api/usage") {
         if query.is_some() {
             return Response::err(400, "bad_query");
         }
-        return if path == "/api/settings/access" {
-            get_access(ctx, &token)
-        } else {
-            get_registry(ctx)
+        return match path {
+            "/api/settings/access" => get_access(ctx, &token),
+            "/api/settings/registry" => get_registry(ctx),
+            "/api/app" => get_app(ctx),
+            _ => Response::err(404, "not_found"),
         };
     }
     let q = query.unwrap_or("");
@@ -471,6 +488,53 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
 }
 
 type Obj = serde_json::Map<String, serde_json::Value>;
+
+/// The path's segments after the leading `/`.
+fn segments(path: &str) -> Vec<&str> {
+    path.split('/').skip(1).collect()
+}
+
+/// The method table (D9); an unknown path answers GET only (P1 rule).
+fn allowed(path: &str) -> &'static str {
+    match segments(path)[..] {
+        ["api", "settings", "access" | "registry" | "general" | "repos" | "workflow"] => "GET, PUT",
+        ["api", "tasks"] => "GET, POST",
+        ["api", "tasks", _, "intents" | "done"] | ["api", "intents", _, "gate"] => "POST",
+        _ => "GET",
+    }
+}
+
+/// `/board`, `/board/task/<id>`, `/board/intent/<id>` with a valid id.
+fn board_page(path: &str) -> bool {
+    match segments(path)[..] {
+        ["board"] => true,
+        ["board", "task" | "intent", id] => util::valid_id(id),
+        _ => false,
+    }
+}
+
+/// The hub API routes (404 in Mode 1), ids checked with `valid_id`.
+fn hub_api(path: &str) -> bool {
+    match segments(path)[..] {
+        ["api", "settings", "general" | "repos" | "workflow"] | ["api", "tasks"] => true,
+        ["api", "tasks", id] | ["api", "tasks", id, "intents" | "done"] | ["api", "intents", id] | ["api", "intents", id, "gate"] => {
+            util::valid_id(id)
+        }
+        ["api", "intents", id, "artifacts", stage] => util::valid_id(id) && util::valid_id(stage),
+        _ => false,
+    }
+}
+
+/// `{"mode":"repo"}`, or the hub's registry name (`root`) with its config name and description.
+fn get_app(ctx: &Ctx) -> Response {
+    let Some(h) = &ctx.hub else {
+        return Response::json(serde_json::json!({"mode": "repo"}));
+    };
+    let g = hub::general(&h.path).unwrap_or_default();
+    let name = g["name"].as_str().unwrap_or(&h.name);
+    let description = g["description"].as_str().unwrap_or("");
+    Response::json(serde_json::json!({"mode": "hub", "hub": {"root": h.name, "name": name, "description": description}}))
+}
 
 /// PUT body rules, in order: Content-Type 415, Content-Length 400/413, length match 400, JSON object 400.
 fn json_body<'a>(all: &impl Fn(&str) -> Vec<&'a str>, body: &[u8]) -> Result<Obj, Response> {
@@ -516,7 +580,19 @@ fn get_registry(ctx: &Ctx) -> Response {
 fn registry_json(roots: &[home::Root]) -> Response {
     let rows: Vec<_> = roots
         .iter()
-        .map(|r| serde_json::json!({"name": r.name, "path": r.path.to_string_lossy(), "status": home::status(r)}))
+        .map(|r| {
+            let mut row = serde_json::json!({"name": r.name, "path": r.path.to_string_lossy(), "status": home::status(r)});
+            if r.hub {
+                row["kind"] = "hub".into();
+                if let Ok(g) = hub::general(&r.path) {
+                    if let (Some(n), Some(d)) = (g["name"].as_str(), g["description"].as_str()) {
+                        row["hub_name"] = n.into();
+                        row["description"] = d.into();
+                    }
+                }
+            }
+            row
+        })
         .collect();
     Response::json(serde_json::json!({ "roots": rows }))
 }
@@ -582,7 +658,7 @@ mod tests {
             assert_eq!(home::register(&home, &parent.join(n), false).unwrap().name, *n);
         }
         let token = home::token_or_create(&home).unwrap();
-        (Ctx { home, port: 12345 }, parent, token)
+        (Ctx { home, port: 12345, hub: None }, parent, token)
     }
 
     fn request(ctx: &Ctx, method: &str, target: &str, host: &str, extra: &str, body: &[u8]) -> Response {
@@ -853,7 +929,7 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let home = ctx.home.clone();
-        std::thread::spawn(move || serve(listener, home));
+        std::thread::spawn(move || serve(listener, home, None));
         let body = r#"{"port":7500}"#;
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(s, "PUT /api/settings/access HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), &body[..3]).unwrap();
@@ -864,6 +940,160 @@ mod tests {
         s.read_to_string(&mut out).unwrap();
         assert!(out.starts_with("HTTP/1.1 200 "), "{out}");
         assert_eq!(home::saved_port(&ctx.home), Ok(Some(7500)));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// The P1 fixture plus one hub, `payments-hub` (config name "Payments Hub"), active in the ctx.
+    fn fixture_hub(names: &[&str]) -> (Ctx, PathBuf, String) {
+        let (mut ctx, parent, token) = fixture(names);
+        dtech_aidlc_core::hub::init(&ctx.home, &parent.join("payments-hub"), Some("Payments Hub")).unwrap();
+        ctx.hub = home::roots(&ctx.home).unwrap().into_iter().find(|r| r.hub);
+        (ctx, parent, token)
+    }
+
+    /// A POST with bearer, Origin, Content-Type and Content-Length.
+    fn post(ctx: &Ctx, path: &str, body: &str, token: &str) -> Response {
+        let h = format!("Authorization: Bearer {token}\r\n{ORIGIN}{CT}Content-Length: {}\r\n", body.len());
+        request(ctx, "POST", path, "127.0.0.1:12345", &h, body.as_bytes())
+    }
+
+    #[test]
+    fn board_routes_hub_vs_mode1() {
+        let (hub, parent, token) = fixture_hub(&[]);
+        for t in ["/board", "/board/task/t-0001", "/board/intent/x"] {
+            let r = request(&hub, "GET", t, "127.0.0.1:12345", "", b"");
+            assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"), "{t}");
+        }
+        for t in ["/board/task/BAD..", "/board/task/", "/board/intent/x/y", "/board?x=1", "/board/other/x"] {
+            assert_eq!(request(&hub, "GET", t, "127.0.0.1:12345", "", b"").status, 404, "{t}");
+        }
+        let js = request(&hub, "GET", "/hub.js", "127.0.0.1:12345", "", b"");
+        assert_eq!((js.status, js.content_type), (200, "text/javascript; charset=utf-8"));
+        // The POST check order on a hub route: 403, 401, 415, 413, 400, then the (not yet built) handler.
+        let gate = "/api/intents/x/gate";
+        let b = r#"{"stage":"deploy"}"#;
+        let cl = format!("Content-Length: {}\r\n", b.len());
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        for (headers, body, status) in [
+            ([auth.as_str(), CT, &cl].concat(), b, 403),
+            ([&auth, "Origin: http://evil.example\r\n", CT, &cl].concat(), b, 403),
+            ([ORIGIN, CT, &cl].concat(), b, 401),
+            ([&auth, ORIGIN, "Content-Type: text/plain\r\n", &cl].concat(), b, 415),
+            ([&auth, ORIGIN, CT, "Content-Length: 5000\r\n"].concat(), "", 413),
+            ([&auth, ORIGIN, CT, "Content-Length: 5\r\n"].concat(), "nope!", 400),
+            ([&auth, ORIGIN, CT, &cl, &cl].concat(), b, 400),
+        ] {
+            assert_eq!(request(&hub, "POST", gate, "127.0.0.1:12345", &headers, body.as_bytes()).status, status, "{headers:?}");
+        }
+        assert_eq!(request(&hub, "POST", gate, "localhost:12345", &[&auth, ORIGIN, CT, &cl].concat(), b.as_bytes()).status, 421);
+        for (m, p, allowed) in [("GET", gate, "POST"), ("PUT", gate, "POST"), ("DELETE", "/api/tasks", "GET, POST"),
+            ("PUT", "/api/tasks/t-0001", "GET"), ("POST", "/api/settings/general", "GET, PUT"), ("GET", "/api/tasks/t-0001/done", "POST")] {
+            let r = get_or(&hub, m, p, &token);
+            assert_eq!((r.status, allow(&r)), (405, Some(allowed)), "{m} {p}");
+        }
+        // Mode 1: the board pages and the hub API are 404, well-formed writes included.
+        let (m1, parent1, t1) = fixture(&[]);
+        for t in ["/board", "/board/task/t-0001", "/board/intent/x"] {
+            assert_eq!(request(&m1, "GET", t, "127.0.0.1:12345", "", b"").status, 404, "{t}");
+        }
+        for t in ["/api/tasks", "/api/tasks/t-0001", "/api/intents/x", "/api/intents/x/artifacts/plan",
+            "/api/settings/general", "/api/settings/repos", "/api/settings/workflow"] {
+            assert_eq!(get(&m1, t, &t1).status, 404, "{t}");
+        }
+        assert_eq!(post(&m1, gate, r#"{"stage":"deploy","decision":"approve","revision":"r"}"#, &t1).status, 404);
+        assert_eq!(post(&m1, "/api/tasks", r#"{"title":"x"}"#, &t1).status, 404);
+        assert_eq!(put(&m1, "/api/settings/general", r#"{"name":"x","description":""}"#, &t1).status, 404);
+        let r = get(&m1, gate, &t1);
+        assert_eq!((r.status, allow(&r)), (405, Some("POST")));
+        let r = get(&m1, "/api/app", &t1);
+        assert_eq!((r.status, json(&r)), (200, serde_json::json!({"mode": "repo"})));
+        assert_eq!(request(&m1, "GET", "/hub.js", "127.0.0.1:12345", "", b"").status, 200);
+        assert!(!INDEX.contains("/board"));
+        std::fs::remove_dir_all(parent).unwrap();
+        std::fs::remove_dir_all(parent1).unwrap();
+    }
+
+    /// A bodiless request with any method, bearer and Origin set.
+    fn get_or(ctx: &Ctx, method: &str, target: &str, token: &str) -> Response {
+        request(ctx, method, target, "127.0.0.1:12345", &format!("Authorization: Bearer {token}\r\n{ORIGIN}"), b"")
+    }
+
+    #[test]
+    fn api_app_root_is_registry_name() {
+        let (ctx, parent, token) = fixture_hub(&["a"]);
+        let r = get(&ctx, "/api/app", &token);
+        assert_eq!((r.status, json(&r)), (200, serde_json::json!({"mode": "hub",
+            "hub": {"root": "payments-hub", "name": "Payments Hub", "description": ""}})));
+        assert_eq!(get(&ctx, "/api/app", "wrong").status, 401);
+        assert_eq!(get(&ctx, "/api/app?x=1", &token).status, 400);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// `process` reads a POST body that arrives after the head, over a real socket.
+    #[test]
+    fn post_body_is_read_over_a_socket() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (home, hub) = (ctx.home.clone(), ctx.hub.clone());
+        std::thread::spawn(move || serve(listener, home, hub));
+        let send = |body: &str, split: usize| {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(s, "POST /api/tasks HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), &body[..split]).unwrap();
+            s.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            s.write_all(&body.as_bytes()[split..]).unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            out
+        };
+        // Not JSON: 400 only after the whole body was read; a complete valid body reaches the handler.
+        assert!(send("{nope", 2).starts_with("HTTP/1.1 400 "));
+        let out = send(r#"{"title":"Refunds"}"#, 3);
+        assert!(!out.starts_with("HTTP/1.1 400 ") && !out.starts_with("HTTP/1.1 408 "), "{out}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn get_with_body_still_400() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        for t in ["/api/app", "/board", "/api/tasks"] {
+            assert_eq!(request(&ctx, "GET", t, "127.0.0.1:12345", &format!("{auth}Content-Length: 5\r\n"), b"").status, 400, "{t}");
+        }
+        assert_eq!(request(&ctx, "GET", "/api/app", "127.0.0.1:12345", &format!("{auth}Content-Length: 0\r\n"), b"").status, 200);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn registry_rows_kind() {
+        let (ctx, parent, token) = fixture_hub(&["a"]);
+        let rows = json(&get(&ctx, "/api/settings/registry", &token))["roots"].clone();
+        let a = rows[0].as_object().unwrap();
+        assert_eq!(a.keys().collect::<Vec<_>>(), ["name", "path", "status"]);
+        let h = &rows[1];
+        assert_eq!((&h["name"], &h["kind"], &h["hub_name"], &h["description"]),
+            (&serde_json::json!("payments-hub"), &serde_json::json!("hub"), &serde_json::json!("Payments Hub"), &serde_json::json!("")));
+        // An unreadable hub config leaves out the two config fields.
+        std::fs::write(parent.join("payments-hub/.dtech-aidlc/config.json"), "garbage").unwrap();
+        let h = json(&get(&ctx, "/api/settings/registry", &token))["roots"][1].clone();
+        assert_eq!(h, serde_json::json!({"name": "payments-hub", "path": h["path"], "status": "ok", "kind": "hub"}));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn hub_folder_missing_is_503() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        std::fs::remove_dir_all(parent.join("payments-hub")).unwrap();
+        for t in ["/api/tasks", "/api/intents/x", "/api/settings/general"] {
+            let r = get(&ctx, t, &token);
+            assert_eq!((r.status, json(&r)), (503, serde_json::json!({"error": "hub_unavailable"})), "{t}");
+        }
+        assert_eq!(get(&ctx, "/api/tasks", "wrong").status, 401);
+        let app = get(&ctx, "/api/app", &token);
+        assert_eq!((app.status, &json(&app)["hub"]["name"]), (200, &serde_json::json!("payments-hub")));
+        assert_eq!(get(&ctx, "/api/events", &token).status, 200);
+        assert_eq!(request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").status, 200);
         std::fs::remove_dir_all(parent).unwrap();
     }
 

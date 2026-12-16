@@ -49,5 +49,5 @@ pub fn run(port: Option<&str>, hub: Option<&str>) -> Result<u8, String> {
             eprintln!("monitor: {} is not registered; run dtech-aidlc install there", cwd.display());
         }
     }
-    http::serve(listener, home)
+    http::serve(listener, home, active)
 }
