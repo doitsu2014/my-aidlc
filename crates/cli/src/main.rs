@@ -1,10 +1,10 @@
 //! `dtech-aidlc` CLI. Runs in the current folder. `--json` prints the raw result.
 
-use dtech_aidlc_core::{config, home, hub, install, intent, repos, session_usage, telemetry, util};
+use dtech_aidlc_core::{config, home, hub, install, intent, repos, session_usage, task, telemetry, util};
 use dtech_aidlc_app::monitor;
 use std::io::Read;
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const HELP: &str = "dtech-aidlc — the AI-native SDLC loop: plan → design → build → test → deploy → maintain
@@ -22,6 +22,13 @@ Loop (people and agents)
   dtech-aidlc next [<id>]                      brief for the current stage
   dtech-aidlc report [<id>] <stage>            check the artifact, mark it ready for review
   dtech-aidlc review <id> <stage> <approve|reject|plan-accept> <revision> [--note \"...\"]
+
+Tasks (hubs)
+  dtech-aidlc task new \"<title>\" [--description \"...\"] [--hints a,b]
+  dtech-aidlc task list
+  dtech-aidlc task show <id>
+  dtech-aidlc task done <id>                     mark the task Done (final)
+  dtech-aidlc start \"<idea>\" --task <id> [--hints a,b]   start an intent under a task
 
 Gates (people only)
   dtech-aidlc approve <id> <stage> [--note \"...\"] [--revision <r>]
@@ -83,6 +90,16 @@ fn usage(msg: &str) -> Result<Value, String> {
     Err(format!("{msg}\nRun `dtech-aidlc help` for usage."))
 }
 
+/// The registered hub that contains `root`.
+fn need_hub(root: &Path) -> Result<PathBuf, String> {
+    hub::find(&home::dir()?, root).ok_or_else(|| "not a hub: run dtech-aidlc init --hub <dir>, then run this inside it".into())
+}
+
+/// `a, b` → `["a", "b"]`; empty items are dropped.
+fn hints(s: &str) -> Vec<String> {
+    s.split(',').map(str::trim).filter(|h| !h.is_empty()).map(str::to_owned).collect()
+}
+
 /// Text output of `approve`/`reject` stays 2.14.0's; `--json` keeps the new `revision` key.
 fn text_drops_revision(a: &Args, mut v: Value) -> Value {
     if !a.json {
@@ -121,9 +138,35 @@ fn run(a: &Args) -> Result<Value, String> {
         },
         ["config", "model"] => config::list(&root),
         ["config", "model", agent, model] => config::set(&root, agent, model),
-        ["start", title @ ..] if !title.is_empty() => {
-            a.only(&["--parent"])?;
-            intent::start(&root, "cli", &title.join(" "), a.flag("--parent"))
+        ["start", title @ ..] if !title.is_empty() => match a.flag("--task") {
+            Some(t) => {
+                a.only(&["--task", "--hints"])?;
+                let hub = need_hub(&root)?;
+                task::add_intent(&hub, "cli", t, &title.join(" "), a.flag("--hints").map(hints)).map_err(|(_, m)| m)
+            }
+            None if a.flag("--hints").is_some() => Err("--hints needs --task".into()),
+            None => {
+                a.only(&["--parent"])?;
+                intent::start(&root, "cli", &title.join(" "), a.flag("--parent"))
+            }
+        },
+        ["task", "new", title @ ..] if !title.is_empty() => {
+            a.only(&["--description", "--hints"])?;
+            let hub = need_hub(&root)?;
+            let h = a.flag("--hints").map(hints).unwrap_or_default();
+            task::new(&hub, &title.join(" "), a.flag("--description").unwrap_or(""), h).map_err(|(_, m)| m)
+        }
+        ["task", "list"] => {
+            a.only(&[])?;
+            task::list(&need_hub(&root)?).map_err(|(_, m)| m)
+        }
+        ["task", "show", id] => {
+            a.only(&[])?;
+            task::show(&need_hub(&root)?, id).map_err(|(_, m)| m)
+        }
+        ["task", "done", id] => {
+            a.only(&[])?;
+            task::done(&need_hub(&root)?, id).map_err(|(_, m)| m)
         }
         ["status"] => intent::status(&root, None),
         ["status", id] => intent::status(&root, Some(id)),

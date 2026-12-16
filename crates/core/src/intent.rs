@@ -202,6 +202,18 @@ fn resolve(root: &Path, id: Option<&str>) -> Result<String, String> {
 
 /// Start a new intent at the plan stage.
 pub fn start(root: &Path, via: &str, title: &str, parent: Option<&str>) -> Result<Value, String> {
+    start_in_task(root, via, title, parent, None)
+}
+
+/// `start`, optionally under a hub task: `Some((task, hints))` adds `task`, `repo_hints` and
+/// `repos: []` to the state. With `None` the state shape is exactly `start`'s.
+pub fn start_in_task(
+    root: &Path,
+    via: &str,
+    title: &str,
+    parent: Option<&str>,
+    task: Option<(&str, Vec<String>)>,
+) -> Result<Value, String> {
     traced(root, via, "intent.started", None, Some("plan"), || {
         let title = title.trim();
         if title.is_empty() {
@@ -232,15 +244,24 @@ pub fn start(root: &Path, via: &str, title: &str, parent: Option<&str>) -> Resul
             "id": id, "title": title, "parent": parent, "created": util::now_iso(),
             "stage": "plan", "stages": stages, "history": [],
         });
+        if let Some((t, hints)) = &task {
+            st["task"] = json!(t);
+            st["repo_hints"] = json!(hints);
+            st["repos"] = json!([]);
+        }
         log(&mut st, via, "start", "plan", None);
         if let Err(e) = save(root, &mut st) {
             let _ = std::fs::remove_dir(dir.join(&id));
             return Err(e);
         }
-        Ok(json!({
+        let mut out = json!({
             "id": id, "title": title, "parent": parent, "stage": "plan",
             "action": format!("Run /dtech-aidlc-plan {id}: the dtech-aidlc-planner subagent writes intent.md."),
-        }))
+        });
+        if let Some((t, _)) = task {
+            out["task"] = json!(t);
+        }
+        Ok(out)
     })
 }
 
@@ -284,10 +305,26 @@ pub fn status(root: &Path, id: Option<&str>) -> Result<Value, String> {
             row
         })
         .collect();
-    Ok(json!({
+    let mut out = json!({
         "id": id, "title": st["title"], "parent": st["parent"], "stage": current(&st),
         "stages": rows, "history": st["history"], "action": brief(root, &st)?["action"],
-    }))
+    });
+    for k in ["task", "repo_hints", "repos"] {
+        if let Some(v) = st.get(k) {
+            out[k] = v.clone();
+        }
+    }
+    Ok(out)
+}
+
+/// The intent's current stage, `done` or `closed`.
+pub fn current_of(root: &Path, id: &str) -> Result<&'static str, String> {
+    Ok(current(&load(root, id)?))
+}
+
+/// Ids of the intents whose state names `task`.
+pub fn in_task(root: &Path, task: &str) -> Vec<String> {
+    all(root).iter().filter(|st| st["task"] == task).map(id_of).collect()
 }
 
 /// The brief for the current stage: agent, model, inputs, output, template, action.

@@ -10,6 +10,7 @@ pub mod intent;
 pub mod repos;
 pub mod stages;
 pub mod store;
+pub mod task;
 pub mod session_usage;
 pub mod telemetry;
 pub mod util;
