@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dtech-aidlc hub — board</title>
+<title>Payments Hub · dtech-aidlc</title>
 <style>
 /* OD-LAYOUT-PRIMITIVES v1 — structure only: display, flex/grid, overflow, wrapping, ratio, geometry. */
 @layer od-layout {
@@ -54,7 +54,7 @@ h1,h2,h3{margin:0;line-height:1.3}
 .hub-path{color:var(--muted)}
 .hdr-right{margin-left:auto;display:flex;align-items:center;gap:var(--s4);flex-wrap:wrap}
 .field-inline{display:flex;align-items:center;gap:var(--s2);color:var(--muted);font-size:13px}
-select,input[type=text],textarea{background:var(--bg);border:1px solid var(--border-strong);border-radius:var(--r);padding:6px 10px}
+select,input[type=text],input[type=number],input[type=password],textarea{background:var(--bg);border:1px solid var(--border-strong);border-radius:var(--r);padding:6px 10px}
 select:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:0;border-color:var(--accent)}
 .conn{display:flex;align-items:center;gap:var(--s2);font-family:var(--mono);font-size:12px;color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:4px 12px;white-space:nowrap}
 .conn::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--ok)}
@@ -133,7 +133,7 @@ main{max-width:1440px;margin:0 auto;padding:var(--s5) var(--s6) var(--s6)}
 .empty-col{color:var(--faint);font-size:13px;padding:var(--s4);text-align:center;border:1px dashed var(--border);border-radius:var(--r)}
 
 /* task */
-.table-wrap{overflow-x:auto;background:var(--surface);border:1px solid var(--border);border-radius:var(--r)}
+.table-wrap{position:relative;overflow-x:auto;background:var(--surface);border:1px solid var(--border);border-radius:var(--r)}
 table{width:100%;border-collapse:collapse;font-size:14px}
 th,td{text-align:left;padding:12px var(--s4);border-bottom:1px solid var(--border);white-space:nowrap}
 th{font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);font-weight:600;background:var(--surface-2)}
@@ -196,6 +196,115 @@ dialog[open]{animation:pop 200ms var(--ease-out)}
 .dlg-body input,.dlg-body select,.dlg-body textarea{width:100%}
 .dlg-foot{padding:var(--s4) var(--s5);border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:var(--s2)}
 .toast{position:fixed;right:var(--s5);bottom:var(--s5);background:var(--surface-3);border:1px solid var(--border-strong);border-radius:var(--r);padding:10px var(--s4);font-size:14px;z-index:20}
+
+/* single top bar: brand · menu · controls */
+.bar{max-width:1440px;margin:0 auto;padding:0 var(--s6);display:flex;align-items:stretch;gap:var(--s5);min-height:56px}
+.brand-wrap{display:flex;align-items:center;gap:var(--s2);flex:none}
+.brand-wrap .brand{font-size:15px}
+.hub-name{position:relative;font-weight:600;font-size:14px;padding:4px 8px;border-radius:var(--r);white-space:nowrap;cursor:default}
+@media (hover:hover){.hub-name:hover{background:var(--surface-2)}}
+.hub-name:focus-visible{background:var(--surface-2)}
+.hub-tip{position:absolute;top:calc(100% + 8px);left:0;background:var(--surface-3);border:1px solid var(--border-strong);color:var(--muted);font-size:12px;font-weight:400;padding:4px 8px;border-radius:4px;white-space:nowrap;display:none;z-index:20}
+.hub-name:hover .hub-tip,.hub-name:focus-visible .hub-tip{display:block}
+.bar nav.tabs{max-width:none;margin:0;padding:0;flex:1 1 auto;min-width:0;display:flex;align-items:stretch;gap:var(--s1);overflow-x:auto;scrollbar-width:none}
+.bar nav.tabs::-webkit-scrollbar{display:none}
+.bar .tab{display:flex;align-items:center;white-space:nowrap;flex:none}
+.bar .hdr-right{margin-left:0;flex:none;display:flex;align-items:center;gap:var(--s4)}
+.route-line{font-family:var(--mono);font-size:12px;color:var(--faint);margin:0 0 var(--s5)}
+.page-head:has(+ .route-line){margin-bottom:var(--s1)}
+@media (max-width:1180px){
+  .bar{flex-wrap:wrap;row-gap:0}
+  .bar nav.tabs{order:3;flex-basis:100%}
+  .bar .hdr-right{margin-left:auto;min-width:0;overflow-x:auto;padding:var(--s2) 0}
+}
+@media (max-width:767px){
+  .bar{padding:0 var(--s4)}
+  .bar .hdr-right{margin-left:0;flex-basis:100%;order:2}
+}
+
+/* settings */
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.set-tabs{overflow-x:auto;scrollbar-width:none} .set-tabs .subtab:focus-visible{outline-offset:-3px}
+.form-grid{display:grid;grid-template-columns:240px minmax(0,520px);gap:var(--s4) var(--s5);align-items:start}
+.fl{display:grid;gap:2px;font-size:14px;color:var(--text);padding-top:6px}
+.fl > *{display:block}
+.fh{font-size:12px;color:var(--faint)}
+.form-grid input[type=text],.form-grid input[type=number],.form-grid textarea,.form-grid select{width:100%}
+.form-grid textarea{min-height:88px}
+.ro-field{display:block;font-family:var(--mono);font-size:13px;background:var(--surface-2);border:1px dashed var(--border-strong);border-radius:var(--r);padding:7px 10px;color:var(--muted)}
+.field-err{color:var(--danger);font-size:12px;margin-top:4px}
+.field-ok{color:var(--muted);font-size:12px;margin-top:4px}
+.token-row{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}
+.token-mask{font-family:var(--mono);font-size:14px;background:var(--bg);border:1px solid var(--border-strong);border-radius:var(--r);padding:7px 12px;letter-spacing:.04em}
+.token-new{display:block;font-family:var(--mono);font-size:14px;background:var(--bg);border:1px solid var(--accent);border-radius:var(--r);padding:var(--s3);overflow-wrap:anywhere;color:var(--text)}
+.callout{border:1px solid var(--border-strong);border-radius:var(--r);padding:var(--s3);font-size:13px;color:var(--muted)}
+.callout.warn{border-color:var(--warn);background:var(--warn-dim);color:var(--text)}
+.callout.info{border-color:var(--accent);background:var(--accent-dim);color:var(--text)}
+.cli-box{font-size:13px;color:var(--muted)}
+.set-stack{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s4)}
+.set-stack > .panel + .panel{margin-top:0}
+.gate-grid{display:grid;grid-template-columns:140px 200px auto minmax(0,1fr);gap:var(--s2) var(--s4);align-items:center}
+.gate-grid .mono{color:var(--muted)}
+.repo-add{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) minmax(0,1.6fr) auto;gap:var(--s2) var(--s3);align-items:start;margin-top:var(--s3)}
+.repo-add input{width:100%}
+.st-ok{color:var(--ok);font-family:var(--mono);font-size:12px} .st-bad{color:var(--danger);font-family:var(--mono);font-size:12px} .st-url{color:var(--muted);font-family:var(--mono);font-size:12px}
+table.dense td input{width:100%;min-width:160px}
+.row-actions{display:flex;gap:var(--s2);justify-content:flex-end}
+.btn-sm{padding:3px 10px;font-size:13px}
+ol.set-audit{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-family:var(--mono);font-size:12px;color:var(--muted)}
+ol.set-audit li{border-bottom:1px solid var(--border);padding-bottom:6px}
+
+/* github */
+.gh-mark{width:14px;height:14px;flex:none;fill:currentColor}
+.gh-link{display:inline-flex;align-items:center;gap:6px;color:var(--accent);font-family:var(--mono);font-size:13px;text-decoration:none;white-space:nowrap}
+.gh-link.wrap{white-space:normal;align-items:flex-start}
+.gh-link.wrap .gh-mark{margin-top:3px}
+@media (hover:hover){.gh-link:hover{text-decoration:underline}}
+.gh-pill{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:12px;color:var(--text);background:transparent;border:1px solid var(--border);border-radius:999px;padding:4px 10px;white-space:nowrap;cursor:pointer}
+.gh-pill .ok{color:var(--ok)}
+.gh-pill.signed-out{color:var(--warn);border-color:var(--warn)}
+@media (hover:hover){.gh-pill:hover{background:var(--surface-2)}}
+.bar .hdr-right select{field-sizing:content;max-width:260px}
+.bar .hdr-right{gap:var(--s3)}
+.st-warn{color:var(--warn);font-family:var(--mono);font-size:12px}
+.acc-note{display:block;font-size:12px;color:var(--warn);margin-top:2px;white-space:normal}
+.muted{color:var(--faint)}
+.gh-status{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:var(--s4);align-items:center}
+.gh-avatar{width:40px;height:40px;border-radius:50%;background:var(--accent-dim);border:1px solid var(--accent);color:var(--accent);display:grid;place-items:center;font-weight:700;font-size:16px}
+.gh-avatar.off{background:var(--warn-dim);border-color:var(--warn);color:var(--warn)}
+.gh-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:var(--s3) var(--s4);margin-top:var(--s4)}
+.gh-facts .k{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em}
+.gh-facts .v{font-size:13px}
+.method-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s4);align-items:start}
+.method{border:1px solid var(--border-strong);border-radius:var(--r);padding:var(--s4);display:grid;gap:var(--s3);min-width:0}
+.method.sel{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.method-h{display:flex;align-items:flex-start;gap:var(--s2);flex-wrap:wrap;cursor:pointer;font-weight:600;font-size:14px}
+.method-h input{margin:4px 0 0;accent-color:var(--accent)}
+.badge-rec{font-family:var(--mono);font-size:11px;color:var(--accent);border:1px solid var(--accent);border-radius:4px;padding:0 6px;font-weight:400}
+.method p{margin:0}
+.perm-list{list-style:none;margin:0;padding:0;display:grid;gap:4px;font-size:13px}
+.perm-list li{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:var(--s2)}
+.perm-list .ok{color:var(--ok)}
+.perm-list .lvl{font-family:var(--mono);font-size:12px;color:var(--muted)}
+.two-tokens{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s3) var(--s5);margin-top:var(--s3)}
+.two-tokens > div{display:grid;gap:4px;align-content:start}
+.two-tokens strong{font-size:14px}
+.callout p{margin:var(--s3) 0 0}
+.spinner{width:16px;height:16px;border-radius:50%;border:2px solid var(--border-strong);border-top-color:var(--accent);animation:spin .8s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spinner{animation-duration:4s}}
+.dev-code{font-family:var(--mono);font-size:32px;letter-spacing:.12em;font-weight:700;text-align:center;padding:var(--s4);border:1px dashed var(--accent);border-radius:var(--r);background:var(--bg);color:var(--text)}
+.dlg-body p{margin:0}
+.gh-strip{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s5);align-items:center;border:1px solid var(--border);border-radius:var(--r);background:var(--surface);padding:var(--s3) var(--s4);margin-bottom:var(--s5);font-size:13px}
+.gh-strip .ghs{display:flex;align-items:center;gap:var(--s2);min-width:0;flex-wrap:wrap}
+.gh-strip .k{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em}
+.pr-state{font-family:var(--mono);font-size:11px;border-radius:999px;padding:1px 8px;border:1px solid;white-space:nowrap}
+.pr-open{color:var(--ok);border-color:var(--ok)} .pr-draft{color:var(--muted);border-color:var(--border-strong)} .pr-merged{color:var(--accent);border-color:var(--accent)}
+.ci-ok{color:var(--ok);font-family:var(--mono);font-size:12px} .ci-bad{color:var(--danger);font-family:var(--mono);font-size:12px} .ci-run{color:var(--warn);font-family:var(--mono);font-size:12px}
+.repo-add.gh{grid-template-columns:minmax(0,1.4fr) minmax(0,1.2fr) minmax(0,.8fr) auto}
+.ra-norm{font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+@media (max-width:1023px){ .method-grid,.two-tokens{grid-template-columns:minmax(0,1fr)} .repo-add.gh{grid-template-columns:minmax(0,1fr)} .gh-status{grid-template-columns:auto minmax(0,1fr)} .gh-status .btn{grid-column:1/-1;justify-self:start} }
+@media (max-width:1023px){ .form-grid{grid-template-columns:minmax(0,1fr)} .gate-grid{grid-template-columns:minmax(0,1fr) auto} .gate-grid .gg-art,.gate-grid .gg-note{display:none} .repo-add{grid-template-columns:minmax(0,1fr)} }
 
 /* chart series — one per agent/stage; light theme overrides below */
 :root{--c1:#4fd1c5;--c2:#e3b341;--c3:#6cb6ff;--c4:#f47067;--c5:#b083f0;--c6:#6cc07a}
@@ -357,25 +466,28 @@ dialog.wide{width:min(760px,calc(100vw - 32px))}
 </head>
 <body>
 <header class="app-header">
-  <div class="hdr">
-    <span class="brand">dtech-<b>aidlc</b> hub</span>
-    <span class="hub-path mono" id="hubPath" title="Hub path">~/hubs/payments</span>
+  <div class="bar">
+    <div class="brand-wrap">
+      <span class="brand">dtech-<b>aidlc</b></span>
+      <span class="hub-name" tabindex="0" aria-describedby="hubPath"><span id="hubNameText">Payments Hub</span><span class="hub-tip mono" id="hubPath" role="tooltip">~/hubs/payments</span></span>
+    </div>
+    <nav class="tabs" aria-label="Screens">
+      <button class="tab" data-view="board" type="button">Board</button>
+      <button class="tab" data-view="monitor" type="button">Monitor</button>
+      <button class="tab" data-view="extensions" type="button">Extensions</button>
+      <button class="tab" data-view="settings" type="button">Settings</button>
+    </nav>
     <div class="hdr-right">
-      <label class="field-inline">Mode:
+      <label class="field-inline">Mode
         <select id="modeSel" aria-label="Mode"><option value="hub">Hub</option><option value="repo">Repo (Mode 1)</option></select>
       </label>
       <label class="field-inline">Repos
         <select id="repoFilter" aria-label="Filter by repo"></select>
       </label>
-      <span class="conn" role="status">localhost · token ok</span>
+      <button class="gh-pill" type="button" id="ghPill"></button>
+      <span class="conn" role="status" id="connPill">localhost:7420 · token ok</span>
     </div>
   </div>
-  <nav class="tabs" aria-label="Screens">
-    <button class="tab" data-view="board" type="button">Board</button>
-    <button class="tab" data-view="monitor" type="button">Monitor</button>
-    <button class="tab" data-view="extensions" type="button">Extensions</button>
-    <span class="route mono" id="route"></span>
-  </nav>
 </header>
 
 <main>
@@ -384,6 +496,7 @@ dialog.wide{width:min(760px,calc(100vw - 32px))}
   <section id="view-intent" hidden></section>
   <section id="view-extensions" hidden></section>
   <section id="view-monitor" hidden></section>
+  <section id="view-settings" hidden></section>
 </main>
 
 <dialog id="dlgWizard" class="wide" aria-labelledby="dlgWizardTitle">
@@ -443,6 +556,18 @@ dialog.wide{width:min(760px,calc(100vw - 32px))}
   </div>
 </dialog>
 
+<dialog id="dlgRotate" aria-labelledby="dlgRotateTitle">
+  <div class="dlg-head" id="dlgRotateTitle">Rotate access token</div>
+  <div class="dlg-body" id="rotBody"></div>
+  <div class="dlg-foot" id="rotFoot"></div>
+</dialog>
+
+<dialog id="dlgDevice" aria-labelledby="dlgDeviceTitle">
+  <div class="dlg-head" id="dlgDeviceTitle">Sign in with GitHub</div>
+  <div class="dlg-body" id="devBody"></div>
+  <div class="dlg-foot" id="devFoot"></div>
+</dialog>
+
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
 <script>
@@ -451,11 +576,14 @@ const ARTIFACTS = ['intent.md','spec.md','plan.md + commits','test-report.md','r
 const POLICY = ['delegated','delegated','delegated','delegated','human','human'];
 
 const REPOS = [
-  { name:'payments-api', path:'~/src/payments-api' },
-  { name:'web-portal', path:'~/src/web-portal' },
-  { name:'infra-tools', url:'git@github.com:acme-pay/infra-tools.git' },
-  { name:'ledger-core', url:'git@github.com:acme-pay/ledger-core.git' },
+  { name:'payments-api', gh:'acme/payments-api', path:'~/src/payments-api' },
+  { name:'web-portal', gh:'acme/web-portal', path:'~/src/web-portal' },
+  { name:'infra-tools', gh:'acme/infra-tools', url:'https://github.com/acme/infra-tools' },
+  { name:'ledger-core', gh:'acme/ledger-core', url:'https://github.com/acme/ledger-core' },
 ];
+const GH_MARK = '<svg class="gh-mark" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>';
+const ghOf = name => (REPOS.find(r => r.name === name) || {}).gh || 'acme/' + name;
+const ghLink = (gh, extra = '') => `<a class="gh-link" href="#" data-noop>${GH_MARK}${esc(gh)}${extra}</a>`;
 const repoKind = n => (REPOS.find(r => r.name === n) || {}).path ? 'worktree' : 'cloned';
 
 function hash(s){ let h = 2166136261; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16).padStart(8,'0').slice(0,7); }
@@ -499,7 +627,7 @@ const intents = [
       '[09:18:05] spawn claude -p --stage deploy (pid 48213)',
       '[09:18:05]   cwd .worktrees/INT-0142  env: no board token',
       '[09:24:51] wrote review.md (a1b2c3d)',
-      '[09:26:10] gh pr create → #418',
+      '[09:26:10] gh pr create → #481',
       '[09:26:11] gate deploy policy=human → awaiting_approval',
       '[09:26:11] waiting for approval on board or CLI…'] }),
   makeIntent('INT-0143','T-0007','Show 429 retry hint in console','web-portal',2,'running','2026-12-16 09:29'),
@@ -528,7 +656,7 @@ const intents = [
 intents.push(
   makeIntent('INT-0098', null, 'Rotate Terraform state bucket keys', 'infra-tools', 5, 'done', '2026-10-02 15:40'),
   makeIntent('INT-0071', null, 'Ledger snapshot compaction', 'ledger-core', 5, 'done', '2026-08-20 11:05'));
-const state = { view:'board', taskId:'T-0007', intentId:'INT-0142', repo:'all', mode:'hub', intentTab:'stages', dark:true };
+const state = { view:'board', taskId:'T-0007', intentId:'INT-0142', repo:'all', mode:'hub', intentTab:'stages', dark:true, settingsTab:'general' };
 const intentsOf = tid => intents.filter(i => i.taskId === tid);
 const getTask = id => tasks.find(t => t.id === id);
 const getIntent = id => intents.find(i => i.id === id);
@@ -597,21 +725,50 @@ function renderTask(){
 }
 
 /* ---------- Intent ---------- */
+const GH_PR = { 'INT-0142':{ n:481, state:'open', ci:'ok', checks:12 }, 'INT-0138':{ n:474, state:'merged', ci:'ok', checks:12 }, 'INT-0139':{ n:476, state:'merged', ci:'ok', checks:9 } };
+function prOf(it){
+  if (GH_PR[it.id]) return GH_PR[it.id];
+  const n = 300 + (parseInt(it.id.slice(4), 10) % 200);
+  if (it.runner === 'done') return { n, state:'merged', ci:'ok', checks:8 };
+  if (it.stage >= 4) return { n, state:'draft', ci:it.runner === 'blocked' ? 'bad' : 'run', checks:8 };
+  return null;
+}
+function ciHtml(pr){
+  if (!pr) return '<span class="muted">— no PR yet</span>';
+  if (pr.ci === 'ok') return `<span class="ci-ok">✓ ${pr.checks} checks passed</span>`;
+  if (pr.ci === 'bad') return '<span class="ci-bad">✗ 1 failing</span>';
+  return '<span class="ci-run">● running</span>';
+}
+function ghStrip(it){
+  const gh = ghOf(it.repo), pr = prOf(it), br = 'aidlc/' + it.id;
+  const base = (SET.repos.find(r => r.gh === gh) || {}).branch || 'main';
+  return `<div class="gh-strip" role="group" aria-label="GitHub">
+    <div class="ghs"><span class="k">Repo</span>${ghLink(gh)}</div>
+    <div class="ghs"><span class="k">Branch</span><a class="gh-link" href="#" data-noop>${br}</a></div>
+    <div class="ghs"><span class="k">PR</span>${pr ? `<a class="gh-link wrap" href="#" data-noop>#${pr.n} ${esc(it.title)}</a><span class="pr-state pr-${pr.state}">${pr.state}</span>` : '<span class="muted">opens at Deploy</span>'}</div>
+    <div class="ghs"><span class="k">CI</span>${ciHtml(pr)}</div>
+    <div class="ghs"><span class="k">Base</span><span class="mono">${esc(base)}</span></div>
+  </div>`;
+}
 function renderIntent(){
   const it = getIntent(state.intentId);
   const t = getTask(it.taskId);
+  const pr = prOf(it);
   const cur = it.runner === 'done' ? -1 : it.stage;
   const curCls = it.runner === 'running' || it.runner === 'queued' ? 'cur-running' : it.runner === 'blocked' ? 'cur-blocked' : '';
   const stageCols = STAGES.map((s, i) => {
     const g = it.gates[i];
     const gc = g.status === 'approved' ? 'g-approved' : g.status === 'rejected' ? 'g-rejected' : g.status === 'pending' ? 'g-pending' : 'g-not';
-    const art = i === 4 && it.id === 'INT-0142' ? 'review.md + PR #418' : ARTIFACTS[i];
+    const art = i === 4 && pr ? 'review.md' : ARTIFACTS[i];
+    const ghRow = i === 4 && pr ? `<div class="kv"><span class="k">Pull request</span><a class="gh-link" href="#" data-noop>${GH_MARK}PR #${pr.n}</a></div>`
+      : i === 5 && pr ? `<div class="kv"><span class="k">GitHub</span><span class="${pr.state === 'merged' ? 'st-ok' : 'st-warn'}" style="white-space:normal">${pr.state === 'merged' ? 'merged on GitHub by a human' : 'merge: waiting for human on GitHub'}</span></div>` : '';
     return `<div class="stage ${i === cur ? 'current ' + curCls : ''}" ${i === cur ? 'aria-current="step"' : ''}>
       <h3><span class="num">0${i + 1}</span>${s}</h3>
       <div class="kv"><span class="k">Artifact</span>${g.status === 'not reached' ? `<span class="mono" style="color:var(--faint)">${art}</span>` : `<a href="#" data-noop>${art}</a>`}</div>
       <div class="kv"><span class="k">Policy</span><span><span class="tag badge-${POLICY[i]}">${POLICY[i]}</span></span></div>
       <div class="kv"><span class="k">Gate</span><span class="gate ${gc}">${g.status}${g.via ? ' · ' + g.via : ''}</span></div>
       <div class="kv"><span class="k">Revision</span><span class="mono">${g.rev || '—'}</span></div>
+      ${ghRow}
       ${extBadges(it, i)}
     </div>`;
   }).join('');
@@ -623,7 +780,7 @@ function renderIntent(){
       <h2 id="apTitle">Approval · ${stageName} gate (human)</h2>
       <div class="approval-grid">
         <div>
-          <div class="od-row" style="margin-bottom:var(--s2)"><span class="mono">${stageName === 'Deploy' ? 'review.md' : ARTIFACTS[it.stage]}</span><span class="tag">rev ${it.gates[it.stage].rev}</span>${stageName === 'Deploy' && it.id === 'INT-0142' ? '<span class="tag">PR #418</span>' : ''}</div>
+          <div class="od-row" style="margin-bottom:var(--s2)"><span class="mono">${stageName === 'Deploy' ? 'review.md' : ARTIFACTS[it.stage]}</span><span class="tag">rev ${it.gates[it.stage].rev}</span>${stageName === 'Deploy' && it.id === 'INT-0142' ? '<span class="tag">PR #481</span>' : ''}</div>
           <div class="review">
             <h4>Summary</h4><p style="margin:0">Adds a per-API-key token bucket (burst 50, refill 10/s) as tower middleware. Returns 429 with <span class="mono">Retry-After</span>.</p>
             <h4>Rollout</h4><ul><li>Behind flag <span class="mono">limiter.enabled</span>, default off</li><li>Enable for 5% of keys, then 100% after 24h</li></ul>
@@ -656,6 +813,7 @@ function renderIntent(){
       <span class="sub">in <button class="link-btn" type="button" data-open-task="${t.id}">${t.id}</button> · <span class="mono">${esc(it.repo)}</span> <span class="tag">${repoKind(it.repo)}</span></span>
       <div class="actions">${pill(it.runner)}</div>
     </div>
+    ${ghStrip(it)}
     <div class="intent-layout">
       <div>
         <div class="subtabs" role="tablist" aria-label="Intent views">
@@ -1032,7 +1190,7 @@ const ocSpan = o => `<span class="oc-${o}">${o}</span>`;
 const M = { range:'30d', tz:'local', auto:false, metric:'time', group:'agent', f:{ intent:'', outcome:'all', event:'', agent:'', q:'' }, sel:'INT-0142', selSession:'', refreshed:NOW, timer:null };
 function repoOptions(){
   return `<option value="all" ${state.repo === 'all' ? 'selected' : ''}>All repos (${REPOS.length})</option>` +
-    REPOS.map(r => `<option value="${r.name}" ${state.repo === r.name ? 'selected' : ''}>${r.name}</option>`).join('') +
+    REPOS.map(r => `<option value="${r.name}" ${state.repo === r.name ? 'selected' : ''}>${r.name} · ${r.gh}</option>`).join('') +
     `<option value="${MISSING_ROOT}" disabled style="color:var(--faint)">${MISSING_ROOT} — missing</option>`;
 }
 function monData(){
@@ -1246,19 +1404,421 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('input', e => { if (e.target.id === 'fSearch'){ M.f.q = e.target.value; document.getElementById('monEvents').innerHTML = eventsTable(monData()); } });
 
+/* ---------- Settings ---------- */
+// local clone → its `origin` remote, as `git remote get-url origin` would report it
+const ORIGINS = { '~/src/payments-api':'acme/payments-api', '~/src/web-portal':'acme/web-portal', '~/src/ledger':'acme/ledger', '~/src/notifications':'acme/notifications', '~/src/search-api':'acme/search-api' };
+// what Check access would learn from GitHub: [access, default branch]
+const GH_REMOTE = { 'acme/payments-api':['push','main'], 'acme/web-portal':['push','main'], 'acme/infra-tools':['push','main'], 'acme/ledger-core':['read','main'], 'acme/search-api':['push','develop'], 'acme/notifications':['push','main'], 'acme/ledger':['push','main'] };
+const ACCESS = { 'acme/payments-api':'push', 'acme/web-portal':'push', 'acme/infra-tools':'push', 'acme/ledger-core':'read', 'acme/docs-site':'notfound' };
+let CHECKING = '';
+const GH = { signedIn:true, user:'duc-dev', lastChecked:'2026-12-16 09:10', pat:{ last4:'a91f', days:5, expires:'2026-12-21' }, replacing:false, removing:false, test:'', patErr:'' };
+let devTimer = null;
+const SET = {
+  general:{ name:'Payments Hub', desc:'Rate limiting, invoicing and ledger work for the payments platform.' },
+  access:{ port:7420 },
+  runningPort:7420,
+  token:'dtk_7c1e09b2a4d84f6e9a51c0e2b83f3f9a',
+  repos:[
+    { name:'payments-api', gh:'acme/payments-api', path:'~/src/payments-api', branch:'main' },
+    { name:'web-portal', gh:'acme/web-portal', path:'~/src/web-portal', branch:'main' },
+    { name:'infra-tools', gh:'acme/infra-tools', path:'', branch:'main' },
+    { name:'ledger-core', gh:'acme/ledger-core', path:'', branch:'main' },
+    { name:'docs-site', gh:'acme/docs-site', path:'', branch:'' },
+    { name:'search-api', gh:'acme/search-api', path:'', branch:'' } ],
+  github:{ method:'A' },
+  registry:[
+    { name:'payments-hub', path:'~/hubs/payments', kind:'hub', status:'ok' },
+    { name:'payments-api', path:'~/src/payments-api', kind:'repo', status:'ok' },
+    { name:'ledger-core', path:'~/src/ledger-core', kind:'repo', status:'ok' },
+    { name:'web-portal', path:'~/src/web-portal', kind:'repo', status:'ok' },
+    { name:'infra-tools', path:'~/src/infra-tools', kind:'repo', status:'ok' },
+    { name:'old-service', path:'~/src/old-service', kind:'repo', status:'missing' } ],
+  workflow:{ gates:POLICY.slice(), max_parallel:1, stage_timeout:'30m' },
+  agents:{ planner:'opus', designer:'opus', builder:'sonnet', tester:'sonnet', releaser:'sonnet', operator:'haiku', 'loop-manager':'inherit' },
+};
+const SET_AUDIT = [
+  { at:'2026-11-21 15:02', group:'github', text:'token replaced' },
+  { at:'2026-12-11 16:20', group:'github', key:'method', old:'B', nw:'A' },
+  { at:'2026-12-12 10:04', group:'workflow', key:'stage_timeout', old:'15m', nw:'30m' },
+  { at:'2026-12-14 09:12', group:'agents', key:'designer.model', old:'sonnet', nw:'opus' },
+  { at:'2026-12-15 18:30', group:'access', key:'token', rotated:true } ];
+const SET_TABS = [['general','General',true],['access','Access',false],['repos','Repos',true],['github','GitHub',true],['registry','Registry',false],['workflow','Workflow',true],['agents','Agents',false]]; // [id, label, hubOnly]
+const clone = o => JSON.parse(JSON.stringify(o));
+const SEC = { general:() => SET.general, access:() => SET.access, repos:() => SET.repos, github:() => SET.github, registry:() => SET.registry, workflow:() => SET.workflow, agents:() => SET.agents };
+let SD = null, SDtab = null, setSavedMsg = '';
+// prefilled so both inline validation examples are visible
+const RA = { repo:'https://github.com/acme/ledger-core', path:'~/src/ledger', branch:'', check:'', err:{ repo:'Duplicate owner/repo: acme/ledger-core is already in this hub.', path:"path's origin points to acme/ledger, expected acme/ledger-core" } };
+function normGh(s){
+  const m = String(s).trim().match(/^(?:https?:\/\/(?:www\.)?github\.com\/|git@github\.com:|github\.com\/)?([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?:\/.*)?$/);
+  return m ? (m[1] + '/' + m[2]).toLowerCase() : '';
+}
+const raNormText = v => { const g = normGh(v); return g ? `→ ${g}` : v.trim() ? 'not recognised yet — use owner/repo or a github.com URL' : ''; };
+const ghOk = () => SET.github.method === 'A' ? GH.signedIn : !!GH.pat;
+let repoEdit = -1;
+function draft(){ if (SDtab !== state.settingsTab){ SDtab = state.settingsTab; SD = clone(SEC[SDtab]()); } return SD; }
+const dirty = () => JSON.stringify(SD) !== JSON.stringify(SEC[SDtab]());
+function updateHubName(){
+  const name = state.mode === 'repo' ? 'Local repos' : SET.general.name;
+  document.getElementById('hubNameText').textContent = name;
+  document.title = name + ' · dtech-aidlc';
+  document.getElementById('connPill').textContent = `localhost:${SET.runningPort} · token ok`;
+  const gp = document.getElementById('ghPill'), ok = ghOk();
+  gp.hidden = state.mode === 'repo';
+  gp.classList.toggle('signed-out', !ok);
+  gp.innerHTML = ok ? `${GH_MARK}<span>@${GH.user}</span><span class="ok" aria-hidden="true">✓</span>` : `${GH_MARK}<span>GitHub: sign in</span>`;
+  gp.setAttribute('aria-label', ok ? `GitHub: signed in as @${GH.user}. Open GitHub settings` : 'GitHub: not signed in. Open GitHub settings');
+}
+function accessCell(gh){
+  if (CHECKING === gh) return '<span class="st-url">● checking…</span>';
+  const a = ACCESS[gh];
+  if (a === 'push') return '<span class="st-ok">✓ push</span>';
+  if (a === 'read') return '<span class="st-warn">⚠ read-only</span><span class="acc-note">Intents on this repo cannot start</span>';
+  if (a === 'notfound') return '<span class="st-bad">✗ not found</span>';
+  return '<span class="st-url">not checked</span>';
+}
+function githubPanels(d){
+  const m = SET.github.method, ok = ghOk(), p = GH.pat;
+  const patBlock = GH.removing
+    ? `<div class="callout warn">Remove the hub token from the OS keychain? Agents using method B lose GitHub access immediately.</div>
+       <div class="token-row"><button class="btn btn-sm" type="button" data-gh-remove-cancel>Cancel</button><button class="btn btn-sm btn-danger" type="button" data-gh-remove-confirm>Remove token</button></div>`
+    : p && !GH.replacing
+    ? `<div class="token-row"><code class="token-mask" aria-label="Hub token, last four characters ${p.last4}">github_pat_••••••••${p.last4}</code><button class="btn btn-sm" type="button" data-gh-test>Test</button><button class="btn btn-sm" type="button" data-gh-replace>Replace</button><button class="btn btn-sm btn-danger" type="button" data-gh-remove>Remove</button></div>
+       ${GH.test ? `<div class="field-ok" role="status">${GH.test}</div>` : ''}`
+    : `<div><label class="lbl" for="ghPat">${p ? 'New fine-grained token' : 'Fine-grained token'}</label><input type="password" id="ghPat" autocomplete="off" spellcheck="false" placeholder="github_pat_…" style="width:100%">
+       <div class="field-err" id="ghPatErr" ${GH.patErr ? '' : 'hidden'}>${GH.patErr}</div></div>
+       <div class="token-row"><button class="btn btn-sm btn-primary" type="button" data-gh-pat-save>Save token</button>${p ? '<button class="btn btn-sm" type="button" data-gh-replace-cancel>Cancel</button>' : ''}</div>`;
+  const perms = [['Contents','Read and write'],['Pull requests','Read and write'],['Metadata','Read'],['Checks','Read'],['Actions','Read'],['Repository access','only this hub\'s repos']];
+  return `<div class="panel"><div class="panel-head"><h2>GitHub</h2><span class="note-r mono">every target repo is a GitHub repo</span></div>
+    <div class="gh-status">
+      <div class="gh-avatar ${ok ? '' : 'off'}" aria-hidden="true">${ok ? GH.user[0].toUpperCase() : '!'}</div>
+      <div class="od-field"><strong>${ok ? `Signed in as @${GH.user}` : 'Not signed in'}</strong><span class="fh">${m === 'A' ? "Method A · this machine's gh login" : 'Method B · hub token (fine-grained PAT)'}</span></div>
+      <button class="btn btn-sm" type="button" data-gh-recheck>Check now</button>
+    </div>
+    ${ok ? '' : '<div class="callout warn" style="margin-top:var(--s3)">Agents cannot push branches or open PRs until GitHub is signed in. Intents stop at Deploy.</div>'}
+    <div class="gh-facts">
+      <div class="od-field"><span class="k">Account</span><span class="v mono">${ok ? '@' + GH.user : '—'}</span></div>
+      <div class="od-field"><span class="k">${m === 'A' ? 'Scopes' : 'Permissions'}</span><span class="v mono">${m === 'A' ? 'repo, read:org, workflow' : 'contents rw · pull_requests rw · metadata · checks · actions'}</span></div>
+      <div class="od-field"><span class="k">Token expiry</span><span class="v">${m === 'A' ? '<span class="muted">managed by gh</span>' : p ? `<span class="st-warn">in ${p.days} days · ${p.expires}</span>` : '—'}</span></div>
+      <div class="od-field"><span class="k">Last checked</span><span class="v mono">${GH.lastChecked}</span></div>
+    </div></div>
+  <div class="panel"><div class="panel-head"><h2>Sign-in method</h2><span class="note-r mono">&lt;hub&gt;/.dtech-aidlc/config.json · github.method</span></div>
+    <div class="method-grid" role="radiogroup" aria-label="GitHub sign-in method">
+      <div class="method ${d.method === 'A' ? 'sel' : ''}">
+        <label class="method-h"><input type="radio" name="ghMethod" value="A" data-sk="method" ${d.method === 'A' ? 'checked' : ''}><span>A · Use this machine's gh login</span><span class="tag">default</span></label>
+        <p class="fh">Uses whichever account <span class="mono">gh auth</span> is signed in with on this machine.</p>
+        <div class="token-row">${GH.signedIn ? `<span class="mono">@${GH.user}</span><button class="btn btn-sm" type="button" data-gh-login>Switch account</button><button class="btn btn-sm btn-danger" type="button" data-gh-signout>Sign out</button>` : '<button class="btn btn-primary" type="button" data-gh-login>Sign in with GitHub</button>'}</div>
+        <p class="hint">Credentials stay in gh's keychain; the hub stores nothing.</p>
+      </div>
+      <div class="method ${d.method === 'B' ? 'sel' : ''}">
+        <label class="method-h"><input type="radio" name="ghMethod" value="B" data-sk="method" ${d.method === 'B' ? 'checked' : ''}><span>B · Hub token (fine-grained PAT)</span><span class="badge-rec">Recommended for unattended agents</span></label>
+        ${p && p.days <= 7 && !GH.removing ? `<div class="callout warn" role="status">Token expires in ${p.days} days (${p.expires}). Replace it before then — agents lose push access when it expires.</div>` : ''}
+        ${patBlock}
+        <div><span class="lbl">Required permissions</span><ul class="perm-list">${perms.map(([k, v]) => `<li><span class="ok" aria-hidden="true">✓</span><span>${k}</span><span class="lvl">${v}</span></li>`).join('')}</ul></div>
+        <p class="hint">Stored in the OS keychain (<span class="mono">dtech-aidlc-hub/payments</span>). Never written to files, config, logs or audit. The API only returns the last 4 characters.</p>
+      </div>
+    </div>
+    ${saveRow('github')}</div>
+  <div class="panel">
+    <div class="callout info"><strong>Two different tokens</strong>
+      <div class="two-tokens">
+        <div><strong>GitHub credential → given to agents</strong><span>Passed to <span class="mono">claude -p</span> as <span class="mono">GH_TOKEN</span> plus an in-process credential helper — never written to the worktree or <span class="mono">.git/config</span> — so agents can push and open PRs.</span></div>
+        <div><strong>Board token → never given to agents</strong><span>Stays in <span class="mono">~/.dtech-aidlc/token</span>, so agents cannot approve gates.</span></div>
+      </div>
+      <p>The hub never merges PRs — humans merge on GitHub.</p>
+    </div>
+    <div class="callout cli-box" style="margin-top:var(--s3)">CLI: <span class="mono">dtech-aidlc-app github status | login | logout | set-token | remove-token</span></div>
+  </div>`;
+}
+function renderDevice(step){
+  const b = document.getElementById('devBody'), f = document.getElementById('devFoot');
+  if (step === 1){
+    b.innerHTML = `<p>1. Copy this one-time code.</p>
+      <div class="dev-code" id="devCode">4F2A-9C1B</div>
+      <p>2. Open <a class="gh-link" href="https://github.com/login/device" target="_blank" rel="noopener">github.com/login/device</a> and paste it.</p>
+      <div class="od-row" role="status"><span class="spinner" aria-hidden="true"></span><span>Waiting for authorization…</span></div>
+      <p class="hint">Runs <span class="mono">gh auth login --web</span>. The code expires in 15 minutes.</p>`;
+    f.innerHTML = `<button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="button" data-dev-copy>Copy code</button>`;
+  } else {
+    b.innerHTML = `<p class="st-ok" role="status" style="font-size:15px">✓ Signed in as @${GH.user}</p><p>Credentials are stored in gh's keychain. The hub stores nothing.</p>`;
+    f.innerHTML = `<button class="btn btn-primary" type="button" data-close>Done</button>`;
+  }
+}
+function startCheck(g, done){
+  CHECKING = g;
+  setTimeout(() => { const [a, b] = GH_REMOTE[g] || ['notfound', '']; ACCESS[g] = a; CHECKING = ''; GH.lastChecked = now(); done(a, b); updateHubName(); }, 700);
+}
+const accessText = (a, b) => a === 'push' ? `✓ push · default branch ${b}` : a === 'read' ? `⚠ read-only · default branch ${b} — intents cannot start` : '✗ not found — check the name and the credential\'s repo access';
+function portErr(p){ return Number.isInteger(p) && p >= 1024 && p <= 65535 ? '' : 'Port must be a whole number between 1024 and 65535.'; }
+const saveRow = (g, extra = '') => `<div class="save-row"><button class="btn btn-primary" type="button" data-save="${g}" ${dirty() ? '' : 'disabled'}>Save</button><button class="btn" type="button" data-discard="${g}" ${dirty() ? '' : 'disabled'}>Discard</button><span class="saved" role="status">${setSavedMsg}</span>${extra}</div>`;
+function settingsPanel(tab, m1){
+  const d = draft();
+  if (tab === 'general') return `<div class="panel"><div class="panel-head"><h2>General</h2><span class="note-r mono">&lt;hub&gt;/.dtech-aidlc/config.json</span></div>
+    <div class="form-grid">
+      <label class="fl" for="sName"><span>Hub name</span><span class="fh">Shown in the top bar and browser tab</span></label>
+      <div><input type="text" id="sName" data-sk="name" value="${esc(d.name)}" maxlength="40" autocomplete="off"><div class="field-err" id="sNameErr" ${d.name.trim() ? 'hidden' : ''}>Hub name is required.</div></div>
+      <label class="fl" for="sDesc"><span>Description</span><span class="fh">Optional · shown on the board</span></label>
+      <textarea id="sDesc" data-sk="desc">${esc(d.desc)}</textarea>
+      <span class="fl"><span>Hub path</span><span class="fh">read-only</span></span>
+      <code class="ro-field">~/hubs/payments</code>
+    </div>${saveRow('general')}</div>`;
+  if (tab === 'access'){
+    const pe = portErr(d.port), pending = SET.access.port !== SET.runningPort;
+    return `<div class="set-stack">
+    <div class="panel"><div class="panel-head"><h2>Access token</h2><span class="note-r mono">~/.dtech-aidlc/token (0600)</span></div>
+      <div class="token-row"><code class="token-mask" aria-label="Token, masked, ending ${SET.token.slice(-4)}">••••••••••••${SET.token.slice(-4)}</code>
+        <button class="btn" type="button" data-copy-token>Copy</button><button class="btn btn-danger" type="button" id="btnRotate">Rotate token</button></div>
+      <p class="hint">The board sends it as <span class="mono">Authorization: Bearer …</span>; writes also check Origin.</p>
+      <div class="set-stack" style="margin-top:var(--s3)">
+        <div class="callout cli-box">CLI: <span class="mono">dtech-aidlc-app token show | rotate</span></div>
+        <div class="callout info">app serve always binds 127.0.0.1 · the token never enters an agent's environment</div>
+      </div></div>
+    <div class="panel"><div class="panel-head"><h2>Server</h2><span class="note-r mono">~/.dtech-aidlc/app.json</span></div>
+      <div class="form-grid">
+        <label class="fl" for="sPort"><span>Port</span><span class="fh">Restart app serve to apply — no automatic restart</span></label>
+        <div><input type="number" id="sPort" data-sk="port" data-num value="${d.port}" min="1024" max="65535"><div class="field-err" id="sPortErr" ${pe ? '' : 'hidden'}>${pe}</div>
+          ${pending ? `<div class="field-ok">Saved ${SET.access.port} · still running on ${SET.runningPort} until restart</div>` : ''}</div>
+        <span class="fl"><span>Bind address</span><span class="fh">fixed</span></span><code class="ro-field">127.0.0.1</code>
+      </div>${saveRow('access')}</div></div>`;
+  }
+  if (tab === 'github') return githubPanels(d);
+  if (tab === 'repos') return `<div class="panel"><div class="panel-head"><h2>Repos</h2><span class="note-r mono">&lt;hub&gt;/.dtech-aidlc/repos.json</span></div>
+    <div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Name</th><th scope="col">GitHub</th><th scope="col">Local path</th><th scope="col">Default branch</th><th scope="col">Access</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+    <tbody>${d.map((r, i) => `<tr class="static"><td class="mono">${esc(r.name)}</td><td>${ghLink(r.gh)}</td>${i === repoEdit
+      ? `<td><input type="text" data-sk="${i}.path" value="${esc(r.path)}" placeholder="empty = clone into hub" aria-label="Local path for ${esc(r.name)}"></td><td><input type="text" data-sk="${i}.branch" value="${esc(r.branch)}" placeholder="main" aria-label="Default branch for ${esc(r.name)}" style="min-width:110px"></td>`
+      : `<td class="mono">${r.path ? esc(r.path) : '<span class="muted">— clone into hub</span>'}</td><td class="mono">${r.branch ? esc(r.branch) : '<span class="muted">—</span>'}</td>`}
+      <td>${accessCell(r.gh)}</td><td><div class="row-actions">${i === repoEdit
+        ? `<button class="btn btn-sm" type="button" data-repo-done="${i}">Done</button>`
+        : `<button class="btn btn-sm" type="button" data-repo-check="${i}" ${CHECKING ? 'disabled' : ''}>Check access</button><button class="btn btn-sm" type="button" data-repo-edit="${i}">Edit</button><button class="btn btn-sm btn-danger" type="button" data-repo-remove="${i}">Remove</button>`}</div></td></tr>`).join('')}</tbody></table></div>
+    <h3 style="font-size:13px;margin:var(--s4) 0 0">+ Add repo</h3>
+    <div class="repo-add gh" role="group" aria-label="Add repo">
+      <div><label class="lbl" for="raRepo">GitHub repo</label><input type="text" id="raRepo" value="${esc(RA.repo)}" placeholder="owner/repo or https://github.com/owner/repo" autocomplete="off" spellcheck="false"><div class="ra-norm" id="raNorm">${esc(raNormText(RA.repo))}</div><div class="field-err" ${RA.err.repo ? '' : 'hidden'}>${esc(RA.err.repo || '')}</div></div>
+      <div><label class="lbl" for="raPath">Local path <span class="fh">· optional</span></label><input type="text" id="raPath" value="${esc(RA.path)}" placeholder="empty = clone into hub" autocomplete="off" spellcheck="false"><div class="field-err" ${RA.err.path ? '' : 'hidden'}>${esc(RA.err.path || '')}</div></div>
+      <div><label class="lbl" for="raBranch">Default branch</label><input type="text" id="raBranch" value="${esc(RA.branch)}" placeholder="filled by Check access" autocomplete="off" spellcheck="false"><div class="ra-norm" role="status">${esc(RA.check)}</div></div>
+      <div><span class="lbl" aria-hidden="true">&nbsp;</span><div class="row-actions" style="justify-content:flex-start"><button class="btn" type="button" id="raCheck" ${CHECKING ? 'disabled' : ''}>Check access</button><button class="btn" type="button" id="raAdd">Add</button></div></div>
+    </div>
+    <p class="hint">Saving never calls the network. Only Check access contacts GitHub.</p>
+    ${saveRow('repos')}</div>`;
+  if (tab === 'registry') return `<div class="panel"><div class="panel-head"><h2>Registry</h2><span class="note-r mono">~/.dtech-aidlc/registry.json</span></div>
+    <div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Name</th><th scope="col">Path</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+    <tbody>${d.map((r, i) => `<tr class="static"><td class="mono">${r.name}</td><td class="mono">${r.path}</td><td><span class="tag">${r.kind}</span></td><td>${r.status === 'ok' ? '<span class="st-ok">✓ ok</span>' : '<span class="st-bad">✗ missing</span>'}</td>
+      <td><div class="row-actions">${r.status === 'missing' ? `<button class="btn btn-sm btn-danger" type="button" data-reg-remove="${i}">Remove from registry</button>` : ''}</div></td></tr>`).join('')}</tbody></table></div>
+    <p class="hint">Machine-wide list of roots. The Monitor reads each root's telemetry.db in place.</p>${saveRow('registry')}</div>`;
+  if (tab === 'workflow') return `<div class="panel"><div class="panel-head"><h2>Workflow</h2><span class="note-r mono">&lt;hub&gt;/.dtech-aidlc/config.json · gates</span></div>
+    <div class="gate-grid" role="group" aria-label="Gate policy per stage">${STAGES.map((s, i) => `<strong>${s}</strong><span class="mono gg-art" style="font-size:12px">${ARTIFACTS[i]}</span>
+      <div class="seg" role="group" aria-label="${s} gate">${['delegated','human'].map(v => `<button type="button" data-gate="${i}" data-val="${v}" aria-pressed="${d.gates[i] === v}">${v}</button>`).join('')}</div>
+      <span class="hint gg-note" style="margin:0">${i === 4 ? 'INT-0142 is awaiting approval here — it keeps its current policy' : d.gates[i] !== SET.workflow.gates[i] ? 'changed · unsaved' : ''}</span>`).join('')}</div>
+    <div class="callout warn" style="margin:var(--s4) 0">Changes apply only to stages that have not started. A stage awaiting approval keeps its policy.</div>
+    <div class="form-grid">
+      <label class="fl" for="sPar"><span>max_parallel</span><span class="fh">Extra intents wait in a FIFO queue</span></label>
+      <div><input type="number" id="sPar" data-sk="max_parallel" data-num value="${d.max_parallel}" min="1" max="8"><div class="field-err" id="sParErr" ${d.max_parallel >= 1 && d.max_parallel <= 8 ? 'hidden' : ''}>Between 1 and 8.</div></div>
+      <label class="fl" for="sTo"><span>stage_timeout</span><span class="fh">A stage past this limit becomes blocked</span></label>
+      <select id="sTo" data-sk="stage_timeout">${['15m','30m','60m','120m'].map(v => `<option ${v === d.stage_timeout ? 'selected' : ''}>${v}</option>`).join('')}</select>
+    </div>${saveRow('workflow')}</div>`;
+  // agents
+  return `<div class="panel"><div class="panel-head"><h2>Agents</h2><span class="note-r mono">${m1 ? '&lt;repo&gt;' : '&lt;hub&gt;'}/.dtech-aidlc/config.json · agents</span></div>
+    ${m1 ? '<p class="ro-note" style="display:inline-block;margin:0 0 var(--s3)">read-only in Mode 1 — set models in each repo\'s config.json</p>' : ''}
+    <div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Agent</th><th scope="col">Stage</th><th scope="col">Model</th></tr></thead>
+    <tbody>${Object.keys(d).map((a, i) => `<tr class="static"><td class="mono">dtech-aidlc-${a}</td><td>${STAGES[i] || 'gate review (delegated)'}</td>
+      <td><select data-sk="${a}" aria-label="Model for ${a}" ${m1 ? 'disabled' : ''} style="min-width:140px">${['opus','sonnet','haiku','fable','inherit'].map(v => `<option ${v === d[a] ? 'selected' : ''}>${v}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table></div>
+    ${m1 ? '' : saveRow('agents', '<span class="hint" style="margin:0">inherit = the model of the Claude Code session that runs the stage</span>')}</div>`;
+}
+function renderSettings(){
+  const m1 = state.mode === 'repo';
+  const rr = document.getElementById('raRepo');
+  if (rr){ RA.repo = rr.value; RA.path = document.getElementById('raPath').value; RA.branch = document.getElementById('raBranch').value; }
+  const tabs = SET_TABS.filter(([, , hubOnly]) => !(m1 && hubOnly));
+  if (!tabs.some(([id]) => id === state.settingsTab)) state.settingsTab = 'access';
+  const audit = SET_AUDIT.slice().reverse().map(a => `<li>${a.at} · ${a.group} · ${a.text ? esc(a.text) : a.rotated ? 'token rotated' : `${esc(a.key)} · ${esc(a.old)} → ${esc(a.nw)}`} · actor local</li>`).join('');
+  document.getElementById('view-settings').innerHTML = `
+    <div class="page-head"><h1>Settings</h1><span class="sub">${m1 ? 'Mode 1 · machine settings only' : esc(SET.general.name) + ' · hub and machine settings'}</span></div>
+    <div class="subtabs set-tabs" role="tablist" aria-label="Settings sections">${tabs.map(([id, label]) => `<button class="subtab" type="button" role="tab" data-set-tab="${id}" aria-selected="${state.settingsTab === id}">${label}</button>`).join('')}</div>
+    <div class="set-stack">
+      ${settingsPanel(state.settingsTab, m1)}
+      <div class="panel"><div class="panel-head"><h2>Settings audit</h2><span class="note-r mono">&lt;hub&gt;/.dtech-aidlc/settings-audit.jsonl</span></div><ol class="set-audit">${audit}</ol></div>
+    </div>`;
+}
+function refreshDirty(){
+  document.querySelectorAll('[data-save],[data-discard]').forEach(b => b.disabled = !dirty());
+  const pe = SD && SDtab === 'access' ? portErr(SD.port) : '';
+  const s = document.querySelector('[data-save]'); if (s && pe) s.disabled = true;
+  if (SDtab === 'general'){ const e = document.getElementById('sNameErr'); if (e) e.hidden = !!SD.name.trim(); if (!SD.name.trim() && s) s.disabled = true; }
+  if (SDtab === 'workflow'){ const e = document.getElementById('sParErr'), ok = SD.max_parallel >= 1 && SD.max_parallel <= 8; if (e) e.hidden = ok; if (!ok && s) s.disabled = true; }
+  if (SDtab === 'access'){ const e = document.getElementById('sPortErr'); if (e){ e.hidden = !pe; e.textContent = pe; } }
+  document.querySelectorAll('.save-row .saved').forEach(x => x.textContent = '');
+}
+function setPath(o, path, v){ const k = path.split('.'); let t = o; while (k.length > 1) t = t[k.shift()]; t[k[0]] = v; }
+function flat(group, o){
+  if (group === 'workflow') return Object.assign(Object.fromEntries(STAGES.map((s, i) => ['gates.' + s.toLowerCase(), o.gates[i]])), { max_parallel:String(o.max_parallel), stage_timeout:o.stage_timeout });
+  if (group === 'agents') return Object.fromEntries(Object.entries(o).map(([a, m]) => [a + '.model', m]));
+  if (group === 'repos' || group === 'registry'){ const f = {}; o.forEach(r => { f[r.name] = group === 'repos' ? `${r.gh} path=${r.path || 'clone'} branch=${r.branch || '—'}` : r.status; }); return f; }
+  return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, String(v)]));
+}
+function saveSettings(group){
+  const before = flat(group, SEC[group]()), after = flat(group, SD), at = now();
+  new Set([...Object.keys(before), ...Object.keys(after)]).forEach(k => {
+    if (before[k] === after[k]) return;
+    SET_AUDIT.push({ at, group, key:k, old:k in before ? before[k] : '—', nw:k in after ? after[k] : 'removed' });
+  });
+  if (group === 'repos' || group === 'registry') SET[group] = clone(SD); else Object.assign(SEC[group](), clone(SD));
+  SD = clone(SEC[group]()); repoEdit = -1;
+  setSavedMsg = `Saved · ${at.slice(11)}`;
+  if (group === 'general' || group === 'github') updateHubName();
+  renderSettings(); setSavedMsg = '';
+  toast(group === 'access' ? `Port saved — restart app serve to listen on ${SET.access.port}` : `${group} settings saved`);
+  document.querySelector(`[data-set-tab="${group}"]`).focus();
+}
+function renderRotate(step, newTok){
+  const body = document.getElementById('rotBody'), foot = document.getElementById('rotFoot');
+  if (step === 1){
+    body.innerHTML = `<div class="callout warn">All open tabs will need the new token. The old token stops working immediately.</div>
+      <div><label class="lbl" for="rotCur">Current token</label><input type="password" id="rotCur" autocomplete="off" spellcheck="false" style="width:100%">
+      <div class="err" id="rotErr" hidden>That is not the current token.</div>
+      <p class="hint">Paste it with Copy on the Access tab, or from <span class="mono">dtech-aidlc-app token show</span>.</p></div>`;
+    foot.innerHTML = `<button class="btn" type="button" data-close>Cancel</button><button class="btn btn-danger" type="button" id="rotConfirm">Confirm rotation</button>`;
+  } else {
+    body.innerHTML = `<div><span class="lbl">New token</span><code class="token-new" id="rotNew">${newTok}</code></div>
+      <div class="callout info">This is the only time it is shown. This tab already uses the new token; other tabs must sign in with it.</div>`;
+    foot.innerHTML = `<button class="btn" type="button" data-copy-new>Copy</button><button class="btn btn-primary" type="button" data-close>Done</button>`;
+  }
+}
+function copyText(t, what){
+  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast(what + ' copied'), () => toast('Copy blocked in this preview — select the text manually'));
+}
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-set-tab],[data-save],[data-discard],[data-copy-token],#btnRotate,#rotConfirm,[data-copy-new],[data-gate],[data-repo-edit],[data-repo-done],[data-repo-remove],[data-repo-check],#raCheck,#raAdd,[data-reg-remove]');
+  if (!el) return;
+  const refocus = sel => { renderSettings(); const f = document.querySelector(sel); if (f) f.focus(); };
+  if (el.dataset.setTab){ state.settingsTab = el.dataset.setTab; repoEdit = -1; renderSettings(); placeRoute(); document.querySelector(`[data-set-tab="${state.settingsTab}"]`).focus(); return; }
+  if (el.dataset.save) return saveSettings(el.dataset.save);
+  if (el.dataset.discard){ SD = clone(SEC[SDtab]()); repoEdit = -1; return refocus(`[data-set-tab="${SDtab}"]`); }
+  if (el.dataset.copyToken !== undefined) return copyText(SET.token, 'Token');
+  if (el.dataset.copyNew !== undefined) return copyText(document.getElementById('rotNew').textContent, 'New token');
+  if (el.id === 'btnRotate'){ renderRotate(1); return openDialog('dlgRotate'); }
+  if (el.id === 'rotConfirm'){
+    const inp = document.getElementById('rotCur');
+    if (inp.value.trim() !== SET.token){ document.getElementById('rotErr').hidden = false; inp.focus(); return; }
+    const r = rng(SET.token + Date.now()); let t = 'dtk_'; for (let i = 0; i < 32; i++) t += '0123456789abcdef'[Math.floor(r() * 16)];
+    SET.token = t; SET_AUDIT.push({ at:now(), group:'access', key:'token', rotated:true });
+    renderRotate(2, t); document.querySelector('#rotFoot [data-copy-new]').focus(); return;
+  }
+  if (el.dataset.gate){ SD.gates[+el.dataset.gate] = el.dataset.val; return refocus(`[data-gate="${el.dataset.gate}"][data-val="${el.dataset.val}"]`); }
+  if (el.dataset.repoEdit){ repoEdit = +el.dataset.repoEdit; return refocus(`[data-sk="${repoEdit}.path"]`); }
+  if (el.dataset.repoDone){ repoEdit = -1; return refocus(`[data-repo-edit="${el.dataset.repoDone}"]`); }
+  if (el.dataset.repoRemove){ const name = SD[+el.dataset.repoRemove].name; SD.splice(+el.dataset.repoRemove, 1); repoEdit = -1; toast(`${name} removed — Save to apply`); return refocus('#raRepo'); }
+  if (el.dataset.repoCheck){
+    const i = +el.dataset.repoCheck, g = SD[i].gh;
+    startCheck(g, (a, b) => {
+      const row = SDtab === 'repos' && SD.find(r => r.gh === g);
+      if (row && !row.branch && b) row.branch = b;
+      toast(`${g}: ${accessText(a, b)}`);
+      if (state.view === 'settings' && state.settingsTab === 'repos'){ renderSettings(); document.querySelector(`[data-repo-check="${i}"]`)?.focus(); }
+    });
+    return refocus('#raRepo');
+  }
+  const readRA = () => { RA.repo = document.getElementById('raRepo').value.trim(); RA.path = document.getElementById('raPath').value.trim(); RA.branch = document.getElementById('raBranch').value.trim(); RA.err = {}; return normGh(RA.repo); };
+  if (el.id === 'raCheck'){
+    const g = readRA();
+    if (!g){ RA.err.repo = 'Enter owner/repo or a github.com URL.'; return refocus('#raRepo'); }
+    RA.check = '● checking GitHub…';
+    startCheck(g, (a, b) => {
+      RA.check = accessText(a, b);
+      const rb = document.getElementById('raBranch');
+      if (a !== 'notfound' && b && !(rb ? rb.value.trim() : RA.branch)){ RA.branch = b; if (rb) rb.value = b; }
+      if (state.view === 'settings' && state.settingsTab === 'repos'){ renderSettings(); document.getElementById('raCheck')?.focus(); }
+    });
+    return refocus('#raRepo');
+  }
+  if (el.id === 'raAdd'){
+    const g = readRA();
+    if (!g) RA.err.repo = 'Enter owner/repo or a github.com URL.';
+    else if (SD.some(r => r.gh === g)) RA.err.repo = `Duplicate owner/repo: ${g} is already in this hub.`;
+    if (RA.path){ const o = ORIGINS[RA.path]; if (!o) RA.err.path = `${RA.path} is not a git repository (no .git found)`; else if (g && o !== g) RA.err.path = `path's origin points to ${o}, expected ${g}`; }
+    if (!Object.keys(RA.err).length){
+      let name = g.split('/')[1]; if (SD.some(r => r.name === name)) name = g.replace('/', '-');
+      SD.push({ name, gh:g, path:RA.path, branch:RA.branch }); toast(`${g} added — Save to apply`);
+      Object.assign(RA, { repo:'', path:'', branch:'', check:'' });
+    }
+    return refocus(Object.keys(RA.err).length ? '#ra' + { repo:'Repo', path:'Path' }[Object.keys(RA.err)[0]] : '#raRepo');
+  }
+  if (el.dataset.regRemove){ const n = SD[+el.dataset.regRemove].name; SD.splice(+el.dataset.regRemove, 1); toast(`${n} removed from the list — Save to apply`); return refocus('[data-save]'); }
+});
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (!t.dataset || t.dataset.sk === undefined || state.view !== 'settings' || !SD) return;
+  setPath(SD, t.dataset.sk, t.dataset.num !== undefined ? (t.value === '' ? NaN : Number(t.value)) : t.value);
+  refreshDirty();
+});
+document.addEventListener('change', e => { const t = e.target; if (t.tagName === 'SELECT' && t.dataset.sk !== undefined && state.view === 'settings' && SD){ setPath(SD, t.dataset.sk, t.value); refreshDirty(); } });
+document.getElementById('dlgRotate').addEventListener('close', () => { if (state.view === 'settings') renderSettings(); });
+
+/* GitHub tab + top-bar status */
+document.addEventListener('click', e => {
+  const el = e.target.closest('#ghPill,[data-gh-login],[data-gh-signout],[data-gh-recheck],[data-gh-test],[data-gh-replace],[data-gh-replace-cancel],[data-gh-remove],[data-gh-remove-cancel],[data-gh-remove-confirm],[data-gh-pat-save],[data-dev-copy]');
+  if (!el) return;
+  const again = sel => { renderSettings(); updateHubName(); document.querySelector(sel)?.focus(); };
+  if (el.id === 'ghPill'){ repoEdit = -1; go('settings', { settingsTab:'github' }); document.querySelector('[data-set-tab="github"]')?.focus(); return; }
+  if (el.dataset.devCopy !== undefined) return copyText(document.getElementById('devCode').textContent, 'Device code');
+  if (el.dataset.ghLogin !== undefined){
+    renderDevice(1); openDialog('dlgDevice'); document.querySelector('#devFoot [data-dev-copy]').focus();
+    clearTimeout(devTimer);
+    devTimer = setTimeout(() => {
+      GH.signedIn = true; SET_AUDIT.push({ at:now(), group:'github', text:`signed in · @${GH.user} (gh)` });
+      if (state.view === 'settings') renderSettings();
+      renderDevice(2); document.querySelector('#devFoot [data-close]')?.focus(); updateHubName();
+    }, 3000);
+    return;
+  }
+  if (el.dataset.ghSignout !== undefined){ GH.signedIn = false; SET_AUDIT.push({ at:now(), group:'github', text:'signed out (gh)' }); toast('Signed out of gh on this machine'); return again('[data-gh-login]'); }
+  if (el.dataset.ghRecheck !== undefined){ GH.lastChecked = now(); toast(ghOk() ? `GitHub OK · @${GH.user}` : 'GitHub: not signed in'); return again('[data-gh-recheck]'); }
+  if (el.dataset.ghTest !== undefined){ GH.lastChecked = now(); GH.test = `✓ Token works · push on 3 repos · read-only on acme/ledger-core · expires in ${GH.pat.days} days`; return again('[data-gh-test]'); }
+  if (el.dataset.ghReplace !== undefined){ GH.replacing = true; GH.patErr = ''; GH.test = ''; return again('#ghPat'); }
+  if (el.dataset.ghReplaceCancel !== undefined){ GH.replacing = false; GH.patErr = ''; return again('[data-gh-replace]'); }
+  if (el.dataset.ghRemove !== undefined){ GH.removing = true; GH.test = ''; return again('[data-gh-remove-cancel]'); }
+  if (el.dataset.ghRemoveCancel !== undefined){ GH.removing = false; return again('[data-gh-remove]'); }
+  if (el.dataset.ghRemoveConfirm !== undefined){ GH.pat = null; GH.removing = false; SET_AUDIT.push({ at:now(), group:'github', text:'token removed' }); toast('Hub token removed from the OS keychain'); return again('#ghPat'); }
+  if (el.dataset.ghPatSave !== undefined){
+    const inp = document.getElementById('ghPat'), v = inp.value.trim();
+    if (!/^github_pat_[A-Za-z0-9_]{20,}$/.test(v)){ GH.patErr = 'This is not a fine-grained token. It starts with github_pat_ — create one under GitHub → Settings → Developer settings.'; return again('#ghPat'); }
+    const replaced = !!GH.pat;
+    GH.pat = { last4:v.slice(-4), days:90, expires:'2027-03-16' }; GH.replacing = false; GH.patErr = ''; inp.value = '';
+    SET_AUDIT.push({ at:now(), group:'github', text:replaced ? 'token replaced' : 'token set' });
+    toast('Hub token saved to the OS keychain'); return again('[data-gh-test]');
+  }
+});
+document.addEventListener('input', e => {
+  if (e.target.id === 'raRepo') document.getElementById('raNorm').textContent = raNormText(e.target.value);
+  if (e.target.name === 'ghMethod') document.querySelectorAll('.method').forEach(m => m.classList.toggle('sel', m.contains(e.target)));
+  if (e.target.id === 'ghPat' && GH.patErr){ GH.patErr = ''; document.getElementById('ghPatErr').hidden = true; }
+});
+document.getElementById('dlgDevice').addEventListener('close', () => { clearTimeout(devTimer); updateHubName(); if (state.view === 'settings') renderSettings(); });
+
 /* ---------- Routing ---------- */
 function render(){
   const repoMode = state.mode === 'repo';
   if (repoMode && ['board','task','intent'].includes(state.view)) state.view = 'monitor';
-  for (const v of ['board','task','intent','extensions','monitor']) document.getElementById('view-' + v).hidden = v !== state.view;
-  const navOf = { board:'board', task:'board', intent:'board', extensions:'extensions', monitor:'monitor' }[state.view];
+  for (const v of VIEWS) document.getElementById('view-' + v).hidden = v !== state.view;
+  const navOf = { board:'board', task:'board', intent:'board', extensions:'extensions', monitor:'monitor', settings:'settings' }[state.view];
   document.querySelectorAll('.tab').forEach(b => { b.setAttribute('aria-current', b.dataset.view === navOf ? 'page' : 'false'); if (b.dataset.view === 'board') b.hidden = repoMode; });
   document.getElementById('hubPath').textContent = repoMode ? 'registry · ~/.dtech-aidlc/registry.json' : '~/hubs/payments';
+  updateHubName();
   document.getElementById('modeSel').value = state.mode;
-  document.getElementById('route').textContent = { board:'/board', task:'/board/task/' + state.taskId, intent:'/board/intent/' + state.intentId, extensions:'/board/extensions', monitor:'/monitor' }[state.view];
-  ({ board:renderBoard, task:renderTask, intent:renderIntent, extensions:renderExtensions, monitor:renderMonitor })[state.view]();
+  ({ board:renderBoard, task:renderTask, intent:renderIntent, extensions:renderExtensions, monitor:renderMonitor, settings:renderSettings })[state.view]();
+  placeRoute();
 }
 function go(view, patch = {}){ Object.assign(state, patch, { view }); render(); window.scrollTo(0, 0); }
+const VIEWS = ['board','task','intent','extensions','monitor','settings'];
+const routeText = () => ({ board:'/board', task:'/board/task/' + state.taskId, intent:'/board/intent/' + state.intentId, extensions:'/board/extensions', monitor:'/monitor', settings:'/settings' })[state.view];
+// The route sits under each page title. Views re-render themselves, so re-attach it whenever a view's content is replaced.
+function placeRoute(){
+  const ph = document.querySelector(`#view-${state.view} > .page-head`);
+  if (!ph) return;
+  const next = ph.nextElementSibling;
+  if (next && next.classList.contains('route-line')){ next.textContent = routeText(); return; }
+  document.querySelectorAll('.route-line').forEach(e => e.remove());
+  ph.insertAdjacentHTML('afterend', `<p class="route-line" id="route">${esc(routeText())}</p>`);
+}
+const routeObs = new MutationObserver(placeRoute);
+VIEWS.forEach(v => routeObs.observe(document.getElementById('view-' + v), { childList:true }));
 
 let toastTimer;
 function toast(msg){ const t = document.getElementById('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, 2600); }
@@ -1300,7 +1860,7 @@ function openDialog(id){
   returnFocus = document.activeElement;
   d.querySelectorAll('.err').forEach(e => e.hidden = true);
   d.showModal();
-  requestAnimationFrame(() => d.querySelector('input').focus());
+  requestAnimationFrame(() => d.querySelector('input')?.focus());
 }
 function closeDialog(d, focusSel){
   d.close();
@@ -1309,7 +1869,7 @@ function closeDialog(d, focusSel){
 }
 document.querySelectorAll('dialog').forEach(d => {
   d.addEventListener('click', e => { if (e.target.matches('[data-close]')) closeDialog(d); });
-  d.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT'){ e.preventDefault(); d.querySelector('.btn-primary').click(); } });
+  d.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT'){ e.preventDefault(); const p = d.querySelector('#rotConfirm, .dlg-foot .btn-primary'); if (p) p.click(); } });
 });
 function nextTaskId(){ return 'T-' + String(Math.max(...tasks.map(t => +t.id.slice(2))) + 1).padStart(4,'0'); }
 function nextIntentId(){ return 'INT-' + String(Math.max(...intents.map(i => +i.id.slice(4))) + 1).padStart(4,'0'); }
@@ -1358,7 +1918,7 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => { if (e.target.id === 'reason') document.getElementById('reasonErr').hidden = true; });
 
 /* ---------- Init ---------- */
-const repoOpts = REPOS.map(r => `<option value="${r.name}">${r.name} — ${r.path ? 'path · worktree' : 'url · cloned'}</option>`).join('');
+const repoOpts = REPOS.map(r => `<option value="${r.name}">${r.name} · ${r.gh} — ${r.path ? 'local path · worktree' : 'cloned into hub'}</option>`).join('');
 document.getElementById('ntRepo').innerHTML = repoOpts;
 document.getElementById('niRepo').innerHTML = repoOpts;
 const rf = document.getElementById('repoFilter');

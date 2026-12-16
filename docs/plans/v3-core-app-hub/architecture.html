@@ -240,105 +240,129 @@ svg .zone-agent{fill:#1a1820;stroke:none}
     <!-- 2 -->
     <section class="diagram" id="appserve" aria-labelledby="h-appserve">
       <h2 id="h-appserve"><span class="num">02</span>App serve — routes &amp; screens</h2>
-      <p>One <code>dtech-aidlc-app serve</code> process hosts every screen. The telemetry monitor is folded in as <code>/monitor</code>, next to the board and the extensions editor. All screens share one nav, one token and one set of APIs.</p>
+      <p>One <code>dtech-aidlc-app serve</code> process hosts every screen. The telemetry monitor is folded in as <code>/monitor</code>, next to the board, the extensions editor and <code>/settings</code>. All screens share one nav, one token and one set of APIs.</p>
       <figure>
         <div class="svg-wrap">
-        <svg viewBox="0 0 1100 630" role="img" aria-labelledby="d2t d2d">
+        <svg viewBox="0 0 1100 700" role="img" aria-labelledby="d2t d2d">
           <title id="d2t">app serve routes, screens, APIs and data sources</title>
-          <desc id="d2d">The serve process exposes a shared nav to five screens: board, task, intent with Stages and Telemetry tabs, extensions and monitor. Below are the APIs and, at the bottom, the hub folder, the machine registry and each root's telemetry.db.</desc>
+          <desc id="d2d">The serve process exposes a shared nav to six screens: board, task, intent with Stages and Telemetry tabs, extensions, monitor and settings. Each screen calls an API below it, and each API reads or writes the data source below it: hub folder, machine registry, each root's telemetry.db, and the settings files.</desc>
           <rect class="box-accent" x="20" y="14" width="1060" height="60" rx="6"/>
           <text class="t-title mono" x="40" y="40">dtech-aidlc-app serve</text>
-          <text class="t-small" x="40" y="62">127.0.0.1 · bearer token · Host/Origin check</text>
+          <text class="t-small" x="40" y="62">127.0.0.1 · bearer token on every call · Host/Origin check on writes</text>
           <text class="t-small" x="1060" y="48" text-anchor="end">one process · localhost HTTP</text>
           <path class="arr-muted" d="M550 74 V96" marker-end="url(#ahm)"/>
-          <rect class="box" x="380" y="100" width="340" height="34" rx="6"/>
-          <text class="t-body" x="550" y="122" text-anchor="middle" style="fill:#e6edf3">shared nav: Board · Monitor · Extensions</text>
-          <path class="arr-muted" d="M550 134 C550 156 118 154 118 176" marker-end="url(#ahm)"/>
-          <path class="arr-muted" d="M550 134 C550 156 334 154 334 176" marker-end="url(#ahm)"/>
-          <path class="arr-muted" d="M550 134 V176" marker-end="url(#ahm)"/>
-          <path class="arr-muted" d="M550 134 C550 156 766 154 766 176" marker-end="url(#ahm)"/>
-          <path class="arr-muted" d="M550 134 C550 156 982 154 982 176" marker-end="url(#ahm)"/>
+          <rect class="box" x="340" y="100" width="420" height="34" rx="6"/>
+          <text class="t-body" x="550" y="122" text-anchor="middle" style="fill:#e6edf3">shared nav: Board · Monitor · Extensions · Settings</text>
+          <path class="arr-muted" d="M550 134 C550 156 102 154 102 176" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M550 134 C550 156 280 154 280 176" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M550 134 C550 156 458 154 458 176" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M550 134 C550 156 636 154 636 176" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M550 134 C550 156 814 154 814 176" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M550 134 C550 156 992 154 992 176" marker-end="url(#ahm)"/>
 
-          <text class="t-label" x="20" y="172">SCREENS</text>
-          <rect class="box" x="20" y="180" width="196" height="100" rx="6"/>
-          <text class="t-title mono" x="34" y="206">/board</text>
-          <text class="t-small" x="34" y="230">task kanban</text>
-          <text class="t-small" x="34" y="250">New · Active · Done</text>
-          <rect class="box" x="236" y="180" width="196" height="100" rx="6"/>
-          <text class="t-title mono" x="250" y="206">/board/task/&lt;id&gt;</text>
-          <text class="t-small" x="250" y="230">intents table</text>
-          <text class="t-small" x="250" y="250">+ usage summary</text>
-          <rect class="box" x="452" y="180" width="196" height="100" rx="6"/>
-          <text class="t-title mono" x="466" y="206">/board/intent/&lt;id&gt;</text>
-          <text class="t-small" x="466" y="230">tabs: Stages | Telemetry</text>
-          <text class="t-small" x="466" y="250">approve → gate API</text>
-          <rect class="box" x="668" y="180" width="196" height="100" rx="6"/>
-          <text class="t-title mono" x="682" y="206">/board/extensions</text>
-          <text class="t-small" x="682" y="230">hub · repo layers</text>
-          <text class="t-small" x="682" y="250">validate · save</text>
-          <rect class="box-accent" x="884" y="180" width="196" height="100" rx="6"/>
-          <text class="t-title mono" x="898" y="206">/monitor</text>
-          <text class="t-small" x="898" y="230">tiles · activity · tables</text>
-          <text class="t-small" x="898" y="250">events · timeline</text>
+          <text class="t-label" x="20" y="166">SCREENS</text>
+          <g style="font-size:13px">
+          <rect class="box" x="20" y="180" width="164" height="100" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="32" y="206">/board</text>
+          <text class="t-small" x="32" y="230">task kanban</text>
+          <text class="t-small" x="32" y="250">New · Active · Done</text>
+          <rect class="box" x="198" y="180" width="164" height="100" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="210" y="206">/board/task/&lt;id&gt;</text>
+          <text class="t-small" x="210" y="230">intents table</text>
+          <text class="t-small" x="210" y="250">+ usage summary</text>
+          <rect class="box" x="376" y="180" width="164" height="100" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="388" y="206">/board/intent/&lt;id&gt;</text>
+          <text class="t-small" x="388" y="230">Stages | Telemetry</text>
+          <text class="t-small" x="388" y="250">approve → gate API</text>
+          <rect class="box" x="554" y="180" width="164" height="100" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="566" y="206">/board/extensions</text>
+          <text class="t-small" x="566" y="230">hub · repo layers</text>
+          <text class="t-small" x="566" y="250">validate · save</text>
+          <rect class="box-accent" x="732" y="180" width="164" height="100" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="744" y="206">/monitor</text>
+          <text class="t-small" x="744" y="230">tiles · activity</text>
+          <text class="t-small" x="744" y="250">events · timeline</text>
+          <rect class="box-accent" x="910" y="180" width="164" height="100" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="922" y="206">/settings</text>
+          <text class="t-small" x="922" y="230">access · repos</text>
+          <text class="t-small" x="922" y="250">workflow · agents</text>
+          </g>
 
           <!-- cross-links -->
-          <path class="arr" style="stroke-dasharray:6 5" d="M920 280 C920 336 610 336 610 284" marker-end="url(#ah)"/>
-          <circle cx="833" cy="318" r="11" fill="#143433" stroke="#4fd1c5"/><text class="t-small mono t-accent" x="833" y="322" text-anchor="middle">1</text>
-          <path class="arr" style="stroke-dasharray:6 5" d="M520 280 V386" marker-end="url(#ah)"/>
-          <circle cx="520" cy="322" r="11" fill="#143433" stroke="#4fd1c5"/><text class="t-small mono t-accent" x="520" y="326" text-anchor="middle">2</text>
-          <path class="arr" d="M334 280 V386" marker-end="url(#ah)"/>
-          <circle cx="334" cy="322" r="11" fill="#143433" stroke="#4fd1c5"/><text class="t-small mono t-accent" x="334" y="326" text-anchor="middle">3</text>
-          <path class="arr-muted" d="M118 280 V386" marker-end="url(#ahm)"/>
-          <path class="arr-muted" d="M766 280 V386" marker-end="url(#ahm)"/>
+          <path class="arr" style="stroke-dasharray:6 5" d="M840 280 C840 336 520 336 520 284" marker-end="url(#ah)"/>
+          <circle cx="750" cy="318" r="11" fill="#143433" stroke="#4fd1c5"/><text class="t-small mono t-accent" x="750" y="322" text-anchor="middle">1</text>
+          <path class="arr" style="stroke-dasharray:6 5" d="M458 280 V386" marker-end="url(#ah)"/>
+          <circle cx="458" cy="322" r="11" fill="#143433" stroke="#4fd1c5"/><text class="t-small mono t-accent" x="458" y="326" text-anchor="middle">2</text>
+          <path class="arr" d="M280 280 V386" marker-end="url(#ah)"/>
+          <circle cx="280" cy="322" r="11" fill="#143433" stroke="#4fd1c5"/><text class="t-small mono t-accent" x="280" y="326" text-anchor="middle">3</text>
+          <path class="arr-muted" d="M102 280 V386" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M636 280 V386" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M992 280 V386" marker-end="url(#ahm)"/>
 
-          <text class="t-label" x="1080" y="380" text-anchor="end">APIS · BEARER TOKEN ON EVERY CALL</text>
-          <rect class="box-plain" x="20" y="390" width="196" height="64" rx="6"/>
+          <text class="t-label" x="20" y="382">APIS</text>
+          <rect class="box-plain" x="20" y="390" width="164" height="64" rx="6"/>
           <text class="t-title mono" style="font-size:13px" x="32" y="414">/api/tasks</text>
           <text class="t-small" x="32" y="438">hub only</text>
-          <rect class="box-plain" x="236" y="390" width="196" height="64" rx="6"/>
-          <text class="t-title mono" style="font-size:13px" x="248" y="414">/api/usage</text>
-          <text class="t-small mono" x="248" y="438">?root=&lt;name&gt;</text>
-          <rect class="box-plain" x="452" y="390" width="196" height="64" rx="6"/>
-          <text class="t-title mono" style="font-size:13px" x="464" y="414">/api/events</text>
-          <text class="t-small mono" x="464" y="438">?root=&lt;name&gt;</text>
-          <rect class="box-plain" x="668" y="390" width="196" height="64" rx="6"/>
-          <text class="t-title mono" style="font-size:13px" x="680" y="414">/api/extensions/*</text>
-          <text class="t-small" x="680" y="438">GET · PUT hub layer</text>
-          <rect class="box-plain" x="884" y="390" width="196" height="64" rx="6"/>
-          <text class="t-title mono" style="font-size:13px" x="896" y="414">/api/intents/&lt;id&gt;/gate</text>
-          <text class="t-small" x="896" y="438">POST · hub only</text>
+          <rect class="box-plain" x="198" y="390" width="164" height="64" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="210" y="414">/api/usage</text>
+          <text class="t-small mono" x="210" y="438">?root=&lt;name&gt;</text>
+          <rect class="box-plain" x="376" y="390" width="164" height="64" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="388" y="414">/api/events</text>
+          <text class="t-small mono" x="388" y="438">?root=&lt;name&gt;</text>
+          <rect class="box-plain" x="554" y="390" width="164" height="64" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="566" y="414">/api/extensions/*</text>
+          <text class="t-small" x="566" y="438">GET · PUT hub layer</text>
+          <rect class="box-plain" x="732" y="390" width="164" height="64" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="744" y="412">/api/intents/</text>
+          <text class="t-title mono" style="font-size:13px" x="744" y="428">&lt;id&gt;/gate</text>
+          <text class="t-small" x="744" y="446">POST · hub only</text>
+          <rect class="box-plain" x="910" y="390" width="164" height="64" rx="6"/>
+          <text class="t-title mono" style="font-size:13px" x="922" y="414">/api/settings/*</text>
+          <text class="t-small" x="922" y="438">PUT · bearer + Origin</text>
 
           <!-- data -->
-          <path class="arr-muted" d="M118 454 V496" marker-end="url(#ahm)"/>
-          <path class="arr-muted" d="M334 454 V496" marker-end="url(#ahm)"/>
-          <path class="arr-muted" d="M520 454 V496" marker-end="url(#ahm)"/>
-          <text class="t-label" x="1080" y="490" text-anchor="end">DATA SOURCES</text>
-          <rect class="box" x="20" y="500" width="196" height="96" rx="6"/>
+          <path class="arr-muted" d="M102 454 V496" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M280 454 V496" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M458 454 V496" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M636 454 V496" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M814 454 V496" marker-end="url(#ahm)"/>
+          <path class="arr-muted" d="M992 454 V496" marker-end="url(#ahm)"/>
+          <text class="t-label" x="20" y="492">DATA</text>
+          <rect class="box" x="20" y="500" width="164" height="96" rx="6"/>
           <text class="t-small mono" x="32" y="524" style="fill:#e6edf3">&lt;hub&gt;/.dtech-aidlc/</text>
           <text class="t-small mono" x="32" y="546">tasks/ · intents/</text>
-          <text class="t-small mono" x="32" y="566">agents|templates/</text>
-          <text class="t-small" x="32" y="586">Mode 2 only</text>
-          <rect class="box" x="236" y="500" width="196" height="96" rx="6"/>
-          <text class="t-small mono" x="248" y="524" style="fill:#e6edf3">~/.dtech-aidlc/</text>
-          <text class="t-small mono" x="248" y="546" style="fill:#e6edf3">registry.json</text>
-          <text class="t-small" x="248" y="570">lists all roots</text>
-          <path class="arr" d="M432 548 H448" marker-end="url(#ah)"/>
-          <rect class="box-plain" x="452" y="500" width="148" height="96" rx="6"/>
-          <text class="t-small mono" x="464" y="530" style="fill:#e6edf3">payments-api/</text>
-          <text class="t-small mono" x="464" y="552">telemetry.db</text>
-          <rect class="box-plain" x="610" y="500" width="148" height="96" rx="6"/>
-          <text class="t-small mono" x="622" y="530" style="fill:#e6edf3">ledger-core/</text>
-          <text class="t-small mono" x="622" y="552">telemetry.db</text>
-          <rect class="box-plain" x="768" y="500" width="148" height="96" rx="6"/>
-          <text class="t-small mono" x="780" y="530" style="fill:#e6edf3">web-portal/</text>
-          <text class="t-small mono" x="780" y="552">telemetry.db</text>
-          <rect class="box-plain" x="926" y="500" width="148" height="96" rx="6"/>
-          <text class="t-small mono" x="938" y="530" style="fill:#e6edf3">infra-tools/</text>
-          <text class="t-small mono" x="938" y="552">telemetry.db</text>
-          <text class="t-small" x="452" y="618">read per root · no central DB</text>
+          <text class="t-small" x="32" y="570">Mode 2 only</text>
+          <rect class="box" x="198" y="500" width="164" height="96" rx="6"/>
+          <text class="t-small mono" x="210" y="524" style="fill:#e6edf3">~/.dtech-aidlc/</text>
+          <text class="t-small mono" x="210" y="546" style="fill:#e6edf3">registry.json</text>
+          <text class="t-small" x="210" y="570">lists all roots</text>
+          <path class="arr" d="M362 548 H372" marker-end="url(#ah)"/>
+          <rect class="box-plain" x="376" y="500" width="164" height="96" rx="6"/>
+          <text class="t-small" x="388" y="524">each root</text>
+          <text class="t-small mono" x="388" y="546" style="fill:#e6edf3">telemetry.db</text>
+          <text class="t-small" x="388" y="570">read per root</text>
+          <text class="t-small" x="388" y="588">no central DB</text>
+          <rect class="box" x="554" y="500" width="164" height="96" rx="6"/>
+          <text class="t-small mono" x="566" y="524" style="fill:#e6edf3">&lt;hub&gt;/.dtech-aidlc/</text>
+          <text class="t-small mono" x="566" y="546">agents|templates/</text>
+          <text class="t-small" x="566" y="570">+ repo layer @ base</text>
+          <rect class="box" x="732" y="500" width="164" height="96" rx="6"/>
+          <text class="t-small mono" x="744" y="524" style="fill:#e6edf3">&lt;hub&gt;/.dtech-aidlc/</text>
+          <text class="t-small mono" x="744" y="546">intents/&lt;id&gt;/</text>
+          <text class="t-small" x="744" y="570">gate state + audit</text>
+          <rect class="box-accent" x="910" y="500" width="164" height="180" rx="6"/>
+          <text class="t-label" x="922" y="520">MACHINE</text>
+          <text class="t-small mono" x="922" y="538" style="fill:#e6edf3">~/.dtech-aidlc/</text>
+          <text class="t-small mono" x="922" y="556">token (0600)</text>
+          <text class="t-small mono" x="922" y="574">app.json · port</text>
+          <text class="t-label" x="922" y="598">HUB</text>
+          <text class="t-small mono" x="922" y="616" style="fill:#e6edf3">&lt;hub&gt;/.dtech-aidlc/</text>
+          <text class="t-small mono" x="922" y="634">config.json</text>
+          <text class="t-small mono" x="922" y="652">repos.json</text>
+          <text class="t-small mono" x="922" y="670">settings-audit.jsonl</text>
         </svg>
         </div>
-        <figcaption>Figure 2 — Every screen sits behind the same nav and token. Telemetry is read straight from each root's <code>telemetry.db</code>; hub state comes from the hub folder.</figcaption>
+        <figcaption>Figure 2 — Every screen sits behind the same nav and token. Telemetry is read straight from each root's <code>telemetry.db</code>; hub state comes from the hub folder. <code>config.json</code> holds name, gates, max_parallel, stage_timeout and agents.</figcaption>
       </figure>
       <div class="notes">
         <div class="note"><h3>1 · Monitor → intent</h3><p>Clicking a row in the Monitor's Intents table opens <code>/board/intent/&lt;id&gt;</code> (Mode 2).</p></div>
@@ -355,6 +379,8 @@ svg .zone-agent{fill:#1a1820;stroke:none}
             <tr><td class="mono">/board/extensions</td><td>read-only</td><td>read + edit hub layer</td></tr>
             <tr><td class="mono">/api/events, /api/usage</td><td>yes</td><td>yes</td></tr>
             <tr><td class="mono">/api/tasks, gate, extensions writes</td><td>no</td><td>yes</td></tr>
+            <tr><td class="mono">/settings</td><td>token, port, registry</td><td>all sections</td></tr>
+            <tr><td class="mono">/api/settings/*</td><td>token, port, registry</td><td>yes</td></tr>
           </tbody>
         </table>
       </div>
@@ -464,7 +490,7 @@ svg .zone-agent{fill:#1a1820;stroke:none}
       <p>A hub folder owns user-created <strong>tasks</strong>. A task fans out into intents, and each intent targets one repo. The hub’s runner spawns <code>claude -p</code> inside a git worktree for every stage. The board is served by <code>app serve</code>.</p>
       <figure>
         <div class="svg-wrap">
-        <svg viewBox="0 0 1100 580" role="img" aria-labelledby="d3t d3d">
+        <svg viewBox="0 0 1100 790" role="img" aria-labelledby="d3t d3d">
           <title id="d3t">Mode 2: hub at the centre with tentacles to target repos</title>
           <desc id="d3d">The hub holds tasks, intents, repos.json and config.json. A task has many intents. Intents target repos either via a git worktree in a local clone (path) or via a clone made by the hub (url). The runner spawns claude -p in the worktree per stage.</desc>
 
@@ -506,33 +532,56 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <text class="t-body" x="416" y="374">spawns <tspan class="mono">claude -p</tspan> per stage</text>
           <rect class="box" x="400" y="408" width="300" height="72" rx="6"/>
           <text class="t-title mono" x="416" y="434">repos.json entry</text>
-          <text class="t-body" x="416" y="458">path → worktree · else url → clone</text>
+          <text class="t-body" x="416" y="458">owner/repo · path → worktree, else clone</text>
 
           <!-- targets -->
+          <text class="t-label" x="810" y="24">TARGET REPOS · ALL ON GITHUB</text>
           <g>
             <rect class="box" x="810" y="36" width="260" height="140" rx="6"/>
-            <text class="t-title mono" x="826" y="62">api-gateway</text>
-            <text class="t-small mono" x="826" y="84">repos.json: path</text>
-            <text class="t-body mono" x="826" y="106">~/src/api-gateway</text>
-            <text class="t-body" x="826" y="128">git worktree in local clone</text>
+            <text class="t-label" x="826" y="58">GITHUB REPO</text>
+            <text class="t-title mono" x="826" y="80">acme/payments-api</text>
+            <text class="t-small mono" x="826" y="104">local: ~/src/payments-api</text>
+            <text class="t-small mono" x="826" y="124">branch aidlc/&lt;intent-id&gt;</text>
             <text class="t-small mono t-accent" x="826" y="156">▸ claude -p  (Deploy)</text>
           </g>
           <g>
             <rect class="box" x="810" y="220" width="260" height="140" rx="6"/>
-            <text class="t-title mono" x="826" y="246">web-console</text>
-            <text class="t-small mono" x="826" y="268">repos.json: path</text>
-            <text class="t-body mono" x="826" y="290">~/src/web-console</text>
-            <text class="t-body" x="826" y="312">git worktree in local clone</text>
+            <text class="t-label" x="826" y="242">GITHUB REPO</text>
+            <text class="t-title mono" x="826" y="264">acme/web-portal</text>
+            <text class="t-small mono" x="826" y="288">local: ~/src/web-portal</text>
+            <text class="t-small mono" x="826" y="308">branch aidlc/&lt;intent-id&gt;</text>
             <text class="t-small mono t-accent" x="826" y="340">▸ claude -p  (Build)</text>
           </g>
           <g>
             <rect class="box" x="810" y="404" width="260" height="140" rx="6"/>
-            <text class="t-title mono" x="826" y="430">billing-svc</text>
-            <text class="t-small mono" x="826" y="452">repos.json: url only</text>
-            <text class="t-body mono" x="826" y="474">.dtech-aidlc/repos/billing-svc/</text>
-            <text class="t-body" x="826" y="496">cloned by hub, then worktree</text>
+            <text class="t-label" x="826" y="426">GITHUB REPO</text>
+            <text class="t-title mono" x="826" y="448">acme/infra-tools</text>
+            <text class="t-small mono" x="826" y="472">no path · cloned into hub</text>
+            <text class="t-small mono" x="826" y="492">branch aidlc/&lt;intent-id&gt;</text>
             <text class="t-small mono t-accent" x="826" y="524">▸ claude -p  (Test)</text>
           </g>
+
+          <!-- github cloud -->
+          <rect class="box-plain" x="380" y="610" width="690" height="160" rx="28"/>
+          <text class="t-label" x="408" y="640">GITHUB.COM</text>
+          <rect class="chip" x="408" y="654" width="196" height="30" rx="4"/><text class="t-small mono" x="420" y="674">acme/payments-api</text>
+          <rect class="chip" x="618" y="654" width="196" height="30" rx="4"/><text class="t-small mono" x="630" y="674">acme/web-portal</text>
+          <rect class="chip" x="828" y="654" width="196" height="30" rx="4"/><text class="t-small mono" x="840" y="674">acme/infra-tools</text>
+          <text class="t-body mono" x="408" y="712">PR #481  aidlc/INT-0142 → main (default_branch)</text>
+          <text class="t-small" x="408" y="736">CI checks are read back to the board</text>
+          <text class="t-small t-warn" x="408" y="756">humans merge on GitHub · the hub never merges</text>
+          <path class="arr" d="M940 544 V606" marker-end="url(#ah)"/>
+          <text class="t-small mono" x="930" y="572" text-anchor="end">Deploy: git push · gh pr create/edit</text>
+          <path class="arr-dash" d="M1040 606 V548" marker-end="url(#ahm)"/>
+          <text class="t-small mono" x="1046" y="584">fetch</text>
+
+          <!-- human merges -->
+          <rect class="box-warn" x="30" y="640" width="280" height="96" rx="6"/>
+          <text class="t-title" x="48" y="668">Human reviewer</text>
+          <text class="t-body" x="48" y="692">reviews the PR and merges</text>
+          <text class="t-body" x="48" y="714">it on GitHub</text>
+          <path class="arr-muted" d="M310 688 H376" marker-end="url(#ahm)"/>
+          <text class="t-small" x="318" y="678">merge</text>
 
           <!-- tentacles -->
           <path class="arr" d="M720 220 C770 220 760 106 806 106" marker-end="url(#ah)"/>
@@ -543,7 +592,7 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <text class="t-small" x="738" y="452">clone</text>
         </svg>
         </div>
-        <figcaption>Figure 4 — The hub is the only place that knows about tasks. Target repos only ever see a worktree and a <code>claude -p</code> process.</figcaption>
+        <figcaption>Figure 4 — The hub is the only place that knows about tasks. Target repos are GitHub repos; locally they only ever see a worktree on branch <code>aidlc/&lt;intent-id&gt;</code> and a <code>claude -p</code> process. Deploy pushes that branch and opens a PR into <code>default_branch</code>; humans merge on GitHub.</figcaption>
       </figure>
     </section>
 
@@ -608,14 +657,14 @@ svg .zone-agent{fill:#1a1820;stroke:none}
 <path class="arr" d="M630 464 H806" marker-end="url(#ah)"/>
 <text class="t-body" x="644" y="456">prepare worktree</text>
 <rect x="600" y="480" width="476" height="124" rx="4" fill="none" stroke="#3a4757"/><rect x="600" y="480" width="40" height="20" fill="#3a4757"/><text class="t-small mono" x="608" y="494">alt</text>
-<text class="t-small mono t-warn" x="650" y="496">[repos.json entry has path]</text>
-<text class="t-small mono" x="650" y="516">git worktree add   (in the local clone)</text>
+<text class="t-small mono t-warn" x="650" y="496">[repos.json entry has a local path]</text>
+<text class="t-small mono" x="650" y="516">git fetch origin   (in the local clone)</text>
 <line x1="600" y1="530" x2="1076" y2="530" stroke="#3a4757" stroke-dasharray="6 6"/>
-<text class="t-small mono t-warn" x="650" y="550">[url only]</text>
-<text class="t-small mono" x="650" y="570">git clone &lt;url&gt; → &lt;hub&gt;/.dtech-aidlc/repos/&lt;name&gt;/</text><text class="t-small mono" x="650" y="590">then git worktree add</text>
+<text class="t-small mono t-warn" x="650" y="550">[no path · first use only]</text>
+<text class="t-small mono" x="650" y="570">git clone github.com/&lt;owner&gt;/&lt;repo&gt;</text><text class="t-small mono" x="650" y="590">  → &lt;hub&gt;/.dtech-aidlc/repos/&lt;name&gt;/</text>
 <rect class="box-plain" x="600" y="616" width="476" height="50" rx="4"/>
-<text class="t-small mono" x="610" y="638">git auth from the machine (ssh agent / credential helper)</text>
-<text class="t-small mono" x="610" y="656">hub stores no credentials</text>
+<text class="t-small mono" x="610" y="638">git worktree add -b aidlc/&lt;id&gt; &lt;wt&gt; origin/&lt;default_branch&gt;</text>
+<text class="t-small mono" x="610" y="656">GitHub auth: in-process helper, never in .git/config</text>
 <circle cx="24" cy="700" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="704" text-anchor="middle" font-weight="600">5</text>
 <path class="arr" d="M630 700 H986" marker-end="url(#ah)"/>
 <text class="t-body" x="644" y="692">spawn claude -p  (current stage)</text>
@@ -624,7 +673,7 @@ svg .zone-agent{fill:#1a1820;stroke:none}
 <text class="t-small mono" x="530" y="756">timer: stage_timeout 30m</text>
 <rect class="box-warn" x="830" y="716" width="246" height="68" rx="4"/>
 <text class="t-small mono" x="840" y="738">cwd: worktree</text>
-<text class="t-small mono" x="840" y="756">env: NO board token</text>
+<text class="t-small mono" x="840" y="756">env: GH_TOKEN · NO board token</text>
 <text class="t-small mono" x="840" y="774">deny: dtech-aidlc approve/reject</text>
 <rect class="box-accent" x="60" y="716" width="440" height="32" rx="4"/><text class="t-small mono" x="70" y="737">brief = standard + hub ext + repo ext (from base commit)</text>
 <circle cx="24" cy="820" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="824" text-anchor="middle" font-weight="600">6</text>
@@ -636,6 +685,11 @@ svg .zone-agent{fill:#1a1820;stroke:none}
 <text class="t-small mono" x="300" y="894">→ hub intent folder</text>
 <text class="t-small mono" x="300" y="912">intent.md · spec.md · plan.md + commits</text>
 <text class="t-small mono" x="300" y="930">test-report.md · review.md + PR · maintain.md</text>
+<rect class="box-plain" x="646" y="868" width="430" height="74" rx="4"/>
+<text class="t-label" x="658" y="884">DEPLOY STAGE · GITHUB</text>
+<text class="t-small mono" x="658" y="902">git push origin aidlc/&lt;id&gt;</text>
+<text class="t-small mono" x="658" y="919">gh pr create | edit → PR into default_branch</text>
+<text class="t-small mono t-accent" x="658" y="936">CI status read back to the board</text>
 <circle cx="24" cy="962" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="966" text-anchor="middle" font-weight="600">7</text>
 <rect x="44" y="948" width="1032" height="446" rx="4" fill="none" stroke="#9aa7b4"/><rect x="44" y="948" width="84" height="22" fill="#9aa7b4"/><text class="t-small mono" x="52" y="963" style="fill:#0f1419">alt · gate</text>
 <text class="t-small mono t-warn" x="140" y="964">[gate = delegated]</text>
@@ -1016,19 +1070,50 @@ svg .zone-agent{fill:#1a1820;stroke:none}
       <p>An agent must never be able to approve its own work. The board token is the only credential that can pass a human gate, and it never enters the agent sandbox.</p>
       <figure>
         <div class="svg-wrap">
-        <svg viewBox="0 0 1100 520" role="img" aria-labelledby="d5t d5d">
+        <svg viewBox="0 0 1100 770" role="img" aria-labelledby="d5t d5d">
           <title id="d5t">Trust boundary between human and agent sandbox</title>
           <desc id="d5d">Left: human side with board token, board and CLI, both calling the same core gate function. Right: agent sandbox with claude -p in a worktree, no token, approve and reject denied. A dashed boundary separates them.</desc>
-          <rect class="zone-human" x="10" y="10" width="560" height="500" rx="8"/>
-          <rect class="zone-agent" x="590" y="10" width="500" height="500" rx="8"/>
-          <line class="boundary" x1="580" y1="14" x2="580" y2="506"/>
-          <text class="t-label" x="30" y="36">HUMAN (BOARD/CLI, HAS TOKEN)</text>
-          <text class="t-label" x="610" y="36">AGENT SANDBOX (CLAUDE -P IN WORKTREE, NO TOKEN)</text>
+          <rect class="zone-human" x="10" y="10" width="560" height="750" rx="8"/>
+          <rect class="zone-agent" x="590" y="10" width="500" height="750" rx="8"/>
+          <line class="boundary" x1="580" y1="14" x2="580" y2="756"/>
+          <text class="t-label" x="30" y="36">HUMAN (BOARD/CLI, HAS BOARD TOKEN)</text>
+          <text class="t-label" x="610" y="36">AGENT SANDBOX (CLAUDE -P IN WORKTREE, NO BOARD TOKEN)</text>
           <text class="t-small t-warn" x="586" y="500">trust boundary</text>
+
+          <!-- github credential path -->
+          <line x1="30" y1="522" x2="1070" y2="522" stroke="#3a4757" stroke-dasharray="4 6"/>
+          <text class="t-label" x="30" y="546">GITHUB CREDENTIAL PATH · SEPARATE FROM THE BOARD TOKEN</text>
+          <rect class="box-ok" x="30" y="560" width="250" height="96" rx="6"/>
+          <text class="t-title" x="46" y="586">GitHub credential</text>
+          <text class="t-small mono" x="46" y="610">A · gh keychain (gh login)</text>
+          <text class="t-small mono" x="46" y="630">B · OS keychain (hub PAT)</text>
+          <path class="arr" d="M280 608 H306" marker-end="url(#ah)"/>
+          <rect class="box" x="310" y="560" width="240" height="96" rx="6"/>
+          <text class="t-title" x="326" y="586">runner</text>
+          <text class="t-small" x="326" y="610">reads it at spawn time</text>
+          <text class="t-small" x="326" y="630">in-process credential helper</text>
+          <path class="arr" d="M550 608 H616" marker-end="url(#ah)"/>
+          <circle cx="580" cy="608" r="13" fill="#17301c" stroke="#6cc07a"/>
+          <text class="t-title" x="580" y="613" text-anchor="middle" fill="#6cc07a">✓</text>
+          <rect class="box-ok" x="620" y="560" width="440" height="96" rx="6"/>
+          <text class="t-title mono" x="638" y="586">claude -p env: GH_TOKEN</text>
+          <text class="t-small mono" x="638" y="610">can: git push aidlc/&lt;id&gt; · gh pr create | edit</text>
+          <text class="t-small" x="638" y="630">never written to the worktree or .git/config</text>
+          <text class="t-small t-danger" x="638" y="648">cannot approve gates · cannot merge</text>
+          <rect class="box-plain" x="380" y="684" width="400" height="60" rx="20"/>
+          <text class="t-title" x="400" y="708">GitHub · PR into default_branch</text>
+          <text class="t-small" x="400" y="730">agents open/update PRs · humans merge</text>
+          <path class="arr" d="M840 656 V714 H784" marker-end="url(#ah)"/>
+          <text class="t-small" x="850" y="690">push + PR</text>
+          <rect class="box-warn" x="30" y="684" width="250" height="60" rx="6"/>
+          <text class="t-title" x="46" y="708">Human reviewer</text>
+          <text class="t-small" x="46" y="730">merges on GitHub</text>
+          <path class="arr-muted" d="M280 714 H376" marker-end="url(#ahm)"/>
+          <text class="t-small" x="296" y="706">merge</text>
 
           <!-- token -->
           <rect class="box-warn" x="30" y="56" width="300" height="70" rx="6"/>
-          <text class="t-title mono" x="46" y="82">~/.dtech-aidlc/board token</text>
+          <text class="t-title mono" x="46" y="82">~/.dtech-aidlc/token (0600)</text>
           <text class="t-small" x="46" y="106">outside every worktree</text>
 
           <!-- board & cli -->
@@ -1063,9 +1148,11 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <text class="t-title mono" x="638" y="82">worktree · claude -p</text>
           <text class="t-body" x="638" y="110">env: no board token</text>
           <text class="t-body" x="638" y="134">writes stage artifacts (e.g. review.md)</text>
-          <rect class="box-danger" x="638" y="156" width="404" height="80" rx="6"/>
-          <text class="t-title mono t-danger" x="654" y="184">✕ dtech-aidlc approve / reject</text>
-          <text class="t-small" x="654" y="208">denied inside the spawned session</text>
+          <rect class="box-danger" x="638" y="144" width="404" height="104" rx="6"/>
+          <text class="t-small" x="654" y="164">denied by the spawned session's settings:</text>
+          <text class="t-small mono t-danger" x="654" y="184">✕ Bash(dtech-aidlc approve | reject)</text>
+          <text class="t-small mono t-danger" x="654" y="204">✕ Read(~/.dtech-aidlc/token)</text>
+          <text class="t-small mono t-danger" x="654" y="224">✕ Bash(dtech-aidlc-app token:*)</text>
 
           <!-- token not passed -->
           <path class="arr-danger" d="M330 92 H616" marker-end="url(#ahd)"/>
@@ -1083,7 +1170,7 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <path class="arr-muted" d="M840 256 V296" marker-end="url(#ahm)"/>
         </svg>
         </div>
-        <figcaption>Figure 10 — Board and CLI are two front doors to the same core function. The sandbox can produce artifacts but can never decide on them.</figcaption>
+        <figcaption>Figure 10 — Board and CLI are two front doors to the same core function. The sandbox can produce artifacts but can never decide on them. The GitHub credential takes a separate path into the sandbox; the board token never crosses. Agents can push and open PRs; they can never approve gates or merge.</figcaption>
       </figure>
       <div class="notes">
         <div class="note" style="grid-column:1/-1">
@@ -1091,7 +1178,7 @@ svg .zone-agent{fill:#1a1820;stroke:none}
 <pre class="code"><span class="c">// one entry per gate decision</span>
 { <span class="k">"stage"</span>: "deploy", <span class="k">"decision"</span>: "approved", <span class="k">"actor"</span>: "local",
   <span class="k">"via"</span>: "cli" | "board" | "delegated", <span class="k">"revision"</span>: "a1b2c3d",
-  <span class="k">"reason"</span>: "PR #418 reviewed, rollout plan ok", <span class="k">"at"</span>: "2026-12-16T09:42:11Z" }</pre>
+  <span class="k">"reason"</span>: "PR #481 reviewed, rollout plan ok", <span class="k">"at"</span>: "2026-12-16T09:42:11Z" }</pre>
         </div>
         <div class="note"><h3>Bound to a revision</h3><p>A decision applies to exactly one artifact revision. If the artifact changes, the decision is invalidated and the gate returns to pending.</p></div>
         <div class="note"><h3>Origin check</h3><p>The gate endpoint rejects requests without the bearer token or from any Origin other than the board.</p></div>

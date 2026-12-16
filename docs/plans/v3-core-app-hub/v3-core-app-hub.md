@@ -5,7 +5,7 @@ Trạng thái: **ready**. Đã chốt toàn bộ quyết định, sẵn sàng l�
 ## Thiết kế
 
 - [architecture.html](architecture.html): 5 sơ đồ gồm crate layout, Mode 1, Mode 2 (hub), runner + gate flow và ranh giới bảo mật khi approve.
-- [mockup.html](mockup.html): mockup bấm được của board với các màn hình `/board`, `/board/task/<id>`, `/board/intent/<id>`, `/board/extensions` và `/monitor`.
+- [mockup.html](mockup.html): mockup bấm được của board với các màn hình `/board`, `/board/task/<id>`, `/board/intent/<id>`, `/board/extensions`, `/monitor` và `/settings`.
 
 Cả hai được tạo bằng OpenDesign, là file tĩnh tự chứa và mở trực tiếp bằng trình duyệt.
 
@@ -38,7 +38,7 @@ status: New | Active | Done                   board riêng, status = stage hiệ
   - `New`: vừa tạo, chưa có intent nào.
   - `Active`: đã có ít nhất một intent đang chạy.
   - `Done`: đã xong.
-- **Một task tương ứng một hoặc nhiều intent.** Mỗi intent gắn với một repo đích (khai báo trong `repos.json` của hub).
+- **Một task tương ứng một hoặc nhiều intent.** Mỗi intent gắn với một repo GitHub đích (khai báo trong `repos.json` của hub).
 - Từ một task, hub tạo intent và chạy luồng AIDLC **từ đầu tới cuối** (Plan → Maintain) cho intent đó.
 - **Mỗi intent có board riêng**: kanban 6 cột theo stage, hiển thị stage hiện tại, trạng thái gate (chờ duyệt / đã duyệt / bị từ chối) và artifact của từng stage.
 - **Board của hub**: kanban 3 cột theo status task. Mở một task sẽ thấy danh sách intent của nó, mở một intent sẽ thấy board 6 stage.
@@ -88,15 +88,16 @@ tests/              ← giữ nguyên, trỏ sang crate mới
 - **Không gom về một DB chung**, nên không cần migrate dữ liệu. Root đã bị xoá thì hiển thị là "missing", không báo lỗi.
 - Giữ nguyên bảo mật của monitor: bearer token, chỉ bind 127.0.0.1, kiểm tra Host/Origin.
 - Chuyển UI monitor hiện tại thành màn `/monitor` của app, thêm bộ lọc Repo (xem "Monitor trong app").
+- Token cố định ở `~/.dtech-aidlc/token` và màn `/settings` (token, port, registry); xem "Settings".
 
 ### P2: Mode 2, hub độc lập
 
-- `dtech-aidlc init --hub <dir>`: hub là một root bình thường và tự đăng ký vào registry.
+- `dtech-aidlc init --hub <dir> [--name <hub name>]`: hub là một root bình thường và tự đăng ký vào registry. Hub name sửa lại được trên `/settings`.
 - **Task**: `.dtech-aidlc/tasks/<task-id>/task.json` → `{"id", "title", "description", "status", "intents": [...]}`. Lưu mỗi task một folder, giống cách lưu intent.
   - CLI: `dtech-aidlc task new|list|show|done`.
   - Chuyển status: tạo task → `New`; intent đầu tiên được start → tự sang `Active`; mọi intent qua Maintain → board gợi ý `Done`, user xác nhận.
 - **Intent**: thêm hai trường `task` (task cha) và `repo` (entry trong `repos.json` của hub).
-- Artifact và state nằm ở hub. Code chạy trong worktree: dùng `path` local nếu có, không thì hub clone từ `url` (quyết định 4).
+- Artifact và state nằm ở hub. Code chạy trong worktree của repo GitHub: dùng `path` local nếu có, không thì hub clone từ GitHub; mỗi intent một nhánh `aidlc/<intent-id>`, Deploy mở PR (quyết định 4, mục "Repo GitHub").
 - **Chạy end-to-end**: từ task, hub start intent rồi spawn `claude -p` trong worktree để chạy lần lượt 6 stage (Plan → Maintain). Gate `human` dừng chờ approve, gate `delegated` để loop quyết định (xem "Approve trên hub").
 - **Approve trên board**: endpoint POST approve/reject, quyết định gắn với revision của artifact.
 - **Board** (trong `app serve`):
@@ -111,7 +112,7 @@ tests/              ← giữ nguyên, trỏ sang crate mới
 1. **Đặt tên**: đổi `core/` markdown thành `assets/`. Crate Rust đặt ở `crates/core`.
 2. **Task**: là thực thể riêng do user tạo, có 3 status New / Active / Done, quan hệ 1:n với intent. Khi mọi intent của task đã qua Maintain, board **gợi ý** "Đánh dấu Done?" và user bấm xác nhận. Task không tự sang Done.
 3. **Board có thao tác**: tạo/sửa task, và **approve/reject gate ngay trên board** (v3 bỏ yêu cầu bắt buộc approve qua CLI). Chi tiết ở mục "Approve trên hub".
-4. **Repo đích dùng cả hai cách**: entry trong `repos.json` có `path` thì tạo git worktree trong clone local đó; không có `path` thì hub tự clone từ `url` vào `<hub>/.dtech-aidlc/repos/<name>/`. Auth của git do môi trường git có sẵn trên máy xử lý (ssh agent, credential helper); hub không lưu credential.
+4. **Repo đích là repo GitHub, lấy code theo một trong hai cách**: entry trong `repos.json` có `path` thì tạo git worktree trong clone local đó; không có `path` thì hub tự clone từ GitHub vào `<hub>/.dtech-aidlc/repos/<name>/`. GitHub auth quản lý trên Settings → GitHub: dùng `gh` login của máy, hoặc fine-grained token lưu trong keychain của OS. Chi tiết ở mục "Repo GitHub".
 5. **End-to-end tới Maintain**: hub chạy đủ 6 stage. Gate ở từng stage được approve trên board.
 6. **Runner**: hub tự spawn `claude -p` trong worktree của repo đích cho từng stage, đồng thời theo dõi process, log và timeout.
 
@@ -155,10 +156,12 @@ Monitor hiện tại (`rust-cli/monitor/assets/`) được chuyển nguyên vào
 | `/monitor` | có (màn mặc định) | có |
 | `/board`, `/board/task/<id>`, `/board/intent/<id>` | không | có (màn mặc định) |
 | `/board/extensions` | chỉ đọc | đọc + sửa tầng hub |
+| `/settings` | token, port, registry | đầy đủ |
 | `/api/events`, `/api/usage` | có | có |
 | `/api/tasks`, `/api/intents/<id>/gate`, `/api/extensions/*` | không | có |
+| `/api/settings/*` | token, port, registry | có |
 
-- Nav chung: **Board · Monitor · Extensions**. Mode 1 ẩn Board.
+- Menu ngang chung: **Board · Monitor · Extensions · Settings**. Mode 1 ẩn Board (xem "Settings").
 - Mọi route dùng chung bảo mật hiện có: chỉ bind 127.0.0.1, bearer token, kiểm tra Host/Origin.
 
 ### `/monitor`
@@ -183,6 +186,103 @@ Monitor hiện tại (`rust-cli/monitor/assets/`) được chuyển nguyên vào
 
 - Các hàm `telemetry::query` / `telemetry::usage` nhận danh sách root thay vì một root. Mode 1 truyền một root, hub truyền các root trong registry.
 - Usage theo task gộp từ usage của các intent; không lưu thêm dữ liệu mới.
+
+## Repo GitHub
+
+Mọi repo đích của hub là **repo trên GitHub**. Deploy đã mở PR qua GitHub, nên hub đi theo cùng hướng đó.
+
+### `repos.json` của hub
+
+```json
+{"repos": [
+  {"name": "payments-api", "github": "acme/payments-api",
+   "path": "~/code/payments-api", "default_branch": "main"}
+]}
+```
+
+- `github`: `owner/repo`, bắt buộc, duy nhất trong hub. URL clone suy ra từ đây (`https://github.com/<owner>/<repo>.git`, hoặc ssh nếu máy cấu hình ssh).
+- `path`: tuỳ chọn, là clone local có sẵn. Khi lưu, hub kiểm tra remote `origin` của clone đó trỏ đúng `owner/repo`.
+- `default_branch`: base để tạo worktree và nhánh đích của PR. Bỏ trống thì lấy từ GitHub lúc Check access.
+- Tương thích ngược: `repos.json` của Mode 1 (`{"name", "url"}`) vẫn đọc được. `url` là URL GitHub thì tách ra thành `github`, không phải GitHub thì báo lỗi rõ ràng trong hub.
+
+### Luồng theo GitHub
+
+1. **Thêm repo** (Settings → Repos): nhập `owner/repo` hoặc dán URL GitHub. Bấm **Check access** thì gọi `gh repo view owner/repo --json name,defaultBranchRef,viewerPermission` bằng credential hub đang dùng, để xác nhận repo tồn tại, có quyền push và lấy default branch. Chỉ nút này mới gọi mạng, lưu thì không.
+2. **Chuẩn bị worktree** (runner, bước 4): có `path` thì `git fetch origin` rồi `git worktree add -b aidlc/<intent-id> <wt> origin/<default_branch>`; không có `path` thì `git clone` một lần vào `<hub>/.dtech-aidlc/repos/<name>/`, các lần sau chỉ fetch.
+3. **Nhánh làm việc**: mỗi intent một nhánh `aidlc/<intent-id>`. Build commit lên nhánh này.
+4. **Deploy**: releaser push nhánh và mở hoặc cập nhật PR vào `default_branch` bằng `gh pr create` / `gh pr edit` (như Deploy hiện tại). Link PR và trạng thái CI hiện trên board intent.
+5. **Maintain**: đọc trạng thái PR, CI và merge từ GitHub để kiểm tra success signal.
+
+### GitHub auth quản lý trên hub
+
+Settings có tab **GitHub** để đăng nhập, xem trạng thái, đổi account và gỡ credential ngay trên UI. Hub hỗ trợ hai cách, chọn một cho mỗi hub:
+
+| | **A. Dùng `gh` login của máy** (mặc định) | **B. Hub token** (fine-grained PAT) |
+|---|---|---|
+| Đăng nhập | Nút **Sign in with GitHub** chạy `gh auth login --web`; UI hiện device code + link `github.com/login/device`, rồi tự cập nhật khi xong | Dán token, bấm **Test** rồi **Save** |
+| Credential lưu ở | Keychain của `gh` (hub không giữ gì) | **Keychain của OS** (macOS: `security`, Linux: secret-service), service `dtech-aidlc-hub/<hub-id>`. Không bao giờ nằm trong file, config, log hay audit |
+| Quyền | Toàn bộ quyền của account đang đăng nhập | Chỉ các repo của hub, quyền tối thiểu: Contents RW, Pull requests RW, Metadata R, Checks R, Actions R |
+| Thao tác | Switch account, Sign out (`gh auth logout`) | Replace, Remove, hiện ngày hết hạn và cảnh báo trước 7 ngày |
+| Phù hợp | Một người, nhanh | Khuyến nghị khi agent chạy tự động: giới hạn agent đúng các repo của hub |
+
+- **Trạng thái** luôn hiện trên tab GitHub và ở menu: account, cách đang dùng, quyền, ngày hết hạn (với B), kết quả Check access của từng repo.
+- **Check access** của từng repo dùng đúng credential mà hub đang dùng. Token thiếu quyền trên repo nào thì repo đó hiện cảnh báo, intent trên repo đó không được start.
+- **Agent dùng credential nào**: A thì `claude -p` dùng `gh` config của máy; B thì runner đọc token từ keychain và truyền vào env của process spawn dưới dạng `GH_TOKEN` (cho `gh`) và một credential helper chỉ sống trong process (cho `git push`). Token GitHub **không** được ghi vào worktree hay `.git/config`.
+- **Hai loại token khác nhau, ranh giới không đổi**: agent có GitHub credential để push và mở PR, nhưng **không bao giờ** có board token, nên không approve gate được. Merge PR vẫn là việc của người trên GitHub; hub không merge.
+- **Ghi**: `PUT /api/settings/github` (bearer + Origin như các setting khác). Token chỉ đi một chiều từ UI vào keychain. API không bao giờ trả token về, chỉ trả 4 ký tự cuối.
+- **Audit**: ghi `github auth: method A→B, account <login>, at` và "token replaced/removed". Không ghi giá trị token.
+- **CLI tương đương**: `dtech-aidlc-app github status|login|logout|set-token|remove-token`, dùng khi không mở được UI.
+- **Ngoài phạm vi v3**: GitHub App và GitHub Enterprise Server. Làm khi có nhu cầu nhiều người hoặc nhiều org.
+
+### Board
+
+- Board intent: link nhánh `aidlc/<intent-id>`, link PR và trạng thái CI.
+- Monitor và bộ chọn Repo hiện `owner/repo` cạnh tên repo.
+
+## Settings
+
+App có màn **`/settings`** để cấu hình hub ngay trên UI, không phải sửa file JSON bằng tay.
+
+### Menu ngang
+
+Menu của app là **một thanh ngang ở trên cùng**: tên hub ở bên trái, rồi các mục **Board · Monitor · Extensions · Settings**, bên phải là bộ chọn Repo và trạng thái kết nối. Không có sidebar. Mode 1 ẩn Board.
+
+### Các nhóm setting
+
+| Nhóm | Setting | Lưu ở | Mode 1 | Hub |
+|---|---|---|---|---|
+| General | **Hub name**, mô tả | `<hub>/.dtech-aidlc/config.json` → `name`, `description` | không | có |
+| Access | **Access token**: xem (che), copy, rotate | `~/.dtech-aidlc/token` (quyền `0600`) | có | có |
+| Access | Port của `app serve` (mặc định cố định, ví dụ `7420`) | `~/.dtech-aidlc/app.json` → `port` | có | có |
+| Repos | Thêm, sửa, xoá repo GitHub: `owner/repo`, `path` local (tuỳ chọn), default branch; nút Check access | `<hub>/.dtech-aidlc/repos.json` | không | có |
+| GitHub | Cách auth (`gh` login / hub token), sign in/out, switch account, token, trạng thái, hạn | `gh` keychain hoặc keychain của OS; `config.json` → `github.method` | không | có |
+| Registry | Danh sách root mà monitor đọc: xem, bỏ root "missing" | `~/.dtech-aidlc/registry.json` | có | có |
+| Workflow | Gate policy theo stage (`delegated` / `human`) | `config.json` → `gates` | không | có |
+| Workflow | `max_parallel`, `stage_timeout` | `config.json` | không | có |
+| Agents | Model cho từng agent (`opus`, `sonnet`, `haiku`, `fable`, `inherit`) | `config.json` → `agents` (đã có) | chỉ đọc | có |
+
+Hub name hiện trên menu, trong tiêu đề tab trình duyệt và trong bộ chọn Repo của monitor, để phân biệt khi máy có nhiều hub.
+
+### Access token
+
+- **Hiện tại**: `dtech-aidlc monitor` sinh token ngẫu nhiên mỗi lần chạy (16 byte từ `os_random`) và in ra URL `/#token=...` (`rust-cli/monitor/mod.rs:19-27`).
+- **v3**: token **cố định** nằm ở `~/.dtech-aidlc/token`, quyền `0600`, sinh lần đầu bằng chính `os_random`. Mở lại app không phải lấy token mới.
+- **Lần đầu vào app**: `dtech-aidlc-app serve` in URL kèm `#token=` như hiện tại. Browser giữ token trong `sessionStorage`. Token vẫn chỉ đi trong header `Authorization`, không bao giờ nằm trong link, title hay log (giữ test `token_stays_in_the_header`).
+- **Rotate trên Settings**: phải nhập lại token hiện tại để xác nhận. Token cũ hết hiệu lực ngay, mọi tab đang mở phải đăng nhập lại bằng token mới. Token mới **chỉ hiện một lần** kèm nút Copy.
+- **CLI tương đương**: `dtech-aidlc-app token show|rotate`, dành cho khi bị khoá khỏi UI.
+- **Ranh giới với agent không đổi**: file token nằm ngoài mọi worktree và không truyền vào env của `claude -p`. Thêm deny `Read(~/.dtech-aidlc/token)` và `Bash(dtech-aidlc-app token:*)` vào settings của phiên spawn.
+
+### Ghi setting
+
+- Mọi thay đổi đi qua `PUT /api/settings/<group>`: bearer token + Origin như gate. `core` validate giống CLI hiện có (ví dụ `config::ALIASES` cho model, `owner/repo` đúng định dạng và duy nhất, `path` phải tồn tại, là git repo và có remote trỏ đúng `owner/repo`; lưu không gọi mạng, chỉ nút Check access mới gọi GitHub).
+- Mỗi lần lưu ghi audit `{group, key, old, new, actor, at}` vào `<hub>/.dtech-aidlc/settings-audit.jsonl`. **Không ghi giá trị token** vào audit, chỉ ghi "token rotated".
+- Đổi gate policy chỉ áp dụng cho các stage **chưa bắt đầu**. Stage đang chạy hoặc đang chờ duyệt giữ policy lúc nó bắt đầu, để không thể hạ gate `human` xuống `delegated` cho một stage đang chờ duyệt.
+- Đổi port thì phải khởi động lại `app serve`. UI ghi rõ điều này, không tự khởi động lại.
+
+### Ngoài phạm vi
+
+- Bind ra ngoài localhost hoặc chia sẻ hub qua mạng: không có setting này, `app serve` luôn bind `127.0.0.1`.
+- Nhiều token hoặc nhiều user: v3 chỉ có một token cho người dùng trên máy.
 
 ## Expand (extension) trong hub
 
