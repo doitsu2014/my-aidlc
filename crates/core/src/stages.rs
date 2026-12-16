@@ -57,6 +57,9 @@ pub const STAGES: [Stage; 6] = [
     },
 ];
 
+/// The spec section hub task intents add at Design (`## Affected repos` table).
+pub const HUB_SPEC_SECTION: &str = include_str!("../../../assets/templates/spec-affected-repos.md");
+
 /// `(agent name, prompt file)`, installed as harness subagents.
 pub const AGENTS: [(&str, &str); 7] = [
     ("dtech-aidlc-planner", include_str!("../../../assets/agents/dtech-aidlc-planner.md")),

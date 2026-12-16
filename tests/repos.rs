@@ -121,5 +121,5 @@ fn repos_in_a_hub_lists_hub_shape() {
     let rows: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(rows[0]["github"], "acme/pay");
     assert_eq!(rows[1]["github"], "acme/old");
-    assert!(rows.as_array().unwrap().iter().all(|r| r["access"] == "not checked"));
+    assert!(rows.as_array().unwrap().iter().all(|r| r["access"] == "not-checked"));
 }

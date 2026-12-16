@@ -1462,7 +1462,26 @@ mod tests {
         }
         let rows = json(&get(&ctx, "/api/settings/repos", &token))["repos"].clone();
         assert_eq!(rows.as_array().unwrap().len(), 2);
-        assert!(rows.as_array().unwrap().iter().all(|r| r["access"] == "not checked"));
+        assert!(rows.as_array().unwrap().iter().all(|r| r["access"] == "not-checked"));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn repos_put_with_access_is_400() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let r = "/api/settings/repos";
+        let file = hub_path(&ctx).join(".dtech-aidlc/repos.json");
+        assert_eq!(put(&ctx, r, r#"{"add":{"name":"a","github":"acme/a","description":"d"}}"#, &token).status, 200);
+        let before = std::fs::read(&file).unwrap();
+        for body in [
+            r#"{"add":{"name":"b","github":"acme/b","description":"d","access":"push"}}"#,
+            r#"{"edit":{"name":"a","repo":{"name":"a","github":"acme/a","description":"d","access":"push"}}}"#,
+        ] {
+            let resp = put(&ctx, r, body, &token);
+            assert_eq!((resp.status, json(&resp)["error"].clone()), (400, serde_json::json!("bad_request")), "{body}");
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert_eq!(json(&get(&ctx, r, &token))["repos"][0]["access"], "not-checked");
         std::fs::remove_dir_all(parent).unwrap();
     }
 
