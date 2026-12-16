@@ -225,3 +225,185 @@ fn task_done_cli_and_suggest() {
     ok_json(&root, &["close", &c, "--reason", "dropped"]);
     assert_eq!(ok_json(&root, &["task", "show", "t-0002"])["suggest_done"], false);
 }
+
+/// Run the CLI in `dir` with the shared `home` and `DTECH_AIDLC_ACTOR=tester`.
+fn cli_as_tester(dir: &Path, home: &Path, args: &[&str]) -> (bool, String, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_dtech-aidlc"))
+        .args(args)
+        .current_dir(dir)
+        .env("DTECH_AIDLC_HOME", home)
+        .env("DTECH_AIDLC_ACTOR", "tester")
+        .output()
+        .unwrap();
+    (out.status.success(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+}
+
+/// A spawned `dtech-aidlc monitor --hub <name>`; killed on drop, so a failed assert leaves no process.
+struct Server {
+    child: std::process::Child,
+    port: u16,
+    lines: std::sync::mpsc::Receiver<String>,
+    startup: String,
+}
+
+impl Server {
+    fn start(home: &Path, hub_name: &str) -> Server {
+        use std::io::BufRead;
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_dtech-aidlc"))
+            .args(["monitor", "--port", &port.to_string(), "--hub", hub_name])
+            .current_dir(home)
+            .env("DTECH_AIDLC_HOME", home)
+            .env("DTECH_AIDLC_ACTOR", "tester")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let err = child.stderr.take().unwrap();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for l in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                let _ = tx.send(l);
+            }
+        });
+        let mut s = Server { child, port, lines, startup: String::new() };
+        s.startup = s.lines.recv_timeout(std::time::Duration::from_secs(10)).expect("no startup line in time");
+        s
+    }
+
+    /// One request; returns (status, body).
+    fn send(&self, token: &str, method: &str, path: &str, body: &str) -> (u16, String) {
+        use std::io::{Read, Write};
+        let p = self.port;
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", p)).unwrap();
+        write!(s, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nOrigin: http://127.0.0.1:{p}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        let status = out[9..12].parse().unwrap();
+        (status, out.split_once("\r\n\r\n").unwrap().1.to_owned())
+    }
+
+    /// Kills the server and returns every stderr line after the startup line.
+    fn stop(mut self) -> Vec<String> {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        // The reader thread ends at the killed child's EOF, which closes the channel.
+        std::mem::replace(&mut self.lines, std::sync::mpsc::channel().1).iter().collect()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    let _ = std::fs::remove_dir_all(to);
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            copy_dir(&p, &to.join(e.file_name()));
+        } else {
+            std::fs::copy(&p, to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+/// Two registered hubs `a` and `b` in one temp home.
+fn two_hubs() -> (PathBuf, PathBuf, PathBuf) {
+    let parent = tmp();
+    let home = parent.join("home");
+    let (a, b) = (parent.join("a"), parent.join("b"));
+    for h in [&a, &b] {
+        std::fs::create_dir_all(h).unwrap();
+        let (ok, _, err) = cli_as_tester(&parent, &home, &["init", "--hub", h.to_str().unwrap()]);
+        assert!(ok, "{err}");
+    }
+    (home, a, b)
+}
+
+/// AC15: the same decision through the CLI (hub a) and the board (hub b), on byte-identical
+/// intents, gives equal state except `at`, `via` and `origin`.
+#[test]
+fn cli_and_board_decisions_are_equivalent() {
+    let (home, a, b) = two_hubs();
+    let id = intent::start(&a, "cli", "Refund flow", None).unwrap()["id"].as_str().unwrap().to_owned();
+    for s in ["plan", "design", "build", "test"] {
+        pass_stage(&a, &id, s);
+    }
+    write_artifact(&a, &id, "deploy");
+    intent::report(&a, "cli", Some(&id), "deploy").unwrap();
+    assert_eq!(state(&a, &id)["stages"]["deploy"]["policy"], "human");
+    let template = a.parent().unwrap().join("template");
+    copy_dir(&intent::intent_dir(&a, &id), &template);
+    let server = Server::start(&home, "b");
+    let token = std::fs::read_to_string(home.join("token")).unwrap().trim().to_owned();
+    let strip = |mut st: serde_json::Value| {
+        let last = st["history"].as_array_mut().unwrap().last_mut().unwrap().as_object_mut().unwrap();
+        for k in ["at", "via", "origin"] {
+            last.remove(k);
+        }
+        let deploy = st["stages"]["deploy"].as_object_mut().unwrap();
+        for k in ["at", "via", "origin"] {
+            deploy.remove(k);
+        }
+        st
+    };
+    for (decision, reason) in [("approve", "ok"), ("reject", "redo")] {
+        for h in [&a, &b] {
+            copy_dir(&template, &intent::intent_dir(h, &id));
+        }
+        assert_eq!(state_bytes(&a, &id), state_bytes(&b, &id));
+        let rev = state(&a, &id)["stages"]["deploy"]["revision"].as_str().unwrap().to_owned();
+        let (ok, _, err) = cli_as_tester(&a, &home, &[decision, &id, "deploy", "--revision", &rev, "--note", reason]);
+        assert!(ok, "{decision}: {err}");
+        let body = json!({"stage": "deploy", "decision": decision, "revision": rev, "reason": reason}).to_string();
+        let (status, out) = server.send(&token, "POST", &format!("/api/intents/{id}/gate"), &body);
+        assert_eq!(status, 200, "{decision}: {out}");
+        let (sa, sb) = (state(&a, &id), state(&b, &id));
+        let (la, lb) = (sa["history"].as_array().unwrap().last().unwrap(), sb["history"].as_array().unwrap().last().unwrap());
+        assert_eq!((&la["by"], &lb["by"]), (&json!("tester"), &json!("tester")));
+        assert_eq!((&la["via"], &lb["via"], &lb["origin"]), (&json!("cli"), &json!("board"), &json!("app")));
+        assert!(matches!(la["origin"].as_str(), Some("terminal" | "claude-session")), "{la}");
+        assert_eq!((&la["decision"], &la["reason"]), (&json!(decision), &json!(reason)));
+        if decision == "approve" {
+            let (ea, eb) = (&sa["stages"]["deploy"], &sb["stages"]["deploy"]);
+            assert_eq!((&ea["by"], &eb["by"], &eb["origin"]), (&json!("tester"), &json!("tester"), &json!("app")));
+            assert!(matches!(ea["origin"].as_str(), Some("terminal" | "claude-session")), "{ea}");
+        }
+        assert_eq!(strip(sa), strip(sb), "{decision}");
+    }
+    let rest = server.stop();
+    assert!(rest.iter().all(|l| !l.contains(&token)), "{rest:?}");
+}
+
+/// AC11/R17: the token is only in the startup line; never in another stderr line or the audit file,
+/// also when an audit append fails and is reported on stderr.
+#[test]
+fn serve_stderr_and_audit_never_hold_token() {
+    let (home, _, b) = two_hubs();
+    let server = Server::start(&home, "b");
+    let old = std::fs::read_to_string(home.join("token")).unwrap().trim().to_owned();
+    assert_eq!(server.startup.matches(&old).count(), 1, "{}", server.startup);
+    let general = |t: &str, name: &str| server.send(t, "PUT", "/api/settings/general", &json!({"name": name, "description": ""}).to_string());
+    assert_eq!(general(&old, "Pay Hub").0, 200);
+    let (status, out) = server.send(&old, "PUT", "/api/settings/access", &json!({"rotate": true, "current": old}).to_string());
+    assert_eq!(status, 200, "{out}");
+    let new = serde_json::from_str::<serde_json::Value>(&out).unwrap()["token"].as_str().unwrap().to_owned();
+    let audit = b.join(".dtech-aidlc/settings-audit.jsonl");
+    let text = std::fs::read_to_string(&audit).unwrap();
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(!text.contains(&old) && !text.contains(&new), "{text}");
+    // A failing append is reported on stderr, without values.
+    std::fs::remove_file(&audit).unwrap();
+    std::fs::create_dir(&audit).unwrap();
+    assert_eq!(general(&new, "Pay Hub 2").0, 200);
+    let rest = server.stop();
+    assert!(rest.iter().any(|l| l.contains("settings audit append failed for general")), "{rest:?}");
+    for l in &rest {
+        assert!(!l.contains(&old) && !l.contains(&new) && !l.contains("Pay Hub"), "{l}");
+    }
+}
