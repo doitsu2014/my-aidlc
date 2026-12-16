@@ -66,3 +66,31 @@ fn install_without_home_fails_and_leaves_repo_untouched() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("DTECH_AIDLC_HOME"));
     assert!(!repo.join(".claude").exists());
 }
+
+#[test]
+fn monitor_is_alias_of_serve() {
+    use std::io::{BufRead, BufReader};
+    let home = tmp().join("home");
+    let p = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dtech-aidlc"))
+        .args(["monitor", "--port", &p.to_string()])
+        .current_dir(tmp())
+        .env("DTECH_AIDLC_HOME", &home)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let err = child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut l = String::new();
+        let _ = BufReader::new(err).read_line(&mut l);
+        let _ = tx.send(l);
+    });
+    let line = rx.recv_timeout(std::time::Duration::from_secs(10));
+    let _ = child.kill();
+    let _ = child.wait();
+    let line = line.expect("no startup line in time");
+    let stored = std::fs::read_to_string(home.join("token")).unwrap().trim().to_owned();
+    assert_eq!(line.trim_end(), format!("monitor: http://127.0.0.1:{p}/monitor#token={stored}  (Ctrl+C to stop)"));
+}
