@@ -296,6 +296,27 @@ ol.set-audit li{border-bottom:1px solid var(--border);padding-bottom:6px}
 .dev-code{font-family:var(--mono);font-size:32px;letter-spacing:.12em;font-weight:700;text-align:center;padding:var(--s4);border:1px dashed var(--accent);border-radius:var(--r);background:var(--bg);color:var(--text)}
 .dlg-body p{margin:0}
 .chips{display:inline-flex;flex-wrap:wrap;gap:4px}
+/* AI settings */
+.ai-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;font-size:14px;line-height:1.6}
+.ai-line .act{font-family:var(--mono);font-size:11px;color:var(--accent-ink);background:var(--accent);border-radius:4px;padding:1px 6px;font-weight:600}
+.ai-line .url{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
+.tag-act{font-family:var(--mono);font-size:10px;color:var(--accent);border:1px solid var(--accent);border-radius:4px;padding:0 5px;margin-left:6px}
+.chip-warn{display:inline-block;margin-top:4px;font-size:12px;color:var(--warn);border:1px solid var(--warn);background:var(--warn-dim);border-radius:4px;padding:1px 6px;white-space:normal}
+.ai-map{display:grid;grid-template-columns:72px minmax(0,320px) minmax(0,1fr);gap:var(--s2) var(--s4);align-items:center}
+.ai-map .env{font-family:var(--mono);font-size:12px;color:var(--faint);overflow-wrap:anywhere}
+.ai-map input{width:100%}
+.ai-map .hdr{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em}
+.env-box summary{cursor:pointer;font-weight:600;font-size:14px;padding:var(--s1) 0}
+.env-box summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.env-box pre{margin:var(--s3) 0 0;background:var(--bg);border:1px solid var(--border);border-radius:var(--r);padding:var(--s3);font:12px/1.7 var(--mono);color:var(--text);overflow-x:auto}
+.test-list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.test-list li{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;font-size:13px;border-bottom:1px solid var(--border);padding-bottom:6px}
+.test-list .mono{min-width:170px}
+#dlgAiProfile,#dlgAiTest{width:min(560px,calc(100vw - 32px))}
+.pf-seg{display:flex;flex-wrap:wrap}
+.pf-seg button{flex:1 1 auto}
+.row-confirm{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center;justify-content:flex-end;font-size:13px}
+@media (max-width:767px){ .ai-map{grid-template-columns:64px minmax(0,1fr)} .ai-map .env{grid-column:2} .ai-map .hdr.env{display:none} }
 .ms-field{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--bg);border:1px solid var(--border-strong);border-radius:var(--r);padding:4px 6px;cursor:text}
 .ms-field:focus-within{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 .ms-field input[type=text]{flex:1 1 160px;width:auto;min-width:160px;border:0;background:transparent;padding:4px;outline:none}
@@ -603,6 +624,18 @@ dialog.wide{width:min(760px,calc(100vw - 32px))}
   <div class="dlg-foot" id="devFoot"></div>
 </dialog>
 
+<dialog id="dlgAiProfile" aria-labelledby="dlgAiProfileTitle">
+  <div class="dlg-head" id="dlgAiProfileTitle">Add AI profile</div>
+  <div class="dlg-body" id="pfBody"></div>
+  <div class="dlg-foot"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="button" id="pfSave">Save profile</button></div>
+</dialog>
+
+<dialog id="dlgAiTest" aria-labelledby="dlgAiTestTitle">
+  <div class="dlg-head" id="dlgAiTestTitle">Test profile</div>
+  <div class="dlg-body" id="aiTestBody"></div>
+  <div class="dlg-foot"><button class="btn btn-primary" type="button" data-close>Close</button></div>
+</dialog>
+
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
 <script>
@@ -896,6 +929,7 @@ function renderIntent(){
           <div class="stats">
             <div class="od-stat" style="grid-column:1/-1"><span style="font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em">State</span><span>${pill(it.runner)}</span></div>
             <div class="od-stat"><span style="font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em">Process</span><span class="mono">${it.pid ? 'pid ' + it.pid : '—'}</span></div>
+            <div class="od-stat" style="grid-column:1/-1"><span style="font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em">AI</span><span class="mono" style="font-size:13px;white-space:normal">AI profile: ${esc(AI.active)} · model ${esc(resolveModel(SET.agents[(it.runner === 'done' ? STAGE_AGENT[5] : STAGE_AGENT[it.stage]).replace('dtech-aidlc-', '')] || 'inherit'))}</span></div>
             <div class="od-stat" style="grid-column:1/-1"><span style="font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em">Elapsed / stage_timeout</span><span class="mono od-nowrap">${it.elapsedMin}m 40s / 30m</span><div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="30" aria-valuenow="${it.elapsedMin}" aria-label="Elapsed of 30 minute timeout"><div style="width:${pct}%;${pct >= 100 ? 'background:var(--danger)' : ''}"></div></div></div>
             <div class="od-stat"><span style="font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em">Retries used</span><span class="mono">${it.retries}/2</span></div>
             <div class="od-stat"><span style="font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em">Stage</span><span>${it.runner === 'done' ? 'Maintain' : stageName}</span></div>
@@ -1207,7 +1241,7 @@ document.addEventListener('input', e => {
 
 /* ---------- Telemetry (sample data, deterministic per intent/stage) ---------- */
 const MISSING_ROOT = 'old-service';
-const MODELS = ['claude-opus-4-5','claude-sonnet-4-5','claude-haiku-4-5'];
+const MODELS = ['claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5'];   // as resolved through the active AI profile
 const STAGE_MODEL = [0, 0, 1, 1, 1, 2];
 const NOW = new Date(2026, 11, 16, 9, 30).getTime();
 const DAY = 864e5;
@@ -1496,6 +1530,10 @@ const SET = {
     { name:'search-api', gh:'acme/search-api', desc:'', path:'', branch:'' },
     { name:'mobile-app', gh:'acme/mobile-app', desc:'iOS and Android app (React Native)', path:'', branch:'' } ],
   github:{ method:'A' },
+  ai:{ default_model:'sonnet', models:{
+    machine:{ opus:'', sonnet:'', haiku:'', fable:'' },
+    'anthropic-console':{ opus:'claude-opus-5-5', sonnet:'claude-sonnet-5-5', haiku:'claude-haiku-5-5', fable:'' },
+    'corp-gateway':{ opus:'claude-opus-5-5', sonnet:'claude-sonnet-5-5', haiku:'claude-haiku-5-5', fable:'' } } },
   registry:[
     { name:'payments-hub', path:'~/hubs/payments', kind:'hub', status:'ok' },
     { name:'payments-api', path:'~/src/payments-api', kind:'repo', status:'ok' },
@@ -1511,10 +1549,13 @@ const SET_AUDIT = [
   { at:'2026-12-11 16:20', group:'github', key:'method', old:'B', nw:'A' },
   { at:'2026-12-12 10:04', group:'workflow', key:'stage_timeout', old:'15m', nw:'30m' },
   { at:'2026-12-14 09:12', group:'agents', key:'designer.model', old:'sonnet', nw:'opus' },
-  { at:'2026-12-15 18:30', group:'access', key:'token', rotated:true } ];
-const SET_TABS = [['general','General',true],['access','Access',false],['repos','Repos',true],['github','GitHub',true],['registry','Registry',false],['workflow','Workflow',true],['agents','Agents',false]]; // [id, label, hubOnly]
+  { at:'2026-12-15 18:30', group:'access', key:'token', rotated:true },
+  { at:'2026-12-09 11:02', group:'ai', key:'active', old:'machine', nw:'corp-gateway' },
+  { at:'2026-12-10 14:30', group:'ai', text:'corp-gateway · key replaced' },
+  { at:'2026-12-13 16:12', group:'ai', key:'corp-gateway · models.sonnet', old:'claude-sonnet-5', nw:'claude-sonnet-5-5' } ].sort((a, b) => a.at.localeCompare(b.at));
+const SET_TABS = [['general','General',true],['access','Access',false],['repos','Repos',true],['github','GitHub',true],['ai','AI',true],['registry','Registry',false],['workflow','Workflow',true],['agents','Agents',false]]; // [id, label, hubOnly]
 const clone = o => JSON.parse(JSON.stringify(o));
-const SEC = { general:() => SET.general, access:() => SET.access, repos:() => SET.repos, github:() => SET.github, registry:() => SET.registry, workflow:() => SET.workflow, agents:() => SET.agents };
+const SEC = { general:() => SET.general, access:() => SET.access, repos:() => SET.repos, github:() => SET.github, ai:() => SET.ai, registry:() => SET.registry, workflow:() => SET.workflow, agents:() => SET.agents };
 let SD = null, SDtab = null, setSavedMsg = '';
 // prefilled so both inline validation examples are visible
 const RA = { repo:'https://github.com/acme/ledger-core', desc:'', path:'~/src/ledger', branch:'', check:'', err:{ repo:'Duplicate owner/repo: acme/ledger-core is already in this hub.', path:"path's origin points to acme/ledger, expected acme/ledger-core" } };
@@ -1685,13 +1726,15 @@ function settingsPanel(tab, m1){
       <label class="fl" for="sTo"><span>stage_timeout</span><span class="fh">A stage past this limit becomes blocked</span></label>
       <select id="sTo" data-sk="stage_timeout">${['15m','30m','60m','120m'].map(v => `<option ${v === d.stage_timeout ? 'selected' : ''}>${v}</option>`).join('')}</select>
     </div>${saveRow('workflow')}</div>`;
+  if (tab === 'ai') return aiPanels(d);
   // agents
   return `<div class="panel"><div class="panel-head"><h2>Agents</h2><span class="note-r mono">${m1 ? '&lt;repo&gt;' : '&lt;hub&gt;'}/.dtech-aidlc/config.json · agents</span></div>
+    ${m1 ? '' : `<p class="hint" style="margin:0 0 var(--s3)">Resolved through AI profile <span class="mono">${esc(AI.active)}</span> · <button class="link-btn" type="button" data-set-tab="ai">change in Settings · AI</button></p>`}
     ${m1 ? '<p class="ro-note" style="display:inline-block;margin:0 0 var(--s3)">read-only in Mode 1 — set models in each repo\'s config.json</p>' : ''}
-    <div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Agent</th><th scope="col">Stage</th><th scope="col">Model</th></tr></thead>
+    <div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Agent</th><th scope="col">Stage</th><th scope="col">Model</th><th scope="col">Resolved model</th></tr></thead>
     <tbody>${Object.keys(d).map((a, i) => `<tr class="static"><td class="mono">dtech-aidlc-${a}</td><td>${STAGES[i] || 'gate review (delegated)'}</td>
-      <td><select data-sk="${a}" aria-label="Model for ${a}" ${m1 ? 'disabled' : ''} style="min-width:140px">${['opus','sonnet','haiku','fable','inherit'].map(v => `<option ${v === d[a] ? 'selected' : ''}>${v}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table></div>
-    ${m1 ? '' : saveRow('agents', '<span class="hint" style="margin:0">inherit = the model of the Claude Code session that runs the stage</span>')}</div>`;
+      <td><select data-sk="${a}" aria-label="Model for ${a}" ${m1 ? 'disabled' : ''} style="min-width:140px">${['opus','sonnet','haiku','fable','inherit'].map(v => `<option ${v === d[a] ? 'selected' : ''}>${v}</option>`).join('')}</select></td><td class="mono" style="font-size:12px">${m1 ? '<span class="muted">this machine\'s Claude Code login</span>' : `${esc(d[a])} → ${esc(resolveModel(d[a]))}`}</td></tr>`).join('')}</tbody></table></div>
+    ${m1 ? '' : saveRow('agents', '<span class="hint" style="margin:0">inherit = the default model set in Settings · AI</span>')}</div>`;
 }
 function renderSettings(){
   const m1 = state.mode === 'repo';
@@ -1721,6 +1764,7 @@ function setPath(o, path, v){ const k = path.split('.'); let t = o; while (k.len
 function flat(group, o){
   if (group === 'workflow') return Object.assign(Object.fromEntries(STAGES.map((s, i) => ['gates.' + s.toLowerCase(), o.gates[i]])), { max_parallel:String(o.max_parallel), stage_timeout:o.stage_timeout });
   if (group === 'agents') return Object.fromEntries(Object.entries(o).map(([a, m]) => [a + '.model', m]));
+  if (group === 'ai'){ const f = { default_model:o.default_model }; Object.entries(o.models).forEach(([p, m]) => Object.entries(m).forEach(([a, v]) => { f[`${p} · models.${a}`] = v || '(Claude Code default)'; })); return f; }
   if (group === 'repos' || group === 'registry'){ const f = {}; o.forEach(r => { f[r.name] = group === 'repos' ? `${r.gh} path=${r.path || 'clone'} branch=${r.branch || '—'} desc=${r.desc ? '"' + r.desc + '"' : '—'}` : r.status; }); return f; }
   return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, String(v)]));
 }
@@ -1821,6 +1865,156 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => { const t = e.target; if (t.tagName === 'SELECT' && t.dataset.sk !== undefined && state.view === 'settings' && SD){ setPath(SD, t.dataset.sk, t.value); refreshDirty(); } });
 document.getElementById('dlgRotate').addEventListener('close', () => { if (state.view === 'settings') renderSettings(); });
+
+/* AI tab: profiles the runner uses for `claude -p` (secrets live only in the OS keychain; we keep last 4) */
+const AI = { active:'corp-gateway', sel:'corp-gateway', removing:'' };
+const AIP = [
+  { name:'machine', type:'machine', url:'', auth:'', last4:'', test:{ st:'none' } },
+  { name:'anthropic-console', type:'apikey', url:'https://api.anthropic.com', auth:'apikey', last4:'91ab', test:{ st:'ok', ms:298, at:'2026-12-15 17:40' } },
+  { name:'corp-gateway', type:'custom', url:'https://llm-gateway.internal.example/anthropic', auth:'bearer', last4:'7c2e', test:{ st:'ok', ms:412, at:'2026-12-16 09:05' } } ];
+const AI_TYPE = { machine:'Machine login', apikey:'Anthropic API key', custom:'Custom endpoint' };
+const ALIASES = ['opus', 'sonnet', 'haiku', 'fable'];
+const aiProfile = n => AIP.find(p => p.name === n);
+const secretEnv = p => p.type === 'machine' ? '' : p.type === 'custom' && p.auth === 'bearer' ? 'ANTHROPIC_AUTH_TOKEN' : 'ANTHROPIC_API_KEY';
+const secretLabel = p => p.type === 'machine' ? '<span class="muted">— uses Claude Code login</span>' : p.last4 ? `<span class="mono">${p.auth === 'bearer' ? 'Bearer token' : 'API key'} ••••${esc(p.last4)}</span>` : '<span class="st-warn">no secret stored</span>';
+function resolveModel(alias){
+  if (!alias || alias === 'inherit') alias = SET.ai.default_model;
+  return (SET.ai.models[AI.active] || {})[alias] || 'Claude Code default';
+}
+function testCell(p){
+  const t = p.test;
+  if (t.st === 'ok') return `<span class="st-ok">✓ ok · ${t.ms} ms</span>${t.modelFail ? `<span class="st-warn"> · ${t.modelFail} model ✗</span>` : ''}`;
+  if (t.st === 'fail') return `<span class="st-bad">✗ ${esc(t.msg)}</span>`;
+  return '<span class="st-url">not tested</span>';
+}
+function aiPanels(d){
+  const a = aiProfile(AI.active), sel = aiProfile(AI.sel) ? AI.sel : AI.active;
+  const m = d.models[sel] || {};
+  const envLines = [];
+  if (a.type === 'custom') envLines.push(`ANTHROPIC_BASE_URL=${a.url}`);
+  if (a.type !== 'machine') envLines.push(`${secretEnv(a)}=••••${a.last4}`);
+  ALIASES.forEach(al => { const v = (SET.ai.models[a.name] || {})[al]; if (v) envLines.push(`ANTHROPIC_DEFAULT_${al.toUpperCase()}_MODEL=${v}`); });
+  envLines.push(`ANTHROPIC_MODEL=${resolveModel('inherit')}   # default for agents set to inherit`);
+  envLines.push(`GH_TOKEN=${GH.pat ? '••••' + GH.pat.last4 : '•••• (from gh login)'}`);
+  const t = a.test;
+  return `<div class="panel"><div class="panel-head"><h2>AI endpoint</h2><span class="note-r mono">&lt;hub&gt;/.dtech-aidlc/config.json · ai</span></div>
+    <div class="ai-line" id="aiActiveLine"><span class="act">Active:</span> <strong class="mono">${esc(a.name)}</strong> <span>·</span> <span>${AI_TYPE[a.type]}</span> ${a.url ? `<span>·</span> <span class="url">${esc(a.url)}</span> ` : ''}<span>·</span> <span>${a.type === 'machine' ? 'Claude Code login' : `${a.auth === 'bearer' ? 'token' : 'key'} <span class="mono">••••${esc(a.last4)}</span>`}</span> <span>·</span> <span>last test ${t.st === 'ok' ? `<span class="st-ok">✓ ${t.ms} ms</span> <span class="muted">(${t.at})</span>` : t.st === 'fail' ? `<span class="st-bad">✗ ${esc(t.msg)}</span>` : '<span class="muted">not tested</span>'}</span></div>
+    <p class="hint">Every <span class="mono">claude -p</span> the runner spawns in this hub's worktrees uses the active profile.</p></div>
+  <div class="panel"><div class="panel-head"><h2>Profiles</h2><button class="btn btn-sm" type="button" id="aiAdd" style="margin-left:auto">+ Add profile</button></div>
+    <div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Endpoint</th><th scope="col">Secret</th><th scope="col">Last test</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+    <tbody>${AIP.map(p => `<tr class="static"><td><span class="mono">${esc(p.name)}</span>${p.name === AI.active ? '<span class="tag-act">ACTIVE</span>' : ''}${p.type === 'machine' ? '<br><span class="chip-warn">Claude Code not logged in on this machine</span>' : ''}</td>
+      <td>${AI_TYPE[p.type]}</td><td class="mono" style="white-space:normal;overflow-wrap:anywhere;min-width:180px;font-size:12px">${p.url ? esc(p.url) : '<span class="muted">—</span>'}</td><td>${secretLabel(p)}</td><td>${testCell(p)}</td>
+      <td>${AI.removing === p.name
+        ? `<div class="row-confirm"><span>Remove ${esc(p.name)}?</span><button class="btn btn-sm" type="button" data-ai-remove-cancel>Cancel</button><button class="btn btn-sm btn-danger" type="button" data-ai-remove-confirm="${esc(p.name)}">Remove</button></div>`
+        : `<div class="row-actions"><button class="btn btn-sm" type="button" data-ai-active="${esc(p.name)}" ${p.name === AI.active ? 'disabled' : ''}>Set active</button><button class="btn btn-sm" type="button" data-ai-edit="${esc(p.name)}">Edit</button><button class="btn btn-sm" type="button" data-ai-test="${esc(p.name)}">Test</button><button class="btn btn-sm btn-danger" type="button" data-ai-remove="${esc(p.name)}" ${p.name === AI.active ? 'disabled title="Set another profile active first"' : ''}>Remove</button></div>`}</td></tr>`).join('')}</tbody></table></div></div>
+  <div class="panel"><div class="panel-head"><h2>Model mapping</h2><label class="field-inline" style="margin-left:auto">Profile <select id="aiMapProfile">${AIP.map(p => `<option value="${esc(p.name)}" ${p.name === sel ? 'selected' : ''}>${esc(p.name)}${p.name === AI.active ? ' (active)' : ''}</option>`).join('')}</select></label></div>
+    <div class="ai-map"><span class="hdr">Alias</span><span class="hdr">Model id</span><span class="hdr env">Becomes</span>
+    ${ALIASES.map(al => `<span class="mono">${al}</span><input type="text" data-sk="models.${esc(sel)}.${al}" value="${esc(m[al] || '')}" placeholder="Claude Code default" aria-label="${al} model id for ${esc(sel)}" spellcheck="false"><span class="env">ANTHROPIC_DEFAULT_${al.toUpperCase()}_MODEL</span>`).join('')}</div>
+    <div class="form-grid" style="margin-top:var(--s4)"><span class="fl"><span>Default model</span><span class="fh">for agents set to inherit</span></span><div><select data-sk="default_model" aria-label="Default model for agents set to inherit">${ALIASES.map(al => `<option ${al === d.default_model ? 'selected' : ''}>${al}</option>`).join('')}</select></div></div>
+    <p class="hint">Empty = Claude Code default. <button class="link-btn" type="button" data-set-tab="agents">Per-agent models → Settings · Agents</button></p>
+    ${saveRow('ai')}</div>
+  <div class="panel"><details class="env-box"><summary>Spawn env preview · ${esc(a.name)}</summary>
+    <pre aria-label="Environment for each claude -p spawn, secrets masked">${envLines.map(esc).join('\n')}</pre>
+    <p class="hint">Built from scratch for each spawn. Inherited ANTHROPIC_* / CLAUDE_CODE_* variables are cleared. Board token is never included.</p></details>
+    <div class="callout cli-box" style="margin-top:var(--s3)">CLI: <span class="mono">dtech-aidlc-app ai status | use &lt;profile&gt; | set-key &lt;profile&gt; | remove-key &lt;profile&gt; | test &lt;profile&gt;</span></div></div>`;
+}
+/* Add / Edit profile modal */
+const PF = { mode:'add', orig:'', name:'', type:'custom', url:'', auth:'bearer', urlTouched:false, err:{} };
+const urlErr = u => /^https:\/\/[^\s/]+/.test(u) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(u) ? '' : 'Base URL must use https:// (http allowed only for localhost)';
+function readPF(){
+  const v = id => (document.getElementById(id) || {}).value;
+  if (v('pfName') !== undefined) PF.name = v('pfName').trim();
+  if (v('pfUrl') !== undefined) PF.url = v('pfUrl').trim();
+  if (v('pfAuth') !== undefined) PF.auth = v('pfAuth');
+}
+function renderPF(){
+  const t = PF.type, editing = PF.mode === 'edit', p = editing ? aiProfile(PF.orig) : null;
+  document.getElementById('dlgAiProfileTitle').textContent = editing ? `Edit AI profile · ${PF.orig}` : 'Add AI profile';
+  const ue = PF.urlTouched ? urlErr(PF.url) : '';
+  document.getElementById('pfBody').innerHTML = `
+    <div><label class="lbl" for="pfName">Name</label><input type="text" id="pfName" value="${esc(PF.name)}" ${editing ? 'readonly' : ''} placeholder="e.g. team-gateway" autocomplete="off" spellcheck="false"><div class="err" id="pfNameErr" ${PF.err.name ? '' : 'hidden'}>${esc(PF.err.name || '')}</div></div>
+    <div><span class="lbl" id="pfTypeLbl">Type</span><div class="seg pf-seg" role="radiogroup" aria-labelledby="pfTypeLbl">${Object.entries(AI_TYPE).map(([k, l]) => `<button type="button" role="radio" data-pf-type="${k}" aria-checked="${k === t}" aria-pressed="${k === t}">${l}</button>`).join('')}</div></div>
+    ${t === 'machine' ? '<div class="callout">claude -p uses this machine\'s Claude Code login; the hub stores nothing.</div>' : ''}
+    ${t === 'apikey' ? `<div><label class="lbl" for="pfSecret">API key</label><input type="password" id="pfSecret" autocomplete="off" spellcheck="false" placeholder="${p && p.last4 ? 'leave empty to keep ••••' + p.last4 : 'sk-ant-…'}"><p class="hint">Becomes <span class="mono">ANTHROPIC_API_KEY</span> in the claude -p env.</p><div class="err" id="pfSecretErr" ${PF.err.secret ? '' : 'hidden'}>${esc(PF.err.secret || '')}</div></div>` : ''}
+    ${t === 'custom' ? `<div><label class="lbl" for="pfUrl">Base URL</label><input type="text" id="pfUrl" value="${esc(PF.url)}" placeholder="https://llm-gateway.example.com/anthropic" autocomplete="off" spellcheck="false" aria-describedby="pfUrlErr"><div class="err" id="pfUrlErr" ${ue ? '' : 'hidden'}>${ue}</div></div>
+      <div><label class="lbl" for="pfAuth">Auth</label><select id="pfAuth"><option value="bearer" ${PF.auth === 'bearer' ? 'selected' : ''}>Bearer token → ANTHROPIC_AUTH_TOKEN</option><option value="apikey" ${PF.auth === 'apikey' ? 'selected' : ''}>API key header → ANTHROPIC_API_KEY</option></select></div>
+      <div><label class="lbl" for="pfSecret">${PF.auth === 'bearer' ? 'Token' : 'API key'}</label><input type="password" id="pfSecret" autocomplete="off" spellcheck="false" placeholder="${p && p.last4 ? 'leave empty to keep ••••' + p.last4 : 'paste the secret'}"><div class="err" id="pfSecretErr" ${PF.err.secret ? '' : 'hidden'}>${esc(PF.err.secret || '')}</div></div>` : ''}
+    ${t !== 'machine' ? `<p class="hint" style="margin:0">Secrets go one way into the OS keychain (<span class="mono">dtech-aidlc-hub/payments/ai/${esc(PF.name || '&lt;profile&gt;')}</span>). Never written to files, worktrees, .claude settings, logs, telemetry or audit. The API only returns the last 4 characters.</p>
+    <div class="callout warn">Use a key dedicated to this hub with spend and permission limits set in the Console or gateway — agents can read their own environment.</div>` : ''}`;
+}
+function openPF(mode, name){
+  const p = name ? aiProfile(name) : null;
+  Object.assign(PF, { mode, orig:name || '', name:p ? p.name : '', type:p ? p.type : 'custom', url:p ? p.url : '', auth:p && p.auth ? p.auth : 'bearer', urlTouched:false, err:{} });
+  renderPF(); openDialog('dlgAiProfile');
+}
+/* Test modal: same env the runner will build */
+function renderAiTest(name, done){
+  const p = aiProfile(name), b = document.getElementById('aiTestBody');
+  document.getElementById('dlgAiTestTitle').textContent = `Test · ${name}`;
+  const note = '<p class="hint" style="margin:0">Tested with exactly the env the runner will use. Only Test contacts the network; saving does not.</p>';
+  if (!done){ b.innerHTML = `<div class="od-row" role="status"><span class="spinner" aria-hidden="true"></span><span>Testing ${esc(name)}…</span></div>${note}`; return; }
+  let rows;
+  if (p.type === 'machine') rows = '<li><span class="mono">Claude Code login</span><span class="st-bad">✗ not logged in on this machine — run claude, then /login</span></li>';
+  else if (p.test.st === 'fail') rows = `<li><span class="mono">${esc(p.url || 'api.anthropic.com')}</span><span class="st-bad">✗ ${esc(p.test.msg)}</span></li>`;
+  else rows = ALIASES.map((al, i) => { const id = (SET.ai.models[name] || {})[al];
+    if (!id) return `<li><span class="mono">${al} · not mapped</span><span class="muted">Claude Code default — not tested</span></li>`;
+    if (name === 'corp-gateway' && al === 'haiku') return `<li><span class="mono">${esc(id)}</span><span class="st-bad">✗ model not found on gateway</span></li>`;
+    return `<li><span class="mono">${esc(id)}</span><span class="st-ok">✓ ${[388, 402, 251][i] || 300} ms</span></li>`; }).join('');
+  b.innerHTML = `<ul class="test-list" aria-label="Test results">${rows}</ul>${note}`;
+}
+document.addEventListener('click', e => {
+  const el = e.target.closest('#aiAdd,[data-ai-active],[data-ai-edit],[data-ai-test],[data-ai-remove],[data-ai-remove-cancel],[data-ai-remove-confirm],[data-pf-type],#pfSave');
+  if (!el) return;
+  const again = sel => { renderSettings(); document.querySelector(sel)?.focus(); };
+  if (el.id === 'aiAdd') return openPF('add');
+  if (el.dataset.aiEdit) return openPF('edit', el.dataset.aiEdit);
+  if (el.dataset.aiActive){ const old = AI.active; AI.active = AI.sel = el.dataset.aiActive; SET_AUDIT.push({ at:now(), group:'ai', key:'active', old, nw:AI.active }); toast(`${AI.active} is now active — new spawns use it`); return again(`[data-ai-edit="${AI.active}"]`); }
+  if (el.dataset.aiRemove){ AI.removing = el.dataset.aiRemove; return again('[data-ai-remove-cancel]'); }
+  if (el.dataset.aiRemoveCancel !== undefined){ const n = AI.removing; AI.removing = ''; return again(`[data-ai-remove="${n}"]`); }
+  if (el.dataset.aiRemoveConfirm){ const n = el.dataset.aiRemoveConfirm; AIP.splice(AIP.findIndex(p => p.name === n), 1); delete SET.ai.models[n]; if (SD && SDtab === 'ai') delete SD.models[n]; if (AI.sel === n) AI.sel = AI.active; AI.removing = ''; SET_AUDIT.push({ at:now(), group:'ai', text:`${n} · profile removed · key deleted from keychain` }); toast(`${n} removed`); return again('#aiAdd'); }
+  if (el.dataset.aiTest){
+    const n = el.dataset.aiTest, p = aiProfile(n);
+    renderAiTest(n, false); openDialog('dlgAiTest');
+    setTimeout(() => {
+      if (p.type === 'machine') p.test = { st:'fail', msg:'not logged in' };
+      else if (p.badSecret) p.test = { st:'fail', msg:'401 unauthorized' };
+      else p.test = { st:'ok', ms:n === 'corp-gateway' ? 412 : 298, at:now(), modelFail:n === 'corp-gateway' && (SET.ai.models[n] || {}).haiku ? 1 : 0 };
+      renderAiTest(n, true); if (state.view === 'settings') renderSettings(); document.querySelector('#dlgAiTest .dlg-foot .btn')?.focus();
+    }, 700);
+    return;
+  }
+  if (el.dataset.pfType){ readPF(); PF.type = el.dataset.pfType; renderPF(); document.querySelector(`[data-pf-type="${PF.type}"]`).focus(); return; }
+  if (el.id === 'pfSave'){
+    readPF(); PF.err = {};
+    const secret = (document.getElementById('pfSecret') || {}).value || '';
+    if (PF.mode === 'add'){
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(PF.name)) PF.err.name = 'Use lowercase letters, digits and dashes.';
+      else if (aiProfile(PF.name)) PF.err.name = `${PF.name} already exists.`;
+    }
+    if (PF.type === 'custom'){ PF.urlTouched = true; }
+    const ue = PF.type === 'custom' ? urlErr(PF.url) : '';
+    if (PF.type !== 'machine' && PF.mode === 'add' && !secret) PF.err.secret = 'Paste the secret — it goes straight to the OS keychain.';
+    if (PF.err.name || PF.err.secret || ue){ renderPF(); document.querySelector(PF.err.name ? '#pfName' : ue ? '#pfUrl' : '#pfSecret')?.focus(); return; }
+    let p = PF.mode === 'edit' ? aiProfile(PF.orig) : null;
+    if (!p){ p = { name:PF.name, test:{ st:'none' } }; AIP.push(p); SET.ai.models[p.name] = { opus:'', sonnet:'', haiku:'', fable:'' }; if (SD && SDtab === 'ai') SD.models[p.name] = { opus:'', sonnet:'', haiku:'', fable:'' }; SET_AUDIT.push({ at:now(), group:'ai', text:`${p.name} · profile added` }); }
+    else if (p.url !== PF.url && PF.type === 'custom') SET_AUDIT.push({ at:now(), group:'ai', key:`${p.name} · base_url`, old:p.url || '—', nw:PF.url });
+    Object.assign(p, { type:PF.type, url:PF.type === 'custom' ? PF.url : PF.type === 'apikey' ? 'https://api.anthropic.com' : '', auth:PF.type === 'custom' ? PF.auth : PF.type === 'apikey' ? 'apikey' : '' });
+    if (PF.type === 'machine') p.last4 = '';
+    if (secret){ const replaced = !!p.last4; p.last4 = secret.slice(-4); p.badSecret = PF.type === 'apikey' ? !/^sk-ant-/.test(secret) : secret.length < 12; p.test = { st:'none' }; SET_AUDIT.push({ at:now(), group:'ai', text:`${p.name} · key ${replaced ? 'replaced' : 'set'}` }); }
+    document.getElementById('pfSecret') && (document.getElementById('pfSecret').value = '');
+    AI.sel = p.name; closeDialog(document.getElementById('dlgAiProfile')); renderSettings();
+    document.querySelector(`[data-ai-edit="${p.name}"]`)?.focus(); toast(`${p.name} saved`);
+  }
+});
+document.addEventListener('input', e => {
+  if (e.target.id === 'pfUrl'){ PF.url = e.target.value.trim(); if (PF.urlTouched){ const m = urlErr(PF.url), x = document.getElementById('pfUrlErr'); x.hidden = !m; x.textContent = m; } }
+  if (e.target.id === 'pfName' && PF.err.name){ PF.err.name = ''; document.getElementById('pfNameErr').hidden = true; }
+});
+document.addEventListener('focusout', e => { if (e.target.id === 'pfUrl'){ PF.urlTouched = true; const m = urlErr(PF.url), x = document.getElementById('pfUrlErr'); if (x){ x.hidden = !m; x.textContent = m; } } });
+document.addEventListener('change', e => {
+  if (e.target.id === 'aiMapProfile'){ AI.sel = e.target.value; renderSettings(); document.getElementById('aiMapProfile').focus(); }
+  if (e.target.id === 'pfAuth'){ readPF(); renderPF(); document.getElementById('pfAuth').focus(); }
+});
 
 /* GitHub tab + top-bar status */
 document.addEventListener('click', e => {

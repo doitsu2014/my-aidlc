@@ -200,7 +200,7 @@ Monitor hiện tại (`rust-cli/monitor/assets/`) được chuyển nguyên vào
 | `/monitor` | có (màn mặc định) | có |
 | `/board`, `/board/task/<id>`, `/board/intent/<id>` | không | có (màn mặc định) |
 | `/board/extensions` | chỉ đọc | đọc + sửa tầng hub |
-| `/settings` | token, port, registry | đầy đủ |
+| `/settings` | token, port, registry | đầy đủ (gồm GitHub, AI) |
 | `/api/events`, `/api/usage` | có | có |
 | `/api/tasks`, `/api/intents/<id>/gate`, `/api/extensions/*` | không | có |
 | `/api/settings/*` | token, port, registry | có |
@@ -305,7 +305,8 @@ Menu của app là **một thanh ngang ở trên cùng**: tên hub ở bên trá
 | Registry | Danh sách root mà monitor đọc: xem, bỏ root "missing" | `~/.dtech-aidlc/registry.json` | có | có |
 | Workflow | Gate policy theo stage (`delegated` / `human`) | `config.json` → `gates` | không | có |
 | Workflow | `max_parallel`, `stage_timeout` | `config.json` | không | có |
-| Agents | Model cho từng agent (`opus`, `sonnet`, `haiku`, `fable`, `inherit`) | `config.json` → `agents` (đã có) | chỉ đọc | có |
+| Agents | Model cho từng agent (`opus`, `sonnet`, `haiku`, `fable`, `inherit`, hoặc model id đầy đủ) | `config.json` → `agents` (đã có) | chỉ đọc | có |
+| AI | AI profile cho `claude -p`: cách xác thực, endpoint, key/token, ánh xạ alias → model id, nút Test | `config.json` → `ai` (không chứa secret); secret trong keychain của OS | không | có |
 
 Hub name hiện trên menu, trong tiêu đề tab trình duyệt và trong bộ chọn Repo của monitor, để phân biệt khi máy có nhiều hub.
 
@@ -329,6 +330,80 @@ Hub name hiện trên menu, trong tiêu đề tab trình duyệt và trong bộ 
 
 - Bind ra ngoài localhost hoặc chia sẻ hub qua mạng: không có setting này, `app serve` luôn bind `127.0.0.1`.
 - Nhiều token hoặc nhiều user: v3 chỉ có một token cho người dùng trên máy.
+
+## AI endpoint, key và model cho `claude -p`
+
+Hub spawn `claude -p` không có người ngồi trước terminal, nên phải cấu hình sẵn cho nó: gọi model qua đâu, xác thực bằng gì, và dùng model nào. Tất cả nằm ở **Settings → AI**.
+
+### AI profile
+
+Mỗi hub có một hoặc nhiều **profile**, chọn một profile đang dùng. Một profile thuộc một trong ba loại:
+
+| Loại | Dùng khi | Biến môi trường truyền cho `claude -p` | Secret lưu ở |
+|---|---|---|---|
+| **Machine login** (mặc định) | Máy đã đăng nhập Claude Code (subscription hoặc tài khoản tổ chức) | không truyền gì thêm; `claude` dùng login sẵn có | login của Claude Code (hub không giữ gì) |
+| **Anthropic API key** | Dùng API key của Anthropic Console | `ANTHROPIC_API_KEY` | keychain của OS |
+| **Custom endpoint** | Gateway hoặc proxy nội bộ (ví dụ LiteLLM, API gateway công ty) | `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` (Bearer) hoặc `ANTHROPIC_API_KEY`, tuỳ gateway | keychain của OS |
+
+- Tên biến môi trường phải được đối chiếu lại với tài liệu Claude Code lúc làm. Plan chỉ chốt cơ chế: runner dựng env cho process spawn từ profile.
+- Amazon Bedrock và Google Vertex: **ngoài phạm vi v3**, thêm thành loại profile mới khi có nhu cầu (cơ chế giống, chỉ khác biến môi trường).
+
+### Model
+
+- **Model theo agent** vẫn ở Settings → Agents (`config.json` → `agents`, đã có): alias `opus` / `sonnet` / `haiku` / `fable` / `inherit` hoặc model id đầy đủ như `claude-opus-5-5`.
+- **Ánh xạ alias → model id theo profile**: gateway thường đặt tên model khác Anthropic (ví dụ `anthropic.claude-sonnet-5-5`). Mỗi profile có bảng ánh xạ, runner truyền thành `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` (và tương ứng cho `fable` nếu Claude Code hỗ trợ). Để trống thì dùng mặc định của Claude Code.
+- **Model mặc định** của profile: dùng cho agent đặt `inherit`.
+- Brief của mỗi stage và Monitor ghi rõ **model id thật** đã dùng, không chỉ alias, để telemetry so được chi phí.
+
+### `config.json` của hub (không chứa secret)
+
+```json
+{"ai": {
+  "active": "corp-gateway",
+  "profiles": {
+    "machine":      {"kind": "machine"},
+    "corp-gateway": {"kind": "endpoint",
+                     "base_url": "https://llm-gateway.internal.example/anthropic",
+                     "auth": "bearer",
+                     "models": {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5",
+                                "haiku": "claude-haiku-5-5"},
+                     "default_model": "sonnet"}
+  }
+}}
+```
+
+Secret của profile `corp-gateway` nằm trong keychain, service `dtech-aidlc-hub/<hub-id>/ai/corp-gateway`.
+
+### Spawn `claude -p` với profile
+
+- Runner dựng env **từ đầu**: chỉ các biến cần thiết (PATH, HOME, ...), cộng biến của profile đang dùng. Các biến `ANTHROPIC_*` / `CLAUDE_CODE_*` kế thừa từ shell khởi động `app serve` bị **xoá**, để không vô tình dùng key cá nhân hoặc endpoint khác.
+- Secret chỉ đi qua env của process spawn. Không ghi vào worktree, `.claude/settings*.json`, `.git/config`, log, telemetry hay audit.
+- Profile đổi giữa chừng: stage đang chạy giữ profile lúc nó bắt đầu; stage sau dùng profile mới. State của intent ghi `ai_profile` + model id cho từng stage.
+- Profile lỗi (key sai, endpoint không tới được, model không tồn tại): stage `blocked` với thông báo rõ trên board, không retry vô hạn (dùng chung giới hạn repair của loop).
+
+### Settings → AI (UI)
+
+- Danh sách profile: tên, loại, endpoint, key (che, 4 ký tự cuối), trạng thái lần Test gần nhất, nút **Set active**.
+- Form thêm/sửa profile theo loại; nhập key/token chỉ đi một chiều vào keychain (API không bao giờ trả về, chỉ trả 4 ký tự cuối).
+- Bảng ánh xạ alias → model id, kèm model mặc định.
+- Nút **Test**: gửi một request tối thiểu bằng đúng env mà runner sẽ dùng, báo kết quả cho từng model trong bảng ánh xạ (ok / không có quyền / model không tồn tại) và độ trễ. Chỉ nút này gọi mạng; lưu thì không.
+- Hiện cảnh báo nếu profile đang dùng là Machine login nhưng máy chưa đăng nhập Claude Code.
+- CLI tương đương: `dtech-aidlc-app ai status|use <profile>|set-key <profile>|remove-key <profile>|test <profile>`.
+- Mode 1 không có tab AI: ở Mode 1, người dùng chạy Claude Code tương tác với cấu hình riêng của họ.
+
+### Ghi và audit
+
+- `PUT /api/settings/ai` (bearer + Origin như các setting khác); `core` validate URL (`https://`, trừ `http://127.0.0.1` / `localhost` cho gateway chạy cục bộ), alias hợp lệ, model id đúng định dạng.
+- Audit: `ai · active · machine → corp-gateway`, `ai · corp-gateway · key replaced`, `ai · corp-gateway · models.sonnet · old → new`. Không ghi giá trị key/token.
+
+### Ranh giới
+
+- **Ba loại credential, ba đường riêng**:
+  - AI key/token → env của `claude -p` (agent cần để chạy).
+  - GitHub credential → env của `claude -p` (agent cần để push và mở PR).
+  - Board token → **không bao giờ** vào agent, nên agent không approve gate được.
+- Agent đọc được env của chính nó, nên về lý thuyết đọc được AI key. Vì vậy khuyến nghị dùng key/token **riêng cho hub**, có giới hạn chi phí và quyền ở phía Console hoặc gateway, thay vì key cá nhân. UI ghi rõ khuyến nghị này cạnh ô nhập key.
+- Ngoài phạm vi v3: ngân sách/giới hạn chi phí trong hub (Monitor đã hiện token; giới hạn đặt ở Console/gateway).
 
 ## Expand (extension) trong hub
 

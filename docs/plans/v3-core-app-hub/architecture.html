@@ -284,8 +284,8 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <text class="t-small" x="744" y="250">events · timeline</text>
           <rect class="box-accent" x="910" y="180" width="164" height="100" rx="6"/>
           <text class="t-title mono" style="font-size:13px" x="922" y="206">/settings</text>
-          <text class="t-small" x="922" y="230">access · repos</text>
-          <text class="t-small" x="922" y="250">workflow · agents</text>
+          <text class="t-small" x="922" y="230">8 sub-tabs · see below</text>
+          <text class="t-small" x="922" y="250">incl. GitHub · AI</text>
           </g>
 
           <!-- cross-links -->
@@ -360,9 +360,17 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <text class="t-small mono" x="922" y="634">config.json</text>
           <text class="t-small mono" x="922" y="652">repos.json</text>
           <text class="t-small mono" x="922" y="670">settings-audit.jsonl</text>
+
+          <rect class="box-plain" x="20" y="612" width="876" height="70" rx="6"/>
+          <text class="t-label" x="36" y="634">/SETTINGS SUB-TABS</text>
+          <text class="t-small mono" x="200" y="634" style="fill:#e6edf3">General · Access · Repos · GitHub · AI · Registry · Workflow · Agents</text>
+          <text class="t-small" x="36" y="660">AI tab ← data source</text>
+          <text class="t-small mono t-accent" x="200" y="660">config.json → ai</text>
+          <text class="t-small" x="340" y="660">profiles + model mapping, no secrets (secrets live in the OS keychain)</text>
+          <path class="arr-muted" d="M896 640 H906" marker-end="url(#ahm)"/>
         </svg>
         </div>
-        <figcaption>Figure 2 — Every screen sits behind the same nav and token. Telemetry is read straight from each root's <code>telemetry.db</code>; hub state comes from the hub folder. <code>config.json</code> holds name, gates, max_parallel, stage_timeout and agents.</figcaption>
+        <figcaption>Figure 2 — Every screen sits behind the same nav and token. Telemetry is read straight from each root's <code>telemetry.db</code>; hub state comes from the hub folder. <code>config.json</code> holds name, gates, max_parallel, stage_timeout, agents and <code>ai</code> (AI profiles and model mapping — no secrets).</figcaption>
       </figure>
       <div class="notes">
         <div class="note"><h3>1 · Monitor → intent</h3><p>Clicking a row in the Monitor's Intents table opens <code>/board/intent/&lt;id&gt;</code> (Mode 2).</p></div>
@@ -711,6 +719,8 @@ svg .zone-agent{fill:#1a1820;stroke:none}
 <rect class="box-accent" x="60" y="1206" width="440" height="50" rx="4"/>
 <text class="t-small mono" x="70" y="1228">brief = standard + hub ext + repo ext of</text>
 <text class="t-small mono" x="70" y="1246">every affected repo (origin/&lt;default_branch&gt;)</text>
+<text class="t-small mono t-warn" x="70" y="1278">env = AI profile (endpoint, token, model mapping)</text>
+<text class="t-small mono t-warn" x="70" y="1296">+ GitHub credential; no board token</text>
 <circle cx="24" cy="1310" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="1314" text-anchor="middle" font-weight="600">8</text>
 <path class="arr" d="M986 1310 H454" marker-end="url(#ah)" marker-start="url(#ah)"/><text class="t-body" x="464" y="1302">MCP over stdio (app mcp): start · status · next · report</text>
 <path class="arr" d="M990 1346 H454" marker-end="url(#ah)"/>
@@ -1212,6 +1222,73 @@ svg .zone-agent{fill:#1a1820;stroke:none}
         </svg>
         </div>
         <figcaption>Figure 10 — Board and CLI are two front doors to the same core function. The sandbox can produce artifacts but can never decide on them. The GitHub credential takes a separate path into the sandbox; the board token never crosses. Agents can push and open PRs; they can never approve gates or merge.</figcaption>
+      </figure>
+      <h3 id="h-cred" style="font-size:var(--fs-h3);margin:var(--s5) 0 var(--s2)">Three credentials, three paths</h3>
+      <figure>
+        <div class="svg-wrap">
+        <svg viewBox="0 0 1100 480" role="img" aria-labelledby="d5bt d5bd">
+          <title id="d5bt">Three credentials, three paths</title>
+          <desc id="d5bd">AI key or token and GitHub credential flow through the runner into the claude -p environment. The board token goes only to the board and CLI and never enters the sandbox.</desc>
+          <rect class="zone-agent" x="700" y="10" width="390" height="380" rx="8"/>
+          <line class="boundary" x1="690" y1="14" x2="690" y2="386"/>
+          <text class="t-label" x="30" y="36">SOURCE · OUTSIDE EVERY WORKTREE</text>
+          <text class="t-label" x="380" y="36">RUNNER</text>
+          <text class="t-label" x="720" y="36">CLAUDE -P SANDBOX</text>
+
+          <rect class="box-accent" x="30" y="60" width="310" height="96" rx="6"/>
+          <text class="t-title" x="46" y="86">1 · AI key / token</text>
+          <text class="t-small" x="46" y="108">OS keychain</text>
+          <text class="t-small mono" x="46" y="126">dtech-aidlc-hub/payments/ai/&lt;profile&gt;</text>
+          <text class="t-small" x="46" y="146">or this machine's Claude Code login</text>
+
+          <rect class="box-accent" x="30" y="170" width="310" height="96" rx="6"/>
+          <text class="t-title" x="46" y="196">2 · GitHub credential</text>
+          <text class="t-small" x="46" y="218">OS keychain</text>
+          <text class="t-small mono" x="46" y="236">dtech-aidlc-hub/payments</text>
+          <text class="t-small" x="46" y="256">or gh auth login</text>
+
+          <rect class="box" x="380" y="60" width="270" height="206" rx="6"/>
+          <text class="t-title" x="396" y="86">Runner builds the env</text>
+          <text class="t-small" x="396" y="112">from scratch for every spawn</text>
+          <text class="t-small mono" x="396" y="136">clears ANTHROPIC_* · CLAUDE_CODE_*</text>
+          <text class="t-small" x="396" y="164">+ AI profile: endpoint, token,</text>
+          <text class="t-small" x="396" y="184">  model mapping</text>
+          <text class="t-small" x="396" y="210">+ GH_TOKEN + in-process</text>
+          <text class="t-small" x="396" y="230">  credential helper</text>
+
+          <rect class="box-ok" x="730" y="60" width="340" height="206" rx="6"/>
+          <text class="t-title" x="746" y="86">claude -p env</text>
+          <text class="t-small mono" x="746" y="112">ANTHROPIC_BASE_URL=https://…</text>
+          <text class="t-small mono" x="746" y="134">ANTHROPIC_AUTH_TOKEN=••••7c2e</text>
+          <text class="t-small mono" x="746" y="156">ANTHROPIC_DEFAULT_*_MODEL=…</text>
+          <text class="t-small mono" x="746" y="178">GH_TOKEN=••••a91f</text>
+          <text class="t-small t-danger" x="746" y="210">no board token</text>
+          <text class="t-small" x="746" y="232">nothing written to worktree or .git</text>
+
+          <path class="arr" d="M340 108 H376" marker-end="url(#ah)"/>
+          <path class="arr" d="M340 218 H376" marker-end="url(#ah)"/>
+          <path class="arr" d="M650 163 H726" marker-end="url(#ah)"/>
+
+          <rect class="box-warn" x="30" y="288" width="310" height="80" rx="6"/>
+          <text class="t-title" x="46" y="314">3 · Board token</text>
+          <text class="t-small mono" x="46" y="338">~/.dtech-aidlc/token</text>
+          <text class="t-small" x="46" y="358">approves gates</text>
+
+          <rect class="box-plain" x="380" y="288" width="270" height="80" rx="6"/>
+          <text class="t-title" x="396" y="314">Board · CLI only</text>
+          <text class="t-small" x="396" y="338">127.0.0.1 · approve / reject</text>
+          <path class="arr" d="M340 328 H376" marker-end="url(#ahm)"/>
+          <path class="arr-danger" d="M650 328 H760" marker-end="url(#ahd)"/>
+          <circle cx="690" cy="328" r="13" fill="#33191a" stroke="#f47067"/>
+          <text class="t-title t-danger" x="690" y="333" text-anchor="middle">✕</text>
+          <text class="t-small t-danger" x="770" y="332">never enters the sandbox</text>
+
+          <rect class="box-warn" x="30" y="406" width="1040" height="56" rx="6"/>
+          <text class="t-small" x="46" y="430">Recommended: a dedicated key for this hub with spend and permission limits set in the Console or gateway —</text>
+          <text class="t-small" x="46" y="450">agents can read their own environment, so keys 1 and 2 must be scoped for that.</text>
+        </svg>
+        </div>
+        <figcaption>Figure 11 — Each credential has exactly one path. Secrets 1 and 2 reach the agent only as env vars the runner sets per spawn; secret 3 stays with humans. Profiles in <code>config.json → ai</code> hold no secrets.</figcaption>
       </figure>
       <div class="notes">
         <div class="note" style="grid-column:1/-1">
