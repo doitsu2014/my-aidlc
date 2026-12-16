@@ -1,4 +1,7 @@
-//! The monitor HTTP layer: raw `std::net`, one request per connection, read-only. Nothing here writes to stdout, and no request is logged.
+//! The monitor HTTP layer: raw `std::net`, one request per connection. GET everywhere; PUT only on
+//! `/api/settings/access` and `/api/settings/registry`, with a JSON body capped at 4 KiB
+//! (`MAX_BODY`) and read within the head deadline. Nothing here writes to stdout, and no request
+//! is logged.
 
 use dtech_aidlc_core::home;
 use std::io::{ErrorKind, Read, Write};
@@ -13,6 +16,7 @@ use std::time::{Duration, Instant};
 const MAX_CONNECTIONS: usize = 16;
 const HEAD_DEADLINE: Duration = Duration::from_secs(5);
 const MAX_HEAD: usize = 8 * 1024;
+const MAX_BODY: usize = 4096;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const DRAIN_BYTES: usize = 1024 * 1024;
 const DRAIN_TIME: Duration = Duration::from_secs(1);
@@ -33,7 +37,7 @@ pub struct Response {
     status: u16,
     content_type: &'static str,
     body: String,
-    allow: bool,
+    allow: Option<&'static str>,
     www_authenticate: bool,
     /// Read and discard the unread request bytes (bounded) so the reply is delivered.
     /// Runs for every error reply except 408/503 (wider than IF-018/CFG-010's refused-method
@@ -47,7 +51,7 @@ impl Response {
             status: 200,
             content_type,
             body,
-            allow: false,
+            allow: None,
             www_authenticate: false,
             drain: false,
         }
@@ -58,11 +62,21 @@ impl Response {
             status,
             content_type: "application/json",
             body: format!("{{\"error\":\"{code}\"}}"),
-            allow: status == 405,
+            allow: (status == 405).then_some("GET"),
             www_authenticate: status == 401,
             drain: !matches!(status, 408 | 503),
         }
     }
+
+    fn json(v: serde_json::Value) -> Response {
+        Response::ok("application/json", v.to_string())
+    }
+}
+
+fn not_allowed(allow: &'static str) -> Response {
+    let mut r = Response::err(405, "method_not_allowed");
+    r.allow = Some(allow);
+    r
 }
 
 fn reason(status: u16) -> &'static str {
@@ -75,6 +89,8 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         408 => "Request Timeout",
         409 => "Conflict",
+        413 => "Content Too Large",
+        415 => "Unsupported Media Type",
         421 => "Misdirected Request",
         431 => "Request Header Fields Too Large",
         503 => "Service Unavailable",
@@ -90,8 +106,8 @@ fn write_response(s: &mut TcpStream, r: &Response) {
         r.content_type,
         r.body.len()
     );
-    if r.allow {
-        head.push_str("Allow: GET\r\n");
+    if let Some(v) = r.allow {
+        head.push_str(&format!("Allow: {v}\r\n"));
     }
     if r.www_authenticate {
         head.push_str("WWW-Authenticate: Bearer\r\n");
@@ -200,14 +216,14 @@ fn is_timeout(e: &std::io::Error) -> bool {
 }
 
 enum Head {
-    Complete(Vec<u8>),
+    /// The head without its `\r\n\r\n`, and any bytes already read past it.
+    Complete(Vec<u8>, Vec<u8>),
     Timeout,
     TooLarge,
     Closed,
 }
 
-fn read_head(s: &mut TcpStream) -> Head {
-    let start = Instant::now();
+fn read_head(s: &mut TcpStream, start: Instant) -> Head {
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
     loop {
@@ -215,8 +231,9 @@ fn read_head(s: &mut TcpStream) -> Head {
             return if i + 4 > MAX_HEAD {
                 Head::TooLarge
             } else {
+                let extra = buf.split_off(i + 4);
                 buf.truncate(i);
-                Head::Complete(buf)
+                Head::Complete(buf, extra)
             };
         }
         if buf.len() >= MAX_HEAD + 3 {
@@ -251,17 +268,59 @@ fn bad() -> Response {
     Response::err(400, "bad_request")
 }
 
+/// `Some(n)` when the head is a PUT with exactly one `Content-Length` in `1..=MAX_BODY`.
+/// Everything else is left to `route`, the single place for the rules.
+fn put_body_len(head: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(head).ok()?;
+    if !text.starts_with("PUT ") {
+        return None;
+    }
+    let lens: Vec<&str> = text
+        .split("\r\n")
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .filter(|(n, _)| n.eq_ignore_ascii_case("content-length"))
+        .map(|(_, v)| v.trim_matches(|c| c == ' ' || c == '\t'))
+        .collect();
+    match lens[..] {
+        [v] => v.parse().ok().filter(|n| (1..=MAX_BODY).contains(n)),
+        _ => None,
+    }
+}
+
 fn process(s: &mut TcpStream, ctx: &Ctx) -> Response {
-    let head = match read_head(s) {
-        Head::Complete(h) => h,
+    let start = Instant::now();
+    let (head, mut body) = match read_head(s, start) {
+        Head::Complete(h, extra) => (h, extra),
         Head::Timeout => return Response::err(408, "request_timeout"),
         Head::TooLarge => return Response::err(431, "header_too_large"),
         Head::Closed => return silent(),
     };
-    route(&head, ctx)
+    match put_body_len(&head) {
+        Some(n) => {
+            let mut chunk = [0u8; 2048];
+            while body.len() < n {
+                let Some(rest) = HEAD_DEADLINE.checked_sub(start.elapsed()) else {
+                    return Response::err(408, "request_timeout");
+                };
+                if s.set_read_timeout(Some(rest.max(Duration::from_millis(1)))).is_err() {
+                    return silent();
+                }
+                match s.read(&mut chunk[..(n - body.len()).min(2048)]) {
+                    Ok(0) => return silent(),
+                    Ok(k) => body.extend_from_slice(&chunk[..k]),
+                    Err(e) if is_timeout(&e) => return Response::err(408, "request_timeout"),
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(_) => return silent(),
+                }
+            }
+        }
+        None => body.clear(),
+    }
+    route(&head, &body, ctx)
 }
 
-fn route(head: &[u8], ctx: &Ctx) -> Response {
+fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
     // Row 3: ASCII only, no control bytes (CR and LF only as the CRLF line ends).
     if head
         .iter()
@@ -306,9 +365,16 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
             value.trim_matches(|c| c == ' ' || c == '\t'),
         ));
     }
-    // Row 4: only GET; the body is never read (the drain delivers the reply).
-    if method != "GET" {
-        return Response::err(405, "method_not_allowed");
+    // Row 4: GET everywhere, PUT also on the two settings paths; anything else is 405 with
+    // `Allow`. Only a settings PUT body is read (the drain delivers other replies).
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (target, None),
+    };
+    let settings = matches!(path, "/api/settings/access" | "/api/settings/registry");
+    let put = method == "PUT";
+    if method != "GET" && !(put && settings) {
+        return not_allowed(if settings { "GET, PUT" } else { "GET" });
     }
     let all = |name: &str| -> Vec<&str> {
         headers
@@ -317,11 +383,13 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
             .map(|(_, v)| *v)
             .collect()
     };
-    // Row 5.
+    // Row 5. A GET carries no body; a PUT at most one `Content-Length`.
     let hosts = all("host");
+    let lens = all("content-length");
     if hosts.len() > 1
-        || all("content-length").iter().any(|v| *v != "0")
         || !all("transfer-encoding").is_empty()
+        || (!put && lens.iter().any(|v| *v != "0"))
+        || (put && lens.len() > 1)
     {
         return bad();
     }
@@ -338,11 +406,11 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
     {
         return Response::err(403, "origin_rejected");
     }
+    // A PUT must also carry exactly one Origin, ours.
+    if put && all("origin")[..] != [origin.as_str()] {
+        return Response::err(403, "origin_rejected");
+    }
     // Row 8: exact raw target, no percent-decoding, query only on /api/events and /api/usage.
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (target, None),
-    };
     match (path, query) {
         ("/" | "/monitor" | "/settings", None) => {
             return Response::ok("text/html; charset=utf-8", INDEX.to_owned())
@@ -354,7 +422,7 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
             return Response::ok("text/javascript; charset=utf-8", CHART_JS.to_owned())
         }
         ("/app.css", None) => return Response::ok("text/css; charset=utf-8", APP_CSS.to_owned()),
-        ("/api/events" | "/api/usage", _) => {}
+        ("/api/events" | "/api/usage" | "/api/settings/access" | "/api/settings/registry", _) => {}
         _ => return Response::err(404, "not_found"),
     }
     // Row 9: exactly one `Authorization: Bearer <token>`, checked against the token file on
@@ -370,6 +438,23 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
     if !presented.is_some_and(|p| ct_eq(p.as_bytes(), token.as_bytes())) {
         return Response::err(401, "unauthorized");
     }
+    if put {
+        return match json_body(&all, body) {
+            Ok(obj) if path == "/api/settings/access" => put_access(ctx, &token, &obj),
+            Ok(obj) => put_registry(ctx, &obj),
+            Err(r) => r,
+        };
+    }
+    if settings {
+        if query.is_some() {
+            return Response::err(400, "bad_query");
+        }
+        return if path == "/api/settings/access" {
+            get_access(ctx, &token)
+        } else {
+            get_registry(ctx)
+        };
+    }
     let q = query.unwrap_or("");
     let Ok(roots) = home::roots(&ctx.home) else {
         return Response::err(503, "registry_unavailable");
@@ -380,7 +465,99 @@ fn route(head: &[u8], ctx: &Ctx) -> Response {
         dtech_aidlc_core::telemetry::query(&roots, q)
     };
     match result {
-        Ok(v) => Response::ok("application/json", v.to_string()),
+        Ok(v) => Response::json(v),
+        Err((status, code)) => Response::err(status, code),
+    }
+}
+
+type Obj = serde_json::Map<String, serde_json::Value>;
+
+/// PUT body rules, in order: Content-Type 415, Content-Length 400/413, length match 400, JSON object 400.
+fn json_body<'a>(all: &impl Fn(&str) -> Vec<&'a str>, body: &[u8]) -> Result<Obj, Response> {
+    if !matches!(all("content-type")[..], ["application/json" | "application/json; charset=utf-8"]) {
+        return Err(Response::err(415, "unsupported_media_type"));
+    }
+    let n = match all("content-length")[..] {
+        [v] => v.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(bad)?,
+        _ => return Err(bad()),
+    };
+    if n > MAX_BODY {
+        return Err(Response::err(413, "body_too_large"));
+    }
+    if body.len() != n {
+        return Err(bad());
+    }
+    match serde_json::from_slice(body) {
+        Ok(serde_json::Value::Object(o)) => Ok(o),
+        _ => Err(bad()),
+    }
+}
+
+/// True when `o` has exactly these keys.
+fn keys(o: &Obj, want: &[&str]) -> bool {
+    o.len() == want.len() && want.iter().all(|k| o.contains_key(*k))
+}
+
+fn get_access(ctx: &Ctx, token: &str) -> Response {
+    let Ok(saved) = home::saved_port(&ctx.home) else {
+        return Response::err(503, "settings_unavailable");
+    };
+    Response::json(serde_json::json!({"token_masked": home::masked(token), "port_saved": saved,
+        "port_listening": ctx.port, "port_default": home::DEFAULT_PORT}))
+}
+
+fn get_registry(ctx: &Ctx) -> Response {
+    match home::roots(&ctx.home) {
+        Ok(roots) => registry_json(&roots),
+        Err(_) => Response::err(503, "registry_unavailable"),
+    }
+}
+
+fn registry_json(roots: &[home::Root]) -> Response {
+    let rows: Vec<_> = roots
+        .iter()
+        .map(|r| serde_json::json!({"name": r.name, "path": r.path.to_string_lossy(), "status": home::status(r)}))
+        .collect();
+    Response::json(serde_json::json!({ "roots": rows }))
+}
+
+/// `{"port": n|null}` saves the port; `{"rotate": true, "current": "<token>"}` rotates.
+fn put_access(ctx: &Ctx, token: &str, o: &Obj) -> Response {
+    if keys(o, &["port"]) {
+        let port = match &o["port"] {
+            serde_json::Value::Null => None,
+            v => match v.as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| *n > 0) {
+                Some(n) => Some(n),
+                None => return bad(),
+            },
+        };
+        return match home::set_port(&ctx.home, port) {
+            Ok(()) => Response::json(serde_json::json!({"port_saved": port, "restart_required": true})),
+            Err(_) => Response::err(503, "settings_unavailable"),
+        };
+    }
+    if keys(o, &["rotate", "current"]) && o["rotate"] == serde_json::Value::Bool(true) {
+        let Some(current) = o["current"].as_str() else {
+            return bad();
+        };
+        if !ct_eq(current.as_bytes(), token.as_bytes()) {
+            return Response::err(403, "confirm_failed");
+        }
+        return match home::rotate_token(&ctx.home) {
+            Ok(t) => Response::json(serde_json::json!({ "token": t })),
+            Err(_) => Response::err(503, "token_unavailable"),
+        };
+    }
+    bad()
+}
+
+/// `{"remove": "<name>"}` drops a missing root and returns the registry.
+fn put_registry(ctx: &Ctx, o: &Obj) -> Response {
+    let Some(name) = o.get("remove").and_then(|v| v.as_str()).filter(|_| keys(o, &["remove"])) else {
+        return bad();
+    };
+    match home::remove_missing(&ctx.home, name) {
+        Ok(roots) => registry_json(&roots),
         Err((status, code)) => Response::err(status, code),
     }
 }
@@ -408,12 +585,25 @@ mod tests {
         (Ctx { home, port: 12345 }, parent, token)
     }
 
-    fn request(ctx: &Ctx, method: &str, target: &str, host: &str, extra: &str) -> Response {
-        route(format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n{extra}").trim_end_matches("\r\n").as_bytes(), ctx)
+    fn request(ctx: &Ctx, method: &str, target: &str, host: &str, extra: &str, body: &[u8]) -> Response {
+        route(format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n{extra}").trim_end_matches("\r\n").as_bytes(), body, ctx)
+    }
+
+    const ORIGIN: &str = "Origin: http://127.0.0.1:12345\r\n";
+    const CT: &str = "Content-Type: application/json\r\n";
+
+    /// A well-formed settings PUT: bearer, Origin, Content-Type and Content-Length.
+    fn put(ctx: &Ctx, path: &str, body: &str, token: &str) -> Response {
+        let h = format!("Authorization: Bearer {token}\r\n{ORIGIN}{CT}Content-Length: {}\r\n", body.len());
+        request(ctx, "PUT", path, "127.0.0.1:12345", &h, body.as_bytes())
+    }
+
+    fn allow(r: &Response) -> Option<&'static str> {
+        r.allow
     }
 
     fn get(ctx: &Ctx, target: &str, token: &str) -> Response {
-        request(ctx, "GET", target, "127.0.0.1:12345", &format!("Authorization: Bearer {token}\r\n"))
+        request(ctx, "GET", target, "127.0.0.1:12345", &format!("Authorization: Bearer {token}\r\n"), b"")
     }
 
     fn json(r: &Response) -> serde_json::Value {
@@ -427,7 +617,7 @@ mod tests {
         std::fs::create_dir_all(dtech_aidlc_core::telemetry::dir(&root)).unwrap();
         std::fs::write(dtech_aidlc_core::telemetry::dir(&root).join("events-2026-01-01.jsonl"),
             "{\"v\":1,\"session_id\":\"A_Z-9\",\"input_tokens\":150}\n{\"v\":1,\"trace_id\":\"legacy\"}\n").unwrap();
-        let request=|method: &str,target: &str,host: &str,extra: &str| request(&ctx,method,target,host,extra);
+        let request=|method: &str,target: &str,host: &str,extra: &str| request(&ctx,method,target,host,extra,b"");
         let auth=&format!("Authorization: Bearer {token}\r\n");
         let response=request("GET","/api/events?session=A_Z-9","127.0.0.1:12345",auth);
         assert_eq!(response.status,200);
@@ -457,7 +647,52 @@ mod tests {
             ("GET","/api/usage?root=","127.0.0.1:12345",auth,400),
             ("GET","/api/events?root=a","127.0.0.1:12345",auth,200),
             ("GET","/api/usage?root=a","127.0.0.1:12345",auth,200),
-        ] {assert_eq!(request(method,target,host,headers).status,status,"{method} {target}");}
+        ] {
+            let r=request(method,target,host,headers);
+            assert_eq!(r.status,status,"{method} {target}");
+            if status==405 {assert_eq!(allow(&r),Some("GET"),"{method} {target}");}
+        }
+        // Settings write surface (AC14). Body for rows that must be rejected before any write.
+        let body=r#"{"port":7500}"#;
+        let cl=&format!("Content-Length: {}\r\n",body.len());
+        let bad_token="Authorization: Bearer wrong\r\n";
+        let h=|parts: &[&str]| parts.concat();
+        let access="/api/settings/access";
+        for (method,target,host,headers,body,status,allowed) in [
+            ("PUT",access,"127.0.0.1:12345",h(&[auth,CT,cl]),body,403,None),
+            ("PUT",access,"127.0.0.1:12345",h(&[auth,"Origin: http://evil.example\r\n",CT,cl]),body,403,None),
+            ("PUT",access,"127.0.0.1:12345",h(&[auth,ORIGIN,ORIGIN,CT,cl]),body,403,None),
+            ("PUT",access,"127.0.0.1:12345",h(&[ORIGIN,CT,cl]),body,401,None),
+            ("PUT",access,"127.0.0.1:12345",h(&[bad_token,ORIGIN,CT,cl]),body,401,None),
+            ("PUT",access,"localhost:12345",h(&[auth,ORIGIN,CT,cl]),body,421,None),
+            ("PUT",access,"127.0.0.1:12345",h(&[auth,ORIGIN,"Content-Type: text/plain\r\n",cl]),body,415,None),
+            ("PUT",access,"127.0.0.1:12345",h(&[auth,ORIGIN,CT]),body,400,None),
+            ("PUT",access,"127.0.0.1:12345",h(&[auth,ORIGIN,CT,"Content-Length: 0\r\n"]),"",400,None),
+            ("PUT",access,"127.0.0.1:12345",h(&[auth,ORIGIN,CT,"Content-Length: 5000\r\n"]),"",413,None),
+            ("PUT",access,"127.0.0.1:12345",h(&[auth,ORIGIN,CT,cl,cl]),body,400,None),
+            ("PUT",access,"127.0.0.1:12345",h(&[auth,ORIGIN,CT,"Content-Length: 99\r\n"]),body,400,None),
+            ("PUT",access,"127.0.0.1:12345",h(&[auth,ORIGIN,CT,"Transfer-Encoding: chunked\r\n"]),body,400,None),
+            ("PUT",access,"127.0.0.1:12345",h(&[auth,ORIGIN,CT,"Content-Length: 5\r\n"]),"nope!",400,None),
+            ("PUT",access,"127.0.0.1:12345",h(&[auth,ORIGIN,CT,"Content-Length: 2\r\n"]),"[]",400,None),
+            ("POST",access,"127.0.0.1:12345",h(&[auth]),"",405,Some("GET, PUT")),
+            ("DELETE",access,"127.0.0.1:12345",h(&[auth]),"",405,Some("GET, PUT")),
+            ("PATCH",access,"127.0.0.1:12345",h(&[auth]),"",405,Some("GET, PUT")),
+            ("POST","/api/settings/registry","127.0.0.1:12345",h(&[auth]),"",405,Some("GET, PUT")),
+            ("DELETE","/api/settings/registry","127.0.0.1:12345",h(&[auth]),"",405,Some("GET, PUT")),
+            ("PATCH","/api/settings/registry","127.0.0.1:12345",h(&[auth]),"",405,Some("GET, PUT")),
+            ("PUT","/api/events","127.0.0.1:12345",h(&[auth,ORIGIN,CT,cl]),body,405,Some("GET")),
+            ("PUT","/api/usage","127.0.0.1:12345",h(&[auth,ORIGIN,CT,cl]),body,405,Some("GET")),
+            ("PUT","/api/settings/other","127.0.0.1:12345",h(&[auth,ORIGIN,CT,cl]),body,405,Some("GET")),
+            ("GET","/api/settings/other","127.0.0.1:12345",h(&[auth]),"",404,None),
+            ("GET","/api/settings/access?x=1","127.0.0.1:12345",h(&[auth]),"",400,None),
+            ("GET","/api/settings/registry?x=1","127.0.0.1:12345",h(&[auth]),"",400,None),
+            ("GET","/api/events","127.0.0.1:12345",h(&[auth,"Content-Length: 5\r\n"]),"",400,None),
+        ] {
+            let r=self::request(&ctx,method,target,host,&headers,body.as_bytes());
+            assert_eq!(r.status,status,"{method} {target} {headers:?}");
+            assert_eq!(allow(&r),allowed,"{method} {target}");
+        }
+        assert!(!ctx.home.join("app.json").exists(), "a rejected PUT wrote app.json");
         let ok=request("GET","/api/usage","127.0.0.1:12345",auth);
         assert_eq!(ok.status,200);
         assert_eq!(json(&ok),serde_json::json!({"usage":[],"skipped":[]}));
@@ -477,6 +712,10 @@ mod tests {
         let us = get(&ctx, "/api/usage", &token);
         assert_eq!(us.status, 200);
         assert_eq!(json(&us)["skipped"], serde_json::json!(["m"]));
+        let reg = get(&ctx, "/api/settings/registry", &token);
+        assert_eq!(reg.status, 200);
+        let roots = json(&reg)["roots"].clone();
+        assert_eq!((&roots[1]["name"], &roots[1]["status"]), (&serde_json::json!("m"), &serde_json::json!("missing")));
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -521,6 +760,14 @@ mod tests {
         let t2 = home::rotate_token(&ctx.home).unwrap();
         assert_eq!(get(&ctx, "/api/events", &t1).status, 401);
         assert_eq!(get(&ctx, "/api/events", &t2).status, 200);
+        // The same through the settings PUT (AC12).
+        let r = put(&ctx, "/api/settings/access", &format!(r#"{{"rotate":true,"current":"{t2}"}}"#), &t2);
+        assert_eq!(r.status, 200);
+        let t3 = json(&r)["token"].as_str().unwrap().to_owned();
+        assert_eq!(json(&r), serde_json::json!({"token": t3}));
+        assert_eq!(home::token(&ctx.home).unwrap(), t3);
+        assert_eq!(get(&ctx, "/api/events", &t2).status, 401);
+        assert_eq!(get(&ctx, "/api/events", &t3).status, 200);
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -533,6 +780,114 @@ mod tests {
         assert_eq!(get(&ctx, "/api/events", &token).status, 200);
         std::fs::write(ctx.home.join("token"), "corrupt\n").unwrap();
         assert_eq!(get(&ctx, "/api/events", &token).status, 503);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn settings_put_writes_files() {
+        let (ctx, parent, token) = fixture(&["a", "m"]);
+        std::fs::remove_dir_all(parent.join("m")).unwrap();
+        let read = |f: &str| std::fs::read_to_string(ctx.home.join(f)).unwrap();
+        let file = |f: &str| serde_json::from_str::<serde_json::Value>(&read(f)).unwrap();
+        let access = "/api/settings/access";
+        let r = put(&ctx, access, r#"{"port":7500}"#, &token);
+        assert_eq!((r.status, json(&r)), (200, serde_json::json!({"port_saved": 7500, "restart_required": true})));
+        assert_eq!(file("app.json"), serde_json::json!({"port": 7500}));
+        let r = put(&ctx, access, r#"{"port":null}"#, &token);
+        assert_eq!((r.status, json(&r)), (200, serde_json::json!({"port_saved": null, "restart_required": true})));
+        assert_eq!(file("app.json"), serde_json::json!({}));
+        for bad in [r#"{"port":0}"#, r#"{"port":7500,"x":1}"#, r#"{"port":70000}"#, r#"{"port":"7500"}"#, r#"{"port":75.5}"#,
+            r#"{}"#, r#"{"rotate":false,"current":"x"}"#, r#"{"rotate":true}"#, r#"{"rotate":true,"current":"x","y":1}"#] {
+            assert_eq!(put(&ctx, access, bad, &token).status, 400, "{bad}");
+        }
+        assert_eq!(file("app.json"), serde_json::json!({}));
+        let r = put(&ctx, access, r#"{"rotate":true,"current":"wrong"}"#, &token);
+        assert_eq!((r.status, json(&r)), (403, serde_json::json!({"error": "confirm_failed"})));
+        assert_eq!(home::token(&ctx.home).unwrap(), token);
+        let reg = "/api/settings/registry";
+        assert_eq!(put(&ctx, reg, r#"{"remove":"a"}"#, &token).status, 409);
+        assert_eq!(put(&ctx, reg, r#"{"remove":"nope"}"#, &token).status, 400);
+        assert_eq!(put(&ctx, reg, r#"{"remove":"m","x":1}"#, &token).status, 400);
+        assert_eq!(put(&ctx, reg, r#"{"port":1}"#, &token).status, 400);
+        let r = put(&ctx, reg, r#"{"remove":"m"}"#, &token);
+        assert_eq!(r.status, 200);
+        assert_eq!(json(&r)["roots"].as_array().unwrap().len(), 1);
+        assert_eq!(json(&r)["roots"][0]["name"], "a");
+        assert!(!read("registry.json").contains("\"m\""));
+        assert_eq!(home::roots(&ctx.home).unwrap().len(), 1);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn settings_get_shapes() {
+        let (ctx, parent, token) = fixture(&["a", "m"]);
+        std::fs::remove_dir_all(parent.join("m")).unwrap();
+        let paths: Vec<_> = home::roots(&ctx.home).unwrap().into_iter().map(|r| r.path.to_string_lossy().into_owned()).collect();
+        let r = get(&ctx, "/api/settings/registry", &token);
+        assert_eq!(r.status, 200);
+        assert_eq!(json(&r), serde_json::json!({"roots": [
+            {"name": "a", "path": paths[0], "status": "ok"},
+            {"name": "m", "path": paths[1], "status": "missing"}]}));
+        let r = get(&ctx, "/api/settings/access", &token);
+        assert_eq!(r.status, 200);
+        let v = json(&r);
+        let masked = v["token_masked"].as_str().unwrap();
+        assert!(masked.ends_with(&token[28..]) && !masked.contains(&token), "{masked}");
+        assert_eq!((&v["port_saved"], &v["port_listening"], &v["port_default"]),
+            (&serde_json::Value::Null, &serde_json::json!(12345), &serde_json::json!(7420)));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn invalid_app_json_is_503() {
+        let (ctx, parent, token) = fixture(&[]);
+        std::fs::write(ctx.home.join("app.json"), "garbage").unwrap();
+        assert_eq!(get(&ctx, "/api/settings/access", &token).status, 503);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// `process` reads a PUT body that arrives after the head, over a real socket.
+    #[test]
+    fn put_body_is_read_over_a_socket() {
+        let (ctx, parent, token) = fixture(&[]);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let home = ctx.home.clone();
+        std::thread::spawn(move || serve(listener, home));
+        let body = r#"{"port":7500}"#;
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "PUT /api/settings/access HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), &body[..3]).unwrap();
+        s.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        s.write_all(&body.as_bytes()[3..]).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 200 "), "{out}");
+        assert_eq!(home::saved_port(&ctx.home), Ok(Some(7500)));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// R15: the full token is in no response body but the rotate PUT's.
+    #[test]
+    fn token_only_in_rotate_response() {
+        let (ctx, parent, token) = fixture(&["a"]);
+        let mut bodies = vec![];
+        for t in ["/", "/monitor", "/settings", "/app.js", "/app.css", "/api/events", "/api/usage",
+            "/api/settings/access", "/api/settings/registry", "/nope", "/api/settings/access?x=1"] {
+            bodies.push(get(&ctx, t, &token).body);
+            bodies.push(get(&ctx, t, "wrong").body);
+        }
+        bodies.push(put(&ctx, "/api/settings/access", r#"{"port":7500}"#, &token).body);
+        bodies.push(put(&ctx, "/api/settings/registry", r#"{"remove":"a"}"#, &token).body);
+        bodies.push(put(&ctx, "/api/settings/access", r#"{"rotate":true,"current":"wrong"}"#, &token).body);
+        for b in &bodies {
+            assert!(!b.contains(&token), "token leaked: {}", &b[..b.len().min(200)]);
+        }
+        let r = put(&ctx, "/api/settings/access", &format!(r#"{{"rotate":true,"current":"{token}"}}"#), &token);
+        let new = json(&r)["token"].as_str().unwrap().to_owned();
+        assert!(r.body.contains(&new));
+        let after = get(&ctx, "/api/settings/access", &new).body;
+        assert!(!after.contains(&new));
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -598,7 +953,7 @@ mod tests {
     #[test]
     fn chart_js_is_served() {
         let (ctx, parent, _) = fixture(&[]);
-        let get = |target: &str| route(format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:12345").as_bytes(), &ctx);
+        let get = |target: &str| route(format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:12345").as_bytes(), b"", &ctx);
         let ok = get("/chart.umd.min.js");
         assert_eq!(ok.status, 200);
         assert_eq!(ok.content_type, "text/javascript; charset=utf-8");
