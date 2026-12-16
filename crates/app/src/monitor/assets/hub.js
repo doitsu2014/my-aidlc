@@ -44,6 +44,7 @@
     let b = {};
     try { b = await r.json(); } catch (e) { /* not JSON */ }
     if (b.error === 'stale_revision') return STALE;
+    if (b.error === 'gh_failed' && b.message) return 'gh: ' + b.message;
     if (b.field) return 'Invalid ' + b.field;
     return b.error ? b.error.replace(/_/g, ' ') + ' (' + r.status + ')' : 'Error ' + r.status;
   }
@@ -229,13 +230,16 @@
       r.artifact && r.artifact !== '-' ? button('View artifact', () => showArtifact(r.stage).catch(failed)) : h('span', { class: 'label' }, 'No artifact'),
       r.note ? h('span', { class: 'text-xs text-muted' }, r.note) : null);
     const cur = rows.find((r) => r.stage === s.stage);
-    const needsHuman = cur && cur.status === 'ready' && cur.policy === 'human';
+    const running = s.runner && s.runner.state === 'running';
+    const needsHuman = !running && cur && cur.status === 'ready' && cur.policy === 'human';
     const timeline = h('ol', { class: 'list-none m-0 p-0 flex flex-col gap-1' },
       (s.history || []).slice().reverse().map((e) => h('li', { class: 'text-sm' },
         [fmt(e.at), e.action, e.stage, viaLabel(e.via), e.by, e.revision ? 'revision ' + short(e.revision) : '', e.reason || e.note || '']
           .filter(Boolean).join(' · '))));
     const stagesTab = h('div', { class: 'flex flex-col gap-6' },
+      runnerPanel(s),
       needsHuman ? approval(id, cur) : null,
+      affectedPanel(s.repos || []),
       h('div', { class: 'flex flex-wrap gap-4' }, rows.map(col)),
       viewer,
       card('Audit timeline', timeline.childNodes.length ? timeline : h('p', { class: 'm-0 label' }, 'No decisions yet.')));
@@ -259,6 +263,44 @@
     page(s.id + ' · ' + (s.title || ''), h('div', { class: 'flex gap-2 items-center' }, link('/board', '← Board'), tabs),
       h('div', { class: 'flex flex-wrap gap-x-4 gap-y-2 items-center' }, info),
       stagesTab, telemetryTab);
+  }
+  // The runner: state and log tail; Retry only when blocked, Run only when not managed and open.
+  function runnerPanel(s) {
+    const msg = h('p', { class: 'm-0 text-sm', role: 'alert' });
+    const post = async (verb) => {
+      const r = await send('POST', '/api/intents/' + enc(s.id) + verb, {});
+      if (!r.ok) { msg.textContent = await problem(r); return; }
+      intentPage(s.id).catch(failed);
+    };
+    const run = s.runner;
+    if (!run) {
+      if (s.stage === 'done' || s.stage === 'closed') return null;
+      return card('Runner', h('p', { class: 'm-0 label' }, 'Not run by the runner. Run queues it at stage ' + s.stage + '; sessions run claude -p and cost tokens.'),
+        h('div', { class: 'flex gap-2' }, button('Run', () => post('/run'), true)), msg);
+    }
+    const back = run.reason && run.reason.includes('dtech-aidlc back');
+    return card('Runner',
+      h('div', { class: 'flex flex-wrap gap-x-4 gap-y-1' },
+        h('span', { class: run.state === 'blocked' ? 'err font-semibold' : 'font-semibold' }, run.state),
+        h('span', { class: 'label' }, 'Stage: ' + run.stage),
+        h('span', { class: 'label' }, 'PID: ' + (run.pid == null ? '-' : run.pid)),
+        h('span', { class: 'label' }, 'Elapsed: ' + (run.elapsed_ms == null ? '-' : dur(run.elapsed_ms))),
+        h('span', { class: 'label' }, 'Retries: ' + run.retries)),
+      run.reason && !back ? h('p', { class: 'm-0 text-sm' }, 'Reason: ' + run.reason) : null,
+      back ? h('div', { class: 'flex flex-col gap-1' }, h('span', { class: 'text-sm' }, 'Reason (copy the command to a terminal):'),
+        h('code', { class: 'text-sm select-all' }, run.reason)) : null,
+      run.log_tail ? h('pre', { class: 'm-0 overflow-auto max-h-64 text-xs' }, run.log_tail) : null,
+      run.state === 'blocked' ? h('div', { class: 'flex gap-2' }, button('Retry', () => post('/retry'), true)) : null,
+      msg);
+  }
+  // Affected repos: chosen at Design, frozen when Design is approved.
+  function affectedPanel(repos) {
+    if (!repos.length) return card('Affected repos', h('p', { class: 'm-0 label' }, 'Affected repos: chosen at Design'));
+    const rows = repos.map((r) => h('tr', null,
+      [r.name, r.why || '', r.deploy_order == null ? '' : r.deploy_order, r.branch || '', r.pr || '—', r.ci || '—'].map((v) => h('td', null, v))));
+    return card('Affected repos', h('div', { class: 'overflow-x-auto' }, h('table', { class: 'w-full border-collapse' },
+      h('thead', null, h('tr', null, ['Repo', 'Why', 'Deploy order', 'Branch', 'PR', 'CI'].map((c) => h('th', null, c)))),
+      h('tbody', null, rows))));
   }
   // Approve / Reject for a ready stage with policy human. Posts the revision this page showed.
   function approval(id, row) {
@@ -292,15 +334,16 @@
         h('tbody', null, rows)))));
   }
 
-  // --- Settings: General, Repos, Workflow ---
+  // --- Settings: General, Repos, Workflow, GitHub ---
   async function settings() {
-    for (const s of ['hub-general', 'hub-repos', 'hub-workflow']) $(s).hidden = false;
+    for (const s of ['hub-general', 'hub-repos', 'hub-workflow', 'hub-github']) $(s).hidden = false;
     try {
       const [g, rs, w] = await Promise.all([getJson('/api/settings/general'), getJson('/api/settings/repos'), getJson('/api/settings/workflow')]);
       general(g);
       reposGroup(rs.repos || []);
       workflow(w);
     } catch (e) { $('hub-general').replaceChildren(h('p', { class: 'm-0 err' }, String(e.message || e))); }
+    try { githubGroup(await getJson('/api/settings/github')); } catch (e) { $('hub-github').replaceChildren(h('p', { class: 'm-0 err' }, String(e.message || e))); }
   }
   function group(id, title, ...kids) {
     const msg = h('p', { class: 'm-0 text-sm text-muted', role: 'status' });
@@ -346,14 +389,21 @@
         button(cur ? 'Save repo' : 'Add repo', () => put(cur ? { edit: { name: cur.name, repo: repo() } } : { add: repo() }), true),
         cur ? button('Cancel', () => edit(null)) : '');
     }
+    const check = async (name) => {
+      msg.textContent = 'Checking ' + name + '…';
+      const r = await send('POST', '/api/settings/repos/check', { name });
+      if (!r.ok) { msg.textContent = await problem(r); return; }
+      reposGroup((await r.json()).repos || []);
+    };
     const rows = repos.map((r) => h('tr', null,
-      [r.name, r.github, r.path || '', r.default_branch || '', r.description || 'add a description', r.access || 'not checked'].map((v) => h('td', null, v)),
-      h('td', null, button('Edit', () => edit(r)), ' ', button('Delete', () => { if (confirm('Delete repo ' + r.name + '?')) put({ delete: r.name }); }))));
+      [r.name, r.github, r.path || '', r.default_branch || '', r.description || 'add a description', r.access || 'not-checked'].map((v) => h('td', null, v)),
+      h('td', null, button('Edit', () => edit(r)), ' ', button('Check access', () => check(r.name)), ' ',
+        button('Delete', () => { if (confirm('Delete repo ' + r.name + '?')) put({ delete: r.name }); }))));
     msg = group('hub-repos', 'Repos',
       h('div', { class: 'overflow-x-auto' }, h('table', { class: 'w-full border-collapse' },
         h('thead', null, h('tr', null, ['Name', 'GitHub', 'Path', 'Default branch', 'Description', 'Access', 'Action'].map((c) => h('th', null, c)))),
         h('tbody', null, rows.length ? rows : h('tr', null, h('td', { colSpan: 7, class: 'label' }, 'No repos yet.'))))),
-      h('p', { class: 'm-0 text-xs text-muted' }, 'Access is not checked yet. Saving a path checks it locally: the folder must be a clone whose origin is this GitHub repo.'),
+      h('p', { class: 'm-0 text-xs text-muted' }, 'Access is not-checked until you press Check access, which asks gh for your permission on the repo (push, read-only or not-found). Saving a path checks it locally: the folder must be a clone whose origin is this GitHub repo.'),
       form);
     edit(null);
   }
@@ -378,6 +428,25 @@
           msg.textContent = r.ok ? 'Saved. Stages that already started keep their policy.' : await problem(r);
         })),
       h('p', { class: 'm-0 text-xs text-muted' }, 'Max parallel and stage timeout are stored now and used by the runner later.'));
+  }
+
+  // The machine gh accounts: switch or sign out here; sign in runs in a terminal.
+  function githubGroup(st) {
+    const put = async (body) => {
+      const r = await send('PUT', '/api/settings/github', body);
+      if (!r.ok) { msg.textContent = await problem(r); return; }
+      githubGroup(await r.json());
+    };
+    const accounts = st.accounts || [];
+    const rows = accounts.map((a) => h('tr', null,
+      h('td', null, a.login + (a.active ? ' (active)' : '')),
+      h('td', null, a.active ? '' : button('Switch', () => put({ switch: a.login })), ' ',
+        button('Sign out', () => { if (confirm('Sign out ' + a.login + ' from gh on this machine?')) put({ logout: a.login }); }))));
+    const msg = group('hub-github', 'GitHub',
+      h('p', { class: 'm-0' }, st.gh === 'missing' ? 'gh: missing. Install the GitHub CLI (gh 2.40 or later).' : st.logged_in ? 'gh: signed in' : 'gh: not signed in'),
+      rows.length ? h('div', { class: 'overflow-x-auto' }, h('table', { class: 'w-full border-collapse' },
+        h('thead', null, h('tr', null, ['Account', 'Action'].map((c) => h('th', null, c)))), h('tbody', null, rows))) : null,
+      h('p', { class: 'm-0 text-xs text-muted' }, 'Sign in: run dtech-aidlc-app github login in a terminal'));
   }
 
   // --- Nav, title, Repo selector, monitor links ---

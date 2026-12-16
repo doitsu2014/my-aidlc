@@ -2200,6 +2200,17 @@ mod tests {
     }
     const STALE_TEXT: &str = "The artifact changed since this page loaded. Reload to review the new revision.";
 
+    /// P2b board hooks: runner Retry/Run, Check access, GitHub settings; still no HTML parsing.
+    #[test]
+    fn hub_js_runner_and_github_hooks() {
+        for x in ["/retry", "/run", "/api/settings/repos/check", "/api/settings/github", "hub-github", "Affected repos: chosen at Design",
+            "Sign in: run dtech-aidlc-app github login in a terminal", "Check access", "'not-checked'"] {
+            assert!(HUB_JS.contains(x), "hub.js lacks {x}");
+        }
+        assert!(!HUB_JS.contains("innerHTML"));
+        assert!(INDEX.contains("id=\"hub-github\""));
+    }
+
     /// AC12: the Board link is added only after `/api/app` says hub; index.html has no `/board`.
     #[test]
     fn hub_js_hub_mode_only() {
