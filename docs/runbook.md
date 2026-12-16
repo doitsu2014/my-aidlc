@@ -290,9 +290,14 @@ dtech-aidlc tells git to ignore `.dtech-aidlc/telemetry/`.
 
 Every operation from the CLI or MCP writes one event: trace = intent, span = stage, plus agent, model, via, origin, outcome and duration. It never writes titles, notes or artifact text.
 
-`dtech-aidlc monitor` shows events per intent on `127.0.0.1`. Use it to see where intents wait: a long gap before `gate.approved` is a review bottleneck, not a coding one.
+`dtech-aidlc-app serve` (alias: `dtech-aidlc monitor`) shows events per intent for every registered repo on `127.0.0.1`. Use it to see where intents wait: a long gap before `gate.approved` is a review bottleneck, not a coding one.
 
-The page shows tiles, a chart and a sidebar of intents, with a 7d / 30d / 90d / All range picker (default 30d). It reads the newest 5000 events and says `latest 5000 only` when older data may be missing. Chart.js 4.6.2 is vendored in `crates/app/src/monitor/assets/chart.umd.min.js` and served at `/chart.umd.min.js`; at each release check `npm view chart.js version` and its advisories, then re-vendor (steps in the comment above `CHART_JS` in `http.rs`).
+- **Registry.** `dtech-aidlc install` registers the repo in `~/.dtech-aidlc/registry.json`; re-run it once in repos installed before 2.14.0. `serve` re-reads the registry on each request. A repo whose folder is gone shows as `missing` and is skipped; remove it on `/settings`. Started inside an unregistered repo, `serve` prints a hint to run `dtech-aidlc install` there.
+- **Token.** `serve` prints `http://127.0.0.1:<port>/monitor#token=<token>` once. The token is fixed and lives in `~/.dtech-aidlc/token` (`0600`). `dtech-aidlc-app token show` prints it; `dtech-aidlc-app token rotate` (or Rotate on `/settings`, after re-entering the current token) replaces it at once, and other open tabs then ask you to sign in again.
+- **Port.** `--port <n>`, else `~/.dtech-aidlc/app.json` (saved on `/settings`, applies after a restart), else 7420. A busy port is an error; start with `--port <n>` to pick another.
+- **Home.** `DTECH_AIDLC_HOME=<absolute path>` moves `~/.dtech-aidlc` for the CLI, the app and the tests. Use a temp dir to try things without touching your real registry.
+
+The page has a top nav (Monitor, Settings) and a Repo filter in the top bar ("All repos" adds a Repo column to the intents and events tables). Monitor shows tiles, a chart and the intents table (click a row to select the intent), with a 7d / 30d / 90d / All range picker (default 30d). It reads the newest 5000 events and says `latest 5000 only` when older data may be missing. Chart.js 4.6.2 is vendored in `crates/app/src/monitor/assets/chart.umd.min.js` and served at `/chart.umd.min.js`; at each release check `npm view chart.js version` and its advisories, then re-vendor (steps in the comment above `CHART_JS` in `http.rs`).
 
 ### Session usage contract and limits
 
@@ -359,14 +364,23 @@ PY
 
 The explicit JSON and persisted version-1 SQLite event both contain `(150, 30, 500, 40)`, two responses, `complete`, `main_transcript`; processed input is 690, not fresh input 690 or cache reads 540. Repeating collection produces another replacement with identical totals. Change the synthetic envelope event to `SessionEnd` to obtain `checkpoint: "session_end"`.
 
-For API inspection, run `dtech-aidlc monitor --port 8765` **in the disposable project** in another terminal. Copy its displayed bearer token into `TOKEN` locally (do not put it in a URL), then query:
+For API inspection, register the disposable project in a disposable home and start the dashboard in another terminal (export the same `SYNTHETIC` there first):
 
 ```sh
+export DTECH_AIDLC_HOME="$SYNTHETIC/home"
+(cd "$SYNTHETIC/project" && dtech-aidlc install)
+dtech-aidlc-app serve --port 8765
+```
+
+Back in the first terminal, read the token into `TOKEN` locally (do not put it in a URL), then query:
+
+```sh
+TOKEN=$(DTECH_AIDLC_HOME="$SYNTHETIC/home" dtech-aidlc-app token show)
 curl --silent --show-error --header "Authorization: Bearer $TOKEN" \
   'http://127.0.0.1:8765/api/events?session=Synthetic_A&limit=1000'
 ```
 
-The same endpoint accepts `trace=<existing-intent>&session=Synthetic_A` and applies both filters; a whole-session snapshot has no invented trace, so that combination normally excludes it. Session IDs allow 1–128 ASCII letters/digits/underscores/hyphens. Stop the disposable monitor, then remove only the disposable root with `rm -rf -- "$SYNTHETIC"`.
+The same endpoint accepts `trace=<existing-intent>&session=Synthetic_A` and applies both filters; a whole-session snapshot has no invented trace, so that combination normally excludes it. Session IDs allow 1–128 ASCII letters/digits/underscores/hyphens. Each row carries `"repo": "project"`; add `&root=project` to read only that repo. Stop the disposable server, then remove only the disposable root (it holds the disposable home too) with `rm -rf -- "$SYNTHETIC"`.
 
 ### Stop and SessionEnd hooks
 

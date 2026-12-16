@@ -53,7 +53,7 @@ flowchart TB
     CLI --> Core
     Core <--> State["Local intent state &amp; stage artifacts"]
     Core --> Telemetry["Local SQLite telemetry"]
-    Telemetry --> Monitor["Read-only localhost monitor"]
+    Telemetry --> Monitor["Localhost monitor (all registered repos)"]
 
     Plan["Plan: intent.md"] --> Design["Design: spec.md"]
     Design --> Build["Build: plan.md + commits"]
@@ -77,14 +77,15 @@ In the standard workflow, a human directs gate decisions through the CLI. The op
 
 ## 📊 Watch the loop live
 
-`dtech-aidlc monitor` opens a local dashboard: every intent, where it waits, how much agent time and how many tokens it used, and what failed.
+`dtech-aidlc-app serve` (or its alias `dtech-aidlc monitor`) opens one local dashboard for every repo you ran `dtech-aidlc install` in: every intent, where it waits, how much agent time and how many tokens it used, and what failed. It listens on `127.0.0.1:7420` (`--port <n>` or `/settings` to change it) and prints a link with the fixed access token; `dtech-aidlc-app token show` prints the token again, `dtech-aidlc-app token rotate` replaces it. The registry, token and port live in `~/.dtech-aidlc/` (`DTECH_AIDLC_HOME=<absolute path>` moves it).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/screenshots/monitor-dark.png">
   <img src=".github/screenshots/monitor-light.png" alt="dtech-aidlc monitor: intents with stage progress in a sidebar, tiles for sessions, agent time, tokens and errors, an activity chart by agent, and token usage per session" width="100%">
 </picture>
 
-- 🗂️ **Every intent in one sidebar**, with its stage progress.
+- 🗂️ **Every registered repo in one place**: a Repo filter in the top bar, a Repo column under "All repos", and intents with their stage progress.
+- ⚙️ **Settings at `/settings`**: the masked token with Copy and Rotate, the saved port (restart required), and the registry with Remove for repos whose folder is gone.
 - ⏱️ **Sessions, agent time, tokens and errors** for 7, 30 or 90 days, with the change from the period before.
 - 📈 **Activity by agent or by stage**, so you see which stage takes the time.
 - 🌗 **Dark and light**, with one button. Local only: `127.0.0.1`, token-guarded, no CDN.
@@ -163,7 +164,9 @@ dtech-aidlc close   <id> --reason "…"               people only
 
 dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note "…"]   Claude, after you answer a question
 
-dtech-aidlc monitor [--port <n>]
+dtech-aidlc monitor [--port <n>]                    alias of dtech-aidlc-app serve
+dtech-aidlc-app serve [--port <n>]                  dashboard for all registered repos (default port 7420)
+dtech-aidlc-app token show|rotate                   print or replace the fixed access token
 dtech-aidlc telemetry collect-session [--hook]      JSON envelope on stdin
 ```
 
@@ -211,7 +214,8 @@ Commit `intents/`, `lessons.md` and `config.json`: the chain of artifacts is the
 One JSON line per operation: `event`, `trace_id` (intent), `span_id` (intent/stage), `agent`, `model`, `via`, `origin`, `outcome`, `ms`. Titles, notes and artifact text are never written. Turn it off with `DTECH_AIDLC_TELEMETRY=off`.
 
 ```sh
-dtech-aidlc monitor        # read-only dashboard on 127.0.0.1, token-guarded
+dtech-aidlc-app serve      # dashboard for all registered repos on 127.0.0.1:7420, token-guarded
+dtech-aidlc-app token show # the token for the link (DTECH_AIDLC_HOME moves ~/.dtech-aidlc)
 ```
 
 ### Session token snapshots (on after `dtech-aidlc install`)

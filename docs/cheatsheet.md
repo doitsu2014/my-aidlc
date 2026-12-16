@@ -60,7 +60,9 @@ No AskUserQuestion? Type the gate: `! dtech-aidlc approve <id> <stage>`, `! dtec
 | `dtech-aidlc close <id> --reason "…"` | **you only** | ends the intent at any stage → `closed` |
 | `dtech-aidlc config model [<agent> <model>]` | you | list, or set a model |
 | `dtech-aidlc repos` | you | list `.dtech-aidlc/repos.json` repository dependencies |
-| `dtech-aidlc monitor [--port <n>]` | you | telemetry dashboard on 127.0.0.1 |
+| `dtech-aidlc-app serve [--port <n>]` | you | telemetry dashboard for all registered repos on 127.0.0.1 (port: `--port`, else `app.json`, else 7420); settings at `/settings` |
+| `dtech-aidlc monitor [--port <n>]` | you | alias of `dtech-aidlc-app serve` |
+| `dtech-aidlc-app token show\|rotate` | you | print or replace the fixed token in `~/.dtech-aidlc/token` (`DTECH_AIDLC_HOME` moves the folder) |
 
 Add `--json` to any command. `<id>` is optional for `next` and `report` when only one intent is open.
 

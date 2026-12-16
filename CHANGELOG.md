@@ -2,6 +2,17 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.14.0
+
+- Machine-wide registry: `dtech-aidlc install` now also writes the absolute repo path and a name to `~/.dtech-aidlc/registry.json` (`{"roots":[{"path","name"}]}`). This is a new write outside the repo. Re-run `dtech-aidlc install` in each existing repo to register it; a second run writes nothing. An invalid `registry.json` is an error and is never overwritten (install fails before it touches the repo), and install fails when no home dir can be resolved (neither `HOME`/`USERPROFILE` nor `DTECH_AIDLC_HOME`).
+- `DTECH_AIDLC_HOME=<absolute path>` replaces `~/.dtech-aidlc` for the CLI, the app and the tests. A relative value is an error.
+- `dtech-aidlc-app serve` shows every registered repo in one dashboard and re-reads the registry on each request. A registered repo whose folder is gone is listed as `missing` and skipped. An invalid `registry.json` or `app.json` stops `serve` at startup with an error naming the file. Started inside an unregistered repo, it prints one hint to run `dtech-aidlc install` there.
+- Fixed token in `~/.dtech-aidlc/token` (32 hex characters, file mode `0600`, home dir `0700` on Unix). `dtech-aidlc-app token show` prints it (creating it once); `dtech-aidlc-app token rotate` replaces it. A rotate takes effect at once, with no restart. The startup link is `http://127.0.0.1:<port>/monitor#token=<token>`.
+- Fixed port: `--port <n>`, else `~/.dtech-aidlc/app.json` `{"port": n}`, else 7420. A busy port is an error that names the port and suggests `--port`; there is no random-port fallback any more.
+- `dtech-aidlc monitor [--port <n>]` is now an alias of `dtech-aidlc-app serve`: same registry, token and port. The single-repo mode and its per-run random token are removed.
+- Dashboard: a top nav (Monitor, Settings) replaces the sidebar, a Repo filter ("All repos" or one repo) sits in the top bar, and the intents and events tables show a Repo column under "All repos". `/api/events` and `/api/usage` take `root=<name>`, every row carries `repo`, and responses add `skipped`.
+- `/settings` page and endpoints: `GET`/`PUT /api/settings/access` (masked token, save the port, rotate after re-entering the current token) and `GET`/`PUT /api/settings/registry` (list roots with status, remove a missing root). PUT needs the bearer token, an exact `Origin`, `Content-Type: application/json` and a body of at most 4 KiB. Other methods get 405 with `Allow`.
+
 ## 2.13.0
 
 - New binary `dtech-aidlc-app` with two commands: `dtech-aidlc-app mcp [--project <dir>]` (the stdio MCP server, same output as `dtech-aidlc-mcp`) and `dtech-aidlc-app serve [--port <n>]` (the read-only dashboard, same as `dtech-aidlc monitor`).
