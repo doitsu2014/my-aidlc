@@ -267,6 +267,32 @@ fn render(v: &Value) -> String {
     out.trim_end().into()
 }
 
+/// Text output of the `task` commands: one row per task, or `key: value` lines for one task.
+fn render_task(v: &Value) -> String {
+    let s = |x: &Value| x.as_str().map(str::to_owned).unwrap_or_else(|| x.to_string());
+    if let Some(rows) = v.as_array() {
+        if rows.is_empty() {
+            return "No tasks yet. Create one with dtech-aidlc task new \"<title>\".".into();
+        }
+        let line = |r: &Value| {
+            let n = r["intents"].as_array().map_or(0, Vec::len);
+            format!("{:<8} {:<7} {}  ({n} intents)", s(&r["id"]), s(&r["status"]), s(&r["title"]))
+        };
+        return rows.iter().map(line).collect::<Vec<_>>().join("\n");
+    }
+    let Some(obj) = v.as_object() else { return s(v) };
+    let mut out: Vec<String> = vec![];
+    for (k, x) in obj {
+        let text = match x {
+            Value::Array(items) if items.is_empty() => "none".into(),
+            Value::Array(items) => items.iter().map(s).collect::<Vec<_>>().join(", "),
+            _ => s(x),
+        };
+        out.push(format!("{k}: {text}"));
+    }
+    out.join("\n")
+}
+
 fn collect_session(raw: Vec<String>) -> ExitCode {
     // Recognize hook intent before parsing, so even malformed options stay silent.
     let hook = raw.iter().any(|s| s == "--hook" || s.starts_with("--hook="));
@@ -372,6 +398,10 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(v) if args.json || args.pos == ["repos"] => {
             println!("{}", serde_json::to_string_pretty(&v).expect("json"));
+            ExitCode::SUCCESS
+        }
+        Ok(v) if args.pos.first().map(String::as_str) == Some("task") => {
+            println!("{}", render_task(&v));
             ExitCode::SUCCESS
         }
         Ok(v) => {

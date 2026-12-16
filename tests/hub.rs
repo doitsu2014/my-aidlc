@@ -407,3 +407,42 @@ fn serve_stderr_and_audit_never_hold_token() {
         assert!(!l.contains(&old) && !l.contains(&new) && !l.contains("Pay Hub"), "{l}");
     }
 }
+
+/// R1: `--json` output of the task commands, captured from 2.15.0 before the text change.
+#[test]
+fn task_json_unchanged() {
+    let root = hub_with_repos();
+    let (ok, out, err) = cli(&root, &["task", "new", "X", "--json"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "{\n  \"id\": \"t-0001\",\n  \"title\": \"X\",\n  \"description\": \"\",\n  \"status\": \"New\",\n  \"repo_hints\": [],\n  \"intents\": []\n}\n");
+    let id = ok_json(&root, &["start", "I", "--task", "t-0001"])["id"].as_str().unwrap().to_owned();
+    let (ok, out, err) = cli(&root, &["task", "list", "--json"]);
+    assert!(ok, "{err}");
+    let want = "[\n  {\n    \"id\": \"t-0001\",\n    \"title\": \"X\",\n    \"description\": \"\",\n    \"status\": \"Active\",\n    \"repo_hints\": [],\n    \"intents\": [\n      \"ID\"\n    ],\n    \"suggest_done\": false\n  }\n]\n";
+    assert_eq!(out, want.replace("ID", &id));
+    let (ok, out, err) = cli(&root, &["task", "show", "t-0001", "--json"]);
+    assert!(ok, "{err}");
+    let want = "{\n  \"id\": \"t-0001\",\n  \"title\": \"X\",\n  \"description\": \"\",\n  \"status\": \"Active\",\n  \"repo_hints\": [],\n  \"intents\": [\n    \"ID\"\n  ],\n  \"suggest_done\": false\n}\n";
+    assert_eq!(out, want.replace("ID", &id));
+}
+
+/// AC1: task text output is task-shaped, with no unrelated line and no junk row.
+#[test]
+fn task_text_output() {
+    let junk = |out: &str| out.lines().find(|l| l.trim_matches(|c| c == ' ' || c == '-').is_empty()).map(str::to_owned);
+    let root = hub_with_repos();
+    let (ok, out, err) = cli(&root, &["task", "list"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "No tasks yet. Create one with dtech-aidlc task new \"<title>\".\n");
+    let (ok, out, err) = cli(&root, &["task", "new", "X"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("t-0001") && out.contains("X") && !out.contains("No intents yet"), "{out}");
+    ok_json(&root, &["start", "I", "--task", "t-0001"]);
+    for args in [["task", "list"].as_slice(), &["task", "show", "t-0001"]] {
+        let (ok, out, err) = cli(&root, args);
+        assert!(ok, "{err}");
+        assert_eq!(junk(&out), None, "{args:?}: {out}");
+    }
+    let (_, out, _) = cli(&root, &["task", "list"]);
+    assert!(out.contains("t-0001") && out.contains("(1 intents)"), "{out}");
+}
