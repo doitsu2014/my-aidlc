@@ -84,10 +84,6 @@ fn main() -> ExitCode {
     }
 }
 
-fn active(v: &Value) -> Value {
-    v["accounts"].as_array().into_iter().flatten().find(|a| a["active"] == true).map_or(Value::Null, |a| a["login"].clone())
-}
-
 /// `github status|login|logout`. With a resolved hub, each account change is audited there.
 fn github_cmd(args: &[OsString]) -> Result<u8, String> {
     let args: Vec<&str> = args.iter().map(|a| a.to_str().ok_or("arguments must be UTF-8")).collect::<Result<_, _>>()?;
@@ -126,12 +122,12 @@ fn github_cmd(args: &[OsString]) -> Result<u8, String> {
         }
         "login" => {
             github::login_interactive(&tools.gh, &child)?;
-            (active(&before), active(&github::status(&tools.gh, &child)))
+            (github::active(&before), github::active(&github::status(&tools.gh, &child)))
         }
         "logout" => {
             let login = match user {
                 Some(u) => u.to_owned(),
-                None => active(&before).as_str().ok_or("no active gh account")?.to_owned(),
+                None => github::active(&before).as_str().ok_or("no active gh account")?.to_owned(),
             };
             github::logout(&tools.gh, &child, &login)?;
             (json!(login), Value::Null)

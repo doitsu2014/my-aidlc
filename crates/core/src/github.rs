@@ -119,6 +119,11 @@ pub fn status(bin: &Path, env: &[(String, String)]) -> Value {
     json!({"gh": "ok", "logged_in": !list.is_empty(), "accounts": list})
 }
 
+/// The active login in a `status` value, or null.
+pub fn active(status: &Value) -> Value {
+    status["accounts"].as_array().into_iter().flatten().find(|a| a["active"] == true).map_or(Value::Null, |a| a["login"].clone())
+}
+
 fn checked(o: Output) -> Result<(), String> {
     if o.status.success() {
         Ok(())
