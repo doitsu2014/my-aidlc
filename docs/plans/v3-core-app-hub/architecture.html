@@ -487,12 +487,12 @@ svg .zone-agent{fill:#1a1820;stroke:none}
     <!-- 4 -->
     <section class="diagram" id="mode2" aria-labelledby="h-mode2">
       <h2 id="h-mode2"><span class="num">04</span>Mode 2 — “Standalone hub” (octopus)</h2>
-      <p>A hub folder owns user-created <strong>tasks</strong>. A task fans out into intents, and each intent targets one repo. The hub’s runner spawns <code>claude -p</code> inside a git worktree for every stage. The board is served by <code>app serve</code>.</p>
+      <p>A hub folder owns user-created <strong>tasks</strong>. A task fans out into intents. An intent does not carry a target repo: during Design the AI picks the affected repos from the hub’s <code>repos.json</code> and records them in <code>spec.md § Affected repos</code>. Plan and Design only read the base clones; from Build, the hub’s runner spawns <code>claude -p</code> with one git worktree per affected repo. The board is served by <code>app serve</code>.</p>
       <figure>
         <div class="svg-wrap">
         <svg viewBox="0 0 1100 790" role="img" aria-labelledby="d3t d3d">
           <title id="d3t">Mode 2: hub at the centre with tentacles to target repos</title>
-          <desc id="d3d">The hub holds tasks, intents, repos.json and config.json. A task has many intents. Intents target repos either via a git worktree in a local clone (path) or via a clone made by the hub (url). The runner spawns claude -p in the worktree per stage.</desc>
+          <desc id="d3d">The hub holds tasks, intents, repos.json and config.json. A task has many intents. An intent's repos are chosen by the AI at Design from repos.json; INT-0142 fans out to two repos, each with its own worktree on branch aidlc/INT-0142, either in a local clone (path) or in a clone made by the hub. The runner spawns claude -p in the worktree per stage.</desc>
 
           <!-- data model -->
           <text class="t-label" x="30" y="24">DATA MODEL</text>
@@ -506,7 +506,7 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <rect class="box" x="30" y="204" width="280" height="110" rx="6"/>
           <text class="t-title" x="48" y="230">Intent</text>
           <text class="t-small mono" x="48" y="252">intents/&lt;id&gt;/</text>
-          <text class="t-body" x="48" y="274">targets exactly one repo</text>
+          <text class="t-body" x="48" y="274">repos[]: 1..n, chosen at Design</text>
           <text class="t-body" x="48" y="296">Plan → … → Maintain, gated</text>
 
           <!-- board -->
@@ -531,47 +531,47 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <text class="t-title" x="416" y="350">runner</text>
           <text class="t-body" x="416" y="374">spawns <tspan class="mono">claude -p</tspan> per stage</text>
           <rect class="box" x="400" y="408" width="300" height="72" rx="6"/>
-          <text class="t-title mono" x="416" y="434">repos.json entry</text>
-          <text class="t-body" x="416" y="458">owner/repo · path → worktree, else clone</text>
+          <text class="t-title mono" x="416" y="434">repos.json</text>
+          <text class="t-body" x="416" y="458">owner/repo · description · path?</text>
 
           <!-- targets -->
           <text class="t-label" x="810" y="24">TARGET REPOS · ALL ON GITHUB</text>
           <g>
             <rect class="box" x="810" y="36" width="260" height="140" rx="6"/>
             <text class="t-label" x="826" y="58">GITHUB REPO</text>
-            <text class="t-title mono" x="826" y="80">acme/payments-api</text>
-            <text class="t-small mono" x="826" y="104">local: ~/src/payments-api</text>
-            <text class="t-small mono" x="826" y="124">branch aidlc/&lt;intent-id&gt;</text>
-            <text class="t-small mono t-accent" x="826" y="156">▸ claude -p  (Deploy)</text>
+            <text class="t-title mono" x="826" y="80">acme/ledger-core</text>
+            <text class="t-small mono" x="826" y="104">local: ~/src/ledger-core</text>
+            <text class="t-small mono" x="826" y="124">worktree · aidlc/INT-0142</text>
+            <text class="t-small mono t-accent" x="826" y="156">▸ claude -p  (Deploy) · order 1</text>
           </g>
           <g>
             <rect class="box" x="810" y="220" width="260" height="140" rx="6"/>
             <text class="t-label" x="826" y="242">GITHUB REPO</text>
-            <text class="t-title mono" x="826" y="264">acme/web-portal</text>
-            <text class="t-small mono" x="826" y="288">local: ~/src/web-portal</text>
-            <text class="t-small mono" x="826" y="308">branch aidlc/&lt;intent-id&gt;</text>
-            <text class="t-small mono t-accent" x="826" y="340">▸ claude -p  (Build)</text>
+            <text class="t-title mono" x="826" y="264">acme/payments-api</text>
+            <text class="t-small mono" x="826" y="288">local: ~/src/payments-api</text>
+            <text class="t-small mono" x="826" y="308">worktree · aidlc/INT-0142</text>
+            <text class="t-small mono t-accent" x="826" y="340">▸ claude -p  (Deploy) · order 2</text>
           </g>
           <g>
             <rect class="box" x="810" y="404" width="260" height="140" rx="6"/>
             <text class="t-label" x="826" y="426">GITHUB REPO</text>
             <text class="t-title mono" x="826" y="448">acme/infra-tools</text>
             <text class="t-small mono" x="826" y="472">no path · cloned into hub</text>
-            <text class="t-small mono" x="826" y="492">branch aidlc/&lt;intent-id&gt;</text>
+            <text class="t-small mono" x="826" y="492">worktree · aidlc/INT-0144</text>
             <text class="t-small mono t-accent" x="826" y="524">▸ claude -p  (Test)</text>
           </g>
 
           <!-- github cloud -->
           <rect class="box-plain" x="380" y="610" width="690" height="160" rx="28"/>
           <text class="t-label" x="408" y="640">GITHUB.COM</text>
-          <rect class="chip" x="408" y="654" width="196" height="30" rx="4"/><text class="t-small mono" x="420" y="674">acme/payments-api</text>
-          <rect class="chip" x="618" y="654" width="196" height="30" rx="4"/><text class="t-small mono" x="630" y="674">acme/web-portal</text>
+          <rect class="chip" x="408" y="654" width="196" height="30" rx="4"/><text class="t-small mono" x="420" y="674">acme/ledger-core</text>
+          <rect class="chip" x="618" y="654" width="196" height="30" rx="4"/><text class="t-small mono" x="630" y="674">acme/payments-api</text>
           <rect class="chip" x="828" y="654" width="196" height="30" rx="4"/><text class="t-small mono" x="840" y="674">acme/infra-tools</text>
-          <text class="t-body mono" x="408" y="712">PR #481  aidlc/INT-0142 → main (default_branch)</text>
+          <text class="t-body mono" x="408" y="712">INT-0142: #212 ledger-core → #481 payments-api (cross-linked)</text>
           <text class="t-small" x="408" y="736">CI checks are read back to the board</text>
           <text class="t-small t-warn" x="408" y="756">humans merge on GitHub · the hub never merges</text>
           <path class="arr" d="M940 544 V606" marker-end="url(#ah)"/>
-          <text class="t-small mono" x="930" y="572" text-anchor="end">Deploy: git push · gh pr create/edit</text>
+          <text class="t-small mono" x="930" y="590" text-anchor="end">Deploy: git push · gh pr create/edit</text>
           <path class="arr-dash" d="M1040 606 V548" marker-end="url(#ahm)"/>
           <text class="t-small mono" x="1046" y="584">fetch</text>
 
@@ -584,15 +584,18 @@ svg .zone-agent{fill:#1a1820;stroke:none}
           <text class="t-small" x="318" y="678">merge</text>
 
           <!-- tentacles -->
-          <path class="arr" d="M720 220 C770 220 760 106 806 106" marker-end="url(#ah)"/>
-          <path class="arr" d="M720 300 C760 300 770 290 806 290" marker-end="url(#ah)"/>
+          <path class="arr" d="M720 250 C770 250 760 106 806 106" marker-end="url(#ah)"/>
+          <path class="arr" d="M720 250 C770 250 760 290 806 290" marker-end="url(#ah)"/>
+          <circle cx="722" cy="250" r="4" fill="#4fd1c5"/>
           <path class="arr" d="M720 400 C770 400 760 474 806 474" marker-end="url(#ah)"/>
-          <text class="t-small" x="730" y="150">worktree</text>
-          <text class="t-small" x="738" y="284">worktree</text>
-          <text class="t-small" x="738" y="452">clone</text>
+          <text class="t-small mono t-accent" x="728" y="238">INT-0142</text>
+          <text class="t-small mono" x="728" y="392">INT-0144</text>
+          <rect class="box-plain" x="380" y="512" width="292" height="50" rx="6"/>
+          <text class="t-small t-accent" x="394" y="534">repos chosen by AI at Design,</text>
+          <text class="t-small t-accent" x="394" y="552">from repos.json · one worktree each</text>
         </svg>
         </div>
-        <figcaption>Figure 4 — The hub is the only place that knows about tasks. Target repos are GitHub repos; locally they only ever see a worktree on branch <code>aidlc/&lt;intent-id&gt;</code> and a <code>claude -p</code> process. Deploy pushes that branch and opens a PR into <code>default_branch</code>; humans merge on GitHub.</figcaption>
+        <figcaption>Figure 4 — The hub is the only place that knows about tasks. An intent carries no fixed repo: the AI chooses <code>repos[]</code> from <code>repos.json</code> during Design, and from Build each affected repo gets its own worktree on branch <code>aidlc/&lt;intent-id&gt;</code>. Deploy opens one PR per repo into <code>default_branch</code>, in deploy order; humans merge on GitHub.</figcaption>
       </figure>
     </section>
 
@@ -603,37 +606,37 @@ svg .zone-agent{fill:#1a1820;stroke:none}
       <h3 style="font-size:var(--fs-h3);margin:var(--s4) 0 var(--s2)">A · Sequence</h3>
       <figure>
         <div class="svg-wrap">
-        <svg viewBox="0 0 1100 1750" role="img" aria-labelledby="d4at d4ad">
+        <svg viewBox="0 0 1100 2280" role="img" aria-labelledby="d4at d4ad">
           <title id="d4at">Mode 2 end-to-end sequence</title>
-          <desc id="d4ad">Nine numbered steps across six lanes: User, Board, core, Runner, Worktree and claude -p. Task creation, intent creation, queueing, worktree preparation, agent spawn, MCP reporting, gate check with delegated, human and timeout branches, looping to the next stage, and completion.</desc>
-<rect class="zone-agent" x="720" y="8" width="372" height="1734" rx="8"/>
-<text class="t-label" x="736" y="1730">AGENT SIDE · NO BOARD TOKEN</text>
-<line x1="90" y1="72" x2="90" y2="1716" stroke="#3a4757" stroke-dasharray="4 6"/>
+          <desc id="d4ad">Eleven numbered steps across six lanes: User, Board, core, Runner, Repos and claude -p. Task creation, intent creation with optional repo hints (multi-select), queueing, read-only Plan and Design on base clones, Design choosing and core validating the affected repos, the Design gate reviewing that choice, freezing repos and creating one worktree per repo at Build start, agent spawn, MCP reporting, one PR per repo at Deploy, gate check with delegated, human and timeout branches, looping to the next stage, and completion.</desc>
+<rect class="zone-agent" x="720" y="8" width="372" height="2264" rx="8"/>
+<text class="t-label" x="736" y="2260">AGENT SIDE · NO BOARD TOKEN</text>
+<line x1="90" y1="72" x2="90" y2="2246" stroke="#3a4757" stroke-dasharray="4 6"/>
 <rect class="box" x="14" y="20" width="152" height="52" rx="6"/>
 <text class="t-title" x="90" y="51" text-anchor="middle">User</text>
-<line x1="270" y1="72" x2="270" y2="1716" stroke="#3a4757" stroke-dasharray="4 6"/>
+<line x1="270" y1="72" x2="270" y2="2246" stroke="#3a4757" stroke-dasharray="4 6"/>
 <rect class="box" x="194" y="20" width="152" height="52" rx="6"/>
 <text class="t-title" x="270" y="42" text-anchor="middle">Board</text>
 <text class="t-small mono" x="270" y="60" text-anchor="middle">app serve</text>
-<line x1="450" y1="72" x2="450" y2="1716" stroke="#3a4757" stroke-dasharray="4 6"/>
+<line x1="450" y1="72" x2="450" y2="2246" stroke="#3a4757" stroke-dasharray="4 6"/>
 <rect class="box-accent" x="374" y="20" width="152" height="52" rx="6"/>
 <text class="t-title mono" x="450" y="42" text-anchor="middle">core</text>
 <text class="t-small mono" x="450" y="60" text-anchor="middle">lib</text>
-<line x1="630" y1="72" x2="630" y2="1716" stroke="#3a4757" stroke-dasharray="4 6"/>
+<line x1="630" y1="72" x2="630" y2="2246" stroke="#3a4757" stroke-dasharray="4 6"/>
 <rect class="box" x="554" y="20" width="152" height="52" rx="6"/>
 <text class="t-title" x="630" y="42" text-anchor="middle">Runner</text>
 <text class="t-small mono" x="630" y="60" text-anchor="middle">in app serve</text>
-<line x1="810" y1="72" x2="810" y2="1716" stroke="#3a4757" stroke-dasharray="4 6"/>
+<line x1="810" y1="72" x2="810" y2="2246" stroke="#3a4757" stroke-dasharray="4 6"/>
 <rect class="box" x="734" y="20" width="152" height="52" rx="6"/>
-<text class="t-title" x="810" y="42" text-anchor="middle">Worktree</text>
-<text class="t-small mono" x="810" y="60" text-anchor="middle">target repo</text>
-<line x1="990" y1="72" x2="990" y2="1716" stroke="#3a4757" stroke-dasharray="4 6"/>
+<text class="t-title" x="810" y="42" text-anchor="middle">Repos</text>
+<text class="t-small mono" x="810" y="60" text-anchor="middle">base clone · worktree</text>
+<line x1="990" y1="72" x2="990" y2="2246" stroke="#3a4757" stroke-dasharray="4 6"/>
 <rect class="box-warn" x="914" y="20" width="152" height="52" rx="6"/>
 <text class="t-title mono" x="990" y="42" text-anchor="middle">claude -p</text>
 <text class="t-small mono" x="990" y="60" text-anchor="middle">agent</text>
 <circle cx="24" cy="110" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="114" text-anchor="middle" font-weight="600">1</text>
 <path class="arr" d="M90 110 H266" marker-end="url(#ah)"/>
-<text class="t-body" x="104" y="102">+ New task (title, description)</text>
+<text class="t-body" x="104" y="102">+ New task · optional repo hints (multi-select)</text>
 <path class="arr" d="M270 146 H446" marker-end="url(#ah)"/>
 <text class="t-body" x="284" y="138">create task</text>
 <rect class="box" x="460" y="160" width="250" height="50" rx="4"/>
@@ -641,11 +644,11 @@ svg .zone-agent{fill:#1a1820;stroke:none}
 <text class="t-small mono" x="470" y="200">status: New</text>
 <circle cx="24" cy="240" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="244" text-anchor="middle" font-weight="600">2</text>
 <path class="arr" d="M90 240 H266" marker-end="url(#ah)"/>
-<text class="t-body" x="104" y="232">+ Add intent (repo from repos.json)</text>
+<text class="t-body" x="104" y="232">+ Add intent · optional repo hints (multi-select)</text>
 <path class="arr" d="M270 276 H446" marker-end="url(#ah)"/>
-<text class="t-body" x="284" y="268">create intent {task, repo}</text>
-<rect class="box" x="460" y="290" width="250" height="50" rx="4"/>
-<text class="t-small mono" x="470" y="312">intents/&lt;id&gt;/ created</text>
+<text class="t-body" x="284" y="268">create intent {task, hints[]}</text>
+<rect class="box" x="460" y="290" width="300" height="50" rx="4"/>
+<text class="t-small mono" x="470" y="312">intents/&lt;id&gt;/ created · repos: []</text>
 <text class="t-small mono" x="470" y="330">task status: New → Active</text>
 <circle cx="24" cy="370" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="374" text-anchor="middle" font-weight="600">3</text>
 <path class="arr" d="M450 370 H626" marker-end="url(#ah)"/>
@@ -653,100 +656,133 @@ svg .zone-agent{fill:#1a1820;stroke:none}
 <rect class="box" x="640" y="384" width="300" height="50" rx="4"/>
 <text class="t-small mono" x="650" y="406">runner state: queued</text>
 <text class="t-small mono" x="650" y="424">wait until running &lt; max_parallel (1)</text>
-<circle cx="24" cy="464" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="468" text-anchor="middle" font-weight="600">4</text>
-<path class="arr" d="M630 464 H806" marker-end="url(#ah)"/>
-<text class="t-body" x="644" y="456">prepare worktree</text>
-<rect x="600" y="480" width="476" height="124" rx="4" fill="none" stroke="#3a4757"/><rect x="600" y="480" width="40" height="20" fill="#3a4757"/><text class="t-small mono" x="608" y="494">alt</text>
-<text class="t-small mono t-warn" x="650" y="496">[repos.json entry has a local path]</text>
-<text class="t-small mono" x="650" y="516">git fetch origin   (in the local clone)</text>
-<line x1="600" y1="530" x2="1076" y2="530" stroke="#3a4757" stroke-dasharray="6 6"/>
-<text class="t-small mono t-warn" x="650" y="550">[no path · first use only]</text>
-<text class="t-small mono" x="650" y="570">git clone github.com/&lt;owner&gt;/&lt;repo&gt;</text><text class="t-small mono" x="650" y="590">  → &lt;hub&gt;/.dtech-aidlc/repos/&lt;name&gt;/</text>
-<rect class="box-plain" x="600" y="616" width="476" height="50" rx="4"/>
-<text class="t-small mono" x="610" y="638">git worktree add -b aidlc/&lt;id&gt; &lt;wt&gt; origin/&lt;default_branch&gt;</text>
-<text class="t-small mono" x="610" y="656">GitHub auth: in-process helper, never in .git/config</text>
-<circle cx="24" cy="700" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="704" text-anchor="middle" font-weight="600">5</text>
-<path class="arr" d="M630 700 H986" marker-end="url(#ah)"/>
-<text class="t-body" x="644" y="692">spawn claude -p  (current stage)</text>
-<rect class="box" x="520" y="716" width="200" height="50" rx="4"/>
-<text class="t-small mono" x="530" y="738">state: running</text>
-<text class="t-small mono" x="530" y="756">timer: stage_timeout 30m</text>
-<rect class="box-warn" x="830" y="716" width="246" height="68" rx="4"/>
-<text class="t-small mono" x="840" y="738">cwd: worktree</text>
-<text class="t-small mono" x="840" y="756">env: GH_TOKEN · NO board token</text>
-<text class="t-small mono" x="840" y="774">deny: dtech-aidlc approve/reject</text>
-<rect class="box-accent" x="60" y="716" width="440" height="32" rx="4"/><text class="t-small mono" x="70" y="737">brief = standard + hub ext + repo ext (from base commit)</text>
-<circle cx="24" cy="820" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="824" text-anchor="middle" font-weight="600">6</text>
-<path class="arr" d="M986 820 H454" marker-end="url(#ah)" marker-start="url(#ah)"/>
-<text class="t-body" x="464" y="812">MCP over stdio (app mcp): start · status · next · report</text>
-<path class="arr" d="M990 856 H454" marker-end="url(#ah)"/>
-<text class="t-body" x="464" y="848">write stage artifact</text>
-<rect class="box" x="290" y="872" width="340" height="68" rx="4"/>
-<text class="t-small mono" x="300" y="894">→ hub intent folder</text>
-<text class="t-small mono" x="300" y="912">intent.md · spec.md · plan.md + commits</text>
-<text class="t-small mono" x="300" y="930">test-report.md · review.md + PR · maintain.md</text>
-<rect class="box-plain" x="646" y="868" width="430" height="74" rx="4"/>
-<text class="t-label" x="658" y="884">DEPLOY STAGE · GITHUB</text>
-<text class="t-small mono" x="658" y="902">git push origin aidlc/&lt;id&gt;</text>
-<text class="t-small mono" x="658" y="919">gh pr create | edit → PR into default_branch</text>
-<text class="t-small mono t-accent" x="658" y="936">CI status read back to the board</text>
-<circle cx="24" cy="962" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="966" text-anchor="middle" font-weight="600">7</text>
-<rect x="44" y="948" width="1032" height="446" rx="4" fill="none" stroke="#9aa7b4"/><rect x="44" y="948" width="84" height="22" fill="#9aa7b4"/><text class="t-small mono" x="52" y="963" style="fill:#0f1419">alt · gate</text>
-<text class="t-small mono t-warn" x="140" y="964">[gate = delegated]</text>
-<path class="arr" d="M450 984 h40 v22 h-36" marker-end="url(#ah)"/>
-<text class="t-body" x="498" y="999">loop manager reviews artifact revision</text>
-<path class="arr" d="M450 1030 H626" marker-end="url(#ah)"/>
-<text class="t-body" x="464" y="1022">approve → next stage</text>
-<path class="arr" d="M630 1060 H986" marker-end="url(#ah)"/>
-<text class="t-body" x="644" y="1052">fail → repair and retry (max 2)</text>
-<path class="arr-danger" d="M630 1090 H274" marker-end="url(#ahd)"/>
-<text class="t-body" x="284" y="1082">still failing → blocked · Board shows log</text>
-<line x1="44" y1="1106" x2="1076" y2="1106" stroke="#3a4757" stroke-dasharray="6 6"/>
-<text class="t-small mono t-warn" x="140" y="1126">[gate = human]</text>
-<path class="arr-muted" d="M630 1146 H274" marker-end="url(#ahm)"/>
-<text class="t-body" x="284" y="1138">awaiting_approval → Approval panel</text>
-<path class="arr" d="M90 1182 H266" marker-end="url(#ah)"/>
-<text class="t-body" x="104" y="1174">Approve / Reject + reason</text>
-<path class="arr" d="M270 1218 H446" marker-end="url(#ah)"/>
-<text class="t-body" x="284" y="1210">POST /api/intents/&lt;id&gt;/gate  (bearer token + Origin)</text>
-<rect class="box" x="460" y="1232" width="440" height="50" rx="4"/>
-<text class="t-small mono" x="470" y="1254">audit {stage, decision, actor: local, via: board,</text>
-<text class="t-small mono" x="470" y="1272">       revision, reason, at}</text>
-<path class="arr-dash" d="M90 1300 H446" marker-end="url(#ahm)"/>
-<text class="t-body" x="104" y="1292">CLI: dtech-aidlc approve  → same core function</text>
-<line x1="44" y1="1318" x2="1076" y2="1318" stroke="#3a4757" stroke-dasharray="6 6"/>
-<text class="t-small mono t-warn" x="140" y="1338">[timeout]</text>
-<path class="arr-danger" d="M630 1356 H986" marker-end="url(#ahd)"/>
-<text class="t-body" x="644" y="1348">kill process (stage_timeout 30m)</text>
-<path class="arr-danger" d="M630 1382 H274" marker-end="url(#ahd)"/>
-<text class="t-body" x="284" y="1374">runner state: blocked</text>
-<circle cx="24" cy="1432" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="1436" text-anchor="middle" font-weight="600">8</text>
-<path class="arr" d="M450 1432 H626" marker-end="url(#ah)"/>
-<text class="t-body" x="464" y="1424">approved → back to step 5</text>
-<rect class="box" x="640" y="1446" width="420" height="50" rx="4"/>
-<text class="t-small mono" x="650" y="1468">Plan → Design → Build → Test → Deploy → Maintain</text>
-<text class="t-small mono" x="650" y="1486">rejected → same stage re-runs with the reason</text>
-<circle cx="24" cy="1532" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="1536" text-anchor="middle" font-weight="600">9</text>
-<path class="arr" d="M450 1532 H626" marker-end="url(#ah)"/>
-<text class="t-body" x="464" y="1524">Maintain approved → intent done</text>
-<rect class="box" x="640" y="1546" width="300" height="32" rx="4"/>
-<text class="t-small mono" x="650" y="1568">free slot → start next queued intent</text>
-<path class="arr" d="M450 1604 H274" marker-end="url(#ah)"/>
-<text class="t-body" x="284" y="1596">all intents done → banner “Mark Done?”</text>
-<path class="arr" d="M90 1640 H266" marker-end="url(#ah)"/>
-<text class="t-body" x="104" y="1632">Confirm</text>
-<path class="arr" d="M270 1672 H446" marker-end="url(#ah)"/>
-<text class="t-body" x="284" y="1664">task → Done</text>
-<path class="arr-dash" d="M450 1706 H274" marker-end="url(#ahm)"/>
-<text class="t-body" x="284" y="1698">maintain.md drafts next intent → suggestion</text>
+<circle cx="24" cy="470" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="474" text-anchor="middle" font-weight="600">4</text>
+<path class="arr" d="M630 470 H986" marker-end="url(#ah)"/>
+<text class="t-body" x="644" y="462">Plan, then Design: spawn claude -p · no worktree</text>
+<rect class="box-accent" x="60" y="486" width="540" height="32" rx="4"/>
+<text class="t-small mono" x="70" y="508">brief = standard + hub ext only · lists every hub repo + description</text>
+<rect class="box-warn" x="734" y="486" width="342" height="86" rx="4"/>
+<text class="t-small mono" x="744" y="508">cwd: hub scratch dir (no worktree)</text>
+<text class="t-small mono" x="744" y="526">reads base clones read-only:</text>
+<text class="t-small mono" x="744" y="544">git show | git grep origin/&lt;default_branch&gt;</text>
+<text class="t-small mono" x="744" y="562">no writes to any repo</text>
+<path class="arr-dash" d="M986 592 H814" marker-end="url(#ahm)"/><text class="t-small mono" x="822" y="584">read-only</text>
+<circle cx="24" cy="640" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="644" text-anchor="middle" font-weight="600">5</text>
+<path class="arr" d="M990 640 H454" marker-end="url(#ah)"/>
+<text class="t-body" x="464" y="632">Design reports spec.md § Affected repos (Repo | Why | Deploy order)</text>
+<rect class="box-accent" x="60" y="656" width="520" height="32" rx="4"/>
+<text class="t-small mono" x="70" y="678">core validates each row: in repos.json · push access · no duplicates</text>
+<path class="arr-danger" d="M450 716 H986" marker-end="url(#ahd)"/>
+<text class="t-body" x="464" y="708">invalid → report rejected · Design fixes the table</text>
+<path class="arr" d="M450 752 H274" marker-end="url(#ah)"/>
+<text class="t-body" x="284" y="744">Design gate reviews the repo choice</text>
+<rect class="box" x="60" y="768" width="380" height="50" rx="4"/>
+<text class="t-small mono" x="70" y="790">delegated: loop manager · human: Approval panel</text>
+<text class="t-small mono" x="70" y="808">approved → repos[] set from spec.md</text>
+<circle cx="24" cy="850" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="854" text-anchor="middle" font-weight="600">6</text>
+<path class="arr" d="M450 850 H626" marker-end="url(#ah)"/>
+<text class="t-body" x="464" y="842">Build starts: core freezes repos[]</text>
+<path class="arr" d="M630 880 H806" marker-end="url(#ah)"/>
+<text class="t-body" x="644" y="872">for each repo in repos[]</text>
+<rect x="600" y="896" width="476" height="124" rx="4" fill="none" stroke="#3a4757"/><rect x="600" y="896" width="40" height="20" fill="#3a4757"/><text class="t-small mono" x="608" y="910">alt</text>
+<text class="t-small mono t-warn" x="650" y="912">[repos.json entry has a local path]</text>
+<text class="t-small mono" x="650" y="932">git fetch origin   (in the local clone)</text>
+<line x1="600" y1="946" x2="1076" y2="946" stroke="#3a4757" stroke-dasharray="6 6"/>
+<text class="t-small mono t-warn" x="650" y="966">[no path · first use only]</text>
+<text class="t-small mono" x="650" y="986">git clone github.com/&lt;owner&gt;/&lt;repo&gt;</text>
+<text class="t-small mono" x="650" y="1006">  → &lt;hub&gt;/.dtech-aidlc/repos/&lt;name&gt;/</text>
+<rect class="box-plain" x="600" y="1032" width="476" height="50" rx="4"/>
+<text class="t-small mono" x="610" y="1054">git worktree add -b aidlc/&lt;id&gt; &lt;wt&gt; origin/&lt;default_branch&gt;</text>
+<text class="t-small mono" x="610" y="1072">GitHub auth: in-process helper, never in .git/config</text>
+<rect x="44" y="1098" width="1032" height="56" rx="4" fill="none" stroke="#f47067"/><rect x="44" y="1098" width="40" height="20" fill="#f47067"/><text class="t-small mono" x="52" y="1112" style="fill:#0f1419">alt</text>
+<text class="t-small mono t-warn" x="96" y="1113">[Build needs a repo outside repos[]]</text>
+<path class="arr-danger" d="M990 1140 H454" marker-end="url(#ahd)"/>
+<text class="t-body" x="464" y="1132">spec stale → intent back to Design (step 4)</text>
+<circle cx="24" cy="1190" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="1194" text-anchor="middle" font-weight="600">7</text>
+<path class="arr" d="M630 1190 H986" marker-end="url(#ah)"/>
+<text class="t-body" x="644" y="1182">spawn claude -p (current stage, from Build)</text>
+<rect class="box" x="520" y="1206" width="200" height="50" rx="4"/>
+<text class="t-small mono" x="530" y="1228">state: running</text>
+<text class="t-small mono" x="530" y="1246">timer: stage_timeout 30m</text>
+<rect class="box-warn" x="830" y="1206" width="246" height="68" rx="4"/>
+<text class="t-small mono" x="840" y="1228">cwd: one worktree per repo</text>
+<text class="t-small mono" x="840" y="1246">env: GH_TOKEN · NO board token</text>
+<text class="t-small mono" x="840" y="1264">deny: dtech-aidlc approve/reject</text>
+<rect class="box-accent" x="60" y="1206" width="440" height="50" rx="4"/>
+<text class="t-small mono" x="70" y="1228">brief = standard + hub ext + repo ext of</text>
+<text class="t-small mono" x="70" y="1246">every affected repo (origin/&lt;default_branch&gt;)</text>
+<circle cx="24" cy="1310" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="1314" text-anchor="middle" font-weight="600">8</text>
+<path class="arr" d="M986 1310 H454" marker-end="url(#ah)" marker-start="url(#ah)"/><text class="t-body" x="464" y="1302">MCP over stdio (app mcp): start · status · next · report</text>
+<path class="arr" d="M990 1346 H454" marker-end="url(#ah)"/>
+<text class="t-body" x="464" y="1338">write stage artifact</text>
+<rect class="box" x="290" y="1362" width="340" height="86" rx="4"/>
+<text class="t-small mono" x="300" y="1384">→ hub intent folder</text>
+<text class="t-small mono" x="300" y="1402">intent.md · spec.md · plan.md + commits</text>
+<text class="t-small mono" x="300" y="1420">test-report.md (one section per repo)</text>
+<text class="t-small mono" x="300" y="1438">review.md + PRs · maintain.md</text>
+<rect class="box-plain" x="646" y="1362" width="430" height="96" rx="4"/>
+<text class="t-label" x="658" y="1378">DEPLOY STAGE · GITHUB</text>
+<text class="t-small mono t-accent" x="658" y="1396">one PR per repo, in deploy order, cross-linked</text>
+<text class="t-small mono" x="658" y="1413">git push origin aidlc/&lt;id&gt; in each worktree</text>
+<text class="t-small mono" x="658" y="1430">gh pr create | edit → PR into default_branch</text>
+<text class="t-small mono" x="658" y="1447">CI status per PR read back to the board</text>
+<circle cx="24" cy="1492" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="1496" text-anchor="middle" font-weight="600">9</text>
+<rect x="44" y="1478" width="1032" height="446" rx="4" fill="none" stroke="#9aa7b4"/><rect x="44" y="1478" width="84" height="22" fill="#9aa7b4"/><text class="t-small mono" x="52" y="1493" style="fill:#0f1419">alt · gate</text>
+<text class="t-small mono t-warn" x="140" y="1494">[gate = delegated]</text>
+<path class="arr" d="M450 1514 h40 v22 h-36" marker-end="url(#ah)"/>
+<text class="t-body" x="498" y="1529">loop manager reviews artifact revision</text>
+<path class="arr" d="M450 1560 H626" marker-end="url(#ah)"/>
+<text class="t-body" x="464" y="1552">approve → next stage</text>
+<path class="arr" d="M630 1590 H986" marker-end="url(#ah)"/>
+<text class="t-body" x="644" y="1582">fail → repair and retry (max 2)</text>
+<path class="arr-danger" d="M630 1620 H274" marker-end="url(#ahd)"/>
+<text class="t-body" x="284" y="1612">still failing → blocked · Board shows log</text>
+<line x1="44" y1="1636" x2="1076" y2="1636" stroke="#3a4757" stroke-dasharray="6 6"/>
+<text class="t-small mono t-warn" x="140" y="1656">[gate = human]</text>
+<path class="arr-muted" d="M630 1676 H274" marker-end="url(#ahm)"/>
+<text class="t-body" x="284" y="1668">awaiting_approval → Approval panel</text>
+<path class="arr" d="M90 1712 H266" marker-end="url(#ah)"/>
+<text class="t-body" x="104" y="1704">Approve / Reject + reason</text>
+<path class="arr" d="M270 1748 H446" marker-end="url(#ah)"/>
+<text class="t-body" x="284" y="1740">POST /api/intents/&lt;id&gt;/gate  (bearer token + Origin)</text>
+<rect class="box" x="460" y="1762" width="440" height="50" rx="4"/>
+<text class="t-small mono" x="470" y="1784">audit {stage, decision, actor: local, via: board,</text>
+<text class="t-small mono" x="470" y="1802">       revision, reason, at}</text>
+<path class="arr-dash" d="M90 1830 H446" marker-end="url(#ahm)"/>
+<text class="t-body" x="104" y="1822">CLI: dtech-aidlc approve  → same core function</text>
+<line x1="44" y1="1848" x2="1076" y2="1848" stroke="#3a4757" stroke-dasharray="6 6"/>
+<text class="t-small mono t-warn" x="140" y="1868">[timeout]</text>
+<path class="arr-danger" d="M630 1886 H986" marker-end="url(#ahd)"/>
+<text class="t-body" x="644" y="1878">kill process (stage_timeout 30m)</text>
+<path class="arr-danger" d="M630 1912 H274" marker-end="url(#ahd)"/>
+<text class="t-body" x="284" y="1904">runner state: blocked</text>
+<circle cx="24" cy="1962" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="1966" text-anchor="middle" font-weight="600">10</text>
+<path class="arr" d="M450 1962 H626" marker-end="url(#ah)"/>
+<text class="t-body" x="464" y="1954">approved → next stage (step 4 for Design, step 7 from Build)</text>
+<rect class="box" x="640" y="1976" width="420" height="50" rx="4"/>
+<text class="t-small mono" x="650" y="1998">Plan → Design → Build → Test → Deploy → Maintain</text>
+<text class="t-small mono" x="650" y="2016">rejected → same stage re-runs with the reason</text>
+<circle cx="24" cy="2062" r="12" class="box-accent"/><text class="t-small mono t-accent" x="24" y="2066" text-anchor="middle" font-weight="600">11</text>
+<path class="arr" d="M450 2062 H626" marker-end="url(#ah)"/>
+<text class="t-body" x="464" y="2054">Maintain approved + every PR merged → intent done</text>
+<rect class="box" x="640" y="2076" width="300" height="32" rx="4"/>
+<text class="t-small mono" x="650" y="2098">free slot → start next queued intent</text>
+<path class="arr" d="M450 2134 H274" marker-end="url(#ah)"/>
+<text class="t-body" x="284" y="2126">all intents done → banner “Mark Done?”</text>
+<path class="arr" d="M90 2170 H266" marker-end="url(#ah)"/>
+<text class="t-body" x="104" y="2162">Confirm</text>
+<path class="arr" d="M270 2202 H446" marker-end="url(#ah)"/>
+<text class="t-body" x="284" y="2194">task → Done</text>
+<path class="arr-dash" d="M450 2236 H274" marker-end="url(#ahm)"/>
+<text class="t-body" x="284" y="2228">maintain.md drafts next intent → suggestion</text>
         </svg>
         </div>
-        <figcaption>Figure 5 — The agent lane (shaded) never sees the board token. Every gate decision, from board, CLI or loop manager, lands in the same core function and the intent's audit.</figcaption>
+        <figcaption>Figure 5 — The agent lane (shaded) never sees the board token. Plan and Design only read the base clones; worktrees appear when Build starts, one per repo in the frozen <code>repos[]</code>. Every gate decision, from board, CLI or loop manager, lands in the same core function and the intent's audit.</figcaption>
       </figure>
       <h3 style="font-size:var(--fs-h3);margin:var(--s5) 0 var(--s2)">B · State machines</h3>
       <figure>
         <div class="svg-wrap">
-        <svg viewBox="0 0 1100 450" role="img" aria-labelledby="d4bt d4bd">
+        <svg viewBox="0 0 1100 520" role="img" aria-labelledby="d4bt d4bd">
           <title id="d4bt">Task, intent stage and runner state machines</title>
           <desc id="d4bd">Task: New, Active, suggest, Done with reopen. Intent stage: Plan to Maintain, four delegated and two human gates, reject loops. Runner: queued, running, awaiting_approval, blocked, done.</desc>
 <rect class="box-plain" x="20" y="10" width="340" height="430" rx="8"/>
@@ -794,6 +830,10 @@ svg .zone-agent{fill:#1a1820;stroke:none}
 <text class="t-small t-danger" x="400" y="72" text-anchor="start">reject</text>
 <text class="t-small t-danger" x="400" y="88" text-anchor="start">re-run</text>
 <text class="t-small" x="570" y="428" text-anchor="middle">each ↺ = reject → same stage re-runs</text>
+<text class="t-small mono t-accent" x="652" y="141" font-size="11">◆ repos[]</text>
+<rect class="box-accent" x="380" y="452" width="340" height="58" rx="8"/>
+<text class="t-small mono" x="394" y="476">◆ repos[]: empty in Plan and Design</text>
+<text class="t-small mono" x="394" y="496">set at Design approval → frozen</text>
 <rect class="box" x="835" y="56" width="150" height="36" rx="18"/><text class="t-title mono" x="910" y="79" text-anchor="middle" font-size="13">queued</text>
 <rect class="box-accent" x="835" y="146" width="150" height="36" rx="18"/><text class="t-title mono" x="910" y="169" text-anchor="middle" font-size="13">running</text>
 <rect class="box-warn" x="738" y="256" width="164" height="36" rx="18"/><text class="t-title mono" x="820" y="279" text-anchor="middle" font-size="13">awaiting_approval</text>
@@ -850,7 +890,7 @@ svg .zone-agent{fill:#1a1820;stroke:none}
 
           <rect class="box" x="380" y="100" width="160" height="104" rx="6"/>
           <text class="t-title" x="396" y="126">repo layer</text>
-          <text class="t-small" x="396" y="146">(target repo)</text>
+          <text class="t-small" x="396" y="146">(each affected repo)</text>
           <text class="t-small mono" x="396" y="166">.dtech-aidlc/</text>
           <text class="t-small mono" x="396" y="186">agents|templates/</text>
 
@@ -908,6 +948,7 @@ svg .zone-agent{fill:#1a1820;stroke:none}
       <div class="notes">
         <div class="note"><h3>Agent instruction · <code>agents/&lt;agent&gt;.md</code></h3><p class="mono" style="font-size:12px">dtech-aidlc-planner · -designer · -builder · -tester · -releaser · -operator · -loop-manager</p></div>
         <div class="note"><h3>Template section · <code>templates/&lt;stage&gt;.md</code></h3><p>Stages plan · design · build · test · deploy · maintain. Only unique top-level <code>## </code> sections, no preamble, never a duplicate of a standard heading (case-insensitive).</p></div>
+        <div class="note"><h3>Multi-repo intents · which layers apply</h3><p>Plan and Design run before any repo is chosen, so their briefs use only the <strong>hub layer</strong>. From Build, the repo layers of <strong>every affected repo</strong> are merged on top, each read from <code>origin/&lt;default_branch&gt;</code> at Build start. The same <code>## </code> heading in two repo layers is a cross-repo conflict and fails validation, which blocks the stage.</p></div>
       </div>
 
       <h3 style="font-size:var(--fs-h3);margin:var(--s5) 0 var(--s2)">B · Tamper protection</h3>

@@ -295,13 +295,39 @@ ol.set-audit li{border-bottom:1px solid var(--border);padding-bottom:6px}
 @media (prefers-reduced-motion:reduce){.spinner{animation-duration:4s}}
 .dev-code{font-family:var(--mono);font-size:32px;letter-spacing:.12em;font-weight:700;text-align:center;padding:var(--s4);border:1px dashed var(--accent);border-radius:var(--r);background:var(--bg);color:var(--text)}
 .dlg-body p{margin:0}
+.chips{display:inline-flex;flex-wrap:wrap;gap:4px}
+.ms-field{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--bg);border:1px solid var(--border-strong);border-radius:var(--r);padding:4px 6px;cursor:text}
+.ms-field:focus-within{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.ms-field input[type=text]{flex:1 1 160px;width:auto;min-width:160px;border:0;background:transparent;padding:4px;outline:none}
+.ms-chips{display:contents}
+.ms-chip{display:inline-flex;align-items:center;gap:2px;font-family:var(--mono);font-size:12px;background:var(--accent-dim);border:1px solid var(--accent);color:var(--text);border-radius:4px;padding:1px 2px 1px 8px;white-space:nowrap}
+.ms-x{border:0;background:transparent;color:var(--muted);cursor:pointer;font-size:15px;line-height:1;padding:2px 6px;border-radius:3px}
+.ms-x:focus-visible{color:var(--text);background:var(--surface-3)}
+@media (hover:hover){.ms-x:hover{color:var(--text);background:var(--surface-3)}}
+.ms-list{list-style:none;margin:4px 0 0;padding:4px;border:1px solid var(--border-strong);border-radius:var(--r);background:var(--surface-2);max-height:220px;overflow-y:auto}
+.ms-opt{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;padding:6px 8px;border-radius:4px;cursor:pointer;font-size:13px}
+.ms-opt .ms-st{margin-left:auto;font-family:var(--mono);font-size:11px;white-space:nowrap}
+.ms-opt.act{background:var(--accent-dim);box-shadow:inset 0 0 0 1px var(--accent)}
+.ms-opt[aria-disabled="true"]{cursor:not-allowed;color:var(--faint)}
+@media (hover:hover){.ms-opt[aria-disabled="false"]:hover{background:var(--surface-3)}}
+.st-push{color:var(--ok)} .st-read{color:var(--warn)} .st-notfound{color:var(--danger)} .st-unchecked{color:var(--faint)}
+.ms-empty{padding:6px 8px;color:var(--faint);font-size:13px}
+.ms-note{color:var(--accent);margin-top:var(--s1)}
+.task-hints{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+tr.aff-skip td{color:var(--faint)}
+.approval .od-row{flex-wrap:wrap} .approval .od-row .tag{flex:none}
+.aff-panel{margin-bottom:var(--s5)}
+.aff-panel .panel-head .pr-state{font-size:12px}
+.aff-lead{margin:0 0 var(--s3);color:var(--muted);font-size:14px;max-width:72ch}
+.aff-meta{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);align-items:center;font-size:13px}
 .gh-strip{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s5);align-items:center;border:1px solid var(--border);border-radius:var(--r);background:var(--surface);padding:var(--s3) var(--s4);margin-bottom:var(--s5);font-size:13px}
 .gh-strip .ghs{display:flex;align-items:center;gap:var(--s2);min-width:0;flex-wrap:wrap}
 .gh-strip .k{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em}
 .pr-state{font-family:var(--mono);font-size:11px;border-radius:999px;padding:1px 8px;border:1px solid;white-space:nowrap}
 .pr-open{color:var(--ok);border-color:var(--ok)} .pr-draft{color:var(--muted);border-color:var(--border-strong)} .pr-merged{color:var(--accent);border-color:var(--accent)}
 .ci-ok{color:var(--ok);font-family:var(--mono);font-size:12px} .ci-bad{color:var(--danger);font-family:var(--mono);font-size:12px} .ci-run{color:var(--warn);font-family:var(--mono);font-size:12px}
-.repo-add.gh{grid-template-columns:minmax(0,1.4fr) minmax(0,1.2fr) minmax(0,.8fr) auto}
+.repo-add.gh{grid-template-columns:minmax(0,1.2fr) minmax(0,1.4fr) minmax(0,1.1fr) minmax(0,.8fr) auto}
+.desc-cell{white-space:normal !important;min-width:200px;font-size:13px}
 .ra-norm{font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
 @media (max-width:1023px){ .method-grid,.two-tokens{grid-template-columns:minmax(0,1fr)} .repo-add.gh{grid-template-columns:minmax(0,1fr)} .gh-status{grid-template-columns:auto minmax(0,1fr)} .gh-status .btn{grid-column:1/-1;justify-self:start} }
 @media (max-width:1023px){ .form-grid{grid-template-columns:minmax(0,1fr)} .gate-grid{grid-template-columns:minmax(0,1fr) auto} .gate-grid .gg-art,.gate-grid .gg-note{display:none} .repo-add{grid-template-columns:minmax(0,1fr)} }
@@ -371,8 +397,8 @@ table.dense tbody tr.static{cursor:default}
 .usage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:var(--s5);margin-bottom:var(--s5)}
 .usage .tiles{grid-template-columns:repeat(3,minmax(0,1fr));margin:0}
 .mini{display:grid;grid-template-columns:72px minmax(0,1fr) 64px;gap:var(--s2) var(--s3);align-items:center;font-size:12px}
-.mini .bar{height:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;overflow:hidden}
-.mini .bar > div{height:100%;background:var(--accent)}
+.mini .mbar{height:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;overflow:hidden}
+.mini .mbar > div{height:100%;background:var(--accent)}
 .mini .v{text-align:right;font-family:var(--mono);color:var(--muted)}
 .ev-list{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:12px;font-family:var(--mono);color:var(--muted)}
 .ro-note{font-size:13px;color:var(--warn);border:1px solid var(--warn);background:var(--warn-dim);border-radius:var(--r);padding:6px var(--s3)}
@@ -527,8 +553,12 @@ dialog.wide{width:min(760px,calc(100vw - 32px))}
       <textarea id="ntDesc" placeholder="What should be true when this task is done?"></textarea>
     </div>
     <div>
-      <label class="lbl" for="ntRepo">Target repo <span class="mono">(repos.json)</span></label>
-      <select id="ntRepo"></select>
+      <label class="lbl" for="ntHintInput">Repo hints <span class="fh">· optional</span></label>
+      <div class="ms" id="ntHintBox">
+        <div class="ms-field"><span class="ms-chips" id="ntHintChips"></span><input type="text" id="ntHintInput" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ntHintList" aria-describedby="ntHintHelp" autocomplete="off" spellcheck="false"></div>
+        <ul class="ms-list" id="ntHintList" role="listbox" aria-label="Repos from repos.json" hidden></ul>
+      </div>
+      <p class="hint" id="ntHintHelp">Optional. The AI picks the affected repos during Design and explains any difference from these hints.</p>
     </div>
   </div>
   <div class="dlg-foot">
@@ -546,8 +576,13 @@ dialog.wide{width:min(760px,calc(100vw - 32px))}
       <div class="err" id="niTitleErr" hidden>Title is required.</div>
     </div>
     <div>
-      <label class="lbl" for="niRepo">Target repo</label>
-      <select id="niRepo"></select>
+      <label class="lbl" for="niHintInput">Repo hints <span class="fh">· optional</span></label>
+      <div class="ms" id="niHintBox">
+        <div class="ms-field"><span class="ms-chips" id="niHintChips"></span><input type="text" id="niHintInput" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="niHintList" aria-describedby="niHintHelp" autocomplete="off" spellcheck="false"></div>
+        <ul class="ms-list" id="niHintList" role="listbox" aria-label="Repos from repos.json" hidden></ul>
+      </div>
+      <p class="hint ms-note" id="niHintNote" hidden></p>
+      <p class="hint" id="niHintHelp">Optional. The AI picks the affected repos during Design and explains any difference from these hints.</p>
     </div>
   </div>
   <div class="dlg-foot">
@@ -599,42 +634,45 @@ function makeIntent(id, taskId, title, repo, stage, runner, updated, extra = {})
   });
   const audit = gates.map((g, i) => g.status === 'approved'
     ? { stage:STAGES[i], decision:'approved', via:g.via, actor:'local', rev:g.rev, at:'2026-12-1' + (i < 3 ? '4' : '5') + ' 1' + i + ':0' + i, reason:'' } : null).filter(Boolean);
+  // repos[] stays empty until the Design gate approves spec.md § Affected repos; `repo` is only the hint / telemetry root
   return Object.assign({ id, taskId, title, repo, stage, runner, updated, gates, audit,
+    repos: runner === 'done' || stage >= 2 ? [repo] : [], hints: runner !== 'done' && stage < 2 ? [repo] : [],
     pid: runner === 'queued' || runner === 'done' ? null : 40000 + parseInt(hash(id), 16) % 9000,
     elapsedMin: runner === 'running' ? 7 : runner === 'blocked' ? 30 : 0, retries: runner === 'blocked' ? 2 : 0,
     log: runner === 'queued' ? ['[queued] waiting for a free slot (max_parallel = 1, FIFO)'] :
          runner === 'done' ? ['stage maintain → approved (board)', 'runner done · next intent suggested in maintain.md'] :
          runner === 'blocked' ? ['spawn claude -p --stage ' + STAGES[stage].toLowerCase(), 'repair 2/2 failed: integration tests still red', 'stage_timeout 30m reached → blocked'] :
-         ['spawn claude -p --stage ' + STAGES[stage].toLowerCase() + ' in .worktrees/' + id, 'working…'] }, extra);
+         ['spawn claude -p --stage ' + STAGES[stage].toLowerCase() + (stage < 2 ? ' · reads base clones read-only (no worktree)' : ' in .worktrees/' + id), 'working…'] }, extra);
 }
 
 const tasks = [
-  { id:'T-0010', title:'Audit log CSV export', desc:'Let finance export gate audit entries as CSV from the console.', status:'New', repo:'web-portal' },
-  { id:'T-0009', title:'Migrate auth to OIDC', desc:'Replace session cookies with OIDC tokens issued by the identity provider.', status:'New', repo:'payments-api' },
-  { id:'T-0007', title:'Rate-limit public API', desc:'Per-key token bucket in payments-api, clear 429 hints in the web portal, and limiter settings in the infra-tools Terraform modules.', status:'Active', repo:'payments-api' },
-  { id:'T-0006', title:'Invoice PDF redesign', desc:'New invoice layout with tax breakdown and a download button in the console.', status:'Active', repo:'payments-api' },
-  { id:'T-0008', title:'Ledger reconciliation job', desc:'Nightly job that reconciles ledger entries against PSP settlement files.', status:'Active', repo:'ledger-core' },
-  { id:'T-0003', title:'Bump tokio to 1.42', desc:'Toolchain and runtime update across Rust services.', status:'Done', repo:'payments-api' },
-  { id:'T-0002', title:'Health-check endpoint', desc:'Expose /healthz with dependency checks for the load balancer.', status:'Done', repo:'payments-api' },
+  { id:'T-0010', title:'Audit log CSV export', desc:'Let finance export gate audit entries as CSV from the console.', status:'New', hints:['web-portal'] },
+  { id:'T-0009', title:'Migrate auth to OIDC', desc:'Replace session cookies with OIDC tokens issued by the identity provider.', status:'New', hints:['payments-api'] },
+  { id:'T-0007', title:'Rate-limit public API', desc:'Per-key token bucket in payments-api, clear 429 hints in the web portal, and limiter settings in the infra-tools Terraform modules.', status:'Active', hints:['payments-api','web-portal'] },
+  { id:'T-0006', title:'Invoice PDF redesign', desc:'New invoice layout with tax breakdown and a download button in the console.', status:'Active', hints:['payments-api'] },
+  { id:'T-0008', title:'Ledger reconciliation job', desc:'Nightly job that reconciles ledger entries against PSP settlement files.', status:'Active', hints:['ledger-core','payments-api'] },
+  { id:'T-0003', title:'Bump tokio to 1.42', desc:'Toolchain and runtime update across Rust services.', status:'Done', hints:['payments-api'] },
+  { id:'T-0002', title:'Health-check endpoint', desc:'Expose /healthz with dependency checks for the load balancer.', status:'Done', hints:['payments-api'] },
 ];
 
 const intents = [
   makeIntent('INT-0150','T-0010','CSV export endpoint + button','web-portal',0,'queued','2026-12-16 08:55'),
   makeIntent('INT-0142','T-0007','Token-bucket limiter middleware','payments-api',4,'awaiting_approval','2026-12-16 09:26', {
-    pid:48213, elapsedMin:13, retries:1,
+    pid:48213, elapsedMin:13, retries:1, repos:['ledger-core','payments-api'], hints:['payments-api','web-portal'],
     log:[
       '[09:18:04] gate test → approved (delegated, 9d2e6f1)',
       '[09:18:05] spawn claude -p --stage deploy (pid 48213)',
       '[09:18:05]   cwd .worktrees/INT-0142  env: no board token',
       '[09:24:51] wrote review.md (a1b2c3d)',
-      '[09:26:10] gh pr create → #481',
+      '[09:25:40] ledger-core: gh pr create → #212',
+      '[09:26:10] payments-api: gh pr create → #481 (links #212)',
       '[09:26:11] gate deploy policy=human → awaiting_approval',
       '[09:26:11] waiting for approval on board or CLI…'] }),
   makeIntent('INT-0143','T-0007','Show 429 retry hint in console','web-portal',2,'running','2026-12-16 09:29'),
   makeIntent('INT-0144','T-0007','Limiter settings in Terraform module','infra-tools',3,'blocked','2026-12-16 08:41'),
   makeIntent('INT-0138','T-0006','Invoice PDF template v2','payments-api',5,'done','2026-12-15 17:12'),
   makeIntent('INT-0139','T-0006','Invoice download button','web-portal',5,'done','2026-12-15 17:40'),
-  makeIntent('INT-0147','T-0008','Settlement file parser','ledger-core',0,'queued','2026-12-16 09:02'),
+  makeIntent('INT-0147','T-0008','Settlement file parser','ledger-core',0,'queued','2026-12-16 09:02', { hints:['ledger-core','payments-api'] }),
   makeIntent('INT-0121','T-0003','tokio 1.42 in payments-api','payments-api',5,'done','2026-12-10 11:20'),
   makeIntent('INT-0122','T-0003','tokio 1.42 in ledger','ledger-core',5,'done','2026-12-10 14:05'),
   makeIntent('INT-0110','T-0002','/healthz endpoint','payments-api',5,'done','2026-12-04 10:31'),
@@ -658,6 +696,15 @@ intents.push(
   makeIntent('INT-0071', null, 'Ledger snapshot compaction', 'ledger-core', 5, 'done', '2026-08-20 11:05'));
 const state = { view:'board', taskId:'T-0007', intentId:'INT-0142', repo:'all', mode:'hub', intentTab:'stages', dark:true, settingsTab:'general' };
 const intentsOf = tid => intents.filter(i => i.taskId === tid);
+const touches = (i, r) => (i.repos.length ? i.repos : i.hints.length ? i.hints : [i.repo]).includes(r);
+const hintChips = h => `<span class="chips">${h.map(x => `<span class="tag">${esc(x)}</span>`).join('')}</span>`;
+function repoChips(i, compact){
+  const r = i.repos;
+  if (!r.length) return '<span class="muted">chosen at Design</span>';
+  const list = compact && r.length > 1 ? [r[0]] : r;
+  return `<span class="chips">${list.map(x => `<span class="tag">${esc(x)}</span>`).join('')}${compact && r.length > 1 ? `<span class="tag">+${r.length - 1}</span>` : ''}</span>`;
+}
+const taskRepos = t => [...new Set(intentsOf(t.id).flatMap(i => i.repos))];
 const getTask = id => tasks.find(t => t.id === id);
 const getIntent = id => intents.find(i => i.id === id);
 const allFinished = t => { const l = intentsOf(t.id); return l.length > 0 && l.every(i => i.runner === 'done'); };
@@ -674,7 +721,7 @@ function dots(it){
 
 /* ---------- Board ---------- */
 function renderBoard(){
-  const vis = tasks.filter(t => state.repo === 'all' || t.repo === state.repo || intentsOf(t.id).some(i => i.repo === state.repo));
+  const vis = tasks.filter(t => state.repo === 'all' || intentsOf(t.id).some(i => touches(i, state.repo)));
   const col = status => {
     const list = vis.filter(t => t.status === status);
     const cards = list.map(t => {
@@ -684,7 +731,7 @@ function renderBoard(){
       return `<article class="card" data-card="${t.id}">
         <div class="card-top"><h3><button class="card-link" type="button" data-open-task="${t.id}">${esc(t.title)}</button></h3><span class="card-id mono">${t.id}</span></div>
         <p class="od-clamp-2">${esc(t.desc)}</p>
-        <div class="card-meta"><span class="od-nowrap">${its.length} intent${its.length === 1 ? '' : 's'}</span><span class="tag">${esc(t.repo)}</span></div>
+        <div class="card-meta"><span class="od-nowrap">${its.length} intent${its.length === 1 ? '' : 's'}</span>${(r => r.length ? r.slice(0, 2).map(x => `<span class="tag">${esc(x)}</span>`).join('') + (r.length > 2 ? `<span class="tag">+${r.length - 2}</span>` : '') : '<span class="muted" style="font-size:12px">repos at Design</span>')(taskRepos(t))}</div>
         ${its.length ? `<div class="dots-list" aria-label="Stage progress per intent">${its.map(i => `<div class="dots-row"><span class="mono">${i.id}</span><span class="dots" aria-label="${i.id}: ${i.runner === 'done' ? 'done' : STAGES[i.stage] + ', ' + i.runner}">${dots(i)}</span></div>`).join('')}</div>` : '<div class="empty-note">No intents yet</div>'}
         ${banner}
       </article>`;
@@ -703,7 +750,7 @@ function renderTask(){
   const its = intentsOf(t.id);
   document.getElementById('view-task').innerHTML = `
     <div class="page-head">
-      <h1>${esc(t.title)}</h1><span class="pill s-${t.status}">${t.status}</span><span class="sub mono">${t.id}</span>
+      <h1>${esc(t.title)}</h1><span class="pill s-${t.status}">${t.status}</span><span class="sub mono">${t.id}</span>${t.hints && t.hints.length ? `<span class="sub task-hints">hints:${hintChips(t.hints)}</span>` : ''}
       <div class="actions">
         <button class="btn" type="button" id="btnAddIntent">+ Add intent</button>
         <button class="btn btn-primary" type="button" data-confirm-done="${t.id}" ${t.status === 'Done' ? 'disabled' : ''}>${t.status === 'Done' ? 'Done' : 'Mark Done'}</button>
@@ -713,11 +760,11 @@ function renderTask(){
     ${allFinished(t) && t.status !== 'Done' ? `<div class="banner" style="margin:0 0 var(--s5)"><span>All intents finished Maintain — Mark Done?</span><button class="btn btn-primary" type="button" data-confirm-done="${t.id}">Confirm</button></div>` : ''}
     ${usageCard(t)}
     <div class="table-wrap"><table>
-      <thead><tr><th scope="col">ID</th><th scope="col">Title</th><th scope="col">Target repo</th><th scope="col">Stage</th><th scope="col">Runner</th><th scope="col">Last update</th></tr></thead>
+      <thead><tr><th scope="col">ID</th><th scope="col">Title</th><th scope="col">Repos</th><th scope="col">Stage</th><th scope="col">Runner</th><th scope="col">Last update</th></tr></thead>
       <tbody>${its.map(i => `<tr data-open-intent="${i.id}">
         <td><button class="link-btn" type="button" data-open-intent="${i.id}">${i.id}</button></td>
         <td class="title-cell">${esc(i.title)}</td>
-        <td><span class="mono">${esc(i.repo)}</span> <span class="tag">${repoKind(i.repo)}</span></td>
+        <td>${repoChips(i, true)}</td>
         <td>${i.runner === 'done' ? 'Maintain' : STAGES[i.stage]}</td>
         <td>${pill(i.runner)}</td>
         <td class="mono">${i.updated}</td></tr>`).join('') || `<tr><td colspan="6" class="empty-note" style="cursor:default">No intents yet — add one to start the runner.</td></tr>`}
@@ -725,7 +772,7 @@ function renderTask(){
 }
 
 /* ---------- Intent ---------- */
-const GH_PR = { 'INT-0142':{ n:481, state:'open', ci:'ok', checks:12 }, 'INT-0138':{ n:474, state:'merged', ci:'ok', checks:12 }, 'INT-0139':{ n:476, state:'merged', ci:'ok', checks:9 } };
+const GH_PR = { 'INT-0138':{ n:474, state:'merged', ci:'ok', checks:12 }, 'INT-0139':{ n:476, state:'merged', ci:'ok', checks:9 } };
 function prOf(it){
   if (GH_PR[it.id]) return GH_PR[it.id];
   const n = 300 + (parseInt(it.id.slice(4), 10) % 200);
@@ -739,16 +786,33 @@ function ciHtml(pr){
   if (pr.ci === 'bad') return '<span class="ci-bad">✗ 1 failing</span>';
   return '<span class="ci-run">● running</span>';
 }
-function ghStrip(it){
-  const gh = ghOf(it.repo), pr = prOf(it), br = 'aidlc/' + it.id;
-  const base = (SET.repos.find(r => r.gh === gh) || {}).branch || 'main';
-  return `<div class="gh-strip" role="group" aria-label="GitHub">
-    <div class="ghs"><span class="k">Repo</span>${ghLink(gh)}</div>
-    <div class="ghs"><span class="k">Branch</span><a class="gh-link" href="#" data-noop>${br}</a></div>
-    <div class="ghs"><span class="k">PR</span>${pr ? `<a class="gh-link wrap" href="#" data-noop>#${pr.n} ${esc(it.title)}</a><span class="pr-state pr-${pr.state}">${pr.state}</span>` : '<span class="muted">opens at Deploy</span>'}</div>
-    <div class="ghs"><span class="k">CI</span>${ciHtml(pr)}</div>
-    <div class="ghs"><span class="k">Base</span><span class="mono">${esc(base)}</span></div>
-  </div>`;
+// spec.md § Affected repos, in deploy order (set by the AI at Design, frozen at the Design gate)
+const AFF = { 'INT-0142':[
+  { repo:'ledger-core', why:'Add tiered fee API', notHinted:'fee rules live in the ledger fee engine', pr:{ n:212, state:'open', ci:'ok', checks:9 } },
+  { repo:'payments-api', why:'Call the fee API when creating a payment', pr:{ n:481, state:'open', ci:'run', checks:12 } } ] };
+const affOf = it => AFF[it.id] || it.repos.map(r => ({ repo:r, why:it.title, pr:prOf(it) }));
+// hinted but not chosen at Design, with the reason recorded in spec.md
+const AFF_SKIP = { 'INT-0142':{ 'web-portal':'no UI change needed' } };
+function vsHints(it, a){
+  if (!it.hints.length) return '<span class="muted">no hints</span>';
+  return it.hints.includes(a.repo) ? '<span class="st-ok">hinted ✓</span>' : `<span class="st-warn">not hinted</span> — reason: ${esc(a.notHinted || 'chosen by Design')}`;
+}
+function affectedPanel(it){
+  if (!it.repos.length) return `<section class="panel aff-panel" aria-labelledby="affT">
+    <div class="panel-head"><h2 id="affT">Affected repos</h2><span class="pr-state pr-draft">chosen at Design</span></div>
+    <p class="aff-lead">Design picks the affected repos from the hub's repo list and writes them to <span class="mono">spec.md § Affected repos</span>. The Design gate reviews that choice.</p>
+    <div class="aff-meta">${it.hints.length ? `<span class="task-hints"><span class="muted">repo hints:</span>${hintChips(it.hints)}</span>` : '<span class="tag">no repo hints</span>'}<span class="muted">Plan/Design read the base clones read-only; no worktree yet.</span></div>
+  </section>`;
+  const aff = affOf(it), g = it.gates[1];
+  return `<section class="panel aff-panel" aria-labelledby="affT">
+    <div class="panel-head"><h2 id="affT">Affected repos</h2><span class="note-r mono">source: spec.md § Affected repos · rev ${g.rev} · approved at Design gate</span></div>
+    <div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Order</th><th scope="col">Repo</th><th scope="col">Why</th><th scope="col">Branch</th><th scope="col">PR</th><th scope="col">CI</th><th scope="col">vs hints</th></tr></thead>
+    <tbody>${aff.map((a, n) => `<tr class="static"><td class="mono">${n + 1}</td><td>${ghLink(ghOf(a.repo))}</td><td style="white-space:normal;min-width:200px">${esc(a.why)}</td>
+      <td><a class="gh-link" href="#" data-noop>aidlc/${it.id}</a></td>
+      <td>${a.pr ? `<span class="od-row" style="--od-gap:6px"><a class="gh-link" href="#" data-noop>#${a.pr.n}</a><span class="pr-state pr-${a.pr.state}">${a.pr.state}</span></span>` : '<span class="muted">opens at Deploy</span>'}</td>
+      <td>${ciHtml(a.pr)}</td><td style="white-space:normal;min-width:180px;font-size:13px">${vsHints(it, a)}</td></tr>`).join('')}${it.hints.filter(h => !it.repos.includes(h)).map(h => `<tr class="static aff-skip"><td class="mono">—</td><td class="mono">${esc(ghOf(h))}</td><td>—</td><td>—</td><td>—</td><td>—</td><td style="white-space:normal;min-width:180px;font-size:13px">hinted, not chosen — ${esc((AFF_SKIP[it.id] || {})[h] || 'not needed for this change')}</td></tr>`).join('')}</tbody></table></div>
+    ${aff.length > 1 ? '<p class="hint">One PR per repo, opened in deploy order and cross-linked. The intent is done when every PR is merged on GitHub.</p>' : ''}
+  </section>`;
 }
 function renderIntent(){
   const it = getIntent(state.intentId);
@@ -759,9 +823,12 @@ function renderIntent(){
   const stageCols = STAGES.map((s, i) => {
     const g = it.gates[i];
     const gc = g.status === 'approved' ? 'g-approved' : g.status === 'rejected' ? 'g-rejected' : g.status === 'pending' ? 'g-pending' : 'g-not';
-    const art = i === 4 && pr ? 'review.md' : ARTIFACTS[i];
-    const ghRow = i === 4 && pr ? `<div class="kv"><span class="k">Pull request</span><a class="gh-link" href="#" data-noop>${GH_MARK}PR #${pr.n}</a></div>`
-      : i === 5 && pr ? `<div class="kv"><span class="k">GitHub</span><span class="${pr.state === 'merged' ? 'st-ok' : 'st-warn'}" style="white-space:normal">${pr.state === 'merged' ? 'merged on GitHub by a human' : 'merge: waiting for human on GitHub'}</span></div>` : '';
+    const prs = affOf(it).map(a => a.pr).filter(Boolean);
+    const art = i === 4 && prs.length ? 'review.md' : ARTIFACTS[i];
+    const merged = prs.length && prs.every(p => p.state === 'merged');
+    const ghRow = i === 1 && it.repos.length ? `<div class="kv"><span class="mono" style="white-space:normal;font-size:12px">repos: ${it.repos.map(r => `<span class="od-nowrap">${esc(r)}</span>`).join(', ')}</span></div>`
+      : i === 4 && prs.length ? `<div class="kv"><span class="k">Pull requests</span><span class="gh-link" style="white-space:normal">${GH_MARK}<span>${prs.length > 1 ? `${prs.length} PRs (${prs.map(p => '#' + p.n).join(', ')})` : 'PR #' + prs[0].n}</span></span></div>`
+      : i === 5 && prs.length ? `<div class="kv"><span class="k">GitHub</span><span class="${merged ? 'st-ok' : 'st-warn'}" style="white-space:normal">${merged ? 'merged on GitHub by a human' : 'merge: waiting for human on GitHub'}</span></div>` : '';
     return `<div class="stage ${i === cur ? 'current ' + curCls : ''}" ${i === cur ? 'aria-current="step"' : ''}>
       <h3><span class="num">0${i + 1}</span>${s}</h3>
       <div class="kv"><span class="k">Artifact</span>${g.status === 'not reached' ? `<span class="mono" style="color:var(--faint)">${art}</span>` : `<a href="#" data-noop>${art}</a>`}</div>
@@ -780,9 +847,10 @@ function renderIntent(){
       <h2 id="apTitle">Approval · ${stageName} gate (human)</h2>
       <div class="approval-grid">
         <div>
-          <div class="od-row" style="margin-bottom:var(--s2)"><span class="mono">${stageName === 'Deploy' ? 'review.md' : ARTIFACTS[it.stage]}</span><span class="tag">rev ${it.gates[it.stage].rev}</span>${stageName === 'Deploy' && it.id === 'INT-0142' ? '<span class="tag">PR #481</span>' : ''}</div>
+          <div class="od-row" style="margin-bottom:var(--s2)"><span class="mono">${stageName === 'Deploy' ? 'review.md' : ARTIFACTS[it.stage]}</span><span class="tag">rev ${it.gates[it.stage].rev}</span>${stageName === 'Deploy' ? affOf(it).filter(a => a.pr).map(a => `<span class="tag">${esc(a.repo)} · PR #${a.pr.n}</span>`).join('') : ''}</div>
           <div class="review">
             <h4>Summary</h4><p style="margin:0">Adds a per-API-key token bucket (burst 50, refill 10/s) as tower middleware. Returns 429 with <span class="mono">Retry-After</span>.</p>
+            ${it.id === 'INT-0142' ? '<h4>Pull requests · deploy order</h4><ol><li>ledger-core <span class="mono">#212</span> — Add tiered fee API</li><li>payments-api <span class="mono">#481</span> — Call the fee API when creating a payment (links #212)</li></ol>' : ''}
             <h4>Rollout</h4><ul><li>Behind flag <span class="mono">limiter.enabled</span>, default off</li><li>Enable for 5% of keys, then 100% after 24h</li></ul>
             <h4>Risk</h4><ul><li>Shared Redis key space — namespaced under <span class="mono">rl:</span></li><li>Rollback: flip flag, no migration</li></ul>
             <h4>Evidence</h4><ul><li>test-report.md @ 9d2e6f1: 214 passed, 0 failed</li></ul>
@@ -810,10 +878,10 @@ function renderIntent(){
   document.getElementById('view-intent').innerHTML = `
     <div class="page-head">
       <h1>${esc(it.title)}</h1><span class="sub mono">${it.id}</span>
-      <span class="sub">in <button class="link-btn" type="button" data-open-task="${t.id}">${t.id}</button> · <span class="mono">${esc(it.repo)}</span> <span class="tag">${repoKind(it.repo)}</span></span>
+      <span class="sub">in <button class="link-btn" type="button" data-open-task="${t.id}">${t.id}</button> · ${it.repos.length ? `${it.repos.length} repo${it.repos.length > 1 ? 's' : ''}` : 'repos chosen at Design'}</span>
       <div class="actions">${pill(it.runner)}</div>
     </div>
-    ${ghStrip(it)}
+    ${affectedPanel(it)}
     <div class="intent-layout">
       <div>
         <div class="subtabs" role="tablist" aria-label="Intent views">
@@ -992,7 +1060,8 @@ function updateExtLive(){
 function extBadges(it, i){
   const a = STAGE_AGENT[i], t = TPLS[i];
   const h = getExt('hub', 'agent', a) || getExt('hub', 'template', t);
-  const r = getExt('repo', 'agent', a, it.repo) || getExt('repo', 'template', t, it.repo);
+  // Plan/Design see only the hub layer; repo layers join from Build
+  const r = i < 2 ? null : it.repos.map(rp => getExt('repo', 'agent', a, rp) || getExt('repo', 'template', t, rp)).find(Boolean);
   const b = [];
   if (h) b.push(`<button class="ext-badge" type="button" data-brief="${i}" aria-label="Resolved brief for ${STAGES[i]}: hub extension ${h.rev}">ext: hub · ${h.rev}</button>`);
   if (r) b.push(`<button class="ext-badge repo" type="button" data-brief="${i}" aria-label="Resolved brief for ${STAGES[i]}: repo extension ${r.rev}">ext: repo · ${r.rev}</button>`);
@@ -1002,7 +1071,7 @@ let briefTarget = null;
 function openBrief(i){
   const it = getIntent(state.intentId), a = STAGE_AGENT[i], t = TPLS[i];
   const txt = (layer, kind, name) => (getExt(layer, kind, name, it.repo) || {}).text || '';
-  document.getElementById('dlgBriefTitle').textContent = `Resolved brief · ${STAGES[i]} · ${it.id} (${it.repo})`;
+  document.getElementById('dlgBriefTitle').textContent = `Resolved brief · ${STAGES[i]} · ${it.id} (${i < 2 || !it.repos.length ? 'hub layer only' : it.repos.join(' + ')})`;
   document.getElementById('briefBody').textContent =
     resolved('agent', a, txt('hub','agent',a), txt('repo','agent',a), it.repo) + '\n\n────────────────────────────────\n\n' +
     resolved('template', t, txt('hub','template',t), txt('repo','template',t), it.repo);
@@ -1196,7 +1265,7 @@ function repoOptions(){
 function monData(){
   const days = { '7d':7, '30d':30, '90d':90, all:Infinity }[M.range];
   const from = NOW - days * DAY;
-  const its = intents.filter(i => state.repo === 'all' || i.repo === state.repo);
+  const its = intents.filter(i => state.repo === 'all' || touches(i, state.repo));
   const runs = its.flatMap(stageRuns).filter(r => r.end >= from);
   const events = runs.flatMap(runEvents).filter(e => e.t >= from).sort((a, b) => b.t - a.t);
   return { its, runs, events, from };
@@ -1247,7 +1316,7 @@ function eventsTable(D){
     (!q || [e.event, e.intent, e.stage, e.agent, e.model, e.via, e.repo, e.session].join(' ').toLowerCase().includes(q)));
   const shown = rows.slice(0, 40);
   return `<div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Time</th>${all ? '<th scope="col">Repo</th>' : ''}<th scope="col">Event</th><th scope="col">Intent</th><th scope="col">Stage</th><th scope="col">Agent</th><th scope="col">Model</th><th scope="col">Via</th><th scope="col">Outcome</th></tr></thead>
-    <tbody>${shown.map(e => `<tr class="static"><td class="mono">${fmtT(e.t)}</td>${all ? `<td class="mono">${e.repo}</td>` : ''}<td class="mono">${e.event}</td><td class="mono">${e.intent}</td><td>${e.stage}</td><td class="mono">${short(e.agent)}</td><td class="mono">${e.model}</td><td class="mono">${e.via}</td><td>${ocSpan(e.outcome)}</td></tr>`).join('') ||
+    <tbody>${shown.map(e => `<tr class="static"><td class="mono">${fmtT(e.t)}</td>${all ? `<td>${(it => it && it.repos.length > 1 ? repoChips(it, false) : `<span class="mono">${e.repo}</span>`)(getIntent(e.intent))}</td>` : ''}<td class="mono">${e.event}</td><td class="mono">${e.intent}</td><td>${e.stage}</td><td class="mono">${short(e.agent)}</td><td class="mono">${e.model}</td><td class="mono">${e.via}</td><td>${ocSpan(e.outcome)}</td></tr>`).join('') ||
       `<tr class="static"><td colspan="${all ? 9 : 8}" class="empty-note">No events match these filters.</td></tr>`}</tbody></table></div>
     <p class="tbl-foot">Showing ${shown.length} of ${rows.length} events${rows.length !== D.events.length ? ` (filtered from ${D.events.length})` : ''}.</p>`;
 }
@@ -1297,7 +1366,7 @@ function renderMonitor(){
       </div>
       <div class="panel"><div class="panel-head"><h2>Intents</h2><span class="note-r">${state.mode === 'hub' ? 'click a row to open the intent on the board' : 'click a row to show its timeline'}</span></div>
         <div class="table-wrap"><table class="dense"><thead><tr>${all ? '<th scope="col">Repo</th>' : ''}<th scope="col">Intent</th><th scope="col">Progress</th><th scope="col">Runner</th><th scope="col">Last event</th><th scope="col" class="n">Events</th><th scope="col" class="n">Errors</th><th scope="col" class="n">Input</th><th scope="col" class="n">Output</th><th scope="col" class="n">Cache read</th><th scope="col" class="n">Cache write</th></tr></thead>
-        <tbody>${itRows.map(({ it, rs, ev }) => `<tr data-mon-intent="${it.id}" tabindex="0" aria-selected="${M.sel === it.id}">${all ? `<td class="mono">${it.repo}</td>` : ''}<td style="white-space:normal;min-width:240px"><span class="mono">${it.id}</span> <span style="color:var(--muted)">${esc(it.title)}</span>${it.taskId ? '' : ' <span class="tag">repo install</span>'}</td>
+        <tbody>${itRows.map(({ it, rs, ev }) => `<tr data-mon-intent="${it.id}" tabindex="0" aria-selected="${M.sel === it.id}">${all ? `<td>${repoChips(it, false)}</td>` : ''}<td style="white-space:normal;min-width:240px"><span class="mono">${it.id}</span> <span style="color:var(--muted)">${esc(it.title)}</span>${it.taskId ? '' : ' <span class="tag">repo install</span>'}</td>
           <td><span class="dots" aria-label="${it.runner === 'done' ? 'done' : STAGES[it.stage]}">${dots(it)}</span></td><td>${pill(it.runner)}</td><td class="mono">${ev.length ? fmtT(ev[0].t) : '—'}</td>
           <td class="n">${ev.length}</td><td class="n">${ev.filter(e => e.outcome === 'error').length}</td><td class="n">${fmtTok(sum(rs, r => r.tin))}</td><td class="n">${fmtTok(sum(rs, r => r.tout))}</td><td class="n">${fmtTok(sum(rs, r => r.cr))}</td><td class="n">${fmtTok(sum(rs, r => r.cw))}</td></tr>`).join('') ||
           `<tr class="static"><td colspan="${all ? 11 : 10}" class="empty-note">No intents in this range.</td></tr>`}</tbody></table></div></div>
@@ -1344,7 +1413,7 @@ function usageCard(t){
       <div class="tile od-stat"><span class="tile-k">Agent time</span><span class="tile-v">${fmtMs(sum(per, p => p.time))}</span><span class="tile-s">claude -p sessions</span></div>
       <div class="tile od-stat"><span class="tile-k">Reruns</span><span class="tile-v">${sum(per, p => p.re)}</span><span class="tile-s">repairs + retries</span></div>
     </div>
-    <div><h2>Tokens per intent</h2><div class="mini">${per.map(p => `<span class="mono">${p.i.id}</span><div class="bar" role="img" aria-label="${p.i.id}: ${fmtTok(p.tok)} tokens"><div style="width:${(p.tok / max * 100).toFixed(1)}%"></div></div><span class="v">${p.tok ? fmtTok(p.tok) : '—'}</span>`).join('') || '<span class="empty-note">No intents yet.</span>'}</div></div>
+    <div><h2>Tokens per intent</h2><div class="mini">${per.map(p => `<span class="mono">${p.i.id}</span><div class="mbar" role="img" aria-label="${p.i.id}: ${fmtTok(p.tok)} tokens"><div style="width:${(p.tok / max * 100).toFixed(1)}%"></div></div><span class="v">${p.tok ? fmtTok(p.tok) : '—'}</span>`).join('') || '<span class="empty-note">No intents yet.</span>'}</div></div>
   </div>`;
 }
 
@@ -1408,8 +1477,8 @@ document.addEventListener('input', e => { if (e.target.id === 'fSearch'){ M.f.q 
 // local clone → its `origin` remote, as `git remote get-url origin` would report it
 const ORIGINS = { '~/src/payments-api':'acme/payments-api', '~/src/web-portal':'acme/web-portal', '~/src/ledger':'acme/ledger', '~/src/notifications':'acme/notifications', '~/src/search-api':'acme/search-api' };
 // what Check access would learn from GitHub: [access, default branch]
-const GH_REMOTE = { 'acme/payments-api':['push','main'], 'acme/web-portal':['push','main'], 'acme/infra-tools':['push','main'], 'acme/ledger-core':['read','main'], 'acme/search-api':['push','develop'], 'acme/notifications':['push','main'], 'acme/ledger':['push','main'] };
-const ACCESS = { 'acme/payments-api':'push', 'acme/web-portal':'push', 'acme/infra-tools':'push', 'acme/ledger-core':'read', 'acme/docs-site':'notfound' };
+const GH_REMOTE = { 'acme/payments-api':['push','main'], 'acme/web-portal':['push','main'], 'acme/infra-tools':['push','main'], 'acme/ledger-core':['push','main'], 'acme/search-api':['read','develop'], 'acme/notifications':['push','main'], 'acme/ledger':['push','main'] };
+const ACCESS = { 'acme/payments-api':'push', 'acme/web-portal':'push', 'acme/infra-tools':'push', 'acme/ledger-core':'push', 'acme/search-api':'read', 'acme/docs-site':'notfound' };
 let CHECKING = '';
 const GH = { signedIn:true, user:'duc-dev', lastChecked:'2026-12-16 09:10', pat:{ last4:'a91f', days:5, expires:'2026-12-21' }, replacing:false, removing:false, test:'', patErr:'' };
 let devTimer = null;
@@ -1419,12 +1488,13 @@ const SET = {
   runningPort:7420,
   token:'dtk_7c1e09b2a4d84f6e9a51c0e2b83f3f9a',
   repos:[
-    { name:'payments-api', gh:'acme/payments-api', path:'~/src/payments-api', branch:'main' },
-    { name:'web-portal', gh:'acme/web-portal', path:'~/src/web-portal', branch:'main' },
-    { name:'infra-tools', gh:'acme/infra-tools', path:'', branch:'main' },
-    { name:'ledger-core', gh:'acme/ledger-core', path:'', branch:'main' },
-    { name:'docs-site', gh:'acme/docs-site', path:'', branch:'' },
-    { name:'search-api', gh:'acme/search-api', path:'', branch:'' } ],
+    { name:'payments-api', gh:'acme/payments-api', desc:'Public payments REST API (Rust, axum)', path:'~/src/payments-api', branch:'main' },
+    { name:'web-portal', gh:'acme/web-portal', desc:'Customer web portal (TypeScript, React)', path:'~/src/web-portal', branch:'main' },
+    { name:'infra-tools', gh:'acme/infra-tools', desc:'Terraform modules and deploy tooling', path:'', branch:'main' },
+    { name:'ledger-core', gh:'acme/ledger-core', desc:'Double-entry ledger and fee engine', path:'', branch:'main' },
+    { name:'docs-site', gh:'acme/docs-site', desc:'Public developer docs', path:'', branch:'' },
+    { name:'search-api', gh:'acme/search-api', desc:'', path:'', branch:'' },
+    { name:'mobile-app', gh:'acme/mobile-app', desc:'iOS and Android app (React Native)', path:'', branch:'' } ],
   github:{ method:'A' },
   registry:[
     { name:'payments-hub', path:'~/hubs/payments', kind:'hub', status:'ok' },
@@ -1447,7 +1517,7 @@ const clone = o => JSON.parse(JSON.stringify(o));
 const SEC = { general:() => SET.general, access:() => SET.access, repos:() => SET.repos, github:() => SET.github, registry:() => SET.registry, workflow:() => SET.workflow, agents:() => SET.agents };
 let SD = null, SDtab = null, setSavedMsg = '';
 // prefilled so both inline validation examples are visible
-const RA = { repo:'https://github.com/acme/ledger-core', path:'~/src/ledger', branch:'', check:'', err:{ repo:'Duplicate owner/repo: acme/ledger-core is already in this hub.', path:"path's origin points to acme/ledger, expected acme/ledger-core" } };
+const RA = { repo:'https://github.com/acme/ledger-core', desc:'', path:'~/src/ledger', branch:'', check:'', err:{ repo:'Duplicate owner/repo: acme/ledger-core is already in this hub.', path:"path's origin points to acme/ledger, expected acme/ledger-core" } };
 function normGh(s){
   const m = String(s).trim().match(/^(?:https?:\/\/(?:www\.)?github\.com\/|git@github\.com:|github\.com\/)?([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?:\/.*)?$/);
   return m ? (m[1] + '/' + m[2]).toLowerCase() : '';
@@ -1582,10 +1652,10 @@ function settingsPanel(tab, m1){
   }
   if (tab === 'github') return githubPanels(d);
   if (tab === 'repos') return `<div class="panel"><div class="panel-head"><h2>Repos</h2><span class="note-r mono">&lt;hub&gt;/.dtech-aidlc/repos.json</span></div>
-    <div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Name</th><th scope="col">GitHub</th><th scope="col">Local path</th><th scope="col">Default branch</th><th scope="col">Access</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+    <div class="table-wrap"><table class="dense"><thead><tr><th scope="col">Name</th><th scope="col">GitHub</th><th scope="col">Description</th><th scope="col">Local path</th><th scope="col">Default branch</th><th scope="col">Access</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>${d.map((r, i) => `<tr class="static"><td class="mono">${esc(r.name)}</td><td>${ghLink(r.gh)}</td>${i === repoEdit
-      ? `<td><input type="text" data-sk="${i}.path" value="${esc(r.path)}" placeholder="empty = clone into hub" aria-label="Local path for ${esc(r.name)}"></td><td><input type="text" data-sk="${i}.branch" value="${esc(r.branch)}" placeholder="main" aria-label="Default branch for ${esc(r.name)}" style="min-width:110px"></td>`
-      : `<td class="mono">${r.path ? esc(r.path) : '<span class="muted">— clone into hub</span>'}</td><td class="mono">${r.branch ? esc(r.branch) : '<span class="muted">—</span>'}</td>`}
+      ? `<td><input type="text" data-sk="${i}.desc" value="${esc(r.desc || '')}" placeholder="What lives in this repo" aria-label="Description for ${esc(r.name)}" style="min-width:200px"></td><td><input type="text" data-sk="${i}.path" value="${esc(r.path)}" placeholder="empty = clone into hub" aria-label="Local path for ${esc(r.name)}"></td><td><input type="text" data-sk="${i}.branch" value="${esc(r.branch)}" placeholder="main" aria-label="Default branch for ${esc(r.name)}" style="min-width:110px"></td>`
+      : `<td class="desc-cell">${r.desc ? esc(r.desc) : '<span class="st-warn">no description — the AI cannot pick this repo well</span>'}</td><td class="mono">${r.path ? esc(r.path) : '<span class="muted">— clone into hub</span>'}</td><td class="mono">${r.branch ? esc(r.branch) : '<span class="muted">—</span>'}</td>`}
       <td>${accessCell(r.gh)}</td><td><div class="row-actions">${i === repoEdit
         ? `<button class="btn btn-sm" type="button" data-repo-done="${i}">Done</button>`
         : `<button class="btn btn-sm" type="button" data-repo-check="${i}" ${CHECKING ? 'disabled' : ''}>Check access</button><button class="btn btn-sm" type="button" data-repo-edit="${i}">Edit</button><button class="btn btn-sm btn-danger" type="button" data-repo-remove="${i}">Remove</button>`}</div></td></tr>`).join('')}</tbody></table></div>
@@ -1593,6 +1663,7 @@ function settingsPanel(tab, m1){
     <div class="repo-add gh" role="group" aria-label="Add repo">
       <div><label class="lbl" for="raRepo">GitHub repo</label><input type="text" id="raRepo" value="${esc(RA.repo)}" placeholder="owner/repo or https://github.com/owner/repo" autocomplete="off" spellcheck="false"><div class="ra-norm" id="raNorm">${esc(raNormText(RA.repo))}</div><div class="field-err" ${RA.err.repo ? '' : 'hidden'}>${esc(RA.err.repo || '')}</div></div>
       <div><label class="lbl" for="raPath">Local path <span class="fh">· optional</span></label><input type="text" id="raPath" value="${esc(RA.path)}" placeholder="empty = clone into hub" autocomplete="off" spellcheck="false"><div class="field-err" ${RA.err.path ? '' : 'hidden'}>${esc(RA.err.path || '')}</div></div>
+      <div class="ra-desc"><label class="lbl" for="raDesc">Description</label><input type="text" id="raDesc" value="${esc(RA.desc)}" placeholder="e.g. Ledger and fee engine" autocomplete="off" aria-describedby="raDescHelp"><div class="ra-norm" id="raDescHelp">Used by the AI to pick affected repos</div></div>
       <div><label class="lbl" for="raBranch">Default branch</label><input type="text" id="raBranch" value="${esc(RA.branch)}" placeholder="filled by Check access" autocomplete="off" spellcheck="false"><div class="ra-norm" role="status">${esc(RA.check)}</div></div>
       <div><span class="lbl" aria-hidden="true">&nbsp;</span><div class="row-actions" style="justify-content:flex-start"><button class="btn" type="button" id="raCheck" ${CHECKING ? 'disabled' : ''}>Check access</button><button class="btn" type="button" id="raAdd">Add</button></div></div>
     </div>
@@ -1625,7 +1696,7 @@ function settingsPanel(tab, m1){
 function renderSettings(){
   const m1 = state.mode === 'repo';
   const rr = document.getElementById('raRepo');
-  if (rr){ RA.repo = rr.value; RA.path = document.getElementById('raPath').value; RA.branch = document.getElementById('raBranch').value; }
+  if (rr){ RA.repo = rr.value; RA.desc = document.getElementById('raDesc').value; RA.path = document.getElementById('raPath').value; RA.branch = document.getElementById('raBranch').value; }
   const tabs = SET_TABS.filter(([, , hubOnly]) => !(m1 && hubOnly));
   if (!tabs.some(([id]) => id === state.settingsTab)) state.settingsTab = 'access';
   const audit = SET_AUDIT.slice().reverse().map(a => `<li>${a.at} · ${a.group} · ${a.text ? esc(a.text) : a.rotated ? 'token rotated' : `${esc(a.key)} · ${esc(a.old)} → ${esc(a.nw)}`} · actor local</li>`).join('');
@@ -1650,7 +1721,7 @@ function setPath(o, path, v){ const k = path.split('.'); let t = o; while (k.len
 function flat(group, o){
   if (group === 'workflow') return Object.assign(Object.fromEntries(STAGES.map((s, i) => ['gates.' + s.toLowerCase(), o.gates[i]])), { max_parallel:String(o.max_parallel), stage_timeout:o.stage_timeout });
   if (group === 'agents') return Object.fromEntries(Object.entries(o).map(([a, m]) => [a + '.model', m]));
-  if (group === 'repos' || group === 'registry'){ const f = {}; o.forEach(r => { f[r.name] = group === 'repos' ? `${r.gh} path=${r.path || 'clone'} branch=${r.branch || '—'}` : r.status; }); return f; }
+  if (group === 'repos' || group === 'registry'){ const f = {}; o.forEach(r => { f[r.name] = group === 'repos' ? `${r.gh} path=${r.path || 'clone'} branch=${r.branch || '—'} desc=${r.desc ? '"' + r.desc + '"' : '—'}` : r.status; }); return f; }
   return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, String(v)]));
 }
 function saveSettings(group){
@@ -1715,7 +1786,7 @@ document.addEventListener('click', e => {
     });
     return refocus('#raRepo');
   }
-  const readRA = () => { RA.repo = document.getElementById('raRepo').value.trim(); RA.path = document.getElementById('raPath').value.trim(); RA.branch = document.getElementById('raBranch').value.trim(); RA.err = {}; return normGh(RA.repo); };
+  const readRA = () => { RA.repo = document.getElementById('raRepo').value.trim(); RA.desc = document.getElementById('raDesc').value.trim(); RA.path = document.getElementById('raPath').value.trim(); RA.branch = document.getElementById('raBranch').value.trim(); RA.err = {}; return normGh(RA.repo); };
   if (el.id === 'raCheck'){
     const g = readRA();
     if (!g){ RA.err.repo = 'Enter owner/repo or a github.com URL.'; return refocus('#raRepo'); }
@@ -1735,8 +1806,8 @@ document.addEventListener('click', e => {
     if (RA.path){ const o = ORIGINS[RA.path]; if (!o) RA.err.path = `${RA.path} is not a git repository (no .git found)`; else if (g && o !== g) RA.err.path = `path's origin points to ${o}, expected ${g}`; }
     if (!Object.keys(RA.err).length){
       let name = g.split('/')[1]; if (SD.some(r => r.name === name)) name = g.replace('/', '-');
-      SD.push({ name, gh:g, path:RA.path, branch:RA.branch }); toast(`${g} added — Save to apply`);
-      Object.assign(RA, { repo:'', path:'', branch:'', check:'' });
+      SD.push({ name, gh:g, desc:RA.desc, path:RA.path, branch:RA.branch }); toast(`${g} added — Save to apply`);
+      Object.assign(RA, { repo:'', desc:'', path:'', branch:'', check:'' });
     }
     return refocus(Object.keys(RA.err).length ? '#ra' + { repo:'Repo', path:'Path' }[Object.keys(RA.err)[0]] : '#raRepo');
   }
@@ -1770,7 +1841,7 @@ document.addEventListener('click', e => {
   }
   if (el.dataset.ghSignout !== undefined){ GH.signedIn = false; SET_AUDIT.push({ at:now(), group:'github', text:'signed out (gh)' }); toast('Signed out of gh on this machine'); return again('[data-gh-login]'); }
   if (el.dataset.ghRecheck !== undefined){ GH.lastChecked = now(); toast(ghOk() ? `GitHub OK · @${GH.user}` : 'GitHub: not signed in'); return again('[data-gh-recheck]'); }
-  if (el.dataset.ghTest !== undefined){ GH.lastChecked = now(); GH.test = `✓ Token works · push on 3 repos · read-only on acme/ledger-core · expires in ${GH.pat.days} days`; return again('[data-gh-test]'); }
+  if (el.dataset.ghTest !== undefined){ GH.lastChecked = now(); GH.test = `✓ Token works · push on 3 repos · read-only on acme/search-api · expires in ${GH.pat.days} days`; return again('[data-gh-test]'); }
   if (el.dataset.ghReplace !== undefined){ GH.replacing = true; GH.patErr = ''; GH.test = ''; return again('#ghPat'); }
   if (el.dataset.ghReplaceCancel !== undefined){ GH.replacing = false; GH.patErr = ''; return again('[data-gh-replace]'); }
   if (el.dataset.ghRemove !== undefined){ GH.removing = true; GH.test = ''; return again('[data-gh-remove-cancel]'); }
@@ -1878,9 +1949,9 @@ document.getElementById('ntCreate').addEventListener('click', () => {
   const title = document.getElementById('ntTitle');
   if (!title.value.trim()){ document.getElementById('ntTitleErr').hidden = false; title.focus(); return; }
   const id = nextTaskId();
-  tasks.unshift({ id, title:title.value.trim(), desc:document.getElementById('ntDesc').value.trim() || 'No description.', status:'New', repo:document.getElementById('ntRepo').value });
-  title.value = ''; document.getElementById('ntDesc').value = '';
-  if (state.repo !== 'all' && state.repo !== tasks[0].repo){ state.repo = 'all'; document.getElementById('repoFilter').value = 'all'; }
+  tasks.unshift({ id, title:title.value.trim(), desc:document.getElementById('ntDesc').value.trim() || 'No description.', status:'New', hints:[...MS.nt.sel] });
+  title.value = ''; document.getElementById('ntDesc').value = ''; msReset('nt');
+  if (state.repo !== 'all'){ state.repo = 'all'; document.getElementById('repoFilter').value = 'all'; }
   render();
   closeDialog(document.getElementById('dlgTask'), `[data-open-task="${id}"]`);
   toast(`Created ${id}`);
@@ -1889,8 +1960,9 @@ document.getElementById('niCreate').addEventListener('click', () => {
   const title = document.getElementById('niTitle');
   if (!title.value.trim()){ document.getElementById('niTitleErr').hidden = false; title.focus(); return; }
   const id = nextIntentId();
-  intents.push(makeIntent(id, state.taskId, title.value.trim(), document.getElementById('niRepo').value, 0, 'queued', now()));
-  title.value = '';
+  const hints = [...MS.ni.sel];
+  intents.push(makeIntent(id, state.taskId, title.value.trim(), hints[0] || REPOS[0].name, 0, 'queued', now(), { hints }));
+  title.value = ''; msReset('ni');
   render();
   closeDialog(document.getElementById('dlgIntent'), `button[data-open-intent="${id}"]`);
   toast(`Added ${id} · queued (FIFO)`);
@@ -1902,7 +1974,11 @@ document.addEventListener('click', e => {
   if (!el) return;
   if (el.dataset.noop !== undefined){ e.preventDefault(); toast('Opens the artifact file (not part of this mockup)'); return; }
   if (el.id === 'btnNewTask') return openDialog('dlgTask');
-  if (el.id === 'btnAddIntent') return openDialog('dlgIntent');
+  if (el.id === 'btnAddIntent'){
+    const t = getTask(state.taskId), note = document.getElementById('niHintNote');
+    msReset('ni', t.hints || []); note.hidden = !(t.hints && t.hints.length); note.textContent = `inherited from task ${t.id} · edit freely`;
+    return openDialog('dlgIntent');
+  }
   if (el.id === 'btnApprove') return decide('approved');
   if (el.id === 'btnReject') return decide('rejected');
   if (el.dataset.confirmDone){
@@ -1919,8 +1995,63 @@ document.addEventListener('input', e => { if (e.target.id === 'reason') document
 
 /* ---------- Init ---------- */
 const repoOpts = REPOS.map(r => `<option value="${r.name}">${r.name} · ${r.gh} — ${r.path ? 'local path · worktree' : 'cloned into hub'}</option>`).join('');
-document.getElementById('ntRepo').innerHTML = repoOpts;
-document.getElementById('niRepo').innerHTML = repoOpts;
+/* Repo hints: chip multi-select over repos.json (keyboard: type to filter, ↑/↓, Enter adds, Backspace removes last, Esc closes) */
+const MS = { nt:{ sel:[], q:'', open:false, act:0, nav:false }, ni:{ sel:[], q:'', open:false, act:0, nav:false } };
+const accessOf = r => ACCESS[r.gh] || 'unchecked';
+const MS_ST = { push:'✓ push', read:'⚠ read-only', notfound:'✗ not found', unchecked:'not checked' };
+const msBlocked = r => accessOf(r) === 'read' || accessOf(r) === 'notfound';
+function msOptions(k){
+  const m = MS[k], q = m.q.trim().toLowerCase();
+  return SET.repos.filter(r => !m.sel.includes(r.name) && (!q || r.name.toLowerCase().includes(q) || r.gh.toLowerCase().includes(q))).map(r => ({ r, dis:msBlocked(r) }));
+}
+function renderMs(k){
+  const m = MS[k], opts = msOptions(k), en = opts.filter(o => !o.dis);
+  if (m.act >= en.length) m.act = Math.max(0, en.length - 1);
+  const act = en[m.act] ? en[m.act].r.name : '';
+  document.getElementById(k + 'HintChips').innerHTML = m.sel.map(n => `<span class="ms-chip"><span>${esc(n)}</span><button type="button" class="ms-x" data-ms-rm="${esc(n)}" aria-label="Remove ${esc(n)}">×</button></span>`).join('');
+  const list = document.getElementById(k + 'HintList'), inp = document.getElementById(k + 'HintInput');
+  list.hidden = !m.open;
+  list.innerHTML = opts.map(o => `<li role="option" id="${k}-opt-${o.r.name}" class="ms-opt${o.r.name === act ? ' act' : ''}" data-ms-add="${o.r.name}" aria-disabled="${o.dis}" aria-selected="${o.r.name === act}"><span class="mono">${esc(o.r.name)}</span><span class="mono muted">· ${esc(o.r.gh)}</span><span class="ms-st st-${accessOf(o.r)}">${MS_ST[accessOf(o.r)]}</span></li>`).join('')
+    || `<li class="ms-empty">${m.q.trim() ? 'No repo matches “' + esc(m.q.trim()) + '”' : 'Every repo is already a hint'}</li>`;
+  inp.setAttribute('aria-expanded', String(m.open));
+  if (m.open && act) inp.setAttribute('aria-activedescendant', `${k}-opt-${act}`); else inp.removeAttribute('aria-activedescendant');
+  inp.placeholder = m.sel.length ? 'Add another repo…' : 'Type a repo name or owner/repo…';
+}
+function msAdd(k, name){
+  const m = MS[k], r = SET.repos.find(x => x.name === name);
+  if (!r || msBlocked(r) || m.sel.includes(name)) return;
+  m.sel.push(name); m.q = ''; m.act = 0; m.nav = false;
+  const inp = document.getElementById(k + 'HintInput'); inp.value = ''; m.open = true; renderMs(k); inp.focus();
+}
+function msRemove(k, name){ const m = MS[k]; m.sel = m.sel.filter(n => n !== name); renderMs(k); document.getElementById(k + 'HintInput').focus(); }
+function msReset(k, sel = []){ Object.assign(MS[k], { sel:[...sel], q:'', open:false, act:0, nav:false }); document.getElementById(k + 'HintInput').value = ''; renderMs(k); }
+['nt', 'ni'].forEach(k => {
+  const inp = document.getElementById(k + 'HintInput'), m = MS[k];
+  inp.addEventListener('focus', () => { m.open = true; renderMs(k); });
+  inp.addEventListener('blur', () => { m.open = false; renderMs(k); });
+  inp.addEventListener('input', () => { m.q = inp.value; m.open = true; m.act = 0; renderMs(k); });
+  inp.addEventListener('keydown', e => {
+    const en = msOptions(k).filter(o => !o.dis);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp'){
+      e.preventDefault(); m.open = true; m.nav = true;
+      if (en.length) m.act = (m.act + (e.key === 'ArrowDown' ? 1 : en.length - 1)) % en.length;
+      renderMs(k); document.getElementById(`${k}-opt-${en[m.act] ? en[m.act].r.name : ''}`)?.scrollIntoView({ block:'nearest' });
+    } else if (e.key === 'Enter' && m.open && (m.q.trim() || m.nav) && en[m.act]){
+      e.preventDefault(); e.stopPropagation(); msAdd(k, en[m.act].r.name);   // stop the dialog's Enter-to-submit
+    } else if (e.key === 'Backspace' && !inp.value && m.sel.length){
+      e.preventDefault(); msRemove(k, m.sel[m.sel.length - 1]);
+    } else if (e.key === 'Escape' && m.open){
+      e.preventDefault(); e.stopPropagation(); m.open = false; renderMs(k);   // first Esc closes the list, not the dialog
+    }
+  });
+  document.getElementById(k + 'HintList').addEventListener('mousedown', e => e.preventDefault());   // keep focus in the input
+  document.getElementById(k + 'HintBox').addEventListener('click', e => {
+    const rm = e.target.closest('[data-ms-rm]'); if (rm) return msRemove(k, rm.dataset.msRm);
+    const add = e.target.closest('[data-ms-add]'); if (add) return msAdd(k, add.dataset.msAdd);
+    if (!e.target.closest('.ms-list')) inp.focus();
+  });
+  renderMs(k);
+});
 const rf = document.getElementById('repoFilter');
 rf.innerHTML = repoOptions();
 setTheme();

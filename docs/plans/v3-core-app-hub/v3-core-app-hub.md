@@ -38,7 +38,7 @@ status: New | Active | Done                   board riêng, status = stage hiệ
   - `New`: vừa tạo, chưa có intent nào.
   - `Active`: đã có ít nhất một intent đang chạy.
   - `Done`: đã xong.
-- **Một task tương ứng một hoặc nhiều intent.** Mỗi intent gắn với một repo GitHub đích (khai báo trong `repos.json` của hub).
+- **Một task tương ứng một hoặc nhiều intent.** Intent **không chọn repo lúc tạo**: AI quyết định intent ảnh hưởng những repo nào trong danh sách `repos.json` của hub, ở stage Design (xem "Repo do AI chọn").
 - Từ một task, hub tạo intent và chạy luồng AIDLC **từ đầu tới cuối** (Plan → Maintain) cho intent đó.
 - **Mỗi intent có board riêng**: kanban 6 cột theo stage, hiển thị stage hiện tại, trạng thái gate (chờ duyệt / đã duyệt / bị từ chối) và artifact của từng stage.
 - **Board của hub**: kanban 3 cột theo status task. Mở một task sẽ thấy danh sách intent của nó, mở một intent sẽ thấy board 6 stage.
@@ -93,12 +93,12 @@ tests/              ← giữ nguyên, trỏ sang crate mới
 ### P2: Mode 2, hub độc lập
 
 - `dtech-aidlc init --hub <dir> [--name <hub name>]`: hub là một root bình thường và tự đăng ký vào registry. Hub name sửa lại được trên `/settings`.
-- **Task**: `.dtech-aidlc/tasks/<task-id>/task.json` → `{"id", "title", "description", "status", "intents": [...]}`. Lưu mỗi task một folder, giống cách lưu intent.
+- **Task**: `.dtech-aidlc/tasks/<task-id>/task.json` → `{"id", "title", "description", "status", "repo_hints": [...], "intents": [...]}`. Lưu mỗi task một folder, giống cách lưu intent.
   - CLI: `dtech-aidlc task new|list|show|done`.
   - Chuyển status: tạo task → `New`; intent đầu tiên được start → tự sang `Active`; mọi intent qua Maintain → board gợi ý `Done`, user xác nhận.
-- **Intent**: thêm hai trường `task` (task cha) và `repo` (entry trong `repos.json` của hub).
-- Artifact và state nằm ở hub. Code chạy trong worktree của repo GitHub: dùng `path` local nếu có, không thì hub clone từ GitHub; mỗi intent một nhánh `aidlc/<intent-id>`, Deploy mở PR (quyết định 4, mục "Repo GitHub").
-- **Chạy end-to-end**: từ task, hub start intent rồi spawn `claude -p` trong worktree để chạy lần lượt 6 stage (Plan → Maintain). Gate `human` dừng chờ approve, gate `delegated` để loop quyết định (xem "Approve trên hub").
+- **Intent**: thêm trường `task` (task cha), `repo_hints[]` (tuỳ chọn, các repo user gợi ý, chọn nhiều) và `repos[]` (rỗng cho tới khi gate Design được duyệt, lấy từ `## Affected repos` của `spec.md`).
+- Artifact và state nằm ở hub. Plan và Design đọc code chỉ-đọc từ clone gốc. Từ Build, mỗi repo trong `repos[]` có một worktree và nhánh `aidlc/<intent-id>`; Deploy mở một PR cho mỗi repo (quyết định 4, mục "Repo GitHub", "Repo do AI chọn").
+- **Chạy end-to-end**: từ task, hub start intent rồi spawn `claude -p` để chạy lần lượt 6 stage (Plan → Maintain): Plan/Design chạy trong thư mục intent của hub với quyền đọc các clone, Build trở đi chạy với các worktree của `repos[]`. Gate `human` dừng chờ approve, gate `delegated` để loop quyết định (xem "Approve trên hub").
 - **Approve trên board**: endpoint POST approve/reject, quyết định gắn với revision của artifact.
 - **Board** (trong `app serve`):
   - `/board`: kanban task theo status New / Active / Done.
@@ -114,7 +114,8 @@ tests/              ← giữ nguyên, trỏ sang crate mới
 3. **Board có thao tác**: tạo/sửa task, và **approve/reject gate ngay trên board** (v3 bỏ yêu cầu bắt buộc approve qua CLI). Chi tiết ở mục "Approve trên hub".
 4. **Repo đích là repo GitHub, lấy code theo một trong hai cách**: entry trong `repos.json` có `path` thì tạo git worktree trong clone local đó; không có `path` thì hub tự clone từ GitHub vào `<hub>/.dtech-aidlc/repos/<name>/`. GitHub auth quản lý trên Settings → GitHub: dùng `gh` login của máy, hoặc fine-grained token lưu trong keychain của OS. Chi tiết ở mục "Repo GitHub".
 5. **End-to-end tới Maintain**: hub chạy đủ 6 stage. Gate ở từng stage được approve trên board.
-6. **Runner**: hub tự spawn `claude -p` trong worktree của repo đích cho từng stage, đồng thời theo dõi process, log và timeout.
+6. **Runner**: hub tự spawn `claude -p` cho từng stage (Plan/Design chỉ đọc clone, Build trở đi trong các worktree của `repos[]`), đồng thời theo dõi process, log và timeout.
+7. **Repo do AI chọn** (chốt 2026-12-16): intent không mang target repo; Design chọn repo ảnh hưởng trong danh sách cấu hình, được duyệt ở gate Design, worktree chỉ tạo khi bắt đầu Build. Chi tiết ở mục "Repo do AI chọn".
 
 ## Approve trên hub (chốt 2026-12-16)
 
@@ -144,6 +145,49 @@ Phần này đổi hai nguyên tắc cũ: "chỉ CLI mới quyết định đư�
 `queued` → `running` → (`awaiting_approval` | `blocked`) → `running` → ... → `done`
 
 Trạng thái này tách riêng khỏi stage: stage cho biết intent đang ở bước nào trong 6 bước, runner state cho biết process có đang chạy hay không.
+
+## Repo do AI chọn
+
+Intent không mang target repo. AI đọc yêu cầu và code, rồi tự quyết định intent ảnh hưởng những repo nào trong danh sách `repos.json` của hub.
+
+### Luồng
+
+1. **Tạo task / intent**: không chọn repo. User có thể chọn nhiều repo gợi ý trong `repo_hints[]` (multi-select từ danh sách `repos.json`, ví dụ `ledger-core`, `payments-api`). Gợi ý ở task được intent con kế thừa, sửa được ở từng intent. AI coi đó là gợi ý: bỏ repo nào hoặc thêm repo ngoài gợi ý thì phải giải thích trong spec.
+2. **Plan và Design chỉ đọc**:
+   - Agent đọc code từ clone gốc (`git show`, `git grep`, `git ls-tree` trên `origin/<default_branch>`), không tạo worktree, không ghi gì vào repo.
+   - Brief của Plan/Design liệt kê mọi repo trong hub kèm `description`, để AI lọc nhanh rồi mới đọc sâu repo liên quan.
+   - Clone chưa có trên máy thì runner clone trước (chỉ đọc) khi Plan bắt đầu.
+3. **Design quyết định**: `spec.md` có section bắt buộc **`## Affected repos`**, mỗi repo một dòng:
+   ```markdown
+   ## Affected repos
+   | Repo | Why | Deploy order |
+   |---|---|---|
+   | ledger-core | Thêm API tính phí theo bậc | 1 |
+   | payments-api | Gọi API mới khi tạo payment | 2 |
+   ```
+   Thêm section này vào template chuẩn `assets/templates/spec.md` (chỉ ở Mode 2; Mode 1 chỉ có một repo nên không cần).
+4. **Core validate khi `report` stage Design**: section phải có và có ít nhất một repo; mọi repo phải có trong `repos.json`; repo có Check access là read-only hoặc not found thì bị từ chối; không trùng repo. Lỗi thì report bị từ chối với thông báo rõ.
+5. **Gate Design duyệt lựa chọn repo**: vì danh sách nằm trong artifact nên người (hoặc loop manager) thấy và duyệt cùng spec. Chọn sai thì reject ngay ở đây.
+6. **Build bắt đầu**: core ghi `repos[]` vào state của intent (kèm revision của spec). Runner tạo worktree và nhánh `aidlc/<intent-id>` cho từng repo, rồi spawn `claude -p` với các worktree đó.
+7. **Danh sách cố định sau Design**: Build phát hiện cần thêm hoặc bớt repo thì không tự đổi. Agent báo lỗi, intent quay lại Design (spec bị stale, sửa `## Affected repos`, duyệt lại), worktree của repo bị bỏ thì được xoá.
+8. **Test**: chạy test của từng repo trong worktree tương ứng; `test-report.md` có kết quả theo từng repo.
+9. **Deploy**: một PR cho mỗi repo theo `Deploy order`, PR liên kết chéo nhau. Gate Deploy duyệt tất cả PR cùng lúc.
+10. **Maintain**: theo dõi merge và CI của tất cả PR; intent `done` khi mọi PR đã merge (hoặc user đóng).
+
+### Board
+
+- Modal tạo task/intent: bỏ ô chọn repo, thêm ô **Repo hints** dạng multi-select (chip, tìm theo tên hoặc `owner/repo`), tuỳ chọn.
+- `spec.md` § Affected repos có cột đối chiếu với hints: repo nào được gợi ý nhưng không chọn, hoặc chọn mà không được gợi ý, kèm lý do.
+- Board intent:
+  - Trước khi Design được duyệt: hiện "Affected repos: chờ Design".
+  - Sau đó: danh sách repo (lý do, thứ tự deploy), mỗi repo một dòng gồm nhánh, PR, CI.
+- Bảng intent trên màn task và Monitor: cột Repos hiện nhiều repo (ví dụ `ledger-core +1`).
+- Settings → Repos thêm cột **Description**.
+
+### Ranh giới
+
+- AI chỉ chọn được trong danh sách repo user đã cấu hình; không có đường nào để agent thêm repo mới.
+- Plan/Design không có worktree nên không ghi được vào repo nào trước khi lựa chọn repo được duyệt.
 
 ## Monitor trong app
 
@@ -196,21 +240,23 @@ Mọi repo đích của hub là **repo trên GitHub**. Deploy đã mở PR qua G
 ```json
 {"repos": [
   {"name": "payments-api", "github": "acme/payments-api",
-   "path": "~/code/payments-api", "default_branch": "main"}
+   "path": "~/code/payments-api", "default_branch": "main",
+   "description": "Public payments REST API (Rust, axum)"}
 ]}
 ```
 
 - `github`: `owner/repo`, bắt buộc, duy nhất trong hub. URL clone suy ra từ đây (`https://github.com/<owner>/<repo>.git`, hoặc ssh nếu máy cấu hình ssh).
 - `path`: tuỳ chọn, là clone local có sẵn. Khi lưu, hub kiểm tra remote `origin` của clone đó trỏ đúng `owner/repo`.
 - `default_branch`: base để tạo worktree và nhánh đích của PR. Bỏ trống thì lấy từ GitHub lúc Check access.
+- `description`: một hai câu mô tả repo làm gì. AI dùng để chọn repo ảnh hưởng mà không phải đọc hết mọi repo.
 - Tương thích ngược: `repos.json` của Mode 1 (`{"name", "url"}`) vẫn đọc được. `url` là URL GitHub thì tách ra thành `github`, không phải GitHub thì báo lỗi rõ ràng trong hub.
 
 ### Luồng theo GitHub
 
 1. **Thêm repo** (Settings → Repos): nhập `owner/repo` hoặc dán URL GitHub. Bấm **Check access** thì gọi `gh repo view owner/repo --json name,defaultBranchRef,viewerPermission` bằng credential hub đang dùng, để xác nhận repo tồn tại, có quyền push và lấy default branch. Chỉ nút này mới gọi mạng, lưu thì không.
-2. **Chuẩn bị worktree** (runner, bước 4): có `path` thì `git fetch origin` rồi `git worktree add -b aidlc/<intent-id> <wt> origin/<default_branch>`; không có `path` thì `git clone` một lần vào `<hub>/.dtech-aidlc/repos/<name>/`, các lần sau chỉ fetch.
+2. **Chuẩn bị worktree** (runner, khi bắt đầu Build, cho từng repo trong `repos[]`): có `path` thì `git fetch origin` rồi `git worktree add -b aidlc/<intent-id> <wt> origin/<default_branch>`; không có `path` thì `git clone` một lần vào `<hub>/.dtech-aidlc/repos/<name>/`, các lần sau chỉ fetch.
 3. **Nhánh làm việc**: mỗi intent một nhánh `aidlc/<intent-id>`. Build commit lên nhánh này.
-4. **Deploy**: releaser push nhánh và mở hoặc cập nhật PR vào `default_branch` bằng `gh pr create` / `gh pr edit` (như Deploy hiện tại). Link PR và trạng thái CI hiện trên board intent.
+4. **Deploy**: releaser push nhánh và mở hoặc cập nhật **một PR cho mỗi repo** vào `default_branch` bằng `gh pr create` / `gh pr edit`, theo thứ tự deploy trong spec. Các PR liên kết chéo với nhau trong mô tả. Link PR và trạng thái CI của từng repo hiện trên board intent.
 5. **Maintain**: đọc trạng thái PR, CI và merge từ GitHub để kiểm tra success signal.
 
 ### GitHub auth quản lý trên hub
@@ -301,7 +347,7 @@ standard (assets/)  →  hub layer  →  repo layer  →  stage brief
 ```
 
 - **Hub layer**: `<hub>/.dtech-aidlc/agents|templates/`, áp dụng cho mọi intent của hub (ví dụ quy ước chung của team).
-- **Repo layer**: `.dtech-aidlc/agents|templates/` của repo đích, áp dụng cho intent chạy trên repo đó. Repo nào đã cài Mode 1 thì extension sẵn có được dùng lại, không phải khai báo lại.
+- **Repo layer**: `.dtech-aidlc/agents|templates/` của các repo trong `repos[]`. Plan và Design chưa biết repo nên chỉ dùng hub layer; từ Build trở đi ghép thêm repo layer của mọi repo ảnh hưởng. Hai repo có heading template trùng nhau thì là lỗi validation như xung đột giữa các tầng. Repo nào đã cài Mode 1 thì extension sẵn có được dùng lại, không phải khai báo lại.
 - **Ghép**: standard, rồi hub, rồi repo (cụ thể hơn đứng sau). Brief liệt kê đường dẫn của từng tầng để agent và người duyệt biết hướng dẫn tới từ đâu.
 - **Xung đột**: heading của template trùng giữa hai tầng hoặc trùng heading chuẩn thì là lỗi validation, intent không chạy stage đó. Board hiện lỗi để người sửa, không tự chọn bên nào thắng (giữ nguyên tắc "conflicts for human review").
 - **Ưu tiên không đổi**: system/developer instruction, ràng buộc bắt buộc của agent chuẩn, template chuẩn và gate của người luôn đứng trên mọi extension.
@@ -310,7 +356,7 @@ standard (assets/)  →  hub layer  →  repo layer  →  stage brief
 
 Agent `claude -p` có quyền ghi trong worktree, nên có thể sửa `.dtech-aidlc/agents|templates/` của repo đích và lén thay hướng dẫn cho stage sau.
 
-- Repo layer đọc từ **commit gốc lúc tạo worktree** (`git show <base>:.dtech-aidlc/agents/<agent>.md`), không đọc từ working copy.
+- Repo layer đọc từ **commit gốc lúc tạo worktree** (`origin/<default_branch>` khi Build bắt đầu; `git show <base>:.dtech-aidlc/agents/<agent>.md`), không đọc từ working copy.
 - Hub layer nằm ngoài worktree, agent không ghi tới được.
 - Mỗi stage ghi **revision (hash) của extension đã dùng** vào state của intent. Extension đổi giữa chừng thì stage đang chờ duyệt bị đánh dấu stale, giống cách artifact đổi làm quyết định cũ mất hiệu lực.
 
