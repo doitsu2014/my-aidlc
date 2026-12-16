@@ -8,7 +8,9 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 dtech-aidlc-app mcp [--project <dir>]   stdio MCP server for one Claude Code session
-dtech-aidlc-app serve [--port <n>]      dashboard for all registered repos on 127.0.0.1 (default port 7420)
+dtech-aidlc-app serve [--port <n>] [--hub <name>]
+                                       dashboard for all registered repos on 127.0.0.1 (default port 7420);
+                                       --hub picks the registered hub whose board opens
 dtech-aidlc-app token show|rotate      print or replace the fixed access token";
 
 fn main() -> ExitCode {
@@ -17,15 +19,21 @@ fn main() -> ExitCode {
     match cmd {
         Some("mcp") => ExitCode::from(mcp::run(args[1..].to_vec())),
         Some("serve") => {
-            let port = match &args[1..] {
-                [] => None,
-                [flag, v] if flag == "--port" => match v.to_str() {
-                    Some(v) => Some(v),
-                    None => return usage_error(),
-                },
-                _ => return usage_error(),
-            };
-            match monitor::run(port) {
+            // `--port <n>` and `--hub <name>`, in any order, each at most once.
+            let (mut port, mut hub) = (None, None);
+            for pair in args[1..].chunks(2) {
+                let [flag, v] = pair else { return usage_error() };
+                let slot = match flag.to_str() {
+                    Some("--port") => &mut port,
+                    Some("--hub") => &mut hub,
+                    _ => return usage_error(),
+                };
+                match v.to_str() {
+                    Some(v) if slot.is_none() => *slot = Some(v),
+                    _ => return usage_error(),
+                }
+            }
+            match monitor::run(port, hub) {
                 Ok(c) => ExitCode::from(c),
                 Err(e) => {
                     eprintln!("dtech-aidlc-app: {e}");

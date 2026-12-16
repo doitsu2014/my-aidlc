@@ -161,3 +161,64 @@ fn invalid_home_files_are_startup_errors() {
         assert!(err.contains(file), "{file}: {err}");
     }
 }
+
+/// Writes a registry with one hub per name (folders under `t`), each with a hub `config.json`.
+fn hubs(t: &Path, names: &[&str]) -> PathBuf {
+    let home = t.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut rows = vec![];
+    for n in names {
+        let d = t.join(n);
+        std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
+        std::fs::write(d.join(".dtech-aidlc/config.json"), format!("{{\"name\": \"Hub {n}\", \"description\": \"\"}}")).unwrap();
+        rows.push(format!("{{\"path\": {:?}, \"name\": \"{n}\", \"kind\": \"hub\"}}", d.to_string_lossy()));
+    }
+    std::fs::write(home.join("registry.json"), format!("{{\"roots\": [{}]}}", rows.join(","))).unwrap();
+    home
+}
+
+#[test]
+fn hub_startup_line() {
+    let t = tmp();
+    let home = hubs(&t, &["pay"]);
+    let p = free_port();
+    let mut c = app(&home, &["serve", "--port", &p.to_string()]);
+    c.current_dir(&t);
+    let (mut g, rx) = spawn_lines(c);
+    let first = next_line(&rx);
+    let prefix = format!("monitor: hub \"Hub pay\" → http://127.0.0.1:{p}/board#token=");
+    assert!(first.starts_with("monitor: ") && first.contains("http://127.0.0.1:") && first.starts_with(&prefix), "{first}");
+    let token = first[prefix.len()..].split(' ').next().unwrap().to_owned();
+    assert!(is_hex32(&token), "{token}");
+    let _ = g.0.kill();
+    let _ = g.0.wait();
+    let mut lines = vec![first];
+    while let Ok(l) = rx.recv_timeout(Duration::from_secs(2)) {
+        lines.push(l);
+    }
+    assert_eq!(lines.join("\n").matches(&token).count(), 1, "{lines:?}");
+}
+
+#[test]
+fn two_hubs_prints_several_line() {
+    let t = tmp();
+    let home = hubs(&t, &["a", "b"]);
+    let p = free_port();
+    let mut c = app(&home, &["serve", "--port", &p.to_string()]);
+    c.current_dir(&t);
+    let (mut g, rx) = spawn_lines(c);
+    let lines = [next_line(&rx), next_line(&rx)];
+    let _ = g.0.kill();
+    let _ = g.0.wait();
+    assert!(lines[0].starts_with(&format!("monitor: http://127.0.0.1:{p}/monitor#token=")), "{lines:?}");
+    assert!(lines[1].contains("several hubs registered (a, b)"), "{lines:?}");
+    let out = run_bounded(app(&home, &["serve", "--port", &p.to_string(), "--hub", "nope"]));
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no registered hub named nope"));
+    // `--hub` picks one of the two; flags in either order.
+    let (mut g, rx) = spawn_lines(app(&home, &["serve", "--hub", "b", "--port", &p.to_string()]));
+    let first = next_line(&rx);
+    let _ = g.0.kill();
+    let _ = g.0.wait();
+    assert!(first.starts_with(&format!("monitor: hub \"Hub b\" → http://127.0.0.1:{p}/board#token=")), "{first}");
+}

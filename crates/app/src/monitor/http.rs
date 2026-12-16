@@ -867,6 +867,18 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    #[test]
+    fn ct_eq_table() {
+        for (a, b, want) in [("abc", "abc", true), ("abc", "abd", false), ("abc", "abcd", false), ("", "", true), ("", "a", false)] {
+            assert_eq!(ct_eq(a.as_bytes(), b.as_bytes()), want, "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn bind_is_loopback() {
+        assert_eq!(crate::monitor::BIND, std::net::Ipv4Addr::LOCALHOST);
+    }
+
     /// R15: the full token is in no response body but the rotate PUT's.
     #[test]
     fn token_only_in_rotate_response() {

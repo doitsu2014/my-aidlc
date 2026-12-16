@@ -41,7 +41,7 @@ Gates for Claude after a question
   dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note \"...\"]
 
 Telemetry
-  dtech-aidlc monitor [--port <n>]             same as dtech-aidlc-app serve (all registered repos)
+  dtech-aidlc monitor [--port <n>] [--hub <name>]  same as dtech-aidlc-app serve (all registered repos)
   dtech-aidlc telemetry collect-session [--hook]  session envelope on stdin; --hook is silent
   dtech-aidlc usage <id> [--json]              token usage, sessions, events and errors of one intent
 
@@ -209,8 +209,8 @@ fn run(a: &Args) -> Result<Value, String> {
             intent::close(&root, id, reason)
         }
         ["monitor"] => {
-            a.only(&["--port"])?;
-            monitor::run(a.flag("--port")).map(|_| Value::Null)
+            a.only(&["--port", "--hub"])?;
+            monitor::run(a.flag("--port"), a.flag("--hub")).map(|_| Value::Null)
         }
         [] => usage("no command given"),
         [cmd, ..] => usage(&format!("unknown command or wrong arguments: {cmd}")),
