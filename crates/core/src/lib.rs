@@ -15,3 +15,4 @@ pub mod task;
 pub mod session_usage;
 pub mod telemetry;
 pub mod util;
+pub mod worktree;

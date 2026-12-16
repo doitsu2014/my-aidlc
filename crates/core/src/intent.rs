@@ -483,7 +483,7 @@ fn hub_brief(root: &Path, st: &Value, s: &Stage, out: &mut Value) -> Result<(), 
     let rows: Vec<Value> = repos::load_hub(root)?
         .iter()
         .map(|r| {
-            let base = repos::base(root, r);
+            let base = crate::worktree::base(root, r);
             let mut row = json!({"name": r.name, "description": r.description, "github": r.github,
                 "access": r.access.as_deref().unwrap_or("not-checked"),
                 "clone": base.is_dir().then(|| base.to_string_lossy().into_owned())});

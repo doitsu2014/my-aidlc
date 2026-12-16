@@ -310,17 +310,6 @@ pub fn delete_hub(root: &Path, name: &str) -> Result<(Value, Value), (u16, &'sta
     Ok((old, Value::Null))
 }
 
-/// A repo's base clone: `path` (with `~/` expanded) when set, else `<hub>/.dtech-aidlc/repos/<name>/`.
-pub fn base(hub: &Path, repo: &HubRepo) -> PathBuf {
-    match repo.path.as_deref() {
-        Some(p) => match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
-            (Some(rest), Some(h)) => PathBuf::from(h).join(rest),
-            _ => PathBuf::from(p),
-        },
-        None => hub.join(".dtech-aidlc").join("repos").join(&repo.name),
-    }
-}
-
 /// One row of a spec's `## Affected repos` table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Affected {
