@@ -90,6 +90,19 @@ In the standard workflow, a human directs gate decisions through the CLI. The op
 - 📈 **Activity by agent or by stage**, so you see which stage takes the time.
 - 🌗 **Dark and light**, with one button. Local only: `127.0.0.1`, token-guarded, no CDN.
 
+### Hub mode: tasks, board and gate approval
+
+A hub is a folder that groups work across repos. `dtech-aidlc init --hub ~/hubs/payments --name "Payments Hub"` creates it and registers it. Inside the hub, `dtech-aidlc task new "Refunds" --hints payments-api` creates task `t-0001`, and `dtech-aidlc start "Refund API" --task t-0001` starts an intent under it.
+
+With exactly one hub registered, `dtech-aidlc-app serve` opens the board at `http://127.0.0.1:7420/board#token=…`. With two or more hubs, it stays in repo mode and asks for `--hub <registry name>`. The hub is chosen at startup, so restart serve after registering a new hub.
+
+- 📋 **Board**: tasks in New / Active / Done, a New task form with repo hints, and "Mark Done?" when every intent of a task has finished.
+- 🔎 **Intent page**: the six stages with artifact, gate policy, status and revision, a Telemetry tab, and the audit timeline of every decision.
+- ✅ **Approval on the board**: a ready stage whose policy is `human` shows Approve and Reject (a reason is required to reject). The board sends the revision it showed and goes through the same gate function as `dtech-aidlc approve|reject`; if the artifact changed, nothing is decided.
+- ⚙️ **Hub settings**: General (name, description), Repos (`{name, github, path?, default_branch?, description}`, checked locally on save) and Workflow (`human` or `delegated` per stage). Every change is appended to `<hub>/.dtech-aidlc/settings-audit.jsonl`.
+
+A `human` stage stops the loop: agent review is refused there, and a person decides on the board or with the CLI. A policy change applies only to stages that have not started.
+
 ## 📦 Install
 
 ```sh
@@ -148,24 +161,29 @@ Run `/dtech-aidlc-design`, and repeat to the end of the loop. When `maintain.md`
 
 ```text
 dtech-aidlc install [--harness claude]
+dtech-aidlc init --hub <dir> [--name "<n>"]         create and register a hub
 dtech-aidlc config model [<agent> <model>]          opus | sonnet | haiku | fable | inherit | claude-<id> | default
-dtech-aidlc repos                                   list .dtech-aidlc/repos.json
+dtech-aidlc repos                                   list .dtech-aidlc/repos.json (the hub shape inside a hub)
+
+dtech-aidlc task new "<title>" [--description "…"] [--hints a,b]   hubs only
+dtech-aidlc task list | show <id> | done <id>
+dtech-aidlc start "<idea>" --task <id> [--hints a,b]
 
 dtech-aidlc start "<idea>" [--parent <id>]
 dtech-aidlc status [<id>]
 dtech-aidlc next [<id>]
 dtech-aidlc report [<id>] <stage>
 
-dtech-aidlc approve <id> <stage> [--note "…"]       people only
-dtech-aidlc reject  <id> <stage> --note "…"         people only
+dtech-aidlc approve <id> <stage> [--note "…"] [--revision <r>]   people only
+dtech-aidlc reject  <id> <stage> --note "…" [--revision <r>]     people only
 dtech-aidlc back    <id> <stage> --note "…"         people only: go back to an earlier stage
 dtech-aidlc skip    <id> <stage> --reason "…"       people only
 dtech-aidlc close   <id> --reason "…"               people only
 
 dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note "…"]   Claude, after you answer a question
 
-dtech-aidlc monitor [--port <n>]                    alias of dtech-aidlc-app serve
-dtech-aidlc-app serve [--port <n>]                  dashboard for all registered repos (default port 7420)
+dtech-aidlc monitor [--port <n>] [--hub <name>]     alias of dtech-aidlc-app serve
+dtech-aidlc-app serve [--port <n>] [--hub <name>]   dashboard for all registered repos (default port 7420); board in hub mode
 dtech-aidlc-app token show|rotate                   print or replace the fixed access token
 dtech-aidlc telemetry collect-session [--hook]      JSON envelope on stdin
 ```

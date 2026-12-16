@@ -262,6 +262,17 @@ Claude runs a gate only with `dtech-aidlc decide`, and only after you answer the
 
 The deploy command asks a second question ("Accept the release?") before it approves.
 
+### Gates in a hub
+
+A hub (`dtech-aidlc init --hub <dir>`) has a gate policy per stage in its `config.json` `gates`: `human` or `delegated`. Defaults: plan..test `delegated`, deploy and maintain `human`. Change them on `/settings` (Workflow).
+
+- `human`: the loop's agent review is refused (`stage <s> needs a human decision (gate policy human)`). The loop stops, and a person decides on the board (`/board/intent/<id>`, Approval panel) or with `dtech-aidlc approve|reject`.
+- `delegated`: the loop's agent review decides. The board refuses a decision; the CLI is still allowed.
+- The policy is snapshotted when a stage opens. A change applies only to stages that have not started.
+- The board always sends the revision it showed. Pass `--revision <r>` to the CLI for the same check (`report` and `next` print it; for build use `review_revision`). A changed artifact fails with no state change.
+- Each human decision adds `decision`, `actor: "local"`, `revision` and `reason` to its `history` entry. A board decision has `via: "board"` and `origin: "app"`; the timeline shows `agent-review` as "delegated" and `ask` as "cli (ask)".
+- An invalid `config.json` blocks every transition that keeps an intent open (since 2.15.0, also in Mode 1). Fix the file to continue; `close` still works.
+
 If you add `Bash(dtech-aidlc decide:*)` to `allow`, your answer is the only human step. For a regulated team, put `Bash(dtech-aidlc decide:*)` in managed `ask` (always prompt) or `deny` (typed `!` gates only), and put the deny rules and hooks in managed settings that engineers cannot change. See [settings](https://code.claude.com/docs/en/settings). Check `history` in `state.json` if in doubt.
 
 ## Writing good artifacts
@@ -296,6 +307,8 @@ Every operation from the CLI or MCP writes one event: trace = intent, span = sta
 - **Token.** `serve` prints `http://127.0.0.1:<port>/monitor#token=<token>` once. The token is fixed and lives in `~/.dtech-aidlc/token` (`0600`). `dtech-aidlc-app token show` prints it; `dtech-aidlc-app token rotate` (or Rotate on `/settings`, after re-entering the current token) replaces it at once, and other open tabs then ask you to sign in again.
 - **Port.** `--port <n>`, else `~/.dtech-aidlc/app.json` (saved on `/settings`, applies after a restart), else 7420. A busy port is an error; start with `--port <n>` to pick another.
 - **Home.** `DTECH_AIDLC_HOME=<absolute path>` moves `~/.dtech-aidlc` for the CLI, the app and the tests. Use a temp dir to try things without touching your real registry.
+- **Hub mode.** `serve` picks the hub once at startup. With exactly one hub registered it runs in hub mode and prints `monitor: hub "<name>" → http://127.0.0.1:<port>/board#token=…`; `--hub <registry name>` picks one when two or more are registered. Without `--hub`, two or more hubs mean repo mode and the line `monitor: several hubs registered (a, b); start with --hub <name> to open a board`. A hub registered while `serve` runs needs a restart. If the hub folder disappears, the hub API routes answer 503 `hub_unavailable` and `/monitor` keeps working.
+- **Board.** `/board` (tasks in New / Active / Done, New task, Mark Done?), `/board/task/<id>` (intents, usage, Add intent) and `/board/intent/<id>` (stages, telemetry, audit timeline, Approval). Hub settings on `/settings` (General, Repos, Workflow) append every change to `<hub>/.dtech-aidlc/settings-audit.jsonl`, and a token rotate adds `{"group":"access","key":"token","new":"token rotated"}` without the value.
 
 The page has a top nav (Monitor, Settings) and a Repo filter in the top bar ("All repos" adds a Repo column to the intents and events tables). Monitor shows tiles, a chart and the intents table (click a row to select the intent), with a 7d / 30d / 90d / All range picker (default 30d). It reads the newest 5000 events and says `latest 5000 only` when older data may be missing. Chart.js 4.6.2 is vendored in `crates/app/src/monitor/assets/chart.umd.min.js` and served at `/chart.umd.min.js`; at each release check `npm view chart.js version` and its advisories, then re-vendor (steps in the comment above `CHART_JS` in `http.rs`).
 

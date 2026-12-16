@@ -49,19 +49,24 @@ No AskUserQuestion? Type the gate: `! dtech-aidlc approve <id> <stage>`, `! dtec
 |---|---|---|
 | `dtech-aidlc install [--harness claude]` | you | agents, commands, deny rules, MCP server |
 | `dtech-aidlc start "<idea>" [--parent <id>]` | you, Claude | new intent at plan |
+| `dtech-aidlc init --hub <dir> [--name "<n>"]` | you | create a hub (tasks, board, gate policy) and register it |
+| `dtech-aidlc task new "<title>" [--description "…"] [--hints a,b]` | you | new task `t-NNNN` in a hub (`New`) |
+| `dtech-aidlc task list` / `task show <id>` | you | tasks with `suggest_done`; one task with its intents |
+| `dtech-aidlc task done <id>` | you | task → `Done` (final) |
+| `dtech-aidlc start "<idea>" --task <id> [--hints a,b]` | you | intent under a task (task → `Active`), hints from the task unless given |
 | `dtech-aidlc status [<id>]` | you, Claude | all intents, or one in full |
 | `dtech-aidlc next [<id>]` | you, Claude | brief: agent, model, inputs, output, template |
 | `dtech-aidlc report [<id>] <stage>` | you, Claude | check sections → `ready` |
-| `dtech-aidlc approve <id> <stage> [--note "…"]` | **you only** | `ready` → `approved`, opens the next stage |
-| `dtech-aidlc reject <id> <stage> --note "…"` | **you only** | stage and every later one → `pending` |
+| `dtech-aidlc approve <id> <stage> [--note "…"] [--revision <r>]` | **you only** | `ready` → `approved`, opens the next stage; with `--revision`, only if the artifact is still that revision |
+| `dtech-aidlc reject <id> <stage> --note "…" [--revision <r>]` | **you only** | stage and every later one → `pending` |
 | `dtech-aidlc back <id> <stage> --note "…"` | **you only** | earlier stage and every later one → `pending`; later artifacts → `stale` |
 | `dtech-aidlc decide <id> <action> [<stage>] [--note "…"]` | Claude, after your answer | runs approve, reject, back, skip, close or plan-accept with `via: ask`; not denied, permission prompt stays |
 | `dtech-aidlc skip <id> <stage> --reason "…"` | **you only** | current stage → `skipped` |
 | `dtech-aidlc close <id> --reason "…"` | **you only** | ends the intent at any stage → `closed` |
 | `dtech-aidlc config model [<agent> <model>]` | you | list, or set a model |
-| `dtech-aidlc repos` | you | list `.dtech-aidlc/repos.json` repository dependencies |
-| `dtech-aidlc-app serve [--port <n>]` | you | telemetry dashboard for all registered repos on 127.0.0.1 (port: `--port`, else `app.json`, else 7420); settings at `/settings` |
-| `dtech-aidlc monitor [--port <n>]` | you | alias of `dtech-aidlc-app serve` |
+| `dtech-aidlc repos` | you | list `.dtech-aidlc/repos.json` repository dependencies (hub shape `{name, github, path?, default_branch?, description}` inside a hub) |
+| `dtech-aidlc-app serve [--port <n>] [--hub <name>]` | you | telemetry dashboard for all registered repos on 127.0.0.1 (port: `--port`, else `app.json`, else 7420); settings at `/settings`. One hub registered, or `--hub`: board at `/board` with gate approval. Two or more hubs need `--hub`. New hubs need a restart |
+| `dtech-aidlc monitor [--port <n>] [--hub <name>]` | you | alias of `dtech-aidlc-app serve` |
 | `dtech-aidlc-app token show\|rotate` | you | print or replace the fixed token in `~/.dtech-aidlc/token` (`DTECH_AIDLC_HOME` moves the folder) |
 
 Add `--json` to any command. `<id>` is optional for `next` and `report` when only one intent is open.
