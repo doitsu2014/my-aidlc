@@ -1,0 +1,1013 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dtech-aidlc hub — board</title>
+<style>
+/* OD-LAYOUT-PRIMITIVES v1 — structure only: display, flex/grid, overflow, wrapping, ratio, geometry. */
+@layer od-layout {
+  [hidden]:not([hidden="until-found" i]) { display: none !important; }
+  dialog:not([open]) { display: none !important; }
+  :where(.od-stack,.od-row,.od-row-top,.od-cluster,.od-grid,.od-field,.od-stat,.od-cell,.od-tile) > :where(*) { min-width: 0; }
+  .od-stack   { display: flex; flex-direction: column; gap: var(--od-gap, 8px); }
+  .od-row     { display: flex; align-items: center; gap: var(--od-gap, 8px); }
+  .od-row-top { display: flex; align-items: flex-start; gap: var(--od-gap, 8px); }
+  .od-cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--od-gap, 8px); }
+  .od-fill    { flex: 1 1 0; min-width: 0; }
+  .od-fixed   { flex: none; }
+  .od-grid    { display: grid; gap: var(--od-gap, 12px); grid-template-columns: repeat(var(--od-cols, 3), minmax(0, 1fr)); }
+  .od-stat, .od-field, .od-cell { display: grid; gap: var(--od-gap, 2px); }
+  :where(.od-stat,.od-field,.od-cell) > :where(*) { display: block; }
+  .od-icon { display: inline-block; inline-size: var(--od-icon-size, 1em); block-size: var(--od-icon-size, 1em); flex: none; }
+  .od-truncate { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .od-clamp-2, .od-clamp-3 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .od-clamp-2 { -webkit-line-clamp: 2; }
+  .od-clamp-3 { -webkit-line-clamp: 3; }
+  .od-nowrap  { white-space: nowrap; }
+}
+:root [hidden]:where(:not([hidden="until-found" i])) { display: none; }
+/* /OD-LAYOUT-PRIMITIVES v1 */
+
+:root{
+  --bg:#0f1419; --surface:#161d26; --surface-2:#1c2530; --surface-3:#232e3b; --border:#2b3644; --border-strong:#3a4757;
+  --text:#e6edf3; --muted:#9aa7b4; --faint:#7b8896;
+  --accent:#4fd1c5; --accent-ink:#0b1f1e; --accent-dim:#143433;
+  --warn:#e3b341; --warn-dim:#2e2614; --danger:#f47067; --danger-dim:#33191a; --ok:#6cc07a; --ok-dim:#17301c;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,sans-serif;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px;
+  --r:6px; --fast:160ms; --ease-out:cubic-bezier(.2,.7,.3,1);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 var(--sans)}
+button,input,select,textarea{font:inherit;color:inherit}
+.mono{font-family:var(--mono);font-size:13px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+h1,h2,h3{margin:0;line-height:1.3}
+
+/* header */
+.app-header{position:sticky;top:0;z-index:10;background:var(--surface);border-bottom:1px solid var(--border)}
+.hdr{max-width:1440px;margin:0 auto;padding:var(--s3) var(--s6);display:flex;align-items:center;gap:var(--s5);flex-wrap:wrap}
+.brand{font-family:var(--mono);font-weight:600;font-size:16px;white-space:nowrap}
+.brand b{color:var(--accent);font-weight:600}
+.hub-path{color:var(--muted)}
+.hdr-right{margin-left:auto;display:flex;align-items:center;gap:var(--s4);flex-wrap:wrap}
+.field-inline{display:flex;align-items:center;gap:var(--s2);color:var(--muted);font-size:13px}
+select,input[type=text],textarea{background:var(--bg);border:1px solid var(--border-strong);border-radius:var(--r);padding:6px 10px}
+select:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:0;border-color:var(--accent)}
+.conn{display:flex;align-items:center;gap:var(--s2);font-family:var(--mono);font-size:12px;color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:4px 12px;white-space:nowrap}
+.conn::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--ok)}
+nav.tabs{max-width:1440px;margin:0 auto;padding:0 var(--s6);display:flex;gap:var(--s1);align-items:flex-end}
+.tab{background:none;border:0;border-bottom:2px solid transparent;padding:10px var(--s4);color:var(--muted);cursor:pointer;font-size:14px}
+.tab[aria-current="page"]{color:var(--text);border-bottom-color:var(--accent)}
+@media (hover:hover){.tab:hover{color:var(--text)}}
+.route{margin-left:auto;padding:10px 0;color:var(--faint)}
+
+main{max-width:1440px;margin:0 auto;padding:var(--s5) var(--s6) var(--s6)}
+.page-head{display:flex;align-items:center;gap:var(--s4);flex-wrap:wrap;margin-bottom:var(--s5)}
+.page-head h1{font-size:22px}
+.page-head .sub{color:var(--muted);font-size:14px}
+.page-head .actions{margin-left:auto;display:flex;gap:var(--s2)}
+
+/* buttons */
+.btn{border:1px solid var(--border-strong);background:var(--surface-2);border-radius:var(--r);padding:7px 14px;cursor:pointer;white-space:nowrap;transition:background var(--fast) var(--ease-out),border-color var(--fast) var(--ease-out)}
+.btn-primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+.btn-danger{border-color:var(--danger);color:var(--danger);background:transparent}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+@media (hover:hover){
+  .btn:not(:disabled):hover{background:var(--surface-3);border-color:var(--muted)}
+  .btn-primary:not(:disabled):hover{background:#6fe0d5;border-color:#6fe0d5}
+  .btn-danger:not(:disabled):hover{background:var(--danger-dim);border-color:var(--danger)}
+}
+
+/* pills */
+.pill{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:12px;border-radius:999px;padding:2px 10px;border:1px solid var(--border-strong);color:var(--muted);white-space:nowrap}
+.pill::before{content:"";width:8px;height:8px;flex:none}
+.p-queued::before{border:1.5px solid currentColor;border-radius:50%}
+.p-running{color:var(--accent);border-color:var(--accent);background:var(--accent-dim)}
+.p-running::before{background:currentColor;border-radius:50%}
+.p-awaiting_approval{color:var(--warn);border-color:var(--warn);background:var(--warn-dim)}
+.p-awaiting_approval::before{background:currentColor;transform:rotate(45deg) scale(.85)}
+.p-blocked{color:var(--danger);border-color:var(--danger);background:var(--danger-dim)}
+.p-blocked::before{background:currentColor}
+.p-done{color:var(--ok);border-color:var(--ok);background:var(--ok-dim)}
+.p-done::before{width:4px;height:8px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg) translate(-1px,-1px)}
+.s-New{color:var(--muted)} .s-Active{color:var(--accent);border-color:var(--accent)} .s-Done{color:var(--ok);border-color:var(--ok)}
+.s-New::before,.s-Active::before,.s-Done::before{display:none}
+.tag{font-family:var(--mono);font-size:11px;border:1px solid var(--border-strong);border-radius:4px;padding:0 6px;color:var(--muted);white-space:nowrap}
+.badge-delegated{color:var(--accent);border-color:var(--accent)}
+.badge-human{color:var(--warn);border-color:var(--warn)}
+
+/* board */
+.kanban{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s5);align-items:start}
+.col{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:var(--s3)}
+.col-head{display:flex;align-items:center;gap:var(--s2);padding:var(--s1) var(--s1) var(--s3)}
+.col-head h2{font-size:14px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.col-head .count{font-family:var(--mono);font-size:12px;color:var(--faint)}
+.cards{display:flex;flex-direction:column;gap:var(--s3)}
+.card{position:relative;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r);padding:var(--s4);transition:border-color var(--fast) var(--ease-out)}
+@media (hover:hover){.card:hover{border-color:var(--muted)}}
+.card:focus-within{border-color:var(--accent)}
+.card-top{display:flex;align-items:baseline;gap:var(--s2);margin-bottom:var(--s1)}
+.card h3{font-size:15px;font-weight:600}
+.card-link{all:unset;cursor:pointer}
+.card-link::after{content:"";position:absolute;inset:0;border-radius:var(--r)}
+.card-link:focus-visible{outline:none}
+.card-id{margin-left:auto;color:var(--faint);font-size:12px}
+.card p{margin:0 0 var(--s3);color:var(--muted);font-size:14px}
+.card-meta{display:flex;align-items:center;gap:var(--s2);color:var(--muted);font-size:13px;margin-bottom:var(--s2)}
+.dots-list{display:flex;flex-direction:column;gap:6px}
+.dots-row{display:flex;align-items:center;gap:var(--s2)}
+.dots-row .mono{font-size:12px;color:var(--faint);width:72px;flex:none}
+.dots{display:flex;gap:4px}
+.dot{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--border-strong)}
+.dot.done{background:var(--accent);border-color:var(--accent)}
+.dot.current{border-color:var(--accent);box-shadow:inset 0 0 0 2px var(--surface-2),inset 0 0 0 5px var(--accent)}
+.dot.cur-blocked{border-color:var(--danger);background:var(--danger)}
+.dot.cur-awaiting{border-color:var(--warn);background:var(--warn);border-radius:2px;transform:rotate(45deg) scale(.85)}
+.empty-note{color:var(--faint);font-size:13px;font-style:italic}
+.banner{position:relative;z-index:1;margin-top:var(--s3);border:1px solid var(--warn);background:var(--warn-dim);border-radius:var(--r);padding:var(--s3);display:flex;align-items:center;gap:var(--s3);flex-wrap:wrap}
+.banner span{flex:1 1 160px;font-size:13px;color:var(--text)}
+.add-col{width:100%;margin-top:var(--s3)}
+.empty-col{color:var(--faint);font-size:13px;padding:var(--s4);text-align:center;border:1px dashed var(--border);border-radius:var(--r)}
+
+/* task */
+.table-wrap{overflow-x:auto;background:var(--surface);border:1px solid var(--border);border-radius:var(--r)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:12px var(--s4);border-bottom:1px solid var(--border);white-space:nowrap}
+th{font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);font-weight:600;background:var(--surface-2)}
+tbody tr{cursor:pointer;transition:background var(--fast) var(--ease-out)}
+@media (hover:hover){tbody tr:hover{background:var(--surface-2)}}
+tbody tr:last-child td{border-bottom:0}
+.link-btn{all:unset;cursor:pointer;color:var(--accent);font-family:var(--mono);font-size:13px}
+.link-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+td.title-cell{white-space:normal;min-width:220px}
+.task-desc{color:var(--muted);max-width:72ch;margin:-12px 0 var(--s5)}
+
+/* intent */
+.intent-layout{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:var(--s5);align-items:start}
+.stages{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:var(--s2)}
+.stage{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:var(--s3);display:flex;flex-direction:column;gap:var(--s2);min-height:180px}
+.stage.current{border-color:var(--warn);background:#1d1c17;box-shadow:inset 0 2px 0 var(--warn)}
+.stage.current.cur-running{border-color:var(--accent);background:#14211f;box-shadow:inset 0 2px 0 var(--accent)}
+.stage.current.cur-blocked{border-color:var(--danger);background:#21171a;box-shadow:inset 0 2px 0 var(--danger)}
+.stage h3{font-size:14px;display:flex;align-items:center;gap:var(--s2)}
+.stage h3 .num{font-family:var(--mono);color:var(--faint);font-size:12px}
+.stage a{color:var(--accent);font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
+.kv{display:grid;gap:2px}
+.kv > *{display:block}
+.kv .k{font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--faint)}
+.gate{font-family:var(--mono);font-size:12px}
+.g-approved{color:var(--ok)} .g-rejected{color:var(--danger)} .g-pending{color:var(--warn)} .g-not{color:var(--faint)}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:var(--s4)}
+.panel + .panel{margin-top:var(--s4)}
+.panel h2{font-size:14px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-bottom:var(--s3)}
+.approval{margin-top:var(--s5);border-color:var(--warn)}
+.approval-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s5)}
+.review{background:var(--bg);border:1px solid var(--border);border-radius:var(--r);padding:var(--s3) var(--s4);font-size:13px;color:var(--muted);max-height:260px;overflow:auto}
+.review h4{margin:var(--s2) 0 var(--s1);color:var(--text);font-size:13px}
+.review ul{margin:0;padding-left:18px}
+.lbl{display:block;font-size:13px;color:var(--muted);margin-bottom:var(--s1)}
+textarea{width:100%;min-height:96px;resize:vertical;line-height:1.5}
+.err{color:var(--danger);font-size:13px;margin-top:var(--s1)}
+.approval-actions{display:flex;gap:var(--s2);margin-top:var(--s3)}
+.hint{color:var(--faint);font-size:12px;margin-top:var(--s2)}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:var(--s3) var(--s4);margin-bottom:var(--s3)}
+.progress{height:6px;background:var(--bg);border-radius:3px;overflow:hidden;margin-top:6px}
+.progress > div{height:100%;background:var(--accent)}
+pre.log{margin:0;background:var(--bg);border:1px solid var(--border);border-radius:var(--r);padding:var(--s3);font:12px/1.6 var(--mono);color:var(--muted);overflow-x:auto;max-height:200px}
+ol.audit{list-style:none;margin:0;padding:0;border-left:1px solid var(--border-strong)}
+ol.audit li{position:relative;padding:0 0 var(--s3) var(--s4)}
+ol.audit li::before{content:"";position:absolute;left:-5px;top:6px;width:9px;height:9px;border-radius:50%;background:var(--surface);border:2px solid var(--muted)}
+ol.audit li.a-approved::before{border-color:var(--ok)}
+ol.audit li.a-rejected::before{border-color:var(--danger);border-radius:1px}
+.audit-line{font-size:13px}
+.audit-meta{font-family:var(--mono);font-size:12px;color:var(--faint)}
+.audit-reason{font-size:12px;color:var(--muted)}
+
+/* dialog */
+dialog{background:var(--surface);color:var(--text);border:1px solid var(--border-strong);border-radius:8px;padding:0;width:min(480px,calc(100vw - 32px))}
+dialog::backdrop{background:rgba(5,8,12,.7)}
+dialog[open]{animation:pop 200ms var(--ease-out)}
+@keyframes pop{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.dlg-head{padding:var(--s4) var(--s5);border-bottom:1px solid var(--border);font-weight:600}
+.dlg-body{padding:var(--s5);display:flex;flex-direction:column;gap:var(--s4)}
+.dlg-body input,.dlg-body select,.dlg-body textarea{width:100%}
+.dlg-foot{padding:var(--s4) var(--s5);border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:var(--s2)}
+.toast{position:fixed;right:var(--s5);bottom:var(--s5);background:var(--surface-3);border:1px solid var(--border-strong);border-radius:var(--r);padding:10px var(--s4);font-size:14px;z-index:20}
+
+/* extensions */
+.seg{display:inline-flex;align-items:center;border:1px solid var(--border-strong);border-radius:var(--r);overflow:hidden}
+.seg button{background:none;border:0;padding:7px 14px;cursor:pointer;color:var(--muted);font-size:14px}
+.seg button[aria-pressed="true"]{background:var(--accent-dim);color:var(--accent)}
+.seg .seg-repo{display:flex;align-items:center;gap:var(--s2);padding-right:var(--s2);border-left:1px solid var(--border-strong)}
+.seg .seg-repo select{padding:4px 8px}
+.ext-bar{display:flex;align-items:center;gap:var(--s4);flex-wrap:wrap;margin-bottom:var(--s4)}
+.ext-bar .hint{margin:0}
+.ext-layout{display:grid;grid-template-columns:280px minmax(0,1fr);gap:var(--s5);align-items:start}
+.ext-list{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:var(--s3)}
+.ext-list h2{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:var(--s2) var(--s2) var(--s2)}
+.ext-list h2:first-child{margin-top:var(--s1)}
+.ext-legend{display:flex;gap:var(--s3);font-size:12px;color:var(--faint);padding:var(--s2);border-top:1px solid var(--border);margin-top:var(--s2)}
+.ext-row{display:flex;align-items:center;gap:var(--s2);width:100%;background:none;border:1px solid transparent;border-radius:var(--r);padding:6px var(--s2);cursor:pointer;text-align:left;color:var(--text)}
+.ext-row[aria-current="true"]{background:var(--surface-2);border-color:var(--accent)}
+@media (hover:hover){.ext-row:hover{background:var(--surface-2)}}
+.ext-row .od-truncate{font-family:var(--mono);font-size:12px}
+.mark{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:4px;border:1px dashed var(--border-strong);font:600 10px/1 var(--mono);color:var(--faint);flex:none}
+.mark.on{border-style:solid;border-color:var(--accent);color:var(--accent);background:var(--accent-dim)}
+.mark.on-repo{border-style:solid;border-color:var(--warn);color:var(--warn);background:var(--warn-dim)}
+.tag.conflict{color:var(--danger);border-color:var(--danger);background:var(--danger-dim)}
+.ext-head{display:flex;align-items:baseline;gap:var(--s3);flex-wrap:wrap;margin-bottom:var(--s3)}
+.ext-head h2{font-size:16px;font-family:var(--mono);overflow-wrap:anywhere;min-width:0}
+.ext-layout > *{min-width:0}
+.ext-bar .hint{overflow-wrap:anywhere;min-width:0}
+.ext-cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s3)}
+.ext-col{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:var(--s3);display:flex;flex-direction:column;gap:var(--s2);min-height:340px}
+.ext-col.focus{border-color:var(--accent);box-shadow:inset 0 2px 0 var(--accent)}
+.ext-col h3{font-size:13px;display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}
+.ext-col .sub{font-size:12px;color:var(--faint)}
+.ext-col pre,.ext-col textarea,pre.brief{flex:1;margin:0;background:var(--bg);border:1px solid var(--border);border-radius:var(--r);padding:var(--s2) var(--s3);font:12px/1.6 var(--mono);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;max-height:420px;min-height:220px}
+.ext-col pre.absent{color:var(--faint);font-style:italic}
+.ext-col textarea{resize:vertical}
+.ext-foot{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s5);margin-top:var(--s4)}
+ul.vlist{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:13px}
+ul.vlist li{display:flex;gap:var(--s2);align-items:baseline}
+ul.vlist .ok{color:var(--ok);font-family:var(--mono);flex:none} ul.vlist .bad{color:var(--danger);font-family:var(--mono);flex:none} ul.vlist .na{color:var(--faint);font-family:var(--mono);flex:none}
+.save-row{display:flex;align-items:center;gap:var(--s3);margin-top:var(--s3);flex-wrap:wrap}
+.saved{font-family:var(--mono);font-size:12px;color:var(--ok)}
+ol.ext-audit{list-style:none;margin:0;padding:0;display:grid;gap:var(--s2)}
+ol.ext-audit li{font-size:12px;font-family:var(--mono);color:var(--muted);border-bottom:1px solid var(--border);padding-bottom:6px}
+.kv > .ext-badges{display:flex;flex-wrap:wrap;gap:4px}
+.kv{min-width:0}
+.ext-badge{font-family:var(--mono);font-size:10.5px;border:1px solid var(--accent);color:var(--accent);background:var(--accent-dim);border-radius:4px;padding:1px 4px;max-width:100%;cursor:pointer;white-space:nowrap}
+.ext-badge.repo{border-color:var(--warn);color:var(--warn);background:var(--warn-dim)}
+@media (hover:hover){.ext-badge:hover{filter:brightness(1.25)}}
+dialog.wide{width:min(760px,calc(100vw - 32px))}
+.stepper{list-style:none;margin:0;padding:0;display:flex;gap:var(--s2);flex-wrap:wrap}
+.stepper li{font-size:12px;color:var(--faint);border:1px solid var(--border);border-radius:999px;padding:2px 10px;white-space:nowrap}
+.stepper li.cur{color:var(--accent);border-color:var(--accent);background:var(--accent-dim)}
+.stepper li.done{color:var(--muted)}
+.choice{display:flex;gap:var(--s3);align-items:flex-start;border:1px solid var(--border);border-radius:var(--r);padding:var(--s3);cursor:pointer}
+.choice:has(input:checked){border-color:var(--accent);background:var(--accent-dim)}
+.choice input{margin-top:3px;accent-color:var(--accent)}
+.choice strong{display:block;font-size:14px}
+.choice span{display:block;font-size:13px;color:var(--muted)}
+.wz-item{border:1px solid var(--border);border-radius:var(--r);padding:var(--s3);display:grid;gap:var(--s2)}
+.wz-item pre{margin:0;background:var(--bg);border:1px solid var(--border);border-radius:var(--r);padding:var(--s2) var(--s3);font:12px/1.6 var(--mono);white-space:pre-wrap;max-height:140px;overflow:auto}
+.wz-item textarea{font:12px/1.6 var(--mono);min-height:110px}
+.dlg-body .callout{border:1px solid var(--border-strong);border-radius:var(--r);padding:var(--s3);color:var(--muted);font-size:14px}
+@media (max-width:1180px){
+  .ext-layout{grid-template-columns:minmax(0,1fr)}
+  .ext-cols{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:767px){
+  .ext-cols,.ext-foot{grid-template-columns:minmax(0,1fr)}
+}
+
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (max-width:1180px){
+  .intent-layout{grid-template-columns:minmax(0,1fr)}
+  .stages{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media (max-width:767px){
+  .hdr,nav.tabs,main{padding-left:var(--s4);padding-right:var(--s4)}
+  .hdr-right{margin-left:0}
+  .route{display:none}
+  .kanban{grid-template-columns:minmax(0,1fr)}
+  .stages{grid-template-columns:minmax(0,1fr)}
+  .stage{min-height:0}
+  .approval-grid{grid-template-columns:minmax(0,1fr)}
+  .page-head .actions{margin-left:0}
+}
+</style>
+</head>
+<body>
+<header class="app-header">
+  <div class="hdr">
+    <span class="brand">dtech-<b>aidlc</b> hub</span>
+    <span class="hub-path mono" title="Hub path">~/hubs/payments</span>
+    <div class="hdr-right">
+      <label class="field-inline">Repos
+        <select id="repoFilter" aria-label="Filter by repo"></select>
+      </label>
+      <span class="conn" role="status">localhost · token ok</span>
+    </div>
+  </div>
+  <nav class="tabs" aria-label="Screens">
+    <button class="tab" data-view="board" type="button">Board</button>
+    <button class="tab" data-view="task" type="button">Task</button>
+    <button class="tab" data-view="intent" type="button">Intent</button>
+    <button class="tab" data-view="extensions" type="button">Extensions</button>
+    <span class="route mono" id="route"></span>
+  </nav>
+</header>
+
+<main>
+  <section id="view-board" aria-labelledby="board-title"></section>
+  <section id="view-task" hidden></section>
+  <section id="view-intent" hidden></section>
+  <section id="view-extensions" hidden></section>
+</main>
+
+<dialog id="dlgWizard" class="wide" aria-labelledby="dlgWizardTitle">
+  <div class="dlg-head" id="dlgWizardTitle">Expand wizard <span class="mono" style="color:var(--faint);font-weight:400">/dtech-aidlc-expand</span></div>
+  <div class="dlg-body" id="wzBody"></div>
+  <div class="dlg-foot" id="wzFoot"></div>
+</dialog>
+
+<dialog id="dlgBrief" class="wide" aria-labelledby="dlgBriefTitle">
+  <div class="dlg-head" id="dlgBriefTitle">Resolved brief</div>
+  <div class="dlg-body"><pre class="brief" id="briefBody"></pre></div>
+  <div class="dlg-foot">
+    <button class="btn" type="button" id="briefOpenExt">Open in Extensions</button>
+    <button class="btn btn-primary" type="button" data-close>Close</button>
+  </div>
+</dialog>
+
+<dialog id="dlgTask" aria-labelledby="dlgTaskTitle">
+  <div class="dlg-head" id="dlgTaskTitle">New task</div>
+  <div class="dlg-body">
+    <div>
+      <label class="lbl" for="ntTitle">Title</label>
+      <input type="text" id="ntTitle" autocomplete="off" placeholder="e.g. Rotate webhook signing keys">
+      <div class="err" id="ntTitleErr" hidden>Title is required.</div>
+    </div>
+    <div>
+      <label class="lbl" for="ntDesc">Description</label>
+      <textarea id="ntDesc" placeholder="What should be true when this task is done?"></textarea>
+    </div>
+    <div>
+      <label class="lbl" for="ntRepo">Target repo <span class="mono">(repos.json)</span></label>
+      <select id="ntRepo"></select>
+    </div>
+  </div>
+  <div class="dlg-foot">
+    <button class="btn" type="button" data-close>Cancel</button>
+    <button class="btn btn-primary" type="button" id="ntCreate">Create</button>
+  </div>
+</dialog>
+
+<dialog id="dlgIntent" aria-labelledby="dlgIntentTitle">
+  <div class="dlg-head" id="dlgIntentTitle">Add intent</div>
+  <div class="dlg-body">
+    <div>
+      <label class="lbl" for="niTitle">Intent title</label>
+      <input type="text" id="niTitle" autocomplete="off" placeholder="e.g. Add limiter metrics to Grafana">
+      <div class="err" id="niTitleErr" hidden>Title is required.</div>
+    </div>
+    <div>
+      <label class="lbl" for="niRepo">Target repo</label>
+      <select id="niRepo"></select>
+    </div>
+  </div>
+  <div class="dlg-foot">
+    <button class="btn" type="button" data-close>Cancel</button>
+    <button class="btn btn-primary" type="button" id="niCreate">Add intent</button>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script>
+const STAGES = ['Plan','Design','Build','Test','Deploy','Maintain'];
+const ARTIFACTS = ['intent.md','spec.md','plan.md + commits','test-report.md','review.md + PR','maintain.md'];
+const POLICY = ['delegated','delegated','delegated','delegated','human','human'];
+
+const REPOS = [
+  { name:'api-gateway', path:'~/src/api-gateway' },
+  { name:'web-console', path:'~/src/web-console' },
+  { name:'billing-svc', url:'git@github.com:acme-pay/billing-svc.git' },
+  { name:'ledger-core', url:'git@github.com:acme-pay/ledger-core.git' },
+];
+const repoKind = n => (REPOS.find(r => r.name === n) || {}).path ? 'worktree' : 'cloned';
+
+function hash(s){ let h = 2166136261; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16).padStart(8,'0').slice(0,7); }
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const now = () => { const d = new Date(); return '2026-12-16 ' + String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0'); };
+
+function makeIntent(id, taskId, title, repo, stage, runner, updated, extra = {}){
+  const gates = STAGES.map((_, i) => {
+    const rev = hash(id + i);
+    if (runner === 'done' || i < stage) return { status:'approved', via: POLICY[i] === 'human' ? 'board' : 'delegated', rev };
+    if (i === stage) return { status:'pending', via:null, rev };
+    return { status:'not reached', via:null, rev:null };
+  });
+  const audit = gates.map((g, i) => g.status === 'approved'
+    ? { stage:STAGES[i], decision:'approved', via:g.via, actor:'local', rev:g.rev, at:'2026-12-1' + (i < 3 ? '4' : '5') + ' 1' + i + ':0' + i, reason:'' } : null).filter(Boolean);
+  return Object.assign({ id, taskId, title, repo, stage, runner, updated, gates, audit,
+    pid: runner === 'queued' || runner === 'done' ? null : 40000 + parseInt(hash(id), 16) % 9000,
+    elapsedMin: runner === 'running' ? 7 : runner === 'blocked' ? 30 : 0, retries: runner === 'blocked' ? 2 : 0,
+    log: runner === 'queued' ? ['[queued] waiting for a free slot (max_parallel = 1, FIFO)'] :
+         runner === 'done' ? ['stage maintain → approved (board)', 'runner done · next intent suggested in maintain.md'] :
+         runner === 'blocked' ? ['spawn claude -p --stage ' + STAGES[stage].toLowerCase(), 'repair 2/2 failed: integration tests still red', 'stage_timeout 30m reached → blocked'] :
+         ['spawn claude -p --stage ' + STAGES[stage].toLowerCase() + ' in .worktrees/' + id, 'working…'] }, extra);
+}
+
+const tasks = [
+  { id:'T-0010', title:'Audit log CSV export', desc:'Let finance export gate audit entries as CSV from the console.', status:'New', repo:'web-console' },
+  { id:'T-0009', title:'Migrate auth to OIDC', desc:'Replace session cookies with OIDC tokens issued by the identity provider.', status:'New', repo:'api-gateway' },
+  { id:'T-0007', title:'Rate-limit public API', desc:'Per-key token bucket on the gateway, with clear 429 hints in the console and an exemption for internal billing callbacks.', status:'Active', repo:'api-gateway' },
+  { id:'T-0006', title:'Invoice PDF redesign', desc:'New invoice layout with tax breakdown and a download button in the console.', status:'Active', repo:'billing-svc' },
+  { id:'T-0008', title:'Ledger reconciliation job', desc:'Nightly job that reconciles ledger entries against PSP settlement files.', status:'Active', repo:'ledger-core' },
+  { id:'T-0003', title:'Bump tokio to 1.42', desc:'Toolchain and runtime update across Rust services.', status:'Done', repo:'api-gateway' },
+  { id:'T-0002', title:'Health-check endpoint', desc:'Expose /healthz with dependency checks for the load balancer.', status:'Done', repo:'api-gateway' },
+];
+
+const intents = [
+  makeIntent('INT-0150','T-0010','CSV export endpoint + button','web-console',0,'queued','2026-12-16 08:55'),
+  makeIntent('INT-0142','T-0007','Token-bucket limiter middleware','api-gateway',4,'awaiting_approval','2026-12-16 09:26', {
+    pid:48213, elapsedMin:13, retries:1,
+    log:[
+      '[09:18:04] gate test → approved (delegated, 9d2e6f1)',
+      '[09:18:05] spawn claude -p --stage deploy (pid 48213)',
+      '[09:18:05]   cwd .worktrees/INT-0142  env: no board token',
+      '[09:24:51] wrote review.md (a1b2c3d)',
+      '[09:26:10] gh pr create → #418',
+      '[09:26:11] gate deploy policy=human → awaiting_approval',
+      '[09:26:11] waiting for approval on board or CLI…'] }),
+  makeIntent('INT-0143','T-0007','Show 429 retry hint in console','web-console',2,'running','2026-12-16 09:29'),
+  makeIntent('INT-0144','T-0007','Exempt internal billing callbacks','billing-svc',3,'blocked','2026-12-16 08:41'),
+  makeIntent('INT-0138','T-0006','Invoice PDF template v2','billing-svc',5,'done','2026-12-15 17:12'),
+  makeIntent('INT-0139','T-0006','Invoice download button','web-console',5,'done','2026-12-15 17:40'),
+  makeIntent('INT-0147','T-0008','Settlement file parser','ledger-core',0,'queued','2026-12-16 09:02'),
+  makeIntent('INT-0121','T-0003','tokio 1.42 in gateway','api-gateway',5,'done','2026-12-10 11:20'),
+  makeIntent('INT-0122','T-0003','tokio 1.42 in ledger','ledger-core',5,'done','2026-12-10 14:05'),
+  makeIntent('INT-0110','T-0002','/healthz endpoint','api-gateway',5,'done','2026-12-04 10:31'),
+];
+// Brief's example state for INT-0142
+(function(){
+  const it = intents.find(i => i.id === 'INT-0142');
+  const revs = ['3f9e21a','8c04d7e','5b17aa0','9d2e6f1','a1b2c3d'];
+  revs.forEach((r, i) => it.gates[i].rev = r);
+  it.audit = [
+    { stage:'Plan', decision:'approved', via:'delegated', actor:'local', rev:'3f9e21a', at:'2026-12-16 08:02', reason:'' },
+    { stage:'Design', decision:'approved', via:'delegated', actor:'local', rev:'8c04d7e', at:'2026-12-16 08:19', reason:'' },
+    { stage:'Build', decision:'rejected', via:'delegated', actor:'local', rev:'2a90c3b', at:'2026-12-16 08:47', reason:'clippy: 3 warnings in limiter.rs — repair 1/2' },
+    { stage:'Build', decision:'approved', via:'delegated', actor:'local', rev:'5b17aa0', at:'2026-12-16 09:02', reason:'' },
+    { stage:'Test', decision:'approved', via:'delegated', actor:'local', rev:'9d2e6f1', at:'2026-12-16 09:18', reason:'' },
+  ];
+})();
+
+const state = { view:'board', taskId:'T-0007', intentId:'INT-0142', repo:'all' };
+const intentsOf = tid => intents.filter(i => i.taskId === tid);
+const getTask = id => tasks.find(t => t.id === id);
+const getIntent = id => intents.find(i => i.id === id);
+const allFinished = t => { const l = intentsOf(t.id); return l.length > 0 && l.every(i => i.runner === 'done'); };
+
+function pill(s){ return `<span class="pill p-${s}">${s}</span>`; }
+function dots(it){
+  return STAGES.map((s, i) => {
+    let c = 'dot';
+    if (it.runner === 'done' || i < it.stage) c += ' done';
+    else if (i === it.stage) c += it.runner === 'blocked' ? ' cur-blocked' : it.runner === 'awaiting_approval' ? ' cur-awaiting' : ' current';
+    return `<span class="${c}" title="${s}"></span>`;
+  }).join('');
+}
+
+/* ---------- Board ---------- */
+function renderBoard(){
+  const vis = tasks.filter(t => state.repo === 'all' || t.repo === state.repo || intentsOf(t.id).some(i => i.repo === state.repo));
+  const col = status => {
+    const list = vis.filter(t => t.status === status);
+    const cards = list.map(t => {
+      const its = intentsOf(t.id);
+      const banner = t.status === 'Active' && allFinished(t)
+        ? `<div class="banner"><span>All intents finished Maintain — Mark Done?</span><button class="btn btn-primary" type="button" data-confirm-done="${t.id}">Confirm</button></div>` : '';
+      return `<article class="card" data-card="${t.id}">
+        <div class="card-top"><h3><button class="card-link" type="button" data-open-task="${t.id}">${esc(t.title)}</button></h3><span class="card-id mono">${t.id}</span></div>
+        <p class="od-clamp-2">${esc(t.desc)}</p>
+        <div class="card-meta"><span class="od-nowrap">${its.length} intent${its.length === 1 ? '' : 's'}</span><span class="tag">${esc(t.repo)}</span></div>
+        ${its.length ? `<div class="dots-list" aria-label="Stage progress per intent">${its.map(i => `<div class="dots-row"><span class="mono">${i.id}</span><span class="dots" aria-label="${i.id}: ${i.runner === 'done' ? 'done' : STAGES[i.stage] + ', ' + i.runner}">${dots(i)}</span></div>`).join('')}</div>` : '<div class="empty-note">No intents yet</div>'}
+        ${banner}
+      </article>`;
+    }).join('') || `<div class="empty-col">No ${status.toLowerCase()} tasks${state.repo !== 'all' ? ' for ' + esc(state.repo) : ''}</div>`;
+    return `<div class="col"><div class="col-head"><h2>${status}</h2><span class="count">${list.length}</span></div><div class="cards">${cards}</div></div>`;
+  };
+  document.getElementById('view-board').innerHTML = `
+    <div class="page-head"><h1 id="board-title">Tasks</h1><span class="sub">${tasks.length} tasks · ${intents.length} intents · max_parallel 1</span>
+      <div class="actions"><button class="btn btn-primary" type="button" id="btnNewTask">+ New task</button></div></div>
+    <div class="kanban">${col('New')}${col('Active')}${col('Done')}</div>`;
+}
+
+/* ---------- Task ---------- */
+function renderTask(){
+  const t = getTask(state.taskId);
+  const its = intentsOf(t.id);
+  document.getElementById('view-task').innerHTML = `
+    <div class="page-head">
+      <h1>${esc(t.title)}</h1><span class="pill s-${t.status}">${t.status}</span><span class="sub mono">${t.id}</span>
+      <div class="actions">
+        <button class="btn" type="button" id="btnAddIntent">+ Add intent</button>
+        <button class="btn btn-primary" type="button" data-confirm-done="${t.id}" ${t.status === 'Done' ? 'disabled' : ''}>${t.status === 'Done' ? 'Done' : 'Mark Done'}</button>
+      </div>
+    </div>
+    <p class="task-desc">${esc(t.desc)}</p>
+    ${allFinished(t) && t.status !== 'Done' ? `<div class="banner" style="margin:0 0 var(--s5)"><span>All intents finished Maintain — Mark Done?</span><button class="btn btn-primary" type="button" data-confirm-done="${t.id}">Confirm</button></div>` : ''}
+    <div class="table-wrap"><table>
+      <thead><tr><th scope="col">ID</th><th scope="col">Title</th><th scope="col">Target repo</th><th scope="col">Stage</th><th scope="col">Runner</th><th scope="col">Last update</th></tr></thead>
+      <tbody>${its.map(i => `<tr data-open-intent="${i.id}">
+        <td><button class="link-btn" type="button" data-open-intent="${i.id}">${i.id}</button></td>
+        <td class="title-cell">${esc(i.title)}</td>
+        <td><span class="mono">${esc(i.repo)}</span> <span class="tag">${repoKind(i.repo)}</span></td>
+        <td>${i.runner === 'done' ? 'Maintain' : STAGES[i.stage]}</td>
+        <td>${pill(i.runner)}</td>
+        <td class="mono">${i.updated}</td></tr>`).join('') || `<tr><td colspan="6" class="empty-note" style="cursor:default">No intents yet — add one to start the runner.</td></tr>`}
+      </tbody></table></div>`;
+}
+
+/* ---------- Intent ---------- */
+function renderIntent(){
+  const it = getIntent(state.intentId);
+  const t = getTask(it.taskId);
+  const cur = it.runner === 'done' ? -1 : it.stage;
+  const curCls = it.runner === 'running' || it.runner === 'queued' ? 'cur-running' : it.runner === 'blocked' ? 'cur-blocked' : '';
+  const stageCols = STAGES.map((s, i) => {
+    const g = it.gates[i];
+    const gc = g.status === 'approved' ? 'g-approved' : g.status === 'rejected' ? 'g-rejected' : g.status === 'pending' ? 'g-pending' : 'g-not';
+    const art = i === 4 && it.id === 'INT-0142' ? 'review.md + PR #418' : ARTIFACTS[i];
+    return `<div class="stage ${i === cur ? 'current ' + curCls : ''}" ${i === cur ? 'aria-current="step"' : ''}>
+      <h3><span class="num">0${i + 1}</span>${s}</h3>
+      <div class="kv"><span class="k">Artifact</span>${g.status === 'not reached' ? `<span class="mono" style="color:var(--faint)">${art}</span>` : `<a href="#" data-noop>${art}</a>`}</div>
+      <div class="kv"><span class="k">Policy</span><span><span class="tag badge-${POLICY[i]}">${POLICY[i]}</span></span></div>
+      <div class="kv"><span class="k">Gate</span><span class="gate ${gc}">${g.status}${g.via ? ' · ' + g.via : ''}</span></div>
+      <div class="kv"><span class="k">Revision</span><span class="mono">${g.rev || '—'}</span></div>
+      ${extBadges(it, i)}
+    </div>`;
+  }).join('');
+
+  const awaiting = it.runner === 'awaiting_approval';
+  const stageName = STAGES[it.stage];
+  const approval = awaiting ? `
+    <div class="panel approval" aria-labelledby="apTitle">
+      <h2 id="apTitle">Approval · ${stageName} gate (human)</h2>
+      <div class="approval-grid">
+        <div>
+          <div class="od-row" style="margin-bottom:var(--s2)"><span class="mono">${stageName === 'Deploy' ? 'review.md' : ARTIFACTS[it.stage]}</span><span class="tag">rev ${it.gates[it.stage].rev}</span>${stageName === 'Deploy' && it.id === 'INT-0142' ? '<span class="tag">PR #418</span>' : ''}</div>
+          <div class="review">
+            <h4>Summary</h4><p style="margin:0">Adds a per-API-key token bucket (burst 50, refill 10/s) as tower middleware. Returns 429 with <span class="mono">Retry-After</span>.</p>
+            <h4>Rollout</h4><ul><li>Behind flag <span class="mono">limiter.enabled</span>, default off</li><li>Enable for 5% of keys, then 100% after 24h</li></ul>
+            <h4>Risk</h4><ul><li>Shared Redis key space — namespaced under <span class="mono">rl:</span></li><li>Rollback: flip flag, no migration</li></ul>
+            <h4>Evidence</h4><ul><li>test-report.md @ 9d2e6f1: 214 passed, 0 failed</li></ul>
+          </div>
+        </div>
+        <div>
+          <label class="lbl" for="reason">Reason</label>
+          <textarea id="reason" placeholder="Why approve or reject? Stored in the audit trail."></textarea>
+          <div class="err" id="reasonErr" hidden>A reason is required to reject.</div>
+          <div class="approval-actions">
+            <button class="btn btn-primary" type="button" id="btnApprove">Approve</button>
+            <button class="btn btn-danger" type="button" id="btnReject">Reject</button>
+          </div>
+          <p class="hint">Decision binds to rev ${it.gates[it.stage].rev}. If the artifact changes, the decision is invalidated. Same core call as <span class="mono">dtech-aidlc approve ${it.id}</span>.</p>
+        </div>
+      </div>
+    </div>` : `<div class="panel" style="margin-top:var(--s5)"><h2>Approval</h2><p class="empty-note" style="margin:0">${it.runner === 'done' ? 'All gates passed.' : 'No approval pending — ' + (POLICY[it.stage] === 'delegated' ? 'the loop manager decides this gate.' : 'gate not reached yet.')}</p></div>`;
+
+  const pct = Math.min(100, Math.round(it.elapsedMin / 30 * 100));
+  const auditItems = it.audit.slice().reverse().map(a => `<li class="a-${a.decision}">
+      <div class="audit-line"><strong>${a.stage}</strong> · <span class="${a.decision === 'approved' ? 'g-approved' : 'g-rejected'}">${a.decision}</span> via ${a.via}</div>
+      <div class="audit-meta">actor ${a.actor} · rev ${a.rev} · ${a.at}</div>
+      ${a.reason ? `<div class="audit-reason">${esc(a.reason)}</div>` : ''}</li>`).join('');
+
+  document.getElementById('view-intent').innerHTML = `
+    <div class="page-head">
+      <h1>${esc(it.title)}</h1><span class="sub mono">${it.id}</span>
+      <span class="sub">in <button class="link-btn" type="button" data-open-task="${t.id}">${t.id}</button> · <span class="mono">${esc(it.repo)}</span> <span class="tag">${repoKind(it.repo)}</span></span>
+      <div class="actions">${pill(it.runner)}</div>
+    </div>
+    <div class="intent-layout">
+      <div>
+        <div class="stages">${stageCols}</div>
+        ${approval}
+      </div>
+      <aside>
+        <div class="panel" aria-labelledby="rnTitle">
+          <h2 id="rnTitle">Runner</h2>
+          <div class="stats">
+            <div class="od-stat" style="grid-column:1/-1"><span style="font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em">State</span><span>${pill(it.runner)}</span></div>
+            <div class="od-stat"><span style="font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em">Process</span><span class="mono">${it.pid ? 'pid ' + it.pid : '—'}</span></div>
+            <div class="od-stat" style="grid-column:1/-1"><span style="font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em">Elapsed / stage_timeout</span><span class="mono od-nowrap">${it.elapsedMin}m 40s / 30m</span><div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="30" aria-valuenow="${it.elapsedMin}" aria-label="Elapsed of 30 minute timeout"><div style="width:${pct}%;${pct >= 100 ? 'background:var(--danger)' : ''}"></div></div></div>
+            <div class="od-stat"><span style="font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em">Retries used</span><span class="mono">${it.retries}/2</span></div>
+            <div class="od-stat"><span style="font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em">Stage</span><span>${it.runner === 'done' ? 'Maintain' : stageName}</span></div>
+          </div>
+          <pre class="log" aria-label="Log tail">${it.log.slice(-8).map(esc).join('\n')}</pre>
+        </div>
+        <div class="panel" aria-labelledby="auTitle">
+          <h2 id="auTitle">Audit</h2>
+          ${auditItems ? `<ol class="audit">${auditItems}</ol>` : '<p class="empty-note" style="margin:0">No decisions yet.</p>'}
+        </div>
+      </aside>
+    </div>`;
+}
+
+/* ---------- Extensions ---------- */
+const AGENTS = ['dtech-aidlc-planner','dtech-aidlc-designer','dtech-aidlc-builder','dtech-aidlc-tester','dtech-aidlc-releaser','dtech-aidlc-operator','dtech-aidlc-loop-manager'];
+const TPLS = ['plan','design','build','test','deploy','maintain'];
+const STAGE_AGENT = AGENTS.slice(0, 6);
+const STD_TPL = {
+  plan:['Goal','Scope','Out of scope','Acceptance criteria'], design:['Context','Proposed design','Alternatives considered','Risks'],
+  build:['Steps','Commits','Notes'], test:['Test plan','Results','Coverage gaps'], deploy:['Summary','Rollout','Risk','Evidence'],
+  maintain:['Observations','Follow-ups','Next intent'] };
+const stdText = (kind, name) => kind === 'agent'
+  ? `You are ${name}.\nFollow the stage contract for your stage.\nWrite only the stage artifact into the intent folder.\nReport progress through MCP: start · status · next · report.\nNever approve or reject a gate.`
+  : STD_TPL[name].map(h => `## ${h}\n<${h.toLowerCase()}>`).join('\n\n');
+const EXT = { hub:{ agent:{}, template:{} }, repo:{} };
+REPOS.forEach(r => EXT.repo[r.name] = { agent:{}, template:{} });
+EXT.hub.agent['dtech-aidlc-designer'] = { rev:'3f9a1c2', text:"Explain how the design addresses the project's accessibility requirements." };
+EXT.hub.template.design = { rev:'c41d9e7', text:'## Accessibility considerations\nDescribe the accessibility requirements and how the design addresses them.' };
+EXT.hub.template.deploy = { rev:'5e07b3a', text:'## Rollback plan\nState the exact rollback command and expected recovery time.' };
+EXT.repo['api-gateway'].agent['dtech-aidlc-builder'] = { rev:'8b2e0d1', text:'Run `cargo clippy -- -D warnings` and `cargo test` before reporting Build complete.' };
+EXT.repo['web-console'].template.design = { rev:'71ab3c5', text:'## Visual regression\nAttach Storybook snapshots for every changed component.' };
+EXT.repo['billing-svc'].agent['dtech-aidlc-tester'] = { rev:'0e6f2d8', text:'Include a golden-file comparison for every generated invoice PDF.' };
+EXT.repo['ledger-core'].template.design = { rev:'d92f4a0', text:'## Accessibility considerations\nAuditor exports must be readable with a screen reader.\n\n## Reconciliation invariants\nList the balances that must match after every run.' };
+const extAudit = [
+  { layer:'hub', kind:'agent', name:'dtech-aidlc-designer', rev:'3f9a1c2', actor:'local', at:'2026-12-14 16:20' },
+  { layer:'hub', kind:'template', name:'design', rev:'c41d9e7', actor:'local', at:'2026-12-14 16:24' },
+  { layer:'hub', kind:'template', name:'deploy', rev:'5e07b3a', actor:'local', at:'2026-12-15 10:02' },
+];
+const extPath = (kind, name) => `.dtech-aidlc/${kind === 'agent' ? 'agents' : 'templates'}/${name}.md`;
+const getExt = (layer, kind, name, repo) => (layer === 'hub' ? EXT.hub : EXT.repo[repo])[kind][name];
+const ES = { kind:'template', name:'design', layer:'hub', repo:'ledger-core', drafts:{}, saved:'' };
+const draftKey = () => ES.kind + '/' + ES.name;
+const hubDraft = () => draftKey() in ES.drafts ? ES.drafts[draftKey()] : ((getExt('hub', ES.kind, ES.name) || {}).text || '');
+
+function sections(t){
+  let pre = false, cur = null; const secs = [];
+  for (const l of t.replace(/\r/g, '').split('\n')){
+    const m = /^##\s+(.+?)\s*$/.exec(l);           // "###" never matches: 3rd char must be whitespace
+    if (m){ cur = { h:m[1], body:'' }; secs.push(cur); }
+    else if (cur) cur.body += l.trim();
+    else if (l.trim()) pre = true;
+  }
+  return { pre, secs };
+}
+function validate(kind, name, hubText, repoText){
+  const layers = [['hub', hubText || ''], ['repo', repoText || '']].filter(([, t]) => t.trim());
+  if (!layers.length) return [{ s:'na', t:'No extension in any layer — standard only' }];
+  const out = [];
+  if (kind === 'agent'){
+    layers.forEach(([l, t]) => out.push(t.trim().length >= 20 ? { s:'ok', t:`${l} layer: substantive content` } : { s:'bad', t:`${l} layer: too short to be substantive` }));
+    out.push({ s:'ok', t:'plain instruction text (no headings required)' });
+    return out.sort((a, b) => (a.s === 'bad' ? 0 : 1) - (b.s === 'bad' ? 0 : 1));
+  }
+  const std = STD_TPL[name].map(h => h.toLowerCase()); const seen = {};
+  let dup = false, pre = false, empty = false;
+  for (const [l, t] of layers){
+    const p = sections(t);
+    if (p.pre){ pre = true; out.push({ s:'bad', t:`${l} layer: text before the first "## " section (preamble)` }); }
+    if (!p.secs.length){ empty = true; out.push({ s:'bad', t:`${l} layer: no "## " section` }); }
+    for (const sec of p.secs){
+      const k = sec.h.toLowerCase();
+      if (std.includes(k)){ dup = true; out.push({ s:'bad', t:`'## ${sec.h}' duplicates a standard heading` }); }
+      else if (seen[k]){ dup = true; out.push(seen[k] === l ? { s:'bad', t:`'## ${sec.h}' appears twice in the ${l} layer` } : { s:'bad', conflict:true, t:`'## ${sec.h}' duplicated in hub and repo layer` }); }
+      else seen[k] = l;
+      if (!sec.body){ empty = true; out.push({ s:'bad', t:`'## ${sec.h}' has no content` }); }
+    }
+  }
+  if (!pre) out.push({ s:'ok', t:'no preamble' });
+  if (!dup) out.push({ s:'ok', t:'unique headings across standard, hub and repo' });
+  if (!empty) out.push({ s:'ok', t:'substantive content' });
+  return out.sort((a, b) => (a.s === 'bad' ? 0 : 1) - (b.s === 'bad' ? 0 : 1));
+}
+const hasErr = v => v.some(x => x.s === 'bad');
+const vHtml = v => v.map(x => `<li><span class="${x.s}">${x.s === 'ok' ? '✓' : x.s === 'bad' ? '✗' : '·'}</span><span>${esc(x.t)}</span></li>`).join('');
+function resolved(kind, name, hubText, repoText, repo){
+  const saved = getExt('hub', kind, name), repoExt = getExt('repo', kind, name, repo);
+  let s = hasErr(validate(kind, name, hubText, repoText)) ? '✗ VALIDATION FAILED — this stage will not run.\n  A human must fix the conflict; there is no automatic winner.\n\n' : '';
+  s += `<!-- standard · assets/${extPath(kind, name).slice(13)} -->\n${stdText(kind, name)}`;
+  if (hubText.trim()) s += `\n\n<!-- hub layer · ${saved && saved.text === hubText.trim() ? saved.rev : 'unsaved draft'} -->\n${hubText.trim()}`;
+  if (repoText.trim()) s += `\n\n<!-- repo layer · ${repo} @ base commit · ${repoExt ? repoExt.rev : ''} -->\n${repoText.trim()}`;
+  return s;
+}
+function saveHub(kind, name, text){
+  const rev = hash(text + Date.now());
+  if (text.trim()) EXT.hub[kind][name] = { text:text.trim(), rev }; else delete EXT.hub[kind][name];
+  extAudit.push({ layer:'hub', kind, name, rev, actor:'local', at:now() });
+  return rev;
+}
+function rowHtml(kind, name){
+  const h = getExt('hub', kind, name), r = getExt('repo', kind, name, ES.repo);
+  const conflict = validate(kind, name, h ? h.text : '', r ? r.text : '').some(x => x.conflict);
+  const label = kind === 'agent' ? name : name + '.md';
+  return `<li><button class="ext-row" type="button" data-ext-item="${kind}:${name}" aria-current="${ES.kind === kind && ES.name === name}" title="${extPath(kind, name)}">
+    <span class="od-truncate od-fill">${label}</span>${conflict ? '<span class="tag conflict">conflict</span>' : ''}
+    <span class="mark ${h ? 'on' : ''}" aria-label="hub extension ${h ? 'present' : 'absent'}">H</span>
+    <span class="mark ${r ? 'on-repo' : ''}" aria-label="repo extension ${r ? 'present' : 'absent'}">R</span></button></li>`;
+}
+function renderExtensions(){
+  const { kind, name, repo } = ES;
+  const saved = getExt('hub', kind, name), repoExt = getExt('repo', kind, name, repo);
+  const draft = hubDraft(), rt = repoExt ? repoExt.text : '';
+  const v = validate(kind, name, draft, rt);
+  const head = t => `<h3 style="font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:8px">${t}</h3>`;
+  document.getElementById('view-extensions').innerHTML = `
+    <div class="page-head"><h1>Extensions</h1><span class="sub">Markdown layered on top of the standard prompts — never replaces them</span>
+      <div class="actions"><button class="btn btn-primary" type="button" id="btnWizard">Expand wizard</button></div></div>
+    <div class="ext-bar">
+      <div class="seg" role="group" aria-label="Layer">
+        <button type="button" data-layer-tab="hub" aria-pressed="${ES.layer === 'hub'}">Hub</button>
+        <span class="seg-repo"><button type="button" data-layer-tab="repo" aria-pressed="${ES.layer === 'repo'}">Repo:</button>
+          <select id="extRepo" aria-label="Repo for the repo layer">${REPOS.map(r => `<option value="${r.name}" ${r.name === repo ? 'selected' : ''}>${r.name}</option>`).join('')}</select></span>
+      </div>
+      <p class="hint">${ES.layer === 'hub' ? 'Hub layer · <span class="mono">~/hubs/payments/.dtech-aidlc/</span> · editable here' : `Repo layer · <span class="mono">${repo}:.dtech-aidlc/</span> · read-only, read from each worktree's base commit`}</p>
+    </div>
+    <div class="ext-layout">
+      <nav class="ext-list" aria-label="Extension files">
+        <h2>Agents</h2><ul style="list-style:none;margin:0;padding:0">${AGENTS.map(a => rowHtml('agent', a)).join('')}</ul>
+        <h2>Templates</h2><ul style="list-style:none;margin:0;padding:0">${TPLS.map(t => rowHtml('template', t)).join('')}</ul>
+        <div class="ext-legend"><span class="od-row" style="--od-gap:6px"><span class="mark on">H</span>hub</span><span class="od-row" style="--od-gap:6px"><span class="mark on-repo">R</span>repo</span><span class="od-row" style="--od-gap:6px"><span class="mark">·</span>absent</span></div>
+      </nav>
+      <div>
+        <div class="ext-head"><h2>${extPath(kind, name)}</h2><span class="tag">${kind === 'agent' ? 'agent instruction' : 'template section'}</span></div>
+        <div class="ext-cols">
+          <div class="ext-col"><h3>Standard <span class="tag">read-only</span></h3><span class="sub mono">assets/${extPath(kind, name).slice(13)}</span><pre>${esc(stdText(kind, name))}</pre></div>
+          <div class="ext-col ${ES.layer === 'hub' ? 'focus' : ''}"><h3><label for="hubEdit">Hub layer</label><span class="tag badge-delegated">editable</span></h3><span class="sub mono">${saved ? 'rev ' + saved.rev : 'absent — type to create'}</span>
+            <textarea id="hubEdit" spellcheck="false" placeholder="${kind === 'template' ? '## Section heading&#10;What the agent must add…' : 'Extra instruction for this agent…'}">${esc(draft)}</textarea></div>
+          <div class="ext-col ${ES.layer === 'repo' ? 'focus' : ''}"><h3>Repo layer <span class="tag">read-only</span></h3><span class="sub mono">${repo}${repoExt ? ' · rev ' + repoExt.rev : ''}</span>
+            <pre class="${repoExt ? '' : 'absent'}">${repoExt ? esc(repoExt.text) : 'absent'}</pre><span class="sub">Edit via commit/PR in the repo — read from base commit.</span></div>
+          <div class="ext-col"><h3>Resolved brief</h3><span class="sub">what claude -p receives</span><pre id="resolvedPre">${esc(resolved(kind, name, draft, rt, repo))}</pre></div>
+        </div>
+        <div class="ext-foot">
+          <div>${head('Validation')}<ul class="vlist" id="vlist" aria-live="polite">${vHtml(v)}</ul>
+            <div class="save-row"><button class="btn btn-primary" type="button" id="btnSaveExt" ${hasErr(v) ? 'disabled' : ''}>Save hub layer</button><span class="saved" id="savedMsg" role="status">${ES.saved}</span></div>
+            <p class="hint" id="extHint">${hasErr(v) ? 'Save is disabled while validation errors exist.' : `Saves via PUT /api/extensions/hub/${kind}/${name} · bearer token + Origin`}</p></div>
+          <div>${head('Audit')}<ol class="ext-audit">${extAudit.slice().reverse().slice(0, 6).map(a => `<li>${a.at} · ${a.layer}/${a.kind}/${a.name} · rev ${a.rev} · ${a.actor}</li>`).join('')}</ol></div>
+        </div>
+      </div>
+    </div>`;
+}
+function updateExtLive(){
+  const t = document.getElementById('hubEdit').value; ES.drafts[draftKey()] = t; ES.saved = '';
+  const repoExt = getExt('repo', ES.kind, ES.name, ES.repo), rt = repoExt ? repoExt.text : '';
+  const v = validate(ES.kind, ES.name, t, rt);
+  document.getElementById('vlist').innerHTML = vHtml(v);
+  document.getElementById('btnSaveExt').disabled = hasErr(v);
+  document.getElementById('savedMsg').textContent = '';
+  document.getElementById('extHint').textContent = hasErr(v) ? 'Save is disabled while validation errors exist.' : `Saves via PUT /api/extensions/hub/${ES.kind}/${ES.name} · bearer token + Origin`;
+  document.getElementById('resolvedPre').textContent = resolved(ES.kind, ES.name, t, rt, ES.repo);
+}
+function extBadges(it, i){
+  const a = STAGE_AGENT[i], t = TPLS[i];
+  const h = getExt('hub', 'agent', a) || getExt('hub', 'template', t);
+  const r = getExt('repo', 'agent', a, it.repo) || getExt('repo', 'template', t, it.repo);
+  const b = [];
+  if (h) b.push(`<button class="ext-badge" type="button" data-brief="${i}" aria-label="Resolved brief for ${STAGES[i]}: hub extension ${h.rev}">ext: hub · ${h.rev}</button>`);
+  if (r) b.push(`<button class="ext-badge repo" type="button" data-brief="${i}" aria-label="Resolved brief for ${STAGES[i]}: repo extension ${r.rev}">ext: repo · ${r.rev}</button>`);
+  return b.length ? `<div class="kv"><span class="k">Extensions</span><span class="ext-badges">${b.join('')}</span></div>` : '';
+}
+let briefTarget = null;
+function openBrief(i){
+  const it = getIntent(state.intentId), a = STAGE_AGENT[i], t = TPLS[i];
+  const txt = (layer, kind, name) => (getExt(layer, kind, name, it.repo) || {}).text || '';
+  document.getElementById('dlgBriefTitle').textContent = `Resolved brief · ${STAGES[i]} · ${it.id} (${it.repo})`;
+  document.getElementById('briefBody').textContent =
+    resolved('agent', a, txt('hub','agent',a), txt('repo','agent',a), it.repo) + '\n\n────────────────────────────────\n\n' +
+    resolved('template', t, txt('hub','template',t), txt('repo','template',t), it.repo);
+  briefTarget = { name:a, repo:it.repo };
+  returnFocus = document.activeElement;
+  document.getElementById('dlgBrief').showModal();
+}
+
+/* Expand wizard — mirrors /dtech-aidlc-expand; nothing is saved until step 5 */
+const EX_AGENT = {
+  'dtech-aidlc-planner':'Link every acceptance criterion to a measurable check.',
+  'dtech-aidlc-designer':"Explain how the design addresses the project's accessibility requirements.",
+  'dtech-aidlc-builder':'Keep commits small: one logical change per commit, conventional-commit messages.',
+  'dtech-aidlc-tester':'Report flaky tests separately from real failures.',
+  'dtech-aidlc-releaser':'List every config flag the rollout depends on and its default.',
+  'dtech-aidlc-operator':'Propose at most one next intent, with the evidence that motivates it.',
+  'dtech-aidlc-loop-manager':'Reject an artifact that leaves any acceptance criterion untested.' };
+const EX_TPL = {
+  plan:'## Stakeholders\nList who must sign off on this intent and why.',
+  design:'## Accessibility considerations\nDescribe the accessibility requirements and how the design addresses them.',
+  build:'## Migration notes\nList schema or config migrations and how to reverse them.',
+  test:'## Performance budget\nState the latency and throughput limits this change must meet.',
+  deploy:'## Rollback plan\nState the exact rollback command and expected recovery time.',
+  maintain:'## Cost review\nNote any change in infrastructure cost after release.' };
+const STEPS = ['Type','Layer','Target','Content','Save'];
+let WZ;
+const wzItems = () => [WZ.type === 'agent' || WZ.type === 'both' ? ['agent', WZ.agent] : null, WZ.type === 'template' || WZ.type === 'both' ? ['template', WZ.stage] : null].filter(Boolean);
+const wzKey = (kind, name) => `${WZ.layer}:${WZ.layer === 'repo' ? ES.repo : ''}:${kind}:${name}`;
+function wzText(kind, name){
+  const k = wzKey(kind, name);
+  if (!(k in WZ.texts)){
+    const ex = getExt(WZ.layer, kind, name, ES.repo), sample = kind === 'agent' ? EX_AGENT[name] : EX_TPL[name];
+    WZ.texts[k] = !ex ? sample : ex.text.includes(sample.split('\n')[0]) ? ex.text : ex.text + '\n\n' + sample;
+  }
+  return WZ.texts[k];
+}
+function wzValidate(kind, name){
+  const t = wzText(kind, name);
+  const other = WZ.layer === 'hub' ? (getExt('repo', kind, name, ES.repo) || {}).text || '' : (getExt('hub', kind, name) || {}).text || '';
+  return WZ.layer === 'hub' ? validate(kind, name, t, other) : validate(kind, name, other, t);
+}
+const choices = (group, opts, val) => `<div class="od-stack" role="radiogroup">${opts.map(([v, l, d]) =>
+  `<label class="choice"><input type="radio" name="${group}" value="${v}" ${v === val ? 'checked' : ''}><span><strong>${l}</strong><span>${esc(d)}</span></span></label>`).join('')}</div>`;
+function renderWizard(){
+  const step = WZ.step, items = wzItems();
+  let body = `<ol class="stepper" aria-label="Steps">${STEPS.map((s, i) => `<li class="${i + 1 === step ? 'cur' : i + 1 < step ? 'done' : ''}" ${i + 1 === step ? 'aria-current="step"' : ''}>${i + 1} · ${s}</li>`).join('')}</ol>`;
+  let primary = `<button class="btn btn-primary" type="button" id="wzNext">Next</button>`;
+  if (step === 1){
+    body += choices('wzType', [
+      ['agent','Agent instruction','Extra guidance for one agent → agents/<agent>.md'],
+      ['template','Template section','New "## " sections in a stage artifact → templates/<stage>.md'],
+      ['both','Both','An agent instruction and a template section together'],
+      ['none','None','Keep the standard workflow']], WZ.type);
+    if (WZ.type === 'none'){ body += `<div class="callout">Use the standard workflow — no extension needed.</div>`; primary = `<button class="btn btn-primary" type="button" data-close>Close</button>`; }
+  } else if (step === 2){
+    body += choices('wzLayer', [
+      ['hub','Hub','~/hubs/payments/.dtech-aidlc/ — applies to every intent in this hub; saved from the board'],
+      ['repo','Repo','<repo>/.dtech-aidlc/ — lives in the target repo; changed by commit/PR, read from the base commit']], WZ.layer);
+    if (WZ.layer === 'repo') body += `<div><label class="lbl" for="wzRepo">Target repo</label><select id="wzRepo">${REPOS.map(r => `<option value="${r.name}" ${r.name === ES.repo ? 'selected' : ''}>${r.name}</option>`).join('')}</select></div>`;
+  } else if (step === 3){
+    if (WZ.type !== 'template') body += `<div><label class="lbl" for="wzAgent">Agent</label><select id="wzAgent">${AGENTS.map(a => `<option ${a === WZ.agent ? 'selected' : ''}>${a}</option>`).join('')}</select></div>`;
+    if (WZ.type !== 'agent') body += `<div><label class="lbl" for="wzStage">Stage template</label><select id="wzStage">${TPLS.map(t => `<option ${t === WZ.stage ? 'selected' : ''}>${t}</option>`).join('')}</select></div>`;
+  } else if (step === 4){
+    body += items.map(([kind, name]) => {
+      const ex = getExt(WZ.layer, kind, name, ES.repo);
+      return `<div class="wz-item"><span class="mono">${WZ.layer === 'repo' ? ES.repo + ':' : ''}${extPath(kind, name)}</span>
+        <span class="lbl">Existing content (${WZ.layer} layer)</span>${ex ? `<pre>${esc(ex.text)}</pre>` : '<pre style="color:var(--faint);font-style:italic">absent</pre>'}
+        <label class="lbl" for="wzt-${kind}">Proposed content — tailored example, edit freely</label>
+        <textarea id="wzt-${kind}" data-wz-text="${kind}:${name}" spellcheck="false">${esc(wzText(kind, name))}</textarea>
+        <ul class="vlist" id="wzv-${kind}">${vHtml(wzValidate(kind, name))}</ul></div>`;
+    }).join('');
+  } else {
+    const err = items.some(([k, n]) => hasErr(wzValidate(k, n)));
+    body += items.map(([kind, name]) => `<div class="wz-item"><span class="mono">${WZ.layer === 'repo' ? ES.repo + ':' : ''}${extPath(kind, name)}</span>
+      <pre>${esc(wzText(kind, name))}</pre><ul class="vlist">${vHtml(wzValidate(kind, name))}</ul></div>`).join('');
+    body += `<div class="callout">${WZ.layer === 'hub' ? 'Nothing has been saved yet. Save writes the hub layer through the same validation as the Extensions screen.' : `The board never writes into a repo. Commit the suggestion to <span class="mono">${ES.repo}</span>; new worktrees pick it up from their base commit.`}</div>`;
+    primary = WZ.layer === 'hub'
+      ? `<button class="btn btn-primary" type="button" id="wzSave" ${err ? 'disabled' : ''}>Save</button>`
+      : `<button class="btn btn-primary" type="button" id="wzCopy">Copy suggestion</button>`;
+  }
+  document.getElementById('wzBody').innerHTML = body;
+  document.getElementById('wzFoot').innerHTML = `<button class="btn" type="button" data-close>Cancel</button>${step > 1 ? '<button class="btn" type="button" id="wzBack">Back</button>' : ''}${primary}`;
+}
+function openWizard(){
+  WZ = { step:1, type:'agent', layer:'hub', agent: ES.kind === 'agent' ? ES.name : 'dtech-aidlc-designer', stage: ES.kind === 'template' ? ES.name : 'design', texts:{} };
+  renderWizard(); openDialog('dlgWizard');
+}
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-ext-item],[data-layer-tab],#btnSaveExt,#btnWizard,[data-brief],#briefOpenExt,#wzNext,#wzBack,#wzSave,#wzCopy');
+  if (!el) return;
+  if (el.dataset.extItem){ [ES.kind, ES.name] = el.dataset.extItem.split(':'); ES.saved = ''; renderExtensions(); document.querySelector(`[data-ext-item="${el.dataset.extItem}"]`).focus(); return; }
+  if (el.dataset.layerTab){ ES.layer = el.dataset.layerTab; renderExtensions(); document.querySelector(`[data-layer-tab="${ES.layer}"]`).focus(); return; }
+  if (el.id === 'btnSaveExt'){
+    const rev = saveHub(ES.kind, ES.name, document.getElementById('hubEdit').value);
+    delete ES.drafts[draftKey()]; ES.saved = `Saved · rev ${rev}`; renderExtensions();
+    document.getElementById('btnSaveExt').focus(); toast(`hub/${ES.kind}/${ES.name} saved · rev ${rev}`); return;
+  }
+  if (el.id === 'btnWizard') return openWizard();
+  if (el.dataset.brief) return openBrief(+el.dataset.brief);
+  if (el.id === 'briefOpenExt'){
+    document.getElementById('dlgBrief').close();
+    Object.assign(ES, { kind:'agent', name:briefTarget.name, repo:briefTarget.repo, saved:'' }); go('extensions'); return;
+  }
+  if (el.id === 'wzNext'){ WZ.step++; renderWizard(); document.getElementById('wzNext')?.focus() || document.querySelector('#wzFoot .btn-primary')?.focus(); return; }
+  if (el.id === 'wzBack'){ WZ.step--; renderWizard(); document.getElementById('wzBack')?.focus(); return; }
+  if (el.id === 'wzSave'){
+    const items = wzItems(); items.forEach(([k, n]) => saveHub(k, n, wzText(k, n)));
+    const [k, n] = items[items.length - 1];
+    document.getElementById('dlgWizard').close();
+    Object.assign(ES, { kind:k, name:n, layer:'hub', saved:`Saved via wizard · rev ${EXT.hub[k][n] ? EXT.hub[k][n].rev : '—'}` });
+    items.forEach(([kk, nn]) => delete ES.drafts[kk + '/' + nn]);
+    go('extensions'); toast(`Saved ${items.length} hub extension${items.length > 1 ? 's' : ''}`); return;
+  }
+  if (el.id === 'wzCopy'){
+    const txt = wzItems().map(([k, n]) => `# ${ES.repo}:${extPath(k, n)}\n${wzText(k, n)}`).join('\n\n');
+    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast('Suggestion copied — commit it in ' + ES.repo), () => toast('Copy blocked here — select the text above and copy it manually'));
+  }
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.id === 'extRepo'){ ES.repo = t.value; ES.saved = ''; renderExtensions(); document.getElementById('extRepo').focus(); }
+  else if (t.name === 'wzType' || t.name === 'wzLayer'){ WZ[t.name === 'wzType' ? 'type' : 'layer'] = t.value; renderWizard(); document.querySelector(`input[name="${t.name}"]:checked`).focus(); }
+  else if (t.id === 'wzRepo') ES.repo = t.value;
+  else if (t.id === 'wzAgent') WZ.agent = t.value;
+  else if (t.id === 'wzStage') WZ.stage = t.value;
+});
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.id === 'hubEdit') updateExtLive();
+  else if (t.dataset.wzText){ const [k, n] = t.dataset.wzText.split(':'); WZ.texts[wzKey(k, n)] = t.value; document.getElementById('wzv-' + k).innerHTML = vHtml(wzValidate(k, n)); }
+});
+
+/* ---------- Routing ---------- */
+function render(){
+  for (const v of ['board','task','intent','extensions']) document.getElementById('view-' + v).hidden = v !== state.view;
+  document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-current', b.dataset.view === state.view ? 'page' : 'false'));
+  document.getElementById('route').textContent = { board:'/board', task:'/board/task/' + state.taskId, intent:'/board/intent/' + state.intentId, extensions:'/board/extensions' }[state.view];
+  ({ board:renderBoard, task:renderTask, intent:renderIntent, extensions:renderExtensions })[state.view]();
+}
+function go(view, patch = {}){ Object.assign(state, patch, { view }); render(); window.scrollTo(0, 0); }
+
+let toastTimer;
+function toast(msg){ const t = document.getElementById('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, 2600); }
+
+function decide(decision){
+  const it = getIntent(state.intentId);
+  const reasonEl = document.getElementById('reason');
+  const reason = reasonEl.value.trim();
+  if (decision === 'rejected' && !reason){ document.getElementById('reasonErr').hidden = false; reasonEl.focus(); return; }
+  const g = it.gates[it.stage];
+  const st = STAGES[it.stage];
+  g.status = decision; g.via = 'board';
+  it.audit.push({ stage:st, decision, via:'board', actor:'local', rev:g.rev, at:now(), reason });
+  const t = now().slice(11);
+  it.log.push(`[${t}] gate ${st.toLowerCase()} → ${decision} (board, ${g.rev})`);
+  if (decision === 'approved'){
+    if (it.stage === 5){ it.runner = 'done'; it.pid = null; it.log.push(`[${t}] runner done`); }
+    else {
+      it.stage += 1; it.runner = 'running'; it.elapsedMin = 0; it.retries = 0;
+      it.gates[it.stage].status = 'pending';
+      it.gates[it.stage].rev = hash(it.id + it.stage + 'r');
+      it.log.push(`[${t}] spawn claude -p --stage ${STAGES[it.stage].toLowerCase()} (pid ${it.pid})`);
+    }
+  } else {
+    it.runner = 'running';
+    it.log.push(`[${t}] rework requested in ${st.toLowerCase()}: ${reason}`);
+  }
+  it.updated = now();
+  render();
+  toast(`${st} gate ${decision} · rev ${g.rev}`);
+  document.getElementById('rnTitle').setAttribute('tabindex','-1');
+  document.getElementById('rnTitle').focus();
+}
+
+/* ---------- Dialogs ---------- */
+let returnFocus = null;
+function openDialog(id){
+  const d = document.getElementById(id);
+  returnFocus = document.activeElement;
+  d.querySelectorAll('.err').forEach(e => e.hidden = true);
+  d.showModal();
+  requestAnimationFrame(() => d.querySelector('input').focus());
+}
+function closeDialog(d, focusSel){
+  d.close();
+  const target = (focusSel && document.querySelector(focusSel)) || (returnFocus && returnFocus.isConnected ? returnFocus : document.querySelector('#btnNewTask, #btnAddIntent'));
+  if (target) target.focus();
+}
+document.querySelectorAll('dialog').forEach(d => {
+  d.addEventListener('click', e => { if (e.target.matches('[data-close]')) closeDialog(d); });
+  d.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT'){ e.preventDefault(); d.querySelector('.btn-primary').click(); } });
+});
+function nextTaskId(){ return 'T-' + String(Math.max(...tasks.map(t => +t.id.slice(2))) + 1).padStart(4,'0'); }
+function nextIntentId(){ return 'INT-' + String(Math.max(...intents.map(i => +i.id.slice(4))) + 1).padStart(4,'0'); }
+
+document.getElementById('ntCreate').addEventListener('click', () => {
+  const title = document.getElementById('ntTitle');
+  if (!title.value.trim()){ document.getElementById('ntTitleErr').hidden = false; title.focus(); return; }
+  const id = nextTaskId();
+  tasks.unshift({ id, title:title.value.trim(), desc:document.getElementById('ntDesc').value.trim() || 'No description.', status:'New', repo:document.getElementById('ntRepo').value });
+  title.value = ''; document.getElementById('ntDesc').value = '';
+  if (state.repo !== 'all' && state.repo !== tasks[0].repo){ state.repo = 'all'; document.getElementById('repoFilter').value = 'all'; }
+  render();
+  closeDialog(document.getElementById('dlgTask'), `[data-open-task="${id}"]`);
+  toast(`Created ${id}`);
+});
+document.getElementById('niCreate').addEventListener('click', () => {
+  const title = document.getElementById('niTitle');
+  if (!title.value.trim()){ document.getElementById('niTitleErr').hidden = false; title.focus(); return; }
+  const id = nextIntentId();
+  intents.push(makeIntent(id, state.taskId, title.value.trim(), document.getElementById('niRepo').value, 0, 'queued', now()));
+  title.value = '';
+  render();
+  closeDialog(document.getElementById('dlgIntent'), `button[data-open-intent="${id}"]`);
+  toast(`Added ${id} · queued (FIFO)`);
+});
+
+/* ---------- Delegated events ---------- */
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-view],[data-open-task],[data-open-intent],[data-confirm-done],[data-noop],#btnNewTask,#btnAddIntent,#btnApprove,#btnReject');
+  if (!el) return;
+  if (el.dataset.noop !== undefined){ e.preventDefault(); toast('Opens the artifact file (not part of this mockup)'); return; }
+  if (el.id === 'btnNewTask') return openDialog('dlgTask');
+  if (el.id === 'btnAddIntent') return openDialog('dlgIntent');
+  if (el.id === 'btnApprove') return decide('approved');
+  if (el.id === 'btnReject') return decide('rejected');
+  if (el.dataset.confirmDone){
+    const t = getTask(el.dataset.confirmDone); t.status = 'Done'; render(); toast(`${t.id} marked Done`);
+    const f = document.querySelector(`[data-open-task="${t.id}"]`) || document.querySelector('#btnNewTask, #btnAddIntent');
+    if (f) f.focus();
+    return;
+  }
+  if (el.dataset.view) return go(el.dataset.view);
+  if (el.dataset.openTask) return go('task', { taskId: el.dataset.openTask });
+  if (el.dataset.openIntent) return go('intent', { intentId: el.dataset.openIntent });
+});
+document.addEventListener('input', e => { if (e.target.id === 'reason') document.getElementById('reasonErr').hidden = true; });
+
+/* ---------- Init ---------- */
+const repoOpts = REPOS.map(r => `<option value="${r.name}">${r.name} — ${r.path ? 'path · worktree' : 'url · cloned'}</option>`).join('');
+document.getElementById('ntRepo').innerHTML = repoOpts;
+document.getElementById('niRepo').innerHTML = repoOpts;
+const rf = document.getElementById('repoFilter');
+rf.innerHTML = '<option value="all">All repos (' + REPOS.length + ')</option>' + REPOS.map(r => `<option value="${r.name}">${r.name}</option>`).join('');
+rf.addEventListener('change', () => { state.repo = rf.value; render(); });
+render();
+</script>
+</body>
+</html>
