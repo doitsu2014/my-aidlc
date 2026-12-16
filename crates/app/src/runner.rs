@@ -1,0 +1,322 @@
+//! The hub runner loop (spec D2, D3, D5): spawns one `claude -p` session per queued intent, up to
+//! `max_parallel`, and acts on [`runner::decide`]. Each session is its own process group, so a
+//! kill takes its subprocesses too. Unix only.
+
+use crate::spawn::{self, Tools};
+use dtech_aidlc_core::runner::{self, Next, Run};
+use dtech_aidlc_core::{config, home, intent, repos, stages, worktree};
+use std::collections::HashMap;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long a session may keep running after its stage moved on (spec D3).
+const MOVED_GRACE_MS: i64 = 10_000;
+
+pub struct Runner {
+    hub: PathBuf,
+    home: PathBuf,
+    tools: Tools,
+    base_env: Vec<(String, String)>,
+    children: HashMap<String, Child>,
+    /// When a running session's stage was first seen moved on.
+    moved: HashMap<String, i64>,
+}
+
+/// Sends TERM to the group, polls for up to 5 s, then KILL. `child` is reaped while polling, so
+/// an exited leader does not linger as a zombie in the group.
+fn kill_group(pid: u32, mut child: Option<&mut Child>) {
+    let group = format!("-{pid}");
+    let signal = |sig: &str| Command::new("kill").args([sig, "--", &group]).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+    signal("-TERM");
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(5) {
+        if let Some(c) = child.as_deref_mut() {
+            let _ = c.try_wait();
+        }
+        if !signal("-0") {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    signal("-KILL");
+    if let Some(c) = child {
+        let _ = c.wait();
+    }
+}
+
+fn exit_code(s: std::process::ExitStatus) -> i32 {
+    s.code().unwrap_or(-1)
+}
+
+impl Runner {
+    pub fn new(hub: PathBuf, home: PathBuf, tools: Tools, base_env: Vec<(String, String)>) -> Runner {
+        Runner { hub, home, tools, base_env, children: HashMap::new(), moved: HashMap::new() }
+    }
+
+    /// Changes the entry with `f`; a write error is printed, never fatal to the loop.
+    fn set(&self, id: &str, f: impl FnOnce(&mut Run)) {
+        let r = runner::update(&self.hub, id, |cur| -> Result<Run, ()> {
+            let mut r = cur.ok_or(())?;
+            f(&mut r);
+            Ok(r)
+        });
+        if let Err(e) = r {
+            eprintln!("runner: {e}");
+        }
+    }
+
+    fn block(&self, id: &str, reason: String) {
+        self.set(id, |r| {
+            r.state = "blocked".into();
+            r.reason = Some(reason);
+        });
+    }
+
+    /// Applies a decision that needs no spawn. `exit` is stored when the session ended.
+    fn apply(&mut self, id: &str, next: Next, exit: Option<i32>, now_ms: i64) {
+        let ended = |r: &mut Run| {
+            if exit.is_some() {
+                r.exit = exit;
+            }
+        };
+        match next {
+            Next::Done(reason) => self.set(id, |r| {
+                ended(r);
+                r.state = "done".into();
+                r.reason = reason;
+            }),
+            Next::Queue => self.set(id, |r| {
+                ended(r);
+                r.state = "queued".into();
+                r.queued_at = now_ms;
+                r.reason = None;
+            }),
+            Next::Await(reason) => self.set(id, |r| {
+                ended(r);
+                r.state = "awaiting_approval".into();
+                r.reason = reason;
+            }),
+            Next::Block(reason) | Next::KillBlock(reason) => self.set(id, |r| {
+                ended(r);
+                r.state = "blocked".into();
+                r.reason = Some(reason);
+            }),
+            Next::Stay | Next::Spawn | Next::StageMoved => {}
+        }
+    }
+
+    /// `decide` for one entry with the intent's current state and gate policy; `None` when the
+    /// state cannot be read.
+    fn decide(&self, id: &str, run: &Run, exited: Option<i32>, now_ms: i64) -> Option<Next> {
+        let st = intent::state(&self.hub, id).ok()?;
+        let policy = intent::effective_policy(&self.hub, &st, intent::current(&st)).ok()?;
+        let repos_change = run.started_at.is_some_and(|at| {
+            std::fs::metadata(intent::intent_dir(&self.hub, id).join("repos-change.md"))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|t| t.as_millis() as i64 >= at)
+        });
+        Some(runner::decide(&st, run, policy.as_deref(), exited, now_ms, repos_change))
+    }
+
+    /// One scheduling pass (spec D2) at `now_ms`.
+    pub fn tick(&mut self, now_ms: i64) {
+        let (max_parallel, timeout_ms) = config::runner_limits(&self.hub);
+        for (id, run) in runner::all(&self.hub) {
+            match run.state.as_str() {
+                "running" => self.check_running(&id, &run, now_ms),
+                "done" => {}
+                // Awaiting and blocked entries, and closed queued ones, need no slot.
+                _ => match self.decide(&id, &run, None, now_ms) {
+                    Some(n @ Next::Done(_)) => self.apply(&id, n, None, now_ms),
+                    Some(n @ Next::Queue) if run.state == "awaiting_approval" => self.apply(&id, n, None, now_ms),
+                    _ => {}
+                },
+            }
+        }
+        let all = runner::all(&self.hub);
+        let mut running = all.iter().filter(|(_, r)| r.state == "running").count() as u64;
+        for id in runner::queued_order(&all) {
+            if running >= max_parallel {
+                break;
+            }
+            let Some(run) = all.iter().find(|(i, _)| *i == id).map(|(_, r)| r.clone()) else { continue };
+            match self.decide(&id, &run, None, now_ms) {
+                Some(Next::Spawn) => {
+                    if self.start(&id, &run, now_ms, timeout_ms) {
+                        running += 1;
+                    }
+                }
+                Some(n) => self.apply(&id, n, None, now_ms),
+                None => {}
+            }
+        }
+    }
+
+    fn check_running(&mut self, id: &str, run: &Run, now_ms: i64) {
+        // A missing handle (the session is not this runner's) counts as exited.
+        let exited = match self.children.get_mut(id) {
+            Some(c) => match c.try_wait() {
+                Ok(Some(s)) => Some(exit_code(s)),
+                Ok(None) => None,
+                Err(_) => Some(-1),
+            },
+            None => Some(-1),
+        };
+        let Some(next) = self.decide(id, run, exited, now_ms) else { return };
+        match next {
+            Next::Stay => {}
+            Next::StageMoved => {
+                let since = *self.moved.entry(id.to_owned()).or_insert(now_ms);
+                if now_ms - since >= MOVED_GRACE_MS {
+                    // The next tick sees the exit and evaluates it.
+                    if let Some(pid) = run.pid {
+                        kill_group(pid, self.children.get_mut(id));
+                    }
+                }
+            }
+            n => {
+                let mut exit = exited;
+                if exited.is_none() {
+                    // Still alive: KillBlock, or Done for a closed intent.
+                    if let Some(pid) = run.pid {
+                        kill_group(pid, self.children.get_mut(id));
+                    }
+                    exit = self.children.get_mut(id).and_then(|c| c.try_wait().ok().flatten()).map(exit_code);
+                }
+                self.children.remove(id);
+                self.moved.remove(id);
+                self.apply(id, n, exit, now_ms);
+            }
+        }
+    }
+
+    /// Spawns the session for the intent's current stage; true when it is running.
+    fn start(&mut self, id: &str, run: &Run, now_ms: i64, timeout_ms: i64) -> bool {
+        match self.try_start(id, run, now_ms, timeout_ms) {
+            Ok(()) => true,
+            Err(reason) => {
+                self.block(id, reason);
+                false
+            }
+        }
+    }
+
+    fn try_start(&mut self, id: &str, run: &Run, now_ms: i64, timeout_ms: i64) -> Result<(), String> {
+        let hub = self.hub.clone();
+        let st = intent::state(&hub, id)?;
+        let stage = intent::current(&st);
+        let dir = intent::intent_dir(&hub, id);
+        let build = stages::index(stage) >= stages::index("build");
+        let cwd = if build {
+            let frozen = worktree::frozen(&hub, &st)?;
+            if frozen.is_empty() {
+                return Err(format!(
+                    "no affected repos frozen; Design was skipped or not approved for this hub intent. Send it back with: dtech-aidlc back {id} design --note \"…\""
+                ));
+            }
+            // The stored access, again at Build start (no network).
+            let stored = repos::load_hub(&hub)?;
+            for (repo, _) in &frozen {
+                let access = stored.iter().find(|r| r.name == repo.name).and_then(|r| r.access.clone());
+                if let Some(a @ ("read-only" | "not-found")) = access.as_deref() {
+                    return Err(format!("repo {}: access is {a}; fix access and run Check access, or drop it", repo.name));
+                }
+            }
+            worktree::prepare(&hub, id, &frozen, &self.tools.github_url)?;
+            hub.join(".dtech-aidlc").join("worktrees").join(id)
+        } else {
+            dir.clone()
+        };
+        let clones: Vec<PathBuf> = repos::load_hub(&hub)
+            .unwrap_or_default()
+            .iter()
+            .map(|r| worktree::base(&hub, r))
+            .filter(|p| p.exists())
+            .collect();
+        let dirs = if build { vec![dir.clone()] } else { clones.clone() };
+        let runs = dir.join("runs");
+        std::fs::create_dir_all(&runs).map_err(|e| format!("cannot create {}: {e}", runs.display()))?;
+        let settings = runs.join("settings.json");
+        let text = serde_json::to_string_pretty(&spawn::settings_json(&self.home, &hub, stage, &clones)).expect("json");
+        std::fs::write(&settings, text).map_err(|e| format!("cannot write {}: {e}", settings.display()))?;
+        let agent = match stage {
+            "deploy" => "dtech-aidlc-releaser",
+            "maintain" => "dtech-aidlc-operator",
+            _ => "dtech-aidlc-loop-manager",
+        };
+        let (model, _) = config::model_for(&hub, agent)?;
+        let agents = spawn::agents_json(&hub)?;
+        let same = run.stage == stage;
+        let spawns = if same { run.spawns + 1 } else { 1 };
+        let log_rel = format!("runs/{stage}-{spawns}.log");
+        let log = std::fs::File::create(dir.join(&log_rel)).map_err(|e| format!("cannot create {log_rel}: {e}"))?;
+        let err = log.try_clone().map_err(|e| format!("cannot open {log_rel}: {e}"))?;
+        // An unreadable token leaves nothing to filter (serve creates it before the runner starts).
+        let token = home::token(&self.home).unwrap_or_default();
+        let env = spawn::child_env(&self.base_env, &token, &[("DTECH_AIDLC_ROOT", hub.display().to_string())]);
+        let argv = spawn::argv(&self.tools, &hub, id, stage, &model, &dirs, &settings, &agents);
+        let child = Command::new(&self.tools.claude)
+            .args(argv)
+            .current_dir(&cwd)
+            .env_clear()
+            .envs(env)
+            .stdin(Stdio::null())
+            .stdout(log)
+            .stderr(err)
+            .process_group(0)
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", self.tools.claude.display()))?;
+        let pid = child.id();
+        self.children.insert(id.to_owned(), child);
+        self.moved.remove(id);
+        let wrote = runner::update(&hub, id, |cur| -> Result<Run, ()> {
+            let mut r = cur.ok_or(())?;
+            if !same {
+                r.retries = 0;
+            }
+            r.state = "running".into();
+            r.stage = stage.into();
+            r.pid = Some(pid);
+            r.started_at = Some(now_ms);
+            r.timeout_ms = Some(timeout_ms);
+            r.spawns = spawns;
+            r.log = Some(log_rel);
+            r.exit = None;
+            r.reason = None;
+            Ok(r)
+        });
+        if !matches!(wrote, Ok(Ok(_))) {
+            // Never leave a session running that runner.json does not know about.
+            kill_group(pid, self.children.get_mut(id));
+            self.children.remove(id);
+            return Err(format!("cannot record the session: {wrote:?}"));
+        }
+        Ok(())
+    }
+
+    /// After a restart (spec D5): each `running` entry has no handle. A pid that still runs the
+    /// configured claude loses its group; every such entry is `blocked`.
+    pub fn recover(&mut self) {
+        let claude = self.tools.claude.display().to_string();
+        for (id, run) in runner::all(&self.hub) {
+            if run.state != "running" {
+                continue;
+            }
+            if let Some(pid) = run.pid {
+                let cmd = Command::new("ps").args(["-o", "command=", "-p", &pid.to_string()]).output();
+                if cmd.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&claude)) {
+                    kill_group(pid, None);
+                }
+            }
+            let stage = run.stage.clone();
+            self.block(
+                &id,
+                format!("app serve restarted while {stage} was running; the session was stopped. Retry to run it again."),
+            );
+        }
+    }
+}

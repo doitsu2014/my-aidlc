@@ -70,3 +70,7 @@ path = "../../tests/policy.rs"
 [[test]]
 name = "hub"
 path = "../../tests/hub.rs"
+
+[[test]]
+name = "runner"
+path = "../../tests/runner.rs"

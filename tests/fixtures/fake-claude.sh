@@ -12,5 +12,18 @@ env > "$call/env"
 
 mode=$(cat "__DIR__/fake.mode" 2>/dev/null)
 case "$mode" in
+  exit1) exit 1 ;;
+  sleep)
+    # A child in the group, then wait for the test's stop file; the child goes with us.
+    sleep 3600 &
+    bg=$!
+    echo "fake: started"
+    while [ ! -e "__DIR__/stop" ]; do sleep 0.1; done
+    kill "$bg"
+    exit 0 ;;
+  hang)
+    echo "fake: last line"
+    sleep 3600 &
+    wait ;;
   *) exit 0 ;;
 esac
