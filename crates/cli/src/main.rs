@@ -105,7 +105,10 @@ fn run(a: &Args) -> Result<Value, String> {
             home::roots(&home)?;
             hub::init(&home, std::path::Path::new(dir), a.flag("--name"))
         }
-        ["repos"] => repos::list(&root),
+        ["repos"] => match home::dir().ok().and_then(|h| hub::find(&h, &root)) {
+            Some(h) => repos::list_hub(&h),
+            None => repos::list(&root),
+        },
         ["config", "model"] => config::list(&root),
         ["config", "model", agent, model] => config::set(&root, agent, model),
         ["start", title @ ..] if !title.is_empty() => {

@@ -98,3 +98,28 @@ fn empty_name_or_url_is_an_error() {
     .unwrap();
     assert!(repos::list(&root).unwrap_err().contains("repos.json"));
 }
+
+#[test]
+fn repos_in_a_hub_lists_hub_shape() {
+    let hub = tmp();
+    let (ok, _, err) = cli(&hub, &["init", "--hub", "."]);
+    assert!(ok, "{err}");
+    std::fs::write(
+        repos::path(&hub),
+        r#"{"repos":[{"name":"pay","github":"acme/pay","description":"Payments"},{"name":"old","url":"git@github.com:acme/old.git"}]}"#,
+    )
+    .unwrap();
+    let sub = hub.join("a").join("b");
+    std::fs::create_dir_all(&sub).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_dtech-aidlc"))
+        .args(["repos", "--json"])
+        .current_dir(&sub)
+        .env("DTECH_AIDLC_HOME", test_home(&hub))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let rows: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rows[0]["github"], "acme/pay");
+    assert_eq!(rows[1]["github"], "acme/old");
+    assert!(rows.as_array().unwrap().iter().all(|r| r["access"] == "not checked"));
+}
