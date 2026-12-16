@@ -49,11 +49,35 @@ fn load(root: &Path, id: &str) -> Result<Value, String> {
 
 // Known limit: no file lock; two writers racing on one intent can lose an update. Add a lock
 // file if CLI and MCP ever write the same intent at the same moment in practice.
+/// Writes the state. The stage that is current gets its gate policy snapshot (spec D7) once,
+/// when it opens; a later `gates` change never alters it.
+///
+/// New in 2.15.0: `save()` reads config.json whenever the intent stays open, so an invalid
+/// config.json fails the transition with the config error and writes nothing. In 2.14.0,
+/// `approve`, `skip` and agent-review `approve` already failed on it (through `brief()`); the new
+/// failures are `start`, `report`, `reject`, `back`, agent-review `reject` and `plan-accept`.
+/// `close` and the approve that finishes the last stage take no snapshot and do not read it.
+/// Deliberate fail closed (spec D7): a broken config must not drop a human gate.
 fn save(root: &Path, st: &mut Value) -> Result<(), String> {
-    st["stage"] = json!(current(st));
+    let cur = current(st);
+    if stages::get(cur).is_some() && st["stages"][cur].get("policy").is_none() {
+        if let Some(p) = config::gate_policy(root, cur)? {
+            st["stages"][cur]["policy"] = json!(p);
+        }
+    }
+    st["stage"] = json!(cur);
     let p = intent_dir(root, &id_of(st)).join("state.json");
     let text = serde_json::to_string_pretty(st).expect("json") + "\n";
     util::write_atomic(&p, &text).map_err(|e| format!("cannot write {}: {e}", util::rel(root, &p)))
+}
+
+/// The stage's snapshot policy, else the current config value (an intent from before the hub
+/// had `gates`), else none (Mode 1).
+fn effective_policy(root: &Path, st: &Value, stage: &str) -> Result<Option<String>, String> {
+    match st["stages"][stage]["policy"].as_str() {
+        Some(p) => Ok(Some(p.to_owned())),
+        None => Ok(config::gate_policy(root, stage)?.map(str::to_owned)),
+    }
 }
 
 fn id_of(st: &Value) -> String {
@@ -209,7 +233,10 @@ pub fn start(root: &Path, via: &str, title: &str, parent: Option<&str>) -> Resul
             "stage": "plan", "stages": stages, "history": [],
         });
         log(&mut st, via, "start", "plan", None);
-        save(root, &mut st)?;
+        if let Err(e) = save(root, &mut st) {
+            let _ = std::fs::remove_dir(dir.join(&id));
+            return Err(e);
+        }
         Ok(json!({
             "id": id, "title": title, "parent": parent, "stage": "plan",
             "action": format!("Run /dtech-aidlc-plan {id}: the dtech-aidlc-planner subagent writes intent.md."),
@@ -241,13 +268,20 @@ pub fn status(root: &Path, id: Option<&str>) -> Result<Value, String> {
         .map(|s| {
             let p = dir.join(s.artifact);
             let e = &st["stages"][s.id];
-            json!({
+            let mut row = json!({
                 "stage": s.id,
                 "status": status_of(&st, s.id),
                 "artifact": if p.is_file() { util::rel(root, &p) } else { "-".into() },
                 "note": e["note"].as_str().or(e["reason"].as_str())
                     .unwrap_or(if e["stale"] == true { "stale" } else { "" }),
-            })
+            });
+            let revision = if s.id == "build" { &e["review_revision"] } else { &e["revision"] };
+            for (k, v) in [("policy", &e["policy"]), ("revision", revision)] {
+                if v.is_string() {
+                    row[k] = v.clone();
+                }
+            }
+            row
         })
         .collect();
     Ok(json!({
@@ -535,6 +569,9 @@ fn approve_via(
         if let Some(n) = note {
             entry["note"] = json!(n);
         }
+        if let Some(p) = st["stages"][s.id].get("policy") {
+            entry["policy"] = p.clone();
+        }
         st["stages"][s.id] = entry;
         log(&mut st, via, "approve", s.id, note);
         save(root, &mut st)?;
@@ -718,6 +755,9 @@ pub fn agent_review(
         if current(&st) != s.id {
             return Err(format!("{} must be the current stage before agent review", s.id));
         }
+        if decision != "plan-accept" && effective_policy(root, &st, s.id)?.as_deref() == Some("human") {
+            return Err(format!("stage {} needs a human decision (gate policy human); approve or reject it on the board or with dtech-aidlc approve|reject", s.id));
+        }
         if decision == "plan-accept" {
             if stage_id != "build" { return Err("plan-accept is only valid for the Build plan".into()); }
             let actual = build_plan_revision(&intent_dir(root, id).join("plan.md"))?;
@@ -749,11 +789,15 @@ pub fn agent_review(
             return Err("Build is not complete: accept the current plan.md revision with plan-accept, implement it, and report before approval".into());
         }
         if decision == "approve" {
+            let policy = st["stages"][s.id].get("policy").cloned();
             st["stages"][s.id] = json!({
                 "status": APPROVED, "by": "delegated-agent-reviewer", "via": "agent-review",
                 "revision": actual, "note": note, "at": util::now_iso(),
                 "identity_authenticated": false, "independence_authenticated": false
             });
+            if let Some(p) = policy {
+                st["stages"][s.id]["policy"] = p;
+            }
             log_agent_review(&mut st, "approve", s.id, &actual, Some(note));
             let next = brief(root, &st)?;
             save(root, &mut st)?;

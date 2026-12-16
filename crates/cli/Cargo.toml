@@ -62,3 +62,11 @@ path = "../../tests/telemetry.rs"
 [[test]]
 name = "registry"
 path = "../../tests/registry.rs"
+
+[[test]]
+name = "policy"
+path = "../../tests/policy.rs"
+
+[[test]]
+name = "hub"
+path = "../../tests/hub.rs"
