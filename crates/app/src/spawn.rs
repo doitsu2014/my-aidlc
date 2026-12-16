@@ -1,0 +1,307 @@
+//! Pure builders for a runner session (spec D4, D6): tools, env, settings, prompt, agents, argv.
+//! Nothing here spawns a process or reads the process env.
+
+use dtech_aidlc_core::{config, install, intent, stages};
+use serde_json::{json, Map, Value};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// The external binaries and the clone URL prefix a runner uses.
+#[derive(Clone, Debug)]
+pub struct Tools {
+    pub claude: PathBuf,
+    pub gh: PathBuf,
+    pub github_url: String,
+}
+
+impl Tools {
+    /// `DTECH_AIDLC_CLAUDE`, else the hub's `claude_bin`, else `claude`; `DTECH_AIDLC_GH`, else `gh`;
+    /// `DTECH_AIDLC_GITHUB_URL`, else `https://github.com/`. Reads only the passed env.
+    pub fn from_env(hub: &Path, env: &[(String, String)]) -> Tools {
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        Tools {
+            claude: PathBuf::from(get("DTECH_AIDLC_CLAUDE").or_else(|| config::claude_bin(hub)).unwrap_or_else(|| "claude".into())),
+            gh: PathBuf::from(get("DTECH_AIDLC_GH").unwrap_or_else(|| "gh".into())),
+            github_url: get("DTECH_AIDLC_GITHUB_URL").unwrap_or_else(|| "https://github.com/".into()),
+        }
+    }
+}
+
+/// The only base-env names a session gets (`DTECH_AIDLC_ROOT` is set through `extra`).
+pub const ALLOW_ENV: [&str; 14] = [
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
+    "SSH_AUTH_SOCK", "GH_CONFIG_DIR", "DTECH_AIDLC_HOME", "DTECH_AIDLC_TELEMETRY",
+];
+
+/// Allowlisted names from `base` whose value does not contain `token` (when non-empty), plus `extra`.
+pub fn child_env(base: &[(String, String)], token: &str, extra: &[(&str, String)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = base
+        .iter()
+        .filter(|(k, v)| ALLOW_ENV.contains(&k.as_str()) && (token.is_empty() || !v.contains(token)))
+        .cloned()
+        .collect();
+    out.extend(extra.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+    out
+}
+
+/// `runs/settings.json` for a session: allowed tools, denies (gate commands, the token, hub
+/// state files, and base clones for Plan and Design) and the telemetry Stop hook.
+pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBuf]) -> Value {
+    let mut deny: Vec<String> = ["approve", "reject", "back", "skip", "close", "decide"]
+        .iter()
+        .map(|c| format!("Bash(dtech-aidlc {c}:*)"))
+        .collect();
+    deny.push("Bash(dtech-aidlc-app token:*)".into());
+    deny.push("Bash(gh pr merge:*)".into());
+    deny.push("Read(~/.dtech-aidlc/token)".into());
+    // `//` is Claude's absolute-path form.
+    deny.push(format!("Read(/{}/token)", home.display()));
+    let state = ["config.json", "repos.json", "settings-audit.jsonl", "intents/*/state.json", "intents/*/runner.json", "intents/*/runs/settings.json"];
+    let mut paths: Vec<String> = state.iter().map(|f| format!("/{}/.dtech-aidlc/{f}", hub.display())).collect();
+    if matches!(stage, "plan" | "design") {
+        paths.extend(base_clones.iter().map(|c| format!("/{}/**", c.display())));
+    }
+    for tool in ["Edit", "Write"] {
+        deny.extend(paths.iter().map(|p| format!("{tool}({p})")));
+    }
+    json!({
+        "permissions": {
+            "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TodoWrite"],
+            "deny": deny,
+        },
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": install::HOOK, "timeout": 5}]}]},
+    })
+}
+
+/// The text after the leading front matter.
+fn body(text: &str) -> &str {
+    match stages::frontmatter(text) {
+        Some(fm) => text[fm.len() + 4..].trim_start_matches("\n---").trim_start_matches(['\r', '\n']),
+        None => text,
+    }
+}
+
+/// The embedded command for `stage` (the loop for Plan..Test) with `$ARGUMENTS` = `id`.
+pub fn prompt(stage: &str, id: &str) -> String {
+    let name = match stage {
+        "deploy" => "dtech-aidlc-deploy",
+        "maintain" => "dtech-aidlc-maintain",
+        _ => "dtech-aidlc-loop",
+    };
+    let text = stages::COMMANDS.iter().find(|(n, _)| *n == name).map(|(_, t)| *t).unwrap_or_default();
+    body(text).replace("$ARGUMENTS", id)
+}
+
+/// All embedded agents as `--agents` JSON, with the configured models (`inherit` left out).
+pub fn agents_json(root: &Path) -> Result<Value, String> {
+    let mut out = Map::new();
+    for (name, text) in stages::AGENTS {
+        let description = stages::frontmatter(text)
+            .and_then(|fm| fm.lines().find_map(|l| l.strip_prefix("description:")))
+            .map(str::trim)
+            .unwrap_or_default();
+        let mut a = json!({"description": description, "prompt": body(text)});
+        let (model, _) = config::model_for(root, name)?;
+        if model != "inherit" {
+            a["model"] = json!(model);
+        }
+        out.insert(name.to_owned(), a);
+    }
+    Ok(Value::Object(out))
+}
+
+/// Appended to the session's system prompt (spec D4, notes 4/5).
+pub const RUNNER_RULES: &str = "You run under the dtech-aidlc hub runner for intent `<id>`, stage `<stage>`. \
+No person is present: never ask questions; if you need a human decision, stop and say why. \
+Work only on stage `<stage>`; stop as soon as it is approved, waits for a human, or cannot continue. \
+Never run approve, reject, back, skip, close or decide. \
+Hub: `<hub>`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. \
+dtech-aidlc commands run through the CLI; no MCP server is loaded. \
+Do not push before Deploy. Deploy pushes `aidlc/<id>` and opens one PR per repo in Deploy order, linking the PRs to each other; never merge. \
+If Build needs a different repo set, write `<intent>/repos-change.md` (repos to add or drop, and why) and stop without reporting. \
+If the loop manager cannot start its own subagents (nested subagents are unavailable), coordinate this stage directly in this main session: \
+dispatch the stage agent and then a separate reviewer agent yourself, with the same rules.";
+
+/// `RUNNER_RULES` with the placeholders filled.
+pub fn rules(id: &str, stage: &str, hub: &Path, intent_dir: &Path) -> String {
+    RUNNER_RULES
+        .replace("<id>", id)
+        .replace("<stage>", stage)
+        .replace("<hub>", &hub.display().to_string())
+        .replace("<intent>", &intent_dir.display().to_string())
+}
+
+/// The `claude` arguments for one session. `dirs`: existing base clones for Plan/Design, the
+/// intent folder for Build..Maintain; the hub root is never added.
+#[allow(clippy::too_many_arguments)]
+pub fn argv(
+    _tools: &Tools,
+    hub: &Path,
+    id: &str,
+    stage: &str,
+    model: &str,
+    dirs: &[PathBuf],
+    settings: &Path,
+    agents: &Value,
+) -> Vec<OsString> {
+    let mut a: Vec<OsString> = vec![
+        "-p".into(),
+        prompt(stage, id).into(),
+        "--append-system-prompt".into(),
+        rules(id, stage, hub, &intent::intent_dir(hub, id)).into(),
+        "--settings".into(),
+        settings.into(),
+        "--agents".into(),
+        agents.to_string().into(),
+    ];
+    if model != "inherit" {
+        a.extend(["--model".into(), model.into()]);
+    }
+    a.push("--strict-mcp-config".into());
+    for d in dirs {
+        a.extend(["--add-dir".into(), d.into()]);
+    }
+    a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dtech-aidlc-spawn-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
+        d.canonicalize().unwrap()
+    }
+
+    fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+    }
+
+    /// AC9: env wins, then `claude_bin`, then `claude`.
+    #[test]
+    fn tools_resolution_order() {
+        let hub = tmp("tools");
+        let t = Tools::from_env(&hub, &[]);
+        assert_eq!((t.claude, t.gh, t.github_url.as_str()), (PathBuf::from("claude"), PathBuf::from("gh"), "https://github.com/"));
+        std::fs::write(hub.join(".dtech-aidlc/config.json"), r#"{"claude_bin":"/opt/claude"}"#).unwrap();
+        assert_eq!(Tools::from_env(&hub, &[]).claude, PathBuf::from("/opt/claude"));
+        let e = env(&[("DTECH_AIDLC_CLAUDE", "/x/claude"), ("DTECH_AIDLC_GH", "/x/gh"), ("DTECH_AIDLC_GITHUB_URL", "file:///r/")]);
+        let t = Tools::from_env(&hub, &e);
+        assert_eq!((t.claude, t.gh, t.github_url.as_str()), (PathBuf::from("/x/claude"), PathBuf::from("/x/gh"), "file:///r/"));
+    }
+
+    /// AC10: only allowlisted names, never a value with the token, never Anthropic/Claude/GitHub tokens.
+    #[test]
+    fn child_env_allowlist() {
+        let tok = "s3cr3t-token";
+        let base = env(&[
+            ("ANTHROPIC_API_KEY", "k"), ("CLAUDE_CODE_ENTRYPOINT", "cli"), ("GH_TOKEN", "g"), ("GITHUB_TOKEN", "g"),
+            ("FOO", "bar"), ("LEAK", tok), ("HOME", "/x/s3cr3t-token"), ("PATH", "/bin"), ("HOME", "/home/u"),
+            ("DTECH_AIDLC_ROOT", "/elsewhere"),
+        ]);
+        let out = child_env(&base, tok, &[("DTECH_AIDLC_ROOT", "/hub".into())]);
+        for (k, v) in &out {
+            assert!(ALLOW_ENV.contains(&k.as_str()) || k == "DTECH_AIDLC_ROOT", "{k}");
+            assert!(!v.contains(tok), "{k}={v}");
+        }
+        for k in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_ENTRYPOINT", "GH_TOKEN", "GITHUB_TOKEN"] {
+            assert!(!ALLOW_ENV.contains(&k));
+        }
+        assert!(!ALLOW_ENV.iter().any(|k| k.starts_with("ANTHROPIC_") || k.starts_with("CLAUDE_CODE_")));
+        assert_eq!(out, env(&[("PATH", "/bin"), ("HOME", "/home/u"), ("DTECH_AIDLC_ROOT", "/hub")]));
+    }
+
+    /// AC11: gate commands, the token, hub state files and (Plan/Design) base clones are denied.
+    #[test]
+    fn settings_denies() {
+        let home = Path::new("/h/.dtech-aidlc");
+        let hub = Path::new("/w/hub");
+        let clone = PathBuf::from("/w/clones/a");
+        let deny = |stage: &str| -> Vec<String> {
+            settings_json(home, hub, stage, std::slice::from_ref(&clone))["permissions"]["deny"]
+                .as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect()
+        };
+        let plan = deny("plan");
+        for c in ["approve", "reject", "back", "skip", "close", "decide"] {
+            assert!(plan.contains(&format!("Bash(dtech-aidlc {c}:*)")), "{c}");
+        }
+        for r in ["Bash(dtech-aidlc-app token:*)", "Bash(gh pr merge:*)", "Read(~/.dtech-aidlc/token)", "Read(//h/.dtech-aidlc/token)"] {
+            assert!(plan.contains(&r.to_owned()), "{r}");
+        }
+        let files = ["config.json", "repos.json", "settings-audit.jsonl", "intents/*/state.json", "intents/*/runner.json", "intents/*/runs/settings.json"];
+        for stage in ["plan", "design", "build", "deploy"] {
+            let d = deny(stage);
+            for f in files {
+                for tool in ["Edit", "Write"] {
+                    assert!(d.contains(&format!("{tool}(//w/hub/.dtech-aidlc/{f})")), "{stage} {tool} {f}");
+                }
+            }
+            let clone_rules = d.iter().filter(|r| r.contains("/w/clones/a")).count();
+            assert_eq!(clone_rules, if matches!(stage, "plan" | "design") { 2 } else { 0 }, "{stage}");
+        }
+        assert!(plan.contains(&"Edit(//w/clones/a/**)".to_owned()) && plan.contains(&"Write(//w/clones/a/**)".to_owned()));
+        let s = settings_json(home, hub, "build", &[]);
+        assert_eq!(s["hooks"], json!({"Stop": [{"hooks": [{"type": "command", "command": install::HOOK, "timeout": 5}]}]}));
+        assert_eq!(s["permissions"]["allow"], json!(["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TodoWrite"]));
+    }
+
+    fn strs(a: &[OsString]) -> Vec<String> {
+        a.iter().map(|s| s.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn argv_shape() {
+        let hub = tmp("argv");
+        let tools = Tools::from_env(&hub, &[]);
+        let agents = agents_json(&hub).unwrap();
+        let settings = hub.join(".dtech-aidlc/intents/x/runs/settings.json");
+        let loop_head = "Intent: x. Require an argument";
+        for stage in ["plan", "design", "build", "test"] {
+            let a = strs(&argv(&tools, &hub, "x", stage, "opus", &[hub.join("c")], &settings, &agents));
+            assert_eq!(a[0], "-p");
+            assert!(a[1].starts_with(loop_head) && !a[1].contains("$ARGUMENTS") && !a[1].starts_with("---"), "{}", a[1]);
+            assert_eq!(a[2], "--append-system-prompt");
+            assert!(a[3].contains("intent `x`, stage `") && a[3].contains(stage));
+            assert_eq!((a[4].as_str(), a[5].as_str(), a[6].as_str()), ("--settings", settings.to_str().unwrap(), "--agents"));
+            assert_eq!(serde_json::from_str::<Value>(&a[7]).unwrap(), agents);
+            assert_eq!(&a[8..], ["--model", "opus", "--strict-mcp-config", "--add-dir", hub.join("c").to_str().unwrap()]);
+        }
+        for (stage, head) in [("deploy", "Intent: x (if empty"), ("maintain", "Intent: x (if empty")] {
+            let a = strs(&argv(&tools, &hub, "x", stage, "inherit", &[], &settings, &agents));
+            assert!(a[1].starts_with(head) && !a[1].contains("Require an argument"), "{}", a[1]);
+            assert!(a[1] != prompt("test", "x"));
+            assert!(!a.contains(&"--model".to_owned()));
+            assert_eq!(a.last().unwrap(), "--strict-mcp-config");
+        }
+        assert_ne!(prompt("deploy", "x"), prompt("maintain", "x"));
+        let a = strs(&argv(&tools, &hub, "x", "build", "sonnet", &[intent::intent_dir(&hub, "x")], &settings, &agents));
+        let dirs: Vec<&String> = a.windows(2).filter(|w| w[0] == "--add-dir").map(|w| &w[1]).collect();
+        assert_eq!(dirs, [&intent::intent_dir(&hub, "x").to_string_lossy().into_owned()]);
+        assert!(!dirs.contains(&&hub.to_string_lossy().into_owned()));
+    }
+
+    #[test]
+    fn agents_json_shape() {
+        let hub = tmp("agents");
+        std::fs::write(hub.join(".dtech-aidlc/config.json"), r#"{"agents":{"dtech-aidlc-tester":"inherit"}}"#).unwrap();
+        let a = agents_json(&hub).unwrap();
+        assert_eq!(a.as_object().unwrap().len(), 7);
+        let b = &a["dtech-aidlc-builder"];
+        assert!(b["description"].as_str().unwrap().starts_with("Build stage of dtech-aidlc."));
+        assert!(!b["prompt"].as_str().unwrap().starts_with("---") && !b["prompt"].as_str().unwrap().contains("\nmodel: "));
+        assert_eq!(b["model"], "sonnet");
+        assert!(a["dtech-aidlc-tester"].get("model").is_none());
+    }
+
+    #[test]
+    fn rules_text() {
+        let r = rules("x", "build", Path::new("/w/hub"), Path::new("/w/hub/.dtech-aidlc/intents/x"));
+        assert!(r.contains("intent `x`, stage `build`") && r.contains("Work only on stage `build`"));
+        assert!(r.contains("Hub: `/w/hub`") && r.contains("pushes `aidlc/x`") && r.contains("`/w/hub/.dtech-aidlc/intents/x/repos-change.md`"));
+        assert!(r.contains("never merge") && r.contains("no MCP server is loaded"));
+        assert!(r.contains("nested subagents are unavailable") && r.contains("coordinate this stage directly in this main session"));
+        assert!(!r.contains('<') && !r.contains('>'));
+    }
+}
