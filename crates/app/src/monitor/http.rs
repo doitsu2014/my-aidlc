@@ -1897,7 +1897,7 @@ mod tests {
             !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || c == '.'),
             "app.css banner has a bad version: {ver}"
         );
-        for (name, text) in [("index.html", INDEX), ("app.js", APP_JS), ("app.css", css)] {
+        for (name, text) in [("index.html", INDEX), ("app.js", APP_JS), ("hub.js", HUB_JS), ("app.css", css)] {
             for b in banned {
                 assert!(!text.contains(b), "{name} contains {b}");
             }
@@ -2025,5 +2025,55 @@ mod tests {
         for b in ["console.", "localStorage", "sessionStorage"] {
             assert!(!APP_JS.contains(b), "app.js contains {b}");
         }
+        // hub.js never touches the token: it calls app.js's shared request helper.
+        for line in HUB_JS.lines().filter(|l| words(l) > 0) {
+            assert!(line.trim().starts_with("//"), "hub.js names the token: {line}");
+        }
+        for b in ["console.", "localStorage", "sessionStorage", "Authorization"] {
+            assert!(!HUB_JS.contains(b), "hub.js contains {b}");
+        }
+    }
+
+    /// AC13: the board strings, and no HTML parsing (also in `assets_are_csp_safe`).
+    #[test]
+    fn hub_js_board_strings() {
+        for s in ["'New'", "'Active'", "'Done'", "Mark Done?", "waiting for Design", "/api/usage", "'Approval'", "/gate", "revision"] {
+            assert!(HUB_JS.contains(s), "hub.js lacks {s}");
+        }
+        assert!(HUB_JS.contains(STALE_TEXT));
+        for b in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"] {
+            assert!(!HUB_JS.contains(b), "hub.js contains {b}");
+        }
+    }
+    const STALE_TEXT: &str = "The artifact changed since this page loaded. Reload to review the new revision.";
+
+    /// AC12: the Board link is added only after `/api/app` says hub; index.html has no `/board`.
+    #[test]
+    fn hub_js_hub_mode_only() {
+        let gate = HUB_JS.find("if (app.mode === 'hub') {").expect("hub mode check");
+        let board = HUB_JS.find("'Board')").expect("Board link");
+        assert!(board > gate, "the Board link sits behind mode === 'hub'");
+        assert!(HUB_JS.matches("'Board')").count() == 1);
+        assert!(!INDEX.contains("/board"));
+        assert!(INDEX.contains("<script src=\"/hub.js\" defer></script>"));
+        assert!(APP_JS.contains("window.dtechApp = Object.freeze({ req, el, fmt, dur, onShow"));
+    }
+
+    /// AC10: hub name in the title and nav via textContent; Repo selector labels from the registry rows.
+    #[test]
+    fn hub_js_title_and_selector() {
+        for s in ["document.title = hub.name", "lastChild.textContent = hub.name", "r.hub_name", "o.title = r.description"] {
+            assert!(HUB_JS.contains(s), "hub.js lacks {s}");
+        }
+    }
+
+    /// AC14: monitor rows of the active hub link to their board page.
+    #[test]
+    fn hub_js_monitor_links() {
+        assert!(HUB_JS.contains("repo !== hub.root"));
+        assert!(HUB_JS.contains("link('/board/intent/' + enc(id), id)"));
+        // Board links keep the URL fragment.
+        assert!(HUB_JS.contains("history.pushState(null, '', path + location.hash);"));
+        assert!(APP_JS.contains("history.replaceState(null, '', '/board' + location.hash);"));
     }
 }

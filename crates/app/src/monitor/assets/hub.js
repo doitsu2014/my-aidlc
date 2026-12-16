@@ -1,1 +1,450 @@
 'use strict';
+// Hub mode only: board pages, hub settings groups, the nav Board link, the hub name and
+// monitor row links. Every request goes through app.js's shared helper, so the access value
+// stays in app.js's closure (no storage, no URL, no log). In repo mode this file does nothing.
+// DOM is built with createElement and textContent only: titles, descriptions, notes and
+// artifact text are untrusted and are never parsed as HTML.
+(function () {
+  const A = window.dtechApp;
+  if (!A) return;
+  const { req, fmt, dur } = A;
+  const $ = (id) => document.getElementById(id);
+  const STAGES = ['plan', 'design', 'build', 'test', 'deploy', 'maintain'];
+  const TOKENS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
+  const TOKEN_LABELS = ['Input', 'Output', 'Cache read', 'Cache write'];
+  const STALE = 'The artifact changed since this page loaded. Reload to review the new revision.';
+  const HINT_HELP = 'Optional. The AI picks the affected repos during Design and explains any difference from these hints.';
+  const enc = encodeURIComponent;
+  let hub = null; // {root, name, description} from /api/app
+  let registry = []; // /api/settings/registry rows, for the Repo selector labels
+
+  // Element builder: props are DOM properties (never HTML), on* are listeners, kids are nodes or text.
+  function h(tag, props, ...kids) {
+    const x = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (k === 'class') x.className = v;
+      else if (k.startsWith('on')) x.addEventListener(k.slice(2), v);
+      else x[k] = v;
+    }
+    for (const c of kids.flat(Infinity)) {
+      if (c == null || c === false) continue;
+      x.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return x;
+  }
+  const send = (method, path, body) =>
+    req(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  async function getJson(path) {
+    const r = await req(path);
+    if (!r.ok) throw new Error((await problem(r)) + ' (' + path.split('?')[0] + ')');
+    return r.json();
+  }
+  // A readable message for a failed response: the field name or the error code.
+  async function problem(r) {
+    let b = {};
+    try { b = await r.json(); } catch (e) { /* not JSON */ }
+    if (b.error === 'stale_revision') return STALE;
+    if (b.field) return 'Invalid ' + b.field;
+    return b.error ? b.error.replace(/_/g, ' ') + ' (' + r.status + ')' : 'Error ' + r.status;
+  }
+  // In-app navigation keeps the URL fragment; app.js's popstate handler redraws the view.
+  function go(path) {
+    history.pushState(null, '', path + location.hash);
+    dispatchEvent(new PopStateEvent('popstate'));
+  }
+  const link = (path, text) => h('a', {
+    href: path,
+    onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); go(path); },
+  }, text);
+  const button = (text, onclick, primary) => h('button', { type: 'button', class: primary ? 'btn-primary' : '', onclick }, text);
+  const card = (title, ...kids) => h('section', { class: 'card flex flex-col gap-4 min-w-0' }, h('h2', { class: 'card-title m-0' }, title), kids);
+  const repoName = (r) => typeof r === 'string' ? r : (r && r.name) || '';
+  const reposText = (rs) => !rs || rs.length === 0 ? 'waiting for Design'
+    : repoName(rs[0]) + (rs.length > 1 ? ' +' + (rs.length - 1) : '');
+  const short = (rev) => rev ? String(rev).replace(/^fnv1a64:/, '').slice(0, 10) : '-';
+  const viaLabel = (v) => v === 'agent-review' ? 'delegated' : v === 'ask' ? 'cli (ask)' : v || '';
+
+  const view = $('view-board');
+  function page(title, actions, ...kids) {
+    const msg = h('p', { class: 'm-0 text-sm text-muted', role: 'status' });
+    view.replaceChildren(
+      h('div', { class: 'flex flex-wrap gap-x-4 gap-y-2 items-center' },
+        h('h2', { class: 'm-0 text-base font-semibold tracking-tight flex-1' }, title), actions),
+      msg, ...h('div', null, kids).childNodes);
+    return msg;
+  }
+  const failed = (e) => page('Board', null, h('p', { class: 'm-0 err' }, String(e.message || e)));
+
+  // A native <dialog> form. onSubmit returns an error text, or nothing to close.
+  function modal(title, fields, submitText, onSubmit) {
+    const msg = h('p', { class: 'm-0 text-sm err', role: 'alert' });
+    const d = h('dialog', { class: 'card' });
+    const form = h('form', { class: 'flex flex-col gap-4' },
+      h('h2', { class: 'card-title m-0' }, title), fields, msg,
+      h('div', { class: 'flex gap-2' }, button('Cancel', () => d.close()), h('button', { type: 'submit', class: 'btn-primary' }, submitText)));
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const err = await onSubmit();
+      if (err) msg.textContent = err; else d.close();
+    });
+    d.appendChild(form);
+    d.addEventListener('close', () => d.remove());
+    document.body.appendChild(d);
+    d.showModal();
+  }
+  // Multi-select repo hints from the hub repos.json, as checkbox chips.
+  function hintPicker(repos, picked) {
+    const boxes = repos.map((r) => h('input', { type: 'checkbox', value: r.name, checked: picked.includes(r.name) }));
+    const box = h('fieldset', { class: 'flex flex-wrap gap-2 items-center' },
+      h('legend', { class: 'text-xs text-muted' }, 'Repo hints · optional'),
+      repos.length ? repos.map((r, i) => h('label', { class: 'flex items-center gap-1 text-sm', title: r.description || '' }, boxes[i], r.name))
+        : h('span', { class: 'label' }, 'No repos yet. Add them in Settings, Repos.'),
+      h('p', { class: 'm-0 text-xs text-muted w-full' }, HINT_HELP));
+    return { box, value: () => boxes.filter((b) => b.checked).map((b) => b.value) };
+  }
+  const field = (label, input) => h('label', { class: 'field' }, label, input);
+
+  // Usage tiles: the sum of /api/usage rows (no new stored data). null stays unknown.
+  async function usageTotals(ids) {
+    const tot = { turns: 0, sessions: 0, partial: false };
+    for (const k of TOKENS) tot[k] = null;
+    for (const id of ids) {
+      const r = await req('/api/usage?root=' + enc(hub.root) + '&trace=' + enc(id));
+      if (!r.ok) { tot.partial = true; continue; }
+      for (const u of (await r.json()).usage || []) {
+        for (const k of TOKENS) if (u[k] != null) tot[k] = (tot[k] || 0) + Number(u[k]);
+        tot.turns += u.turns || 0;
+        tot.sessions += u.sessions || 0;
+        if (u.status !== 'available') tot.partial = true;
+      }
+    }
+    return tot;
+  }
+  function usageTiles(tot) {
+    return h('div', { class: 'grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4' },
+      TOKENS.map((k, i) => h('div', { class: 'card tile' },
+        h('span', { class: 'tile-label' }, TOKEN_LABELS[i] + ' tokens'),
+        h('strong', { class: 'tile-num' }, tot[k] == null ? 'unknown' : Number(tot[k]).toLocaleString('en-US') + (tot.partial ? ' *' : '')))),
+      h('p', { class: 'm-0 text-xs text-muted' }, tot.sessions + ' sessions, ' + tot.turns + ' turns' + (tot.partial ? '. * some turns unknown; sum of known turns' : '')));
+  }
+
+  // --- /board: New / Active / Done ---
+  async function boardPage() {
+    const at = location.pathname;
+    const [tasks, rs] = await Promise.all([getJson('/api/tasks'), getJson('/api/settings/repos')]);
+    const taskCard = (t) => h('div', { class: 'card flex flex-col gap-1' },
+      h('span', { class: 'text-xs text-muted' }, t.id),
+      link('/board/task/' + enc(t.id), t.title),
+      h('span', { class: 'label' }, (t.intents || []).length + ' intents' + ((t.repo_hints || []).length ? ' · hints: ' + t.repo_hints.join(', ') : '')));
+    const cols = ['New', 'Active', 'Done'].map((s) => {
+      const list = tasks.filter((t) => t.status === s);
+      return h('section', { class: 'card flex-1 min-w-0 flex flex-col gap-2' },
+        h('h3', { class: 'card-title m-0' }, s + ' (' + list.length + ')'), list.map(taskCard));
+    });
+    const banners = tasks.filter((t) => t.suggest_done).map((t) => h('div', { class: 'card flex flex-wrap gap-x-4 gap-y-2 items-center' },
+      h('span', { class: 'flex-1' }, t.id + ' ' + t.title + ': All intents finished Maintain — Mark Done?'),
+      button('Confirm', () => markDone(t.id, boardPage), true)));
+    if (location.pathname !== at) return;
+    page('Board · ' + hub.name, button('+ New task', () => newTask(rs.repos || []), true),
+      banners, h('div', { class: 'flex flex-wrap gap-4' }, cols));
+  }
+  async function markDone(id, then) {
+    const r = await send('POST', '/api/tasks/' + enc(id) + '/done', {});
+    if (!r.ok) { alertMsg(await problem(r)); return; }
+    then().catch(failed);
+  }
+  const alertMsg = (text) => { const m = view.querySelector('[role=status]'); if (m) m.textContent = text; };
+  function newTask(repos) {
+    const title = h('input', { required: true, maxLength: 200 });
+    const description = h('textarea', { rows: 3 });
+    const hints = hintPicker(repos, []);
+    modal('New task', [field('Title', title), field('Description', description), hints.box], 'Create', async () => {
+      if (!title.value.trim()) return 'Title is required.';
+      const r = await send('POST', '/api/tasks', { title: title.value.trim(), description: description.value, repo_hints: hints.value() });
+      if (!r.ok) return problem(r);
+      const t = await r.json();
+      go('/board/task/' + enc(t.id));
+    });
+  }
+
+  // --- /board/task/<id>: intents, usage, Add intent ---
+  async function taskPage(id) {
+    const at = location.pathname; // a later navigation wins over this slower load
+    const [t, rs] = await Promise.all([getJson('/api/tasks/' + enc(id)), getJson('/api/settings/repos')]);
+    const repos = rs.repos || [];
+    const names = new Set(repos.map((r) => r.name));
+    const hints = (t.repo_hints || []).map((n) => names.has(n) ? n : n + ' (removed)');
+    const done = t.status === 'Done';
+    const rows = (t.intents_detail || []).map((i) => h('tr', null,
+      h('td', null, link('/board/intent/' + enc(i.id), i.id)), h('td', null, i.title || ''),
+      h('td', null, i.stage || ''), h('td', null, i.status || ''), h('td', null, reposText(i.repos))));
+    const table = h('div', { class: 'overflow-x-auto' }, h('table', { class: 'w-full border-collapse' },
+      h('thead', null, h('tr', null, ['Intent', 'Title', 'Stage', 'Status', 'Repos'].map((c) => h('th', null, c)))),
+      h('tbody', null, rows.length ? rows : h('tr', null, h('td', { colSpan: 5, class: 'label' }, 'No intents yet.')))));
+    const actions = h('div', { class: 'flex gap-2' },
+      link('/board', '← Board'),
+      done ? null : button('+ Add intent', () => addIntent(t, repos), true),
+      done ? null : button(t.suggest_done ? 'Mark Done? Confirm' : 'Mark Done', () => {
+        if (t.suggest_done || confirm('Mark ' + t.id + ' Done? Done is final.')) markDone(t.id, () => taskPage(id));
+      }));
+    const usage = card('Usage', h('p', { class: 'm-0 label' }, 'Loading usage…'));
+    if (location.pathname !== at) return;
+    page(t.id + ' · ' + t.title, actions,
+      h('div', { class: 'card flex flex-col gap-1' },
+        h('span', null, 'Status: ' + t.status),
+        h('span', { class: 'label' }, 'Repo hints: ' + (hints.length ? hints.join(', ') : 'none')),
+        t.description ? h('p', { class: 'm-0' }, t.description) : null),
+      card('Intents', table), usage);
+    const tot = await usageTotals((t.intents_detail || []).map((i) => i.id));
+    usage.replaceChildren(h('h2', { class: 'card-title m-0' }, 'Usage'), usageTiles(tot));
+  }
+  function addIntent(t, repos) {
+    const title = h('input', { required: true, maxLength: 200 });
+    const hints = hintPicker(repos, t.repo_hints || []);
+    modal('Add intent', [field('Intent title', title), hints.box], 'Add intent', async () => {
+      if (!title.value.trim()) return 'Title is required.';
+      const r = await send('POST', '/api/tasks/' + enc(t.id) + '/intents', { title: title.value.trim(), repo_hints: hints.value() });
+      if (!r.ok) return problem(r);
+      taskPage(t.id).catch(failed);
+    });
+  }
+
+  // --- /board/intent/<id>: 6 stages, Stages | Telemetry, audit timeline, Approval ---
+  async function intentPage(id) {
+    const at = location.pathname;
+    const s = await getJson('/api/intents/' + enc(id));
+    const rows = s.stages || [];
+    const viewer = h('section', { class: 'card flex flex-col gap-2 min-w-0', hidden: true });
+    async function showArtifact(stage) {
+      const a = await getJson('/api/intents/' + enc(id) + '/artifacts/' + enc(stage));
+      viewer.replaceChildren(h('h2', { class: 'card-title m-0' }, a.stage + ' · ' + a.path + ' · revision ' + short(a.revision)),
+        h('pre', { class: 'm-0 overflow-auto max-h-[70vh] text-sm' }, a.text == null ? '(no artifact yet)' : a.text));
+      viewer.hidden = false;
+    }
+    const col = (r) => h('div', { class: 'card flex-1 min-w-0 flex flex-col gap-1' },
+      h('h3', { class: 'card-title m-0' }, r.stage + (r.stage === s.stage ? ' · current' : '')),
+      h('span', null, h('span', { class: r.status === 'approved' || r.status === 'skipped' ? 'badge-ok' : r.status === 'ready' ? 'font-semibold' : 'label' }, r.status)),
+      h('span', { class: 'label' }, 'Policy: ' + (r.policy || 'none')),
+      h('span', { class: 'label', title: r.revision || '' }, 'Revision: ' + short(r.revision)),
+      r.artifact && r.artifact !== '-' ? button('View artifact', () => showArtifact(r.stage).catch(failed)) : h('span', { class: 'label' }, 'No artifact'),
+      r.note ? h('span', { class: 'text-xs text-muted' }, r.note) : null);
+    const cur = rows.find((r) => r.stage === s.stage);
+    const needsHuman = cur && cur.status === 'ready' && cur.policy === 'human';
+    const timeline = h('ol', { class: 'list-none m-0 p-0 flex flex-col gap-1' },
+      (s.history || []).slice().reverse().map((e) => h('li', { class: 'text-sm' },
+        [fmt(e.at), e.action, e.stage, viaLabel(e.via), e.by, e.revision ? 'revision ' + short(e.revision) : '', e.reason || e.note || '']
+          .filter(Boolean).join(' · '))));
+    const stagesTab = h('div', { class: 'flex flex-col gap-6' },
+      needsHuman ? approval(id, cur) : null,
+      h('div', { class: 'flex flex-wrap gap-4' }, rows.map(col)),
+      viewer,
+      card('Audit timeline', timeline.childNodes.length ? timeline : h('p', { class: 'm-0 label' }, 'No decisions yet.')));
+    const telemetryTab = h('div', { class: 'flex flex-col gap-6', hidden: true });
+    const tabs = h('div', { class: 'flex gap-1', role: 'group', ariaLabel: 'Intent view' });
+    const tab = (name, panel) => {
+      const b = button(name, () => {
+        for (const x of tabs.children) x.setAttribute('aria-pressed', String(x === b));
+        stagesTab.hidden = panel !== stagesTab;
+        telemetryTab.hidden = panel !== telemetryTab;
+        if (panel === telemetryTab) telemetry(id, telemetryTab).catch(failed);
+      });
+      b.setAttribute('aria-pressed', String(panel === stagesTab));
+      return b;
+    };
+    tabs.append(tab('Stages', stagesTab), tab('Telemetry', telemetryTab));
+    const info = [s.task ? link('/board/task/' + enc(s.task), 'Task ' + s.task) : null,
+      h('span', { class: 'label' }, 'Repo hints: ' + ((s.repo_hints || []).join(', ') || 'none')),
+      h('span', { class: 'label' }, 'Repos: ' + reposText(s.repos))];
+    if (location.pathname !== at) return;
+    page(s.id + ' · ' + (s.title || ''), h('div', { class: 'flex gap-2 items-center' }, link('/board', '← Board'), tabs),
+      h('div', { class: 'flex flex-wrap gap-x-4 gap-y-2 items-center' }, info),
+      stagesTab, telemetryTab);
+  }
+  // Approve / Reject for a ready stage with policy human. Posts the revision this page showed.
+  function approval(id, row) {
+    const reason = h('textarea', { rows: 3, maxLength: 2000, placeholder: 'Reason (required to reject)' });
+    const msg = h('p', { class: 'm-0 text-sm', role: 'alert' });
+    const decide = async (decision) => {
+      const text = reason.value.trim();
+      if (decision === 'reject' && !text) { msg.textContent = 'A reason is required to reject.'; return; }
+      const r = await send('POST', '/api/intents/' + enc(id) + '/gate', { stage: row.stage, decision, revision: row.revision, reason: text || null });
+      if (!r.ok) { msg.textContent = await problem(r); return; }
+      intentPage(id).catch(failed);
+    };
+    const ok = Boolean(row.revision);
+    const approve = button('Approve', () => decide('approve'), true);
+    const reject = button('Reject', () => decide('reject'));
+    approve.disabled = reject.disabled = !ok;
+    return card('Approval',
+      h('p', { class: 'm-0' }, 'Stage ' + row.stage + ' waits for a human decision (gate policy human).'),
+      h('p', { class: 'm-0 label', title: row.revision || '' }, ok ? 'Deciding on revision ' + short(row.revision) : 'No reported revision yet.'),
+      field('Reason', reason), h('div', { class: 'flex gap-2' }, approve, reject), msg);
+  }
+  async function telemetry(id, panel) {
+    const q = '?root=' + enc(hub.root) + '&trace=' + enc(id);
+    const [ev, tot] = await Promise.all([getJson('/api/events' + q), usageTotals([id])]);
+    const rows = (ev.events || []).slice().reverse().map((e) => h('tr', { class: e.outcome === 'error' ? 'has-error' : '' },
+      [fmt(e.ts), e.event, e.stage, e.agent, e.model, viaLabel(e.via), e.outcome].map((v) => h('td', null, v == null ? '' : v)),
+      h('td', { class: 'num' }, dur(e.ms))));
+    panel.replaceChildren(card('Usage', usageTiles(tot)),
+      card('Events', h('div', { class: 'overflow-auto max-h-[70vh]' }, h('table', { class: 'w-full border-collapse' },
+        h('thead', null, h('tr', null, ['Time', 'Event', 'Stage', 'Agent', 'Model', 'Via', 'Outcome', 'ms'].map((c) => h('th', null, c)))),
+        h('tbody', null, rows)))));
+  }
+
+  // --- Settings: General, Repos, Workflow ---
+  async function settings() {
+    for (const s of ['hub-general', 'hub-repos', 'hub-workflow']) $(s).hidden = false;
+    try {
+      const [g, rs, w] = await Promise.all([getJson('/api/settings/general'), getJson('/api/settings/repos'), getJson('/api/settings/workflow')]);
+      general(g);
+      reposGroup(rs.repos || []);
+      workflow(w);
+    } catch (e) { $('hub-general').replaceChildren(h('p', { class: 'm-0 err' }, String(e.message || e))); }
+  }
+  function group(id, title, ...kids) {
+    const msg = h('p', { class: 'm-0 text-sm text-muted', role: 'status' });
+    $(id).replaceChildren(h('h2', { class: 'card-title m-0' }, title), ...h('div', null, kids).childNodes, msg);
+    return msg;
+  }
+  function general(g) {
+    const name = h('input', { value: g.name || '', maxLength: 80 });
+    const description = h('input', { value: g.description || '', maxLength: 500 });
+    const msg = group('hub-general', 'General', h('div', { class: 'flex flex-wrap gap-x-4 gap-y-3 items-end' },
+      field('Hub name', name), h('label', { class: 'field grow' }, 'Description', description),
+      button('Save', async () => {
+        const r = await send('PUT', '/api/settings/general', { name: name.value, description: description.value });
+        if (!r.ok) { msg.textContent = await problem(r); return; }
+        const v = await r.json();
+        hub.name = v.name;
+        hub.description = v.description;
+        msg.textContent = 'Saved.';
+        brand();
+        loadRegistry();
+      })));
+  }
+  function reposGroup(repos) {
+    const form = h('div', { class: 'flex flex-wrap gap-x-4 gap-y-3 items-end' });
+    let msg;
+    const put = async (body) => {
+      const r = await send('PUT', '/api/settings/repos', body);
+      if (!r.ok) { msg.textContent = await problem(r); return false; }
+      reposGroup((await r.json()).repos || []);
+      return true;
+    };
+    function edit(cur) {
+      const inp = (k, v) => h('input', { value: v || '' });
+      const f = { name: inp('name', cur && cur.name), github: inp('github', cur && cur.github), path: inp('path', cur && cur.path),
+        default_branch: inp('default_branch', cur && cur.default_branch), description: inp('description', cur && cur.description) };
+      f.github.placeholder = 'owner/repo';
+      f.path.placeholder = 'optional, absolute';
+      f.default_branch.placeholder = 'optional';
+      const repo = () => ({ name: f.name.value.trim(), github: f.github.value.trim(), path: f.path.value.trim() || null,
+        default_branch: f.default_branch.value.trim() || null, description: f.description.value.trim() });
+      form.replaceChildren(field('Name', f.name), field('GitHub', f.github), field('Path', f.path),
+        field('Default branch', f.default_branch), h('label', { class: 'field grow' }, 'Description', f.description),
+        button(cur ? 'Save repo' : 'Add repo', () => put(cur ? { edit: { name: cur.name, repo: repo() } } : { add: repo() }), true),
+        cur ? button('Cancel', () => edit(null)) : '');
+    }
+    const rows = repos.map((r) => h('tr', null,
+      [r.name, r.github, r.path || '', r.default_branch || '', r.description || 'add a description', r.access || 'not checked'].map((v) => h('td', null, v)),
+      h('td', null, button('Edit', () => edit(r)), ' ', button('Delete', () => { if (confirm('Delete repo ' + r.name + '?')) put({ delete: r.name }); }))));
+    msg = group('hub-repos', 'Repos',
+      h('div', { class: 'overflow-x-auto' }, h('table', { class: 'w-full border-collapse' },
+        h('thead', null, h('tr', null, ['Name', 'GitHub', 'Path', 'Default branch', 'Description', 'Access', 'Action'].map((c) => h('th', null, c)))),
+        h('tbody', null, rows.length ? rows : h('tr', null, h('td', { colSpan: 7, class: 'label' }, 'No repos yet.'))))),
+      h('p', { class: 'm-0 text-xs text-muted' }, 'Access is not checked yet. Saving a path checks it locally: the folder must be a clone whose origin is this GitHub repo.'),
+      form);
+    edit(null);
+  }
+  function workflow(w) {
+    const sel = {};
+    for (const s of STAGES) {
+      sel[s] = h('select', null, ['delegated', 'human'].map((p) => h('option', { value: p, selected: w.gates && w.gates[s] === p }, p)));
+    }
+    const maxp = h('input', { type: 'number', min: 1, max: 16, value: w.max_parallel });
+    const timeout = h('input', { value: w.stage_timeout || '' });
+    const msg = group('hub-workflow', 'Workflow',
+      h('ul', { class: 'm-0 text-sm text-muted' },
+        h('li', null, 'human = the loop stops at this stage and a person approves on the board or CLI (agent review is refused).'),
+        h('li', null, 'delegated = the loop\'s agent review decides (board approval is refused).'),
+        h('li', null, 'Changes apply only to stages that have not started.')),
+      h('div', { class: 'flex flex-wrap gap-x-4 gap-y-3 items-end' }, STAGES.map((s) => field(s, sel[s]))),
+      h('div', { class: 'flex flex-wrap gap-x-4 gap-y-3 items-end' }, field('Max parallel', maxp), field('Stage timeout', timeout),
+        button('Save', async () => {
+          const gates = {};
+          for (const s of STAGES) gates[s] = sel[s].value;
+          const r = await send('PUT', '/api/settings/workflow', { gates, max_parallel: Number(maxp.value), stage_timeout: timeout.value.trim() });
+          msg.textContent = r.ok ? 'Saved. Stages that already started keep their policy.' : await problem(r);
+        })),
+      h('p', { class: 'm-0 text-xs text-muted' }, 'Max parallel and stage timeout are stored now and used by the runner later.'));
+  }
+
+  // --- Nav, title, Repo selector, monitor links ---
+  function brand() {
+    document.title = hub.name + ' · dtech-aidlc';
+    const h1 = document.querySelector('#topbar h1');
+    if (h1 && h1.lastChild && h1.lastChild.nodeType === Node.TEXT_NODE) h1.lastChild.textContent = hub.name;
+    if (h1) h1.title = hub.description || '';
+  }
+  // app.js rebuilds the Repo options every refresh; relabel hubs with their names.
+  function relabel() {
+    for (const o of $('repo').options) {
+      const r = registry.find((x) => x.name === o.value && x.kind === 'hub');
+      if (!r || !r.hub_name) continue;
+      const text = r.hub_name + (r.status === 'missing' ? ' (missing)' : '');
+      if (o.textContent !== text) o.textContent = text;
+      o.title = r.description || '';
+    }
+  }
+  async function loadRegistry() {
+    try { registry = (await getJson('/api/settings/registry')).roots || []; } catch (e) { return; }
+    relabel();
+  }
+  // Monitor intents rows of this hub link to their board page.
+  function linkRows() {
+    const tb = $('intents').tBodies[0];
+    const all = $('repo').value === '';
+    for (const tr of tb.rows) {
+      const idCell = tr.cells[all ? 1 : 0];
+      const repo = all ? tr.cells[0].textContent : $('repo').value;
+      const id = idCell ? idCell.textContent : '';
+      if (repo !== hub.root || !id || id.startsWith('(') || idCell.firstElementChild) continue;
+      idCell.replaceChildren(link('/board/intent/' + enc(id), id));
+    }
+  }
+
+  function route(p) {
+    const board = p.startsWith('/board');
+    view.hidden = !board;
+    if (p === '/settings') settings();
+    if (!board) return;
+    const m = p.match(/^\/board(?:\/(task|intent)\/([^/]+))?$/);
+    if (!m) { failed('Not found'); return; }
+    const id = m[2] ? decodeURIComponent(m[2]) : '';
+    (m[1] === 'task' ? taskPage(id) : m[1] === 'intent' ? intentPage(id) : boardPage()).catch(failed);
+  }
+
+  async function start() {
+    let app;
+    try {
+      const r = await req('/api/app');
+      if (!r.ok) return;
+      app = await r.json();
+    } catch (e) { return; }
+    if (app.mode === 'hub') {
+      hub = app.hub;
+      const nav = document.querySelector('#topbar nav');
+      nav.insertBefore(h('a', { href: '/board', class: 'px-3 py-1 rounded-lg hover:bg-surface-2 aria-[current=true]:bg-surface-2' }, 'Board'), nav.firstChild);
+      brand();
+      new MutationObserver(relabel).observe($('repo'), { childList: true });
+      new MutationObserver(linkRows).observe($('intents'), { childList: true });
+      loadRegistry();
+      linkRows();
+      A.onShow(route);
+      route(location.pathname);
+      for (const a of nav.children) a.setAttribute('aria-current', String(a.pathname === (location.pathname.startsWith('/board') ? '/board' : location.pathname)));
+    }
+  }
+  start();
+})();

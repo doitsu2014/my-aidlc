@@ -623,15 +623,22 @@
   });
 
   // Top nav: switch views client-side so the URL fragment survives.
+  // hub.js draws the board pages through the onShow hooks; in Mode 1 there are none.
+  const hooks = [];
   function show() {
     const settings = location.pathname === '/settings';
-    $('view-monitor').hidden = settings;
+    const board = location.pathname.startsWith('/board');
+    $('view-monitor').hidden = settings || board;
     $('view-settings').hidden = !settings;
+    const cur = settings ? '/settings' : board ? '/board' : '/monitor';
     for (const a of document.querySelectorAll('#topbar nav a')) {
-      a.setAttribute('aria-current', String(a.pathname === (settings ? '/settings' : '/monitor')));
+      a.setAttribute('aria-current', String(a.pathname === cur));
     }
     if (settings) loadSettings();
+    for (const fn of hooks) fn(location.pathname);
   }
+  // hub.js shares this request helper: the access value never leaves this closure.
+  window.dtechApp = Object.freeze({ req, el, fmt, dur, onShow: (fn) => { hooks.push(fn); } });
   document.querySelector('#topbar nav').addEventListener('click', (ev) => {
     const a = ev.target.closest('a');
     if (!a) return;
@@ -688,6 +695,13 @@
   });
   $('refresh').addEventListener('click', () => load(true));
   show();
+  // A hub opens on its board.
+  req('/api/app').then((r) => r.ok ? r.json() : null).then((a) => {
+    if (a && a.mode === 'hub' && location.pathname === '/') {
+      history.replaceState(null, '', '/board' + location.hash);
+      show();
+    }
+  }).catch(() => {});
   load(true);
   setInterval(load, 5000);
 })();

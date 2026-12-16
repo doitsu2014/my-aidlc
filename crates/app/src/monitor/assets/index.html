@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/app.css">
 <script src="/chart.umd.min.js" defer></script>
 <script src="/app.js" defer></script>
+<script src="/hub.js" defer></script>
 </head>
 <body class="m-0 bg-bg text-fg antialiased">
 <div class="min-h-screen flex flex-col">
@@ -132,7 +133,11 @@
       <h2 class="card-title">Registry</h2>
       <div class="overflow-x-auto"><table id="registry" class="w-full border-collapse"><thead><tr><th>Name</th><th>Path</th><th>Status</th><th>Action</th></tr></thead><tbody></tbody></table></div>
     </section>
+    <section id="hub-general" class="card flex flex-col gap-4" hidden></section>
+    <section id="hub-repos" class="card flex flex-col gap-4" hidden></section>
+    <section id="hub-workflow" class="card flex flex-col gap-4" hidden></section>
   </main>
+  <main id="view-board" class="px-4 py-6 flex flex-col gap-6" hidden></main>
   <footer class="mt-auto px-4 py-3"><p class="m-0 text-xs text-muted">Charts: Chart.js (MIT).</p></footer>
 </div>
 </body>
