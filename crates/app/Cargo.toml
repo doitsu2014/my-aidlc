@@ -9,3 +9,7 @@ rust-version.workspace = true
 [dependencies]
 dtech-aidlc-core = { path = "../core" }
 serde_json = { workspace = true }
+
+[[bin]]
+name = "dtech-aidlc-app"
+path = "src/main.rs"
