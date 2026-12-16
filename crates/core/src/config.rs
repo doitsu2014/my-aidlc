@@ -1,11 +1,22 @@
 //! Model per agent: `.dtech-aidlc/config.json` → `{"agents": {"<agent>": "<model>"}}`.
 //! An agent without an entry uses the `model:` in its prompt file.
+//! Hubs add `name`, `description`, `gates`, `max_parallel` and `stage_timeout`, validated when present.
 
 use crate::stages::{self, AGENTS, STAGES};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
 pub const ALIASES: [&str; 5] = ["opus", "sonnet", "haiku", "fable", "inherit"];
+
+/// The gate policy `init --hub` writes: the loop decides plan..test, a human deploy and maintain.
+pub const DEFAULT_GATES: [(&str, &str); 6] = [
+    ("plan", "delegated"),
+    ("design", "delegated"),
+    ("build", "delegated"),
+    ("test", "delegated"),
+    ("deploy", "human"),
+    ("maintain", "human"),
+];
 
 pub fn path(root: &Path) -> PathBuf {
     root.join(".dtech-aidlc").join("config.json")
@@ -47,7 +58,76 @@ pub fn load(root: &Path) -> Result<Map<String, Value>, String> {
             }
         }
     }
+    validate(&cfg).map_err(|(_, m)| format!("config.json: {m}"))?;
     Ok(cfg)
+}
+
+/// `1m..=24h`, written `<n>m` or `<n>h` with no leading zero.
+fn valid_timeout(s: &str) -> bool {
+    let Some((n, unit)) = s.split_at_checked(s.len().saturating_sub(1)) else { return false };
+    if n.is_empty() || n.starts_with('0') || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let max = match unit {
+        "m" => 1440,
+        "h" => 24,
+        _ => return false,
+    };
+    n.parse::<u32>().is_ok_and(|v| (1..=max).contains(&v))
+}
+
+/// Checks the hub keys that are present. Err is `(field, message)`; the field names the HTTP 400.
+pub fn validate(cfg: &Map<String, Value>) -> Result<(), (String, String)> {
+    let bad = |f: &str, m: &str| Err((f.to_owned(), format!("{f} {m}")));
+    if let Some(v) = cfg.get("name") {
+        let ok = v.as_str().is_some_and(|s| (1..=80).contains(&s.chars().count()) && !s.chars().any(char::is_control));
+        if !ok {
+            return bad("name", "must be 1 to 80 characters with no control characters");
+        }
+    }
+    if let Some(v) = cfg.get("description") {
+        if !v.as_str().is_some_and(|s| s.chars().count() <= 500) {
+            return bad("description", "must be a string of at most 500 characters");
+        }
+    }
+    if let Some(v) = cfg.get("gates") {
+        let ids: Vec<&str> = STAGES.iter().map(|s| s.id).collect();
+        let Some(g) = v.as_object().filter(|g| g.len() == ids.len() && ids.iter().all(|k| g.contains_key(*k))) else {
+            return bad("gates", &format!("must be an object with exactly the stages {}", ids.join(", ")));
+        };
+        for id in ids {
+            if !matches!(g[id].as_str(), Some("delegated" | "human")) {
+                return bad(&format!("gates.{id}"), "must be \"delegated\" or \"human\"");
+            }
+        }
+    }
+    if let Some(v) = cfg.get("max_parallel") {
+        if !v.as_u64().is_some_and(|n| (1..=16).contains(&n)) {
+            return bad("max_parallel", "must be an integer from 1 to 16");
+        }
+    }
+    if let Some(v) = cfg.get("stage_timeout") {
+        if !v.as_str().is_some_and(valid_timeout) {
+            return bad("stage_timeout", "must look like 30m or 2h, from 1m to 24h");
+        }
+    }
+    Ok(())
+}
+
+/// The stage's gate policy from `gates`; `None` when the config has no `gates` (Mode 1).
+pub fn gate_policy(root: &Path, stage: &str) -> Result<Option<&'static str>, String> {
+    let cfg = load(root)?;
+    Ok(match cfg.get("gates").and_then(|g| g.get(stage)).and_then(Value::as_str) {
+        Some("human") => Some("human"),
+        Some("delegated") => Some("delegated"),
+        _ => None,
+    })
+}
+
+/// Writes the whole config atomically.
+pub fn write(root: &Path, cfg: &Map<String, Value>) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(cfg).expect("json") + "\n";
+    crate::util::write_atomic(&path(root), &text).map_err(|e| format!("cannot write .dtech-aidlc/config.json: {e}"))
 }
 
 /// `(model, source)` where source is `config` or `default`.
@@ -95,10 +175,89 @@ pub fn set(root: &Path, agent: &str, model: &str) -> Result<Value, String> {
     } else {
         agents.insert(agent.into(), json!(model));
     }
-    let text = serde_json::to_string_pretty(&Value::Object(cfg)).expect("json") + "\n";
-    crate::util::write_atomic(&path(root), &text)
-        .map_err(|e| format!("cannot write .dtech-aidlc/config.json: {e}"))?;
+    write(root, &cfg)?;
     let (effective, source) = model_for(root, agent)?;
     let synced = crate::install::sync_agent(root, agent, &effective)?;
     Ok(json!({"agent": agent, "model": effective, "source": source, "updated": synced}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dtech-aidlc-config-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
+        d
+    }
+
+    fn gates() -> Value {
+        Value::Object(DEFAULT_GATES.iter().map(|(k, v)| ((*k).into(), json!(v))).collect())
+    }
+
+    fn field(v: Value) -> Result<(), String> {
+        validate(v.as_object().unwrap()).map_err(|(f, _)| f)
+    }
+
+    #[test]
+    fn hub_keys_validate() {
+        let mut no_deploy = gates();
+        no_deploy.as_object_mut().unwrap().remove("deploy");
+        let mut extra = gates();
+        extra["ship"] = json!("human");
+        let mut auto = gates();
+        auto["build"] = json!("auto");
+        let cases = [
+            (json!({"name": ""}), "name"),
+            (json!({"name": "x".repeat(81)}), "name"),
+            (json!({"name": "a\nb"}), "name"),
+            (json!({"name": 5}), "name"),
+            (json!({"description": "x".repeat(501)}), "description"),
+            (json!({"gates": no_deploy}), "gates"),
+            (json!({"gates": extra}), "gates"),
+            (json!({"gates": 5}), "gates"),
+            (json!({"gates": auto}), "gates.build"),
+            (json!({"max_parallel": 0}), "max_parallel"),
+            (json!({"max_parallel": 17}), "max_parallel"),
+            (json!({"max_parallel": 1.5}), "max_parallel"),
+            (json!({"stage_timeout": "30"}), "stage_timeout"),
+            (json!({"stage_timeout": "0m"}), "stage_timeout"),
+            (json!({"stage_timeout": "25h"}), "stage_timeout"),
+            (json!({"stage_timeout": "1441m"}), "stage_timeout"),
+            (json!({"stage_timeout": "05m"}), "stage_timeout"),
+            (json!({"stage_timeout": "m"}), "stage_timeout"),
+        ];
+        for (v, f) in cases {
+            assert_eq!(field(v.clone()), Err(f.to_owned()), "{v}");
+        }
+        let ok = json!({"name": "x".repeat(80), "description": "x".repeat(500), "gates": gates(),
+                        "max_parallel": 16, "stage_timeout": "1m"});
+        assert_eq!(field(ok), Ok(()));
+        assert_eq!(field(json!({"max_parallel": 1, "stage_timeout": "24h"})), Ok(()));
+        assert_eq!(field(json!({"stage_timeout": "1440m"})), Ok(()));
+    }
+
+    #[test]
+    fn load_rejects_invalid_hub_keys() {
+        let root = tmp("load");
+        std::fs::write(path(&root), r#"{"max_parallel":0}"#).unwrap();
+        let e = load(&root).unwrap_err();
+        assert!(e.starts_with("config.json: max_parallel"), "{e}");
+    }
+
+    #[test]
+    fn gate_policy_mode1_is_none() {
+        let root = tmp("policy");
+        assert_eq!(gate_policy(&root, "deploy"), Ok(None));
+        for text in ["{}", r#"{"agents":{}}"#] {
+            std::fs::write(path(&root), text).unwrap();
+            assert_eq!(gate_policy(&root, "deploy"), Ok(None));
+        }
+        let mut cfg = Map::new();
+        cfg.insert("gates".into(), gates());
+        write(&root, &cfg).unwrap();
+        assert_eq!(gate_policy(&root, "deploy"), Ok(Some("human")));
+        assert_eq!(gate_policy(&root, "plan"), Ok(Some("delegated")));
+    }
 }
