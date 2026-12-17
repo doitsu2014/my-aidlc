@@ -49,6 +49,15 @@ mockups as illustrative and supplementary.
 
 Run `/dtech-aidlc-design <intent-id>`. Check that the spec links the HTML using a relative path and maps every depicted screen and interaction to requirements and system evidence, or explicitly says evidence is unavailable. Open the HTML locally and review its appearance, grounding, illustrative data, local-only behavior, and consistency with the spec before approving design. A passing report cannot prove visual quality or semantic grounding.
 
+## In a hub: two layers
+
+In a hub (`dtech-aidlc init --hub`) the same file names exist in two layers, applied in the order standard → hub → repo:
+
+- **Hub layer:** `<hub>/.dtech-aidlc/agents/` and `<hub>/.dtech-aidlc/templates/`. Edit it on the board at `/board/extensions`; Save validates first and is audited in `extensions-audit.jsonl`. Plan and Design use only this layer.
+- **Repo layer:** the same paths inside each affected repo. Change it through a commit or PR in the repo. From Build on, each frozen repo adds its layer in `## Affected repos` order, read from the repo's base commit recorded at Build start, never from the worktree.
+
+The hub brief lists every layer in `extensions.layers`, with agent text inline. A heading in two layers, or one that repeats a standard heading, is a validation error with no automatic winner. An edit after `report` makes the ready stage stale until it is reported again. Mode 1 projects keep the single project layer described above.
+
 ## After upgrading my-aidlc
 
 Project extensions are not installed into `.claude`; they remain in the project. To refresh the built-in commands and agent prompts after upgrading the my-aidlc binary, run:

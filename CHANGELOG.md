@@ -2,6 +2,51 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.18.0
+
+P2c fixes:
+
+- AI Test masks every secret it can see with one policy: the profile key or bearer and, under GitHub method B, `GH_TOKEN`. A value of 12 or more chars shows as `…` plus its last 4 chars, a shorter one as `****`; the longest secret is masked first and empty values are ignored. This covers the probe output, `ai-tests.json`, the HTTP body, the CLI output and every error AI Test returns. A runner session's own log is still whatever the agent prints.
+- AI Test: a probe whose wait fails kills and reaps its process group, and its reader threads are joined.
+- `ai-tests.json` is read, merged and written under a lock, so two concurrent tests keep both entries (per process; the CLI and serve can still race).
+- Deleting an AI profile saves `config.json` first and deletes the keychain item after. A failed save keeps the key; a failed keychain delete still returns success and is audited as `<profile>.keychain: delete_failed`.
+- Settings, GitHub Sign in: the login lock is never held across a `gh` call. A second Sign in while one is starting gets 409 `sign_in_running` at once, `GET /api/settings/github/login` answers at once, and a Cancel during the start ends the flow with 409 `sign_in_cancelled`.
+
+Empty hub:
+
+- `dtech-aidlc start` and `dtech-aidlc task new` in a hub with no repos print `dtech-aidlc: warning: this hub has no repos. Add a repo in Settings → Repos …` on stderr. stdout (also `--json`) and the exit code are unchanged. Mode 1 and MCP `start` print nothing.
+- The board shows the same advice as a banner on `/board`, the task page and the New task / Add intent dialogs, with a link to Settings → Repos.
+- A Design `report` that misses or breaks `## Affected repos`, and a Design approve with an unknown repo, end with `Fix the hub's repo list in Settings → Repos.`
+
+Two-layer extensions in a hub:
+
+- A hub resolves each stage as standard → hub layer (`<hub>/.dtech-aidlc/agents/`, `templates/`) → repo layer (the same paths inside each frozen repo, in `## Affected repos` order). Each layer adds to the one before and never replaces it. Plan and Design use the hub layer only; Build and later add the repo layers.
+- The repo layer is read from the repo's base commit, recorded once per frozen repo in `state.json` `repos[i].base` when Build starts (`git merge-base HEAD origin/<default branch>` in the worktree) and never moved. A base that is not 40 hex blocks the run and never reaches git. Changes in the worktree or newer commits on origin do not change what the stage reads.
+- Validation in a hub collects every error: a heading that matches a standard heading, a heading in two layers (case-insensitive, `duplicate template heading: ## <h> in <A> and <B>`), text before the first heading, an empty file, a repo file that is a symlink or over 64 KiB, or a base that cannot be read. No side wins automatically; the brief, `report` and Run fail with `extensions invalid:` and the list.
+- The hub brief adds `extensions` (`revision`, `hub`, `repo`, `layers`, each agent layer with its inline `text`). Agents apply that text instead of reading `agent_extension`.
+- `report` records the stage's extension revisions in `state.json` `stages.<s>.extensions` (approve keeps them). When the hub files or a base change after `report`, the ready stage is stale: `status` shows `ext_stale` and `stale: extensions changed`, the brief asks for a fresh report, a board or CLI decision with a revision gets 409 `stale_revision`, and the agent review refuses to approve.
+- A hub `status` with invalid extensions now succeeds with `extension_error` and a Blocked action (it used to fail). Mode 1 is unchanged.
+- Mode 1 behaves as in 2.17.0: one project layer, the same brief bytes, the same first-error messages, no new state or brief key.
+- **Existing hubs:** a hub whose frozen repos already carry Mode 1 extensions that clash with the hub layer or with each other now blocks at Build start (runner `blocked` with the list) where 2.17.0 ran. Fix one side, then Retry.
+- The runner checks the stage brief before every spawn (every stage): an extension error blocks before any session starts.
+- Runner sessions get Edit/Write denies on the hub `.dtech-aidlc/agents/**`, `.dtech-aidlc/templates/**` and `extensions-audit.jsonl`.
+
+Board and routes:
+
+- `/board/extensions` (hub): Agents (7) and Templates (6) with H/R marks and a `conflict` tag, the standard / hub / repo / resolved-brief columns, live validation, Save for the hub layer (disabled while errors exist), the audit, and an Expand wizard (type, layer, target, existing content, example; Save writes the hub layer, the repo layer offers Copy suggestion).
+- `/extensions` (Mode 1): the same view, read-only, over the registered projects' working copies.
+- The intent page shows `ext: hub · <rev>` / `ext: repo · <rev>` per stage; a click opens the stage's resolved brief and says when it changed since the stage ran. `extension_error` is an error callout.
+- `GET /api/extensions`, `GET /api/extensions/<agent|template>/<name>`, `GET /api/intents/<id>/extensions/<stage>`.
+- `PUT /api/extensions/hub/<kind>/<name>` with `{content, revision, dry_run?}`: allow-listed names only, bearer + Origin + Host checks, a 64 KiB body cap (other routes keep 4 KiB), `content` at most 32 KiB, an optimistic `revision` (409 `stale_revision`), empty content deletes the file, 400 `extension_invalid` with `errors`, 409 `extension_unsafe` for a symlink. `PUT …/repo/…` is 403 `repo_layer_read_only`; any other shape is 404 or 405.
+- Each hub-layer save appends `{"layer":"hub","kind","name","revision","actor":"local","at"}` to `<hub>/.dtech-aidlc/extensions-audit.jsonl` (no content).
+
+Known ceilings:
+
+- The hub-layer save lock is per process; a hand edit or a second process can still race, caught by the revision check and by stale marking.
+- A session's Bash can still write the hub layer: it is detected (the revision changes, the ready stage goes stale, no audit line), not prevented.
+- `ext_stale` resolves the layers (up to 3 git calls per frozen repo) on each status/board poll of a ready hub stage.
+- A board hub-layer Save is stricter than `next`: it refuses a clash with every hub repo's `origin/<default branch>` layer.
+
 ## 2.17.0
 
 P2b fixes:

@@ -291,6 +291,20 @@ Security limits: agents run with Bash and can read `ANTHROPIC_*` and `GH_TOKEN` 
 
 If you add `Bash(dtech-aidlc decide:*)` to `allow`, your answer is the only human step. For a regulated team, put `Bash(dtech-aidlc decide:*)` in managed `ask` (always prompt) or `deny` (typed `!` gates only), and put the deny rules and hooks in managed settings that engineers cannot change. See [settings](https://code.claude.com/docs/en/settings). Check `history` in `state.json` if in doubt.
 
+### Hub repos and extensions
+
+**Empty hub.** A hub with no repos in `repos.json` cannot pass Design (every hub intent needs `## Affected repos`). `start` and `task new` warn on stderr, and the board shows a banner. Add a repo in Settings → Repos (`dtech-aidlc-app serve`, then `/settings#hub-repos`), then report Design again.
+
+**Layers.** Each stage reads standard → hub layer (`<hub>/.dtech-aidlc/agents/<agent>.md`, `templates/<stage>.md`) → repo layers (the same paths in each frozen repo, from Build on). Edit the hub layer on `/board/extensions` (Save validates first; the Expand wizard guides a new one). Change a repo layer through a commit or PR in that repo: Build and later read it from the repo's base commit in `state.json` `repos[i].base`, never from the worktree. The endpoints are `GET /api/extensions`, `GET /api/extensions/<kind>/<name>`, `PUT /api/extensions/hub/<kind>/<name>` and `GET /api/intents/<id>/extensions/<stage>`.
+
+**Extension conflicts.** `extensions invalid:` lists every problem with its layer label, for example `duplicate template heading: ## Extra in hub .dtech-aidlc/templates/build.md and repo a:.dtech-aidlc/templates/build.md@1a2b3c4`. No side wins: rename or remove the heading in one layer (hub on `/board/extensions`, repo by a commit), then Retry the run. A repo fix reaches only intents whose base includes it; an intent already past Build start keeps its base, so fix the hub side, or send the intent back to Design for a new freeze. Existing hubs: repos that already carried Mode 1 extensions can now clash at Build start.
+
+**Stale after an extension edit.** Editing a hub file (or a base change) after `report` marks the ready stage `stale: extensions changed`; decisions with a revision get `stale_revision`. Get a fresh brief, bring the artifact in line, and report again. The `ext: hub · <rev>` badge on the intent page opens the resolved brief and says whether it changed.
+
+**Save is stricter than `next`.** A board hub-layer Save also refuses a clash with every hub repo's `origin/<default branch>` layer, not only the frozen repos of some intent. So a Save can be refused while every current intent still resolves; fix the repo side or choose another heading.
+
+**Audit and tamper.** Each Save appends to `<hub>/.dtech-aidlc/extensions-audit.jsonl` (no content). Runner sessions cannot Edit or Write the hub layer; a Bash write is not blocked but changes the revision, so the stage goes stale with no audit line.
+
 ## Writing good artifacts
 
 - **Short.** If a section needs a scroll, split the intent.

@@ -149,6 +149,8 @@ The required `repos` array contains entries with a unique, non-empty `name` and 
 Use `/dtech-aidlc-expand` for read-only guidance on choosing and checking optional agent and template extensions; you create or edit any files yourself. Optional project-authored guidance is read from the project root on each stage invocation. For a full how-to covering when to use agent and template extensions, authoring and validation rules, workflow steps, review safeguards, and the mockup example, see the [Project guidance extensions guide](docs/project-guidance.md).
 
 
+In a hub, extensions have two layers: the hub layer (`<hub>/.dtech-aidlc/`, edited on `/board/extensions`) and the repo layer (each affected repo, read from its base commit from Build on), applied as standard → hub → repo; a conflicting heading is an error with no automatic winner. Mode 1 projects can view theirs read-only on `/extensions`.
+
 For the supported agent/stage names, authoring rules, validation and error behavior, workflow, safety guidance, and an opt-in designer mockup example, see the [Project guidance extensions guide](docs/project-guidance.md).
 
 ## 🚀 Quick start

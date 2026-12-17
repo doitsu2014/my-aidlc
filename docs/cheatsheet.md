@@ -98,6 +98,21 @@ Settings, Repos: **Check access** (`push` / `read-only` / `not-found`; unchecked
 
 Settings, AI: profiles `machine` (default), `apikey`, `endpoint` (gateway `base_url` + `auth bearer|apikey`), alias map `opus`/`sonnet`/`haiku`/`fable`, `default_model` for `inherit` agents, **Test**. Keys only in the OS keychain (macOS `security`, Linux `secret-tool`); no keychain → only `machine` and method A. A missing key or keychain error blocks the stage before it spawns. Settings, Agents shows each agent's Resolved model. Limits: agents can read their own env; same-user processes can read keychain items; `DTECH_AIDLC_FAKE_KEYCHAIN` is test-only.
 
+## Extensions (hub and Mode 1)
+
+Order: standard → hub layer → repo layers (Build on, read from `repos[i].base`). Conflicts are errors; no side wins.
+
+| Where | What |
+|---|---|
+| `/board/extensions` | hub: browse, edit and Save the hub layer, Expand wizard, audit |
+| `/extensions` | Mode 1: read-only view of registered projects |
+| `GET /api/extensions` | items with H/R marks, `conflict`, repos, audit |
+| `GET /api/extensions/<agent\|template>/<name>` | standard, hub, repo texts, errors, preview |
+| `PUT /api/extensions/hub/<kind>/<name>` | `{content, revision, dry_run?}`; 64 KiB body, 32 KiB content; 409 `stale_revision`, 400 `extension_invalid` |
+| `GET /api/intents/<id>/extensions/<stage>` | the stage's resolved brief, `changed` |
+
+Empty hub: `start` / `task new` warn on stderr; add a repo in Settings → Repos before Design.
+
 ## Session usage (installed hooks or explicit)
 
 Checked against 20 real Claude Code transcripts. All fixtures/examples are constructed synthetic data; `available` validates the assumed adapter contract, not real-version/billing compatibility.
