@@ -16,12 +16,6 @@ pub(crate) const MAX_BODY: usize = 4096;
 pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
 #[cfg(test)] // the old UI, until its tests are ported
-const INDEX: &str = include_str!("assets/index.html");
-#[cfg(test)] // the old UI, until its tests are ported
-const APP_JS: &str = include_str!("assets/app.js");
-#[cfg(test)] // the old UI, until its tests are ported
-const HUB_JS: &str = include_str!("assets/hub.js");
-#[cfg(test)] // the old UI, until its tests are ported
 const EXT_JS: &str = include_str!("assets/ext.js");
 /// Vendored Chart.js 4.6.2, unchanged bytes of `dist/chart.umd.min.js` from `npm pack chart.js@4.6.2`.
 /// sha256 3f288f4f26882c26b58931fb586a9b4f30370b5de38d69dc005b0bd05b08e113.
@@ -2503,28 +2497,32 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// AC13: the board strings, and no HTML parsing (also in `assets_are_csp_safe`).
+    /// AC13: the board strings, and no HTML parsing (also in `app_sources_are_csp_safe`).
     #[test]
     fn hub_js_board_strings() {
-        for s in ["'New'", "'Active'", "'Done'", "Mark Done?", "waiting for Design", "/api/usage", "'Approval'", "/gate", "revision"] {
-            assert!(HUB_JS.contains(s), "hub.js lacks {s}");
+        for s in ["\"New\"", "\"Active\"", "\"Done\"", "Mark Done?", "waiting for Design", "/api/usage", "\"Approval\"", "/gate", "revision", "STALE"] {
+            assert!(BOARD_RS.contains(s), "board.rs lacks {s}");
         }
-        assert!(HUB_JS.contains(STALE_TEXT));
-        for b in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"] {
-            assert!(!HUB_JS.contains(b), "hub.js contains {b}");
-        }
+        assert!(CLIENT_RS.contains(STALE_TEXT));
+        assert!(!BOARD_RS.contains("inner_html"));
     }
     const STALE_TEXT: &str = "The artifact changed since this page loaded. Reload to review the new revision.";
+    const BOARD_RS: &str = include_str!("../app/board.rs");
+    const CLIENT_RS: &str = include_str!("../app/client.rs");
+    const TOPBAR_RS: &str = include_str!("../app/topbar.rs");
+    const APP_MOD_RS: &str = include_str!("../app/mod.rs");
 
-    /// P2b board hooks: runner Retry/Run, Check access, GitHub settings; still no HTML parsing.
+    /// P2b board hooks: runner Retry/Run and Affected repos (board.rs); Check access and the GitHub
+    /// settings (settings.rs); still no HTML parsing.
     #[test]
     fn hub_js_runner_and_github_hooks() {
-        for x in ["/retry", "/run", "/api/settings/repos/check", "/api/settings/github", "hub-github", "Affected repos: chosen at Design",
-            "Sign in: run dtech-aidlc github login in a terminal", "Check access", "'not-checked'"] {
-            assert!(HUB_JS.contains(x), "hub.js lacks {x}");
+        for x in ["post(\"retry\")", "post(\"run\")", "Affected repos: chosen at Design"] {
+            assert!(BOARD_RS.contains(x), "board.rs lacks {x}");
         }
-        assert!(!HUB_JS.contains("innerHTML"));
-        assert!(INDEX.contains("id=\"hub-github\""));
+        for x in ["\"/api/settings/repos/check\"", "\"/api/settings/github\"", "id=\"hub-github\"", "Sign in: run dtech-aidlc github login in a terminal", "Check access", "\"not-checked\""] {
+            assert!(SETTINGS_RS.contains(x), "settings.rs lacks {x}");
+        }
+        assert!(!BOARD_RS.contains("inner_html") && !SETTINGS_RS.contains("inner_html"));
     }
 
     /// P2c AC20: the GitHub method B panel and the device sign-in, in `settings.rs` (layout is a
@@ -2539,16 +2537,16 @@ pub(crate) mod tests {
     }
     const SETTINGS_RS: &str = include_str!("../app/settings.rs");
 
-    /// P2c AC12, AC16: Settings -> AI and Agents, and the runner AI line, through `h()` only.
+    /// P2c AC12, AC16: Settings -> AI and Agents (settings.rs), and the runner AI line (board.rs).
     #[test]
     fn hub_js_ai_hooks() {
-        for x in ["aiGroup", "agentsGroup", "'/api/settings/ai'", "'/api/settings/ai/test'", "'/api/settings/agents'", "Resolved model",
-            "'AI profile '", "Use a key made only for this hub; agents can read their own environment.",
-            "Claude Code login on this machine is not verified; run Test", "keychain: fake (test)", "type: 'password'"] {
-            assert!(HUB_JS.contains(x), "hub.js lacks {x}");
+        for x in ["fn AiPanel", "fn AgentsPanel", "\"/api/settings/ai\"", "\"/api/settings/ai/test\"", "\"/api/settings/agents\"", "Resolved model",
+            "Use a key made only for this hub; agents can read their own environment.",
+            "Claude Code login on this machine is not verified; run Test", "keychain: fake (test)", "type=\"password\"", "id=\"hub-ai\"", "id=\"hub-agents\""] {
+            assert!(SETTINGS_RS.contains(x), "settings.rs lacks {x}");
         }
-        assert!(!HUB_JS.contains("innerHTML"));
-        assert!(INDEX.contains("id=\"hub-ai\"") && INDEX.contains("id=\"hub-agents\""));
+        assert!(BOARD_RS.contains("\"AI profile \""));
+        assert!(!SETTINGS_RS.contains("inner_html"));
     }
 
     /// AC12: the Board link is rendered only in a hub: none in Mode 1, exactly one in hub mode.
@@ -2569,22 +2567,23 @@ pub(crate) mod tests {
         &page[top..top + page[top..].find("</header>").unwrap()]
     }
 
-    /// AC10: hub name in the title and nav via textContent; Repo selector labels from the registry rows.
+    /// AC10: the hub name titles the page and the top bar (text only); the Repo picker labels hubs
+    /// with their names and descriptions from the registry rows.
     #[test]
     fn hub_js_title_and_selector() {
-        for s in ["document.title = hub.name", "lastChild.textContent = hub.name", "r.hub_name", "o.title = r.description"] {
-            assert!(HUB_JS.contains(s), "hub.js lacks {s}");
+        for s in ["set_document_title(&format!(\"{name} · dtech-aidlc\"))", "h[\"name\"].as_str()", "r[\"hub_name\"]", "r[\"description\"]"] {
+            assert!(TOPBAR_RS.contains(s), "topbar.rs lacks {s}");
         }
     }
 
-    /// AC14: monitor rows of the active hub link to their board page.
+    /// AC14: monitor rows of the active hub link to their board page; in-app links keep the hash.
     #[test]
     fn hub_js_monitor_links() {
-        assert!(HUB_JS.contains("repo !== hub.root"));
-        assert!(HUB_JS.contains("link('/board/intent/' + enc(id), id)"));
-        // Board links keep the URL fragment.
-        assert!(HUB_JS.contains("history.pushState(null, '', path + location.hash);"));
-        assert!(APP_JS.contains("history.replaceState(null, '', '/board' + location.hash);"));
+        assert!(MONITOR_RS.contains("hub_root.as_deref() == Some(row_repo.as_str())"));
+        assert!(MONITOR_RS.contains("<NavLink href=format!(\"/board/intent/{id}\")>"));
+        // Board links keep the URL fragment; `/` in a hub becomes `/board` with it.
+        assert!(CLIENT_RS.contains("navigate(&format!(\"{path}{hash}\")"));
+        assert!(APP_MOD_RS.contains("navigate(&format!(\"/board{hash}\"), leptos_router::NavigateOptions { replace: true"));
     }
 
     /// AC2 (board half): a gate on a missing intent is 404 and records no event.
@@ -3654,20 +3653,20 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// P2d AC7: the empty-hub banner strings in `hub.js`.
+    /// P2d R21: per-stage extension badges open the stage's resolved brief in a dialog.
     #[test]
     fn hub_js_ext_badges() {
-        // R21: per-stage badges from the recorded revisions open the stage's resolved brief.
-        for l in ["'ext: hub · '", "'ext: repo · '", "'/extensions/'", "extension_error", "ext_stale",
-                  "changed since this stage ran", "extBadges(id, r)", "d.showModal()"] {
-            assert!(HUB_JS.contains(l), "{l}");
+        for l in ["\"ext: hub · \"", "\"ext: repo · \"", "/extensions/", "extension_error", "ext_stale", "changed since this stage ran", "<ExtBadges id=", "<Modal title=title open>"] {
+            assert!(BOARD_RS.contains(l), "{l}");
         }
+        assert!(APP_MOD_RS.contains("role=\"dialog\" aria-modal=\"true\""));
     }
 
+    /// P2d AC7: the empty-hub banner where tasks and intents are made.
     #[test]
     fn hub_js_empty_hub_banner() {
-        for want in ["Add a repo in Settings → Repos", "/settings#hub-repos", "function repoBanner", "repos.length > 0", "repoBanner(repos)", "repoBanner(rs.repos || [])"] {
-            assert!(HUB_JS.contains(want), "{want}");
+        for want in ["Add a repo in Settings → Repos", "/settings#hub-repos", "fn RepoBanner", "repos.is_empty()", "<RepoBanner repos=repos.clone()/>", "<RepoBanner repos/>"] {
+            assert!(BOARD_RS.contains(want), "{want}");
         }
     }
 

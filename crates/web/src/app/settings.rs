@@ -31,13 +31,19 @@ pub fn tabs(mode: Mode) -> &'static [(&'static str, &'static str)] {
 pub fn SettingsView(#[prop(optional)] initial: usize) -> impl IntoView {
     let tabs = tabs(use_mode());
     let selected = RwSignal::new(initial.min(tabs.len() - 1));
-    // The deep link is read after hydration, so the first render matches the server's.
+    // The deep link is read after hydration (so the first render matches the server's) and after
+    // the router has written the new address (an in-app link to `/settings#hub-repos`).
     Effect::new(move |_| {
-        if super::client::location_hash().contains("hub-repos") {
-            if let Some(i) = tabs.iter().position(|(k, _)| *k == "repos") {
-                selected.set(i);
-            }
-        }
+        set_timeout(
+            move || {
+                if super::client::location_hash().contains("hub-repos") {
+                    if let Some(i) = tabs.iter().position(|(k, _)| *k == "repos") {
+                        selected.set(i);
+                    }
+                }
+            },
+            std::time::Duration::ZERO,
+        )
     });
     let on_key = move |ev: leptos::ev::KeyboardEvent| {
         let next = next_tab(selected.get_untracked(), &ev.key(), tabs.len());

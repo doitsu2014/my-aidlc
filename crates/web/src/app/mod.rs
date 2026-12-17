@@ -2,6 +2,7 @@
 //! `/api` routes on the client only (`client::Session::req`), so the server render shows the
 //! loading state and never reads the token.
 
+pub mod board;
 #[cfg(feature = "hydrate")]
 pub mod chart;
 pub mod client;
@@ -78,7 +79,7 @@ pub fn App() -> impl IntoView {
     let mode = use_mode();
     client::provide_session();
     let home = move || match mode {
-        Mode::Hub => ui! { <ViewRoot id="view-board"/> }.into_any(),
+        Mode::Hub => ui! { <HubHome/> }.into_any(),
         Mode::Repo => ui! { <monitor::MonitorView/> }.into_any(),
     };
     ui! {
@@ -91,14 +92,25 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/monitor") view=monitor::MonitorView/>
                     <Route path=path!("/settings") view=|| ui! { <settings::SettingsView/> }/>
                     <Route path=path!("/extensions") view=|| ui! { <ViewRoot id="view-extensions"/> }/>
-                    <Route path=path!("/board") view=|| ui! { <ViewRoot id="view-board"/> }/>
-                    <Route path=path!("/board/task/:id") view=|| ui! { <ViewRoot id="view-task"/> }/>
-                    <Route path=path!("/board/intent/:id") view=|| ui! { <ViewRoot id="view-intent"/> }/>
+                    <Route path=path!("/board") view=board::BoardView/>
+                    <Route path=path!("/board/task/:id") view=board::TaskView/>
+                    <Route path=path!("/board/intent/:id") view=board::IntentView/>
                     <Route path=path!("/board/extensions") view=|| ui! { <ViewRoot id="view-extensions"/> }/>
                 </Routes>
             </div>
         </Router>
     }
+}
+
+/// `/` in a hub: the board, and the address becomes `/board` (the token fragment kept).
+#[component]
+fn HubHome() -> impl IntoView {
+    let navigate = leptos_router::hooks::use_navigate();
+    Effect::new(move |_| {
+        let hash = client::location_hash();
+        navigate(&format!("/board{hash}"), leptos_router::NavigateOptions { replace: true, scroll: false, ..Default::default() });
+    });
+    ui! { <board::BoardView/> }
 }
 
 /// An empty view root; each screen replaces its own in a later step.
