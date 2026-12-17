@@ -949,15 +949,16 @@ fn put_github(ctx: &Ctx, token: &str, o: &Obj) -> Response {
     };
     let env = gh_env(ctx, token);
     let before = github::status(&ctx.tools.gh, &env);
-    let (result, old, new) = if op == "switch" {
-        (github::switch(&ctx.tools.gh, &env, login), github::active(&before), serde_json::json!(login))
-    } else {
-        (github::logout(&ctx.tools.gh, &env, login), serde_json::json!(login), serde_json::Value::Null)
-    };
+    let result = if op == "switch" { github::switch(&ctx.tools.gh, &env, login) } else { github::logout(&ctx.tools.gh, &env, login) };
     if let Err(e) = result {
         return Response::err_msg(502, "gh_failed", &e);
     }
-    audited(h, "github", vec![("account".into(), old, new)]);
+    let changes = if op == "switch" {
+        vec![("account".into(), github::active(&before), serde_json::json!(login))]
+    } else {
+        github::logout_changes(&before, &github::status(&ctx.tools.gh, &env), login)
+    };
+    audited(h, "github", changes);
     get_github(ctx, token)
 }
 
@@ -2496,7 +2497,9 @@ mod tests {
         assert!(gh_log(&parent).lines().any(|l| l == "auth logout --hostname github.com --user bob"));
         let lines = audit_lines(&ctx);
         assert_eq!(lines.len(), 2);
-        assert!(lines.iter().all(|l| l["group"] == "github" && l["key"] == "account"));
+        assert!(lines.iter().all(|l| l["group"] == "github"));
+        assert_eq!(lines[0]["key"], "account");
+        assert_eq!((&lines[1]["key"], &lines[1]["old"], &lines[1]["new"]), (&serde_json::json!("account.logout"), &serde_json::json!("bob"), &serde_json::Value::Null));
         let text = std::fs::read_to_string(hub_path(&ctx).join(".dtech-aidlc/settings-audit.jsonl")).unwrap();
         assert!(!text.contains("gho_") && !text.contains("token"), "{text}");
         let log = gh_log(&parent);

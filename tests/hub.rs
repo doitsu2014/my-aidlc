@@ -448,6 +448,9 @@ fn task_text_output() {
     }
     let (_, out, _) = cli(&root, &["task", "list"]);
     assert!(out.contains("t-0001") && out.contains("(1 intents)"), "{out}");
+    let (ok, out, err) = cli(&root, &["task", "new", "Y"]);
+    assert!(ok, "{err}");
+    assert!(out.lines().any(|l| l == "description: none"), "{out}");
 }
 
 /// R3/D5: intents started under a task are queued for the runner; plain `start` is not managed.

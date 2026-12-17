@@ -124,6 +124,17 @@ pub fn active(status: &Value) -> Value {
     status["accounts"].as_array().into_iter().flatten().find(|a| a["active"] == true).map_or(Value::Null, |a| a["login"].clone())
 }
 
+/// The audit changes of a logout (P2c fix 6): `account.logout` names the logged-out account;
+/// `account` is added only when the active login changed.
+pub fn logout_changes(before: &Value, after: &Value, login: &str) -> Vec<crate::hub::Change> {
+    let mut out = vec![("account.logout".to_owned(), json!(login), Value::Null)];
+    let (old, new) = (active(before), active(after));
+    if old != new {
+        out.push(("account".into(), old, new));
+    }
+    out
+}
+
 fn checked(o: Output) -> Result<(), String> {
     if o.status.success() {
         Ok(())
@@ -212,6 +223,17 @@ mod tests {
         assert!(!s.to_string().contains("gho_"));
         let missing = status(&gh.with_file_name("nope"), &env());
         assert_eq!(missing["gh"], "missing");
+    }
+
+    #[test]
+    fn logout_changes_table() {
+        let st = |active: &str, logins: &[&str]| json!({"accounts": logins.iter().map(|l| json!({"login": l, "active": *l == active})).collect::<Vec<_>>()});
+        let before = st("alice", &["alice", "bob"]);
+        assert_eq!(logout_changes(&before, &st("alice", &["alice"]), "bob"), vec![("account.logout".to_owned(), json!("bob"), Value::Null)]);
+        assert_eq!(
+            logout_changes(&before, &st("bob", &["bob"]), "alice"),
+            vec![("account.logout".to_owned(), json!("alice"), Value::Null), ("account".to_owned(), json!("alice"), json!("bob"))]
+        );
     }
 
     #[test]

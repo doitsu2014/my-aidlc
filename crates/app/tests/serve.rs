@@ -282,6 +282,6 @@ fn github_cli_against_fake() {
     let lines: Vec<&str> = audit.lines().collect();
     assert_eq!(lines.len(), 1, "{audit}");
     let a: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
-    assert_eq!((a["group"].as_str(), a["key"].as_str()), (Some("github"), Some("account")));
+    assert_eq!((a["group"].as_str(), a["key"].as_str(), &a["old"], &a["new"]), (Some("github"), Some("account.logout"), &serde_json::json!("bob"), &serde_json::Value::Null));
     assert!(!audit.contains("gho_") && !audit.contains("token"), "{audit}");
 }

@@ -300,6 +300,7 @@ fn render_task(v: &Value) -> String {
     for (k, x) in obj {
         let text = match x {
             Value::Array(items) if items.is_empty() => "none".into(),
+            Value::String(t) if t.is_empty() => "none".into(),
             Value::Array(items) => items.iter().map(s).collect::<Vec<_>>().join(", "),
             _ => s(x),
         };

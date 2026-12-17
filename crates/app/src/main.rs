@@ -3,7 +3,6 @@
 
 use dtech_aidlc_app::{mcp, monitor, spawn};
 use dtech_aidlc_core::{github, home, hub};
-use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::process::ExitCode;
 
@@ -104,7 +103,7 @@ fn github_cmd(args: &[OsString]) -> Result<u8, String> {
     let tools = spawn::Tools::from_env(hub_root.as_deref().unwrap_or(std::path::Path::new(".")), &env);
     let child = spawn::child_env(&env, &home::token(&home).unwrap_or_default(), &[]);
     let before = github::status(&tools.gh, &child);
-    let (old, new) = match sub {
+    let changes = match sub {
         "status" => {
             if json_out {
                 println!("{before}");
@@ -122,7 +121,7 @@ fn github_cmd(args: &[OsString]) -> Result<u8, String> {
         }
         "login" => {
             github::login_interactive(&tools.gh, &child)?;
-            (github::active(&before), github::active(&github::status(&tools.gh, &child)))
+            vec![("account".to_owned(), github::active(&before), github::active(&github::status(&tools.gh, &child)))]
         }
         "logout" => {
             let login = match user {
@@ -130,12 +129,14 @@ fn github_cmd(args: &[OsString]) -> Result<u8, String> {
                 None => github::active(&before).as_str().ok_or("no active gh account")?.to_owned(),
             };
             github::logout(&tools.gh, &child, &login)?;
-            (json!(login), Value::Null)
+            github::logout_changes(&before, &github::status(&tools.gh, &child), &login)
         }
         _ => return Ok(usage_code()),
     };
     if let Some(h) = hub_root {
-        hub::audit(&h, "github", "account", old, new)?;
+        for (key, old, new) in changes {
+            hub::audit(&h, "github", &key, old, new)?;
+        }
     }
     Ok(0)
 }
