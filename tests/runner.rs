@@ -1051,3 +1051,30 @@ fn ai_test_masks_every_secret() {
     let e = dtech_aidlc_app::runner::ai_test(&fx.hub, &fx.home, &base_env(&fx), &kc(&fx), &tools, "corpb").unwrap_err();
     assert!(!e.contains("TESTSECRET"), "{e}");
 }
+
+/// P2d AC3: two concurrent AI Tests keep both entries in `ai-tests.json` (20 rounds).
+#[test]
+fn ai_tests_json_keeps_concurrent_entries() {
+    let fx = hub_fixture(&[]);
+    for p in ["p1", "p2"] {
+        dtech_aidlc_core::ai::upsert_profile(&fx.hub, p, &json!({"kind": "machine"})).unwrap();
+    }
+    let tools = fake(&fx, "probe");
+    std::fs::write(fx.dir.join("probe.default"), "ok").unwrap();
+    let file = fx.hub.join(".dtech-aidlc/ai-tests.json");
+    for round in 0..20 {
+        let _ = std::fs::remove_file(&file);
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            for p in ["p1", "p2"] {
+                let (fx, tools, barrier) = (&fx, &tools, &barrier);
+                s.spawn(move || {
+                    barrier.wait();
+                    dtech_aidlc_app::runner::ai_test(&fx.hub, &fx.home, &base_env(fx), &kc(fx), tools, p).unwrap();
+                });
+            }
+        });
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(v["p1"].is_object() && v["p2"].is_object(), "round {round}: {v}");
+    }
+}

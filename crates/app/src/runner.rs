@@ -410,6 +410,10 @@ fn first_line(text: &str) -> String {
     text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no output").chars().take(200).collect()
 }
 
+/// Guards the read, merge and write of `ai-tests.json`, never the probes.
+// ponytail: per-process lock; the CLI `ai test` and serve can still race on one file (same ceiling as runner.json's LOCK).
+static AI_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Polls `child` every 50 ms: its exit code, or `None` after killing its group at `limit`. A
 /// `poll` error kills and reaps the group before it is returned.
 fn wait_probe(child: &mut Child, limit: Duration, mut poll: impl FnMut(&mut Child) -> std::io::Result<Option<ExitStatus>>) -> Result<Option<i32>, String> {
@@ -504,6 +508,7 @@ fn ai_test_inner(hub: &Path, tools: &Tools, profile: &str, se: spawn::SessionEnv
         out.push(Probe { model: t.unwrap_or_else(|| "default".into()), status, ms: start.elapsed().as_millis() as u64, detail });
     }
     let file = hub.join(".dtech-aidlc").join("ai-tests.json");
+    let _g = AI_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let mut all: serde_json::Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
     if !all.is_object() {
         all = serde_json::json!({});
