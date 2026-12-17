@@ -4,7 +4,8 @@
 //! here writes to stdout, and no request is logged.
 
 use crate::spawn::Tools;
-use dtech_aidlc_core::{github, home, hub, runner, util};
+use dtech_aidlc_core::keychain::{self, Keychain};
+use dtech_aidlc_core::{ai, github, home, hub, runner, util};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -482,6 +483,8 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             ("/api/settings/workflow", Ok(obj)) => put_workflow(ctx, &obj),
             ("/api/settings/github", Ok(obj)) => put_github(ctx, &token, &obj),
             ("/api/settings/repos/check", Ok(obj)) => post_repos_check(ctx, &token, &obj),
+            ("/api/settings/ai", Ok(obj)) => put_ai(ctx, &token, &obj),
+            ("/api/settings/ai/test", Ok(obj)) => post_ai_test(ctx, &token, &obj),
             (p, Ok(obj)) => match &ctx.hub {
                 Some(h) if hub_api(p) => post_hub(h, p, &obj),
                 _ => Response::err(404, "not_found"),
@@ -498,6 +501,8 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             "/api/app" => get_app(ctx),
             "/api/settings/general" | "/api/settings/repos" | "/api/settings/workflow" => get_hub_settings(ctx, path),
             "/api/settings/github" => get_github(ctx, &token),
+            "/api/settings/ai" => get_ai(ctx, &token),
+            "/api/settings/agents" => get_agents(ctx),
             p => match &ctx.hub {
                 Some(h) if hub_api(p) => get_hub(h, p),
                 _ => Response::err(404, "not_found"),
@@ -529,7 +534,8 @@ fn segments(path: &str) -> Vec<&str> {
 /// The method table (D9); an unknown path answers GET only (P1 rule).
 fn allowed(path: &str) -> &'static str {
     match segments(path)[..] {
-        ["api", "settings", "access" | "registry" | "general" | "repos" | "workflow" | "github"] => "GET, PUT",
+        ["api", "settings", "access" | "registry" | "general" | "repos" | "workflow" | "github" | "ai"] => "GET, PUT",
+        ["api", "settings", "ai", "test"] => "POST",
         ["api", "tasks"] => "GET, POST",
         ["api", "tasks", _, "intents" | "done"] | ["api", "intents", _, "gate" | "retry" | "run"] | ["api", "settings", "repos", "check"] => {
             "POST"
@@ -550,7 +556,10 @@ fn board_page(path: &str) -> bool {
 /// The hub API routes (404 in Mode 1), ids checked with `valid_id`.
 fn hub_api(path: &str) -> bool {
     match segments(path)[..] {
-        ["api", "settings", "general" | "repos" | "workflow" | "github"] | ["api", "settings", "repos", "check"] | ["api", "tasks"] => true,
+        ["api", "settings", "general" | "repos" | "workflow" | "github" | "ai" | "agents"]
+        | ["api", "settings", "repos", "check"]
+        | ["api", "settings", "ai", "test"]
+        | ["api", "tasks"] => true,
         ["api", "tasks", id]
         | ["api", "tasks", id, "intents" | "done"]
         | ["api", "intents", id]
@@ -896,7 +905,131 @@ fn runner_view(hub: &std::path::Path, id: &str) -> serde_json::Value {
     let elapsed = r.started_at.filter(|_| r.state == "running").map(|t| util::now_ms() - t);
     let tail = runner::log_tail(&dtech_aidlc_core::intent::intent_dir(hub, id), &r);
     serde_json::json!({"state": r.state, "stage": r.stage, "pid": r.pid, "elapsed_ms": elapsed, "retries": r.retries,
-        "spawns": r.spawns, "reason": r.reason, "log_tail": tail})
+        "spawns": r.spawns, "reason": r.reason, "log_tail": tail, "ai": r.ai})
+}
+
+// ---- Settings -> AI (P2c D10) ----
+
+fn kc(ctx: &Ctx) -> Keychain {
+    Keychain::from_env(&ctx.base_env)
+}
+
+/// The AI status (keys masked), the active profile's env preview (secrets masked) and the
+/// unverified-machine warning.
+fn get_ai(ctx: &Ctx, _token: &str) -> Response {
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    let kc = kc(ctx);
+    let Ok(mut v) = ai::status(&h.path, &kc) else {
+        return Response::err(503, "settings_unavailable");
+    };
+    match crate::spawn::session_env(&h.path, &ctx.home, &ctx.base_env, &kc, None) {
+        Ok(se) => {
+            let secret = [ai::var("api_key"), ai::var("bearer")];
+            let rows: Vec<serde_json::Value> = se
+                .vars
+                .iter()
+                .filter(|(k, _)| ai::ENV.iter().any(|(_, n)| n == k))
+                .map(|(k, val)| serde_json::json!([k, if secret.contains(&k.as_str()) { keychain::last4(val) } else { val.clone() }]))
+                .collect();
+            v["env_preview"] = serde_json::json!(rows);
+        }
+        Err(e) => {
+            v["env_preview"] = serde_json::Value::Null;
+            v["env_error"] = serde_json::json!(e);
+        }
+    }
+    let active = v["profiles"].as_array().and_then(|ps| ps.iter().find(|p| p["name"] == v["active"])).cloned().unwrap_or_default();
+    let all_ok = active["last_test"]["results"].as_array().is_some_and(|r| !r.is_empty() && r.iter().all(|p| p["status"] == "ok"));
+    v["warn_machine_unverified"] = serde_json::json!(active["kind"] == "machine" && !all_ok);
+    Response::json(v)
+}
+
+fn ai_err(e: ai::Error) -> Response {
+    match e {
+        (400, field) => Response::field_err(400, &field),
+        (404, _) => Response::err(404, "no_profile"),
+        (409, _) => Response::err(409, "profile_active"),
+        (503, _) => Response::err(503, "keychain_unavailable"),
+        _ => Response::err(503, "settings_unavailable"),
+    }
+}
+
+/// Exactly one of `{"active"}`, `{"profile":{name,…}}`, `{"delete"}`, `{"key":{"profile","value"}}`,
+/// `{"remove_key"}`; audited, then the GET body. The key value is never echoed or logged.
+fn put_ai(ctx: &Ctx, token: &str, o: &Obj) -> Response {
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    let kc = kc(ctx);
+    let s = |k: &str| o.get(k).and_then(|v| v.as_str());
+    let r = if keys(o, &["active"]) && s("active").is_some() {
+        ai::set_active(&h.path, s("active").unwrap_or_default())
+    } else if keys(o, &["delete"]) && s("delete").is_some() {
+        ai::delete_profile(&h.path, &kc, s("delete").unwrap_or_default())
+    } else if keys(o, &["remove_key"]) && s("remove_key").is_some() {
+        ai::remove_key(&h.path, &kc, s("remove_key").unwrap_or_default())
+    } else if let (true, Some(k)) = (keys(o, &["key"]), o.get("key").and_then(|v| v.as_object())) {
+        let (Some(p), Some(val), true) = (k.get("profile").and_then(|v| v.as_str()), k.get("value").and_then(|v| v.as_str()), keys(k, &["profile", "value"])) else {
+            return bad();
+        };
+        ai::set_key(&h.path, &kc, p, val)
+    } else if let (true, Some(p)) = (keys(o, &["profile"]), o.get("profile").and_then(|v| v.as_object())) {
+        let Some(name) = p.get("name").and_then(|v| v.as_str()) else {
+            return Response::field_err(400, "profile.name");
+        };
+        let mut fields = p.clone();
+        fields.remove("name");
+        ai::upsert_profile(&h.path, name, &serde_json::Value::Object(fields))
+    } else {
+        return bad();
+    };
+    match r {
+        Ok(changes) => {
+            audited(h, "ai", changes);
+            get_ai(ctx, token)
+        }
+        Err(e) => ai_err(e),
+    }
+}
+
+/// `{"profile"}`: the probes through the runner's env, or 409 with the runner's block text.
+fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    let Some(p) = o.get("profile").and_then(|v| v.as_str()).filter(|_| keys(o, &["profile"])) else {
+        return bad();
+    };
+    #[cfg(unix)]
+    {
+        match crate::runner::ai_test(&h.path, &ctx.home, &ctx.base_env, &kc(ctx), &ctx.tools, p) {
+            Ok(res) => Response::json(serde_json::json!({"results": res.iter().map(|r| r.to_json()).collect::<Vec<_>>()})),
+            Err(e) => Response::err_msg(409, "ai_test_blocked", &e),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (h, p);
+        Response::err(501, "not_supported")
+    }
+}
+
+/// `config::list` rows plus the model each resolves to under the active profile.
+fn get_agents(ctx: &Ctx) -> Response {
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    let (Ok(mut rows), Ok(a)) = (dtech_aidlc_core::config::list(&h.path), ai::load(&h.path)) else {
+        return Response::err(503, "settings_unavailable");
+    };
+    for r in rows.as_array_mut().into_iter().flatten() {
+        let (_, resolved, source) = ai::resolve_model(&a.active, r["model"].as_str().unwrap_or("inherit"));
+        r["resolved"] = serde_json::json!(resolved);
+        r["resolved_source"] = serde_json::json!(source);
+    }
+    Response::json(serde_json::json!({"profile": a.active.name, "agents": rows}))
 }
 
 /// The env a `gh` call gets: the session allowlist, minus any value holding the token.
@@ -1352,7 +1485,8 @@ mod tests {
         for (m, p, allowed) in [("GET", gate, "POST"), ("PUT", gate, "POST"), ("DELETE", "/api/tasks", "GET, POST"),
             ("PUT", "/api/tasks/t-0001", "GET"), ("POST", "/api/settings/general", "GET, PUT"), ("GET", "/api/tasks/t-0001/done", "POST"),
             ("GET", "/api/intents/x/retry", "POST"), ("PUT", "/api/intents/x/run", "POST"), ("GET", "/api/settings/repos/check", "POST"),
-            ("POST", "/api/settings/github", "GET, PUT")] {
+            ("POST", "/api/settings/github", "GET, PUT"), ("POST", "/api/settings/ai", "GET, PUT"), ("GET", "/api/settings/ai/test", "POST"),
+            ("PUT", "/api/settings/agents", "GET")] {
             let r = get_or(&hub, m, p, &token);
             assert_eq!((r.status, allow(&r)), (405, Some(allowed)), "{m} {p}");
         }
@@ -1362,9 +1496,12 @@ mod tests {
             assert_eq!(request(&m1, "GET", t, "127.0.0.1:12345", "", b"").status, 404, "{t}");
         }
         for t in ["/api/tasks", "/api/tasks/t-0001", "/api/intents/x", "/api/intents/x/artifacts/plan",
-            "/api/settings/general", "/api/settings/repos", "/api/settings/workflow", "/api/settings/github"] {
+            "/api/settings/general", "/api/settings/repos", "/api/settings/workflow", "/api/settings/github", "/api/settings/ai",
+            "/api/settings/agents"] {
             assert_eq!(get(&m1, t, &t1).status, 404, "{t}");
         }
+        assert_eq!(put(&m1, "/api/settings/ai", r#"{"active":"machine"}"#, &t1).status, 404);
+        assert_eq!(post(&m1, "/api/settings/ai/test", r#"{"profile":"machine"}"#, &t1).status, 404);
         for t in ["/api/intents/x/retry", "/api/intents/x/run"] {
             assert_eq!(post(&m1, t, "{}", &t1).status, 404, "{t}");
         }
@@ -1742,6 +1879,8 @@ mod tests {
             ("retry no auth", raw("POST", &format!("/api/intents/{id}/retry"), h, [ORIGIN, CT, &cl("{}")].concat(), "{}"), 401, None),
             ("retry bad host", raw("POST", &format!("/api/intents/{id}/retry"), "localhost:12345", [&auth, ORIGIN, CT, &cl("{}")].concat(), "{}"), 421, None),
             ("run GET", get_or(&ctx, "GET", &format!("/api/intents/{id}/run"), &token), 405, None),
+            ("ai no auth", raw("PUT", "/api/settings/ai", h, [ORIGIN, CT, &cl("{}")].concat(), "{}"), 401, None),
+            ("ai test bad host", raw("POST", "/api/settings/ai/test", "localhost:12345", [&auth, ORIGIN, CT, &cl("{}")].concat(), "{}"), 421, None),
             ("GET", get_or(&ctx, "GET", &gate, &token), 405, None),
             ("PUT", get_or(&ctx, "PUT", &gate, &token), 405, None),
             ("text/plain", raw("POST", &gate, h, [&auth, ORIGIN, "Content-Type: text/plain\r\n", &cl(&ok)].concat(), &ok), 415, None),
@@ -2531,5 +2670,160 @@ mod tests {
         assert_eq!(get(&m1, g, &t1).status, 404);
         std::fs::remove_dir_all(parent).unwrap();
         std::fs::remove_dir_all(parent1).unwrap();
+    }
+
+    // ---- P2c: Settings -> AI ----
+
+    const AI_SECRET: &str = "sk-test-SECRET-1234";
+
+    fn corp_body() -> String {
+        serde_json::json!({"profile": {"name": "corp", "kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer",
+            "models": {"sonnet": "gw-sonnet"}, "default_model": "sonnet"}}).to_string()
+    }
+
+    fn key_body(v: &str) -> String {
+        serde_json::json!({"key": {"profile": "corp", "value": v}}).to_string()
+    }
+
+    /// The fake keychain file of the hub's `corp` key.
+    fn corp_item(ctx: &Ctx, parent: &std::path::Path) -> PathBuf {
+        let id = dtech_aidlc_core::config::hub_id(&hub_path(ctx), false).unwrap().unwrap();
+        parent.join("keychain").join(util::hex(format!("dtech-aidlc-hub/{id}/ai/corp\ndtech-aidlc").as_bytes()))
+    }
+
+    /// AC10: the key goes to the keychain seam only, masked everywhere; Missing is 503.
+    #[test]
+    fn ai_key_routes() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let a = "/api/settings/ai";
+        assert_eq!(put(&ctx, a, &corp_body(), &token).status, 200);
+        let r = put(&ctx, a, &key_body(AI_SECRET), &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert!(!r.body.contains("SECRET"));
+        assert_eq!(std::fs::read_to_string(corp_item(&ctx, &parent)).unwrap(), AI_SECRET);
+        let r = get(&ctx, a, &token);
+        assert!(!r.body.contains("SECRET"), "{}", r.body);
+        let v = json(&r);
+        let corp = v["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "corp").unwrap().clone();
+        assert_eq!((&corp["key"], &v["keychain"]), (&serde_json::json!("****1234"), &serde_json::json!("fake (test)")));
+        assert_eq!(put(&ctx, a, r#"{"remove_key":"corp"}"#, &token).status, 200);
+        assert!(!corp_item(&ctx, &parent).exists());
+        assert_eq!(put(&ctx, a, &key_body("bad"), &token).status, 400);
+        assert_eq!(put(&ctx, a, r#"{"remove_key":"ghost"}"#, &token).status, 404);
+        assert_eq!(put(&ctx, a, r#"{"active":"corp","delete":"corp"}"#, &token).status, 400);
+        let mut missing = ctx;
+        missing.base_env = vec![("DTECH_AIDLC_FAKE_KEYCHAIN".into(), "missing".into())];
+        let r = put(&missing, a, &key_body(AI_SECRET), &token);
+        assert_eq!((r.status, json(&r)["error"].as_str()), (503, Some("keychain_unavailable")));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC18: AI writes need the token, our Origin and our Host; Mode 1 is 404.
+    #[test]
+    fn ai_route_guards() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        for (m, p, b) in [("PUT", "/api/settings/ai", r#"{"active":"machine"}"#), ("POST", "/api/settings/ai/test", r#"{"profile":"machine"}"#)] {
+            let cl = format!("Content-Length: {}\r\n", b.len());
+            let h = "127.0.0.1:12345";
+            assert_eq!(request(&ctx, m, p, h, &[ORIGIN, CT, &cl].concat(), b.as_bytes()).status, 401, "{p}");
+            assert_eq!(request(&ctx, m, p, h, &[&auth, "Origin: http://evil\r\n", CT, &cl].concat(), b.as_bytes()).status, 403, "{p}");
+            assert_eq!(request(&ctx, m, p, "localhost:12345", &[&auth, ORIGIN, CT, &cl].concat(), b.as_bytes()).status, 421, "{p}");
+        }
+        let (m1, parent1, t1) = fixture(&[]);
+        assert_eq!(put(&m1, "/api/settings/ai", r#"{"active":"machine"}"#, &t1).status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+        std::fs::remove_dir_all(parent1).unwrap();
+    }
+
+    /// AC18: one audit line per AI change, never the key.
+    #[test]
+    fn ai_audit_lines() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let a = "/api/settings/ai";
+        let mut alias = serde_json::from_str::<serde_json::Value>(&corp_body()).unwrap();
+        alias["profile"]["models"]["sonnet"] = serde_json::json!("gw-sonnet-2");
+        let n = serde_json::Value::Null;
+        let j = |s: &str| serde_json::json!(s);
+        let steps: Vec<(String, (&str, serde_json::Value, serde_json::Value))> = vec![
+            (corp_body(), ("corp", n.clone(), j("endpoint"))),
+            (key_body(AI_SECRET), ("corp.key", n.clone(), j("set"))),
+            (key_body("sk-test-SECRET-5678"), ("corp.key", j("set"), j("replaced"))),
+            (r#"{"remove_key":"corp"}"#.into(), ("corp.key", j("set"), j("removed"))),
+            (alias.to_string(), ("corp.models.sonnet", j("gw-sonnet"), j("gw-sonnet-2"))),
+            (r#"{"active":"corp"}"#.into(), ("active", j("machine"), j("corp"))),
+            (r#"{"active":"machine"}"#.into(), ("active", j("corp"), j("machine"))),
+            (r#"{"delete":"corp"}"#.into(), ("corp", j("endpoint"), n.clone())),
+        ];
+        for (body, (key, old, new)) in steps {
+            let before = audit_lines(&ctx).len();
+            let r = put(&ctx, a, &body, &token);
+            assert_eq!(r.status, 200, "{body}: {}", r.body);
+            let lines = &audit_lines(&ctx)[before..];
+            assert_eq!(lines.len(), 1, "{body}");
+            assert_eq!((&lines[0]["group"], &lines[0]["key"], &lines[0]["old"], &lines[0]["new"]), (&j("ai"), &j(key), &old, &new), "{body}");
+        }
+        let text = std::fs::read_to_string(hub_path(&ctx).join(".dtech-aidlc/settings-audit.jsonl")).unwrap();
+        assert!(!text.contains("SECRET"));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC16: the masked env preview, the unverified-machine warning, and resolved agent models.
+    #[test]
+    fn ai_get_preview_and_warn() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let a = "/api/settings/ai";
+        let v = json(&get(&ctx, a, &token));
+        assert_eq!((&v["active"], &v["warn_machine_unverified"]), (&serde_json::json!("machine"), &serde_json::json!(true)));
+        assert_eq!(v["env_preview"], serde_json::json!([]));
+        put(&ctx, a, &corp_body(), &token);
+        put(&ctx, a, r#"{"active":"corp"}"#, &token);
+        let v = json(&get(&ctx, a, &token));
+        assert_eq!(v["env_preview"], serde_json::Value::Null);
+        assert!(v["env_error"].as_str().unwrap().contains("AI profile corp: no key set"), "{v}");
+        put(&ctx, a, &key_body(AI_SECRET), &token);
+        let r = get(&ctx, a, &token);
+        assert!(!r.body.contains("SECRET"));
+        let v = json(&r);
+        let preview = v["env_preview"].as_array().unwrap();
+        assert!(preview.contains(&serde_json::json!(["ANTHROPIC_AUTH_TOKEN", "****1234"])), "{v}");
+        assert!(preview.contains(&serde_json::json!(["ANTHROPIC_BASE_URL", "https://gw.example"])), "{v}");
+        assert_eq!(v["warn_machine_unverified"], false);
+        let g = json(&get(&ctx, "/api/settings/agents", &token));
+        let rows = g["agents"].as_array().unwrap();
+        assert_eq!(rows.len(), 6);
+        assert!(rows.iter().all(|r| r["resolved"].is_string() && r["resolved_source"].is_string()), "{g}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC15: saving a profile, the active profile or a key starts no process.
+    #[test]
+    fn ai_put_never_spawns() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        for b in [corp_body(), key_body(AI_SECRET), r#"{"active":"corp"}"#.into()] {
+            assert_eq!(put(&ctx, "/api/settings/ai", &b, &token).status, 200, "{b}");
+        }
+        assert!(!parent.join("calls").exists());
+        assert!(!hub_path(&ctx).join(".dtech-aidlc/ai-test").exists());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC12: the intent view carries the runner's per-stage AI record.
+    #[test]
+    fn intent_get_runner_ai() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent::start(&hub, "cli", "ai record", None).unwrap()["id"].as_str().unwrap().to_owned();
+        runner::enqueue(&hub, &id, 1).unwrap();
+        runner::update(&hub, &id, |cur| -> Result<runner::Run, ()> {
+            let mut r = cur.unwrap();
+            r.ai.insert("design".into(), serde_json::json!({"profile": "corp", "model": "gw-sonnet", "model_source": "default_model", "at": "t"}));
+            Ok(r)
+        })
+        .unwrap()
+        .unwrap();
+        let v = json(&get(&ctx, &format!("/api/intents/{id}"), &token));
+        assert_eq!(v["runner"]["ai"]["design"]["model"], "gw-sonnet", "{v}");
+        std::fs::remove_dir_all(parent).unwrap();
     }
 }
