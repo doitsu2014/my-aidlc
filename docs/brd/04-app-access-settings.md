@@ -1,0 +1,118 @@
+# BRD 04 — App shell, access and settings
+
+| Field | Value |
+|---|---|
+| Area | ACC |
+| Delivered in | P1 (token, port, menu), P2a–P2c (Settings tabs) |
+| Related | [10 GitHub](10-github.md), [11 AI profiles](11-ai-profiles.md), [07 Gate approval](07-gate-approval.md) |
+
+## 1. Summary
+
+One local web app (`dtech-aidlc-app serve`) with a single horizontal top bar, a fixed access token, a fixed port, and a Settings screen split into tabs. Every settings change is audited.
+
+## 2. Problem
+
+The v2 monitor used a new random token and random port each run, and all configuration meant editing JSON by hand.
+
+## 3. Goals and success metrics
+
+| Goal | Metric | Target |
+|---|---|---|
+| Stable access | Same URL and token across restarts | Yes |
+| Configure without JSON | Settings editable in the UI | All listed below |
+| Traceable changes | Settings changes without an audit line | 0 |
+
+## 4. Scope
+
+**In:** top bar, token file and rotation, port, Settings tabs shell, General, Access, Registry, Workflow, Agents tabs, settings audit.
+**Out:** login, multiple users, binding beyond localhost. GitHub and AI tabs are specified in BRD 10 and 11.
+
+## 5. Users
+
+Hub owner (all tabs), developer in Mode 1 (Access, Registry, Agents read-only).
+
+## 6. Process
+
+```mermaid
+flowchart TB
+    Bar["Top bar: logo · hub name · Board · Monitor · Extensions · Settings · Repos · GitHub status · localhost:7420 token ok"]
+    Bar --> Board["/board (hub only)"]
+    Bar --> Mon["/monitor"]
+    Bar --> Ext["/board/extensions"]
+    Bar --> Set["/settings"]
+    Set --> T1["General (hub)"]
+    Set --> T2["Access"]
+    Set --> T3["Repos (hub)"]
+    Set --> T4["GitHub (hub)"]
+    Set --> T5["AI (hub)"]
+    Set --> T6["Registry"]
+    Set --> T7["Workflow (hub)"]
+    Set --> T8["Agents"]
+```
+
+```mermaid
+sequenceDiagram
+    actor U as Person
+    participant UI as Settings · Access
+    participant API as app serve
+    participant F as ~/.dtech-aidlc/token
+    U->>UI: Rotate, type current token
+    UI->>API: PUT /api/settings/access
+    API->>API: Check bearer, Origin, current token
+    API->>F: Write new token (0600)
+    API-->>UI: New token, shown once
+    Note over UI: Other open tabs need the new token
+```
+
+## 7. Functional requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| BR-ACC-01 | Single horizontal top bar as in the mockup; Board hidden in Mode 1 | M |
+| BR-ACC-02 | Each route shows only its own screen | M |
+| BR-ACC-03 | Fixed access token in `~/.dtech-aidlc/token` (0600), created from the OS random source | M |
+| BR-ACC-04 | Rotate on Settings (requires current token) and `dtech-aidlc-app token show\|rotate`; new token shown once | M |
+| BR-ACC-05 | Fixed default port 7420, editable, applied after restart (no auto restart) | S |
+| BR-ACC-06 | Settings tabs: General · Access · Repos · GitHub · AI · Registry · Workflow · Agents. Mode 1: Access, Registry, Agents (read-only) | M |
+| BR-ACC-07 | General: hub name and description; name shown in the top bar and browser title | S |
+| BR-ACC-08 | Agents: model per agent (alias or full id) and resolved model | S |
+| BR-ACC-09 | All writes via `PUT /api/settings/<group>` with bearer + Origin and core validation | M |
+| BR-ACC-10 | Every change appends `{group, key, old, new, actor, at}` to `settings-audit.jsonl`; secret values never recorded | M |
+
+## 8. Non-functional requirements
+
+- Token only in the `Authorization` header after first open; never in links, titles or logs.
+- Body size limit on every write; 401/403/405/413/415/421 for bad requests.
+
+## 9. Data
+
+| File | Content |
+|---|---|
+| `~/.dtech-aidlc/token` | Access token |
+| `~/.dtech-aidlc/app.json` | `{"port": 7420}` |
+| `<hub>/.dtech-aidlc/config.json` | `name`, `description`, `gates`, `max_parallel`, `stage_timeout`, `agents`, `ai`, `github` |
+| `<hub>/.dtech-aidlc/settings-audit.jsonl` | Settings audit |
+
+## 10. Acceptance criteria
+
+| ID | Criterion |
+|---|---|
+| AC-ACC-01 | Restarting `serve` keeps the same URL and token |
+| AC-ACC-02 | After rotate, the old token gets 401 immediately |
+| AC-ACC-03 | `/settings` shows tabs, one panel at a time, matching the mockup |
+| AC-ACC-04 | Audit file has one line per change and no secret values |
+
+## 11. Status and known gaps
+
+Delivered across P1–P2c.
+
+| Gap | Impact |
+|---|---|
+| Settings renders as one long page with every section visible (no tabs; `[hidden]` CSS missing) | Blocks AC-ACC-03 |
+| Top bar is two rows, no Mode, GitHub or connection pills | NFR-USE-01 |
+| Token stays in the URL fragment (plan said session storage); reloading after rotate gives 401 | Minor |
+| A PUT body (≤ 4 KiB) is read before the auth check | Minor |
+
+## 12. Risks, dependencies, open questions
+
+- **Risk:** a long-lived token leaks. Mitigation: 0600, rotate, localhost only.
