@@ -26,6 +26,7 @@ fn hub_root() -> PathBuf {
     let root = tmp();
     std::fs::create_dir_all(root.join(".dtech-aidlc")).unwrap();
     set_gates(&root, &[]);
+    add_fixture_repo(&root);
     root
 }
 

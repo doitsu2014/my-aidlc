@@ -13,6 +13,7 @@ fn hub_with_design(design: &str) -> PathBuf {
     let mut w = hub::workflow(&root).unwrap();
     w["gates"]["design"] = json!(design);
     hub::set_workflow(&root, &w).unwrap();
+    add_fixture_repo(&root);
     root
 }
 
@@ -324,6 +325,7 @@ fn two_hubs() -> (PathBuf, PathBuf, PathBuf) {
         std::fs::create_dir_all(h).unwrap();
         let (ok, _, err) = cli_as_tester(&parent, &home, &["init", "--hub", h.to_str().unwrap()]);
         assert!(ok, "{err}");
+        add_fixture_repo(h);
     }
     (home, a, b)
 }
@@ -567,9 +569,9 @@ fn design_brief_without_template(root: &Path, id: &str, title: &str) -> serde_js
     b
 }
 
-/// AC13: Mode 1 and plain hub intents keep the 2.15.0 Design brief.
+/// AC13: Mode 1 intents keep the 2.15.0 Design brief.
 #[test]
-fn mode1_and_plain_next_unchanged() {
+fn mode1_next_unchanged() {
     let keys = ["action", "agent", "agent_extension", "command", "headings", "id", "inputs", "model", "model_source",
         "note", "output", "review_revision", "revision", "stage", "stale", "status", "title"];
     let root = tmp();
@@ -589,13 +591,41 @@ fn mode1_and_plain_next_unchanged() {
         "agent_extension": null, "note": null, "stale": [],
         "action": "Run /dtech-aidlc-design mode-one: the dtech-aidlc-designer subagent writes .dtech-aidlc/intents/mode-one/spec.md, then call report for mode-one design.",
     }));
+}
+
+/// P2c R7: a plain hub intent's Design brief has the Affected repos section and `task: null`.
+#[test]
+fn plain_hub_design_brief_has_affected_repos() {
     let hub = hub_with_repos();
     let plain = intent::start(&hub, "cli", "Plain", None).unwrap()["id"].as_str().unwrap().to_owned();
     pass_stage(&hub, &plain, "plan");
-    let b = design_brief_without_template(&hub, &plain, "Plain");
-    let mut k: Vec<&str> = b.as_object().unwrap().keys().map(String::as_str).collect();
-    k.sort();
-    assert_eq!(k, keys);
+    let b = ok_json(&hub, &["next", &plain]);
+    assert_eq!(b["headings"].as_array().unwrap().last().unwrap(), "Affected repos");
+    assert!(b["template"].as_str().unwrap().contains("## Affected repos"), "{}", b["template"]);
+    assert_eq!(b["task"], serde_json::Value::Null);
+    assert_eq!(b["repos"].as_array().unwrap().len(), 2);
+}
+
+/// P2c R7: a plain hub intent's Design report needs the table; approve freezes it.
+#[test]
+fn plain_hub_design_report_needs_repos() {
+    let root = hub_with_design("human");
+    let id = intent::start(&root, "cli", "Plain", None).unwrap()["id"].as_str().unwrap().to_owned();
+    pass_stage(&root, &id, "plan");
+    let s = dtech_aidlc_core::stages::get("design").unwrap();
+    let mut text = "# design\n".to_owned();
+    for h in s.headings() {
+        text += &format!("\n## {h}\nContent for {h}.\n");
+    }
+    std::fs::write(intent::intent_dir(&root, &id).join(s.artifact), &text).unwrap();
+    let e = intent::report(&root, "cli", Some(&id), "design").unwrap_err();
+    assert!(e.contains("Affected repos"), "{e}");
+    write_artifact(&root, &id, "design");
+    intent::report(&root, "cli", Some(&id), "design").unwrap();
+    intent::approve(&root, &id, "design", None).unwrap();
+    let st = state(&root, &id);
+    let names: Vec<&str> = st["repos"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["app"]);
 }
 
 /// AC14: Design report on a hub task intent checks the Affected repos table.
@@ -693,5 +723,5 @@ fn back_marks_design_stale() {
     pass_stage(&root, &plain, "plan");
     pass_stage(&root, &plain, "design");
     intent::back(&root, &plain, "design", "redo").unwrap();
-    assert!(state(&root, &plain)["stages"]["design"].get("stale").is_none());
+    assert_eq!(state(&root, &plain)["stages"]["design"]["stale"], true);
 }

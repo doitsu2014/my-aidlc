@@ -668,3 +668,18 @@ fn await_needs_no_slot() {
     std::fs::write(fx.dir.join("stop"), "").unwrap();
     tick_until_exit(&mut r, &fx, &a);
 }
+
+/// P2c AC7: a plain hub intent (no task) gets Affected repos at Design and builds in worktrees.
+#[test]
+fn plain_hub_intent_reaches_build() {
+    let fx = flow_fixture(&[]);
+    let id = intent::start(&fx.hub, "cli", "Plain", None).unwrap()["id"].as_str().unwrap().to_owned();
+    runner::run(&fx.hub, &id, 1).unwrap();
+    let mut r = runner_for(&fx, flow_tools(&fx, &id), flow_env(&fx));
+    let x = drive(&mut r, &fx, &id);
+    assert!(!x.reason.as_deref().unwrap_or("").contains("no affected repos frozen"), "{x:?}");
+    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "deploy"), "{x:?}");
+    let stages = call_stages(&fx);
+    let n = stages.iter().position(|s| s == "build").unwrap() + 1;
+    assert!(fx.dir.join(format!("calls/{n}/had-worktrees")).exists());
+}

@@ -1657,9 +1657,14 @@ mod tests {
         for h in s.headings() {
             text += &format!("\n## {h}\nContent for {h}.\n");
         }
-        // Hub task intents (state has `repos`) need an Affected repos table at Design.
-        if stage == "design" && intent::state(hub, id).unwrap().get("repos").is_some() {
+        // Hub intents (and any state with `repos`) need an Affected repos table at Design (P2c R7).
+        let hub_mode = dtech_aidlc_core::config::hub_mode(hub).unwrap_or(false);
+        if stage == "design" && (hub_mode || intent::state(hub, id).unwrap().get("repos").is_some()) {
             text += "\n## Affected repos\n| Repo | Why | Deploy order |\n|---|---|---|\n";
+            // The one repo a Design report needs when the hub has none (P2c R7).
+            if dtech_aidlc_core::repos::load_hub(hub).unwrap().is_empty() {
+                dtech_aidlc_core::repos::add_hub(hub, &serde_json::json!({"name": "app", "github": "acme/app", "description": "App"})).unwrap();
+            }
             for r in dtech_aidlc_core::repos::load_hub(hub).unwrap() {
                 text += &format!("| {} | test | 1 |\n", r.name);
             }
@@ -1857,10 +1862,22 @@ mod tests {
         let body = workflow_body(&ctx, &token, |v| v["gates"]["build"] = "human".into());
         assert_eq!(put(&ctx, "/api/settings/workflow", &body, &token).status, 200);
         pass(&hub, &id, "design");
+        // P2c R7: a plain hub intent builds in the frozen repo's worktree (a `file://` remote).
+        let seed = parent.join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["commit", "-q", "--allow-empty", "-m", "seed"]] {
+            let ok = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-C"]).arg(&seed).args(args).status().unwrap();
+            assert!(ok.success());
+        }
+        let bare = parent.join("remotes/acme/app.git");
+        let ok = std::process::Command::new("git").args(["clone", "-q", "--bare"]).arg(&seed).arg(&bare).status().unwrap();
+        assert!(ok.success());
+        let frozen = dtech_aidlc_core::worktree::frozen(&hub, &st(&ctx, &id)).unwrap();
+        dtech_aidlc_core::worktree::prepare(&hub, &id, &frozen, &ctx.tools.github_url).unwrap();
         write_art(&hub, &id, "build");
         let plan_rev = intent::report(&hub, "cli", Some(&id), "build").unwrap()["revision"].as_str().unwrap().to_owned();
         intent::agent_review(&hub, &id, "build", "plan-accept", &plan_rev, None).unwrap();
-        std::fs::write(hub.join("feature.txt"), "implemented\n").unwrap();
+        std::fs::write(hub.join(".dtech-aidlc/worktrees").join(&id).join("app/feature.txt"), "implemented\n").unwrap();
         intent::report(&hub, "cli", Some(&id), "build").unwrap();
         let v = json(&get(&ctx, &format!("/api/intents/{id}"), &token));
         let rows = v["stages"].as_array().unwrap();

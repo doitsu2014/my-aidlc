@@ -461,22 +461,26 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
         "template": format!("{}{}", s.template.replace("{{title}}", title), template_extension.as_deref().map(|x| format!("\n{x}")).unwrap_or_default()),
         "action": action,
     });
-    if is_task_intent(st) {
+    if hub_rules(root, st) {
         hub_brief(root, st, s, &mut out)?;
     }
     Ok(out)
 }
 
-/// A hub task intent (`start --task`, board "Add intent"): its state has `repos`.
-/// Only these get the Affected repos rules; Mode 1 and plain hub intents keep 2.15.0 behaviour.
-fn is_task_intent(st: &Value) -> bool {
-    st.get("repos").is_some()
+/// Every intent in a hub (P2c fix 7), and any intent whose state already has `repos`, gets the
+/// Affected repos rules. Mode 1 intents keep 2.15.0 behaviour. No state key is added at `start`.
+fn hub_rules(root: &Path, st: &Value) -> bool {
+    st.get("repos").is_some() || config::hub_mode(root).unwrap_or(false)
 }
 
 /// The task and the hub repos for a task intent's brief; at Design the Affected repos section.
 fn hub_brief(root: &Path, st: &Value, s: &Stage, out: &mut Value) -> Result<(), String> {
     let t = st["task"].as_str().and_then(|t| task::load(root, t).ok()).unwrap_or(Value::Null);
-    out["task"] = json!({"id": st["task"], "title": t["title"], "description": t["description"], "repo_hints": t["repo_hints"]});
+    out["task"] = if st["task"].is_string() {
+        json!({"id": st["task"], "title": t["title"], "description": t["description"], "repo_hints": t["repo_hints"]})
+    } else {
+        Value::Null
+    };
     let id = id_of(st);
     let from_build = stages::index(s.id) >= stages::index("build");
     let frozen = frozen_names(st);
@@ -640,7 +644,7 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
             Some(fragment) => artifact::extension_headings(fragment, &s.headings())?,
             None => Vec::new(),
         };
-        let hub_design = s.id == "design" && is_task_intent(&st);
+        let hub_design = s.id == "design" && hub_rules(root, &st);
         let required: Vec<&str> = s
             .headings()
             .into_iter()
@@ -789,7 +793,7 @@ fn gate_inner(
     let rev = revision.map(str::to_owned).or(expected);
     let origin = if via == "board" { "app" } else { util::origin() };
     let mut reset = Vec::new();
-    if approving && s.id == "design" && is_task_intent(&st) {
+    if approving && s.id == "design" && hub_rules(root, &st) {
         freeze_repos(root, &mut st, rev.as_deref().unwrap_or_default()).map_err(|m| refuse(409, "affected_repos_invalid", m))?;
     }
     if approving {
@@ -803,7 +807,7 @@ fn gate_inner(
         }
         st["stages"][s.id] = entry;
     } else {
-        reset = reset_from(&mut st, &intent_dir(root, id), idx, "rejected", note.unwrap_or(""));
+        reset = reset_from(root, &mut st, &intent_dir(root, id), idx, "rejected", note.unwrap_or(""));
     }
     log(&mut st, via, decision, s.id, note);
     let h = st["history"].as_array_mut().and_then(|a| a.last_mut()).expect("logged");
@@ -866,7 +870,7 @@ fn back_via(root: &Path, via: &str, id: &str, stage_id: &str, note: &str) -> Res
                 s.id
             ));
         }
-        let reset = reset_from(&mut st, &intent_dir(root, id), idx, "back", note);
+        let reset = reset_from(root, &mut st, &intent_dir(root, id), idx, "back", note);
         log(&mut st, via, "back", s.id, Some(note));
         save(root, &mut st)?;
         Ok(json!({
@@ -879,9 +883,9 @@ fn back_via(root: &Path, via: &str, id: &str, stage_id: &str, note: &str) -> Res
 /// The shared reset for `reject` and `back`: the stage gets a note, every later stage goes
 /// to pending, and a later stage whose artifact is on disk is marked stale. Returns the later
 /// stages that were not pending.
-fn reset_from(st: &mut Value, dir: &Path, idx: usize, prefix: &str, note: &str) -> Vec<&'static str> {
+fn reset_from(root: &Path, st: &mut Value, dir: &Path, idx: usize, prefix: &str, note: &str) -> Vec<&'static str> {
     st["stages"][STAGES[idx].id] = json!({"status": PENDING, "note": format!("{prefix}: {note}")});
-    if is_task_intent(st) && dir.join(STAGES[idx].artifact).is_file() {
+    if hub_rules(root, st) && dir.join(STAGES[idx].artifact).is_file() {
         st["stages"][STAGES[idx].id]["stale"] = json!(true);
     }
     let mut reset = Vec::new();
@@ -1014,7 +1018,7 @@ pub fn agent_review(
             return Err("Build is not complete: accept the current plan.md revision with plan-accept, implement it, and report before approval".into());
         }
         if decision == "approve" {
-            if s.id == "design" && is_task_intent(&st) {
+            if s.id == "design" && hub_rules(root, &st) {
                 freeze_repos(root, &mut st, &actual)?;
             }
             let policy = st["stages"][s.id].get("policy").cloned();
@@ -1123,6 +1127,8 @@ mod tests {
         let mut cfg = Map::new();
         cfg.insert("gates".into(), Value::Object(g));
         config::write(root, &cfg).unwrap();
+        // A hub needs a repo for the Design Affected repos table (P2c R7).
+        std::fs::write(repos::path(root), r#"{"repos":[{"name":"app","github":"acme/app","description":"App"}]}"#).unwrap();
     }
 
     fn write_artifact(root: &Path, id: &str, stage: &str) {
@@ -1130,6 +1136,9 @@ mod tests {
         let mut text = format!("# {stage}\n");
         for h in s.headings() {
             text += &format!("\n## {h}\nContent for {h}.\n");
+        }
+        if stage == "design" && config::hub_mode(root).unwrap_or(false) {
+            text += "\n## Affected repos\n| Repo | Why | Deploy order |\n|---|---|---|\n| app | test | 1 |\n";
         }
         std::fs::write(intent_dir(root, id).join(s.artifact), text).unwrap();
     }

@@ -26,14 +26,20 @@ pub fn write_artifact(root: &Path, id: &str, stage: &str) {
     for h in s.headings() {
         text += &format!("\n## {h}\nContent for {h}.\n");
     }
-    // Hub task intents (state has `repos`) need an Affected repos table at Design.
-    if stage == "design" && state(root, id).get("repos").is_some() {
+    // Hub intents (and any state with `repos`) need an Affected repos table at Design.
+    let hub = dtech_aidlc_core::config::hub_mode(root).unwrap_or(false);
+    if stage == "design" && (hub || state(root, id).get("repos").is_some()) {
         text += "\n## Affected repos\n| Repo | Why | Deploy order |\n|---|---|---|\n";
         for r in dtech_aidlc_core::repos::load_hub(root).unwrap() {
             text += &format!("| {} | test | 1 |\n", r.name);
         }
     }
     std::fs::write(intent::intent_dir(root, id).join(s.artifact), text).unwrap();
+}
+
+/// The one repo hub fixtures need for a Design report (P2c R7): `app` → `acme/app`. `repos::add_hub` requires a description.
+pub fn add_fixture_repo(root: &Path) {
+    dtech_aidlc_core::repos::add_hub(root, &serde_json::json!({"name": "app", "github": "acme/app", "description": "App"})).unwrap();
 }
 
 pub fn state(root: &Path, id: &str) -> Value {
