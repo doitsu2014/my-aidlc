@@ -287,3 +287,98 @@ fn github_cli_against_fake() {
     assert_eq!((a["group"].as_str(), a["key"].as_str(), &a["old"], &a["new"]), (Some("github"), Some("account.logout"), &serde_json::json!("bob"), &serde_json::Value::Null));
     assert!(!audit.contains("gho_") && !audit.contains("token"), "{audit}");
 }
+
+/// Runs `c` with `input` on stdin, bounded like `run_bounded`.
+fn run_stdin(mut c: Command, input: &str) -> Output {
+    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let mut g = Guard(child);
+    let start = Instant::now();
+    while g.0.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < TIMEOUT, "process did not exit in time");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut out = Output { status: g.0.wait().unwrap(), stdout: vec![], stderr: vec![] };
+    g.0.stdout.take().unwrap().read_to_end(&mut out.stdout).unwrap();
+    g.0.stderr.take().unwrap().read_to_end(&mut out.stderr).unwrap();
+    out
+}
+
+/// The fake keychain file of `service`/`account` under `home/keychain`.
+fn fake_item(home: &Path, service: &str, account: &str) -> PathBuf {
+    let hex: String = format!("{service}\n{account}").bytes().map(|b| format!("{b:02x}")).collect();
+    home.join("keychain").join(hex)
+}
+
+/// P2c AC17, AC10, AC18: `ai status|set-key|use|test|remove-key` against the fakes.
+#[cfg(unix)]
+#[test]
+fn ai_cli_against_fakes() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tmp();
+    let home = hubs(&t, &["pay"]);
+    let claude = t.join("fake-claude");
+    std::fs::write(&claude, include_str!("../../../tests/fixtures/fake-claude.sh").replace("__DIR__", &t.display().to_string())).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(t.join("fake.mode"), "probe").unwrap();
+    let ai = |args: &[&str]| {
+        let mut c = app(&home, &[&["ai"], args].concat());
+        c.env("DTECH_AIDLC_CLAUDE", &claude);
+        c
+    };
+    let mut all_out = String::new();
+    let mut check = |o: &Output| {
+        all_out += &String::from_utf8_lossy(&o.stdout);
+        all_out += &String::from_utf8_lossy(&o.stderr);
+    };
+    let out = run_bounded(ai(&["status", "--json"]));
+    check(&out);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((&v["active"], &v["keychain"]), (&serde_json::json!("machine"), &serde_json::json!("fake (test)")));
+    let cfg = t.join("pay/.dtech-aidlc/config.json");
+    let corp = serde_json::json!({"name": "Hub pay", "description": "", "ai": {"active": "machine", "profiles": {
+        "machine": {"kind": "machine"},
+        "corp": {"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"opus": "gw-opus", "sonnet": "gw-sonnet"}}}}});
+    std::fs::write(&cfg, corp.to_string()).unwrap();
+    let out = run_stdin(ai(&["set-key", "corp"]), "sk-test-SECRET-1234\n");
+    check(&out);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let c: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    let hub_id = c["hub_id"].as_str().unwrap().to_owned();
+    let item = fake_item(&home, &format!("dtech-aidlc-hub/{hub_id}/ai/corp"), "dtech-aidlc");
+    assert_eq!(std::fs::read_to_string(&item).unwrap(), "sk-test-SECRET-1234");
+    let out = run_bounded(ai(&["status", "--json"]));
+    check(&out);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let row = v["profiles"].as_array().unwrap().iter().find(|r| r["name"] == "corp").unwrap().clone();
+    assert_eq!(row["key"], "****1234");
+    let audit_file = t.join("pay/.dtech-aidlc/settings-audit.jsonl");
+    let n = std::fs::read_to_string(&audit_file).unwrap().lines().count();
+    let out = run_bounded(ai(&["use", "corp"]));
+    check(&out);
+    assert!(out.status.success());
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    let new: Vec<serde_json::Value> = audit.lines().skip(n).map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(new.len(), 1, "{audit}");
+    assert_eq!((&new[0]["group"], &new[0]["key"], &new[0]["old"], &new[0]["new"]), (&serde_json::json!("ai"), &serde_json::json!("active"), &serde_json::json!("machine"), &serde_json::json!("corp")));
+    for m in ["gw-opus", "gw-sonnet"] {
+        std::fs::write(t.join(format!("probe.{m}")), "ok").unwrap();
+    }
+    let out = run_bounded(ai(&["test", "corp", "--json"]));
+    check(&out);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["results"].as_array().unwrap().iter().all(|r| r["status"] == "ok"), "{v}");
+    std::fs::write(t.join("probe.gw-sonnet"), "401").unwrap();
+    let out = run_bounded(ai(&["test", "corp", "--json"]));
+    check(&out);
+    assert_eq!(out.status.code(), Some(1));
+    let out = run_bounded(ai(&["remove-key", "corp"]));
+    check(&out);
+    assert!(out.status.success());
+    assert!(!item.exists());
+    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    assert!(!audit.contains("SECRET") && !all_out.contains("SECRET"), "{audit}\n{all_out}");
+    assert!(audit.lines().any(|l| l.contains("\"corp.key\"") && l.contains("\"removed\"")), "{audit}");
+}

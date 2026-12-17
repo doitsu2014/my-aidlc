@@ -2,7 +2,9 @@
 //! `token show|rotate` (the fixed access token in the home dir) and `github status|login|logout`.
 
 use dtech_aidlc_app::{mcp, monitor, spawn};
-use dtech_aidlc_core::{github, home, hub};
+use dtech_aidlc_core::keychain::Keychain;
+use dtech_aidlc_core::{ai, github, home, hub};
+use std::path::{Path, PathBuf};
 use std::ffi::OsString;
 use std::process::ExitCode;
 
@@ -17,7 +19,17 @@ dtech-aidlc-app github status [--json] [--hub <name>]
 dtech-aidlc-app github login [--hub <name>]
                                        sign in with gh auth login --web in this terminal
 dtech-aidlc-app github logout [--user <login>] [--hub <name>]
-                                       sign out one account (default: the active one)";
+                                       sign out one account (default: the active one)
+dtech-aidlc-app ai status [--json] [--hub <name>]
+                                       the hub's AI profiles, masked keys and last Test
+dtech-aidlc-app ai use <profile> [--hub <name>]
+                                       make a profile active for the next spawns
+dtech-aidlc-app ai set-key <profile> [--hub <name>]
+                                       store the profile's key from one stdin line (pipe it; a TTY echoes)
+dtech-aidlc-app ai remove-key <profile> [--hub <name>]
+                                       delete the profile's key from the keychain
+dtech-aidlc-app ai test <profile> [--json] [--hub <name>]
+                                       one tiny request per model; exit 1 when any probe fails";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -64,6 +76,13 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("ai") => match ai_cmd(&args[1..]) {
+            Ok(c) => ExitCode::from(c),
+            Err(e) => {
+                eprintln!("dtech-aidlc-app: {e}");
+                ExitCode::from(1)
+            }
+        },
         Some("github") => match github_cmd(&args[1..]) {
             Ok(c) => ExitCode::from(c),
             Err(e) => {
@@ -97,10 +116,7 @@ fn github_cmd(args: &[OsString]) -> Result<u8, String> {
             _ => return Ok(usage_code()),
         }
     }
-    let home = home::dir()?;
-    let hub_root = home::active_hub(&home::roots(&home)?, hub_pick)?.map(|r| r.path);
-    let env = spawn::utf8_env(std::env::vars_os());
-    let tools = spawn::Tools::from_env(hub_root.as_deref().unwrap_or(std::path::Path::new(".")), &env);
+    let (home, hub_root, env, tools) = hub_ctx(hub_pick)?;
     let child = spawn::child_env(&env, &home::token(&home).unwrap_or_default(), &[]);
     let before = github::status(&tools.gh, &child);
     let changes = match sub {
@@ -139,6 +155,103 @@ fn github_cmd(args: &[OsString]) -> Result<u8, String> {
         }
     }
     Ok(0)
+}
+
+/// The home, the resolved hub (as `serve` resolves it), the UTF-8 process env and the tools.
+type HubCtx = (PathBuf, Option<PathBuf>, Vec<(String, String)>, spawn::Tools);
+
+fn hub_ctx(hub_pick: Option<&str>) -> Result<HubCtx, String> {
+    let home = home::dir()?;
+    let hub_root = home::active_hub(&home::roots(&home)?, hub_pick)?.map(|r| r.path);
+    let env = spawn::utf8_env(std::env::vars_os());
+    let tools = spawn::Tools::from_env(hub_root.as_deref().unwrap_or(Path::new(".")), &env);
+    Ok((home, hub_root, env, tools))
+}
+
+/// An `ai::Error` as a CLI message.
+fn ai_err(p: &str, (code, m): ai::Error) -> String {
+    match code {
+        400 => format!("invalid {m}"),
+        404 => format!("AI profile {p} does not exist"),
+        409 => format!("AI profile {p} is active; make another profile active first"),
+        503 => dtech_aidlc_core::keychain::MISSING.into(),
+        _ => m,
+    }
+}
+
+/// `ai status|use|set-key|remove-key|test`; each change is audited in the hub.
+fn ai_cmd(args: &[OsString]) -> Result<u8, String> {
+    let args: Vec<&str> = args.iter().map(|a| a.to_str().ok_or("arguments must be UTF-8")).collect::<Result<_, _>>()?;
+    let (Some(&sub), rest) = (args.first(), args.get(1..).unwrap_or(&[])) else { return Ok(usage_code()) };
+    let (mut json_out, mut hub_pick, mut profile) = (false, None, None);
+    let mut it = rest.iter();
+    while let Some(&a) = it.next() {
+        match a {
+            "--json" if matches!(sub, "status" | "test") && !json_out => json_out = true,
+            "--hub" if hub_pick.is_none() => hub_pick = Some(*it.next().ok_or("--hub needs a name")?),
+            p if !p.starts_with('-') && sub != "status" && profile.is_none() => profile = Some(p),
+            _ => return Ok(usage_code()),
+        }
+    }
+    if sub != "status" && profile.is_none() {
+        return Ok(usage_code());
+    }
+    let (home, hub_root, env, tools) = hub_ctx(hub_pick)?;
+    let hub = hub_root.ok_or("no hub: ai commands need a hub")?;
+    let kc = Keychain::from_env(&env);
+    let p = profile.unwrap_or_default();
+    let changes = match sub {
+        "status" => {
+            let v = ai::status(&hub, &kc)?;
+            if json_out {
+                println!("{v}");
+            } else {
+                println!("keychain: {}", v["keychain"].as_str().unwrap_or(""));
+                for r in v["profiles"].as_array().into_iter().flatten() {
+                    let name = r["name"].as_str().unwrap_or("");
+                    let tag = if v["active"] == name { " (active)" } else { "" };
+                    let key = match (r["kind"].as_str(), r["key"].as_str()) {
+                        (Some("machine"), _) => "",
+                        (_, Some(k)) => k,
+                        _ => "key not set",
+                    };
+                    println!("{name}{tag}  {}  {key}", r["kind"].as_str().unwrap_or(""));
+                }
+            }
+            return Ok(0);
+        }
+        "use" => ai::set_active(&hub, p).map_err(|e| ai_err(p, e))?,
+        "set-key" => {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).map_err(|e| format!("cannot read the key from stdin: {e}"))?;
+            ai::set_key(&hub, &kc, p, line.trim_end_matches(['\r', '\n'])).map_err(|e| ai_err(p, e))?
+        }
+        "remove-key" => ai::remove_key(&hub, &kc, p).map_err(|e| ai_err(p, e))?,
+        "test" => return ai_test_cmd(&hub, &home, &env, &kc, &tools, p, json_out),
+        _ => return Ok(usage_code()),
+    };
+    for (key, old, new) in changes {
+        hub::audit(&hub, "ai", &key, old, new)?;
+    }
+    Ok(0)
+}
+
+#[cfg(unix)]
+fn ai_test_cmd(hub: &Path, home: &Path, env: &[(String, String)], kc: &Keychain, tools: &spawn::Tools, p: &str, json_out: bool) -> Result<u8, String> {
+    let res = dtech_aidlc_app::runner::ai_test(hub, home, env, kc, tools, p)?;
+    if json_out {
+        println!("{}", serde_json::json!({"results": res.iter().map(|r| r.to_json()).collect::<Vec<_>>()}));
+    } else {
+        for r in &res {
+            println!("{}  {}  {} ms  {}", r.model, r.status, r.ms, r.detail);
+        }
+    }
+    Ok(if res.iter().all(|r| r.status == "ok") { 0 } else { 1 })
+}
+
+#[cfg(not(unix))]
+fn ai_test_cmd(_: &Path, _: &Path, _: &[(String, String)], _: &Keychain, _: &spawn::Tools, _: &str, _: bool) -> Result<u8, String> {
+    Err("ai test is not supported on this platform".into())
 }
 
 fn usage_code() -> u8 {

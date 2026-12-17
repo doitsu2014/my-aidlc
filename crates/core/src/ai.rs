@@ -209,6 +209,30 @@ pub fn resolve_model(p: &Profile, agent_model: &str) -> (Option<String>, String,
     (Some(agent_model.into()), agent_model.into(), "id")
 }
 
+/// `{active, keychain, profiles: [{name, kind, base_url, auth, models, default_model, key, last_test}]}`
+/// for the CLI and the board; keys only as `****abcd`.
+pub fn status(root: &Path, kc: &Keychain) -> Result<Value, String> {
+    let v = raw(&config::load(root)?);
+    let tests: Value = std::fs::read_to_string(root.join(".dtech-aidlc").join("ai-tests.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let mut rows = Vec::new();
+    for (name, p) in v["profiles"].as_object().into_iter().flatten() {
+        let mut row = serde_json::json!({"name": name, "kind": p["kind"], "base_url": p["base_url"], "auth": p["auth"],
+            "models": p.get("models").cloned().unwrap_or_else(|| serde_json::json!({})), "default_model": p["default_model"],
+            "key": Value::Null, "last_test": tests[name]});
+        if p["kind"] != "machine" {
+            match key(root, kc, name) {
+                Ok(k) => row["key"] = k.map(|k| Value::from(crate::keychain::last4(&k))).unwrap_or(Value::Null),
+                Err(e) => row["key_error"] = Value::from(e),
+            }
+        }
+        rows.push(row);
+    }
+    Ok(serde_json::json!({"active": v["active"], "keychain": kc.label(), "profiles": rows}))
+}
+
 // ---- Mutations (P2c D3, D9): each returns its audit changes, never a secret. No network. ----
 
 pub type Error = (u16, String);
