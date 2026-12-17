@@ -3,7 +3,7 @@
 //! secrets through the core keychain seam.
 
 use dtech_aidlc_core::keychain::Keychain;
-use dtech_aidlc_core::{ai, config, home, install, intent, stages};
+use dtech_aidlc_core::{ai, config, github, home, install, intent, stages};
 use serde_json::{json, Map, Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -58,11 +58,13 @@ pub fn child_env(base: &[(String, String)], token: &str, extra: &[(&str, String)
 pub struct SessionEnv {
     pub vars: Vec<(String, String)>,
     pub profile: ai::Profile,
+    /// The GitHub method B part (`github::auth_env`), for `git` and `gh` calls.
+    pub git: Vec<(String, String)>,
 }
 
 /// The only session env builder (runner, AI Test, Check access): allowlisted base, then
-/// `DTECH_AIDLC_ROOT`, then the profile's vars. `profile` `None` is the active one. Any profile or
-/// keychain problem is an `Err` naming the profile.
+/// `DTECH_AIDLC_ROOT`, then the profile's vars, then the GitHub method B vars (later names win).
+/// `profile` `None` is the active one. Any profile, token or keychain problem is an `Err`.
 pub fn session_env(hub: &Path, home: &Path, base: &[(String, String)], kc: &Keychain, profile: Option<&str>) -> Result<SessionEnv, String> {
     let all = ai::load(hub)?;
     let p = match profile {
@@ -71,10 +73,12 @@ pub fn session_env(hub: &Path, home: &Path, base: &[(String, String)], kc: &Keyc
     };
     let mut extra: Vec<(String, String)> = vec![("DTECH_AIDLC_ROOT".into(), hub.display().to_string())];
     extra.extend(ai::spawn_vars(hub, kc, &p.name)?);
+    let git = github::auth_env(hub, kc)?;
+    extra.extend(git.iter().cloned());
     // An unreadable token leaves nothing to filter (serve creates it before the runner starts).
     let token = home::token(home).unwrap_or_default();
     let refs: Vec<(&str, String)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-    Ok(SessionEnv { vars: child_env(base, &token, &refs), profile: p })
+    Ok(SessionEnv { vars: child_env(base, &token, &refs), profile: p, git })
 }
 
 /// `runs/settings.json` for a session: allowed tools, denies (gate commands, the token, hub

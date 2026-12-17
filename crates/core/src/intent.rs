@@ -1256,7 +1256,7 @@ mod tests {
             {"name": "b", "why": "w", "deploy_order": 2, "branch": "aidlc/x"},
         ]});
         let frozen = crate::worktree::frozen(&hub, &st).unwrap();
-        crate::worktree::prepare(&hub, "x", &frozen, &w::github_url(&t)).unwrap();
+        crate::worktree::prepare(&hub, "x", &frozen, &w::github_url(&t), &[]).unwrap();
         (hub, st)
     }
 

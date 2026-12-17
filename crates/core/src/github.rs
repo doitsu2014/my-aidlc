@@ -1,6 +1,7 @@
 //! The only door to `gh` (spec D10, D11): an allowlist of subcommands, a clean env and a time
 //! limit. The hub never merges, so `pr` is not on the list.
 
+use crate::keychain::Keychain;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
@@ -135,6 +136,159 @@ pub fn logout_changes(before: &Value, after: &Value, login: &str) -> Vec<crate::
     out
 }
 
+// ---- Method B (P2c D6): a fine-grained PAT in the keychain seam, never in a file. ----
+
+/// The keychain account of the hub's PAT.
+pub const PAT_ACCOUNT: &str = "github-pat";
+
+pub fn pat_service(hub_id: &str) -> String {
+    format!("dtech-aidlc-hub/{hub_id}")
+}
+
+/// `config.json -> github.method`, default `A` (the machine gh login).
+pub fn method(root: &Path) -> String {
+    crate::config::load(root).ok().and_then(|c| c.get("github")?.get("method")?.as_str().map(str::to_owned)).unwrap_or_else(|| "A".into())
+}
+
+const NO_TOKEN: &str = "GitHub method B: no token set; set it in Settings -> GitHub or dtech-aidlc-app github set-token";
+
+/// The stored PAT; `Ok(None)` without one (or without a `hub_id` yet).
+pub fn token(root: &Path, kc: &Keychain) -> Result<Option<String>, String> {
+    match crate::config::hub_id(root, false)? {
+        Some(id) => kc.get(&pat_service(&id), PAT_ACCOUNT),
+        None => Ok(None),
+    }
+}
+
+/// The env every hub `gh` and `git` call adds under the active method. A: nothing (the machine
+/// login). B: `GH_TOKEN`, an empty `GH_CONFIG_DIR` (no fallback to the machine login), and a
+/// process-only git credential helper that reads `GH_TOKEN` (no file, no argv).
+pub fn auth_env(hub: &Path, kc: &Keychain) -> Result<Vec<(String, String)>, String> {
+    if method(hub) != "B" {
+        return Ok(vec![]);
+    }
+    let pat = token(hub, kc).map_err(|e| format!("GitHub method B: keychain error: {e}"))?.ok_or(NO_TOKEN)?;
+    let dir = hub.join(".dtech-aidlc").join("gh-b");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let key = "credential.https://github.com.helper";
+    let helper = r#"!f() { if [ "$1" = get ]; then printf 'username=x-access-token\npassword=%s\n' "$GH_TOKEN"; fi; }; f"#;
+    Ok([
+        ("GH_TOKEN", pat.as_str()),
+        ("GH_CONFIG_DIR", &dir.display().to_string()),
+        ("GIT_CONFIG_COUNT", "2"),
+        ("GIT_CONFIG_KEY_0", key),
+        ("GIT_CONFIG_VALUE_0", ""),
+        ("GIT_CONFIG_KEY_1", key),
+        ("GIT_CONFIG_VALUE_1", helper),
+    ]
+    .iter()
+    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+    .collect())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TokenInfo {
+    pub login: String,
+    pub expires_at: Option<String>,
+}
+
+/// `gh api user -i` with `env` (the B env): the login and the token expiry header, if any.
+pub fn test_token(bin: &Path, env: &[(String, String)]) -> Result<TokenInfo, String> {
+    let o = gh(bin, env, &["api", "user", "-i"])?;
+    let out = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
+    if !o.status.success() {
+        if out.contains("HTTP 401") || String::from_utf8_lossy(&o.stderr).contains("HTTP 401") {
+            return Err("token rejected (401)".into());
+        }
+        return Err(first_err_line(&o));
+    }
+    let (head, body) = out.split_once("\n\n").unwrap_or(("", &out));
+    let expires_at = head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        if !k.trim().eq_ignore_ascii_case("github-authentication-token-expiration") {
+            return None;
+        }
+        // `2027-01-05 00:00:00 UTC` -> `2027-01-05T00:00:00Z`
+        let mut parts = v.split_whitespace();
+        Some(format!("{}T{}Z", parts.next()?, parts.next()?))
+    });
+    let v: Value = serde_json::from_str(body.trim()).map_err(|e| format!("gh api user: bad JSON: {e}"))?;
+    let login = v["login"].as_str().filter(|l| valid_login(l)).ok_or("gh api user: no login")?.to_owned();
+    Ok(TokenInfo { login, expires_at })
+}
+
+pub type Error = (u16, String);
+
+fn kc_err(kc: &Keychain, e: String) -> Error {
+    match kc {
+        Keychain::Missing(_) => (503, "keychain_unavailable".into()),
+        _ => (500, e),
+    }
+}
+
+pub fn set_token(root: &Path, kc: &Keychain, secret: &str) -> Result<Vec<crate::hub::Change>, Error> {
+    if let Keychain::Missing(_) = kc {
+        return Err((503, "keychain_unavailable".into()));
+    }
+    if !crate::keychain::valid_secret(secret) {
+        return Err((400, "token".into()));
+    }
+    let id = crate::config::hub_id(root, true).map_err(|e| (500, e))?.expect("created");
+    let had = kc.get(&pat_service(&id), PAT_ACCOUNT).map_err(|e| kc_err(kc, e))?.is_some();
+    kc.set(&pat_service(&id), PAT_ACCOUNT, secret).map_err(|e| kc_err(kc, e))?;
+    let (old, new) = if had { (Value::from("set"), "replaced") } else { (Value::Null, "set") };
+    Ok(vec![("token".into(), old, Value::from(new))])
+}
+
+pub fn remove_token(root: &Path, kc: &Keychain) -> Result<Vec<crate::hub::Change>, Error> {
+    if let Keychain::Missing(_) = kc {
+        return Err((503, "keychain_unavailable".into()));
+    }
+    if token(root, kc).map_err(|e| kc_err(kc, e))?.is_none() {
+        return Ok(vec![]);
+    }
+    let id = crate::config::hub_id(root, false).map_err(|e| (500, e))?.expect("a token has a hub id");
+    kc.delete(&pat_service(&id), PAT_ACCOUNT).map_err(|e| kc_err(kc, e))?;
+    Ok(vec![("token".into(), Value::from("set"), Value::from("removed"))])
+}
+
+fn write_github(root: &Path, f: impl FnOnce(&mut Value)) -> Result<(), Error> {
+    let mut cfg = crate::config::load(root).map_err(|e| (500, e))?;
+    let mut g = cfg.get("github").cloned().unwrap_or_else(|| json!({"method": "A"}));
+    f(&mut g);
+    cfg.insert("github".into(), g);
+    crate::config::validate(&cfg).map_err(|(f, _)| (400, f))?;
+    crate::config::write(root, &cfg).map_err(|e| (500, e))
+}
+
+/// `A` or `B`; the audit `new` names the B account when a Test has seen it.
+pub fn set_method(root: &Path, m: &str) -> Result<Vec<crate::hub::Change>, Error> {
+    if !matches!(m, "A" | "B") {
+        return Err((400, "method".into()));
+    }
+    let old = method(root);
+    if old == m {
+        return Ok(vec![]);
+    }
+    let mut login = None;
+    write_github(root, |g| {
+        g["method"] = json!(m);
+        login = g["b"]["login"].as_str().map(str::to_owned);
+    })?;
+    let new = match login.filter(|_| m == "B") {
+        Some(l) => format!("B account {l}"),
+        None => m.to_owned(),
+    };
+    Ok(vec![("method".into(), json!(old), json!(new))])
+}
+
+/// Stores a saved-token Test result in `github.b` (no audit row in D9).
+pub fn save_check(root: &Path, info: &TokenInfo) -> Result<(), Error> {
+    write_github(root, |g| {
+        g["b"] = json!({"login": info.login, "expires_at": info.expires_at, "checked_at": crate::util::now_iso()});
+    })
+}
+
 fn checked(o: Output) -> Result<(), String> {
     if o.status.success() {
         Ok(())
@@ -246,5 +400,60 @@ mod tests {
         let e = run(&slow, &env(), &["auth", "status"], Duration::from_millis(300)).unwrap_err();
         assert!(e.contains("timed out"), "{e}");
         assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn auth_env_a_and_b() {
+        let (d, _) = fake("auth-env");
+        let hub = d.join("hub");
+        std::fs::create_dir_all(hub.join(".dtech-aidlc")).unwrap();
+        let kc = Keychain::Fake(d.join("kc"));
+        assert_eq!(auth_env(&hub, &kc), Ok(vec![]));
+        set_method(&hub, "B").unwrap();
+        assert_eq!(auth_env(&hub, &kc).unwrap_err(), NO_TOKEN);
+        set_token(&hub, &kc, "github_pat_TEST_SECRET_9876").unwrap();
+        let env = auth_env(&hub, &kc).unwrap();
+        let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["GH_TOKEN", "GH_CONFIG_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"]);
+        assert_eq!(env[0].1, "github_pat_TEST_SECRET_9876");
+        assert_eq!(env[1].1, hub.join(".dtech-aidlc/gh-b").display().to_string());
+        assert!(hub.join(".dtech-aidlc/gh-b").is_dir());
+        assert_eq!(env[6].1, r#"!f() { if [ "$1" = get ]; then printf 'username=x-access-token\npassword=%s\n' "$GH_TOKEN"; fi; }; f"#);
+        assert!(!std::fs::read_to_string(hub.join(".dtech-aidlc/config.json")).unwrap().contains("TEST_SECRET"));
+    }
+
+    #[test]
+    fn test_token_headers() {
+        let (d, gh) = fake("token");
+        std::fs::write(d.join("gh.token"), "github_pat_TEST_SECRET_9876").unwrap();
+        let env = |t: &str| vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned()), ("GH_TOKEN".to_owned(), t.to_owned())];
+        assert_eq!(test_token(&gh, &env("github_pat_TEST_SECRET_9876")), Ok(TokenInfo { login: "botuser".into(), expires_at: None }));
+        std::fs::write(d.join("gh.expiry"), "2027-01-05 00:00:00 UTC").unwrap();
+        assert_eq!(test_token(&gh, &env("github_pat_TEST_SECRET_9876")).unwrap().expires_at.as_deref(), Some("2027-01-05T00:00:00Z"));
+        assert_eq!(test_token(&gh, &env("wrong")).unwrap_err(), "token rejected (401)");
+        let log = std::fs::read_to_string(d.join("gh.env.log")).unwrap();
+        assert!(log.lines().all(|l| l.starts_with("GH_TOKEN-set:yes GH_CONFIG_DIR:")) && !log.contains("TEST_SECRET"), "{log}");
+    }
+
+    #[test]
+    fn token_changes_table() {
+        let (d, _) = fake("token-changes");
+        let hub = d.join("hub");
+        std::fs::create_dir_all(hub.join(".dtech-aidlc")).unwrap();
+        let kc = Keychain::Fake(d.join("kc"));
+        let c = |k: &str, o: Value, n: Value| vec![(k.to_owned(), o, n)];
+        assert_eq!(set_method(&hub, "B"), Ok(c("method", json!("A"), json!("B"))));
+        assert_eq!(set_method(&hub, "B"), Ok(vec![]));
+        assert_eq!(set_method(&hub, "C").unwrap_err(), (400, "method".into()));
+        assert_eq!(set_token(&hub, &kc, "github_pat_TEST_SECRET_9876"), Ok(c("token", Value::Null, json!("set"))));
+        assert_eq!(set_token(&hub, &kc, "github_pat_TEST_SECRET_9877"), Ok(c("token", json!("set"), json!("replaced"))));
+        assert_eq!(set_token(&hub, &kc, "bad token").unwrap_err(), (400, "token".into()));
+        assert_eq!(remove_token(&hub, &kc), Ok(c("token", json!("set"), json!("removed"))));
+        assert_eq!(remove_token(&hub, &kc), Ok(vec![]));
+        let missing = Keychain::Missing(crate::keychain::MISSING.into());
+        assert_eq!(set_token(&hub, &missing, "github_pat_TEST_SECRET_9876").unwrap_err().0, 503);
+        save_check(&hub, &TokenInfo { login: "botuser".into(), expires_at: None }).unwrap();
+        assert_eq!(set_method(&hub, "A"), Ok(c("method", json!("B"), json!("A"))));
+        assert_eq!(set_method(&hub, "B"), Ok(c("method", json!("A"), json!("B account botuser"))));
     }
 }

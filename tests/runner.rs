@@ -920,3 +920,79 @@ fn ai_test_error_equals_block() {
     assert_eq!(run(&fx, &id).reason.as_deref(), Some(e.as_str()));
     assert_eq!(calls(&fx), 0);
 }
+
+// ---- P2c: GitHub method B ----
+
+const PAT: &str = "github_pat_TEST_SECRET_9876";
+
+fn method_b(fx: &Fx, with_token: bool) {
+    dtech_aidlc_core::github::set_method(&fx.hub, "B").unwrap();
+    if with_token {
+        dtech_aidlc_core::github::set_token(&fx.hub, &kc(fx), PAT).unwrap();
+    }
+}
+
+/// P2c AC21: under B the session gets `GH_TOKEN`, an empty `GH_CONFIG_DIR` and the env-only git
+/// credential helper, which answers with the token.
+#[test]
+fn method_b_env_and_helper() {
+    let fx = flow_fixture(&[]);
+    method_b(&fx, true);
+    let id = add(&fx, "A", 1);
+    let mut r = runner_for(&fx, fake(&fx, ""), flow_env(&fx));
+    r.tick(util::now_ms());
+    tick_until_exit(&mut r, &fx, &id);
+    let (_, _, env) = call(&fx, 1);
+    let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    assert_eq!(get("GH_TOKEN").as_deref(), Some(PAT));
+    assert_eq!(get("GH_CONFIG_DIR"), Some(fx.hub.join(".dtech-aidlc/gh-b").display().to_string()));
+    assert_eq!(get("GIT_CONFIG_COUNT").as_deref(), Some("2"));
+    let mut c = Command::new("git");
+    c.args(["-C"]).arg(fx.dir.join("clones/a")).args(["credential", "fill"]).env("GIT_TERMINAL_PROMPT", "0");
+    for k in ["GH_TOKEN", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"] {
+        c.env(k, get(k).unwrap());
+    }
+    let mut child = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(b"protocol=https\nhost=github.com\n\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.lines().any(|l| l == format!("password={PAT}")), "{text}");
+    assert_eq!(holds(&fx.hub, b"TEST_SECRET"), None);
+}
+
+/// P2c AC21, AC0: the delegated flow under B leaves the token in no hub file and no git config.
+#[test]
+fn delegated_flow_under_b_leaks_nothing() {
+    let fx = flow_fixture(&[]);
+    method_b(&fx, true);
+    let id = add(&fx, "Flow", 1);
+    let mut r = runner_for(&fx, flow_tools(&fx, &id), flow_env(&fx));
+    let x = drive(&mut r, &fx, &id);
+    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "deploy"), "{x:?}");
+    intent::gate(&fx.hub, "board", &id, "deploy", "approve", Some(&revision(&fx, &id)), None).unwrap();
+    let x = drive(&mut r, &fx, &id);
+    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "maintain"), "{x:?}");
+    let gh = std::fs::read_to_string(fx.dir.join("gh.env.log")).unwrap();
+    assert!(gh.lines().any(|l| l == format!("GH_TOKEN-set:yes GH_CONFIG_DIR:{}", fx.hub.join(".dtech-aidlc/gh-b").display())), "{gh}");
+    assert_eq!(holds(&fx.hub, b"TEST_SECRET"), None);
+    let wts = fx.hub.join(".dtech-aidlc/worktrees").join(&id);
+    for d in [wts.join("a"), wts.join("b"), fx.dir.join("clones/a"), fx.hub.join(".dtech-aidlc/repos/b")] {
+        let cfg = git(&d, &["config", "--list", "--show-origin"]);
+        assert!(!cfg.contains("TEST_SECRET"), "{}: {cfg}", d.display());
+    }
+}
+
+/// P2c: B without a token blocks before any git call or spawn, with the D6 text.
+#[test]
+fn method_b_without_token_blocks() {
+    let fx = flow_fixture(&[]);
+    method_b(&fx, false);
+    let id = add(&fx, "A", 1);
+    let mut r = runner_for(&fx, fake(&fx, ""), flow_env(&fx));
+    r.tick(util::now_ms());
+    let x = run(&fx, &id);
+    assert_eq!((x.state.as_str(), x.spawns, calls(&fx)), ("blocked", 0, 0));
+    assert_eq!(x.reason.as_deref(), Some("GitHub method B: no token set; set it in Settings -> GitHub or dtech-aidlc-app github set-token"));
+    assert!(!fx.hub.join(".dtech-aidlc/repos").exists(), "a git clone ran");
+}

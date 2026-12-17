@@ -269,7 +269,7 @@ impl Runner {
                     return Err(format!("repo {}: access is {a}; fix access and run Check access, or drop it", repo.name));
                 }
             }
-            worktree::prepare(&hub, id, &frozen, &self.tools.github_url)?;
+            worktree::prepare(&hub, id, &frozen, &self.tools.github_url, &se.git)?;
             hub.join(".dtech-aidlc").join("worktrees").join(id)
         } else {
             dir.clone()

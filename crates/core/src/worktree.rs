@@ -24,7 +24,12 @@ fn intent_worktrees(hub: &Path, id: &str) -> PathBuf {
 
 /// Runs `git -C <dir> <args>`; stdout, or the first stderr line as the error.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    run(Command::new("git").arg("-C").arg(dir).args(args))
+    git_env(dir, args, &[])
+}
+
+/// `git` with `env` added (the GitHub method B vars, P2c D6).
+fn git_env(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String, String> {
+    run(Command::new("git").arg("-C").arg(dir).args(args).envs(env.iter().map(|(k, v)| (k, v))))
 }
 
 fn run(cmd: &mut Command) -> Result<String, String> {
@@ -106,43 +111,44 @@ pub fn evidence(hub: &Path, id: &str, frozen: &[(HubRepo, u32)]) -> Result<Vec<u
 }
 
 /// Clones `<github_url><owner>/<repo>.git` into the base when the base folder is missing.
-pub fn ensure_clone(hub: &Path, repo: &HubRepo, github_url: &str) -> Result<PathBuf, String> {
+pub fn ensure_clone(hub: &Path, repo: &HubRepo, github_url: &str, env: &[(String, String)]) -> Result<PathBuf, String> {
     let b = base(hub, repo);
     if !b.exists() {
         if let Some(parent) = b.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: cannot create {}: {e}", repo.name, parent.display()))?;
         }
         let url = format!("{github_url}{}.git", repo.github);
-        run(Command::new("git").args(["clone", "-q", &url]).arg(&b)).map_err(|e| format!("{}: clone failed: {e}", repo.name))?;
+        run(Command::new("git").args(["clone", "-q", &url]).arg(&b).envs(env.iter().map(|(k, v)| (k, v)))).map_err(|e| format!("{}: clone failed: {e}", repo.name))?;
     }
     Ok(b)
 }
 
 /// Fetches each frozen repo (in Deploy order), creates or reuses its worktree on `aidlc/<id>`,
-/// then removes worktrees of repos no longer in the set. Returns the worktree paths.
-pub fn prepare(hub: &Path, id: &str, frozen: &[(HubRepo, u32)], github_url: &str) -> Result<Vec<PathBuf>, String> {
+/// then removes worktrees of repos no longer in the set. Returns the worktree paths. `env` is
+/// added to every git command that may reach the remote or create a worktree.
+pub fn prepare(hub: &Path, id: &str, frozen: &[(HubRepo, u32)], github_url: &str, env: &[(String, String)]) -> Result<Vec<PathBuf>, String> {
     let mut order: Vec<&(HubRepo, u32)> = frozen.iter().collect();
     order.sort_by(|x, y| (x.1, &x.0.name).cmp(&(y.1, &y.0.name)));
     let branch = format!("aidlc/{id}");
     let mut out = Vec::with_capacity(order.len());
     for (repo, _) in order {
         let name = &repo.name;
-        let b = ensure_clone(hub, repo, github_url)?;
-        git(&b, &["fetch", "-q", "origin"]).map_err(|e| format!("{name}: fetch failed: {e}"))?;
+        let b = ensure_clone(hub, repo, github_url, env)?;
+        git_env(&b, &["fetch", "-q", "origin"], env).map_err(|e| format!("{name}: fetch failed: {e}"))?;
         let db = default_branch(&b, repo)?;
         let wt = intent_worktrees(hub, id).join(name);
-        let reuse = wt.exists() && git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]).as_deref() == Ok(branch.as_str());
+        let reuse = wt.exists() && git_env(&wt, &["rev-parse", "--abbrev-ref", "HEAD"], env).as_deref() == Ok(branch.as_str());
         if !reuse {
             std::fs::create_dir_all(intent_worktrees(hub, id)).map_err(|e| format!("cannot create worktrees folder: {e}"))?;
             let wt_s = wt.to_string_lossy();
-            let has_branch = git(&b, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")]).is_ok();
+            let has_branch = git_env(&b, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")], env).is_ok();
             let start = format!("origin/{db}");
             let args: Vec<&str> = if has_branch {
                 vec!["worktree", "add", "-q", &wt_s, &branch]
             } else {
                 vec!["worktree", "add", "-q", "-b", &branch, &wt_s, &start]
             };
-            git(&b, &args).map_err(|e| format!("{name}: worktree add failed: {e}"))?;
+            git_env(&b, &args, env).map_err(|e| format!("{name}: worktree add failed: {e}"))?;
         }
         out.push(wt);
     }
@@ -259,7 +265,7 @@ pub(crate) mod tests {
     fn prepare_uses_path_clone_and_hub_clone() {
         let (t, hub, a, b) = setup("paths");
         let head = push_commit(&t, "acme/a");
-        let wts = prepare(&hub, "x", &[(b.clone(), 2), (a.clone(), 1)], &github_url(&t)).unwrap();
+        let wts = prepare(&hub, "x", &[(b.clone(), 2), (a.clone(), 1)], &github_url(&t), &[]).unwrap();
         let wa = hub.join(".dtech-aidlc/worktrees/x/a");
         let wb = hub.join(".dtech-aidlc/worktrees/x/b");
         assert_eq!(wts, vec![wa.clone(), wb.clone()]);
@@ -276,7 +282,7 @@ pub(crate) mod tests {
         use std::os::unix::fs::MetadataExt;
         let (t, hub, _, b) = setup("reuse");
         let url = github_url(&t);
-        prepare(&hub, "x", &[(b.clone(), 1)], &url).unwrap();
+        prepare(&hub, "x", &[(b.clone(), 1)], &url, &[]).unwrap();
         let clone = hub.join(".dtech-aidlc/repos/b");
         // Count fetches: file:// fetches run the configured upload-pack.
         let count = t.join("fetches");
@@ -285,7 +291,7 @@ pub(crate) mod tests {
         std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         sh(&clone, &["config", "remote.origin.uploadpack", wrapper.to_str().unwrap()]);
         let before = std::fs::metadata(&clone).unwrap();
-        prepare(&hub, "y", &[(b.clone(), 1)], &url).unwrap();
+        prepare(&hub, "y", &[(b.clone(), 1)], &url, &[]).unwrap();
         let after = std::fs::metadata(&clone).unwrap();
         assert_eq!((before.ino(), before.mtime(), before.mtime_nsec()), (after.ino(), after.mtime(), after.mtime_nsec()));
         assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 1);
@@ -298,9 +304,9 @@ pub(crate) mod tests {
         let (t, hub, a, b) = setup("twice");
         let url = github_url(&t);
         let set = [(a.clone(), 1), (b.clone(), 2)];
-        let first = prepare(&hub, "x", &set, &url).unwrap();
+        let first = prepare(&hub, "x", &set, &url, &[]).unwrap();
         let lists = (worktree_list(&base(&hub, &a)), worktree_list(&base(&hub, &b)));
-        assert_eq!(prepare(&hub, "x", &set, &url).unwrap(), first);
+        assert_eq!(prepare(&hub, "x", &set, &url, &[]).unwrap(), first);
         assert_eq!((worktree_list(&base(&hub, &a)), worktree_list(&base(&hub, &b))), lists);
     }
 
@@ -309,8 +315,8 @@ pub(crate) mod tests {
     fn reconcile_drops_worktree_keeps_branch() {
         let (t, hub, a, b) = setup("reconcile");
         let url = github_url(&t);
-        prepare(&hub, "x", &[(a.clone(), 1), (b.clone(), 2)], &url).unwrap();
-        prepare(&hub, "x", &[(a.clone(), 1)], &url).unwrap();
+        prepare(&hub, "x", &[(a.clone(), 1), (b.clone(), 2)], &url, &[]).unwrap();
+        prepare(&hub, "x", &[(a.clone(), 1)], &url, &[]).unwrap();
         let wb = hub.join(".dtech-aidlc/worktrees/x/b");
         assert!(!wb.exists());
         let bb = base(&hub, &b);
@@ -327,7 +333,7 @@ pub(crate) mod tests {
         sh(&bare, &["symbolic-ref", "HEAD", "refs/heads/nope"]);
         let hub = t.join("hub");
         std::fs::create_dir_all(hub.join(".dtech-aidlc")).unwrap();
-        let e = prepare(&hub, "x", &[(repo("c", None), 1)], &github_url(&t)).unwrap_err();
+        let e = prepare(&hub, "x", &[(repo("c", None), 1)], &github_url(&t), &[]).unwrap_err();
         assert!(e.contains("c: default branch unknown; run Check access"), "{e}");
     }
 }

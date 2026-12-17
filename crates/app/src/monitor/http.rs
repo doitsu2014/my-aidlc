@@ -2014,7 +2014,7 @@ mod tests {
         let ok = std::process::Command::new("git").args(["clone", "-q", "--bare"]).arg(&seed).arg(&bare).status().unwrap();
         assert!(ok.success());
         let frozen = dtech_aidlc_core::worktree::frozen(&hub, &st(&ctx, &id)).unwrap();
-        dtech_aidlc_core::worktree::prepare(&hub, &id, &frozen, &ctx.tools.github_url).unwrap();
+        dtech_aidlc_core::worktree::prepare(&hub, &id, &frozen, &ctx.tools.github_url, &[]).unwrap();
         write_art(&hub, &id, "build");
         let plan_rev = intent::report(&hub, "cli", Some(&id), "build").unwrap()["revision"].as_str().unwrap().to_owned();
         intent::agent_review(&hub, &id, "build", "plan-accept", &plan_rev, None).unwrap();
