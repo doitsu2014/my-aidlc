@@ -65,6 +65,20 @@ Tick each box; note anything odd next to it.
 - [ ] Stage badges `ext: hub · <rev>` open the resolved brief.
 - [ ] Edit a hub extension while a stage awaits approval → that stage becomes stale.
 
-## 7. Cleanup
+## 7. Web app on Leptos (P3a)
+
+Build once: `LEPTOS_TAILWIND_VERSION=v4.3.5 cargo leptos build --release && cargo install --path crates/web --locked`. Keep DevTools open on every page; take a screenshot per item.
+
+- [ ] AC12 console: zero Content-Security-Policy or Trusted Types errors on every page, after clicking through every screen below (both modes).
+- [ ] AC12 Monitor: tiles and sparklines, the activity chart (Agent/Stage, Agent time/Tokens), filters, timeline on an intent row, Auto-refresh every 5 s, Dark on/off, the time-zone line, the Repo picker (Repo column only under All repos).
+- [ ] AC12 Board: + New task, Add intent, Mark Done; on a stage `ready` with policy human: Approve, Reject (reason required); Approve after the artifact changed shows "The artifact changed since this page loaded. Reload to review the new revision."; Retry on a blocked intent; Run on an unmanaged one.
+- [ ] AC12 Extensions: Mode 1 `/extensions` read-only; hub `/board/extensions` edit → live validation, Save → "Saved · rev …", the Expand wizard (repo layer: Copy suggestion).
+- [ ] AC12 Settings: every tab loads and saves in a hub (General, Repos, Workflow, GitHub, AI, Agents) and in Mode 1 (Access, Registry).
+- [ ] AC12 sign-in: `dtech-aidlc token rotate` → the open tab shows "Token changed or missing. Open the link printed by dtech-aidlc-web, or run dtech-aidlc token show." and the connection pill says "signed out".
+- [ ] AC13 against `mockup.html`: dark theme; one top bar (Board · Monitor · Extensions · Settings, Repo picker, Mode, GitHub and connection pills); task cards with hint chips and stage dots; Settings tabs switch with ArrowLeft/ArrowRight only (keyboard).
+- [ ] AC14 from a clean clone with only the README toolchain: the two install commands exit 0; `cd "$(mktemp -d)" && HOME="$(mktemp -d)" dtech-aidlc-web --port 7599` serves `/pkg/dtech-aidlc-web.wasm` (200, `application/wasm`) and `/monitor` (200).
+- [ ] AC11: with `dtech-aidlc-web --hub <h>` running, `dtech-aidlc hub run --hub <h>` exits non-zero with "another process already runs this hub's queue".
+
+## 8. Cleanup
 
 - [ ] Stop `serve`; remove `~/tmp/hub`, `$DTECH_AIDLC_HOME`, test worktrees/branches, the PAT/AI keychain items (`github remove-token`, `ai remove-key`).

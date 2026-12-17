@@ -83,7 +83,7 @@ All data and actions present.
 
 | Gap | Impact |
 |---|---|
-| Board renders below Monitor and Settings on every route (`[hidden]` CSS missing) | Blocks AC-BRD-04 |
+| ~~Board renders below Monitor and Settings on every route (`[hidden]` CSS missing)~~ Closed in v3 P3a: each board route renders only its own view | AC-BRD-04 met (mockup look: manual check) |
 | Plain light styling; cards and panels simpler than the mockup | NFR-USE-01 |
 | No browser click-through has been done | Manual check pending |
 

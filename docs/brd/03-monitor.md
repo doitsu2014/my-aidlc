@@ -77,7 +77,7 @@ Done in code (P1); hub links added in P2a.
 
 | Gap | Impact |
 |---|---|
-| CSS lacks `[hidden]{display:none}`: Settings and Board render below Monitor on every route | Blocks AC-MON-04 |
+| ~~CSS lacks `[hidden]{display:none}`: Settings and Board render below Monitor on every route~~ Closed in v3 P3a: each route renders only its own view (Leptos) | AC-MON-04 met |
 | Visual style still the v2 monitor (light theme), not the mockup | NFR-USE-01 |
 | README screenshots show the old sidebar | Docs only |
 

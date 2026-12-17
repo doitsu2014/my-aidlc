@@ -108,8 +108,8 @@ Delivered across P1–P2c.
 
 | Gap | Impact |
 |---|---|
-| Settings renders as one long page with every section visible (no tabs; `[hidden]` CSS missing) | Blocks AC-ACC-03 |
-| Top bar is two rows, no Mode, GitHub or connection pills | NFR-USE-01 |
+| ~~Settings renders as one long page with every section visible (no tabs; `[hidden]` CSS missing)~~ Closed in v3 P3a: a WAI-ARIA tab list, one panel at a time | AC-ACC-03 met |
+| ~~Top bar is two rows, no Mode, GitHub or connection pills~~ Closed in v3 P3a: one top bar with the three pills | NFR-USE-01 |
 | Token stays in the URL fragment (plan said session storage); reloading after rotate gives 401 | Minor |
 | A PUT body (≤ 4 KiB) is read before the auth check | Minor |
 

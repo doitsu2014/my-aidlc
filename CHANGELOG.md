@@ -4,6 +4,14 @@ Each release lists the behaviour changes a user or a script can notice.
 
 ## Unreleased
 
+Web app on Leptos (SSR + hydrate) and Tailwind:
+
+- `dtech-aidlc-web` is a Leptos app rendered on the server, then hydrated in the browser; HTTP is axum on hyper. Every `/api` route keeps its methods, status codes, JSON bodies, `Allow` and `WWW-Authenticate` headers; the token, Host, Origin and body-size rules are unchanged.
+- One screen per route: `/monitor`, `/settings`, `/extensions` (Mode 1), `/board`, `/board/task/<id>`, `/board/intent/<id>`, `/board/extensions` (hub). `/` opens the Monitor, or the board in a hub. A single dark top bar holds Board · Monitor · Extensions · Settings, the Repo picker and the Mode, GitHub and connection pills. Settings is a tab list (Arrow keys, Home and End); `/settings#hub-repos` opens Repos. Task cards show repo-hint chips and stage dots. Range, Auto-refresh, theme and Refresh moved into the Monitor's own toolbar; dark is the default and the theme no longer follows the OS.
+- Install is two steps: `cargo leptos build --release`, then `cargo install --path crates/web --locked` (see README "Install"). `cargo install` alone gives a server whose pages are not interactive, with a build warning and a startup line `monitor: UI assets not embedded; build with cargo leptos build --release`.
+- Page responses carry `Content-Security-Policy` with a fresh `'nonce-…'` and `'wasm-unsafe-eval'` added to `script-src` (no `'unsafe-inline'`, no `'unsafe-eval'`); every other response keeps the old CSP. The old `/app.js`, `/app.css`, `/hub.js` and `/ext.js` are gone (404); the client is under `/pkg/`.
+- Socket-level differences (well-formed requests answer exactly as before): a stalled request head is closed after 5 s instead of a 408 JSON reply; a head that cannot be parsed gets an empty-body 400 instead of `{"error":"bad_request"}`; a head over 8 KiB gets an empty-body 431 instead of `{"error":"header_too_large"}`; responses carry a `Date` header and pages are sent chunked (no `Content-Length`); the server no longer drains unread request bytes after an error reply.
+
 Two apps on one core:
 
 - The workspace is `crates/core` (library), `crates/cli` and `crates/web`. The CLI and the web app each depend only on core, never on each other. The hub runner loop and session spawning moved into core.

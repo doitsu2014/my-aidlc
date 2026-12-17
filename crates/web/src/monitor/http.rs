@@ -1,6 +1,7 @@
-//! The monitor HTTP layer: raw `std::net`, one request per connection. Each path has its methods
-//! (`allowed`); PUT and POST carry a JSON body capped at 4 KiB (`MAX_BODY`; 64 KiB on the extension
-//! routes, `max_body`), read within the head deadline. Board pages and the hub API exist only when serve opened a hub (`Ctx.hub`). Nothing
+//! The `/api` adapter: `check` (rows 3–7: bytes, methods, Host, Origin) and `route` (which paths
+//! exist, the token, the dispatch to the handlers). Each path has its methods (`allowed`); PUT and
+//! POST carry a JSON body capped at 4 KiB (`MAX_BODY`; 64 KiB on the extension routes, `max_body`).
+//! The transport is `server`. The hub API exists only when serve opened a hub (`Ctx.hub`). Nothing
 //! here writes to stdout, and no request is logged.
 
 use dtech_aidlc_core::spawn::Tools;
