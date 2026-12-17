@@ -576,3 +576,48 @@ fn design_skipped_blocks_build() {
     }
     assert_eq!(calls(&fx), 0);
 }
+
+/// P2c AC1: an awaiting entry with a stale `run.stage` stays awaiting; `runner.json` is written once.
+#[test]
+fn awaiting_is_stable() {
+    use std::os::unix::fs::MetadataExt;
+    let gates = json!({"plan": "delegated", "design": "human", "build": "delegated", "test": "delegated", "deploy": "human", "maintain": "human"});
+    let fx = hub_fixture(&[("gates", gates)]);
+    let id = add(&fx, "A", 1);
+    common::pass_stage(&fx.hub, &id, "plan");
+    common::write_artifact(&fx.hub, &id, "design");
+    intent::report(&fx.hub, "cli", Some(&id), "design").unwrap();
+    set(&fx, &id, |r| r.stage = "plan".into());
+    let file = intent::intent_dir(&fx.hub, &id).join("runner.json");
+    let mut r = runner_for(&fx, fake(&fx, "sleep"), base_env(&fx));
+    let mut first = None;
+    for _ in 0..6 {
+        r.tick(util::now_ms());
+        let x = run(&fx, &id);
+        assert_eq!((x.state.as_str(), x.stage.as_str(), x.spawns, x.retries), ("awaiting_approval", "design", 0, 0));
+        let m = std::fs::metadata(&file).unwrap();
+        let now = (m.ino(), m.modified().unwrap(), std::fs::read_to_string(&file).unwrap());
+        match &first {
+            None => first = Some(now),
+            Some(f) => assert_eq!(f, &now, "runner.json rewritten"),
+        }
+    }
+    assert_eq!(calls(&fx), 0);
+}
+
+/// P2c AC4: a move to `awaiting_approval` needs no free slot.
+#[test]
+fn await_needs_no_slot() {
+    let gates = json!({"plan": "human", "design": "human", "build": "delegated", "test": "delegated", "deploy": "human", "maintain": "human"});
+    let fx = hub_fixture(&[("gates", gates)]);
+    let a = add(&fx, "A", 1);
+    let b = add(&fx, "B", 2);
+    common::write_artifact(&fx.hub, &b, "plan");
+    intent::report(&fx.hub, "cli", Some(&b), "plan").unwrap();
+    let mut r = runner_for(&fx, fake(&fx, "sleep"), base_env(&fx));
+    r.tick(util::now_ms());
+    assert_eq!(run(&fx, &a).state, "running");
+    assert_eq!(run(&fx, &b).state, "awaiting_approval");
+    std::fs::write(fx.dir.join("stop"), "").unwrap();
+    tick_until_exit(&mut r, &fx, &a);
+}

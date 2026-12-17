@@ -93,11 +93,20 @@ impl Runner {
                 r.queued_at = now_ms;
                 r.reason = None;
             }),
-            Next::Await(reason) => self.set(id, |r| {
-                ended(r);
-                r.state = "awaiting_approval".into();
-                r.reason = reason;
-            }),
+            Next::Await(reason) => {
+                // The stage it waits at, so the next tick does not see it as moved (P2c fix 1).
+                let cur = intent::state(&self.hub, id).ok().map(|st| intent::current(&st).to_owned());
+                self.set(id, |r| {
+                    ended(r);
+                    r.state = "awaiting_approval".into();
+                    r.reason = reason;
+                    if let Some(cur) = cur.filter(|c| *c != r.stage) {
+                        r.stage = cur;
+                        r.spawns = 0;
+                        r.retries = 0;
+                    }
+                })
+            }
             Next::Block(reason) | Next::KillBlock(reason) => self.set(id, |r| {
                 ended(r);
                 r.state = "blocked".into();
@@ -129,10 +138,11 @@ impl Runner {
             match run.state.as_str() {
                 "running" => self.check_running(&id, &run, now_ms),
                 "done" => {}
-                // Awaiting and blocked entries, and closed queued ones, need no slot.
+                // Moves that spawn nothing need no slot (P2c fix 4).
                 _ => match self.decide(&id, &run, None, now_ms) {
                     Some(n @ Next::Done(_)) => self.apply(&id, n, None, now_ms),
                     Some(n @ Next::Queue) if run.state == "awaiting_approval" => self.apply(&id, n, None, now_ms),
+                    Some(n @ Next::Await(_)) if run.state == "queued" => self.apply(&id, n, None, now_ms),
                     _ => {}
                 },
             }

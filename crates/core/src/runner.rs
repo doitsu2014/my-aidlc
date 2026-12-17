@@ -7,6 +7,14 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Mutex;
 
+/// A spawned session's identity as `ps` shows it: start time (`lstart`) and the first command
+/// token. `recover` signals only when both still match (P2c fix 2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ident {
+    pub start: String,
+    pub argv0: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
     pub state: String,
@@ -21,13 +29,18 @@ pub struct Run {
     pub exit: Option<i32>,
     /// The `stage_timeout` in force when the session was spawned (spec D2).
     pub timeout_ms: Option<i64>,
+    /// Recorded right after spawn; `None` for P2b entries.
+    pub ident: Option<Ident>,
+    /// Per stage: `{profile, model, model_source, at}` (P2c D4).
+    pub ai: serde_json::Map<String, Value>,
 }
 
 impl Run {
     pub fn to_json(&self) -> Value {
         json!({"state": self.state, "stage": self.stage, "queued_at": self.queued_at, "started_at": self.started_at,
                "pid": self.pid, "spawns": self.spawns, "retries": self.retries, "reason": self.reason,
-               "log": self.log, "exit": self.exit, "timeout_ms": self.timeout_ms})
+               "log": self.log, "exit": self.exit, "timeout_ms": self.timeout_ms,
+               "ident": self.ident.as_ref().map(|i| json!({"start": i.start, "argv0": i.argv0})), "ai": self.ai})
     }
 
     pub fn from_json(v: &Value) -> Result<Run, String> {
@@ -46,6 +59,11 @@ impl Run {
             log: s("log"),
             exit: v["exit"].as_i64().and_then(|n| i32::try_from(n).ok()),
             timeout_ms: v["timeout_ms"].as_i64(),
+            ident: match (v["ident"]["start"].as_str(), v["ident"]["argv0"].as_str()) {
+                (Some(start), Some(argv0)) => Some(Ident { start: start.into(), argv0: argv0.into() }),
+                _ => None,
+            },
+            ai: v["ai"].as_object().cloned().unwrap_or_default(),
         })
     }
 }
@@ -145,6 +163,8 @@ pub fn enqueue(hub: &Path, id: &str, now_ms: i64) -> Result<Run, String> {
             log: None,
             exit: None,
             timeout_ms: None,
+            ident: None,
+            ai: Default::default(),
         }))
     })?
 }
@@ -309,6 +329,8 @@ mod tests {
             log: None,
             exit: None,
             timeout_ms: Some(60_000),
+            ident: None,
+            ai: Default::default(),
         }
     }
 
@@ -453,5 +475,11 @@ mod tests {
         let r = Run::from_json(&d1).unwrap();
         assert_eq!((r.pid, r.started_at, r.timeout_ms, r.log.as_deref()), (Some(48122), Some(1765880003000), None, Some("runs/design-1.log")));
         assert!(Run::from_json(&json!({"state": "queued"})).is_err());
+        // A P2b file has neither `ident` nor `ai`.
+        assert_eq!((r.ident.clone(), r.ai.is_empty()), (None, true));
+        let mut r = run_at("running", "design");
+        r.ident = Some(Ident { start: "Mon Jan  1 00:00:00 2001".into(), argv0: "/bin/sh".into() });
+        r.ai.insert("design".into(), json!({"profile": "corp", "model": "gw-sonnet", "model_source": "default_model", "at": "x"}));
+        assert_eq!(Run::from_json(&r.to_json()), Ok(r));
     }
 }
