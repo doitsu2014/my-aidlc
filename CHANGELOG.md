@@ -2,6 +2,17 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+Two apps on one core:
+
+- The workspace is `crates/core` (library), `crates/cli` and `crates/web`. The CLI and the web app each depend only on core, never on each other. The hub runner loop and session spawning moved into core.
+- `dtech-aidlc-app` is gone. `dtech-aidlc-app serve` is now `dtech-aidlc-web [--port <n>] [--hub <name>]`, installed with `cargo install --path crates/web --locked`. `dtech-aidlc monitor` runs it.
+- `token`, `github` and `ai` moved to the CLI: `dtech-aidlc token show|rotate`, `dtech-aidlc github …`, `dtech-aidlc ai …`, with the same arguments, output and exit codes. Errors start with `dtech-aidlc:`. `dtech-aidlc-app mcp` is gone; use `dtech-aidlc-mcp`, which `install` already writes to `.mcp.json`.
+- New: `dtech-aidlc hub run [--hub <name>]` runs a hub's queue in a terminal, without the web app (Unix).
+- One runner per hub: whichever process takes `<hub>/.dtech-aidlc/runner.lock` first runs the queue. `hub run` exits with an error when another process holds the lock. `dtech-aidlc-web` still serves the board and prints `runner: not started here: …`.
+- Runner sessions deny `Bash(dtech-aidlc token:*)` in place of `Bash(dtech-aidlc-app token:*)`. Messages that named `dtech-aidlc-app` now name `dtech-aidlc` or `dtech-aidlc-web`.
+
 ## 2.18.0
 
 P2c fixes:

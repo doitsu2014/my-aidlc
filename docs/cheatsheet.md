@@ -27,7 +27,7 @@ plan → design → build → test → deploy → maintain ─┐
 
 ```sh
 cargo install --path crates/cli --locked   # installs dtech-aidlc and dtech-aidlc-mcp (alias)
-cargo install --path crates/app --locked   # installs dtech-aidlc-app (mcp, serve)
+cargo install --path crates/web --locked   # installs dtech-aidlc-web (dashboard and board)
 dtech-aidlc install                  # in your project; safe to rerun
 ```
 
@@ -65,26 +65,27 @@ No AskUserQuestion? Type the gate: `! dtech-aidlc approve <id> <stage>`, `! dtec
 | `dtech-aidlc close <id> --reason "…"` | **you only** | ends the intent at any stage → `closed` |
 | `dtech-aidlc config model [<agent> <model>]` | you | list, or set a model |
 | `dtech-aidlc repos` | you | list `.dtech-aidlc/repos.json` repository dependencies (hub shape `{name, github, path?, default_branch?, description}` inside a hub) |
-| `dtech-aidlc-app serve [--port <n>] [--hub <name>]` | you | telemetry dashboard for all registered repos on 127.0.0.1 (port: `--port`, else `app.json`, else 7420); settings at `/settings`. One hub registered, or `--hub`: board at `/board` with gate approval. Two or more hubs need `--hub`. New hubs need a restart |
-| `dtech-aidlc monitor [--port <n>] [--hub <name>]` | you | alias of `dtech-aidlc-app serve` |
-| `dtech-aidlc-app token show\|rotate` | you | print or replace the fixed token in `~/.dtech-aidlc/token` (`DTECH_AIDLC_HOME` moves the folder) |
-| `dtech-aidlc-app github status [--json] [--hub <name>]` | you | the machine `gh` accounts, `(active)` marked |
-| `dtech-aidlc-app github login [--hub <name>]` | you | `gh auth login --web` in this terminal; audited on the hub |
-| `dtech-aidlc-app github logout [--user <login>] [--hub <name>]` | you | sign out one account (default: the active one); audited on the hub |
-| `dtech-aidlc-app github method <A\|B> [--hub <name>]` | you | A: machine `gh` login; B: the hub's fine-grained PAT |
-| `printf '%s\n' "$PAT" \| dtech-aidlc-app github set-token [--hub <name>]` | you | store the PAT in the OS keychain (one stdin line; a terminal echoes it) |
-| `dtech-aidlc-app github remove-token [--hub <name>]` | you | delete the PAT from the keychain |
-| `dtech-aidlc-app ai status [--json] [--hub <name>]` | you | AI profiles, active, masked keys (`****abcd`), last Test, keychain backend |
-| `dtech-aidlc-app ai use <profile>` | you | make a profile active for the next spawns |
-| `printf '%s\n' "$KEY" \| dtech-aidlc-app ai set-key <profile>` | you | store the profile's key in the OS keychain (stdin only) |
-| `dtech-aidlc-app ai remove-key <profile>` | you | delete the profile's key |
-| `dtech-aidlc-app ai test <profile> [--json]` | you | one tiny request per model: `ok`, `no_permission`, `model_not_found`, `error`; exit 1 when one fails |
+| `dtech-aidlc-web [--port <n>] [--hub <name>]` | you | telemetry dashboard for all registered repos on 127.0.0.1 (port: `--port`, else `app.json`, else 7420); settings at `/settings`. One hub registered, or `--hub`: board at `/board` with gate approval. Two or more hubs need `--hub`. New hubs need a restart |
+| `dtech-aidlc monitor [--port <n>] [--hub <name>]` | you | runs `dtech-aidlc-web` |
+| `dtech-aidlc hub run [--hub <name>]` | you | run the hub's queue in this terminal, without the web app (Unix); Ctrl+C stops it |
+| `dtech-aidlc token show\|rotate` | you | print or replace the fixed token in `~/.dtech-aidlc/token` (`DTECH_AIDLC_HOME` moves the folder) |
+| `dtech-aidlc github status [--json] [--hub <name>]` | you | the machine `gh` accounts, `(active)` marked |
+| `dtech-aidlc github login [--hub <name>]` | you | `gh auth login --web` in this terminal; audited on the hub |
+| `dtech-aidlc github logout [--user <login>] [--hub <name>]` | you | sign out one account (default: the active one); audited on the hub |
+| `dtech-aidlc github method <A\|B> [--hub <name>]` | you | A: machine `gh` login; B: the hub's fine-grained PAT |
+| `printf '%s\n' "$PAT" \| dtech-aidlc github set-token [--hub <name>]` | you | store the PAT in the OS keychain (one stdin line; a terminal echoes it) |
+| `dtech-aidlc github remove-token [--hub <name>]` | you | delete the PAT from the keychain |
+| `dtech-aidlc ai status [--json] [--hub <name>]` | you | AI profiles, active, masked keys (`****abcd`), last Test, keychain backend |
+| `dtech-aidlc ai use <profile>` | you | make a profile active for the next spawns |
+| `printf '%s\n' "$KEY" \| dtech-aidlc ai set-key <profile>` | you | store the profile's key in the OS keychain (stdin only) |
+| `dtech-aidlc ai remove-key <profile>` | you | delete the profile's key |
+| `dtech-aidlc ai test <profile> [--json]` | you | one tiny request per model: `ok`, `no_permission`, `model_not_found`, `error`; exit 1 when one fails |
 
 Add `--json` to any command. `<id>` is optional for `next` and `report` when only one intent is open.
 
 ## Runner (hub, Unix)
 
-`dtech-aidlc-app serve` on a hub spawns `claude -p` per stage (second startup line: `runner: <n> queued, max_parallel <m>`). New task intents queue at creation and cost tokens at once; plain intents need **Run** on the intent page.
+`dtech-aidlc-web` (or `dtech-aidlc hub run`) on a hub spawns `claude -p` per stage (startup line: `runner: <n> queued, max_parallel <m>`). Only one process runs a hub's queue: the first to take `<hub>/.dtech-aidlc/runner.lock`. A second one stops (`hub run`) or serves the board without running (`dtech-aidlc-web` prints `runner: not started here: …`). New task intents queue at creation and cost tokens at once; plain intents need **Run** on the intent page.
 
 | Runner state | Means | You |
 |---|---|---|
@@ -94,7 +95,7 @@ Add `--json` to any command. `<id>` is optional for `next` and `report` when onl
 | `blocked` | timeout, a session that exited without moving the stage, a missing binary, or a repo-set change | read the reason, fix, then **Retry** (or run the `dtech-aidlc back` command shown) |
 | `done` | Maintain approved | nothing |
 
-Settings, Repos: **Check access** (`push` / `read-only` / `not-found`; unchecked is `not-checked`). Settings, GitHub: method A (Switch, Sign out, **Sign in** with a device code, or `dtech-aidlc-app github login`) or B (a fine-grained PAT: Test, Save, Replace, Remove, expiry warning at 7 days). Worktrees: `<hub>/.dtech-aidlc/worktrees/<id>/<repo>` on `aidlc/<id>`. Every hub intent needs an Affected repos table at Design; a hub with no repos cannot pass Design.
+Settings, Repos: **Check access** (`push` / `read-only` / `not-found`; unchecked is `not-checked`). Settings, GitHub: method A (Switch, Sign out, **Sign in** with a device code, or `dtech-aidlc github login`) or B (a fine-grained PAT: Test, Save, Replace, Remove, expiry warning at 7 days). Worktrees: `<hub>/.dtech-aidlc/worktrees/<id>/<repo>` on `aidlc/<id>`. Every hub intent needs an Affected repos table at Design; a hub with no repos cannot pass Design.
 
 Settings, AI: profiles `machine` (default), `apikey`, `endpoint` (gateway `base_url` + `auth bearer|apikey`), alias map `opus`/`sonnet`/`haiku`/`fable`, `default_model` for `inherit` agents, **Test**. Keys only in the OS keychain (macOS `security`, Linux `secret-tool`); no keychain → only `machine` and method A. A missing key or keychain error blocks the stage before it spawns. Settings, Agents shows each agent's Resolved model. Limits: agents can read their own env; same-user processes can read keychain items; `DTECH_AIDLC_FAKE_KEYCHAIN` is test-only.
 

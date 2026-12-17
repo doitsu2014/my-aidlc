@@ -77,7 +77,7 @@ In the standard workflow, a human directs gate decisions through the CLI. The op
 
 ## 📊 Watch the loop live
 
-`dtech-aidlc-app serve` (or its alias `dtech-aidlc monitor`) opens one local dashboard for every repo you ran `dtech-aidlc install` in: every intent, where it waits, how much agent time and how many tokens it used, and what failed. It listens on `127.0.0.1:7420` (`--port <n>` or `/settings` to change it) and prints a link with the fixed access token; `dtech-aidlc-app token show` prints the token again, `dtech-aidlc-app token rotate` replaces it. The registry, token and port live in `~/.dtech-aidlc/` (`DTECH_AIDLC_HOME=<absolute path>` moves it).
+`dtech-aidlc-web` (or `dtech-aidlc monitor`, which runs it) opens one local dashboard for every repo you ran `dtech-aidlc install` in: every intent, where it waits, how much agent time and how many tokens it used, and what failed. It listens on `127.0.0.1:7420` (`--port <n>` or `/settings` to change it) and prints a link with the fixed access token; `dtech-aidlc token show` prints the token again, `dtech-aidlc token rotate` replaces it. The registry, token and port live in `~/.dtech-aidlc/` (`DTECH_AIDLC_HOME=<absolute path>` moves it).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/screenshots/monitor-dark.png">
@@ -94,7 +94,7 @@ In the standard workflow, a human directs gate decisions through the CLI. The op
 
 A hub is a folder that groups work across repos. `dtech-aidlc init --hub ~/hubs/payments --name "Payments Hub"` creates it and registers it. Inside the hub, `dtech-aidlc task new "Refunds" --hints payments-api` creates task `t-0001`, and `dtech-aidlc start "Refund API" --task t-0001` starts an intent under it.
 
-With exactly one hub registered, `dtech-aidlc-app serve` opens the board at `http://127.0.0.1:7420/board#token=…`. With two or more hubs, it stays in repo mode and asks for `--hub <registry name>`. The hub is chosen at startup, so restart serve after registering a new hub.
+With exactly one hub registered, `dtech-aidlc-web` opens the board at `http://127.0.0.1:7420/board#token=…`. With two or more hubs, it stays in repo mode and asks for `--hub <registry name>`. The hub is chosen at startup, so restart serve after registering a new hub.
 
 - 📋 **Board**: tasks in New / Active / Done, a New task form with repo hints, and "Mark Done?" when every intent of a task has finished.
 - 🔎 **Intent page**: the six stages with artifact, gate policy, status and revision, a Telemetry tab, and the audit timeline of every decision.
@@ -105,14 +105,14 @@ A `human` stage stops the loop: agent review is refused there, and a person deci
 
 ### Hub mode: the runner (Unix)
 
-`dtech-aidlc-app serve` on a hub also runs intents: it spawns `claude -p` sessions, at most `max_parallel` at a time, each limited by `stage_timeout`. The second startup line, `runner: <n> queued, max_parallel <m>`, shows the queue.
+`dtech-aidlc-web` on a hub also runs intents: it spawns `claude -p` sessions, at most `max_parallel` at a time, each limited by `stage_timeout`. The second startup line, `runner: <n> queued, max_parallel <m>`, shows the queue. Without the web app, `dtech-aidlc hub run [--hub <name>]` runs the same queue in a terminal. Only one process runs a hub's queue: the first to take `<hub>/.dtech-aidlc/runner.lock`. A second one stops (`hub run`) or serves the board without running (`dtech-aidlc-web` prints `runner: not started here: …`).
 
 - 💸 **Cost**: a new task intent (`start --task` or the board's Add intent) is queued at once, so a running serve starts a session for it straight away. Plain intents run only after **Run** on the intent page.
 - 🔁 **States**: `queued`, `running`, `awaiting_approval` (a `human` stage, Deploy or Maintain waits for you), `blocked` (timeout, or a session that exited without moving the stage; the reason and log tail are on the intent page) and `done`. **Retry** queues a blocked run again; nothing respawns on its own.
 - 🗂️ **Affected repos**: for every hub intent, Design writes an `## Affected repos` table; approving Design freezes it. From Build on, each repo gets a worktree at `<hub>/.dtech-aidlc/worktrees/<id>/<repo>` on branch `aidlc/<id>`, from the repo's `path` clone or a hub clone in `<hub>/.dtech-aidlc/repos/`.
-- 🔑 **GitHub**: Settings, Repos has **Check access** (`push`, `read-only`, `not-found`, via `gh repo view`). Settings, GitHub lists the machine `gh` accounts with Switch and Sign out; sign in with `dtech-aidlc-app github login` in a terminal. The hub never merges a PR.
+- 🔑 **GitHub**: Settings, Repos has **Check access** (`push`, `read-only`, `not-found`, via `gh repo view`). Settings, GitHub lists the machine `gh` accounts with Switch and Sign out; sign in with `dtech-aidlc github login` in a terminal. The hub never merges a PR.
 - 🔒 **Limits**: a session gets an allowlisted env; inherited `ANTHROPIC_*`, `CLAUDE_CODE_*`, `GH_TOKEN` and `GITHUB_TOKEN` never pass, only what the active AI profile and GitHub method add. With the default `machine` profile, log in with `claude` once first. Its settings deny the gate commands, the token and edits to the hub files that decide gates. Deny rules stop mistakes, not a determined agent, and a session uses the machine `gh` account, which can push.
-- 🤖 **AI profiles** (Settings, AI or `dtech-aidlc-app ai`): `machine` (Claude Code's login on this machine, the default), `apikey` or `endpoint` (an LLM gateway). Keys go to the OS keychain (macOS `security`, Linux `secret-tool`), never to `config.json`. Map `opus`/`sonnet`/`haiku`/`fable` to model ids; **Test** sends one tiny request per model through the runner's own env. Each stage records the profile and model it ran with.
+- 🤖 **AI profiles** (Settings, AI or `dtech-aidlc ai`): `machine` (Claude Code's login on this machine, the default), `apikey` or `endpoint` (an LLM gateway). Keys go to the OS keychain (macOS `security`, Linux `secret-tool`), never to `config.json`. Map `opus`/`sonnet`/`haiku`/`fable` to model ids; **Test** sends one tiny request per model through the runner's own env. Each stage records the profile and model it ran with.
 - 🔐 **GitHub method B**: a fine-grained PAT in the keychain (Contents RW, Pull requests RW, Metadata R, Checks R, Actions R, only the hub repos). Sessions and Check access then use `GH_TOKEN` and an env-only git credential helper (git 2.31+), never the machine login. Method A keeps the machine `gh` accounts, with a device-code **Sign in** on the board.
 - ⚠️ **Secret limits**: agents can read their own env (`ANTHROPIC_*`, `GH_TOKEN`) and same-user processes can read keychain items. `set-key` and `set-token` read one line from stdin: pipe the value (a terminal echoes it). Without a keychain only `machine` and method A work. `DTECH_AIDLC_FAKE_KEYCHAIN` is for tests only and ignored in release builds.
 - 🙈 A hub kept in git should ignore `.dtech-aidlc/intents/*/runs/`, `.dtech-aidlc/worktrees/`, `.dtech-aidlc/repos/`, `.dtech-aidlc/gh-b/`, `.dtech-aidlc/ai-test/` and `.dtech-aidlc/ai-tests.json`.
@@ -124,7 +124,7 @@ Binaries: `DTECH_AIDLC_CLAUDE` (else the hub `config.json` `claude_bin`, else `c
 ```sh
 git clone https://github.com/doitsu2014/my-aidlc && cd my-aidlc
 cargo install --path crates/cli --locked   # installs dtech-aidlc and dtech-aidlc-mcp (alias)
-cargo install --path crates/app --locked   # installs dtech-aidlc-app (mcp, serve)
+cargo install --path crates/web --locked   # installs dtech-aidlc-web (dashboard and board)
 
 cd ~/your-project
 dtech-aidlc install                    # Claude Code (default harness); safe to rerun
@@ -200,12 +200,13 @@ dtech-aidlc close   <id> --reason "…"               people only
 
 dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note "…"]   Claude, after you answer a question
 
-dtech-aidlc monitor [--port <n>] [--hub <name>]     alias of dtech-aidlc-app serve
-dtech-aidlc-app serve [--port <n>] [--hub <name>]   dashboard for all registered repos (default port 7420); board in hub mode
-dtech-aidlc-app token show|rotate                   print or replace the fixed access token
-dtech-aidlc-app github status [--json] | login | logout [--user <l>]   [--hub <name>]: the machine gh accounts
-dtech-aidlc-app github method <A|B> | set-token | remove-token        [--hub <name>]: method B PAT (stdin)
-dtech-aidlc-app ai status [--json] | use <p> | set-key <p> | remove-key <p> | test <p> [--json]   AI profiles
+dtech-aidlc hub run [--hub <name>]                  run the hub's queue in this terminal, no web app (Unix)
+dtech-aidlc monitor [--port <n>] [--hub <name>]     runs dtech-aidlc-web
+dtech-aidlc-web [--port <n>] [--hub <name>]         dashboard for all registered repos (default port 7420); board in hub mode
+dtech-aidlc token show|rotate                       print or replace the fixed access token
+dtech-aidlc github status [--json] | login | logout [--user <l>]   [--hub <name>]: the machine gh accounts
+dtech-aidlc github method <A|B> | set-token | remove-token        [--hub <name>]: method B PAT (stdin)
+dtech-aidlc ai status [--json] | use <p> | set-key <p> | remove-key <p> | test <p> [--json]   AI profiles
 dtech-aidlc telemetry collect-session [--hook]      JSON envelope on stdin
 ```
 
@@ -253,8 +254,8 @@ Commit `intents/`, `lessons.md` and `config.json`: the chain of artifacts is the
 One JSON line per operation: `event`, `trace_id` (intent), `span_id` (intent/stage), `agent`, `model`, `via`, `origin`, `outcome`, `ms`. Titles, notes and artifact text are never written. Turn it off with `DTECH_AIDLC_TELEMETRY=off`.
 
 ```sh
-dtech-aidlc-app serve      # dashboard for all registered repos on 127.0.0.1:7420, token-guarded
-dtech-aidlc-app token show # the token for the link (DTECH_AIDLC_HOME moves ~/.dtech-aidlc)
+dtech-aidlc-web      # dashboard for all registered repos on 127.0.0.1:7420, token-guarded
+dtech-aidlc token show # the token for the link (DTECH_AIDLC_HOME moves ~/.dtech-aidlc)
 ```
 
 ### Session token snapshots (on after `dtech-aidlc install`)
@@ -285,9 +286,9 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-Monitor styles: after a change to `crates/app/src/monitor/assets/tailwind.css` or `index.html`, rebuild `app.css` (Tailwind CLI 4.3.5, Node only on your machine) and commit all three: `T=$(mktemp -d) && npm i -s --no-save --prefix "$T" tailwindcss@4.3.5 @tailwindcss/cli@4.3.5 && NODE_PATH="$T/node_modules" "$T/node_modules/.bin/tailwindcss" -i crates/app/src/monitor/assets/tailwind.css -o crates/app/src/monitor/assets/app.css --minify; rm -rf "$T"`
+Monitor styles: after a change to `crates/web/src/monitor/assets/tailwind.css` or `index.html`, rebuild `app.css` (Tailwind CLI 4.3.5, Node only on your machine) and commit all three: `T=$(mktemp -d) && npm i -s --no-save --prefix "$T" tailwindcss@4.3.5 @tailwindcss/cli@4.3.5 && NODE_PATH="$T/node_modules" "$T/node_modules/.bin/tailwindcss" -i crates/web/src/monitor/assets/tailwind.css -o crates/web/src/monitor/assets/app.css --minify; rm -rf "$T"`
 
-The Rust code is a Cargo workspace: `crates/core` (library), `crates/app` (`dtech-aidlc-app`) and `crates/cli` (`dtech-aidlc`). Agent prompts, commands and artifact templates live in [`assets/`](assets) and are embedded at build time. The required sections of each artifact are the `## ` headings of its template.
+The Rust code is a Cargo workspace: `crates/core` (the library: workflow, hub, runner loop), and two apps on it that never depend on each other: `crates/cli` (`dtech-aidlc`, `dtech-aidlc-mcp`) and `crates/web` (`dtech-aidlc-web`, the dashboard and board). Either can run a hub's queue; a lock in `<hub>/.dtech-aidlc/runner.lock` lets only one at a time. Agent prompts, commands and artifact templates live in [`assets/`](assets) and are embedded at build time. The required sections of each artifact are the `## ` headings of its template.
 
 ## 📄 License
 
