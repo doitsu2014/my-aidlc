@@ -1,117 +1,50 @@
-//! `dtech-aidlc-app`: `mcp` (stdio MCP server), `serve` (dashboard for all registered repos)
-//! `token show|rotate` (the fixed access token in the home dir) and `github status|login|logout`.
+//! Machine and hub settings from the terminal: `token show|rotate`, `github ...`, `ai ...`.
+//! Each change to a hub is audited there, as the board's Settings does.
 
-use dtech_aidlc_app::{mcp, monitor};
-use dtech_aidlc_core::spawn;
 use dtech_aidlc_core::keychain::Keychain;
-use dtech_aidlc_core::{ai, github, home, hub};
+use dtech_aidlc_core::{ai, github, home, hub, spawn};
 use std::path::{Path, PathBuf};
-use std::ffi::OsString;
-use std::process::ExitCode;
 
-const USAGE: &str = "\
-dtech-aidlc-app mcp [--project <dir>]   stdio MCP server for one Claude Code session
-dtech-aidlc-app serve [--port <n>] [--hub <name>]
-                                       dashboard for all registered repos on 127.0.0.1 (default port 7420);
-                                       --hub picks the registered hub whose board opens
-dtech-aidlc-app token show|rotate      print or replace the fixed access token
-dtech-aidlc-app github status [--json] [--hub <name>]
-                                       the machine gh accounts (DTECH_AIDLC_GH picks the gh binary)
-dtech-aidlc-app github login [--hub <name>]
-                                       sign in with gh auth login --web in this terminal
-dtech-aidlc-app github logout [--user <login>] [--hub <name>]
-                                       sign out one account (default: the active one)
-dtech-aidlc-app github method <A|B> [--hub <name>]
-                                       A: the machine gh login; B: the hub's fine-grained PAT
-dtech-aidlc-app github set-token [--hub <name>]
-                                       store the hub's PAT from one stdin line (pipe it; a TTY echoes)
-dtech-aidlc-app github remove-token [--hub <name>]
-                                       delete the hub's PAT from the keychain
-dtech-aidlc-app ai status [--json] [--hub <name>]
-                                       the hub's AI profiles, masked keys and last Test
-dtech-aidlc-app ai use <profile> [--hub <name>]
-                                       make a profile active for the next spawns
-dtech-aidlc-app ai set-key <profile> [--hub <name>]
-                                       store the profile's key from one stdin line (pipe it; a TTY echoes)
-dtech-aidlc-app ai remove-key <profile> [--hub <name>]
-                                       delete the profile's key from the keychain
-dtech-aidlc-app ai test <profile> [--json] [--hub <name>]
-                                       one tiny request per model; exit 1 when any probe fails";
+pub const USAGE: &str = "\
+dtech-aidlc token show|rotate             print or replace the fixed access token
+dtech-aidlc github status [--json] [--hub <name>]
+                                         the machine gh accounts (DTECH_AIDLC_GH picks the gh binary)
+dtech-aidlc github login [--hub <name>]  sign in with gh auth login --web in this terminal
+dtech-aidlc github logout [--user <login>] [--hub <name>]
+                                         sign out one account (default: the active one)
+dtech-aidlc github method <A|B> [--hub <name>]
+                                         A: the machine gh login; B: the hub's fine-grained PAT
+dtech-aidlc github set-token [--hub <name>]
+                                         store the hub's PAT from one stdin line (pipe it; a TTY echoes)
+dtech-aidlc github remove-token [--hub <name>]
+                                         delete the hub's PAT from the keychain
+dtech-aidlc ai status [--json] [--hub <name>]
+                                         the hub's AI profiles, masked keys and last Test
+dtech-aidlc ai use <profile> [--hub <name>]
+                                         make a profile active for the next spawns
+dtech-aidlc ai set-key <profile> [--hub <name>]
+                                         store the profile's key from one stdin line (pipe it; a TTY echoes)
+dtech-aidlc ai remove-key <profile> [--hub <name>]
+                                         delete the profile's key from the keychain
+dtech-aidlc ai test <profile> [--json] [--hub <name>]
+                                         one tiny request per model; exit 1 when any probe fails";
 
-fn main() -> ExitCode {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let cmd = args.first().and_then(|a| a.to_str());
-    match cmd {
-        Some("mcp") => ExitCode::from(mcp::run(args[1..].to_vec())),
-        Some("serve") => {
-            // `--port <n>` and `--hub <name>`, in any order, each at most once.
-            let (mut port, mut hub) = (None, None);
-            for pair in args[1..].chunks(2) {
-                let [flag, v] = pair else { return usage_error() };
-                let slot = match flag.to_str() {
-                    Some("--port") => &mut port,
-                    Some("--hub") => &mut hub,
-                    _ => return usage_error(),
-                };
-                match v.to_str() {
-                    Some(v) if slot.is_none() => *slot = Some(v),
-                    _ => return usage_error(),
-                }
-            }
-            match monitor::run(port, hub) {
-                Ok(c) => ExitCode::from(c),
-                Err(e) => {
-                    eprintln!("dtech-aidlc-app: {e}");
-                    ExitCode::from(1)
-                }
-            }
+/// `token|github|ai ...`: the exit code (2 on a usage error).
+pub fn run(args: &[&str]) -> Result<u8, String> {
+    match args {
+        ["token", sub @ ("show" | "rotate")] => {
+            let f = if *sub == "show" { home::token_or_create } else { home::rotate_token };
+            println!("{}", f(&home::dir()?)?);
+            Ok(0)
         }
-        Some("token") => {
-            let f: fn(&std::path::Path) -> Result<String, String> = match args.get(1).and_then(|a| a.to_str()) {
-                Some("show") if args.len() == 2 => home::token_or_create,
-                Some("rotate") if args.len() == 2 => home::rotate_token,
-                _ => return usage_error(),
-            };
-            match home::dir().and_then(|h| f(&h)) {
-                Ok(t) => {
-                    println!("{t}");
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("dtech-aidlc-app: {e}");
-                    ExitCode::from(1)
-                }
-            }
-        }
-        Some("ai") => match ai_cmd(&args[1..]) {
-            Ok(c) => ExitCode::from(c),
-            Err(e) => {
-                eprintln!("dtech-aidlc-app: {e}");
-                ExitCode::from(1)
-            }
-        },
-        Some("github") => match github_cmd(&args[1..]) {
-            Ok(c) => ExitCode::from(c),
-            Err(e) => {
-                eprintln!("dtech-aidlc-app: {e}");
-                ExitCode::from(1)
-            }
-        },
-        None if args.is_empty() => {
-            println!("{USAGE}");
-            ExitCode::SUCCESS
-        }
-        Some("help" | "--help" | "-h") => {
-            println!("{USAGE}");
-            ExitCode::SUCCESS
-        }
-        _ => usage_error(),
+        ["github", rest @ ..] => github_cmd(rest),
+        ["ai", rest @ ..] => ai_cmd(rest),
+        _ => Ok(usage_code()),
     }
 }
 
 /// `github status|login|logout`. With a resolved hub, each account change is audited there.
-fn github_cmd(args: &[OsString]) -> Result<u8, String> {
-    let args: Vec<&str> = args.iter().map(|a| a.to_str().ok_or("arguments must be UTF-8")).collect::<Result<_, _>>()?;
+fn github_cmd(args: &[&str]) -> Result<u8, String> {
     let (Some(&sub), rest) = (args.first(), args.get(1..).unwrap_or(&[])) else { return Ok(usage_code()) };
     let (mut json_out, mut hub_pick, mut user, mut method) = (false, None, None, None);
     let mut it = rest.iter();
@@ -210,8 +143,7 @@ fn ai_err(p: &str, (code, m): ai::Error) -> String {
 }
 
 /// `ai status|use|set-key|remove-key|test`; each change is audited in the hub.
-fn ai_cmd(args: &[OsString]) -> Result<u8, String> {
-    let args: Vec<&str> = args.iter().map(|a| a.to_str().ok_or("arguments must be UTF-8")).collect::<Result<_, _>>()?;
+fn ai_cmd(args: &[&str]) -> Result<u8, String> {
     let (Some(&sub), rest) = (args.first(), args.get(1..).unwrap_or(&[])) else { return Ok(usage_code()) };
     let (mut json_out, mut hub_pick, mut profile) = (false, None, None);
     let mut it = rest.iter();
@@ -289,7 +221,3 @@ fn usage_code() -> u8 {
     2
 }
 
-fn usage_error() -> ExitCode {
-    eprintln!("{USAGE}");
-    ExitCode::from(2)
-}

@@ -1,7 +1,8 @@
 //! `dtech-aidlc` CLI. Runs in the current folder. `--json` prints the raw result.
 
+mod admin;
+
 use dtech_aidlc_core::{config, home, hub, install, intent, repos, session_usage, task, telemetry, util};
-use dtech_aidlc_app::monitor;
 use std::io::Read;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -40,10 +41,18 @@ Gates (people only)
 Gates for Claude after a question
   dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note \"...\"]
 
+Hub runner
+  dtech-aidlc hub run [--hub <name>]           run the hub's queued intents in this terminal (no web app)
+
+Web app
+  dtech-aidlc monitor [--port <n>] [--hub <name>]  runs dtech-aidlc-web (dashboard and board, all registered repos)
+
 Telemetry
-  dtech-aidlc monitor [--port <n>] [--hub <name>]  same as dtech-aidlc-app serve (all registered repos)
   dtech-aidlc telemetry collect-session [--hook]  session envelope on stdin; --hook is silent
   dtech-aidlc usage <id> [--json]              token usage, sessions, events and errors of one intent
+
+Settings (machine and hub)
+{ADMIN}
 
 Add --json to any command for machine-readable output.";
 
@@ -233,10 +242,34 @@ fn run(a: &Args) -> Result<Value, String> {
         }
         ["monitor"] => {
             a.only(&["--port", "--hub"])?;
-            monitor::run(a.flag("--port"), a.flag("--hub")).map(|_| Value::Null)
+            web(a)
         }
         [] => usage("no command given"),
         [cmd, ..] => usage(&format!("unknown command or wrong arguments: {cmd}")),
+    }
+}
+
+/// `monitor`: hands over to `dtech-aidlc-web` (next to this binary, else on PATH) with the same flags.
+fn web(a: &Args) -> Result<Value, String> {
+    let name = format!("dtech-aidlc-web{}", std::env::consts::EXE_SUFFIX);
+    let sibling = std::env::current_exe().map(|e| e.with_file_name(&name)).ok().filter(|p| p.is_file());
+    let exe = sibling.unwrap_or_else(|| PathBuf::from(&name));
+    let mut c = std::process::Command::new(&exe);
+    for f in ["--port", "--hub"] {
+        if let Some(v) = a.flag(f) {
+            c.args([f, v]);
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let e = c.exec();
+        Err(format!("cannot run {}: {e}", exe.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        let s = c.status().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+        std::process::exit(s.code().unwrap_or(1));
     }
 }
 
@@ -400,8 +433,18 @@ fn main() -> ExitCode {
     }
     match raw.first().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => {
-            println!("{HELP}");
+            println!("{}", HELP.replace("{ADMIN}", admin::USAGE));
             return ExitCode::SUCCESS;
+        }
+        Some("token" | "github" | "ai") => {
+            let args: Vec<&str> = raw.iter().map(String::as_str).collect();
+            return match admin::run(&args) {
+                Ok(c) => ExitCode::from(c),
+                Err(e) => {
+                    eprintln!("dtech-aidlc: {e}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Some("version" | "--version" | "-V") => {
             println!("dtech-aidlc {}", env!("CARGO_PKG_VERSION"));

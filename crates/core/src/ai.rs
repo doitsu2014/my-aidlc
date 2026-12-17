@@ -179,7 +179,7 @@ pub fn spawn_vars(root: &Path, kc: &Keychain, profile_name: &str) -> Result<Vec<
     if p.needs_key() {
         let k = key(root, kc, &p.name)
             .map_err(|e| format!("AI profile {}: keychain error: {e}", p.name))?
-            .ok_or_else(|| format!("AI profile {0}: no key set; set it in Settings -> AI or dtech-aidlc-app ai set-key {0}", p.name))?;
+            .ok_or_else(|| format!("AI profile {0}: no key set; set it in Settings -> AI or dtech-aidlc ai set-key {0}", p.name))?;
         if let Some(u) = &p.base_url {
             out.push((var("base_url").to_owned(), u.clone()));
         }
@@ -482,7 +482,7 @@ mod tests {
         with_hub(&root, "corp");
         assert_eq!(
             spawn_vars(&root, &kc, "corp").unwrap_err(),
-            "AI profile corp: no key set; set it in Settings -> AI or dtech-aidlc-app ai set-key corp"
+            "AI profile corp: no key set; set it in Settings -> AI or dtech-aidlc ai set-key corp"
         );
         assert_eq!(spawn_vars(&root, &kc, "ghost").unwrap_err(), "AI profile ghost does not exist");
         let e = spawn_vars(&root, &Keychain::Missing(crate::keychain::MISSING.into()), "corp").unwrap_err();

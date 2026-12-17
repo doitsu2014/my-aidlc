@@ -151,7 +151,7 @@ pub fn method(root: &Path) -> String {
     crate::config::load(root).ok().and_then(|c| c.get("github")?.get("method")?.as_str().map(str::to_owned)).unwrap_or_else(|| "A".into())
 }
 
-const NO_TOKEN: &str = "GitHub method B: no token set; set it in Settings -> GitHub or dtech-aidlc-app github set-token";
+const NO_TOKEN: &str = "GitHub method B: no token set; set it in Settings -> GitHub or dtech-aidlc github set-token";
 
 /// The stored PAT; `Ok(None)` without one (or without a `hub_id` yet).
 pub fn token(root: &Path, kc: &Keychain) -> Result<Option<String>, String> {

@@ -2674,7 +2674,7 @@ mod tests {
 
     #[test]
     fn unauthorized_shows_sign_in_again() {
-        assert!(APP_JS.contains("401") && APP_JS.contains("dtech-aidlc-app token show"));
+        assert!(APP_JS.contains("401") && APP_JS.contains("dtech-aidlc token show"));
     }
 
     /// The token goes only into the Authorization header: never a link, title, #msg or console.
@@ -2697,7 +2697,7 @@ mod tests {
                     "navigator.clipboard.writeText(token);",
                     // These two carry no token value: an element id and the 401 text.
                     "$('token-masked').textContent = a.token_masked;",
-                    "const SIGNIN = 'Token changed or missing. Open the link printed by dtech-aidlc-app serve, or run dtech-aidlc-app token show.';",
+                    "const SIGNIN = 'Token changed or missing. Open the link printed by dtech-aidlc-web, or run dtech-aidlc token show.';",
                 ]
                 .contains(&l);
             assert!(ok, "app.js uses the token outside the header: {l}");
@@ -2732,7 +2732,7 @@ mod tests {
     #[test]
     fn hub_js_runner_and_github_hooks() {
         for x in ["/retry", "/run", "/api/settings/repos/check", "/api/settings/github", "hub-github", "Affected repos: chosen at Design",
-            "Sign in: run dtech-aidlc-app github login in a terminal", "Check access", "'not-checked'"] {
+            "Sign in: run dtech-aidlc github login in a terminal", "Check access", "'not-checked'"] {
             assert!(HUB_JS.contains(x), "hub.js lacks {x}");
         }
         assert!(!HUB_JS.contains("innerHTML"));

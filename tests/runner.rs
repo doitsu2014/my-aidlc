@@ -554,7 +554,7 @@ fn delegated_flow_to_done() {
         for c in ["approve", "reject", "back", "skip", "close", "decide"] {
             assert!(deny.contains(&format!("Bash(dtech-aidlc {c}:*)").as_str()), "{stage}: {c}");
         }
-        for rule in ["Bash(dtech-aidlc-app token:*)", "Bash(gh pr merge:*)", "Read(~/.dtech-aidlc/token)", &format!("Read(/{home}/token)")] {
+        for rule in ["Bash(dtech-aidlc token:*)", "Bash(gh pr merge:*)", "Read(~/.dtech-aidlc/token)", &format!("Read(/{home}/token)")] {
             assert!(deny.contains(&rule), "{stage}: {rule}");
         }
         let state_rule = format!("Edit(/{}/.dtech-aidlc/intents/*/state.json)", fx.hub.display());
@@ -1001,7 +1001,7 @@ fn method_b_without_token_blocks() {
     r.tick(util::now_ms());
     let x = run(&fx, &id);
     assert_eq!((x.state.as_str(), x.spawns, calls(&fx)), ("blocked", 0, 0));
-    assert_eq!(x.reason.as_deref(), Some("GitHub method B: no token set; set it in Settings -> GitHub or dtech-aidlc-app github set-token"));
+    assert_eq!(x.reason.as_deref(), Some("GitHub method B: no token set; set it in Settings -> GitHub or dtech-aidlc github set-token"));
     assert!(!fx.hub.join(".dtech-aidlc/repos").exists(), "a git clone ran");
 }
 

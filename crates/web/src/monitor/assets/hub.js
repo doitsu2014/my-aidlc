@@ -505,7 +505,7 @@
       rows.length ? h('div', { class: 'overflow-x-auto' }, h('table', { class: 'w-full border-collapse' },
         h('thead', null, h('tr', null, ['Account', 'Action'].map((c) => h('th', null, c)))), h('tbody', null, rows))) : null,
       signIn(),
-      h('p', { class: 'm-0 text-xs text-muted' }, 'Sign in: run dtech-aidlc-app github login in a terminal'));
+      h('p', { class: 'm-0 text-xs text-muted' }, 'Sign in: run dtech-aidlc github login in a terminal'));
   }
   // Device-code Sign in: gh prints a code; the person opens the link and types it. Polls every 2 s.
   function signIn() {

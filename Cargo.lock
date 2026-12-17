@@ -47,17 +47,8 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "dtech-aidlc"
 version = "2.18.0"
 dependencies = [
- "dtech-aidlc-app",
  "dtech-aidlc-core",
  "rusqlite",
- "serde_json",
-]
-
-[[package]]
-name = "dtech-aidlc-app"
-version = "2.18.0"
-dependencies = [
- "dtech-aidlc-core",
  "serde_json",
 ]
 
@@ -66,6 +57,14 @@ name = "dtech-aidlc-core"
 version = "2.18.0"
 dependencies = [
  "rusqlite",
+ "serde_json",
+]
+
+[[package]]
+name = "dtech-aidlc-web"
+version = "2.18.0"
+dependencies = [
+ "dtech-aidlc-core",
  "serde_json",
 ]
 

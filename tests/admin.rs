@@ -1,30 +1,24 @@
-//! Spawn tests for `dtech-aidlc-app`. Every spawn sets `DTECH_AIDLC_HOME` to its own temp dir.
+//! Spawn tests for `dtech-aidlc token|github|ai`. Every spawn sets `DTECH_AIDLC_HOME` to its own temp dir.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_dtech-aidlc-app");
+const BIN: &str = env!("CARGO_BIN_EXE_dtech-aidlc");
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn tmp() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let p = std::env::temp_dir().join(format!(
-        "dtech-aidlc-serve-{}-{}-{nanos}",
+        "dtech-aidlc-admin-{}-{}-{nanos}",
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)
     ));
     std::fs::create_dir_all(&p).unwrap();
     p.canonicalize().unwrap()
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
 }
 
 fn app(home: &Path, args: &[&str]) -> Command {
@@ -61,36 +55,8 @@ fn run_bounded(mut c: Command) -> Output {
     out
 }
 
-/// Spawns a long-running child; its stderr lines arrive on the channel.
-fn spawn_lines(mut c: Command) -> (Guard, Receiver<String>) {
-    let mut child = c.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-    let err = child.stderr.take().unwrap();
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        for l in BufReader::new(err).lines().map_while(Result::ok) {
-            if tx.send(l).is_err() {
-                break;
-            }
-        }
-    });
-    (Guard(child), rx)
-}
-
-fn next_line(rx: &Receiver<String>) -> String {
-    rx.recv_timeout(TIMEOUT).expect("no stderr line in time")
-}
-
 fn is_hex32(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn http_get(port: u16, path: &str) -> String {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    s.set_read_timeout(Some(TIMEOUT)).unwrap();
-    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
-    let mut out = String::new();
-    s.read_to_string(&mut out).unwrap();
-    out
 }
 
 #[test]
@@ -111,61 +77,6 @@ fn token_show_and_rotate() {
     assert_eq!(show(), t2);
 }
 
-#[test]
-fn busy_port_is_an_error() {
-    let held = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let p = held.local_addr().unwrap().port();
-    let out = run_bounded(app(&tmp().join("home"), &["serve", "--port", &p.to_string()]));
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains(&format!("127.0.0.1:{p}")) && err.contains("--port"), "{err}");
-}
-
-#[test]
-fn startup_prints_token_once_and_hint() {
-    let t = tmp();
-    let (home, cwd) = (t.join("home"), t.join("work"));
-    std::fs::create_dir_all(cwd.join(".dtech-aidlc")).unwrap();
-    let p = free_port();
-    let mut c = app(&home, &["serve", "--port", &p.to_string()]);
-    c.current_dir(&cwd);
-    let (mut g, rx) = spawn_lines(c);
-    let mut lines = vec![next_line(&rx), next_line(&rx)];
-    let prefix = format!("monitor: http://127.0.0.1:{p}/monitor#token=");
-    let starts: Vec<&String> = lines.iter().filter(|l| l.starts_with(&prefix)).collect();
-    assert_eq!(starts.len(), 1, "{lines:?}");
-    let token = starts[0][prefix.len()..].split(' ').next().unwrap().to_owned();
-    assert!(is_hex32(&token), "{token}");
-    assert_eq!(starts[0].as_str(), format!("{prefix}{token}  (Ctrl+C to stop)"));
-    let hints: Vec<&String> = lines.iter().filter(|l| l.contains("dtech-aidlc install")).collect();
-    assert_eq!(hints.len(), 1, "{lines:?}");
-    assert!(!hints[0].contains(&token));
-    for path in ["/monitor", "/settings", "/"] {
-        let r = http_get(p, path);
-        assert!(r.starts_with("HTTP/1.1 200 "), "{path}: {}", r.lines().next().unwrap_or(""));
-        assert!(!r.contains(&token), "{path} leaks the token");
-    }
-    let _ = g.0.kill();
-    let _ = g.0.wait();
-    while let Ok(l) = rx.recv_timeout(TIMEOUT) {
-        lines.push(l);
-    }
-    assert_eq!(lines.join("\n").matches(&token).count(), 1, "{lines:?}");
-}
-
-#[test]
-fn invalid_home_files_are_startup_errors() {
-    for file in ["registry.json", "app.json"] {
-        let home = tmp().join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(home.join(file), "garbage").unwrap();
-        let out = run_bounded(app(&home, &["serve"]));
-        assert!(!out.status.success(), "{file}");
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains(file), "{file}: {err}");
-    }
-}
-
 /// Writes a registry with one hub per name (folders under `t`), each with a hub `config.json`.
 fn hubs(t: &Path, names: &[&str]) -> PathBuf {
     let home = t.join("home");
@@ -181,80 +92,6 @@ fn hubs(t: &Path, names: &[&str]) -> PathBuf {
     home
 }
 
-#[test]
-fn hub_startup_line() {
-    let t = tmp();
-    let home = hubs(&t, &["pay"]);
-    let p = free_port();
-    let mut c = app(&home, &["serve", "--port", &p.to_string()]);
-    c.current_dir(&t);
-    let (mut g, rx) = spawn_lines(c);
-    let first = next_line(&rx);
-    let prefix = format!("monitor: hub \"Hub pay\" → http://127.0.0.1:{p}/board#token=");
-    assert!(first.starts_with("monitor: ") && first.contains("http://127.0.0.1:") && first.starts_with(&prefix), "{first}");
-    let token = first[prefix.len()..].split(' ').next().unwrap().to_owned();
-    assert!(is_hex32(&token), "{token}");
-    let _ = g.0.kill();
-    let _ = g.0.wait();
-    let mut lines = vec![first];
-    while let Ok(l) = rx.recv_timeout(Duration::from_secs(2)) {
-        lines.push(l);
-    }
-    assert_eq!(lines.join("\n").matches(&token).count(), 1, "{lines:?}");
-}
-
-/// The runner thread starts with serve: its line comes second, and a missing claude fails closed.
-#[test]
-fn hub_startup_runner_line() {
-    use dtech_aidlc_core::{intent, runner, util};
-    let t = tmp();
-    let home = hubs(&t, &["pay"]);
-    let hub = t.join("pay");
-    let id = intent::start(&hub, "cli", "Queued", None).unwrap()["id"].as_str().unwrap().to_owned();
-    runner::run(&hub, &id, util::now_ms()).unwrap();
-    let p = free_port();
-    let mut c = app(&home, &["serve", "--port", &p.to_string()]);
-    c.current_dir(&t);
-    let (_g, rx) = spawn_lines(c);
-    assert!(next_line(&rx).starts_with("monitor: hub \"Hub pay\""));
-    assert_eq!(next_line(&rx), "runner: 1 queued, max_parallel 1");
-    let start = Instant::now();
-    loop {
-        let r = runner::load(&hub, &id).unwrap().unwrap();
-        if r.state == "blocked" {
-            assert!(r.reason.as_deref().unwrap().starts_with("cannot start"), "{r:?}");
-            assert!(r.reason.unwrap().contains("missing-claude"));
-            break;
-        }
-        assert!(start.elapsed() < Duration::from_secs(3), "{r:?}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-#[test]
-fn two_hubs_prints_several_line() {
-    let t = tmp();
-    let home = hubs(&t, &["a", "b"]);
-    let p = free_port();
-    let mut c = app(&home, &["serve", "--port", &p.to_string()]);
-    c.current_dir(&t);
-    let (mut g, rx) = spawn_lines(c);
-    let lines = [next_line(&rx), next_line(&rx)];
-    let _ = g.0.kill();
-    let _ = g.0.wait();
-    assert!(lines[0].starts_with(&format!("monitor: http://127.0.0.1:{p}/monitor#token=")), "{lines:?}");
-    assert!(lines[1].contains("several hubs registered (a, b)"), "{lines:?}");
-    let out = run_bounded(app(&home, &["serve", "--port", &p.to_string(), "--hub", "nope"]));
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("no registered hub named nope"));
-    // `--hub` picks one of the two; flags in either order.
-    let (mut g, rx) = spawn_lines(app(&home, &["serve", "--hub", "b", "--port", &p.to_string()]));
-    let first = next_line(&rx);
-    let _ = g.0.kill();
-    let _ = g.0.wait();
-    assert!(first.starts_with(&format!("monitor: hub \"Hub b\" → http://127.0.0.1:{p}/board#token=")), "{first}");
-}
-
 /// `github status|logout` go through the seam to `DTECH_AIDLC_GH`, and a logout is audited once.
 #[cfg(unix)]
 #[test]
@@ -263,7 +100,7 @@ fn github_cli_against_fake() {
     let t = tmp();
     let home = hubs(&t, &["pay"]);
     let gh = t.join("gh");
-    std::fs::write(&gh, include_str!("../../../tests/fixtures/fake-gh.sh").replace("__DIR__", &t.display().to_string())).unwrap();
+    std::fs::write(&gh, include_str!("fixtures/fake-gh.sh").replace("__DIR__", &t.display().to_string())).unwrap();
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut c = app(&home, &["github", "status", "--json"]);
     c.env("DTECH_AIDLC_GH", &gh);
@@ -318,7 +155,7 @@ fn ai_cli_against_fakes() {
     let t = tmp();
     let home = hubs(&t, &["pay"]);
     let claude = t.join("fake-claude");
-    std::fs::write(&claude, include_str!("../../../tests/fixtures/fake-claude.sh").replace("__DIR__", &t.display().to_string())).unwrap();
+    std::fs::write(&claude, include_str!("fixtures/fake-claude.sh").replace("__DIR__", &t.display().to_string())).unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(t.join("fake.mode"), "probe").unwrap();
     let ai = |args: &[&str]| {
@@ -431,7 +268,7 @@ fn ai_test_cli_masks() {
     ai::set_key(&hub, &kc, "apikey", secrets[1]).unwrap();
     ai::set_key(&hub, &kc, "corpb", secrets[2]).unwrap();
     let claude = t.join("fake-claude");
-    std::fs::write(&claude, include_str!("../../../tests/fixtures/fake-claude.sh").replace("__DIR__", &t.display().to_string())).unwrap();
+    std::fs::write(&claude, include_str!("fixtures/fake-claude.sh").replace("__DIR__", &t.display().to_string())).unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(t.join("fake.mode"), "probe-env").unwrap();
     let mut all_out = String::new();

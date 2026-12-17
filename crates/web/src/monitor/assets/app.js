@@ -5,7 +5,7 @@
 (function () {
   let token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
   const $ = (id) => document.getElementById(id);
-  const SIGNIN = 'Token changed or missing. Open the link printed by dtech-aidlc-app serve, or run dtech-aidlc-app token show.';
+  const SIGNIN = 'Token changed or missing. Open the link printed by dtech-aidlc-web, or run dtech-aidlc token show.';
   const NOREPOS = 'No repos registered. Run dtech-aidlc install in a repo.';
   function auth() { return { Authorization: 'Bearer ' + token }; }
   // Every fetch goes through here: bearer header, no cache, and the sign-in message on a 401.
@@ -603,7 +603,7 @@
     try {
       const res = await req('/api/settings/access', PUT(JSON.stringify({ port })));
       if (res.status === 401) return;
-      note(res.ok ? 'Saved. Restart dtech-aidlc-app serve to use it.' : 'Error ' + res.status);
+      note(res.ok ? 'Saved. Restart dtech-aidlc-web to use it.' : 'Error ' + res.status);
     } catch (e) { note('Monitor not reachable'); }
   });
   $('rotate').addEventListener('click', async () => {

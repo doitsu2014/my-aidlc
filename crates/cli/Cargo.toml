@@ -9,7 +9,6 @@ default-run = "dtech-aidlc"
 
 [dependencies]
 dtech-aidlc-core = { path = "../core" }
-dtech-aidlc-app = { path = "../app" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
@@ -74,3 +73,7 @@ path = "../../tests/hub.rs"
 [[test]]
 name = "runner"
 path = "../../tests/runner.rs"
+
+[[test]]
+name = "admin"
+path = "../../tests/admin.rs"

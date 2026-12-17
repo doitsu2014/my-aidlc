@@ -144,7 +144,7 @@ pub fn origin_of(path: &Path) -> Result<String, String> {
     Err("no origin remote".into())
 }
 
-pub const EMPTY_HUB: &str = "this hub has no repos. Add a repo in Settings → Repos (dtech-aidlc-app serve, then Settings) before Design: Design needs at least one affected repo.";
+pub const EMPTY_HUB: &str = "this hub has no repos. Add a repo in Settings → Repos (dtech-aidlc-web, then Settings) before Design: Design needs at least one affected repo.";
 pub const REPOS_HINT: &str = "Fix the hub's repo list in Settings → Repos.";
 
 /// `Some(EMPTY_HUB)` for a hub whose repos.json has no repo; `None` in Mode 1, with repos, or

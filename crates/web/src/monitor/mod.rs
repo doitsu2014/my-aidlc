@@ -1,4 +1,4 @@
-//! `dtech-aidlc-app serve` (and its alias `dtech-aidlc monitor`): one telemetry dashboard on
+//! `dtech-aidlc-web` (and `dtech-aidlc monitor`, which runs it): one telemetry dashboard on
 //! 127.0.0.1 for every root in the machine-wide registry, guarded by the fixed token in the
 //! home dir (`home::token`). Port: `--port`, else `app.json`, else 7420; a busy port is an error.
 

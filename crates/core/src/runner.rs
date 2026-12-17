@@ -1,5 +1,5 @@
 //! Hub runner state: `<intent>/runner.json` (spec D1) and the pure decision table (spec D3).
-//! No process is spawned here; the app's runner loop acts on [`decide`]. An intent with no
+//! No process is spawned here; the runner loop (`runner_loop`) acts on [`decide`]. An intent with no
 //! `runner.json` is not managed.
 
 use crate::{intent, util};

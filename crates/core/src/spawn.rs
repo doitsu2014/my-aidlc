@@ -88,7 +88,7 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
         .iter()
         .map(|c| format!("Bash(dtech-aidlc {c}:*)"))
         .collect();
-    deny.push("Bash(dtech-aidlc-app token:*)".into());
+    deny.push("Bash(dtech-aidlc token:*)".into());
     deny.push("Bash(gh pr merge:*)".into());
     deny.push("Read(~/.dtech-aidlc/token)".into());
     // `//` is Claude's absolute-path form.
@@ -278,7 +278,7 @@ mod tests {
         for c in ["approve", "reject", "back", "skip", "close", "decide"] {
             assert!(plan.contains(&format!("Bash(dtech-aidlc {c}:*)")), "{c}");
         }
-        for r in ["Bash(dtech-aidlc-app token:*)", "Bash(gh pr merge:*)", "Read(~/.dtech-aidlc/token)", "Read(//h/.dtech-aidlc/token)"] {
+        for r in ["Bash(dtech-aidlc token:*)", "Bash(gh pr merge:*)", "Read(~/.dtech-aidlc/token)", "Read(//h/.dtech-aidlc/token)"] {
             assert!(plan.contains(&r.to_owned()), "{r}");
         }
         let files = ["config.json", "repos.json", "settings-audit.jsonl", "intents/*/state.json", "intents/*/runner.json", "intents/*/runs/settings.json", "agents/**", "templates/**", "extensions-audit.jsonl"];
