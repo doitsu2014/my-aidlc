@@ -100,7 +100,7 @@ fn github_cmd(args: &[OsString]) -> Result<u8, String> {
     }
     let home = home::dir()?;
     let hub_root = home::active_hub(&home::roots(&home)?, hub_pick)?.map(|r| r.path);
-    let env: Vec<(String, String)> = std::env::vars().collect();
+    let env = spawn::utf8_env(std::env::vars_os());
     let tools = spawn::Tools::from_env(hub_root.as_deref().unwrap_or(std::path::Path::new(".")), &env);
     let child = spawn::child_env(&env, &home::token(&home).unwrap_or_default(), &[]);
     let before = github::status(&tools.gh, &child);

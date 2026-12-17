@@ -63,6 +63,18 @@ pub(crate) fn ident(pid: u32) -> Option<Ident> {
     Some(Ident { start, argv0 })
 }
 
+/// Runs `f`, catching a panic so the runner thread survives it (P2c fix 3).
+pub fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(v) => Some(v),
+        Err(p) => {
+            let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned());
+            eprintln!("runner: {what} panicked: {}", msg.as_deref().unwrap_or("?"));
+            None
+        }
+    }
+}
+
 fn exit_code(s: std::process::ExitStatus) -> i32 {
     s.code().unwrap_or(-1)
 }
@@ -352,6 +364,14 @@ impl Runner {
 mod tests {
     use super::*;
     use std::os::unix::process::CommandExt;
+
+    #[test]
+    fn guarded_catches_panic() {
+        assert_eq!(guarded("tick", || -> () { panic!("x") }), None);
+        let mut count = 0;
+        assert_eq!(guarded("tick", || count += 1), Some(()));
+        assert_eq!(count, 1);
+    }
 
     #[test]
     fn ident_of_self_group_child() {

@@ -33,7 +33,7 @@ pub fn run(port: Option<&str>, hub: Option<&str>) -> Result<u8, String> {
     let listener = TcpListener::bind((BIND, port)).map_err(|_| {
         format!("cannot bind 127.0.0.1:{port} (port in use or not permitted); start with --port <n> to pick another")
     })?;
-    let env: Vec<(String, String)> = std::env::vars().collect();
+    let env = crate::spawn::utf8_env(std::env::vars_os());
     let tools = Tools::from_env(active.as_ref().map_or(&home, |h| &h.path), &env);
     match &active {
         Some(h) => {
@@ -67,9 +67,9 @@ fn start_runner(h: &home::Root, home: &Path, tools: &Tools, env: &[(String, Stri
     eprintln!("runner: {queued} queued, max_parallel {max}");
     let mut r = crate::runner::Runner::new(h.path.clone(), home.to_path_buf(), tools.clone(), env.to_vec());
     std::thread::spawn(move || {
-        r.recover();
+        crate::runner::guarded("recover", || r.recover());
         loop {
-            r.tick(util::now_ms());
+            crate::runner::guarded("tick", || r.tick(util::now_ms()));
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     });

@@ -33,6 +33,11 @@ pub const ALLOW_ENV: [&str; 14] = [
     "SSH_AUTH_SOCK", "GH_CONFIG_DIR", "DTECH_AIDLC_HOME", "DTECH_AIDLC_TELEMETRY",
 ];
 
+/// The pairs whose name and value are both UTF-8 (P2c fix 3); others are dropped.
+pub fn utf8_env(iter: impl Iterator<Item = (OsString, OsString)>) -> Vec<(String, String)> {
+    iter.filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect()
+}
+
 /// Allowlisted names from `base` whose value does not contain `token` (when non-empty), plus `extra`.
 pub fn child_env(base: &[(String, String)], token: &str, extra: &[(&str, String)]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = base
@@ -249,6 +254,15 @@ mod tests {
 
     fn strs(a: &[OsString]) -> Vec<String> {
         a.iter().map(|s| s.to_string_lossy().into_owned()).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn utf8_env_skips_bad_pairs() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = || OsString::from_vec(vec![0xff]);
+        let pairs = vec![(OsString::from("K"), bad()), (bad(), OsString::from("v")), (OsString::from("A"), OsString::from("1"))];
+        assert_eq!(utf8_env(pairs.into_iter()), env(&[("A", "1")]));
     }
 
     #[test]
