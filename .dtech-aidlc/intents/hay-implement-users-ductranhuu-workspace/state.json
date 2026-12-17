@@ -3,7 +3,7 @@
   "title": "Hãy implement /Users/ductranhuu/workspaces/doitsu-technology/my-aidlc/docs/plans/v3-core-app-hub",
   "parent": null,
   "created": "2026-12-16T10:51:43.772Z",
-  "stage": "deploy",
+  "stage": "closed",
   "stages": {
     "plan": {
       "status": "approved",
@@ -178,6 +178,22 @@
       "identity_authenticated": false,
       "independence_authenticated": false,
       "note": "Reviewer approve: 108 passed/0 failed re-verified; AC6 (CI) and AC10 approve/reject part deferred as gaps."
+    },
+    {
+      "at": "2026-12-16T12:42:13.071Z",
+      "action": "close",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session",
+      "note": "P0 done, pushed on feat/v3-p0-workspace-split"
     }
-  ]
+  ],
+  "closed": {
+    "reason": "P0 done, pushed on feat/v3-p0-workspace-split",
+    "at_stage": "deploy",
+    "by": "ductranhuu",
+    "origin": "claude-session",
+    "at": "2026-12-16T12:42:13.071Z"
+  }
 }

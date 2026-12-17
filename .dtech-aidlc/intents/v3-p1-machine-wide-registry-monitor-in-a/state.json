@@ -1,0 +1,183 @@
+{
+  "id": "v3-p1-machine-wide-registry-monitor-in-a",
+  "title": "v3 P1: machine-wide registry + monitor in app serve (docs/plans/v3-core-app-hub)",
+  "parent": "hay-implement-users-ductranhuu-workspace",
+  "created": "2026-12-16T12:43:05.226Z",
+  "stage": "deploy",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:c38bb39b7de81924:8764",
+      "note": "Independent reviewer approved. Non-blocking, carry to Design: (1) signal 3 vs token file wording - no telemetry.db created under any root; (2) settings needs write endpoint PUT /api/settings/<group> (bearer+Origin): port save, rotate w/ current-token confirm, remove root; decide in Design; (3) rotate: new token shown once, old invalid at once; (4) Repo column under All repos in UI signal; (5) name the registry endpoint feeding Repo filter/missing status; (6) /api/usage?trace across roots with same intent id; (7) Repo selector in top bar; (8) scope token-not-in-logs signal to tests. cli monitor line ref is 139.",
+      "at": "2026-12-16T12:46:13.614Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "design": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:c3a84a3fe400dd3c:34207",
+      "note": "Independent reviewer approved. Non-blocking, for Build: (1) token_stays_in_the_header allow-list needs the rotate-new assignment line; AC22 = listed lines plus it; (2) invalid registry.json/app.json at request time -> 503 on /api/*, startup error; (3) install ordering/no-HOME: avoid leaving repo modified on registry failure, consider warn when no home; (4) canonicalize cwd for the unregistered hint (macOS /private/var); (5) removing sidebar: ensure app.js has no $('side') refs; (6) bump to 2.14.0 changes Cargo.lock: run one unlocked build, keep lock committed; (7) existing route rows Content-Length/GET-only need restructure for PUT, GET-with-body stays 400; (8) AC24 is a shell check run once in Test.",
+      "at": "2026-12-16T12:55:40.368Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "build": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "build:fnv1a64:e778f9e949a3159b:30:plan:fnv1a64:9979930fe4c7dedd:39444",
+      "note": "Independent reviewer approved; 138 tests pass, clippy clean, real home untouched. Non-blocking: spec allow-list text vs 3 extra lines; chmod 0700 on pre-existing home dir; reload after rotate gives 401; PUT body read before auth (bounded 4KiB).",
+      "at": "2026-12-16T13:24:04.451Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "test": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:219ce2204534e0e0:9109",
+      "note": "Independent reviewer approved; 138 tests pass, clippy clean, AC23/AC24/AC25 re-verified. Gaps: manual browser checks AC20/AC26, live PUT success paths, Windows.",
+      "at": "2026-12-16T13:27:27.718Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-16T12:43:05.227Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-16T12:44:57.600Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-16T12:46:13.614Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:c38bb39b7de81924:8764",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent reviewer approved. Non-blocking, carry to Design: (1) signal 3 vs token file wording - no telemetry.db created under any root; (2) settings needs write endpoint PUT /api/settings/<group> (bearer+Origin): port save, rotate w/ current-token confirm, remove root; decide in Design; (3) rotate: new token shown once, old invalid at once; (4) Repo column under All repos in UI signal; (5) name the registry endpoint feeding Repo filter/missing status; (6) /api/usage?trace across roots with same intent id; (7) Repo selector in top bar; (8) scope token-not-in-logs signal to tests. cli monitor line ref is 139."
+    },
+    {
+      "at": "2026-12-16T12:53:35.206Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-16T12:55:40.368Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:c3a84a3fe400dd3c:34207",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent reviewer approved. Non-blocking, for Build: (1) token_stays_in_the_header allow-list needs the rotate-new assignment line; AC22 = listed lines plus it; (2) invalid registry.json/app.json at request time -> 503 on /api/*, startup error; (3) install ordering/no-HOME: avoid leaving repo modified on registry failure, consider warn when no home; (4) canonicalize cwd for the unregistered hint (macOS /private/var); (5) removing sidebar: ensure app.js has no $('side') refs; (6) bump to 2.14.0 changes Cargo.lock: run one unlocked build, keep lock committed; (7) existing route rows Content-Length/GET-only need restructure for PUT, GET-with-body stays 400; (8) AC24 is a shell check run once in Test."
+    },
+    {
+      "at": "2026-12-16T13:02:45.551Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-16T13:04:17.026Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:f0b2032db427323d:39444",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    {
+      "at": "2026-12-16T13:21:05.904Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-16T13:21:12.377Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:9979930fe4c7dedd:39444",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    {
+      "at": "2026-12-16T13:23:58.903Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-16T13:24:04.451Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "build:fnv1a64:e778f9e949a3159b:30:plan:fnv1a64:9979930fe4c7dedd:39444",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent reviewer approved; 138 tests pass, clippy clean, real home untouched. Non-blocking: spec allow-list text vs 3 extra lines; chmod 0700 on pre-existing home dir; reload after rotate gives 401; PUT body read before auth (bounded 4KiB)."
+    },
+    {
+      "at": "2026-12-16T13:26:13.768Z",
+      "action": "report",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-16T13:27:27.719Z",
+      "action": "approve",
+      "stage": "test",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:219ce2204534e0e0:9109",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent reviewer approved; 138 tests pass, clippy clean, AC23/AC24/AC25 re-verified. Gaps: manual browser checks AC20/AC26, live PUT success paths, Windows."
+    }
+  ]
+}
