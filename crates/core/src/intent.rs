@@ -363,6 +363,30 @@ pub fn next(root: &Path, via: &str, id: Option<&str>) -> Result<Value, String> {
     })
 }
 
+/// Records each frozen repo's base commit (D5) where it is missing; never overwrites one. An
+/// existing base that is not 40-hex blocks the run and is never passed to git.
+pub fn record_bases(root: &Path, id: &str) -> Result<(), String> {
+    let mut st = load(root, id)?;
+    let all = repos::load_hub(root)?;
+    let mut changed = false;
+    for row in st["repos"].as_array_mut().into_iter().flatten() {
+        let name = row["name"].as_str().unwrap_or_default().to_owned();
+        match row_base(row) {
+            Some(b) if extension::valid_base(&b) => {}
+            Some(_) => return Err(format!("repo {name}: invalid base commit in state.json")),
+            None => {
+                let r = all.iter().find(|r| r.name == name).ok_or(format!("frozen repo {name} is not in repos.json"))?;
+                row["base"] = json!(crate::worktree::base_commit(root, id, r)?);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        save(root, &mut st)?;
+    }
+    Ok(())
+}
+
 /// The prefix of a hub `resolve` error (P2d D4).
 pub const EXT_INVALID: &str = "extensions invalid:";
 
@@ -1446,5 +1470,52 @@ mod tests {
         assert_eq!(row("repo", Some("b"), "template")["base"], st["repos"][1]["base"]);
         assert!(b["extensions"]["repo"].is_string() && b["extensions"]["hub"].is_string());
         assert_eq!(b["agent_extension"], ".dtech-aidlc/agents/dtech-aidlc-builder.md");
+    }
+
+    /// P2d AC12: the base is recorded once, at the fork point; branch commits, working-copy
+    /// edits and later origin commits never change what the repo layer reads.
+    #[test]
+    fn base_pinned_across_origin_commits() {
+        use crate::worktree::tests::{github_url, sh};
+        let hub = at_build("base-pin");
+        let t = hub.parent().unwrap().to_path_buf();
+        let wt = hub.join(".dtech-aidlc/worktrees/x/a");
+        let tpl = ".dtech-aidlc/templates/build.md";
+        push_file(&hub, "a", tpl, Some("## Base\nx\n"));
+        // As if the worktree had been created now: its branch starts at origin/main.
+        sh(&wt, &["merge", "-q", "--ff-only", "origin/main"]);
+        record_bases(&hub, "x").unwrap();
+        let base0 = load(&hub, "x").unwrap()["repos"][0]["base"].clone();
+        assert_eq!(base0.as_str().unwrap(), sh(&wt, &["rev-parse", "HEAD"]));
+        std::fs::write(wt.join(tpl), "## Branch\nz\n").unwrap();
+        sh(&wt, &["commit", "-q", "-am", "branch edit"]);
+        std::fs::remove_file(wt.join(tpl)).unwrap();
+        push_file(&hub, "a", tpl, Some("## Later\ny\n"));
+        let st = load(&hub, "x").unwrap();
+        crate::worktree::prepare(&hub, "x", &crate::worktree::frozen(&hub, &st).unwrap(), &github_url(&t), &[]).unwrap();
+        record_bases(&hub, "x").unwrap();
+        let st = load(&hub, "x").unwrap();
+        assert_eq!(st["repos"][0]["base"], base0);
+        assert!(extension::valid_base(st["repos"][1]["base"].as_str().unwrap()), "{st}");
+        let tpl_text = brief(&hub, &st).unwrap()["template"].as_str().unwrap().to_owned();
+        assert!(tpl_text.contains("## Base") && !tpl_text.contains("## Later") && !tpl_text.contains("## Branch"), "{tpl_text}");
+    }
+
+    /// P2d AC12b (record half): an invalid stored base is refused, never passed to git and never
+    /// replaced.
+    #[test]
+    fn record_bases_refuses_invalid() {
+        let hub = at_build("base-invalid");
+        let x = hub.parent().unwrap().join("x");
+        for bad in [format!("--output={}", x.display()), "HEAD".into(), "a".repeat(39)] {
+            let mut st = load(&hub, "x").unwrap();
+            st["repos"][0]["base"] = json!(bad);
+            save(&hub, &mut st).unwrap();
+            let before = std::fs::read(intent_dir(&hub, "x").join("state.json")).unwrap();
+            let e = record_bases(&hub, "x").unwrap_err();
+            assert_eq!(e, "repo a: invalid base commit in state.json", "{bad}");
+            assert_eq!(std::fs::read(intent_dir(&hub, "x").join("state.json")).unwrap(), before, "{bad}");
+        }
+        assert!(!x.exists());
     }
 }

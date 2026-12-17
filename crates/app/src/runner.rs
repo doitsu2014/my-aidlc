@@ -270,6 +270,8 @@ impl Runner {
                 }
             }
             worktree::prepare(&hub, id, &frozen, &self.tools.github_url, &se.git)?;
+            // Pin each repo's base commit once; the repo extension layer reads only that (D5).
+            intent::record_bases(&hub, id)?;
             hub.join(".dtech-aidlc").join("worktrees").join(id)
         } else {
             dir.clone()

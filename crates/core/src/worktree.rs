@@ -46,7 +46,7 @@ fn run_bytes(cmd: &mut Command) -> Result<Vec<u8>, String> {
 }
 
 /// `repo.default_branch`, else `origin/HEAD` of the clone `b`.
-fn default_branch(b: &Path, repo: &HubRepo) -> Result<String, String> {
+pub(crate) fn default_branch(b: &Path, repo: &HubRepo) -> Result<String, String> {
     match &repo.default_branch {
         Some(d) => Ok(d.clone()),
         None => git(b, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
@@ -54,6 +54,18 @@ fn default_branch(b: &Path, repo: &HubRepo) -> Result<String, String> {
             .and_then(|r| r.strip_prefix("origin/").map(str::to_owned))
             .ok_or(format!("{}: default branch unknown; run Check access", repo.name)),
     }
+}
+
+/// The base commit of the intent's worktree of `repo`: `merge-base HEAD origin/<default>` (the
+/// fork point; right after creation it is `origin/<default>`). Must be 40-hex.
+pub fn base_commit(hub: &Path, id: &str, repo: &HubRepo) -> Result<String, String> {
+    let wt = intent_worktrees(hub, id).join(&repo.name);
+    let db = default_branch(&wt, repo)?;
+    let sha = git(&wt, &["merge-base", "HEAD", &format!("origin/{db}")]).map_err(|e| format!("{}: cannot find the base commit: {e}", repo.name))?;
+    if !crate::extension::valid_base(&sha) {
+        return Err(format!("{}: unexpected base commit {sha:?}", repo.name));
+    }
+    Ok(sha)
 }
 
 /// The frozen `st.repos` of an intent as `(repo, deploy_order)`; a frozen repo missing from

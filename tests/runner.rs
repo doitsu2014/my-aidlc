@@ -505,6 +505,13 @@ fn delegated_flow_to_done() {
         let ok = st["history"].as_array().unwrap().iter().any(|h| h["action"] == "approve" && h["stage"] == s && h["via"] == "agent-review");
         assert!(ok, "{s} not approved by agent review");
     }
+    // P2d D5: every frozen repo's base commit was recorded at Build start.
+    let rows = st["repos"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    for row in rows {
+        let b = row["base"].as_str().unwrap_or_default();
+        assert!(b.len() == 40 && b.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{row}");
+    }
     let n = calls(&fx);
     for _ in 0..3 {
         r.tick(util::now_ms());
