@@ -209,6 +209,118 @@ pub fn resolve_model(p: &Profile, agent_model: &str) -> (Option<String>, String,
     (Some(agent_model.into()), agent_model.into(), "id")
 }
 
+// ---- Mutations (P2c D3, D9): each returns its audit changes, never a secret. No network. ----
+
+pub type Error = (u16, String);
+
+fn cfg_and_ai(root: &Path) -> Result<(Map<String, Value>, Value), Error> {
+    let cfg = config::load(root).map_err(|e| (500, e))?;
+    let ai = raw(&cfg);
+    Ok((cfg, ai))
+}
+
+/// Validates the whole config with the new `ai` and writes it.
+fn save(root: &Path, mut cfg: Map<String, Value>, ai: Value) -> Result<(), Error> {
+    cfg.insert("ai".into(), ai);
+    config::validate(&cfg).map_err(|(f, _)| (400, f))?;
+    config::write(root, &cfg).map_err(|e| (500, e))
+}
+
+fn profile_of(ai: &Value, p: &str) -> Result<Value, Error> {
+    ai["profiles"].get(p).cloned().ok_or((404, "no_profile".to_owned()))
+}
+
+fn kc_err(kc: &Keychain, e: String) -> Error {
+    match kc {
+        Keychain::Missing(_) => (503, "keychain_unavailable".into()),
+        _ => (500, e),
+    }
+}
+
+pub fn set_active(root: &Path, p: &str) -> Result<Vec<crate::hub::Change>, Error> {
+    let (cfg, mut ai) = cfg_and_ai(root)?;
+    profile_of(&ai, p)?;
+    let old = ai["active"].clone();
+    if old == p {
+        return Ok(vec![]);
+    }
+    ai["active"] = Value::from(p);
+    save(root, cfg, ai)?;
+    Ok(vec![("active".into(), old, Value::from(p))])
+}
+
+/// Adds or replaces profile `name` with `obj` (its fields, no name).
+pub fn upsert_profile(root: &Path, name: &str, obj: &Value) -> Result<Vec<crate::hub::Change>, Error> {
+    let (cfg, mut ai) = cfg_and_ai(root)?;
+    let old = ai["profiles"].get(name).cloned();
+    ai["profiles"][name] = obj.clone();
+    save(root, cfg, ai)?;
+    let Some(old) = old else { return Ok(vec![(name.into(), Value::Null, obj["kind"].clone())]) };
+    let mut changes = Vec::new();
+    for f in ["kind", "base_url", "auth", "default_model"] {
+        if old[f] != obj[f] {
+            changes.push((format!("{name}.{f}"), old[f].clone(), obj[f].clone()));
+        }
+    }
+    for a in ALIASES {
+        let (o, n) = (old["models"][a].clone(), obj["models"][a].clone());
+        if o != n {
+            changes.push((format!("{name}.models.{a}"), o, n));
+        }
+    }
+    Ok(changes)
+}
+
+pub fn delete_profile(root: &Path, kc: &Keychain, p: &str) -> Result<Vec<crate::hub::Change>, Error> {
+    let (cfg, mut ai) = cfg_and_ai(root)?;
+    let old = profile_of(&ai, p)?;
+    if ai["active"] == p {
+        return Err((409, "profile_active".into()));
+    }
+    if old["kind"] != "machine" {
+        if let Some(id) = config::hub_id(root, false).map_err(|e| (500, e))? {
+            kc.delete(&service(&id, p), ACCOUNT).map_err(|e| kc_err(kc, e))?;
+        }
+    }
+    ai["profiles"].as_object_mut().expect("validated").remove(p);
+    save(root, cfg, ai)?;
+    Ok(vec![(p.into(), old["kind"].clone(), Value::Null)])
+}
+
+pub fn set_key(root: &Path, kc: &Keychain, p: &str, secret: &str) -> Result<Vec<crate::hub::Change>, Error> {
+    let (_, ai) = cfg_and_ai(root)?;
+    if profile_of(&ai, p)?["kind"] == "machine" {
+        return Err((400, "profile".into()));
+    }
+    if let Keychain::Missing(_) = kc {
+        return Err((503, "keychain_unavailable".into()));
+    }
+    if !crate::keychain::valid_secret(secret) {
+        return Err((400, "value".into()));
+    }
+    let id = config::hub_id(root, true).map_err(|e| (500, e))?.expect("created");
+    let svc = service(&id, p);
+    let had = kc.get(&svc, ACCOUNT).map_err(|e| kc_err(kc, e))?.is_some();
+    kc.set(&svc, ACCOUNT, secret).map_err(|e| kc_err(kc, e))?;
+    let (old, new) = if had { (Value::from("set"), "replaced") } else { (Value::Null, "set") };
+    Ok(vec![(format!("{p}.key"), old, Value::from(new))])
+}
+
+pub fn remove_key(root: &Path, kc: &Keychain, p: &str) -> Result<Vec<crate::hub::Change>, Error> {
+    let (_, ai) = cfg_and_ai(root)?;
+    profile_of(&ai, p)?;
+    if let Keychain::Missing(_) = kc {
+        return Err((503, "keychain_unavailable".into()));
+    }
+    let Some(id) = config::hub_id(root, false).map_err(|e| (500, e))? else { return Ok(vec![]) };
+    let svc = service(&id, p);
+    if kc.get(&svc, ACCOUNT).map_err(|e| kc_err(kc, e))?.is_none() {
+        return Ok(vec![]);
+    }
+    kc.delete(&svc, ACCOUNT).map_err(|e| kc_err(kc, e))?;
+    Ok(vec![(format!("{p}.key"), Value::from("set"), Value::from("removed"))])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,7 +414,7 @@ mod tests {
         assert_eq!(resolve_model(&p, "claude-x-1"), (Some("claude-x-1".into()), "claude-x-1".into(), "id"));
     }
 
-    fn set_active(root: &Path, a: &str) {
+    fn with_hub(root: &Path, a: &str) {
         let mut v = three();
         v["active"] = json!(a);
         with_ai(root, v);
@@ -315,7 +427,7 @@ mod tests {
     fn spawn_vars_per_kind() {
         let root = tmp("vars");
         let kc = Keychain::Fake(root.join("kc"));
-        set_active(&root, "corp");
+        with_hub(&root, "corp");
         for p in ["direct", "corp", "gwkey"] {
             kc.set(&service("0123456789abcdef", p), ACCOUNT, "sk-test-SECRET-1234").unwrap();
         }
@@ -339,7 +451,7 @@ mod tests {
     fn spawn_vars_errors() {
         let root = tmp("vars-err");
         let kc = Keychain::Fake(root.join("kc"));
-        set_active(&root, "corp");
+        with_hub(&root, "corp");
         assert_eq!(
             spawn_vars(&root, &kc, "corp").unwrap_err(),
             "AI profile corp: no key set; set it in Settings -> AI or dtech-aidlc-app ai set-key corp"
@@ -356,5 +468,42 @@ mod tests {
             std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o700)).unwrap();
             assert!(e.starts_with("AI profile corp: keychain error: fake keychain:"), "{e}");
         }
+    }
+
+    #[test]
+    fn mutations_and_changes() {
+        let root = tmp("mut");
+        let kc = Keychain::Fake(root.join("kc"));
+        let c = |k: &str, o: Value, n: Value| vec![(k.to_owned(), o, n)];
+        let corp = json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"sonnet": "gw-sonnet"}});
+        assert_eq!(upsert_profile(&root, "corp", &corp), Ok(c("corp", Value::Null, json!("endpoint"))));
+        let mut corp2 = corp.clone();
+        corp2["models"]["sonnet"] = json!("gw-sonnet-2");
+        corp2["auth"] = json!("apikey");
+        assert_eq!(
+            upsert_profile(&root, "corp", &corp2).unwrap(),
+            vec![("corp.auth".into(), json!("bearer"), json!("apikey")), ("corp.models.sonnet".into(), json!("gw-sonnet"), json!("gw-sonnet-2"))]
+        );
+        assert_eq!(upsert_profile(&root, "corp", &json!({"kind": "endpoint"})).unwrap_err(), (400, "ai.profiles.corp.base_url".into()));
+        assert_eq!(set_active(&root, "corp"), Ok(c("active", json!("machine"), json!("corp"))));
+        assert_eq!(set_active(&root, "ghost").unwrap_err().0, 404);
+        assert_eq!(set_key(&root, &kc, "corp", "sk-test-SECRET-1234"), Ok(c("corp.key", Value::Null, json!("set"))));
+        let id = config::hub_id(&root, false).unwrap().unwrap();
+        assert_eq!(kc.get(&service(&id, "corp"), ACCOUNT), Ok(Some("sk-test-SECRET-1234".into())));
+        assert_eq!(set_key(&root, &kc, "corp", "sk-test-SECRET-5678"), Ok(c("corp.key", json!("set"), json!("replaced"))));
+        assert_eq!(set_key(&root, &kc, "corp", "short").unwrap_err(), (400, "value".into()));
+        assert_eq!(set_key(&root, &kc, "machine", "sk-test-SECRET-1234").unwrap_err(), (400, "profile".into()));
+        let missing = Keychain::Missing(crate::keychain::MISSING.into());
+        assert_eq!(set_key(&root, &missing, "corp", "sk-test-SECRET-1234").unwrap_err(), (503, "keychain_unavailable".into()));
+        assert_eq!(remove_key(&root, &missing, "corp").unwrap_err().0, 503);
+        assert_eq!(delete_profile(&root, &kc, "corp").unwrap_err(), (409, "profile_active".into()));
+        assert_eq!(remove_key(&root, &kc, "corp"), Ok(c("corp.key", json!("set"), json!("removed"))));
+        assert_eq!(kc.get(&service(&id, "corp"), ACCOUNT), Ok(None));
+        assert_eq!(remove_key(&root, &kc, "corp"), Ok(vec![]));
+        set_key(&root, &kc, "corp", "sk-test-SECRET-1234").unwrap();
+        set_active(&root, "machine").unwrap();
+        assert_eq!(delete_profile(&root, &kc, "corp"), Ok(c("corp", json!("endpoint"), Value::Null)));
+        assert_eq!(kc.get(&service(&id, "corp"), ACCOUNT), Ok(None));
+        assert!(!std::fs::read_to_string(config::path(&root)).unwrap().contains("SECRET"));
     }
 }
