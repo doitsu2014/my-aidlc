@@ -44,7 +44,7 @@ pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
     let pages = Router::new()
         .leptos_routes_with_context(
             &options,
-            generate_route_list(App),
+            page_routes(),
             move || {
                 provide_context(mode);
                 if let (Some(nonce), Some(resp)) = (use_nonce(), use_context::<ResponseOptions>()) {
@@ -66,6 +66,12 @@ pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
         .with_state(ctx.clone())
         .merge(pages)
         .layer(middleware::from_fn_with_state(ctx, guard))
+}
+
+/// The page routes of `App` (found by rendering it once, so kept for the process).
+fn page_routes() -> Vec<leptos_axum::AxumRouteListing> {
+    static ROUTES: std::sync::OnceLock<Vec<leptos_axum::AxumRouteListing>> = std::sync::OnceLock::new();
+    ROUTES.get_or_init(|| generate_route_list(App)).clone()
 }
 
 fn asset(content_type: &'static str, bytes: &'static [u8]) -> axum::response::Response {

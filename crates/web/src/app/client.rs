@@ -188,6 +188,14 @@ pub fn tz_offset_min() -> i32 {
     0
 }
 
+/// Milliseconds since the epoch (0 on the server, which never renders data).
+pub fn now_ms() -> f64 {
+    #[cfg(feature = "hydrate")]
+    return js_sys::Date::now();
+    #[cfg(not(feature = "hydrate"))]
+    0.0
+}
+
 /// `YYYY-MM-DD HH:MM:SS` of an RFC 3339 time, in the browser's local time.
 pub fn local(ts: &str) -> String {
     super::format::fmt(ts, tz_offset_min())

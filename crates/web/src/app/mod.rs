@@ -2,8 +2,11 @@
 //! `/api` routes on the client only (`client::Session::req`), so the server render shows the
 //! loading state and never reads the token.
 
+#[cfg(feature = "hydrate")]
+pub mod chart;
 pub mod client;
 pub mod format;
+pub mod monitor;
 pub mod settings;
 pub mod topbar;
 
@@ -76,7 +79,7 @@ pub fn App() -> impl IntoView {
     client::provide_session();
     let home = move || match mode {
         Mode::Hub => ui! { <ViewRoot id="view-board"/> }.into_any(),
-        Mode::Repo => ui! { <ViewRoot id="view-monitor"/> }.into_any(),
+        Mode::Repo => ui! { <monitor::MonitorView/> }.into_any(),
     };
     ui! {
         <Router>
@@ -85,7 +88,7 @@ pub fn App() -> impl IntoView {
                 <client::SignInNotice/>
                 <Routes fallback=|| ()>
                     <Route path=path!("/") view=home/>
-                    <Route path=path!("/monitor") view=|| ui! { <ViewRoot id="view-monitor"/> }/>
+                    <Route path=path!("/monitor") view=monitor::MonitorView/>
                     <Route path=path!("/settings") view=|| ui! { <settings::SettingsView/> }/>
                     <Route path=path!("/extensions") view=|| ui! { <ViewRoot id="view-extensions"/> }/>
                     <Route path=path!("/board") view=|| ui! { <ViewRoot id="view-board"/> }/>

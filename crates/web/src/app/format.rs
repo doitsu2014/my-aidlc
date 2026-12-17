@@ -151,6 +151,123 @@ pub fn short(rev: Option<&str>) -> String {
     }
 }
 
+/// The events table headers: `Repo` first only under "All repos" (`repo_filter` empty).
+pub fn event_columns(repo_filter: &str) -> Vec<&'static str> {
+    with_repo(repo_filter, &["Time", "Event", "Intent", "Stage", "Agent", "Model", "Via", "Outcome", "ms"])
+}
+
+/// The intents table headers: `Repo` first only under "All repos".
+pub fn intent_columns(repo_filter: &str) -> Vec<&'static str> {
+    with_repo(repo_filter, &["Intent", "Progress", "Last event", "Events", "Errors", "Input", "Output", "Cache read", "Cache write"])
+}
+
+fn with_repo(repo_filter: &str, cols: &[&'static str]) -> Vec<&'static str> {
+    repo_filter.is_empty().then_some("Repo").into_iter().chain(cols.iter().copied()).collect()
+}
+
+/// One token amount: the rise of a session's running total at one `session.usage` snapshot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Delta {
+    pub ts: f64,
+    pub session: String,
+    pub v: f64,
+}
+
+/// Token amounts per snapshot: each `session.usage` snapshot with known input and output counts
+/// adds its rise over the session's previous known total (never below zero).
+pub fn token_deltas(events: &[serde_json::Value]) -> Vec<Delta> {
+    let mut by: Vec<(String, Vec<(f64, f64)>)> = Vec::new();
+    for e in events {
+        let (Some(session), Some(i), Some(o)) = (e["session_id"].as_str(), e["input_tokens"].as_f64(), e["output_tokens"].as_f64()) else {
+            continue;
+        };
+        if e["event"] != "session.usage" || session.is_empty() {
+            continue;
+        }
+        let t = e["ts"].as_str().and_then(parse_ts).unwrap_or(0.0);
+        match by.iter_mut().find(|(s, _)| s == session) {
+            Some((_, list)) => list.push((t, i + o)),
+            None => by.push((session.to_owned(), vec![(t, i + o)])),
+        }
+    }
+    let mut out = Vec::new();
+    for (session, mut list) in by {
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut prev = 0.0;
+        for (ts, total) in list {
+            out.push(Delta { ts, session: session.clone(), v: (total - prev).max(0.0) });
+            prev = total;
+        }
+    }
+    out
+}
+
+const DAY: f64 = 86_400_000.0;
+
+/// Bucket starts from `lo` to `hi`: local hours when `hourly`, else local days.
+pub fn buckets(lo: f64, hi: f64, hourly: bool, offset_min: i32) -> Vec<f64> {
+    let step = if hourly { 3_600_000.0 } else { DAY };
+    let off = f64::from(offset_min) * 60_000.0;
+    let mut t = ((lo + off) / step).floor() * step - off;
+    let mut out = Vec::new();
+    while t <= hi && out.len() < 100_000 {
+        out.push(t);
+        t += step;
+    }
+    out
+}
+
+/// Index of the last bucket that starts at or before `t`; `None` when none.
+pub fn slot(starts: &[f64], t: f64) -> Option<usize> {
+    starts.partition_point(|s| *s <= t).checked_sub(1)
+}
+
+/// A bucket label: `HH:00` hourly, else `MM-DD` (local time).
+pub fn bucket_label(t: f64, hourly: bool, offset_min: i32) -> String {
+    let f = fmt_ms(t, offset_min);
+    if hourly { format!("{}:00", &f[11..13]) } else { f[5..10].to_owned() }
+}
+
+/// The stage position of one intent from its events: one class per stage (`done`, `current`,
+/// `todo`) and the label (`design 2/6`, `done 6/6`, `, closed`).
+pub fn progress(list: &[&serde_json::Value]) -> (Vec<&'static str>, String) {
+    let cur = list.iter().filter_map(|e| STAGES.iter().position(|s| e["stage"] == *s)).max();
+    let ok_at = |name: &str, stage: &str| list.iter().any(|e| e["event"] == name && e["outcome"] == "ok" && e["stage"] == stage);
+    let cur_done = cur.is_some_and(|c| ok_at("gate.approved", STAGES[c]) || ok_at("stage.skipped", STAGES[c]));
+    let closed = list.iter().any(|e| e["event"] == "intent.closed" && e["outcome"] == "ok");
+    let classes = (0..STAGES.len())
+        .map(|i| match cur {
+            Some(c) if i < c || (i == c && cur_done) => "done",
+            Some(c) if i == c => "current",
+            _ => "todo",
+        })
+        .collect();
+    let mut label = match cur {
+        None => String::new(),
+        Some(c) if cur_done && c == STAGES.len() - 1 => "done 6/6".to_owned(),
+        Some(c) => format!("{} {}/6", STAGES[c], c + 1),
+    };
+    if closed {
+        label += if label.is_empty() { "closed" } else { ", closed" };
+    }
+    (classes, label)
+}
+
+/// The change text and class of a tile: `▲ +12%`, `▼ 5%`, `new` or `–`. `invert` flips good and
+/// bad (Errors).
+pub fn change(cur: f64, prev: Option<f64>, invert: bool) -> (String, &'static str) {
+    match prev {
+        Some(p) if p == 0.0 && cur > 0.0 => ("new".into(), if invert { "chg-down" } else { "chg-up" }),
+        Some(p) if p > 0.0 => {
+            let pct = (cur - p) / p * 100.0;
+            let text = if pct >= 0.0 { format!("▲ +{}%", pct.round()) } else { format!("▼ {}%", pct.round()) };
+            let class = if pct == 0.0 { "" } else if (pct > 0.0) != invert { "chg-up" } else { "chg-down" };
+            (text, class)
+        }
+        _ => ("–".into(), ""),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,5 +314,51 @@ mod tests {
         assert_eq!(compact(5_460_000_000.0), "5.5B");
         assert_eq!(short(Some("fnv1a64:0123456789abcdef:12")), "0123456789");
         assert_eq!(short(None), "-");
+    }
+
+    #[test]
+    fn repo_column_only_under_all_repos() {
+        assert_eq!(event_columns("")[0], "Repo");
+        assert_eq!(intent_columns("").len(), 10);
+        assert!(!event_columns("a").contains(&"Repo") && !intent_columns("a").contains(&"Repo"));
+        for h in ["Input", "Output", "Cache read", "Cache write"] {
+            assert!(intent_columns("").contains(&h), "{h}");
+        }
+    }
+
+    #[test]
+    fn token_deltas_are_rises_per_session() {
+        let e = |ts: &str, s: &str, i: u64, o: u64| serde_json::json!({"event": "session.usage", "ts": ts, "session_id": s, "input_tokens": i, "output_tokens": o});
+        let events = [e("2026-01-01T00:00:02Z", "a", 30, 10), e("2026-01-01T00:00:01Z", "a", 10, 0), e("2026-01-01T00:00:03Z", "b", 5, 5),
+            serde_json::json!({"event": "session.usage", "session_id": "c", "input_tokens": null, "output_tokens": 1})];
+        let d: Vec<(String, f64)> = token_deltas(&events).into_iter().map(|d| (d.session, d.v)).collect();
+        assert_eq!(d, [("a".to_owned(), 10.0), ("a".to_owned(), 30.0), ("b".to_owned(), 10.0)]);
+    }
+
+    #[test]
+    fn buckets_and_slots_follow_local_days() {
+        let lo = parse_ts("2026-01-01T22:30:00Z").unwrap();
+        let hi = parse_ts("2026-01-03T01:00:00Z").unwrap();
+        let days = buckets(lo, hi, false, 120);
+        assert_eq!(days.iter().map(|t| bucket_label(*t, false, 120)).collect::<Vec<_>>(), ["01-02", "01-03"]);
+        assert_eq!(slot(&days, lo), Some(0));
+        assert_eq!(slot(&days, lo - DAY), None);
+        let hours = buckets(lo, lo + 7_200_000.0, true, 0);
+        assert_eq!(bucket_label(hours[0], true, 0), "22:00");
+        assert_eq!(hours.len(), 3);
+    }
+
+    #[test]
+    fn progress_and_change_like_app_js() {
+        let e = |stage: &str, event: &str| serde_json::json!({"stage": stage, "event": event, "outcome": "ok"});
+        let (a, b) = (e("plan", "gate.approved"), e("design", "stage.started"));
+        let (classes, label) = progress(&[&a, &b]);
+        assert_eq!((classes[..3].to_vec(), label.as_str()), (vec!["done", "current", "todo"], "design 2/6"));
+        let (m, c) = (e("maintain", "gate.approved"), e("maintain", "intent.closed"));
+        assert_eq!(progress(&[&m, &c]).1, "done 6/6, closed");
+        assert_eq!(change(12.0, Some(10.0), false), ("▲ +20%".to_owned(), "chg-up"));
+        assert_eq!(change(5.0, Some(10.0), true), ("▼ -50%".to_owned(), "chg-up"));
+        assert_eq!(change(3.0, Some(0.0), true), ("new".to_owned(), "chg-down"));
+        assert_eq!(change(3.0, None, false), ("–".to_owned(), ""));
     }
 }

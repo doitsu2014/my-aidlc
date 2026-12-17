@@ -2380,14 +2380,18 @@ pub(crate) mod tests {
     /// The Intents table has the four usage columns and the page loads `/api/usage`.
     #[test]
     fn intents_table_shows_usage() {
-        assert!(APP_JS.contains("/api/usage"));
-        let start = INDEX.find("id=\"intents\"").unwrap();
-        let table = &INDEX[start..start + INDEX[start..].find("</tr>").unwrap()];
-        assert_eq!(table.matches("<th>").count() + table.matches("<th ").count(), 10, "{table}");
+        assert!(MONITOR_RS.contains("\"/api/usage{query}\""));
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        let start = page.find("id=\"intents\"").unwrap();
+        let table = &page[start..start + page[start..].find("</tr>").unwrap()];
+        assert_eq!(table.matches("<th ").count() + table.matches("<th>").count(), 10, "{table}");
         for h in ["Input", "Output", "Cache read", "Cache write"] {
             assert!(table.contains(&format!(">{h}</th>")), "{h}");
         }
+        std::fs::remove_dir_all(parent).unwrap();
     }
+    const MONITOR_RS: &str = include_str!("../app/monitor.rs");
 
     #[test]
     fn pages_and_top_nav() {
@@ -2415,14 +2419,19 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    /// The server render (filter "All repos") has both Repo headers; `format::event_columns` and
+    /// `intent_columns` drop them for one repo (unit test in `app::format`).
     #[test]
     fn repo_column_only_under_all_repos() {
-        let start = INDEX.find("id=\"intents\"").unwrap();
-        assert!(INDEX[start..].split("</tr>").next().unwrap().contains("<th id=\"intents-repo\" hidden>Repo</th>"));
-        let start = INDEX.find("id=\"events\"").unwrap();
-        assert!(INDEX[start..].split("</tr>").next().unwrap().contains("<th id=\"events-repo\" hidden>Repo</th>"));
-        assert!(APP_JS.contains("$('intents-repo').hidden = repo !== '';"));
-        assert!(APP_JS.contains("$('events-repo').hidden = repo !== '';"));
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        for (table, id) in [("id=\"intents\"", "intents-repo"), ("id=\"events\"", "events-repo")] {
+            let start = page.find(table).unwrap();
+            let head = page[start..].split("</tr>").next().unwrap();
+            assert!(head.contains(&format!("<th id=\"{id}\"")) && head.contains(">Repo</th>"), "{head}");
+        }
+        assert!(MONITOR_RS.contains("intent_columns(&repo.get())") && MONITOR_RS.contains("event_columns(&repo.get())"));
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// Mode 1 Settings: the Access and Registry panels (each rendered as the selected tab) hold the
@@ -2456,42 +2465,42 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// The token goes only into the Authorization header: never a link, title, #msg or console.
+    /// The token goes only into the Authorization header: never a link, title, status line, log or
+    /// storage. Its signal is read only in `client.rs`: to build the bearer (`req`), to copy it
+    /// (`copy_token`) and to replace it after a rotate (`replace_token`); pages never contain it.
     #[test]
     fn token_stays_in_the_header() {
-        // Whole word only: usage fields such as `input_tokens` are not the auth token.
-        let words = |l: &str| {
-            l.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .filter(|w| *w == "token")
-                .count()
-        };
-        for line in APP_JS.lines().filter(|l| words(l) > 0) {
-            let l = line.trim();
-            let ok = l.starts_with("//")
-                || (words(l) == 1 && l.contains("'Bearer ' + token"))
-                || [
-                    "let token = new URLSearchParams(location.hash.slice(1)).get('token') || '';",
-                    "token = body.token;",
-                    "$('rotate-new').value = body.token;",
-                    "navigator.clipboard.writeText(token);",
-                    // These two carry no token value: an element id and the 401 text.
-                    "$('token-masked').textContent = a.token_masked;",
-                    "const SIGNIN = 'Token changed or missing. Open the link printed by dtech-aidlc-web, or run dtech-aidlc token show.';",
-                ]
-                .contains(&l);
-            assert!(ok, "app.js uses the token outside the header: {l}");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let text = std::fs::read_to_string(e.path()).unwrap();
+            let name = e.file_name().into_string().unwrap();
+            for b in ["local_storage", "session_storage", "localStorage", "sessionStorage", "console", "leptos::logging", "log!"] {
+                assert!(!text.contains(b), "{name} contains {b}");
+            }
+            if name != "client.rs" {
+                assert!(!text.contains(".token."), "{name} reads the token signal");
+            }
         }
-        for b in ["console.", "localStorage", "sessionStorage"] {
-            assert!(!APP_JS.contains(b), "app.js contains {b}");
+        let client = std::fs::read_to_string(dir.join("client.rs")).unwrap();
+        let reads: Vec<&str> = client.lines().filter(|l| l.contains("token.get") || l.contains("token.with") || l.contains("token.read")).map(str::trim).collect();
+        assert_eq!(reads, [
+            "let bearer = format!(\"Bearer {}\", self.token.get_untracked());",
+            "copy_text(&self.token.get_untracked());",
+        ]);
+        assert!(client.contains("self.token.set(token.to_owned());"));
+        // Pages fetched with a valid bearer never echo it.
+        let (ctx, parent, token) = fixture(&[]);
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        for t in ["/", "/monitor", "/settings", "/extensions"] {
+            assert!(!request(&ctx, "GET", t, "127.0.0.1:12345", &auth, b"").body.contains(&token), "{t}");
         }
-        // hub.js never touches the token: it calls app.js's shared request helper.
-        // The one exception names the GitHub PAT field (P2c D10), not the access value.
-        for line in HUB_JS.lines().filter(|l| words(l) > 0) {
-            assert!(line.trim().starts_with("//") || line.trim() == "const PAT_FIELD = 'token';", "hub.js names the token: {line}");
+        std::fs::remove_dir_all(parent).unwrap();
+        let (hub, parent, token) = fixture_hub(&[]);
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        for t in ["/board", "/board/task/t-0001", "/board/intent/a", "/board/extensions", "/settings"] {
+            assert!(!request(&hub, "GET", t, "127.0.0.1:12345", &auth, b"").body.contains(&token), "{t}");
         }
-        for b in ["console.", "localStorage", "sessionStorage", "Authorization"] {
-            assert!(!HUB_JS.contains(b), "hub.js contains {b}");
-        }
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// AC13: the board strings, and no HTML parsing (also in `assets_are_csp_safe`).
