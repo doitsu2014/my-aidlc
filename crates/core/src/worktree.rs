@@ -29,7 +29,11 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 /// `git` with `env` added (the GitHub method B vars, P2c D6).
 fn git_env(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String, String> {
-    run(Command::new("git").arg("-C").arg(crate::util::git_path(dir)).args(args).envs(env.iter().map(|(k, v)| (k, v))))
+    run(Command::new("git")
+        .arg("-C")
+        .arg(crate::util::git_path(dir))
+        .args(args)
+        .envs(env.iter().map(|(k, v)| (k, v))))
 }
 
 fn run(cmd: &mut Command) -> Result<String, String> {
@@ -52,7 +56,10 @@ pub(crate) fn default_branch(b: &Path, repo: &HubRepo) -> Result<String, String>
         None => git(b, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
             .ok()
             .and_then(|r| r.strip_prefix("origin/").map(str::to_owned))
-            .ok_or(format!("{}: default branch unknown; run Check access", repo.name)),
+            .ok_or(format!(
+                "{}: default branch unknown; run Check access",
+                repo.name
+            )),
     }
 }
 
@@ -61,7 +68,8 @@ pub(crate) fn default_branch(b: &Path, repo: &HubRepo) -> Result<String, String>
 pub fn base_commit(hub: &Path, id: &str, repo: &HubRepo) -> Result<String, String> {
     let wt = intent_worktrees(hub, id).join(&repo.name);
     let db = default_branch(&wt, repo)?;
-    let sha = git(&wt, &["merge-base", "HEAD", &format!("origin/{db}")]).map_err(|e| format!("{}: cannot find the base commit: {e}", repo.name))?;
+    let sha = git(&wt, &["merge-base", "HEAD", &format!("origin/{db}")])
+        .map_err(|e| format!("{}: cannot find the base commit: {e}", repo.name))?;
     if !crate::extension::valid_base(&sha) {
         return Err(format!("{}: unexpected base commit {sha:?}", repo.name));
     }
@@ -78,7 +86,10 @@ pub fn frozen(hub: &Path, st: &serde_json::Value) -> Result<Vec<(HubRepo, u32)>,
     rows.iter()
         .map(|r| {
             let name = r["name"].as_str().unwrap_or_default();
-            let repo = all.iter().find(|h| h.name == name).ok_or(format!("frozen repo {name} is not in repos.json"))?;
+            let repo = all
+                .iter()
+                .find(|h| h.name == name)
+                .ok_or(format!("frozen repo {name} is not in repos.json"))?;
             Ok((repo.clone(), r["deploy_order"].as_u64().unwrap_or(0) as u32))
         })
         .collect()
@@ -101,20 +112,47 @@ pub fn evidence(hub: &Path, id: &str, frozen: &[(HubRepo, u32)]) -> Result<Vec<u
         if !wt.is_dir() {
             return Err(format!("{name}: worktree {} is missing", wt.display()));
         }
-        let g = |args: &[&str]| run_bytes(Command::new("git").arg("-C").arg(crate::util::git_path(&wt)).args(args)).map_err(|e| format!("{name}: {e}"));
+        let g = |args: &[&str]| {
+            run_bytes(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(crate::util::git_path(&wt))
+                    .args(args),
+            )
+            .map_err(|e| format!("{name}: {e}"))
+        };
         if !g(&["ls-files", "-u", "-z"])?.is_empty() {
-            return Err(format!("{name}: cannot review Build implementation with unresolved Git conflicts"));
+            return Err(format!(
+                "{name}: cannot review Build implementation with unresolved Git conflicts"
+            ));
         }
         let db = default_branch(&wt, repo)?;
-        let mb = String::from_utf8_lossy(&g(&["merge-base", "HEAD", &format!("origin/{db}")])?).trim().to_owned();
+        let mb = String::from_utf8_lossy(&g(&["merge-base", "HEAD", &format!("origin/{db}")])?)
+            .trim()
+            .to_owned();
         push(&mut out, name.as_bytes());
-        push(&mut out, &g(&["diff", &mb, "--binary", "--", ".", ":(exclude).dtech-aidlc/**", ":(exclude)target/**"])?);
-        for path in g(&["ls-files", "--others", "--exclude-standard", "-z"])?.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        push(
+            &mut out,
+            &g(&[
+                "diff",
+                &mb,
+                "--binary",
+                "--",
+                ".",
+                ":(exclude).dtech-aidlc/**",
+                ":(exclude)target/**",
+            ])?,
+        );
+        for path in g(&["ls-files", "--others", "--exclude-standard", "-z"])?
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+        {
             if path.starts_with(b".dtech-aidlc/") || path.starts_with(b"target/") {
                 continue;
             }
             let rel = String::from_utf8_lossy(path);
-            let bytes = std::fs::read(wt.join(&*rel)).map_err(|e| format!("{name}: cannot read untracked file {rel}: {e}"))?;
+            let bytes = std::fs::read(wt.join(&*rel))
+                .map_err(|e| format!("{name}: cannot read untracked file {rel}: {e}"))?;
             push(&mut out, path);
             push(&mut out, &bytes);
         }
@@ -123,14 +161,24 @@ pub fn evidence(hub: &Path, id: &str, frozen: &[(HubRepo, u32)]) -> Result<Vec<u
 }
 
 /// Clones `<github_url><owner>/<repo>.git` into the base when the base folder is missing.
-pub fn ensure_clone(hub: &Path, repo: &HubRepo, github_url: &str, env: &[(String, String)]) -> Result<PathBuf, String> {
+pub fn ensure_clone(
+    hub: &Path,
+    repo: &HubRepo,
+    github_url: &str,
+    env: &[(String, String)],
+) -> Result<PathBuf, String> {
     let b = base(hub, repo);
     if !b.exists() {
         if let Some(parent) = b.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: cannot create {}: {e}", repo.name, parent.display()))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("{}: cannot create {}: {e}", repo.name, parent.display()))?;
         }
         let url = format!("{github_url}{}.git", repo.github);
-        run(Command::new("git").args(["clone", "-q", &url]).arg(crate::util::git_path(&b)).envs(env.iter().map(|(k, v)| (k, v)))).map_err(|e| format!("{}: clone failed: {e}", repo.name))?;
+        run(Command::new("git")
+            .args(["clone", "-q", &url])
+            .arg(crate::util::git_path(&b))
+            .envs(env.iter().map(|(k, v)| (k, v))))
+        .map_err(|e| format!("{}: clone failed: {e}", repo.name))?;
     }
     Ok(b)
 }
@@ -138,7 +186,13 @@ pub fn ensure_clone(hub: &Path, repo: &HubRepo, github_url: &str, env: &[(String
 /// Fetches each frozen repo (in Deploy order), creates or reuses its worktree on `aidlc/<id>`,
 /// then removes worktrees of repos no longer in the set. Returns the worktree paths. `env` is
 /// added to every git command that may reach the remote or create a worktree.
-pub fn prepare(hub: &Path, id: &str, frozen: &[(HubRepo, u32)], github_url: &str, env: &[(String, String)]) -> Result<Vec<PathBuf>, String> {
+pub fn prepare(
+    hub: &Path,
+    id: &str,
+    frozen: &[(HubRepo, u32)],
+    github_url: &str,
+    env: &[(String, String)],
+) -> Result<Vec<PathBuf>, String> {
     let mut order: Vec<&(HubRepo, u32)> = frozen.iter().collect();
     order.sort_by(|x, y| (x.1, &x.0.name).cmp(&(y.1, &y.0.name)));
     let branch = format!("aidlc/{id}");
@@ -146,14 +200,28 @@ pub fn prepare(hub: &Path, id: &str, frozen: &[(HubRepo, u32)], github_url: &str
     for (repo, _) in order {
         let name = &repo.name;
         let b = ensure_clone(hub, repo, github_url, env)?;
-        git_env(&b, &["fetch", "-q", "origin"], env).map_err(|e| format!("{name}: fetch failed: {e}"))?;
+        git_env(&b, &["fetch", "-q", "origin"], env)
+            .map_err(|e| format!("{name}: fetch failed: {e}"))?;
         let db = default_branch(&b, repo)?;
         let wt = intent_worktrees(hub, id).join(name);
-        let reuse = wt.exists() && git_env(&wt, &["rev-parse", "--abbrev-ref", "HEAD"], env).as_deref() == Ok(branch.as_str());
+        let reuse = wt.exists()
+            && git_env(&wt, &["rev-parse", "--abbrev-ref", "HEAD"], env).as_deref()
+                == Ok(branch.as_str());
         if !reuse {
-            std::fs::create_dir_all(intent_worktrees(hub, id)).map_err(|e| format!("cannot create worktrees folder: {e}"))?;
+            std::fs::create_dir_all(intent_worktrees(hub, id))
+                .map_err(|e| format!("cannot create worktrees folder: {e}"))?;
             let wt_s = crate::util::git_path(&wt).to_string_lossy().into_owned();
-            let has_branch = git_env(&b, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")], env).is_ok();
+            let has_branch = git_env(
+                &b,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "-q",
+                    &format!("refs/heads/{branch}"),
+                ],
+                env,
+            )
+            .is_ok();
             let start = format!("origin/{db}");
             let args: Vec<&str> = if has_branch {
                 vec!["worktree", "add", "-q", &wt_s, &branch]
@@ -183,14 +251,21 @@ pub fn reconcile(hub: &Path, id: &str, keep: &[&str]) -> Result<(), String> {
         }
         let wt = e.path();
         // The base clone: from repos.json, else from the worktree's `.git` file.
-        let b = repos.iter().find(|r| r.name == name).map(|r| base(hub, r)).or_else(|| {
-            let text = std::fs::read_to_string(wt.join(".git")).ok()?;
-            let dir = text.trim().strip_prefix("gitdir: ")?;
-            let dir = dir.replace('\\', "/");
-            let (b, _) = dir.rsplit_once("/.git/worktrees/")?;
-            Some(PathBuf::from(b))
-        });
-        let b = b.ok_or(format!("{name}: cannot find the base clone of {}", wt.display()))?;
+        let b = repos
+            .iter()
+            .find(|r| r.name == name)
+            .map(|r| base(hub, r))
+            .or_else(|| {
+                let text = std::fs::read_to_string(wt.join(".git")).ok()?;
+                let dir = text.trim().strip_prefix("gitdir: ")?;
+                let dir = dir.replace('\\', "/");
+                let (b, _) = dir.rsplit_once("/.git/worktrees/")?;
+                Some(PathBuf::from(b))
+            });
+        let b = b.ok_or(format!(
+            "{name}: cannot find the base clone of {}",
+            wt.display()
+        ))?;
         let wt_s = crate::util::git_path(&wt).to_string_lossy().into_owned();
         git(&b, &["worktree", "remove", "--force", &wt_s])
             .map_err(|e| format!("{name}: worktree remove failed: {e}"))?;
@@ -211,10 +286,20 @@ pub(crate) mod tests {
 
     /// `git <args>` in `dir` with a fixed identity; panics on failure.
     pub(crate) fn sh(dir: &Path, args: &[&str]) -> String {
-        let args: Vec<String> = args.iter().map(|a| a.strip_prefix(r"\\?\").unwrap_or(a).to_string()).collect();
+        let args: Vec<String> = args
+            .iter()
+            .map(|a| a.strip_prefix(r"\\?\").unwrap_or(a).to_string())
+            .collect();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(crate::util::git_path(dir)).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]);
+        cmd.arg("-C").arg(crate::util::git_path(dir)).args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ]);
         run(cmd.args(&args)).unwrap_or_else(|e| panic!("git {args:?} in {}: {e}", dir.display()))
     }
 
@@ -230,7 +315,15 @@ pub(crate) mod tests {
         std::fs::write(work.join("README.md"), "one\n").unwrap();
         sh(&work, &["add", "."]);
         sh(&work, &["commit", "-q", "-m", "one"]);
-        sh(&work, &["remote", "add", "origin", &crate::util::git_path(&bare).to_string_lossy()]);
+        sh(
+            &work,
+            &[
+                "remote",
+                "add",
+                "origin",
+                &crate::util::git_path(&bare).to_string_lossy(),
+            ],
+        );
         sh(&work, &["push", "-q", "origin", "main"]);
         bare
     }
@@ -238,18 +331,21 @@ pub(crate) mod tests {
     /// Commits a change in the work repo of `slug` and pushes it; returns the new commit.
     pub(crate) fn push_commit(tmp: &Path, slug: &str) -> String {
         let work = tmp.join("work").join(slug);
-        std::fs::write(work.join("README.md"), format!("{}\n", sh(&work, &["rev-parse", "HEAD"]))).unwrap();
+        std::fs::write(
+            work.join("README.md"),
+            format!("{}\n", sh(&work, &["rev-parse", "HEAD"])),
+        )
+        .unwrap();
         sh(&work, &["commit", "-q", "-am", "next"]);
         sh(&work, &["push", "-q", "origin", "main"]);
         sh(&work, &["rev-parse", "HEAD"])
     }
 
     pub(crate) fn github_url(tmp: &Path) -> String {
-        let mut u = crate::util::file_url(&tmp.join("remotes"));
-        if !u.ends_with('/') {
-            u.push('/');
-        }
-        u
+        format!(
+            "{}/remotes/",
+            crate::util::file_url(tmp).trim_end_matches('/')
+        )
     }
 
     pub(crate) fn repo(name: &str, path: Option<&Path>) -> HubRepo {
@@ -270,7 +366,15 @@ pub(crate) mod tests {
         remote(&t, "acme/b");
         let a_clone = t.join("clones").join("a");
         std::fs::create_dir_all(t.join("clones")).unwrap();
-        sh(&t, &["clone", "-q", &format!("{}acme/a.git", github_url(&t)), a_clone.to_str().unwrap()]);
+        sh(
+            &t,
+            &[
+                "clone",
+                "-q",
+                &format!("{}acme/a.git", github_url(&t)),
+                &crate::util::git_path(&a_clone).to_string_lossy(),
+            ],
+        );
         let hub = t.join("hub");
         std::fs::create_dir_all(hub.join(".dtech-aidlc")).unwrap();
         (t.clone(), hub, repo("a", Some(&a_clone)), repo("b", None))
@@ -285,7 +389,14 @@ pub(crate) mod tests {
     fn prepare_uses_path_clone_and_hub_clone() {
         let (t, hub, a, b) = setup("paths");
         let head = push_commit(&t, "acme/a");
-        let wts = prepare(&hub, "x", &[(b.clone(), 2), (a.clone(), 1)], &github_url(&t), &[]).unwrap();
+        let wts = prepare(
+            &hub,
+            "x",
+            &[(b.clone(), 2), (a.clone(), 1)],
+            &github_url(&t),
+            &[],
+        )
+        .unwrap();
         let wa = hub.join(".dtech-aidlc/worktrees/x/a");
         let wb = hub.join(".dtech-aidlc/worktrees/x/b");
         assert_eq!(wts, vec![wa.clone(), wb.clone()]);
@@ -308,15 +419,42 @@ pub(crate) mod tests {
         // Count fetches: file:// fetches run the configured upload-pack.
         let count = t.join("fetches");
         let wrapper = t.join("upload-pack.sh");
-        std::fs::write(&wrapper, format!("#!/bin/sh\necho x >> '{}'\nexec git upload-pack \"$@\"\n", count.display())).unwrap();
-        std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        sh(&clone, &["config", "remote.origin.uploadpack", wrapper.to_str().unwrap()]);
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\nexec git upload-pack \"$@\"\n",
+                count.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &wrapper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        sh(
+            &clone,
+            &[
+                "config",
+                "remote.origin.uploadpack",
+                wrapper.to_str().unwrap(),
+            ],
+        );
         let before = std::fs::metadata(&clone).unwrap();
         prepare(&hub, "y", &[(b.clone(), 1)], &url, &[]).unwrap();
         let after = std::fs::metadata(&clone).unwrap();
-        assert_eq!((before.ino(), before.mtime(), before.mtime_nsec()), (after.ino(), after.mtime(), after.mtime_nsec()));
+        assert_eq!(
+            (before.ino(), before.mtime(), before.mtime_nsec()),
+            (after.ino(), after.mtime(), after.mtime_nsec())
+        );
         assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 1);
-        assert_eq!(sh(&hub.join(".dtech-aidlc/worktrees/y/b"), &["rev-parse", "--abbrev-ref", "HEAD"]), "aidlc/y");
+        assert_eq!(
+            sh(
+                &hub.join(".dtech-aidlc/worktrees/y/b"),
+                &["rev-parse", "--abbrev-ref", "HEAD"]
+            ),
+            "aidlc/y"
+        );
     }
 
     /// AC16: preparing the same intent twice changes nothing.
@@ -326,9 +464,18 @@ pub(crate) mod tests {
         let url = github_url(&t);
         let set = [(a.clone(), 1), (b.clone(), 2)];
         let first = prepare(&hub, "x", &set, &url, &[]).unwrap();
-        let lists = (worktree_list(&base(&hub, &a)), worktree_list(&base(&hub, &b)));
+        let lists = (
+            worktree_list(&base(&hub, &a)),
+            worktree_list(&base(&hub, &b)),
+        );
         assert_eq!(prepare(&hub, "x", &set, &url, &[]).unwrap(), first);
-        assert_eq!((worktree_list(&base(&hub, &a)), worktree_list(&base(&hub, &b))), lists);
+        assert_eq!(
+            (
+                worktree_list(&base(&hub, &a)),
+                worktree_list(&base(&hub, &b))
+            ),
+            lists
+        );
     }
 
     /// AC17: a repo dropped from the set loses its worktree; its branch stays.
@@ -355,6 +502,9 @@ pub(crate) mod tests {
         let hub = t.join("hub");
         std::fs::create_dir_all(hub.join(".dtech-aidlc")).unwrap();
         let e = prepare(&hub, "x", &[(repo("c", None), 1)], &github_url(&t), &[]).unwrap_err();
-        assert!(e.contains("c: default branch unknown; run Check access"), "{e}");
+        assert!(
+            e.contains("c: default branch unknown; run Check access"),
+            "{e}"
+        );
     }
 }
