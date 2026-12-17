@@ -1,0 +1,706 @@
+//! Monitor: tiles with sparklines, the activity chart, the agents, sessions, intents and events
+//! tables, filters and the intent timeline, over `/api/events` and `/api/usage`. Data loads on the
+//! client, then every 5 s while Auto-refresh is on.
+
+use super::client::{local, spawn, tz_offset_min, use_session, NavLink};
+use super::format::{self, bucket_label, buckets, change, compact, dur, event_columns, full, intent_columns, parse_ts, progress, slot, token_deltas, STAGES};
+use super::settings::{rows_of, text};
+use super::topbar::{HubInfo, RepoFilter};
+use super::{ui, use_mode, Mode};
+use leptos::prelude::*;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+const LIMIT: usize = 5000;
+const DAY: f64 = 86_400_000.0;
+const NOREPOS: &str = "No repos registered. Run dtech-aidlc install in a repo.";
+const TOKENS: [&str; 4] = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];
+const TEXT_FIELDS: [&str; 10] = ["event", "trace_id", "span_id", "stage", "agent", "model", "via", "origin", "outcome", "session_id"];
+
+/// The filter row.
+#[derive(Clone, Default, PartialEq)]
+struct Filters {
+    trace: String,
+    outcome: String,
+    event: String,
+    agent: String,
+    text: String,
+}
+
+/// One intents-table row.
+#[derive(Clone, PartialEq)]
+struct IntentRow {
+    key: String,
+    repo: String,
+    id: String,
+    /// All its events (progress and tokens are all-time).
+    all: Vec<Value>,
+    /// The last event in the range, the count and the errors in the range.
+    last: String,
+    count: usize,
+    errors: usize,
+    usage: Option<Value>,
+}
+
+/// What the page shows, computed from the loaded events (client) or empty (server render).
+#[derive(Clone, Default, PartialEq)]
+struct Model {
+    /// Sessions, agent time, tokens, errors: value, full-value title, change text and class.
+    tiles: Vec<(String, String, String, &'static str)>,
+    labels: Vec<String>,
+    sparks: Vec<Vec<f64>>,
+    /// `(series index, name, data)`; index `top` is "Other".
+    main: Vec<(usize, String, Vec<f64>)>,
+    top: usize,
+    hourly: bool,
+    chart_empty: bool,
+    agents: Vec<[String; 6]>,
+    sessions: Vec<Value>,
+    intents: Vec<IntentRow>,
+    owner_rows: Vec<Value>,
+    timeline: Vec<(bool, Vec<String>)>,
+    events: Vec<Value>,
+    in_range: usize,
+    trace_options: Vec<String>,
+    event_options: Vec<String>,
+    agent_options: Vec<String>,
+}
+
+fn ts_of(e: &Value) -> f64 {
+    e["ts"].as_str().and_then(parse_ts).unwrap_or(f64::NAN)
+}
+
+fn is_err(e: &Value) -> bool {
+    e["outcome"] == "error"
+}
+
+/// The intent key: `repo/id` under All repos, so the same id in two repos stays apart.
+fn key(e: &Value, all: bool) -> String {
+    if all { format!("{}/{}", text(&e["repo"]), text(&e["trace_id"])) } else { text(&e["trace_id"]) }
+}
+
+fn pick<'a>(list: impl IntoIterator<Item = &'a Value>, p: Option<(f64, f64)>) -> Vec<&'a Value> {
+    list.into_iter().filter(|e| p.is_none_or(|(lo, hi)| (lo..hi).contains(&ts_of(e)))).collect()
+}
+
+fn agent_order(events: &[Value]) -> Vec<String> {
+    let mut seen: Vec<(String, usize)> = Vec::new();
+    for e in events {
+        let Some(a) = e["agent"].as_str().filter(|a| !a.is_empty()) else { continue };
+        if !seen.iter().any(|(x, _)| x == a) {
+            seen.push((a.to_owned(), STAGES.iter().position(|s| e["stage"] == *s).unwrap_or(STAGES.len())));
+        }
+    }
+    seen.sort_by_key(|(_, i)| *i);
+    seen.into_iter().map(|(a, _)| a).collect()
+}
+
+struct Inputs<'a> {
+    events: &'a [Value],
+    usage: &'a HashMap<String, Value>,
+    repo: &'a str,
+    f: &'a Filters,
+    range: u32,
+    metric: &'a str,
+    group: &'a str,
+    sessions_q: &'a str,
+    now: f64,
+    offset: i32,
+}
+
+fn compute(i: Inputs) -> Model {
+    let Inputs { events, usage, repo, f, range, metric, group, sessions_q, now, offset } = i;
+    let all = repo.is_empty();
+    let span = f64::from(range) * DAY;
+    let cur_p = (range > 0).then_some((now - span, now + 1.0));
+    let prev_p = (range > 0).then_some((now - 2.0 * span, now - span));
+    let ops: Vec<&Value> = events.iter().filter(|e| e["event"] != "session.usage").collect();
+    let usage_ev: Vec<&Value> = events.iter().filter(|e| e["event"] == "session.usage").collect();
+    let deltas = token_deltas(events);
+    let pick_d = |p: Option<(f64, f64)>| deltas.iter().filter(|d| p.is_none_or(|(lo, hi)| (lo..hi).contains(&d.ts))).collect::<Vec<_>>();
+    let (cur_ops, cur_usage, cur_deltas) = (pick(ops.iter().copied(), cur_p), pick(usage_ev.iter().copied(), cur_p), pick_d(cur_p));
+    let totals = |p| {
+        let o = pick(ops.iter().copied(), p);
+        let sessions: HashSet<&str> = pick(usage_ev.iter().copied(), p).iter().filter_map(|e| e["session_id"].as_str()).collect();
+        (sessions.len() as f64, o.iter().map(|e| e["ms"].as_f64().unwrap_or(0.0)).sum::<f64>(), pick_d(p).iter().map(|d| d.v).sum::<f64>(), o.iter().filter(|e| is_err(e)).count() as f64)
+    };
+    let (s, ms, tok, errs) = totals(cur_p);
+    let prev = prev_p.map(|p| totals(Some(p)));
+    let chg = |c: f64, p: Option<f64>, inv: bool| change(c, p, inv);
+    let tiles = vec![
+        (format!("{s}"), String::new(), chg(s, prev.map(|p| p.0), false)),
+        (if ms == 0.0 { "0 ms".into() } else { dur(ms) }, format!("{} ms", full(ms)), chg(ms, prev.map(|p| p.1), false)),
+        (compact(tok), full(tok), chg(tok, prev.map(|p| p.2), false)),
+        (format!("{errs}"), String::new(), chg(errs, prev.map(|p| p.3), true)),
+    ]
+    .into_iter()
+    .map(|(v, t, (c, class))| (v, t, c, class))
+    .collect();
+
+    // Buckets: hourly within 2 days of data, else days over the range (or the data under All).
+    let stamped: Vec<f64> = cur_ops.iter().chain(cur_usage.iter()).map(|e| ts_of(e)).filter(|t| !t.is_nan()).collect();
+    let (mut starts, mut hourly) = (Vec::new(), false);
+    if let (Some(min), Some(max)) = (stamped.iter().copied().reduce(f64::min), stamped.iter().copied().reduce(f64::max)) {
+        hourly = max - min <= 2.0 * DAY;
+        starts = if hourly || range == 0 { buckets(min, max, hourly, offset) } else { buckets(now - span, now, false, offset) };
+    }
+    let zeros = || vec![0.0; starts.len()];
+    let (mut per_ms, mut per_err, mut per_tok) = (zeros(), zeros(), zeros());
+    let mut seen: Vec<HashSet<String>> = vec![HashSet::new(); starts.len()];
+    for e in &cur_ops {
+        if let Some(i) = slot(&starts, ts_of(e)) {
+            per_ms[i] += e["ms"].as_f64().unwrap_or(0.0);
+            per_err[i] += f64::from(u8::from(is_err(e)));
+        }
+    }
+    for e in &cur_usage {
+        if let (Some(i), Some(sid)) = (slot(&starts, ts_of(e)), e["session_id"].as_str()) {
+            seen[i].insert(sid.to_owned());
+        }
+    }
+    for d in &cur_deltas {
+        if let Some(i) = slot(&starts, d.ts) {
+            per_tok[i] += d.v;
+        }
+    }
+    let sparks = vec![seen.iter().map(|s| s.len() as f64).collect(), per_ms, per_tok.clone(), per_err];
+
+    // Main chart: one stacked series per agent or stage (time) or session (tokens); the rest is Other.
+    let top = if metric == "tokens" { 7 } else { 8 };
+    let mut sets: BTreeMap<usize, (String, Vec<f64>)> = BTreeMap::new();
+    let mut add = |si: usize, name: String, i: Option<usize>, v: f64| {
+        if let Some(i) = i {
+            sets.entry(si).or_insert_with(|| (name, vec![0.0; starts.len()])).1[i] += v;
+        }
+    };
+    if metric == "ms" {
+        let names: Vec<String> = if group == "stage" { STAGES.iter().map(|s| (*s).to_owned()).collect() } else { agent_order(events) };
+        for e in &cur_ops {
+            let k = names.iter().position(|n| e[if group == "stage" { "stage" } else { "agent" }] == n.as_str());
+            let si = k.filter(|k| *k < top).unwrap_or(top);
+            add(si, if si < top { names[si].clone() } else { "Other".into() }, slot(&starts, ts_of(e)), e["ms"].as_f64().unwrap_or(0.0));
+        }
+    } else {
+        let mut tot: Vec<(String, f64)> = Vec::new();
+        for d in &cur_deltas {
+            match tot.iter_mut().find(|(s, _)| *s == d.session) {
+                Some((_, v)) => *v += d.v,
+                None => tot.push((d.session.clone(), d.v)),
+            }
+        }
+        tot.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for d in &cur_deltas {
+            let k = tot.iter().position(|(s, _)| *s == d.session).unwrap_or(top);
+            let si = k.min(top);
+            add(si, if si < top { d.session.chars().take(8).collect() } else { "Other".into() }, slot(&starts, d.ts), d.v);
+        }
+    }
+    let main = sets.into_iter().map(|(si, (name, data))| (si, name, data)).collect();
+
+    // Agents and models.
+    let mut by_agent: Vec<(String, [String; 6], f64, f64, f64)> = Vec::new();
+    for e in &cur_ops {
+        let k = format!("{}\n{}", text(&e["agent"]), text(&e["model"]));
+        let pos = match by_agent.iter().position(|a| a.0 == k) {
+            Some(p) => p,
+            None => {
+                let agent = e["agent"].as_str().filter(|a| !a.is_empty());
+                let stage = if agent.is_some() { text(&e["stage"]) } else { String::new() };
+                by_agent.push((k, [stage, agent.unwrap_or("(no agent)").to_owned(), text(&e["model"]), String::new(), String::new(), String::new()], 0.0, 0.0, 0.0));
+                by_agent.len() - 1
+            }
+        };
+        let a = &mut by_agent[pos];
+        a.2 += 1.0;
+        a.3 += f64::from(u8::from(is_err(e)));
+        a.4 += e["ms"].as_f64().unwrap_or(0.0);
+    }
+    let order = |a: &[String; 6]| STAGES.iter().position(|s| a[0] == *s).unwrap_or(STAGES.len());
+    by_agent.sort_by(|a, b| order(&a.1).cmp(&order(&b.1)).then_with(|| a.1[2].cmp(&b.1[2])));
+    let agents = by_agent.into_iter().map(|(_, mut r, n, err, ms)| {
+        r[3] = format!("{n}");
+        r[4] = format!("{err}");
+        r[5] = format!("{ms}");
+        r
+    }).collect();
+
+    // Sessions: the newest snapshot per session in the range.
+    let mut by_session: Vec<&Value> = Vec::new();
+    for e in &cur_usage {
+        let Some(sid) = e["session_id"].as_str() else { continue };
+        match by_session.iter_mut().find(|s| s["session_id"] == sid) {
+            // A bad ts never pins a stale row: the later file row wins unless it is older.
+            Some(old) if ts_of(e).partial_cmp(&ts_of(old)) != Some(std::cmp::Ordering::Less) => *old = e,
+            Some(_) => {}
+            None => by_session.push(e),
+        }
+    }
+    by_session.sort_by(|a, b| ts_of(b).total_cmp(&ts_of(a)));
+    let q = sessions_q.to_lowercase();
+    let sessions = by_session
+        .into_iter()
+        .filter(|s| q.is_empty() || [text(&s["session_id"]), text(&s["checkpoint"]), outcome_of(s), text(&s["usage_status"])].join(" ").to_lowercase().contains(&q))
+        .cloned()
+        .collect();
+
+    // Intents.
+    let mut by_trace: Vec<(String, Vec<&Value>)> = Vec::new();
+    for e in events.iter().filter(|e| e["trace_id"].as_str().is_some_and(|t| !t.is_empty())) {
+        let k = key(e, all);
+        match by_trace.iter_mut().find(|(x, _)| *x == k) {
+            Some((_, list)) => list.push(e),
+            None => by_trace.push((k, vec![e])),
+        }
+    }
+    let intents = by_trace
+        .iter()
+        .filter_map(|(k, list)| {
+            let r = pick(list.iter().copied(), cur_p);
+            let last = r.last()?;
+            let n = r.iter().filter(|e| is_err(e)).count();
+            Some(IntentRow {
+                key: k.clone(),
+                repo: text(&list[0]["repo"]),
+                id: text(&list[0]["trace_id"]),
+                all: list.iter().map(|e| (*e).clone()).collect(),
+                last: text(&last["ts"]),
+                count: r.len(),
+                errors: n,
+                usage: usage.get(k).cloned(),
+            })
+        })
+        .collect();
+    let owner_rows = ["(unattributed)", "(shared)"].iter().flat_map(|o| usage.values().filter(move |u| u["owner"] == *o).cloned()).collect();
+
+    // Timeline of the picked intent: runs of the same span.
+    let mut timeline = Vec::new();
+    if !f.trace.is_empty() {
+        let mut steps: Vec<&Value> = by_trace.iter().find(|(k, _)| *k == f.trace).map(|(_, l)| l.clone()).unwrap_or_default();
+        steps.sort_by(|a, b| ts_of(a).total_cmp(&ts_of(b)));
+        let mut prev: Option<f64> = None;
+        let mut i = 0;
+        while i < steps.len() {
+            let span = steps[i]["span_id"].clone();
+            let run: Vec<&Value> = steps[i..].iter().take_while(|e| e["span_id"] == span).copied().collect();
+            let t0 = ts_of(run[0]);
+            let name = span.as_str().filter(|s| !s.is_empty()).unwrap_or("(no stage)").to_owned();
+            timeline.push((false, vec![name, format!("start {}", format::fmt_ms(t0, offset)), format!("length {}", dur(ts_of(run[run.len() - 1]) - t0))]));
+            for e in &run {
+                let t = ts_of(e);
+                let gap = prev.map(|p| format!("+{}", dur(t - p))).unwrap_or_default();
+                let outcome = if is_err(e) { "! error".to_owned() } else { text(&e["outcome"]) };
+                let ms = e["ms"].as_f64().map(dur).unwrap_or_default();
+                timeline.push((is_err(e), vec![format::fmt_ms(t, offset), gap, text(&e["event"]), text(&e["agent"]), text(&e["model"]), text(&e["via"]), outcome, ms]));
+                prev = Some(t);
+            }
+            i += run.len();
+        }
+    }
+
+    // Events: newest 1000 that match the filters.
+    let in_range = pick(events.iter(), cur_p);
+    let needle = f.text.to_lowercase();
+    let matches = |e: &Value| {
+        (f.trace.is_empty() || (e["trace_id"].as_str().is_some_and(|t| !t.is_empty()) && key(e, all) == f.trace))
+            && (f.outcome.is_empty() || e["outcome"] == f.outcome.as_str())
+            && (f.event.is_empty() || e["event"] == f.event.as_str())
+            && (f.agent.is_empty() || e["agent"] == f.agent.as_str())
+            && (needle.is_empty() || TEXT_FIELDS.iter().map(|k| text(&e[*k])).collect::<Vec<_>>().join(" ").to_lowercase().contains(&needle))
+    };
+    let shown = in_range.iter().rev().filter(|e| matches(e)).take(1000).map(|e| (*e).clone()).collect();
+
+    let mut trace_options: Vec<String> = Vec::new();
+    for (k, _) in &by_trace {
+        trace_options.push(k.clone());
+    }
+    let mut event_options: Vec<String> = events.iter().filter_map(|e| e["event"].as_str().filter(|x| !x.is_empty()).map(str::to_owned)).collect::<HashSet<_>>().into_iter().collect();
+    event_options.sort();
+    Model {
+        tiles,
+        labels: starts.iter().map(|t| bucket_label(*t, hourly, offset)).collect(),
+        sparks,
+        main,
+        top,
+        hourly,
+        chart_empty: stamped.is_empty() && cur_ops.is_empty() && cur_usage.is_empty() && !events.is_empty(),
+        agents,
+        sessions,
+        intents,
+        owner_rows,
+        timeline,
+        events: shown,
+        in_range: in_range.len(),
+        trace_options,
+        event_options,
+        agent_options: agent_order(events),
+    }
+}
+
+fn outcome_of(s: &Value) -> String {
+    match s["outcome"].as_str() {
+        Some(o) if !o.is_empty() => o.to_owned(),
+        _ if s["usage_status"] == "available" => "ok".into(),
+        _ => "error".into(),
+    }
+}
+
+/// A token cell: unknown when null, ` *` on a partial usage row.
+fn tok_cell(u: Option<&Value>, k: &str) -> AnyView {
+    let v = u.map(|u| &u[k]).filter(|v| !v.is_null());
+    let partial = u.is_some_and(|u| u["status"] == "partial") && v.is_some();
+    let label = v.map(|v| full(v.as_f64().unwrap_or(0.0)) + if partial { " *" } else { "" }).unwrap_or_else(|| "unknown".into());
+    let title = if partial { "some turns unknown; sum of known turns" } else { "" };
+    let unknown = v.is_none();
+    ui! { <td class="num" class:label=unknown title=title>{label}</td> }.into_any()
+}
+
+fn errors_cell(n: usize) -> impl IntoView {
+    let label = if n == 0 { "0".to_owned() } else { format!("! {n} {}", if n == 1 { "error" } else { "errors" }) };
+    ui! { <td class="num" class:err={n > 0}>{label}</td> }
+}
+
+/// A row of toggle buttons (`aria-pressed`).
+fn toggles(label: &'static str, sig: RwSignal<String>, options: &'static [(&'static str, &'static str)], disabled: Signal<bool>) -> impl IntoView {
+    let buttons = options
+        .iter()
+        .map(|(v, text)| ui! { <button type="button" aria-pressed=move || (sig.get() == *v).to_string() disabled=disabled on:click=move |_| sig.set((*v).to_owned())>{*text}</button> })
+        .collect_view();
+    ui! { <div class="flex gap-1" role="group" aria-label=label>{buttons}</div> }
+}
+
+#[component]
+pub fn MonitorView() -> impl IntoView {
+    let session = use_session();
+    let RepoFilter(repo) = expect_context::<RepoFilter>();
+    let hub = use_context::<HubInfo>().map(|HubInfo(h)| h);
+    let hub_mode = use_mode() == Mode::Hub;
+    let events = RwSignal::new(Vec::<Value>::new());
+    let usage = RwSignal::new(HashMap::<String, Value>::new());
+    let msg = RwSignal::new(String::new());
+    let range = RwSignal::new("30".to_owned());
+    let metric = RwSignal::new("ms".to_owned());
+    let group = RwSignal::new("agent".to_owned());
+    let auto = RwSignal::new(true);
+    let dark = RwSignal::new(true);
+    let tz = RwSignal::new(String::new());
+    let filters = RwSignal::new(Filters::default());
+    let sessions_q = RwSignal::new(String::new());
+
+    let load = move || {
+        let repo = repo.get_untracked();
+        spawn(async move {
+            let registry = match session.get("/api/settings/registry").await {
+                Ok(v) => rows_of(&v["roots"]),
+                Err(super::client::ApiError::Unauthorized) => return,
+                Err(e) => return msg.set(e.to_string()),
+            };
+            let root = if repo.is_empty() { String::new() } else { format!("&root={repo}") };
+            let data = match session.get(&format!("/api/events?limit={LIMIT}{root}")).await {
+                Ok(v) => v,
+                Err(super::client::ApiError::Unauthorized) => return,
+                Err(super::client::ApiError::Status(status, _)) => return msg.set(format!("Error {status}")),
+                Err(e) => return msg.set(e.to_string()),
+            };
+            let list = rows_of(&data["events"]);
+            // A failed usage fetch leaves the events working; the token cells then say unknown.
+            let query = if repo.is_empty() { String::new() } else { format!("?root={repo}") };
+            let mut map = HashMap::new();
+            if let Ok(u) = session.get(&format!("/api/usage{query}")).await {
+                for row in rows_of(&u["usage"]) {
+                    let k = if repo.is_empty() { format!("{}/{}", text(&row["repo"]), text(&row["owner"])) } else { text(&row["owner"]) };
+                    map.insert(k, row);
+                }
+            }
+            msg.set(if registry.is_empty() {
+                NOREPOS.to_owned()
+            } else {
+                let more = if list.len() == LIMIT { " (latest 5000 only, older data may be missing)" } else { "" };
+                format!("Updated {}{more}", format::fmt_ms(super::client::now_ms(), tz_offset_min()))
+            });
+            usage.set(map);
+            events.set(list);
+        });
+    };
+    // First load, a load on each Repo change, then every 5 s while Auto-refresh is on (client only).
+    Effect::new(move |_| {
+        repo.track();
+        tz.set(format::tz_label(tz_offset_min()));
+        load();
+    });
+    Effect::new(move |_| {
+        if let Ok(h) = set_interval_with_handle(move || if auto.get_untracked() { load() }, std::time::Duration::from_secs(5)) {
+            on_cleanup(move || h.clear());
+        }
+    });
+
+    let model = Memo::new(move |_| {
+        let (repo, f, range, metric, group, q) = (repo.get(), filters.get(), range.get(), metric.get(), group.get(), sessions_q.get());
+        events.with(|ev| {
+            usage.with(|u| {
+                compute(Inputs { events: ev, usage: u, repo: &repo, f: &f, range: range.parse().unwrap_or(30), metric: &metric, group: &group, sessions_q: &q, now: super::client::now_ms(), offset: tz_offset_min() })
+            })
+        })
+    });
+
+    // A picked intent, event or agent that the new data no longer has goes back to "all".
+    Effect::new(move |_| {
+        let (traces, names, agents) = model.with(|m| (m.trace_options.clone(), m.event_options.clone(), m.agent_options.clone()));
+        let stale = |v: &String, list: &[String]| !v.is_empty() && !list.contains(v);
+        if filters.with_untracked(|f| stale(&f.trace, &traces) || stale(&f.event, &names) || stale(&f.agent, &agents)) {
+            filters.update(|f| {
+                for (v, list) in [(&mut f.trace, &traces), (&mut f.event, &names), (&mut f.agent, &agents)] {
+                    if stale(v, list) {
+                        v.clear();
+                    }
+                }
+            });
+        }
+    });
+
+    let theme = move |_| {
+        dark.update(|d| *d = !*d);
+        set_theme(dark.get_untracked());
+    };
+    #[cfg(feature = "hydrate")]
+    draw_charts(model, dark, metric);
+
+    let tiles = ["Sessions", "Agent time", "Tokens", "Errors"]
+        .iter()
+        .enumerate()
+        .map(|(i, label)| {
+            let tile = move || model.with(|m| m.tiles.get(i).cloned());
+            let canvas_id = ["spark-sessions", "spark-ms", "spark-tokens", "spark-errors"][i];
+            ui! {
+                <div class="card tile" title=move || tile().map(|t| t.1).unwrap_or_default()>
+                    <span class="tile-label">{*label}</span>
+                    <div class="flex items-baseline gap-2">
+                        <strong class="tile-num">{move || tile().map(|t| t.0).unwrap_or_default()}</strong>
+                        <span class=move || format!("chg {}", tile().map(|t| t.3).unwrap_or(""))>{move || tile().map(|t| t.2).unwrap_or_default()}</span>
+                    </div>
+                    <div class="relative h-10 mt-1"><canvas id=canvas_id aria-hidden="true"></canvas></div>
+                </div>
+            }
+        })
+        .collect_view();
+
+    let set_filter = move |f: fn(&mut Filters, String)| move |ev| filters.update(|x| f(x, event_target_value(&ev)));
+    let options = move |list: fn(&Model) -> &Vec<String>, current: fn(&Filters) -> String| {
+        move || {
+            let cur = filters.with(current);
+            model.with(|m| list(m).clone()).into_iter().map(|v| {
+                let selected = v == cur;
+                ui! { <option value=v.clone() selected=selected>{v.clone()}</option> }
+            }).collect_view()
+        }
+    };
+
+    let intents_rows = move || {
+        let all = repo.get().is_empty();
+        let hub_root = hub.and_then(|h| h.get()).map(|h| text(&h["root"]));
+        model.with(|m| {
+            let mut rows: Vec<AnyView> = m.intents.iter().map(|IntentRow { key: k, repo: r, id, all: list, last, count, errors: n, usage: u }| {
+                let refs: Vec<&Value> = list.iter().collect();
+                let (classes, label) = progress(&refs);
+                let dots = classes.into_iter().zip(STAGES).map(|(c, s)| ui! { <li class="dot" class:dot-done={c == "done"} class:dot-current={c == "current"} title=s></li> }).collect_view();
+                let k2 = k.clone();
+                let row_repo = if all { r.clone() } else { repo.get_untracked() };
+                let id_cell = if hub_mode && hub_root.as_deref() == Some(row_repo.as_str()) {
+                    let text = id.clone();
+                    ui! { <td><NavLink href=format!("/board/intent/{id}")>{text}</NavLink></td> }.into_any()
+                } else {
+                    ui! { <td>{id.clone()}</td> }.into_any()
+                };
+                ui! {
+                    <tr class:has-error={*n > 0} on:click=move |_| filters.update(|f| f.trace = k2.clone())>
+                        {all.then(|| ui! { <td>{r.clone()}</td> })}
+                        {id_cell}
+                        <td><ol class="inline-flex gap-1 list-none m-0 mr-2 p-0 align-middle">{dots}</ol><span class="label">{label}</span></td>
+                        <td>{local(last)}</td>
+                        <td class="num">{*count}</td>
+                        {errors_cell(*n)}
+                        {TOKENS.map(|t| tok_cell(u.as_ref(), t))}
+                    </tr>
+                }.into_any()
+            }).collect();
+            rows.extend(m.owner_rows.iter().map(|u| ui! {
+                <tr>
+                    {all.then(|| ui! { <td>{text(&u["repo"])}</td> })}
+                    <td>{text(&u["owner"])}</td><td></td><td></td><td></td><td></td>
+                    {TOKENS.map(|t| tok_cell(Some(u), t))}
+                </tr>
+            }.into_any()));
+            rows
+        })
+    };
+
+    ui! {
+        <main id="view-monitor" class="px-4 py-6 flex flex-col gap-6">
+            <div class="flex flex-wrap gap-x-4 gap-y-2 items-center">
+                {toggles("Range", range, &[("7", "7d"), ("30", "30d"), ("90", "90d"), ("0", "All")], Signal::stored(false))}
+                <span class="flex-1"></span>
+                <span id="msg" class="text-sm text-muted" role="status">{move || msg.get()}</span>
+                <span id="tz" class="text-sm text-muted">{move || tz.get()}</span>
+                <label class="text-sm flex items-center gap-2"><input id="auto" type="checkbox" prop:checked=auto on:change=move |ev| auto.set(event_target_checked(&ev))/>" Auto-refresh (5 s)"</label>
+                <button id="theme" type="button" aria-label="Switch dark mode on or off" on:click=theme>{move || if dark.get() { "Dark: on" } else { "Dark: off" }}</button>
+                <button id="refresh" type="button" class="btn-primary" on:click=move |_| load()>"Refresh"</button>
+            </div>
+            <section id="tiles" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">{tiles}</section>
+            <div class="grid xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] gap-6">
+                <section class="card min-w-0">
+                    <div class="flex flex-wrap gap-x-4 gap-y-2 items-center mb-3">
+                        <h2 class="card-title m-0 flex-1">"Activity"</h2>
+                        <span class="text-xs text-muted" hidden=move || metric.get() != "tokens">"Tokens are per session"</span>
+                        {toggles("Group by", group, &[("agent", "Agent"), ("stage", "Stage")], Signal::derive(move || metric.get() == "tokens"))}
+                        {toggles("Metric", metric, &[("ms", "Agent time"), ("tokens", "Tokens")], Signal::stored(false))}
+                    </div>
+                    <p class="m-0 mb-2 text-sm text-muted" hidden=move || !model.with(|m| m.chart_empty)>"No events in this range. Pick All."</p>
+                    <div class="relative h-72"><canvas id="chart" role="img" aria-label="Chart"></canvas></div>
+                </section>
+                <section class="card min-w-0">
+                    <h2 class="card-title">"Agents and models"</h2>
+                    <div class="overflow-x-auto"><table id="agents" class="w-full border-collapse">
+                        <thead><tr><th>"Stage"</th><th>"Agent"</th><th>"Model"</th><th class="num">"Events"</th><th class="num">"Errors"</th><th class="num">"Time (ms)"</th></tr></thead>
+                        <tbody>{move || model.with(|m| m.agents.iter().map(|a| ui! {
+                            <tr><td>{a[0].clone()}</td><td>{a[1].clone()}</td><td>{a[2].clone()}</td><td class="num">{a[3].clone()}</td><td class="num">{a[4].clone()}</td><td class="num">{a[5].clone()}</td></tr>
+                        }).collect_view())}</tbody>
+                    </table></div>
+                </section>
+            </div>
+            <section id="sessions" class="card" hidden=move || model.with(|m| m.sessions.is_empty()) && sessions_q.get().is_empty()>
+                <div class="flex flex-wrap gap-x-4 gap-y-2 items-center mb-3">
+                    <h2 class="card-title m-0 flex-1">"Session token usage (main transcript, latest snapshot per session)"</h2>
+                    <input id="sessions-q" type="search" placeholder="Search sessions…" aria-label="Search sessions" bind:value=sessions_q/>
+                </div>
+                <div class="overflow-x-auto"><table class="w-full border-collapse">
+                    <thead><tr><th>"Session"</th><th>"Updated"</th><th>"Checkpoint"</th><th>"Outcome"</th><th class="num">"Responses"</th><th class="num">"Input"</th><th class="num">"Output"</th><th class="num">"Cache read"</th><th class="num">"Cache write"</th></tr></thead>
+                    <tbody>{move || model.with(|m| m.sessions.iter().map(|s| {
+                        let oc = outcome_of(s);
+                        let sid = text(&s["session_id"]);
+                        let status = (s["usage_status"] != "available").then(|| format!(" {} ({})", text(&s["usage_status"]), text(&s["usage_reason"])));
+                        ui! {
+                            <tr class:has-error={oc == "error"}>
+                                <td title=sid.clone()>{sid.chars().take(8).collect::<String>()}</td><td>{local(s["ts"].as_str().unwrap_or(""))}</td><td>{text(&s["checkpoint"])}</td>
+                                <td><span class=if oc == "error" { "badge-err" } else { "badge-ok" }>{oc.clone()}</span>{status.map(|t| ui! { <span class="label">{t}</span> })}</td>
+                                <td class="num">{text(&s["usage_record_count"])}</td>
+                                {["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].map(|k| tok_cell(Some(s).filter(|s| !s[k].is_null()), k))}
+                            </tr>
+                        }
+                    }).collect_view())}</tbody>
+                </table></div>
+            </section>
+            <section class="card">
+                <h2 class="card-title">"Intents (events and errors follow the range; progress and tokens are all-time)"</h2>
+                <div class="overflow-x-auto"><table id="intents" class="w-full border-collapse">
+                    <thead><tr>{move || intent_columns(&repo.get()).into_iter().map(|h| header("intents", h)).collect_view()}</tr></thead>
+                    <tbody>{intents_rows}</tbody>
+                </table></div>
+            </section>
+            <section id="filters" class="card flex flex-wrap gap-x-4 gap-y-3 items-end">
+                <label class="field">"Intent"<select id="trace" on:change=set_filter(|f, v| f.trace = v)><option value="">"all"</option>{options(|m| &m.trace_options, |f| f.trace.clone())}</select></label>
+                <label class="field">"Outcome"<select id="f-outcome" on:change=set_filter(|f, v| f.outcome = v)>
+                    <option value="" selected=move || filters.with(|f| f.outcome.is_empty())>"all"</option>
+                    <option value="ok" selected=move || filters.with(|f| f.outcome == "ok")>"ok"</option>
+                    <option value="error" selected=move || filters.with(|f| f.outcome == "error")>"error"</option>
+                </select></label>
+                <label class="field">"Event"<select id="f-event" on:change=set_filter(|f, v| f.event = v)><option value="">"all"</option>{options(|m| &m.event_options, |f| f.event.clone())}</select></label>
+                <label class="field">"Agent"<select id="f-agent" on:change=set_filter(|f, v| f.agent = v)><option value="">"all"</option>{options(|m| &m.agent_options, |f| f.agent.clone())}</select></label>
+                <label class="field grow">"Search"<input id="f-text" type="search" placeholder="Filter events…" prop:value=move || filters.with(|f| f.text.clone()) on:input=set_filter(|f, v| f.text = v)/></label>
+                <button id="f-clear" type="button" on:click=move |_| filters.set(Filters::default())>"Clear filters"</button>
+                <span id="count" class="text-sm text-muted self-center">{move || model.with(|m| format!("Showing {} of {} events", m.events.len(), m.in_range))}</span>
+            </section>
+            <section id="timeline" class="card" hidden=move || filters.with(|f| f.trace.is_empty())>
+                <h2 class="card-title">"Timeline"</h2>
+                <ol class="list-none m-0 p-0">{move || model.with(|m| m.timeline.iter().map(|(err, parts)| {
+                    let head = parts.len() == 3;
+                    ui! {
+                        <li class=if head { "font-semibold mt-3 py-1 border-b border-border flex gap-4" } else { "flex flex-wrap gap-x-4 py-1 pl-4 tabular-nums" } class:err=*err>
+                            {parts.iter().map(|p| ui! { <span>{p.clone()}</span> }).collect_view()}
+                        </li>
+                    }
+                }).collect_view())}</ol>
+            </section>
+            <section id="events" class="card">
+                <h2 class="card-title">"Events"</h2>
+                <div class="max-h-[70vh] overflow-auto"><table class="w-full border-collapse">
+                    <thead><tr>{move || event_columns(&repo.get()).into_iter().map(|h| header("events", h)).collect_view()}</tr></thead>
+                    <tbody>{move || {
+                        let all = repo.get().is_empty();
+                        model.with(|m| m.events.iter().map(|e| {
+                            let outcome = if is_err(e) { "! error".to_owned() } else { text(&e["outcome"]) };
+                            ui! {
+                                <tr class:has-error=is_err(e)>
+                                    {all.then(|| ui! { <td>{text(&e["repo"])}</td> })}
+                                    <td>{local(e["ts"].as_str().unwrap_or(""))}</td><td>{text(&e["event"])}</td><td>{text(&e["trace_id"])}</td><td>{text(&e["stage"])}</td>
+                                    <td>{text(&e["agent"])}</td><td>{text(&e["model"])}</td><td>{text(&e["via"])}</td>
+                                    <td class:err=is_err(e)>{outcome}</td><td class="num">{e["ms"].as_f64().map(dur).unwrap_or_default()}</td>
+                                </tr>
+                            }
+                        }).collect_view())
+                    }}</tbody>
+                </table></div>
+            </section>
+        </main>
+    }
+}
+
+/// A table header; the Repo column carries its old id (`intents-repo`, `events-repo`).
+fn header(table: &'static str, h: &'static str) -> impl IntoView {
+    let id = (h == "Repo").then(|| format!("{table}-repo"));
+    let num = matches!(h, "Events" | "Errors" | "Input" | "Output" | "Cache read" | "Cache write" | "ms");
+    ui! { <th id=id class:num=num>{h}</th> }
+}
+
+/// Dark is the default; the button switches `data-theme` on `<html>` (not saved: no storage).
+fn set_theme(dark: bool) {
+    #[cfg(feature = "hydrate")]
+    if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
+        let _ = el.set_attribute("data-theme", if dark { "dark" } else { "light" });
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = dark;
+}
+
+/// Redraws the sparklines and the activity chart whenever the model or the theme changes.
+#[cfg(feature = "hydrate")]
+fn draw_charts(model: Memo<Model>, dark: RwSignal<bool>, metric: RwSignal<String>) {
+    use super::chart::{css_var, draw, rgba, Drawn};
+    use serde_json::json;
+    use wasm_bindgen::JsCast;
+    let drawn = StoredValue::new_local(Vec::<Drawn>::new());
+    let canvas = |id: &str| web_sys::window()?.document()?.get_element_by_id(id)?.dyn_into::<web_sys::HtmlCanvasElement>().ok();
+    Effect::new(move |_| {
+        dark.track();
+        let m = model.get();
+        let ms = metric.get_untracked() == "ms";
+        drawn.update_value(|d| d.clear());
+        let mut out = Vec::new();
+        let colors = ["--color-series-2", "--color-series-1", "--color-series-3", "--color-err"];
+        for (i, id) in ["spark-sessions", "spark-ms", "spark-tokens", "spark-errors"].iter().enumerate() {
+            let col = css_var(colors[i]);
+            let config = json!({"type": "line", "data": {"labels": m.labels, "datasets": [{"data": m.sparks.get(i).cloned().unwrap_or_default(), "fill": true, "tension": 0.35,
+                "borderWidth": 2, "pointRadius": 0, "borderColor": col, "backgroundColor": rgba(&col, 0.25)}]},
+                "options": {"responsive": true, "maintainAspectRatio": false, "animation": false, "events": [], "plugins": {"legend": {"display": false}, "tooltip": {"enabled": false}},
+                "scales": {"x": {"display": false}, "y": {"display": false, "beginAtZero": true}}}});
+            if let Some(c) = canvas(id).and_then(|c| draw(&c, &config, None)) {
+                out.push(c);
+            }
+        }
+        let (fg, muted, line, surface) = (css_var("--color-text"), css_var("--color-muted"), css_var("--color-border"), css_var("--color-surface-2"));
+        let datasets: Vec<Value> = m.main.iter().map(|(si, name, data)| {
+            let col = if *si < m.top { css_var(&format!("--color-series-{}", si + 1)) } else { css_var("--color-series-other") };
+            json!({"label": name, "data": data, "borderColor": col, "backgroundColor": rgba(&col, 0.35), "fill": "stack", "tension": 0.35, "borderWidth": 2,
+                "pointRadius": 0, "pointHoverRadius": 4, "pointHoverBackgroundColor": col, "pointHoverBorderColor": surface, "pointHoverBorderWidth": 2})
+        }).collect();
+        let config = json!({"type": "line", "data": {"labels": m.labels, "datasets": datasets},
+            "options": {"responsive": true, "maintainAspectRatio": false, "animation": false, "interaction": {"mode": "index", "intersect": false},
+                "plugins": {"legend": {"display": m.main.len() >= 2, "position": "top", "labels": {"usePointStyle": true, "boxWidth": 8, "color": fg}},
+                    "tooltip": {"mode": "index", "intersect": false, "borderWidth": 1, "backgroundColor": surface, "titleColor": fg, "bodyColor": fg, "borderColor": line, "callbacks": {}}},
+                "scales": {"x": {"grid": {"display": false}, "ticks": {"maxTicksLimit": 10, "maxRotation": 0, "color": muted}},
+                    "y": {"stacked": true, "beginAtZero": true, "grid": {"color": line}, "ticks": {"color": muted}}}}});
+        let format: fn(f64) -> String = if ms { dur } else { compact };
+        if let Some(c) = canvas("chart").and_then(|c| draw(&c, &config, Some(format))) {
+            out.push(c);
+        }
+        drawn.set_value(out);
+    });
+}

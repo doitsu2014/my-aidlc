@@ -1,52 +1,34 @@
-//! The monitor HTTP layer: raw `std::net`, one request per connection. Each path has its methods
-//! (`allowed`); PUT and POST carry a JSON body capped at 4 KiB (`MAX_BODY`; 64 KiB on the extension
-//! routes, `max_body`), read within the head deadline. Board pages and the hub API exist only when serve opened a hub (`Ctx.hub`). Nothing
+//! The `/api` adapter: `check` (rows 3–7: bytes, methods, Host, Origin) and `route` (which paths
+//! exist, the token, the dispatch to the handlers). Each path has its methods (`allowed`); PUT and
+//! POST carry a JSON body capped at 4 KiB (`MAX_BODY`; 64 KiB on the extension routes, `max_body`).
+//! The transport is `server`. The hub API exists only when serve opened a hub (`Ctx.hub`). Nothing
 //! here writes to stdout, and no request is logged.
 
 use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::keychain::{self, Keychain};
 use dtech_aidlc_core::{ai, github, home, hub, runner, util};
-use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// CFG-010.
-const MAX_CONNECTIONS: usize = 16;
-const HEAD_DEADLINE: Duration = Duration::from_secs(5);
-const MAX_HEAD: usize = 8 * 1024;
-const MAX_BODY: usize = 4096;
-const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-const DRAIN_BYTES: usize = 1024 * 1024;
-const DRAIN_TIME: Duration = Duration::from_secs(1);
+pub(crate) const MAX_BODY: usize = 4096;
 
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
+pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
-const INDEX: &str = include_str!("assets/index.html");
-const APP_JS: &str = include_str!("assets/app.js");
-const APP_CSS: &str = include_str!("assets/app.css");
-const HUB_JS: &str = include_str!("assets/hub.js");
-const EXT_JS: &str = include_str!("assets/ext.js");
 /// Vendored Chart.js 4.6.2, unchanged bytes of `dist/chart.umd.min.js` from `npm pack chart.js@4.6.2`.
 /// sha256 3f288f4f26882c26b58931fb586a9b4f30370b5de38d69dc005b0bd05b08e113.
 /// Update by hand at each release: check `npm view chart.js version` and the GitHub advisories, re-vendor with
 /// `npm pack chart.js@X` in an empty dir (run nothing from it), then update this comment, the sha256 and the banner
 /// in `assets_are_csp_safe`.
-const CHART_JS: &str = include_str!("assets/chart.umd.min.js");
+pub(crate) const CHART_JS: &str = include_str!("assets/chart.umd.min.js");
 
 pub struct Response {
-    status: u16,
-    content_type: &'static str,
-    body: String,
-    allow: Option<&'static str>,
-    www_authenticate: bool,
-    /// Read and discard the unread request bytes (bounded) so the reply is delivered.
-    /// Runs for every error reply except 408/503 (wider than IF-018/CFG-010's refused-method
-    /// case); measured bound is about 1 MiB or 1 s, whichever comes first (DRAIN_BYTES/DRAIN_TIME).
-    drain: bool,
+    pub(crate) status: u16,
+    pub(crate) content_type: &'static str,
+    pub(crate) body: String,
+    pub(crate) allow: Option<&'static str>,
+    pub(crate) www_authenticate: bool,
 }
 
 impl Response {
@@ -57,18 +39,16 @@ impl Response {
             body,
             allow: None,
             www_authenticate: false,
-            drain: false,
         }
     }
 
-    fn err(status: u16, code: &str) -> Response {
+    pub(crate) fn err(status: u16, code: &str) -> Response {
         Response {
             status,
             content_type: "application/json",
             body: format!("{{\"error\":\"{code}\"}}"),
             allow: (status == 405).then_some("GET"),
             www_authenticate: status == 401,
-            drain: !matches!(status, 408 | 503),
         }
     }
 
@@ -97,7 +77,7 @@ fn not_allowed(allow: &'static str) -> Response {
     r
 }
 
-fn reason(status: u16) -> &'static str {
+pub(crate) fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         400 => "Bad Request",
@@ -117,26 +97,6 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn write_response(s: &mut TcpStream, r: &Response) {
-    let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: {CSP}\r\n",
-        r.status,
-        reason(r.status),
-        r.content_type,
-        r.body.len()
-    );
-    if let Some(v) = r.allow {
-        head.push_str(&format!("Allow: {v}\r\n"));
-    }
-    if r.www_authenticate {
-        head.push_str("WWW-Authenticate: Bearer\r\n");
-    }
-    head.push_str("\r\n");
-    head.push_str(&r.body);
-    let _ = s.write_all(head.as_bytes());
-    let _ = s.flush();
-}
-
 /// Constant-time token comparison: lengths first (public), then an XOR fold of every byte.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -154,138 +114,15 @@ pub fn guarded<F: FnOnce() -> Response>(f: F) -> Response {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Response::err(500, "internal_error"))
 }
 
-/// Releases the connection slot when dropped, also on a panic.
-struct Slot(Arc<AtomicUsize>);
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-struct Ctx {
-    home: PathBuf,
-    port: u16,
+#[derive(Clone)]
+pub(crate) struct Ctx {
+    pub(crate) home: PathBuf,
+    pub(crate) port: u16,
     /// The hub resolved once at startup; `None` is Mode 1.
-    hub: Option<home::Root>,
+    pub(crate) hub: Option<home::Root>,
     /// The external tools and the base env for `gh` calls (Check access, GitHub settings).
-    tools: Tools,
-    base_env: Vec<(String, String)>,
-}
-
-/// Accept loop. Never returns; the process ends on a signal.
-pub fn serve(listener: TcpListener, home: PathBuf, hub: Option<home::Root>, tools: Tools, base_env: Vec<(String, String)>) -> ! {
-    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-    let ctx = Arc::new(Ctx { home, port, hub, tools, base_env });
-    let slots = Arc::new(AtomicUsize::new(0));
-    loop {
-        let mut stream = match listener.accept() {
-            Ok((s, _)) => s,
-            Err(_) => {
-                std::thread::sleep(Duration::from_millis(10));
-                continue;
-            }
-        };
-        if slots.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-            slots.fetch_sub(1, Ordering::SeqCst);
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-            write_response(&mut stream, &Response::err(503, "busy"));
-            continue;
-        }
-        let slot = Slot(slots.clone());
-        let ctx = ctx.clone();
-        // A failed spawn drops the closure, and with it the slot.
-        let _ = std::thread::Builder::new().spawn(move || {
-            let _slot = slot;
-            handle(stream, &ctx);
-        });
-    }
-}
-
-fn handle(mut s: TcpStream, ctx: &Ctx) {
-    let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
-    let resp = match guarded(|| process(&mut s, ctx)) {
-        r if r.status == 0 => return,
-        r => r,
-    };
-    write_response(&mut s, &resp);
-    if resp.drain {
-        let _ = s.shutdown(Shutdown::Write);
-        drain(&mut s);
-    }
-}
-
-fn drain(s: &mut TcpStream) {
-    let start = Instant::now();
-    let mut left = DRAIN_BYTES;
-    let mut buf = [0u8; 16 * 1024];
-    while left > 0 {
-        let Some(rest) = DRAIN_TIME.checked_sub(start.elapsed()) else {
-            break;
-        };
-        if s.set_read_timeout(Some(rest.max(Duration::from_millis(1))))
-            .is_err()
-        {
-            break;
-        }
-        match s.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => left = left.saturating_sub(n),
-        }
-    }
-}
-
-fn is_timeout(e: &std::io::Error) -> bool {
-    // Windows reports a read timeout as TimedOut, Unix as WouldBlock.
-    matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
-}
-
-enum Head {
-    /// The head without its `\r\n\r\n`, and any bytes already read past it.
-    Complete(Vec<u8>, Vec<u8>),
-    Timeout,
-    TooLarge,
-    Closed,
-}
-
-fn read_head(s: &mut TcpStream, start: Instant) -> Head {
-    let mut buf: Vec<u8> = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 2048];
-    loop {
-        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            return if i + 4 > MAX_HEAD {
-                Head::TooLarge
-            } else {
-                let extra = buf.split_off(i + 4);
-                buf.truncate(i);
-                Head::Complete(buf, extra)
-            };
-        }
-        if buf.len() >= MAX_HEAD + 3 {
-            return Head::TooLarge;
-        }
-        let Some(rest) = HEAD_DEADLINE.checked_sub(start.elapsed()) else {
-            return Head::Timeout;
-        };
-        if s.set_read_timeout(Some(rest.max(Duration::from_millis(1))))
-            .is_err()
-        {
-            return Head::Closed;
-        }
-        match s.read(&mut chunk) {
-            Ok(0) => return Head::Closed,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(e) if is_timeout(&e) => return Head::Timeout,
-            Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            Err(_) => return Head::Closed,
-        }
-    }
-}
-
-/// Status 0 means "close without a reply" (the peer went away before a full head).
-fn silent() -> Response {
-    let mut r = Response::err(500, "internal_error");
-    r.status = 0;
-    r
+    pub(crate) tools: Tools,
+    pub(crate) base_env: Vec<(String, String)>,
 }
 
 fn bad() -> Response {
@@ -293,183 +130,107 @@ fn bad() -> Response {
 }
 
 /// The extension routes take 64 KiB bodies (P2d D7); every other PUT or POST 4 KiB.
-const EXT_MAX_BODY: usize = 64 * 1024;
+pub(crate) const EXT_MAX_BODY: usize = 64 * 1024;
 
 /// The body cap of a request path.
-fn max_body(path: &str) -> usize {
+pub(crate) fn max_body(path: &str) -> usize {
     if path.starts_with("/api/extensions/") { EXT_MAX_BODY } else { MAX_BODY }
 }
 
-/// `Some(n)` when the head is a PUT or POST with exactly one `Content-Length` in
-/// `1..=max_body(target)`. Everything else is left to `route`, the single place for the rules.
-fn body_len(head: &[u8]) -> Option<usize> {
-    let text = std::str::from_utf8(head).ok()?;
-    if !text.starts_with("PUT ") && !text.starts_with("POST ") {
+/// One parsed request: header names lowercased, values OWS-trimmed (RFC 9110 space/tab), the
+/// body empty unless `body_len` allowed reading it.
+#[derive(Clone)]
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) query: Option<String>,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
+}
+
+impl Request {
+    /// Every value of the header `name` (lowercase), in order.
+    fn all(&self, name: &str) -> Vec<&str> {
+        self.headers.iter().filter(|(n, _)| n == name).map(|(_, v)| v.as_str()).collect()
+    }
+}
+
+/// `Some(n)` when the request is a PUT or POST with exactly one `Content-Length` in
+/// `1..=max_body(path)`. Everything else is left to `route`, the single place for the rules.
+pub(crate) fn body_len(method: &str, path: &str, headers: &[(String, String)]) -> Option<usize> {
+    if method != "PUT" && method != "POST" {
         return None;
     }
-    let target = text.split("\r\n").next()?.split(' ').nth(1)?;
-    let cap = max_body(target.split('?').next().unwrap_or(target));
-    let lens: Vec<&str> = text
-        .split("\r\n")
-        .skip(1)
-        .filter_map(|l| l.split_once(':'))
-        .filter(|(n, _)| n.eq_ignore_ascii_case("content-length"))
-        .map(|(_, v)| v.trim_matches(|c| c == ' ' || c == '\t'))
-        .collect();
+    let lens: Vec<&str> = headers.iter().filter(|(n, _)| n == "content-length").map(|(_, v)| v.as_str()).collect();
     match lens[..] {
-        [v] => v.parse().ok().filter(|n| (1..=cap).contains(n)),
+        [v] => v.parse().ok().filter(|n| (1..=max_body(path)).contains(n)),
         _ => None,
     }
 }
 
-fn process(s: &mut TcpStream, ctx: &Ctx) -> Response {
-    let start = Instant::now();
-    let (head, mut body) = match read_head(s, start) {
-        Head::Complete(h, extra) => (h, extra),
-        Head::Timeout => return Response::err(408, "request_timeout"),
-        Head::TooLarge => return Response::err(431, "header_too_large"),
-        Head::Closed => return silent(),
-    };
-    match body_len(&head) {
-        Some(n) => {
-            let mut chunk = [0u8; 2048];
-            while body.len() < n {
-                let Some(rest) = HEAD_DEADLINE.checked_sub(start.elapsed()) else {
-                    return Response::err(408, "request_timeout");
-                };
-                if s.set_read_timeout(Some(rest.max(Duration::from_millis(1)))).is_err() {
-                    return silent();
-                }
-                match s.read(&mut chunk[..(n - body.len()).min(2048)]) {
-                    Ok(0) => return silent(),
-                    Ok(k) => body.extend_from_slice(&chunk[..k]),
-                    Err(e) if is_timeout(&e) => return Response::err(408, "request_timeout"),
-                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                    Err(_) => return silent(),
-                }
-            }
-        }
-        None => body.clear(),
-    }
-    route(&head, &body, ctx)
-}
-
-fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
-    // Row 3: ASCII only, no control bytes (CR and LF only as the CRLF line ends).
-    if head
-        .iter()
-        .any(|&b| b >= 0x80 || b == 0x7f || (b < 0x20 && !matches!(b, b'\r' | b'\n' | b'\t')))
+/// Rows 3–7: the byte rule, the method table, Host, Transfer-Encoding, GET body, Origin.
+pub(crate) fn check(r: &Request, port: u16) -> Result<(), Response> {
+    // Row 3 on each part (the transport may have parsed the head already).
+    let bad_byte = |s: &str| s.bytes().any(|b| b >= 0x80 || b == 0x7f || (b < 0x20 && b != b'\t'));
+    if bad_byte(&r.method)
+        || bad_byte(&r.path)
+        || r.query.as_deref().is_some_and(bad_byte)
+        || r.headers.iter().any(|(n, v)| bad_byte(n) || bad_byte(v))
     {
-        return bad();
+        return Err(bad());
     }
-    let Ok(text) = std::str::from_utf8(head) else {
-        return bad();
-    };
-    let mut lines = text.split("\r\n");
-    let request_line = lines.next().unwrap_or("");
-    let parts: Vec<&str> = request_line.split(' ').collect();
-    let [method, target, version] = parts[..] else {
-        return bad();
-    };
-    if method.is_empty()
-        || !method
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-        || !target.starts_with('/')
-        || !matches!(version, "HTTP/1.0" | "HTTP/1.1")
-        || request_line.contains(['\r', '\n'])
-    {
-        return bad();
+    let method = r.method.as_str();
+    if method.is_empty() || !method.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)) {
+        return Err(bad());
     }
-    let mut headers: Vec<(String, &str)> = Vec::new();
-    for line in lines {
-        if line.contains(['\r', '\n']) {
-            return bad();
-        }
-        let Some((name, value)) = line.split_once(':') else {
-            return bad();
-        };
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic() && b != b':') {
-            return bad();
-        }
-        // RFC 9110 OWS (space/tab) around a field value is stripped, so a trailing space
-        // after the bearer token is accepted; the token itself is compared exactly (IF-018).
-        headers.push((
-            name.to_ascii_lowercase(),
-            value.trim_matches(|c| c == ' ' || c == '\t'),
-        ));
+    if r.headers.iter().any(|(name, _)| name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic() && b != b':')) {
+        return Err(bad());
     }
     // Row 4: the method table; anything else is 405 with `Allow`. Only a PUT or POST body is
-    // read (the drain delivers other replies).
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (target, None),
-    };
-    let allow = allowed(path);
+    // read.
+    let allow = allowed(&r.path);
     if !allow.split(", ").any(|m| m == method) {
-        return not_allowed(allow);
+        return Err(not_allowed(allow));
     }
     let (put, post) = (method == "PUT", method == "POST");
-    let all = |name: &str| -> Vec<&str> {
-        headers
-            .iter()
-            .filter(|(n, _)| n == name)
-            .map(|(_, v)| *v)
-            .collect()
-    };
     // Row 5. A GET carries no body; a PUT or POST at most one `Content-Length`.
-    let hosts = all("host");
-    let lens = all("content-length");
+    let hosts = r.all("host");
+    let lens = r.all("content-length");
     if hosts.len() > 1
-        || !all("transfer-encoding").is_empty()
+        || !r.all("transfer-encoding").is_empty()
         || (method == "GET" && lens.iter().any(|v| *v != "0"))
         || ((put || post) && lens.len() > 1)
     {
-        return bad();
+        return Err(bad());
     }
     // Row 6.
-    if hosts.first().copied() != Some(format!("127.0.0.1:{}", ctx.port).as_str()) {
-        return Response::err(421, "host_rejected");
+    if hosts.first().copied() != Some(format!("127.0.0.1:{port}").as_str()) {
+        return Err(Response::err(421, "host_rejected"));
     }
     // Row 7.
-    let origin = format!("http://127.0.0.1:{}", ctx.port);
-    if all("origin").iter().any(|v| *v != origin)
-        || all("sec-fetch-site")
-            .iter()
-            .any(|v| !matches!(*v, "same-origin" | "none"))
+    let origin = format!("http://127.0.0.1:{port}");
+    let origins = r.all("origin");
+    if origins.iter().any(|v| *v != origin)
+        || r.all("sec-fetch-site").iter().any(|v| !matches!(*v, "same-origin" | "none"))
     {
-        return Response::err(403, "origin_rejected");
+        return Err(Response::err(403, "origin_rejected"));
     }
     // A PUT, POST or DELETE must also carry exactly one Origin, ours.
-    if (put || post || method == "DELETE") && all("origin")[..] != [origin.as_str()] {
-        return Response::err(403, "origin_rejected");
+    if (put || post || method == "DELETE") && origins[..] != [origin.as_str()] {
+        return Err(Response::err(403, "origin_rejected"));
     }
-    // Row 8: exact raw target, no percent-decoding, query only on /api/events and /api/usage.
+    Ok(())
+}
+
+/// Row 8 (which paths exist), row 9 (the token) and the dispatch, for a request `check` passed.
+pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
+    let (method, path, query) = (r.method.as_str(), r.path.as_str(), r.query.as_deref());
+    let (put, post) = (method == "PUT", method == "POST");
+    // Row 8 for /api: exact raw target, no percent-decoding, query only on /api/events and /api/usage.
+    // Pages and assets are served by `server` (no query, this mode only).
     match (path, query) {
-        ("/" | "/monitor" | "/settings", None) => {
-            return Response::ok("text/html; charset=utf-8", INDEX.to_owned())
-        }
-        ("/app.js", None) => {
-            return Response::ok("text/javascript; charset=utf-8", APP_JS.to_owned())
-        }
-        ("/chart.umd.min.js", None) => {
-            return Response::ok("text/javascript; charset=utf-8", CHART_JS.to_owned())
-        }
-        ("/app.css", None) => return Response::ok("text/css; charset=utf-8", APP_CSS.to_owned()),
-        ("/hub.js", None) => {
-            return Response::ok("text/javascript; charset=utf-8", HUB_JS.to_owned())
-        }
-        ("/ext.js", None) => {
-            return Response::ok("text/javascript; charset=utf-8", EXT_JS.to_owned())
-        }
         ("/api/events" | "/api/usage" | "/api/settings/access" | "/api/settings/registry" | "/api/app", _) => {}
         (p, _) if ext_api(p) => {}
-        ("/extensions", None) if ctx.hub.is_none() => {
-            return Response::ok("text/html; charset=utf-8", INDEX.to_owned())
-        }
-        (p, None) if ctx.hub.is_some() && board_page(p) => {
-            return Response::ok("text/html; charset=utf-8", INDEX.to_owned())
-        }
         (p, _) if ctx.hub.is_some() && hub_api(p) => {}
         _ => return Response::err(404, "not_found"),
     }
@@ -478,7 +239,7 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
     let Ok(token) = home::token(&ctx.home) else {
         return Response::err(503, "token_unavailable");
     };
-    let auth = all("authorization");
+    let auth = r.all("authorization");
     let presented = match auth[..] {
         [one] => one.strip_prefix("Bearer "),
         _ => None,
@@ -493,7 +254,7 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
     }
     if put || post {
         let seg = segments(path);
-        return match (path, json_body(&all, path, body)) {
+        return match (path, json_body(r)) {
             (_, Err(r)) => r,
             (_, Ok(_)) if matches!(seg[..], ["api", "extensions", "repo", _, _]) => Response::err(403, "repo_layer_read_only"),
             (_, Ok(obj)) if matches!(seg[..], ["api", "extensions", "hub", _, _]) => match &ctx.hub {
@@ -582,7 +343,7 @@ fn allowed(path: &str) -> &'static str {
 }
 
 /// `/board`, `/board/task/<id>`, `/board/intent/<id>` with a valid id.
-fn board_page(path: &str) -> bool {
+pub(crate) fn board_page(path: &str) -> bool {
     match segments(path)[..] {
         ["board"] => true,
         ["board", "task" | "intent", id] => util::valid_id(id),
@@ -683,11 +444,12 @@ fn get_app(ctx: &Ctx) -> Response {
 }
 
 /// PUT body rules, in order: Content-Type 415, Content-Length 400/413, length match 400, JSON object 400.
-fn json_body<'a>(all: &impl Fn(&str) -> Vec<&'a str>, path: &str, body: &[u8]) -> Result<Obj, Response> {
-    if !matches!(all("content-type")[..], ["application/json" | "application/json; charset=utf-8"]) {
+fn json_body(r: &Request) -> Result<Obj, Response> {
+    let (path, body) = (r.path.as_str(), r.body.as_slice());
+    if !matches!(r.all("content-type")[..], ["application/json" | "application/json; charset=utf-8"]) {
         return Err(Response::err(415, "unsupported_media_type"));
     }
-    let n = match all("content-length")[..] {
+    let n = match r.all("content-length")[..] {
         [v] => v.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(bad)?,
         _ => return Err(bad()),
     };
@@ -1469,11 +1231,14 @@ fn put_registry(ctx: &Ctx, o: &Obj) -> Response {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
 
     /// A parent temp dir with `home/` and one registered dir per name, plus the created token.
-    fn fixture(names: &[&str]) -> (Ctx, PathBuf, String) {
+    pub(crate) fn fixture(names: &[&str]) -> (Ctx, PathBuf, String) {
         static N: AtomicUsize = AtomicUsize::new(0);
         let parent = std::env::temp_dir().join(format!(
             "dtech-http-{}-{}-{}",
@@ -1498,8 +1263,47 @@ mod tests {
         Tools { claude: dir.join("missing-claude"), gh: dir.join("missing-gh"), github_url: format!("file://{}/remotes/", dir.display()) }
     }
 
+    /// What a test reads from a reply.
+    struct Reply {
+        status: u16,
+        content_type: String,
+        body: String,
+        allow: Option<String>,
+    }
+    /// The test bodies name the reply `Response`, as when they called `route` directly.
+    type Response = Reply;
+
+    /// One request through the real router (guard, `/api` adapter, pages), as the strings say.
     fn request(ctx: &Ctx, method: &str, target: &str, host: &str, extra: &str, body: &[u8]) -> Response {
-        route(format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n{extra}").trim_end_matches("\r\n").as_bytes(), body, ctx)
+        use tower::ServiceExt;
+        let mut req = axum::http::Request::builder().method(method).uri(target).header("host", host);
+        for line in extra.split("\r\n").filter(|l| !l.is_empty()) {
+            let (name, value) = line.split_once(':').expect("header line");
+            // `header` appends, so repeated headers stay repeated.
+            req = req.header(name, value.trim_matches(|c| c == ' ' || c == '\t'));
+        }
+        let req = req.body(axum::body::Body::from(body.to_vec())).expect("request");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let resp = super::super::server::router(Arc::new(ctx.clone())).oneshot(req).await.unwrap();
+            let header = |n: &str| resp.headers().get(n).map(|v| v.to_str().unwrap().to_owned());
+            let (content_type, allow) = (header("content-type").unwrap_or_default(), header("allow"));
+            let status = resp.status().as_u16();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            Reply { status, content_type, body: String::from_utf8(bytes.to_vec()).unwrap(), allow }
+        })
+    }
+
+    /// Starts `server::serve` for `ctx` on a free port in a background thread; the port.
+    pub(crate) fn spawn_server(ctx: &Ctx) -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ctx = Arc::new(Ctx { port, ..ctx.clone() });
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+            rt.block_on(super::super::server::serve(listener, ctx))
+        });
+        port
     }
 
     const ORIGIN: &str = "Origin: http://127.0.0.1:12345\r\n";
@@ -1511,8 +1315,8 @@ mod tests {
         request(ctx, "PUT", path, "127.0.0.1:12345", &h, body.as_bytes())
     }
 
-    fn allow(r: &Response) -> Option<&'static str> {
-        r.allow
+    fn allow(r: &Response) -> Option<&str> {
+        r.allow.as_deref()
     }
 
     fn get(ctx: &Ctx, target: &str, token: &str) -> Response {
@@ -1759,15 +1563,11 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// `process` reads a PUT body that arrives after the head, over a real socket.
+    /// The server reads a PUT body that arrives after the head, over a real socket.
     #[test]
     fn put_body_is_read_over_a_socket() {
         let (ctx, parent, token) = fixture(&[]);
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let home = ctx.home.clone();
-        let tools = test_tools(&parent);
-        std::thread::spawn(move || serve(listener, home, None, tools, vec![]));
+        let port = spawn_server(&ctx);
         let body = r#"{"port":7500}"#;
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(s, "PUT /api/settings/access HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), &body[..3]).unwrap();
@@ -1782,7 +1582,7 @@ mod tests {
     }
 
     /// The P1 fixture plus one hub, `payments-hub` (config name "Payments Hub"), active in the ctx.
-    fn fixture_hub(names: &[&str]) -> (Ctx, PathBuf, String) {
+    pub(crate) fn fixture_hub(names: &[&str]) -> (Ctx, PathBuf, String) {
         let (mut ctx, parent, token) = fixture(names);
         dtech_aidlc_core::hub::init(&ctx.home, &parent.join("payments-hub"), Some("Payments Hub")).unwrap();
         ctx.hub = home::roots(&ctx.home).unwrap().into_iter().find(|r| r.hub);
@@ -1798,15 +1598,16 @@ mod tests {
     #[test]
     fn board_routes_hub_vs_mode1() {
         let (hub, parent, token) = fixture_hub(&[]);
-        for t in ["/board", "/board/task/t-0001", "/board/intent/x"] {
+        for (t, root) in [("/board", "view-board"), ("/board/task/t-0001", "view-task"), ("/board/intent/x", "view-intent")] {
             let r = request(&hub, "GET", t, "127.0.0.1:12345", "", b"");
-            assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"), "{t}");
+            assert_eq!((r.status, r.content_type.as_str()), (200, "text/html; charset=utf-8"), "{t}");
+            assert!(r.body.contains(&format!("id=\"{root}\"")), "{t}");
         }
         for t in ["/board/task/BAD..", "/board/task/", "/board/intent/x/y", "/board?x=1", "/board/other/x"] {
             assert_eq!(request(&hub, "GET", t, "127.0.0.1:12345", "", b"").status, 404, "{t}");
         }
-        let js = request(&hub, "GET", "/hub.js", "127.0.0.1:12345", "", b"");
-        assert_eq!((js.status, js.content_type), (200, "text/javascript; charset=utf-8"));
+        let js = request(&hub, "GET", "/chart.umd.min.js", "127.0.0.1:12345", "", b"");
+        assert_eq!((js.status, js.content_type.as_str()), (200, "text/javascript; charset=utf-8"));
         // The POST check order on a hub route: 403, 401, 415, 413, 400, then the (not yet built) handler.
         let gate = "/api/intents/x/gate";
         let b = r#"{"stage":"deploy"}"#;
@@ -1857,8 +1658,8 @@ mod tests {
         assert_eq!((r.status, allow(&r)), (405, Some("POST")));
         let r = get(&m1, "/api/app", &t1);
         assert_eq!((r.status, json(&r)), (200, serde_json::json!({"mode": "repo"})));
-        assert_eq!(request(&m1, "GET", "/hub.js", "127.0.0.1:12345", "", b"").status, 200);
-        assert!(!INDEX.contains("/board"));
+        assert_eq!(request(&m1, "GET", "/chart.umd.min.js", "127.0.0.1:12345", "", b"").status, 200);
+        assert!(!topbar(&request(&m1, "GET", "/monitor", "127.0.0.1:12345", "", b"").body).contains("/board"));
         std::fs::remove_dir_all(parent).unwrap();
         std::fs::remove_dir_all(parent1).unwrap();
     }
@@ -1879,15 +1680,11 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// `process` reads a POST body that arrives after the head, over a real socket.
+    /// The server reads a POST body that arrives after the head, over a real socket.
     #[test]
     fn post_body_is_read_over_a_socket() {
         let (ctx, parent, token) = fixture_hub(&[]);
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (home, hub) = (ctx.home.clone(), ctx.hub.clone());
-        let tools = test_tools(&parent);
-        std::thread::spawn(move || serve(listener, home, hub, tools, vec![]));
+        let port = spawn_server(&ctx);
         let send = |body: &str, split: usize| {
             let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
             write!(s, "POST /api/tasks HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), &body[..split]).unwrap();
@@ -2538,46 +2335,10 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// The CSP allows no inline script or style and Trusted Types 'none' (spec R9, AC18).
+    /// The vendored Chart.js: exact banner and its own ban list (pages and the UI source are checked
+    /// by `server::tests::pages_are_csp_safe` and `app_sources_are_csp_safe`).
     #[test]
     fn assets_are_csp_safe() {
-        let banned = [
-            "innerHTML",
-            "outerHTML",
-            "insertAdjacentHTML",
-            "document.write",
-            "eval(",
-            "style=",
-            ".style.",
-            "http://",
-            "https://",
-            "url(",
-            "@import",
-        ];
-        // app.css is Tailwind output: only its exact licence banner at byte 0 may hold a URL.
-        let pre = "/*! tailwindcss v";
-        assert!(
-            APP_CSS.starts_with(pre),
-            "app.css must start with the Tailwind banner"
-        );
-        let end = APP_CSS.find("*/").expect("app.css banner has no end") + 2;
-        let (head, css) = APP_CSS.split_at(end);
-        let ver = head[pre.len()..]
-            .strip_suffix(" | MIT License | https://tailwindcss.com */")
-            .expect("app.css banner is not the Tailwind banner");
-        assert!(
-            !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || c == '.'),
-            "app.css banner has a bad version: {ver}"
-        );
-        for (name, text) in [("index.html", INDEX), ("app.js", APP_JS), ("hub.js", HUB_JS), ("ext.js", EXT_JS), ("app.css", css)] {
-            for b in banned {
-                assert!(!text.contains(b), "{name} contains {b}");
-            }
-            for (i, _) in text.match_indices("<script") {
-                let tag = &text[i..i + text[i..].find('>').unwrap_or(text.len() - i)];
-                assert!(tag.contains("src="), "{name} has an inline <script>");
-            }
-        }
         // Vendored Chart.js: exact version banner, its own ban list, one https string. `.style.` is allowed
         // here only (CSSOM writes pass `style-src 'self'`).
         let banner = "/*!\n * Chart.js v4.6.2\n * https://www.chartjs.org\n * (c) 2026 Chart.js Contributors\n * Released under the MIT License\n */";
@@ -2600,7 +2361,7 @@ mod tests {
     #[test]
     fn chart_js_is_served() {
         let (ctx, parent, _) = fixture(&[]);
-        let get = |target: &str| route(format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:12345").as_bytes(), b"", &ctx);
+        let get = |target: &str| request(&ctx, "GET", target, "127.0.0.1:12345", "", b"");
         let ok = get("/chart.umd.min.js");
         assert_eq!(ok.status, 200);
         assert_eq!(ok.content_type, "text/javascript; charset=utf-8");
@@ -2612,57 +2373,66 @@ mod tests {
     /// The Intents table has the four usage columns and the page loads `/api/usage`.
     #[test]
     fn intents_table_shows_usage() {
-        assert!(APP_JS.contains("/api/usage"));
-        let start = INDEX.find("id=\"intents\"").unwrap();
-        let table = &INDEX[start..start + INDEX[start..].find("</tr>").unwrap()];
-        assert_eq!(table.matches("<th>").count() + table.matches("<th ").count(), 10, "{table}");
+        assert!(MONITOR_RS.contains("\"/api/usage{query}\""));
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        let start = page.find("id=\"intents\"").unwrap();
+        let table = &page[start..start + page[start..].find("</tr>").unwrap()];
+        assert_eq!(table.matches("<th ").count() + table.matches("<th>").count(), 10, "{table}");
         for h in ["Input", "Output", "Cache read", "Cache write"] {
             assert!(table.contains(&format!(">{h}</th>")), "{h}");
         }
+        std::fs::remove_dir_all(parent).unwrap();
     }
+    const MONITOR_RS: &str = include_str!("../app/monitor.rs");
 
     #[test]
     fn pages_and_top_nav() {
         let (ctx, parent, _) = fixture(&[]);
         for t in ["/", "/monitor", "/settings"] {
             let r = request(&ctx, "GET", t, "127.0.0.1:12345", "", b"");
-            assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"), "{t}");
+            assert_eq!((r.status, r.content_type.as_str()), (200, "text/html; charset=utf-8"), "{t}");
         }
         assert_eq!(request(&ctx, "GET", "/monitor?x=1", "127.0.0.1:12345", "", b"").status, 404);
-        let top = INDEX.find("id=\"topbar\"").unwrap();
-        let end = top + INDEX[top..].find("</header>").unwrap();
-        let bar = &INDEX[top..end];
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        let bar = topbar(&page);
         assert!(bar.contains("href=\"/monitor\"") && bar.contains("href=\"/settings\""));
-        assert!(!INDEX.contains("/board") && !INDEX.contains("id=\"side\""));
+        assert!(!page.contains("href=\"/board") && !page.contains("id=\"side\""));
         let sel = bar.find("<select id=\"repo\"").expect("#repo inside #topbar");
         let first = &bar[sel..][bar[sel..].find("<option").unwrap()..];
-        assert!(first.starts_with("<option value=\"\">All repos</option>"), "{first}");
-        assert!(APP_JS.contains("/api/settings/registry") && !APP_JS.contains("$('side')"));
+        assert!(first.starts_with("<option value=\"\"") && first[..first.find("</option>").unwrap()].ends_with(">All repos"), "{first}");
         // P2d: the Extensions view is a page in both modes (`/extensions` only without a hub).
         let r = request(&ctx, "GET", "/extensions", "127.0.0.1:12345", "", b"");
-        assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"));
+        assert_eq!((r.status, r.content_type.as_str()), (200, "text/html; charset=utf-8"));
         std::fs::remove_dir_all(parent).unwrap();
         let (hub, parent, _) = fixture_hub(&[]);
         let r = request(&hub, "GET", "/board/extensions", "127.0.0.1:12345", "", b"");
-        assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"));
+        assert_eq!((r.status, r.content_type.as_str()), (200, "text/html; charset=utf-8"));
         assert_eq!(request(&hub, "GET", "/extensions", "127.0.0.1:12345", "", b"").status, 404);
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    /// The server render (filter "All repos") has both Repo headers; `format::event_columns` and
+    /// `intent_columns` drop them for one repo (unit test in `app::format`).
     #[test]
     fn repo_column_only_under_all_repos() {
-        let start = INDEX.find("id=\"intents\"").unwrap();
-        assert!(INDEX[start..].split("</tr>").next().unwrap().contains("<th id=\"intents-repo\" hidden>Repo</th>"));
-        let start = INDEX.find("id=\"events\"").unwrap();
-        assert!(INDEX[start..].split("</tr>").next().unwrap().contains("<th id=\"events-repo\" hidden>Repo</th>"));
-        assert!(APP_JS.contains("$('intents-repo').hidden = repo !== '';"));
-        assert!(APP_JS.contains("$('events-repo').hidden = repo !== '';"));
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        for (table, id) in [("id=\"intents\"", "intents-repo"), ("id=\"events\"", "events-repo")] {
+            let start = page.find(table).unwrap();
+            let head = page[start..].split("</tr>").next().unwrap();
+            assert!(head.contains(&format!("<th id=\"{id}\"")) && head.contains(">Repo</th>"), "{head}");
+        }
+        assert!(MONITOR_RS.contains("intent_columns(&repo.get())") && MONITOR_RS.contains("event_columns(&repo.get())"));
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
+    /// Mode 1 Settings: the Access and Registry panels (each rendered as the selected tab) hold the
+    /// access ids and none of the hub groups.
     #[test]
     fn settings_view_is_mode1_subset() {
-        let start = INDEX.find("<main id=\"view-settings\"").unwrap();
-        let view = &INDEX[start..start + INDEX[start..].find("</main>").unwrap()];
+        use crate::app::{render, settings::SettingsView, Mode};
+        let view: String = (0..2).map(|i| render(Mode::Repo, move || leptos::prelude::view! { <SettingsView initial=i/> })).collect();
         for id in ["token-masked", "port", "rotate-current", "rotate-new", "registry", "copy-access", "copy-new"] {
             assert!(view.contains(&format!("id=\"{id}\"")), "{id}");
         }
@@ -2672,123 +2442,147 @@ mod tests {
         }
     }
 
+    /// AC7 (R6): hub Settings is one tablist of 8 tabs with exactly one panel and one selected tab.
     #[test]
-    fn unauthorized_shows_sign_in_again() {
-        assert!(APP_JS.contains("401") && APP_JS.contains("dtech-aidlc token show"));
+    fn settings_has_one_tabpanel() {
+        let (hub, parent, _) = fixture_hub(&[]);
+        let page = request(&hub, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
+        assert_eq!(page.matches("role=\"tablist\"").count(), 1);
+        assert_eq!(page.matches("role=\"tab\"").count(), 8);
+        assert_eq!(page.matches("role=\"tabpanel\"").count(), 1);
+        assert_eq!(page.matches("aria-selected=\"true\"").count(), 1);
+        std::fs::remove_dir_all(parent).unwrap();
+        let (m1, parent, _) = fixture(&[]);
+        let page = request(&m1, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
+        assert_eq!(page.matches("role=\"tab\"").count(), 2);
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// The token goes only into the Authorization header: never a link, title, #msg or console.
+    /// The token goes only into the Authorization header: never a link, title, status line, log or
+    /// storage. Its signal is read only in `client.rs`: to build the bearer (`req`), to copy it
+    /// (`copy_token`) and to replace it after a rotate (`replace_token`); pages never contain it.
     #[test]
     fn token_stays_in_the_header() {
-        // Whole word only: usage fields such as `input_tokens` are not the auth token.
-        let words = |l: &str| {
-            l.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .filter(|w| *w == "token")
-                .count()
-        };
-        for line in APP_JS.lines().filter(|l| words(l) > 0) {
-            let l = line.trim();
-            let ok = l.starts_with("//")
-                || (words(l) == 1 && l.contains("'Bearer ' + token"))
-                || [
-                    "let token = new URLSearchParams(location.hash.slice(1)).get('token') || '';",
-                    "token = body.token;",
-                    "$('rotate-new').value = body.token;",
-                    "navigator.clipboard.writeText(token);",
-                    // These two carry no token value: an element id and the 401 text.
-                    "$('token-masked').textContent = a.token_masked;",
-                    "const SIGNIN = 'Token changed or missing. Open the link printed by dtech-aidlc-web, or run dtech-aidlc token show.';",
-                ]
-                .contains(&l);
-            assert!(ok, "app.js uses the token outside the header: {l}");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let text = std::fs::read_to_string(e.path()).unwrap();
+            let name = e.file_name().into_string().unwrap();
+            for b in ["local_storage", "session_storage", "localStorage", "sessionStorage", "console", "leptos::logging", "log!"] {
+                assert!(!text.contains(b), "{name} contains {b}");
+            }
+            if name != "client.rs" {
+                assert!(!text.contains(".token."), "{name} reads the token signal");
+            }
         }
-        for b in ["console.", "localStorage", "sessionStorage"] {
-            assert!(!APP_JS.contains(b), "app.js contains {b}");
+        let client = std::fs::read_to_string(dir.join("client.rs")).unwrap();
+        let reads: Vec<&str> = client.lines().filter(|l| l.contains("token.get") || l.contains("token.with") || l.contains("token.read")).map(str::trim).collect();
+        assert_eq!(reads, [
+            "let bearer = format!(\"Bearer {}\", self.token.get_untracked());",
+            "copy_text(&self.token.get_untracked());",
+        ]);
+        assert!(client.contains("self.token.set(token.to_owned());"));
+        // Pages fetched with a valid bearer never echo it.
+        let (ctx, parent, token) = fixture(&[]);
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        for t in ["/", "/monitor", "/settings", "/extensions"] {
+            assert!(!request(&ctx, "GET", t, "127.0.0.1:12345", &auth, b"").body.contains(&token), "{t}");
         }
-        // hub.js never touches the token: it calls app.js's shared request helper.
-        // The one exception names the GitHub PAT field (P2c D10), not the access value.
-        for line in HUB_JS.lines().filter(|l| words(l) > 0) {
-            assert!(line.trim().starts_with("//") || line.trim() == "const PAT_FIELD = 'token';", "hub.js names the token: {line}");
+        std::fs::remove_dir_all(parent).unwrap();
+        let (hub, parent, token) = fixture_hub(&[]);
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        for t in ["/board", "/board/task/t-0001", "/board/intent/a", "/board/extensions", "/settings"] {
+            assert!(!request(&hub, "GET", t, "127.0.0.1:12345", &auth, b"").body.contains(&token), "{t}");
         }
-        for b in ["console.", "localStorage", "sessionStorage", "Authorization"] {
-            assert!(!HUB_JS.contains(b), "hub.js contains {b}");
-        }
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// AC13: the board strings, and no HTML parsing (also in `assets_are_csp_safe`).
+    /// AC13: the board strings, and no HTML parsing (also in `app_sources_are_csp_safe`).
     #[test]
     fn hub_js_board_strings() {
-        for s in ["'New'", "'Active'", "'Done'", "Mark Done?", "waiting for Design", "/api/usage", "'Approval'", "/gate", "revision"] {
-            assert!(HUB_JS.contains(s), "hub.js lacks {s}");
+        for s in ["\"New\"", "\"Active\"", "\"Done\"", "Mark Done?", "waiting for Design", "/api/usage", "\"Approval\"", "/gate", "revision", "STALE"] {
+            assert!(BOARD_RS.contains(s), "board.rs lacks {s}");
         }
-        assert!(HUB_JS.contains(STALE_TEXT));
-        for b in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"] {
-            assert!(!HUB_JS.contains(b), "hub.js contains {b}");
-        }
+        assert!(CLIENT_RS.contains(STALE_TEXT));
+        assert!(!BOARD_RS.contains("inner_html"));
     }
     const STALE_TEXT: &str = "The artifact changed since this page loaded. Reload to review the new revision.";
+    const BOARD_RS: &str = include_str!("../app/board.rs");
+    const CLIENT_RS: &str = include_str!("../app/client.rs");
+    const TOPBAR_RS: &str = include_str!("../app/topbar.rs");
+    const APP_MOD_RS: &str = include_str!("../app/mod.rs");
 
-    /// P2b board hooks: runner Retry/Run, Check access, GitHub settings; still no HTML parsing.
+    /// P2b board hooks: runner Retry/Run and Affected repos (board.rs); Check access and the GitHub
+    /// settings (settings.rs); still no HTML parsing.
     #[test]
     fn hub_js_runner_and_github_hooks() {
-        for x in ["/retry", "/run", "/api/settings/repos/check", "/api/settings/github", "hub-github", "Affected repos: chosen at Design",
-            "Sign in: run dtech-aidlc github login in a terminal", "Check access", "'not-checked'"] {
-            assert!(HUB_JS.contains(x), "hub.js lacks {x}");
+        for x in ["post(\"retry\")", "post(\"run\")", "Affected repos: chosen at Design"] {
+            assert!(BOARD_RS.contains(x), "board.rs lacks {x}");
         }
-        assert!(!HUB_JS.contains("innerHTML"));
-        assert!(INDEX.contains("id=\"hub-github\""));
+        for x in ["\"/api/settings/repos/check\"", "\"/api/settings/github\"", "id=\"hub-github\"", "Sign in: run dtech-aidlc github login in a terminal", "Check access", "\"not-checked\""] {
+            assert!(SETTINGS_RS.contains(x), "settings.rs lacks {x}");
+        }
+        assert!(!BOARD_RS.contains("inner_html") && !SETTINGS_RS.contains("inner_html"));
     }
 
-    /// P2c AC20: the GitHub method B panel (layout is a manual look).
+    /// P2c AC20: the GitHub method B panel and the device sign-in, in `settings.rs` (layout is a
+    /// manual look); no HTML parsing.
     #[test]
     fn hub_js_github_b_hooks() {
-        for x in ["'/api/settings/github/test'", "remove_token", "Pull requests RW", "GitHub sent no expiry", "method: method.value", "type: 'password'",
-            "'/api/settings/github/login'", "rel: 'noopener'", "target: '_blank'", "send('DELETE', L)"] {
-            assert!(HUB_JS.contains(x), "hub.js lacks {x}");
+        for x in ["\"/api/settings/github/test\"", "remove_token", "Pull requests RW", "GitHub sent no expiry", "json!({\"method\": event_target_value(&ev)})",
+            "type=\"password\"", "\"/api/settings/github/login\"", "rel=\"noopener\"", "target=\"_blank\"", "session.send(\"DELETE\", LOGIN"] {
+            assert!(SETTINGS_RS.contains(x), "settings.rs lacks {x}");
         }
-        assert!(!HUB_JS.contains("innerHTML"));
+        assert!(!SETTINGS_RS.contains("inner_html"));
     }
+    const SETTINGS_RS: &str = include_str!("../app/settings.rs");
 
-    /// P2c AC12, AC16: Settings -> AI and Agents, and the runner AI line, through `h()` only.
+    /// P2c AC12, AC16: Settings -> AI and Agents (settings.rs), and the runner AI line (board.rs).
     #[test]
     fn hub_js_ai_hooks() {
-        for x in ["aiGroup", "agentsGroup", "'/api/settings/ai'", "'/api/settings/ai/test'", "'/api/settings/agents'", "Resolved model",
-            "'AI profile '", "Use a key made only for this hub; agents can read their own environment.",
-            "Claude Code login on this machine is not verified; run Test", "keychain: fake (test)", "type: 'password'"] {
-            assert!(HUB_JS.contains(x), "hub.js lacks {x}");
+        for x in ["fn AiPanel", "fn AgentsPanel", "\"/api/settings/ai\"", "\"/api/settings/ai/test\"", "\"/api/settings/agents\"", "Resolved model",
+            "Use a key made only for this hub; agents can read their own environment.",
+            "Claude Code login on this machine is not verified; run Test", "keychain: fake (test)", "type=\"password\"", "id=\"hub-ai\"", "id=\"hub-agents\""] {
+            assert!(SETTINGS_RS.contains(x), "settings.rs lacks {x}");
         }
-        assert!(!HUB_JS.contains("innerHTML"));
-        assert!(INDEX.contains("id=\"hub-ai\"") && INDEX.contains("id=\"hub-agents\""));
+        assert!(BOARD_RS.contains("\"AI profile \""));
+        assert!(!SETTINGS_RS.contains("inner_html"));
     }
 
-    /// AC12: the Board link is added only after `/api/app` says hub; index.html has no `/board`.
+    /// AC12: the Board link is rendered only in a hub: none in Mode 1, exactly one in hub mode.
     #[test]
     fn hub_js_hub_mode_only() {
-        let gate = HUB_JS.find("if (app.mode === 'hub') {").expect("hub mode check");
-        let board = HUB_JS.find("'Board')").expect("Board link");
-        assert!(board > gate, "the Board link sits behind mode === 'hub'");
-        assert!(HUB_JS.matches("'Board')").count() == 1);
-        assert!(!INDEX.contains("/board"));
-        assert!(INDEX.contains("<script src=\"/hub.js\" defer></script>"));
-        assert!(APP_JS.contains("window.dtechApp = Object.freeze({ req, el, fmt, dur, onShow"));
+        let (m1, parent1, _) = fixture(&[]);
+        let (hub, parent2, _) = fixture_hub(&[]);
+        let board_links = |ctx: &Ctx| topbar(&request(ctx, "GET", "/settings", "127.0.0.1:12345", "", b"").body).matches("href=\"/board\"").count();
+        assert_eq!(board_links(&m1), 0);
+        assert_eq!(board_links(&hub), 1);
+        std::fs::remove_dir_all(parent1).unwrap();
+        std::fs::remove_dir_all(parent2).unwrap();
     }
 
-    /// AC10: hub name in the title and nav via textContent; Repo selector labels from the registry rows.
+    /// The server-rendered `<header id="topbar">` of a page.
+    fn topbar(page: &str) -> &str {
+        let top = page.find("id=\"topbar\"").expect("#topbar");
+        &page[top..top + page[top..].find("</header>").unwrap()]
+    }
+
+    /// AC10: the hub name titles the page and the top bar (text only); the Repo picker labels hubs
+    /// with their names and descriptions from the registry rows.
     #[test]
     fn hub_js_title_and_selector() {
-        for s in ["document.title = hub.name", "lastChild.textContent = hub.name", "r.hub_name", "o.title = r.description"] {
-            assert!(HUB_JS.contains(s), "hub.js lacks {s}");
+        for s in ["set_document_title(&format!(\"{name} · dtech-aidlc\"))", "h[\"name\"].as_str()", "r[\"hub_name\"]", "r[\"description\"]"] {
+            assert!(TOPBAR_RS.contains(s), "topbar.rs lacks {s}");
         }
     }
 
-    /// AC14: monitor rows of the active hub link to their board page.
+    /// AC14: monitor rows of the active hub link to their board page; in-app links keep the hash.
     #[test]
     fn hub_js_monitor_links() {
-        assert!(HUB_JS.contains("repo !== hub.root"));
-        assert!(HUB_JS.contains("link('/board/intent/' + enc(id), id)"));
-        // Board links keep the URL fragment.
-        assert!(HUB_JS.contains("history.pushState(null, '', path + location.hash);"));
-        assert!(APP_JS.contains("history.replaceState(null, '', '/board' + location.hash);"));
+        assert!(MONITOR_RS.contains("hub_root.as_deref() == Some(row_repo.as_str())"));
+        assert!(MONITOR_RS.contains("<NavLink href=format!(\"/board/intent/{id}\")>"));
+        // Board links keep the URL fragment; `/` in a hub becomes `/board` with it.
+        assert!(CLIENT_RS.contains("navigate(&format!(\"{path}{hash}\")"));
+        assert!(APP_MOD_RS.contains("navigate(&format!(\"/board{hash}\"), leptos_router::NavigateOptions { replace: true"));
     }
 
     /// AC2 (board half): a gate on a missing intent is 404 and records no event.
@@ -3607,7 +3401,7 @@ mod tests {
         std::fs::create_dir_all(parent.join("p/.dtech-aidlc/templates")).unwrap();
         std::fs::write(parent.join("p/.dtech-aidlc/templates/design.md"), "## P notes\np\n").unwrap();
         let r = request(&ctx, "GET", "/extensions", "127.0.0.1:12345", "", b"");
-        assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"));
+        assert_eq!((r.status, r.content_type.as_str()), (200, "text/html; charset=utf-8"));
         assert_eq!(request(&ctx, "GET", "/board/extensions", "127.0.0.1:12345", "", b"").status, 404);
         let v = json(&get(&ctx, "/api/extensions", &token));
         assert_eq!((&v["mode"], &v["hub"]), (&"repo".into(), &serde_json::Value::Null));
@@ -3682,11 +3476,8 @@ mod tests {
     }
 
     /// One raw request over a real socket to a hub server; the whole reply.
-    fn over_socket(ctx: &Ctx, parent: &std::path::Path, path: &str, body: &str, token: &str) -> String {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (home, hub, tools) = (ctx.home.clone(), ctx.hub.clone(), test_tools(parent));
-        std::thread::spawn(move || serve(listener, home, hub, tools, vec![]));
+    fn over_socket(ctx: &Ctx, _parent: &std::path::Path, path: &str, body: &str, token: &str) -> String {
+        let port = spawn_server(ctx);
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(s, "PUT {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
         let _ = s.write_all(body.as_bytes());
@@ -3861,73 +3652,108 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// P2d AC7: the empty-hub banner strings in `hub.js`.
+    /// P2d R21: per-stage extension badges open the stage's resolved brief in a dialog.
     #[test]
     fn hub_js_ext_badges() {
-        // R21: per-stage badges from the recorded revisions open the stage's resolved brief.
-        for l in ["'ext: hub · '", "'ext: repo · '", "'/extensions/'", "extension_error", "ext_stale",
-                  "changed since this stage ran", "extBadges(id, r)", "d.showModal()"] {
-            assert!(HUB_JS.contains(l), "{l}");
+        for l in ["\"ext: hub · \"", "\"ext: repo · \"", "/extensions/", "extension_error", "ext_stale", "changed since this stage ran", "<ExtBadges id=", "<Modal title=title open>"] {
+            assert!(BOARD_RS.contains(l), "{l}");
         }
+        assert!(APP_MOD_RS.contains("role=\"dialog\" aria-modal=\"true\""));
     }
 
+    /// P2d AC7: the empty-hub banner where tasks and intents are made.
     #[test]
     fn hub_js_empty_hub_banner() {
-        for want in ["Add a repo in Settings → Repos", "/settings#hub-repos", "function repoBanner", "repos.length > 0", "repoBanner(repos)", "repoBanner(rs.repos || [])"] {
-            assert!(HUB_JS.contains(want), "{want}");
+        for want in ["Add a repo in Settings → Repos", "/settings#hub-repos", "fn RepoBanner", "repos.is_empty()", "<RepoBanner repos=repos.clone()/>", "<RepoBanner repos/>"] {
+            assert!(BOARD_RS.contains(want), "{want}");
         }
     }
 
-    /// P2d D8: `/ext.js` is served like `/hub.js` and loaded by `index.html` after it.
+    /// P2d D8: the client bundle is served from `/pkg` (no query), and the Extensions view root is
+    /// rendered at `/extensions` (Mode 1) and `/board/extensions` (hub).
     #[test]
     fn ext_js_served_and_csp_safe() {
         let (ctx, parent, _) = fixture(&[]);
-        let r = request(&ctx, "GET", "/ext.js", "127.0.0.1:12345", "", b"");
-        assert_eq!((r.status, r.content_type), (200, "text/javascript; charset=utf-8"));
-        assert_eq!(r.body, EXT_JS);
-        assert_eq!(request(&ctx, "GET", "/ext.js?x=1", "127.0.0.1:12345", "", b"").status, 404);
-        let (hub_js, ext_js) = (INDEX.find("<script src=\"/hub.js\" defer>").unwrap(), INDEX.find("<script src=\"/ext.js\" defer>").unwrap());
-        assert!(ext_js > hub_js);
-        assert!(INDEX.contains("<main id=\"view-extensions\"") && HUB_JS.contains("window.DtechHub = Object.freeze({ h, getJson, problem, send, modal })"));
-        assert!(EXT_JS.contains("textContent") && !EXT_JS.contains("innerHTML"));
+        #[cfg(site_embedded)]
+        {
+            let r = request(&ctx, "GET", "/pkg/dtech-aidlc-web.js", "127.0.0.1:12345", "", b"");
+            assert_eq!((r.status, r.content_type.as_str()), (200, "text/javascript; charset=utf-8"));
+        }
+        assert_eq!(request(&ctx, "GET", "/pkg/x.js?x=1", "127.0.0.1:12345", "", b"").status, 404);
+        assert!(request(&ctx, "GET", "/extensions", "127.0.0.1:12345", "", b"").body.contains("<main id=\"view-extensions\""));
+        let (hub, parent2, _) = fixture_hub(&[]);
+        assert!(request(&hub, "GET", "/board/extensions", "127.0.0.1:12345", "", b"").body.contains("<main id=\"view-extensions\""));
         std::fs::remove_dir_all(parent).unwrap();
+        std::fs::remove_dir_all(parent2).unwrap();
     }
 
-    /// P2d AC17 (asset half): Save and the PUT exist only in hub mode, through one helper.
+    /// The extensions fixture: one listing and the selected item's detail.
+    fn ext_fixture() -> (serde_json::Value, serde_json::Value) {
+        let list = serde_json::json!({"hub": {"path": "/h"}, "repos": [{"name": "a", "source": "origin/main", "base": "abcdef123"}],
+            "items": [{"kind": "template", "name": "design", "hub": {"present": true}, "repos": {"a": {"present": false}}},
+                      {"kind": "agent", "name": "dtech-aidlc-designer", "hub": {"present": false}, "repos": {}}], "audit": []});
+        let detail = serde_json::json!({"kind": "template", "name": "design", "path": ".dtech-aidlc/templates/design.md", "standard": "## Std",
+            "hub": {"text": "## Extra", "revision": "fnv1a64:0123456789abcdef:8"}, "repos": [{"name": "a", "text": null}], "preview": {"-": "brief"}, "errors": []});
+        (list, detail)
+    }
+    const EXTENSIONS_RS: &str = include_str!("../app/extensions.rs");
+
+    /// P2d AC17: Save and the PUT exist only in hub mode, through one helper; Mode 1 says read-only.
     #[test]
     fn ext_js_mode_gates_save() {
-        assert!(EXT_JS.contains("if (S.mode === 'hub') {"));
-        assert_eq!(EXT_JS.matches("'PUT'").count(), 1);
-        let put_fn = EXT_JS.find("function putExt(").unwrap();
-        let put_lit = EXT_JS.find("'PUT'").unwrap();
-        assert!(put_lit > put_fn && put_lit < put_fn + EXT_JS[put_fn..].find("\n  }\n").unwrap());
-        // Every call site of putExt is inside the hub-mode editor (schedule and save).
-        assert_eq!(EXT_JS.matches("putExt(").count(), 4, "definition + dry run + save + wizard save");
-        let save_btn = EXT_JS.find("'Save hub layer'").unwrap();
-        let gate = EXT_JS[..save_btn].rfind("if (S.mode === 'hub') {").unwrap();
-        assert!(!EXT_JS[gate..save_btn].contains("} else {"), "Save is built only in the hub branch");
-        assert!(EXT_JS.contains("read-only in Mode 1") && EXT_JS.contains("setTimeout(") && EXT_JS.contains(", 300)"));
-        assert!(EXT_JS.contains("Saved · rev "));
+        use crate::app::{extensions::ExtensionsPage, render, Mode};
+        use leptos::prelude::*;
+        let page = |mode| {
+            render(mode, || {
+                let (list, detail) = ext_fixture();
+                let (selected, saved, reload) = (RwSignal::new(("template".to_owned(), "design".to_owned())), RwSignal::new(String::new()), RwSignal::new(0));
+                view! { <ExtensionsPage list detail selected saved reload/> }
+            })
+        };
+        let m1 = page(Mode::Repo);
+        assert!(m1.contains("read-only in Mode 1") && !m1.contains("Save hub layer") && !m1.contains("Expand wizard"), "{m1}");
+        let hub = page(Mode::Hub);
+        assert!(hub.contains("Save hub layer") && hub.contains("Expand wizard") && !hub.contains("read-only in Mode 1"));
+        // One write path: the only "PUT" is in `put_ext`, called by the dry run, Save and the wizard.
+        assert_eq!(EXTENSIONS_RS.matches("\"PUT\"").count(), 1);
+        let put_fn = EXTENSIONS_RS.find("async fn put_ext(").unwrap();
+        let put_lit = EXTENSIONS_RS.find("\"PUT\"").unwrap();
+        assert!(put_lit > put_fn && put_lit < put_fn + EXTENSIONS_RS[put_fn..].find("\n}\n").unwrap());
+        assert_eq!(EXTENSIONS_RS.matches("put_ext(").count(), 4, "definition + dry run + save + wizard save");
+        assert!(EXTENSIONS_RS.contains("const DEBOUNCE: Duration = Duration::from_millis(300);") && EXTENSIONS_RS.contains("set_timeout("));
+        assert!(EXTENSIONS_RS.contains("Saved · rev "));
     }
 
+    /// AC20: the wizard's four types, the layer choice, Copy suggestion only for the repo layer,
+    /// and its only write inside the Save click.
     #[test]
     fn ext_js_wizard_shape() {
-        // AC20: the 4 type choices, the layer and target selects, Copy suggestion for the repo layer.
-        for l in ["'Agent instruction'", "'Template section'", "'Both'", "'None'", "Use the standard workflow",
-                  "'Copy suggestion'", "navigator.clipboard.writeText", "'wiz-layer'", "'Stage'", "'Agent'"] {
-            assert!(EXT_JS.contains(l), "{l}");
+        use crate::app::{extensions::Wizard, render, Mode};
+        use leptos::prelude::*;
+        let wizard = |kind: &'static str, layer: &'static str| {
+            render(Mode::Hub, move || {
+                let (list, detail) = ext_fixture();
+                let agent = serde_json::json!({"kind": "agent", "name": "dtech-aidlc-designer", "path": ".dtech-aidlc/agents/dtech-aidlc-designer.md",
+                    "hub": null, "repos": [{"name": "a", "text": "repo text"}]});
+                let details = vec![("template/design".to_owned(), detail), ("agent/dtech-aidlc-designer".to_owned(), agent)];
+                let (open, saved, reload) = (RwSignal::new(true), RwSignal::new(String::new()), RwSignal::new(0));
+                view! { <Wizard list repo="a".to_owned() details open saved reload initial_type=kind initial_layer=layer/> }
+            })
+        };
+        let hub = wizard("agent", "hub");
+        for l in ["Agent instruction", "Template section", "Both", "None", "wiz-layer", ">Agent"] {
+            assert!(hub.contains(l), "{l}");
         }
-        let start = EXT_JS.find("  function wizard(").unwrap();
-        let wiz = &EXT_JS[start..start + EXT_JS[start..].find("window.DtechExt").unwrap()];
-        // The wizard's only write sits in the Save onclick; nothing is sent before the click.
-        assert_eq!(wiz.matches("putExt(").count(), 1);
-        let call = wiz.find("putExt(").unwrap();
-        let handler = wiz[..call].rfind("onclick: async () => {").unwrap();
-        assert!(wiz[handler..call].contains("for (const [k, n] of targets())"));
-        assert!(wiz[..handler].ends_with("if (W.layer === 'hub') {\n          foot.appendChild(h('button', { type: 'button', class: 'btn-primary', "));
-        assert!(!wiz.contains("'PUT'") && EXT_JS.matches("'PUT'").count() == 1);
-        // The repo branch builds Copy suggestion, and the wizard is opened only from hub mode.
-        assert!(wiz.find("W.layer === 'repo' ? ").unwrap() < wiz.find("'Copy suggestion'").unwrap());
-        assert!(EXT_JS.contains("hubMode ? h('button', { type: 'button', onclick: wizard }, 'Expand wizard')"));
+        assert!(!hub.contains("Copy suggestion") && hub.contains("Save hub layer"));
+        let repo = wizard("both", "repo");
+        assert!(repo.contains("Copy suggestion") && !repo.contains("Save hub layer") && repo.contains(">Stage"));
+        assert!(wizard("none", "hub").contains("Use the standard workflow"));
+        // Nothing is sent before the Save click: the wizard's put_ext sits in `save`, over `targets()`.
+        let wiz = &EXTENSIONS_RS[EXTENSIONS_RS.find("pub fn Wizard(").unwrap()..];
+        assert_eq!(wiz.matches("put_ext(").count(), 1);
+        let save = wiz.find("let save = move |_| {").unwrap();
+        assert!(wiz[save..wiz.find("put_ext(").unwrap()].contains("targets()"));
+        assert!(EXTENSIONS_RS.contains("copy_text(&value2())"));
     }
+
 }

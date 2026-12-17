@@ -1,0 +1,874 @@
+//! The hub board: `/board` (New, Active and Done task columns), `/board/task/<id>` (intents and
+//! usage) and `/board/intent/<id>` (stages, runner, gate, artifacts, extensions, telemetry).
+//! Titles, notes and artifact text are untrusted: they are only ever text nodes.
+
+use super::client::{confirm, local, spawn, use_session, ApiError, NavLink, Session, STALE};
+use super::format::{dur, full, short, STAGES};
+use super::settings::{rows_of, text};
+use super::topbar::HubInfo;
+use super::{or_error, ui, Card, Field, Modal};
+use leptos::prelude::*;
+use leptos_router::hooks::use_params_map;
+use serde_json::{json, Value};
+
+const HINT_HELP: &str = "Optional. The AI picks the affected repos during Design and explains any difference from these hints.";
+const EMPTY_HUB: &str = "This hub has no repos. Add a repo in Settings → Repos before Design.";
+const TOKENS: [&str; 4] = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];
+const TOKEN_LABELS: [&str; 4] = ["Input", "Output", "Cache read", "Cache write"];
+
+/// The repos an intent touches, short: `waiting for Design`, `api`, `api +2`.
+pub fn repos_text(rs: &Value) -> String {
+    let list = rows_of(rs);
+    let name = |r: &Value| r.as_str().map(str::to_owned).unwrap_or_else(|| text(&r["name"]));
+    match list.len() {
+        0 => "waiting for Design".to_owned(),
+        1 => name(&list[0]),
+        n => format!("{} +{}", name(&list[0]), n - 1),
+    }
+}
+
+fn via_label(v: &Value) -> String {
+    match v.as_str() {
+        Some("agent-review") => "delegated".into(),
+        Some("ask") => "cli (ask)".into(),
+        _ => text(v),
+    }
+}
+
+/// P2d R7: a hub with no repos cannot pass Design; say so where tasks and intents are made.
+#[component]
+fn RepoBanner(repos: Vec<Value>) -> impl IntoView {
+    (repos.is_empty()).then(|| {
+        ui! {
+            <div role="status" class="card callout flex flex-wrap gap-2 items-center">
+                {EMPTY_HUB}" "<a href="/settings#hub-repos">"Open Settings → Repos"</a>
+            </div>
+        }
+    })
+}
+
+/// A page heading with its actions and a status line.
+#[component]
+fn PageHead(#[prop(into)] title: Signal<String>, msg: RwSignal<String>, children: Children) -> impl IntoView {
+    ui! {
+        <div class="flex flex-wrap gap-x-4 gap-y-2 items-center">
+            <h1 class="m-0 text-base font-semibold tracking-tight flex-1">{move || title.get()}</h1>
+            {children()}
+        </div>
+        <p class="m-0 text-sm text-muted" role="status">{move || msg.get()}</p>
+    }
+}
+
+fn load(session: Session, path: String, reload: RwSignal<u32>) -> LocalResource<Result<Value, ApiError>> {
+    LocalResource::new(move || {
+        reload.track();
+        let path = path.clone();
+        async move { session.get(&path).await }
+    })
+}
+
+/// The hub name for page titles (`/api/app`, loaded by the top bar).
+fn hub_name() -> Signal<String> {
+    let hub = use_context::<HubInfo>().map(|HubInfo(h)| h);
+    Signal::derive(move || hub.and_then(|h| h.get()).map(|h| text(&h["name"])).unwrap_or_default())
+}
+
+fn hub_root() -> Signal<Option<String>> {
+    let hub = use_context::<HubInfo>().map(|HubInfo(h)| h);
+    Signal::derive(move || hub.and_then(|h| h.get()).map(|h| text(&h["root"])))
+}
+
+// --- /board ---
+
+#[component]
+pub fn BoardView() -> impl IntoView {
+    let session = use_session();
+    let reload = RwSignal::new(0);
+    let tasks = load(session, "/api/tasks".into(), reload);
+    let repos = load(session, "/api/settings/repos".into(), reload);
+    let msg = RwSignal::new(String::new());
+    let new_open = RwSignal::new(false);
+    let name = hub_name();
+    let repo_list = move || repos.get().and_then(Result::ok).map(|v| rows_of(&v["repos"]));
+    let mark_done = move |id: String| {
+        spawn(async move {
+            match session.send("POST", &format!("/api/tasks/{id}/done"), &json!({})).await {
+                Ok(_) => reload.update(|n| *n += 1),
+                Err(e) => msg.set(e.to_string()),
+            }
+        })
+    };
+    let body = move || {
+        tasks.get().map(|r| {
+            or_error(r, |v| {
+                let list = rows_of(&v);
+                let banners = list
+                    .iter()
+                    .filter(|t| t["suggest_done"] == true)
+                    .map(|t| {
+                        let id = text(&t["id"]);
+                        let line = format!("{id} {}: All intents finished Maintain — Mark Done?", text(&t["title"]));
+                        ui! {
+                            <div class="card flex flex-wrap gap-x-4 gap-y-2 items-center">
+                                <span class="flex-1">{line}</span>
+                                <button type="button" class="btn-primary" on:click=move |_| mark_done(id.clone())>"Confirm"</button>
+                            </div>
+                        }
+                    })
+                    .collect_view();
+                ui! {
+                    {banners}
+                    <TaskColumns tasks=list/>
+                }
+            })
+        })
+    };
+    ui! {
+        <main id="view-board" class="px-4 py-6 flex flex-col gap-6">
+            <PageHead title=Signal::derive(move || format!("Board · {}", name.get())) msg>
+                <button type="button" class="btn-primary" on:click=move |_| new_open.set(true)>"+ New task"</button>
+            </PageHead>
+            <Suspense>{move || repo_list().map(|repos| ui! { <RepoBanner repos/> })}</Suspense>
+            <Suspense>{body}</Suspense>
+            <Modal title="New task" open=new_open>
+                {move || ui! { <NewTask repos=repo_list().unwrap_or_default() open=new_open/> }}
+            </Modal>
+        </main>
+    }
+}
+
+/// The New, Active and Done columns.
+#[component]
+fn TaskColumns(tasks: Vec<Value>) -> impl IntoView {
+    let cols = ["New", "Active", "Done"]
+        .map(|status| {
+            let list: Vec<Value> = tasks.iter().filter(|t| t["status"] == status).cloned().collect();
+            let count = list.len();
+            let cards = list.into_iter().map(|t| ui! { <TaskCard t/> }).collect_view();
+            ui! {
+                <section class="card flex-1 min-w-64 flex flex-col gap-2 items-stretch">
+                    <h2 class="card-title m-0">{format!("{status} ({count})")}</h2>
+                    {cards}
+                </section>
+            }
+        })
+        .collect_view();
+    ui! { <div class="flex flex-wrap gap-4 items-start">{cols}</div> }
+}
+
+/// A task: title link, id, description, intent count, hint chips, and stage dots per intent.
+#[component]
+fn TaskCard(t: Value) -> impl IntoView {
+    let session = use_session();
+    let id = text(&t["id"]);
+    let intents = rows_of(&t["intents"]).len();
+    // The per-intent stages come from the task's detail.
+    let detail_path = format!("/api/tasks/{id}");
+    let detail = LocalResource::new(move || {
+        let path = detail_path.clone();
+        async move { if intents == 0 { Ok(Value::Null) } else { session.get(&path).await } }
+    });
+    let dots = move || {
+        detail.get().and_then(Result::ok).map(|d| {
+            rows_of(&d["intents_detail"])
+                .into_iter()
+                .map(|i| {
+                    let iid = text(&i["id"]);
+                    ui! { <div class="flex items-center gap-2"><span class="text-xs text-muted font-mono">{iid}</span><StageDots stage=text(&i["stage"])/></div> }
+                })
+                .collect_view()
+        })
+    };
+    let s = if intents == 1 { "" } else { "s" };
+    let (title, description, hints) = (text(&t["title"]), text(&t["description"]), rows_of(&t["repo_hints"]));
+    ui! {
+        <article class="border border-border rounded-md bg-surface-2 p-3 flex flex-col gap-1.5">
+            <div class="flex items-start gap-2">
+                <h3 class="m-0 text-sm font-semibold flex-1"><NavLink href=format!("/board/task/{id}")>{title}</NavLink></h3>
+                <span class="text-xs text-muted font-mono">{id.clone()}</span>
+            </div>
+            {Some(description).filter(|d| !d.is_empty()).map(|d| ui! { <p class="m-0 text-xs text-muted line-clamp-2">{d}</p> })}
+            <div class="flex flex-wrap gap-1 items-center text-xs">
+                <span class="text-muted">{format!("{intents} intent{s}")}</span>
+                <HintChips hints/>
+            </div>
+            {if intents == 0 { ui! { <span class="text-xs text-muted">"No intents yet"</span> }.into_any() } else { ui! { <div class="flex flex-col gap-1" aria-label="Stage progress per intent"><Suspense>{dots}</Suspense></div> }.into_any() }}
+        </article>
+    }
+}
+
+/// The task's repo hints as chips (at most two, then `+n`).
+#[component]
+fn HintChips(hints: Vec<Value>) -> impl IntoView {
+    let more = hints.len().saturating_sub(2);
+    let chips = hints.iter().take(2).map(|h| ui! { <span class="chip">{text(h)}</span> }).collect_view();
+    ui! {
+        {if hints.is_empty() { Some(ui! { <span class="text-muted">"repos at Design"</span> }) } else { None }}
+        {chips}
+        {(more > 0).then(|| ui! { <span class="chip">{format!("+{more}")}</span> })}
+    }
+}
+
+/// Six dots: done, current, to do (`done` and `closed` intents show all done).
+#[component]
+fn StageDots(stage: String) -> impl IntoView {
+    let at = STAGES.iter().position(|s| *s == stage);
+    let finished = matches!(stage.as_str(), "done" | "closed");
+    let label = if finished { stage.clone() } else { at.map_or_else(String::new, |i| format!("{} {}/6", STAGES[i], i + 1)) };
+    let dots = STAGES
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let done = finished || at.is_some_and(|a| i < a);
+            let current = !finished && at == Some(i);
+            ui! { <li class="dot" class:dot-done=done class:dot-current=current title=*s></li> }
+        })
+        .collect_view();
+    ui! { <ol class="inline-flex gap-1 list-none m-0 p-0" aria-label=label>{dots}</ol> }
+}
+
+/// Repo hints as checkboxes over the hub's repos.json.
+#[component]
+fn HintPicker(repos: Vec<Value>, picked: RwSignal<Vec<String>>) -> impl IntoView {
+    let boxes = repos
+        .iter()
+        .map(|r| {
+            let name = text(&r["name"]);
+            let (n1, n2) = (name.clone(), name.clone());
+            ui! {
+                <label class="flex items-center gap-1 text-sm" title=text(&r["description"])>
+                    <input type="checkbox" value=name.clone() prop:checked=move || picked.with(|p| p.contains(&n1))
+                        on:change=move |ev| { let on = event_target_checked(&ev); picked.update(|p| { p.retain(|x| *x != n2); if on { p.push(n2.clone()); } }); }/>
+                    {name}
+                </label>
+            }
+        })
+        .collect_view();
+    ui! {
+        <fieldset class="flex flex-wrap gap-2 items-center border border-border rounded-md p-2">
+            <legend class="text-xs text-muted">"Repo hints · optional"</legend>
+            {if repos.is_empty() { ui! { <span class="label">"No repos yet. Add them in Settings, Repos."</span> }.into_any() } else { boxes.into_any() }}
+            <p class="m-0 text-xs text-muted w-full">{HINT_HELP}</p>
+        </fieldset>
+    }
+}
+
+#[component]
+fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
+    let session = use_session();
+    let go = super::client::use_navigate_keep_hash();
+    let (title, description, hints, msg) = (RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(Vec::<String>::new()), RwSignal::new(String::new()));
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let t = title.get_untracked().trim().to_owned();
+        if t.is_empty() {
+            return msg.set("Title is required.".into());
+        }
+        let body = json!({"title": t, "description": description.get_untracked(), "repo_hints": hints.get_untracked()});
+        let go = go.clone();
+        spawn(async move {
+            match session.send("POST", "/api/tasks", &body).await {
+                Ok(v) => {
+                    open.set(false);
+                    go(&format!("/board/task/{}", text(&v["id"])));
+                }
+                Err(e) => msg.set(e.to_string()),
+            }
+        });
+    };
+    ui! {
+        <form class="flex flex-col gap-4" on:submit=submit>
+            <RepoBanner repos=repos.clone()/>
+            <Field label="Title"><input required maxlength="200" bind:value=title/></Field>
+            <Field label="Description"><textarea rows="3" bind:value=description></textarea></Field>
+            <HintPicker repos picked=hints/>
+            <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
+            <div class="flex gap-2">
+                <button type="button" on:click=move |_| open.set(false)>"Cancel"</button>
+                <button type="submit" class="btn-primary">"Create"</button>
+            </div>
+        </form>
+    }
+}
+
+// --- usage tiles (task and intent telemetry) ---
+
+/// The sum of `/api/usage` rows for these intents; null stays unknown.
+async fn usage_totals(session: Session, root: String, ids: Vec<String>) -> Value {
+    let mut tot = json!({"turns": 0, "sessions": 0, "partial": false});
+    for id in ids {
+        let Ok(v) = session.get(&format!("/api/usage?root={root}&trace={id}")).await else {
+            tot["partial"] = json!(true);
+            continue;
+        };
+        for u in rows_of(&v["usage"]) {
+            for k in TOKENS {
+                if let Some(n) = u[k].as_f64() {
+                    tot[k] = json!(tot[k].as_f64().unwrap_or(0.0) + n);
+                }
+            }
+            tot["turns"] = json!(tot["turns"].as_u64().unwrap_or(0) + u["turns"].as_u64().unwrap_or(0));
+            tot["sessions"] = json!(tot["sessions"].as_u64().unwrap_or(0) + u["sessions"].as_u64().unwrap_or(0));
+            if u["status"] != "available" {
+                tot["partial"] = json!(true);
+            }
+        }
+    }
+    tot
+}
+
+#[component]
+fn UsageTiles(tot: Value) -> impl IntoView {
+    let partial = tot["partial"] == true;
+    let tiles = TOKENS
+        .iter()
+        .zip(TOKEN_LABELS)
+        .map(|(k, label)| {
+            let v = tot[*k].as_f64().map_or_else(|| "unknown".to_owned(), |n| full(n) + if partial { " *" } else { "" });
+            ui! { <div class="card tile"><span class="tile-label">{format!("{label} tokens")}</span><strong class="tile-num">{v}</strong></div> }
+        })
+        .collect_view();
+    let note = format!("{} sessions, {} turns{}", text(&tot["sessions"]), text(&tot["turns"]), if partial { ". * some turns unknown; sum of known turns" } else { "" });
+    ui! {
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">{tiles}</div>
+        <p class="m-0 text-xs text-muted">{note}</p>
+    }
+}
+
+/// Usage of these intents, loaded once the hub root is known.
+#[component]
+fn Usage(ids: Vec<String>) -> impl IntoView {
+    let session = use_session();
+    let root = hub_root();
+    let tot = LocalResource::new(move || {
+        let (ids, root) = (ids.clone(), root.get());
+        async move {
+            match root {
+                Some(r) => Some(usage_totals(session, r, ids).await),
+                None => None,
+            }
+        }
+    });
+    ui! {
+        <Card title="Usage">
+            <Suspense fallback=|| ui! { <p class="m-0 label">"Loading usage…"</p> }>
+                {move || tot.get().flatten().map(|tot| ui! { <UsageTiles tot/> })}
+            </Suspense>
+        </Card>
+    }
+}
+
+// --- /board/task/<id> ---
+
+#[component]
+pub fn TaskView() -> impl IntoView {
+    let session = use_session();
+    let params = use_params_map();
+    let id = move || params.with(|p| p.get("id").unwrap_or_default());
+    let reload = RwSignal::new(0);
+    let task = LocalResource::new(move || {
+        reload.track();
+        let id = id();
+        async move { session.get(&format!("/api/tasks/{id}")).await }
+    });
+    let repos = load(session, "/api/settings/repos".into(), RwSignal::new(0));
+    let msg = RwSignal::new(String::new());
+    let add_open = RwSignal::new(false);
+    let title = Signal::derive(move || task.get().and_then(Result::ok).map(|t| format!("{} · {}", text(&t["id"]), text(&t["title"]))).unwrap_or_else(id));
+    let repo_list = move || repos.get().and_then(Result::ok).map(|v| rows_of(&v["repos"])).unwrap_or_default();
+    let mark_done = move |t: Value| {
+        let tid = text(&t["id"]);
+        if t["suggest_done"] != true && !confirm(&format!("Mark {tid} Done? Done is final.")) {
+            return;
+        }
+        spawn(async move {
+            match session.send("POST", &format!("/api/tasks/{tid}/done"), &json!({})).await {
+                Ok(_) => reload.update(|n| *n += 1),
+                Err(e) => msg.set(e.to_string()),
+            }
+        });
+    };
+    let actions = move || {
+        task.get().and_then(Result::ok).filter(|t| t["status"] != "Done").map(|t| {
+            let label = if t["suggest_done"] == true { "Mark Done? Confirm" } else { "Mark Done" };
+            ui! {
+                <button type="button" class="btn-primary" on:click=move |_| add_open.set(true)>"+ Add intent"</button>
+                <button type="button" on:click=move |_| mark_done(t.clone())>{label}</button>
+            }
+        })
+    };
+    let body = move || {
+        task.get().map(|r| {
+            or_error(r, |t| {
+                let names: Vec<String> = repo_list().iter().map(|r| text(&r["name"])).collect();
+                let hints: Vec<String> = rows_of(&t["repo_hints"]).iter().map(|h| if names.contains(&text(h)) { text(h) } else { format!("{} (removed)", text(h)) }).collect();
+                let detail = rows_of(&t["intents_detail"]);
+                let ids: Vec<String> = detail.iter().map(|i| text(&i["id"])).collect();
+                let rows = if detail.is_empty() {
+                    ui! { <tr><td colspan="5" class="label">"No intents yet."</td></tr> }.into_any()
+                } else {
+                    detail
+                        .iter()
+                        .map(|i| {
+                            let iid = text(&i["id"]);
+                            ui! {
+                                <tr>
+                                    <td><NavLink href=format!("/board/intent/{iid}")>{iid.clone()}</NavLink></td>
+                                    <td>{text(&i["title"])}</td><td>{text(&i["stage"])}</td><td>{text(&i["status"])}</td><td>{repos_text(&i["repos"])}</td>
+                                </tr>
+                            }
+                        })
+                        .collect_view()
+                        .into_any()
+                };
+                ui! {
+                    <div class="card flex flex-col gap-1">
+                        <span>{format!("Status: {}", text(&t["status"]))}</span>
+                        <span class="label">{format!("Repo hints: {}", if hints.is_empty() { "none".to_owned() } else { hints.join(", ") })}</span>
+                        {Some(text(&t["description"])).filter(|d| !d.is_empty()).map(|d| ui! { <p class="m-0">{d}</p> })}
+                    </div>
+                    <Card title="Intents">
+                        <div class="overflow-x-auto"><table class="w-full border-collapse">
+                            <thead><tr><th>"Intent"</th><th>"Title"</th><th>"Stage"</th><th>"Status"</th><th>"Repos"</th></tr></thead>
+                            <tbody>{rows}</tbody>
+                        </table></div>
+                    </Card>
+                    <Usage ids/>
+                }
+            })
+        })
+    };
+    ui! {
+        <main id="view-task" class="px-4 py-6 flex flex-col gap-6">
+            <PageHead title msg>
+                <div class="flex gap-2 items-center"><NavLink href="/board">"← Board"</NavLink><Suspense>{actions}</Suspense></div>
+            </PageHead>
+            <Suspense>{move || repos.get().and_then(Result::ok).map(|v| ui! { <RepoBanner repos=rows_of(&v["repos"])/> })}</Suspense>
+            <Suspense>{body}</Suspense>
+            <Modal title="Add intent" open=add_open>
+                {move || task.get().and_then(Result::ok).map(|t| ui! { <AddIntent t repos=repo_list() open=add_open reload/> })}
+            </Modal>
+        </main>
+    }
+}
+
+#[component]
+fn AddIntent(t: Value, repos: Vec<Value>, open: RwSignal<bool>, reload: RwSignal<u32>) -> impl IntoView {
+    let session = use_session();
+    let tid = text(&t["id"]);
+    let picked: Vec<String> = rows_of(&t["repo_hints"]).iter().map(text).collect();
+    let (title, hints, msg) = (RwSignal::new(String::new()), RwSignal::new(picked), RwSignal::new(String::new()));
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let t = title.get_untracked().trim().to_owned();
+        if t.is_empty() {
+            return msg.set("Title is required.".into());
+        }
+        let (path, body) = (format!("/api/tasks/{tid}/intents"), json!({"title": t, "repo_hints": hints.get_untracked()}));
+        spawn(async move {
+            match session.send("POST", &path, &body).await {
+                Ok(_) => {
+                    open.set(false);
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => msg.set(e.to_string()),
+            }
+        });
+    };
+    ui! {
+        <form class="flex flex-col gap-4" on:submit=submit>
+            <RepoBanner repos=repos.clone()/>
+            <Field label="Intent title"><input required maxlength="200" bind:value=title/></Field>
+            <HintPicker repos picked=hints/>
+            <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
+            <div class="flex gap-2">
+                <button type="button" on:click=move |_| open.set(false)>"Cancel"</button>
+                <button type="submit" class="btn-primary">"Add intent"</button>
+            </div>
+        </form>
+    }
+}
+
+// --- /board/intent/<id> ---
+
+#[component]
+pub fn IntentView() -> impl IntoView {
+    let session = use_session();
+    let params = use_params_map();
+    let id = move || params.with(|p| p.get("id").unwrap_or_default());
+    let reload = RwSignal::new(0);
+    let intent = LocalResource::new(move || {
+        reload.track();
+        let id = id();
+        async move { session.get(&format!("/api/intents/{id}")).await }
+    });
+    let msg = RwSignal::new(String::new());
+    let telemetry = RwSignal::new(false);
+    let title = Signal::derive(move || intent.get().and_then(Result::ok).map(|s| format!("{} · {}", text(&s["id"]), text(&s["title"]))).unwrap_or_else(id));
+    let body = move || {
+        intent.get().map(|r| {
+            or_error(r, |s| {
+                let info = ui! {
+                    <div class="flex flex-wrap gap-x-4 gap-y-2 items-center">
+                        {s["task"].as_str().map(|t| { let label = format!("Task {t}"); ui! { <NavLink href=format!("/board/task/{t}")>{label}</NavLink> } })}
+                        <span class="label">{format!("Repo hints: {}", Some(rows_of(&s["repo_hints"]).iter().map(text).collect::<Vec<_>>().join(", ")).filter(|h| !h.is_empty()).unwrap_or_else(|| "none".into()))}</span>
+                        <span class="label">{format!("Repos: {}", repos_text(&s["repos"]))}</span>
+                    </div>
+                };
+                let s2 = s.clone();
+                ui! {
+                    {info}
+                    <Show when=move || !telemetry.get() fallback=move || ui! { <Telemetry id=id()/> }>
+                        <StagesTab s=s2.clone() reload/>
+                    </Show>
+                }
+            })
+        })
+    };
+    ui! {
+        <main id="view-intent" class="px-4 py-6 flex flex-col gap-6">
+            <PageHead title msg>
+                <div class="flex gap-2 items-center">
+                    <NavLink href="/board">"← Board"</NavLink>
+                    <div class="flex gap-1" role="group" aria-label="Intent view">
+                        <button type="button" aria-pressed=move || (!telemetry.get()).to_string() on:click=move |_| telemetry.set(false)>"Stages"</button>
+                        <button type="button" aria-pressed=move || telemetry.get().to_string() on:click=move |_| telemetry.set(true)>"Telemetry"</button>
+                    </div>
+                </div>
+            </PageHead>
+            <Suspense>{body}</Suspense>
+        </main>
+    }
+}
+
+/// Runner, approval, affected repos, one column per stage, the artifact viewer and the audit.
+#[component]
+fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
+    let session = use_session();
+    let id = text(&s["id"]);
+    let rows = rows_of(&s["stages"]);
+    let cur = rows.iter().find(|r| r["stage"] == s["stage"]).cloned();
+    let running = s["runner"]["state"] == "running";
+    let needs_human = !running && cur.as_ref().is_some_and(|c| c["status"] == "ready" && c["policy"] == "human");
+    let artifact = RwSignal::new(None::<Result<Value, ApiError>>);
+    let show_artifact = {
+        let id = id.clone();
+        move |stage: String| {
+            let path = format!("/api/intents/{id}/artifacts/{stage}");
+            spawn(async move { artifact.set(Some(session.get(&path).await)) });
+        }
+    };
+    let columns = rows
+        .iter()
+        .map(|r| {
+            let stage = text(&r["stage"]);
+            let status = text(&r["status"]);
+            let status_class = match status.as_str() {
+                "approved" | "skipped" => "badge-ok",
+                "ready" => "font-semibold",
+                _ => "label",
+            };
+            let current = if r["stage"] == s["stage"] { " · current" } else { "" };
+            let has_artifact = r["artifact"].as_str().is_some_and(|a| !a.is_empty() && a != "-");
+            let show = show_artifact.clone();
+            let st = stage.clone();
+            ui! {
+                <div class="card flex-1 min-w-40 flex flex-col gap-1">
+                    <h3 class="card-title m-0">{format!("{stage}{current}")}</h3>
+                    <span><span class=status_class>{status}</span></span>
+                    <span class="label">{format!("Policy: {}", r["policy"].as_str().unwrap_or("none"))}</span>
+                    <span class="label" title=text(&r["revision"])>{format!("Revision: {}", short(r["revision"].as_str()))}</span>
+                    {if has_artifact { ui! { <button type="button" on:click=move |_| show(st.clone())>"View artifact"</button> }.into_any() } else { ui! { <span class="label">"No artifact"</span> }.into_any() }}
+                    {r["note"].as_str().map(|n| ui! { <span class="text-xs text-muted">{n.to_owned()}</span> })}
+                    <ExtBadges id=id.clone() r=r.clone()/>
+                </div>
+            }
+        })
+        .collect_view();
+    let history: Vec<Value> = rows_of(&s["history"]).into_iter().rev().collect();
+    let timeline = if history.is_empty() {
+        ui! { <p class="m-0 label">"No decisions yet."</p> }.into_any()
+    } else {
+        let items = history
+            .iter()
+            .map(|e| {
+                let revision = e["revision"].as_str().map(|r| format!("revision {}", short(Some(r)))).unwrap_or_default();
+                let note = e["reason"].as_str().or(e["note"].as_str()).unwrap_or("").to_owned();
+                let parts: Vec<String> = [local(e["at"].as_str().unwrap_or("")), text(&e["action"]), text(&e["stage"]), via_label(&e["via"]), text(&e["by"]), revision, note]
+                    .into_iter()
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                ui! { <li class="text-sm">{parts.join(" · ")}</li> }
+            })
+            .collect_view();
+        ui! { <ol class="list-none m-0 p-0 flex flex-col gap-1">{items}</ol> }.into_any()
+    };
+    let viewer = move || {
+        artifact.get().map(|r| {
+            or_error(r, |a| {
+                let head = format!("{} · {} · revision {}", text(&a["stage"]), text(&a["path"]), short(a["revision"].as_str()));
+                let body = a["text"].as_str().map_or_else(|| "(no artifact yet)".to_owned(), str::to_owned);
+                ui! { <section class="card flex flex-col gap-2 min-w-0"><h2 class="card-title m-0">{head}</h2><pre class="m-0 overflow-auto max-h-[70vh] text-sm whitespace-pre-wrap">{body}</pre></section> }
+            })
+        })
+    };
+    ui! {
+        <div class="flex flex-col gap-6">
+            {s["extension_error"].as_str().map(|e| ui! { <div role="alert" class="card callout err">{format!("Extensions: {e}")}</div> })}
+            <RunnerPanel s=s.clone() reload/>
+            {needs_human.then(|| ui! { <GatePanel id=id.clone() row=cur.clone().unwrap_or_default() reload/> })}
+            <AffectedRepos repos=rows_of(&s["repos"])/>
+            <div class="flex flex-wrap gap-4">{columns}</div>
+            {viewer}
+            <Card title="Audit timeline">{timeline}</Card>
+        </div>
+    }
+}
+
+/// P2d R21: per-stage `ext: hub · <rev>` / `ext: repo · <rev>` badges; a click opens the stage's
+/// resolved brief. `ext_stale` gets its own note.
+#[component]
+fn ExtBadges(id: String, r: Value) -> impl IntoView {
+    let session = use_session();
+    let x = r["extensions"].clone();
+    let stale = r["ext_stale"] == true;
+    let open = RwSignal::new(false);
+    let brief = RwSignal::new(None::<Result<Value, ApiError>>);
+    let stage = text(&r["stage"]);
+    let path = format!("/api/intents/{id}/extensions/{stage}");
+    let show = move |_| {
+        let path = path.clone();
+        open.set(true);
+        spawn(async move { brief.set(Some(session.get(&path).await)) });
+    };
+    let badge = |layer: &str, label: &str| {
+        x[layer].as_str().map(|rev| {
+            let text = format!("{label}{}", short(Some(rev)));
+            let show = show.clone();
+            ui! { <button type="button" class="text-xs" title=rev.to_owned() on:click=show>{text}</button> }
+        })
+    };
+    let any = x["hub"].is_string() || x["repo"].is_string() || stale;
+    let title = format!("{stage} · resolved brief");
+    let body = move || {
+        brief.get().map(|r| {
+            or_error(r, |b| {
+                let errors = rows_of(&b["errors"]);
+                let preview = b["current"]["preview"].as_str().unwrap_or("(no preview)").to_owned();
+                ui! {
+                    {(b["changed"] == true).then(|| ui! { <p class="m-0 err">"changed since this stage ran"</p> })}
+                    {(!errors.is_empty()).then(|| ui! { <ul class="m-0">{errors.iter().map(|e| ui! { <li class="err">{text(e)}</li> }).collect_view()}</ul> })}
+                    <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{preview}</pre>
+                }
+            })
+        })
+    };
+    any.then(|| {
+        ui! {
+            <div class="flex flex-wrap gap-2 items-center">
+                {badge("hub", "ext: hub · ")}
+                {badge("repo", "ext: repo · ")}
+                {stale.then(|| ui! { <span class="text-xs err">"Extensions changed since this stage reported; refresh the brief and report again."</span> })}
+            </div>
+            <Modal title=title open>
+                {body}
+                <div class="flex gap-2"><button type="button" on:click=move |_| open.set(false)>"Close"</button></div>
+            </Modal>
+        }
+    })
+}
+
+/// The runner: state and log tail; Retry only when blocked, Run only when not managed and open.
+#[component]
+fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
+    let session = use_session();
+    let msg = RwSignal::new(String::new());
+    let id = text(&s["id"]);
+    let post = move |verb: &'static str| {
+        let path = format!("/api/intents/{id}/{verb}");
+        spawn(async move {
+            match session.send("POST", &path, &json!({})).await {
+                Ok(_) => reload.update(|n| *n += 1),
+                Err(e) => msg.set(e.to_string()),
+            }
+        });
+    };
+    let run = s["runner"].clone();
+    let stage = text(&s["stage"]);
+    if run.is_null() {
+        if matches!(stage.as_str(), "done" | "closed") {
+            return ().into_any();
+        }
+        let post = post.clone();
+        let note = format!("Not run by the runner. Run queues it at stage {stage}; sessions run claude -p and cost tokens.");
+        return ui! {
+            <Card title="Runner">
+                <p class="m-0 label">{note}</p>
+                <div class="flex gap-2"><button type="button" class="btn-primary" on:click=move |_| post("run")>"Run"</button></div>
+                <p class="m-0 text-sm" role="alert">{move || msg.get()}</p>
+            </Card>
+        }
+        .into_any();
+    }
+    let reason = text(&run["reason"]);
+    let back = reason.contains("dtech-aidlc back");
+    let blocked = run["state"] == "blocked";
+    let pid = if run["pid"].is_null() { "-".to_owned() } else { text(&run["pid"]) };
+    let elapsed = run["elapsed_ms"].as_f64().map_or_else(|| "-".to_owned(), dur);
+    ui! {
+        <Card title="Runner">
+            <div class="flex flex-wrap gap-x-4 gap-y-1">
+                <span class="font-semibold" class:err=blocked>{text(&run["state"])}</span>
+                <span class="label">{format!("Stage: {}", text(&run["stage"]))}</span>
+                <span class="label">{format!("PID: {pid}")}</span>
+                <span class="label">{format!("Elapsed: {elapsed}")}</span>
+                <span class="label">{format!("Retries: {}", text(&run["retries"]))}</span>
+            </div>
+            <AiLines run=run.clone()/>
+            {(!reason.is_empty() && !back).then(|| ui! { <p class="m-0 text-sm">{format!("Reason: {reason}")}</p> })}
+            {back.then(|| ui! {
+                <div class="flex flex-col gap-1">
+                    <span class="text-sm">"Reason (copy the command to a terminal):"</span>
+                    <code class="text-sm select-all">{reason.clone()}</code>
+                </div>
+            })}
+            {run["log_tail"].as_str().filter(|l| !l.is_empty()).map(|l| ui! { <pre class="m-0 overflow-auto max-h-64 text-xs">{l.to_owned()}</pre> })}
+            {blocked.then(|| ui! { <div class="flex gap-2"><button type="button" class="btn-primary" on:click=move |_| post("retry")>"Retry"</button></div> })}
+            <p class="m-0 text-sm" role="alert">{move || msg.get()}</p>
+        </Card>
+    }
+    .into_any()
+}
+
+/// The AI profile and model each stage ran with (runner.json `ai`), current stage first.
+#[component]
+fn AiLines(run: Value) -> impl IntoView {
+    let ai = run["ai"].clone();
+    let line = |stage: &str| {
+        let a = &ai[stage];
+        format!("{}{} · model {} ({})", "AI profile ", text(&a["profile"]), text(&a["model"]), text(&a["model_source"]))
+    };
+    let cur = text(&run["stage"]);
+    let current = ai.get(&cur).map(|_| ui! { <span class="text-sm">{line(&cur)}</span> });
+    let earlier = STAGES
+        .iter()
+        .filter(|st| **st != cur && ai.get(**st).is_some())
+        .map(|st| ui! { <span class="label">{format!("{st}: {}", line(st))}</span> })
+        .collect_view();
+    ui! { <div class="flex flex-col gap-1">{current}{earlier}</div> }
+}
+
+/// Affected repos: chosen at Design, frozen when Design is approved.
+#[component]
+fn AffectedRepos(repos: Vec<Value>) -> impl IntoView {
+    if repos.is_empty() {
+        return ui! { <Card title="Affected repos"><p class="m-0 label">"Affected repos: chosen at Design"</p></Card> }.into_any();
+    }
+    let rows = repos
+        .iter()
+        .map(|r| {
+            let dash = |v: &Value| if v.is_null() { "—".to_owned() } else { text(v) };
+            ui! { <tr><td>{text(&r["name"])}</td><td>{text(&r["why"])}</td><td>{text(&r["deploy_order"])}</td><td>{text(&r["branch"])}</td><td>{dash(&r["pr"])}</td><td>{dash(&r["ci"])}</td></tr> }
+        })
+        .collect_view();
+    ui! {
+        <Card title="Affected repos">
+            <div class="overflow-x-auto"><table class="w-full border-collapse">
+                <thead><tr><th>"Repo"</th><th>"Why"</th><th>"Deploy order"</th><th>"Branch"</th><th>"PR"</th><th>"CI"</th></tr></thead>
+                <tbody>{rows}</tbody>
+            </table></div>
+        </Card>
+    }
+    .into_any()
+}
+
+/// Approve / Reject a ready stage with policy human. Posts the revision this page showed; a
+/// newer revision is refused (`stale_revision`, shown as the STALE text).
+#[component]
+fn GatePanel(id: String, row: Value, reload: RwSignal<u32>) -> impl IntoView {
+    let session = use_session();
+    let reason = RwSignal::new(String::new());
+    let msg = RwSignal::new(String::new());
+    let stage = text(&row["stage"]);
+    let revision = row["revision"].as_str().map(str::to_owned);
+    let ok = revision.is_some();
+    let path = format!("/api/intents/{id}/gate");
+    let decide = {
+        let (stage, revision) = (stage.clone(), revision.clone());
+        move |decision: &'static str| {
+            let text = reason.get_untracked().trim().to_owned();
+            if decision == "reject" && text.is_empty() {
+                return msg.set("A reason is required to reject.".into());
+            }
+            let body = json!({"stage": stage, "decision": decision, "revision": revision, "reason": if text.is_empty() { Value::Null } else { json!(text) }});
+            let path = path.clone();
+            spawn(async move {
+                match session.send("POST", &path, &body).await {
+                    Ok(_) => reload.update(|n| *n += 1),
+                    Err(ApiError::Status(409, b)) if b["error"] == "stale_revision" => msg.set(STALE.into()),
+                    Err(e) => msg.set(e.to_string()),
+                }
+            });
+        }
+    };
+    let approve = decide.clone();
+    let deciding = match &revision {
+        Some(r) => format!("Deciding on revision {}", short(Some(r))),
+        None => "No reported revision yet.".to_owned(),
+    };
+    ui! {
+        <Card title="Approval">
+            <p class="m-0">{format!("Stage {stage} waits for a human decision (gate policy human).")}</p>
+            <p class="m-0 label" title=revision.clone().unwrap_or_default()>{deciding}</p>
+            <Field label="Reason"><textarea rows="3" maxlength="2000" placeholder="Reason (required to reject)" bind:value=reason></textarea></Field>
+            <div class="flex gap-2">
+                <button type="button" class="btn-primary" disabled=!ok on:click=move |_| approve("approve")>"Approve"</button>
+                <button type="button" disabled=!ok on:click=move |_| decide("reject")>"Reject"</button>
+            </div>
+            <p class="m-0 text-sm" role="alert">{move || msg.get()}</p>
+        </Card>
+    }
+}
+
+/// The intent's usage and its events (`/api/events?root=<hub>&trace=<id>`).
+#[component]
+fn Telemetry(id: String) -> impl IntoView {
+    let session = use_session();
+    let root = hub_root();
+    let ev_id = id.clone();
+    let events = LocalResource::new(move || {
+        let (root, id) = (root.get(), ev_id.clone());
+        async move {
+            match root {
+                Some(r) => Some(session.get(&format!("/api/events?root={r}&trace={id}")).await),
+                None => None,
+            }
+        }
+    });
+    let rows = move || {
+        events.get().flatten().map(|r| {
+            or_error(r, |v| {
+                rows_of(&v["events"])
+                    .into_iter()
+                    .rev()
+                    .map(|e| {
+                        let cells = [local(e["ts"].as_str().unwrap_or("")), text(&e["event"]), text(&e["stage"]), text(&e["agent"]), text(&e["model"]), via_label(&e["via"]), text(&e["outcome"])];
+                        let ms = e["ms"].as_f64().map(dur).unwrap_or_default();
+                        ui! { <tr class:has-error={e["outcome"] == "error"}>{cells.map(|c| ui! { <td>{c}</td> })}<td class="num">{ms}</td></tr> }
+                    })
+                    .collect_view()
+            })
+        })
+    };
+    ui! {
+        <div class="flex flex-col gap-6">
+            <Usage ids=vec![id]/>
+            <Card title="Events">
+                <div class="overflow-auto max-h-[70vh]"><table class="w-full border-collapse">
+                    <thead><tr><th>"Time"</th><th>"Event"</th><th>"Stage"</th><th>"Agent"</th><th>"Model"</th><th>"Via"</th><th>"Outcome"</th><th>"ms"</th></tr></thead>
+                    <tbody><Suspense>{rows}</Suspense></tbody>
+                </table></div>
+            </Card>
+        </div>
+    }
+}

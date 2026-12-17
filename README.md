@@ -124,11 +124,18 @@ Binaries: `DTECH_AIDLC_CLAUDE` (else the hub `config.json` `claude_bin`, else `c
 ```sh
 git clone https://github.com/doitsu2014/my-aidlc && cd my-aidlc
 cargo install --path crates/cli --locked   # installs dtech-aidlc and dtech-aidlc-mcp (alias)
-cargo install --path crates/web --locked   # installs dtech-aidlc-web (dashboard and board)
+
+# dtech-aidlc-web (dashboard and board): a Leptos app; build the site first, then install
+rustup target add wasm32-unknown-unknown
+cargo install cargo-leptos --locked --version 0.3.13
+LEPTOS_TAILWIND_VERSION=v4.3.5 cargo leptos build --release
+cargo install --path crates/web --locked   # embeds target/site; serves the UI from any directory
 
 cd ~/your-project
 dtech-aidlc install                    # Claude Code (default harness); safe to rerun
 ```
+
+The web toolchain is pinned: Rust 1.100 with the `wasm32-unknown-unknown` target, cargo-leptos 0.3.13, and the standalone Tailwind CLI v4.3.5 (cargo-leptos downloads it, and the matching `wasm-bindgen-cli` and `wasm-opt`; no Node or npm). Run both web commands from the repo root (`.cargo/config.toml` sets `LEPTOS_OUTPUT_NAME`). `cargo install --path crates/web` without the site build still installs a working server and `/api`, but the pages are not interactive: the build prints `site not built: …` and the server prints `monitor: UI assets not embedded; …` at startup. The site build is tested on macOS (Linux best effort); on Windows it is best effort. Soft budgets, not gates: binary ≤ 25 MB, wasm ≤ 3 MB, a cold CI `site` job ≤ 15 min.
 
 `install` writes the 6 subagents and 8 slash commands to `.claude/`, adds the 5 typed-gate deny rules to `.claude/settings.json` and registers the MCP server in `.mcp.json`. If `.dtech-aidlc/config.json` is missing, it is created as `{}`; an existing file is left unchanged. Related git repositories belong in `.dtech-aidlc/repos.json` (user-edited; `dtech-aidlc repos` lists them). Install never creates or rewrites `repos.json`. Your other settings and servers stay. Restart Claude Code and approve the `dtech-aidlc` server. Project-specific agent knowledge and template additions are optional files under `.dtech-aidlc/`; see [Project-specific guidance](#project-specific-guidance). Rerun `dtech-aidlc install` after upgrading the binary to refresh installed prompts and commands.
 

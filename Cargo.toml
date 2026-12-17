@@ -12,3 +12,26 @@ rust-version = "1.100"
 [workspace.dependencies]
 serde_json = { version = "1.0", features = ["preserve_order"] }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
+
+# cargo-leptos: the hydrate lib to wasm, Tailwind, then the ssr server (`cargo leptos build --release`).
+[[workspace.metadata.leptos]]
+name = "dtech-aidlc-web"
+output-name = "dtech-aidlc-web"
+bin-package = "dtech-aidlc-web"
+lib-package = "dtech-aidlc-web"
+site-root = "target/site"
+site-pkg-dir = "pkg"
+tailwind-input-file = "crates/web/style/tailwind.css"
+bin-features = ["ssr"]
+bin-default-features = false
+lib-features = ["hydrate"]
+lib-default-features = false
+lib-profile-release = "wasm-release"
+hash-files = false
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
