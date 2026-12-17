@@ -30,6 +30,9 @@ rev() { dtech-aidlc next "$id" --json | sed -n 's/^  "review_revision": "\(.*\)"
 
 case "$mode" in
   exit1) exit 1 ;;
+  auth401)
+    echo "API Error: 401 authentication_error"
+    exit 1 ;;
   sleep)
     # A child in the group, then wait for the test's stop file; the child goes with us.
     sleep 3600 &

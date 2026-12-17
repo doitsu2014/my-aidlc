@@ -684,3 +684,178 @@ fn plain_hub_intent_reaches_build() {
     let n = stages.iter().position(|s| s == "build").unwrap() + 1;
     assert!(fx.dir.join(format!("calls/{n}/had-worktrees")).exists());
 }
+
+// ---- P2c: AI profiles in the session env ----
+
+const AI_SECRET: &str = "sk-test-SECRET-1234";
+
+fn kc(fx: &Fx) -> dtech_aidlc_core::keychain::Keychain {
+    dtech_aidlc_core::keychain::Keychain::Fake(fx.dir.join("keychain"))
+}
+
+/// Profiles `direct` (apikey), `gwb` (endpoint + bearer), `gwk` (endpoint + apikey) and `corp`
+/// (endpoint + bearer, `default_model: sonnet`), each mapping all four aliases; keys stored for
+/// the first three.
+fn ai_profiles(fx: &Fx) {
+    use dtech_aidlc_core::ai;
+    let models = json!({"opus": "gw-opus", "sonnet": "gw-sonnet", "haiku": "gw-haiku", "fable": "gw-fable"});
+    let ep = |auth: &str| json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": auth, "models": models});
+    ai::upsert_profile(&fx.hub, "machine", &json!({"kind": "machine", "models": models})).unwrap();
+    ai::upsert_profile(&fx.hub, "direct", &json!({"kind": "apikey", "models": models})).unwrap();
+    ai::upsert_profile(&fx.hub, "gwb", &ep("bearer")).unwrap();
+    ai::upsert_profile(&fx.hub, "gwk", &ep("apikey")).unwrap();
+    let mut corp = ep("bearer");
+    corp["default_model"] = json!("sonnet");
+    ai::upsert_profile(&fx.hub, "corp", &corp).unwrap();
+    for p in ["direct", "gwb", "gwk"] {
+        ai::set_key(&fx.hub, &kc(fx), p, AI_SECRET).unwrap();
+    }
+}
+
+fn seeded_env(fx: &Fx) -> Vec<(String, String)> {
+    let mut env = base_env(fx);
+    for k in ["ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"] {
+        env.push((k.into(), "parent".into()));
+    }
+    env.push(("CLAUDE_CODE_X".into(), "1".into()));
+    env
+}
+
+fn anthropic(env: &[(String, String)]) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = env.iter().filter(|(k, _)| k.starts_with("ANTHROPIC_")).cloned().collect();
+    v.sort();
+    v
+}
+
+/// P2c AC11: per profile kind the session gets exactly its `ANTHROPIC_*` set, nothing inherited.
+#[test]
+fn profile_env_per_kind() {
+    let fx = hub_fixture(&[]);
+    ai_profiles(&fx);
+    let tools = fake(&fx, "");
+    let models = [("ANTHROPIC_DEFAULT_FABLE_MODEL", "gw-fable"), ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "gw-haiku"), ("ANTHROPIC_DEFAULT_OPUS_MODEL", "gw-opus"), ("ANTHROPIC_DEFAULT_SONNET_MODEL", "gw-sonnet")];
+    let url = ("ANTHROPIC_BASE_URL", "https://gw.example");
+    let cases = [
+        ("machine", vec![]),
+        ("direct", vec![("ANTHROPIC_API_KEY", AI_SECRET)]),
+        ("gwb", vec![url, ("ANTHROPIC_AUTH_TOKEN", AI_SECRET)]),
+        ("gwk", vec![url, ("ANTHROPIC_API_KEY", AI_SECRET)]),
+    ];
+    for (n, (p, want)) in cases.into_iter().enumerate() {
+        dtech_aidlc_core::ai::set_active(&fx.hub, p).unwrap();
+        let id = add(&fx, p, n as i64);
+        let mut r = runner_for(&fx, tools.clone(), seeded_env(&fx));
+        r.tick(util::now_ms());
+        tick_until_exit(&mut r, &fx, &id);
+        let (_, _, env) = call(&fx, n + 1);
+        let mut want: Vec<(String, String)> = want.into_iter().chain(models).map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+        want.sort();
+        assert_eq!(anthropic(&env), want, "{p}");
+        for (k, v) in &env {
+            assert!(v != "parent" && !k.starts_with("CLAUDE_CODE_") && k != "GH_TOKEN" && k != "GITHUB_TOKEN", "{p}: {k}={v}");
+        }
+        assert_eq!(run(&fx, &id).ai[intent::current(&common::state(&fx.hub, &id))]["profile"], p);
+    }
+    assert_eq!(holds(&fx.hub, AI_SECRET.as_bytes()), None);
+}
+
+/// P2c AC12: an `inherit` agent gets the profile's `default_model`, recorded with its mapped id.
+#[test]
+fn inherit_uses_default_model() {
+    let fx = hub_fixture(&[]);
+    ai_profiles(&fx);
+    dtech_aidlc_core::ai::set_key(&fx.hub, &kc(&fx), "corp", AI_SECRET).unwrap();
+    dtech_aidlc_core::ai::set_active(&fx.hub, "corp").unwrap();
+    let mut c = config::load(&fx.hub).unwrap();
+    c.insert("agents".into(), json!({"dtech-aidlc-loop-manager": "inherit"}));
+    config::write(&fx.hub, &c).unwrap();
+    let id = add(&fx, "A", 1);
+    common::pass_stage(&fx.hub, &id, "plan");
+    let mut r = runner_for(&fx, fake(&fx, ""), base_env(&fx));
+    r.tick(util::now_ms());
+    tick_until_exit(&mut r, &fx, &id);
+    let (argv, _, _) = call(&fx, 1);
+    assert!(argv.windows(2).any(|w| w[0] == "--model" && w[1] == "sonnet"), "{argv:?}");
+    let d = &run(&fx, &id).ai["design"];
+    assert_eq!((&d["profile"], &d["model"], &d["model_source"]), (&json!("corp"), &json!("gw-sonnet"), &json!("default_model")));
+    assert!(d["at"].is_string());
+    assert_eq!(holds(&fx.hub, AI_SECRET.as_bytes()), None);
+}
+
+/// P2c AC13: a running stage keeps its profile; only the next spawn sees the change.
+#[test]
+fn profile_change_mid_stage() {
+    let fx = flow_fixture(&[]);
+    ai_profiles(&fx);
+    dtech_aidlc_core::ai::set_key(&fx.hub, &kc(&fx), "corp", AI_SECRET).unwrap();
+    dtech_aidlc_core::ai::upsert_profile(&fx.hub, "machine", &json!({"kind": "machine"})).unwrap();
+    dtech_aidlc_core::ai::set_active(&fx.hub, "corp").unwrap();
+    let id = add(&fx, "A", 1);
+    common::pass_stage(&fx.hub, &id, "plan");
+    let mut r = runner_for(&fx, fake(&fx, "sleep"), flow_env(&fx));
+    r.tick(util::now_ms());
+    assert_eq!(run(&fx, &id).state, "running");
+    dtech_aidlc_core::ai::set_active(&fx.hub, "machine").unwrap();
+    std::fs::write(fx.dir.join("stop"), "").unwrap();
+    tick_until_exit(&mut r, &fx, &id);
+    std::fs::remove_file(fx.dir.join("stop")).unwrap();
+    assert_eq!(run(&fx, &id).ai["design"]["profile"], "corp");
+    common::pass_stage(&fx.hub, &id, "design");
+    std::fs::write(fx.dir.join("fake.mode"), "").unwrap();
+    runner::retry(&fx.hub, &id, util::now_ms()).unwrap();
+    r.tick(util::now_ms());
+    tick_until_exit(&mut r, &fx, &id);
+    let x = run(&fx, &id);
+    assert_eq!(x.stage, "build", "{x:?}");
+    assert_eq!((&x.ai["design"]["profile"], &x.ai["build"]["profile"]), (&json!("corp"), &json!("machine")));
+    let (_, _, env) = call(&fx, 2);
+    assert_eq!(anthropic(&env), vec![]);
+}
+
+/// P2c AC14: profile problems block before any spawn; an auth failure is not respawned.
+#[test]
+fn profile_problems_block_before_spawn() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = hub_fixture(&[]);
+    ai_profiles(&fx);
+    dtech_aidlc_core::ai::set_active(&fx.hub, "corp").unwrap();
+    let tools = fake(&fx, "auth401");
+    let blocked = |fx: &Fx, id: &str, r: &mut Runner| {
+        r.tick(util::now_ms());
+        let x = run(fx, id);
+        assert_eq!((x.state.as_str(), x.spawns, calls(fx)), ("blocked", 0, 0), "{x:?}");
+        assert!(x.reason.as_deref().unwrap().contains("corp"), "{x:?}");
+        x.reason.unwrap()
+    };
+    let mut r = runner_for(&fx, tools.clone(), base_env(&fx));
+    // 1. No key.
+    let a = add(&fx, "A", 1);
+    assert!(blocked(&fx, &a, &mut r).contains("no key set"));
+    // 2. A keychain error.
+    let uid = Command::new("id").arg("-u").output().unwrap();
+    if String::from_utf8_lossy(&uid.stdout).trim() != "0" {
+        let b = add(&fx, "B", 2);
+        std::fs::set_permissions(fx.dir.join("keychain"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let reason = blocked(&fx, &b, &mut r);
+        std::fs::set_permissions(fx.dir.join("keychain"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(reason.contains("keychain error"), "{reason}");
+    }
+    // 3. The active profile removed from `profiles` by hand.
+    let c = add(&fx, "C", 3);
+    let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(config::path(&fx.hub)).unwrap()).unwrap();
+    cfg["ai"]["profiles"].as_object_mut().unwrap().remove("corp");
+    std::fs::write(config::path(&fx.hub), cfg.to_string()).unwrap();
+    blocked(&fx, &c, &mut r);
+    // An auth failure: blocked once, never respawned.
+    cfg["ai"]["active"] = json!("direct");
+    std::fs::write(config::path(&fx.hub), cfg.to_string()).unwrap();
+    let d = add(&fx, "D", 4);
+    r.tick(util::now_ms());
+    tick_until_exit(&mut r, &fx, &d);
+    let x = run(&fx, &d);
+    assert_eq!((x.state.as_str(), x.reason.as_deref(), x.spawns), ("blocked", Some("session exited 1 without reporting"), 1));
+    for _ in 0..5 {
+        r.tick(util::now_ms());
+    }
+    assert_eq!((run(&fx, &d).spawns, calls(&fx)), (1, 1));
+}

@@ -4,7 +4,8 @@
 
 use crate::spawn::{self, Tools};
 use dtech_aidlc_core::runner::{self, Ident, Next, Run};
-use dtech_aidlc_core::{config, home, intent, repos, stages, worktree};
+use dtech_aidlc_core::keychain::Keychain;
+use dtech_aidlc_core::{ai, config, intent, repos, stages, util, worktree};
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -249,6 +250,9 @@ impl Runner {
         let st = intent::state(&hub, id)?;
         let stage = intent::current(&st);
         let dir = intent::intent_dir(&hub, id);
+        // The env first, so a profile or key problem blocks before any git call (P2c D4).
+        let kc = Keychain::from_env(&self.base_env);
+        let se = spawn::session_env(&hub, &self.home, &self.base_env, &kc, None)?;
         let build = stages::index(stage) >= stages::index("build");
         let cwd = if build {
             let frozen = worktree::frozen(&hub, &st)?;
@@ -294,15 +298,13 @@ impl Runner {
         let log_rel = format!("runs/{stage}-{spawns}.log");
         let log = std::fs::File::create(dir.join(&log_rel)).map_err(|e| format!("cannot create {log_rel}: {e}"))?;
         let err = log.try_clone().map_err(|e| format!("cannot open {log_rel}: {e}"))?;
-        // An unreadable token leaves nothing to filter (serve creates it before the runner starts).
-        let token = home::token(&self.home).unwrap_or_default();
-        let env = spawn::child_env(&self.base_env, &token, &[("DTECH_AIDLC_ROOT", hub.display().to_string())]);
-        let argv = spawn::argv(&self.tools, &hub, id, stage, Some(model.as_str()).filter(|m| *m != "inherit"), &dirs, &settings, &agents);
+        let (model_arg, recorded, source) = ai::resolve_model(&se.profile, &model);
+        let argv = spawn::argv(&self.tools, &hub, id, stage, model_arg.as_deref(), &dirs, &settings, &agents);
         let child = Command::new(&self.tools.claude)
             .args(argv)
             .current_dir(&cwd)
             .env_clear()
-            .envs(env)
+            .envs(se.vars)
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(err)
@@ -328,6 +330,8 @@ impl Runner {
             r.log = Some(log_rel);
             r.exit = None;
             r.reason = None;
+            let rec = serde_json::json!({"profile": se.profile.name, "model": recorded, "model_source": source, "at": util::iso(now_ms)});
+            r.ai.insert(stage.to_owned(), rec);
             Ok(r)
         });
         if !matches!(wrote, Ok(Ok(_))) {
