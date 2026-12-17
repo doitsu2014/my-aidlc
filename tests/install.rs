@@ -43,6 +43,21 @@ fn install_writes_every_file_with_the_configured_model() {
 }
 
 #[test]
+fn agents_mention_inline_extensions() {
+    // P2d D9: hub briefs carry layer text inline; repo text comes from the base commit.
+    let root = tmp();
+    install::install(&root, "claude").unwrap();
+    for a in ["planner", "designer", "builder", "tester", "releaser", "operator", "loop-manager"] {
+        let t = read(&root, &format!(".claude/agents/dtech-aidlc-{a}.md"));
+        assert!(t.contains("`extensions.layers`") && t.contains("base commit"), "{a}");
+    }
+    assert!(read(&root, ".claude/agents/dtech-aidlc-loop-manager.md").contains("`agent_extension` and `extensions`"));
+    assert!(read(&root, ".claude/commands/dtech-aidlc-loop.md").contains("`agent_extension` and `extensions`"));
+    let expand = read(&root, ".claude/commands/dtech-aidlc-expand.md");
+    assert!(expand.contains("/board/extensions") && expand.contains("standard → hub → repo") && expand.contains("no automatic winner"));
+}
+
+#[test]
 fn loop_command_installs_and_refreshes_without_changing_extensions() {
     let root = tmp();
     let path = ".claude/commands/dtech-aidlc-loop.md";
