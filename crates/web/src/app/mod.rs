@@ -6,6 +6,7 @@ pub mod board;
 #[cfg(feature = "hydrate")]
 pub mod chart;
 pub mod client;
+pub mod extensions;
 pub mod format;
 pub mod monitor;
 pub mod settings;
@@ -91,11 +92,11 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/") view=home/>
                     <Route path=path!("/monitor") view=monitor::MonitorView/>
                     <Route path=path!("/settings") view=|| ui! { <settings::SettingsView/> }/>
-                    <Route path=path!("/extensions") view=|| ui! { <ViewRoot id="view-extensions"/> }/>
+                    <Route path=path!("/extensions") view=extensions::ExtensionsView/>
                     <Route path=path!("/board") view=board::BoardView/>
                     <Route path=path!("/board/task/:id") view=board::TaskView/>
                     <Route path=path!("/board/intent/:id") view=board::IntentView/>
-                    <Route path=path!("/board/extensions") view=|| ui! { <ViewRoot id="view-extensions"/> }/>
+                    <Route path=path!("/board/extensions") view=extensions::ExtensionsView/>
                 </Routes>
             </div>
         </Router>
@@ -111,12 +112,6 @@ fn HubHome() -> impl IntoView {
         navigate(&format!("/board{hash}"), leptos_router::NavigateOptions { replace: true, scroll: false, ..Default::default() });
     });
     ui! { <board::BoardView/> }
-}
-
-/// An empty view root; each screen replaces its own in a later step.
-#[component]
-fn ViewRoot(id: &'static str) -> impl IntoView {
-    ui! { <main id=id class="px-4 py-6 flex flex-col gap-6"></main> }
 }
 
 /// A titled card section.

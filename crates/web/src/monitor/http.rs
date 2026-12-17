@@ -15,8 +15,6 @@ pub(crate) const MAX_BODY: usize = 4096;
 
 pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
-#[cfg(test)] // the old UI, until its tests are ported
-const EXT_JS: &str = include_str!("assets/ext.js");
 /// Vendored Chart.js 4.6.2, unchanged bytes of `dist/chart.umd.min.js` from `npm pack chart.js@4.6.2`.
 /// sha256 3f288f4f26882c26b58931fb586a9b4f30370b5de38d69dc005b0bd05b08e113.
 /// Update by hand at each release: check `npm view chart.js version` and the GitHub advisories, re-vendor with
@@ -3688,41 +3686,73 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent2).unwrap();
     }
 
-    /// P2d AC17 (asset half): Save and the PUT exist only in hub mode, through one helper.
+    /// The extensions fixture: one listing and the selected item's detail.
+    fn ext_fixture() -> (serde_json::Value, serde_json::Value) {
+        let list = serde_json::json!({"hub": {"path": "/h"}, "repos": [{"name": "a", "source": "origin/main", "base": "abcdef123"}],
+            "items": [{"kind": "template", "name": "design", "hub": {"present": true}, "repos": {"a": {"present": false}}},
+                      {"kind": "agent", "name": "dtech-aidlc-designer", "hub": {"present": false}, "repos": {}}], "audit": []});
+        let detail = serde_json::json!({"kind": "template", "name": "design", "path": ".dtech-aidlc/templates/design.md", "standard": "## Std",
+            "hub": {"text": "## Extra", "revision": "fnv1a64:0123456789abcdef:8"}, "repos": [{"name": "a", "text": null}], "preview": {"-": "brief"}, "errors": []});
+        (list, detail)
+    }
+    const EXTENSIONS_RS: &str = include_str!("../app/extensions.rs");
+
+    /// P2d AC17: Save and the PUT exist only in hub mode, through one helper; Mode 1 says read-only.
     #[test]
     fn ext_js_mode_gates_save() {
-        assert!(EXT_JS.contains("if (S.mode === 'hub') {"));
-        assert_eq!(EXT_JS.matches("'PUT'").count(), 1);
-        let put_fn = EXT_JS.find("function putExt(").unwrap();
-        let put_lit = EXT_JS.find("'PUT'").unwrap();
-        assert!(put_lit > put_fn && put_lit < put_fn + EXT_JS[put_fn..].find("\n  }\n").unwrap());
-        // Every call site of putExt is inside the hub-mode editor (schedule and save).
-        assert_eq!(EXT_JS.matches("putExt(").count(), 4, "definition + dry run + save + wizard save");
-        let save_btn = EXT_JS.find("'Save hub layer'").unwrap();
-        let gate = EXT_JS[..save_btn].rfind("if (S.mode === 'hub') {").unwrap();
-        assert!(!EXT_JS[gate..save_btn].contains("} else {"), "Save is built only in the hub branch");
-        assert!(EXT_JS.contains("read-only in Mode 1") && EXT_JS.contains("setTimeout(") && EXT_JS.contains(", 300)"));
-        assert!(EXT_JS.contains("Saved · rev "));
+        use crate::app::{extensions::ExtensionsPage, render, Mode};
+        use leptos::prelude::*;
+        let page = |mode| {
+            render(mode, || {
+                let (list, detail) = ext_fixture();
+                let (selected, saved, reload) = (RwSignal::new(("template".to_owned(), "design".to_owned())), RwSignal::new(String::new()), RwSignal::new(0));
+                view! { <ExtensionsPage list detail selected saved reload/> }
+            })
+        };
+        let m1 = page(Mode::Repo);
+        assert!(m1.contains("read-only in Mode 1") && !m1.contains("Save hub layer") && !m1.contains("Expand wizard"), "{m1}");
+        let hub = page(Mode::Hub);
+        assert!(hub.contains("Save hub layer") && hub.contains("Expand wizard") && !hub.contains("read-only in Mode 1"));
+        // One write path: the only "PUT" is in `put_ext`, called by the dry run, Save and the wizard.
+        assert_eq!(EXTENSIONS_RS.matches("\"PUT\"").count(), 1);
+        let put_fn = EXTENSIONS_RS.find("async fn put_ext(").unwrap();
+        let put_lit = EXTENSIONS_RS.find("\"PUT\"").unwrap();
+        assert!(put_lit > put_fn && put_lit < put_fn + EXTENSIONS_RS[put_fn..].find("\n}\n").unwrap());
+        assert_eq!(EXTENSIONS_RS.matches("put_ext(").count(), 4, "definition + dry run + save + wizard save");
+        assert!(EXTENSIONS_RS.contains("const DEBOUNCE: Duration = Duration::from_millis(300);") && EXTENSIONS_RS.contains("set_timeout("));
+        assert!(EXTENSIONS_RS.contains("Saved · rev "));
     }
 
+    /// AC20: the wizard's four types, the layer choice, Copy suggestion only for the repo layer,
+    /// and its only write inside the Save click.
     #[test]
     fn ext_js_wizard_shape() {
-        // AC20: the 4 type choices, the layer and target selects, Copy suggestion for the repo layer.
-        for l in ["'Agent instruction'", "'Template section'", "'Both'", "'None'", "Use the standard workflow",
-                  "'Copy suggestion'", "navigator.clipboard.writeText", "'wiz-layer'", "'Stage'", "'Agent'"] {
-            assert!(EXT_JS.contains(l), "{l}");
+        use crate::app::{extensions::Wizard, render, Mode};
+        use leptos::prelude::*;
+        let wizard = |kind: &'static str, layer: &'static str| {
+            render(Mode::Hub, move || {
+                let (list, detail) = ext_fixture();
+                let agent = serde_json::json!({"kind": "agent", "name": "dtech-aidlc-designer", "path": ".dtech-aidlc/agents/dtech-aidlc-designer.md",
+                    "hub": null, "repos": [{"name": "a", "text": "repo text"}]});
+                let details = vec![("template/design".to_owned(), detail), ("agent/dtech-aidlc-designer".to_owned(), agent)];
+                let (open, saved, reload) = (RwSignal::new(true), RwSignal::new(String::new()), RwSignal::new(0));
+                view! { <Wizard list repo="a".to_owned() details open saved reload initial_type=kind initial_layer=layer/> }
+            })
+        };
+        let hub = wizard("agent", "hub");
+        for l in ["Agent instruction", "Template section", "Both", "None", "wiz-layer", ">Agent"] {
+            assert!(hub.contains(l), "{l}");
         }
-        let start = EXT_JS.find("  function wizard(").unwrap();
-        let wiz = &EXT_JS[start..start + EXT_JS[start..].find("window.DtechExt").unwrap()];
-        // The wizard's only write sits in the Save onclick; nothing is sent before the click.
-        assert_eq!(wiz.matches("putExt(").count(), 1);
-        let call = wiz.find("putExt(").unwrap();
-        let handler = wiz[..call].rfind("onclick: async () => {").unwrap();
-        assert!(wiz[handler..call].contains("for (const [k, n] of targets())"));
-        assert!(wiz[..handler].ends_with("if (W.layer === 'hub') {\n          foot.appendChild(h('button', { type: 'button', class: 'btn-primary', "));
-        assert!(!wiz.contains("'PUT'") && EXT_JS.matches("'PUT'").count() == 1);
-        // The repo branch builds Copy suggestion, and the wizard is opened only from hub mode.
-        assert!(wiz.find("W.layer === 'repo' ? ").unwrap() < wiz.find("'Copy suggestion'").unwrap());
-        assert!(EXT_JS.contains("hubMode ? h('button', { type: 'button', onclick: wizard }, 'Expand wizard')"));
+        assert!(!hub.contains("Copy suggestion") && hub.contains("Save hub layer"));
+        let repo = wizard("both", "repo");
+        assert!(repo.contains("Copy suggestion") && !repo.contains("Save hub layer") && repo.contains(">Stage"));
+        assert!(wizard("none", "hub").contains("Use the standard workflow"));
+        // Nothing is sent before the Save click: the wizard's put_ext sits in `save`, over `targets()`.
+        let wiz = &EXTENSIONS_RS[EXTENSIONS_RS.find("pub fn Wizard(").unwrap()..];
+        assert_eq!(wiz.matches("put_ext(").count(), 1);
+        let save = wiz.find("let save = move |_| {").unwrap();
+        assert!(wiz[save..wiz.find("put_ext(").unwrap()].contains("targets()"));
+        assert!(EXTENSIONS_RS.contains("copy_text(&value2())"));
     }
+
 }
