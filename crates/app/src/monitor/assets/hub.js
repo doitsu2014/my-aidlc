@@ -449,13 +449,14 @@
       if (!r.ok) { msg.textContent = await problem(r); return; }
       githubGroup(await r.json());
     };
-    const accounts = st.accounts || [];
+    const a = st.a || {};
+    const accounts = a.accounts || [];
     const rows = accounts.map((a) => h('tr', null,
       h('td', null, a.login + (a.active ? ' (active)' : '')),
       h('td', null, a.active ? '' : button('Switch', () => put({ switch: a.login })), ' ',
         button('Sign out', () => { if (confirm('Sign out ' + a.login + ' from gh on this machine?')) put({ logout: a.login }); }))));
     const msg = group('hub-github', 'GitHub',
-      h('p', { class: 'm-0' }, st.gh === 'missing' ? 'gh: missing. Install the GitHub CLI (gh 2.40 or later).' : st.logged_in ? 'gh: signed in' : 'gh: not signed in'),
+      h('p', { class: 'm-0' }, a.gh === 'missing' ? 'gh: missing. Install the GitHub CLI (gh 2.40 or later).' : a.logged_in ? 'gh: signed in' : 'gh: not signed in'),
       rows.length ? h('div', { class: 'overflow-x-auto' }, h('table', { class: 'w-full border-collapse' },
         h('thead', null, h('tr', null, ['Account', 'Action'].map((c) => h('th', null, c)))), h('tbody', null, rows))) : null,
       h('p', { class: 'm-0 text-xs text-muted' }, 'Sign in: run dtech-aidlc-app github login in a terminal'));

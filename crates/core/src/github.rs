@@ -168,12 +168,17 @@ pub fn auth_env(hub: &Path, kc: &Keychain) -> Result<Vec<(String, String)>, Stri
         return Ok(vec![]);
     }
     let pat = token(hub, kc).map_err(|e| format!("GitHub method B: keychain error: {e}"))?.ok_or(NO_TOKEN)?;
+    b_env(hub, &pat)
+}
+
+/// The method B vars for `pat` (saved or a pasted one under Test).
+pub fn b_env(hub: &Path, pat: &str) -> Result<Vec<(String, String)>, String> {
     let dir = hub.join(".dtech-aidlc").join("gh-b");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let key = "credential.https://github.com.helper";
     let helper = r#"!f() { if [ "$1" = get ]; then printf 'username=x-access-token\npassword=%s\n' "$GH_TOKEN"; fi; }; f"#;
     Ok([
-        ("GH_TOKEN", pat.as_str()),
+        ("GH_TOKEN", pat),
         ("GH_CONFIG_DIR", &dir.display().to_string()),
         ("GIT_CONFIG_COUNT", "2"),
         ("GIT_CONFIG_KEY_0", key),
@@ -215,6 +220,24 @@ pub fn test_token(bin: &Path, env: &[(String, String)]) -> Result<TokenInfo, Str
     let v: Value = serde_json::from_str(body.trim()).map_err(|e| format!("gh api user: bad JSON: {e}"))?;
     let login = v["login"].as_str().filter(|l| valid_login(l)).ok_or("gh api user: no login")?.to_owned();
     Ok(TokenInfo { login, expires_at })
+}
+
+/// Whole days from `now_ms` to an ISO `YYYY-MM-DDTHH:MM:SSZ` time (floor); `None` if unparsable.
+pub fn expires_in_days(expires_at: &str, now_ms: i64) -> Option<i64> {
+    let b = expires_at.as_bytes();
+    let num = |r: std::ops::Range<usize>| expires_at.get(r)?.parse::<i64>().ok();
+    if b.len() < 19 || b[4] != b'-' || b[10] != b'T' {
+        return None;
+    }
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let secs = num(11..13)? * 3600 + num(14..16)? * 60 + num(17..19)?;
+    // Howard Hinnant's days-from-civil.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    Some((days * 86_400_000 + secs * 1000 - now_ms).div_euclid(86_400_000))
 }
 
 pub type Error = (u16, String);
@@ -433,6 +456,15 @@ mod tests {
         assert_eq!(test_token(&gh, &env("wrong")).unwrap_err(), "token rejected (401)");
         let log = std::fs::read_to_string(d.join("gh.env.log")).unwrap();
         assert!(log.lines().all(|l| l.starts_with("GH_TOKEN-set:yes GH_CONFIG_DIR:")) && !log.contains("TEST_SECRET"), "{log}");
+    }
+
+    #[test]
+    fn expires_in_days_math() {
+        let now = 1_798_761_600_000; // 2027-01-01T00:00:00Z
+        assert_eq!(expires_in_days("2027-01-06T00:00:01Z", now), Some(5));
+        assert_eq!(expires_in_days("2027-01-01T00:00:00Z", now), Some(0));
+        assert_eq!(expires_in_days("2026-12-31T23:00:00Z", now), Some(-1));
+        assert_eq!(expires_in_days("soon", now), None);
     }
 
     #[test]

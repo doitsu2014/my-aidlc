@@ -382,3 +382,31 @@ fn ai_cli_against_fakes() {
     assert!(!audit.contains("SECRET") && !all_out.contains("SECRET"), "{audit}\n{all_out}");
     assert!(audit.lines().any(|l| l.contains("\"corp.key\"") && l.contains("\"removed\"")), "{audit}");
 }
+
+/// P2c AC19: `github method B`, `set-token` (stdin) and `remove-token` against the fake keychain.
+#[test]
+fn github_b_cli() {
+    let t = tmp();
+    let home = hubs(&t, &["pay"]);
+    let gh = |args: &[&str]| app(&home, &[&["github"], args].concat());
+    let mut all_out = String::new();
+    let out = run_bounded(gh(&["method", "B"]));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = run_stdin(gh(&["set-token"]), "github_pat_TEST_SECRET_9876\n");
+    all_out += &String::from_utf8_lossy(&out.stdout);
+    all_out += &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(t.join("pay/.dtech-aidlc/config.json")).unwrap()).unwrap();
+    assert_eq!(cfg["github"]["method"], "B");
+    let item = fake_item(&home, &format!("dtech-aidlc-hub/{}", cfg["hub_id"].as_str().unwrap()), "github-pat");
+    assert_eq!(std::fs::read_to_string(&item).unwrap(), "github_pat_TEST_SECRET_9876");
+    let out = run_bounded(gh(&["remove-token"]));
+    all_out += &String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success());
+    assert!(!item.exists());
+    assert_eq!(run_bounded(gh(&["method", "C"])).status.code(), Some(2));
+    let audit = std::fs::read_to_string(t.join("pay/.dtech-aidlc/settings-audit.jsonl")).unwrap();
+    let keys: Vec<String> = audit.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["key"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(keys, ["method", "token", "token"]);
+    assert!(!audit.contains("TEST_SECRET") && !all_out.contains("TEST_SECRET"), "{audit}");
+}

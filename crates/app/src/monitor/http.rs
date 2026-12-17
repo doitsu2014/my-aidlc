@@ -485,6 +485,7 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             ("/api/settings/repos/check", Ok(obj)) => post_repos_check(ctx, &token, &obj),
             ("/api/settings/ai", Ok(obj)) => put_ai(ctx, &token, &obj),
             ("/api/settings/ai/test", Ok(obj)) => post_ai_test(ctx, &token, &obj),
+            ("/api/settings/github/test", Ok(obj)) => post_github_test(ctx, &token, &obj),
             (p, Ok(obj)) => match &ctx.hub {
                 Some(h) if hub_api(p) => post_hub(h, p, &obj),
                 _ => Response::err(404, "not_found"),
@@ -535,7 +536,7 @@ fn segments(path: &str) -> Vec<&str> {
 fn allowed(path: &str) -> &'static str {
     match segments(path)[..] {
         ["api", "settings", "access" | "registry" | "general" | "repos" | "workflow" | "github" | "ai"] => "GET, PUT",
-        ["api", "settings", "ai", "test"] => "POST",
+        ["api", "settings", "ai" | "github", "test"] => "POST",
         ["api", "tasks"] => "GET, POST",
         ["api", "tasks", _, "intents" | "done"] | ["api", "intents", _, "gate" | "retry" | "run"] | ["api", "settings", "repos", "check"] => {
             "POST"
@@ -558,7 +559,7 @@ fn hub_api(path: &str) -> bool {
     match segments(path)[..] {
         ["api", "settings", "general" | "repos" | "workflow" | "github" | "ai" | "agents"]
         | ["api", "settings", "repos", "check"]
-        | ["api", "settings", "ai", "test"]
+        | ["api", "settings", "ai" | "github", "test"]
         | ["api", "tasks"] => true,
         ["api", "tasks", id]
         | ["api", "tasks", id, "intents" | "done"]
@@ -1032,9 +1033,20 @@ fn get_agents(ctx: &Ctx) -> Response {
     Response::json(serde_json::json!({"profile": a.active.name, "agents": rows}))
 }
 
-/// The env a `gh` call gets: the session allowlist, minus any value holding the token.
-fn gh_env(ctx: &Ctx, token: &str) -> Vec<(String, String)> {
+/// The machine (method A) env for `gh`: the session allowlist, minus any value holding the
+/// token. Account switch, sign out, sign in and the A status always use it.
+fn machine_env(ctx: &Ctx, token: &str) -> Vec<(String, String)> {
     crate::spawn::child_env(&ctx.base_env, token, &[])
+}
+
+/// The env for hub `gh` calls under the active method (P2c R22). Built from `github::auth_env`
+/// directly, not `session_env`, so an AI key problem never blocks Check access. B without a
+/// usable token is 409 `no_token`, and no gh runs.
+fn gh_env(ctx: &Ctx, token: &str) -> Result<Vec<(String, String)>, Response> {
+    let h = ctx.hub.as_ref().ok_or_else(|| Response::err(404, "not_found"))?;
+    let extra = github::auth_env(&h.path, &kc(ctx)).map_err(|e| Response::err_msg(409, "no_token", &e))?;
+    let refs: Vec<(&str, String)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    Ok(crate::spawn::child_env(&ctx.base_env, token, &refs))
 }
 
 /// `{"name"}`: asks gh for the repo's access, stores it, audits each change, returns the list.
@@ -1052,7 +1064,11 @@ fn post_repos_check(ctx: &Ctx, token: &str, o: &Obj) -> Response {
     let Some(repo) = list.iter().find(|r| r.name == name) else {
         return Response::err(404, "no_repo");
     };
-    let (access, branch) = match github::check_access(&ctx.tools.gh, &gh_env(ctx, token), &repo.github) {
+    let env = match gh_env(ctx, token) {
+        Ok(e) => e,
+        Err(r) => return r,
+    };
+    let (access, branch) = match github::check_access(&ctx.tools.gh, &env, &repo.github) {
         Ok(v) => v,
         Err(e) => return Response::err_msg(502, "gh_failed", &e),
     };
@@ -1066,8 +1082,53 @@ fn post_repos_check(ctx: &Ctx, token: &str, o: &Obj) -> Response {
     }
 }
 
+/// `{method, keychain, a: <machine gh status>, b: {set, last4, login, expires_at, expires_in_days, warn}}`.
 fn get_github(ctx: &Ctx, token: &str) -> Response {
-    Response::json(github::status(&ctx.tools.gh, &gh_env(ctx, token)))
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    let kc = kc(ctx);
+    let pat = github::token(&h.path, &kc).ok().flatten();
+    let b = dtech_aidlc_core::config::load(&h.path).ok().and_then(|c| c.get("github").map(|g| g["b"].clone())).unwrap_or_default();
+    let exp = b["expires_at"].as_str().map(str::to_owned);
+    let days = exp.as_deref().and_then(|e| github::expires_in_days(e, util::now_ms()));
+    Response::json(serde_json::json!({
+        "method": github::method(&h.path), "keychain": kc.label(),
+        "a": github::status(&ctx.tools.gh, &machine_env(ctx, token)),
+        "b": {"set": pat.is_some(), "last4": pat.as_deref().map(keychain::last4), "login": b["login"], "expires_at": exp,
+              "expires_in_days": days, "warn": days.is_some_and(|d| d <= 7)},
+    }))
+}
+
+/// `{}` tests the saved token (and stores the result in `github.b`); `{"token"}` tests a pasted
+/// one (nothing stored). Both run `gh api user -i` with the method B env of that token.
+fn post_github_test(ctx: &Ctx, token: &str, o: &Obj) -> Response {
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    let (pat, saved) = match o.get("token") {
+        None if o.is_empty() => match github::token(&h.path, &kc(ctx)) {
+            Ok(Some(t)) => (t, true),
+            Ok(None) => return Response::err(409, "no_token"),
+            Err(e) => return Response::err_msg(409, "no_token", &e),
+        },
+        Some(serde_json::Value::String(t)) if keys(o, &["token"]) && keychain::valid_secret(t) => (t.clone(), false),
+        Some(serde_json::Value::String(_)) if keys(o, &["token"]) => return Response::field_err(400, "token"),
+        _ => return bad(),
+    };
+    let extra = match github::b_env(&h.path, &pat) {
+        Ok(e) => e,
+        Err(e) => return Response::err_msg(503, "settings_unavailable", &e),
+    };
+    let refs: Vec<(&str, String)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let info = match github::test_token(&ctx.tools.gh, &crate::spawn::child_env(&ctx.base_env, token, &refs)) {
+        Ok(i) => i,
+        Err(e) => return Response::err_msg(502, "gh_failed", &e),
+    };
+    if saved && github::save_check(&h.path, &info).is_err() {
+        return Response::err(503, "settings_unavailable");
+    }
+    Response::json(serde_json::json!({"login": info.login, "expires_at": info.expires_at}))
 }
 
 /// Exactly `{"switch": "<login>"}` or `{"logout": "<login>"}`; one audit line, then the new status.
@@ -1075,12 +1136,33 @@ fn put_github(ctx: &Ctx, token: &str, o: &Obj) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
     };
+    let b_change = if keys(o, &["method"]) {
+        Some(o["method"].as_str().map_or(Err((400, "method".to_owned())), |m| github::set_method(&h.path, m)))
+    } else if keys(o, &["token"]) {
+        Some(o["token"].as_str().map_or(Err((400, "token".to_owned())), |t| github::set_token(&h.path, &kc(ctx), t)))
+    } else if keys(o, &["remove_token"]) && o["remove_token"] == true {
+        Some(github::remove_token(&h.path, &kc(ctx)))
+    } else {
+        None
+    };
+    if let Some(r) = b_change {
+        return match r {
+            Ok(changes) => {
+                audited(h, "github", changes);
+                get_github(ctx, token)
+            }
+            Err((400, f)) => Response::field_err(400, &f),
+            Err((503, _)) => Response::err(503, "keychain_unavailable"),
+            Err(_) => Response::err(503, "settings_unavailable"),
+        };
+    }
     let valid = |s: &&str| (1..=39).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let op = ["switch", "logout"].into_iter().find(|k| keys(o, &[k]));
     let Some((op, login)) = op.and_then(|k| o[k].as_str().filter(valid).map(|l| (k, l))) else {
         return bad();
     };
-    let env = gh_env(ctx, token);
+    // The machine accounts: always the method A env (reviewer note 1).
+    let env = machine_env(ctx, token);
     let before = github::status(&ctx.tools.gh, &env);
     let result = if op == "switch" { github::switch(&ctx.tools.gh, &env, login) } else { github::logout(&ctx.tools.gh, &env, login) };
     if let Err(e) = result {
@@ -1486,7 +1568,7 @@ mod tests {
             ("PUT", "/api/tasks/t-0001", "GET"), ("POST", "/api/settings/general", "GET, PUT"), ("GET", "/api/tasks/t-0001/done", "POST"),
             ("GET", "/api/intents/x/retry", "POST"), ("PUT", "/api/intents/x/run", "POST"), ("GET", "/api/settings/repos/check", "POST"),
             ("POST", "/api/settings/github", "GET, PUT"), ("POST", "/api/settings/ai", "GET, PUT"), ("GET", "/api/settings/ai/test", "POST"),
-            ("PUT", "/api/settings/agents", "GET")] {
+            ("PUT", "/api/settings/agents", "GET"), ("GET", "/api/settings/github/test", "POST")] {
             let r = get_or(&hub, m, p, &token);
             assert_eq!((r.status, allow(&r)), (405, Some(allowed)), "{m} {p}");
         }
@@ -1502,6 +1584,7 @@ mod tests {
         }
         assert_eq!(put(&m1, "/api/settings/ai", r#"{"active":"machine"}"#, &t1).status, 404);
         assert_eq!(post(&m1, "/api/settings/ai/test", r#"{"profile":"machine"}"#, &t1).status, 404);
+        assert_eq!(post(&m1, "/api/settings/github/test", "{}", &t1).status, 404);
         for t in ["/api/intents/x/retry", "/api/intents/x/run"] {
             assert_eq!(post(&m1, t, "{}", &t1).status, 404, "{t}");
         }
@@ -2656,7 +2739,7 @@ mod tests {
         let (ctx, parent, token) = fixture_gh();
         let g = "/api/settings/github";
         let v = json(&get(&ctx, g, &token));
-        assert_eq!(v["accounts"], serde_json::json!([{"login": "alice", "active": true}, {"login": "bob", "active": false}]));
+        assert_eq!(v["a"]["accounts"], serde_json::json!([{"login": "alice", "active": true}, {"login": "bob", "active": false}]));
         assert!(!v.to_string().contains("gho_"));
         let r = put(&ctx, g, r#"{"switch":"bob"}"#, &token);
         assert_eq!(r.status, 200, "{}", r.body);
@@ -2836,6 +2919,124 @@ mod tests {
         .unwrap();
         let v = json(&get(&ctx, &format!("/api/intents/{id}"), &token));
         assert_eq!(v["runner"]["ai"]["design"]["model"], "gw-sonnet", "{v}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    // ---- P2c: GitHub method B ----
+
+    const PAT: &str = "github_pat_TEST_SECRET_9876";
+
+    fn pat_item(ctx: &Ctx, parent: &std::path::Path) -> PathBuf {
+        let id = dtech_aidlc_core::config::hub_id(&hub_path(ctx), false).unwrap().unwrap();
+        parent.join("keychain").join(util::hex(format!("dtech-aidlc-hub/{id}\ngithub-pat").as_bytes()))
+    }
+
+    fn gh_env_log(parent: &std::path::Path) -> String {
+        std::fs::read_to_string(parent.join("gh.env.log")).unwrap_or_default()
+    }
+
+    /// AC19, AC23: method and token through PUT, the PAT only in the keychain seam, audited.
+    #[cfg(unix)]
+    #[test]
+    fn github_b_token_routes() {
+        let (ctx, parent, token) = fixture_gh();
+        let g = "/api/settings/github";
+        let before = audit_lines(&ctx).len();
+        assert_eq!(put(&ctx, g, r#"{"method":"B"}"#, &token).status, 200);
+        let r = put(&ctx, g, &serde_json::json!({"token": PAT}).to_string(), &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert!(!r.body.contains("TEST_SECRET"));
+        assert_eq!(std::fs::read_to_string(pat_item(&ctx, &parent)).unwrap(), PAT);
+        let v = json(&get(&ctx, g, &token));
+        assert_eq!((&v["method"], &v["b"]["set"], &v["b"]["last4"]), (&serde_json::json!("B"), &serde_json::json!(true), &serde_json::json!("****9876")));
+        assert_eq!(put(&ctx, g, &serde_json::json!({"token": "github_pat_TEST_SECRET_0000"}).to_string(), &token).status, 200);
+        assert_eq!(put(&ctx, g, r#"{"remove_token":true}"#, &token).status, 200);
+        assert!(!pat_item(&ctx, &parent).exists());
+        assert_eq!(put(&ctx, g, r#"{"token":"bad token"}"#, &token).status, 400);
+        assert_eq!(put(&ctx, g, r#"{"method":"C"}"#, &token).status, 400);
+        let lines = &audit_lines(&ctx)[before..];
+        let got: Vec<(String, serde_json::Value, serde_json::Value)> =
+            lines.iter().map(|l| (l["key"].as_str().unwrap().to_owned(), l["old"].clone(), l["new"].clone())).collect();
+        let j = |s: &str| serde_json::json!(s);
+        assert_eq!(got, vec![("method".into(), j("A"), j("B")), ("token".into(), serde_json::Value::Null, j("set")),
+            ("token".into(), j("set"), j("replaced")), ("token".into(), j("set"), j("removed"))]);
+        let text = std::fs::read_to_string(hub_path(&ctx).join(".dtech-aidlc/settings-audit.jsonl")).unwrap();
+        assert!(!text.contains("TEST_SECRET"));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// `YYYY-MM-DD HH:MM:SS UTC`, as GitHub sends the expiry header, `days` from now plus a minute.
+    fn expiry_in(days: i64) -> String {
+        let iso = util::iso(util::now_ms() + days * 86_400_000 + 60_000);
+        format!("{} {} UTC", &iso[..10], &iso[11..19])
+    }
+
+    /// AC20: a saved-token Test stores the expiry; 7 days or less warns; no header, no warning.
+    #[cfg(unix)]
+    #[test]
+    fn github_b_expiry_warning() {
+        let (ctx, parent, token) = fixture_gh();
+        let g = "/api/settings/github";
+        std::fs::write(parent.join("gh.token"), PAT).unwrap();
+        put(&ctx, g, r#"{"method":"B"}"#, &token);
+        put(&ctx, g, &serde_json::json!({"token": PAT}).to_string(), &token);
+        for (days, warn) in [(Some(5), true), (Some(30), false), (None, false)] {
+            match days {
+                Some(d) => std::fs::write(parent.join("gh.expiry"), expiry_in(d)).unwrap(),
+                None => { let _ = std::fs::remove_file(parent.join("gh.expiry")); }
+            }
+            let r = post(&ctx, "/api/settings/github/test", "{}", &token);
+            assert_eq!(r.status, 200, "{}", r.body);
+            assert_eq!(json(&r)["login"], "botuser");
+            let b = json(&get(&ctx, g, &token))["b"].clone();
+            assert_eq!((&b["expires_in_days"], &b["warn"]), (&serde_json::json!(days), &serde_json::json!(warn)), "{b}");
+            assert_eq!(b["expires_at"].is_null(), days.is_none());
+            assert_eq!(b["login"], "botuser");
+        }
+        // A pasted token is tested but not stored.
+        std::fs::write(parent.join("gh.token"), "github_pat_TEST_SECRET_1111").unwrap();
+        let r = post(&ctx, "/api/settings/github/test", r#"{"token":"github_pat_TEST_SECRET_1111"}"#, &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(std::fs::read_to_string(pat_item(&ctx, &parent)).unwrap(), PAT);
+        let r = post(&ctx, "/api/settings/github/test", "{}", &token);
+        assert_eq!((r.status, json(&r)["message"].as_str()), (502, Some("token rejected (401)")));
+        assert!(!std::fs::read_to_string(hub_path(&ctx).join(".dtech-aidlc/config.json")).unwrap().contains("TEST_SECRET"));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC22: Check access follows method B and never falls back to the machine login.
+    #[cfg(unix)]
+    #[test]
+    fn repos_check_uses_method_b() {
+        let (ctx, parent, token) = fixture_gh();
+        let g = "/api/settings/github";
+        put(&ctx, g, r#"{"method":"B"}"#, &token);
+        let (log, env_log) = (gh_log(&parent), gh_env_log(&parent));
+        let r = post(&ctx, "/api/settings/repos/check", r#"{"name":"a"}"#, &token);
+        assert_eq!((r.status, json(&r)["error"].as_str()), (409, Some("no_token")));
+        assert_eq!((gh_log(&parent), gh_env_log(&parent)), (log, env_log));
+        put(&ctx, g, &serde_json::json!({"token": PAT}).to_string(), &token);
+        assert_eq!(post(&ctx, "/api/settings/repos/check", r#"{"name":"a"}"#, &token).status, 200);
+        let last = gh_env_log(&parent).lines().last().unwrap().to_owned();
+        assert_eq!(last, format!("GH_TOKEN-set:yes GH_CONFIG_DIR:{}", hub_path(&ctx).join(".dtech-aidlc/gh-b").display()));
+        // Switch and sign out stay on the machine login.
+        assert_eq!(put(&ctx, g, r#"{"switch":"bob"}"#, &token).status, 200);
+        assert!(gh_env_log(&parent).lines().last().unwrap().starts_with("GH_TOKEN-set:no"), "{}", gh_env_log(&parent));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// The GitHub B writes are guarded like every write.
+    #[test]
+    fn github_b_route_guards() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        for (m, p, b) in [("PUT", "/api/settings/github", r#"{"method":"B"}"#), ("POST", "/api/settings/github/test", "{}")] {
+            let cl = format!("Content-Length: {}\r\n", b.len());
+            let h = "127.0.0.1:12345";
+            assert_eq!(request(&ctx, m, p, h, &[ORIGIN, CT, &cl].concat(), b.as_bytes()).status, 401, "{p}");
+            assert_eq!(request(&ctx, m, p, h, &[&auth, "Origin: http://evil\r\n", CT, &cl].concat(), b.as_bytes()).status, 403, "{p}");
+            assert_eq!(request(&ctx, m, p, "localhost:12345", &[&auth, ORIGIN, CT, &cl].concat(), b.as_bytes()).status, 421, "{p}");
+        }
         std::fs::remove_dir_all(parent).unwrap();
     }
 }

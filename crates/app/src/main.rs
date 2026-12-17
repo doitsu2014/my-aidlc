@@ -20,6 +20,12 @@ dtech-aidlc-app github login [--hub <name>]
                                        sign in with gh auth login --web in this terminal
 dtech-aidlc-app github logout [--user <login>] [--hub <name>]
                                        sign out one account (default: the active one)
+dtech-aidlc-app github method <A|B> [--hub <name>]
+                                       A: the machine gh login; B: the hub's fine-grained PAT
+dtech-aidlc-app github set-token [--hub <name>]
+                                       store the hub's PAT from one stdin line (pipe it; a TTY echoes)
+dtech-aidlc-app github remove-token [--hub <name>]
+                                       delete the hub's PAT from the keychain
 dtech-aidlc-app ai status [--json] [--hub <name>]
                                        the hub's AI profiles, masked keys and last Test
 dtech-aidlc-app ai use <profile> [--hub <name>]
@@ -106,17 +112,40 @@ fn main() -> ExitCode {
 fn github_cmd(args: &[OsString]) -> Result<u8, String> {
     let args: Vec<&str> = args.iter().map(|a| a.to_str().ok_or("arguments must be UTF-8")).collect::<Result<_, _>>()?;
     let (Some(&sub), rest) = (args.first(), args.get(1..).unwrap_or(&[])) else { return Ok(usage_code()) };
-    let (mut json_out, mut hub_pick, mut user) = (false, None, None);
+    let (mut json_out, mut hub_pick, mut user, mut method) = (false, None, None, None);
     let mut it = rest.iter();
     while let Some(&a) = it.next() {
         match a {
             "--json" if sub == "status" && !json_out => json_out = true,
             "--hub" if hub_pick.is_none() => hub_pick = Some(*it.next().ok_or("--hub needs a name")?),
             "--user" if sub == "logout" && user.is_none() => user = Some(*it.next().ok_or("--user needs a login")?),
+            m @ ("A" | "B") if sub == "method" && method.is_none() => method = Some(m),
             _ => return Ok(usage_code()),
         }
     }
     let (home, hub_root, env, tools) = hub_ctx(hub_pick)?;
+    if matches!(sub, "method" | "set-token" | "remove-token") {
+        let hub = hub_root.ok_or("no hub: github method and token commands need a hub")?;
+        let kc = Keychain::from_env(&env);
+        let err = |(code, m): github::Error| match code {
+            400 => format!("invalid {m}"),
+            503 => dtech_aidlc_core::keychain::MISSING.to_owned(),
+            _ => m,
+        };
+        let changes = match sub {
+            "method" => github::set_method(&hub, method.ok_or("github method needs A or B")?).map_err(err)?,
+            "set-token" => {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).map_err(|e| format!("cannot read the token from stdin: {e}"))?;
+                github::set_token(&hub, &kc, line.trim_end_matches(['\r', '\n'])).map_err(err)?
+            }
+            _ => github::remove_token(&hub, &kc).map_err(err)?,
+        };
+        for (key, old, new) in changes {
+            hub::audit(&hub, "github", &key, old, new)?;
+        }
+        return Ok(0);
+    }
     let child = spawn::child_env(&env, &home::token(&home).unwrap_or_default(), &[]);
     let before = github::status(&tools.gh, &child);
     let changes = match sub {
