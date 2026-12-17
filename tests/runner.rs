@@ -312,8 +312,9 @@ fn recover_needs_exact_ident() {
         assert!(t.elapsed() < Duration::from_secs(6), "recorded session survived recover");
         std::thread::sleep(Duration::from_millis(50));
     }
+    // Whole groups, so `sh`'s `sleep` child does not outlive the test.
     for ch in [&mut foreign, &mut p2b] {
-        ch.kill().unwrap();
+        Command::new("kill").args(["-KILL", "--", &format!("-{}", ch.id())]).status().unwrap();
         ch.wait().unwrap();
     }
 }
