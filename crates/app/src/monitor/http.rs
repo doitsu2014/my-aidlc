@@ -1205,7 +1205,18 @@ struct Flow {
 }
 
 static LOGIN: std::sync::Mutex<Option<Flow>> = std::sync::Mutex::new(None);
+/// The start/cancel generation: each start takes the next value, each DELETE bumps it.
 static LOGIN_GEN: AtomicUsize = AtomicUsize::new(0);
+/// Set while a start runs `gh` without the lock.
+static LOGIN_STARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Clears `LOGIN_STARTING` on every return path of `post_login`.
+struct Starting;
+impl Drop for Starting {
+    fn drop(&mut self) {
+        LOGIN_STARTING.store(false, Ordering::SeqCst);
+    }
+}
 
 /// The device-code lifetime; short in tests (reviewer note 3: a `cfg!` value, not a
 /// `#[cfg(test)]` item).
@@ -1258,24 +1269,39 @@ fn login_waiter(gen: u64) {
     }
 }
 
-/// Starts `gh auth login --web` with the machine env; 409 while a flow is waiting.
+/// Starts `gh auth login --web` with the machine env; 409 while a flow is starting or waiting.
+/// `LOGIN` is never held across a `gh` call; a DELETE during the start cancels it.
 fn post_login(ctx: &Ctx, token: &str) -> Response {
     if ctx.hub.is_none() {
         return Response::err(404, "not_found");
     }
-    let mut g = login_lock();
-    if let Some(f) = g.as_ref().filter(|f| f.done.is_none()) {
-        let mut r = Response::err(409, "sign_in_running");
-        r.body = serde_json::json!({"error": "sign_in_running", "code": f.code, "url": f.url}).to_string();
-        return r;
-    }
+    let gen = {
+        let g = login_lock();
+        let waiting = g.as_ref().filter(|f| f.done.is_none());
+        if waiting.is_some() || LOGIN_STARTING.load(Ordering::SeqCst) {
+            let mut r = Response::err(409, "sign_in_running");
+            r.body = serde_json::json!({"error": "sign_in_running", "code": waiting.map(|f| &f.code), "url": waiting.map(|f| &f.url)}).to_string();
+            return r;
+        }
+        LOGIN_STARTING.store(true, Ordering::SeqCst);
+        LOGIN_GEN.fetch_add(1, Ordering::SeqCst) as u64 + 1
+    };
+    let _starting = Starting;
     let env = machine_env(ctx, token);
     let before = github::status(&ctx.tools.gh, &env);
-    let d = match github::login_device(&ctx.tools.gh, &env) {
+    let res = github::login_device(&ctx.tools.gh, &env);
+    let mut g = login_lock();
+    if LOGIN_GEN.load(Ordering::SeqCst) as u64 != gen {
+        drop(g);
+        if let Ok(mut d) = res {
+            github::stop_login(&mut d.child);
+        }
+        return Response::err(409, "sign_in_cancelled");
+    }
+    let d = match res {
         Ok(d) => d,
         Err(e) => return Response::err_msg(502, "gh_failed", &e),
     };
-    let gen = LOGIN_GEN.fetch_add(1, Ordering::SeqCst) as u64 + 1;
     let flow = Flow { gen, child: Some(d.child), code: d.code, url: d.url, started: Instant::now(), done: None,
         last_err: String::new(), lines: d.lines, before, audited: false };
     let view = login_view(Some(&flow));
@@ -1285,24 +1311,30 @@ fn post_login(ctx: &Ctx, token: &str) -> Response {
     Response::json(view)
 }
 
-/// The flow state; after a successful sign-in, the account change is audited once.
+/// The flow state; after a successful sign-in, the account change is audited once (the `gh`
+/// call runs without the lock).
 fn get_login(ctx: &Ctx, token: &str) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
     };
-    let mut g = login_lock();
-    if let Some(f) = g.as_mut().filter(|f| matches!(f.done, Some(Ok(()))) && !f.audited) {
-        f.audited = true;
+    let before = {
+        let mut g = login_lock();
+        g.as_mut().filter(|f| matches!(f.done, Some(Ok(()))) && !f.audited).map(|f| {
+            f.audited = true;
+            f.before.clone()
+        })
+    };
+    if let Some(before) = before {
         let after = github::status(&ctx.tools.gh, &machine_env(ctx, token));
-        let (old, new) = (github::active(&f.before), github::active(&after));
-        audited(h, "github", vec![("account".into(), old, new)]);
+        audited(h, "github", vec![("account".into(), github::active(&before), github::active(&after))]);
     }
-    Response::json(login_view(g.as_ref()))
+    Response::json(login_view(login_lock().as_ref()))
 }
 
-/// Cancels: kills and reaps gh, clears the flow.
+/// Cancels: a start in flight (new generation), or kills and reaps gh and clears the flow.
 fn delete_login() -> Response {
     let mut g = login_lock();
+    LOGIN_GEN.fetch_add(1, Ordering::SeqCst);
     if let Some(mut f) = g.take() {
         if let Some(c) = f.child.as_mut() {
             github::stop_login(c);
@@ -3187,9 +3219,13 @@ mod tests {
 
     /// AC24, in one test because the flow is process-wide: start, 409 while waiting, done with one
     /// `account` audit line, a failed login, the timeout, cancel; gh never outlives a case.
+    /// The login statics are process-wide: the login tests run one at a time.
+    static LOGIN_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[cfg(unix)]
     #[test]
     fn github_device_login_flow() {
+        let _g = LOGIN_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let (ctx, parent, token) = fixture_gh();
         let l = "/api/settings/github/login";
         let fake = parent.join("fakebin/gh").display().to_string();
@@ -3285,6 +3321,74 @@ mod tests {
         for s in secrets {
             assert!(!bodies.contains(s), "{s} in: {bodies}");
         }
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// `(response, elapsed)` of one call.
+    fn timed(f: impl FnOnce() -> Response) -> (Response, Duration) {
+        let t = Instant::now();
+        let r = f();
+        (r, t.elapsed())
+    }
+
+    /// P2d AC5: while `gh auth login` has not printed its code yet, GET login, GET github and a
+    /// second POST answer at once.
+    #[cfg(unix)]
+    #[test]
+    fn login_lock_not_held_across_gh() {
+        let _g = LOGIN_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let (ctx, parent, token) = fixture_gh();
+        let l = "/api/settings/github/login";
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        let delete = || request(&ctx, "DELETE", l, "127.0.0.1:12345", &[&auth, ORIGIN].concat(), b"");
+        delete();
+        std::fs::write(parent.join("gh.login.predelay"), "3").unwrap();
+        std::thread::scope(|s| {
+            let a = s.spawn(|| post(&ctx, l, "{}", &token));
+            std::thread::sleep(Duration::from_millis(300));
+            let (r, e) = timed(|| get(&ctx, l, &token));
+            assert!(e < Duration::from_secs(1), "GET login took {e:?}: {}", r.body);
+            assert_eq!(json(&r)["state"], "idle");
+            assert!(!a.is_finished());
+            let (r, e) = timed(|| get(&ctx, "/api/settings/github", &token));
+            assert!(e < Duration::from_secs(1) && r.status == 200, "GET github took {e:?}: {}", r.body);
+            assert!(!a.is_finished());
+            let (r, e) = timed(|| post(&ctx, l, "{}", &token));
+            assert!(e < Duration::from_secs(1), "second POST took {e:?}: {}", r.body);
+            assert_eq!((r.status, json(&r)["error"].as_str()), (409, Some("sign_in_running")));
+            assert!(!a.is_finished());
+            let r = a.join().unwrap();
+            assert_eq!((r.status, json(&r)["code"].as_str()), (200, Some("AB12-CD34")), "{}", r.body);
+        });
+        assert_eq!(delete().status, 200);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// P2d AC5b: a DELETE while the start is in flight cancels it; gh is killed before it ends.
+    #[cfg(unix)]
+    #[test]
+    fn login_delete_cancels_start() {
+        let _g = LOGIN_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let (ctx, parent, token) = fixture_gh();
+        let l = "/api/settings/github/login";
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        let delete = || request(&ctx, "DELETE", l, "127.0.0.1:12345", &[&auth, ORIGIN].concat(), b"");
+        delete();
+        for (f, v) in [("gh.login.predelay", "2"), ("gh.login.delay", "1"), ("gh.login.exit", "0")] {
+            std::fs::write(parent.join(f), v).unwrap();
+        }
+        std::thread::scope(|s| {
+            let a = s.spawn(|| post(&ctx, l, "{}", &token));
+            std::thread::sleep(Duration::from_millis(300));
+            let (r, e) = timed(delete);
+            assert!(e < Duration::from_secs(1) && r.status == 200, "DELETE took {e:?}: {} {}", r.status, r.body);
+            let r = a.join().unwrap();
+            assert_eq!((r.status, json(&r)["error"].as_str()), (409, Some("sign_in_cancelled")), "{}", r.body);
+        });
+        assert_eq!(json(&get(&ctx, l, &token))["state"], "idle");
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!parent.join("gh.active").exists(), "gh finished its sign-in");
+        assert_eq!(delete().status, 200);
         std::fs::remove_dir_all(parent).unwrap();
     }
 }

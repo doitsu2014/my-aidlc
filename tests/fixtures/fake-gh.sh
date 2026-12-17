@@ -20,7 +20,9 @@ case "$1 $2 $3" in
       exit 1
     fi ;;
   "auth login --web")
-    # Device-code sign-in (P2c D11): the code lines, a delay, then the exit code.
+    # Device-code sign-in (P2c D11): an optional pre-delay (P2d D10), the code lines, a delay,
+    # then the exit code.
+    sleep "$(cat "__DIR__/gh.login.predelay" 2>/dev/null || echo 0)"
     echo "! First copy your one-time code: AB12-CD34" >&2
     echo "Open this URL to continue in your web browser: https://github.com/login/device" >&2
     sleep "$(cat "__DIR__/gh.login.delay" 2>/dev/null || echo 1)"
