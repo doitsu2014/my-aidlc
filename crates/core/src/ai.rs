@@ -301,14 +301,18 @@ pub fn delete_profile(root: &Path, kc: &Keychain, p: &str) -> Result<Vec<crate::
     if ai["active"] == p {
         return Err((409, "profile_active".into()));
     }
-    if old["kind"] != "machine" {
-        if let Some(id) = config::hub_id(root, false).map_err(|e| (500, e))? {
-            kc.delete(&service(&id, p), ACCOUNT).map_err(|e| kc_err(kc, e))?;
+    let id = config::hub_id(root, false).map_err(|e| (500, e))?;
+    ai["profiles"].as_object_mut().expect("validated").remove(p);
+    // Save first: a failed save keeps the profile and its key. A failed keychain delete after it
+    // leaves an orphan item (a later set_key overwrites it), recorded in the changes.
+    save(root, cfg, ai)?;
+    let mut changes = vec![(p.into(), old["kind"].clone(), Value::Null)];
+    if let (true, Some(id)) = (old["kind"] != "machine", id) {
+        if kc.delete(&service(&id, p), ACCOUNT).is_err() {
+            changes.push((format!("{p}.keychain"), serde_json::json!("present"), serde_json::json!("delete_failed")));
         }
     }
-    ai["profiles"].as_object_mut().expect("validated").remove(p);
-    save(root, cfg, ai)?;
-    Ok(vec![(p.into(), old["kind"].clone(), Value::Null)])
+    Ok(changes)
 }
 
 pub fn set_key(root: &Path, kc: &Keychain, p: &str, secret: &str) -> Result<Vec<crate::hub::Change>, Error> {
@@ -529,5 +533,59 @@ mod tests {
         assert_eq!(delete_profile(&root, &kc, "corp"), Ok(c("corp", json!("endpoint"), Value::Null)));
         assert_eq!(kc.get(&service(&id, "corp"), ACCOUNT), Ok(None));
         assert!(!std::fs::read_to_string(config::path(&root)).unwrap().contains("SECRET"));
+    }
+
+    fn is_root() -> bool {
+        let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+        String::from_utf8_lossy(&uid.stdout).trim() == "0"
+    }
+
+    /// A non-active `corp` profile with a key in the fake keychain; the hub id.
+    fn corp_with_key(root: &Path, kc: &Keychain) -> String {
+        let corp = json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"sonnet": "gw-sonnet"}});
+        upsert_profile(root, "corp", &corp).unwrap();
+        set_key(root, kc, "corp", "sk-test-SECRET-1234").unwrap();
+        config::hub_id(root, false).unwrap().unwrap()
+    }
+
+    /// P2d AC4: a failed save keeps the profile and its key; a writable dir removes both.
+    #[test]
+    fn delete_profile_save_failure_keeps_key() {
+        use std::os::unix::fs::PermissionsExt;
+        // ponytail: root writes a 0500 folder anyway, so the case cannot fail there; skipped.
+        if is_root() {
+            return;
+        }
+        let root = tmp("delsave");
+        let kc = Keychain::Fake(root.join("kc"));
+        let id = corp_with_key(&root, &kc);
+        let dir = root.join(".dtech-aidlc");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let r = delete_profile(&root, &kc, "corp");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(r.is_err(), "{r:?}");
+        assert!(load(&root).unwrap().profiles.iter().any(|p| p.name == "corp"));
+        assert_eq!(kc.get(&service(&id, "corp"), ACCOUNT), Ok(Some("sk-test-SECRET-1234".into())));
+        assert!(delete_profile(&root, &kc, "corp").is_ok());
+        assert!(!load(&root).unwrap().profiles.iter().any(|p| p.name == "corp"));
+        assert_eq!(kc.get(&service(&id, "corp"), ACCOUNT), Ok(None));
+    }
+
+    /// P2d: a keychain delete failure after the save is `Ok`, with the orphan in the changes.
+    #[test]
+    fn delete_profile_orphan_audited() {
+        use std::os::unix::fs::PermissionsExt;
+        if is_root() {
+            return;
+        }
+        let root = tmp("delorphan");
+        let kc = Keychain::Fake(root.join("kc"));
+        corp_with_key(&root, &kc);
+        std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let r = delete_profile(&root, &kc, "corp");
+        std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let changes = r.unwrap();
+        assert!(changes.contains(&("corp.keychain".into(), json!("present"), json!("delete_failed"))), "{changes:?}");
+        assert!(!load(&root).unwrap().profiles.iter().any(|p| p.name == "corp"));
     }
 }
