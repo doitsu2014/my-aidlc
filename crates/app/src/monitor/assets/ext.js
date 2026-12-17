@@ -186,7 +186,7 @@
       h('div', { class: 'flex flex-wrap gap-x-4 gap-y-2 items-center' },
         h('h2', { class: 'm-0 text-base font-semibold tracking-tight' }, 'Extensions'),
         h('span', { class: 'label flex-1' }, 'Markdown layered on top of the standard prompts — never replaces them'),
-        hubMode ? null : h('span', { class: 'label' }, 'read-only in Mode 1')),
+        hubMode ? h('button', { type: 'button', onclick: wizard }, 'Expand wizard') : h('span', { class: 'label' }, 'read-only in Mode 1')),
       bar,
       h('div', { class: 'flex flex-wrap gap-4 items-start' }, nav,
         h('div', { class: 'flex-1 min-w-0 flex flex-col gap-4' },
@@ -198,6 +198,95 @@
             h('section', { class: 'card flex flex-col gap-2' }, h('h3', { class: 'card-title m-0' }, 'Validation'), R.vlist, saveRow, R.hint),
             h('section', { class: 'card flex flex-col gap-2' }, h('h3', { class: 'card-title m-0' }, 'Audit'), audit)))));
     live();
+  }
+
+  // The Expand wizard (hub only, D8), mirroring /dtech-aidlc-expand. Nothing is sent before the
+  // Save click; the repo layer gets a suggestion to copy and commit, never a write.
+  const TYPES = [['agent', 'Agent instruction'], ['template', 'Template section'], ['both', 'Both'], ['none', 'None']];
+  const EXAMPLES = {
+    agent: 'Explain how the design addresses the project\'s accessibility requirements.',
+    template: '## Accessibility considerations\nDescribe the accessibility requirements and how the design addresses them.',
+  };
+  function wizard() {
+    const W = { type: 'agent', layer: 'hub', agent: 'dtech-aidlc-designer', template: 'design', details: {}, texts: {} };
+    const dlg = h('dialog', { class: 'card' });
+    const body = h('div', { class: 'flex flex-col gap-4' });
+    const msg = h('p', { class: 'm-0 text-sm err', role: 'alert' });
+    const close = () => dlg.close();
+    const names = (kind) => (S.list.items || []).filter((i) => i.kind === kind).map((i) => i.name);
+    const targets = () => W.type === 'none' ? [] : W.type === 'both' ? [['agent', W.agent], ['template', W.template]] : [[W.type, W[W.type]]];
+    const radios = (legend, group, opts, cur, set) => h('fieldset', { class: 'flex flex-wrap gap-2 items-center' },
+      h('legend', { class: 'text-xs text-muted' }, legend),
+      opts.map(([v, label]) => h('label', { class: 'flex items-center gap-1 text-sm' },
+        h('input', { type: 'radio', name: group, value: v, checked: v === cur, onchange: () => { set(v); draw(); } }), label)));
+    const pick = (label, kind, cur, set) => h('label', { class: 'field' }, label,
+      h('select', { onchange: (ev) => { set(ev.target.value); draw(); } },
+        names(kind).map((n) => h('option', { value: n, selected: n === cur }, n))));
+    const existing = (d) => {
+      if (W.layer === 'hub') return d.hub && d.hub.text != null ? d.hub.text : null;
+      const rr = (d.repos || []).find((r) => r.name === S.repo);
+      return rr && rr.text != null ? rr.text : null;
+    };
+    function block(kind, name) {
+      const key = kind + '/' + name;
+      const d = W.details[key];
+      if (!d) {
+        getJson('/api/extensions/' + enc(kind) + '/' + enc(name)).then((x) => { W.details[key] = x; draw(); }).catch((e) => { msg.textContent = String(e.message || e); });
+        return h('p', { class: 'm-0 label' }, 'Loading ' + key + '…');
+      }
+      const old = existing(d);
+      const tk = W.layer + ':' + key;
+      if (W.texts[tk] == null) W.texts[tk] = old != null && old.trim() ? old : EXAMPLES[kind];
+      const ta = h('textarea', { rows: 6, spellcheck: false, class: 'w-full', value: W.texts[tk], oninput: () => { W.texts[tk] = ta.value; } });
+      attr(ta, 'aria-label', 'Suggested text for ' + d.path);
+      const pre = (text) => h('pre', { class: 'm-0 overflow-auto max-h-[70vh] text-xs' }, text);
+      return h('section', { class: 'card flex flex-col gap-2' },
+        h('h3', { class: 'card-title m-0' }, (W.layer === 'hub' ? 'hub ' : (S.repo || '-') + ':') + d.path),
+        h('span', { class: 'label' }, 'Existing content'), pre(old != null ? old : 'absent'),
+        h('span', { class: 'label' }, 'Example'), pre(EXAMPLES[kind]),
+        h('span', { class: 'label' }, W.layer === 'hub' ? 'New hub layer text' : 'Suggestion'), ta,
+        W.layer === 'repo' ? h('div', { class: 'flex flex-wrap gap-2 items-center' },
+          h('button', { type: 'button', onclick: () => navigator.clipboard.writeText(ta.value).then(() => { msg.textContent = 'Copied. Commit it at ' + d.path + ' in repo ' + (S.repo || '-') + ' through a PR.'; }, () => { msg.textContent = 'Copy failed; select the text and copy it.'; }) }, 'Copy suggestion'),
+          h('code', { class: 'text-xs' }, d.path)) : null);
+    }
+    function draw() {
+      const kids = [radios('Type', 'wiz-type', TYPES, W.type, (v) => { W.type = v; })];
+      const foot = h('div', { class: 'flex flex-wrap gap-2 items-center' });
+      if (W.type === 'none') {
+        kids.push(h('p', { class: 'm-0' }, 'Use the standard workflow. No extension is needed.'));
+      } else {
+        kids.push(radios('Layer', 'wiz-layer', [['hub', 'Hub'], ['repo', 'Repo: ' + (S.repo || '-')]], W.layer, (v) => { W.layer = v; }));
+        const sel = h('div', { class: 'flex flex-wrap gap-4' });
+        if (W.type !== 'template') sel.appendChild(pick('Agent', 'agent', W.agent, (v) => { W.agent = v; }));
+        if (W.type !== 'agent') sel.appendChild(pick('Stage', 'template', W.template, (v) => { W.template = v; }));
+        kids.push(sel, targets().map(([k, n]) => block(k, n)));
+        if (W.layer === 'hub') {
+          foot.appendChild(h('button', { type: 'button', class: 'btn-primary', onclick: async () => {
+            msg.textContent = '';
+            for (const [k, n] of targets()) {
+              const d = W.details[k + '/' + n];
+              if (!d) { msg.textContent = 'Still loading ' + k + '/' + n + '.'; return; }
+              const r = await putExt(k, n, W.texts['hub:' + k + '/' + n], d.hub ? d.hub.revision : null, false);
+              let b = {};
+              try { b = await r.json(); } catch (e) { /* not JSON */ }
+              if (!r.ok) { msg.textContent = k + '/' + n + ': ' + message(r, b); return; }
+            }
+            close();
+            S.list = await getJson('/api/extensions');
+            await select(S.kind, S.name, 'Saved by the wizard');
+          } }, 'Save hub layer'));
+        } else {
+          foot.appendChild(h('span', { class: 'label' }, 'Repo layer: copy the suggestion and commit it in the repo; Build and later read it from the base commit.'));
+        }
+      }
+      foot.appendChild(h('button', { type: 'button', onclick: close }, 'Close'));
+      body.replaceChildren(...kids.flat(), msg, foot);
+    }
+    dlg.append(h('h2', { class: 'card-title m-0' }, 'Expand wizard'), body);
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.appendChild(dlg);
+    draw();
+    dlg.showModal();
   }
 
   window.DtechExt = Object.freeze({ render });

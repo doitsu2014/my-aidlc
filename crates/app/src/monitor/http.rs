@@ -3893,11 +3893,32 @@ mod tests {
         let put_lit = EXT_JS.find("'PUT'").unwrap();
         assert!(put_lit > put_fn && put_lit < put_fn + EXT_JS[put_fn..].find("\n  }\n").unwrap());
         // Every call site of putExt is inside the hub-mode editor (schedule and save).
-        assert_eq!(EXT_JS.matches("putExt(").count(), 3, "definition + dry run + save");
+        assert_eq!(EXT_JS.matches("putExt(").count(), 4, "definition + dry run + save + wizard save");
         let save_btn = EXT_JS.find("'Save hub layer'").unwrap();
         let gate = EXT_JS[..save_btn].rfind("if (S.mode === 'hub') {").unwrap();
         assert!(!EXT_JS[gate..save_btn].contains("} else {"), "Save is built only in the hub branch");
         assert!(EXT_JS.contains("read-only in Mode 1") && EXT_JS.contains("setTimeout(") && EXT_JS.contains(", 300)"));
         assert!(EXT_JS.contains("Saved · rev "));
+    }
+
+    #[test]
+    fn ext_js_wizard_shape() {
+        // AC20: the 4 type choices, the layer and target selects, Copy suggestion for the repo layer.
+        for l in ["'Agent instruction'", "'Template section'", "'Both'", "'None'", "Use the standard workflow",
+                  "'Copy suggestion'", "navigator.clipboard.writeText", "'wiz-layer'", "'Stage'", "'Agent'"] {
+            assert!(EXT_JS.contains(l), "{l}");
+        }
+        let start = EXT_JS.find("  function wizard(").unwrap();
+        let wiz = &EXT_JS[start..start + EXT_JS[start..].find("window.DtechExt").unwrap()];
+        // The wizard's only write sits in the Save onclick; nothing is sent before the click.
+        assert_eq!(wiz.matches("putExt(").count(), 1);
+        let call = wiz.find("putExt(").unwrap();
+        let handler = wiz[..call].rfind("onclick: async () => {").unwrap();
+        assert!(wiz[handler..call].contains("for (const [k, n] of targets())"));
+        assert!(wiz[..handler].ends_with("if (W.layer === 'hub') {\n          foot.appendChild(h('button', { type: 'button', class: 'btn-primary', "));
+        assert!(!wiz.contains("'PUT'") && EXT_JS.matches("'PUT'").count() == 1);
+        // The repo branch builds Copy suggestion, and the wizard is opened only from hub mode.
+        assert!(wiz.find("W.layer === 'repo' ? ").unwrap() < wiz.find("'Copy suggestion'").unwrap());
+        assert!(EXT_JS.contains("hubMode ? h('button', { type: 'button', onclick: wizard }, 'Expand wizard')"));
     }
 }
