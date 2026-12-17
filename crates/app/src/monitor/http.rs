@@ -29,6 +29,7 @@ const INDEX: &str = include_str!("assets/index.html");
 const APP_JS: &str = include_str!("assets/app.js");
 const APP_CSS: &str = include_str!("assets/app.css");
 const HUB_JS: &str = include_str!("assets/hub.js");
+const EXT_JS: &str = include_str!("assets/ext.js");
 /// Vendored Chart.js 4.6.2, unchanged bytes of `dist/chart.umd.min.js` from `npm pack chart.js@4.6.2`.
 /// sha256 3f288f4f26882c26b58931fb586a9b4f30370b5de38d69dc005b0bd05b08e113.
 /// Update by hand at each release: check `npm view chart.js version` and the GitHub advisories, re-vendor with
@@ -457,6 +458,9 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
         ("/app.css", None) => return Response::ok("text/css; charset=utf-8", APP_CSS.to_owned()),
         ("/hub.js", None) => {
             return Response::ok("text/javascript; charset=utf-8", HUB_JS.to_owned())
+        }
+        ("/ext.js", None) => {
+            return Response::ok("text/javascript; charset=utf-8", EXT_JS.to_owned())
         }
         ("/api/events" | "/api/usage" | "/api/settings/access" | "/api/settings/registry" | "/api/app", _) => {}
         (p, _) if ext_api(p) => {}
@@ -2565,7 +2569,7 @@ mod tests {
             !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || c == '.'),
             "app.css banner has a bad version: {ver}"
         );
-        for (name, text) in [("index.html", INDEX), ("app.js", APP_JS), ("hub.js", HUB_JS), ("app.css", css)] {
+        for (name, text) in [("index.html", INDEX), ("app.js", APP_JS), ("hub.js", HUB_JS), ("ext.js", EXT_JS), ("app.css", css)] {
             for b in banned {
                 assert!(!text.contains(b), "{name} contains {b}");
             }
@@ -2634,6 +2638,14 @@ mod tests {
         let first = &bar[sel..][bar[sel..].find("<option").unwrap()..];
         assert!(first.starts_with("<option value=\"\">All repos</option>"), "{first}");
         assert!(APP_JS.contains("/api/settings/registry") && !APP_JS.contains("$('side')"));
+        // P2d: the Extensions view is a page in both modes (`/extensions` only without a hub).
+        let r = request(&ctx, "GET", "/extensions", "127.0.0.1:12345", "", b"");
+        assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"));
+        std::fs::remove_dir_all(parent).unwrap();
+        let (hub, parent, _) = fixture_hub(&[]);
+        let r = request(&hub, "GET", "/board/extensions", "127.0.0.1:12345", "", b"");
+        assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"));
+        assert_eq!(request(&hub, "GET", "/extensions", "127.0.0.1:12345", "", b"").status, 404);
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -3855,5 +3867,37 @@ mod tests {
         for want in ["Add a repo in Settings → Repos", "/settings#hub-repos", "function repoBanner", "repos.length > 0", "repoBanner(repos)", "repoBanner(rs.repos || [])"] {
             assert!(HUB_JS.contains(want), "{want}");
         }
+    }
+
+    /// P2d D8: `/ext.js` is served like `/hub.js` and loaded by `index.html` after it.
+    #[test]
+    fn ext_js_served_and_csp_safe() {
+        let (ctx, parent, _) = fixture(&[]);
+        let r = request(&ctx, "GET", "/ext.js", "127.0.0.1:12345", "", b"");
+        assert_eq!((r.status, r.content_type), (200, "text/javascript; charset=utf-8"));
+        assert_eq!(r.body, EXT_JS);
+        assert_eq!(request(&ctx, "GET", "/ext.js?x=1", "127.0.0.1:12345", "", b"").status, 404);
+        let (hub_js, ext_js) = (INDEX.find("<script src=\"/hub.js\" defer>").unwrap(), INDEX.find("<script src=\"/ext.js\" defer>").unwrap());
+        assert!(ext_js > hub_js);
+        assert!(INDEX.contains("<main id=\"view-extensions\"") && HUB_JS.contains("window.DtechHub = Object.freeze({ h, getJson, problem, send, modal })"));
+        assert!(EXT_JS.contains("textContent") && !EXT_JS.contains("innerHTML"));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// P2d AC17 (asset half): Save and the PUT exist only in hub mode, through one helper.
+    #[test]
+    fn ext_js_mode_gates_save() {
+        assert!(EXT_JS.contains("if (S.mode === 'hub') {"));
+        assert_eq!(EXT_JS.matches("'PUT'").count(), 1);
+        let put_fn = EXT_JS.find("function putExt(").unwrap();
+        let put_lit = EXT_JS.find("'PUT'").unwrap();
+        assert!(put_lit > put_fn && put_lit < put_fn + EXT_JS[put_fn..].find("\n  }\n").unwrap());
+        // Every call site of putExt is inside the hub-mode editor (schedule and save).
+        assert_eq!(EXT_JS.matches("putExt(").count(), 3, "definition + dry run + save");
+        let save_btn = EXT_JS.find("'Save hub layer'").unwrap();
+        let gate = EXT_JS[..save_btn].rfind("if (S.mode === 'hub') {").unwrap();
+        assert!(!EXT_JS[gate..save_btn].contains("} else {"), "Save is built only in the hub branch");
+        assert!(EXT_JS.contains("read-only in Mode 1") && EXT_JS.contains("setTimeout(") && EXT_JS.contains(", 300)"));
+        assert!(EXT_JS.contains("Saved · rev "));
     }
 }

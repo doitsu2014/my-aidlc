@@ -73,6 +73,8 @@
   const viaLabel = (v) => v === 'agent-review' ? 'delegated' : v === 'ask' ? 'cli (ask)' : v || '';
 
   const view = $('view-board');
+  // ext.js (the Extensions view) reuses these instead of a second copy (P2d D8).
+  window.DtechHub = Object.freeze({ h, getJson, problem, send, modal });
   function page(title, actions, ...kids) {
     const msg = h('p', { class: 'm-0 text-sm text-muted', role: 'status' });
     view.replaceChildren(
@@ -668,9 +670,10 @@
   }
 
   function route(p) {
-    const board = p.startsWith('/board');
+    const board = p.startsWith('/board') && p !== '/board/extensions';
     view.hidden = !board;
     if (p === '/settings') settings();
+    if (p === '/board/extensions' && window.DtechExt) window.DtechExt.render('hub');
     if (!board) return;
     const m = p.match(/^\/board(?:\/(task|intent)\/([^/]+))?$/);
     if (!m) { failed('Not found'); return; }
@@ -696,7 +699,7 @@
       linkRows();
       A.onShow(route);
       route(location.pathname);
-      for (const a of nav.children) a.setAttribute('aria-current', String(a.pathname === (location.pathname.startsWith('/board') ? '/board' : location.pathname)));
+      for (const a of nav.children) a.setAttribute('aria-current', String(a.pathname === (location.pathname.startsWith('/board') && location.pathname !== '/board/extensions' ? '/board' : location.pathname)));
     }
   }
   start();

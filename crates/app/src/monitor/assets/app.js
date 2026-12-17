@@ -627,10 +627,11 @@
   const hooks = [];
   function show() {
     const settings = location.pathname === '/settings';
-    const board = location.pathname.startsWith('/board');
-    $('view-monitor').hidden = settings || board;
+    const ext = location.pathname === '/extensions' || location.pathname === '/board/extensions';
+    const board = location.pathname.startsWith('/board') && !ext;
+    $('view-monitor').hidden = settings || board || ext;
     $('view-settings').hidden = !settings;
-    const cur = settings ? '/settings' : board ? '/board' : '/monitor';
+    const cur = settings ? '/settings' : ext ? location.pathname : board ? '/board' : '/monitor';
     for (const a of document.querySelectorAll('#topbar nav a')) {
       a.setAttribute('aria-current', String(a.pathname === cur));
     }
