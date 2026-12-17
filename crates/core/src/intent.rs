@@ -1207,6 +1207,33 @@ fn plan_accept(root: &Path, id: &str) -> Result<Value, String> {
     )
 }
 
+/// `status` for the board: every stage row carries `policy`, `revision`, `extensions` (the
+/// recorded revisions) and `ext_stale` (null when absent); `repos` (`[]` until Design freezes it)
+/// carries `pr`, `ci` and `pr_error` as null (filled by `pr_status::attach`); plus `runner`.
+pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
+    let mut v = status(root, Some(id))?;
+    let st = state(root, id).unwrap_or_default();
+    for row in v["stages"].as_array_mut().into_iter().flatten() {
+        if let Some(x) = row["stage"].as_str().and_then(|s| st["stages"][s].get("extensions")) {
+            row["extensions"] = x.clone();
+        }
+        for k in ["policy", "revision", "extensions", "ext_stale"] {
+            if row.get(k).is_none() {
+                row[k] = Value::Null;
+            }
+        }
+    }
+    let mut repos = v.get("repos").cloned().unwrap_or_else(|| json!([]));
+    for r in repos.as_array_mut().into_iter().flatten() {
+        for k in ["pr", "ci", "pr_error"] {
+            r[k] = Value::Null;
+        }
+    }
+    v["repos"] = repos;
+    v["runner"] = crate::runner::view(root, id);
+    Ok(v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1672,5 +1699,26 @@ mod tests {
         std::fs::create_dir_all(root.join(".dtech-aidlc/templates")).unwrap();
         std::fs::write(root.join(".dtech-aidlc/templates/plan.md"), "preamble\n## X\nx\n").unwrap();
         assert_eq!(status(&root, Some(&id)).unwrap_err(), "template extension has content before its first ## heading");
+    }
+
+    /// P3b AC17: every stage row has the four board keys; frozen repos carry null PR fields.
+    #[test]
+    fn intent_detail_repos_have_null_pr() {
+        let root = tmp("detail");
+        let id = start(&root, "cli", "Detail", None).unwrap()["id"].as_str().unwrap().to_owned();
+        let d = detail(&root, &id).unwrap();
+        for row in d["stages"].as_array().unwrap() {
+            for k in ["policy", "revision", "extensions", "ext_stale"] {
+                assert!(row.get(k).is_some(), "{k} missing in {row}");
+            }
+        }
+        assert_eq!((&d["repos"], &d["runner"]), (&json!([]), &Value::Null));
+        let f = intent_dir(&root, &id).join("state.json");
+        let mut st: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        st["repos"] = json!([{"name": "a", "branch": format!("aidlc/{id}")}]);
+        std::fs::write(&f, st.to_string()).unwrap();
+        let d = detail(&root, &id).unwrap();
+        assert_eq!(d["repos"], json!([{"name": "a", "branch": format!("aidlc/{id}"), "pr": null, "ci": null, "pr_error": null}]));
+        assert!(detail(&root, "nope").is_err());
     }
 }

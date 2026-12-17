@@ -4,13 +4,13 @@
 //! The transport is `server`. The hub API exists only when serve opened a hub (`Ctx.hub`). Nothing
 //! here writes to stdout, and no request is logged.
 
+use dtech_aidlc_core::audit::Via;
 use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::keychain::{self, Keychain};
 use dtech_aidlc_core::{ai, github, home, hub, runner, util};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(crate) const MAX_BODY: usize = 4096;
 
@@ -300,7 +300,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
             "/api/settings/github/login" => get_login(ctx, &token),
             p if ext_api(p) => get_extensions(ctx, p),
             p => match &ctx.hub {
-                Some(h) if hub_api(p) => get_hub(h, p),
+                Some(h) if hub_api(p) => get_hub(ctx, h, p),
                 _ => Response::err(404, "not_found"),
             },
         };
@@ -327,19 +327,38 @@ fn segments(path: &str) -> Vec<&str> {
     path.split('/').skip(1).collect()
 }
 
-/// The method table (D9); an unknown path answers GET only (P1 rule).
+/// The method table (D9) as data, so the parity check (`parity::missing`) can read it: route
+/// patterns with `*` for one segment, and their `Allow` value.
+pub(crate) const METHODS: &[(&str, &str)] = &[
+    ("/api/settings/access", "GET, PUT"),
+    ("/api/settings/registry", "GET, PUT"),
+    ("/api/settings/general", "GET, PUT"),
+    ("/api/settings/repos", "GET, PUT"),
+    ("/api/settings/workflow", "GET, PUT"),
+    ("/api/settings/github", "GET, PUT"),
+    ("/api/settings/ai", "GET, PUT"),
+    ("/api/settings/ai/test", "POST"),
+    ("/api/settings/github/test", "POST"),
+    ("/api/tasks", "GET, POST"),
+    ("/api/settings/github/login", "GET, POST, DELETE"),
+    ("/api/tasks/*/intents", "POST"),
+    ("/api/tasks/*/done", "POST"),
+    ("/api/intents/*/gate", "POST"),
+    ("/api/intents/*/retry", "POST"),
+    ("/api/intents/*/run", "POST"),
+    ("/api/settings/repos/check", "POST"),
+    ("/api/extensions/hub/*/*", "PUT"),
+    ("/api/extensions/repo/*/*", "PUT"),
+];
+
+/// The `Allow` value of `path` from `METHODS`; an unknown path answers GET only (P1 rule).
 fn allowed(path: &str) -> &'static str {
-    match segments(path)[..] {
-        ["api", "settings", "access" | "registry" | "general" | "repos" | "workflow" | "github" | "ai"] => "GET, PUT",
-        ["api", "settings", "ai" | "github", "test"] => "POST",
-        ["api", "tasks"] => "GET, POST",
-        ["api", "settings", "github", "login"] => "GET, POST, DELETE",
-        ["api", "tasks", _, "intents" | "done"] | ["api", "intents", _, "gate" | "retry" | "run"] | ["api", "settings", "repos", "check"] => {
-            "POST"
-        }
-        ["api", "extensions", "hub" | "repo", _, _] => "PUT",
-        _ => "GET",
-    }
+    let segs = segments(path);
+    let fits = |pattern: &str| {
+        let parts: Vec<&str> = pattern.trim_start_matches('/').split('/').collect();
+        parts.len() == segs.len() && parts.iter().zip(&segs).all(|(p, s)| *p == "*" || p == s)
+    };
+    METHODS.iter().find(|(p, _)| fits(p)).map_or("GET", |(_, allow)| allow)
 }
 
 /// `/board`, `/board/task/<id>`, `/board/intent/<id>` with a valid id.
@@ -381,7 +400,7 @@ fn put_extension(h: &home::Root, kind: &str, name: &str, o: &Obj) -> Response {
     if content.len() > extension::CONTENT_MAX {
         return Response::field_err(400, "content");
     }
-    match extension::save_hub(&h.path, kind, name, content, revision, dry_run) {
+    match extension::save_hub(&h.path, kind, name, content, revision, dry_run, Via::Board) {
         Ok(v) => Response::json(v),
         Err((status, code, errors)) => {
             let mut r = Response::err(status, code);
@@ -515,7 +534,7 @@ fn put_access(ctx: &Ctx, token: &str, o: &Obj) -> Response {
                 None => return bad(),
             },
         };
-        return match home::set_port(&ctx.home, port) {
+        return match home::set_port(&ctx.home, port, Via::Board) {
             Ok(()) => Response::json(serde_json::json!({"port_saved": port, "restart_required": true})),
             Err(_) => Response::err(503, "settings_unavailable"),
         };
@@ -527,28 +546,12 @@ fn put_access(ctx: &Ctx, token: &str, o: &Obj) -> Response {
         if !ct_eq(current.as_bytes(), token.as_bytes()) {
             return Response::err(403, "confirm_failed");
         }
-        return match home::rotate_token(&ctx.home) {
-            Ok(t) => {
-                if let Some(h) = &ctx.hub {
-                    audited(h, "access", vec![("token".into(), serde_json::Value::Null, "token rotated".into())]);
-                }
-                Response::json(serde_json::json!({ "token": t }))
-            }
+        return match home::rotate_token(&ctx.home, Via::Board) {
+            Ok(t) => Response::json(serde_json::json!({ "token": t })),
             Err(_) => Response::err(503, "token_unavailable"),
         };
     }
     bad()
-}
-
-/// Appends one settings-audit line per change. A failed append is logged without values; the
-/// write it follows has already succeeded (known limit, D10).
-fn audited(h: &home::Root, group: &str, changes: Vec<hub::Change>) {
-    for (key, old, new) in changes {
-        if hub::audit(&h.path, group, &key, old, new).is_err() {
-            eprintln!("monitor: settings audit append failed for {group}");
-            return;
-        }
-    }
 }
 
 /// GET of a hub settings group. Only reached in hub mode (row 8).
@@ -567,13 +570,11 @@ fn get_hub_settings(ctx: &Ctx, path: &str) -> Response {
     }
 }
 
-/// Maps a hub setting write result: `(400, field)` is `invalid_field`, anything else 503.
-fn hub_write(h: &home::Root, group: &str, r: Result<Vec<hub::Change>, (u16, String)>) -> Option<Response> {
+/// Maps a hub setting write result (the setter audited it): `(400, field)` is
+/// `invalid_field`, anything else 503.
+fn hub_write(r: Result<Vec<hub::Change>, (u16, String)>) -> Option<Response> {
     match r {
-        Ok(changes) => {
-            audited(h, group, changes);
-            None
-        }
+        Ok(_) => None,
         Err((400, field)) => Some(Response::field_err(400, &field)),
         Err(_) => Some(Response::err(503, "settings_unavailable")),
     }
@@ -590,7 +591,7 @@ fn put_general(ctx: &Ctx, o: &Obj) -> Response {
     let (Some(name), Some(description)) = (o["name"].as_str(), o["description"].as_str()) else {
         return Response::field_err(400, if o["name"].is_string() { "description" } else { "name" });
     };
-    hub_write(h, "general", hub::set_general(&h.path, name, description))
+    hub_write(hub::set_general(&h.path, name, description, Via::Board))
         .unwrap_or_else(|| get_hub_settings(ctx, "/api/settings/general"))
 }
 
@@ -602,7 +603,7 @@ fn put_workflow(ctx: &Ctx, o: &Obj) -> Response {
     if !keys(o, &["gates", "max_parallel", "stage_timeout"]) {
         return bad();
     }
-    hub_write(h, "workflow", hub::set_workflow(&h.path, &serde_json::Value::Object(o.clone())))
+    hub_write(hub::set_workflow(&h.path, &serde_json::Value::Object(o.clone()), Via::Board))
         .unwrap_or_else(|| get_hub_settings(ctx, "/api/settings/workflow"))
 }
 
@@ -614,25 +615,19 @@ fn put_repos(ctx: &Ctx, o: &Obj) -> Response {
     };
     let edit = o.get("edit").and_then(|e| e.as_object()).filter(|e| keys(e, &["name", "repo"]));
     let r = if keys(o, &["add"]) {
-        repos::add_hub(&h.path, &o["add"])
+        repos::add_hub(&h.path, &o["add"], Via::Board)
     } else if let (true, Some(e)) = (keys(o, &["edit"]), edit) {
         let Some(name) = e["name"].as_str() else {
             return bad();
         };
-        repos::edit_hub(&h.path, name, &e["repo"])
+        repos::edit_hub(&h.path, name, &e["repo"], Via::Board)
     } else if let (true, Some(name)) = (keys(o, &["delete"]), o.get("delete").and_then(|v| v.as_str())) {
-        repos::delete_hub(&h.path, name)
+        repos::delete_hub(&h.path, name, Via::Board)
     } else {
         return bad();
     };
     match r {
-        Ok((old, new)) => {
-            if old != new {
-                let key = new.get("name").or_else(|| old.get("name")).and_then(|n| n.as_str()).unwrap_or("").to_owned();
-                audited(h, "repos", vec![(key, old, new)]);
-            }
-            get_hub_settings(ctx, "/api/settings/repos")
-        }
+        Ok(_) => get_hub_settings(ctx, "/api/settings/repos"),
         Err((400, "bad_request")) => bad(),
         Err((400, field)) => Response::field_err(400, field),
         Err((500, _)) => Response::err(503, "settings_unavailable"),
@@ -673,57 +668,17 @@ fn opt_strings(o: &Obj, k: &str) -> Option<Option<Vec<String>>> {
 }
 
 /// GET of a task or intent route. Only reached in hub mode with valid ids (row 8).
-fn get_hub(h: &home::Root, path: &str) -> Response {
+fn get_hub(ctx: &Ctx, h: &home::Root, path: &str) -> Response {
     use dtech_aidlc_core::{intent, stages, task};
     match segments(path)[..] {
         ["api", "tasks"] => task::list(&h.path).map_or_else(task_err, Response::json),
-        ["api", "tasks", id] => match task::show(&h.path, id) {
-            Ok(mut t) => {
-                let detail: Vec<serde_json::Value> = t["intents"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|i| i.as_str())
-                    .map(|i| match intent::status(&h.path, Some(i)) {
-                        Ok(s) => {
-                            let cur = s["stage"].clone();
-                            let row = s["stages"].as_array().and_then(|rows| rows.iter().find(|r| r["stage"] == cur));
-                            let status = row.map_or(cur.clone(), |r| r["status"].clone());
-                            let repos = s.get("repos").cloned().unwrap_or_else(|| serde_json::json!([]));
-                            let runner = runner_view(&h.path, i)["state"].clone();
-                            serde_json::json!({"id": i, "title": s["title"], "stage": cur, "status": status, "repos": repos, "runner": runner})
-                        }
-                        Err(_) => serde_json::json!({"id": i, "title": null, "stage": null, "status": "unreadable", "repos": [], "runner": null}),
-                    })
-                    .collect();
-                t["intents_detail"] = detail.into();
-                Response::json(t)
-            }
-            Err(e) => task_err(e),
-        },
-        ["api", "intents", id] => match intent::status(&h.path, Some(id)) {
+        ["api", "tasks", id] => task::detail(&h.path, id).map_or_else(task_err, Response::json),
+        ["api", "intents", id] => match intent::detail(&h.path, id) {
             Ok(mut v) => {
-                // Every row carries `policy`, `revision`, `extensions` (the recorded revisions)
-                // and `ext_stale` (null when absent) for the board.
-                let st = intent::state(&h.path, id).unwrap_or_default();
-                for row in v["stages"].as_array_mut().into_iter().flatten() {
-                    if let Some(x) = row["stage"].as_str().and_then(|s| st["stages"][s].get("extensions")) {
-                        row["extensions"] = x.clone();
-                    }
-                    for k in ["policy", "revision", "extensions", "ext_stale"] {
-                        if row.get(k).is_none() {
-                            row[k] = serde_json::Value::Null;
-                        }
-                    }
-                }
-                // `repos` is `[]` until Design freezes it; PR and CI are not tracked yet.
-                let mut repos = v.get("repos").cloned().unwrap_or_else(|| serde_json::json!([]));
-                for r in repos.as_array_mut().into_iter().flatten() {
-                    r["pr"] = serde_json::Value::Null;
-                    r["ci"] = serde_json::Value::Null;
-                }
-                v["repos"] = repos;
-                v["runner"] = runner_view(&h.path, id);
+                // At most one `gh pr list` per repo per minute from the board.
+                let env = github::hub_env(&h.path, &ctx.home, &ctx.base_env, &kc(ctx));
+                let env = env.as_deref().map_err(String::as_str);
+                dtech_aidlc_core::pr_status::attach(&mut v, &h.path, &ctx.tools.gh, env, Duration::from_secs(60));
                 Response::json(v)
             }
             Err(e) => intent_err(e),
@@ -757,23 +712,12 @@ fn post_hub(h: &home::Root, path: &str, o: &Obj) -> Response {
         ["api", "intents", id, verb @ ("retry" | "run")] if o.is_empty() => {
             let f = if verb == "retry" { runner::retry } else { runner::run };
             match f(&h.path, id, util::now_ms()) {
-                Ok(_) => Response::json(serde_json::json!({ "runner": runner_view(&h.path, id) })),
+                Ok(_) => Response::json(serde_json::json!({ "runner": runner::view(&h.path, id) })),
                 Err((status, code)) => Response::err(status, code),
             }
         }
         _ => bad(),
     }
-}
-
-/// The board's runner view, or null when the intent is not managed.
-fn runner_view(hub: &std::path::Path, id: &str) -> serde_json::Value {
-    let Ok(Some(r)) = runner::load(hub, id) else {
-        return serde_json::Value::Null;
-    };
-    let elapsed = r.started_at.filter(|_| r.state == "running").map(|t| util::now_ms() - t);
-    let tail = runner::log_tail(&dtech_aidlc_core::intent::intent_dir(hub, id), &r);
-    serde_json::json!({"state": r.state, "stage": r.stage, "pid": r.pid, "elapsed_ms": elapsed, "retries": r.retries,
-        "spawns": r.spawns, "reason": r.reason, "log_tail": tail, "ai": r.ai})
 }
 
 // ---- Settings -> AI (P2c D10) ----
@@ -782,36 +726,15 @@ fn kc(ctx: &Ctx) -> Keychain {
     Keychain::from_env(&ctx.base_env)
 }
 
-/// The AI status (keys masked), the active profile's env preview (secrets masked) and the
-/// unverified-machine warning.
+/// `ai::view`: keys and secrets masked, plus the unverified-machine warning.
 fn get_ai(ctx: &Ctx, _token: &str) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
     };
-    let kc = kc(ctx);
-    let Ok(mut v) = ai::status(&h.path, &kc) else {
-        return Response::err(503, "settings_unavailable");
-    };
-    match dtech_aidlc_core::spawn::session_env(&h.path, &ctx.home, &ctx.base_env, &kc, None) {
-        Ok(se) => {
-            let secret = [ai::var("api_key"), ai::var("bearer")];
-            let rows: Vec<serde_json::Value> = se
-                .vars
-                .iter()
-                .filter(|(k, _)| ai::ENV.iter().any(|(_, n)| n == k))
-                .map(|(k, val)| serde_json::json!([k, if secret.contains(&k.as_str()) { keychain::last4(val) } else { val.clone() }]))
-                .collect();
-            v["env_preview"] = serde_json::json!(rows);
-        }
-        Err(e) => {
-            v["env_preview"] = serde_json::Value::Null;
-            v["env_error"] = serde_json::json!(e);
-        }
+    match ai::view(&h.path, &ctx.home, &ctx.base_env, &kc(ctx)) {
+        Ok(v) => Response::json(v),
+        Err(_) => Response::err(503, "settings_unavailable"),
     }
-    let active = v["profiles"].as_array().and_then(|ps| ps.iter().find(|p| p["name"] == v["active"])).cloned().unwrap_or_default();
-    let all_ok = active["last_test"]["results"].as_array().is_some_and(|r| !r.is_empty() && r.iter().all(|p| p["status"] == "ok"));
-    v["warn_machine_unverified"] = serde_json::json!(active["kind"] == "machine" && !all_ok);
-    Response::json(v)
 }
 
 fn ai_err(e: ai::Error) -> Response {
@@ -833,31 +756,28 @@ fn put_ai(ctx: &Ctx, token: &str, o: &Obj) -> Response {
     let kc = kc(ctx);
     let s = |k: &str| o.get(k).and_then(|v| v.as_str());
     let r = if keys(o, &["active"]) && s("active").is_some() {
-        ai::set_active(&h.path, s("active").unwrap_or_default())
+        ai::set_active(&h.path, s("active").unwrap_or_default(), Via::Board)
     } else if keys(o, &["delete"]) && s("delete").is_some() {
-        ai::delete_profile(&h.path, &kc, s("delete").unwrap_or_default())
+        ai::delete_profile(&h.path, &kc, s("delete").unwrap_or_default(), Via::Board)
     } else if keys(o, &["remove_key"]) && s("remove_key").is_some() {
-        ai::remove_key(&h.path, &kc, s("remove_key").unwrap_or_default())
+        ai::remove_key(&h.path, &kc, s("remove_key").unwrap_or_default(), Via::Board)
     } else if let (true, Some(k)) = (keys(o, &["key"]), o.get("key").and_then(|v| v.as_object())) {
         let (Some(p), Some(val), true) = (k.get("profile").and_then(|v| v.as_str()), k.get("value").and_then(|v| v.as_str()), keys(k, &["profile", "value"])) else {
             return bad();
         };
-        ai::set_key(&h.path, &kc, p, val)
+        ai::set_key(&h.path, &kc, p, val, Via::Board)
     } else if let (true, Some(p)) = (keys(o, &["profile"]), o.get("profile").and_then(|v| v.as_object())) {
         let Some(name) = p.get("name").and_then(|v| v.as_str()) else {
             return Response::field_err(400, "profile.name");
         };
         let mut fields = p.clone();
         fields.remove("name");
-        ai::upsert_profile(&h.path, name, &serde_json::Value::Object(fields))
+        ai::upsert_profile(&h.path, name, &serde_json::Value::Object(fields), Via::Board)
     } else {
         return bad();
     };
     match r {
-        Ok(changes) => {
-            audited(h, "ai", changes);
-            get_ai(ctx, token)
-        }
+        Ok(_) => get_ai(ctx, token),
         Err(e) => ai_err(e),
     }
 }
@@ -884,319 +804,147 @@ fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     }
 }
 
-/// `config::list` rows plus the model each resolves to under the active profile.
+/// `ai::agents_view`.
 fn get_agents(ctx: &Ctx) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
     };
-    let (Ok(mut rows), Ok(a)) = (dtech_aidlc_core::config::list(&h.path), ai::load(&h.path)) else {
-        return Response::err(503, "settings_unavailable");
+    ai::agents_view(&h.path).map_or_else(|_| Response::err(503, "settings_unavailable"), Response::json)
+}
+
+/// `github::machine_env` for this serve.
+fn machine_env(ctx: &Ctx) -> Vec<(String, String)> {
+    github::machine_env(&ctx.home, &ctx.base_env)
+}
+
+/// A core `(status, message)` error as the response it always was: each status has one code;
+/// an empty message is a plain error.
+fn core_err((status, message): (u16, String)) -> Response {
+    let code = match status {
+        400 => "bad_request",
+        404 => "no_repo",
+        409 => "no_token",
+        502 => "gh_failed",
+        _ => "settings_unavailable",
     };
-    for r in rows.as_array_mut().into_iter().flatten() {
-        let (_, resolved, source) = ai::resolve_model(&a.active, r["model"].as_str().unwrap_or("inherit"));
-        r["resolved"] = serde_json::json!(resolved);
-        r["resolved_source"] = serde_json::json!(source);
+    if message.is_empty() {
+        Response::err(status, code)
+    } else {
+        Response::err_msg(status, code, &message)
     }
-    Response::json(serde_json::json!({"profile": a.active.name, "agents": rows}))
 }
 
-/// The machine (method A) env for `gh`: the session allowlist, minus any value holding the
-/// token. Account switch, sign out, sign in and the A status always use it.
-fn machine_env(ctx: &Ctx, token: &str) -> Vec<(String, String)> {
-    dtech_aidlc_core::spawn::child_env(&ctx.base_env, token, &[])
-}
-
-/// The env for hub `gh` calls under the active method (P2c R22). Built from `github::auth_env`
-/// directly, not `session_env`, so an AI key problem never blocks Check access. B without a
-/// usable token is 409 `no_token`, and no gh runs.
-fn gh_env(ctx: &Ctx, token: &str) -> Result<Vec<(String, String)>, Response> {
-    let h = ctx.hub.as_ref().ok_or_else(|| Response::err(404, "not_found"))?;
-    let extra = github::auth_env(&h.path, &kc(ctx)).map_err(|e| Response::err_msg(409, "no_token", &e))?;
-    let refs: Vec<(&str, String)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-    Ok(dtech_aidlc_core::spawn::child_env(&ctx.base_env, token, &refs))
-}
-
-/// `{"name"}`: asks gh for the repo's access, stores it, audits each change, returns the list.
-fn post_repos_check(ctx: &Ctx, token: &str, o: &Obj) -> Response {
-    use dtech_aidlc_core::repos;
+/// `{"name"}`: `repos::check`, then the list.
+fn post_repos_check(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
     };
     let Some(name) = o.get("name").and_then(|v| v.as_str()).filter(|_| keys(o, &["name"])) else {
         return bad();
     };
-    let Ok(list) = repos::load_hub(&h.path) else {
-        return Response::err(503, "settings_unavailable");
-    };
-    let Some(repo) = list.iter().find(|r| r.name == name) else {
-        return Response::err(404, "no_repo");
-    };
-    let env = match gh_env(ctx, token) {
-        Ok(e) => e,
-        Err(r) => return r,
-    };
-    let (access, branch) = match github::check_access(&ctx.tools.gh, &env, &repo.github) {
-        Ok(v) => v,
-        Err(e) => return Response::err_msg(502, "gh_failed", &e),
-    };
-    match repos::set_access(&h.path, name, &access, branch.as_deref()) {
-        Ok(changes) => {
-            audited(h, "repos", changes);
-            get_hub_settings(ctx, "/api/settings/repos")
-        }
-        Err((404, code)) => Response::err(404, code),
-        Err(_) => Response::err(503, "settings_unavailable"),
+    match dtech_aidlc_core::repos::check(&h.path, &ctx.home, &ctx.base_env, &kc(ctx), &ctx.tools.gh, name, Via::Board) {
+        Ok(_) => get_hub_settings(ctx, "/api/settings/repos"),
+        Err(e) => core_err(e),
     }
 }
 
-/// `{method, keychain, a: <machine gh status>, b: {set, last4, login, expires_at, expires_in_days, warn}}`.
-fn get_github(ctx: &Ctx, token: &str) -> Response {
+/// `github::view`.
+fn get_github(ctx: &Ctx, _token: &str) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
     };
-    let kc = kc(ctx);
-    let pat = github::token(&h.path, &kc).ok().flatten();
-    let b = dtech_aidlc_core::config::load(&h.path).ok().and_then(|c| c.get("github").map(|g| g["b"].clone())).unwrap_or_default();
-    let exp = b["expires_at"].as_str().map(str::to_owned);
-    let days = exp.as_deref().and_then(|e| github::expires_in_days(e, util::now_ms()));
-    Response::json(serde_json::json!({
-        "method": github::method(&h.path), "keychain": kc.label(),
-        "a": github::status(&ctx.tools.gh, &machine_env(ctx, token)),
-        "b": {"set": pat.is_some(), "last4": pat.as_deref().map(keychain::last4), "login": b["login"], "expires_at": exp,
-              "expires_in_days": days, "warn": days.is_some_and(|d| d <= 7)},
-    }))
+    Response::json(github::view(&h.path, &ctx.home, &ctx.base_env, &kc(ctx), &ctx.tools.gh, util::now_ms()))
 }
 
 /// `{}` tests the saved token (and stores the result in `github.b`); `{"token"}` tests a pasted
-/// one (nothing stored). Both run `gh api user -i` with the method B env of that token.
-fn post_github_test(ctx: &Ctx, token: &str, o: &Obj) -> Response {
+/// one (nothing stored): `github::test`.
+fn post_github_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
     };
-    let (pat, saved) = match o.get("token") {
-        None if o.is_empty() => match github::token(&h.path, &kc(ctx)) {
-            Ok(Some(t)) => (t, true),
-            Ok(None) => return Response::err(409, "no_token"),
-            Err(e) => return Response::err_msg(409, "no_token", &e),
-        },
-        Some(serde_json::Value::String(t)) if keys(o, &["token"]) && keychain::valid_secret(t) => (t.clone(), false),
+    let pasted = match o.get("token") {
+        None if o.is_empty() => None,
+        Some(serde_json::Value::String(t)) if keys(o, &["token"]) && keychain::valid_secret(t) => Some(t.as_str()),
         Some(serde_json::Value::String(_)) if keys(o, &["token"]) => return Response::field_err(400, "token"),
         _ => return bad(),
     };
-    let extra = match github::b_env(&h.path, &pat) {
-        Ok(e) => e,
-        Err(e) => return Response::err_msg(503, "settings_unavailable", &e),
-    };
-    let refs: Vec<(&str, String)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-    let info = match github::test_token(&ctx.tools.gh, &dtech_aidlc_core::spawn::child_env(&ctx.base_env, token, &refs)) {
-        Ok(i) => i,
-        Err(e) => return Response::err_msg(502, "gh_failed", &e),
-    };
-    if saved && github::save_check(&h.path, &info).is_err() {
-        return Response::err(503, "settings_unavailable");
+    match github::test(&h.path, &ctx.home, &ctx.base_env, &kc(ctx), &ctx.tools.gh, pasted) {
+        Ok(info) => Response::json(serde_json::json!({"login": info.login, "expires_at": info.expires_at})),
+        Err(e) => core_err(e),
     }
-    Response::json(serde_json::json!({"login": info.login, "expires_at": info.expires_at}))
 }
 
-/// Exactly `{"switch": "<login>"}` or `{"logout": "<login>"}`; one audit line, then the new status.
+/// Exactly `{"switch": "<login>"}` or `{"logout": "<login>"}` (one audit line, then the new
+/// status), or a method B write.
 fn put_github(ctx: &Ctx, token: &str, o: &Obj) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
     };
     let b_change = if keys(o, &["method"]) {
-        Some(o["method"].as_str().map_or(Err((400, "method".to_owned())), |m| github::set_method(&h.path, m)))
+        Some(o["method"].as_str().map_or(Err((400, "method".to_owned())), |m| github::set_method(&h.path, m, Via::Board)))
     } else if keys(o, &["token"]) {
-        Some(o["token"].as_str().map_or(Err((400, "token".to_owned())), |t| github::set_token(&h.path, &kc(ctx), t)))
+        Some(o["token"].as_str().map_or(Err((400, "token".to_owned())), |t| github::set_token(&h.path, &kc(ctx), t, Via::Board)))
     } else if keys(o, &["remove_token"]) && o["remove_token"] == true {
-        Some(github::remove_token(&h.path, &kc(ctx)))
+        Some(github::remove_token(&h.path, &kc(ctx), Via::Board))
     } else {
         None
     };
     if let Some(r) = b_change {
         return match r {
-            Ok(changes) => {
-                audited(h, "github", changes);
-                get_github(ctx, token)
-            }
+            Ok(_) => get_github(ctx, token),
             Err((400, f)) => Response::field_err(400, &f),
             Err((503, _)) => Response::err(503, "keychain_unavailable"),
             Err(_) => Response::err(503, "settings_unavailable"),
         };
     }
-    let valid = |s: &&str| (1..=39).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let op = ["switch", "logout"].into_iter().find(|k| keys(o, &[k]));
-    let Some((op, login)) = op.and_then(|k| o[k].as_str().filter(valid).map(|l| (k, l))) else {
+    let Some((op, login)) = op.and_then(|k| o[k].as_str().map(|l| (k, l))) else {
         return bad();
     };
     // The machine accounts: always the method A env (reviewer note 1).
-    let env = machine_env(ctx, token);
-    let before = github::status(&ctx.tools.gh, &env);
-    let result = if op == "switch" { github::switch(&ctx.tools.gh, &env, login) } else { github::logout(&ctx.tools.gh, &env, login) };
-    if let Err(e) = result {
-        return Response::err_msg(502, "gh_failed", &e);
-    }
-    let changes = if op == "switch" {
-        vec![("account".into(), github::active(&before), serde_json::json!(login))]
+    let (gh, env) = (&ctx.tools.gh, machine_env(ctx));
+    let done = if op == "switch" {
+        github::switch_account(Some(&h.path), gh, &env, login, Via::Board)
     } else {
-        github::logout_changes(&before, &github::status(&ctx.tools.gh, &env), login)
+        github::logout_account(Some(&h.path), gh, &env, login, Via::Board)
     };
-    audited(h, "github", changes);
-    get_github(ctx, token)
-}
-
-// ---- Device-code Sign in for method A (P2c D7) ----
-
-/// One flow per serve. `child` is `None` once reaped; `done` is the outcome.
-struct Flow {
-    gen: u64,
-    child: Option<std::process::Child>,
-    code: String,
-    url: String,
-    started: Instant,
-    done: Option<Result<(), String>>,
-    last_err: String,
-    lines: std::sync::mpsc::Receiver<String>,
-    before: serde_json::Value,
-    audited: bool,
-}
-
-static LOGIN: std::sync::Mutex<Option<Flow>> = std::sync::Mutex::new(None);
-/// The start/cancel generation: each start takes the next value, each DELETE bumps it.
-static LOGIN_GEN: AtomicUsize = AtomicUsize::new(0);
-/// Set while a start runs `gh` without the lock.
-static LOGIN_STARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Clears `LOGIN_STARTING` on every return path of `post_login`.
-struct Starting;
-impl Drop for Starting {
-    fn drop(&mut self) {
-        LOGIN_STARTING.store(false, Ordering::SeqCst);
+    match done {
+        Ok(_) => get_github(ctx, token),
+        Err(e) => core_err(e),
     }
 }
 
-/// The device-code lifetime; short in tests (reviewer note 3: a `cfg!` value, not a
-/// `#[cfg(test)]` item).
-const LOGIN_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(3) } else { Duration::from_secs(900) };
+// ---- Device-code Sign in for method A (P2c D7; the flow is `device_login` in core) ----
 
-fn login_lock() -> std::sync::MutexGuard<'static, Option<Flow>> {
-    LOGIN.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn login_view(f: Option<&Flow>) -> serde_json::Value {
-    let Some(f) = f else { return serde_json::json!({"state": "idle", "code": null, "url": null, "message": null}) };
-    let (state, message) = match &f.done {
-        None => ("waiting", None),
-        Some(Ok(())) => ("done", None),
-        Some(Err(e)) => ("error", Some(e.clone())),
-    };
-    serde_json::json!({"state": state, "code": f.code, "url": f.url, "message": message})
-}
-
-/// Polls the flow `gen` every second: records the exit (and reaps it), or kills it at the timeout.
-fn login_waiter(gen: u64) {
-    loop {
-        std::thread::sleep(Duration::from_secs(1));
-        let mut g = login_lock();
-        let Some(f) = g.as_mut().filter(|f| f.gen == gen && f.done.is_none()) else { return };
-        while let Ok(l) = f.lines.try_recv() {
-            if !l.trim().is_empty() {
-                f.last_err = l.trim().to_owned();
-            }
-        }
-        let Some(child) = f.child.as_mut() else { return };
-        match child.try_wait() {
-            Ok(Some(st)) if st.success() => f.done = Some(Ok(())),
-            Ok(Some(st)) => {
-                let msg = if f.last_err.is_empty() { format!("gh exited {}", st.code().unwrap_or(-1)) } else { f.last_err.clone() };
-                f.done = Some(Err(msg));
-            }
-            Ok(None) if f.started.elapsed() >= LOGIN_TIMEOUT => {
-                github::stop_login(child);
-                f.done = Some(Err("timed out".into()));
-            }
-            Ok(None) => continue,
-            Err(e) => {
-                github::stop_login(child);
-                f.done = Some(Err(format!("gh: {e}")));
-            }
-        }
-        f.child = None;
-        return;
-    }
-}
-
-/// Starts `gh auth login --web` with the machine env; 409 while a flow is starting or waiting.
-/// `LOGIN` is never held across a `gh` call; a DELETE during the start cancels it.
-fn post_login(ctx: &Ctx, token: &str) -> Response {
+/// `device_login::start` with the machine env, detached; 409 while a flow runs or after a cancel.
+fn post_login(ctx: &Ctx, _token: &str) -> Response {
+    use dtech_aidlc_core::device_login::{self, StartError};
     if ctx.hub.is_none() {
         return Response::err(404, "not_found");
     }
-    let gen = {
-        let g = login_lock();
-        let waiting = g.as_ref().filter(|f| f.done.is_none());
-        if waiting.is_some() || LOGIN_STARTING.load(Ordering::SeqCst) {
+    match device_login::start(&ctx.tools.gh, &machine_env(ctx), true) {
+        Ok(v) => Response::json(v.to_json()),
+        Err(StartError::Running { code, url }) => {
             let mut r = Response::err(409, "sign_in_running");
-            r.body = serde_json::json!({"error": "sign_in_running", "code": waiting.map(|f| &f.code), "url": waiting.map(|f| &f.url)}).to_string();
-            return r;
+            r.body = serde_json::json!({"error": "sign_in_running", "code": code, "url": url}).to_string();
+            r
         }
-        LOGIN_STARTING.store(true, Ordering::SeqCst);
-        LOGIN_GEN.fetch_add(1, Ordering::SeqCst) as u64 + 1
-    };
-    let _starting = Starting;
-    let env = machine_env(ctx, token);
-    let before = github::status(&ctx.tools.gh, &env);
-    let res = github::login_device(&ctx.tools.gh, &env);
-    let mut g = login_lock();
-    if LOGIN_GEN.load(Ordering::SeqCst) as u64 != gen {
-        drop(g);
-        if let Ok(mut d) = res {
-            github::stop_login(&mut d.child);
-        }
-        return Response::err(409, "sign_in_cancelled");
+        Err(StartError::Cancelled) => Response::err(409, "sign_in_cancelled"),
+        Err(StartError::Gh(e)) => Response::err_msg(502, "gh_failed", &e),
     }
-    let d = match res {
-        Ok(d) => d,
-        Err(e) => return Response::err_msg(502, "gh_failed", &e),
-    };
-    let flow = Flow { gen, child: Some(d.child), code: d.code, url: d.url, started: Instant::now(), done: None,
-        last_err: String::new(), lines: d.lines, before, audited: false };
-    let view = login_view(Some(&flow));
-    *g = Some(flow);
-    drop(g);
-    std::thread::spawn(move || login_waiter(gen));
-    Response::json(view)
 }
 
-/// The flow state; after a successful sign-in, the account change is audited once (the `gh`
-/// call runs without the lock).
-fn get_login(ctx: &Ctx, token: &str) -> Response {
+/// `device_login::poll`: the flow state; a successful sign-in is audited once.
+fn get_login(ctx: &Ctx, _token: &str) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
     };
-    let before = {
-        let mut g = login_lock();
-        g.as_mut().filter(|f| matches!(f.done, Some(Ok(()))) && !f.audited).map(|f| {
-            f.audited = true;
-            f.before.clone()
-        })
-    };
-    if let Some(before) = before {
-        let after = github::status(&ctx.tools.gh, &machine_env(ctx, token));
-        audited(h, "github", vec![("account".into(), github::active(&before), github::active(&after))]);
-    }
-    Response::json(login_view(login_lock().as_ref()))
+    Response::json(dtech_aidlc_core::device_login::poll(Some(&h.path), &ctx.tools.gh, &machine_env(ctx), Via::Board).to_json())
 }
 
-/// Cancels: a start in flight (new generation), or kills and reaps gh and clears the flow.
+/// `device_login::cancel`.
 fn delete_login() -> Response {
-    let mut g = login_lock();
-    LOGIN_GEN.fetch_add(1, Ordering::SeqCst);
-    if let Some(mut f) = g.take() {
-        if let Some(c) = f.child.as_mut() {
-            github::stop_login(c);
-        }
-    }
-    Response::json(login_view(None))
+    Response::json(dtech_aidlc_core::device_login::cancel().to_json())
 }
 
 /// Exactly `stage`, `decision`, a non-empty `revision`, and an optional `reason` (string or null).
@@ -1224,7 +972,7 @@ fn put_registry(ctx: &Ctx, o: &Obj) -> Response {
     let Some(name) = o.get("remove").and_then(|v| v.as_str()).filter(|_| keys(o, &["remove"])) else {
         return bad();
     };
-    match home::remove_missing(&ctx.home, name) {
+    match home::remove_missing(&ctx.home, name, Via::Board) {
         Ok(roots) => registry_json(&roots),
         Err((status, code)) => Response::err(status, code),
     }
@@ -1233,7 +981,44 @@ fn put_registry(ctx: &Ctx, o: &Obj) -> Response {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// The `allowed()` match before P3b, kept here to prove `METHODS` answers the same (AC28).
+    fn old_allowed(path: &str) -> &'static str {
+        match segments(path)[..] {
+            ["api", "settings", "access" | "registry" | "general" | "repos" | "workflow" | "github" | "ai"] => "GET, PUT",
+            ["api", "settings", "ai" | "github", "test"] => "POST",
+            ["api", "tasks"] => "GET, POST",
+            ["api", "settings", "github", "login"] => "GET, POST, DELETE",
+            ["api", "tasks", _, "intents" | "done"] | ["api", "intents", _, "gate" | "retry" | "run"] | ["api", "settings", "repos", "check"] => "POST",
+            ["api", "extensions", "hub" | "repo", _, _] => "PUT",
+            _ => "GET",
+        }
+    }
+
+    /// P3b AC28: every path the old arms matched (and near misses) answers the same.
+    #[test]
+    fn methods_table_matches_old_answers() {
+        let mut paths: Vec<String> = METHODS.iter().map(|(p, _)| p.replace('*', "x-1")).collect();
+        paths.extend(METHODS.iter().map(|(p, _)| format!("{}/extra", p.replace('*', "y"))));
+        for p in ["/", "/api", "/api/app", "/api/settings", "/api/settings/agents", "/api/settings/ai/x", "/api/tasks/t-0001", "/api/tasks/t-0001/other",
+            "/api/intents/x", "/api/intents/x/artifacts/plan", "/api/extensions", "/api/extensions/agent/n", "/api/extensions/hub/a", "/api/extensions/other/a/b",
+            "/board", "/monitor", "/api/settings/github/login/x", "/api/settings/repos/other"] {
+            paths.push(p.into());
+        }
+        for p in &paths {
+            assert_eq!(allowed(p), old_allowed(p), "{p}");
+        }
+    }
+
+    /// P3b AC22: every web write route has a CLI parity row.
+    #[test]
+    fn parity_no_missing_write_route() {
+        assert_eq!(dtech_aidlc_core::parity::missing(METHODS, dtech_aidlc_core::parity::ROWS), Vec::<String>::new());
+    }
     use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[cfg(unix)]
+    use std::time::Instant;
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
 
@@ -1301,7 +1086,7 @@ pub(crate) mod tests {
         let ctx = Arc::new(Ctx { port, ..ctx.clone() });
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-            rt.block_on(super::super::server::serve(listener, ctx))
+            rt.block_on(super::super::server::serve(listener, ctx, std::future::pending()))
         });
         port
     }
@@ -1474,7 +1259,7 @@ pub(crate) mod tests {
     fn rotate_invalidates_old_token_at_once() {
         let (ctx, parent, t1) = fixture(&["a"]);
         assert_eq!(get(&ctx, "/api/events", &t1).status, 200);
-        let t2 = home::rotate_token(&ctx.home).unwrap();
+        let t2 = home::rotate_token(&ctx.home, dtech_aidlc_core::audit::Via::Cli).unwrap();
         assert_eq!(get(&ctx, "/api/events", &t1).status, 401);
         assert_eq!(get(&ctx, "/api/events", &t2).status, 200);
         // The same through the settings PUT (AC12).
@@ -1831,8 +1616,8 @@ pub(crate) mod tests {
         for l in &lines {
             let mut k: Vec<_> = l.as_object().unwrap().keys().map(String::as_str).collect();
             k.sort();
-            assert_eq!(k, ["actor", "at", "group", "key", "new", "old"]);
-            assert_eq!(l["actor"], "local");
+            assert_eq!(k, ["actor", "at", "group", "key", "new", "old", "via"]);
+            assert_eq!((&l["actor"], &l["via"]), (&serde_json::json!("local"), &serde_json::json!("board")));
         }
         assert_eq!((&lines[0]["group"], &lines[0]["old"], &lines[0]["new"]),
             (&serde_json::json!("general"), &serde_json::json!("Payments Hub"), &serde_json::json!("Pay Hub")));
@@ -1840,16 +1625,18 @@ pub(crate) mod tests {
             (&serde_json::json!("repos"), &serde_json::Value::Null, &serde_json::json!("acme/pay")));
         assert_eq!((&lines[2]["group"], &lines[2]["old"], &lines[2]["new"]),
             (&serde_json::json!("workflow"), &serde_json::json!("human"), &serde_json::json!("delegated")));
-        // Port and registry writes are machine-level: no hub audit line.
+        // Port, registry and token writes are machine-level: audited in the home file only (P3b R6).
         assert_eq!(put(&ctx, "/api/settings/access", r#"{"port":7500}"#, &token).status, 200);
         assert_eq!(put(&ctx, "/api/settings/registry", r#"{"remove":"m"}"#, &token).status, 200);
-        assert_eq!(audit_lines(&ctx).len(), 3);
         let r = put(&ctx, "/api/settings/access", &format!(r#"{{"rotate":true,"current":"{token}"}}"#), &token);
         let new = json(&r)["token"].as_str().unwrap().to_owned();
-        let lines = audit_lines(&ctx);
-        assert_eq!(lines.len(), 4);
-        assert_eq!((&lines[3]["group"], &lines[3]["key"], &lines[3]["old"], &lines[3]["new"]),
-            (&serde_json::json!("access"), &serde_json::json!("token"), &serde_json::Value::Null, &serde_json::json!("token rotated")));
+        assert_eq!(audit_lines(&ctx).len(), 3);
+        let machine: Vec<serde_json::Value> = std::fs::read_to_string(ctx.home.join("settings-audit.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let rows: Vec<(&str, &str)> = machine.iter().map(|l| (l["group"].as_str().unwrap(), l["key"].as_str().unwrap())).collect();
+        assert_eq!(rows, [("access", "port"), ("registry", "m"), ("access", "token")]);
+        assert_eq!((&machine[2]["old"], &machine[2]["new"], &machine[2]["via"]), (&serde_json::Value::Null, &serde_json::json!("token rotated"), &serde_json::json!("board")));
+        let home_text = std::fs::read_to_string(ctx.home.join("settings-audit.jsonl")).unwrap();
+        assert!(!home_text.contains(&token) && !home_text.contains(&new));
         let text = std::fs::read_to_string(parent.join("payments-hub/.dtech-aidlc/settings-audit.jsonl")).unwrap();
         assert!(!text.contains(&token) && !text.contains(&new));
         std::fs::remove_dir_all(parent).unwrap();
@@ -1942,7 +1729,7 @@ pub(crate) mod tests {
             text += "\n## Affected repos\n| Repo | Why | Deploy order |\n|---|---|---|\n";
             // The one repo a Design report needs when the hub has none (P2c R7).
             if dtech_aidlc_core::repos::load_hub(hub).unwrap().is_empty() {
-                dtech_aidlc_core::repos::add_hub(hub, &serde_json::json!({"name": "app", "github": "acme/app", "description": "App"})).unwrap();
+                dtech_aidlc_core::repos::add_hub(hub, &serde_json::json!({"name": "app", "github": "acme/app", "description": "App"}), dtech_aidlc_core::audit::Via::Cli).unwrap();
             }
             for r in dtech_aidlc_core::repos::load_hub(hub).unwrap() {
                 text += &format!("| {} | test | 1 |\n", r.name);
@@ -2627,6 +2414,7 @@ pub(crate) mod tests {
         (ctx, parent, token)
     }
 
+    #[cfg(unix)]
     fn gh_log(parent: &std::path::Path) -> String {
         std::fs::read_to_string(parent.join("gh.log")).unwrap_or_default()
     }
@@ -2781,6 +2569,31 @@ pub(crate) mod tests {
         }
         let t = json(&get(&ctx, "/api/tasks/t-0001", &token));
         assert_eq!(t["intents_detail"][0]["runner"], "queued");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// P3b AC24: a frozen repo with a PR shows it and its CI; one without shows null fields.
+    #[cfg(unix)]
+    #[test]
+    fn intent_detail_has_pr_rows() {
+        let (ctx, parent, token) = fixture_gh();
+        let hub = hub_path(&ctx);
+        std::fs::write(dtech_aidlc_core::repos::path(&hub), r#"{"repos":[{"name":"a","github":"acme/a","description":"A"},{"name":"b","github":"acme/b","description":"B"}]}"#).unwrap();
+        let pr = r#"[{"number":12,"url":"https://github.com/acme/a/pull/12","state":"OPEN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}]"#;
+        std::fs::write(parent.join("gh.pr.acme-a"), pr).unwrap();
+        dtech_aidlc_core::task::new(&hub, "T", "", vec![]).unwrap();
+        let id = dtech_aidlc_core::task::add_intent(&hub, "cli", "t-0001", "pr", None).unwrap()["id"].as_str().unwrap().to_owned();
+        pass(&hub, &id, "plan");
+        pass(&hub, &id, "design");
+        let r = get(&ctx, &format!("/api/intents/{id}"), &token);
+        assert_eq!(r.status, 200);
+        let branch = format!("aidlc/{id}");
+        let rows: Vec<serde_json::Value> = json(&r)["repos"].as_array().unwrap().iter()
+            .map(|r| serde_json::json!({"name": r["name"], "branch": r["branch"], "pr": r["pr"], "ci": r["ci"], "pr_error": r["pr_error"]})).collect();
+        assert_eq!(rows, [
+            serde_json::json!({"name": "a", "branch": branch, "pr": {"number": 12, "url": "https://github.com/acme/a/pull/12", "state": "open"}, "ci": "pass", "pr_error": null}),
+            serde_json::json!({"name": "b", "branch": branch, "pr": null, "ci": null, "pr_error": null}),
+        ]);
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -3014,13 +2827,16 @@ pub(crate) mod tests {
 
     // ---- P2c: GitHub method B ----
 
+    #[cfg(unix)]
     const PAT: &str = "github_pat_TEST_SECRET_9876";
 
+    #[cfg(unix)]
     fn pat_item(ctx: &Ctx, parent: &std::path::Path) -> PathBuf {
         let id = dtech_aidlc_core::config::hub_id(&hub_path(ctx), false).unwrap().unwrap();
         parent.join("keychain").join(util::hex(format!("dtech-aidlc-hub/{id}\ngithub-pat").as_bytes()))
     }
 
+    #[cfg(unix)]
     fn gh_env_log(parent: &std::path::Path) -> String {
         std::fs::read_to_string(parent.join("gh.env.log")).unwrap_or_default()
     }
@@ -3056,6 +2872,7 @@ pub(crate) mod tests {
     }
 
     /// `YYYY-MM-DD HH:MM:SS UTC`, as GitHub sends the expiry header, `days` from now plus a minute.
+    #[cfg(unix)]
     fn expiry_in(days: i64) -> String {
         let iso = util::iso(util::now_ms() + days * 86_400_000 + 60_000);
         format!("{} {} UTC", &iso[..10], &iso[11..19])
@@ -3133,12 +2950,13 @@ pub(crate) mod tests {
     /// AC24, in one test because the flow is process-wide: start, 409 while waiting, done with one
     /// `account` audit line, a failed login, the timeout, cancel; gh never outlives a case.
     /// The login statics are process-wide: the login tests run one at a time.
-    static LOGIN_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(unix)]
+    static SIGN_IN_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[cfg(unix)]
     #[test]
     fn github_device_login_flow() {
-        let _g = LOGIN_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = SIGN_IN_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let (ctx, parent, token) = fixture_gh();
         let l = "/api/settings/github/login";
         let fake = parent.join("fakebin/gh").display().to_string();
@@ -3183,14 +3001,10 @@ pub(crate) mod tests {
         let v = wait_for("error");
         assert_eq!(v["message"], "fake: login failed");
         none_left();
-        // 3. The timeout (3 s in tests) kills it.
+        // 3. The timeout leg lives in core (`device_login_timeout_kills_gh`) with the timeout logic.
+        // 4. Cancel (gh waits, so the flow is still running).
         std::fs::write(parent.join("gh.login.exit"), "0").unwrap();
         std::fs::write(parent.join("gh.login.delay"), "10").unwrap();
-        assert_eq!(post(&ctx, l, "{}", &token).status, 200);
-        let v = wait_for("error");
-        assert_eq!(v["message"], "timed out");
-        none_left();
-        // 4. Cancel.
         assert_eq!(post(&ctx, l, "{}", &token).status, 200);
         let r = request(&ctx, "DELETE", l, "127.0.0.1:12345", &[&auth, ORIGIN].concat(), b"");
         assert_eq!((r.status, json(&r)["state"].as_str()), (200, Some("idle")));
@@ -3210,13 +3024,13 @@ pub(crate) mod tests {
         let hub = hub_path(&ctx);
         let kc = kc(&ctx);
         let secrets = ["ghp_TESTSECRET0000000000001", "sk-TESTSECRET000000000002", "bt-TESTSECRET0000000003"];
-        github::set_method(&hub, "B").unwrap();
-        github::set_token(&hub, &kc, secrets[0]).unwrap();
-        ai::upsert_profile(&hub, "apikey", &serde_json::json!({"kind": "apikey"})).unwrap();
+        github::set_method(&hub, "B", dtech_aidlc_core::audit::Via::Cli).unwrap();
+        github::set_token(&hub, &kc, secrets[0], dtech_aidlc_core::audit::Via::Cli).unwrap();
+        ai::upsert_profile(&hub, "apikey", &serde_json::json!({"kind": "apikey"}), dtech_aidlc_core::audit::Via::Cli).unwrap();
         let ep = serde_json::json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"sonnet": "gw-sonnet"}});
-        ai::upsert_profile(&hub, "corpb", &ep).unwrap();
-        ai::set_key(&hub, &kc, "apikey", secrets[1]).unwrap();
-        ai::set_key(&hub, &kc, "corpb", secrets[2]).unwrap();
+        ai::upsert_profile(&hub, "corpb", &ep, dtech_aidlc_core::audit::Via::Cli).unwrap();
+        ai::set_key(&hub, &kc, "apikey", secrets[1], dtech_aidlc_core::audit::Via::Cli).unwrap();
+        ai::set_key(&hub, &kc, "corpb", secrets[2], dtech_aidlc_core::audit::Via::Cli).unwrap();
         let claude = parent.join("fakebin/fake-claude");
         std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
         std::fs::write(&claude, include_str!("../../../../tests/fixtures/fake-claude.sh").replace("__DIR__", &parent.display().to_string())).unwrap();
@@ -3238,6 +3052,7 @@ pub(crate) mod tests {
     }
 
     /// `(response, elapsed)` of one call.
+    #[cfg(unix)]
     fn timed(f: impl FnOnce() -> Response) -> (Response, Duration) {
         let t = Instant::now();
         let r = f();
@@ -3249,7 +3064,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn login_lock_not_held_across_gh() {
-        let _g = LOGIN_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = SIGN_IN_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let (ctx, parent, token) = fixture_gh();
         let l = "/api/settings/github/login";
         let auth = format!("Authorization: Bearer {token}\r\n");
@@ -3281,7 +3096,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn login_delete_cancels_start() {
-        let _g = LOGIN_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = SIGN_IN_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let (ctx, parent, token) = fixture_gh();
         let l = "/api/settings/github/login";
         let auth = format!("Authorization: Bearer {token}\r\n");
@@ -3335,7 +3150,7 @@ pub(crate) mod tests {
             git_in(&seed, &["commit", "-q", "-m", "seed"]);
             let bare = parent.join(format!("remotes/acme/{name}.git"));
             git_in(parent, &["clone", "-q", "--bare", seed.to_str().unwrap(), bare.to_str().unwrap()]);
-            dtech_aidlc_core::repos::add_hub(&hub, &serde_json::json!({"name": name, "github": format!("acme/{name}"), "description": "r"})).unwrap();
+            dtech_aidlc_core::repos::add_hub(&hub, &serde_json::json!({"name": name, "github": format!("acme/{name}"), "description": "r"}), dtech_aidlc_core::audit::Via::Cli).unwrap();
             let r = dtech_aidlc_core::repos::load_hub(&hub).unwrap().into_iter().find(|r| r.name == *name).unwrap();
             let clone = dtech_aidlc_core::worktree::ensure_clone(&hub, &r, &ctx.tools.github_url, &[]).unwrap();
             shas.push(git_in(&clone, &["rev-parse", "origin/main"]));
@@ -3556,8 +3371,9 @@ pub(crate) mod tests {
         assert_eq!(audit.len(), 1);
         let mut keys: Vec<&str> = audit[0].as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort();
-        assert_eq!(keys, ["actor", "at", "kind", "layer", "name", "revision"]);
+        assert_eq!(keys, ["actor", "at", "kind", "layer", "name", "revision", "via"]);
         assert_eq!((&audit[0]["layer"], &audit[0]["actor"], &audit[0]["revision"]), (&"hub".into(), &"local".into(), &rev.clone().into()));
+        assert_eq!(audit[0]["via"], "board");
         assert_eq!(json(&get(&ctx, "/api/extensions", &token))["audit"][0]["revision"], rev.as_str());
         std::fs::remove_dir_all(parent).unwrap();
     }
@@ -3581,6 +3397,7 @@ pub(crate) mod tests {
 
     /// P2d AC19e: unknown names, encoded slashes and extra segments never reach the disk; a
     /// symlinked `templates` dir is refused. P2d AC17 PUT half: Mode 1 has no PUT route.
+    #[cfg(unix)]
     #[test]
     fn ext_put_paths() {
         let (ctx, parent, token) = fixture_hub(&[]);

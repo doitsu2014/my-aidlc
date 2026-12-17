@@ -1,6 +1,7 @@
 //! The only door to `gh` (spec D10, D11): an allowlist of subcommands, a clean env and a time
-//! limit. The hub never merges, so `pr` is not on the list.
+//! limit. Of `pr`, only the read-only `pr list` is allowed (P3b R11); the hub never merges.
 
+use crate::audit::{self, Change, Scope, Via};
 use crate::keychain::Keychain;
 use serde_json::{json, Value};
 use std::io::Read;
@@ -10,8 +11,8 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 /// `(subcommand, verb)` pairs `gh` may run.
-pub const ALLOWED: [(&str, &str); 6] =
-    [("repo", "view"), ("auth", "status"), ("auth", "switch"), ("auth", "logout"), ("auth", "login"), ("api", "user")];
+pub const ALLOWED: [(&str, &str); 7] =
+    [("repo", "view"), ("auth", "status"), ("auth", "switch"), ("auth", "logout"), ("auth", "login"), ("api", "user"), ("pr", "list")];
 
 const HOST: [&str; 2] = ["--hostname", "github.com"];
 
@@ -31,6 +32,11 @@ fn command(bin: &Path, env: &[(String, String)], args: &[&str]) -> Command {
 /// Runs an allowed `gh` command with only `env`, no stdin, output captured, 30 s limit.
 pub fn gh(bin: &Path, env: &[(String, String)], args: &[&str]) -> Result<Output, String> {
     run(bin, env, args, Duration::from_secs(30))
+}
+
+/// `gh` with a shorter time limit than the default 30 s (the board's PR read).
+pub(crate) fn gh_limited(bin: &Path, env: &[(String, String)], args: &[&str], limit: Duration) -> Result<Output, String> {
+    run(bin, env, args, limit)
 }
 
 fn run(bin: &Path, env: &[(String, String)], args: &[&str], limit: Duration) -> Result<Output, String> {
@@ -92,7 +98,8 @@ pub fn check_access(bin: &Path, env: &[(String, String)], slug: &str) -> Result<
     Ok((access.into(), branch))
 }
 
-fn valid_login(s: &str) -> bool {
+/// A GitHub login as `gh` takes it: 1 to 39 ASCII letters, digits or `-`.
+pub fn valid_login(s: &str) -> bool {
     (1..=39).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
@@ -128,7 +135,7 @@ pub fn active(status: &Value) -> Value {
 
 /// The audit changes of a logout (P2c fix 6): `account.logout` names the logged-out account;
 /// `account` is added only when the active login changed.
-pub fn logout_changes(before: &Value, after: &Value, login: &str) -> Vec<crate::hub::Change> {
+pub fn logout_changes(before: &Value, after: &Value, login: &str) -> Vec<Change> {
     let mut out = vec![("account.logout".to_owned(), json!(login), Value::Null)];
     let (old, new) = (active(before), active(after));
     if old != new {
@@ -250,7 +257,19 @@ fn kc_err(kc: &Keychain, e: String) -> Error {
     }
 }
 
-pub fn set_token(root: &Path, kc: &Keychain, secret: &str) -> Result<Vec<crate::hub::Change>, Error> {
+/// Records the changes of a successful write in the hub audit (group `github`) and passes it on.
+fn audited(root: &Path, via: Via, r: Result<Vec<Change>, Error>) -> Result<Vec<Change>, Error> {
+    if let Ok(changes) = &r {
+        audit::record(Scope::Hub(root), "github", changes, via);
+    }
+    r
+}
+
+pub fn set_token(root: &Path, kc: &Keychain, secret: &str, via: Via) -> Result<Vec<Change>, Error> {
+    audited(root, via, set_token_changes(root, kc, secret))
+}
+
+fn set_token_changes(root: &Path, kc: &Keychain, secret: &str) -> Result<Vec<Change>, Error> {
     if let Keychain::Missing(_) = kc {
         return Err((503, "keychain_unavailable".into()));
     }
@@ -264,7 +283,11 @@ pub fn set_token(root: &Path, kc: &Keychain, secret: &str) -> Result<Vec<crate::
     Ok(vec![("token".into(), old, Value::from(new))])
 }
 
-pub fn remove_token(root: &Path, kc: &Keychain) -> Result<Vec<crate::hub::Change>, Error> {
+pub fn remove_token(root: &Path, kc: &Keychain, via: Via) -> Result<Vec<Change>, Error> {
+    audited(root, via, remove_token_changes(root, kc))
+}
+
+fn remove_token_changes(root: &Path, kc: &Keychain) -> Result<Vec<Change>, Error> {
     if let Keychain::Missing(_) = kc {
         return Err((503, "keychain_unavailable".into()));
     }
@@ -286,7 +309,11 @@ fn write_github(root: &Path, f: impl FnOnce(&mut Value)) -> Result<(), Error> {
 }
 
 /// `A` or `B`; the audit `new` names the B account when a Test has seen it.
-pub fn set_method(root: &Path, m: &str) -> Result<Vec<crate::hub::Change>, Error> {
+pub fn set_method(root: &Path, m: &str, via: Via) -> Result<Vec<Change>, Error> {
+    audited(root, via, set_method_changes(root, m))
+}
+
+fn set_method_changes(root: &Path, m: &str) -> Result<Vec<Change>, Error> {
     if !matches!(m, "A" | "B") {
         return Err((400, "method".into()));
     }
@@ -373,14 +400,19 @@ pub fn stop_login(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// Starts `gh auth login --web` in its own process group and waits for the one-time code.
-pub fn login_device(bin: &Path, env: &[(String, String)]) -> Result<DeviceLogin, String> {
+/// Starts `gh auth login --web` (in its own process group when `detach`) and waits for the
+/// one-time code.
+pub fn login_device(bin: &Path, env: &[(String, String)], detach: bool) -> Result<DeviceLogin, String> {
     use std::io::BufRead;
     let args = ["auth", "login", "--web", HOST[0], HOST[1], "--git-protocol", "https", "--skip-ssh-key"];
     allowed(&args)?;
     let mut c = command(bin, env, &args);
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    if detach {
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    }
+    #[cfg(not(unix))]
+    let _ = detach;
     let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "gh not found".to_owned(),
         _ => format!("cannot start gh: {e}"),
@@ -424,23 +456,108 @@ pub fn login_device(bin: &Path, env: &[(String, String)]) -> Result<DeviceLogin,
     Ok(DeviceLogin { child, code, url: url.unwrap_or_else(|| DEVICE_URL.into()), lines: rx })
 }
 
+/// The machine (method A) env for `gh`: the session allowlist, minus any value holding the
+/// board token. Account switch, sign out, sign in and the A status always use it.
+pub fn machine_env(home: &Path, base_env: &[(String, String)]) -> Vec<(String, String)> {
+    crate::spawn::child_env(base_env, &crate::home::token(home).unwrap_or_default(), &[])
+}
+
+/// The env for hub `gh` calls under the active method (P2c R22), built from `auth_env` (not
+/// `session_env`, so an AI key problem never blocks them). Method B without a usable token is
+/// an error, and no gh should run.
+pub fn hub_env(hub: &Path, home: &Path, base_env: &[(String, String)], kc: &Keychain) -> Result<Vec<(String, String)>, String> {
+    let extra = auth_env(hub, kc)?;
+    let refs: Vec<(&str, String)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    Ok(crate::spawn::child_env(base_env, &crate::home::token(home).unwrap_or_default(), &refs))
+}
+
+/// `{method, keychain, a: <machine gh status>, b: {set, last4, login, expires_at,
+/// expires_in_days, warn}}`; `warn` is 7 days or fewer before the PAT expires (at `now_ms`).
+pub fn view(hub: &Path, home: &Path, base_env: &[(String, String)], kc: &Keychain, gh: &Path, now_ms: i64) -> Value {
+    let pat = token(hub, kc).ok().flatten();
+    let b = crate::config::load(hub).ok().and_then(|c| c.get("github").map(|g| g["b"].clone())).unwrap_or_default();
+    let exp = b["expires_at"].as_str().map(str::to_owned);
+    let days = exp.as_deref().and_then(|e| expires_in_days(e, now_ms));
+    json!({
+        "method": method(hub), "keychain": kc.label(),
+        "a": status(gh, &machine_env(home, base_env)),
+        "b": {"set": pat.is_some(), "last4": pat.as_deref().map(crate::keychain::last4), "login": b["login"], "expires_at": exp,
+              "expires_in_days": days, "warn": days.is_some_and(|d| d <= 7)},
+    })
+}
+
+/// `gh auth switch` to `login` with the machine `env`; with a hub, the account change is
+/// audited there. `(400, "")` for an invalid login, `(502, gh's message)` on failure.
+pub fn switch_account(hub: Option<&Path>, gh: &Path, env: &[(String, String)], login: &str, via: Via) -> Result<Vec<Change>, Error> {
+    account_change(hub, gh, env, login, via, true)
+}
+
+/// `gh auth logout` of `login`, as `switch_account`.
+pub fn logout_account(hub: Option<&Path>, gh: &Path, env: &[(String, String)], login: &str, via: Via) -> Result<Vec<Change>, Error> {
+    account_change(hub, gh, env, login, via, false)
+}
+
+fn account_change(hub: Option<&Path>, gh: &Path, env: &[(String, String)], login: &str, via: Via, switch_to: bool) -> Result<Vec<Change>, Error> {
+    if !valid_login(login) {
+        return Err((400, String::new()));
+    }
+    let before = status(gh, env);
+    let done = if switch_to { switch(gh, env, login) } else { logout(gh, env, login) };
+    done.map_err(|e| (502, e))?;
+    let changes = if switch_to {
+        vec![("account".into(), active(&before), json!(login))]
+    } else {
+        logout_changes(&before, &status(gh, env), login)
+    };
+    if let Some(h) = hub {
+        audit::record(Scope::Hub(h), "github", &changes, via);
+    }
+    Ok(changes)
+}
+
+/// Tests a PAT with `gh api user -i` under its method B env: the `pasted` one (nothing stored),
+/// or else the saved one (the result is stored in `github.b`). Errors: `(409, message)` with no
+/// saved token, `(503, message)` when settings cannot be read or written, `(502, gh's message)`.
+/// An empty message means the status says it all.
+pub fn test(hub: &Path, home: &Path, base_env: &[(String, String)], kc: &Keychain, gh: &Path, pasted: Option<&str>) -> Result<TokenInfo, Error> {
+    let (pat, saved) = match pasted {
+        Some(t) => (t.to_owned(), false),
+        None => match token(hub, kc) {
+            Ok(Some(t)) => (t, true),
+            Ok(None) => return Err((409, String::new())),
+            Err(e) => return Err((409, e)),
+        },
+    };
+    let extra = b_env(hub, &pat).map_err(|e| (503, e))?;
+    let refs: Vec<(&str, String)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let env = crate::spawn::child_env(base_env, &crate::home::token(home).unwrap_or_default(), &refs);
+    let info = test_token(gh, &env).map_err(|e| (502, e))?;
+    if saved && save_check(hub, &info).is_err() {
+        return Err((503, String::new()));
+    }
+    Ok(info)
+}
+
+/// `(dir, gh)`: a fresh temp dir with the fake `gh` (tests/fixtures/fake-gh.sh) in it. Shared
+/// by the core tests that need `gh`.
+#[cfg(all(test, unix))]
+pub(crate) fn fake_gh(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let d = std::env::temp_dir().join(format!("dtech-aidlc-github-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let d = d.canonicalize().unwrap();
+    let gh = d.join("gh");
+    let text = include_str!("../../../tests/fixtures/fake-gh.sh").replace("__DIR__", &d.display().to_string());
+    std::fs::write(&gh, text).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (d, gh)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
-
-    fn fake(name: &str) -> (PathBuf, PathBuf) {
-        let d = std::env::temp_dir().join(format!("dtech-aidlc-github-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let d = d.canonicalize().unwrap();
-        let gh = d.join("gh");
-        let text = include_str!("../../../tests/fixtures/fake-gh.sh").replace("__DIR__", &d.display().to_string());
-        std::fs::write(&gh, text).unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (d, gh)
-    }
 
     fn env() -> Vec<(String, String)> {
         vec![("PATH".into(), "/usr/bin:/bin".into())]
@@ -448,7 +565,7 @@ mod tests {
 
     #[test]
     fn refuses_outside_allowlist() {
-        let (d, gh) = fake("refuse");
+        let (d, gh) = fake_gh("refuse");
         let e = super::gh(&gh, &env(), &["pr", "merge", "1"]).unwrap_err();
         assert_eq!(e, "gh pr merge is not allowed");
         assert!(super::gh(&gh, &env(), &["auth"]).is_err());
@@ -456,13 +573,17 @@ mod tests {
     }
 
     #[test]
-    fn allowed_has_no_pr() {
-        assert!(ALLOWED.iter().all(|(a, _)| *a != "pr"));
+    fn allowed_pr_is_list_only() {
+        assert_eq!(ALLOWED.iter().filter(|(a, _)| *a == "pr").collect::<Vec<_>>(), [&("pr", "list")]);
+        for args in [&["pr", "merge", "1"][..], &["pr", "create"], &["pr", "edit", "1"]] {
+            assert!(allowed(args).is_err(), "{args:?}");
+        }
+        assert!(allowed(&["pr", "list", "--repo", "acme/a"]).is_ok());
     }
 
     #[test]
     fn check_access_table() {
-        let (_d, gh) = fake("access");
+        let (_d, gh) = fake_gh("access");
         assert_eq!(check_access(&gh, &env(), "acme/a").unwrap(), ("push".into(), Some("main".into())));
         assert_eq!(check_access(&gh, &env(), "acme/b").unwrap().0, "read-only");
         assert_eq!(check_access(&gh, &env(), "acme/c").unwrap(), ("not-found".into(), None));
@@ -471,7 +592,7 @@ mod tests {
 
     #[test]
     fn status_parses_accounts() {
-        let (_d, gh) = fake("status");
+        let (_d, gh) = fake_gh("status");
         let s = status(&gh, &env());
         assert_eq!(s["gh"], "ok");
         assert_eq!(s["logged_in"], true);
@@ -494,7 +615,7 @@ mod tests {
 
     #[test]
     fn timeout_kills() {
-        let (d, _) = fake("timeout");
+        let (d, _) = fake_gh("timeout");
         let slow = d.join("slow");
         std::fs::write(&slow, "#!/bin/sh\nexec sleep 5\n").unwrap();
         std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -506,14 +627,14 @@ mod tests {
 
     #[test]
     fn auth_env_a_and_b() {
-        let (d, _) = fake("auth-env");
+        let (d, _) = fake_gh("auth-env");
         let hub = d.join("hub");
         std::fs::create_dir_all(hub.join(".dtech-aidlc")).unwrap();
         let kc = Keychain::Fake(d.join("kc"));
         assert_eq!(auth_env(&hub, &kc), Ok(vec![]));
-        set_method(&hub, "B").unwrap();
+        set_method(&hub, "B", Via::Cli).unwrap();
         assert_eq!(auth_env(&hub, &kc).unwrap_err(), NO_TOKEN);
-        set_token(&hub, &kc, "github_pat_TEST_SECRET_9876").unwrap();
+        set_token(&hub, &kc, "github_pat_TEST_SECRET_9876", Via::Cli).unwrap();
         let env = auth_env(&hub, &kc).unwrap();
         let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(names, ["GH_TOKEN", "GH_CONFIG_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"]);
@@ -526,7 +647,7 @@ mod tests {
 
     #[test]
     fn test_token_headers() {
-        let (d, gh) = fake("token");
+        let (d, gh) = fake_gh("token");
         std::fs::write(d.join("gh.token"), "github_pat_TEST_SECRET_9876").unwrap();
         let env = |t: &str| vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned()), ("GH_TOKEN".to_owned(), t.to_owned())];
         assert_eq!(test_token(&gh, &env("github_pat_TEST_SECRET_9876")), Ok(TokenInfo { login: "botuser".into(), expires_at: None }));
@@ -548,24 +669,24 @@ mod tests {
 
     #[test]
     fn token_changes_table() {
-        let (d, _) = fake("token-changes");
+        let (d, _) = fake_gh("token-changes");
         let hub = d.join("hub");
         std::fs::create_dir_all(hub.join(".dtech-aidlc")).unwrap();
         let kc = Keychain::Fake(d.join("kc"));
         let c = |k: &str, o: Value, n: Value| vec![(k.to_owned(), o, n)];
-        assert_eq!(set_method(&hub, "B"), Ok(c("method", json!("A"), json!("B"))));
-        assert_eq!(set_method(&hub, "B"), Ok(vec![]));
-        assert_eq!(set_method(&hub, "C").unwrap_err(), (400, "method".into()));
-        assert_eq!(set_token(&hub, &kc, "github_pat_TEST_SECRET_9876"), Ok(c("token", Value::Null, json!("set"))));
-        assert_eq!(set_token(&hub, &kc, "github_pat_TEST_SECRET_9877"), Ok(c("token", json!("set"), json!("replaced"))));
-        assert_eq!(set_token(&hub, &kc, "bad token").unwrap_err(), (400, "token".into()));
-        assert_eq!(remove_token(&hub, &kc), Ok(c("token", json!("set"), json!("removed"))));
-        assert_eq!(remove_token(&hub, &kc), Ok(vec![]));
+        assert_eq!(set_method(&hub, "B", Via::Cli), Ok(c("method", json!("A"), json!("B"))));
+        assert_eq!(set_method(&hub, "B", Via::Cli), Ok(vec![]));
+        assert_eq!(set_method(&hub, "C", Via::Cli).unwrap_err(), (400, "method".into()));
+        assert_eq!(set_token(&hub, &kc, "github_pat_TEST_SECRET_9876", Via::Cli), Ok(c("token", Value::Null, json!("set"))));
+        assert_eq!(set_token(&hub, &kc, "github_pat_TEST_SECRET_9877", Via::Cli), Ok(c("token", json!("set"), json!("replaced"))));
+        assert_eq!(set_token(&hub, &kc, "bad token", Via::Cli).unwrap_err(), (400, "token".into()));
+        assert_eq!(remove_token(&hub, &kc, Via::Cli), Ok(c("token", json!("set"), json!("removed"))));
+        assert_eq!(remove_token(&hub, &kc, Via::Cli), Ok(vec![]));
         let missing = Keychain::Missing(crate::keychain::MISSING.into());
-        assert_eq!(set_token(&hub, &missing, "github_pat_TEST_SECRET_9876").unwrap_err().0, 503);
+        assert_eq!(set_token(&hub, &missing, "github_pat_TEST_SECRET_9876", Via::Cli).unwrap_err().0, 503);
         save_check(&hub, &TokenInfo { login: "botuser".into(), expires_at: None }).unwrap();
-        assert_eq!(set_method(&hub, "A"), Ok(c("method", json!("B"), json!("A"))));
-        assert_eq!(set_method(&hub, "B"), Ok(c("method", json!("A"), json!("B account botuser"))));
+        assert_eq!(set_method(&hub, "A", Via::Cli), Ok(c("method", json!("B"), json!("A"))));
+        assert_eq!(set_method(&hub, "B", Via::Cli), Ok(c("method", json!("A"), json!("B account botuser"))));
     }
 
     fn gone(pid: u32) -> bool {
@@ -576,8 +697,8 @@ mod tests {
 
     #[test]
     fn login_device_parses_code() {
-        let (d, gh) = fake("device");
-        let mut l = login_device(&gh, &env()).unwrap();
+        let (d, gh) = fake_gh("device");
+        let mut l = login_device(&gh, &env(), true).unwrap();
         assert_eq!((l.code.as_str(), l.url.as_str()), ("AB12-CD34", DEVICE_URL));
         assert!(l.child.wait().unwrap().success());
         assert_eq!(std::fs::read_to_string(d.join("gh.active")).unwrap().trim(), "bob");
@@ -586,15 +707,110 @@ mod tests {
 
     #[test]
     fn login_device_no_code_kills() {
-        let (d, _) = fake("device-none");
+        let (d, _) = fake_gh("device-none");
         let silent = d.join("silent");
         std::fs::write(&silent, "#!/bin/sh\nsleep 30\n").unwrap();
         std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o755)).unwrap();
         let start = Instant::now();
-        let e = login_device(&silent, &env()).err().unwrap();
+        let e = login_device(&silent, &env(), true).err().unwrap();
         assert_eq!(e, "gh did not print a device code");
         assert!(start.elapsed() < Duration::from_secs(6));
         let o = Command::new("pgrep").args(["-f", &silent.display().to_string()]).output().unwrap();
         assert!(String::from_utf8_lossy(&o.stdout).lines().all(|p| gone(p.trim().parse().unwrap())), "the login was left running");
     }
+
+    /// A temp hub (registered in its own home, with a board token) next to the fake gh.
+    fn hub_in(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let home = dir.join("home");
+        crate::hub::init(&home, &dir.join("hub"), Some("Hub")).unwrap();
+        crate::home::token_or_create(&home).unwrap();
+        (dir.join("hub").canonicalize().unwrap(), home)
+    }
+
+    /// P3b AC17: a base env value holding the board token never reaches gh.
+    #[test]
+    fn hub_env_scrubs_board_token() {
+        let (d, _) = fake_gh("hubenv");
+        let (hub, home) = hub_in(&d);
+        let token = crate::home::token(&home).unwrap();
+        let base = vec![("PATH".into(), "/usr/bin:/bin".into()), ("HOME".into(), format!("/x/{token}"))];
+        let kc = Keychain::Fake(d.join("kc"));
+        for env in [hub_env(&hub, &home, &base, &kc).unwrap(), machine_env(&home, &base)] {
+            assert_eq!(env, vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
+        }
+        set_method(&hub, "B", Via::Cli).unwrap();
+        assert!(hub_env(&hub, &home, &base, &kc).is_err(), "method B without a token");
+        set_token(&hub, &kc, "github_pat_TEST_SECRET_9877", Via::Cli).unwrap();
+        let env = hub_env(&hub, &home, &base, &kc).unwrap();
+        assert!(env.iter().any(|(k, _)| k == "GH_TOKEN") && !env.iter().any(|(_, v)| v.contains(&token)), "{env:?}");
+    }
+
+    /// P3b AC17: `b.warn` is on at 7 days before expiry, off at 8.
+    #[test]
+    fn github_view_warns_at_seven_days() {
+        let (d, gh) = fake_gh("view");
+        let (hub, home) = hub_in(&d);
+        let kc = Keychain::Fake(d.join("kc"));
+        let now = expires_in_days("2030-01-01T00:00:00Z", 0).unwrap() * 86_400_000;
+        for (exp, days, warn) in [("2030-01-08T00:00:00Z", 7, true), ("2030-01-09T00:00:00Z", 8, false)] {
+            save_check(&hub, &TokenInfo { login: "botuser".into(), expires_at: Some(exp.into()) }).unwrap();
+            let v = view(&hub, &home, &env(), &kc, &gh, now);
+            assert_eq!((&v["b"]["expires_in_days"], &v["b"]["warn"], &v["b"]["login"]), (&json!(days), &json!(warn), &json!("botuser")));
+            assert_eq!((&v["method"], &v["a"]["logged_in"]), (&json!("A"), &json!(true)));
+        }
+    }
+
+    #[test]
+    fn valid_login_table() {
+        for bad in ["", "a b", &"x".repeat(40), "bob_1", "bob/1"] {
+            assert!(!valid_login(bad), "{bad}");
+        }
+        for good in ["bob-1", "a", &"x".repeat(39)] {
+            assert!(valid_login(good), "{good}");
+        }
+    }
+
+    /// P3b AC17: a switch runs gh once and audits the account change in the hub.
+    #[test]
+    fn switch_account_audits() {
+        let (d, gh) = fake_gh("switch");
+        let (hub, _) = hub_in(&d);
+        let changes = switch_account(Some(&hub), &gh, &env(), "bob", Via::Cli).unwrap();
+        assert_eq!(changes, vec![("account".to_owned(), json!("alice"), json!("bob"))]);
+        let audit = std::fs::read_to_string(hub.join(".dtech-aidlc/settings-audit.jsonl")).unwrap();
+        let lines: Vec<Value> = audit.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!((&lines[0]["group"], &lines[0]["key"], &lines[0]["via"]), (&json!("github"), &json!("account"), &json!("cli")));
+        assert!(std::fs::read_to_string(d.join("gh.log")).unwrap().lines().any(|l| l.starts_with("auth switch")));
+    }
+
+    #[test]
+    fn switch_account_invalid_login_400() {
+        let (d, gh) = fake_gh("switchbad");
+        let (hub, _) = hub_in(&d);
+        assert_eq!(switch_account(Some(&hub), &gh, &env(), "a b", Via::Cli), Err((400, String::new())));
+        assert_eq!(logout_account(None, &gh, &env(), "", Via::Cli), Err((400, String::new())));
+        assert!(!d.join("gh.log").exists(), "gh ran");
+        assert!(!hub.join(".dtech-aidlc/settings-audit.jsonl").exists());
+    }
+
+    /// P3b AC17: Test of the saved token stores the check; a pasted token stores nothing.
+    #[test]
+    fn github_test_saves_check_only_for_saved_token() {
+        let pat = "github_pat_TEST_SECRET_9877";
+        let (d, gh) = fake_gh("test");
+        std::fs::write(d.join("gh.token"), pat).unwrap();
+        let (hub, home) = hub_in(&d);
+        let kc = Keychain::Fake(d.join("kc"));
+        let stored = |hub: &Path| crate::config::load(hub).unwrap().get("github").map(|g| g["b"]["login"].clone());
+        assert_eq!(test(&hub, &home, &env(), &kc, &gh, None).unwrap_err().0, 409);
+        let info = test(&hub, &home, &env(), &kc, &gh, Some(pat)).unwrap();
+        assert_eq!(info.login, "botuser");
+        assert_eq!(stored(&hub), None, "a pasted token stored its check");
+        set_token(&hub, &kc, pat, Via::Cli).unwrap();
+        test(&hub, &home, &env(), &kc, &gh, None).unwrap();
+        assert_eq!(stored(&hub), Some(json!("botuser")));
+        assert_eq!(test(&hub, &home, &env(), &kc, &gh, Some("github_pat_WRONG_0000")).unwrap_err().0, 502);
+    }
 }
+

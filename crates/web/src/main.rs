@@ -5,9 +5,43 @@ use std::process::ExitCode;
 
 #[cfg(feature = "ssr")]
 const USAGE: &str = "\
-dtech-aidlc-web [--port <n>] [--hub <name>]
+dtech-aidlc-web [--port <n>] [--hub <name>] [--no-run]
     dashboard for all registered repos on 127.0.0.1 (default port 7420);
-    --hub picks the registered hub whose board opens and runs its queued intents";
+    --hub picks the registered hub whose board opens and runs its queued intents;
+    --no-run serves the board without running queued intents";
+
+/// The parsed flags.
+#[cfg(feature = "ssr")]
+#[derive(Debug, Default, PartialEq)]
+struct Opts {
+    port: Option<String>,
+    hub: Option<String>,
+    no_run: bool,
+}
+
+/// `--port <n>`, `--hub <name>` and `--no-run`, in any order, each at most once. `Err` is a
+/// usage error.
+#[cfg(feature = "ssr")]
+fn parse(args: &[String]) -> Result<Opts, ()> {
+    let mut o = Opts::default();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let slot = match flag.as_str() {
+            "--no-run" if !o.no_run => {
+                o.no_run = true;
+                continue;
+            }
+            "--port" => &mut o.port,
+            "--hub" => &mut o.hub,
+            _ => return Err(()),
+        };
+        let v = it.next().ok_or(())?;
+        if slot.replace(v.clone()).is_some() {
+            return Err(());
+        }
+    }
+    Ok(o)
+}
 
 #[cfg(feature = "ssr")]
 fn main() -> ExitCode {
@@ -16,20 +50,8 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    // `--port <n>` and `--hub <name>`, in any order, each at most once.
-    let (mut port, mut hub) = (None, None);
-    for pair in args.chunks(2) {
-        let [flag, v] = pair else { return usage_error() };
-        let slot = match flag.as_str() {
-            "--port" => &mut port,
-            "--hub" => &mut hub,
-            _ => return usage_error(),
-        };
-        if slot.replace(v.as_str()).is_some() {
-            return usage_error();
-        }
-    }
-    match dtech_aidlc_web::monitor::run(port, hub) {
+    let Ok(o) = parse(&args) else { return usage_error() };
+    match dtech_aidlc_web::monitor::run(o.port.as_deref(), o.hub.as_deref(), o.no_run) {
         Ok(c) => ExitCode::from(c),
         Err(e) => {
             eprintln!("dtech-aidlc-web: {e}");
@@ -47,3 +69,33 @@ fn usage_error() -> ExitCode {
 /// The wasm build of the bin target (cargo-leptos builds the lib with `hydrate`) has no server.
 #[cfg(not(feature = "ssr"))]
 fn main() {}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn parse_no_run_without_value() {
+        let o = parse(&args(&["--no-run", "--port", "7421"])).unwrap();
+        assert_eq!(o, Opts { port: Some("7421".into()), hub: None, no_run: true });
+        assert_eq!(parse(&args(&["--hub", "h", "--no-run"])).unwrap().hub.as_deref(), Some("h"));
+    }
+
+    #[test]
+    fn parse_duplicate_flag_is_usage() {
+        for a in [&["--no-run", "--no-run"][..], &["--port", "1", "--port", "2"], &["--hub", "a", "--hub", "b"]] {
+            assert_eq!(parse(&args(a)), Err(()), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn parse_flag_missing_value_is_usage() {
+        for a in [&["--port"][..], &["--no-run", "--hub"], &["--bogus"], &["7420"]] {
+            assert_eq!(parse(&args(a)), Err(()), "{a:?}");
+        }
+    }
+}

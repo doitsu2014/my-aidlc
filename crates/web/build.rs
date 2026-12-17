@@ -4,6 +4,8 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+include!("site_check.rs");
+
 fn content_type(file: &str) -> Option<&'static str> {
     match file.rsplit_once('.')?.1 {
         "js" => Some("text/javascript; charset=utf-8"),
@@ -32,6 +34,11 @@ fn main() {
         .filter(|(name, _)| content_type(name).is_some())
         .collect();
     files.sort();
+    let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
+    if !files.is_empty() && !site_complete(&names) {
+        println!("cargo:warning=site incomplete: run cargo leptos build --release");
+        files.clear();
+    }
     let mut out = String::from("pub static SITE: &[(&str, &str, &[u8])] = &[\n");
     for (name, path) in &files {
         let abs = path.canonicalize().unwrap_or_else(|_| path.clone());

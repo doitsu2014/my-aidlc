@@ -289,6 +289,7 @@ pub(crate) mod tests {
     }
 
     /// AC16: a second intent reuses the hub clone: same inode and mtime, exactly one fetch.
+    #[cfg(unix)]
     #[test]
     fn second_intent_reuses_clone() {
         use std::os::unix::fs::MetadataExt;

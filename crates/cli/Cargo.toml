@@ -77,3 +77,7 @@ path = "../../tests/runner.rs"
 [[test]]
 name = "admin"
 path = "../../tests/admin.rs"
+
+[[test]]
+name = "parity"
+path = "../../tests/parity.rs"

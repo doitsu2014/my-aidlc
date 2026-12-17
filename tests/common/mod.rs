@@ -39,7 +39,7 @@ pub fn write_artifact(root: &Path, id: &str, stage: &str) {
 
 /// The one repo hub fixtures need for a Design report (P2c R7): `app` → `acme/app`. `repos::add_hub` requires a description.
 pub fn add_fixture_repo(root: &Path) {
-    dtech_aidlc_core::repos::add_hub(root, &serde_json::json!({"name": "app", "github": "acme/app", "description": "App"})).unwrap();
+    dtech_aidlc_core::repos::add_hub(root, &serde_json::json!({"name": "app", "github": "acme/app", "description": "App"}), dtech_aidlc_core::audit::Via::Cli).unwrap();
 }
 
 pub fn state(root: &Path, id: &str) -> Value {

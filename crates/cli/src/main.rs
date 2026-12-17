@@ -2,6 +2,7 @@
 
 mod admin;
 mod monitor;
+mod settings;
 
 use dtech_aidlc_core::{config, home, hub, install, intent, repos, session_usage, task, telemetry, util};
 use std::io::Read;
@@ -53,6 +54,9 @@ Telemetry
   dtech-aidlc telemetry collect-session [--hook]  session envelope on stdin; --hook is silent
   dtech-aidlc usage <id> [--json]              token usage, sessions, events and errors of one intent
 
+Hub settings (the board's Settings and Extensions, from the terminal)
+{SETTINGS}
+
 Settings (machine and hub)
 {ADMIN}
 
@@ -71,9 +75,10 @@ impl Args {
         while let Some(x) = it.next() {
             match x.as_str() {
                 "--json" => a.json = true,
-                "--hook" => a.flags.push((x, String::new())),
+                "--hook" | "--dry-run" => a.flags.push((x, String::new())),
                 "--parent" | "--note" | "--reason" | "--harness" | "--hub" | "--name" | "--task"
-                | "--hints" | "--description" | "--revision" | "--repo" | "--limit" => {
+                | "--hints" | "--description" | "--revision" | "--repo" | "--limit" | "--github" | "--path"
+                | "--default-branch" | "--gates" | "--max-parallel" | "--stage-timeout" => {
                     let v = it.next().ok_or(format!("{x} needs a value"))?;
                     a.flags.push((x, v));
                 }
@@ -170,8 +175,11 @@ fn run(a: &Args) -> Result<Value, String> {
             Some(h) => repos::list_hub(&h),
             None => repos::list(&root),
         },
-        ["config", "model"] => config::list(&root),
-        ["config", "model", agent, model] => config::set(&root, agent, model),
+        ["config", "model"] => match home::dir().ok().and_then(|h| hub::find(&h, &root)) {
+            Some(h) => dtech_aidlc_core::ai::agents_view(&h),
+            None => config::list(&root),
+        },
+        ["config", "model", agent, model] => config::set(&root, agent, model, dtech_aidlc_core::audit::Via::Cli),
         ["start", title @ ..] if !title.is_empty() => match a.flag("--task") {
             Some(t) => {
                 a.only(&["--task", "--hints"])?;
@@ -203,7 +211,10 @@ fn run(a: &Args) -> Result<Value, String> {
             task::done(&need_hub(&root)?, id).map_err(|(_, m)| m)
         }
         ["status"] => intent::status(&root, None),
-        ["status", id] => intent::status(&root, Some(id)),
+        ["status", id] => match home::dir().ok().filter(|h| hub::find(h, &root).is_some_and(|f| Some(f) == root.canonicalize().ok())) {
+            Some(home) => hub_status(&home, &root, id),
+            None => intent::status(&root, Some(id)),
+        },
         ["next"] => intent::next(&root, "cli", None),
         ["next", id] => intent::next(&root, "cli", Some(id)),
         ["report", stage] => intent::report(&root, "cli", None, stage),
@@ -249,6 +260,17 @@ fn run(a: &Args) -> Result<Value, String> {
         [] => usage("no command given"),
         [cmd, ..] => usage(&format!("unknown command or wrong arguments: {cmd}")),
     }
+}
+
+/// `status <id>` in a hub: the board's intent view with live PR and CI per frozen repo.
+fn hub_status(home: &Path, hub: &Path, id: &str) -> Result<Value, String> {
+    use dtech_aidlc_core::{github, keychain::Keychain, pr_status, spawn};
+    let mut v = intent::detail(hub, id)?;
+    let env = spawn::utf8_env(std::env::vars_os());
+    let tools = spawn::Tools::from_env(hub, &env);
+    let gh_env = github::hub_env(hub, home, &env, &Keychain::from_env(&env));
+    pr_status::attach(&mut v, hub, &tools.gh, gh_env.as_deref().map_err(String::as_str), std::time::Duration::ZERO);
+    Ok(v)
 }
 
 /// `hub run`: the hub's queue in this terminal, as the web app runs it, until Ctrl+C.
@@ -301,6 +323,17 @@ fn render(v: &Value) -> String {
     for (k, x) in obj {
         match (k.as_str(), x) {
             ("action" | "template" | "history", _) | (_, Value::Null) => {}
+            ("repos", Value::Array(rows)) => {
+                out += "repos:\n";
+                for r in rows {
+                    let pr = match (&r["pr"], r["pr_error"].as_str()) {
+                        (_, Some(e)) => format!("PR status unavailable: {e}"),
+                        (Value::Null, None) => "no PR".to_owned(),
+                        (p, None) => format!("PR #{} {} {}  CI {}", cell(&p["number"]), cell(&p["state"]), cell(&p["url"]), cell(&r["ci"])),
+                    };
+                    out += &format!("  {}  {}  {pr}\n", cell(&r["name"]), cell(&r["branch"]));
+                }
+            }
             ("stages", Value::Array(rows)) => {
                 out += "stages:\n";
                 for r in rows {
@@ -444,6 +477,24 @@ fn monitor_report(a: &Args) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// A `settings::run` command: pretty JSON with `--json`, else the text view; exit 1 on a
+/// refusal, 2 on bad usage.
+fn settings_cmd(a: &Args) -> ExitCode {
+    match settings::run(a) {
+        Ok(v) if a.json => println!("{}", serde_json::to_string_pretty(&v).expect("json")),
+        Ok(v) => println!("{}", render(&v)),
+        Err(settings::Fail::Usage(e)) => {
+            eprintln!("dtech-aidlc: {e}");
+            return ExitCode::from(2);
+        }
+        Err(settings::Fail::Refused(e)) => {
+            eprintln!("dtech-aidlc: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.iter().take(2).map(String::as_str).eq(["telemetry", "collect-session"]) {
@@ -456,7 +507,8 @@ fn main() -> ExitCode {
     match raw.first().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => {
             let admin: Vec<String> = admin::USAGE.lines().map(|l| format!("  {l}")).collect();
-            println!("{}", HELP.replace("{ADMIN}", &admin.join("\n")));
+            let settings: Vec<String> = settings::USAGE.lines().map(|l| format!("  {l}")).collect();
+            println!("{}", HELP.replace("{SETTINGS}", &settings.join("\n")).replace("{ADMIN}", &admin.join("\n")));
             return ExitCode::SUCCESS;
         }
         Some("token" | "github" | "ai") => {
@@ -485,6 +537,7 @@ fn main() -> ExitCode {
     match args.pos.first().map(String::as_str) {
         Some("usage") => return usage_report(&args),
         Some("monitor") => return monitor_report(&args),
+        _ if settings::owns(&args.pos) => return settings_cmd(&args),
         _ => {}
     }
     match run(&args) {

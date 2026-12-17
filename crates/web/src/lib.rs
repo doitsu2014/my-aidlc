@@ -18,3 +18,18 @@ pub fn hydrate() {
         leptos::prelude::view! { <app::App/> }
     });
 }
+
+#[cfg(test)]
+mod site_check_tests {
+    include!("../site_check.rs");
+
+    /// P3b AC8: a partial `pkg/` is not a site.
+    #[test]
+    fn site_complete_needs_js_wasm_css() {
+        let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(!site_complete(&names(&["a.js"])));
+        assert!(!site_complete(&names(&["a.js", "a.wasm"])));
+        assert!(site_complete(&names(&["a.js", "a.wasm", "a.css"])));
+        assert!(!site_complete(&names(&[])));
+    }
+}

@@ -113,7 +113,8 @@ Delivered P2a–P2c; `GH_TOKEN` masking fixed in P2d.
 | Gap | Impact |
 |---|---|
 | Real `gh auth login --web`, account switch (`gh` ≥ 2.40) and macOS keychain not yet tried | Manual check |
-| GitHub status pill missing from the top bar | NFR-USE-01 |
+| GitHub status pill in the top bar: deferred; `github status` and Settings show the state | NFR-USE-01 |
+| Device login from the CLI (`github login --device`) and read-only PR/CI per repo (`gh pr list`) added in v3 P3b; the hub never merges | — |
 
 ## 12. Risks, dependencies, open questions
 

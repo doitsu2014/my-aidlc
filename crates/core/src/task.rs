@@ -178,6 +178,30 @@ pub fn suggest_done(root: &Path, task: &Value) -> bool {
     })
 }
 
+/// `show` plus `intents_detail`: per intent its title, current stage and status, repos and
+/// runner state; an intent whose state cannot be read is `"status": "unreadable"`.
+pub fn detail(root: &Path, id: &str) -> Result<Value, Error> {
+    let mut t = show(root, id)?;
+    let rows: Vec<Value> = t["intents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i.as_str())
+        .map(|i| match intent::status(root, Some(i)) {
+            Ok(s) => {
+                let cur = s["stage"].clone();
+                let row = s["stages"].as_array().and_then(|rows| rows.iter().find(|r| r["stage"] == cur));
+                let status = row.map_or(cur.clone(), |r| r["status"].clone());
+                let repos = s.get("repos").cloned().unwrap_or_else(|| json!([]));
+                json!({"id": i, "title": s["title"], "stage": cur, "status": status, "repos": repos, "runner": runner::view(root, i)["state"]})
+            }
+            Err(_) => json!({"id": i, "title": null, "stage": null, "status": "unreadable", "repos": [], "runner": null}),
+        })
+        .collect();
+    t["intents_detail"] = rows.into();
+    Ok(t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +253,24 @@ mod tests {
         let id = add_intent(&root, "cli", "t-0001", "two", None).unwrap()["id"].as_str().unwrap().to_owned();
         assert_eq!(load(&root, "t-0001").unwrap()["intents"], json!([id]));
         assert_eq!(runner::load(&root, &id).unwrap().unwrap().state, "queued");
+    }
+
+    /// P3b AC17: an intent row has stage, status, repos and runner; a broken state reads
+    /// `"status": "unreadable"`.
+    #[test]
+    fn task_detail_rows_and_unreadable() {
+        let root = tmp("detail");
+        new(&root, "a", "", vec![]).unwrap();
+        let one = add_intent(&root, "cli", "t-0001", "one", None).unwrap()["id"].as_str().unwrap().to_owned();
+        let two = add_intent(&root, "cli", "t-0001", "two", None).unwrap()["id"].as_str().unwrap().to_owned();
+        std::fs::write(intent::intent_dir(&root, &two).join("state.json"), "{broken").unwrap();
+        let d = detail(&root, "t-0001").unwrap();
+        let rows = d["intents_detail"].as_array().unwrap();
+        let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap().clone();
+        let a = row(&one);
+        assert_eq!((&a["title"], &a["stage"], &a["status"], &a["repos"]), (&json!("one"), &json!("plan"), &json!("pending"), &json!([])));
+        assert!(a.get("runner").is_some());
+        assert_eq!(row(&two), json!({"id": two, "title": null, "stage": null, "status": "unreadable", "repos": [], "runner": null}));
+        assert_eq!(detail(&root, "t-0404").unwrap_err().0, 404);
     }
 }

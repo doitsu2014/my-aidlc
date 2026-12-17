@@ -101,12 +101,13 @@ Delivered P2b; recovery, flapping and panic fixes in P2c.
 
 | Gap | Impact |
 |---|---|
-| Starting `serve` spawns `claude -p` immediately for queued intents (seen in a real run) | Blocks AC-RUN-05 |
-| Stopping `serve` leaves the child `claude` running | Blocks AC-RUN-05 |
-| Deny rules written as `Write(path)` are ignored by Claude Code ("only Edit(path)") | Security; blocks AC-RUN-04 |
+| ~~Starting `serve` spawns `claude -p` immediately for queued intents~~ Closed in v3 P3b: `dtech-aidlc-web --no-run` serves the board without the runner (AC-RUN-05) | — |
+| ~~Stopping `serve` leaves the child `claude` running~~ Closed in v3 P3b: SIGINT or SIGTERM stops every session group and marks the run blocked (AC-RUN-05) | — |
+| ~~Path deny rules ignored by Claude Code~~ Closed in v3 P3b: file denies are `Edit(path)` only (AC-RUN-04; the real `claude -p` check is manual at Test) | — |
+| `dtech-aidlc hub run` stopped with Ctrl-C does not stop its sessions (only the web app does) | Known gap |
 | Real `claude` flags (`--settings`, `--append-system-prompt`, …) verified only once | Manual check |
 
 ## 12. Risks, dependencies, open questions
 
 - **Risk:** deny rules stop mistakes, not a determined agent running as the same OS user.
-- **Open:** should the runner auto-start on `serve`, or only on Run?
+- **Answered (v3 P3b):** the runner starts with `serve` by default; `--no-run` serves the board without it.

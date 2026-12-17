@@ -3,7 +3,7 @@
   "title": "v3 P3b: CLI and web app feature parity on one core, PR/CI on board, runner gaps, P3a leftovers (docs/plans/v3-core-app-hub)",
   "parent": "v3-p3a-web-app-on-leptos-ssr-hydrate-and",
   "created": "2026-12-17T09:49:45.105Z",
-  "stage": "design",
+  "stage": "test",
   "stages": {
     "plan": {
       "status": "approved",
@@ -13,10 +13,24 @@
       "revision": "fnv1a64:bf2802a4c634f4a9:13298"
     },
     "design": {
-      "status": "pending"
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:fd28dd5a92ff8dbd:62199",
+      "note": "Agent reviewer approve. Non-blocking for plan: kill_group test probe vs zombie (shared alive helper), github::gh 10s limit variant + rewrite ALLOWED test to allow only pr list, parity ROWS normalisation, ubuntu leg experimental so record run link, AC12 targets real write not dry-run, web parser chunks(2) cannot take --no-run, check mermaid class block.",
+      "at": "2026-12-17T11:15:26.578Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
     },
     "build": {
-      "status": "pending"
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "build:fnv1a64:19b9f9f728292205:314426:plan:fnv1a64:db441d39032c3686:68451",
+      "note": "Agent reviewer approve; clippy clean, 462 tests pass, no flakes; AC3 and AC4 deferred to Test/Deploy",
+      "at": "2026-12-17T12:40:28.348Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
     },
     "test": {
       "status": "pending"
@@ -56,6 +70,104 @@
       "actor": "local",
       "revision": "fnv1a64:bf2802a4c634f4a9:13298",
       "reason": null
+    },
+    {
+      "at": "2026-12-17T11:13:12.631Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-17T11:15:26.578Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:fd28dd5a92ff8dbd:62199",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Agent reviewer approve. Non-blocking for plan: kill_group test probe vs zombie (shared alive helper), github::gh 10s limit variant + rewrite ALLOWED test to allow only pr list, parity ROWS normalisation, ubuntu leg experimental so record run link, AC12 targets real write not dry-run, web parser chunks(2) cannot take --no-run, check mermaid class block."
+    },
+    {
+      "at": "2026-12-17T11:23:54.539Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-17T11:26:33.920Z",
+      "action": "reject",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:24cfc9c7b8a35d09:53584",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Commit policy inconsistent: plan says one commit per step / parallel worktree lanes needing commits, but loop forbids builder commits and pushes. Make all steps sequential in one working tree in spec order, no commit/no push (human or Deploy commits), move AC4 red output and AC5 os::unix list to a plan Evidence section not commit messages. Nits: state repos::check error carrying {code,message}, list pr_status::attach env param and cfg(test) 3s device-login timeout as deviations, name fake_gh rename, note ps assumptions."
+    },
+    {
+      "at": "2026-12-17T11:27:43.416Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-17T11:28:10.710Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:c451ae3a29785ab7:57071",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    {
+      "at": "2026-12-17T12:35:56.242Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-17T12:36:53.191Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:db441d39032c3686:68451",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    {
+      "at": "2026-12-17T12:40:24.610Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-17T12:40:28.348Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "build:fnv1a64:19b9f9f728292205:314426:plan:fnv1a64:db441d39032c3686:68451",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Agent reviewer approve; clippy clean, 462 tests pass, no flakes; AC3 and AC4 deferred to Test/Deploy"
     }
   ]
 }

@@ -280,6 +280,17 @@ pub fn decide(st: &Value, run: &Run, policy: Option<&str>, exited: Option<i32>, 
     }
 }
 
+/// The board's runner view of `id`, or null when the intent is not managed.
+pub fn view(hub: &Path, id: &str) -> Value {
+    let Ok(Some(r)) = load(hub, id) else {
+        return Value::Null;
+    };
+    let elapsed = r.started_at.filter(|_| r.state == "running").map(|t| util::now_ms() - t);
+    let tail = log_tail(&intent::intent_dir(hub, id), &r);
+    json!({"state": r.state, "stage": r.stage, "pid": r.pid, "elapsed_ms": elapsed, "retries": r.retries,
+        "spawns": r.spawns, "reason": r.reason, "log_tail": tail, "ai": r.ai})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,5 +492,16 @@ mod tests {
         r.ident = Some(Ident { start: "Mon Jan  1 00:00:00 2001".into(), argv0: "/bin/sh".into() });
         r.ai.insert("design".into(), json!({"profile": "corp", "model": "gw-sonnet", "model_source": "default_model", "at": "x"}));
         assert_eq!(Run::from_json(&r.to_json()), Ok(r));
+    }
+
+    /// P3b AC17: an intent the runner does not manage has a null view; a managed one shows state.
+    #[test]
+    fn runner_view_unmanaged_is_null() {
+        let (_, h) = hub("view");
+        let id = intent::start(&h, "cli", "Plain", None).unwrap()["id"].as_str().unwrap().to_owned();
+        assert_eq!(view(&h, &id), Value::Null);
+        run(&h, &id, 1).unwrap();
+        let v = view(&h, &id);
+        assert_eq!((&v["state"], &v["stage"], &v["elapsed_ms"]), (&json!("queued"), &json!("plan"), &Value::Null));
     }
 }

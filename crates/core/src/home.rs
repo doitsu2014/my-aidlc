@@ -2,6 +2,7 @@
 //! It holds only `registry.json` (`{"roots": [{"path", "name"}]}`), `token` (32 hex, `0600`)
 //! and `app.json` (`{"port": n}` or `{}`). Invalid content is an error, never overwritten.
 
+use crate::audit::{self, Scope, Via};
 use crate::util;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -179,7 +180,7 @@ pub fn active_hub(roots: &[Root], pick: Option<&str>) -> Result<Option<Root>, St
 }
 
 /// Drops a root whose path is gone. Errors are `(status, code)` for the HTTP layer.
-pub fn remove_missing(home: &Path, name: &str) -> Result<Vec<Root>, (u16, &'static str)> {
+pub fn remove_missing(home: &Path, name: &str, via: Via) -> Result<Vec<Root>, (u16, &'static str)> {
     let mut list = roots(home).map_err(|_| (503, "registry_unavailable"))?;
     let Some(i) = list.iter().position(|r| r.name == name) else {
         return Err((400, "bad_request"));
@@ -187,8 +188,9 @@ pub fn remove_missing(home: &Path, name: &str) -> Result<Vec<Root>, (u16, &'stat
     if status(&list[i]) == "ok" {
         return Err((409, "root_present"));
     }
-    list.remove(i);
+    let gone = list.remove(i);
     write_roots(home, &list).map_err(|_| (503, "registry_unavailable"))?;
+    audit::record(Scope::Machine(home), "registry", &[(gone.name, json!(gone.path), Value::Null)], via);
     Ok(list)
 }
 
@@ -213,12 +215,18 @@ pub fn token_or_create(home: &Path) -> Result<String, String> {
     if token_path(home).exists() {
         token(home)
     } else {
-        rotate_token(home)
+        new_token(home)
     }
 }
 
-/// Writes and returns a fresh token.
-pub fn rotate_token(home: &Path) -> Result<String, String> {
+/// Writes and returns a fresh token; audited (group `access`) in the machine file.
+pub fn rotate_token(home: &Path, via: Via) -> Result<String, String> {
+    let t = new_token(home)?;
+    audit::record(Scope::Machine(home), "access", &[("token".into(), Value::Null, json!("token rotated"))], via);
+    Ok(t)
+}
+
+fn new_token(home: &Path) -> Result<String, String> {
     let mut b = [0u8; 16];
     util::os_random(&mut b).map_err(|e| format!("no OS random source: {e}"))?;
     let t = util::hex(&b);
@@ -282,15 +290,27 @@ pub fn saved_port(home: &Path) -> Result<Option<u16>, String> {
     }
 }
 
-pub fn set_port(home: &Path, port: Option<u16>) -> Result<(), String> {
+pub fn set_port(home: &Path, port: Option<u16>, via: Via) -> Result<(), String> {
+    let old = saved_port(home).ok().flatten();
     let mut obj = Map::new();
     if let Some(n) = port {
         obj.insert("port".into(), json!(n));
     }
     ensure_dir(home)?;
     let p = app_path(home);
-    util::write_atomic(&p, &(Value::Object(obj).to_string() + "\n"))
-        .map_err(|e| format!("cannot write {}: {e}", p.display()))
+    util::write_atomic(&p, &(Value::Object(obj).to_string() + "\n")).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+    if old != port {
+        audit::record(Scope::Machine(home), "access", &[("port".into(), json!(old), json!(port))], via);
+    }
+    Ok(())
+}
+
+/// A port as `--port` and `dtech-aidlc port <n>` take it: a whole number from 1 to 65535.
+pub fn parse_port(value: &str) -> Result<u16, String> {
+    match value.parse::<u16>() {
+        Ok(n) if n != 0 && value.bytes().all(|b| b.is_ascii_digit()) => Ok(n),
+        _ => Err("--port needs a whole number from 1 to 65535".into()),
+    }
 }
 
 /// `--port` flag, else `app.json`, else 7420. `app.json` is read only without a flag.
@@ -370,9 +390,9 @@ mod tests {
         register(&home, &a, false).unwrap();
         register(&home, &m, false).unwrap();
         std::fs::remove_dir_all(&m).unwrap();
-        assert_eq!(remove_missing(&home, "nope"), Err((400, "bad_request")));
-        assert_eq!(remove_missing(&home, "a"), Err((409, "root_present")));
-        let left = remove_missing(&home, "m").unwrap();
+        assert_eq!(remove_missing(&home, "nope", Via::Cli), Err((400, "bad_request")));
+        assert_eq!(remove_missing(&home, "a", Via::Cli), Err((409, "root_present")));
+        let left = remove_missing(&home, "m", Via::Cli).unwrap();
         assert_eq!(left.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["a"]);
         assert_eq!(roots(&home).unwrap(), left);
     }
@@ -467,7 +487,7 @@ mod tests {
             assert_eq!(mode(&home.join("token")), 0o600);
             assert_eq!(mode(&home), 0o700);
         }
-        let t2 = rotate_token(&home).unwrap();
+        let t2 = rotate_token(&home, Via::Cli).unwrap();
         assert_ne!(t1, t2);
         assert_eq!(token(&home).unwrap(), t2);
         #[cfg(unix)]
@@ -482,11 +502,11 @@ mod tests {
     fn port_precedence() {
         let home = tmp("port").join("home");
         assert_eq!(effective_port(None, &home), Ok(DEFAULT_PORT));
-        set_port(&home, Some(7500)).unwrap();
+        set_port(&home, Some(7500), Via::Cli).unwrap();
         assert_eq!(saved_port(&home), Ok(Some(7500)));
         assert_eq!(effective_port(None, &home), Ok(7500));
         assert_eq!(effective_port(Some(7600), &home), Ok(7600));
-        set_port(&home, None).unwrap();
+        set_port(&home, None, Via::Cli).unwrap();
         assert_eq!(effective_port(None, &home), Ok(DEFAULT_PORT));
         for bad in [r#"{"port":"x"}"#, r#"{"port":0}"#, r#"{"port":70000}"#, r#"{"port":1,"x":2}"#, "[]"] {
             std::fs::write(home.join("app.json"), bad).unwrap();

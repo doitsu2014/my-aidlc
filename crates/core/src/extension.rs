@@ -2,6 +2,7 @@
 //! the board. Layers come in order: Mode 1 `project`, else `hub` then one `repo` layer per frozen
 //! repo. A hub or repo conflict is a validation error; no side wins automatically.
 
+use crate::audit::Via;
 use crate::stages::{Stage, AGENTS, STAGES};
 use crate::{artifact, util};
 use serde_json::{json, Value};
@@ -575,11 +576,13 @@ pub type SaveError = (u16, &'static str, Vec<String>);
 /// the current file revision (null = absent) else 409 `stale_revision`; (2) trimmed-empty
 /// `content` deletes; (3) the draft is validated against the standard headings and every hub
 /// repo's `origin/<db>` layer, else 400 `extension_invalid`; (4) a dry run returns
-/// `{errors, preview, revision}`; (5) the file is written atomically inside the canonical
-/// `<hub>/.dtech-aidlc` (a symlinked dir or target is 409 `extension_unsafe`) and audited.
+/// `{errors, preview, revision}`; (5) a symlinked `.dtech-aidlc`, `agents` or `templates` dir is
+/// 409 `extension_unsafe` before any dir or file is created; (6) the file is written atomically
+/// inside the canonical `<hub>/.dtech-aidlc` (an escaping dir or a symlinked target is also 409
+/// `extension_unsafe`) and audited.
 // ponytail: per-process lock; a hand edit or a second process can still race, caught by the
 // revision check and by stage stale marking.
-pub fn save_hub(hub: &Path, kind: &str, name: &str, content: &str, expected: Option<&str>, dry_run: bool) -> Result<Value, SaveError> {
+pub fn save_hub(hub: &Path, kind: &str, name: &str, content: &str, expected: Option<&str>, dry_run: bool, via: Via) -> Result<Value, SaveError> {
     let rel = item_rel(kind, name).ok_or((404, "not_found", Vec::new()))?;
     let kind: &'static str = if kind == "agent" { "agent" } else { "template" };
     let _g = EXT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -605,9 +608,16 @@ pub fn save_hub(hub: &Path, kind: &str, name: &str, content: &str, expected: Opt
         return Ok(json!({"errors": errors, "preview": view["preview"], "revision": revision}));
     }
     let failed = |e: std::io::Error| (500, "extension_write_failed", vec![e.to_string()]);
+    let sub = if kind == "agent" { ".dtech-aidlc/agents" } else { ".dtech-aidlc/templates" };
+    // Before anything is created: a symlinked dir (even a dangling one) is refused outright.
+    for rel in [".dtech-aidlc", sub] {
+        if std::fs::symlink_metadata(hub.join(rel)).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(unsafe_(format!("extension dir is a symlink: {rel}")));
+        }
+    }
     let dot = hub.join(".dtech-aidlc");
     let root = dot.canonicalize().map_err(failed)?;
-    let dir = dot.join(if kind == "agent" { "agents" } else { "templates" });
+    let dir = hub.join(sub);
     std::fs::create_dir_all(&dir).map_err(failed)?;
     let cdir = dir.canonicalize().map_err(failed)?;
     if !cdir.starts_with(&root) {
@@ -625,7 +635,7 @@ pub fn save_hub(hub: &Path, kind: &str, name: &str, content: &str, expected: Opt
     } else {
         util::write_atomic(&target, content).map_err(failed)?;
     }
-    let line = json!({"layer": "hub", "kind": kind, "name": name, "revision": revision, "actor": "local", "at": util::now_iso()});
+    let line = json!({"layer": "hub", "kind": kind, "name": name, "revision": revision, "actor": "local", "via": via.as_str(), "at": util::now_iso()});
     let appended = std::fs::OpenOptions::new()
         .append(true)
         .create(true)
@@ -664,6 +674,46 @@ mod tests {
     }
 
     /// The literals are 2.17.0's `intent::extension()` messages.
+    /// P3b AC12: a symlinked `agents`/`templates` dir (to a real or a missing place outside the
+    /// hub), or a symlinked `.dtech-aidlc`, refuses a real write before anything is created.
+    #[cfg(unix)]
+    #[test]
+    fn save_hub_refuses_symlinked_dirs() {
+        for (kind, name, dir, content) in [("agent", "dtech-aidlc-designer", "agents", "Agent note.\n"), ("template", "design", "templates", "## Extra\ny\n")] {
+            for dangling in [false, true] {
+                let hub = tmp(&format!("symdir-{kind}-{dangling}"));
+                let outside = hub.parent().unwrap().join(format!("dtech-aidlc-ext-out-{kind}-{dangling}-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&outside);
+                if !dangling {
+                    std::fs::create_dir_all(&outside).unwrap();
+                }
+                let link = hub.join(".dtech-aidlc").join(dir);
+                std::fs::remove_dir_all(&link).unwrap();
+                std::os::unix::fs::symlink(&outside, &link).unwrap();
+                let (status, code, errs) = save_hub(&hub, kind, name, content, None, false, Via::Cli).unwrap_err();
+                assert_eq!((status, code), (409, "extension_unsafe"), "{kind} dangling={dangling} {errs:?}");
+                assert!(errs[0].starts_with("extension dir is a symlink:"), "{errs:?}");
+                if dangling {
+                    assert!(!outside.exists(), "{kind}: target created");
+                } else {
+                    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{kind}: file written outside");
+                    std::fs::remove_dir_all(&outside).unwrap();
+                }
+                assert!(!hub.join(".dtech-aidlc").join(AUDIT).exists(), "{kind}: audited");
+            }
+        }
+        let hub = tmp("symdir-dot");
+        let outside = hub.parent().unwrap().join(format!("dtech-aidlc-ext-out-dot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::rename(hub.join(".dtech-aidlc"), &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, hub.join(".dtech-aidlc")).unwrap();
+        let (status, code, errs) = save_hub(&hub, "agent", "dtech-aidlc-designer", "Agent note.\n", None, false, Via::Cli).unwrap_err();
+        assert_eq!((status, code, errs), (409, "extension_unsafe", vec!["extension dir is a symlink: .dtech-aidlc".to_owned()]));
+        assert!(!outside.join("agents/dtech-aidlc-designer.md").exists() && !outside.join(AUDIT).exists());
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[cfg(unix)]
     #[test]
     fn dir_project_identical_messages() {
         let root = tmp("msgs");
@@ -758,7 +808,10 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             match bytes {
                 Some(b) => std::fs::write(&p, b).unwrap(),
+                #[cfg(unix)]
                 None => std::os::unix::fs::symlink("../../README.md", &p).unwrap(),
+                #[cfg(not(unix))]
+                None => unreachable!("symlink fixtures are unix-only"),
             }
         }
         sh(&work, &["add", "-A"]);
@@ -821,6 +874,7 @@ mod tests {
         assert_eq!(e, vec![format!("repo a:{AGT}@{short}: extension file is empty")]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn repo_symlink_and_oversize() {
         let t = crate::worktree::tests::tmp("ext-reposym");

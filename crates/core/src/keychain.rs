@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 pub const MISSING: &str =
     "no OS keychain: install secret-tool (libsecret-tools) with a running Secret Service, or use the machine AI profile and GitHub method A";
 
+/// Non-unix builds have no keychain backend (P3b decision 5).
+pub const MISSING_PLATFORM: &str = "no OS keychain on this platform: use the machine AI profile and GitHub method A";
+
 /// The env names a keychain tool keeps from the passed env.
 const KEEP_ENV: [&str; 5] = ["PATH", "HOME", "USER", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"];
 
@@ -30,11 +33,18 @@ fn get_env<'a>(env: &'a [(String, String)], k: &str) -> Option<&'a str> {
     env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
 }
 
+#[cfg(unix)]
 fn on_path(env: &[(String, String)], bin: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     get_env(env, "PATH").unwrap_or_default().split(':').filter(|d| !d.is_empty()).any(|d| {
         std::fs::metadata(Path::new(d).join(bin)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     })
+}
+
+/// Only called for `secret-tool` on Linux.
+#[cfg(not(unix))]
+fn on_path(_env: &[(String, String)], _bin: &str) -> bool {
+    false
 }
 
 /// 8..=512 characters, ASCII graphic, no `"` or `\` (so the `security -i` line cannot break).
@@ -90,6 +100,9 @@ impl Keychain {
                 Some(dir) if !dir.is_empty() => return Keychain::Fake(PathBuf::from(dir)),
                 _ => {}
             }
+        }
+        if cfg!(not(unix)) {
+            return Keychain::Missing(MISSING_PLATFORM.into());
         }
         let kept: Env = env.iter().filter(|(k, _)| KEEP_ENV.contains(&k.as_str())).cloned().collect();
         if cfg!(target_os = "macos") {
@@ -153,13 +166,19 @@ impl Keychain {
                 }
             }
             Keychain::Fake(dir) => {
-                use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("fake keychain: {e}"))?;
-                let mut f = std::fs::OpenOptions::new()
+                let mut b = std::fs::DirBuilder::new();
+                let mut o = std::fs::OpenOptions::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+                    b.mode(0o700);
+                    o.mode(0o600);
+                }
+                b.recursive(true).create(dir).map_err(|e| format!("fake keychain: {e}"))?;
+                let mut f = o
                     .write(true)
                     .create(true)
                     .truncate(true)
-                    .mode(0o600)
                     .open(Self::fake_file(dir, service, account))
                     .map_err(|e| format!("fake keychain: {e}"))?;
                 f.write_all(secret.as_bytes()).map_err(|e| format!("fake keychain: {e}"))
@@ -191,7 +210,6 @@ impl Keychain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("dtech-aidlc-keychain-{name}-{}", std::process::id()));
@@ -222,9 +240,13 @@ mod tests {
         assert_eq!(kc.get("svc", "acct"), Ok(None));
         kc.set("svc", "acct", "sk-test-SECRET-1234").unwrap();
         assert_eq!(kc.get("svc", "acct"), Ok(Some("sk-test-SECRET-1234".into())));
-        let f = Keychain::fake_file(&dir, "svc", "acct");
-        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let f = Keychain::fake_file(&dir, "svc", "acct");
+            assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
         kc.set("svc", "acct", "sk-test-OTHER-5678").unwrap();
         assert_eq!(kc.get("svc", "acct"), Ok(Some("sk-test-OTHER-5678".into())));
         kc.delete("svc", "acct").unwrap();
@@ -246,8 +268,10 @@ mod tests {
         assert_eq!(last4("ab"), "****ab");
     }
 
+    #[cfg(unix)]
     #[test]
     fn fake_unreadable_is_err() {
+        use std::os::unix::fs::PermissionsExt;
         // ponytail: root reads a 000 folder anyway, so the case cannot fail there; skipped.
         let uid = Command::new("id").arg("-u").output().unwrap();
         if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
@@ -260,5 +284,14 @@ mod tests {
         let r = kc.get("svc", "acct");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(r.is_err(), "{r:?}");
+    }
+
+    /// P3b AC5: no keychain backend on non-unix; only the debug fake works there.
+    #[cfg(not(unix))]
+    #[test]
+    fn from_env_without_fake_is_missing() {
+        let k = Keychain::from_env(&env("PATH", "C:\\Windows"));
+        assert_eq!(k, Keychain::Missing(MISSING_PLATFORM.into()));
+        assert!(k.get("s", "a").unwrap_err().starts_with("no OS keychain on this platform"));
     }
 }

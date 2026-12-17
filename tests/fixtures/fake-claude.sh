@@ -15,6 +15,17 @@ for a in "$@"; do
   [ "$prev" = --settings ] && cp "$a" "$call/settings.json"
   prev=$a
 done
+# Like the real claude: a `Write(path)` deny rule is rejected at startup.
+prev=
+for a in "$@"; do
+  if [ "$prev" = --settings ]; then
+    for r in $(grep -o '"Write([^"]*)' "$a" | tr -d '"'); do
+      echo "Permission deny rule (runs/settings.json): $r is not matched by file permission checks — only Edit(path) rules are. Use Edit(…) instead (Edit rules cover all file-editing tools)" >&2
+      exit 1
+    done
+  fi
+  prev=$a
+done
 
 mode=$(cat "__DIR__/fake.mode" 2>/dev/null)
 # With __DIR__/fake.id: the stage from `dtech-aidlc next`, and a per-stage mode when one is set.

@@ -1,17 +1,15 @@
 //! Hubs: a folder registered with `"kind":"hub"` whose `.dtech-aidlc/config.json` holds the hub
 //! settings (`name`, `description`, `gates`, `max_parallel`, `stage_timeout`). Hub-scoped settings
-//! writes are audited in `.dtech-aidlc/settings-audit.jsonl`.
+//! writes record themselves in `.dtech-aidlc/settings-audit.jsonl` (`audit::record`).
 
 use crate::config::{self, DEFAULT_GATES};
 use crate::home;
 use crate::stages::STAGES;
-use crate::util;
+use crate::audit::{self, Scope, Via};
 use serde_json::{json, Map, Value};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// `(key, old, new)` of one changed setting.
-pub type Change = (String, Value, Value);
+pub use crate::audit::Change;
 
 /// Creates or completes the hub config (only missing keys are added) and registers `dir` as a hub.
 /// A second run changes no file.
@@ -99,9 +97,11 @@ pub fn general(hub: &Path) -> Result<Value, String> {
 }
 
 /// Errors are `(400, field)` for an invalid value, `(500, message)` otherwise.
-pub fn set_general(hub: &Path, name: &str, description: &str) -> Result<Vec<Change>, (u16, String)> {
+pub fn set_general(hub: &Path, name: &str, description: &str, via: Via) -> Result<Vec<Change>, (u16, String)> {
     let cfg = load(hub)?;
-    apply(hub, cfg, vec![("name", json!(name)), ("description", json!(description))])
+    let changes = apply(hub, cfg, vec![("name", json!(name)), ("description", json!(description))])?;
+    audit::record(Scope::Hub(hub), "general", &changes, via);
+    Ok(changes)
 }
 
 /// `{gates, max_parallel, stage_timeout}`.
@@ -111,25 +111,15 @@ pub fn workflow(hub: &Path) -> Result<Value, String> {
 }
 
 /// Takes full values of all three keys; a missing key is `(400, key)`.
-pub fn set_workflow(hub: &Path, v: &Value) -> Result<Vec<Change>, (u16, String)> {
+pub fn set_workflow(hub: &Path, v: &Value, via: Via) -> Result<Vec<Change>, (u16, String)> {
     let cfg = load(hub)?;
     let mut new = Vec::new();
     for k in ["gates", "max_parallel", "stage_timeout"] {
         new.push((k, v.get(k).cloned().ok_or((400, k.to_owned()))?));
     }
-    apply(hub, cfg, new)
-}
-
-/// Appends `{group, key, old, new, actor:"local", at}` to the hub's settings audit.
-pub fn audit(hub: &Path, group: &str, key: &str, old: Value, new: Value) -> Result<(), String> {
-    let p = hub.join(".dtech-aidlc").join("settings-audit.jsonl");
-    let line = json!({"group": group, "key": key, "old": old, "new": new, "actor": "local", "at": util::now_iso()});
-    let mut f = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(&p)
-        .map_err(|e| format!("cannot open {}: {e}", p.display()))?;
-    f.write_all(format!("{line}\n").as_bytes()).map_err(|e| format!("cannot write {}: {e}", p.display()))
+    let changes = apply(hub, cfg, new)?;
+    audit::record(Scope::Hub(hub), "workflow", &changes, via);
+    Ok(changes)
 }
 
 #[cfg(test)]
@@ -181,11 +171,11 @@ mod tests {
     fn set_general_validates_and_diffs() {
         let (_, h) = hub("general");
         let before = std::fs::read(config::path(&h)).unwrap();
-        assert_eq!(set_general(&h, "", ""), Err((400, "name".into())));
-        assert_eq!(set_general(&h, &"x".repeat(81), ""), Err((400, "name".into())));
+        assert_eq!(set_general(&h, "", "", Via::Cli), Err((400, "name".into())));
+        assert_eq!(set_general(&h, &"x".repeat(81), "", Via::Cli), Err((400, "name".into())));
         assert_eq!(std::fs::read(config::path(&h)).unwrap(), before);
-        assert_eq!(set_general(&h, "Hub", ""), Ok(vec![]));
-        let c = set_general(&h, "Pay Hub", "").unwrap();
+        assert_eq!(set_general(&h, "Hub", "", Via::Cli), Ok(vec![]));
+        let c = set_general(&h, "Pay Hub", "", Via::Cli).unwrap();
         assert_eq!(c, vec![("name".into(), json!("Hub"), json!("Pay Hub"))]);
         assert_eq!(general(&h).unwrap(), json!({"name": "Pay Hub", "description": ""}));
     }
@@ -203,33 +193,16 @@ mod tests {
         auto["gates"]["build"] = json!("auto");
         let mut missing = w.clone();
         missing["gates"].as_object_mut().unwrap().remove("test");
-        assert_eq!(set_workflow(&h, &auto), Err((400, "gates.build".into())));
-        assert_eq!(set_workflow(&h, &missing), Err((400, "gates".into())));
-        assert_eq!(set_workflow(&h, &with("max_parallel", json!(0))), Err((400, "max_parallel".into())));
-        assert_eq!(set_workflow(&h, &with("stage_timeout", json!("30"))), Err((400, "stage_timeout".into())));
-        assert_eq!(set_workflow(&h, &json!({"gates": w["gates"]})), Err((400, "max_parallel".into())));
-        assert_eq!(set_workflow(&h, &w), Ok(vec![]));
+        assert_eq!(set_workflow(&h, &auto, Via::Cli), Err((400, "gates.build".into())));
+        assert_eq!(set_workflow(&h, &missing, Via::Cli), Err((400, "gates".into())));
+        assert_eq!(set_workflow(&h, &with("max_parallel", json!(0)), Via::Cli), Err((400, "max_parallel".into())));
+        assert_eq!(set_workflow(&h, &with("stage_timeout", json!("30")), Via::Cli), Err((400, "stage_timeout".into())));
+        assert_eq!(set_workflow(&h, &json!({"gates": w["gates"]}), Via::Cli), Err((400, "max_parallel".into())));
+        assert_eq!(set_workflow(&h, &w, Via::Cli), Ok(vec![]));
         let mut deploy = w.clone();
         deploy["gates"]["deploy"] = json!("delegated");
-        let c = set_workflow(&h, &deploy).unwrap();
+        let c = set_workflow(&h, &deploy, Via::Cli).unwrap();
         assert_eq!(c, vec![("gates.deploy".into(), json!("human"), json!("delegated"))]);
         assert_eq!(config::gate_policy(&h, "deploy"), Ok(Some("delegated")));
-    }
-
-    #[test]
-    fn audit_line_shape() {
-        let (_, h) = hub("audit");
-        audit(&h, "general", "name", json!("a"), json!("b")).unwrap();
-        audit(&h, "access", "token", Value::Null, json!("token rotated")).unwrap();
-        let text = std::fs::read_to_string(h.join(".dtech-aidlc").join("settings-audit.jsonl")).unwrap();
-        let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        assert_eq!(lines.len(), 2);
-        for l in &lines {
-            let mut keys: Vec<&str> = l.as_object().unwrap().keys().map(String::as_str).collect();
-            keys.sort();
-            assert_eq!(keys, ["actor", "at", "group", "key", "new", "old"]);
-            assert_eq!(l["actor"], "local");
-        }
-        assert_eq!(lines[1]["old"], Value::Null);
     }
 }

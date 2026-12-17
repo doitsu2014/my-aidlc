@@ -107,7 +107,9 @@ fn github_cli_against_fake() {
     let out = run_bounded(c);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["accounts"], serde_json::json!([{"login": "alice", "active": true}, {"login": "bob", "active": false}]));
+    // P3b R9: `--json` is the raw `github::view`; the machine status is its `a`.
+    assert_eq!(v["a"]["accounts"], serde_json::json!([{"login": "alice", "active": true}, {"login": "bob", "active": false}]));
+    assert_eq!((&v["method"], &v["b"]["set"]), (&serde_json::json!("A"), &serde_json::json!(false)));
     let mut c = app(&home, &["github", "status"]);
     c.env("DTECH_AIDLC_GH", &gh);
     assert_eq!(String::from_utf8(run_bounded(c).stdout).unwrap(), "alice (active)\nbob\n");
@@ -260,13 +262,13 @@ fn ai_test_cli_masks() {
     let hub = t.join("pay");
     let kc = Keychain::Fake(home.join("keychain"));
     let secrets = ["ghp_TESTSECRET0000000000001", "sk-TESTSECRET000000000002", "bt-TESTSECRET0000000003"];
-    github::set_method(&hub, "B").unwrap();
-    github::set_token(&hub, &kc, secrets[0]).unwrap();
-    ai::upsert_profile(&hub, "apikey", &serde_json::json!({"kind": "apikey"})).unwrap();
+    github::set_method(&hub, "B", dtech_aidlc_core::audit::Via::Cli).unwrap();
+    github::set_token(&hub, &kc, secrets[0], dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::upsert_profile(&hub, "apikey", &serde_json::json!({"kind": "apikey"}), dtech_aidlc_core::audit::Via::Cli).unwrap();
     let ep = serde_json::json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"sonnet": "gw-sonnet"}});
-    ai::upsert_profile(&hub, "corpb", &ep).unwrap();
-    ai::set_key(&hub, &kc, "apikey", secrets[1]).unwrap();
-    ai::set_key(&hub, &kc, "corpb", secrets[2]).unwrap();
+    ai::upsert_profile(&hub, "corpb", &ep, dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::set_key(&hub, &kc, "apikey", secrets[1], dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::set_key(&hub, &kc, "corpb", secrets[2], dtech_aidlc_core::audit::Via::Cli).unwrap();
     let claude = t.join("fake-claude");
     std::fs::write(&claude, include_str!("fixtures/fake-claude.sh").replace("__DIR__", &t.display().to_string())).unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
