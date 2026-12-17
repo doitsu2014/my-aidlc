@@ -144,6 +144,16 @@ pub fn origin_of(path: &Path) -> Result<String, String> {
     Err("no origin remote".into())
 }
 
+pub const EMPTY_HUB: &str = "this hub has no repos. Add a repo in Settings → Repos (dtech-aidlc-app serve, then Settings) before Design: Design needs at least one affected repo.";
+pub const REPOS_HINT: &str = "Fix the hub's repo list in Settings → Repos.";
+
+/// `Some(EMPTY_HUB)` for a hub whose repos.json has no repo; `None` in Mode 1, with repos, or
+/// on a read error (the warning is advice, never a failure).
+pub fn empty_hub_warning(root: &Path) -> Option<&'static str> {
+    let hub = crate::config::hub_mode(root) == Ok(true);
+    (hub && load_hub(root).is_ok_and(|v| v.is_empty())).then_some(EMPTY_HUB)
+}
+
 /// A hub's repos. Old `{name, url}` entries with a GitHub url read as `github` with an empty description.
 pub fn load_hub(root: &Path) -> Result<Vec<HubRepo>, String> {
     let text = match std::fs::read_to_string(path(root)) {

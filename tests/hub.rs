@@ -726,3 +726,46 @@ fn back_marks_design_stale() {
     intent::back(&root, &plain, "design", "redo").unwrap();
     assert_eq!(state(&root, &plain)["stages"]["design"]["stale"], true);
 }
+
+/// P2d AC6: `task new`, `start` and `start --task` in a hub with no repos warn on stderr; stdout,
+/// the exit code and the `--json` keys stay as in a hub with one repo. No warning with a repo or
+/// in Mode 1.
+#[test]
+fn empty_hub_warns_on_stderr() {
+    let warn = "Add a repo in Settings → Repos";
+    let hub = |with_repo: bool| {
+        let root = tmp();
+        let (ok, _, err) = cli(&root, &["init", "--hub", "."]);
+        assert!(ok, "{err}");
+        std::fs::write(dtech_aidlc_core::repos::path(&root), r#"{"repos":[]}"#).unwrap();
+        if with_repo {
+            add_fixture_repo(&root);
+        }
+        root
+    };
+    let (empty, full) = (hub(false), hub(true));
+    let keys = |out: &str| -> Vec<String> {
+        let v: serde_json::Value = serde_json::from_str(out).unwrap_or_else(|e| panic!("{e}: {out}"));
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    for json in [false, true] {
+        for cmd in [&["task", "new", "T"][..], &["start", "X"], &["start", "Y", "--task", "t-0001"]] {
+            let mut args = cmd.to_vec();
+            if json {
+                args.push("--json");
+            }
+            let (ok, out_e, err) = cli(&empty, &args);
+            assert!(ok && err.contains(warn), "{args:?}: {err}");
+            let (ok, out_f, err_f) = cli(&full, &args);
+            assert!(ok && !err_f.contains("warning"), "{args:?}: {err_f}");
+            if json {
+                assert_eq!(keys(&out_e), keys(&out_f), "{args:?}");
+            }
+        }
+    }
+    let mode1 = tmp();
+    let (ok, _, err) = cli(&mode1, &["start", "Z"]);
+    assert!(ok && !err.contains("warning"), "{err}");
+}

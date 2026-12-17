@@ -95,6 +95,14 @@ fn need_hub(root: &Path) -> Result<PathBuf, String> {
     hub::find(&home::dir()?, root).ok_or_else(|| "not a hub: run dtech-aidlc init --hub <dir>, then run this inside it".into())
 }
 
+/// On success in a hub with no repos, the empty-hub warning on stderr; `r` is returned as is.
+fn warn_empty(root: &Path, r: Result<Value, String>) -> Result<Value, String> {
+    if let (true, Some(w)) = (r.is_ok(), repos::empty_hub_warning(root)) {
+        eprintln!("dtech-aidlc: warning: {w}");
+    }
+    r
+}
+
 /// `a, b` → `["a", "b"]`; empty items are dropped.
 fn hints(s: &str) -> Vec<String> {
     s.split(',').map(str::trim).filter(|h| !h.is_empty()).map(str::to_owned).collect()
@@ -157,19 +165,19 @@ fn run(a: &Args) -> Result<Value, String> {
             Some(t) => {
                 a.only(&["--task", "--hints"])?;
                 let hub = need_hub(&root)?;
-                task::add_intent(&hub, "cli", t, &title.join(" "), a.flag("--hints").map(hints)).map_err(|(_, m)| m)
+                warn_empty(&hub, task::add_intent(&hub, "cli", t, &title.join(" "), a.flag("--hints").map(hints)).map_err(|(_, m)| m))
             }
             None if a.flag("--hints").is_some() => Err("--hints needs --task".into()),
             None => {
                 a.only(&["--parent"])?;
-                intent::start(&root, "cli", &title.join(" "), a.flag("--parent"))
+                warn_empty(&root, intent::start(&root, "cli", &title.join(" "), a.flag("--parent")))
             }
         },
         ["task", "new", title @ ..] if !title.is_empty() => {
             a.only(&["--description", "--hints"])?;
             let hub = need_hub(&root)?;
             let h = a.flag("--hints").map(hints).unwrap_or_default();
-            task::new(&hub, &title.join(" "), a.flag("--description").unwrap_or(""), h).map_err(|(_, m)| m)
+            warn_empty(&hub, task::new(&hub, &title.join(" "), a.flag("--description").unwrap_or(""), h).map_err(|(_, m)| m))
         }
         ["task", "list"] => {
             a.only(&[])?;

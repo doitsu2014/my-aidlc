@@ -520,7 +520,7 @@ fn freeze_repos(root: &Path, st: &mut Value, revision: &str) -> Result<(), Strin
     let id = id_of(st);
     let path = intent_dir(root, &id).join("spec.md");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read spec.md: {e}"))?;
-    let mut rows = repos::affected(&text, &repos::load_hub(root)?).map_err(|e| format!("spec.md: {AFFECTED}: {e}"))?;
+    let mut rows = repos::affected(&text, &repos::load_hub(root)?).map_err(|e| format!("spec.md: {AFFECTED}: {e}. {}", repos::REPOS_HINT))?;
     rows.sort_by(|a, b| (a.deploy_order, &a.name).cmp(&(b.deploy_order, &b.name)));
     let branch = format!("aidlc/{id}");
     st["repos"] = rows
@@ -653,10 +653,12 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
             .collect();
         let problems = artifact::check(&text, &required);
         if !problems.is_empty() {
-            return Err(format!("{rel} is incomplete:\n- {}", problems.join("\n- ")));
+            let affected = format!("## {AFFECTED}");
+            let hint = if hub_design && problems.iter().any(|p| p.contains(&affected)) { format!("\n{}", repos::REPOS_HINT) } else { String::new() };
+            return Err(format!("{rel} is incomplete:\n- {}{hint}", problems.join("\n- ")));
         }
         if hub_design {
-            repos::affected(&text, &repos::load_hub(root)?).map_err(|e| format!("spec.md: {AFFECTED}: {e}"))?;
+            repos::affected(&text, &repos::load_hub(root)?).map_err(|e| format!("spec.md: {AFFECTED}: {e}. {}", repos::REPOS_HINT))?;
         }
         st["stages"][s.id]["status"] = json!(READY);
         let artifact_revision = artifact_revision(&path)?;
@@ -1205,6 +1207,33 @@ mod tests {
         assert_eq!(String::from(gate(&root, "cli", &id, "design", "reject", None, Some(" ")).unwrap_err()), "reject needs a note that says what to change");
         // The CLI may decide a delegated stage.
         gate(&root, "cli", &id, "design", "approve", Some(&rev), None).unwrap();
+    }
+
+    /// P2d AC8: every Affected repos error at Design names Settings → Repos, also the 409 at freeze.
+    #[test]
+    fn affected_errors_name_settings() {
+        let root = tmp("affected-hint");
+        set_gates(&root, &[("design", "human")]);
+        let (id, _) = at_design(&root, "a");
+        let spec = intent_dir(&root, &id).join("spec.md");
+        let good = std::fs::read_to_string(&spec).unwrap();
+        let base = good.split("\n## Affected repos").next().unwrap().to_owned();
+        let ghost = format!("{base}\n## Affected repos\n| Repo | Why | Deploy order |\n|---|---|---|\n| ghost | x | 1 |\n");
+        let other = new_intent(&root, "b");
+        write_artifact(&root, &other, "plan");
+        report(&root, "cli", Some(&other), "plan").unwrap();
+        approve(&root, &other, "plan", None).unwrap();
+        let other_spec = intent_dir(&root, &other).join("spec.md");
+        for text in [base.clone(), format!("{base}\n## Affected repos\n"), ghost.clone()] {
+            std::fs::write(&other_spec, &text).unwrap();
+            let e = report(&root, "cli", Some(&other), "design").unwrap_err();
+            assert!(e.contains("Settings → Repos"), "{e}");
+        }
+        // No revision (the CLI form), so the edited spec reaches the freeze instead of a stale check.
+        std::fs::write(&spec, &ghost).unwrap();
+        let e = gate(&root, "cli", &id, "design", "approve", None, None).unwrap_err();
+        assert_eq!((e.status, e.code), (409, "affected_repos_invalid"), "{}", e.message);
+        assert!(e.message.contains("Settings → Repos"), "{}", e.message);
     }
 
     #[test]
