@@ -1,7 +1,9 @@
-//! Pure builders for a runner session (spec D4, D6): tools, env, settings, prompt, agents, argv.
-//! Nothing here spawns a process or reads the process env.
+//! Builders for a runner session (spec D4, D6; P2c D4): tools, env, settings, prompt, agents,
+//! argv. Nothing here spawns `claude` or `gh` or reads the process env; `session_env` reads
+//! secrets through the core keychain seam.
 
-use dtech_aidlc_core::{config, install, intent, stages};
+use dtech_aidlc_core::keychain::Keychain;
+use dtech_aidlc_core::{ai, config, home, install, intent, stages};
 use serde_json::{json, Map, Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -38,15 +40,41 @@ pub fn utf8_env(iter: impl Iterator<Item = (OsString, OsString)>) -> Vec<(String
     iter.filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect()
 }
 
-/// Allowlisted names from `base` whose value does not contain `token` (when non-empty), plus `extra`.
+/// Allowlisted names from `base` whose value does not contain `token` (when non-empty), plus
+/// `extra`. A name in `extra` replaces the base copy (one copy, later wins).
 pub fn child_env(base: &[(String, String)], token: &str, extra: &[(&str, String)]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = base
         .iter()
         .filter(|(k, v)| ALLOW_ENV.contains(&k.as_str()) && (token.is_empty() || !v.contains(token)))
+        .filter(|(k, _)| !extra.iter().any(|(e, _)| e == k))
         .cloned()
         .collect();
     out.extend(extra.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
     out
+}
+
+/// A session's env and the AI profile it was built for.
+#[derive(Clone, Debug)]
+pub struct SessionEnv {
+    pub vars: Vec<(String, String)>,
+    pub profile: ai::Profile,
+}
+
+/// The only session env builder (runner, AI Test, Check access): allowlisted base, then
+/// `DTECH_AIDLC_ROOT`, then the profile's vars. `profile` `None` is the active one. Any profile or
+/// keychain problem is an `Err` naming the profile.
+pub fn session_env(hub: &Path, home: &Path, base: &[(String, String)], kc: &Keychain, profile: Option<&str>) -> Result<SessionEnv, String> {
+    let all = ai::load(hub)?;
+    let p = match profile {
+        None => all.active,
+        Some(name) => all.profiles.into_iter().find(|p| p.name == name).ok_or_else(|| format!("AI profile {name} does not exist"))?,
+    };
+    let mut extra: Vec<(String, String)> = vec![("DTECH_AIDLC_ROOT".into(), hub.display().to_string())];
+    extra.extend(ai::spawn_vars(hub, kc, &p.name)?);
+    // An unreadable token leaves nothing to filter (serve creates it before the runner starts).
+    let token = home::token(home).unwrap_or_default();
+    let refs: Vec<(&str, String)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    Ok(SessionEnv { vars: child_env(base, &token, &refs), profile: p })
 }
 
 /// `runs/settings.json` for a session: allowed tools, denies (gate commands, the token, hub
@@ -144,7 +172,7 @@ pub fn argv(
     hub: &Path,
     id: &str,
     stage: &str,
-    model: &str,
+    model: Option<&str>,
     dirs: &[PathBuf],
     settings: &Path,
     agents: &Value,
@@ -159,13 +187,26 @@ pub fn argv(
         "--agents".into(),
         agents.to_string().into(),
     ];
-    if model != "inherit" {
-        a.extend(["--model".into(), model.into()]);
+    if let Some(m) = model {
+        a.extend(["--model".into(), m.into()]);
     }
     a.push("--strict-mcp-config".into());
     for d in dirs {
         a.extend(["--add-dir".into(), d.into()]);
     }
+    a
+}
+
+/// The AI Test probe (P2c D5): one tiny request, no tools, no MCP.
+pub fn probe_argv(model: Option<&str>, settings: &Path) -> Vec<OsString> {
+    let mut a: Vec<OsString> = vec!["-p".into(), "Reply with the single word OK.".into()];
+    if let Some(m) = model {
+        a.extend(["--model".into(), m.into()]);
+    }
+    for x in ["--output-format", "json", "--max-turns", "1", "--strict-mcp-config", "--settings"] {
+        a.push(x.into());
+    }
+    a.push(settings.into());
     a
 }
 
@@ -273,7 +314,7 @@ mod tests {
         let settings = hub.join(".dtech-aidlc/intents/x/runs/settings.json");
         let loop_head = "Intent: x. Require an argument";
         for stage in ["plan", "design", "build", "test"] {
-            let a = strs(&argv(&tools, &hub, "x", stage, "opus", &[hub.join("c")], &settings, &agents));
+            let a = strs(&argv(&tools, &hub, "x", stage, Some("opus"), &[hub.join("c")], &settings, &agents));
             assert_eq!(a[0], "-p");
             assert!(a[1].starts_with(loop_head) && !a[1].contains("$ARGUMENTS") && !a[1].starts_with("---"), "{}", a[1]);
             assert_eq!(a[2], "--append-system-prompt");
@@ -283,17 +324,73 @@ mod tests {
             assert_eq!(&a[8..], ["--model", "opus", "--strict-mcp-config", "--add-dir", hub.join("c").to_str().unwrap()]);
         }
         for (stage, head) in [("deploy", "Intent: x (if empty"), ("maintain", "Intent: x (if empty")] {
-            let a = strs(&argv(&tools, &hub, "x", stage, "inherit", &[], &settings, &agents));
+            let a = strs(&argv(&tools, &hub, "x", stage, None, &[], &settings, &agents));
             assert!(a[1].starts_with(head) && !a[1].contains("Require an argument"), "{}", a[1]);
             assert!(a[1] != prompt("test", "x"));
             assert!(!a.contains(&"--model".to_owned()));
             assert_eq!(a.last().unwrap(), "--strict-mcp-config");
         }
         assert_ne!(prompt("deploy", "x"), prompt("maintain", "x"));
-        let a = strs(&argv(&tools, &hub, "x", "build", "sonnet", &[intent::intent_dir(&hub, "x")], &settings, &agents));
+        let a = strs(&argv(&tools, &hub, "x", "build", Some("sonnet"), &[intent::intent_dir(&hub, "x")], &settings, &agents));
         let dirs: Vec<&String> = a.windows(2).filter(|w| w[0] == "--add-dir").map(|w| &w[1]).collect();
         assert_eq!(dirs, [&intent::intent_dir(&hub, "x").to_string_lossy().into_owned()]);
         assert!(!dirs.contains(&&hub.to_string_lossy().into_owned()));
+    }
+
+    #[test]
+    fn probe_argv_shape() {
+        let a = strs(&probe_argv(Some("gw-opus"), Path::new("/h/s.json")));
+        assert_eq!(a, ["-p", "Reply with the single word OK.", "--model", "gw-opus", "--output-format", "json", "--max-turns", "1", "--strict-mcp-config", "--settings", "/h/s.json"]);
+        assert!(!strs(&probe_argv(None, Path::new("/s"))).contains(&"--model".to_owned()));
+    }
+
+    #[test]
+    fn child_env_extra_overrides_base() {
+        let base = env(&[("GH_CONFIG_DIR", "/machine"), ("PATH", "/bin")]);
+        let out = child_env(&base, "", &[("GH_CONFIG_DIR", "/hub/gh-b".into())]);
+        assert_eq!(out, env(&[("PATH", "/bin"), ("GH_CONFIG_DIR", "/hub/gh-b")]));
+    }
+
+    /// AC11 builder half: per profile kind, the exact `ANTHROPIC_*` set and nothing inherited.
+    #[cfg(unix)]
+    #[test]
+    fn session_env_per_kind() {
+        let hub = tmp("session");
+        let home = hub.join("home");
+        let kc = Keychain::Fake(hub.join("kc"));
+        let models = json!({"opus": "o-1", "sonnet": "s-1", "haiku": "h-1", "fable": "f-1"});
+        let cfg = json!({"hub_id": "0123456789abcdef", "ai": {"active": "machine", "profiles": {
+            "machine": {"kind": "machine", "models": models},
+            "direct": {"kind": "apikey", "models": models},
+            "gwb": {"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": models},
+            "gwk": {"kind": "endpoint", "base_url": "https://gw.example", "auth": "apikey", "models": models}}}});
+        std::fs::write(hub.join(".dtech-aidlc/config.json"), cfg.to_string()).unwrap();
+        for p in ["direct", "gwb", "gwk"] {
+            kc.set(&ai::service("0123456789abcdef", p), ai::ACCOUNT, "sk-test-SECRET-1234").unwrap();
+        }
+        let base = env(&[("ANTHROPIC_API_KEY", "parent"), ("CLAUDE_CODE_X", "1"), ("GH_TOKEN", "parent"), ("GITHUB_TOKEN", "parent"), ("PATH", "/bin")]);
+        let model_vars = [("ANTHROPIC_DEFAULT_OPUS_MODEL", "o-1"), ("ANTHROPIC_DEFAULT_SONNET_MODEL", "s-1"), ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "h-1"), ("ANTHROPIC_DEFAULT_FABLE_MODEL", "f-1")];
+        let url = ("ANTHROPIC_BASE_URL", "https://gw.example");
+        let cases: [(&str, Vec<(&str, &str)>); 4] = [
+            ("machine", vec![]),
+            ("direct", vec![("ANTHROPIC_API_KEY", "sk-test-SECRET-1234")]),
+            ("gwb", vec![url, ("ANTHROPIC_AUTH_TOKEN", "sk-test-SECRET-1234")]),
+            ("gwk", vec![url, ("ANTHROPIC_API_KEY", "sk-test-SECRET-1234")]),
+        ];
+        for (p, want) in cases {
+            let se = session_env(&hub, &home, &base, &kc, Some(p)).unwrap();
+            assert_eq!(se.profile.name, p);
+            let mut got: Vec<(String, String)> = se.vars.iter().filter(|(k, _)| k.starts_with("ANTHROPIC_")).cloned().collect();
+            got.sort();
+            let mut want = env(&want.into_iter().chain(model_vars).collect::<Vec<_>>());
+            want.sort();
+            assert_eq!(got, want, "{p}");
+            for (k, v) in &se.vars {
+                assert!(v != "parent" && !k.starts_with("CLAUDE_CODE_") && k != "GH_TOKEN" && k != "GITHUB_TOKEN", "{p}: {k}={v}");
+            }
+            assert!(se.vars.contains(&("DTECH_AIDLC_ROOT".into(), hub.display().to_string())));
+        }
+        assert_eq!(session_env(&hub, &home, &base, &kc, None).unwrap().profile.name, "machine");
     }
 
     #[test]

@@ -297,7 +297,7 @@ impl Runner {
         // An unreadable token leaves nothing to filter (serve creates it before the runner starts).
         let token = home::token(&self.home).unwrap_or_default();
         let env = spawn::child_env(&self.base_env, &token, &[("DTECH_AIDLC_ROOT", hub.display().to_string())]);
-        let argv = spawn::argv(&self.tools, &hub, id, stage, &model, &dirs, &settings, &agents);
+        let argv = spawn::argv(&self.tools, &hub, id, stage, Some(model.as_str()).filter(|m| *m != "inherit"), &dirs, &settings, &agents);
         let child = Command::new(&self.tools.claude)
             .args(argv)
             .current_dir(&cwd)
