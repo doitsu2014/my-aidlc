@@ -2421,8 +2421,9 @@ mod tests {
             assert!(!APP_JS.contains(b), "app.js contains {b}");
         }
         // hub.js never touches the token: it calls app.js's shared request helper.
+        // The one exception names the GitHub PAT field (P2c D10), not the access value.
         for line in HUB_JS.lines().filter(|l| words(l) > 0) {
-            assert!(line.trim().starts_with("//"), "hub.js names the token: {line}");
+            assert!(line.trim().starts_with("//") || line.trim() == "const PAT_FIELD = 'token';", "hub.js names the token: {line}");
         }
         for b in ["console.", "localStorage", "sessionStorage", "Authorization"] {
             assert!(!HUB_JS.contains(b), "hub.js contains {b}");
@@ -2451,6 +2452,15 @@ mod tests {
         }
         assert!(!HUB_JS.contains("innerHTML"));
         assert!(INDEX.contains("id=\"hub-github\""));
+    }
+
+    /// P2c AC20: the GitHub method B panel (layout is a manual look).
+    #[test]
+    fn hub_js_github_b_hooks() {
+        for x in ["'/api/settings/github/test'", "remove_token", "Pull requests RW", "GitHub sent no expiry", "method: method.value", "type: 'password'"] {
+            assert!(HUB_JS.contains(x), "hub.js lacks {x}");
+        }
+        assert!(!HUB_JS.contains("innerHTML"));
     }
 
     /// P2c AC12, AC16: Settings -> AI and Agents, and the runner AI line, through `h()` only.

@@ -442,24 +442,61 @@
       h('p', { class: 'm-0 text-xs text-muted' }, 'Max parallel and stage timeout are stored now and used by the runner later.'));
   }
 
-  // The machine gh accounts: switch or sign out here; sign in runs in a terminal.
+  // GitHub auth: method A (the machine gh accounts) or B (the hub's fine-grained PAT in the keychain).
+  // The PAT's JSON field name in the GitHub routes; the board access value never appears in hub.js.
+  const PAT_FIELD = 'token';
+  const PAT_CHECKLIST = 'Fine-grained PAT, only the hub repos: Contents RW, Pull requests RW, Metadata R, Checks R, Actions R';
   function githubGroup(st) {
+    let msg;
     const put = async (body) => {
       const r = await send('PUT', '/api/settings/github', body);
-      if (!r.ok) { msg.textContent = await problem(r); return; }
+      if (!r.ok) { msg.textContent = await problem(r); return false; }
       githubGroup(await r.json());
+      return true;
     };
-    const a = st.a || {};
-    const accounts = a.accounts || [];
-    const rows = accounts.map((a) => h('tr', null,
-      h('td', null, a.login + (a.active ? ' (active)' : '')),
-      h('td', null, a.active ? '' : button('Switch', () => put({ switch: a.login })), ' ',
-        button('Sign out', () => { if (confirm('Sign out ' + a.login + ' from gh on this machine?')) put({ logout: a.login }); }))));
-    const msg = group('hub-github', 'GitHub',
+    const method = h('select', { onchange: () => put({ method: method.value }) },
+      ['A', 'B'].map((m) => h('option', { value: m, selected: st.method === m }, m === 'A' ? 'A: gh login on this machine' : 'B: hub PAT (fine-grained)')));
+    const kcLine = st.keychain === 'fake (test)' ? h('p', { class: 'm-0 err' }, 'keychain: fake (test)') : h('p', { class: 'm-0 label' }, 'keychain: ' + st.keychain);
+    const body = st.method === 'B' ? githubB(st.b || {}, put, () => msg) : githubA(st.a || {}, put);
+    msg = group('hub-github', 'GitHub', h('div', { class: 'flex gap-2 items-end' }, field('Auth method', method)), kcLine, body);
+  }
+  function githubA(a, put) {
+    const rows = (a.accounts || []).map((x) => h('tr', null,
+      h('td', null, x.login + (x.active ? ' (active)' : '')),
+      h('td', null, x.active ? '' : button('Switch', () => put({ switch: x.login })), ' ',
+        button('Sign out', () => { if (confirm('Sign out ' + x.login + ' from gh on this machine?')) put({ logout: x.login }); }))));
+    return h('div', { class: 'flex flex-col gap-2' },
       h('p', { class: 'm-0' }, a.gh === 'missing' ? 'gh: missing. Install the GitHub CLI (gh 2.40 or later).' : a.logged_in ? 'gh: signed in' : 'gh: not signed in'),
       rows.length ? h('div', { class: 'overflow-x-auto' }, h('table', { class: 'w-full border-collapse' },
         h('thead', null, h('tr', null, ['Account', 'Action'].map((c) => h('th', null, c)))), h('tbody', null, rows))) : null,
       h('p', { class: 'm-0 text-xs text-muted' }, 'Sign in: run dtech-aidlc-app github login in a terminal'));
+  }
+  function githubB(b, put, msg) {
+    const tok = h('input', { type: 'password', autocomplete: 'new-password', placeholder: b.set ? b.last4 + ' (paste a new PAT to replace)' : 'github_pat_…' });
+    const test = async (body) => {
+      msg().textContent = 'Testing…';
+      const r = await send('POST', '/api/settings/github/test', body);
+      if (!r.ok) { msg().textContent = await problem(r); return; }
+      const v = await r.json();
+      if (body[PAT_FIELD]) msg().textContent = 'PAT works for ' + v.login + (v.expires_at ? ', expires ' + v.expires_at : '') + '. Not saved yet.';
+      else githubGroup(await getJson('/api/settings/github'));
+    };
+    const save = async () => {
+      if (!tok.value) { msg().textContent = 'Paste a PAT first.'; return; }
+      const v = tok.value;
+      tok.value = '';
+      await put({ [PAT_FIELD]: v });
+    };
+    const expiry = b.expires_at ? 'Expiry: ' + b.expires_at + ' (' + b.expires_in_days + ' days)' : 'Expiry: unknown (GitHub sent no expiry)';
+    return h('div', { class: 'flex flex-col gap-2' },
+      h('p', { class: 'm-0' }, b.set ? 'Token: ' + b.last4 + (b.login ? ' · login ' + b.login : ' · not tested') : 'Token: not set'),
+      b.set ? h('p', { class: 'm-0 label' }, expiry) : null,
+      b.warn ? h('p', { class: 'm-0 err' }, 'The PAT expires in ' + b.expires_in_days + ' days; replace it soon.') : null,
+      h('div', { class: 'flex flex-wrap gap-2 items-end' }, field('Token', tok),
+        button('Test', () => tok.value ? test({ [PAT_FIELD]: tok.value }) : test({})),
+        button(b.set ? 'Replace' : 'Save', save, true),
+        b.set ? button('Remove', () => { if (confirm('Remove the hub PAT from the keychain?')) put({ remove_token: true }); }) : null),
+      h('p', { class: 'm-0 text-xs text-muted' }, PAT_CHECKLIST));
   }
 
   // --- Settings -> AI: profiles, keys (write-only), Test, env preview ---
