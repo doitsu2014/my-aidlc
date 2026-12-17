@@ -196,3 +196,96 @@ fn all_six_stages_compose_their_matching_extension() {
     }
 }
 
+
+const GOLDEN_NEXT: &str = r##"{
+  "id": "golden-one",
+  "title": "Golden one",
+  "stage": "design",
+  "status": "pending",
+  "agent": "dtech-aidlc-designer",
+  "model": "opus",
+  "model_source": "default",
+  "command": "/dtech-aidlc-design",
+  "inputs": [
+    ".dtech-aidlc/intents/golden-one/intent.md",
+    ".dtech-aidlc/agents/dtech-aidlc-designer.md"
+  ],
+  "output": ".dtech-aidlc/intents/golden-one/spec.md",
+  "revision": null,
+  "review_revision": null,
+  "headings": [
+    "Requirements",
+    "Design",
+    "Diagrams",
+    "Acceptance criteria",
+    "Risks",
+    "Skills applied",
+    "Rollout"
+  ],
+  "agent_extension": ".dtech-aidlc/agents/dtech-aidlc-designer.md",
+  "note": null,
+  "stale": [],
+  "template": "# Spec: Golden one\n\n## Requirements\n<!-- R1, R2, ... Each traces to the intent's Problem or Outcome. -->\n\n## Design\n<!-- Modules, files, interfaces, data changes. Fit the existing code. -->\n\n## Diagrams\n<!-- Mermaid code blocks. Use case for actors and goals; sequence for each new or changed flow.\n     Add class / ER / state only when the design changes them. If none fit, write \"none\" and why. -->\n\n## Acceptance criteria\n<!-- AC1 (R1): Given / When / Then, or command + expected result. -->\n\n## Risks\n<!-- Security, data, compatibility. Mark regulated / critical items. -->\n\n## Skills applied\n<!-- Skill names (and versions if known), or \"none\". -->\n\n## Rollout\nHow it ships.\n",
+  "action": "Run /dtech-aidlc-design golden-one: the dtech-aidlc-designer subagent writes .dtech-aidlc/intents/golden-one/spec.md, then call report for golden-one design."
+}
+"##;
+const GOLDEN_NEXT_BAD: &str = r##"dtech-aidlc: extension is not valid UTF-8: .dtech-aidlc/agents/dtech-aidlc-designer.md
+"##;
+const GOLDEN_REPORT_BAD: &str = r##"dtech-aidlc: template extension has content before its first ## heading
+"##;
+
+/// P2d AC9: the Mode 1 extension brief and errors, captured on 2.17.0 (before `core::extension`
+/// existed) through the binary. The resolver must keep them byte-identical.
+#[test]
+fn mode1_extension_golden() {
+    let root = tmp();
+    let (ok, _, err) = cli(&root, &["start", "Golden one"]);
+    assert!(ok, "{err}");
+    let id = "golden-one";
+    pass_stage(&root, id, "plan");
+    let ext = root.join(".dtech-aidlc");
+    std::fs::create_dir_all(ext.join("agents")).unwrap();
+    std::fs::create_dir_all(ext.join("templates")).unwrap();
+    let agent = ext.join("agents/dtech-aidlc-designer.md");
+    let template = ext.join("templates/design.md");
+    std::fs::write(&agent, "Prefer tables.\n").unwrap();
+    std::fs::write(&template, "## Rollout\nHow it ships.\n").unwrap();
+    let shown = |t: &str| t.replace(&root.display().to_string(), "<ROOT>");
+    let spec = || {
+        let s = dtech_aidlc_core::stages::get("design").unwrap();
+        let mut text = "# design\n".to_owned();
+        for h in s.headings().iter().copied().chain(["Rollout"]) {
+            text += &format!("\n## {h}\nContent for {h}.\n");
+        }
+        std::fs::write(intent::intent_dir(&root, id).join("spec.md"), text).unwrap();
+    };
+    let no_extensions_key = |root: &std::path::Path| {
+        let text = std::fs::read_to_string(intent::intent_dir(root, id).join("state.json")).unwrap();
+        assert!(!text.contains("\"extensions\""), "{text}");
+    };
+    // 1. Both files valid: the brief.
+    let (ok, out, err) = cli(&root, &["next", id, "--json"]);
+    assert!(ok, "{err}");
+    assert_eq!(shown(&out), GOLDEN_NEXT);
+    // 2. Both files bad: `next` shows the agent error only, `report` the template error only.
+    std::fs::write(&agent, [0xff, 0xfe]).unwrap();
+    std::fs::write(&template, "preamble\n## Rollout\nx\n").unwrap();
+    let (ok, _, err) = cli(&root, &["next", id, "--json"]);
+    assert!(!ok);
+    assert_eq!(shown(&err), GOLDEN_NEXT_BAD);
+    spec();
+    let (ok, _, err) = cli(&root, &["report", id, "design"]);
+    assert!(!ok);
+    assert_eq!(shown(&err), GOLDEN_REPORT_BAD);
+    // 3. Only the agent file bad: `report` reads only the template and succeeds.
+    std::fs::write(&template, "## Rollout\nHow it ships.\n").unwrap();
+    let (ok, _, err) = cli(&root, &["report", id, "design"]);
+    assert!(ok, "{err}");
+    let st = state(&root, id);
+    assert!(st["stages"]["design"].get("extensions").is_none(), "{st}");
+    // 4. Both valid: no `extensions` key anywhere in state.json.
+    std::fs::write(&agent, "Prefer tables.\n").unwrap();
+    let (ok, _, err) = cli(&root, &["report", id, "design"]);
+    assert!(ok, "{err}");
+    no_extensions_key(&root);
+}
