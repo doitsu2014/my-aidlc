@@ -5,10 +5,57 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["ssr"]
+ssr = [
+    "dep:dtech-aidlc-core",
+    "dep:axum",
+    "dep:tokio",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:leptos_axum",
+    "leptos/ssr",
+    "leptos/nonce",
+    "leptos_router/ssr",
+]
+hydrate = ["leptos/hydrate", "dep:web-sys", "dep:js-sys", "dep:wasm-bindgen-futures"]
 
 [dependencies]
-dtech-aidlc-core = { path = "../core" }
+dtech-aidlc-core = { path = "../core", optional = true }
 serde_json = { workspace = true }
+leptos = "0.8.23"
+leptos_router = "0.8.17"
+wasm-bindgen = "=0.2.130"
+leptos_axum = { version = "0.8.10", optional = true }
+axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1"], optional = true }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "sync", "macros"], optional = true }
+hyper = { version = "1.13.1", features = ["http1", "server"], optional = true }
+hyper-util = { version = "0.1.22", features = ["tokio", "service"], optional = true }
+web-sys = { version = "0.3.107", optional = true, features = [
+    "Window",
+    "Document",
+    "Location",
+    "History",
+    "Headers",
+    "Request",
+    "RequestInit",
+    "Response",
+    "HtmlCanvasElement",
+    "HtmlMetaElement",
+    "KeyboardEvent",
+    "Navigator",
+    "Clipboard",
+] }
+js-sys = { version = "0.3.107", optional = true }
+wasm-bindgen-futures = { version = "0.4.80", optional = true }
+
+[dev-dependencies]
+tower = { version = "0.5.3", features = ["util"] }
 
 [[bin]]
 name = "dtech-aidlc-web"

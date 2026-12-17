@@ -1,12 +1,15 @@
 //! `dtech-aidlc-web`: the dashboard and hub board for all registered repos on 127.0.0.1.
 
+#[cfg(feature = "ssr")]
 use std::process::ExitCode;
 
+#[cfg(feature = "ssr")]
 const USAGE: &str = "\
 dtech-aidlc-web [--port <n>] [--hub <name>]
     dashboard for all registered repos on 127.0.0.1 (default port 7420);
     --hub picks the registered hub whose board opens and runs its queued intents";
 
+#[cfg(feature = "ssr")]
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if matches!(args.first().map(String::as_str), Some("help" | "--help" | "-h")) {
@@ -35,7 +38,12 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(feature = "ssr")]
 fn usage_error() -> ExitCode {
     eprintln!("{USAGE}");
     ExitCode::from(2)
 }
+
+/// The wasm build of the bin target (cargo-leptos builds the lib with `hydrate`) has no server.
+#[cfg(not(feature = "ssr"))]
+fn main() {}
