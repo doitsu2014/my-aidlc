@@ -239,7 +239,7 @@ fn cli_as_tester(dir: &Path, home: &Path, args: &[&str]) -> (bool, String, Strin
     (out.status.success(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
 }
 
-/// A spawned `dtech-aidlc monitor --hub <name>`; killed on drop, so a failed assert leaves no process.
+/// A spawned `dtech-aidlc-web --hub <name>` (built next to the CLI); killed on drop, so a failed assert leaves no process.
 struct Server {
     child: std::process::Child,
     port: u16,
@@ -251,8 +251,9 @@ impl Server {
     fn start(home: &Path, hub_name: &str) -> Server {
         use std::io::BufRead;
         let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_dtech-aidlc"))
-            .args(["monitor", "--port", &port.to_string(), "--hub", hub_name])
+        let web = Path::new(env!("CARGO_BIN_EXE_dtech-aidlc")).with_file_name(format!("dtech-aidlc-web{}", std::env::consts::EXE_SUFFIX));
+        let mut child = std::process::Command::new(web)
+            .args(["--port", &port.to_string(), "--hub", hub_name])
             .current_dir(home)
             .env("DTECH_AIDLC_HOME", home)
             .env("DTECH_AIDLC_ACTOR", "tester")
@@ -781,6 +782,6 @@ fn hub_run_refuses_a_locked_hub() {
     assert!(runner_loop::lock(&a).is_err());
     let (ok, _, err) = cli_as_tester(&a, &home, &["hub", "run", "--hub", "a"]);
     assert!(!ok && err.contains("another process already runs this hub's queue"), "{err}");
+    // Not re-locked after drop: a parallel test's fork can hold the descriptor until its exec.
     drop(held);
-    assert!(runner_loop::lock(&a).is_ok());
 }

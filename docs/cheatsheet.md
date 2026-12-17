@@ -66,7 +66,7 @@ No AskUserQuestion? Type the gate: `! dtech-aidlc approve <id> <stage>`, `! dtec
 | `dtech-aidlc config model [<agent> <model>]` | you | list, or set a model |
 | `dtech-aidlc repos` | you | list `.dtech-aidlc/repos.json` repository dependencies (hub shape `{name, github, path?, default_branch?, description}` inside a hub) |
 | `dtech-aidlc-web [--port <n>] [--hub <name>]` | you | telemetry dashboard for all registered repos on 127.0.0.1 (port: `--port`, else `app.json`, else 7420); settings at `/settings`. One hub registered, or `--hub`: board at `/board` with gate approval. Two or more hubs need `--hub`. New hubs need a restart |
-| `dtech-aidlc monitor [--port <n>] [--hub <name>]` | you | runs `dtech-aidlc-web` |
+| `dtech-aidlc monitor [<id>] [--repo <name>] [--limit <n>]` | you | the web Monitor's data as text, no server: intents (stage, last event, events, errors, tokens) and the newest `--limit` events (default 20); with `<id>`, that intent's timeline |
 | `dtech-aidlc hub run [--hub <name>]` | you | run the hub's queue in this terminal, without the web app (Unix); Ctrl+C stops it |
 | `dtech-aidlc token show\|rotate` | you | print or replace the fixed token in `~/.dtech-aidlc/token` (`DTECH_AIDLC_HOME` moves the folder) |
 | `dtech-aidlc github status [--json] [--hub <name>]` | you | the machine `gh` accounts, `(active)` marked |

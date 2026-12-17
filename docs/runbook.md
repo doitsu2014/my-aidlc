@@ -333,7 +333,7 @@ A hub kept in git should ignore `.dtech-aidlc/intents/*/runs/`, `.dtech-aidlc/wo
 
 Every operation from the CLI or MCP writes one event: trace = intent, span = stage, plus agent, model, via, origin, outcome and duration. It never writes titles, notes or artifact text.
 
-`dtech-aidlc-web` (or `dtech-aidlc monitor`, which runs it) shows events per intent for every registered repo on `127.0.0.1`. Use it to see where intents wait: a long gap before `gate.approved` is a review bottleneck, not a coding one.
+`dtech-aidlc-web` shows events per intent for every registered repo on `127.0.0.1`. Use it to see where intents wait: a long gap before `gate.approved` is a review bottleneck, not a coding one. `dtech-aidlc monitor` prints the same data as text in a terminal (intents with stage, events, errors and tokens, then the newest events; `monitor <id>` for one intent's timeline; `--json` for the raw rows), with no server.
 
 - **Registry.** `dtech-aidlc install` registers the repo in `~/.dtech-aidlc/registry.json`; re-run it once in repos installed before 2.14.0. `serve` re-reads the registry on each request. A repo whose folder is gone shows as `missing` and is skipped; remove it on `/settings`. Started inside an unregistered repo, `serve` prints a hint to run `dtech-aidlc install` there.
 - **Token.** `serve` prints `http://127.0.0.1:<port>/monitor#token=<token>` once. The token is fixed and lives in `~/.dtech-aidlc/token` (`0600`). `dtech-aidlc token show` prints it; `dtech-aidlc token rotate` (or Rotate on `/settings`, after re-entering the current token) replaces it at once, and other open tabs then ask you to sign in again.

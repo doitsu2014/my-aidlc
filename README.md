@@ -77,7 +77,7 @@ In the standard workflow, a human directs gate decisions through the CLI. The op
 
 ## 📊 Watch the loop live
 
-`dtech-aidlc-web` (or `dtech-aidlc monitor`, which runs it) opens one local dashboard for every repo you ran `dtech-aidlc install` in: every intent, where it waits, how much agent time and how many tokens it used, and what failed. It listens on `127.0.0.1:7420` (`--port <n>` or `/settings` to change it) and prints a link with the fixed access token; `dtech-aidlc token show` prints the token again, `dtech-aidlc token rotate` replaces it. The registry, token and port live in `~/.dtech-aidlc/` (`DTECH_AIDLC_HOME=<absolute path>` moves it).
+`dtech-aidlc-web` opens one local dashboard for every repo you ran `dtech-aidlc install` in: every intent, where it waits, how much agent time and how many tokens it used, and what failed. It listens on `127.0.0.1:7420` (`--port <n>` or `/settings` to change it) and prints a link with the fixed access token; `dtech-aidlc token show` prints the token again, `dtech-aidlc token rotate` replaces it. The registry, token and port live in `~/.dtech-aidlc/` (`DTECH_AIDLC_HOME=<absolute path>` moves it). `dtech-aidlc monitor` prints the same data as text in a terminal (intents with stage, events, errors and tokens, then the newest events; `monitor <id>` for one intent's timeline; `--json` for the raw rows), with no server.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/screenshots/monitor-dark.png">
@@ -201,7 +201,7 @@ dtech-aidlc close   <id> --reason "…"               people only
 dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note "…"]   Claude, after you answer a question
 
 dtech-aidlc hub run [--hub <name>]                  run the hub's queue in this terminal, no web app (Unix)
-dtech-aidlc monitor [--port <n>] [--hub <name>]     runs dtech-aidlc-web
+dtech-aidlc monitor [<id>] [--repo <name>] [--limit <n>]   the Monitor data as text: intents, events, one intent's timeline
 dtech-aidlc-web [--port <n>] [--hub <name>]         dashboard for all registered repos (default port 7420); board in hub mode
 dtech-aidlc token show|rotate                       print or replace the fixed access token
 dtech-aidlc github status [--json] | login | logout [--user <l>]   [--hub <name>]: the machine gh accounts

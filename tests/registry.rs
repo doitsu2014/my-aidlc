@@ -67,32 +67,25 @@ fn install_without_home_fails_and_leaves_repo_untouched() {
     assert!(!repo.join(".claude").exists());
 }
 
+/// `monitor` prints the web Monitor's data as text, with no server: intents, events, a timeline.
 #[test]
-fn monitor_is_alias_of_serve() {
-    use std::io::{BufRead, BufReader};
-    let home = tmp().join("home");
-    let p = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dtech-aidlc"))
-        .args(["monitor", "--port", &p.to_string()])
-        .current_dir(tmp())
-        .env("DTECH_AIDLC_HOME", &home)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let err = child.stderr.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut l = String::new();
-        let _ = BufReader::new(err).read_line(&mut l);
-        let _ = tx.send(l);
-    });
-    let line = rx.recv_timeout(std::time::Duration::from_secs(10));
-    let _ = child.kill();
-    let _ = child.wait();
-    let line = line.expect("no startup line in time");
-    let stored = std::fs::read_to_string(home.join("token")).unwrap().trim().to_owned();
-    assert_eq!(line.trim_end(), format!("monitor: http://127.0.0.1:{p}/monitor#token={stored}  (Ctrl+C to stop)"));
+fn monitor_is_text() {
+    let root = tmp();
+    assert!(cli(&root, &["install"]).0);
+    let (ok, out, err) = cli(&root, &["start", "Refund flow", "--json"]);
+    assert!(ok, "{err}");
+    let id = serde_json::from_str::<Value>(&out).unwrap()["id"].as_str().unwrap().to_owned();
+    let (ok, out, err) = cli(&root, &["monitor"]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with("Intents\nREPO") && out.contains(&id) && out.contains("plan 1/6") && out.contains("intent.started"), "{out}");
+    let (ok, out, _) = cli(&root, &["monitor", &id]);
+    assert!(ok && out.contains("Timeline (times UTC)") && out.contains("intent.started"), "{out}");
+    let (ok, out, _) = cli(&root, &["monitor", "--limit", "1", "--json"]);
+    assert!(ok && serde_json::from_str::<Value>(&out).unwrap()["events"].as_array().is_some_and(|e| !e.is_empty()), "{out}");
+    let (ok, _, err) = cli(&root, &["monitor", "--repo", "nope"]);
+    assert!(!ok && err.contains("unknown --repo"), "{err}");
+    let (ok, _, err) = cli(&root, &["monitor", "--port", "1"]);
+    assert!(!ok && err.contains("unknown option --port"), "{err}");
 }
 
 fn init_hub(dir: &Path, home: &Path, name: Option<&str>) -> Output {

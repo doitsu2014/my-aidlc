@@ -1,6 +1,7 @@
 //! `dtech-aidlc` CLI. Runs in the current folder. `--json` prints the raw result.
 
 mod admin;
+mod monitor;
 
 use dtech_aidlc_core::{config, home, hub, install, intent, repos, session_usage, task, telemetry, util};
 use std::io::Read;
@@ -44,8 +45,9 @@ Gates for Claude after a question
 Hub runner
   dtech-aidlc hub run [--hub <name>]           run the hub's queued intents in this terminal (no web app)
 
-Web app
-  dtech-aidlc monitor [--port <n>] [--hub <name>]  runs dtech-aidlc-web (dashboard and board, all registered repos)
+Monitor (text; the dashboard and board are dtech-aidlc-web)
+  dtech-aidlc monitor [--repo <name>] [--limit <n>]   intents and the newest events of all registered repos
+  dtech-aidlc monitor <id> [--repo <name>]            one intent's timeline
 
 Telemetry
   dtech-aidlc telemetry collect-session [--hook]  session envelope on stdin; --hook is silent
@@ -70,8 +72,8 @@ impl Args {
             match x.as_str() {
                 "--json" => a.json = true,
                 "--hook" => a.flags.push((x, String::new())),
-                "--parent" | "--note" | "--reason" | "--harness" | "--port" | "--hub" | "--name" | "--task"
-                | "--hints" | "--description" | "--revision" => {
+                "--parent" | "--note" | "--reason" | "--harness" | "--hub" | "--name" | "--task"
+                | "--hints" | "--description" | "--revision" | "--repo" | "--limit" => {
                     let v = it.next().ok_or(format!("{x} needs a value"))?;
                     a.flags.push((x, v));
                 }
@@ -240,40 +242,12 @@ fn run(a: &Args) -> Result<Value, String> {
             let reason = a.flag("--reason").ok_or("close needs --reason \"why\"")?;
             intent::close(&root, id, reason)
         }
-        ["monitor"] => {
-            a.only(&["--port", "--hub"])?;
-            web(a)
-        }
         ["hub", "run"] => {
             a.only(&["--hub"])?;
             hub_run(a.flag("--hub"))
         }
         [] => usage("no command given"),
         [cmd, ..] => usage(&format!("unknown command or wrong arguments: {cmd}")),
-    }
-}
-
-/// `monitor`: hands over to `dtech-aidlc-web` (next to this binary, else on PATH) with the same flags.
-fn web(a: &Args) -> Result<Value, String> {
-    let name = format!("dtech-aidlc-web{}", std::env::consts::EXE_SUFFIX);
-    let sibling = std::env::current_exe().map(|e| e.with_file_name(&name)).ok().filter(|p| p.is_file());
-    let exe = sibling.unwrap_or_else(|| PathBuf::from(&name));
-    let mut c = std::process::Command::new(&exe);
-    for f in ["--port", "--hub"] {
-        if let Some(v) = a.flag(f) {
-            c.args([f, v]);
-        }
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        let e = c.exec();
-        Err(format!("cannot run {}: {e}", exe.display()))
-    }
-    #[cfg(not(unix))]
-    {
-        let s = c.status().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
-        std::process::exit(s.code().unwrap_or(1));
     }
 }
 
@@ -445,6 +419,31 @@ fn usage_report(a: &Args) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `monitor [<id>]`: the web Monitor's data as text (`--json`: the raw events and usage).
+fn monitor_report(a: &Args) -> ExitCode {
+    let result = a.only(&["--repo", "--limit"]).and_then(|_| {
+        let id = match a.pos.as_slice() {
+            [_] => None,
+            [_, id] => Some(id.as_str()),
+            _ => return Err("monitor takes at most one intent id".into()),
+        };
+        let last = match a.flag("--limit") {
+            None => 20,
+            Some(n) => n.parse().ok().filter(|n| *n > 0).ok_or("--limit needs a whole number from 1")?,
+        };
+        Ok((monitor::data(id, a.flag("--repo"))?, id, last))
+    });
+    match result {
+        Ok((v, _, _)) if a.json => println!("{}", serde_json::to_string_pretty(&v).expect("json")),
+        Ok((v, id, last)) => println!("{}", monitor::render(&v, id, last)),
+        Err(e) => {
+            eprintln!("dtech-aidlc: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.iter().take(2).map(String::as_str).eq(["telemetry", "collect-session"]) {
@@ -483,8 +482,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if args.pos.first().map(String::as_str) == Some("usage") {
-        return usage_report(&args);
+    match args.pos.first().map(String::as_str) {
+        Some("usage") => return usage_report(&args),
+        Some("monitor") => return monitor_report(&args),
+        _ => {}
     }
     match run(&args) {
         Ok(v) if args.json || args.pos == ["repos"] => {
