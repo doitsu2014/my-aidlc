@@ -4,8 +4,8 @@
 mod common;
 
 use common::tmp;
-use dtech_aidlc_app::runner::Runner;
-use dtech_aidlc_app::spawn::{Tools, ALLOW_ENV};
+use dtech_aidlc_core::runner_loop::Runner;
+use dtech_aidlc_core::spawn::{Tools, ALLOW_ENV};
 use dtech_aidlc_core::runner::{self, Run};
 use dtech_aidlc_core::{config, home, hub, intent, task, util};
 use serde_json::{json, Value};
@@ -542,9 +542,9 @@ fn delegated_flow_to_done() {
         } else {
             assert_eq!(cwd, wts.display().to_string(), "{stage}");
         }
-        let loop_text = dtech_aidlc_app::spawn::prompt("plan", &id);
+        let loop_text = dtech_aidlc_core::spawn::prompt("plan", &id);
         if matches!(stage.as_str(), "deploy" | "maintain") {
-            assert_eq!(argv[2], dtech_aidlc_app::spawn::prompt(stage, &id));
+            assert_eq!(argv[2], dtech_aidlc_core::spawn::prompt(stage, &id));
             assert_ne!(argv[2], loop_text);
         } else {
             assert_eq!(argv[2], loop_text, "{stage}");
@@ -887,10 +887,10 @@ fn ai_test_probes() {
         std::fs::write(fx.dir.join(format!("probe.{m}")), a).unwrap();
     }
     let env = seeded_env(&fx);
-    let res = dtech_aidlc_app::runner::ai_test(&fx.hub, &fx.home, &env, &kc(&fx), &tools, "corp").unwrap();
+    let res = dtech_aidlc_core::runner_loop::ai_test(&fx.hub, &fx.home, &env, &kc(&fx), &tools, "corp").unwrap();
     let got: Vec<(&str, &str)> = res.iter().map(|p| (p.model.as_str(), p.status)).collect();
     assert_eq!(got, [("gw-opus", "ok"), ("gw-sonnet", "no_permission"), ("gw-haiku", "model_not_found")]);
-    let se = dtech_aidlc_app::spawn::session_env(&fx.hub, &fx.home, &env, &kc(&fx), Some("corp")).unwrap();
+    let se = dtech_aidlc_core::spawn::session_env(&fx.hub, &fx.home, &env, &kc(&fx), Some("corp")).unwrap();
     let mut want: Vec<(String, String)> = se.vars.into_iter().filter(|(k, _)| k != "DTECH_AIDLC_ROOT").collect();
     want.sort();
     for n in 1..=3 {
@@ -921,7 +921,7 @@ fn ai_test_error_equals_block() {
     let tools = fake(&fx, "probe");
     let id = add(&fx, "A", 1);
     std::fs::set_permissions(fx.dir.join("keychain"), std::fs::Permissions::from_mode(0o000)).unwrap();
-    let e = dtech_aidlc_app::runner::ai_test(&fx.hub, &fx.home, &base_env(&fx), &kc(&fx), &tools, "corp").unwrap_err();
+    let e = dtech_aidlc_core::runner_loop::ai_test(&fx.hub, &fx.home, &base_env(&fx), &kc(&fx), &tools, "corp").unwrap_err();
     let mut r = runner_for(&fx, tools, base_env(&fx));
     r.tick(util::now_ms());
     std::fs::set_permissions(fx.dir.join("keychain"), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1043,7 +1043,7 @@ fn ai_test_masks_every_secret() {
     };
     let mut all = Vec::new();
     for (p, tail) in [("apikey", "…0002"), ("corpb", "…0003")] {
-        let res = dtech_aidlc_app::runner::ai_test(&fx.hub, &fx.home, &base_env(&fx), &kc(&fx), &tools, p).unwrap();
+        let res = dtech_aidlc_core::runner_loop::ai_test(&fx.hub, &fx.home, &base_env(&fx), &kc(&fx), &tools, p).unwrap();
         let details: Vec<String> = res.iter().map(|r| r.detail.clone()).collect();
         check(&details);
         // The probe really printed the secrets (masked), so a silent fake cannot pass.
@@ -1055,7 +1055,7 @@ fn ai_test_masks_every_secret() {
     check(&all);
     // An `Err` after the env is built carries no secret either.
     std::fs::remove_file(&tools.claude).unwrap();
-    let e = dtech_aidlc_app::runner::ai_test(&fx.hub, &fx.home, &base_env(&fx), &kc(&fx), &tools, "corpb").unwrap_err();
+    let e = dtech_aidlc_core::runner_loop::ai_test(&fx.hub, &fx.home, &base_env(&fx), &kc(&fx), &tools, "corpb").unwrap_err();
     assert!(!e.contains("TESTSECRET"), "{e}");
 }
 
@@ -1077,7 +1077,7 @@ fn ai_tests_json_keeps_concurrent_entries() {
                 let (fx, tools, barrier) = (&fx, &tools, &barrier);
                 s.spawn(move || {
                     barrier.wait();
-                    dtech_aidlc_app::runner::ai_test(&fx.hub, &fx.home, &base_env(fx), &kc(fx), tools, p).unwrap();
+                    dtech_aidlc_core::runner_loop::ai_test(&fx.hub, &fx.home, &base_env(fx), &kc(fx), tools, p).unwrap();
                 });
             }
         });

@@ -4,7 +4,7 @@
 
 pub mod http;
 
-use crate::spawn::Tools;
+use dtech_aidlc_core::spawn::Tools;
 #[cfg(unix)]
 use dtech_aidlc_core::{config, runner, util};
 use dtech_aidlc_core::{home, hub};
@@ -33,7 +33,7 @@ pub fn run(port: Option<&str>, hub: Option<&str>) -> Result<u8, String> {
     let listener = TcpListener::bind((BIND, port)).map_err(|_| {
         format!("cannot bind 127.0.0.1:{port} (port in use or not permitted); start with --port <n> to pick another")
     })?;
-    let env = crate::spawn::utf8_env(std::env::vars_os());
+    let env = dtech_aidlc_core::spawn::utf8_env(std::env::vars_os());
     let tools = Tools::from_env(active.as_ref().map_or(&home, |h| &h.path), &env);
     match &active {
         Some(h) => {
@@ -65,11 +65,11 @@ fn start_runner(h: &home::Root, home: &Path, tools: &Tools, env: &[(String, Stri
     let (max, _) = config::runner_limits(&h.path);
     let queued = runner::queued_order(&runner::all(&h.path)).len();
     eprintln!("runner: {queued} queued, max_parallel {max}");
-    let mut r = crate::runner::Runner::new(h.path.clone(), home.to_path_buf(), tools.clone(), env.to_vec());
+    let mut r = dtech_aidlc_core::runner_loop::Runner::new(h.path.clone(), home.to_path_buf(), tools.clone(), env.to_vec());
     std::thread::spawn(move || {
-        crate::runner::guarded("recover", || r.recover());
+        dtech_aidlc_core::runner_loop::guarded("recover", || r.recover());
         loop {
-            crate::runner::guarded("tick", || r.tick(util::now_ms()));
+            dtech_aidlc_core::runner_loop::guarded("tick", || r.tick(util::now_ms()));
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     });

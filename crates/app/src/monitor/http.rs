@@ -3,7 +3,7 @@
 //! routes, `max_body`), read within the head deadline. Board pages and the hub API exist only when serve opened a hub (`Ctx.hub`). Nothing
 //! here writes to stdout, and no request is logged.
 
-use crate::spawn::Tools;
+use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::keychain::{self, Keychain};
 use dtech_aidlc_core::{ai, github, home, hub, runner, util};
 use std::io::{ErrorKind, Read, Write};
@@ -1030,7 +1030,7 @@ fn get_ai(ctx: &Ctx, _token: &str) -> Response {
     let Ok(mut v) = ai::status(&h.path, &kc) else {
         return Response::err(503, "settings_unavailable");
     };
-    match crate::spawn::session_env(&h.path, &ctx.home, &ctx.base_env, &kc, None) {
+    match dtech_aidlc_core::spawn::session_env(&h.path, &ctx.home, &ctx.base_env, &kc, None) {
         Ok(se) => {
             let secret = [ai::var("api_key"), ai::var("bearer")];
             let rows: Vec<serde_json::Value> = se
@@ -1110,7 +1110,7 @@ fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     };
     #[cfg(unix)]
     {
-        match crate::runner::ai_test(&h.path, &ctx.home, &ctx.base_env, &kc(ctx), &ctx.tools, p) {
+        match dtech_aidlc_core::runner_loop::ai_test(&h.path, &ctx.home, &ctx.base_env, &kc(ctx), &ctx.tools, p) {
             Ok(res) => Response::json(serde_json::json!({"results": res.iter().map(|r| r.to_json()).collect::<Vec<_>>()})),
             Err(e) => Response::err_msg(409, "ai_test_blocked", &e),
         }
@@ -1141,7 +1141,7 @@ fn get_agents(ctx: &Ctx) -> Response {
 /// The machine (method A) env for `gh`: the session allowlist, minus any value holding the
 /// token. Account switch, sign out, sign in and the A status always use it.
 fn machine_env(ctx: &Ctx, token: &str) -> Vec<(String, String)> {
-    crate::spawn::child_env(&ctx.base_env, token, &[])
+    dtech_aidlc_core::spawn::child_env(&ctx.base_env, token, &[])
 }
 
 /// The env for hub `gh` calls under the active method (P2c R22). Built from `github::auth_env`
@@ -1151,7 +1151,7 @@ fn gh_env(ctx: &Ctx, token: &str) -> Result<Vec<(String, String)>, Response> {
     let h = ctx.hub.as_ref().ok_or_else(|| Response::err(404, "not_found"))?;
     let extra = github::auth_env(&h.path, &kc(ctx)).map_err(|e| Response::err_msg(409, "no_token", &e))?;
     let refs: Vec<(&str, String)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-    Ok(crate::spawn::child_env(&ctx.base_env, token, &refs))
+    Ok(dtech_aidlc_core::spawn::child_env(&ctx.base_env, token, &refs))
 }
 
 /// `{"name"}`: asks gh for the repo's access, stores it, audits each change, returns the list.
@@ -1226,7 +1226,7 @@ fn post_github_test(ctx: &Ctx, token: &str, o: &Obj) -> Response {
         Err(e) => return Response::err_msg(503, "settings_unavailable", &e),
     };
     let refs: Vec<(&str, String)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-    let info = match github::test_token(&ctx.tools.gh, &crate::spawn::child_env(&ctx.base_env, token, &refs)) {
+    let info = match github::test_token(&ctx.tools.gh, &dtech_aidlc_core::spawn::child_env(&ctx.base_env, token, &refs)) {
         Ok(i) => i,
         Err(e) => return Response::err_msg(502, "gh_failed", &e),
     };
@@ -2909,9 +2909,9 @@ mod tests {
         let id = intent::start(&hub, "cli", "fails", None).unwrap()["id"].as_str().unwrap().to_owned();
         core_runner::run(&hub, &id, 1).unwrap();
         let env = vec![("PATH".into(), "/usr/bin:/bin".into()), ("DTECH_AIDLC_HOME".into(), ctx.home.display().to_string())];
-        let mut r = crate::runner::Runner::new(hub.clone(), ctx.home.clone(), ctx.tools.clone(), env);
+        let mut r = dtech_aidlc_core::runner_loop::Runner::new(hub.clone(), ctx.home.clone(), ctx.tools.clone(), env);
         let calls = || std::fs::read_dir(parent.join("calls")).map(|d| d.count()).unwrap_or(0);
-        let until_blocked = |r: &mut crate::runner::Runner| {
+        let until_blocked = |r: &mut dtech_aidlc_core::runner_loop::Runner| {
             let t = std::time::Instant::now();
             loop {
                 r.tick(dtech_aidlc_core::util::now_ms());

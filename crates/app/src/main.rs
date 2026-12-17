@@ -1,7 +1,8 @@
 //! `dtech-aidlc-app`: `mcp` (stdio MCP server), `serve` (dashboard for all registered repos)
 //! `token show|rotate` (the fixed access token in the home dir) and `github status|login|logout`.
 
-use dtech_aidlc_app::{mcp, monitor, spawn};
+use dtech_aidlc_app::{mcp, monitor};
+use dtech_aidlc_core::spawn;
 use dtech_aidlc_core::keychain::Keychain;
 use dtech_aidlc_core::{ai, github, home, hub};
 use std::path::{Path, PathBuf};
@@ -267,7 +268,7 @@ fn ai_cmd(args: &[OsString]) -> Result<u8, String> {
 
 #[cfg(unix)]
 fn ai_test_cmd(hub: &Path, home: &Path, env: &[(String, String)], kc: &Keychain, tools: &spawn::Tools, p: &str, json_out: bool) -> Result<u8, String> {
-    let res = dtech_aidlc_app::runner::ai_test(hub, home, env, kc, tools, p)?;
+    let res = dtech_aidlc_core::runner_loop::ai_test(hub, home, env, kc, tools, p)?;
     if json_out {
         println!("{}", serde_json::json!({"results": res.iter().map(|r| r.to_json()).collect::<Vec<_>>()}));
     } else {

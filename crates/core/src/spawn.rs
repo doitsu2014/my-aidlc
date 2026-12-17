@@ -2,8 +2,8 @@
 //! argv. Nothing here spawns `claude` or `gh` or reads the process env; `session_env` reads
 //! secrets through the core keychain seam.
 
-use dtech_aidlc_core::keychain::Keychain;
-use dtech_aidlc_core::{ai, config, github, home, install, intent, stages};
+use crate::keychain::Keychain;
+use crate::{ai, config, github, home, install, intent, stages};
 use serde_json::{json, Map, Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

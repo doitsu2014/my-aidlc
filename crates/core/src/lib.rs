@@ -13,10 +13,13 @@ pub mod intent;
 pub mod keychain;
 pub mod repos;
 pub mod runner;
+#[cfg(unix)]
+pub mod runner_loop;
 pub mod stages;
 pub mod store;
 pub mod task;
 pub mod session_usage;
+pub mod spawn;
 pub mod telemetry;
 pub mod util;
 pub mod worktree;

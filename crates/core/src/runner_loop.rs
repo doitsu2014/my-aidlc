@@ -3,9 +3,9 @@
 //! kill takes its subprocesses too. Unix only.
 
 use crate::spawn::{self, Tools};
-use dtech_aidlc_core::runner::{self, Ident, Next, Run};
-use dtech_aidlc_core::keychain::Keychain;
-use dtech_aidlc_core::{ai, config, intent, repos, stages, util, worktree};
+use crate::runner::{self, Ident, Next, Run};
+use crate::keychain::Keychain;
+use crate::{ai, config, intent, repos, stages, util, worktree};
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
