@@ -30,6 +30,20 @@ rev() { dtech-aidlc next "$id" --json | sed -n 's/^  "review_revision": "\(.*\)"
 
 case "$mode" in
   exit1) exit 1 ;;
+  probe)
+    # AI Test: the answer for this --model (or `default`) from __DIR__/probe.<model>.
+    m=default
+    prev=
+    for a in "$@"; do
+      [ "$prev" = --model ] && m=$a
+      prev=$a
+    done
+    case "$(cat "__DIR__/probe.$m" 2>/dev/null)" in
+      ok) echo '{"is_error":false,"result":"OK","duration_ms":404}'; exit 0 ;;
+      401) echo "API Error: 401 authentication_error" >&2; exit 1 ;;
+      404) echo "API Error: 404 not_found_error model" >&2; exit 1 ;;
+      *) echo "fake: no probe answer for $m" >&2; exit 1 ;;
+    esac ;;
   auth401)
     echo "API Error: 401 authentication_error"
     exit 1 ;;

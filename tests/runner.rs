@@ -859,3 +859,64 @@ fn profile_problems_block_before_spawn() {
     }
     assert_eq!((run(&fx, &d).spawns, calls(&fx)), (1, 1));
 }
+
+/// A profile `probe` (endpoint + bearer, key stored) mapping opus, sonnet and haiku.
+fn probe_profile(fx: &Fx) {
+    use dtech_aidlc_core::ai;
+    let p = json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer",
+                   "models": {"opus": "gw-opus", "sonnet": "gw-sonnet", "haiku": "gw-haiku"}});
+    ai::upsert_profile(&fx.hub, "corp", &p).unwrap();
+    ai::set_key(&fx.hub, &kc(fx), "corp", AI_SECRET).unwrap();
+}
+
+/// P2c AC15: one probe per model through the runner's env, classified.
+#[test]
+fn ai_test_probes() {
+    let fx = hub_fixture(&[]);
+    probe_profile(&fx);
+    let tools = fake(&fx, "probe");
+    for (m, a) in [("gw-opus", "ok"), ("gw-sonnet", "401"), ("gw-haiku", "404")] {
+        std::fs::write(fx.dir.join(format!("probe.{m}")), a).unwrap();
+    }
+    let env = seeded_env(&fx);
+    let res = dtech_aidlc_app::runner::ai_test(&fx.hub, &fx.home, &env, &kc(&fx), &tools, "corp").unwrap();
+    let got: Vec<(&str, &str)> = res.iter().map(|p| (p.model.as_str(), p.status)).collect();
+    assert_eq!(got, [("gw-opus", "ok"), ("gw-sonnet", "no_permission"), ("gw-haiku", "model_not_found")]);
+    let se = dtech_aidlc_app::spawn::session_env(&fx.hub, &fx.home, &env, &kc(&fx), Some("corp")).unwrap();
+    let mut want: Vec<(String, String)> = se.vars.into_iter().filter(|(k, _)| k != "DTECH_AIDLC_ROOT").collect();
+    want.sort();
+    for n in 1..=3 {
+        let (argv, _, env) = call(&fx, n);
+        assert!(argv.contains(&"--output-format".to_owned()) && argv.contains(&"--max-turns".to_owned()), "{argv:?}");
+        let mut env: Vec<(String, String)> = env.into_iter().filter(|(k, _)| !matches!(k.as_str(), "PWD" | "SHLVL" | "OLDPWD" | "_")).collect();
+        env.sort();
+        assert_eq!(env, want, "call {n}");
+    }
+    let saved = std::fs::read_to_string(fx.hub.join(".dtech-aidlc/ai-tests.json")).unwrap();
+    let v: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(v["corp"]["results"].as_array().unwrap().len(), 3);
+    assert!(v["corp"]["results"][0]["ms"].is_u64());
+    assert_eq!(holds(&fx.hub, AI_SECRET.as_bytes()), None);
+}
+
+/// P2c AC15: AI Test fails with the same text the runner blocks with.
+#[test]
+fn ai_test_error_equals_block() {
+    use std::os::unix::fs::PermissionsExt;
+    let uid = Command::new("id").arg("-u").output().unwrap();
+    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
+        return;
+    }
+    let fx = hub_fixture(&[]);
+    probe_profile(&fx);
+    dtech_aidlc_core::ai::set_active(&fx.hub, "corp").unwrap();
+    let tools = fake(&fx, "probe");
+    let id = add(&fx, "A", 1);
+    std::fs::set_permissions(fx.dir.join("keychain"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let e = dtech_aidlc_app::runner::ai_test(&fx.hub, &fx.home, &base_env(&fx), &kc(&fx), &tools, "corp").unwrap_err();
+    let mut r = runner_for(&fx, tools, base_env(&fx));
+    r.tick(util::now_ms());
+    std::fs::set_permissions(fx.dir.join("keychain"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(run(&fx, &id).reason.as_deref(), Some(e.as_str()));
+    assert_eq!(calls(&fx), 0);
+}

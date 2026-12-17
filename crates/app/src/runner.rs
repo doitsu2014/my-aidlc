@@ -8,7 +8,7 @@ use dtech_aidlc_core::keychain::Keychain;
 use dtech_aidlc_core::{ai, config, intent, repos, stages, util, worktree};
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -364,10 +364,146 @@ impl Runner {
     }
 }
 
+// ---- AI Test (P2c D5): one tiny request per model through the runner's own env. ----
+
+/// One probe result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Probe {
+    pub model: String,
+    pub status: &'static str,
+    pub ms: u64,
+    pub detail: String,
+}
+
+impl Probe {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({"model": self.model, "status": self.status, "ms": self.ms, "detail": self.detail})
+    }
+}
+
+/// `(status, detail)` from a probe's exit code and output (spec D5 table, first match wins).
+/// Only the JSON `result` string and stderr are matched, never the whole JSON.
+pub fn classify(exit: i32, stdout: &str, stderr: &str) -> (&'static str, String) {
+    let json = serde_json::from_str::<serde_json::Value>(stdout.trim()).ok();
+    if exit == 0 && json.as_ref().is_some_and(|j| j["is_error"] == false) {
+        return ("ok", String::new());
+    }
+    let result = match &json {
+        Some(j) => j["result"].as_str().unwrap_or_default().to_owned(),
+        None => stdout.to_owned(),
+    };
+    let text = format!("{result}\n{stderr}");
+    let lower = text.to_lowercase();
+    let has = |n: &[&str]| n.iter().any(|x| text.contains(x));
+    if has(&["not_found_error", "API Error: 404"])
+        || (lower.contains("model") && ["not found", "does not exist", "invalid model"].iter().any(|x| lower.contains(x)))
+    {
+        return ("model_not_found", first_line(&text));
+    }
+    if has(&["API Error: 401", "API Error: 403", "authentication_error", "permission_error", "Invalid API key", "Not logged in", "/login"]) {
+        return ("no_permission", first_line(&text));
+    }
+    ("error", first_line(&text))
+}
+
+fn first_line(text: &str) -> String {
+    text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no output").chars().take(200).collect()
+}
+
+/// Runs the probes for `profile` and stores them in `<hub>/.dtech-aidlc/ai-tests.json`. An env
+/// or keychain problem is the same `Err` the runner blocks with.
+pub fn ai_test(hub: &Path, home: &Path, base: &[(String, String)], kc: &Keychain, tools: &Tools, profile: &str) -> Result<Vec<Probe>, String> {
+    use std::io::Read;
+    let se = spawn::session_env(hub, home, base, kc, Some(profile))?;
+    let secrets: Vec<String> = se.vars.iter().filter(|(k, _)| [ai::var("api_key"), ai::var("bearer")].contains(&k.as_str())).map(|(_, v)| v.clone()).collect();
+    let env: Vec<(String, String)> = se.vars.into_iter().filter(|(k, _)| k != "DTECH_AIDLC_ROOT").collect();
+    let mut targets: Vec<Option<String>> = Vec::new();
+    let default = se.profile.default_model.as_deref().map(|d| se.profile.mapped(d).unwrap_or(d).to_owned());
+    for m in se.profile.models.iter().map(|(_, m)| m.clone()).chain(default) {
+        if !targets.contains(&Some(m.clone())) {
+            targets.push(Some(m));
+        }
+    }
+    if targets.is_empty() {
+        targets.push(None);
+    }
+    let dir = hub.join(".dtech-aidlc").join("ai-test");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let settings = dir.join("settings.json");
+    let deny = serde_json::json!({"permissions": {"deny": ["Bash", "Edit", "Write", "Read", "WebFetch", "WebSearch", "Agent"]}});
+    std::fs::write(&settings, deny.to_string()).map_err(|e| format!("cannot write {}: {e}", settings.display()))?;
+    let mut out = Vec::new();
+    for t in targets {
+        let start = Instant::now();
+        let mut child = Command::new(&tools.claude)
+            .args(spawn::probe_argv(t.as_deref(), &settings))
+            .current_dir(&dir)
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", tools.claude.display()))?;
+        let reader = |mut r: Box<dyn Read + Send>| {
+            std::thread::spawn(move || {
+                let mut b = String::new();
+                let _ = r.read_to_string(&mut b);
+                b
+            })
+        };
+        let so = reader(Box::new(child.stdout.take().expect("piped")));
+        let se_ = reader(Box::new(child.stderr.take().expect("piped")));
+        let code = loop {
+            if let Some(s) = child.try_wait().map_err(|e| format!("probe: {e}"))? {
+                break Some(exit_code(s));
+            }
+            if start.elapsed() >= Duration::from_secs(90) {
+                kill_group(child.id(), Some(&mut child));
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mask = |s: String| secrets.iter().fold(s, |acc, x| acc.replace(x.as_str(), "****"));
+        let (stdout, stderr) = (mask(so.join().unwrap_or_default()), mask(se_.join().unwrap_or_default()));
+        let (status, detail) = match code {
+            Some(c) => classify(c, &stdout, &stderr),
+            None => ("error", "timed out after 90 s".to_owned()),
+        };
+        out.push(Probe { model: t.unwrap_or_else(|| "default".into()), status, ms: start.elapsed().as_millis() as u64, detail });
+    }
+    let file = hub.join(".dtech-aidlc").join("ai-tests.json");
+    let mut all: serde_json::Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
+    if !all.is_object() {
+        all = serde_json::json!({});
+    }
+    all[profile] = serde_json::json!({"at": util::now_iso(), "results": out.iter().map(Probe::to_json).collect::<Vec<_>>()});
+    util::write_atomic(&file, &(serde_json::to_string_pretty(&all).expect("json") + "\n")).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::process::CommandExt;
+
+    #[test]
+    fn classify_table() {
+        let ok = r#"{"is_error":false,"result":"OK","duration_ms":404}"#;
+        assert_eq!(classify(0, ok, ""), ("ok", String::new()));
+        assert_eq!(classify(1, "", "API Error: 404 not_found_error model").0, "model_not_found");
+        assert_eq!(classify(1, r#"{"is_error":true,"result":"model gw-x does not exist"}"#, "").0, "model_not_found");
+        assert_eq!(classify(1, "", "API Error: 401 authentication_error").0, "no_permission");
+        assert_eq!(classify(1, r#"{"is_error":true,"result":"Invalid API key · Fix external API key"}"#, "").0, "no_permission");
+        assert_eq!(classify(1, "Not logged in · Please run /login", "").0, "no_permission");
+        // A 404 elsewhere in the JSON is never matched.
+        let e = classify(1, r#"{"is_error":true,"result":"boom","duration_ms":404}"#, "");
+        assert_eq!(e, ("error", "boom".to_owned()));
+        let long = "x".repeat(300);
+        let e = classify(2, "", &format!("\n{long}\nsecond"));
+        assert_eq!((e.0, e.1.len()), ("error", 200));
+    }
 
     #[test]
     fn guarded_catches_panic() {
