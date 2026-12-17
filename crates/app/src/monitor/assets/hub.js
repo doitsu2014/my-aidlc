@@ -286,12 +286,22 @@
         h('span', { class: 'label' }, 'PID: ' + (run.pid == null ? '-' : run.pid)),
         h('span', { class: 'label' }, 'Elapsed: ' + (run.elapsed_ms == null ? '-' : dur(run.elapsed_ms))),
         h('span', { class: 'label' }, 'Retries: ' + run.retries)),
+      aiLines(run),
       run.reason && !back ? h('p', { class: 'm-0 text-sm' }, 'Reason: ' + run.reason) : null,
       back ? h('div', { class: 'flex flex-col gap-1' }, h('span', { class: 'text-sm' }, 'Reason (copy the command to a terminal):'),
         h('code', { class: 'text-sm select-all' }, run.reason)) : null,
       run.log_tail ? h('pre', { class: 'm-0 overflow-auto max-h-64 text-xs' }, run.log_tail) : null,
       run.state === 'blocked' ? h('div', { class: 'flex gap-2' }, button('Retry', () => post('/retry'), true)) : null,
       msg);
+  }
+  // The AI profile and concrete model each stage ran with (runner.json `ai`), current stage first.
+  function aiLines(run) {
+    const ai = run.ai || {};
+    const line = (stage) => 'AI profile ' + ai[stage].profile + ' · model ' + ai[stage].model + ' (' + ai[stage].model_source + ')';
+    const earlier = STAGES.filter((st) => st !== run.stage && ai[st]);
+    return h('div', { class: 'flex flex-col gap-1' },
+      ai[run.stage] ? h('span', { class: 'text-sm' }, line(run.stage)) : null,
+      earlier.map((st) => h('span', { class: 'label' }, st + ': ' + line(st))));
   }
   // Affected repos: chosen at Design, frozen when Design is approved.
   function affectedPanel(repos) {
@@ -336,7 +346,7 @@
 
   // --- Settings: General, Repos, Workflow, GitHub ---
   async function settings() {
-    for (const s of ['hub-general', 'hub-repos', 'hub-workflow', 'hub-github']) $(s).hidden = false;
+    for (const s of ['hub-general', 'hub-repos', 'hub-workflow', 'hub-github', 'hub-ai', 'hub-agents']) $(s).hidden = false;
     try {
       const [g, rs, w] = await Promise.all([getJson('/api/settings/general'), getJson('/api/settings/repos'), getJson('/api/settings/workflow')]);
       general(g);
@@ -344,6 +354,8 @@
       workflow(w);
     } catch (e) { $('hub-general').replaceChildren(h('p', { class: 'm-0 err' }, String(e.message || e))); }
     try { githubGroup(await getJson('/api/settings/github')); } catch (e) { $('hub-github').replaceChildren(h('p', { class: 'm-0 err' }, String(e.message || e))); }
+    try { aiGroup(await getJson('/api/settings/ai')); } catch (e) { $('hub-ai').replaceChildren(h('p', { class: 'm-0 err' }, String(e.message || e))); }
+    try { agentsGroup(await getJson('/api/settings/agents')); } catch (e) { $('hub-agents').replaceChildren(h('p', { class: 'm-0 err' }, String(e.message || e))); }
   }
   function group(id, title, ...kids) {
     const msg = h('p', { class: 'm-0 text-sm text-muted', role: 'status' });
@@ -447,6 +459,99 @@
       rows.length ? h('div', { class: 'overflow-x-auto' }, h('table', { class: 'w-full border-collapse' },
         h('thead', null, h('tr', null, ['Account', 'Action'].map((c) => h('th', null, c)))), h('tbody', null, rows))) : null,
       h('p', { class: 'm-0 text-xs text-muted' }, 'Sign in: run dtech-aidlc-app github login in a terminal'));
+  }
+
+  // --- Settings -> AI: profiles, keys (write-only), Test, env preview ---
+  const ALIASES = ['opus', 'sonnet', 'haiku', 'fable'];
+  const KEY_WARN = 'Use a key made only for this hub; agents can read their own environment.';
+  function aiGroup(st) {
+    let msg;
+    const put = async (body) => {
+      const r = await send('PUT', '/api/settings/ai', body);
+      if (!r.ok) { msg.textContent = await problem(r); return false; }
+      aiGroup(await r.json());
+      return true;
+    };
+    const test = async (name) => {
+      msg.textContent = 'Testing ' + name + ' (one small request per model)…';
+      const r = await send('POST', '/api/settings/ai/test', { profile: name });
+      if (!r.ok) {
+        let b = {};
+        try { b = await r.json(); } catch (e) { /* not JSON */ }
+        msg.textContent = b.message || 'Test failed (' + r.status + ')';
+        return;
+      }
+      aiGroup(await getJson('/api/settings/ai'));
+    };
+    const lastTest = (t) => !t ? 'never' : (t.results || []).map((p) => p.model + ' ' + p.status + ' ' + p.ms + ' ms').join(', ') + ' · ' + fmt(t.at);
+    const rows = (st.profiles || []).map((p) => h('tr', null,
+      h('td', null, p.name + (p.name === st.active ? ' (active)' : '')),
+      h('td', null, p.kind), h('td', null, p.base_url || ''),
+      h('td', null, p.kind === 'machine' ? 'Claude Code login' : p.key || 'not set'),
+      h('td', null, lastTest(p.last_test)),
+      h('td', null, p.name === st.active ? '' : button('Set active', () => put({ active: p.name })), ' ',
+        button('Edit', () => profileDialog(p, put)), ' ', button('Test', () => test(p.name)), ' ',
+        p.name === st.active ? '' : button('Delete', () => { if (confirm('Delete AI profile ' + p.name + '?')) put({ delete: p.name }); }))));
+    const preview = st.env_preview
+      ? h('pre', { class: 'm-0 text-xs' }, st.env_preview.map((kv) => kv[0] + '=' + kv[1]).join('\n') || '(no ANTHROPIC_* variables)')
+      : h('p', { class: 'm-0 text-sm err' }, st.env_error || '');
+    msg = group('hub-ai', 'AI',
+      st.keychain === 'fake (test)' ? h('p', { class: 'm-0 err' }, 'keychain: fake (test)') : h('p', { class: 'm-0 label' }, 'keychain: ' + st.keychain),
+      st.warn_machine_unverified ? h('p', { class: 'm-0 err' }, 'Claude Code login on this machine is not verified; run Test') : null,
+      h('div', { class: 'overflow-x-auto' }, h('table', { class: 'w-full border-collapse' },
+        h('thead', null, h('tr', null, ['Profile', 'Kind', 'Endpoint', 'Key', 'Last Test', 'Action'].map((c) => h('th', null, c)))),
+        h('tbody', null, rows))),
+      h('div', { class: 'flex gap-2' }, button('Add profile', () => profileDialog(null, put))),
+      h('h3', { class: 'm-0 text-sm font-semibold' }, 'Session env of the active profile (secrets masked)'), preview);
+  }
+  // Add/Edit a profile: fields per kind, the alias table, default model, and a write-only key.
+  function profileDialog(cur, put) {
+    const inp = (v, ph) => h('input', { value: v || '', placeholder: ph || '' });
+    const name = inp(cur && cur.name);
+    name.disabled = Boolean(cur);
+    const kind = h('select', null, ['machine', 'apikey', 'endpoint'].map((k) => h('option', { value: k, selected: cur && cur.kind === k }, k)));
+    const url = inp(cur && cur.base_url, 'gateway URL, https or localhost');
+    const auth = h('select', null, ['bearer', 'apikey'].map((k) => h('option', { value: k, selected: cur && cur.auth === k }, k)));
+    const models = {};
+    for (const a of ALIASES) models[a] = inp(cur && cur.models && cur.models[a], 'model id (optional)');
+    const def = inp(cur && cur.default_model, 'alias or model id (optional)');
+    const key = h('input', { type: 'password', autocomplete: 'new-password', placeholder: cur && cur.key ? cur.key + ' (leave empty to keep)' : 'key' });
+    const epOnly = h('div', { class: 'flex flex-col gap-2' }, field('Base URL', url), field('Auth', auth));
+    const keyBox = h('div', { class: 'flex flex-col gap-1' }, field('Key', key), h('p', { class: 'm-0 text-xs err' }, KEY_WARN));
+    const sync = () => { epOnly.hidden = kind.value !== 'endpoint'; keyBox.hidden = kind.value === 'machine'; };
+    kind.addEventListener('change', sync);
+    sync();
+    const table = h('table', { class: 'w-full border-collapse' },
+      h('thead', null, h('tr', null, ['Alias', 'Model id'].map((c) => h('th', null, c)))),
+      h('tbody', null, ALIASES.map((a) => h('tr', null, h('td', null, a), h('td', null, models[a])))));
+    modal(cur ? 'Edit AI profile ' + cur.name : 'Add AI profile', [field('Name', name), field('Kind', kind), epOnly, table, field('Default model', def), keyBox],
+      'Save', async () => {
+        const p = { name: name.value.trim(), kind: kind.value };
+        if (kind.value === 'endpoint') { p.base_url = url.value.trim(); p.auth = auth.value; }
+        const m = {};
+        for (const a of ALIASES) if (models[a].value.trim()) m[a] = models[a].value.trim();
+        if (Object.keys(m).length) p.models = m;
+        if (def.value.trim()) p.default_model = def.value.trim();
+        const r = await send('PUT', '/api/settings/ai', { profile: p });
+        if (!r.ok) return problem(r);
+        if (key.value && kind.value !== 'machine') {
+          const k = await send('PUT', '/api/settings/ai', { key: { profile: p.name, value: key.value } });
+          key.value = '';
+          if (!k.ok) return problem(k);
+          aiGroup(await k.json());
+        } else aiGroup(await r.json());
+        return null;
+      });
+  }
+  // --- Settings -> Agents: read-only, the model each agent resolves to under the active profile ---
+  function agentsGroup(v) {
+    const rows = (v.agents || []).map((a) => h('tr', null,
+      [a.agent, a.stage, a.model, a.resolved + ' (' + a.resolved_source + ')'].map((x) => h('td', null, x))));
+    group('hub-agents', 'Agents',
+      h('p', { class: 'm-0 label' }, 'Active AI profile: ' + v.profile + '. Edit models with dtech-aidlc config.'),
+      h('div', { class: 'overflow-x-auto' }, h('table', { class: 'w-full border-collapse' },
+        h('thead', null, h('tr', null, ['Agent', 'Stage', 'Model', 'Resolved model'].map((c) => h('th', null, c)))),
+        h('tbody', null, rows))));
   }
 
   // --- Nav, title, Repo selector, monitor links ---

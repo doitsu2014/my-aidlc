@@ -2370,6 +2370,18 @@ mod tests {
         assert!(INDEX.contains("id=\"hub-github\""));
     }
 
+    /// P2c AC12, AC16: Settings -> AI and Agents, and the runner AI line, through `h()` only.
+    #[test]
+    fn hub_js_ai_hooks() {
+        for x in ["aiGroup", "agentsGroup", "'/api/settings/ai'", "'/api/settings/ai/test'", "'/api/settings/agents'", "Resolved model",
+            "'AI profile '", "Use a key made only for this hub; agents can read their own environment.",
+            "Claude Code login on this machine is not verified; run Test", "keychain: fake (test)", "type: 'password'"] {
+            assert!(HUB_JS.contains(x), "hub.js lacks {x}");
+        }
+        assert!(!HUB_JS.contains("innerHTML"));
+        assert!(INDEX.contains("id=\"hub-ai\"") && INDEX.contains("id=\"hub-agents\""));
+    }
+
     /// AC12: the Board link is added only after `/api/app` says hub; index.html has no `/board`.
     #[test]
     fn hub_js_hub_mode_only() {
