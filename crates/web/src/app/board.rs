@@ -758,6 +758,20 @@ fn AiLines(run: Value) -> impl IntoView {
     ui! { <div class="flex flex-col gap-1">{current}{earlier}</div> }
 }
 
+/// The PR cell: a link to the PR (`pr_status` lets only GitHub PR URLs through), `no PR`, or
+/// `unavailable` with the reason as its title.
+fn pr_cell(r: &Value) -> AnyView {
+    let pr = &r["pr"];
+    match (pr["url"].as_str(), r["pr_error"].as_str()) {
+        (Some(url), _) => {
+            let label = format!("#{} {}", text(&pr["number"]), text(&pr["state"]));
+            ui! { <a href=url.to_owned() target="_blank" rel="noopener noreferrer">{label}</a> }.into_any()
+        }
+        (None, Some(e)) => ui! { <span class="label" title=e.to_owned()>"unavailable"</span> }.into_any(),
+        (None, None) => ui! { <span class="label">"no PR"</span> }.into_any(),
+    }
+}
+
 /// Affected repos: chosen at Design, frozen when Design is approved.
 #[component]
 fn AffectedRepos(repos: Vec<Value>) -> impl IntoView {
@@ -768,7 +782,7 @@ fn AffectedRepos(repos: Vec<Value>) -> impl IntoView {
         .iter()
         .map(|r| {
             let dash = |v: &Value| if v.is_null() { "—".to_owned() } else { text(v) };
-            ui! { <tr><td>{text(&r["name"])}</td><td>{text(&r["why"])}</td><td>{text(&r["deploy_order"])}</td><td>{text(&r["branch"])}</td><td>{dash(&r["pr"])}</td><td>{dash(&r["ci"])}</td></tr> }
+            ui! { <tr><td>{text(&r["name"])}</td><td>{text(&r["why"])}</td><td>{text(&r["deploy_order"])}</td><td>{text(&r["branch"])}</td><td>{pr_cell(r)}</td><td>{dash(&r["ci"])}</td></tr> }
         })
         .collect_view();
     ui! {

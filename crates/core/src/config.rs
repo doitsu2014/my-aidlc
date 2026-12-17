@@ -2,6 +2,7 @@
 //! An agent without an entry uses the `model:` in its prompt file.
 //! Hubs add `name`, `description`, `gates`, `max_parallel` and `stage_timeout`, validated when present.
 
+use crate::audit::{self, Scope, Via};
 use crate::stages::{self, AGENTS, STAGES};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -248,7 +249,8 @@ pub fn list(root: &Path) -> Result<Value, String> {
 }
 
 /// Set (or with `default`, clear) an agent's model, then update installed agent files.
-pub fn set(root: &Path, agent: &str, model: &str) -> Result<Value, String> {
+/// In a hub, the change is audited (group `agents`, key `<agent>.model`).
+pub fn set(root: &Path, agent: &str, model: &str, via: Via) -> Result<Value, String> {
     if !known_agent(agent) {
         let names: Vec<&str> = AGENTS.iter().map(|(n, _)| *n).collect();
         return Err(format!("unknown agent {agent}; agents: {}", names.join(", ")));
@@ -265,12 +267,18 @@ pub fn set(root: &Path, agent: &str, model: &str) -> Result<Value, String> {
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .expect("validated by load");
-    if model == "default" {
+    let old = agents.get(agent).cloned().unwrap_or(Value::Null);
+    let new = if model == "default" {
         agents.remove(agent);
+        Value::Null
     } else {
         agents.insert(agent.into(), json!(model));
-    }
+        json!(model)
+    };
     write(root, &cfg)?;
+    if old != new && hub_mode(root)? {
+        audit::record(Scope::Hub(root), "agents", &[(format!("{agent}.model"), old, new)], via);
+    }
     let (effective, source) = model_for(root, agent)?;
     let synced = crate::install::sync_agent(root, agent, &effective)?;
     Ok(json!({"agent": agent, "model": effective, "source": source, "updated": synced}))

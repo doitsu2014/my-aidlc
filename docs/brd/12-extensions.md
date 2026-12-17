@@ -97,7 +97,7 @@ Delivered P2d; 381 tests pass.
 
 | Gap | Impact |
 |---|---|
-| `save_hub` checks only the `.dtech-aidlc` prefix; a symlinked `agents/` or `templates/` inside it passes | Blocks AC-EXT-05 |
+| ~~A symlinked `agents/` or `templates/` passed the hub write check~~ Closed in v3 P3b: a symlinked `.dtech-aidlc`, `agents` or `templates` dir is refused before any write (AC-EXT-05) | — |
 | An agent with shell can overwrite hub extension files; detected via stale and missing audit, not prevented | Accepted risk, document in runbook |
 | Repos whose existing extensions clash block Build start | Accepted, error shown |
 | ~~`items-start` CSS class missing from the built stylesheet~~ Closed in v3 P3a: Tailwind builds from the Rust sources | Cosmetic |

@@ -137,7 +137,8 @@ pub fn compact(n: f64) -> String {
         x if x >= 1e9 => (n / 1e9, "B"),
         x if x >= 1e6 => (n / 1e6, "M"),
         x if x >= 1e3 => (n / 1e3, "K"),
-        _ => return format!("{}", n.round()),
+        // `+ 0.0` turns `-0` into `0`.
+        _ => return format!("{}", n.round() + 0.0),
     };
     let r = (v * 10.0).round() / 10.0;
     if r.fract() == 0.0 { format!("{r:.0}{unit}") } else { format!("{r:.1}{unit}") }
@@ -360,5 +361,13 @@ mod tests {
         assert_eq!(change(5.0, Some(10.0), true), ("▼ -50%".to_owned(), "chg-up"));
         assert_eq!(change(3.0, Some(0.0), true), ("new".to_owned(), "chg-down"));
         assert_eq!(change(3.0, None, false), ("–".to_owned(), ""));
+    }
+
+    #[test]
+    fn compact_negative_zero_prints_zero() {
+        assert_eq!(compact(-0.0), "0");
+        assert_eq!(compact(0.0), "0");
+        assert_eq!(compact(-0.4), "0");
+        assert_eq!(compact(-1500.0), "-1.5K");
     }
 }

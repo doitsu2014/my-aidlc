@@ -9,21 +9,19 @@ use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::{home, hub};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// The only address the monitor listens on.
 pub const BIND: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
-pub fn parse_port(value: &str) -> Result<u16, String> {
-    match value.parse::<u16>() {
-        Ok(n) if n != 0 && value.bytes().all(|b| b.is_ascii_digit()) => Ok(n),
-        _ => Err("--port needs a whole number from 1 to 65535".into()),
-    }
-}
+pub use dtech_aidlc_core::home::parse_port;
 
-/// Serves until the process is stopped. An invalid registry or `app.json`, or a `--hub` that names
-/// no registered hub, is a startup error. The active hub is resolved once, here.
-pub fn run(port: Option<&str>, hub: Option<&str>) -> Result<u8, String> {
+/// Serves until SIGINT or SIGTERM, then stops the runner (killing its sessions) and returns 0. An
+/// invalid registry or `app.json`, or a `--hub` that names no registered hub, is a startup error.
+/// The active hub is resolved once, here. `no_run`: the board serves, the queue does not run.
+pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, String> {
     let flag = port.map(parse_port).transpose()?;
     let home = home::dir()?;
     let roots = home::roots(&home)?;
@@ -35,17 +33,20 @@ pub fn run(port: Option<&str>, hub: Option<&str>) -> Result<u8, String> {
     })?;
     let env = dtech_aidlc_core::spawn::utf8_env(std::env::vars_os());
     let tools = Tools::from_env(active.as_ref().map_or(&home, |h| &h.path), &env);
-    match &active {
+    let runner = match &active {
         Some(h) => {
             let name = hub::general(&h.path)
                 .ok()
                 .and_then(|g| g["name"].as_str().map(str::to_owned))
                 .unwrap_or_else(|| h.name.clone());
             eprintln!("monitor: hub \"{name}\" → http://127.0.0.1:{port}/board#token={token}  (Ctrl+C to stop; hubs registered later need a restart)");
-            start_runner(h, &home, &tools, &env);
+            start_runner(h, &home, &tools, &env, no_run)
         }
-        None => eprintln!("monitor: http://127.0.0.1:{port}/monitor#token={token}  (Ctrl+C to stop)"),
-    }
+        None => {
+            eprintln!("monitor: http://127.0.0.1:{port}/monitor#token={token}  (Ctrl+C to stop)");
+            None
+        }
+    };
     let hubs: Vec<&str> = roots.iter().filter(|r| r.hub).map(|r| r.name.as_str()).collect();
     if hubs.len() >= 2 && hub.is_none() {
         eprintln!("monitor: several hubs registered ({}); start with --hub <name> to open a board", hubs.join(", "));
@@ -65,25 +66,76 @@ pub fn run(port: Option<&str>, hub: Option<&str>) -> Result<u8, String> {
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start the server runtime: {e}"))?;
-    rt.block_on(server::serve(listener, Arc::new(ctx)))
+    rt.block_on(server::serve(listener, Arc::new(ctx), stop_signal()));
+    if let Some(r) = runner {
+        r.stop.store(true, Ordering::SeqCst);
+        let _ = r.thread.join();
+    }
+    // In-flight handlers (an AI Test can take 90 s) are not waited for.
+    rt.shutdown_timeout(Duration::from_secs(1));
+    eprintln!("monitor: stopped");
+    Ok(0)
 }
 
-/// Runs the hub's queue on a thread, unless another process holds the hub's runner lock: then
-/// the board still serves and that process runs the queue.
+/// Resolves on Ctrl+C (SIGINT) or, on unix, SIGTERM. A handler that cannot be installed never
+/// resolves, so it cannot stop the server by mistake.
+async fn stop_signal() {
+    let ctrl_c = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await
+        }
+    };
+    #[cfg(unix)]
+    let term = async {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = term => {}
+    }
+}
+
+/// The runner thread and its stop flag.
+struct RunnerHandle {
+    stop: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+/// Runs the hub's queue on a thread, unless `no_run` (no lock, no recover, no spawn) or another
+/// process holds the hub's runner lock: then the board still serves and that process runs it.
 #[cfg(unix)]
-fn start_runner(h: &home::Root, home: &Path, tools: &Tools, env: &[(String, String)]) {
+fn start_runner(h: &home::Root, home: &Path, tools: &Tools, env: &[(String, String)], no_run: bool) -> Option<RunnerHandle> {
     use dtech_aidlc_core::runner_loop;
+    if no_run {
+        eprintln!("runner: not started (--no-run)");
+        return None;
+    }
     match runner_loop::lock(&h.path) {
         Ok(l) => {
             eprintln!("{}", runner_loop::banner(&h.path));
             let (hub, home, tools, env) = (h.path.clone(), home.to_path_buf(), tools.clone(), env.to_vec());
-            std::thread::spawn(move || runner_loop::run_forever(hub, home, tools, env, l));
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = stop.clone();
+            let thread = std::thread::spawn(move || runner_loop::run_until(hub, home, tools, env, l, &flag));
+            Some(RunnerHandle { stop, thread })
         }
-        Err(e) => eprintln!("runner: not started here: {e}"),
+        Err(e) => {
+            eprintln!("runner: not started here: {e}");
+            None
+        }
     }
 }
 
 #[cfg(not(unix))]
-fn start_runner(_: &home::Root, _: &Path, _: &Tools, _: &[(String, String)]) {
+fn start_runner(_: &home::Root, _: &Path, _: &Tools, _: &[(String, String)], _no_run: bool) -> Option<RunnerHandle> {
     eprintln!("runner: not supported on this platform");
+    None
 }

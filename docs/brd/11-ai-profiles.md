@@ -102,7 +102,7 @@ Delivered P2c; masking and keychain-order fixes in P2d.
 |---|---|
 | Real keychain and real `claude -p` against a gateway not yet tried | Manual check |
 | Users relying on an inherited `ANTHROPIC_API_KEY` must log in or add a profile (variable is cleared) | Documented |
-| Keychain code is unix-only | NFR-COM-01 |
+| Windows: no keychain by decision (v3 P3b); use the machine AI profile and GitHub method A | NFR-COM-01 |
 
 ## 12. Risks, dependencies, open questions
 

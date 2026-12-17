@@ -4,7 +4,7 @@
 mod common;
 
 use common::tmp;
-use dtech_aidlc_core::runner_loop::Runner;
+use dtech_aidlc_core::runner_loop::{group_alive, Runner};
 use dtech_aidlc_core::spawn::{Tools, ALLOW_ENV};
 use dtech_aidlc_core::runner::{self, Run};
 use dtech_aidlc_core::{config, home, hub, intent, task, util};
@@ -123,16 +123,6 @@ fn tick_until_exit(r: &mut Runner, fx: &Fx, id: &str) {
     }
 }
 
-/// Whether any non-zombie process is in group `pgid` (an unreaped zombie leader does not count;
-/// Linux `kill -0` would still see it).
-fn group_alive(pgid: u32) -> bool {
-    let out = Command::new("ps").args(["-A", "-o", "pgid=,stat="]).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).lines().any(|l| {
-        let mut f = l.split_whitespace();
-        f.next() == Some(&pgid.to_string()) && !f.next().unwrap_or("Z").starts_with('Z')
-    })
-}
-
 /// AC4: first come first served, at most `max_parallel` running.
 #[test]
 fn fcfs_and_max_parallel() {
@@ -179,6 +169,29 @@ fn timeout_kills_group() {
     assert!(!group_alive(pid), "process group {pid} survived");
     let tail = runner::log_tail(&intent::intent_dir(&fx.hub, &id), &after).unwrap();
     assert!(tail.ends_with("fake: last line"), "{tail}");
+}
+
+/// P3b AC14 (core half): `shutdown` kills every session group it started and blocks its run.
+#[test]
+fn runner_shutdown_kills_and_blocks() {
+    let fx = hub_fixture(&[]);
+    let id = add(&fx, "A", 1);
+    let mut r = runner_for(&fx, fake(&fx, "hang"), base_env(&fx));
+    r.tick(util::now_ms());
+    let started = run(&fx, &id);
+    assert_eq!(started.state, "running");
+    let pid = started.pid.unwrap();
+    let log = intent::intent_dir(&fx.hub, &id).join("runs/plan-1.log");
+    let t = Instant::now();
+    while !std::fs::read_to_string(&log).unwrap_or_default().contains("fake: last line") {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(group_alive(pid));
+    r.shutdown();
+    assert!(!group_alive(pid), "process group {pid} survived");
+    let after = run(&fx, &id);
+    assert_eq!((after.state.as_str(), after.reason.as_deref()), ("blocked", Some("stopped: dtech-aidlc-web exited")));
 }
 
 /// AC6: one session per run; only Retry spawns again.
@@ -580,6 +593,37 @@ fn delegated_flow_to_done() {
     }
 }
 
+/// P3b AC2: the strict fake refuses `Write(path)` deny rules, as real Claude Code does.
+#[test]
+fn fake_claude_rejects_write_denies() {
+    let fx = hub_fixture(&[]);
+    let tools = fake(&fx, "");
+    let settings = fx.dir.join("deny.json");
+    std::fs::write(&settings, r#"{"permissions":{"deny":["Write(//x)"]}}"#).unwrap();
+    let out = Command::new("sh").arg(&tools.claude).arg("--settings").arg(&settings).args(["-p", "x"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is not matched by file permission checks"));
+}
+
+/// P3b AC2: a runner session under the strict fake completes Plan with the generated denies.
+#[test]
+fn plan_completes_with_edit_only_denies() {
+    let fx = flow_fixture(&[]);
+    let id = add(&fx, "Plan only", 1);
+    let tools = flow_tools(&fx, &id);
+    std::fs::write(fx.dir.join("fake.mode.design"), "exit1").unwrap();
+    let mut r = runner_for(&fx, tools, flow_env(&fx));
+    r.tick(util::now_ms());
+    tick_until_exit(&mut r, &fx, &id);
+    let idir = intent::intent_dir(&fx.hub, &id);
+    assert!(idir.join("intent.md").exists());
+    let plan = common::state(&fx.hub, &id)["stages"]["plan"]["status"].as_str().unwrap_or_default().to_owned();
+    assert!(matches!(plan.as_str(), "ready" | "approved"), "{plan}");
+    let settings = std::fs::read_to_string(fx.dir.join("calls/1/settings.json")).unwrap();
+    assert!(!settings.contains("Write("), "{settings}");
+    assert_eq!(holds(&idir.join("runs"), b"is not matched by file permission checks"), None);
+}
+
 /// AC8: a human Design gate stops the run; a board reject runs Design again.
 #[test]
 fn human_design_waits() {
@@ -708,15 +752,15 @@ fn ai_profiles(fx: &Fx) {
     use dtech_aidlc_core::ai;
     let models = json!({"opus": "gw-opus", "sonnet": "gw-sonnet", "haiku": "gw-haiku", "fable": "gw-fable"});
     let ep = |auth: &str| json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": auth, "models": models});
-    ai::upsert_profile(&fx.hub, "machine", &json!({"kind": "machine", "models": models})).unwrap();
-    ai::upsert_profile(&fx.hub, "direct", &json!({"kind": "apikey", "models": models})).unwrap();
-    ai::upsert_profile(&fx.hub, "gwb", &ep("bearer")).unwrap();
-    ai::upsert_profile(&fx.hub, "gwk", &ep("apikey")).unwrap();
+    ai::upsert_profile(&fx.hub, "machine", &json!({"kind": "machine", "models": models}), dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::upsert_profile(&fx.hub, "direct", &json!({"kind": "apikey", "models": models}), dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::upsert_profile(&fx.hub, "gwb", &ep("bearer"), dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::upsert_profile(&fx.hub, "gwk", &ep("apikey"), dtech_aidlc_core::audit::Via::Cli).unwrap();
     let mut corp = ep("bearer");
     corp["default_model"] = json!("sonnet");
-    ai::upsert_profile(&fx.hub, "corp", &corp).unwrap();
+    ai::upsert_profile(&fx.hub, "corp", &corp, dtech_aidlc_core::audit::Via::Cli).unwrap();
     for p in ["direct", "gwb", "gwk"] {
-        ai::set_key(&fx.hub, &kc(fx), p, AI_SECRET).unwrap();
+        ai::set_key(&fx.hub, &kc(fx), p, AI_SECRET, dtech_aidlc_core::audit::Via::Cli).unwrap();
     }
 }
 
@@ -750,7 +794,7 @@ fn profile_env_per_kind() {
         ("gwk", vec![url, ("ANTHROPIC_API_KEY", AI_SECRET)]),
     ];
     for (n, (p, want)) in cases.into_iter().enumerate() {
-        dtech_aidlc_core::ai::set_active(&fx.hub, p).unwrap();
+        dtech_aidlc_core::ai::set_active(&fx.hub, p, dtech_aidlc_core::audit::Via::Cli).unwrap();
         let id = add(&fx, p, n as i64);
         let mut r = runner_for(&fx, tools.clone(), seeded_env(&fx));
         r.tick(util::now_ms());
@@ -772,8 +816,8 @@ fn profile_env_per_kind() {
 fn inherit_uses_default_model() {
     let fx = hub_fixture(&[]);
     ai_profiles(&fx);
-    dtech_aidlc_core::ai::set_key(&fx.hub, &kc(&fx), "corp", AI_SECRET).unwrap();
-    dtech_aidlc_core::ai::set_active(&fx.hub, "corp").unwrap();
+    dtech_aidlc_core::ai::set_key(&fx.hub, &kc(&fx), "corp", AI_SECRET, dtech_aidlc_core::audit::Via::Cli).unwrap();
+    dtech_aidlc_core::ai::set_active(&fx.hub, "corp", dtech_aidlc_core::audit::Via::Cli).unwrap();
     let mut c = config::load(&fx.hub).unwrap();
     c.insert("agents".into(), json!({"dtech-aidlc-loop-manager": "inherit"}));
     config::write(&fx.hub, &c).unwrap();
@@ -795,15 +839,15 @@ fn inherit_uses_default_model() {
 fn profile_change_mid_stage() {
     let fx = flow_fixture(&[]);
     ai_profiles(&fx);
-    dtech_aidlc_core::ai::set_key(&fx.hub, &kc(&fx), "corp", AI_SECRET).unwrap();
-    dtech_aidlc_core::ai::upsert_profile(&fx.hub, "machine", &json!({"kind": "machine"})).unwrap();
-    dtech_aidlc_core::ai::set_active(&fx.hub, "corp").unwrap();
+    dtech_aidlc_core::ai::set_key(&fx.hub, &kc(&fx), "corp", AI_SECRET, dtech_aidlc_core::audit::Via::Cli).unwrap();
+    dtech_aidlc_core::ai::upsert_profile(&fx.hub, "machine", &json!({"kind": "machine"}), dtech_aidlc_core::audit::Via::Cli).unwrap();
+    dtech_aidlc_core::ai::set_active(&fx.hub, "corp", dtech_aidlc_core::audit::Via::Cli).unwrap();
     let id = add(&fx, "A", 1);
     common::pass_stage(&fx.hub, &id, "plan");
     let mut r = runner_for(&fx, fake(&fx, "sleep"), flow_env(&fx));
     r.tick(util::now_ms());
     assert_eq!(run(&fx, &id).state, "running");
-    dtech_aidlc_core::ai::set_active(&fx.hub, "machine").unwrap();
+    dtech_aidlc_core::ai::set_active(&fx.hub, "machine", dtech_aidlc_core::audit::Via::Cli).unwrap();
     std::fs::write(fx.dir.join("stop"), "").unwrap();
     tick_until_exit(&mut r, &fx, &id);
     std::fs::remove_file(fx.dir.join("stop")).unwrap();
@@ -826,7 +870,7 @@ fn profile_problems_block_before_spawn() {
     use std::os::unix::fs::PermissionsExt;
     let fx = hub_fixture(&[]);
     ai_profiles(&fx);
-    dtech_aidlc_core::ai::set_active(&fx.hub, "corp").unwrap();
+    dtech_aidlc_core::ai::set_active(&fx.hub, "corp", dtech_aidlc_core::audit::Via::Cli).unwrap();
     let tools = fake(&fx, "auth401");
     let blocked = |fx: &Fx, id: &str, r: &mut Runner| {
         r.tick(util::now_ms());
@@ -873,8 +917,8 @@ fn probe_profile(fx: &Fx) {
     use dtech_aidlc_core::ai;
     let p = json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer",
                    "models": {"opus": "gw-opus", "sonnet": "gw-sonnet", "haiku": "gw-haiku"}});
-    ai::upsert_profile(&fx.hub, "corp", &p).unwrap();
-    ai::set_key(&fx.hub, &kc(fx), "corp", AI_SECRET).unwrap();
+    ai::upsert_profile(&fx.hub, "corp", &p, dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::set_key(&fx.hub, &kc(fx), "corp", AI_SECRET, dtech_aidlc_core::audit::Via::Cli).unwrap();
 }
 
 /// P2c AC15: one probe per model through the runner's env, classified.
@@ -917,7 +961,7 @@ fn ai_test_error_equals_block() {
     }
     let fx = hub_fixture(&[]);
     probe_profile(&fx);
-    dtech_aidlc_core::ai::set_active(&fx.hub, "corp").unwrap();
+    dtech_aidlc_core::ai::set_active(&fx.hub, "corp", dtech_aidlc_core::audit::Via::Cli).unwrap();
     let tools = fake(&fx, "probe");
     let id = add(&fx, "A", 1);
     std::fs::set_permissions(fx.dir.join("keychain"), std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -934,9 +978,9 @@ fn ai_test_error_equals_block() {
 const PAT: &str = "github_pat_TEST_SECRET_9876";
 
 fn method_b(fx: &Fx, with_token: bool) {
-    dtech_aidlc_core::github::set_method(&fx.hub, "B").unwrap();
+    dtech_aidlc_core::github::set_method(&fx.hub, "B", dtech_aidlc_core::audit::Via::Cli).unwrap();
     if with_token {
-        dtech_aidlc_core::github::set_token(&fx.hub, &kc(fx), PAT).unwrap();
+        dtech_aidlc_core::github::set_token(&fx.hub, &kc(fx), PAT, dtech_aidlc_core::audit::Via::Cli).unwrap();
     }
 }
 
@@ -1016,12 +1060,12 @@ const MASK_BEARER: &str = "bt-TESTSECRET0000000003";
 fn mask_fixture(fx: &Fx) {
     use dtech_aidlc_core::ai;
     method_b(fx, false);
-    dtech_aidlc_core::github::set_token(&fx.hub, &kc(fx), MASK_PAT).unwrap();
-    ai::upsert_profile(&fx.hub, "apikey", &json!({"kind": "apikey"})).unwrap();
+    dtech_aidlc_core::github::set_token(&fx.hub, &kc(fx), MASK_PAT, dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::upsert_profile(&fx.hub, "apikey", &json!({"kind": "apikey"}), dtech_aidlc_core::audit::Via::Cli).unwrap();
     let ep = json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"sonnet": "gw-sonnet"}});
-    ai::upsert_profile(&fx.hub, "corpb", &ep).unwrap();
-    ai::set_key(&fx.hub, &kc(fx), "apikey", MASK_KEY).unwrap();
-    ai::set_key(&fx.hub, &kc(fx), "corpb", MASK_BEARER).unwrap();
+    ai::upsert_profile(&fx.hub, "corpb", &ep, dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::set_key(&fx.hub, &kc(fx), "apikey", MASK_KEY, dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::set_key(&fx.hub, &kc(fx), "corpb", MASK_BEARER, dtech_aidlc_core::audit::Via::Cli).unwrap();
 }
 
 /// P2d AC1: no secret of either profile run (PAT, apikey key, bearer key) reaches `detail` or a
@@ -1064,7 +1108,7 @@ fn ai_test_masks_every_secret() {
 fn ai_tests_json_keeps_concurrent_entries() {
     let fx = hub_fixture(&[]);
     for p in ["p1", "p2"] {
-        dtech_aidlc_core::ai::upsert_profile(&fx.hub, p, &json!({"kind": "machine"})).unwrap();
+        dtech_aidlc_core::ai::upsert_profile(&fx.hub, p, &json!({"kind": "machine"}), dtech_aidlc_core::audit::Via::Cli).unwrap();
     }
     let tools = fake(&fx, "probe");
     std::fs::write(fx.dir.join("probe.default"), "ok").unwrap();

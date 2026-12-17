@@ -99,9 +99,9 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
     if matches!(stage, "plan" | "design") {
         paths.extend(base_clones.iter().map(|c| format!("/{}/**", c.display())));
     }
-    for tool in ["Edit", "Write"] {
-        deny.extend(paths.iter().map(|p| format!("{tool}({p})")));
-    }
+    // Claude Code matches file-permission denies only on `Edit(path)`, which covers every
+    // file-editing tool; a `Write(path)` rule is rejected as "not matched by file permission checks".
+    deny.extend(paths.iter().map(|p| format!("Edit({p})")));
     json!({
         "permissions": {
             "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TodoWrite"],
@@ -287,15 +287,23 @@ mod tests {
         let files = ["config.json", "repos.json", "settings-audit.jsonl", "intents/*/state.json", "intents/*/runner.json", "intents/*/runs/settings.json", "agents/**", "templates/**", "extensions-audit.jsonl"];
         for stage in ["plan", "design", "build", "deploy"] {
             let d = deny(stage);
-            for f in files {
-                for tool in ["Edit", "Write"] {
-                    assert!(d.contains(&format!("{tool}(//w/hub/.dtech-aidlc/{f})")), "{stage} {tool} {f}");
-                }
+            for r in &d {
+                assert!(!r.starts_with("Write("), "{stage} {r}");
+                assert!(["Bash(", "Read(", "Edit("].iter().any(|p| r.starts_with(p)), "{stage} {r}");
             }
-            let clone_rules = d.iter().filter(|r| r.contains("/w/clones/a")).count();
-            assert_eq!(clone_rules, if matches!(stage, "plan" | "design") { 2 } else { 0 }, "{stage}");
+            for f in files {
+                assert!(d.contains(&format!("Edit(//w/hub/.dtech-aidlc/{f})")), "{stage} {f}");
+            }
+            let clone_rules: Vec<&String> = d.iter().filter(|r| r.contains("/w/clones/a")).collect();
+            let want: Vec<&str> = if matches!(stage, "plan" | "design") { vec!["Edit(//w/clones/a/**)"] } else { vec![] };
+            assert_eq!(clone_rules, want, "{stage}");
+            for c in ["approve", "reject", "back", "skip", "close", "decide"] {
+                assert!(d.contains(&format!("Bash(dtech-aidlc {c}:*)")), "{stage} {c}");
+            }
+            for r in ["Bash(dtech-aidlc token:*)", "Bash(gh pr merge:*)", "Read(~/.dtech-aidlc/token)", "Read(//h/.dtech-aidlc/token)"] {
+                assert!(d.contains(&r.to_owned()), "{stage} {r}");
+            }
         }
-        assert!(plan.contains(&"Edit(//w/clones/a/**)".to_owned()) && plan.contains(&"Write(//w/clones/a/**)".to_owned()));
         let s = settings_json(home, hub, "build", &[]);
         assert_eq!(s["hooks"], json!({"Stop": [{"hooks": [{"type": "command", "command": install::HOOK, "timeout": 5}]}]}));
         assert_eq!(s["permissions"]["allow"], json!(["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TodoWrite"]));

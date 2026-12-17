@@ -3,7 +3,9 @@
 
 pub mod ai;
 pub mod artifact;
+pub mod audit;
 pub mod config;
+pub mod device_login;
 pub mod extension;
 pub mod github;
 pub mod home;
@@ -11,6 +13,8 @@ pub mod hub;
 pub mod install;
 pub mod intent;
 pub mod keychain;
+pub mod parity;
+pub mod pr_status;
 pub mod repos;
 pub mod runner;
 #[cfg(unix)]

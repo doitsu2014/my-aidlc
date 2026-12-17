@@ -1,15 +1,23 @@
 //! Machine and hub settings from the terminal: `token show|rotate`, `github ...`, `ai ...`.
 //! Each change to a hub is audited there, as the board's Settings does.
 
+use dtech_aidlc_core::audit::{self, Scope, Via};
 use dtech_aidlc_core::keychain::Keychain;
-use dtech_aidlc_core::{ai, github, home, hub, spawn};
+use dtech_aidlc_core::{ai, github, home, spawn};
 use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "\
-dtech-aidlc token show|rotate             print or replace the fixed access token
+dtech-aidlc token show                   print the fixed access token
+dtech-aidlc token rotate                 replace the fixed access token
 dtech-aidlc github status [--json] [--hub <name>]
-                                         the machine gh accounts (DTECH_AIDLC_GH picks the gh binary)
+                                         the machine gh accounts and the hub's method and PAT (DTECH_AIDLC_GH picks the gh binary)
 dtech-aidlc github login [--hub <name>]  sign in with gh auth login --web in this terminal
+dtech-aidlc github login --device [--json] [--hub <name>]
+                                         sign in with a one-time code; Enter cancels
+dtech-aidlc github switch <login> [--hub <name>]
+                                         make another signed-in account active
+dtech-aidlc github test [--stdin] [--json] [--hub <name>]
+                                         check the hub's PAT (or one from stdin, not stored)
 dtech-aidlc github logout [--user <login>] [--hub <name>]
                                          sign out one account (default: the active one)
 dtech-aidlc github method <A|B> [--hub <name>]
@@ -20,6 +28,10 @@ dtech-aidlc github remove-token [--hub <name>]
                                          delete the hub's PAT from the keychain
 dtech-aidlc ai status [--json] [--hub <name>]
                                          the hub's AI profiles, masked keys and last Test
+dtech-aidlc ai profile set <name> [--hub <name>]
+                                         add or replace a profile from one JSON object on stdin
+dtech-aidlc ai profile delete <name> [--hub <name>]
+                                         delete a profile and its key
 dtech-aidlc ai use <profile> [--hub <name>]
                                          make a profile active for the next spawns
 dtech-aidlc ai set-key <profile> [--hub <name>]
@@ -33,8 +45,9 @@ dtech-aidlc ai test <profile> [--json] [--hub <name>]
 pub fn run(args: &[&str]) -> Result<u8, String> {
     match args {
         ["token", sub @ ("show" | "rotate")] => {
-            let f = if *sub == "show" { home::token_or_create } else { home::rotate_token };
-            println!("{}", f(&home::dir()?)?);
+            let home = home::dir()?;
+            let t = if *sub == "show" { home::token_or_create(&home)? } else { home::rotate_token(&home, Via::Cli)? };
+            println!("{t}");
             Ok(0)
         }
         ["github", rest @ ..] => github_cmd(rest),
@@ -43,81 +56,182 @@ pub fn run(args: &[&str]) -> Result<u8, String> {
     }
 }
 
-/// `github status|login|logout`. With a resolved hub, each account change is audited there.
+/// `github status|login|logout|switch|test|method|set-token|remove-token`. With a resolved hub,
+/// each change is audited there.
 fn github_cmd(args: &[&str]) -> Result<u8, String> {
     let (Some(&sub), rest) = (args.first(), args.get(1..).unwrap_or(&[])) else { return Ok(usage_code()) };
-    let (mut json_out, mut hub_pick, mut user, mut method) = (false, None, None, None);
+    let (mut json_out, mut hub_pick, mut user, mut method, mut login, mut stdin, mut device) = (false, None, None, None, None, false, false);
     let mut it = rest.iter();
     while let Some(&a) = it.next() {
         match a {
-            "--json" if sub == "status" && !json_out => json_out = true,
+            "--json" if matches!(sub, "status" | "login" | "test") && !json_out => json_out = true,
             "--hub" if hub_pick.is_none() => hub_pick = Some(*it.next().ok_or("--hub needs a name")?),
             "--user" if sub == "logout" && user.is_none() => user = Some(*it.next().ok_or("--user needs a login")?),
+            "--stdin" if sub == "test" && !stdin => stdin = true,
+            "--device" if sub == "login" && !device => device = true,
             m @ ("A" | "B") if sub == "method" && method.is_none() => method = Some(m),
+            l if sub == "switch" && login.is_none() && !l.starts_with('-') => login = Some(l),
             _ => return Ok(usage_code()),
         }
     }
     let (home, hub_root, env, tools) = hub_ctx(hub_pick)?;
-    if matches!(sub, "method" | "set-token" | "remove-token") {
-        let hub = hub_root.ok_or("no hub: github method and token commands need a hub")?;
-        let kc = Keychain::from_env(&env);
+    let kc = Keychain::from_env(&env);
+    if matches!(sub, "method" | "set-token" | "remove-token" | "test") {
+        let hub = hub_root.ok_or("no hub: github method, token and test commands need a hub")?;
         let err = |(code, m): github::Error| match code {
             400 => format!("invalid {m}"),
             503 => dtech_aidlc_core::keychain::MISSING.to_owned(),
             _ => m,
         };
-        let changes = match sub {
-            "method" => github::set_method(&hub, method.ok_or("github method needs A or B")?).map_err(err)?,
-            "set-token" => {
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line).map_err(|e| format!("cannot read the token from stdin: {e}"))?;
-                github::set_token(&hub, &kc, line.trim_end_matches(['\r', '\n'])).map_err(err)?
+        match sub {
+            "method" => {
+                github::set_method(&hub, method.ok_or("github method needs A or B")?, Via::Cli).map_err(err)?;
             }
-            _ => github::remove_token(&hub, &kc).map_err(err)?,
-        };
-        for (key, old, new) in changes {
-            hub::audit(&hub, "github", &key, old, new)?;
+            "set-token" => {
+                github::set_token(&hub, &kc, &stdin_line("token")?, Via::Cli).map_err(err)?;
+            }
+            "test" => return github_test(&hub, &home, &env, &kc, &tools, stdin, json_out),
+            _ => {
+                github::remove_token(&hub, &kc, Via::Cli).map_err(err)?;
+            }
         }
         return Ok(0);
     }
-    let child = spawn::child_env(&env, &home::token(&home).unwrap_or_default(), &[]);
-    let before = github::status(&tools.gh, &child);
-    let changes = match sub {
+    let child = github::machine_env(&home, &env);
+    match sub {
         "status" => {
-            if json_out {
-                println!("{before}");
-            } else if before["gh"] == "missing" {
-                println!("gh: missing");
-            } else if before["logged_in"] != true {
-                println!("not signed in");
-            } else {
-                for a in before["accounts"].as_array().into_iter().flatten() {
-                    let tag = if a["active"] == true { " (active)" } else { "" };
-                    println!("{}{tag}", a["login"].as_str().unwrap_or(""));
-                }
-            }
-            return Ok(0);
-        }
-        "login" => {
-            github::login_interactive(&tools.gh, &child)?;
-            vec![("account".to_owned(), github::active(&before), github::active(&github::status(&tools.gh, &child)))]
-        }
-        "logout" => {
-            let login = match user {
-                Some(u) => u.to_owned(),
-                None => github::active(&before).as_str().ok_or("no active gh account")?.to_owned(),
+            let v = match &hub_root {
+                Some(h) => github::view(h, &home, &env, &kc, &tools.gh, dtech_aidlc_core::util::now_ms()),
+                None => serde_json::json!({"a": github::status(&tools.gh, &child)}),
             };
-            github::logout(&tools.gh, &child, &login)?;
-            github::logout_changes(&before, &github::status(&tools.gh, &child), &login)
+            if json_out {
+                println!("{v}");
+            } else {
+                print_github_status(&v);
+            }
+            Ok(0)
         }
-        _ => return Ok(usage_code()),
-    };
-    if let Some(h) = hub_root {
-        for (key, old, new) in changes {
-            hub::audit(&h, "github", &key, old, new)?;
+        "login" if device => device_login(hub_root.as_deref(), &tools.gh, &child, json_out),
+        "login" if !json_out => {
+            let before = github::status(&tools.gh, &child);
+            github::login_interactive(&tools.gh, &child)?;
+            if let Some(h) = hub_root {
+                let changes = [("account".to_owned(), github::active(&before), github::active(&github::status(&tools.gh, &child)))];
+                audit::record(Scope::Hub(&h), "github", &changes, Via::Cli);
+            }
+            Ok(0)
+        }
+        "logout" | "switch" => {
+            let login = match (sub, user, login) {
+                ("switch", _, Some(l)) => l.to_owned(),
+                ("switch", _, None) => return Ok(usage_code()),
+                (_, Some(u), _) => u.to_owned(),
+                _ => github::active(&github::status(&tools.gh, &child)).as_str().ok_or("no active gh account")?.to_owned(),
+            };
+            let f = if sub == "switch" { github::switch_account } else { github::logout_account };
+            f(hub_root.as_deref(), &tools.gh, &child, &login, Via::Cli).map_err(|(_, m)| if m.is_empty() { format!("invalid login {login}") } else { m })?;
+            Ok(0)
+        }
+        _ => Ok(usage_code()),
+    }
+}
+
+/// One line from stdin, without its line end (pipe it; a TTY echoes).
+fn stdin_line(what: &str) -> Result<String, String> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| format!("cannot read the {what} from stdin: {e}"))?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// `github status` as text: the machine accounts, then the warnings.
+fn print_github_status(v: &serde_json::Value) {
+    let a = &v["a"];
+    if a["gh"] == "missing" {
+        println!("gh: missing");
+    } else if a["logged_in"] != true {
+        println!("not signed in");
+    } else {
+        for acc in a["accounts"].as_array().into_iter().flatten() {
+            let tag = if acc["active"] == true { " (active)" } else { "" };
+            println!("{}{tag}", acc["login"].as_str().unwrap_or(""));
         }
     }
+    if v["b"]["warn"] == true {
+        println!("warning: the hub's GitHub token expires in {} days", v["b"]["expires_in_days"]);
+    }
+}
+
+/// `github test [--stdin]`: the saved PAT, or one from stdin (not stored).
+fn github_test(hub: &Path, home: &Path, env: &[(String, String)], kc: &Keychain, tools: &spawn::Tools, stdin: bool, json_out: bool) -> Result<u8, String> {
+    let pasted = if stdin { Some(stdin_line("token")?) } else { None };
+    if pasted.as_deref().is_some_and(|t| !dtech_aidlc_core::keychain::valid_secret(t)) {
+        return Err("invalid token".into());
+    }
+    match github::test(hub, home, env, kc, &tools.gh, pasted.as_deref()) {
+        Ok(info) if json_out => println!("{}", serde_json::json!({"login": info.login, "expires_at": info.expires_at})),
+        Ok(info) => println!("token ok: {}  expires: {}", info.login, info.expires_at.as_deref().unwrap_or("-")),
+        Err((409, m)) => return Err(if m.is_empty() { "no token saved: run dtech-aidlc github set-token".into() } else { m }),
+        Err((_, m)) => return Err(if m.is_empty() { "settings unavailable".into() } else { m }),
+    }
     Ok(0)
+}
+
+/// `github login --device` (P3b §3 answer 2): the code and URL, then a poll every second until
+/// done, expired, cancelled (a line on stdin) or a gh error. gh runs in this terminal's group.
+fn device_login(hub: Option<&Path>, gh: &Path, env: &[(String, String)], json_out: bool) -> Result<u8, String> {
+    use dtech_aidlc_core::device_login::{self, StartError, State};
+    let v = device_login::start(gh, env, false).map_err(|e| match e {
+        StartError::Running { .. } => "a sign-in is already running".to_owned(),
+        StartError::Cancelled => "cancelled".to_owned(),
+        StartError::Gh(m) => m,
+    })?;
+    if !json_out {
+        println!("Open {} and enter code {}", v.url.as_deref().unwrap_or(""), v.code.as_deref().unwrap_or(""));
+        println!("Waiting for GitHub (press Enter to cancel)");
+    }
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = cancelled.clone();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            device_login::cancel();
+        }
+    });
+    let end = loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+            break device_login::View { message: Some("cancelled".into()), ..device_login::cancel() };
+        }
+        let v = device_login::poll(hub, gh, env, Via::Cli);
+        if matches!(v.state, State::Done | State::Error) {
+            break v;
+        }
+    };
+    if json_out {
+        println!("{}", end.to_json());
+    }
+    match (end.state, end.message.as_deref()) {
+        (State::Done, _) => {
+            if !json_out {
+                let who = github::active(&github::status(gh, env));
+                println!("signed in as {}", who.as_str().unwrap_or("?"));
+            }
+            Ok(0)
+        }
+        (_, Some("timed out")) => {
+            if !json_out {
+                println!("expired");
+            }
+            Ok(1)
+        }
+        (_, m) => {
+            if !json_out {
+                println!("{}", m.unwrap_or("failed"));
+            }
+            Ok(1)
+        }
+    }
 }
 
 /// The home, the resolved hub (as `serve` resolves it), the UTF-8 process env and the tools.
@@ -142,9 +256,57 @@ fn ai_err(p: &str, (code, m): ai::Error) -> String {
     }
 }
 
-/// `ai status|use|set-key|remove-key|test`; each change is audited in the hub.
+/// `ai profile set <name>` (one JSON object on stdin) and `ai profile delete <name>`.
+fn ai_profile_cmd(args: &[&str]) -> Result<u8, String> {
+    let (op, name, hub_pick) = match args {
+        [op @ ("set" | "delete"), name] if !name.starts_with('-') => (*op, *name, None),
+        [op @ ("set" | "delete"), name, "--hub", h] if !name.starts_with('-') => (*op, *name, Some(*h)),
+        _ => return Ok(usage_code()),
+    };
+    let (_, hub_root, env, _) = hub_ctx(hub_pick)?;
+    let hub = hub_root.ok_or("no hub: ai commands need a hub")?;
+    let kc = Keychain::from_env(&env);
+    if op == "delete" {
+        ai::delete_profile(&hub, &kc, name, Via::Cli).map_err(|e| ai_err(name, e))?;
+        return Ok(0);
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(std::io::stdin(), 64 * 1024), &mut text).map_err(|e| format!("cannot read the profile from stdin: {e}"))?;
+    let obj: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("the profile on stdin is not JSON: {e}"))?;
+    if !obj.is_object() || obj.get("name").is_some() {
+        return Err("the profile on stdin must be one JSON object of its fields, without name".into());
+    }
+    ai::upsert_profile(&hub, name, &obj, Via::Cli).map_err(|e| ai_err(name, e))?;
+    Ok(0)
+}
+
+/// `ai status` as text: the profiles with masked keys, then the warnings.
+fn print_ai_status(v: &serde_json::Value) {
+    println!("keychain: {}", v["keychain"].as_str().unwrap_or(""));
+    for r in v["profiles"].as_array().into_iter().flatten() {
+        let name = r["name"].as_str().unwrap_or("");
+        let tag = if v["active"] == name { " (active)" } else { "" };
+        let key = match (r["kind"].as_str(), r["key"].as_str()) {
+            (Some("machine"), _) => "",
+            (_, Some(k)) => k,
+            _ => "key not set",
+        };
+        println!("{name}{tag}  {}  {key}", r["kind"].as_str().unwrap_or(""));
+    }
+    if v["warn_machine_unverified"] == true {
+        println!("warning: the machine profile is active and has no passing AI Test; run dtech-aidlc ai test machine");
+    }
+    if let Some(e) = v["env_error"].as_str() {
+        println!("warning: {e}");
+    }
+}
+
+/// `ai status|use|set-key|remove-key|test|profile`; each change is audited in the hub.
 fn ai_cmd(args: &[&str]) -> Result<u8, String> {
     let (Some(&sub), rest) = (args.first(), args.get(1..).unwrap_or(&[])) else { return Ok(usage_code()) };
+    if sub == "profile" {
+        return ai_profile_cmd(rest);
+    }
     let (mut json_out, mut hub_pick, mut profile) = (false, None, None);
     let mut it = rest.iter();
     while let Some(&a) = it.next() {
@@ -162,39 +324,22 @@ fn ai_cmd(args: &[&str]) -> Result<u8, String> {
     let hub = hub_root.ok_or("no hub: ai commands need a hub")?;
     let kc = Keychain::from_env(&env);
     let p = profile.unwrap_or_default();
-    let changes = match sub {
+    match sub {
         "status" => {
-            let v = ai::status(&hub, &kc)?;
+            let v = ai::view(&hub, &home, &env, &kc)?;
             if json_out {
                 println!("{v}");
             } else {
-                println!("keychain: {}", v["keychain"].as_str().unwrap_or(""));
-                for r in v["profiles"].as_array().into_iter().flatten() {
-                    let name = r["name"].as_str().unwrap_or("");
-                    let tag = if v["active"] == name { " (active)" } else { "" };
-                    let key = match (r["kind"].as_str(), r["key"].as_str()) {
-                        (Some("machine"), _) => "",
-                        (_, Some(k)) => k,
-                        _ => "key not set",
-                    };
-                    println!("{name}{tag}  {}  {key}", r["kind"].as_str().unwrap_or(""));
-                }
+                print_ai_status(&v);
             }
             return Ok(0);
         }
-        "use" => ai::set_active(&hub, p).map_err(|e| ai_err(p, e))?,
-        "set-key" => {
-            let mut line = String::new();
-            std::io::stdin().read_line(&mut line).map_err(|e| format!("cannot read the key from stdin: {e}"))?;
-            ai::set_key(&hub, &kc, p, line.trim_end_matches(['\r', '\n'])).map_err(|e| ai_err(p, e))?
-        }
-        "remove-key" => ai::remove_key(&hub, &kc, p).map_err(|e| ai_err(p, e))?,
+        "use" => ai::set_active(&hub, p, Via::Cli).map_err(|e| ai_err(p, e))?,
+        "set-key" => ai::set_key(&hub, &kc, p, &stdin_line("key")?, Via::Cli).map_err(|e| ai_err(p, e))?,
+        "remove-key" => ai::remove_key(&hub, &kc, p, Via::Cli).map_err(|e| ai_err(p, e))?,
         "test" => return ai_test_cmd(&hub, &home, &env, &kc, &tools, p, json_out),
         _ => return Ok(usage_code()),
     };
-    for (key, old, new) in changes {
-        hub::audit(&hub, "ai", &key, old, new)?;
-    }
     Ok(0)
 }
 

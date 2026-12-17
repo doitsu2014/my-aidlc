@@ -258,3 +258,92 @@ fn site_assets_served_without_source_tree() {
     assert!(r.starts_with("HTTP/1.1 200 ") && r.contains("Content-Type: application/wasm"), "{}", r.lines().next().unwrap_or(""));
     assert!(http_get(p, "/monitor").starts_with("HTTP/1.1 200 "));
 }
+
+/// A hub `pay` with one queued intent, and `app` with `fake-claude.sh` (in `mode`) as `claude`.
+#[cfg(unix)]
+fn queued_hub_with_fake(t: &Path, mode: &str, extra: &[&str]) -> (Command, PathBuf, String) {
+    use dtech_aidlc_core::{intent, runner, util};
+    use std::os::unix::fs::PermissionsExt;
+    let home = hubs(t, &["pay"]);
+    let hub = t.join("pay");
+    let id = intent::start(&hub, "cli", "Queued", None).unwrap()["id"].as_str().unwrap().to_owned();
+    runner::run(&hub, &id, util::now_ms()).unwrap();
+    let fake = t.join("fake-claude");
+    std::fs::write(&fake, include_str!("../../../tests/fixtures/fake-claude.sh").replace("__DIR__", &t.display().to_string())).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(t.join("fake.mode"), mode).unwrap();
+    let p = free_port().to_string();
+    let mut args = vec!["--port", p.as_str()];
+    args.extend_from_slice(extra);
+    let mut c = app(&home, &args);
+    c.current_dir(t).env("DTECH_AIDLC_CLAUDE", &fake);
+    (c, hub, id)
+}
+
+/// Waits up to the timeout for the child to exit; its exit code.
+#[cfg(unix)]
+fn exit_within(g: &mut Guard, limit: Duration) -> Option<i32> {
+    let start = Instant::now();
+    loop {
+        if let Some(s) = g.0.try_wait().unwrap() {
+            return s.code();
+        }
+        assert!(start.elapsed() < limit, "did not exit within {limit:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// P3b AC13: `--no-run` serves the board but spawns nothing and leaves the queue as it is.
+#[cfg(unix)]
+#[test]
+fn no_run_spawns_nothing() {
+    use dtech_aidlc_core::runner;
+    let t = tmp();
+    let (c, hub, id) = queued_hub_with_fake(&t, "hang", &["--no-run"]);
+    let (mut g, rx) = spawn_lines(c);
+    assert!(next_line(&rx).starts_with("monitor: hub \"Hub pay\""));
+    assert_eq!(next_line(&rx), "runner: not started (--no-run)");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!t.join("calls").exists(), "a session was spawned");
+    assert_eq!(runner::load(&hub, &id).unwrap().unwrap().state, "queued");
+    Command::new("kill").args(["-TERM", &g.0.id().to_string()]).status().unwrap();
+    assert_eq!(exit_within(&mut g, TIMEOUT), Some(0));
+}
+
+/// P3b AC14: SIGTERM or SIGINT stops the app within 10 s, kills the session group and blocks
+/// the run.
+#[cfg(unix)]
+fn stop_kills_sessions(signal: &str) {
+    use dtech_aidlc_core::{runner, runner_loop};
+    let t = tmp();
+    let (c, hub, id) = queued_hub_with_fake(&t, "hang", &[]);
+    let (mut g, rx) = spawn_lines(c);
+    assert!(next_line(&rx).starts_with("monitor: hub \"Hub pay\""));
+    let start = Instant::now();
+    let session = loop {
+        let r = runner::load(&hub, &id).unwrap().unwrap();
+        if let (Some(pid), true) = (r.pid, t.join("calls/1/argv").exists()) {
+            break pid;
+        }
+        assert!(start.elapsed() < TIMEOUT, "{r:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(runner_loop::group_alive(session));
+    Command::new("kill").args([signal, &g.0.id().to_string()]).status().unwrap();
+    assert_eq!(exit_within(&mut g, TIMEOUT), Some(0));
+    assert!(!runner_loop::group_alive(session), "session group {session} survived");
+    let r = runner::load(&hub, &id).unwrap().unwrap();
+    assert_eq!((r.state.as_str(), r.reason.as_deref()), ("blocked", Some("stopped: dtech-aidlc-web exited")));
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_kills_sessions_term() {
+    stop_kills_sessions("-TERM");
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_kills_sessions_int() {
+    stop_kills_sessions("-INT");
+}

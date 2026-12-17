@@ -1,7 +1,8 @@
 //! The transport: axum on hyper, HTTP/1.1 only, one request per connection. `guard` applies the
 //! `http::check` rules and the security headers to every response; `api` hands `/api` requests
-//! to `http::route` on the blocking pool. Limits: 16 connections (then 503 `busy`), an 8 KiB head,
-//! 5 s for the head and the body, the `http::max_body` caps.
+//! to `http::route` on the blocking pool. Limits: 16 connections (then 503 `busy`, from at most
+//! 16 busy writers), an 8 KiB head, 5 s for the head and the body, 1 s for a blocked write, the
+//! `http::max_body` caps.
 
 use super::http::{self, Ctx, Request};
 use crate::app::{shell, App, Mode};
@@ -15,8 +16,13 @@ use leptos::prelude::*;
 use leptos_axum::{generate_route_list, LeptosRoutes, ResponseOptions};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// CFG-010.
 const MAX_CONNECTIONS: usize = 16;
@@ -24,6 +30,16 @@ const MAX_CONNECTIONS: usize = 16;
 const DEADLINE: Duration = Duration::from_secs(5);
 /// hyper's minimum read buffer, which also caps the head.
 const MAX_HEAD: usize = 8 * 1024;
+/// How long one write or flush may stay blocked on a client that does not read (the old
+/// server's write timeout).
+const WRITE_STALL: Duration = Duration::from_secs(1);
+/// The most `write_busy` tasks at once; past it an over-cap connection is dropped at once.
+const BUSY_WRITERS: usize = 16;
+/// The highest number of concurrent `write_busy` tasks seen (test builds only).
+#[cfg(test)]
+static BUSY_NOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static BUSY_PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// When the connection was accepted; the body deadline counts from here.
 #[derive(Clone, Copy)]
@@ -204,8 +220,69 @@ fn busy_bytes() -> Vec<u8> {
     .into_bytes()
 }
 
-/// Accept loop. Never returns; the process ends on a signal.
-pub(crate) async fn serve(listener: std::net::TcpListener, ctx: Arc<Ctx>) -> ! {
+/// Fails a write or flush that stays `Pending` for `WRITE_STALL` with `TimedOut`, so a client
+/// that stops reading frees its connection slot. Reads, and a handler that has not written yet,
+/// are never timed: the timer is armed only by a `Pending` write and cleared by any progress.
+struct WriteStall<S> {
+    inner: S,
+    stall: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<S> WriteStall<S> {
+    fn new(inner: S) -> Self {
+        WriteStall { inner, stall: None }
+    }
+
+    fn timed<T>(&mut self, cx: &mut Context<'_>, r: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+        if r.is_ready() {
+            self.stall = None;
+            return r;
+        }
+        let stall = self.stall.get_or_insert_with(|| Box::pin(tokio::time::sleep(WRITE_STALL)));
+        if stall.as_mut().poll(cx).is_ready() {
+            self.stall = None;
+            return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "write stalled")));
+        }
+        Poll::Pending
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for WriteStall<S> {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for WriteStall<S> {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        let me = self.get_mut();
+        let r = Pin::new(&mut me.inner).poll_write(cx, buf);
+        me.timed(cx, r)
+    }
+
+    fn poll_write_vectored(self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        let me = self.get_mut();
+        let r = Pin::new(&mut me.inner).poll_write_vectored(cx, bufs);
+        me.timed(cx, r)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let me = self.get_mut();
+        let r = Pin::new(&mut me.inner).poll_flush(cx);
+        me.timed(cx, r)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// Accept loop, until `shutdown` resolves.
+pub(crate) async fn serve(listener: std::net::TcpListener, ctx: Arc<Ctx>, shutdown: impl Future<Output = ()>) {
     let listener = listener
         .set_nonblocking(true)
         .and_then(|()| tokio::net::TcpListener::from_std(listener));
@@ -217,10 +294,16 @@ pub(crate) async fn serve(listener: std::net::TcpListener, ctx: Arc<Ctx>) -> ! {
         }
     };
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let busy_writers = Arc::new(tokio::sync::Semaphore::new(BUSY_WRITERS));
     let busy: Arc<[u8]> = busy_bytes().into();
     let app = router(ctx);
+    tokio::pin!(shutdown);
     loop {
-        let stream = match listener.accept().await {
+        let accepted = tokio::select! {
+            () = &mut shutdown => return,
+            a = listener.accept() => a,
+        };
+        let stream = match accepted {
             Ok((s, _)) => s,
             Err(_) => {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -228,7 +311,14 @@ pub(crate) async fn serve(listener: std::net::TcpListener, ctx: Arc<Ctx>) -> ! {
             }
         };
         let Ok(permit) = slots.clone().try_acquire_owned() else {
-            tokio::spawn(write_busy(stream, busy.clone()));
+            // Past both caps the connection is dropped here, so busy tasks stay bounded.
+            if let Ok(writer) = busy_writers.clone().try_acquire_owned() {
+                let busy = busy.clone();
+                tokio::spawn(async move {
+                    write_busy(stream, busy).await;
+                    drop(writer);
+                });
+            }
             continue;
         };
         let accepted = Accepted(Instant::now());
@@ -245,14 +335,40 @@ pub(crate) async fn serve(listener: std::net::TcpListener, ctx: Arc<Ctx>) -> ! {
                 .header_read_timeout(DEADLINE)
                 .max_buf_size(MAX_HEAD)
                 .title_case_headers(true)
-                .serve_connection(TokioIo::new(stream), svc)
+                .serve_connection(TokioIo::new(WriteStall::new(stream)), svc)
                 .await;
         });
     }
 }
 
-/// Writes the `busy` bytes within 1 s, then closes.
+/// Reads and discards the request head (up to `MAX_HEAD` bytes, or to its blank line, for at
+/// most 500 ms), then writes the `busy` bytes; all within 1 s, then closes. Draining first lets a client that
+/// sent its whole request read the 503 instead of a reset.
 async fn write_busy(stream: tokio::net::TcpStream, bytes: Arc<[u8]>) {
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering;
+        let now = BUSY_NOW.fetch_add(1, Ordering::SeqCst) + 1;
+        BUSY_PEAK.fetch_max(now, Ordering::SeqCst);
+    }
+    let start = Instant::now();
+    let drain = async {
+        let mut head = Vec::new();
+        let mut buf = [0u8; 1024];
+        while head.len() < MAX_HEAD && !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            if stream.readable().await.is_err() {
+                return;
+            }
+            match stream.try_read(&mut buf) {
+                Ok(0) => return,
+                Ok(n) => head.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => return,
+            }
+        }
+    };
+    // Half the budget for the head, so a client that sends nothing still gets its 503.
+    let _ = tokio::time::timeout(Duration::from_millis(500), drain).await;
     let write = async {
         let mut sent = 0;
         while sent < bytes.len() {
@@ -261,12 +377,14 @@ async fn write_busy(stream: tokio::net::TcpStream, bytes: Arc<[u8]>) {
             }
             match stream.try_write(&bytes[sent..]) {
                 Ok(n) => sent += n,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(_) => return,
             }
         }
     };
-    let _ = tokio::time::timeout(Duration::from_secs(1), write).await;
+    let _ = tokio::time::timeout(Duration::from_secs(1).saturating_sub(start.elapsed()), write).await;
+    #[cfg(test)]
+    BUSY_NOW.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -540,6 +658,81 @@ mod tests {
         assert!(put("/api/settings/access", 5000, false).starts_with("HTTP/1.1 401 "));
         let out = put("/api/extensions/hub/template/design", 65537, true);
         assert!(out.starts_with("HTTP/1.1 413 ") && out.ends_with(r#"{"error":"body_too_large"}"#), "{out}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    }
+
+    /// P3b AC6: a client that never reads makes a blocked write fail with `TimedOut` in ~1 s.
+    #[test]
+    fn write_stall_times_out_unread() {
+        use tokio::io::AsyncWriteExt;
+        runtime().block_on(async {
+            let (a, _held_reader) = tokio::io::duplex(64);
+            let mut w = super::WriteStall::new(a);
+            let start = std::time::Instant::now();
+            let r = tokio::time::timeout(std::time::Duration::from_secs(5), w.write_all(&[b'x'; 4096])).await.unwrap();
+            assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+            assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+        });
+    }
+
+    /// P3b AC6: time spent before writing (a slow handler) is not a stall.
+    #[test]
+    fn write_stall_slow_handler_not_timed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        runtime().block_on(async {
+            let (a, mut b) = tokio::io::duplex(64);
+            let mut w = super::WriteStall::new(a);
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            w.write_all(b"late but fine").await.unwrap();
+            let mut got = [0u8; 13];
+            b.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got, b"late but fine");
+        });
+    }
+
+    /// P3b AC7: over-cap clients that send a whole request read a headered 503, and the busy
+    /// tasks never exceed `BUSY_WRITERS`.
+    #[test]
+    fn busy_writers_bounded() {
+        let (ctx, parent, _) = fixture(&[]);
+        let port = spawn_server(&ctx);
+        let held: Vec<TcpStream> = (0..16)
+            .map(|_| {
+                let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                s.write_all(b"GET /api/app HTTP/1.1\r\nHo").unwrap();
+                s
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let raw = format!("GET /api/app HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let clients: Vec<_> = (0..40)
+            .map(|_| {
+                let raw = raw.clone();
+                std::thread::spawn(move || {
+                    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                    s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                    let _ = s.write_all(raw.as_bytes());
+                    let mut out = String::new();
+                    let _ = s.read_to_string(&mut out);
+                    out
+                })
+            })
+            .collect();
+        let replies: Vec<String> = clients.into_iter().map(|c| c.join().unwrap()).filter(|o| !o.is_empty()).collect();
+        assert!(!replies.is_empty());
+        for out in &replies {
+            assert!(out.starts_with("HTTP/1.1 503 ") && out.ends_with(r#"{"error":"busy"}"#), "{out}");
+            for h in ["Content-Security-Policy: default-src 'none'", "X-Content-Type-Options: nosniff", "Cache-Control: no-store"] {
+                assert!(out.contains(h), "{h}: {out}");
+            }
+        }
+        let peak = super::BUSY_PEAK.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(peak <= super::BUSY_WRITERS, "peak {peak}");
+        drop(held);
         std::fs::remove_dir_all(parent).unwrap();
     }
 }

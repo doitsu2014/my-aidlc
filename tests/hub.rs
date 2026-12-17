@@ -12,7 +12,7 @@ fn hub_with_design(design: &str) -> PathBuf {
     assert!(ok, "{err}");
     let mut w = hub::workflow(&root).unwrap();
     w["gates"]["design"] = json!(design);
-    hub::set_workflow(&root, &w).unwrap();
+    hub::set_workflow(&root, &w, dtech_aidlc_core::audit::Via::Cli).unwrap();
     add_fixture_repo(&root);
     root
 }
@@ -402,14 +402,20 @@ fn serve_stderr_and_audit_never_hold_token() {
     let new = serde_json::from_str::<serde_json::Value>(&out).unwrap()["token"].as_str().unwrap().to_owned();
     let audit = b.join(".dtech-aidlc/settings-audit.jsonl");
     let text = std::fs::read_to_string(&audit).unwrap();
-    assert_eq!(text.lines().count(), 2, "{text}");
-    assert!(!text.contains(&old) && !text.contains(&new), "{text}");
+    // The fixture's repo add is audited too (via cli); the board wrote one line.
+    assert_eq!(text.lines().filter(|l| l.contains(r#""via":"board""#)).count(), 1, "{text}");
+    // P3b R6: the rotation is audited in the machine file.
+    let machine = std::fs::read_to_string(home.join("settings-audit.jsonl")).unwrap();
+    assert_eq!(machine.lines().count(), 1, "{machine}");
+    for t in [&text, &machine] {
+        assert!(!t.contains(&old) && !t.contains(&new), "{t}");
+    }
     // A failing append is reported on stderr, without values.
     std::fs::remove_file(&audit).unwrap();
     std::fs::create_dir(&audit).unwrap();
     assert_eq!(general(&new, "Pay Hub 2").0, 200);
     let rest = server.stop();
-    assert!(rest.iter().any(|l| l.contains("settings audit append failed for general")), "{rest:?}");
+    assert!(rest.iter().any(|l| l.contains("audit: append failed for general")), "{rest:?}");
     for l in &rest {
         assert!(!l.contains(&old) && !l.contains(&new) && !l.contains("Pay Hub"), "{l}");
     }
@@ -514,7 +520,7 @@ fn root_env_not_a_hub() {
 fn set_design_gate(root: &Path, policy: &str) {
     let mut w = hub::workflow(root).unwrap();
     w["gates"]["design"] = json!(policy);
-    hub::set_workflow(root, &w).unwrap();
+    hub::set_workflow(root, &w, dtech_aidlc_core::audit::Via::Cli).unwrap();
 }
 
 /// A new task intent under `t-0001` (created when missing), with Plan approved.

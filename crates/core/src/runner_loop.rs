@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long a session may keep running after its stage moved on (spec D3).
@@ -40,7 +41,8 @@ fn kill_group(pid: u32, mut child: Option<&mut Child>) {
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(5) {
         reap(&mut child);
-        if !signal("0") {
+        // A zombie is not alive, but Linux `kill -0` still counts it, so ask `ps` instead.
+        if !group_alive(pid) {
             return;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -49,7 +51,7 @@ fn kill_group(pid: u32, mut child: Option<&mut Child>) {
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(2) {
         reap(&mut child);
-        if !signal("0") {
+        if !group_alive(pid) {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -57,6 +59,21 @@ fn kill_group(pid: u32, mut child: Option<&mut Child>) {
     if let Some(c) = child {
         let _ = c.wait();
     }
+}
+
+/// Whether any non-zombie process is in group `pgid` (`ps -A -o pgid=,stat=` in the C locale).
+/// An exited member waiting for its reaper is state `Z` and does not count. When `ps` cannot
+/// run, the group counts as alive, so `kill_group` still ends with KILL.
+pub fn group_alive(pgid: u32) -> bool {
+    let out = match Command::new("ps").args(["-A", "-o", "pgid=,stat="]).env("LC_ALL", "C").output() {
+        Ok(o) if o.status.success() => o,
+        _ => return true,
+    };
+    let pgid = pgid.to_string();
+    String::from_utf8_lossy(&out.stdout).lines().any(|l| {
+        let mut f = l.split_whitespace();
+        f.next() == Some(pgid.as_str()) && f.next().is_some_and(|stat| !stat.starts_with('Z'))
+    })
 }
 
 /// `ps -o <field>= -p <pid>` in the C locale, trimmed; `None` when empty or on error.
@@ -113,13 +130,23 @@ pub fn banner(hub: &Path) -> String {
     format!("runner: {queued} queued, max_parallel {max}")
 }
 
-/// `recover` once, then a tick every second, forever. Holding `_lock` keeps the queue ours.
-pub fn run_forever(hub: PathBuf, home: PathBuf, tools: Tools, env: Vec<(String, String)>, _lock: HubLock) -> ! {
+/// `recover` once, then a tick every second until `stop` is set; then `shutdown`. Holding
+/// `_lock` keeps the queue ours.
+pub fn run_until(hub: PathBuf, home: PathBuf, tools: Tools, env: Vec<(String, String)>, _lock: HubLock, stop: &AtomicBool) {
     let mut r = Runner::new(hub, home, tools, env);
     guarded("recover", || r.recover());
-    loop {
+    while !stop.load(Ordering::SeqCst) {
         guarded("tick", || r.tick(util::now_ms()));
         std::thread::sleep(Duration::from_secs(1));
+    }
+    guarded("shutdown", || r.shutdown());
+}
+
+/// `run_until` with a stop that never comes (`dtech-aidlc hub run`).
+pub fn run_forever(hub: PathBuf, home: PathBuf, tools: Tools, env: Vec<(String, String)>, lock: HubLock) -> ! {
+    run_until(hub, home, tools, env, lock, &AtomicBool::new(false));
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
     }
 }
 
@@ -142,6 +169,18 @@ impl Runner {
         if let Err(e) = r {
             eprintln!("runner: {e}");
         }
+    }
+
+    /// Stops every session this runner started (TERM, KILL after 5 s) and marks its run
+    /// `blocked`, so nothing keeps running after the app exits.
+    // ponytail: sessions stop one after another, up to 5 s each; signal them all first if
+    // max_parallel grows.
+    pub fn shutdown(&mut self) {
+        for (id, mut child) in std::mem::take(&mut self.children) {
+            kill_group(child.id(), Some(&mut child));
+            self.block(&id, "stopped: dtech-aidlc-web exited".into());
+        }
+        self.moved.clear();
     }
 
     fn block(&self, id: &str, reason: String) {
@@ -598,8 +637,7 @@ mod tests {
         let pgid = c.id();
         let r = wait_probe(&mut c, Duration::from_secs(90), |_| Err(std::io::Error::other("boom")));
         assert_eq!(r, Err("probe: boom".to_owned()));
-        let alive = Command::new("kill").args(["-0", &format!("-{pgid}")]).stderr(Stdio::null()).status().unwrap().success();
-        assert!(!alive, "group {pgid} still alive");
+        assert!(!group_alive(pgid), "group {pgid} still alive");
     }
 
     #[test]

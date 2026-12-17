@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 #[test]
 fn install_writes_every_file_with_the_configured_model() {
     let root = tmp();
-    config::set(&root, "dtech-aidlc-tester", "haiku").unwrap();
+    config::set(&root, "dtech-aidlc-tester", "haiku", dtech_aidlc_core::audit::Via::Cli).unwrap();
     let r = install::install(&root, "claude").unwrap();
     assert_eq!(r["written"].as_array().unwrap().len(), 7 + 9 + 2);
     for a in ["planner", "designer", "builder", "tester", "releaser", "operator", "loop-manager"] {
