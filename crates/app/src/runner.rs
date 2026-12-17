@@ -3,7 +3,7 @@
 //! kill takes its subprocesses too. Unix only.
 
 use crate::spawn::{self, Tools};
-use dtech_aidlc_core::runner::{self, Next, Run};
+use dtech_aidlc_core::runner::{self, Ident, Next, Run};
 use dtech_aidlc_core::{config, home, intent, repos, stages, worktree};
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
@@ -44,6 +44,23 @@ fn kill_group(pid: u32, mut child: Option<&mut Child>) {
     if let Some(c) = child {
         let _ = c.wait();
     }
+}
+
+/// `ps -o <field>= -p <pid>` in the C locale, trimmed; `None` when empty or on error.
+fn ps_field(pid: u32, field: &str) -> Option<String> {
+    let o = Command::new("ps").args(["-o", &format!("{field}="), "-p", &pid.to_string()]).env("LC_ALL", "C").output().ok()?;
+    let v = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+    (!v.is_empty()).then_some(v)
+}
+
+/// The identity of a group leader (pgid = pid): start time and first command token.
+pub(crate) fn ident(pid: u32) -> Option<Ident> {
+    if ps_field(pid, "pgid")? != pid.to_string() {
+        return None;
+    }
+    let start = ps_field(pid, "lstart")?;
+    let argv0 = ps_field(pid, "command")?.split_whitespace().next()?.to_owned();
+    Some(Ident { start, argv0 })
 }
 
 fn exit_code(s: std::process::ExitStatus) -> i32 {
@@ -281,6 +298,7 @@ impl Runner {
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", self.tools.claude.display()))?;
         let pid = child.id();
+        let id_rec = ident(pid);
         self.children.insert(id.to_owned(), child);
         self.moved.remove(id);
         let wrote = runner::update(&hub, id, |cur| -> Result<Run, ()> {
@@ -291,6 +309,7 @@ impl Runner {
             r.state = "running".into();
             r.stage = stage.into();
             r.pid = Some(pid);
+            r.ident = id_rec;
             r.started_at = Some(now_ms);
             r.timeout_ms = Some(timeout_ms);
             r.spawns = spawns;
@@ -308,17 +327,15 @@ impl Runner {
         Ok(())
     }
 
-    /// After a restart (spec D5): each `running` entry has no handle. A pid that still runs the
-    /// configured claude loses its group; every such entry is `blocked`.
+    /// After a restart (spec D5): each `running` entry has no handle. A group whose leader still
+    /// has the recorded identity (P2c fix 2) is stopped; every such entry is `blocked`.
     pub fn recover(&mut self) {
-        let claude = self.tools.claude.display().to_string();
         for (id, run) in runner::all(&self.hub) {
             if run.state != "running" {
                 continue;
             }
-            if let Some(pid) = run.pid {
-                let cmd = Command::new("ps").args(["-o", "command=", "-p", &pid.to_string()]).output();
-                if cmd.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&claude)) {
+            if let (Some(pid), Some(rec)) = (run.pid, run.ident.as_ref()) {
+                if ident(pid).as_ref() == Some(rec) {
                     kill_group(pid, None);
                 }
             }
@@ -328,5 +345,22 @@ impl Runner {
                 format!("app serve restarted while {stage} was running; the session was stopped. Retry to run it again."),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+
+    #[test]
+    fn ident_of_self_group_child() {
+        let mut c = Command::new("sleep").arg("5").process_group(0).spawn().unwrap();
+        let a = ident(c.id()).unwrap();
+        assert!(a.argv0.ends_with("sleep"), "{a:?}");
+        assert_eq!(ident(c.id()), Some(a));
+        c.kill().unwrap();
+        c.wait().unwrap();
+        assert_eq!(ident(c.id()), None);
     }
 }

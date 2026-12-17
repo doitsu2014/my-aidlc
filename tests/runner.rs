@@ -251,23 +251,70 @@ fn restart_keeps_states() {
     assert_eq!(keep(&fx), ["awaiting_approval", "blocked"]);
 }
 
-/// AC5b: a pid that is not the configured claude is never signalled.
+/// `ps -o <field>= -p <pid>`, trimmed.
+fn ps(pid: u32, field: &str) -> String {
+    let o = Command::new("ps").args(["-o", &format!("{field}="), "-p", &pid.to_string()]).env("LC_ALL", "C").output().unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_owned()
+}
+
+/// P2c AC2: `recover` signals only a group whose recorded identity matches exactly.
 #[test]
-fn recover_spares_foreign_pid() {
+fn recover_needs_exact_ident() {
+    use std::os::unix::process::CommandExt;
     let fx = hub_fixture(&[]);
-    let id = add(&fx, "A", 1);
-    let mut sleep = Command::new("sleep").arg("30").spawn().unwrap();
-    set(&fx, &id, |r| {
+    let tools = fake(&fx, "sleep");
+    // 1. A foreign process whose command line holds the claude path, with a wrong start time.
+    let a = add(&fx, "A", 1);
+    let script = format!("sleep 30; : {}", tools.claude.display());
+    let mut foreign = Command::new("sh").args(["-c", &script]).process_group(0).spawn().unwrap();
+    let fpid = foreign.id();
+    let t = Instant::now();
+    while !ps(fpid, "command").contains(&tools.claude.display().to_string()) {
+        assert!(t.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let argv0 = ps(fpid, "command").split_whitespace().next().unwrap().to_owned();
+    set(&fx, &a, |r| {
         r.state = "running".into();
-        r.pid = Some(sleep.id());
+        r.pid = Some(fpid);
+        r.started_at = Some(util::now_ms());
+        r.ident = Some(runner::Ident { start: "Mon Jan  1 00:00:00 2001".into(), argv0 });
+    });
+    // 3. A P2b entry (no ident) on a live process group.
+    let c = add(&fx, "C", 3);
+    let mut p2b = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+    set(&fx, &c, |r| {
+        r.state = "running".into();
+        r.pid = Some(p2b.id());
         r.started_at = Some(util::now_ms());
     });
-    let mut r = runner_for(&fx, fake(&fx, "sleep"), base_env(&fx));
-    r.recover();
-    assert_eq!(run(&fx, &id).state, "blocked");
-    assert!(sleep.try_wait().unwrap().is_none(), "recover signalled a foreign pid");
-    sleep.kill().unwrap();
-    sleep.wait().unwrap();
+    // 2. A real spawn through tick records the identity.
+    let b = add(&fx, "B", 0);
+    let mut r1 = runner_for(&fx, tools.clone(), base_env(&fx));
+    r1.tick(util::now_ms());
+    let rb = run(&fx, &b);
+    assert_eq!(rb.state, "running", "{rb:?}");
+    assert!(rb.ident.is_some(), "{rb:?}");
+    let bpid = rb.pid.unwrap();
+    drop(r1);
+
+    let mut r2 = runner_for(&fx, tools, base_env(&fx));
+    r2.recover();
+    for id in [&a, &b, &c] {
+        assert_eq!(run(&fx, id).state, "blocked", "{id}");
+    }
+    assert!(group_alive(fpid), "recover signalled a foreign group");
+    assert!(foreign.try_wait().unwrap().is_none());
+    assert!(p2b.try_wait().unwrap().is_none(), "recover signalled a P2b entry");
+    let t = Instant::now();
+    while group_alive(bpid) {
+        assert!(t.elapsed() < Duration::from_secs(6), "recorded session survived recover");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for ch in [&mut foreign, &mut p2b] {
+        ch.kill().unwrap();
+        ch.wait().unwrap();
+    }
 }
 
 /// The recorded call `n`: argv (NUL-separated), cwd, env lines.
