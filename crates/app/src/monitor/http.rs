@@ -3848,4 +3848,12 @@ mod tests {
         assert_eq!((audit.len(), &audit[1]["revision"]), (2, &serde_json::Value::Null));
         std::fs::remove_dir_all(parent).unwrap();
     }
+
+    /// P2d AC7: the empty-hub banner strings in `hub.js`.
+    #[test]
+    fn hub_js_empty_hub_banner() {
+        for want in ["Add a repo in Settings → Repos", "/settings#hub-repos", "function repoBanner", "repos.length > 0", "repoBanner(repos)", "repoBanner(rs.repos || [])"] {
+            assert!(HUB_JS.contains(want), "{want}");
+        }
+    }
 }

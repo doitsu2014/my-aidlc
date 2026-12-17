@@ -14,6 +14,7 @@
   const TOKEN_LABELS = ['Input', 'Output', 'Cache read', 'Cache write'];
   const STALE = 'The artifact changed since this page loaded. Reload to review the new revision.';
   const HINT_HELP = 'Optional. The AI picks the affected repos during Design and explains any difference from these hints.';
+  const EMPTY_HUB = 'This hub has no repos. Add a repo in Settings → Repos before Design.';
   const enc = encodeURIComponent;
   let hub = null; // {root, name, description} from /api/app
   let registry = []; // /api/settings/registry rows, for the Repo selector labels
@@ -63,6 +64,12 @@
   const reposText = (rs) => !rs || rs.length === 0 ? 'waiting for Design'
     : repoName(rs[0]) + (rs.length > 1 ? ' +' + (rs.length - 1) : '');
   const short = (rev) => rev ? String(rev).replace(/^fnv1a64:/, '').slice(0, 10) : '-';
+  // P2d R7: a hub with no repos cannot pass Design; say so where tasks and intents are made.
+  function repoBanner(repos) {
+    if (repos.length > 0) return null;
+    return h('div', { role: 'status', class: 'callout card flex flex-wrap gap-2 items-center' },
+      EMPTY_HUB, ' ', h('a', { href: '/settings#hub-repos' }, 'Open Settings → Repos'));
+  }
   const viaLabel = (v) => v === 'agent-review' ? 'delegated' : v === 'ask' ? 'cli (ask)' : v || '';
 
   const view = $('view-board');
@@ -147,7 +154,7 @@
       button('Confirm', () => markDone(t.id, boardPage), true)));
     if (location.pathname !== at) return;
     page('Board · ' + hub.name, button('+ New task', () => newTask(rs.repos || []), true),
-      banners, h('div', { class: 'flex flex-wrap gap-4' }, cols));
+      repoBanner(rs.repos || []), banners, h('div', { class: 'flex flex-wrap gap-4' }, cols));
   }
   async function markDone(id, then) {
     const r = await send('POST', '/api/tasks/' + enc(id) + '/done', {});
@@ -159,7 +166,7 @@
     const title = h('input', { required: true, maxLength: 200 });
     const description = h('textarea', { rows: 3 });
     const hints = hintPicker(repos, []);
-    modal('New task', [field('Title', title), field('Description', description), hints.box], 'Create', async () => {
+    modal('New task', [repoBanner(repos), field('Title', title), field('Description', description), hints.box], 'Create', async () => {
       if (!title.value.trim()) return 'Title is required.';
       const r = await send('POST', '/api/tasks', { title: title.value.trim(), description: description.value, repo_hints: hints.value() });
       if (!r.ok) return problem(r);
@@ -190,7 +197,7 @@
       }));
     const usage = card('Usage', h('p', { class: 'm-0 label' }, 'Loading usage…'));
     if (location.pathname !== at) return;
-    page(t.id + ' · ' + t.title, actions,
+    page(t.id + ' · ' + t.title, actions, repoBanner(repos),
       h('div', { class: 'card flex flex-col gap-1' },
         h('span', null, 'Status: ' + t.status),
         h('span', { class: 'label' }, 'Repo hints: ' + (hints.length ? hints.join(', ') : 'none')),
@@ -202,7 +209,7 @@
   function addIntent(t, repos) {
     const title = h('input', { required: true, maxLength: 200 });
     const hints = hintPicker(repos, t.repo_hints || []);
-    modal('Add intent', [field('Intent title', title), hints.box], 'Add intent', async () => {
+    modal('Add intent', [repoBanner(repos), field('Intent title', title), hints.box], 'Add intent', async () => {
       if (!title.value.trim()) return 'Title is required.';
       const r = await send('POST', '/api/tasks/' + enc(t.id) + '/intents', { title: title.value.trim(), repo_hints: hints.value() });
       if (!r.ok) return problem(r);
