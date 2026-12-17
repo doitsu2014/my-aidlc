@@ -25,12 +25,27 @@ pub fn parse_ts(ts: &str) -> Option<f64> {
     let b = ts.as_bytes();
     let num = |from: usize, len: usize| -> Option<i64> {
         let s = ts.get(from..from + len)?;
-        s.bytes().all(|c| c.is_ascii_digit()).then(|| s.parse().ok())?
+        s.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| s.parse().ok())?
     };
-    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' {
+    if b.len() < 19
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't' | b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
         return None;
     }
-    let (y, mo, d, h, mi, s) = (num(0, 4)?, num(5, 2)?, num(8, 2)?, num(11, 2)?, num(14, 2)?, num(17, 2)?);
+    let (y, mo, d, h, mi, s) = (
+        num(0, 4)?,
+        num(5, 2)?,
+        num(8, 2)?,
+        num(11, 2)?,
+        num(14, 2)?,
+        num(17, 2)?,
+    );
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
         return None;
     }
@@ -48,7 +63,11 @@ pub fn parse_ts(ts: &str) -> Option<f64> {
         "" | "Z" | "z" => 0,
         z if z.len() == 6 && matches!(z.as_bytes()[0], b'+' | b'-') && z.as_bytes()[3] == b':' => {
             let m = num(i + 1, 2)? * 60 + num(i + 4, 2)?;
-            if z.starts_with('-') { -m } else { m }
+            if z.starts_with('-') {
+                -m
+            } else {
+                m
+            }
         }
         _ => return None,
     };
@@ -86,12 +105,19 @@ pub fn fmt_ms(ms: f64, offset_min: i32) -> String {
     let secs = (ms / 1000.0).floor() as i64 + i64::from(offset_min) * 60;
     let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
     let t = secs.rem_euclid(86_400);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", t / 3600, t % 3600 / 60, t % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
+        t / 3600,
+        t % 3600 / 60,
+        t % 60
+    )
 }
 
 /// `fmt_ms` of an RFC 3339 string; empty when it is not one.
 pub fn fmt(ts: &str, offset_min: i32) -> String {
-    parse_ts(ts).map(|ms| fmt_ms(ms, offset_min)).unwrap_or_default()
+    parse_ts(ts)
+        .map(|ms| fmt_ms(ms, offset_min))
+        .unwrap_or_default()
 }
 
 /// `Times: local, UTC+hh:mm`.
@@ -126,7 +152,11 @@ pub fn full(n: f64) -> String {
         }
         out.push(c);
     }
-    if v < 0 { format!("-{out}") } else { out }
+    if v < 0 {
+        format!("-{out}")
+    } else {
+        out
+    }
 }
 
 /// `950`, `1.2K`, `3.4M`, `5B` (en-US compact notation, at most one decimal).
@@ -141,7 +171,11 @@ pub fn compact(n: f64) -> String {
         _ => return format!("{}", n.round() + 0.0),
     };
     let r = (v * 10.0).round() / 10.0;
-    if r.fract() == 0.0 { format!("{r:.0}{unit}") } else { format!("{r:.1}{unit}") }
+    if r.fract() == 0.0 {
+        format!("{r:.0}{unit}")
+    } else {
+        format!("{r:.1}{unit}")
+    }
 }
 
 /// A revision for display: the hash part, 10 characters, or `-`.
@@ -154,16 +188,39 @@ pub fn short(rev: Option<&str>) -> String {
 
 /// The events table headers: `Repo` first only under "All repos" (`repo_filter` empty).
 pub fn event_columns(repo_filter: &str) -> Vec<&'static str> {
-    with_repo(repo_filter, &["Time", "Event", "Intent", "Stage", "Agent", "Model", "Via", "Outcome", "ms"])
+    with_repo(
+        repo_filter,
+        &[
+            "Time", "Event", "Intent", "Stage", "Agent", "Model", "Via", "Outcome", "ms",
+        ],
+    )
 }
 
 /// The intents table headers: `Repo` first only under "All repos".
 pub fn intent_columns(repo_filter: &str) -> Vec<&'static str> {
-    with_repo(repo_filter, &["Intent", "Progress", "Last event", "Events", "Errors", "Input", "Output", "Cache read", "Cache write"])
+    with_repo(
+        repo_filter,
+        &[
+            "Intent",
+            "Progress",
+            "Last event",
+            "Events",
+            "Errors",
+            "Input",
+            "Output",
+            "Cache read",
+            "Cache write",
+        ],
+    )
 }
 
 fn with_repo(repo_filter: &str, cols: &[&'static str]) -> Vec<&'static str> {
-    repo_filter.is_empty().then_some("Repo").into_iter().chain(cols.iter().copied()).collect()
+    repo_filter
+        .is_empty()
+        .then_some("Repo")
+        .into_iter()
+        .chain(cols.iter().copied())
+        .collect()
 }
 
 /// One token amount: the rise of a session's running total at one `session.usage` snapshot.
@@ -179,7 +236,11 @@ pub struct Delta {
 pub fn token_deltas(events: &[serde_json::Value]) -> Vec<Delta> {
     let mut by: Vec<(String, Vec<(f64, f64)>)> = Vec::new();
     for e in events {
-        let (Some(session), Some(i), Some(o)) = (e["session_id"].as_str(), e["input_tokens"].as_f64(), e["output_tokens"].as_f64()) else {
+        let (Some(session), Some(i), Some(o)) = (
+            e["session_id"].as_str(),
+            e["input_tokens"].as_f64(),
+            e["output_tokens"].as_f64(),
+        ) else {
             continue;
         };
         if e["event"] != "session.usage" || session.is_empty() {
@@ -196,7 +257,11 @@ pub fn token_deltas(events: &[serde_json::Value]) -> Vec<Delta> {
         list.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut prev = 0.0;
         for (ts, total) in list {
-            out.push(Delta { ts, session: session.clone(), v: (total - prev).max(0.0) });
+            out.push(Delta {
+                ts,
+                session: session.clone(),
+                v: (total - prev).max(0.0),
+            });
             prev = total;
         }
     }
@@ -226,16 +291,29 @@ pub fn slot(starts: &[f64], t: f64) -> Option<usize> {
 /// A bucket label: `HH:00` hourly, else `MM-DD` (local time).
 pub fn bucket_label(t: f64, hourly: bool, offset_min: i32) -> String {
     let f = fmt_ms(t, offset_min);
-    if hourly { format!("{}:00", &f[11..13]) } else { f[5..10].to_owned() }
+    if hourly {
+        format!("{}:00", &f[11..13])
+    } else {
+        f[5..10].to_owned()
+    }
 }
 
 /// The stage position of one intent from its events: one class per stage (`done`, `current`,
 /// `todo`) and the label (`design 2/6`, `done 6/6`, `, closed`).
 pub fn progress(list: &[&serde_json::Value]) -> (Vec<&'static str>, String) {
-    let cur = list.iter().filter_map(|e| STAGES.iter().position(|s| e["stage"] == *s)).max();
-    let ok_at = |name: &str, stage: &str| list.iter().any(|e| e["event"] == name && e["outcome"] == "ok" && e["stage"] == stage);
-    let cur_done = cur.is_some_and(|c| ok_at("gate.approved", STAGES[c]) || ok_at("stage.skipped", STAGES[c]));
-    let closed = list.iter().any(|e| e["event"] == "intent.closed" && e["outcome"] == "ok");
+    let cur = list
+        .iter()
+        .filter_map(|e| STAGES.iter().position(|s| e["stage"] == *s))
+        .max();
+    let ok_at = |name: &str, stage: &str| {
+        list.iter()
+            .any(|e| e["event"] == name && e["outcome"] == "ok" && e["stage"] == stage)
+    };
+    let cur_done =
+        cur.is_some_and(|c| ok_at("gate.approved", STAGES[c]) || ok_at("stage.skipped", STAGES[c]));
+    let closed = list
+        .iter()
+        .any(|e| e["event"] == "intent.closed" && e["outcome"] == "ok");
     let classes = (0..STAGES.len())
         .map(|i| match cur {
             Some(c) if i < c || (i == c && cur_done) => "done",
@@ -249,7 +327,11 @@ pub fn progress(list: &[&serde_json::Value]) -> (Vec<&'static str>, String) {
         Some(c) => format!("{} {}/6", STAGES[c], c + 1),
     };
     if closed {
-        label += if label.is_empty() { "closed" } else { ", closed" };
+        label += if label.is_empty() {
+            "closed"
+        } else {
+            ", closed"
+        };
     }
     (classes, label)
 }
@@ -258,11 +340,23 @@ pub fn progress(list: &[&serde_json::Value]) -> (Vec<&'static str>, String) {
 /// bad (Errors).
 pub fn change(cur: f64, prev: Option<f64>, invert: bool) -> (String, &'static str) {
     match prev {
-        Some(p) if p == 0.0 && cur > 0.0 => ("new".into(), if invert { "chg-down" } else { "chg-up" }),
+        Some(p) if p == 0.0 && cur > 0.0 => {
+            ("new".into(), if invert { "chg-down" } else { "chg-up" })
+        }
         Some(p) if p > 0.0 => {
             let pct = (cur - p) / p * 100.0;
-            let text = if pct >= 0.0 { format!("▲ +{}%", pct.round()) } else { format!("▼ {}%", pct.round()) };
-            let class = if pct == 0.0 { "" } else if (pct > 0.0) != invert { "chg-up" } else { "chg-down" };
+            let text = if pct >= 0.0 {
+                format!("▲ +{}%", pct.round())
+            } else {
+                format!("▼ {}%", pct.round())
+            };
+            let class = if pct == 0.0 {
+                ""
+            } else if (pct > 0.0) != invert {
+                "chg-up"
+            } else {
+                "chg-down"
+            };
             (text, class)
         }
         _ => ("–".into(), ""),
@@ -288,9 +382,18 @@ mod tests {
     #[test]
     fn times_parse_and_format_like_app_js() {
         assert_eq!(parse_ts("1970-01-01T00:00:01Z"), Some(1000.0));
-        assert_eq!(parse_ts("2026-01-02T03:04:05.678Z"), Some(1_767_323_045_678.0));
-        assert_eq!(parse_ts("2026-01-02T05:04:05+02:00"), parse_ts("2026-01-02T03:04:05Z"));
-        assert_eq!(parse_ts("2026-01-02T03:04:05"), parse_ts("2026-01-02T03:04:05Z"));
+        assert_eq!(
+            parse_ts("2026-01-02T03:04:05.678Z"),
+            Some(1_767_323_045_678.0)
+        );
+        assert_eq!(
+            parse_ts("2026-01-02T05:04:05+02:00"),
+            parse_ts("2026-01-02T03:04:05Z")
+        );
+        assert_eq!(
+            parse_ts("2026-01-02T03:04:05"),
+            parse_ts("2026-01-02T03:04:05Z")
+        );
         assert_eq!(parse_ts("t"), None);
         assert_eq!(parse_ts("2026-13-02T03:04:05Z"), None);
         assert_eq!(fmt("2026-01-02T03:04:05Z", 0), "2026-01-02 03:04:05");
@@ -330,10 +433,24 @@ mod tests {
     #[test]
     fn token_deltas_are_rises_per_session() {
         let e = |ts: &str, s: &str, i: u64, o: u64| serde_json::json!({"event": "session.usage", "ts": ts, "session_id": s, "input_tokens": i, "output_tokens": o});
-        let events = [e("2026-01-01T00:00:02Z", "a", 30, 10), e("2026-01-01T00:00:01Z", "a", 10, 0), e("2026-01-01T00:00:03Z", "b", 5, 5),
-            serde_json::json!({"event": "session.usage", "session_id": "c", "input_tokens": null, "output_tokens": 1})];
-        let d: Vec<(String, f64)> = token_deltas(&events).into_iter().map(|d| (d.session, d.v)).collect();
-        assert_eq!(d, [("a".to_owned(), 10.0), ("a".to_owned(), 30.0), ("b".to_owned(), 10.0)]);
+        let events = [
+            e("2026-01-01T00:00:02Z", "a", 30, 10),
+            e("2026-01-01T00:00:01Z", "a", 10, 0),
+            e("2026-01-01T00:00:03Z", "b", 5, 5),
+            serde_json::json!({"event": "session.usage", "session_id": "c", "input_tokens": null, "output_tokens": 1}),
+        ];
+        let d: Vec<(String, f64)> = token_deltas(&events)
+            .into_iter()
+            .map(|d| (d.session, d.v))
+            .collect();
+        assert_eq!(
+            d,
+            [
+                ("a".to_owned(), 10.0),
+                ("a".to_owned(), 30.0),
+                ("b".to_owned(), 10.0)
+            ]
+        );
     }
 
     #[test]
@@ -341,7 +458,12 @@ mod tests {
         let lo = parse_ts("2026-01-01T22:30:00Z").unwrap();
         let hi = parse_ts("2026-01-03T01:00:00Z").unwrap();
         let days = buckets(lo, hi, false, 120);
-        assert_eq!(days.iter().map(|t| bucket_label(*t, false, 120)).collect::<Vec<_>>(), ["01-02", "01-03"]);
+        assert_eq!(
+            days.iter()
+                .map(|t| bucket_label(*t, false, 120))
+                .collect::<Vec<_>>(),
+            ["01-02", "01-03"]
+        );
         assert_eq!(slot(&days, lo), Some(0));
         assert_eq!(slot(&days, lo - DAY), None);
         let hours = buckets(lo, lo + 7_200_000.0, true, 0);
@@ -354,11 +476,23 @@ mod tests {
         let e = |stage: &str, event: &str| serde_json::json!({"stage": stage, "event": event, "outcome": "ok"});
         let (a, b) = (e("plan", "gate.approved"), e("design", "stage.started"));
         let (classes, label) = progress(&[&a, &b]);
-        assert_eq!((classes[..3].to_vec(), label.as_str()), (vec!["done", "current", "todo"], "design 2/6"));
-        let (m, c) = (e("maintain", "gate.approved"), e("maintain", "intent.closed"));
+        assert_eq!(
+            (classes[..3].to_vec(), label.as_str()),
+            (vec!["done", "current", "todo"], "design 2/6")
+        );
+        let (m, c) = (
+            e("maintain", "gate.approved"),
+            e("maintain", "intent.closed"),
+        );
         assert_eq!(progress(&[&m, &c]).1, "done 6/6, closed");
-        assert_eq!(change(12.0, Some(10.0), false), ("▲ +20%".to_owned(), "chg-up"));
-        assert_eq!(change(5.0, Some(10.0), true), ("▼ -50%".to_owned(), "chg-up"));
+        assert_eq!(
+            change(12.0, Some(10.0), false),
+            ("▲ +20%".to_owned(), "chg-up")
+        );
+        assert_eq!(
+            change(5.0, Some(10.0), true),
+            ("▼ -50%".to_owned(), "chg-up")
+        );
         assert_eq!(change(3.0, Some(0.0), true), ("new".to_owned(), "chg-down"));
         assert_eq!(change(3.0, None, false), ("–".to_owned(), ""));
     }

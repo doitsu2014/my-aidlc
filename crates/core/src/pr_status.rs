@@ -36,15 +36,18 @@ pub fn classify(rollup: &[Value]) -> Ci {
     }
     let s = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_owned();
     let failed = rollup.iter().any(|c| {
-        matches!(s(c, "conclusion").as_str(), "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE")
-            || matches!(s(c, "state").as_str(), "FAILURE" | "ERROR")
+        matches!(
+            s(c, "conclusion").as_str(),
+            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+        ) || matches!(s(c, "state").as_str(), "FAILURE" | "ERROR")
     });
     if failed {
         return Ci::Fail;
     }
     let pending = rollup.iter().any(|c| {
         let status = s(c, "status");
-        (!status.is_empty() && status != "COMPLETED") || matches!(s(c, "state").as_str(), "PENDING" | "EXPECTED")
+        (!status.is_empty() && status != "COMPLETED")
+            || matches!(s(c, "state").as_str(), "PENDING" | "EXPECTED")
     });
     if pending {
         Ci::Pending
@@ -76,12 +79,22 @@ fn row_of(out: &str) -> Value {
     if !matches!(state.as_str(), "open" | "merged" | "closed") {
         return json!({"pr": null, "ci": null, "pr_error": "gh returned an unknown PR state"});
     }
-    let rollup = pr["statusCheckRollup"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let rollup = pr["statusCheckRollup"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     json!({"pr": {"number": pr["number"], "url": url, "state": state}, "ci": classify(rollup).as_str(), "pr_error": null})
 }
 
 /// `{pr, ci, pr_error}` for `slug@branch` from `gh` (or the cache when `max_age` allows).
-fn read(hub: &Path, gh: &Path, env: &[(String, String)], slug: &str, branch: &str, max_age: Duration) -> Value {
+fn read(
+    hub: &Path,
+    gh: &Path,
+    env: &[(String, String)],
+    slug: &str,
+    branch: &str,
+    max_age: Duration,
+) -> Value {
     let key = (hub.to_path_buf(), format!("{slug}@{branch}"));
     if !max_age.is_zero() {
         let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -89,23 +102,55 @@ fn read(hub: &Path, gh: &Path, env: &[(String, String)], slug: &str, branch: &st
             return v.clone();
         }
     }
-    let args = ["pr", "list", "--repo", slug, "--head", branch, "--state", "all", "--limit", "1", "--json", "number,url,state,statusCheckRollup"];
-    let secrets: Vec<String> = env.iter().filter(|(k, _)| k == "GH_TOKEN" || k == "GITHUB_TOKEN").map(|(_, v)| v.clone()).collect();
+    let args = [
+        "pr",
+        "list",
+        "--repo",
+        slug,
+        "--head",
+        branch,
+        "--state",
+        "all",
+        "--limit",
+        "1",
+        "--json",
+        "number,url,state,statusCheckRollup",
+    ];
+    let secrets: Vec<String> = env
+        .iter()
+        .filter(|(k, _)| k == "GH_TOKEN" || k == "GITHUB_TOKEN")
+        .map(|(_, v)| v.clone())
+        .collect();
     let failed = |e: &str| json!({"pr": null, "ci": null, "pr_error": util::mask_secrets(e.lines().next().unwrap_or("gh failed"), &secrets)});
     let v = match github::gh_limited(gh, env, &args, GH_LIMIT) {
         Ok(o) if o.status.success() => row_of(&String::from_utf8_lossy(&o.stdout)),
-        Ok(o) => failed(String::from_utf8_lossy(&o.stderr).lines().find(|l| !l.trim().is_empty()).unwrap_or("gh failed").trim()),
+        Ok(o) => failed(
+            String::from_utf8_lossy(&o.stderr)
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("gh failed")
+                .trim(),
+        ),
         Err(e) => failed(&e),
     };
     if !max_age.is_zero() {
-        CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), v.clone()));
+        CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (Instant::now(), v.clone()));
     }
     v
 }
 
 /// Fills `pr`, `ci` and `pr_error` of each `detail["repos"]` row (`name`, `branch`). `env` is the
 /// hub's gh env, or its error (method B without a token: `"no token"`, and no `gh` runs).
-pub fn attach(detail: &mut Value, hub: &Path, gh: &Path, env: Result<&[(String, String)], &str>, max_age: Duration) {
+pub fn attach(
+    detail: &mut Value,
+    hub: &Path,
+    gh: &Path,
+    env: Result<&[(String, String)], &str>,
+    max_age: Duration,
+) {
     let hub_repos = repos::load_hub(hub).unwrap_or_default();
     for row in detail["repos"].as_array_mut().into_iter().flatten() {
         let name = row["name"].as_str().unwrap_or_default();
@@ -130,26 +175,67 @@ mod tests {
         let ok = json!({"status": "COMPLETED", "conclusion": "SUCCESS"});
         assert_eq!(classify(&[]), Ci::None);
         assert_eq!(classify(&[ok.clone(), ok.clone()]), Ci::Pass);
-        assert_eq!(classify(&[ok.clone(), json!({"status": "IN_PROGRESS", "conclusion": ""})]), Ci::Pending);
-        assert_eq!(classify(&[ok.clone(), json!({"status": "COMPLETED", "conclusion": "FAILURE"}), json!({"status": "QUEUED"})]), Ci::Fail);
+        assert_eq!(
+            classify(&[
+                ok.clone(),
+                json!({"status": "IN_PROGRESS", "conclusion": ""})
+            ]),
+            Ci::Pending
+        );
+        assert_eq!(
+            classify(&[
+                ok.clone(),
+                json!({"status": "COMPLETED", "conclusion": "FAILURE"}),
+                json!({"status": "QUEUED"})
+            ]),
+            Ci::Fail
+        );
         assert_eq!(classify(&[ok.clone(), json!({"state": "ERROR"})]), Ci::Fail);
-        assert_eq!(classify(&[ok.clone(), json!({"state": "PENDING"})]), Ci::Pending);
+        assert_eq!(
+            classify(&[ok.clone(), json!({"state": "PENDING"})]),
+            Ci::Pending
+        );
         assert_eq!(classify(&[json!({"state": "SUCCESS"})]), Ci::Pass);
-        for c in ["TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"] {
-            assert_eq!(classify(&[json!({"status": "COMPLETED", "conclusion": c})]), Ci::Fail, "{c}");
+        for c in [
+            "TIMED_OUT",
+            "CANCELLED",
+            "ACTION_REQUIRED",
+            "STARTUP_FAILURE",
+        ] {
+            assert_eq!(
+                classify(&[json!({"status": "COMPLETED", "conclusion": c})]),
+                Ci::Fail,
+                "{c}"
+            );
         }
     }
 
     /// A URL that does not start with `https://github.com/` never becomes a link.
     #[test]
     fn row_rejects_non_github_url() {
-        let pr = |url: &str| format!(r#"[{{"number": 1, "url": "{url}", "state": "OPEN", "statusCheckRollup": []}}]"#);
-        for bad in ["javascript:alert(1)", "http://github.com/a/b/pull/1", "https://github.com.evil/a/pull/1", "https://evil.example/x"] {
+        let pr = |url: &str| {
+            format!(
+                r#"[{{"number": 1, "url": "{url}", "state": "OPEN", "statusCheckRollup": []}}]"#
+            )
+        };
+        for bad in [
+            "javascript:alert(1)",
+            "http://github.com/a/b/pull/1",
+            "https://github.com.evil/a/pull/1",
+            "https://evil.example/x",
+        ] {
             let v = row_of(&pr(bad));
-            assert_eq!((&v["pr"], v["pr_error"].is_string()), (&Value::Null, true), "{bad}");
+            assert_eq!(
+                (&v["pr"], v["pr_error"].is_string()),
+                (&Value::Null, true),
+                "{bad}"
+            );
         }
         let v = row_of(&pr("https://github.com/acme/a/pull/1"));
-        assert_eq!(v, json!({"pr": {"number": 1, "url": "https://github.com/acme/a/pull/1", "state": "open"}, "ci": "none", "pr_error": null}));
+        assert_eq!(
+            v,
+            json!({"pr": {"number": 1, "url": "https://github.com/acme/a/pull/1", "state": "open"}, "ci": "none", "pr_error": null})
+        );
         assert!(row_of("not json")["pr_error"].is_string());
     }
 
@@ -164,7 +250,12 @@ mod tests {
             crate::hub::init(&d.join("home"), &d.join("hub"), Some("Hub")).unwrap();
             let hub = d.join("hub").canonicalize().unwrap();
             for n in ["a", "b"] {
-                repos::add_hub(&hub, &json!({"name": n, "github": format!("acme/{n}"), "description": n}), crate::audit::Via::Cli).unwrap();
+                repos::add_hub(
+                    &hub,
+                    &json!({"name": n, "github": format!("acme/{n}"), "description": n}),
+                    crate::audit::Via::Cli,
+                )
+                .unwrap();
             }
             let detail = json!({"repos": [{"name": "a", "branch": "aidlc/x"}, {"name": "b", "branch": "aidlc/x"}, {"name": "gone", "branch": "aidlc/x"}]});
             (d, gh, hub, detail)
@@ -175,7 +266,11 @@ mod tests {
         }
 
         fn pr_lists(d: &Path) -> usize {
-            std::fs::read_to_string(d.join("gh.log")).unwrap_or_default().lines().filter(|l| l.starts_with("pr list")).count()
+            std::fs::read_to_string(d.join("gh.log"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.starts_with("pr list"))
+                .count()
         }
 
         #[test]
@@ -185,8 +280,18 @@ mod tests {
             std::fs::write(d.join("gh.pr.acme-a"), pr).unwrap();
             attach(&mut detail, &hub, &gh, Ok(&env()), Duration::ZERO);
             let rows = detail["repos"].as_array().unwrap();
-            assert_eq!((&rows[0]["pr"]["number"], &rows[0]["pr"]["state"], &rows[0]["ci"]), (&json!(12), &json!("open"), &json!("pass")));
-            assert_eq!((&rows[1]["pr"], &rows[1]["ci"], &rows[1]["pr_error"]), (&Value::Null, &Value::Null, &Value::Null));
+            assert_eq!(
+                (
+                    &rows[0]["pr"]["number"],
+                    &rows[0]["pr"]["state"],
+                    &rows[0]["ci"]
+                ),
+                (&json!(12), &json!("open"), &json!("pass"))
+            );
+            assert_eq!(
+                (&rows[1]["pr"], &rows[1]["ci"], &rows[1]["pr_error"]),
+                (&Value::Null, &Value::Null, &Value::Null)
+            );
             assert_eq!(rows[2]["pr_error"], "repo not in hub");
             let log = std::fs::read_to_string(d.join("gh.log")).unwrap();
             assert!(log.contains("pr list --repo acme/a --head aidlc/x --state all --limit 1 --json number,url,state,statusCheckRollup"), "{log}");
@@ -198,7 +303,10 @@ mod tests {
             std::fs::write(d.join("gh.pr.acme-a"), r#"[{"number": 1, "url": "javascript:alert(1)", "state": "OPEN", "statusCheckRollup": []}]"#).unwrap();
             attach(&mut detail, &hub, &gh, Ok(&env()), Duration::ZERO);
             assert_eq!(detail["repos"][0]["pr"], Value::Null);
-            assert!(detail["repos"][0]["pr_error"].as_str().unwrap().contains("https://github.com/"));
+            assert!(detail["repos"][0]["pr_error"]
+                .as_str()
+                .unwrap()
+                .contains("https://github.com/"));
         }
 
         #[test]
@@ -206,14 +314,23 @@ mod tests {
             let (d, gh, hub, mut detail) = setup("fail");
             std::fs::write(d.join("gh.pr.fail"), "").unwrap();
             attach(&mut detail, &hub, &gh, Ok(&env()), Duration::ZERO);
-            assert_eq!((&detail["repos"][0]["pr"], &detail["repos"][0]["pr_error"]), (&Value::Null, &json!("fake: pr list failed")));
+            assert_eq!(
+                (&detail["repos"][0]["pr"], &detail["repos"][0]["pr_error"]),
+                (&Value::Null, &json!("fake: pr list failed"))
+            );
         }
 
         #[test]
         fn attach_cache_respects_max_age() {
             let (d, gh, hub, detail) = setup("cache");
             for _ in 0..3 {
-                attach(&mut detail.clone(), &hub, &gh, Ok(&env()), Duration::from_secs(60));
+                attach(
+                    &mut detail.clone(),
+                    &hub,
+                    &gh,
+                    Ok(&env()),
+                    Duration::from_secs(60),
+                );
             }
             assert_eq!(pr_lists(&d), 2, "one gh call per repo within max_age");
             for _ in 0..2 {
@@ -225,8 +342,20 @@ mod tests {
         #[test]
         fn attach_no_token_runs_no_gh() {
             let (d, gh, hub, mut detail) = setup("notoken");
-            attach(&mut detail, &hub, &gh, Err("GitHub method B: no token"), Duration::ZERO);
-            assert_eq!((&detail["repos"][0]["pr_error"], &detail["repos"][1]["pr_error"]), (&json!("no token"), &json!("no token")));
+            attach(
+                &mut detail,
+                &hub,
+                &gh,
+                Err("GitHub method B: no token"),
+                Duration::ZERO,
+            );
+            assert_eq!(
+                (
+                    &detail["repos"][0]["pr_error"],
+                    &detail["repos"][1]["pr_error"]
+                ),
+                (&json!("no token"), &json!("no token"))
+            );
             assert!(!d.join("gh.log").exists(), "gh ran without a token");
         }
     }

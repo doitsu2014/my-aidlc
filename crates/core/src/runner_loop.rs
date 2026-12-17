@@ -2,9 +2,9 @@
 //! `max_parallel`, and acts on [`runner::decide`]. Each session is its own process group, so a
 //! kill takes its subprocesses too. Unix only.
 
-use crate::spawn::{self, Tools};
-use crate::runner::{self, Ident, Next, Run};
 use crate::keychain::Keychain;
+use crate::runner::{self, Ident, Next, Run};
+use crate::spawn::{self, Tools};
 use crate::{ai, config, intent, repos, stages, util, worktree};
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
@@ -31,7 +31,14 @@ pub struct Runner {
 fn kill_group(pid: u32, mut child: Option<&mut Child>) {
     let group = format!("-{pid}");
     // `-s SIGNAL -<pgid>`: util-linux kill on Ubuntu 26 treats `kill -TERM -- -pid` as a failed pid.
-    let signal = |sig: &str| Command::new("kill").args(["-s", sig, &group]).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+    let signal = |sig: &str| {
+        Command::new("kill")
+            .args(["-s", sig, &group])
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
     let reap = |child: &mut Option<&mut Child>| {
         if let Some(c) = child.as_deref_mut() {
             let _ = c.try_wait();
@@ -65,7 +72,11 @@ fn kill_group(pid: u32, mut child: Option<&mut Child>) {
 /// An exited member waiting for its reaper is state `Z` and does not count. When `ps` cannot
 /// run, the group counts as alive, so `kill_group` still ends with KILL.
 pub fn group_alive(pgid: u32) -> bool {
-    let out = match Command::new("ps").args(["-A", "-o", "pgid=,stat="]).env("LC_ALL", "C").output() {
+    let out = match Command::new("ps")
+        .args(["-A", "-o", "pgid=,stat="])
+        .env("LC_ALL", "C")
+        .output()
+    {
         Ok(o) if o.status.success() => o,
         _ => return true,
     };
@@ -78,7 +89,11 @@ pub fn group_alive(pgid: u32) -> bool {
 
 /// `ps -o <field>= -p <pid>` in the C locale, trimmed; `None` when empty or on error.
 fn ps_field(pid: u32, field: &str) -> Option<String> {
-    let o = Command::new("ps").args(["-o", &format!("{field}="), "-p", &pid.to_string()]).env("LC_ALL", "C").output().ok()?;
+    let o = Command::new("ps")
+        .args(["-o", &format!("{field}="), "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
     let v = String::from_utf8_lossy(&o.stdout).trim().to_owned();
     (!v.is_empty()).then_some(v)
 }
@@ -89,7 +104,10 @@ pub(crate) fn ident(pid: u32) -> Option<Ident> {
         return None;
     }
     let start = ps_field(pid, "lstart")?;
-    let argv0 = ps_field(pid, "command")?.split_whitespace().next()?.to_owned();
+    let argv0 = ps_field(pid, "command")?
+        .split_whitespace()
+        .next()?
+        .to_owned();
     Some(Ident { start, argv0 })
 }
 
@@ -98,7 +116,10 @@ pub fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(v) => Some(v),
         Err(p) => {
-            let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned());
+            let msg = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned());
             eprintln!("runner: {what} panicked: {}", msg.as_deref().unwrap_or("?"));
             None
         }
@@ -113,7 +134,12 @@ pub struct HubLock(#[allow(dead_code)] std::fs::File);
 /// sessions for the same queue.
 pub fn lock(hub: &Path) -> Result<HubLock, String> {
     let p = hub.join(".dtech-aidlc/runner.lock");
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&p).map_err(|e| format!("cannot open {}: {e}", p.display()))?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&p)
+        .map_err(|e| format!("cannot open {}: {e}", p.display()))?;
     match f.try_lock() {
         Ok(()) => Ok(HubLock(f)),
         Err(std::fs::TryLockError::WouldBlock) => {
@@ -132,7 +158,14 @@ pub fn banner(hub: &Path) -> String {
 
 /// `recover` once, then a tick every second until `stop` is set; then `shutdown`. Holding
 /// `_lock` keeps the queue ours.
-pub fn run_until(hub: PathBuf, home: PathBuf, tools: Tools, env: Vec<(String, String)>, _lock: HubLock, stop: &AtomicBool) {
+pub fn run_until(
+    hub: PathBuf,
+    home: PathBuf,
+    tools: Tools,
+    env: Vec<(String, String)>,
+    _lock: HubLock,
+    stop: &AtomicBool,
+) {
     let mut r = Runner::new(hub, home, tools, env);
     guarded("recover", || r.recover());
     while !stop.load(Ordering::SeqCst) {
@@ -143,7 +176,13 @@ pub fn run_until(hub: PathBuf, home: PathBuf, tools: Tools, env: Vec<(String, St
 }
 
 /// `run_until` with a stop that never comes (`dtech-aidlc hub run`).
-pub fn run_forever(hub: PathBuf, home: PathBuf, tools: Tools, env: Vec<(String, String)>, lock: HubLock) -> ! {
+pub fn run_forever(
+    hub: PathBuf,
+    home: PathBuf,
+    tools: Tools,
+    env: Vec<(String, String)>,
+    lock: HubLock,
+) -> ! {
     run_until(hub, home, tools, env, lock, &AtomicBool::new(false));
     loop {
         std::thread::sleep(Duration::from_secs(3600));
@@ -155,8 +194,20 @@ fn exit_code(s: std::process::ExitStatus) -> i32 {
 }
 
 impl Runner {
-    pub fn new(hub: PathBuf, home: PathBuf, tools: Tools, base_env: Vec<(String, String)>) -> Runner {
-        Runner { hub, home, tools, base_env, children: HashMap::new(), moved: HashMap::new() }
+    pub fn new(
+        hub: PathBuf,
+        home: PathBuf,
+        tools: Tools,
+        base_env: Vec<(String, String)>,
+    ) -> Runner {
+        Runner {
+            hub,
+            home,
+            tools,
+            base_env,
+            children: HashMap::new(),
+            moved: HashMap::new(),
+        }
     }
 
     /// Changes the entry with `f`; a write error is printed, never fatal to the loop.
@@ -211,7 +262,9 @@ impl Runner {
             }),
             Next::Await(reason) => {
                 // The stage it waits at, so the next tick does not see it as moved (P2c fix 1).
-                let cur = intent::state(&self.hub, id).ok().map(|st| intent::current(&st).to_owned());
+                let cur = intent::state(&self.hub, id)
+                    .ok()
+                    .map(|st| intent::current(&st).to_owned());
                 self.set(id, |r| {
                     ended(r);
                     r.state = "awaiting_approval".into();
@@ -244,7 +297,14 @@ impl Runner {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .is_some_and(|t| t.as_millis() as i64 >= at)
         });
-        Some(runner::decide(&st, run, policy.as_deref(), exited, now_ms, repos_change))
+        Some(runner::decide(
+            &st,
+            run,
+            policy.as_deref(),
+            exited,
+            now_ms,
+            repos_change,
+        ))
     }
 
     /// One scheduling pass (spec D2) at `now_ms`.
@@ -257,8 +317,12 @@ impl Runner {
                 // Moves that spawn nothing need no slot (P2c fix 4).
                 _ => match self.decide(&id, &run, None, now_ms) {
                     Some(n @ Next::Done(_)) => self.apply(&id, n, None, now_ms),
-                    Some(n @ Next::Queue) if run.state == "awaiting_approval" => self.apply(&id, n, None, now_ms),
-                    Some(n @ Next::Await(_)) if run.state == "queued" => self.apply(&id, n, None, now_ms),
+                    Some(n @ Next::Queue) if run.state == "awaiting_approval" => {
+                        self.apply(&id, n, None, now_ms)
+                    }
+                    Some(n @ Next::Await(_)) if run.state == "queued" => {
+                        self.apply(&id, n, None, now_ms)
+                    }
                     _ => {}
                 },
             }
@@ -269,7 +333,9 @@ impl Runner {
             if running >= max_parallel {
                 break;
             }
-            let Some(run) = all.iter().find(|(i, _)| *i == id).map(|(_, r)| r.clone()) else { continue };
+            let Some(run) = all.iter().find(|(i, _)| *i == id).map(|(_, r)| r.clone()) else {
+                continue;
+            };
             match self.decide(&id, &run, None, now_ms) {
                 Some(Next::Spawn) => {
                     if self.start(&id, &run, now_ms, timeout_ms) {
@@ -292,7 +358,9 @@ impl Runner {
             },
             None => Some(-1),
         };
-        let Some(next) = self.decide(id, run, exited, now_ms) else { return };
+        let Some(next) = self.decide(id, run, exited, now_ms) else {
+            return;
+        };
         match next {
             Next::Stay => {}
             Next::StageMoved => {
@@ -311,7 +379,11 @@ impl Runner {
                     if let Some(pid) = run.pid {
                         kill_group(pid, self.children.get_mut(id));
                     }
-                    exit = self.children.get_mut(id).and_then(|c| c.try_wait().ok().flatten()).map(exit_code);
+                    exit = self
+                        .children
+                        .get_mut(id)
+                        .and_then(|c| c.try_wait().ok().flatten())
+                        .map(exit_code);
                 }
                 self.children.remove(id);
                 self.moved.remove(id);
@@ -331,7 +403,13 @@ impl Runner {
         }
     }
 
-    fn try_start(&mut self, id: &str, run: &Run, now_ms: i64, timeout_ms: i64) -> Result<(), String> {
+    fn try_start(
+        &mut self,
+        id: &str,
+        run: &Run,
+        now_ms: i64,
+        timeout_ms: i64,
+    ) -> Result<(), String> {
         let hub = self.hub.clone();
         let st = intent::state(&hub, id)?;
         let stage = intent::current(&st);
@@ -350,9 +428,15 @@ impl Runner {
             // The stored access, again at Build start (no network).
             let stored = repos::load_hub(&hub)?;
             for (repo, _) in &frozen {
-                let access = stored.iter().find(|r| r.name == repo.name).and_then(|r| r.access.clone());
+                let access = stored
+                    .iter()
+                    .find(|r| r.name == repo.name)
+                    .and_then(|r| r.access.clone());
                 if let Some(a @ ("read-only" | "not-found")) = access.as_deref() {
-                    return Err(format!("repo {}: access is {a}; fix access and run Check access, or drop it", repo.name));
+                    return Err(format!(
+                        "repo {}: access is {a}; fix access and run Check access, or drop it",
+                        repo.name
+                    ));
                 }
             }
             worktree::prepare(&hub, id, &frozen, &self.tools.github_url, &se.git)?;
@@ -370,12 +454,20 @@ impl Runner {
             .map(|r| worktree::base(&hub, r))
             .filter(|p| p.exists())
             .collect();
-        let dirs = if build { vec![dir.clone()] } else { clones.clone() };
+        let dirs = if build {
+            vec![dir.clone()]
+        } else {
+            clones.clone()
+        };
         let runs = dir.join("runs");
-        std::fs::create_dir_all(&runs).map_err(|e| format!("cannot create {}: {e}", runs.display()))?;
+        std::fs::create_dir_all(&runs)
+            .map_err(|e| format!("cannot create {}: {e}", runs.display()))?;
         let settings = runs.join("settings.json");
-        let text = serde_json::to_string_pretty(&spawn::settings_json(&self.home, &hub, stage, &clones)).expect("json");
-        std::fs::write(&settings, text).map_err(|e| format!("cannot write {}: {e}", settings.display()))?;
+        let text =
+            serde_json::to_string_pretty(&spawn::settings_json(&self.home, &hub, stage, &clones))
+                .expect("json");
+        std::fs::write(&settings, text)
+            .map_err(|e| format!("cannot write {}: {e}", settings.display()))?;
         let agent = match stage {
             "deploy" => "dtech-aidlc-releaser",
             "maintain" => "dtech-aidlc-operator",
@@ -386,10 +478,22 @@ impl Runner {
         let same = run.stage == stage;
         let spawns = if same { run.spawns + 1 } else { 1 };
         let log_rel = format!("runs/{stage}-{spawns}.log");
-        let log = std::fs::File::create(dir.join(&log_rel)).map_err(|e| format!("cannot create {log_rel}: {e}"))?;
-        let err = log.try_clone().map_err(|e| format!("cannot open {log_rel}: {e}"))?;
+        let log = std::fs::File::create(dir.join(&log_rel))
+            .map_err(|e| format!("cannot create {log_rel}: {e}"))?;
+        let err = log
+            .try_clone()
+            .map_err(|e| format!("cannot open {log_rel}: {e}"))?;
         let (model_arg, recorded, source) = ai::resolve_model(&se.profile, &model);
-        let argv = spawn::argv(&self.tools, &hub, id, stage, model_arg.as_deref(), &dirs, &settings, &agents);
+        let argv = spawn::argv(
+            &self.tools,
+            &hub,
+            id,
+            stage,
+            model_arg.as_deref(),
+            &dirs,
+            &settings,
+            &agents,
+        );
         let child = Command::new(&self.tools.claude)
             .args(argv)
             .current_dir(&cwd)
@@ -486,18 +590,35 @@ pub fn classify(exit: i32, stdout: &str, stderr: &str) -> (&'static str, String)
     let lower = text.to_lowercase();
     let has = |n: &[&str]| n.iter().any(|x| text.contains(x));
     if has(&["not_found_error", "API Error: 404"])
-        || (lower.contains("model") && ["not found", "does not exist", "invalid model"].iter().any(|x| lower.contains(x)))
+        || (lower.contains("model")
+            && ["not found", "does not exist", "invalid model"]
+                .iter()
+                .any(|x| lower.contains(x)))
     {
         return ("model_not_found", first_line(&text));
     }
-    if has(&["API Error: 401", "API Error: 403", "authentication_error", "permission_error", "Invalid API key", "Not logged in", "/login"]) {
+    if has(&[
+        "API Error: 401",
+        "API Error: 403",
+        "authentication_error",
+        "permission_error",
+        "Invalid API key",
+        "Not logged in",
+        "/login",
+    ]) {
         return ("no_permission", first_line(&text));
     }
     ("error", first_line(&text))
 }
 
 fn first_line(text: &str) -> String {
-    text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no output").chars().take(200).collect()
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("no output")
+        .chars()
+        .take(200)
+        .collect()
 }
 
 /// Guards the read, merge and write of `ai-tests.json`, never the probes.
@@ -506,7 +627,11 @@ static AI_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Polls `child` every 50 ms: its exit code, or `None` after killing its group at `limit`. A
 /// `poll` error kills and reaps the group before it is returned.
-fn wait_probe(child: &mut Child, limit: Duration, mut poll: impl FnMut(&mut Child) -> std::io::Result<Option<ExitStatus>>) -> Result<Option<i32>, String> {
+fn wait_probe(
+    child: &mut Child,
+    limit: Duration,
+    mut poll: impl FnMut(&mut Child) -> std::io::Result<Option<ExitStatus>>,
+) -> Result<Option<i32>, String> {
     let start = Instant::now();
     loop {
         match poll(child) {
@@ -527,7 +652,14 @@ fn wait_probe(child: &mut Child, limit: Duration, mut poll: impl FnMut(&mut Chil
 
 /// Runs the probes for `profile` and stores them in `<hub>/.dtech-aidlc/ai-tests.json`. An env
 /// or keychain problem is the same `Err` the runner blocks with.
-pub fn ai_test(hub: &Path, home: &Path, base: &[(String, String)], kc: &Keychain, tools: &Tools, profile: &str) -> Result<Vec<Probe>, String> {
+pub fn ai_test(
+    hub: &Path,
+    home: &Path,
+    base: &[(String, String)],
+    kc: &Keychain,
+    tools: &Tools,
+    profile: &str,
+) -> Result<Vec<Probe>, String> {
     // A `session_env` error is the block text and carries no secret value.
     let se = spawn::session_env(hub, home, base, kc, Some(profile))?;
     let names = [ai::var("api_key"), ai::var("bearer"), "GH_TOKEN"];
@@ -540,12 +672,32 @@ pub fn ai_test(hub: &Path, home: &Path, base: &[(String, String)], kc: &Keychain
     ai_test_inner(hub, tools, profile, se, &secrets).map_err(|e| util::mask_secrets(&e, &secrets))
 }
 
-fn ai_test_inner(hub: &Path, tools: &Tools, profile: &str, se: spawn::SessionEnv, secrets: &[String]) -> Result<Vec<Probe>, String> {
+fn ai_test_inner(
+    hub: &Path,
+    tools: &Tools,
+    profile: &str,
+    se: spawn::SessionEnv,
+    secrets: &[String],
+) -> Result<Vec<Probe>, String> {
     use std::io::Read;
-    let env: Vec<(String, String)> = se.vars.into_iter().filter(|(k, _)| k != "DTECH_AIDLC_ROOT").collect();
+    let env: Vec<(String, String)> = se
+        .vars
+        .into_iter()
+        .filter(|(k, _)| k != "DTECH_AIDLC_ROOT")
+        .collect();
     let mut targets: Vec<Option<String>> = Vec::new();
-    let default = se.profile.default_model.as_deref().map(|d| se.profile.mapped(d).unwrap_or(d).to_owned());
-    for m in se.profile.models.iter().map(|(_, m)| m.clone()).chain(default) {
+    let default = se
+        .profile
+        .default_model
+        .as_deref()
+        .map(|d| se.profile.mapped(d).unwrap_or(d).to_owned());
+    for m in se
+        .profile
+        .models
+        .iter()
+        .map(|(_, m)| m.clone())
+        .chain(default)
+    {
         if !targets.contains(&Some(m.clone())) {
             targets.push(Some(m));
         }
@@ -557,7 +709,8 @@ fn ai_test_inner(hub: &Path, tools: &Tools, profile: &str, se: spawn::SessionEnv
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let settings = dir.join("settings.json");
     let deny = serde_json::json!({"permissions": {"deny": ["Bash", "Edit", "Write", "Read", "WebFetch", "WebSearch", "Agent"]}});
-    std::fs::write(&settings, deny.to_string()).map_err(|e| format!("cannot write {}: {e}", settings.display()))?;
+    std::fs::write(&settings, deny.to_string())
+        .map_err(|e| format!("cannot write {}: {e}", settings.display()))?;
     let mut out = Vec::new();
     for t in targets {
         let start = Instant::now();
@@ -590,21 +743,36 @@ fn ai_test_inner(hub: &Path, tools: &Tools, profile: &str, se: spawn::SessionEnv
             }
         };
         let mask = |s: String| util::mask_secrets(&s, secrets);
-        let (stdout, stderr) = (mask(so.join().unwrap_or_default()), mask(se_.join().unwrap_or_default()));
+        let (stdout, stderr) = (
+            mask(so.join().unwrap_or_default()),
+            mask(se_.join().unwrap_or_default()),
+        );
         let (status, detail) = match code {
             Some(c) => classify(c, &stdout, &stderr),
             None => ("error", "timed out after 90 s".to_owned()),
         };
-        out.push(Probe { model: t.unwrap_or_else(|| "default".into()), status, ms: start.elapsed().as_millis() as u64, detail });
+        out.push(Probe {
+            model: t.unwrap_or_else(|| "default".into()),
+            status,
+            ms: start.elapsed().as_millis() as u64,
+            detail,
+        });
     }
     let file = hub.join(".dtech-aidlc").join("ai-tests.json");
     let _g = AI_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut all: serde_json::Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
+    let mut all: serde_json::Value = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
     if !all.is_object() {
         all = serde_json::json!({});
     }
     all[profile] = serde_json::json!({"at": util::now_iso(), "results": out.iter().map(Probe::to_json).collect::<Vec<_>>()});
-    util::write_atomic(&file, &(serde_json::to_string_pretty(&all).expect("json") + "\n")).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    util::write_atomic(
+        &file,
+        &(serde_json::to_string_pretty(&all).expect("json") + "\n"),
+    )
+    .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     Ok(out)
 }
 
@@ -617,13 +785,42 @@ mod tests {
     fn classify_table() {
         let ok = r#"{"is_error":false,"result":"OK","duration_ms":404}"#;
         assert_eq!(classify(0, ok, ""), ("ok", String::new()));
-        assert_eq!(classify(1, "", "API Error: 404 not_found_error model").0, "model_not_found");
-        assert_eq!(classify(1, r#"{"is_error":true,"result":"model gw-x does not exist"}"#, "").0, "model_not_found");
-        assert_eq!(classify(1, "", "API Error: 401 authentication_error").0, "no_permission");
-        assert_eq!(classify(1, r#"{"is_error":true,"result":"Invalid API key · Fix external API key"}"#, "").0, "no_permission");
-        assert_eq!(classify(1, "Not logged in · Please run /login", "").0, "no_permission");
+        assert_eq!(
+            classify(1, "", "API Error: 404 not_found_error model").0,
+            "model_not_found"
+        );
+        assert_eq!(
+            classify(
+                1,
+                r#"{"is_error":true,"result":"model gw-x does not exist"}"#,
+                ""
+            )
+            .0,
+            "model_not_found"
+        );
+        assert_eq!(
+            classify(1, "", "API Error: 401 authentication_error").0,
+            "no_permission"
+        );
+        assert_eq!(
+            classify(
+                1,
+                r#"{"is_error":true,"result":"Invalid API key · Fix external API key"}"#,
+                ""
+            )
+            .0,
+            "no_permission"
+        );
+        assert_eq!(
+            classify(1, "Not logged in · Please run /login", "").0,
+            "no_permission"
+        );
         // A 404 elsewhere in the JSON is never matched.
-        let e = classify(1, r#"{"is_error":true,"result":"boom","duration_ms":404}"#, "");
+        let e = classify(
+            1,
+            r#"{"is_error":true,"result":"boom","duration_ms":404}"#,
+            "",
+        );
         assert_eq!(e, ("error", "boom".to_owned()));
         let long = "x".repeat(300);
         let e = classify(2, "", &format!("\n{long}\nsecond"));
@@ -633,9 +830,15 @@ mod tests {
     /// P2d AC2: a poll error kills and reaps the probe's group.
     #[test]
     fn wait_probe_kills_on_error() {
-        let mut c = Command::new("sh").args(["-c", "sleep 30"]).process_group(0).spawn().unwrap();
+        let mut c = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
         let pgid = c.id();
-        let r = wait_probe(&mut c, Duration::from_secs(90), |_| Err(std::io::Error::other("boom")));
+        let r = wait_probe(&mut c, Duration::from_secs(90), |_| {
+            Err(std::io::Error::other("boom"))
+        });
         assert_eq!(r, Err("probe: boom".to_owned()));
         assert!(!group_alive(pgid), "group {pgid} still alive");
     }
@@ -650,7 +853,11 @@ mod tests {
 
     #[test]
     fn ident_of_self_group_child() {
-        let mut c = Command::new("sleep").arg("5").process_group(0).spawn().unwrap();
+        let mut c = Command::new("sleep")
+            .arg("5")
+            .process_group(0)
+            .spawn()
+            .unwrap();
         let a = ident(c.id()).unwrap();
         assert!(a.argv0.ends_with("sleep"), "{a:?}");
         assert_eq!(ident(c.id()), Some(a));

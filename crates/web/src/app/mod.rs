@@ -109,14 +109,25 @@ fn HubHome() -> impl IntoView {
     let navigate = leptos_router::hooks::use_navigate();
     Effect::new(move |_| {
         let hash = client::location_hash();
-        navigate(&format!("/board{hash}"), leptos_router::NavigateOptions { replace: true, scroll: false, ..Default::default() });
+        navigate(
+            &format!("/board{hash}"),
+            leptos_router::NavigateOptions {
+                replace: true,
+                scroll: false,
+                ..Default::default()
+            },
+        );
     });
     ui! { <board::BoardView/> }
 }
 
 /// A titled card section.
 #[component]
-pub fn Card(#[prop(into)] title: String, #[prop(optional, into)] id: Option<String>, children: Children) -> impl IntoView {
+pub fn Card(
+    #[prop(into)] title: String,
+    #[prop(optional, into)] id: Option<String>,
+    children: Children,
+) -> impl IntoView {
     ui! {
         <section id=id class="card flex flex-col gap-4 min-w-0">
             <h2 class="card-title m-0">{title}</h2>
@@ -127,7 +138,11 @@ pub fn Card(#[prop(into)] title: String, #[prop(optional, into)] id: Option<Stri
 
 /// A labelled form field.
 #[component]
-pub fn Field(#[prop(into)] label: String, #[prop(optional)] grow: bool, children: Children) -> impl IntoView {
+pub fn Field(
+    #[prop(into)] label: String,
+    #[prop(optional)] grow: bool,
+    children: Children,
+) -> impl IntoView {
     ui! { <label class="field" class:grow=grow>{label}{children()}</label> }
 }
 
@@ -139,7 +154,11 @@ pub fn Status(msg: RwSignal<String>) -> impl IntoView {
 
 /// A modal dialog over the page while `open` is true.
 #[component]
-pub fn Modal(#[prop(into)] title: String, open: RwSignal<bool>, children: ChildrenFn) -> impl IntoView {
+pub fn Modal(
+    #[prop(into)] title: String,
+    open: RwSignal<bool>,
+    children: ChildrenFn,
+) -> impl IntoView {
     let title = StoredValue::new(title);
     let children = StoredValue::new(children);
     ui! {
@@ -155,7 +174,10 @@ pub fn Modal(#[prop(into)] title: String, open: RwSignal<bool>, children: Childr
 }
 
 /// A view of an `/api` result: the content, or the error text.
-pub fn or_error<T: IntoView + 'static>(r: Result<serde_json::Value, client::ApiError>, f: impl FnOnce(serde_json::Value) -> T) -> AnyView {
+pub fn or_error<T: IntoView + 'static>(
+    r: Result<serde_json::Value, client::ApiError>,
+    f: impl FnOnce(serde_json::Value) -> T,
+) -> AnyView {
     match r {
         Ok(v) => f(v).into_any(),
         Err(e) => ui! { <p class="m-0 err">{e.to_string()}</p> }.into_any(),

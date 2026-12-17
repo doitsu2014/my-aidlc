@@ -47,21 +47,40 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
             None
         }
     };
-    let hubs: Vec<&str> = roots.iter().filter(|r| r.hub).map(|r| r.name.as_str()).collect();
+    let hubs: Vec<&str> = roots
+        .iter()
+        .filter(|r| r.hub)
+        .map(|r| r.name.as_str())
+        .collect();
     if hubs.len() >= 2 && hub.is_none() {
-        eprintln!("monitor: several hubs registered ({}); start with --hub <name> to open a board", hubs.join(", "));
+        eprintln!(
+            "monitor: several hubs registered ({}); start with --hub <name> to open a board",
+            hubs.join(", ")
+        );
     }
     if let Ok(cwd) = std::env::current_dir().and_then(|d| d.canonicalize()) {
         let home_c = home.canonicalize().unwrap_or_else(|_| home.clone());
-        if cwd.join(".dtech-aidlc").is_dir() && cwd.join(".dtech-aidlc") != home_c && !roots.iter().any(|r| r.path == cwd) {
-            eprintln!("monitor: {} is not registered; run dtech-aidlc install there", cwd.display());
+        if cwd.join(".dtech-aidlc").is_dir()
+            && cwd.join(".dtech-aidlc") != home_c
+            && !roots.iter().any(|r| r.path == cwd)
+        {
+            eprintln!(
+                "monitor: {} is not registered; run dtech-aidlc install there",
+                cwd.display()
+            );
         }
     }
     if server::SITE.is_empty() {
         eprintln!("monitor: UI assets not embedded; build with cargo leptos build --release");
     }
     let port = listener.local_addr().map_or(port, |a| a.port());
-    let ctx = http::Ctx { home, port, hub: active, tools, base_env: env };
+    let ctx = http::Ctx {
+        home,
+        port,
+        hub: active,
+        tools,
+        base_env: env,
+    };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -112,7 +131,13 @@ struct RunnerHandle {
 /// Runs the hub's queue on a thread, unless `no_run` (no lock, no recover, no spawn) or another
 /// process holds the hub's runner lock: then the board still serves and that process runs it.
 #[cfg(unix)]
-fn start_runner(h: &home::Root, home: &Path, tools: &Tools, env: &[(String, String)], no_run: bool) -> Option<RunnerHandle> {
+fn start_runner(
+    h: &home::Root,
+    home: &Path,
+    tools: &Tools,
+    env: &[(String, String)],
+    no_run: bool,
+) -> Option<RunnerHandle> {
     use dtech_aidlc_core::runner_loop;
     if no_run {
         eprintln!("runner: not started (--no-run)");
@@ -121,10 +146,16 @@ fn start_runner(h: &home::Root, home: &Path, tools: &Tools, env: &[(String, Stri
     match runner_loop::lock(&h.path) {
         Ok(l) => {
             eprintln!("{}", runner_loop::banner(&h.path));
-            let (hub, home, tools, env) = (h.path.clone(), home.to_path_buf(), tools.clone(), env.to_vec());
+            let (hub, home, tools, env) = (
+                h.path.clone(),
+                home.to_path_buf(),
+                tools.clone(),
+                env.to_vec(),
+            );
             let stop = Arc::new(AtomicBool::new(false));
             let flag = stop.clone();
-            let thread = std::thread::spawn(move || runner_loop::run_until(hub, home, tools, env, l, &flag));
+            let thread =
+                std::thread::spawn(move || runner_loop::run_until(hub, home, tools, env, l, &flag));
             Some(RunnerHandle { stop, thread })
         }
         Err(e) => {
@@ -135,7 +166,13 @@ fn start_runner(h: &home::Root, home: &Path, tools: &Tools, env: &[(String, Stri
 }
 
 #[cfg(not(unix))]
-fn start_runner(_: &home::Root, _: &Path, _: &Tools, _: &[(String, String)], _no_run: bool) -> Option<RunnerHandle> {
+fn start_runner(
+    _: &home::Root,
+    _: &Path,
+    _: &Tools,
+    _: &[(String, String)],
+    _no_run: bool,
+) -> Option<RunnerHandle> {
     eprintln!("runner: not supported on this platform");
     None
 }

@@ -3,7 +3,7 @@
   "title": "v3 P3b: CLI and web app feature parity on one core, PR/CI on board, runner gaps, P3a leftovers (docs/plans/v3-core-app-hub)",
   "parent": "v3-p3a-web-app-on-leptos-ssr-hydrate-and",
   "created": "2026-12-17T09:49:45.105Z",
-  "stage": "test",
+  "stage": "maintain",
   "stages": {
     "plan": {
       "status": "approved",
@@ -33,10 +33,20 @@
       "independence_authenticated": false
     },
     "test": {
-      "status": "pending"
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:d826d9f2604a94f1:12668",
+      "note": "Agent reviewer approve. The report includes all required headings and covers every numbered AC1-AC28 with a status and supporting evidence. Failures and unverified checks are explicitly documented, with host limitations and concrete test outcomes; I found no material contradiction or unusable/invented evidence.",
+      "at": "2026-12-17T14:01:19.657Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
     },
     "deploy": {
-      "status": "pending"
+      "status": "approved",
+      "by": "Admin",
+      "origin": "claude-session",
+      "at": "2026-12-17T14:22:38.952Z"
     },
     "maintain": {
       "status": "pending"
@@ -168,6 +178,42 @@
       "identity_authenticated": false,
       "independence_authenticated": false,
       "note": "Agent reviewer approve; clippy clean, 462 tests pass, no flakes; AC3 and AC4 deferred to Test/Deploy"
+    },
+    {
+      "at": "2026-12-17T13:57:52.587Z",
+      "action": "report",
+      "stage": "test",
+      "by": "Admin",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-17T14:01:19.658Z",
+      "action": "approve",
+      "stage": "test",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:d826d9f2604a94f1:12668",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Agent reviewer approve. The report includes all required headings and covers every numbered AC1-AC28 with a status and supporting evidence. Failures and unverified checks are explicitly documented, with host limitations and concrete test outcomes; I found no material contradiction or unusable/invented evidence."
+    },
+    {
+      "at": "2026-12-17T14:15:02.113Z",
+      "action": "report",
+      "stage": "deploy",
+      "by": "Admin",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-17T14:22:38.952Z",
+      "action": "approve",
+      "stage": "deploy",
+      "by": "Admin",
+      "via": "ask",
+      "origin": "claude-session"
     }
   ]
 }

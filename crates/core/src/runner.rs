@@ -60,7 +60,10 @@ impl Run {
             exit: v["exit"].as_i64().and_then(|n| i32::try_from(n).ok()),
             timeout_ms: v["timeout_ms"].as_i64(),
             ident: match (v["ident"]["start"].as_str(), v["ident"]["argv0"].as_str()) {
-                (Some(start), Some(argv0)) => Some(Ident { start: start.into(), argv0: argv0.into() }),
+                (Some(start), Some(argv0)) => Some(Ident {
+                    start: start.into(),
+                    argv0: argv0.into(),
+                }),
                 _ => None,
             },
             ai: v["ai"].as_object().cloned().unwrap_or_default(),
@@ -103,7 +106,10 @@ pub fn load(hub: &Path, id: &str) -> Result<Option<Run>, String> {
         return Err(format!("invalid intent id: {id}"));
     }
     match std::fs::read_to_string(file(hub, id)) {
-        Ok(t) => Run::from_json(&serde_json::from_str(&t).map_err(|e| format!("{id}/runner.json: {e}"))?).map(Some),
+        Ok(t) => {
+            Run::from_json(&serde_json::from_str(&t).map_err(|e| format!("{id}/runner.json: {e}"))?)
+                .map(Some)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("cannot read {id}/runner.json: {e}")),
     }
@@ -111,7 +117,11 @@ pub fn load(hub: &Path, id: &str) -> Result<Option<Run>, String> {
 
 /// Read-modify-write under the lock. The outer error is I/O; the inner one is `f`'s. Writes
 /// only when `f` changed something.
-pub fn update<E>(hub: &Path, id: &str, f: impl FnOnce(Option<Run>) -> Result<Run, E>) -> Result<Result<Run, E>, String> {
+pub fn update<E>(
+    hub: &Path,
+    id: &str,
+    f: impl FnOnce(Option<Run>) -> Result<Run, E>,
+) -> Result<Result<Run, E>, String> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let cur = load(hub, id)?;
     let new = match f(cur.clone()) {
@@ -120,14 +130,17 @@ pub fn update<E>(hub: &Path, id: &str, f: impl FnOnce(Option<Run>) -> Result<Run
     };
     if cur.as_ref() != Some(&new) {
         let text = serde_json::to_string_pretty(&new.to_json()).expect("json") + "\n";
-        util::write_atomic(&file(hub, id), &text).map_err(|e| format!("cannot write {id}/runner.json: {e}"))?;
+        util::write_atomic(&file(hub, id), &text)
+            .map_err(|e| format!("cannot write {id}/runner.json: {e}"))?;
     }
     Ok(Ok(new))
 }
 
 /// Every intent with a readable `runner.json`, by id.
 pub fn all(hub: &Path) -> Vec<(String, Run)> {
-    let Ok(rd) = std::fs::read_dir(intent::intents_dir(hub)) else { return vec![] };
+    let Ok(rd) = std::fs::read_dir(intent::intents_dir(hub)) else {
+        return vec![];
+    };
     let mut out: Vec<(String, Run)> = rd
         .flatten()
         .filter_map(|e| {
@@ -212,12 +225,16 @@ pub fn log_tail(intent_dir: &Path, run: &Run) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     const MAX: usize = 8 * 1024;
     let rel = Path::new(run.log.as_deref()?);
-    if !rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+    if !rel
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
         return None;
     }
     let mut f = std::fs::File::open(intent_dir.join(rel)).ok()?;
     let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(MAX as u64))).ok()?;
+    f.seek(SeekFrom::Start(len.saturating_sub(MAX as u64)))
+        .ok()?;
     let mut buf = Vec::new();
     f.read_to_end(&mut buf).ok()?;
     let text = String::from_utf8_lossy(&buf);
@@ -242,7 +259,14 @@ fn duration(ms: i64) -> String {
 /// The spec D3 table. `policy` is the current stage's effective gate policy, `exited` the
 /// child's exit code (`None` while it runs), `repos_change` whether `repos-change.md` changed
 /// after `started_at`. Worktree `prepare` and repo checks are the app's.
-pub fn decide(st: &Value, run: &Run, policy: Option<&str>, exited: Option<i32>, now_ms: i64, repos_change: bool) -> Next {
+pub fn decide(
+    st: &Value,
+    run: &Run,
+    policy: Option<&str>,
+    exited: Option<i32>,
+    now_ms: i64,
+    repos_change: bool,
+) -> Next {
     let cur = intent::current(st);
     match cur {
         intent::CLOSED => return Next::Done(Some("closed".into())),
@@ -261,7 +285,9 @@ pub fn decide(st: &Value, run: &Run, policy: Option<&str>, exited: Option<i32>, 
         ("queued", _) if ready && human_needed(cur, policy) => wait(),
         ("queued", _) => Next::Spawn,
         ("running", None) => match (run.started_at, run.timeout_ms) {
-            (Some(at), Some(t)) if now_ms - at > t => Next::KillBlock(format!("stage_timeout {} exceeded", duration(t))),
+            (Some(at), Some(t)) if now_ms - at > t => {
+                Next::KillBlock(format!("stage_timeout {} exceeded", duration(t)))
+            }
             _ if moved => Next::StageMoved,
             _ => Next::Stay,
         },
@@ -273,7 +299,9 @@ pub fn decide(st: &Value, run: &Run, policy: Option<&str>, exited: Option<i32>, 
             ))
         }
         ("running", Some(_)) if ready && human_needed(cur, policy) => wait(),
-        ("running", Some(_)) if ready => Next::Block("ready but the delegated review made no decision".into()),
+        ("running", Some(_)) if ready => {
+            Next::Block("ready but the delegated review made no decision".into())
+        }
         ("running", Some(code)) => Next::Block(format!("session exited {code} without reporting")),
         ("awaiting_approval", _) if !ready || moved => Next::Queue,
         _ => Next::Stay,
@@ -285,7 +313,10 @@ pub fn view(hub: &Path, id: &str) -> Value {
     let Ok(Some(r)) = load(hub, id) else {
         return Value::Null;
     };
-    let elapsed = r.started_at.filter(|_| r.state == "running").map(|t| util::now_ms() - t);
+    let elapsed = r
+        .started_at
+        .filter(|_| r.state == "running")
+        .map(|t| util::now_ms() - t);
     let tail = log_tail(&intent::intent_dir(hub, id), &r);
     json!({"state": r.state, "stage": r.stage, "pid": r.pid, "elapsed_ms": elapsed, "retries": r.retries,
         "spawns": r.spawns, "reason": r.reason, "log_tail": tail, "ai": r.ai})
@@ -299,7 +330,8 @@ mod tests {
 
     /// `(home, hub)`: a fresh temp dir with an initialized hub.
     fn hub(name: &str) -> (PathBuf, PathBuf) {
-        let d = std::env::temp_dir().join(format!("dtech-aidlc-runner-{name}-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("dtech-aidlc-runner-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let d = d.canonicalize().unwrap();
@@ -309,7 +341,10 @@ mod tests {
     }
 
     fn start(hub: &Path, title: &str) -> String {
-        intent::start(hub, "cli", title, None).unwrap()["id"].as_str().unwrap().to_owned()
+        intent::start(hub, "cli", title, None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
     }
 
     /// A state whose stages before `stage` are approved and `stage` has `status`.
@@ -321,7 +356,10 @@ mod tests {
                 before = false;
                 stages.insert(s.id.into(), json!({"status": status}));
             } else {
-                stages.insert(s.id.into(), json!({"status": if before { "approved" } else { "pending" }}));
+                stages.insert(
+                    s.id.into(),
+                    json!({"status": if before { "approved" } else { "pending" }}),
+                );
             }
         }
         json!({"id": "x", "stages": stages})
@@ -356,7 +394,16 @@ mod tests {
         };
         let done = st("maintain", "approved");
         let deleg = "stage deploy is delegated but agent review covers only Plan–Test; decide it with `dtech-aidlc approve|reject`";
-        type Case<'a> = (&'a str, Value, Run, Option<&'a str>, Option<i32>, i64, bool, Next);
+        type Case<'a> = (
+            &'a str,
+            Value,
+            Run,
+            Option<&'a str>,
+            Option<i32>,
+            i64,
+            bool,
+            Next,
+        );
         let cases: Vec<Case> = vec![
             // any state
             ("closed", closed.clone(), run_at("running", "design"), d, None, 2_000, false, Next::Done(Some("closed".into()))),
@@ -392,9 +439,15 @@ mod tests {
         }
         let mut r = run_at("running", "design");
         r.timeout_ms = Some(7_200_000);
-        assert_eq!(decide(&st("design", "pending"), &r, d, None, 7_201_001, false), Next::KillBlock("stage_timeout 2h exceeded".into()));
+        assert_eq!(
+            decide(&st("design", "pending"), &r, d, None, 7_201_001, false),
+            Next::KillBlock("stage_timeout 2h exceeded".into())
+        );
         r.timeout_ms = Some(1_800_000);
-        assert_eq!(decide(&st("design", "pending"), &r, d, None, 1_801_001, false), Next::KillBlock("stage_timeout 30m exceeded".into()));
+        assert_eq!(
+            decide(&st("design", "pending"), &r, d, None, 1_801_001, false),
+            Next::KillBlock("stage_timeout 30m exceeded".into())
+        );
     }
 
     #[test]
@@ -413,7 +466,12 @@ mod tests {
             r.queued_at = at;
             (id.to_owned(), r)
         };
-        let mut all = vec![q("c", 3), q("b", 1), q("a", 1), ("z".into(), run_at("running", "plan"))];
+        let mut all = vec![
+            q("c", 3),
+            q("b", 1),
+            q("a", 1),
+            ("z".into(), run_at("running", "plan")),
+        ];
         assert_eq!(queued_order(&all), ["a", "b", "c"]);
         all[2].1.queued_at = 9; // `a` re-queued later
         assert_eq!(queued_order(&all), ["b", "c", "a"]);
@@ -429,7 +487,16 @@ mod tests {
         assert_eq!(load(&h, &id), Ok(None));
         assert_eq!(retry(&h, &id, 5), Err((409, "not_blocked")));
         let r = run(&h, &id, 5).unwrap();
-        assert_eq!((r.state.as_str(), r.stage.as_str(), r.queued_at, r.spawns, r.retries), ("queued", "plan", 5, 0, 0));
+        assert_eq!(
+            (
+                r.state.as_str(),
+                r.stage.as_str(),
+                r.queued_at,
+                r.spawns,
+                r.retries
+            ),
+            ("queued", "plan", 5, 0, 0)
+        );
         assert_eq!(load(&h, &id), Ok(Some(r)));
         assert_eq!(run(&h, &id, 6), Err((409, "already_managed")));
         assert_eq!(retry(&h, &id, 6), Err((409, "not_blocked")));
@@ -442,7 +509,10 @@ mod tests {
         .unwrap()
         .unwrap();
         let r = retry(&h, &id, 7).unwrap();
-        assert_eq!((r.state.as_str(), r.retries, r.reason.clone(), r.queued_at), ("queued", 1, None, 7));
+        assert_eq!(
+            (r.state.as_str(), r.retries, r.reason.clone(), r.queued_at),
+            ("queued", 1, None, 7)
+        );
         assert_eq!(load(&h, &id).unwrap(), Some(r));
         // enqueue leaves an existing file alone
         assert_eq!(enqueue(&h, &id, 99).unwrap().queued_at, 7);
@@ -467,7 +537,10 @@ mod tests {
         std::fs::write(dir.join("runs/plan-1.log"), text).unwrap();
         let t = log_tail(&dir, &r).unwrap();
         let lines: Vec<&str> = t.lines().collect();
-        assert_eq!((lines.len(), lines[0], lines[39]), (40, "line 61", "line 100"));
+        assert_eq!(
+            (lines.len(), lines[0], lines[39]),
+            (40, "line 61", "line 100")
+        );
         std::fs::write(dir.join("runs/plan-1.log"), "x".repeat(20 * 1024)).unwrap();
         assert!(log_tail(&dir, &r).unwrap().len() <= 8 * 1024);
         r.log = Some("../state.json".into());
@@ -484,12 +557,23 @@ mod tests {
         let d1 = json!({"state": "running", "stage": "design", "queued_at": 1765880000000_i64, "started_at": 1765880003000_i64,
                         "pid": 48122, "spawns": 1, "retries": 0, "reason": null, "log": "runs/design-1.log", "exit": null});
         let r = Run::from_json(&d1).unwrap();
-        assert_eq!((r.pid, r.started_at, r.timeout_ms, r.log.as_deref()), (Some(48122), Some(1765880003000), None, Some("runs/design-1.log")));
+        assert_eq!(
+            (r.pid, r.started_at, r.timeout_ms, r.log.as_deref()),
+            (
+                Some(48122),
+                Some(1765880003000),
+                None,
+                Some("runs/design-1.log")
+            )
+        );
         assert!(Run::from_json(&json!({"state": "queued"})).is_err());
         // A P2b file has neither `ident` nor `ai`.
         assert_eq!((r.ident.clone(), r.ai.is_empty()), (None, true));
         let mut r = run_at("running", "design");
-        r.ident = Some(Ident { start: "Mon Jan  1 00:00:00 2001".into(), argv0: "/bin/sh".into() });
+        r.ident = Some(Ident {
+            start: "Mon Jan  1 00:00:00 2001".into(),
+            argv0: "/bin/sh".into(),
+        });
         r.ai.insert("design".into(), json!({"profile": "corp", "model": "gw-sonnet", "model_source": "default_model", "at": "x"}));
         assert_eq!(Run::from_json(&r.to_json()), Ok(r));
     }
@@ -498,10 +582,16 @@ mod tests {
     #[test]
     fn runner_view_unmanaged_is_null() {
         let (_, h) = hub("view");
-        let id = intent::start(&h, "cli", "Plain", None).unwrap()["id"].as_str().unwrap().to_owned();
+        let id = intent::start(&h, "cli", "Plain", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         assert_eq!(view(&h, &id), Value::Null);
         run(&h, &id, 1).unwrap();
         let v = view(&h, &id);
-        assert_eq!((&v["state"], &v["stage"], &v["elapsed_ms"]), (&json!("queued"), &json!("plan"), &Value::Null));
+        assert_eq!(
+            (&v["state"], &v["stage"], &v["elapsed_ms"]),
+            (&json!("queued"), &json!("plan"), &Value::Null)
+        );
     }
 }

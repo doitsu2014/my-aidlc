@@ -2,10 +2,10 @@
 //! settings (`name`, `description`, `gates`, `max_parallel`, `stage_timeout`). Hub-scoped settings
 //! writes record themselves in `.dtech-aidlc/settings-audit.jsonl` (`audit::record`).
 
+use crate::audit::{self, Scope, Via};
 use crate::config::{self, DEFAULT_GATES};
 use crate::home;
 use crate::stages::STAGES;
-use crate::audit::{self, Scope, Via};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -14,15 +14,27 @@ pub use crate::audit::Change;
 /// Creates or completes the hub config (only missing keys are added) and registers `dir` as a hub.
 /// A second run changes no file.
 pub fn init(home: &Path, dir: &Path, name: Option<&str>) -> Result<Value, String> {
-    std::fs::create_dir_all(dir.join(".dtech-aidlc")).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let canon = dir.canonicalize().map_err(|e| format!("cannot resolve {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir.join(".dtech-aidlc"))
+        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let canon = dir
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", dir.display()))?;
     // Fail before touching a registered repo's config; `register` repeats this check.
     if home::roots(home)?.iter().any(|r| r.path == canon && !r.hub) {
-        return Err(format!("{} is registered as a repo; a hub must be its own folder", canon.display()));
+        return Err(format!(
+            "{} is registered as a repo; a hub must be its own folder",
+            canon.display()
+        ));
     }
     let mut cfg = config::load(dir)?;
-    let base = canon.file_name().map(|b| b.to_string_lossy().into_owned()).unwrap_or_default();
-    let gates: Map<String, Value> = DEFAULT_GATES.iter().map(|(k, v)| ((*k).into(), json!(v))).collect();
+    let base = canon
+        .file_name()
+        .map(|b| b.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let gates: Map<String, Value> = DEFAULT_GATES
+        .iter()
+        .map(|(k, v)| ((*k).into(), json!(v)))
+        .collect();
     let defaults = [
         ("name", json!(name.unwrap_or(&base))),
         ("description", json!("")),
@@ -55,7 +67,10 @@ pub fn find(home: &Path, root: &Path) -> Option<PathBuf> {
     let root = root.canonicalize().ok()?;
     // ponytail: an unreadable registry reads as "not a hub"; `serve` and `install` report the registry error
     let roots = home::roots(home).ok()?;
-    roots.into_iter().find(|r| r.hub && root.starts_with(&r.path)).map(|r| r.path)
+    roots
+        .into_iter()
+        .find(|r| r.hub && root.starts_with(&r.path))
+        .map(|r| r.path)
 }
 
 fn load(hub: &Path) -> Result<Map<String, Value>, (u16, String)> {
@@ -63,7 +78,11 @@ fn load(hub: &Path) -> Result<Map<String, Value>, (u16, String)> {
 }
 
 /// Validates the whole updated config, writes it if something changed, and returns the changes.
-fn apply(hub: &Path, mut cfg: Map<String, Value>, new: Vec<(&str, Value)>) -> Result<Vec<Change>, (u16, String)> {
+fn apply(
+    hub: &Path,
+    mut cfg: Map<String, Value>,
+    new: Vec<(&str, Value)>,
+) -> Result<Vec<Change>, (u16, String)> {
     let mut next = cfg.clone();
     for (k, v) in &new {
         next.insert((*k).into(), v.clone());
@@ -97,9 +116,18 @@ pub fn general(hub: &Path) -> Result<Value, String> {
 }
 
 /// Errors are `(400, field)` for an invalid value, `(500, message)` otherwise.
-pub fn set_general(hub: &Path, name: &str, description: &str, via: Via) -> Result<Vec<Change>, (u16, String)> {
+pub fn set_general(
+    hub: &Path,
+    name: &str,
+    description: &str,
+    via: Via,
+) -> Result<Vec<Change>, (u16, String)> {
     let cfg = load(hub)?;
-    let changes = apply(hub, cfg, vec![("name", json!(name)), ("description", json!(description))])?;
+    let changes = apply(
+        hub,
+        cfg,
+        vec![("name", json!(name)), ("description", json!(description))],
+    )?;
     audit::record(Scope::Hub(hub), "general", &changes, via);
     Ok(changes)
 }
@@ -107,7 +135,9 @@ pub fn set_general(hub: &Path, name: &str, description: &str, via: Via) -> Resul
 /// `{gates, max_parallel, stage_timeout}`.
 pub fn workflow(hub: &Path) -> Result<Value, String> {
     let cfg = config::load(hub)?;
-    Ok(json!({"gates": cfg.get("gates"), "max_parallel": cfg.get("max_parallel"), "stage_timeout": cfg.get("stage_timeout")}))
+    Ok(
+        json!({"gates": cfg.get("gates"), "max_parallel": cfg.get("max_parallel"), "stage_timeout": cfg.get("stage_timeout")}),
+    )
 }
 
 /// Takes full values of all three keys; a missing key is `(400, key)`.
@@ -146,11 +176,17 @@ mod tests {
         let (home, h) = hub("init");
         let cfg = config::load(&h).unwrap();
         assert_eq!(cfg["gates"]["deploy"], "human");
-        assert_eq!((cfg["max_parallel"].clone(), cfg["stage_timeout"].clone()), (json!(1), json!("30m")));
+        assert_eq!(
+            (cfg["max_parallel"].clone(), cfg["stage_timeout"].clone()),
+            (json!(1), json!("30m"))
+        );
         assert_eq!(config::runner_limits(&h), (1, 1_800_000));
         let before = std::fs::read(config::path(&h)).unwrap();
         let again = init(&home, &h, Some("Other")).unwrap();
-        assert_eq!((again["created"].clone(), again["name"].clone()), (json!(false), json!("Hub")));
+        assert_eq!(
+            (again["created"].clone(), again["name"].clone()),
+            (json!(false), json!("Hub"))
+        );
         assert_eq!(std::fs::read(config::path(&h)).unwrap(), before);
     }
 
@@ -172,12 +208,18 @@ mod tests {
         let (_, h) = hub("general");
         let before = std::fs::read(config::path(&h)).unwrap();
         assert_eq!(set_general(&h, "", "", Via::Cli), Err((400, "name".into())));
-        assert_eq!(set_general(&h, &"x".repeat(81), "", Via::Cli), Err((400, "name".into())));
+        assert_eq!(
+            set_general(&h, &"x".repeat(81), "", Via::Cli),
+            Err((400, "name".into()))
+        );
         assert_eq!(std::fs::read(config::path(&h)).unwrap(), before);
         assert_eq!(set_general(&h, "Hub", "", Via::Cli), Ok(vec![]));
         let c = set_general(&h, "Pay Hub", "", Via::Cli).unwrap();
         assert_eq!(c, vec![("name".into(), json!("Hub"), json!("Pay Hub"))]);
-        assert_eq!(general(&h).unwrap(), json!({"name": "Pay Hub", "description": ""}));
+        assert_eq!(
+            general(&h).unwrap(),
+            json!({"name": "Pay Hub", "description": ""})
+        );
     }
 
     #[test]
@@ -193,16 +235,34 @@ mod tests {
         auto["gates"]["build"] = json!("auto");
         let mut missing = w.clone();
         missing["gates"].as_object_mut().unwrap().remove("test");
-        assert_eq!(set_workflow(&h, &auto, Via::Cli), Err((400, "gates.build".into())));
-        assert_eq!(set_workflow(&h, &missing, Via::Cli), Err((400, "gates".into())));
-        assert_eq!(set_workflow(&h, &with("max_parallel", json!(0)), Via::Cli), Err((400, "max_parallel".into())));
-        assert_eq!(set_workflow(&h, &with("stage_timeout", json!("30")), Via::Cli), Err((400, "stage_timeout".into())));
-        assert_eq!(set_workflow(&h, &json!({"gates": w["gates"]}), Via::Cli), Err((400, "max_parallel".into())));
+        assert_eq!(
+            set_workflow(&h, &auto, Via::Cli),
+            Err((400, "gates.build".into()))
+        );
+        assert_eq!(
+            set_workflow(&h, &missing, Via::Cli),
+            Err((400, "gates".into()))
+        );
+        assert_eq!(
+            set_workflow(&h, &with("max_parallel", json!(0)), Via::Cli),
+            Err((400, "max_parallel".into()))
+        );
+        assert_eq!(
+            set_workflow(&h, &with("stage_timeout", json!("30")), Via::Cli),
+            Err((400, "stage_timeout".into()))
+        );
+        assert_eq!(
+            set_workflow(&h, &json!({"gates": w["gates"]}), Via::Cli),
+            Err((400, "max_parallel".into()))
+        );
         assert_eq!(set_workflow(&h, &w, Via::Cli), Ok(vec![]));
         let mut deploy = w.clone();
         deploy["gates"]["deploy"] = json!("delegated");
         let c = set_workflow(&h, &deploy, Via::Cli).unwrap();
-        assert_eq!(c, vec![("gates.deploy".into(), json!("human"), json!("delegated"))]);
+        assert_eq!(
+            c,
+            vec![("gates.deploy".into(), json!("human"), json!("delegated"))]
+        );
         assert_eq!(config::gate_policy(&h, "deploy"), Ok(Some("delegated")));
     }
 }

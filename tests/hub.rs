@@ -23,11 +23,17 @@ fn state_bytes(root: &Path, id: &str) -> Vec<u8> {
 
 /// An intent at Design `ready`; returns `(id, revision)`.
 fn at_design_ready(root: &Path) -> (String, String) {
-    let id = intent::start(root, "cli", "hub intent", None).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = intent::start(root, "cli", "hub intent", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     pass_stage(root, &id, "plan");
     write_artifact(root, &id, "design");
     intent::report(root, "cli", Some(&id), "design").unwrap();
-    let rev = intent::next(root, "cli", Some(&id)).unwrap()["revision"].as_str().unwrap().to_owned();
+    let rev = intent::next(root, "cli", Some(&id)).unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     (id, rev)
 }
 
@@ -43,7 +49,10 @@ fn agent_review_refused_on_human() {
     ] {
         let (ok, _, err) = cli(&root, &args);
         assert!(!ok);
-        assert!(err.contains("needs a human decision (gate policy human)"), "{err}");
+        assert!(
+            err.contains("needs a human decision (gate policy human)"),
+            "{err}"
+        );
         assert_eq!(state_bytes(&root, &id), before);
     }
     assert_eq!(state(&root, &id)["stages"]["design"]["status"], "ready");
@@ -56,7 +65,10 @@ fn agent_review_refused_on_human() {
     let (ok, _, err) = cli(&root, &["review", &id, "design", "approve", &rev]);
     assert!(ok, "{err}");
     let e = &state(&root, &id)["stages"]["design"];
-    assert_eq!((e["status"].clone(), e["policy"].clone()), (json!("approved"), json!("delegated")));
+    assert_eq!(
+        (e["status"].clone(), e["policy"].clone()),
+        (json!("approved"), json!("delegated"))
+    );
 }
 
 #[test]
@@ -76,11 +88,18 @@ fn mode1_at_design() -> (PathBuf, String, String) {
 fn cli_revision_check() {
     let (root, id, r1) = mode1_at_design();
     let spec = intent::intent_dir(&root, &id).join("spec.md");
-    std::fs::write(&spec, std::fs::read_to_string(&spec).unwrap() + "\nedited\n").unwrap();
+    std::fs::write(
+        &spec,
+        std::fs::read_to_string(&spec).unwrap() + "\nedited\n",
+    )
+    .unwrap();
     let before = state_bytes(&root, &id);
     let (ok, _, err) = cli(&root, &["approve", &id, "design", "--revision", &r1]);
     assert!(!ok);
-    assert!(err.contains("the artifact changed since this revision"), "{err}");
+    assert!(
+        err.contains("the artifact changed since this revision"),
+        "{err}"
+    );
     assert_eq!(state_bytes(&root, &id), before);
     let (ok, _, err) = cli(&root, &["approve", &id, "design"]);
     assert!(ok, "{err}");
@@ -106,10 +125,19 @@ fn approve_json_gains_only_revision() {
     let (root, id, _) = mode1_at_design();
     let (ok, out, err) = cli(&root, &["approve", &id, "design", "--json"]);
     assert!(ok, "{err}");
-    assert_eq!(keys(&out), ["action", "id", "next", "revision", "stage", "status"]);
-    let (ok, out, err) = cli(&root, &["reject", &id, "design", "--note", "redo", "--json"]);
+    assert_eq!(
+        keys(&out),
+        ["action", "id", "next", "revision", "stage", "status"]
+    );
+    let (ok, out, err) = cli(
+        &root,
+        &["reject", &id, "design", "--note", "redo", "--json"],
+    );
     assert!(ok, "{err}");
-    assert_eq!(keys(&out), ["action", "id", "reset", "revision", "stage", "status"]);
+    assert_eq!(
+        keys(&out),
+        ["action", "id", "reset", "revision", "stage", "status"]
+    );
     let (root, id, _) = mode1_at_design();
     let (ok, out, _) = cli(&root, &["approve", &id, "design"]);
     assert!(ok && !out.contains("revision:"), "{out}");
@@ -145,7 +173,10 @@ fn task_file(root: &Path, id: &str) -> serde_json::Value {
 #[test]
 fn task_new_list_show() {
     let root = hub_with_repos();
-    ok_json(&root, &["task", "new", "Refunds", "--hints", "payments-api"]);
+    ok_json(
+        &root,
+        &["task", "new", "Refunds", "--hints", "payments-api"],
+    );
     assert_eq!(
         task_file(&root, "t-0001"),
         json!({"id":"t-0001","title":"Refunds","description":"","status":"New","repo_hints":["payments-api"],"intents":[]})
@@ -158,18 +189,33 @@ fn task_new_list_show() {
         .env("DTECH_AIDLC_HOME", test_home(&root))
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(task_file(&root, "t-0002")["description"], "d");
     let list = ok_json(&root, &["task", "list"]);
-    let ids: Vec<&str> = list.as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
     assert_eq!(ids, ["t-0001", "t-0002"]);
     assert_eq!(list[0]["suggest_done"], false);
     let show = ok_json(&root, &["task", "show", "t-0001"]);
-    assert_eq!((show["title"].clone(), show["status"].clone()), (json!("Refunds"), json!("New")));
+    assert_eq!(
+        (show["title"].clone(), show["status"].clone()),
+        (json!("Refunds"), json!("New"))
+    );
     let (ok, _, err) = cli(&root, &["task", "new", ""]);
     assert!(!ok && err.contains("a title is required"), "{err}");
     let (ok, _, err) = cli(&root, &["task", "new", "X", "--hints", "nope"]);
-    assert!(!ok && err.contains("nope") && err.contains("repos.json"), "{err}");
+    assert!(
+        !ok && err.contains("nope") && err.contains("repos.json"),
+        "{err}"
+    );
     assert!(!root.join(".dtech-aidlc/tasks/t-0003").exists());
     let outside = tmp();
     let (ok, _, err) = cli(&outside, &["task", "list"]);
@@ -179,18 +225,52 @@ fn task_new_list_show() {
 #[test]
 fn start_under_task() {
     let root = hub_with_repos();
-    ok_json(&root, &["task", "new", "Refunds", "--hints", "payments-api"]);
-    let id = ok_json(&root, &["start", "Refund API", "--task", "t-0001"])["id"].as_str().unwrap().to_owned();
+    ok_json(
+        &root,
+        &["task", "new", "Refunds", "--hints", "payments-api"],
+    );
+    let id = ok_json(&root, &["start", "Refund API", "--task", "t-0001"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let st = state(&root, &id);
-    assert_eq!((st["task"].clone(), st["repo_hints"].clone(), st["repos"].clone()), (json!("t-0001"), json!(["payments-api"]), json!([])));
+    assert_eq!(
+        (
+            st["task"].clone(),
+            st["repo_hints"].clone(),
+            st["repos"].clone()
+        ),
+        (json!("t-0001"), json!(["payments-api"]), json!([]))
+    );
     let t = task_file(&root, "t-0001");
-    assert_eq!((t["status"].clone(), t["intents"].clone()), (json!("Active"), json!([id])));
-    let other = ok_json(&root, &["start", "Ledger entries", "--task", "t-0001", "--hints", "ledger"])["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (t["status"].clone(), t["intents"].clone()),
+        (json!("Active"), json!([id]))
+    );
+    let other = ok_json(
+        &root,
+        &[
+            "start",
+            "Ledger entries",
+            "--task",
+            "t-0001",
+            "--hints",
+            "ledger",
+        ],
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(state(&root, &other)["repo_hints"], json!(["ledger"]));
     assert_eq!(ok_json(&root, &["status", &id])["task"], "t-0001");
-    let plain = ok_json(&root, &["start", "Plain"])["id"].as_str().unwrap().to_owned();
+    let plain = ok_json(&root, &["start", "Plain"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let st = state(&root, &plain);
-    assert!(["task", "repo_hints", "repos"].iter().all(|k| st.get(k).is_none()));
+    assert!(["task", "repo_hints", "repos"]
+        .iter()
+        .all(|k| st.get(k).is_none()));
     let (ok, _, err) = cli(&root, &["start", "x", "--hints", "ledger"]);
     assert!(!ok && err.contains("--hints needs --task"), "{err}");
     ok_json(&root, &["task", "done", "t-0001"]);
@@ -202,8 +282,14 @@ fn start_under_task() {
 fn task_done_cli_and_suggest() {
     let root = hub_with_repos();
     ok_json(&root, &["task", "new", "Refunds"]);
-    let a = ok_json(&root, &["start", "One", "--task", "t-0001"])["id"].as_str().unwrap().to_owned();
-    let b = ok_json(&root, &["start", "Two", "--task", "t-0001"])["id"].as_str().unwrap().to_owned();
+    let a = ok_json(&root, &["start", "One", "--task", "t-0001"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let b = ok_json(&root, &["start", "Two", "--task", "t-0001"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     for s in ["plan", "design", "build", "test"] {
         pass_stage(&root, &a, s);
     }
@@ -213,18 +299,36 @@ fn task_done_cli_and_suggest() {
     for s in ["plan", "design", "build"] {
         pass_stage(&root, &b, s);
     }
-    assert_eq!(ok_json(&root, &["task", "show", "t-0001"])["suggest_done"], false);
+    assert_eq!(
+        ok_json(&root, &["task", "show", "t-0001"])["suggest_done"],
+        false
+    );
     ok_json(&root, &["close", &b, "--reason", "dropped"]);
     let list = ok_json(&root, &["task", "list"]);
-    assert_eq!((list[0]["suggest_done"].clone(), list[0]["status"].clone()), (json!(true), json!("Active")));
-    assert_eq!(ok_json(&root, &["task", "done", "t-0001"])["status"], "Done");
+    assert_eq!(
+        (list[0]["suggest_done"].clone(), list[0]["status"].clone()),
+        (json!(true), json!("Active"))
+    );
+    assert_eq!(
+        ok_json(&root, &["task", "done", "t-0001"])["status"],
+        "Done"
+    );
     assert_eq!(task_file(&root, "t-0001")["status"], "Done");
-    assert_eq!(ok_json(&root, &["task", "done", "t-0001"])["status"], "Done");
+    assert_eq!(
+        ok_json(&root, &["task", "done", "t-0001"])["status"],
+        "Done"
+    );
 
     ok_json(&root, &["task", "new", "Only closed"]);
-    let c = ok_json(&root, &["start", "Three", "--task", "t-0002"])["id"].as_str().unwrap().to_owned();
+    let c = ok_json(&root, &["start", "Three", "--task", "t-0002"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     ok_json(&root, &["close", &c, "--reason", "dropped"]);
-    assert_eq!(ok_json(&root, &["task", "show", "t-0002"])["suggest_done"], false);
+    assert_eq!(
+        ok_json(&root, &["task", "show", "t-0002"])["suggest_done"],
+        false
+    );
 }
 
 /// Run the CLI in `dir` with the shared `home` and `DTECH_AIDLC_ACTOR=tester`.
@@ -236,7 +340,11 @@ fn cli_as_tester(dir: &Path, home: &Path, args: &[&str]) -> (bool, String, Strin
         .env("DTECH_AIDLC_ACTOR", "tester")
         .output()
         .unwrap();
-    (out.status.success(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    (
+        out.status.success(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
 }
 
 /// A spawned `dtech-aidlc-web --hub <name>` (built next to the CLI); killed on drop, so a failed assert leaves no process.
@@ -250,8 +358,13 @@ struct Server {
 impl Server {
     fn start(home: &Path, hub_name: &str) -> Server {
         use std::io::BufRead;
-        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-        let web = Path::new(env!("CARGO_BIN_EXE_dtech-aidlc")).with_file_name(format!("dtech-aidlc-web{}", std::env::consts::EXE_SUFFIX));
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let web = Path::new(env!("CARGO_BIN_EXE_dtech-aidlc"))
+            .with_file_name(format!("dtech-aidlc-web{}", std::env::consts::EXE_SUFFIX));
         let mut child = std::process::Command::new(web)
             .args(["--port", &port.to_string(), "--hub", hub_name])
             .current_dir(home)
@@ -272,8 +385,16 @@ impl Server {
                 let _ = tx.send(l);
             }
         });
-        let mut s = Server { child, port, lines, startup: String::new() };
-        s.startup = s.lines.recv_timeout(std::time::Duration::from_secs(10)).expect("no startup line in time");
+        let mut s = Server {
+            child,
+            port,
+            lines,
+            startup: String::new(),
+        };
+        s.startup = s
+            .lines
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("no startup line in time");
         s
     }
 
@@ -294,7 +415,9 @@ impl Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
         // The reader thread ends at the killed child's EOF, which closes the channel.
-        std::mem::replace(&mut self.lines, std::sync::mpsc::channel().1).iter().collect()
+        std::mem::replace(&mut self.lines, std::sync::mpsc::channel().1)
+            .iter()
+            .collect()
     }
 }
 
@@ -337,7 +460,10 @@ fn two_hubs() -> (PathBuf, PathBuf, PathBuf) {
 #[test]
 fn cli_and_board_decisions_are_equivalent() {
     let (home, a, b) = two_hubs();
-    let id = intent::start(&a, "cli", "Refund flow", None).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = intent::start(&a, "cli", "Refund flow", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     for s in ["plan", "design", "build", "test"] {
         pass_stage(&a, &id, s);
     }
@@ -347,9 +473,18 @@ fn cli_and_board_decisions_are_equivalent() {
     let template = a.parent().unwrap().join("template");
     copy_dir(&intent::intent_dir(&a, &id), &template);
     let server = Server::start(&home, "b");
-    let token = std::fs::read_to_string(home.join("token")).unwrap().trim().to_owned();
+    let token = std::fs::read_to_string(home.join("token"))
+        .unwrap()
+        .trim()
+        .to_owned();
     let strip = |mut st: serde_json::Value| {
-        let last = st["history"].as_array_mut().unwrap().last_mut().unwrap().as_object_mut().unwrap();
+        let last = st["history"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()
+            .as_object_mut()
+            .unwrap();
         for k in ["at", "via", "origin"] {
             last.remove(k);
         }
@@ -364,22 +499,57 @@ fn cli_and_board_decisions_are_equivalent() {
             copy_dir(&template, &intent::intent_dir(h, &id));
         }
         assert_eq!(state_bytes(&a, &id), state_bytes(&b, &id));
-        let rev = state(&a, &id)["stages"]["deploy"]["revision"].as_str().unwrap().to_owned();
-        let (ok, _, err) = cli_as_tester(&a, &home, &[decision, &id, "deploy", "--revision", &rev, "--note", reason]);
+        let rev = state(&a, &id)["stages"]["deploy"]["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (ok, _, err) = cli_as_tester(
+            &a,
+            &home,
+            &[
+                decision,
+                &id,
+                "deploy",
+                "--revision",
+                &rev,
+                "--note",
+                reason,
+            ],
+        );
         assert!(ok, "{decision}: {err}");
-        let body = json!({"stage": "deploy", "decision": decision, "revision": rev, "reason": reason}).to_string();
+        let body =
+            json!({"stage": "deploy", "decision": decision, "revision": rev, "reason": reason})
+                .to_string();
         let (status, out) = server.send(&token, "POST", &format!("/api/intents/{id}/gate"), &body);
         assert_eq!(status, 200, "{decision}: {out}");
         let (sa, sb) = (state(&a, &id), state(&b, &id));
-        let (la, lb) = (sa["history"].as_array().unwrap().last().unwrap(), sb["history"].as_array().unwrap().last().unwrap());
+        let (la, lb) = (
+            sa["history"].as_array().unwrap().last().unwrap(),
+            sb["history"].as_array().unwrap().last().unwrap(),
+        );
         assert_eq!((&la["by"], &lb["by"]), (&json!("tester"), &json!("tester")));
-        assert_eq!((&la["via"], &lb["via"], &lb["origin"]), (&json!("cli"), &json!("board"), &json!("app")));
-        assert!(matches!(la["origin"].as_str(), Some("terminal" | "claude-session")), "{la}");
-        assert_eq!((&la["decision"], &la["reason"]), (&json!(decision), &json!(reason)));
+        assert_eq!(
+            (&la["via"], &lb["via"], &lb["origin"]),
+            (&json!("cli"), &json!("board"), &json!("app"))
+        );
+        assert!(
+            matches!(la["origin"].as_str(), Some("terminal" | "claude-session")),
+            "{la}"
+        );
+        assert_eq!(
+            (&la["decision"], &la["reason"]),
+            (&json!(decision), &json!(reason))
+        );
         if decision == "approve" {
             let (ea, eb) = (&sa["stages"]["deploy"], &sb["stages"]["deploy"]);
-            assert_eq!((&ea["by"], &eb["by"], &eb["origin"]), (&json!("tester"), &json!("tester"), &json!("app")));
-            assert!(matches!(ea["origin"].as_str(), Some("terminal" | "claude-session")), "{ea}");
+            assert_eq!(
+                (&ea["by"], &eb["by"], &eb["origin"]),
+                (&json!("tester"), &json!("tester"), &json!("app"))
+            );
+            assert!(
+                matches!(ea["origin"].as_str(), Some("terminal" | "claude-session")),
+                "{ea}"
+            );
         }
         assert_eq!(strip(sa), strip(sb), "{decision}");
     }
@@ -393,17 +563,46 @@ fn cli_and_board_decisions_are_equivalent() {
 fn serve_stderr_and_audit_never_hold_token() {
     let (home, _, b) = two_hubs();
     let server = Server::start(&home, "b");
-    let old = std::fs::read_to_string(home.join("token")).unwrap().trim().to_owned();
-    assert_eq!(server.startup.matches(&old).count(), 1, "{}", server.startup);
-    let general = |t: &str, name: &str| server.send(t, "PUT", "/api/settings/general", &json!({"name": name, "description": ""}).to_string());
+    let old = std::fs::read_to_string(home.join("token"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(
+        server.startup.matches(&old).count(),
+        1,
+        "{}",
+        server.startup
+    );
+    let general = |t: &str, name: &str| {
+        server.send(
+            t,
+            "PUT",
+            "/api/settings/general",
+            &json!({"name": name, "description": ""}).to_string(),
+        )
+    };
     assert_eq!(general(&old, "Pay Hub").0, 200);
-    let (status, out) = server.send(&old, "PUT", "/api/settings/access", &json!({"rotate": true, "current": old}).to_string());
+    let (status, out) = server.send(
+        &old,
+        "PUT",
+        "/api/settings/access",
+        &json!({"rotate": true, "current": old}).to_string(),
+    );
     assert_eq!(status, 200, "{out}");
-    let new = serde_json::from_str::<serde_json::Value>(&out).unwrap()["token"].as_str().unwrap().to_owned();
+    let new = serde_json::from_str::<serde_json::Value>(&out).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let audit = b.join(".dtech-aidlc/settings-audit.jsonl");
     let text = std::fs::read_to_string(&audit).unwrap();
     // The fixture's repo add is audited too (via cli); the board wrote one line.
-    assert_eq!(text.lines().filter(|l| l.contains(r#""via":"board""#)).count(), 1, "{text}");
+    assert_eq!(
+        text.lines()
+            .filter(|l| l.contains(r#""via":"board""#))
+            .count(),
+        1,
+        "{text}"
+    );
     // P3b R6: the rotation is audited in the machine file.
     let machine = std::fs::read_to_string(home.join("settings-audit.jsonl")).unwrap();
     assert_eq!(machine.lines().count(), 1, "{machine}");
@@ -415,9 +614,16 @@ fn serve_stderr_and_audit_never_hold_token() {
     std::fs::create_dir(&audit).unwrap();
     assert_eq!(general(&new, "Pay Hub 2").0, 200);
     let rest = server.stop();
-    assert!(rest.iter().any(|l| l.contains("audit: append failed for general")), "{rest:?}");
+    assert!(
+        rest.iter()
+            .any(|l| l.contains("audit: append failed for general")),
+        "{rest:?}"
+    );
     for l in &rest {
-        assert!(!l.contains(&old) && !l.contains(&new) && !l.contains("Pay Hub"), "{l}");
+        assert!(
+            !l.contains(&old) && !l.contains(&new) && !l.contains("Pay Hub"),
+            "{l}"
+        );
     }
 }
 
@@ -428,7 +634,10 @@ fn task_json_unchanged() {
     let (ok, out, err) = cli(&root, &["task", "new", "X", "--json"]);
     assert!(ok, "{err}");
     assert_eq!(out, "{\n  \"id\": \"t-0001\",\n  \"title\": \"X\",\n  \"description\": \"\",\n  \"status\": \"New\",\n  \"repo_hints\": [],\n  \"intents\": []\n}\n");
-    let id = ok_json(&root, &["start", "I", "--task", "t-0001"])["id"].as_str().unwrap().to_owned();
+    let id = ok_json(&root, &["start", "I", "--task", "t-0001"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let (ok, out, err) = cli(&root, &["task", "list", "--json"]);
     assert!(ok, "{err}");
     let want = "[\n  {\n    \"id\": \"t-0001\",\n    \"title\": \"X\",\n    \"description\": \"\",\n    \"status\": \"Active\",\n    \"repo_hints\": [],\n    \"intents\": [\n      \"ID\"\n    ],\n    \"suggest_done\": false\n  }\n]\n";
@@ -442,14 +651,24 @@ fn task_json_unchanged() {
 /// AC1: task text output is task-shaped, with no unrelated line and no junk row.
 #[test]
 fn task_text_output() {
-    let junk = |out: &str| out.lines().find(|l| l.trim_matches(|c| c == ' ' || c == '-').is_empty()).map(str::to_owned);
+    let junk = |out: &str| {
+        out.lines()
+            .find(|l| l.trim_matches(|c| c == ' ' || c == '-').is_empty())
+            .map(str::to_owned)
+    };
     let root = hub_with_repos();
     let (ok, out, err) = cli(&root, &["task", "list"]);
     assert!(ok, "{err}");
-    assert_eq!(out, "No tasks yet. Create one with dtech-aidlc task new \"<title>\".\n");
+    assert_eq!(
+        out,
+        "No tasks yet. Create one with dtech-aidlc task new \"<title>\".\n"
+    );
     let (ok, out, err) = cli(&root, &["task", "new", "X"]);
     assert!(ok, "{err}");
-    assert!(out.contains("t-0001") && out.contains("X") && !out.contains("No intents yet"), "{out}");
+    assert!(
+        out.contains("t-0001") && out.contains("X") && !out.contains("No intents yet"),
+        "{out}"
+    );
     ok_json(&root, &["start", "I", "--task", "t-0001"]);
     for args in [["task", "list"].as_slice(), &["task", "show", "t-0001"]] {
         let (ok, out, err) = cli(&root, args);
@@ -457,7 +676,10 @@ fn task_text_output() {
         assert_eq!(junk(&out), None, "{args:?}: {out}");
     }
     let (_, out, _) = cli(&root, &["task", "list"]);
-    assert!(out.contains("t-0001") && out.contains("(1 intents)"), "{out}");
+    assert!(
+        out.contains("t-0001") && out.contains("(1 intents)"),
+        "{out}"
+    );
     let (ok, out, err) = cli(&root, &["task", "new", "Y"]);
     assert!(ok, "{err}");
     assert!(out.lines().any(|l| l == "description: none"), "{out}");
@@ -467,35 +689,81 @@ fn task_text_output() {
 #[test]
 fn task_intents_auto_queue() {
     let root = hub_with_repos();
-    ok_json(&root, &["task", "new", "Refunds", "--hints", "payments-api"]);
-    let a = ok_json(&root, &["start", "A", "--task", "t-0001"])["id"].as_str().unwrap().to_owned();
-    let run: serde_json::Value = serde_json::from_str(&read(&root, &format!(".dtech-aidlc/intents/{a}/runner.json"))).unwrap();
-    assert_eq!((run["state"].clone(), run["stage"].clone(), run["spawns"].clone()), (json!("queued"), json!("plan"), json!(0)));
-    let b = ok_json(&root, &["start", "B"])["id"].as_str().unwrap().to_owned();
+    ok_json(
+        &root,
+        &["task", "new", "Refunds", "--hints", "payments-api"],
+    );
+    let a = ok_json(&root, &["start", "A", "--task", "t-0001"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run: serde_json::Value = serde_json::from_str(&read(
+        &root,
+        &format!(".dtech-aidlc/intents/{a}/runner.json"),
+    ))
+    .unwrap();
+    assert_eq!(
+        (
+            run["state"].clone(),
+            run["stage"].clone(),
+            run["spawns"].clone()
+        ),
+        (json!("queued"), json!("plan"), json!(0))
+    );
+    let b = ok_json(&root, &["start", "B"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(!intent::intent_dir(&root, &b).join("runner.json").exists());
 }
 
 /// The CLI in `dir`, with the test home of `hub` and `DTECH_AIDLC_ROOT` when given.
-fn cli_root_env(dir: &Path, hub: &Path, root_env: Option<&str>, args: &[&str]) -> (bool, String, String) {
+fn cli_root_env(
+    dir: &Path,
+    hub: &Path,
+    root_env: Option<&str>,
+    args: &[&str],
+) -> (bool, String, String) {
     let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_dtech-aidlc"));
-    c.args(args).current_dir(dir).env("DTECH_AIDLC_HOME", test_home(hub)).env_remove("DTECH_AIDLC_ROOT");
+    c.args(args)
+        .current_dir(dir)
+        .env("DTECH_AIDLC_HOME", test_home(hub))
+        .env_remove("DTECH_AIDLC_ROOT");
     if let Some(r) = root_env {
         c.env("DTECH_AIDLC_ROOT", r);
     }
     let out = c.output().unwrap();
-    (out.status.success(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    (
+        out.status.success(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
 }
 
 /// R9: `DTECH_AIDLC_ROOT` points the CLI at the hub from any folder.
 #[test]
 fn root_env_reaches_hub() {
     let root = hub_with_repos();
-    ok_json(&root, &["task", "new", "Refunds", "--hints", "payments-api"]);
-    let id = ok_json(&root, &["start", "A", "--task", "t-0001"])["id"].as_str().unwrap().to_owned();
+    ok_json(
+        &root,
+        &["task", "new", "Refunds", "--hints", "payments-api"],
+    );
+    let id = ok_json(&root, &["start", "A", "--task", "t-0001"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let dir = intent::intent_dir(&root, &id);
-    let (ok, out, err) = cli_root_env(&dir, &root, Some(root.to_str().unwrap()), &["next", &id, "--json"]);
+    let (ok, out, err) = cli_root_env(
+        &dir,
+        &root,
+        Some(root.to_str().unwrap()),
+        &["next", &id, "--json"],
+    );
     assert!(ok, "{err}");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["id"], id.as_str());
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["id"],
+        id.as_str()
+    );
     let (ok, _, _) = cli_root_env(&dir, &root, None, &["next", &id, "--json"]);
     assert!(!ok);
 }
@@ -508,7 +776,10 @@ fn root_env_not_a_hub() {
     std::fs::create_dir_all(&x).unwrap();
     for p in [x.clone(), other.join("missing")] {
         let (ok, _, err) = cli_root_env(&root, &root, Some(p.to_str().unwrap()), &["status"]);
-        assert!(!ok && err.contains("is not a registered hub"), "{p:?}: {err}");
+        assert!(
+            !ok && err.contains("is not a registered hub"),
+            "{p:?}: {err}"
+        );
     }
     // A folder inside the hub is not the hub itself.
     let sub = root.join(".dtech-aidlc");
@@ -528,7 +799,10 @@ fn task_intent_at_design(root: &Path, title: &str) -> String {
     if !root.join(".dtech-aidlc/tasks/t-0001").exists() {
         ok_json(root, &["task", "new", "Refunds", "--hints", "payments-api"]);
     }
-    let id = ok_json(root, &["start", title, "--task", "t-0001"])["id"].as_str().unwrap().to_owned();
+    let id = ok_json(root, &["start", title, "--task", "t-0001"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     pass_stage(root, &id, "plan");
     id
 }
@@ -540,7 +814,8 @@ fn write_spec(root: &Path, id: &str, rows: Option<&str>) {
         text += &format!("\n## {h}\nContent for {h}.\n");
     }
     if let Some(rows) = rows {
-        text += &format!("\n## Affected repos\n| Repo | Why | Deploy order |\n|---|---|---|\n{rows}");
+        text +=
+            &format!("\n## Affected repos\n| Repo | Why | Deploy order |\n|---|---|---|\n{rows}");
     }
     std::fs::write(intent::intent_dir(root, id).join("spec.md"), text).unwrap();
 }
@@ -555,9 +830,22 @@ fn design_brief_has_affected_repos() {
     let b = ok_json(&root, &["next", &id]);
     let headings = b["headings"].as_array().unwrap();
     assert_eq!(headings.last().unwrap(), "Affected repos");
-    assert_eq!(headings.len(), dtech_aidlc_core::stages::get("design").unwrap().headings().len() + 1);
-    assert!(b["template"].as_str().unwrap().contains("| Repo | Why | Deploy order |"));
-    assert_eq!(b["task"], json!({"id": "t-0001", "title": "Refunds", "description": "", "repo_hints": ["payments-api"]}));
+    assert_eq!(
+        headings.len(),
+        dtech_aidlc_core::stages::get("design")
+            .unwrap()
+            .headings()
+            .len()
+            + 1
+    );
+    assert!(b["template"]
+        .as_str()
+        .unwrap()
+        .contains("| Repo | Why | Deploy order |"));
+    assert_eq!(
+        b["task"],
+        json!({"id": "t-0001", "title": "Refunds", "description": "", "repo_hints": ["payments-api"]})
+    );
     assert_eq!(
         b["repos"],
         json!([
@@ -580,36 +868,72 @@ fn design_brief_without_template(root: &Path, id: &str, title: &str) -> serde_js
 /// AC13: Mode 1 intents keep the 2.15.0 Design brief.
 #[test]
 fn mode1_next_unchanged() {
-    let keys = ["action", "agent", "agent_extension", "command", "headings", "id", "inputs", "model", "model_source",
-        "note", "output", "review_revision", "revision", "stage", "stale", "status", "title"];
+    let keys = [
+        "action",
+        "agent",
+        "agent_extension",
+        "command",
+        "headings",
+        "id",
+        "inputs",
+        "model",
+        "model_source",
+        "note",
+        "output",
+        "review_revision",
+        "revision",
+        "stage",
+        "stale",
+        "status",
+        "title",
+    ];
     let root = tmp();
-    let id = intent::start(&root, "cli", "Mode one", None).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = intent::start(&root, "cli", "Mode one", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     pass_stage(&root, &id, "plan");
     let b = design_brief_without_template(&root, &id, "Mode one");
     let mut k: Vec<&str> = b.as_object().unwrap().keys().map(String::as_str).collect();
     k.sort();
     assert_eq!(k, keys);
     // Captured from 2.15.0.
-    assert_eq!(b, json!({
-        "id": "mode-one", "title": "Mode one", "stage": "design", "status": "pending",
-        "agent": "dtech-aidlc-designer", "model": "opus", "model_source": "default", "command": "/dtech-aidlc-design",
-        "inputs": [".dtech-aidlc/intents/mode-one/intent.md"], "output": ".dtech-aidlc/intents/mode-one/spec.md",
-        "revision": null, "review_revision": null,
-        "headings": dtech_aidlc_core::stages::get("design").unwrap().headings(),
-        "agent_extension": null, "note": null, "stale": [],
-        "action": "Run /dtech-aidlc-design mode-one: the dtech-aidlc-designer subagent writes .dtech-aidlc/intents/mode-one/spec.md, then call report for mode-one design.",
-    }));
+    assert_eq!(
+        b,
+        json!({
+            "id": "mode-one", "title": "Mode one", "stage": "design", "status": "pending",
+            "agent": "dtech-aidlc-designer", "model": "opus", "model_source": "default", "command": "/dtech-aidlc-design",
+            "inputs": [".dtech-aidlc/intents/mode-one/intent.md"], "output": ".dtech-aidlc/intents/mode-one/spec.md",
+            "revision": null, "review_revision": null,
+            "headings": dtech_aidlc_core::stages::get("design").unwrap().headings(),
+            "agent_extension": null, "note": null, "stale": [],
+            "action": "Run /dtech-aidlc-design mode-one: the dtech-aidlc-designer subagent writes .dtech-aidlc/intents/mode-one/spec.md, then call report for mode-one design.",
+        })
+    );
 }
 
 /// P2c R7: a plain hub intent's Design brief has the Affected repos section and `task: null`.
 #[test]
 fn plain_hub_design_brief_has_affected_repos() {
     let hub = hub_with_repos();
-    let plain = intent::start(&hub, "cli", "Plain", None).unwrap()["id"].as_str().unwrap().to_owned();
+    let plain = intent::start(&hub, "cli", "Plain", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     pass_stage(&hub, &plain, "plan");
     let b = ok_json(&hub, &["next", &plain]);
-    assert_eq!(b["headings"].as_array().unwrap().last().unwrap(), "Affected repos");
-    assert!(b["template"].as_str().unwrap().contains("## Affected repos"), "{}", b["template"]);
+    assert_eq!(
+        b["headings"].as_array().unwrap().last().unwrap(),
+        "Affected repos"
+    );
+    assert!(
+        b["template"]
+            .as_str()
+            .unwrap()
+            .contains("## Affected repos"),
+        "{}",
+        b["template"]
+    );
     assert_eq!(b["task"], serde_json::Value::Null);
     assert_eq!(b["repos"].as_array().unwrap().len(), 2);
 }
@@ -618,7 +942,10 @@ fn plain_hub_design_brief_has_affected_repos() {
 #[test]
 fn plain_hub_design_report_needs_repos() {
     let root = hub_with_design("human");
-    let id = intent::start(&root, "cli", "Plain", None).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = intent::start(&root, "cli", "Plain", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     pass_stage(&root, &id, "plan");
     let s = dtech_aidlc_core::stages::get("design").unwrap();
     let mut text = "# design\n".to_owned();
@@ -632,7 +959,12 @@ fn plain_hub_design_report_needs_repos() {
     intent::report(&root, "cli", Some(&id), "design").unwrap();
     intent::approve(&root, &id, "design", None).unwrap();
     let st = state(&root, &id);
-    let names: Vec<&str> = st["repos"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+    let names: Vec<&str> = st["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
     assert_eq!(names, ["app"]);
 }
 
@@ -647,11 +979,17 @@ fn design_report_checks_section() {
     assert!(!ok && err.contains("Affected repos"), "{err}");
     write_spec(&root, &id, Some("| ghost | x | 1 |\n"));
     let (ok, _, err) = report(&root);
-    assert!(!ok && err.contains("spec.md: Affected repos: unknown repo ghost"), "{err}");
+    assert!(
+        !ok && err.contains("spec.md: Affected repos: unknown repo ghost"),
+        "{err}"
+    );
     dtech_aidlc_core::repos::set_access(&root, "ledger", "read-only", None).unwrap();
     write_spec(&root, &id, Some(TWO_ROWS));
     let (ok, _, err) = report(&root);
-    assert!(!ok && err.contains("repo ledger: access is read-only"), "{err}");
+    assert!(
+        !ok && err.contains("repo ledger: access is read-only"),
+        "{err}"
+    );
     assert_eq!(state(&root, &id)["stages"]["design"]["status"], "pending");
     dtech_aidlc_core::repos::set_access(&root, "ledger", "push", None).unwrap();
     let (ok, _, err) = report(&root);
@@ -674,7 +1012,10 @@ fn reported_design(root: &Path, title: &str) -> (String, String) {
     write_spec(root, &id, Some(TWO_ROWS));
     let (ok, _, err) = cli(root, &["report", &id, "design"]);
     assert!(ok, "{err}");
-    let rev = ok_json(root, &["next", &id])["review_revision"].as_str().unwrap().to_owned();
+    let rev = ok_json(root, &["next", &id])["review_revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     (id, rev)
 }
 
@@ -696,7 +1037,10 @@ fn freeze_on_agent_review_and_board() {
     let (ok, _, err) = cli(&root, &["review", &id, "design", "approve", &rev]);
     assert!(ok, "{err}");
     let st = state(&root, &id);
-    assert_eq!((st["repos"].clone(), st["repos_revision"].clone()), (frozen(&id), json!(rev)));
+    assert_eq!(
+        (st["repos"].clone(), st["repos_revision"].clone()),
+        (frozen(&id), json!(rev))
+    );
     let (bad, rev2) = reported_design(&root, "Refund UI");
     drop_ledger(&root);
     let before = state_bytes(&root, &bad);
@@ -709,7 +1053,10 @@ fn freeze_on_agent_review_and_board() {
     let (id, rev) = reported_design(&root, "Refund API");
     intent::gate(&root, "board", &id, "design", "approve", Some(&rev), None).unwrap();
     let st = state(&root, &id);
-    assert_eq!((st["repos"].clone(), st["repos_revision"].clone()), (frozen(&id), json!(rev)));
+    assert_eq!(
+        (st["repos"].clone(), st["repos_revision"].clone()),
+        (frozen(&id), json!(rev))
+    );
     let (bad, rev2) = reported_design(&root, "Refund UI");
     drop_ledger(&root);
     let before = state_bytes(&root, &bad);
@@ -727,7 +1074,10 @@ fn back_marks_design_stale() {
     pass_stage(&root, &id, "design");
     intent::back(&root, &id, "design", "add the ledger").unwrap();
     assert_eq!(state(&root, &id)["stages"]["design"]["stale"], true);
-    let plain = intent::start(&root, "cli", "Plain", None).unwrap()["id"].as_str().unwrap().to_owned();
+    let plain = intent::start(&root, "cli", "Plain", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     pass_stage(&root, &plain, "plan");
     pass_stage(&root, &plain, "design");
     intent::back(&root, &plain, "design", "redo").unwrap();
@@ -752,13 +1102,18 @@ fn empty_hub_warns_on_stderr() {
     };
     let (empty, full) = (hub(false), hub(true));
     let keys = |out: &str| -> Vec<String> {
-        let v: serde_json::Value = serde_json::from_str(out).unwrap_or_else(|e| panic!("{e}: {out}"));
+        let v: serde_json::Value =
+            serde_json::from_str(out).unwrap_or_else(|e| panic!("{e}: {out}"));
         let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
         k.sort();
         k
     };
     for json in [false, true] {
-        for cmd in [&["task", "new", "T"][..], &["start", "X"], &["start", "Y", "--task", "t-0001"]] {
+        for cmd in [
+            &["task", "new", "T"][..],
+            &["start", "X"],
+            &["start", "Y", "--task", "t-0001"],
+        ] {
             let mut args = cmd.to_vec();
             if json {
                 args.push("--json");
@@ -787,7 +1142,10 @@ fn hub_run_refuses_a_locked_hub() {
     let held = runner_loop::lock(&a).unwrap();
     assert!(runner_loop::lock(&a).is_err());
     let (ok, _, err) = cli_as_tester(&a, &home, &["hub", "run", "--hub", "a"]);
-    assert!(!ok && err.contains("another process already runs this hub's queue"), "{err}");
+    assert!(
+        !ok && err.contains("another process already runs this hub's queue"),
+        "{err}"
+    );
     // Not re-locked after drop: a parallel test's fork can hold the descriptor until its exec.
     drop(held);
 }

@@ -46,11 +46,16 @@ fn parse(args: &[String]) -> Result<Opts, ()> {
 #[cfg(feature = "ssr")]
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if matches!(args.first().map(String::as_str), Some("help" | "--help" | "-h")) {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("help" | "--help" | "-h")
+    ) {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let Ok(o) = parse(&args) else { return usage_error() };
+    let Ok(o) = parse(&args) else {
+        return usage_error();
+    };
     match dtech_aidlc_web::monitor::run(o.port.as_deref(), o.hub.as_deref(), o.no_run) {
         Ok(c) => ExitCode::from(c),
         Err(e) => {
@@ -81,20 +86,42 @@ mod tests {
     #[test]
     fn parse_no_run_without_value() {
         let o = parse(&args(&["--no-run", "--port", "7421"])).unwrap();
-        assert_eq!(o, Opts { port: Some("7421".into()), hub: None, no_run: true });
-        assert_eq!(parse(&args(&["--hub", "h", "--no-run"])).unwrap().hub.as_deref(), Some("h"));
+        assert_eq!(
+            o,
+            Opts {
+                port: Some("7421".into()),
+                hub: None,
+                no_run: true
+            }
+        );
+        assert_eq!(
+            parse(&args(&["--hub", "h", "--no-run"]))
+                .unwrap()
+                .hub
+                .as_deref(),
+            Some("h")
+        );
     }
 
     #[test]
     fn parse_duplicate_flag_is_usage() {
-        for a in [&["--no-run", "--no-run"][..], &["--port", "1", "--port", "2"], &["--hub", "a", "--hub", "b"]] {
+        for a in [
+            &["--no-run", "--no-run"][..],
+            &["--port", "1", "--port", "2"],
+            &["--hub", "a", "--hub", "b"],
+        ] {
             assert_eq!(parse(&args(a)), Err(()), "{a:?}");
         }
     }
 
     #[test]
     fn parse_flag_missing_value_is_usage() {
-        for a in [&["--port"][..], &["--no-run", "--hub"], &["--bogus"], &["7420"]] {
+        for a in [
+            &["--port"][..],
+            &["--no-run", "--hub"],
+            &["--bogus"],
+            &["7420"],
+        ] {
             assert_eq!(parse(&args(a)), Err(()), "{a:?}");
         }
     }

@@ -53,14 +53,26 @@ fn schema_boundaries_are_validated() {
     let root = tmp();
     std::fs::create_dir_all(root.join(".dtech-aidlc")).unwrap();
     for invalid in [
-        "{", r#"{}"#, r#"{"repos":{}}"#, r#"{"repos":[null]}"#,
-        r#"{"repos":[{"url":"u"}]}"#, r#"{"repos":[{"name":1,"url":"u"}]}"#,
-        r#"{"repos":[{"name":"a"}]}"#, r#"{"repos":[{"name":"a","url":1}]}"#,
+        "{",
+        r#"{}"#,
+        r#"{"repos":{}}"#,
+        r#"{"repos":[null]}"#,
+        r#"{"repos":[{"url":"u"}]}"#,
+        r#"{"repos":[{"name":1,"url":"u"}]}"#,
+        r#"{"repos":[{"name":"a"}]}"#,
+        r#"{"repos":[{"name":"a","url":1}]}"#,
     ] {
         std::fs::write(repos::path(&root), invalid).unwrap();
-        assert!(repos::list(&root).unwrap_err().contains("repos.json"), "{invalid}");
+        assert!(
+            repos::list(&root).unwrap_err().contains("repos.json"),
+            "{invalid}"
+        );
     }
-    std::fs::write(repos::path(&root), r#"{"repos":[{"name":"a","url":"u","extra":true}]}"#).unwrap();
+    std::fs::write(
+        repos::path(&root),
+        r#"{"repos":[{"name":"a","url":"u","extra":true}]}"#,
+    )
+    .unwrap();
     assert_eq!(repos::list(&root).unwrap(), json!([{"name":"a","url":"u"}]));
 }
 
@@ -69,12 +81,22 @@ fn cli_lists_repos_and_reports_invalid_files() {
     let root = tmp();
     let (ok, out, _) = cli(&root, &["repos"]);
     assert!(ok);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap(), json!([]));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+        json!([])
+    );
     std::fs::create_dir_all(root.join(".dtech-aidlc")).unwrap();
-    std::fs::write(repos::path(&root), r#"{"repos":[{"name":"other","url":"git@github.com:org/other.git"}]}"#).unwrap();
+    std::fs::write(
+        repos::path(&root),
+        r#"{"repos":[{"name":"other","url":"git@github.com:org/other.git"}]}"#,
+    )
+    .unwrap();
     let (ok, out, _) = cli(&root, &["repos"]);
     assert!(ok);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap(), json!([{"name":"other","url":"git@github.com:org/other.git"}]));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+        json!([{"name":"other","url":"git@github.com:org/other.git"}])
+    );
     std::fs::write(repos::path(&root), "{").unwrap();
     let (ok, _, err) = cli(&root, &["repos"]);
     assert!(!ok);
@@ -91,11 +113,7 @@ fn empty_name_or_url_is_an_error() {
     )
     .unwrap();
     assert!(repos::list(&root).unwrap_err().contains("repos.json"));
-    std::fs::write(
-        repos::path(&root),
-        r#"{"repos":[{"name":"x","url":""}]}"#,
-    )
-    .unwrap();
+    std::fs::write(repos::path(&root), r#"{"repos":[{"name":"x","url":""}]}"#).unwrap();
     assert!(repos::list(&root).unwrap_err().contains("repos.json"));
 }
 
@@ -117,9 +135,17 @@ fn repos_in_a_hub_lists_hub_shape() {
         .env("DTECH_AIDLC_HOME", test_home(&hub))
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let rows: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(rows[0]["github"], "acme/pay");
     assert_eq!(rows[1]["github"], "acme/old");
-    assert!(rows.as_array().unwrap().iter().all(|r| r["access"] == "not-checked"));
+    assert!(rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["access"] == "not-checked"));
 }

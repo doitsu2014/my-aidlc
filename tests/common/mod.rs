@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// A new empty folder under the OS temp dir (canonical, so paths compare cleanly).
 pub fn tmp() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let p = std::env::temp_dir().join(format!(
         "dtech-aidlc-test-{}-{}-{nanos}",
         std::process::id(),
@@ -39,7 +42,12 @@ pub fn write_artifact(root: &Path, id: &str, stage: &str) {
 
 /// The one repo hub fixtures need for a Design report (P2c R7): `app` → `acme/app`. `repos::add_hub` requires a description.
 pub fn add_fixture_repo(root: &Path) {
-    dtech_aidlc_core::repos::add_hub(root, &serde_json::json!({"name": "app", "github": "acme/app", "description": "App"}), dtech_aidlc_core::audit::Via::Cli).unwrap();
+    dtech_aidlc_core::repos::add_hub(
+        root,
+        &serde_json::json!({"name": "app", "github": "acme/app", "description": "App"}),
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
 }
 
 pub fn state(root: &Path, id: &str) -> Value {
@@ -71,7 +79,10 @@ pub fn mcp(root: &Path, lines: &[Value]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_dtech-aidlc-mcp"))
         .args(["--project", root.to_str().unwrap()])
         .env("DTECH_AIDLC_HOME", test_home(root))
-        .env("DTECH_AIDLC_FAKE_KEYCHAIN", test_home(root).join("keychain"))
+        .env(
+            "DTECH_AIDLC_FAKE_KEYCHAIN",
+            test_home(root).join("keychain"),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -80,10 +91,19 @@ pub fn mcp(root: &Path, lines: &[Value]) -> Vec<Value> {
     for l in lines {
         input += &format!("{l}\n");
     }
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
-    String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
 }
 
 pub fn init() -> Value {
@@ -100,15 +120,26 @@ pub fn cli(root: &Path, args: &[&str]) -> (bool, String, String) {
         .args(args)
         .current_dir(root)
         .env("DTECH_AIDLC_HOME", test_home(root))
-        .env("DTECH_AIDLC_FAKE_KEYCHAIN", test_home(root).join("keychain"))
+        .env(
+            "DTECH_AIDLC_FAKE_KEYCHAIN",
+            test_home(root).join("keychain"),
+        )
         .output()
         .unwrap();
-    (out.status.success(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    (
+        out.status.success(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
 }
 
 /// `root` as the single registered root `r`.
 pub fn one(root: &Path) -> Vec<home::Root> {
-    vec![home::Root { name: "r".into(), path: root.to_path_buf(), hub: false }]
+    vec![home::Root {
+        name: "r".into(),
+        path: root.to_path_buf(),
+        hub: false,
+    }]
 }
 
 /// Asserts every row is tagged `repo: "r"` and nothing is skipped, then strips both, so the
@@ -118,7 +149,10 @@ fn strip(v: Result<Value, (u16, &'static str)>, key: &str) -> Result<Value, (u16
     assert_eq!(v["skipped"], serde_json::json!([]));
     v.as_object_mut().unwrap().remove("skipped");
     for row in v[key].as_array_mut().unwrap() {
-        assert_eq!(row.as_object_mut().unwrap().remove("repo"), Some(Value::from("r")));
+        assert_eq!(
+            row.as_object_mut().unwrap().remove("repo"),
+            Some(Value::from("r"))
+        );
     }
     Ok(v)
 }

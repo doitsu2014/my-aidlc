@@ -6,6 +6,17 @@
         "--project",
         "."
       ]
+    },
+    "open-design": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "open-design-mcp"
+      ],
+      "env": {
+        "OD_DAEMON_URL": "http://127.0.0.1:7456"
+      }
     }
   }
 }

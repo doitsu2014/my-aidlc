@@ -88,7 +88,8 @@ pub struct HubRepo {
 impl HubRepo {
     /// The stored shape: optional fields are left out when unset.
     fn to_json(&self) -> Value {
-        let mut v = json!({"name": self.name, "github": self.github, "description": self.description});
+        let mut v =
+            json!({"name": self.name, "github": self.github, "description": self.description});
         if let Some(p) = &self.path {
             v["path"] = json!(p);
         }
@@ -105,7 +106,12 @@ impl HubRepo {
 /// `owner/repo` from `owner/repo`, `http(s)://github.com/o/r[.git][/]`, `git@github.com:o/r[.git]`
 /// or `ssh://git@github.com/o/r[.git]`, as written. Callers compare case-insensitively.
 pub fn github_slug(s: &str) -> Option<String> {
-    let prefixes = ["https://github.com/", "http://github.com/", "git@github.com:", "ssh://git@github.com/"];
+    let prefixes = [
+        "https://github.com/",
+        "http://github.com/",
+        "git@github.com:",
+        "ssh://git@github.com/",
+    ];
     let slug = match prefixes.iter().find_map(|p| s.strip_prefix(p)) {
         Some(rest) => {
             let rest = rest.strip_suffix('/').unwrap_or(rest);
@@ -117,11 +123,15 @@ pub fn github_slug(s: &str) -> Option<String> {
     let (owner, repo) = slug.split_once('/')?;
     let owner_ok = (1..=39).contains(&owner.len())
         && !owner.starts_with('-')
-        && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let repo_ok = (1..=100).contains(&repo.len())
         && repo != "."
         && repo != ".."
-        && repo.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        && repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     (owner_ok && repo_ok).then(|| slug.to_owned())
 }
 
@@ -129,7 +139,8 @@ pub fn github_slug(s: &str) -> Option<String> {
 pub fn origin_of(path: &Path) -> Result<String, String> {
     // ponytail: ignores include.path and url.insteadOf; switch to git config --get if users report false mismatches
     let p = path.join(".git").join("config");
-    let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+    let text =
+        std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
     let mut in_origin = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -170,9 +181,15 @@ pub fn load_hub(root: &Path) -> Result<Vec<HubRepo>, String> {
     };
     let mut out: Vec<HubRepo> = Vec::with_capacity(items.len());
     for item in items {
-        let name = item.get("name").and_then(Value::as_str).filter(|n| crate::util::valid_id(n));
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|n| crate::util::valid_id(n));
         let Some(name) = name else {
-            return Err(format!("repos.json: invalid repo name {}", item.get("name").unwrap_or(&Value::Null)));
+            return Err(format!(
+                "repos.json: invalid repo name {}",
+                item.get("name").unwrap_or(&Value::Null)
+            ));
         };
         let opt = |k: &str| -> Result<Option<String>, String> {
             match item.get(k) {
@@ -182,9 +199,12 @@ pub fn load_hub(root: &Path) -> Result<Vec<HubRepo>, String> {
             }
         };
         let github = match (opt("github")?, opt("url")?) {
-            (Some(g), _) => github_slug(&g).ok_or(format!("repos.json: {name}: invalid github {g}"))?,
-            (None, Some(u)) => github_slug(&u)
-                .ok_or(format!("repos.json: {name}: url {u} is not a GitHub repository; hubs need owner/repo"))?,
+            (Some(g), _) => {
+                github_slug(&g).ok_or(format!("repos.json: {name}: invalid github {g}"))?
+            }
+            (None, Some(u)) => github_slug(&u).ok_or(format!(
+                "repos.json: {name}: url {u} is not a GitHub repository; hubs need owner/repo"
+            ))?,
             (None, None) => return Err(format!("repos.json: {name}: github is required")),
         };
         if out.iter().any(|r| r.name == name) {
@@ -218,9 +238,16 @@ pub fn list_hub(root: &Path) -> Result<Value, String> {
 }
 
 /// Validates one repo for a write; `skip` is the entry being edited. Err is `(400, field)`.
-fn validated(list: &[HubRepo], repo: &Value, skip: Option<&str>) -> Result<HubRepo, (u16, &'static str)> {
+fn validated(
+    list: &[HubRepo],
+    repo: &Value,
+    skip: Option<&str>,
+) -> Result<HubRepo, (u16, &'static str)> {
     const KEYS: [&str; 5] = ["name", "github", "path", "default_branch", "description"];
-    let Some(o) = repo.as_object().filter(|o| o.keys().all(|k| KEYS.contains(&k.as_str()))) else {
+    let Some(o) = repo
+        .as_object()
+        .filter(|o| o.keys().all(|k| KEYS.contains(&k.as_str())))
+    else {
         return Err((400, "bad_request"));
     };
     let s = |k: &'static str| o.get(k).and_then(Value::as_str).ok_or((400, k));
@@ -242,7 +269,8 @@ fn validated(list: &[HubRepo], repo: &Value, skip: Option<&str>) -> Result<HubRe
     if let Some(b) = branch {
         let ok = (1..=100).contains(&b.len())
             && !b.contains("..")
-            && b.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'/' | b'-'));
+            && b.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'/' | b'-'));
         if !ok {
             return Err((400, "default_branch"));
         }
@@ -261,7 +289,10 @@ fn validated(list: &[HubRepo], repo: &Value, skip: Option<&str>) -> Result<HubRe
             // A `.git` file (worktree, submodule) fails here too: point path at the main clone.
             let origin_ok = full.is_absolute()
                 && full.join(".git").is_dir()
-                && origin_of(&full).ok().and_then(|u| github_slug(&u)).is_some_and(|o| o.eq_ignore_ascii_case(&github));
+                && origin_of(&full)
+                    .ok()
+                    .and_then(|u| github_slug(&u))
+                    .is_some_and(|o| o.eq_ignore_ascii_case(&github));
             if !origin_ok {
                 return Err((400, "path"));
             }
@@ -291,8 +322,18 @@ fn write_hub(root: &Path, list: &[HubRepo]) -> Result<(), (u16, &'static str)> {
 /// Records `(name, old, new)` in the hub's audit when something changed.
 fn audit_row(root: &Path, old: &Value, new: &Value, via: Via) {
     if old != new {
-        let key = new.get("name").or_else(|| old.get("name")).and_then(Value::as_str).unwrap_or("").to_owned();
-        audit::record(Scope::Hub(root), "repos", &[(key, old.clone(), new.clone())], via);
+        let key = new
+            .get("name")
+            .or_else(|| old.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        audit::record(
+            Scope::Hub(root),
+            "repos",
+            &[(key, old.clone(), new.clone())],
+            via,
+        );
     }
 }
 
@@ -308,9 +349,17 @@ pub fn add_hub(root: &Path, repo: &Value, via: Via) -> Result<(Value, Value), (u
 }
 
 /// Replaces the repo named `name`; returns `(old, new)`.
-pub fn edit_hub(root: &Path, name: &str, repo: &Value, via: Via) -> Result<(Value, Value), (u16, &'static str)> {
+pub fn edit_hub(
+    root: &Path,
+    name: &str,
+    repo: &Value,
+    via: Via,
+) -> Result<(Value, Value), (u16, &'static str)> {
     let mut list = load_for_write(root)?;
-    let i = list.iter().position(|r| r.name == name).ok_or((404, "no_repo"))?;
+    let i = list
+        .iter()
+        .position(|r| r.name == name)
+        .ok_or((404, "no_repo"))?;
     let mut r = validated(&list, repo, Some(name))?;
     if r.github == list[i].github {
         r.access = list[i].access.clone();
@@ -323,9 +372,16 @@ pub fn edit_hub(root: &Path, name: &str, repo: &Value, via: Via) -> Result<(Valu
 }
 
 /// Removes the repo named `name`; returns `(old, null)`.
-pub fn delete_hub(root: &Path, name: &str, via: Via) -> Result<(Value, Value), (u16, &'static str)> {
+pub fn delete_hub(
+    root: &Path,
+    name: &str,
+    via: Via,
+) -> Result<(Value, Value), (u16, &'static str)> {
     let mut list = load_for_write(root)?;
-    let i = list.iter().position(|r| r.name == name).ok_or((404, "no_repo"))?;
+    let i = list
+        .iter()
+        .position(|r| r.name == name)
+        .ok_or((404, "no_repo"))?;
     let old = list.remove(i).to_json();
     write_hub(root, &list)?;
     audit_row(root, &old, &Value::Null, via);
@@ -376,9 +432,15 @@ pub fn affected(spec_text: &str, repos: &[HubRepo]) -> Result<Vec<Affected>, Str
             return Err(format!("repo {name}: bad Deploy order {}", cell(2)));
         };
         if let Some(a @ ("read-only" | "not-found")) = repo.access.as_deref() {
-            return Err(format!("repo {name}: access is {a}; fix access and run Check access, or drop it"));
+            return Err(format!(
+                "repo {name}: access is {a}; fix access and run Check access, or drop it"
+            ));
         }
-        out.push(Affected { name: name.to_owned(), why: cell(1).to_owned(), deploy_order });
+        out.push(Affected {
+            name: name.to_owned(),
+            why: cell(1).to_owned(),
+            deploy_order,
+        });
     }
     if out.is_empty() {
         return Err("at least one repo".into());
@@ -397,7 +459,10 @@ pub fn set_access(
     default_branch: Option<&str>,
 ) -> Result<Vec<Change>, (u16, &'static str)> {
     let mut list = load_for_write(root)?;
-    let r = list.iter_mut().find(|r| r.name == name).ok_or((404, "no_repo"))?;
+    let r = list
+        .iter_mut()
+        .find(|r| r.name == name)
+        .ok_or((404, "no_repo"))?;
     let mut changes = Vec::new();
     if r.access.as_deref() != Some(access) {
         changes.push((format!("{name}.access"), json!(r.access), json!(access)));
@@ -417,12 +482,25 @@ pub fn set_access(
 /// with `set_access` and audits each change. Errors: `(404, "")` no such repo, `(409, message)`
 /// method B without a token (no gh runs), `(502, gh's message)`, `(503, "")` settings
 /// unavailable. An empty message means the status says it all.
-pub fn check(hub: &Path, home: &Path, base_env: &[(String, String)], kc: &crate::keychain::Keychain, gh: &Path, name: &str, via: Via) -> Result<Vec<Change>, (u16, String)> {
+pub fn check(
+    hub: &Path,
+    home: &Path,
+    base_env: &[(String, String)],
+    kc: &crate::keychain::Keychain,
+    gh: &Path,
+    name: &str,
+    via: Via,
+) -> Result<Vec<Change>, (u16, String)> {
     let list = load_hub(hub).map_err(|_| (503, String::new()))?;
-    let repo = list.iter().find(|r| r.name == name).ok_or((404, String::new()))?;
+    let repo = list
+        .iter()
+        .find(|r| r.name == name)
+        .ok_or((404, String::new()))?;
     let env = crate::github::hub_env(hub, home, base_env, kc).map_err(|e| (409, e))?;
-    let (access, branch) = crate::github::check_access(gh, &env, &repo.github).map_err(|e| (502, e))?;
-    let changes = set_access(hub, name, &access, branch.as_deref()).map_err(|(status, _)| (if status == 404 { 404 } else { 503 }, String::new()))?;
+    let (access, branch) =
+        crate::github::check_access(gh, &env, &repo.github).map_err(|e| (502, e))?;
+    let changes = set_access(hub, name, &access, branch.as_deref())
+        .map_err(|(status, _)| (if status == 404 { 404 } else { 503 }, String::new()))?;
     audit::record(Scope::Hub(hub), "repos", &changes, via);
     Ok(changes)
 }
@@ -432,7 +510,8 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dtech-aidlc-repos-{name}-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("dtech-aidlc-repos-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
         d.canonicalize().unwrap()
@@ -461,8 +540,20 @@ mod tests {
         let long_owner = format!("{}/r", "a".repeat(40));
         let long_repo = format!("o/{}", "r".repeat(101));
         for s in [
-            "acme", "-x/y", "a/b/c", "acme/", "/pay", "acme/.", "acme/..", "ac_me/pay", "acme/p ay",
-            "https://gitlab.com/x/b", "git@gitlab.com:x/b.git", "file:///x/y", &long_owner, &long_repo,
+            "acme",
+            "-x/y",
+            "a/b/c",
+            "acme/",
+            "/pay",
+            "acme/.",
+            "acme/..",
+            "ac_me/pay",
+            "acme/p ay",
+            "https://gitlab.com/x/b",
+            "git@gitlab.com:x/b.git",
+            "file:///x/y",
+            &long_owner,
+            &long_repo,
         ] {
             assert_eq!(github_slug(s), None, "{s}");
         }
@@ -471,13 +562,27 @@ mod tests {
     #[test]
     fn load_hub_converts_old_shape() {
         let root = tmp("old");
-        std::fs::write(path(&root), r#"{"repos":[{"name":"a","url":"https://github.com/acme/a.git"}]}"#).unwrap();
+        std::fs::write(
+            path(&root),
+            r#"{"repos":[{"name":"a","url":"https://github.com/acme/a.git"}]}"#,
+        )
+        .unwrap();
         let l = load_hub(&root).unwrap();
-        assert_eq!((l[0].github.as_str(), l[0].description.as_str()), ("acme/a", ""));
+        assert_eq!(
+            (l[0].github.as_str(), l[0].description.as_str()),
+            ("acme/a", "")
+        );
         assert_eq!(list_hub(&root).unwrap()[0]["access"], "not-checked");
-        std::fs::write(path(&root), r#"{"repos":[{"name":"b","url":"https://gitlab.com/x/b"}]}"#).unwrap();
+        std::fs::write(
+            path(&root),
+            r#"{"repos":[{"name":"b","url":"https://gitlab.com/x/b"}]}"#,
+        )
+        .unwrap();
         let e = load_hub(&root).unwrap_err();
-        assert!(e.contains("not a GitHub repository") && e.contains("repos.json: b:"), "{e}");
+        assert!(
+            e.contains("not a GitHub repository") && e.contains("repos.json: b:"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -509,14 +614,29 @@ mod tests {
             assert_eq!(add_hub(&root, &body, Via::Cli), Err((400, field)), "{body}");
         }
         assert_eq!(std::fs::read(path(&root)).unwrap(), before);
-        let (old, new) = edit_hub(&root, "pay", &with("default_branch", json!("release/1.x")), Via::Cli).unwrap();
-        assert_eq!((old, new["default_branch"].clone()), (ok, json!("release/1.x")));
-        assert_eq!(edit_hub(&root, "nope", &with("name", json!("z")), Via::Cli), Err((404, "no_repo")));
+        let (old, new) = edit_hub(
+            &root,
+            "pay",
+            &with("default_branch", json!("release/1.x")),
+            Via::Cli,
+        )
+        .unwrap();
+        assert_eq!(
+            (old, new["default_branch"].clone()),
+            (ok, json!("release/1.x"))
+        );
+        assert_eq!(
+            edit_hub(&root, "nope", &with("name", json!("z")), Via::Cli),
+            Err((404, "no_repo"))
+        );
         assert_eq!(delete_hub(&root, "nope", Via::Cli), Err((404, "no_repo")));
         assert_eq!(delete_hub(&root, "two", Via::Cli).unwrap().1, Value::Null);
         assert_eq!(list_hub(&root).unwrap(), json!([]));
         let text = std::fs::read_to_string(path(&root)).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({"repos": []}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({"repos": []})
+        );
     }
 
     #[test]
@@ -524,9 +644,15 @@ mod tests {
         let root = tmp("path");
         let dir = root.join("clone");
         clone_of(&dir, "git@github.com:Acme/Pay.git");
-        assert_eq!(origin_of(&dir).as_deref(), Ok("git@github.com:Acme/Pay.git"));
+        assert_eq!(
+            origin_of(&dir).as_deref(),
+            Ok("git@github.com:Acme/Pay.git")
+        );
         let body = |gh: &str, name: &str| json!({"name": name, "github": gh, "description": "d", "path": dir.to_str().unwrap()});
-        assert_eq!(add_hub(&root, &body("acme/other", "o"), Via::Cli), Err((400, "path")));
+        assert_eq!(
+            add_hub(&root, &body("acme/other", "o"), Via::Cli),
+            Err((400, "path"))
+        );
         let (_, new) = add_hub(&root, &body("acme/pay", "pay"), Via::Cli).unwrap();
         assert_eq!(new["path"], dir.to_str().unwrap());
         let wt = root.join("worktree");
@@ -554,54 +680,120 @@ mod tests {
 
     #[test]
     fn affected_table() {
-        let repos = [hub_repo("a", None), hub_repo("b", Some("push")), hub_repo("ro", Some("read-only")),
-            hub_repo("nf", Some("not-found")), hub_repo("nc", Some("not-checked"))];
-        let spec = |rows: &str| format!("# S\n\n## Why\nx\n\n{}{rows}\n## Next\n| x | y | 1 |\n", crate::stages::HUB_SPEC_SECTION);
+        let repos = [
+            hub_repo("a", None),
+            hub_repo("b", Some("push")),
+            hub_repo("ro", Some("read-only")),
+            hub_repo("nf", Some("not-found")),
+            hub_repo("nc", Some("not-checked")),
+        ];
+        let spec = |rows: &str| {
+            format!(
+                "# S\n\n## Why\nx\n\n{}{rows}\n## Next\n| x | y | 1 |\n",
+                crate::stages::HUB_SPEC_SECTION
+            )
+        };
         let err = |text: &str| affected(text, &repos).unwrap_err();
         assert_eq!(err("# S\n## Why\nx\n"), "missing section Affected repos");
         assert_eq!(err(&spec("")), "at least one repo");
         assert_eq!(err(&spec("| ghost | w | 1 |\n")), "unknown repo ghost");
-        assert_eq!(err(&spec("| a | w | 1 |\n| a | w | 2 |\n")), "duplicate repo a");
+        assert_eq!(
+            err(&spec("| a | w | 1 |\n| a | w | 2 |\n")),
+            "duplicate repo a"
+        );
         assert_eq!(err(&spec("| a |  | 1 |\n")), "repo a: Why is empty");
         assert_eq!(err(&spec("| a | w | x |\n")), "repo a: bad Deploy order x");
         assert_eq!(err(&spec("| a | w | 0 |\n")), "repo a: bad Deploy order 0");
-        assert_eq!(err(&spec("| ro | w | 1 |\n")), "repo ro: access is read-only; fix access and run Check access, or drop it");
-        assert_eq!(err(&spec("| nf | w | 1 |\n")), "repo nf: access is not-found; fix access and run Check access, or drop it");
+        assert_eq!(
+            err(&spec("| ro | w | 1 |\n")),
+            "repo ro: access is read-only; fix access and run Check access, or drop it"
+        );
+        assert_eq!(
+            err(&spec("| nf | w | 1 |\n")),
+            "repo nf: access is not-found; fix access and run Check access, or drop it"
+        );
         let ok = affected(&spec("| `a` | api change | 2 |\n| b | ui | 1 |\n| nc | docs | 1 |\n\nLeft out hinted repo c: not needed.\n"), &repos).unwrap();
-        let got: Vec<_> = ok.iter().map(|a| (a.name.as_str(), a.why.as_str(), a.deploy_order)).collect();
-        assert_eq!(got, [("a", "api change", 2), ("b", "ui", 1), ("nc", "docs", 1)]);
+        let got: Vec<_> = ok
+            .iter()
+            .map(|a| (a.name.as_str(), a.why.as_str(), a.deploy_order))
+            .collect();
+        assert_eq!(
+            got,
+            [("a", "api change", 2), ("b", "ui", 1), ("nc", "docs", 1)]
+        );
     }
 
     #[test]
     fn access_kept_on_edit_dropped_on_github_change() {
         let root = tmp("access");
-        add_hub(&root, &json!({"name": "a", "github": "acme/a", "description": "d"}), Via::Cli).unwrap();
+        add_hub(
+            &root,
+            &json!({"name": "a", "github": "acme/a", "description": "d"}),
+            Via::Cli,
+        )
+        .unwrap();
         assert_eq!(set_access(&root, "a", "push", None).unwrap().len(), 1);
-        edit_hub(&root, "a", &json!({"name": "a", "github": "acme/a", "description": "d2"}), Via::Cli).unwrap();
+        edit_hub(
+            &root,
+            "a",
+            &json!({"name": "a", "github": "acme/a", "description": "d2"}),
+            Via::Cli,
+        )
+        .unwrap();
         assert_eq!(list_hub(&root).unwrap()[0]["access"], "push");
-        edit_hub(&root, "a", &json!({"name": "a", "github": "acme/z", "description": "d2"}), Via::Cli).unwrap();
+        edit_hub(
+            &root,
+            "a",
+            &json!({"name": "a", "github": "acme/z", "description": "d2"}),
+            Via::Cli,
+        )
+        .unwrap();
         assert_eq!(list_hub(&root).unwrap()[0]["access"], "not-checked");
-        let with_access = json!({"name": "b", "github": "acme/b", "description": "d", "access": "push"});
-        assert_eq!(add_hub(&root, &with_access, Via::Cli), Err((400, "bad_request")));
+        let with_access =
+            json!({"name": "b", "github": "acme/b", "description": "d", "access": "push"});
+        assert_eq!(
+            add_hub(&root, &with_access, Via::Cli),
+            Err((400, "bad_request"))
+        );
     }
 
     #[test]
     fn set_access_changes_and_fills_branch() {
         let root = tmp("setaccess");
         assert_eq!(set_access(&root, "a", "push", None), Err((404, "no_repo")));
-        add_hub(&root, &json!({"name": "a", "github": "acme/a", "description": "d"}), Via::Cli).unwrap();
+        add_hub(
+            &root,
+            &json!({"name": "a", "github": "acme/a", "description": "d"}),
+            Via::Cli,
+        )
+        .unwrap();
         let c = set_access(&root, "a", "read-only", Some("main")).unwrap();
-        assert_eq!(c, vec![
-            ("a.access".to_owned(), Value::Null, json!("read-only")),
-            ("a.default_branch".to_owned(), Value::Null, json!("main")),
-        ]);
+        assert_eq!(
+            c,
+            vec![
+                ("a.access".to_owned(), Value::Null, json!("read-only")),
+                ("a.default_branch".to_owned(), Value::Null, json!("main")),
+            ]
+        );
         let before = std::fs::metadata(path(&root)).unwrap().modified().unwrap();
-        assert_eq!(set_access(&root, "a", "read-only", Some("dev")).unwrap(), vec![]);
-        assert_eq!(std::fs::metadata(path(&root)).unwrap().modified().unwrap(), before);
+        assert_eq!(
+            set_access(&root, "a", "read-only", Some("dev")).unwrap(),
+            vec![]
+        );
+        assert_eq!(
+            std::fs::metadata(path(&root)).unwrap().modified().unwrap(),
+            before
+        );
         let c = set_access(&root, "a", "push", Some("dev")).unwrap();
-        assert_eq!(c, vec![("a.access".to_owned(), json!("read-only"), json!("push"))]);
+        assert_eq!(
+            c,
+            vec![("a.access".to_owned(), json!("read-only"), json!("push"))]
+        );
         let r = &load_hub(&root).unwrap()[0];
-        assert_eq!((r.access.as_deref(), r.default_branch.as_deref()), (Some("push"), Some("main")));
+        assert_eq!(
+            (r.access.as_deref(), r.default_branch.as_deref()),
+            (Some("push"), Some("main"))
+        );
     }
 
     /// P3b AC17: Check access stores `push` and the default branch and audits each change;
@@ -614,17 +806,37 @@ mod tests {
         let home = d.join("home");
         crate::hub::init(&home, &d.join("hub"), Some("Hub")).unwrap();
         let hub = d.join("hub").canonicalize().unwrap();
-        add_hub(&hub, &json!({"name": "a", "github": "acme/a", "description": "A"}), Via::Cli).unwrap();
+        add_hub(
+            &hub,
+            &json!({"name": "a", "github": "acme/a", "description": "A"}),
+            Via::Cli,
+        )
+        .unwrap();
         let audit = hub.join(".dtech-aidlc/settings-audit.jsonl");
         let before = std::fs::read_to_string(&audit).unwrap().lines().count();
         let kc = Keychain::Fake(d.join("kc"));
         let env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
         let changes = check(&hub, &home, &env, &kc, &gh, "a", Via::Cli).unwrap();
-        assert_eq!(changes, vec![("a.access".to_owned(), Value::Null, json!("push")), ("a.default_branch".to_owned(), Value::Null, json!("main"))]);
+        assert_eq!(
+            changes,
+            vec![
+                ("a.access".to_owned(), Value::Null, json!("push")),
+                ("a.default_branch".to_owned(), Value::Null, json!("main"))
+            ]
+        );
         let row = &list_hub(&hub).unwrap()[0];
-        assert_eq!((&row["access"], &row["default_branch"]), (&json!("push"), &json!("main")));
-        assert_eq!(std::fs::read_to_string(&audit).unwrap().lines().count(), before + changes.len());
-        assert_eq!(check(&hub, &home, &env, &kc, &gh, "nope", Via::Cli), Err((404, String::new())));
+        assert_eq!(
+            (&row["access"], &row["default_branch"]),
+            (&json!("push"), &json!("main"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(&audit).unwrap().lines().count(),
+            before + changes.len()
+        );
+        assert_eq!(
+            check(&hub, &home, &env, &kc, &gh, "nope", Via::Cli),
+            Err((404, String::new()))
+        );
         std::fs::remove_file(d.join("gh.log")).unwrap();
         crate::github::set_method(&hub, "B", Via::Cli).unwrap();
         let (status, message) = check(&hub, &home, &env, &kc, &gh, "a", Via::Cli).unwrap_err();
@@ -632,4 +844,3 @@ mod tests {
         assert!(!d.join("gh.log").exists(), "gh ran without a token");
     }
 }
-

@@ -49,7 +49,10 @@ impl View {
 /// while another start is still talking to gh).
 #[derive(Clone, Debug, PartialEq)]
 pub enum StartError {
-    Running { code: Option<String>, url: Option<String> },
+    Running {
+        code: Option<String>,
+        url: Option<String>,
+    },
     Cancelled,
     Gh(String),
 }
@@ -89,7 +92,10 @@ fn timeout() -> Duration {
         return Duration::from_secs(3);
     }
     if cfg!(debug_assertions) {
-        if let Some(ms) = std::env::var("DTECH_AIDLC_LOGIN_TIMEOUT_MS").ok().and_then(|v| v.parse().ok()) {
+        if let Some(ms) = std::env::var("DTECH_AIDLC_LOGIN_TIMEOUT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
             return Duration::from_millis(ms);
         }
     }
@@ -101,13 +107,25 @@ fn lock() -> MutexGuard<'static, Option<Flow>> {
 }
 
 fn view_of(f: Option<&Flow>) -> View {
-    let Some(f) = f else { return View { state: State::Idle, code: None, url: None, message: None } };
+    let Some(f) = f else {
+        return View {
+            state: State::Idle,
+            code: None,
+            url: None,
+            message: None,
+        };
+    };
     let (state, message) = match &f.done {
         None => (State::Waiting, None),
         Some(Ok(())) => (State::Done, None),
         Some(Err(e)) => (State::Error, Some(e.clone())),
     };
-    View { state, code: Some(f.code.clone()), url: Some(f.url.clone()), message }
+    View {
+        state,
+        code: Some(f.code.clone()),
+        url: Some(f.url.clone()),
+        message,
+    }
 }
 
 /// Polls the flow `gen` every second: records the exit (and reaps it), or kills it at the timeout.
@@ -115,17 +133,25 @@ fn waiter(gen: u64) {
     loop {
         std::thread::sleep(Duration::from_secs(1));
         let mut g = lock();
-        let Some(f) = g.as_mut().filter(|f| f.gen == gen && f.done.is_none()) else { return };
+        let Some(f) = g.as_mut().filter(|f| f.gen == gen && f.done.is_none()) else {
+            return;
+        };
         while let Ok(l) = f.lines.try_recv() {
             if !l.trim().is_empty() {
                 f.last_err = l.trim().to_owned();
             }
         }
-        let Some(child) = f.child.as_mut() else { return };
+        let Some(child) = f.child.as_mut() else {
+            return;
+        };
         match child.try_wait() {
             Ok(Some(st)) if st.success() => f.done = Some(Ok(())),
             Ok(Some(st)) => {
-                let msg = if f.last_err.is_empty() { format!("gh exited {}", st.code().unwrap_or(-1)) } else { f.last_err.clone() };
+                let msg = if f.last_err.is_empty() {
+                    format!("gh exited {}", st.code().unwrap_or(-1))
+                } else {
+                    f.last_err.clone()
+                };
                 f.done = Some(Err(msg));
             }
             Ok(None) if f.started.elapsed() >= timeout() => {
@@ -151,7 +177,10 @@ pub fn start(gh: &Path, env: &[(String, String)], detach: bool) -> Result<View, 
         let g = lock();
         let waiting = g.as_ref().filter(|f| f.done.is_none());
         if waiting.is_some() || LOGIN_STARTING.load(Ordering::SeqCst) {
-            return Err(StartError::Running { code: waiting.map(|f| f.code.clone()), url: waiting.map(|f| f.url.clone()) });
+            return Err(StartError::Running {
+                code: waiting.map(|f| f.code.clone()),
+                url: waiting.map(|f| f.url.clone()),
+            });
         }
         LOGIN_STARTING.store(true, Ordering::SeqCst);
         LOGIN_GEN.fetch_add(1, Ordering::SeqCst) + 1
@@ -168,8 +197,18 @@ pub fn start(gh: &Path, env: &[(String, String)], detach: bool) -> Result<View, 
         return Err(StartError::Cancelled);
     }
     let d = res.map_err(StartError::Gh)?;
-    let flow = Flow { gen, child: Some(d.child), code: d.code, url: d.url, started: Instant::now(), done: None,
-        last_err: String::new(), lines: d.lines, before, audited: false };
+    let flow = Flow {
+        gen,
+        child: Some(d.child),
+        code: d.code,
+        url: d.url,
+        started: Instant::now(),
+        done: None,
+        last_err: String::new(),
+        lines: d.lines,
+        before,
+        audited: false,
+    };
     let view = view_of(Some(&flow));
     *g = Some(flow);
     drop(g);
@@ -182,14 +221,25 @@ pub fn start(gh: &Path, env: &[(String, String)], detach: bool) -> Result<View, 
 pub fn poll(hub: Option<&Path>, gh: &Path, env: &[(String, String)], via: Via) -> View {
     let before = {
         let mut g = lock();
-        g.as_mut().filter(|f| matches!(f.done, Some(Ok(()))) && !f.audited).map(|f| {
-            f.audited = true;
-            f.before.clone()
-        })
+        g.as_mut()
+            .filter(|f| matches!(f.done, Some(Ok(()))) && !f.audited)
+            .map(|f| {
+                f.audited = true;
+                f.before.clone()
+            })
     };
     if let (Some(before), Some(h)) = (before, hub) {
         let after = github::status(gh, env);
-        audit::record(Scope::Hub(h), "github", &[("account".into(), github::active(&before), github::active(&after))], via);
+        audit::record(
+            Scope::Hub(h),
+            "github",
+            &[(
+                "account".into(),
+                github::active(&before),
+                github::active(&after),
+            )],
+            via,
+        );
     }
     view_of(lock().as_ref())
 }
@@ -241,14 +291,24 @@ mod tests {
 
     /// Whether the fake gh of this flow still runs (a zombie does not count).
     fn gh_alive(dir: &Path) -> bool {
-        let pid = std::fs::read_to_string(dir.join("gh.login.pid")).unwrap().trim().to_owned();
-        let o = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+        let pid = std::fs::read_to_string(dir.join("gh.login.pid"))
+            .unwrap()
+            .trim()
+            .to_owned();
+        let o = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid])
+            .output()
+            .unwrap();
         let stat = String::from_utf8_lossy(&o.stdout).trim().to_owned();
         !stat.is_empty() && !stat.starts_with('Z')
     }
 
     fn account_lines(hub: &Path) -> usize {
-        std::fs::read_to_string(hub.join(".dtech-aidlc/settings-audit.jsonl")).unwrap_or_default().lines().filter(|l| l.contains(r#""key":"account""#)).count()
+        std::fs::read_to_string(hub.join(".dtech-aidlc/settings-audit.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains(r#""key":"account""#))
+            .count()
     }
 
     #[test]
@@ -256,12 +316,22 @@ mod tests {
         let _g = TEST.lock().unwrap_or_else(|e| e.into_inner());
         let (d, gh, hub) = setup("ok");
         let v = start(&gh, &env(), true).unwrap();
-        assert_eq!((v.state, v.code.as_deref(), v.url.as_deref()), (State::Waiting, Some("AB12-CD34"), Some("https://github.com/login/device")));
+        assert_eq!(
+            (v.state, v.code.as_deref(), v.url.as_deref()),
+            (
+                State::Waiting,
+                Some("AB12-CD34"),
+                Some("https://github.com/login/device")
+            )
+        );
         wait_for(&hub, &gh, State::Done);
         wait_for(&hub, &gh, State::Done);
         assert_eq!(account_lines(&hub), 1);
         let line = std::fs::read_to_string(hub.join(".dtech-aidlc/settings-audit.jsonl")).unwrap();
-        assert!(line.contains(r#""old":"alice","new":"bob""#) && line.contains(r#""via":"cli""#), "{line}");
+        assert!(
+            line.contains(r#""old":"alice","new":"bob""#) && line.contains(r#""via":"cli""#),
+            "{line}"
+        );
         assert!(!gh_alive(&d));
     }
 
@@ -308,7 +378,13 @@ mod tests {
         std::fs::write(d.join("gh.login.delay"), "10").unwrap();
         start(&gh, &env(), true).unwrap();
         let e = start(&gh, &env(), true).unwrap_err();
-        assert_eq!(e, StartError::Running { code: Some("AB12-CD34".into()), url: Some("https://github.com/login/device".into()) });
+        assert_eq!(
+            e,
+            StartError::Running {
+                code: Some("AB12-CD34".into()),
+                url: Some("https://github.com/login/device".into())
+            }
+        );
         cancel();
         assert!(!gh_alive(&d));
     }

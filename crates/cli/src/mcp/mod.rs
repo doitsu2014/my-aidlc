@@ -83,8 +83,17 @@ pub fn run(args: Vec<OsString>) -> u8 {
         }
     };
     let ctx = Ctx { root };
-    let host = protocol::ToolHost { list: tool_list, call, on_error };
-    protocol::serve(std::io::stdin().lock(), std::io::stdout().lock(), &host, &ctx) as u8
+    let host = protocol::ToolHost {
+        list: tool_list,
+        call,
+        on_error,
+    };
+    protocol::serve(
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+        &host,
+        &ctx,
+    ) as u8
 }
 
 fn parse(args: &[OsString]) -> Result<PathBuf, String> {

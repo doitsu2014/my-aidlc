@@ -3,8 +3,8 @@
 //! (Claude Code's own login on this machine).
 
 use crate::audit::{self, Change, Scope, Via};
-use crate::keychain::Keychain;
 use crate::config;
+use crate::keychain::Keychain;
 use serde_json::{Map, Value};
 use std::path::Path;
 
@@ -27,7 +27,10 @@ pub const ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 pub const ACCOUNT: &str = "dtech-aidlc";
 
 pub fn var(key: &str) -> &'static str {
-    ENV.iter().find(|(k, _)| *k == key).map(|(_, v)| *v).expect("known env key")
+    ENV.iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| *v)
+        .expect("known env key")
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,14 +48,28 @@ impl Profile {
         let s = |k: &str| v[k].as_str().map(str::to_owned);
         let models = v["models"]
             .as_object()
-            .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                    .collect()
+            })
             .unwrap_or_default();
-        Profile { name: name.into(), kind: s("kind").unwrap_or_default(), base_url: s("base_url"), auth: s("auth"), models, default_model: s("default_model") }
+        Profile {
+            name: name.into(),
+            kind: s("kind").unwrap_or_default(),
+            base_url: s("base_url"),
+            auth: s("auth"),
+            models,
+            default_model: s("default_model"),
+        }
     }
 
     /// The model id an alias maps to.
     pub fn mapped(&self, alias: &str) -> Option<&str> {
-        self.models.iter().find(|(a, _)| a == alias).map(|(_, m)| m.as_str())
+        self.models
+            .iter()
+            .find(|(a, _)| a == alias)
+            .map(|(_, m)| m.as_str())
     }
 
     /// Whether this profile reads a key from the keychain.
@@ -71,16 +88,20 @@ fn valid_name(s: &str) -> bool {
     let b = s.as_bytes();
     (1..=40).contains(&b.len())
         && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
 pub fn valid_model_id(s: &str) -> bool {
-    (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/@-".contains(&b))
+    (1..=128).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/@-".contains(&b))
 }
 
 fn valid_base_url(s: &str) -> bool {
     let local = ["http://localhost", "http://127.0.0.1"].iter().any(|p| {
-        s.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with(':') || rest.starts_with('/'))
+        s.strip_prefix(p)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(':') || rest.starts_with('/'))
     });
     s.len() <= 2048 && !s.chars().any(char::is_whitespace) && (s.starts_with("https://") || local)
 }
@@ -88,18 +109,32 @@ fn valid_base_url(s: &str) -> bool {
 /// `config.json -> ai`, rule by rule (spec D3). Err is `(field, message)`.
 pub fn validate(v: &Value) -> Result<(), (String, String)> {
     let bad = |f: &str, m: &str| Err((f.to_owned(), format!("{f} {m}")));
-    let Some(ai) = v.as_object() else { return bad("ai", "must be an object") };
-    if let Some(k) = ai.keys().find(|k| !["active", "profiles"].contains(&k.as_str())) {
+    let Some(ai) = v.as_object() else {
+        return bad("ai", "must be an object");
+    };
+    if let Some(k) = ai
+        .keys()
+        .find(|k| !["active", "profiles"].contains(&k.as_str()))
+    {
         return bad(&format!("ai.{k}"), "is not a known key");
     }
-    let Some(profiles) = ai.get("profiles").and_then(Value::as_object) else { return bad("ai.profiles", "must be an object") };
+    let Some(profiles) = ai.get("profiles").and_then(Value::as_object) else {
+        return bad("ai.profiles", "must be an object");
+    };
     for (name, p) in profiles {
         let f = |k: &str| format!("ai.profiles.{name}.{k}");
         if !valid_name(name) {
-            return bad(&format!("ai.profiles.{name}"), "must be a name of a-z, 0-9 and -, at most 40 characters");
+            return bad(
+                &format!("ai.profiles.{name}"),
+                "must be a name of a-z, 0-9 and -, at most 40 characters",
+            );
         }
-        let Some(o) = p.as_object() else { return bad(&format!("ai.profiles.{name}"), "must be an object") };
-        if let Some(k) = o.keys().find(|k| !["kind", "base_url", "auth", "models", "default_model"].contains(&k.as_str())) {
+        let Some(o) = p.as_object() else {
+            return bad(&format!("ai.profiles.{name}"), "must be an object");
+        };
+        if let Some(k) = o.keys().find(|k| {
+            !["kind", "base_url", "auth", "models", "default_model"].contains(&k.as_str())
+        }) {
             return bad(&f(k), "is not a known key");
         }
         let kind = o.get("kind").and_then(Value::as_str);
@@ -110,25 +145,36 @@ pub fn validate(v: &Value) -> Result<(), (String, String)> {
         match o.get("base_url") {
             None if endpoint => return bad(&f("base_url"), "is required for an endpoint profile"),
             Some(_) if !endpoint => return bad(&f("base_url"), "is only for an endpoint profile"),
-            Some(u) if !u.as_str().is_some_and(valid_base_url) => {
-                return bad(&f("base_url"), "must start with https://, http://localhost or http://127.0.0.1, with no spaces")
-            }
+            Some(u) if !u.as_str().is_some_and(valid_base_url) => return bad(
+                &f("base_url"),
+                "must start with https://, http://localhost or http://127.0.0.1, with no spaces",
+            ),
             _ => {}
         }
         match o.get("auth") {
             None if endpoint => return bad(&f("auth"), "is required for an endpoint profile"),
             Some(_) if !endpoint => return bad(&f("auth"), "is only for an endpoint profile"),
-            Some(a) if !matches!(a.as_str(), Some("bearer" | "apikey")) => return bad(&f("auth"), "must be bearer or apikey"),
+            Some(a) if !matches!(a.as_str(), Some("bearer" | "apikey")) => {
+                return bad(&f("auth"), "must be bearer or apikey")
+            }
             _ => {}
         }
         if let Some(m) = o.get("models") {
-            let Some(m) = m.as_object() else { return bad(&f("models"), "must be an object") };
+            let Some(m) = m.as_object() else {
+                return bad(&f("models"), "must be an object");
+            };
             for (alias, id) in m {
                 if !ALIASES.contains(&alias.as_str()) {
-                    return bad(&f(&format!("models.{alias}")), "is not one of opus, sonnet, haiku, fable");
+                    return bad(
+                        &f(&format!("models.{alias}")),
+                        "is not one of opus, sonnet, haiku, fable",
+                    );
                 }
                 if !id.as_str().is_some_and(valid_model_id) {
-                    return bad(&f(&format!("models.{alias}")), "must be a model id of A-Z, a-z, 0-9 and ._:/@-");
+                    return bad(
+                        &f(&format!("models.{alias}")),
+                        "must be a model id of A-Z, a-z, 0-9 and ._:/@-",
+                    );
                 }
             }
         }
@@ -140,22 +186,36 @@ pub fn validate(v: &Value) -> Result<(), (String, String)> {
     }
     match ai.get("active").and_then(Value::as_str) {
         Some(a) if profiles.contains_key(a) => Ok(()),
-        Some(a) => bad("ai.active", &format!("names no profile: AI profile {a} does not exist")),
+        Some(a) => bad(
+            "ai.active",
+            &format!("names no profile: AI profile {a} does not exist"),
+        ),
         None => bad("ai.active", "must name a profile"),
     }
 }
 
 /// The `ai` value, or the default `machine` profile when the config has none.
 pub fn raw(cfg: &Map<String, Value>) -> Value {
-    cfg.get("ai").cloned().unwrap_or_else(|| serde_json::json!({"active": "machine", "profiles": {"machine": {"kind": "machine"}}}))
+    cfg.get("ai").cloned().unwrap_or_else(
+        || serde_json::json!({"active": "machine", "profiles": {"machine": {"kind": "machine"}}}),
+    )
 }
 
 /// The hub's AI profiles (config validated by `config::load`).
 pub fn load(root: &Path) -> Result<Ai, String> {
     let v = raw(&config::load(root)?);
-    let profiles: Vec<Profile> = v["profiles"].as_object().into_iter().flatten().map(|(n, p)| Profile::from_json(n, p)).collect();
+    let profiles: Vec<Profile> = v["profiles"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(n, p)| Profile::from_json(n, p))
+        .collect();
     let name = v["active"].as_str().unwrap_or_default();
-    let active = profiles.iter().find(|p| p.name == name).cloned().ok_or_else(|| format!("AI profile {name} does not exist"))?;
+    let active = profiles
+        .iter()
+        .find(|p| p.name == name)
+        .cloned()
+        .ok_or_else(|| format!("AI profile {name} does not exist"))?;
     Ok(Ai { active, profiles })
 }
 
@@ -173,9 +233,17 @@ pub fn key(root: &Path, kc: &Keychain, profile: &str) -> Result<Option<String>, 
 }
 
 /// The session env a profile adds: its key and base url, and one model var per mapped alias.
-pub fn spawn_vars(root: &Path, kc: &Keychain, profile_name: &str) -> Result<Vec<(String, String)>, String> {
+pub fn spawn_vars(
+    root: &Path,
+    kc: &Keychain,
+    profile_name: &str,
+) -> Result<Vec<(String, String)>, String> {
     let ai = load(root)?;
-    let p = ai.profiles.iter().find(|p| p.name == profile_name).ok_or_else(|| format!("AI profile {profile_name} does not exist"))?;
+    let p = ai
+        .profiles
+        .iter()
+        .find(|p| p.name == profile_name)
+        .ok_or_else(|| format!("AI profile {profile_name} does not exist"))?;
     let mut out = Vec::new();
     if p.needs_key() {
         let k = key(root, kc, &p.name)
@@ -184,7 +252,11 @@ pub fn spawn_vars(root: &Path, kc: &Keychain, profile_name: &str) -> Result<Vec<
         if let Some(u) = &p.base_url {
             out.push((var("base_url").to_owned(), u.clone()));
         }
-        let name = if p.kind == "endpoint" && p.auth.as_deref() == Some("bearer") { var("bearer") } else { var("api_key") };
+        let name = if p.kind == "endpoint" && p.auth.as_deref() == Some("bearer") {
+            var("bearer")
+        } else {
+            var("api_key")
+        };
         out.push((name.to_owned(), k));
     }
     for (alias, id) in &p.models {
@@ -197,7 +269,11 @@ pub fn spawn_vars(root: &Path, kc: &Keychain, profile_name: &str) -> Result<Vec<
 pub fn resolve_model(p: &Profile, agent_model: &str) -> (Option<String>, String, &'static str) {
     if agent_model == "inherit" {
         return match &p.default_model {
-            Some(d) => (Some(d.clone()), p.mapped(d).unwrap_or(d).to_owned(), "default_model"),
+            Some(d) => (
+                Some(d.clone()),
+                p.mapped(d).unwrap_or(d).to_owned(),
+                "default_model",
+            ),
             None => (None, "inherit".into(), "inherit"),
         };
     }
@@ -225,7 +301,11 @@ pub fn status(root: &Path, kc: &Keychain) -> Result<Value, String> {
             "key": Value::Null, "last_test": tests[name]});
         if p["kind"] != "machine" {
             match key(root, kc, name) {
-                Ok(k) => row["key"] = k.map(|k| Value::from(crate::keychain::last4(&k))).unwrap_or(Value::Null),
+                Ok(k) => {
+                    row["key"] = k
+                        .map(|k| Value::from(crate::keychain::last4(&k)))
+                        .unwrap_or(Value::Null)
+                }
                 Err(e) => row["key_error"] = Value::from(e),
             }
         }
@@ -252,7 +332,10 @@ fn save(root: &Path, mut cfg: Map<String, Value>, ai: Value) -> Result<(), Error
 }
 
 fn profile_of(ai: &Value, p: &str) -> Result<Value, Error> {
-    ai["profiles"].get(p).cloned().ok_or((404, "no_profile".to_owned()))
+    ai["profiles"]
+        .get(p)
+        .cloned()
+        .ok_or((404, "no_profile".to_owned()))
 }
 
 fn kc_err(kc: &Keychain, e: String) -> Error {
@@ -287,7 +370,12 @@ fn set_active_changes(root: &Path, p: &str) -> Result<Vec<Change>, Error> {
 }
 
 /// Adds or replaces profile `name` with `obj` (its fields, no name).
-pub fn upsert_profile(root: &Path, name: &str, obj: &Value, via: Via) -> Result<Vec<Change>, Error> {
+pub fn upsert_profile(
+    root: &Path,
+    name: &str,
+    obj: &Value,
+    via: Via,
+) -> Result<Vec<Change>, Error> {
     audited(root, via, upsert_profile_changes(root, name, obj))
 }
 
@@ -296,7 +384,9 @@ fn upsert_profile_changes(root: &Path, name: &str, obj: &Value) -> Result<Vec<Ch
     let old = ai["profiles"].get(name).cloned();
     ai["profiles"][name] = obj.clone();
     save(root, cfg, ai)?;
-    let Some(old) = old else { return Ok(vec![(name.into(), Value::Null, obj["kind"].clone())]) };
+    let Some(old) = old else {
+        return Ok(vec![(name.into(), Value::Null, obj["kind"].clone())]);
+    };
     let mut changes = Vec::new();
     for f in ["kind", "base_url", "auth", "default_model"] {
         if old[f] != obj[f] {
@@ -330,17 +420,32 @@ fn delete_profile_changes(root: &Path, kc: &Keychain, p: &str) -> Result<Vec<Cha
     let mut changes = vec![(p.into(), old["kind"].clone(), Value::Null)];
     if let (true, Some(id)) = (old["kind"] != "machine", id) {
         if kc.delete(&service(&id, p), ACCOUNT).is_err() {
-            changes.push((format!("{p}.keychain"), serde_json::json!("present"), serde_json::json!("delete_failed")));
+            changes.push((
+                format!("{p}.keychain"),
+                serde_json::json!("present"),
+                serde_json::json!("delete_failed"),
+            ));
         }
     }
     Ok(changes)
 }
 
-pub fn set_key(root: &Path, kc: &Keychain, p: &str, secret: &str, via: Via) -> Result<Vec<Change>, Error> {
+pub fn set_key(
+    root: &Path,
+    kc: &Keychain,
+    p: &str,
+    secret: &str,
+    via: Via,
+) -> Result<Vec<Change>, Error> {
     audited(root, via, set_key_changes(root, kc, p, secret))
 }
 
-fn set_key_changes(root: &Path, kc: &Keychain, p: &str, secret: &str) -> Result<Vec<Change>, Error> {
+fn set_key_changes(
+    root: &Path,
+    kc: &Keychain,
+    p: &str,
+    secret: &str,
+) -> Result<Vec<Change>, Error> {
     let (_, ai) = cfg_and_ai(root)?;
     if profile_of(&ai, p)?["kind"] == "machine" {
         return Err((400, "profile".into()));
@@ -351,11 +456,17 @@ fn set_key_changes(root: &Path, kc: &Keychain, p: &str, secret: &str) -> Result<
     if !crate::keychain::valid_secret(secret) {
         return Err((400, "value".into()));
     }
-    let id = config::hub_id(root, true).map_err(|e| (500, e))?.expect("created");
+    let id = config::hub_id(root, true)
+        .map_err(|e| (500, e))?
+        .expect("created");
     let svc = service(&id, p);
     let had = kc.get(&svc, ACCOUNT).map_err(|e| kc_err(kc, e))?.is_some();
     kc.set(&svc, ACCOUNT, secret).map_err(|e| kc_err(kc, e))?;
-    let (old, new) = if had { (Value::from("set"), "replaced") } else { (Value::Null, "set") };
+    let (old, new) = if had {
+        (Value::from("set"), "replaced")
+    } else {
+        (Value::Null, "set")
+    };
     Ok(vec![(format!("{p}.key"), old, Value::from(new))])
 }
 
@@ -369,19 +480,30 @@ fn remove_key_changes(root: &Path, kc: &Keychain, p: &str) -> Result<Vec<Change>
     if let Keychain::Missing(_) = kc {
         return Err((503, "keychain_unavailable".into()));
     }
-    let Some(id) = config::hub_id(root, false).map_err(|e| (500, e))? else { return Ok(vec![]) };
+    let Some(id) = config::hub_id(root, false).map_err(|e| (500, e))? else {
+        return Ok(vec![]);
+    };
     let svc = service(&id, p);
     if kc.get(&svc, ACCOUNT).map_err(|e| kc_err(kc, e))?.is_none() {
         return Ok(vec![]);
     }
     kc.delete(&svc, ACCOUNT).map_err(|e| kc_err(kc, e))?;
-    Ok(vec![(format!("{p}.key"), Value::from("set"), Value::from("removed"))])
+    Ok(vec![(
+        format!("{p}.key"),
+        Value::from("set"),
+        Value::from("removed"),
+    )])
 }
 
 /// The board's AI view: `status` (keys masked) plus the active profile's `env_preview`
 /// (secrets as `last4`, or `env_error`) and `warn_machine_unverified` (the machine profile
 /// without an all-ok AI Test).
-pub fn view(hub: &Path, home: &Path, base_env: &[(String, String)], kc: &Keychain) -> Result<Value, String> {
+pub fn view(
+    hub: &Path,
+    home: &Path,
+    base_env: &[(String, String)],
+    kc: &Keychain,
+) -> Result<Value, String> {
     let mut v = status(hub, kc)?;
     match crate::spawn::session_env(hub, home, base_env, kc, None) {
         Ok(se) => {
@@ -390,7 +512,16 @@ pub fn view(hub: &Path, home: &Path, base_env: &[(String, String)], kc: &Keychai
                 .vars
                 .iter()
                 .filter(|(k, _)| ENV.iter().any(|(_, n)| n == k))
-                .map(|(k, val)| serde_json::json!([k, if secret.contains(&k.as_str()) { crate::keychain::last4(val) } else { val.clone() }]))
+                .map(|(k, val)| {
+                    serde_json::json!([
+                        k,
+                        if secret.contains(&k.as_str()) {
+                            crate::keychain::last4(val)
+                        } else {
+                            val.clone()
+                        }
+                    ])
+                })
                 .collect();
             v["env_preview"] = serde_json::json!(rows);
         }
@@ -399,8 +530,14 @@ pub fn view(hub: &Path, home: &Path, base_env: &[(String, String)], kc: &Keychai
             v["env_error"] = serde_json::json!(e);
         }
     }
-    let active = v["profiles"].as_array().and_then(|ps| ps.iter().find(|p| p["name"] == v["active"])).cloned().unwrap_or_default();
-    let all_ok = active["last_test"]["results"].as_array().is_some_and(|r| !r.is_empty() && r.iter().all(|p| p["status"] == "ok"));
+    let active = v["profiles"]
+        .as_array()
+        .and_then(|ps| ps.iter().find(|p| p["name"] == v["active"]))
+        .cloned()
+        .unwrap_or_default();
+    let all_ok = active["last_test"]["results"]
+        .as_array()
+        .is_some_and(|r| !r.is_empty() && r.iter().all(|p| p["status"] == "ok"));
     v["warn_machine_unverified"] = serde_json::json!(active["kind"] == "machine" && !all_ok);
     Ok(v)
 }
@@ -410,7 +547,8 @@ pub fn agents_view(hub: &Path) -> Result<Value, String> {
     let mut rows = config::list(hub)?;
     let a = load(hub)?;
     for r in rows.as_array_mut().into_iter().flatten() {
-        let (_, resolved, source) = resolve_model(&a.active, r["model"].as_str().unwrap_or("inherit"));
+        let (_, resolved, source) =
+            resolve_model(&a.active, r["model"].as_str().unwrap_or("inherit"));
         r["resolved"] = serde_json::json!(resolved);
         r["resolved_source"] = serde_json::json!(source);
     }
@@ -447,7 +585,14 @@ mod tests {
     fn missing_ai_is_machine() {
         let root = tmp("missing");
         let ai = load(&root).unwrap();
-        assert_eq!((ai.active.name.as_str(), ai.active.kind.as_str(), ai.profiles.len()), ("machine", "machine", 1));
+        assert_eq!(
+            (
+                ai.active.name.as_str(),
+                ai.active.kind.as_str(),
+                ai.profiles.len()
+            ),
+            ("machine", "machine", 1)
+        );
     }
 
     #[test]
@@ -457,7 +602,10 @@ mod tests {
         let ai = load(&root).unwrap();
         assert_eq!(ai.active.name, "corp");
         assert_eq!(ai.active.auth.as_deref(), Some("bearer"));
-        assert_eq!(ai.active.mapped("sonnet"), Some("anthropic.claude-sonnet-5-5"));
+        assert_eq!(
+            ai.active.mapped("sonnet"),
+            Some("anthropic.claude-sonnet-5-5")
+        );
         let mut kinds: Vec<&str> = ai.profiles.iter().map(|p| p.kind.as_str()).collect();
         kinds.sort();
         assert_eq!(kinds, ["apikey", "endpoint", "endpoint", "machine"]);
@@ -470,7 +618,9 @@ mod tests {
     #[test]
     fn secret_fields_refused() {
         for k in ["key", "token"] {
-            let e = err(json!({"active": "a", "profiles": {"a": {"kind": "apikey", k: "sk-test-SECRET-1234"}}}));
+            let e = err(
+                json!({"active": "a", "profiles": {"a": {"kind": "apikey", k: "sk-test-SECRET-1234"}}}),
+            );
             assert_eq!(e.0, format!("ai.profiles.a.{k}"));
             assert!(e.1.contains("not a known key"), "{e:?}");
         }
@@ -480,34 +630,78 @@ mod tests {
     fn validation_cases() {
         let ep = |url: &str| json!({"active": "e", "profiles": {"e": {"kind": "endpoint", "base_url": url, "auth": "bearer"}}});
         assert_eq!(err(ep("http://gw.example")).0, "ai.profiles.e.base_url");
-        assert_eq!(err(ep("http://localhost.evil.com")).0, "ai.profiles.e.base_url");
+        assert_eq!(
+            err(ep("http://localhost.evil.com")).0,
+            "ai.profiles.e.base_url"
+        );
         assert_eq!(err(ep("https://gw x")).0, "ai.profiles.e.base_url");
         assert!(validate(&ep("http://127.0.0.1:4000/x")).is_ok());
         assert!(validate(&ep("https://gw")).is_ok());
         assert!(validate(&ep("http://localhost")).is_ok());
         let m = |models: Value| json!({"active": "a", "profiles": {"a": {"kind": "machine", "models": models}}});
         assert_eq!(err(m(json!({"gpt": "x"}))).0, "ai.profiles.a.models.gpt");
-        assert_eq!(err(m(json!({"opus": "bad id"}))).0, "ai.profiles.a.models.opus");
+        assert_eq!(
+            err(m(json!({"opus": "bad id"}))).0,
+            "ai.profiles.a.models.opus"
+        );
         assert!(validate(&m(json!({"opus": "arn:aws:bedrock:us-east-1:1:x/y@z"}))).is_ok());
         let e = err(json!({"active": "nope", "profiles": {"a": {"kind": "machine"}}}));
-        assert_eq!(e, ("ai.active".into(), "ai.active names no profile: AI profile nope does not exist".into()));
-        assert_eq!(err(json!({"active": "Bad_Name", "profiles": {"Bad_Name": {"kind": "machine"}}})).0, "ai.profiles.Bad_Name");
-        assert_eq!(err(json!({"active": "a", "profiles": {"a": {"kind": "apikey", "auth": "bearer"}}})).0, "ai.profiles.a.auth");
-        assert_eq!(err(json!({"active": "a", "profiles": {"a": {"kind": "endpoint", "auth": "bearer"}}})).0, "ai.profiles.a.base_url");
-        assert_eq!(err(json!({"active": "a", "profiles": {"a": {"kind": "cloud"}}})).0, "ai.profiles.a.kind");
+        assert_eq!(
+            e,
+            (
+                "ai.active".into(),
+                "ai.active names no profile: AI profile nope does not exist".into()
+            )
+        );
+        assert_eq!(
+            err(json!({"active": "Bad_Name", "profiles": {"Bad_Name": {"kind": "machine"}}})).0,
+            "ai.profiles.Bad_Name"
+        );
+        assert_eq!(
+            err(json!({"active": "a", "profiles": {"a": {"kind": "apikey", "auth": "bearer"}}})).0,
+            "ai.profiles.a.auth"
+        );
+        assert_eq!(
+            err(json!({"active": "a", "profiles": {"a": {"kind": "endpoint", "auth": "bearer"}}}))
+                .0,
+            "ai.profiles.a.base_url"
+        );
+        assert_eq!(
+            err(json!({"active": "a", "profiles": {"a": {"kind": "cloud"}}})).0,
+            "ai.profiles.a.kind"
+        );
         assert!(validate(&three()).is_ok());
     }
 
     #[test]
     fn resolve_model_table() {
         let p = Profile::from_json("corp", &three()["profiles"]["corp"]);
-        assert_eq!(resolve_model(&p, "inherit"), (Some("sonnet".into()), "anthropic.claude-sonnet-5-5".into(), "default_model"));
+        assert_eq!(
+            resolve_model(&p, "inherit"),
+            (
+                Some("sonnet".into()),
+                "anthropic.claude-sonnet-5-5".into(),
+                "default_model"
+            )
+        );
         let mut bare = p.clone();
         bare.default_model = None;
-        assert_eq!(resolve_model(&bare, "inherit"), (None, "inherit".into(), "inherit"));
-        assert_eq!(resolve_model(&p, "opus"), (Some("opus".into()), "claude-opus-5-5".into(), "mapped"));
-        assert_eq!(resolve_model(&p, "haiku"), (Some("haiku".into()), "haiku".into(), "alias"));
-        assert_eq!(resolve_model(&p, "claude-x-1"), (Some("claude-x-1".into()), "claude-x-1".into(), "id"));
+        assert_eq!(
+            resolve_model(&bare, "inherit"),
+            (None, "inherit".into(), "inherit")
+        );
+        assert_eq!(
+            resolve_model(&p, "opus"),
+            (Some("opus".into()), "claude-opus-5-5".into(), "mapped")
+        );
+        assert_eq!(
+            resolve_model(&p, "haiku"),
+            (Some("haiku".into()), "haiku".into(), "alias")
+        );
+        assert_eq!(
+            resolve_model(&p, "claude-x-1"),
+            (Some("claude-x-1".into()), "claude-x-1".into(), "id")
+        );
     }
 
     fn with_hub(root: &Path, a: &str) {
@@ -525,22 +719,50 @@ mod tests {
         let kc = Keychain::Fake(root.join("kc"));
         with_hub(&root, "corp");
         for p in ["direct", "corp", "gwkey"] {
-            kc.set(&service("0123456789abcdef", p), ACCOUNT, "sk-test-SECRET-1234").unwrap();
+            kc.set(
+                &service("0123456789abcdef", p),
+                ACCOUNT,
+                "sk-test-SECRET-1234",
+            )
+            .unwrap();
         }
         let v = |p: &str| spawn_vars(&root, &kc, p).unwrap();
-        let s = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<Vec<_>>();
-        assert_eq!(v("machine"), s(&[("ANTHROPIC_DEFAULT_OPUS_MODEL", "m-opus")]));
-        assert_eq!(v("direct"), s(&[("ANTHROPIC_API_KEY", "sk-test-SECRET-1234"), ("ANTHROPIC_DEFAULT_FABLE_MODEL", "f-1")]));
+        let s = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            v("machine"),
+            s(&[("ANTHROPIC_DEFAULT_OPUS_MODEL", "m-opus")])
+        );
+        assert_eq!(
+            v("direct"),
+            s(&[
+                ("ANTHROPIC_API_KEY", "sk-test-SECRET-1234"),
+                ("ANTHROPIC_DEFAULT_FABLE_MODEL", "f-1")
+            ])
+        );
         assert_eq!(
             v("corp"),
             s(&[
                 ("ANTHROPIC_BASE_URL", "https://gw.example/anthropic"),
                 ("ANTHROPIC_AUTH_TOKEN", "sk-test-SECRET-1234"),
                 ("ANTHROPIC_DEFAULT_OPUS_MODEL", "claude-opus-5-5"),
-                ("ANTHROPIC_DEFAULT_SONNET_MODEL", "anthropic.claude-sonnet-5-5"),
+                (
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                    "anthropic.claude-sonnet-5-5"
+                ),
             ])
         );
-        assert_eq!(v("gwkey"), s(&[("ANTHROPIC_BASE_URL", "http://localhost:4000"), ("ANTHROPIC_API_KEY", "sk-test-SECRET-1234")]));
+        assert_eq!(
+            v("gwkey"),
+            s(&[
+                ("ANTHROPIC_BASE_URL", "http://localhost:4000"),
+                ("ANTHROPIC_API_KEY", "sk-test-SECRET-1234")
+            ])
+        );
     }
 
     #[test]
@@ -552,19 +774,35 @@ mod tests {
             spawn_vars(&root, &kc, "corp").unwrap_err(),
             "AI profile corp: no key set; set it in Settings -> AI or dtech-aidlc ai set-key corp"
         );
-        assert_eq!(spawn_vars(&root, &kc, "ghost").unwrap_err(), "AI profile ghost does not exist");
-        let e = spawn_vars(&root, &Keychain::Missing(crate::keychain::MISSING.into()), "corp").unwrap_err();
-        assert!(e.starts_with("AI profile corp: keychain error: no OS keychain"), "{e}");
+        assert_eq!(
+            spawn_vars(&root, &kc, "ghost").unwrap_err(),
+            "AI profile ghost does not exist"
+        );
+        let e = spawn_vars(
+            &root,
+            &Keychain::Missing(crate::keychain::MISSING.into()),
+            "corp",
+        )
+        .unwrap_err();
+        assert!(
+            e.starts_with("AI profile corp: keychain error: no OS keychain"),
+            "{e}"
+        );
         #[cfg(unix)]
         {
             let uid = std::process::Command::new("id").arg("-u").output().unwrap();
             if String::from_utf8_lossy(&uid.stdout).trim() != "0" {
                 use std::os::unix::fs::PermissionsExt;
                 kc.set("x", "y", "sk-test-SECRET-1234").unwrap();
-                std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o000)).unwrap();
+                std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o000))
+                    .unwrap();
                 let e = spawn_vars(&root, &kc, "corp").unwrap_err();
-                std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o700)).unwrap();
-                assert!(e.starts_with("AI profile corp: keychain error: fake keychain:"), "{e}");
+                std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+                assert!(
+                    e.starts_with("AI profile corp: keychain error: fake keychain:"),
+                    "{e}"
+                );
             }
         }
     }
@@ -575,35 +813,83 @@ mod tests {
         let kc = Keychain::Fake(root.join("kc"));
         let c = |k: &str, o: Value, n: Value| vec![(k.to_owned(), o, n)];
         let corp = json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"sonnet": "gw-sonnet"}});
-        assert_eq!(upsert_profile(&root, "corp", &corp, Via::Cli), Ok(c("corp", Value::Null, json!("endpoint"))));
+        assert_eq!(
+            upsert_profile(&root, "corp", &corp, Via::Cli),
+            Ok(c("corp", Value::Null, json!("endpoint")))
+        );
         let mut corp2 = corp.clone();
         corp2["models"]["sonnet"] = json!("gw-sonnet-2");
         corp2["auth"] = json!("apikey");
         assert_eq!(
             upsert_profile(&root, "corp", &corp2, Via::Cli).unwrap(),
-            vec![("corp.auth".into(), json!("bearer"), json!("apikey")), ("corp.models.sonnet".into(), json!("gw-sonnet"), json!("gw-sonnet-2"))]
+            vec![
+                ("corp.auth".into(), json!("bearer"), json!("apikey")),
+                (
+                    "corp.models.sonnet".into(),
+                    json!("gw-sonnet"),
+                    json!("gw-sonnet-2")
+                )
+            ]
         );
-        assert_eq!(upsert_profile(&root, "corp", &json!({"kind": "endpoint"}), Via::Cli).unwrap_err(), (400, "ai.profiles.corp.base_url".into()));
-        assert_eq!(set_active(&root, "corp", Via::Cli), Ok(c("active", json!("machine"), json!("corp"))));
+        assert_eq!(
+            upsert_profile(&root, "corp", &json!({"kind": "endpoint"}), Via::Cli).unwrap_err(),
+            (400, "ai.profiles.corp.base_url".into())
+        );
+        assert_eq!(
+            set_active(&root, "corp", Via::Cli),
+            Ok(c("active", json!("machine"), json!("corp")))
+        );
         assert_eq!(set_active(&root, "ghost", Via::Cli).unwrap_err().0, 404);
-        assert_eq!(set_key(&root, &kc, "corp", "sk-test-SECRET-1234", Via::Cli), Ok(c("corp.key", Value::Null, json!("set"))));
+        assert_eq!(
+            set_key(&root, &kc, "corp", "sk-test-SECRET-1234", Via::Cli),
+            Ok(c("corp.key", Value::Null, json!("set")))
+        );
         let id = config::hub_id(&root, false).unwrap().unwrap();
-        assert_eq!(kc.get(&service(&id, "corp"), ACCOUNT), Ok(Some("sk-test-SECRET-1234".into())));
-        assert_eq!(set_key(&root, &kc, "corp", "sk-test-SECRET-5678", Via::Cli), Ok(c("corp.key", json!("set"), json!("replaced"))));
-        assert_eq!(set_key(&root, &kc, "corp", "short", Via::Cli).unwrap_err(), (400, "value".into()));
-        assert_eq!(set_key(&root, &kc, "machine", "sk-test-SECRET-1234", Via::Cli).unwrap_err(), (400, "profile".into()));
+        assert_eq!(
+            kc.get(&service(&id, "corp"), ACCOUNT),
+            Ok(Some("sk-test-SECRET-1234".into()))
+        );
+        assert_eq!(
+            set_key(&root, &kc, "corp", "sk-test-SECRET-5678", Via::Cli),
+            Ok(c("corp.key", json!("set"), json!("replaced")))
+        );
+        assert_eq!(
+            set_key(&root, &kc, "corp", "short", Via::Cli).unwrap_err(),
+            (400, "value".into())
+        );
+        assert_eq!(
+            set_key(&root, &kc, "machine", "sk-test-SECRET-1234", Via::Cli).unwrap_err(),
+            (400, "profile".into())
+        );
         let missing = Keychain::Missing(crate::keychain::MISSING.into());
-        assert_eq!(set_key(&root, &missing, "corp", "sk-test-SECRET-1234", Via::Cli).unwrap_err(), (503, "keychain_unavailable".into()));
-        assert_eq!(remove_key(&root, &missing, "corp", Via::Cli).unwrap_err().0, 503);
-        assert_eq!(delete_profile(&root, &kc, "corp", Via::Cli).unwrap_err(), (409, "profile_active".into()));
-        assert_eq!(remove_key(&root, &kc, "corp", Via::Cli), Ok(c("corp.key", json!("set"), json!("removed"))));
+        assert_eq!(
+            set_key(&root, &missing, "corp", "sk-test-SECRET-1234", Via::Cli).unwrap_err(),
+            (503, "keychain_unavailable".into())
+        );
+        assert_eq!(
+            remove_key(&root, &missing, "corp", Via::Cli).unwrap_err().0,
+            503
+        );
+        assert_eq!(
+            delete_profile(&root, &kc, "corp", Via::Cli).unwrap_err(),
+            (409, "profile_active".into())
+        );
+        assert_eq!(
+            remove_key(&root, &kc, "corp", Via::Cli),
+            Ok(c("corp.key", json!("set"), json!("removed")))
+        );
         assert_eq!(kc.get(&service(&id, "corp"), ACCOUNT), Ok(None));
         assert_eq!(remove_key(&root, &kc, "corp", Via::Cli), Ok(vec![]));
         set_key(&root, &kc, "corp", "sk-test-SECRET-1234", Via::Cli).unwrap();
         set_active(&root, "machine", Via::Cli).unwrap();
-        assert_eq!(delete_profile(&root, &kc, "corp", Via::Cli), Ok(c("corp", json!("endpoint"), Value::Null)));
+        assert_eq!(
+            delete_profile(&root, &kc, "corp", Via::Cli),
+            Ok(c("corp", json!("endpoint"), Value::Null))
+        );
         assert_eq!(kc.get(&service(&id, "corp"), ACCOUNT), Ok(None));
-        assert!(!std::fs::read_to_string(config::path(&root)).unwrap().contains("SECRET"));
+        assert!(!std::fs::read_to_string(config::path(&root))
+            .unwrap()
+            .contains("SECRET"));
     }
 
     #[cfg(unix)]
@@ -638,10 +924,21 @@ mod tests {
         let r = delete_profile(&root, &kc, "corp", Via::Cli);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(r.is_err(), "{r:?}");
-        assert!(load(&root).unwrap().profiles.iter().any(|p| p.name == "corp"));
-        assert_eq!(kc.get(&service(&id, "corp"), ACCOUNT), Ok(Some("sk-test-SECRET-1234".into())));
+        assert!(load(&root)
+            .unwrap()
+            .profiles
+            .iter()
+            .any(|p| p.name == "corp"));
+        assert_eq!(
+            kc.get(&service(&id, "corp"), ACCOUNT),
+            Ok(Some("sk-test-SECRET-1234".into()))
+        );
         assert!(delete_profile(&root, &kc, "corp", Via::Cli).is_ok());
-        assert!(!load(&root).unwrap().profiles.iter().any(|p| p.name == "corp"));
+        assert!(!load(&root)
+            .unwrap()
+            .profiles
+            .iter()
+            .any(|p| p.name == "corp"));
         assert_eq!(kc.get(&service(&id, "corp"), ACCOUNT), Ok(None));
     }
 
@@ -660,8 +957,19 @@ mod tests {
         let r = delete_profile(&root, &kc, "corp", Via::Cli);
         std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o700)).unwrap();
         let changes = r.unwrap();
-        assert!(changes.contains(&("corp.keychain".into(), json!("present"), json!("delete_failed"))), "{changes:?}");
-        assert!(!load(&root).unwrap().profiles.iter().any(|p| p.name == "corp"));
+        assert!(
+            changes.contains(&(
+                "corp.keychain".into(),
+                json!("present"),
+                json!("delete_failed")
+            )),
+            "{changes:?}"
+        );
+        assert!(!load(&root)
+            .unwrap()
+            .profiles
+            .iter()
+            .any(|p| p.name == "corp"));
     }
 
     /// P3b AC17: the view masks the key and warns for an unverified machine profile only.
@@ -675,13 +983,26 @@ mod tests {
         let v = view(&root, &home, &[], &kc).unwrap();
         let text = v.to_string();
         assert!(!text.contains("sk-test-SECRET-5678"), "{text}");
-        assert!(v["env_preview"].as_array().unwrap().iter().any(|r| r[1] == "****5678"), "{v}");
+        assert!(
+            v["env_preview"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r[1] == "****5678"),
+            "{v}"
+        );
         assert_eq!(v["warn_machine_unverified"], false);
         set_active(&root, "machine", Via::Cli).unwrap();
-        assert_eq!(view(&root, &home, &[], &kc).unwrap()["warn_machine_unverified"], true);
+        assert_eq!(
+            view(&root, &home, &[], &kc).unwrap()["warn_machine_unverified"],
+            true
+        );
         let tests = json!({"machine": {"results": [{"model": "default", "status": "ok"}]}});
         std::fs::write(root.join(".dtech-aidlc/ai-tests.json"), tests.to_string()).unwrap();
-        assert_eq!(view(&root, &home, &[], &kc).unwrap()["warn_machine_unverified"], false);
+        assert_eq!(
+            view(&root, &home, &[], &kc).unwrap()["warn_machine_unverified"],
+            false
+        );
     }
 
     /// P3b AC17: an `inherit` agent resolves through the active profile.
@@ -696,10 +1017,17 @@ mod tests {
         let active = load(&root).unwrap().active;
         for r in rows {
             let (_, want, source) = resolve_model(&active, r["model"].as_str().unwrap());
-            assert_eq!((&r["resolved"], &r["resolved_source"]), (&json!(want), &json!(source)), "{r}");
+            assert_eq!(
+                (&r["resolved"], &r["resolved_source"]),
+                (&json!(want), &json!(source)),
+                "{r}"
+            );
         }
         let (_, inherit, _) = resolve_model(&active, "inherit");
-        assert_eq!(json!(inherit), json!("anthropic.claude-sonnet-5-5"), "inherit takes corp's default model");
+        assert_eq!(
+            json!(inherit),
+            json!("anthropic.claude-sonnet-5-5"),
+            "inherit takes corp's default model"
+        );
     }
 }
-

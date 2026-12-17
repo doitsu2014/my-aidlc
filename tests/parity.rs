@@ -25,9 +25,17 @@ fn fixture() -> Fx {
     let home = dir.join("home");
     hub::init(&home, &dir.join("hub"), Some("Hub")).unwrap();
     let gh = dir.join("gh");
-    std::fs::write(&gh, include_str!("fixtures/fake-gh.sh").replace("__DIR__", &dir.display().to_string())).unwrap();
+    std::fs::write(
+        &gh,
+        include_str!("fixtures/fake-gh.sh").replace("__DIR__", &dir.display().to_string()),
+    )
+    .unwrap();
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    Fx { hub: dir.join("hub").canonicalize().unwrap(), dir, home }
+    Fx {
+        hub: dir.join("hub").canonicalize().unwrap(),
+        dir,
+        home,
+    }
 }
 
 fn command(fx: &Fx, args: &[&str]) -> Command {
@@ -46,10 +54,24 @@ fn command(fx: &Fx, args: &[&str]) -> Command {
 
 /// `(exit code, stdout, stderr)`, with `stdin` written and closed.
 fn cli_in(fx: &Fx, args: &[&str], stdin: &str) -> (i32, String, String) {
-    let mut child = command(fx, args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    let mut child = command(fx, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
     let o = child.wait_with_output().unwrap();
-    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
 }
 
 fn cli(fx: &Fx, args: &[&str]) -> (i32, String, String) {
@@ -61,11 +83,16 @@ fn json_of(out: &str) -> Value {
 }
 
 fn config(fx: &Fx) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(fx.hub.join(".dtech-aidlc/config.json")).unwrap()).unwrap()
+    serde_json::from_str(&std::fs::read_to_string(fx.hub.join(".dtech-aidlc/config.json")).unwrap())
+        .unwrap()
 }
 
 fn audit_vias(fx: &Fx) -> Vec<String> {
-    std::fs::read_to_string(fx.hub.join(".dtech-aidlc/settings-audit.jsonl")).unwrap_or_default().lines().map(|l| json_of(l)["via"].as_str().unwrap().to_owned()).collect()
+    std::fs::read_to_string(fx.hub.join(".dtech-aidlc/settings-audit.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| json_of(l)["via"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 #[test]
@@ -78,38 +105,123 @@ fn settings_general_sets_name() {
     assert_eq!(audit_vias(&fx), ["cli"]);
     assert_eq!(cli(&fx, &["settings", "general", "--json"]).1, out);
     assert_eq!(cli(&fx, &["settings", "general", "--gates", "x=y"]).0, 2);
-    assert_eq!(cli(&fx, &["settings", "general", "--name", "", "--json"]).0, 1);
+    assert_eq!(
+        cli(&fx, &["settings", "general", "--name", "", "--json"]).0,
+        1
+    );
 }
 
 #[test]
 fn settings_workflow_merges_partial() {
     let fx = fixture();
     let before = config(&fx);
-    let (code, out, err) = cli(&fx, &["settings", "workflow", "--max-parallel", "2", "--json"]);
+    let (code, out, err) = cli(
+        &fx,
+        &["settings", "workflow", "--max-parallel", "2", "--json"],
+    );
     assert_eq!(code, 0, "{err}");
     let w = json_of(&out);
-    assert_eq!((&w["max_parallel"], &w["gates"], &w["stage_timeout"]), (&json!(2), &before["gates"], &before["stage_timeout"]));
-    let (code, out, _) = cli(&fx, &["settings", "workflow", "--gates", "deploy=delegated", "--json"]);
-    assert_eq!((code, &json_of(&out)["gates"]["deploy"], &json_of(&out)["max_parallel"]), (0, &json!("delegated"), &json!(2)));
+    assert_eq!(
+        (&w["max_parallel"], &w["gates"], &w["stage_timeout"]),
+        (&json!(2), &before["gates"], &before["stage_timeout"])
+    );
+    let (code, out, _) = cli(
+        &fx,
+        &[
+            "settings",
+            "workflow",
+            "--gates",
+            "deploy=delegated",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        (
+            code,
+            &json_of(&out)["gates"]["deploy"],
+            &json_of(&out)["max_parallel"]
+        ),
+        (0, &json!("delegated"), &json!(2))
+    );
     assert_eq!(config(&fx)["gates"]["deploy"], "delegated");
-    assert_eq!(cli(&fx, &["settings", "workflow", "--max-parallel", "x"]).0, 2);
-    assert_eq!(cli(&fx, &["settings", "workflow", "--stage-timeout", "30"]).0, 1);
+    assert_eq!(
+        cli(&fx, &["settings", "workflow", "--max-parallel", "x"]).0,
+        2
+    );
+    assert_eq!(
+        cli(&fx, &["settings", "workflow", "--stage-timeout", "30"]).0,
+        1
+    );
 }
 
 #[test]
 fn repos_add_edit_delete() {
     let fx = fixture();
-    let repos = || -> Value { serde_json::from_str(&std::fs::read_to_string(fx.hub.join(".dtech-aidlc/repos.json")).unwrap()).unwrap() };
-    let (code, _, err) = cli(&fx, &["repos", "add", "a", "--github", "acme/a", "--description", "A", "--default-branch", "main"]);
+    let repos = || -> Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(fx.hub.join(".dtech-aidlc/repos.json")).unwrap(),
+        )
+        .unwrap()
+    };
+    let (code, _, err) = cli(
+        &fx,
+        &[
+            "repos",
+            "add",
+            "a",
+            "--github",
+            "acme/a",
+            "--description",
+            "A",
+            "--default-branch",
+            "main",
+        ],
+    );
     assert_eq!(code, 0, "{err}");
-    assert_eq!(repos()["repos"][0], json!({"name": "a", "github": "acme/a", "description": "A", "default_branch": "main"}));
-    let (code, out, err) = cli(&fx, &["repos", "edit", "a", "--description", "A2", "--json"]);
+    assert_eq!(
+        repos()["repos"][0],
+        json!({"name": "a", "github": "acme/a", "description": "A", "default_branch": "main"})
+    );
+    let (code, out, err) = cli(
+        &fx,
+        &["repos", "edit", "a", "--description", "A2", "--json"],
+    );
     assert_eq!(code, 0, "{err}");
-    assert_eq!((&json_of(&out)[0]["description"], &json_of(&out)[0]["github"]), (&json!("A2"), &json!("acme/a")));
+    assert_eq!(
+        (
+            &json_of(&out)[0]["description"],
+            &json_of(&out)[0]["github"]
+        ),
+        (&json!("A2"), &json!("acme/a"))
+    );
     assert_eq!(repos()["repos"][0]["description"], "A2");
-    assert_eq!(cli(&fx, &["repos", "add", "b", "--description", "B"]).0, 2, "no --github");
-    assert_eq!(cli(&fx, &["repos", "add", "b", "--github", "acme/b"]).0, 2, "no --description");
-    assert_eq!(cli(&fx, &["repos", "add", "a", "--github", "acme/x", "--description", "X"]).0, 1, "duplicate name");
+    assert_eq!(
+        cli(&fx, &["repos", "add", "b", "--description", "B"]).0,
+        2,
+        "no --github"
+    );
+    assert_eq!(
+        cli(&fx, &["repos", "add", "b", "--github", "acme/b"]).0,
+        2,
+        "no --description"
+    );
+    assert_eq!(
+        cli(
+            &fx,
+            &[
+                "repos",
+                "add",
+                "a",
+                "--github",
+                "acme/x",
+                "--description",
+                "X"
+            ]
+        )
+        .0,
+        1,
+        "duplicate name"
+    );
     assert_eq!(cli(&fx, &["repos", "delete", "a"]).0, 0);
     assert_eq!(repos()["repos"], json!([]));
     assert_eq!(cli(&fx, &["repos", "delete", "a"]).0, 1);
@@ -119,11 +231,34 @@ fn repos_add_edit_delete() {
 #[test]
 fn repos_check_push() {
     let fx = fixture();
-    assert_eq!(cli(&fx, &["repos", "add", "a", "--github", "acme/a", "--description", "A"]).0, 0);
+    assert_eq!(
+        cli(
+            &fx,
+            &[
+                "repos",
+                "add",
+                "a",
+                "--github",
+                "acme/a",
+                "--description",
+                "A"
+            ]
+        )
+        .0,
+        0
+    );
     let (code, out, err) = cli(&fx, &["repos", "check", "a", "--json"]);
     assert_eq!(code, 0, "{err}");
-    assert_eq!((&json_of(&out)[0]["access"], &json_of(&out)[0]["default_branch"]), (&json!("push"), &json!("main")));
-    assert!(std::fs::read_to_string(fx.dir.join("gh.log")).unwrap().contains("repo view acme/a"));
+    assert_eq!(
+        (
+            &json_of(&out)[0]["access"],
+            &json_of(&out)[0]["default_branch"]
+        ),
+        (&json!("push"), &json!("main"))
+    );
+    assert!(std::fs::read_to_string(fx.dir.join("gh.log"))
+        .unwrap()
+        .contains("repo view acme/a"));
     let (code, _, err) = cli(&fx, &["repos", "check", "nope"]);
     assert_eq!(code, 1, "{err}");
 }
@@ -134,14 +269,20 @@ fn ai_profile_set_and_delete() {
     let corp = r#"{"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"sonnet": "gw-sonnet"}}"#;
     let (code, _, err) = cli_in(&fx, &["ai", "profile", "set", "corp"], corp);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(config(&fx)["ai"]["profiles"]["corp"]["base_url"], "https://gw.example");
+    assert_eq!(
+        config(&fx)["ai"]["profiles"]["corp"]["base_url"],
+        "https://gw.example"
+    );
     assert_eq!(cli_in(&fx, &["ai", "profile", "set", "bad"], "[1]").0, 1);
     assert_eq!(cli(&fx, &["ai", "profile", "delete", "corp"]).0, 0);
     assert!(config(&fx)["ai"]["profiles"].get("corp").is_none());
     assert_eq!(cli(&fx, &["ai", "profile", "delete", "corp"]).0, 1);
     assert_eq!(cli(&fx, &["ai", "profile"]).0, 2);
     let (code, out, _) = cli(&fx, &["ai", "status", "--json"]);
-    assert_eq!((code, json_of(&out)["warn_machine_unverified"].clone()), (0, json!(true)));
+    assert_eq!(
+        (code, json_of(&out)["warn_machine_unverified"].clone()),
+        (0, json!(true))
+    );
 }
 
 #[test]
@@ -149,9 +290,15 @@ fn github_switch_changes_active() {
     let fx = fixture();
     let (code, _, err) = cli(&fx, &["github", "switch", "bob"]);
     assert_eq!(code, 0, "{err}");
-    assert!(std::fs::read_to_string(fx.dir.join("gh.log")).unwrap().lines().any(|l| l.starts_with("auth switch --hostname github.com --user bob")));
+    assert!(std::fs::read_to_string(fx.dir.join("gh.log"))
+        .unwrap()
+        .lines()
+        .any(|l| l.starts_with("auth switch --hostname github.com --user bob")));
     let audit = std::fs::read_to_string(fx.hub.join(".dtech-aidlc/settings-audit.jsonl")).unwrap();
-    assert!(audit.contains(r#""key":"account""#) && audit.contains(r#""via":"cli""#), "{audit}");
+    assert!(
+        audit.contains(r#""key":"account""#) && audit.contains(r#""via":"cli""#),
+        "{audit}"
+    );
     assert_eq!(cli(&fx, &["github", "switch"]).0, 2);
     assert_eq!(cli(&fx, &["github", "switch", "a_b"]).0, 1);
 }
@@ -160,10 +307,17 @@ fn github_switch_changes_active() {
 fn github_test_stdin_token() {
     let fx = fixture();
     std::fs::write(fx.dir.join("gh.token"), PAT).unwrap();
-    let (code, out, err) = cli_in(&fx, &["github", "test", "--stdin", "--json"], &format!("{PAT}\n"));
+    let (code, out, err) = cli_in(
+        &fx,
+        &["github", "test", "--stdin", "--json"],
+        &format!("{PAT}\n"),
+    );
     assert_eq!(code, 0, "{err}");
     assert_eq!(json_of(&out)["login"], "botuser");
-    assert!(config(&fx).get("github").is_none(), "a pasted token stored its check");
+    assert!(
+        config(&fx).get("github").is_none(),
+        "a pasted token stored its check"
+    );
     assert_eq!(cli(&fx, &["github", "test"]).0, 1, "no saved token");
     assert!(!out.contains(PAT) && !err.contains(PAT));
 }
@@ -172,30 +326,107 @@ fn github_test_stdin_token() {
 fn extensions_list_show_save() {
     let fx = fixture();
     let file = fx.hub.join(".dtech-aidlc/agents/dtech-aidlc-designer.md");
-    let (code, _, err) = cli_in(&fx, &["extensions", "save", "agent", "dtech-aidlc-designer", "--revision", "none", "--dry-run", "--json"], "Agent note.\n");
+    let (code, _, err) = cli_in(
+        &fx,
+        &[
+            "extensions",
+            "save",
+            "agent",
+            "dtech-aidlc-designer",
+            "--revision",
+            "none",
+            "--dry-run",
+            "--json",
+        ],
+        "Agent note.\n",
+    );
     assert_eq!(code, 0, "{err}");
     assert!(!file.exists(), "--dry-run wrote");
-    let (code, out, err) = cli_in(&fx, &["extensions", "save", "agent", "dtech-aidlc-designer", "--revision", "none", "--json"], "Agent note.\n");
+    let (code, out, err) = cli_in(
+        &fx,
+        &[
+            "extensions",
+            "save",
+            "agent",
+            "dtech-aidlc-designer",
+            "--revision",
+            "none",
+            "--json",
+        ],
+        "Agent note.\n",
+    );
     assert_eq!(code, 0, "{err}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "Agent note.\n");
     let rev = json_of(&out)["revision"].as_str().unwrap().to_owned();
-    assert_eq!(cli_in(&fx, &["extensions", "save", "agent", "dtech-aidlc-designer", "--revision", "none"], "x\n").0, 1, "stale revision");
-    assert_eq!(cli_in(&fx, &["extensions", "save", "agent", "dtech-aidlc-designer"], "x\n").0, 2, "no --revision");
+    assert_eq!(
+        cli_in(
+            &fx,
+            &[
+                "extensions",
+                "save",
+                "agent",
+                "dtech-aidlc-designer",
+                "--revision",
+                "none"
+            ],
+            "x\n"
+        )
+        .0,
+        1,
+        "stale revision"
+    );
+    assert_eq!(
+        cli_in(
+            &fx,
+            &["extensions", "save", "agent", "dtech-aidlc-designer"],
+            "x\n"
+        )
+        .0,
+        2,
+        "no --revision"
+    );
     assert_eq!(cli(&fx, &["extensions", "list", "--json"]).0, 0);
-    let (code, out, _) = cli(&fx, &["extensions", "show", "agent", "dtech-aidlc-designer", "--json"]);
+    let (code, out, _) = cli(
+        &fx,
+        &[
+            "extensions",
+            "show",
+            "agent",
+            "dtech-aidlc-designer",
+            "--json",
+        ],
+    );
     assert_eq!(code, 0);
     assert!(out.contains(&rev), "{out}");
     let ext = std::fs::read_to_string(fx.hub.join(".dtech-aidlc/extensions-audit.jsonl")).unwrap();
     assert_eq!(ext.lines().count(), 1);
     assert!(ext.contains(r#""via":"cli""#));
     let big = "x".repeat(dtech_aidlc_core::extension::CONTENT_MAX + 1);
-    assert_eq!(cli_in(&fx, &["extensions", "save", "agent", "dtech-aidlc-designer", "--revision", &rev], &big).0, 2);
+    assert_eq!(
+        cli_in(
+            &fx,
+            &[
+                "extensions",
+                "save",
+                "agent",
+                "dtech-aidlc-designer",
+                "--revision",
+                &rev
+            ],
+            &big
+        )
+        .0,
+        2
+    );
 }
 
 #[test]
 fn intent_retry_and_run() {
     let fx = fixture();
-    let id = intent::start(&fx.hub, "cli", "Run me", None).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = intent::start(&fx.hub, "cli", "Run me", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let (code, out, err) = cli(&fx, &["intent", "run", &id, "--json"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(json_of(&out)["runner"]["state"], "queued");
@@ -219,16 +450,24 @@ fn registry_remove_missing_root() {
     let fx = fixture();
     let gone = fx.dir.join("gone");
     std::fs::create_dir_all(&gone).unwrap();
-    let root = dtech_aidlc_core::home::register(&fx.home, &gone.canonicalize().unwrap(), false).unwrap();
+    let root =
+        dtech_aidlc_core::home::register(&fx.home, &gone.canonicalize().unwrap(), false).unwrap();
     std::fs::remove_dir_all(&gone).unwrap();
-    assert_eq!(cli(&fx, &["registry", "remove", "hub"]).0, 1, "present roots stay");
+    assert_eq!(
+        cli(&fx, &["registry", "remove", "hub"]).0,
+        1,
+        "present roots stay"
+    );
     let (code, out, err) = cli(&fx, &["registry", "remove", &root.name, "--json"]);
     assert_eq!(code, 0, "{err}");
     assert!(!out.contains(&root.name), "{out}");
     let reg = std::fs::read_to_string(fx.home.join("registry.json")).unwrap();
     assert!(!reg.contains(&root.name), "{reg}");
     let audit = std::fs::read_to_string(fx.home.join("settings-audit.jsonl")).unwrap();
-    assert!(audit.contains(r#""group":"registry""#) && audit.contains(r#""via":"cli""#), "{audit}");
+    assert!(
+        audit.contains(r#""group":"registry""#) && audit.contains(r#""via":"cli""#),
+        "{audit}"
+    );
 }
 
 #[test]
@@ -252,14 +491,26 @@ fn help_lists_parity_rows() {
     let (code, out, _) = cli(&fx, &["help"]);
     assert_eq!(code, 0);
     for r in parity::ROWS.iter().filter(|r| r.cli != "none") {
-        assert!(out.contains(&format!("dtech-aidlc {}", r.cli)), "help lacks `{}` ({} {})", r.cli, r.method, r.route);
+        assert!(
+            out.contains(&format!("dtech-aidlc {}", r.cli)),
+            "help lacks `{}` ({} {})",
+            r.cli,
+            r.method,
+            r.route
+        );
     }
 }
 
 /// Whether the fake gh of the last sign-in still runs (a zombie does not count).
 fn gh_alive(fx: &Fx) -> bool {
-    let pid = std::fs::read_to_string(fx.dir.join("gh.login.pid")).unwrap().trim().to_owned();
-    let o = Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+    let pid = std::fs::read_to_string(fx.dir.join("gh.login.pid"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let o = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid])
+        .output()
+        .unwrap();
     let stat = String::from_utf8_lossy(&o.stdout).trim().to_owned();
     !stat.is_empty() && !stat.starts_with('Z')
 }
@@ -270,7 +521,10 @@ fn device(fx: &Fx, extra: &[&str], envs: &[(&str, &str)], cancel: bool) -> (i32,
     let mut args = vec!["github", "login", "--device"];
     args.extend_from_slice(extra);
     let mut c = command(fx, &args);
-    c.envs(envs.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.envs(envs.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     if cancel {
@@ -284,12 +538,18 @@ fn device(fx: &Fx, extra: &[&str], envs: &[(&str, &str)], cancel: bool) -> (i32,
     }
     let t = Instant::now();
     while child.try_wait().unwrap().is_none() {
-        assert!(t.elapsed() < Duration::from_secs(20), "login --device did not end");
+        assert!(
+            t.elapsed() < Duration::from_secs(20),
+            "login --device did not end"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
     drop(stdin);
     let o = child.wait_with_output().unwrap();
-    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned())
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+    )
 }
 
 /// P3b AC20: success, expiry and cancel, each leaving no gh behind; `--json` prints the view.
@@ -298,20 +558,38 @@ fn github_login_device() {
     let fx = fixture();
     let (code, out) = device(&fx, &[], &[], false);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("Open https://github.com/login/device and enter code AB12-CD34"), "{out}");
-    assert!(out.contains("Waiting for GitHub (press Enter to cancel)") && out.contains("signed in as bob"), "{out}");
+    assert!(
+        out.contains("Open https://github.com/login/device and enter code AB12-CD34"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Waiting for GitHub (press Enter to cancel)")
+            && out.contains("signed in as bob"),
+        "{out}"
+    );
     assert!(!gh_alive(&fx));
     let audit = std::fs::read_to_string(fx.hub.join(".dtech-aidlc/settings-audit.jsonl")).unwrap();
-    assert!(audit.contains(r#""key":"account""#) && audit.contains(r#""via":"cli""#), "{audit}");
+    assert!(
+        audit.contains(r#""key":"account""#) && audit.contains(r#""via":"cli""#),
+        "{audit}"
+    );
 
     std::fs::write(fx.dir.join("gh.login.delay"), "5").unwrap();
     let (code, out) = device(&fx, &[], &[("DTECH_AIDLC_LOGIN_TIMEOUT_MS", "1500")], false);
-    assert_eq!((code, out.trim_end().ends_with("expired")), (1, true), "{out}");
+    assert_eq!(
+        (code, out.trim_end().ends_with("expired")),
+        (1, true),
+        "{out}"
+    );
     assert!(!gh_alive(&fx), "gh survived the expiry");
 
     std::fs::write(fx.dir.join("gh.login.delay"), "10").unwrap();
     let (code, out) = device(&fx, &[], &[], true);
-    assert_eq!((code, out.trim_end().ends_with("cancelled")), (1, true), "{out}");
+    assert_eq!(
+        (code, out.trim_end().ends_with("cancelled")),
+        (1, true),
+        "{out}"
+    );
     assert!(!gh_alive(&fx), "gh survived the cancel");
 
     std::fs::write(fx.dir.join("gh.login.delay"), "1").unwrap();
@@ -322,20 +600,36 @@ fn github_login_device() {
 
 /// `(exit code, stdout)` of the CLI run in `dir` with the fake gh first on PATH.
 fn cli_at(fx: &Fx, dir: &std::path::Path, args: &[&str]) -> (i32, String) {
-    let o = command(fx, args).current_dir(dir).env("PATH", format!("{}:/usr/bin:/bin", fx.dir.display())).output().unwrap();
+    let o = command(fx, args)
+        .current_dir(dir)
+        .env("PATH", format!("{}:/usr/bin:/bin", fx.dir.display()))
+        .output()
+        .unwrap();
     assert!(o.status.success() || !o.stderr.is_empty());
-    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned())
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+    )
 }
 
 /// The AC24 fixture: a hub intent with frozen repos `a` (PR 12, open, CI pass) and `b` (no PR).
 fn pr_fixture(fx: &Fx) -> String {
     for n in ["a", "b"] {
-        dtech_aidlc_core::repos::add_hub(&fx.hub, &json!({"name": n, "github": format!("acme/{n}"), "description": n}), dtech_aidlc_core::audit::Via::Cli).unwrap();
+        dtech_aidlc_core::repos::add_hub(
+            &fx.hub,
+            &json!({"name": n, "github": format!("acme/{n}"), "description": n}),
+            dtech_aidlc_core::audit::Via::Cli,
+        )
+        .unwrap();
     }
     let pr = r#"[{"number":12,"url":"https://github.com/acme/a/pull/12","state":"OPEN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}]"#;
     std::fs::write(fx.dir.join("gh.pr.acme-a"), pr).unwrap();
     dtech_aidlc_core::task::new(&fx.hub, "T", "", vec![]).unwrap();
-    let id = dtech_aidlc_core::task::add_intent(&fx.hub, "cli", "t-0001", "pr", None).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = dtech_aidlc_core::task::add_intent(&fx.hub, "cli", "t-0001", "pr", None).unwrap()
+        ["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     common::pass_stage(&fx.hub, &id, "plan");
     common::pass_stage(&fx.hub, &id, "design");
     id
@@ -349,9 +643,19 @@ fn status_hub_shows_pr_rows() {
     let branch = format!("aidlc/{id}");
     let (code, out) = cli_at(&fx, &fx.hub, &["status", &id]);
     assert_eq!(code, 0, "{out}");
-    let line = |name: &str| out.lines().find(|l| l.trim_start().starts_with(&format!("{name}  "))).unwrap_or_else(|| panic!("no {name} row: {out}")).to_owned();
+    let line = |name: &str| {
+        out.lines()
+            .find(|l| l.trim_start().starts_with(&format!("{name}  ")))
+            .unwrap_or_else(|| panic!("no {name} row: {out}"))
+            .to_owned()
+    };
     let a = line("a");
-    for want in [branch.as_str(), "PR #12 open", "https://github.com/acme/a/pull/12", "CI pass"] {
+    for want in [
+        branch.as_str(),
+        "PR #12 open",
+        "https://github.com/acme/a/pull/12",
+        "CI pass",
+    ] {
         assert!(a.contains(want), "{a}");
     }
     let b = line("b");
@@ -360,12 +664,22 @@ fn status_hub_shows_pr_rows() {
     assert_eq!(code, 0);
     let rows: Vec<Value> = json_of(&out)["repos"].as_array().unwrap().iter()
         .map(|r| json!({"name": r["name"], "branch": r["branch"], "pr": r["pr"], "ci": r["ci"], "pr_error": r["pr_error"]})).collect();
-    assert_eq!(rows, [
-        json!({"name": "a", "branch": branch, "pr": {"number": 12, "url": "https://github.com/acme/a/pull/12", "state": "open"}, "ci": "pass", "pr_error": null}),
-        json!({"name": "b", "branch": branch, "pr": null, "ci": null, "pr_error": null}),
-    ]);
-    let calls = std::fs::read_to_string(fx.dir.join("gh.log")).unwrap().lines().filter(|l| l.starts_with("pr list")).count();
-    assert_eq!(calls, 4, "the CLI reads live (max_age 0): two repos, two runs");
+    assert_eq!(
+        rows,
+        [
+            json!({"name": "a", "branch": branch, "pr": {"number": 12, "url": "https://github.com/acme/a/pull/12", "state": "open"}, "ci": "pass", "pr_error": null}),
+            json!({"name": "b", "branch": branch, "pr": null, "ci": null, "pr_error": null}),
+        ]
+    );
+    let calls = std::fs::read_to_string(fx.dir.join("gh.log"))
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with("pr list"))
+        .count();
+    assert_eq!(
+        calls, 4,
+        "the CLI reads live (max_age 0): two repos, two runs"
+    );
 }
 
 /// P3b AC26: in Mode 1, `status <id> --json` is the 2.18.0 output and runs no gh.
@@ -375,7 +689,10 @@ fn status_mode1_unchanged() {
     let repo = fx.dir.join("repo");
     std::fs::create_dir_all(repo.join(".dtech-aidlc")).unwrap();
     let repo = repo.canonicalize().unwrap();
-    let id = intent::start(&repo, "cli", "Mode one", None).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = intent::start(&repo, "cli", "Mode one", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let (code, out) = cli_at(&fx, &repo, &["status", &id, "--json"]);
     assert_eq!(code, 0, "{out}");
     let want = serde_json::to_string_pretty(&intent::status(&repo, Some(&id)).unwrap()).unwrap();
@@ -386,4 +703,3 @@ fn status_mode1_unchanged() {
     }
     assert!(!fx.dir.join("gh.log").exists(), "gh ran in Mode 1");
 }
-

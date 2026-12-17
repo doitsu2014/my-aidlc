@@ -44,7 +44,9 @@ impl From<String> for Fail {
 }
 
 fn usage<T>(msg: &str) -> Result<T, Fail> {
-    Err(Fail::Usage(format!("{msg}\nRun `dtech-aidlc help` for usage.")))
+    Err(Fail::Usage(format!(
+        "{msg}\nRun `dtech-aidlc help` for usage."
+    )))
 }
 
 /// The commands this module owns: `settings`, `repos <sub>`, `extensions`, `intent`,
@@ -79,14 +81,20 @@ pub fn run(a: &Args) -> Result<Value, Fail> {
         ["extensions", "show", kind, name] => {
             only(a, &["--hub"])?;
             let h = hub_root(a)?;
-            extension::detail(kind, name, Some(&h), &extension::hub_sources(&h)).ok_or_else(|| Fail::Refused(format!("no extension {kind} {name}")))
+            extension::detail(kind, name, Some(&h), &extension::hub_sources(&h))
+                .ok_or_else(|| Fail::Refused(format!("no extension {kind} {name}")))
         }
         ["extensions", "save", kind, name] => extension_save(a, kind, name),
         ["intent", verb @ ("retry" | "run"), id] => {
             only(a, &["--hub"])?;
             let h = hub_root(a)?;
-            let f = if *verb == "retry" { runner::retry } else { runner::run };
-            f(&h, id, util::now_ms()).map_err(|(_, code)| Fail::Refused(format!("intent {verb}: {code}")))?;
+            let f = if *verb == "retry" {
+                runner::retry
+            } else {
+                runner::run
+            };
+            f(&h, id, util::now_ms())
+                .map_err(|(_, code)| Fail::Refused(format!("intent {verb}: {code}")))?;
             Ok(json!({"id": id, "runner": runner::view(&h, id)}))
         }
         ["registry"] => {
@@ -96,7 +104,8 @@ pub fn run(a: &Args) -> Result<Value, Fail> {
         ["registry", "remove", name] => {
             only(a, &[])?;
             let home = home::dir()?;
-            home::remove_missing(&home, name, Via::Cli).map_err(|(_, code)| Fail::Refused(format!("registry remove {name}: {code}")))?;
+            home::remove_missing(&home, name, Via::Cli)
+                .map_err(|(_, code)| Fail::Refused(format!("registry remove {name}: {code}")))?;
             Ok(registry_rows(&home::roots(&home)?))
         }
         ["port"] => {
@@ -112,7 +121,10 @@ pub fn run(a: &Args) -> Result<Value, Fail> {
             home::set_port(&home::dir()?, port, Via::Cli)?;
             Ok(json!({"port_saved": port, "restart_required": true}))
         }
-        _ => usage(&format!("unknown command or wrong arguments: {}", p.join(" "))),
+        _ => usage(&format!(
+            "unknown command or wrong arguments: {}",
+            p.join(" ")
+        )),
     }
 }
 
@@ -124,7 +136,12 @@ fn only(a: &Args, allowed: &[&str]) -> Result<(), Fail> {
 fn hub_root(a: &Args) -> Result<PathBuf, Fail> {
     let home = home::dir()?;
     let h = home::active_hub(&home::roots(&home)?, a.flag("--hub"))?;
-    h.map(|r| r.path).ok_or_else(|| Fail::Refused("no hub: register one with dtech-aidlc init --hub <dir>, or pick one with --hub <name>".into()))
+    h.map(|r| r.path).ok_or_else(|| {
+        Fail::Refused(
+            "no hub: register one with dtech-aidlc init --hub <dir>, or pick one with --hub <name>"
+                .into(),
+        )
+    })
 }
 
 fn field_err((status, field): (u16, String)) -> Fail {
@@ -148,29 +165,42 @@ fn general(a: &Args) -> Result<Value, Fail> {
     let h = hub_root(a)?;
     let cur = hub::general(&h)?;
     if a.flag("--name").is_some() || a.flag("--description").is_some() {
-        let name = a.flag("--name").or(cur["name"].as_str()).unwrap_or_default();
-        let description = a.flag("--description").or(cur["description"].as_str()).unwrap_or_default();
+        let name = a
+            .flag("--name")
+            .or(cur["name"].as_str())
+            .unwrap_or_default();
+        let description = a
+            .flag("--description")
+            .or(cur["description"].as_str())
+            .unwrap_or_default();
         hub::set_general(&h, name, description, Via::Cli).map_err(field_err)?;
     }
     Ok(hub::general(&h)?)
 }
 
 fn workflow(a: &Args) -> Result<Value, Fail> {
-    only(a, &["--gates", "--max-parallel", "--stage-timeout", "--hub"])?;
+    only(
+        a,
+        &["--gates", "--max-parallel", "--stage-timeout", "--hub"],
+    )?;
     let h = hub_root(a)?;
     let mut w = hub::workflow(&h)?;
     let mut changed = false;
     if let Some(pairs) = a.flag("--gates") {
         for pair in pairs.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             let Some((stage, policy)) = pair.split_once('=') else {
-                return usage("--gates takes stage=policy pairs, such as design=human,build=delegated");
+                return usage(
+                    "--gates takes stage=policy pairs, such as design=human,build=delegated",
+                );
             };
             w["gates"][stage.trim()] = json!(policy.trim());
         }
         changed = true;
     }
     if let Some(n) = a.flag("--max-parallel") {
-        let Ok(n) = n.parse::<u64>() else { return usage("--max-parallel needs a whole number") };
+        let Ok(n) = n.parse::<u64>() else {
+            return usage("--max-parallel needs a whole number");
+        };
         w["max_parallel"] = json!(n);
         changed = true;
     }
@@ -186,14 +216,25 @@ fn workflow(a: &Args) -> Result<Value, Fail> {
 
 /// The repo flags given, as the `repos.json` row keys.
 fn repo_flags(a: &Args, row: &mut Map<String, Value>) {
-    for (flag, key) in [("--github", "github"), ("--description", "description"), ("--path", "path"), ("--default-branch", "default_branch")] {
+    for (flag, key) in [
+        ("--github", "github"),
+        ("--description", "description"),
+        ("--path", "path"),
+        ("--default-branch", "default_branch"),
+    ] {
         if let Some(v) = a.flag(flag) {
             row.insert(key.into(), json!(v));
         }
     }
 }
 
-const REPO_FLAGS: [&str; 5] = ["--github", "--description", "--path", "--default-branch", "--hub"];
+const REPO_FLAGS: [&str; 5] = [
+    "--github",
+    "--description",
+    "--path",
+    "--default-branch",
+    "--hub",
+];
 
 fn repo_add(a: &Args, name: &str) -> Result<Value, Fail> {
     only(a, &REPO_FLAGS)?;
@@ -212,9 +253,22 @@ fn repo_edit(a: &Args, name: &str) -> Result<Value, Fail> {
     only(a, &REPO_FLAGS)?;
     let h = hub_root(a)?;
     let list = repos::list_hub(&h)?;
-    let cur = list.as_array().into_iter().flatten().find(|r| r["name"] == name).ok_or_else(|| Fail::Refused(format!("no repo {name}")))?;
-    let mut row: Map<String, Value> =
-        cur.as_object().into_iter().flatten().filter(|(k, v)| ["name", "github", "path", "default_branch", "description"].contains(&k.as_str()) && !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let cur = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["name"] == name)
+        .ok_or_else(|| Fail::Refused(format!("no repo {name}")))?;
+    let mut row: Map<String, Value> = cur
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, v)| {
+            ["name", "github", "path", "default_branch", "description"].contains(&k.as_str())
+                && !v.is_null()
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     repo_flags(a, &mut row);
     repos::edit_hub(&h, name, &Value::Object(row), Via::Cli).map_err(repo_err)?;
     Ok(repos::list_hub(&h)?)
@@ -225,7 +279,16 @@ fn repo_check(a: &Args, name: &str) -> Result<Value, Fail> {
     let h = hub_root(a)?;
     let env = spawn::utf8_env(std::env::vars_os());
     let tools = spawn::Tools::from_env(&h, &env);
-    repos::check(&h, &home::dir()?, &env, &Keychain::from_env(&env), &tools.gh, name, Via::Cli).map_err(|(status, m)| {
+    repos::check(
+        &h,
+        &home::dir()?,
+        &env,
+        &Keychain::from_env(&env),
+        &tools.gh,
+        name,
+        Via::Cli,
+    )
+    .map_err(|(status, m)| {
         Fail::Refused(match (status, m.is_empty()) {
             (404, _) => format!("no repo {name}"),
             (_, true) => "settings unavailable".into(),
@@ -244,12 +307,32 @@ fn extension_save(a: &Args, kind: &str, name: &str) -> Result<Value, Fail> {
     };
     let h = hub_root(a)?;
     let mut content = String::new();
-    std::io::stdin().take(extension::CONTENT_MAX as u64 + 1).read_to_string(&mut content).map_err(|e| Fail::Usage(format!("cannot read the content from stdin: {e}")))?;
+    std::io::stdin()
+        .take(extension::CONTENT_MAX as u64 + 1)
+        .read_to_string(&mut content)
+        .map_err(|e| Fail::Usage(format!("cannot read the content from stdin: {e}")))?;
     if content.len() > extension::CONTENT_MAX {
-        return usage(&format!("the content is over {} bytes", extension::CONTENT_MAX));
+        return usage(&format!(
+            "the content is over {} bytes",
+            extension::CONTENT_MAX
+        ));
     }
-    extension::save_hub(&h, kind, name, &content, revision, a.flag("--dry-run").is_some(), Via::Cli)
-        .map_err(|(_, code, errors)| Fail::Refused(if errors.is_empty() { code.to_owned() } else { format!("{code}: {}", errors.join("; ")) }))
+    extension::save_hub(
+        &h,
+        kind,
+        name,
+        &content,
+        revision,
+        a.flag("--dry-run").is_some(),
+        Via::Cli,
+    )
+    .map_err(|(_, code, errors)| {
+        Fail::Refused(if errors.is_empty() {
+            code.to_owned()
+        } else {
+            format!("{code}: {}", errors.join("; "))
+        })
+    })
 }
 
 /// The registry as the board's Settings shows it.

@@ -46,7 +46,11 @@ pub fn run(args: &[&str]) -> Result<u8, String> {
     match args {
         ["token", sub @ ("show" | "rotate")] => {
             let home = home::dir()?;
-            let t = if *sub == "show" { home::token_or_create(&home)? } else { home::rotate_token(&home, Via::Cli)? };
+            let t = if *sub == "show" {
+                home::token_or_create(&home)?
+            } else {
+                home::rotate_token(&home, Via::Cli)?
+            };
             println!("{t}");
             Ok(0)
         }
@@ -59,14 +63,21 @@ pub fn run(args: &[&str]) -> Result<u8, String> {
 /// `github status|login|logout|switch|test|method|set-token|remove-token`. With a resolved hub,
 /// each change is audited there.
 fn github_cmd(args: &[&str]) -> Result<u8, String> {
-    let (Some(&sub), rest) = (args.first(), args.get(1..).unwrap_or(&[])) else { return Ok(usage_code()) };
-    let (mut json_out, mut hub_pick, mut user, mut method, mut login, mut stdin, mut device) = (false, None, None, None, None, false, false);
+    let (Some(&sub), rest) = (args.first(), args.get(1..).unwrap_or(&[])) else {
+        return Ok(usage_code());
+    };
+    let (mut json_out, mut hub_pick, mut user, mut method, mut login, mut stdin, mut device) =
+        (false, None, None, None, None, false, false);
     let mut it = rest.iter();
     while let Some(&a) = it.next() {
         match a {
             "--json" if matches!(sub, "status" | "login" | "test") && !json_out => json_out = true,
-            "--hub" if hub_pick.is_none() => hub_pick = Some(*it.next().ok_or("--hub needs a name")?),
-            "--user" if sub == "logout" && user.is_none() => user = Some(*it.next().ok_or("--user needs a login")?),
+            "--hub" if hub_pick.is_none() => {
+                hub_pick = Some(*it.next().ok_or("--hub needs a name")?)
+            }
+            "--user" if sub == "logout" && user.is_none() => {
+                user = Some(*it.next().ok_or("--user needs a login")?)
+            }
             "--stdin" if sub == "test" && !stdin => stdin = true,
             "--device" if sub == "login" && !device => device = true,
             m @ ("A" | "B") if sub == "method" && method.is_none() => method = Some(m),
@@ -85,7 +96,8 @@ fn github_cmd(args: &[&str]) -> Result<u8, String> {
         };
         match sub {
             "method" => {
-                github::set_method(&hub, method.ok_or("github method needs A or B")?, Via::Cli).map_err(err)?;
+                github::set_method(&hub, method.ok_or("github method needs A or B")?, Via::Cli)
+                    .map_err(err)?;
             }
             "set-token" => {
                 github::set_token(&hub, &kc, &stdin_line("token")?, Via::Cli).map_err(err)?;
@@ -101,7 +113,14 @@ fn github_cmd(args: &[&str]) -> Result<u8, String> {
     match sub {
         "status" => {
             let v = match &hub_root {
-                Some(h) => github::view(h, &home, &env, &kc, &tools.gh, dtech_aidlc_core::util::now_ms()),
+                Some(h) => github::view(
+                    h,
+                    &home,
+                    &env,
+                    &kc,
+                    &tools.gh,
+                    dtech_aidlc_core::util::now_ms(),
+                ),
                 None => serde_json::json!({"a": github::status(&tools.gh, &child)}),
             };
             if json_out {
@@ -116,7 +135,11 @@ fn github_cmd(args: &[&str]) -> Result<u8, String> {
             let before = github::status(&tools.gh, &child);
             github::login_interactive(&tools.gh, &child)?;
             if let Some(h) = hub_root {
-                let changes = [("account".to_owned(), github::active(&before), github::active(&github::status(&tools.gh, &child)))];
+                let changes = [(
+                    "account".to_owned(),
+                    github::active(&before),
+                    github::active(&github::status(&tools.gh, &child)),
+                )];
                 audit::record(Scope::Hub(&h), "github", &changes, Via::Cli);
             }
             Ok(0)
@@ -126,10 +149,23 @@ fn github_cmd(args: &[&str]) -> Result<u8, String> {
                 ("switch", _, Some(l)) => l.to_owned(),
                 ("switch", _, None) => return Ok(usage_code()),
                 (_, Some(u), _) => u.to_owned(),
-                _ => github::active(&github::status(&tools.gh, &child)).as_str().ok_or("no active gh account")?.to_owned(),
+                _ => github::active(&github::status(&tools.gh, &child))
+                    .as_str()
+                    .ok_or("no active gh account")?
+                    .to_owned(),
             };
-            let f = if sub == "switch" { github::switch_account } else { github::logout_account };
-            f(hub_root.as_deref(), &tools.gh, &child, &login, Via::Cli).map_err(|(_, m)| if m.is_empty() { format!("invalid login {login}") } else { m })?;
+            let f = if sub == "switch" {
+                github::switch_account
+            } else {
+                github::logout_account
+            };
+            f(hub_root.as_deref(), &tools.gh, &child, &login, Via::Cli).map_err(|(_, m)| {
+                if m.is_empty() {
+                    format!("invalid login {login}")
+                } else {
+                    m
+                }
+            })?;
             Ok(0)
         }
         _ => Ok(usage_code()),
@@ -139,7 +175,9 @@ fn github_cmd(args: &[&str]) -> Result<u8, String> {
 /// One line from stdin, without its line end (pipe it; a TTY echoes).
 fn stdin_line(what: &str) -> Result<String, String> {
     let mut line = String::new();
-    std::io::stdin().read_line(&mut line).map_err(|e| format!("cannot read the {what} from stdin: {e}"))?;
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| format!("cannot read the {what} from stdin: {e}"))?;
     Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
@@ -152,33 +190,79 @@ fn print_github_status(v: &serde_json::Value) {
         println!("not signed in");
     } else {
         for acc in a["accounts"].as_array().into_iter().flatten() {
-            let tag = if acc["active"] == true { " (active)" } else { "" };
+            let tag = if acc["active"] == true {
+                " (active)"
+            } else {
+                ""
+            };
             println!("{}{tag}", acc["login"].as_str().unwrap_or(""));
         }
     }
     if v["b"]["warn"] == true {
-        println!("warning: the hub's GitHub token expires in {} days", v["b"]["expires_in_days"]);
+        println!(
+            "warning: the hub's GitHub token expires in {} days",
+            v["b"]["expires_in_days"]
+        );
     }
 }
 
 /// `github test [--stdin]`: the saved PAT, or one from stdin (not stored).
-fn github_test(hub: &Path, home: &Path, env: &[(String, String)], kc: &Keychain, tools: &spawn::Tools, stdin: bool, json_out: bool) -> Result<u8, String> {
-    let pasted = if stdin { Some(stdin_line("token")?) } else { None };
-    if pasted.as_deref().is_some_and(|t| !dtech_aidlc_core::keychain::valid_secret(t)) {
+fn github_test(
+    hub: &Path,
+    home: &Path,
+    env: &[(String, String)],
+    kc: &Keychain,
+    tools: &spawn::Tools,
+    stdin: bool,
+    json_out: bool,
+) -> Result<u8, String> {
+    let pasted = if stdin {
+        Some(stdin_line("token")?)
+    } else {
+        None
+    };
+    if pasted
+        .as_deref()
+        .is_some_and(|t| !dtech_aidlc_core::keychain::valid_secret(t))
+    {
         return Err("invalid token".into());
     }
     match github::test(hub, home, env, kc, &tools.gh, pasted.as_deref()) {
-        Ok(info) if json_out => println!("{}", serde_json::json!({"login": info.login, "expires_at": info.expires_at})),
-        Ok(info) => println!("token ok: {}  expires: {}", info.login, info.expires_at.as_deref().unwrap_or("-")),
-        Err((409, m)) => return Err(if m.is_empty() { "no token saved: run dtech-aidlc github set-token".into() } else { m }),
-        Err((_, m)) => return Err(if m.is_empty() { "settings unavailable".into() } else { m }),
+        Ok(info) if json_out => println!(
+            "{}",
+            serde_json::json!({"login": info.login, "expires_at": info.expires_at})
+        ),
+        Ok(info) => println!(
+            "token ok: {}  expires: {}",
+            info.login,
+            info.expires_at.as_deref().unwrap_or("-")
+        ),
+        Err((409, m)) => {
+            return Err(if m.is_empty() {
+                "no token saved: run dtech-aidlc github set-token".into()
+            } else {
+                m
+            })
+        }
+        Err((_, m)) => {
+            return Err(if m.is_empty() {
+                "settings unavailable".into()
+            } else {
+                m
+            })
+        }
     }
     Ok(0)
 }
 
 /// `github login --device` (P3b §3 answer 2): the code and URL, then a poll every second until
 /// done, expired, cancelled (a line on stdin) or a gh error. gh runs in this terminal's group.
-fn device_login(hub: Option<&Path>, gh: &Path, env: &[(String, String)], json_out: bool) -> Result<u8, String> {
+fn device_login(
+    hub: Option<&Path>,
+    gh: &Path,
+    env: &[(String, String)],
+    json_out: bool,
+) -> Result<u8, String> {
     use dtech_aidlc_core::device_login::{self, StartError, State};
     let v = device_login::start(gh, env, false).map_err(|e| match e {
         StartError::Running { .. } => "a sign-in is already running".to_owned(),
@@ -186,7 +270,11 @@ fn device_login(hub: Option<&Path>, gh: &Path, env: &[(String, String)], json_ou
         StartError::Gh(m) => m,
     })?;
     if !json_out {
-        println!("Open {} and enter code {}", v.url.as_deref().unwrap_or(""), v.code.as_deref().unwrap_or(""));
+        println!(
+            "Open {} and enter code {}",
+            v.url.as_deref().unwrap_or(""),
+            v.code.as_deref().unwrap_or("")
+        );
         println!("Waiting for GitHub (press Enter to cancel)");
     }
     let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -201,7 +289,10 @@ fn device_login(hub: Option<&Path>, gh: &Path, env: &[(String, String)], json_ou
     let end = loop {
         std::thread::sleep(std::time::Duration::from_secs(1));
         if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
-            break device_login::View { message: Some("cancelled".into()), ..device_login::cancel() };
+            break device_login::View {
+                message: Some("cancelled".into()),
+                ..device_login::cancel()
+            };
         }
         let v = device_login::poll(hub, gh, env, Via::Cli);
         if matches!(v.state, State::Done | State::Error) {
@@ -235,7 +326,12 @@ fn device_login(hub: Option<&Path>, gh: &Path, env: &[(String, String)], json_ou
 }
 
 /// The home, the resolved hub (as `serve` resolves it), the UTF-8 process env and the tools.
-type HubCtx = (PathBuf, Option<PathBuf>, Vec<(String, String)>, spawn::Tools);
+type HubCtx = (
+    PathBuf,
+    Option<PathBuf>,
+    Vec<(String, String)>,
+    spawn::Tools,
+);
 
 fn hub_ctx(hub_pick: Option<&str>) -> Result<HubCtx, String> {
     let home = home::dir()?;
@@ -260,7 +356,9 @@ fn ai_err(p: &str, (code, m): ai::Error) -> String {
 fn ai_profile_cmd(args: &[&str]) -> Result<u8, String> {
     let (op, name, hub_pick) = match args {
         [op @ ("set" | "delete"), name] if !name.starts_with('-') => (*op, *name, None),
-        [op @ ("set" | "delete"), name, "--hub", h] if !name.starts_with('-') => (*op, *name, Some(*h)),
+        [op @ ("set" | "delete"), name, "--hub", h] if !name.starts_with('-') => {
+            (*op, *name, Some(*h))
+        }
         _ => return Ok(usage_code()),
     };
     let (_, hub_root, env, _) = hub_ctx(hub_pick)?;
@@ -271,10 +369,17 @@ fn ai_profile_cmd(args: &[&str]) -> Result<u8, String> {
         return Ok(0);
     }
     let mut text = String::new();
-    std::io::Read::read_to_string(&mut std::io::Read::take(std::io::stdin(), 64 * 1024), &mut text).map_err(|e| format!("cannot read the profile from stdin: {e}"))?;
-    let obj: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("the profile on stdin is not JSON: {e}"))?;
+    std::io::Read::read_to_string(
+        &mut std::io::Read::take(std::io::stdin(), 64 * 1024),
+        &mut text,
+    )
+    .map_err(|e| format!("cannot read the profile from stdin: {e}"))?;
+    let obj: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("the profile on stdin is not JSON: {e}"))?;
     if !obj.is_object() || obj.get("name").is_some() {
-        return Err("the profile on stdin must be one JSON object of its fields, without name".into());
+        return Err(
+            "the profile on stdin must be one JSON object of its fields, without name".into(),
+        );
     }
     ai::upsert_profile(&hub, name, &obj, Via::Cli).map_err(|e| ai_err(name, e))?;
     Ok(0)
@@ -303,7 +408,9 @@ fn print_ai_status(v: &serde_json::Value) {
 
 /// `ai status|use|set-key|remove-key|test|profile`; each change is audited in the hub.
 fn ai_cmd(args: &[&str]) -> Result<u8, String> {
-    let (Some(&sub), rest) = (args.first(), args.get(1..).unwrap_or(&[])) else { return Ok(usage_code()) };
+    let (Some(&sub), rest) = (args.first(), args.get(1..).unwrap_or(&[])) else {
+        return Ok(usage_code());
+    };
     if sub == "profile" {
         return ai_profile_cmd(rest);
     }
@@ -312,7 +419,9 @@ fn ai_cmd(args: &[&str]) -> Result<u8, String> {
     while let Some(&a) = it.next() {
         match a {
             "--json" if matches!(sub, "status" | "test") && !json_out => json_out = true,
-            "--hub" if hub_pick.is_none() => hub_pick = Some(*it.next().ok_or("--hub needs a name")?),
+            "--hub" if hub_pick.is_none() => {
+                hub_pick = Some(*it.next().ok_or("--hub needs a name")?)
+            }
             p if !p.starts_with('-') && sub != "status" && profile.is_none() => profile = Some(p),
             _ => return Ok(usage_code()),
         }
@@ -335,7 +444,9 @@ fn ai_cmd(args: &[&str]) -> Result<u8, String> {
             return Ok(0);
         }
         "use" => ai::set_active(&hub, p, Via::Cli).map_err(|e| ai_err(p, e))?,
-        "set-key" => ai::set_key(&hub, &kc, p, &stdin_line("key")?, Via::Cli).map_err(|e| ai_err(p, e))?,
+        "set-key" => {
+            ai::set_key(&hub, &kc, p, &stdin_line("key")?, Via::Cli).map_err(|e| ai_err(p, e))?
+        }
         "remove-key" => ai::remove_key(&hub, &kc, p, Via::Cli).map_err(|e| ai_err(p, e))?,
         "test" => return ai_test_cmd(&hub, &home, &env, &kc, &tools, p, json_out),
         _ => return Ok(usage_code()),
@@ -344,20 +455,43 @@ fn ai_cmd(args: &[&str]) -> Result<u8, String> {
 }
 
 #[cfg(unix)]
-fn ai_test_cmd(hub: &Path, home: &Path, env: &[(String, String)], kc: &Keychain, tools: &spawn::Tools, p: &str, json_out: bool) -> Result<u8, String> {
+fn ai_test_cmd(
+    hub: &Path,
+    home: &Path,
+    env: &[(String, String)],
+    kc: &Keychain,
+    tools: &spawn::Tools,
+    p: &str,
+    json_out: bool,
+) -> Result<u8, String> {
     let res = dtech_aidlc_core::runner_loop::ai_test(hub, home, env, kc, tools, p)?;
     if json_out {
-        println!("{}", serde_json::json!({"results": res.iter().map(|r| r.to_json()).collect::<Vec<_>>()}));
+        println!(
+            "{}",
+            serde_json::json!({"results": res.iter().map(|r| r.to_json()).collect::<Vec<_>>()})
+        );
     } else {
         for r in &res {
             println!("{}  {}  {} ms  {}", r.model, r.status, r.ms, r.detail);
         }
     }
-    Ok(if res.iter().all(|r| r.status == "ok") { 0 } else { 1 })
+    Ok(if res.iter().all(|r| r.status == "ok") {
+        0
+    } else {
+        1
+    })
 }
 
 #[cfg(not(unix))]
-fn ai_test_cmd(_: &Path, _: &Path, _: &[(String, String)], _: &Keychain, _: &spawn::Tools, _: &str, _: bool) -> Result<u8, String> {
+fn ai_test_cmd(
+    _: &Path,
+    _: &Path,
+    _: &[(String, String)],
+    _: &Keychain,
+    _: &spawn::Tools,
+    _: &str,
+    _: bool,
+) -> Result<u8, String> {
     Err("ai test is not supported on this platform".into())
 }
 
@@ -365,4 +499,3 @@ fn usage_code() -> u8 {
     eprintln!("{USAGE}");
     2
 }
-

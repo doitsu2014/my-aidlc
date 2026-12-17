@@ -106,7 +106,10 @@ pub fn query(roots: &[home::Root], q: &str) -> Result<Value, Fail> {
     // k-way merge by `ts` (missing = ""), ties to the earlier root, so each root's own order
     // is kept (legacy rows may lack or share `ts`).
     let ts = |v: &Value| v.get("ts").and_then(Value::as_str).unwrap_or("").to_owned();
-    let mut heads: Vec<_> = lists.into_iter().map(|(_, l)| l.into_iter().peekable()).collect();
+    let mut heads: Vec<_> = lists
+        .into_iter()
+        .map(|(_, l)| l.into_iter().peekable())
+        .collect();
     let mut events = Vec::new();
     loop {
         let mut best: Option<(usize, String)> = None;
@@ -125,7 +128,12 @@ pub fn query(roots: &[home::Root], q: &str) -> Result<Value, Fail> {
 }
 
 /// One root's newest `limit` events, oldest first; no store is an empty list.
-fn query_one(root: &Path, trace: Option<&str>, session: Option<&str>, limit: usize) -> Result<Vec<Value>, Fail> {
+fn query_one(
+    root: &Path,
+    trace: Option<&str>,
+    session: Option<&str>,
+    limit: usize,
+) -> Result<Vec<Value>, Fail> {
     let unavailable = |_| (503, "store_unavailable");
     let Some(c) = store::open_existing(root).map_err(|_| (503, "store_unavailable"))? else {
         return Ok(Vec::new());
@@ -211,7 +219,11 @@ pub fn usage_report(root: &Path, id: &str) -> Result<Value, String> {
         return Err(format!("no such intent: {id}"));
     }
     let fail = |e: &dyn std::fmt::Display| format!("telemetry store unavailable: {e}");
-    let mut out = usage_one(root, Some(id)).map_err(|(_, c)| fail(&c))?.into_iter().next().unwrap_or(Value::Null);
+    let mut out = usage_one(root, Some(id))
+        .map_err(|(_, c)| fail(&c))?
+        .into_iter()
+        .next()
+        .unwrap_or(Value::Null);
     if out.is_null() {
         out = json!({"input_tokens": null, "output_tokens": null, "cache_read_input_tokens": null,
             "cache_creation_input_tokens": null, "status": "unavailable", "turns": 0, "sessions": 0});
@@ -245,7 +257,14 @@ pub fn usage_report(root: &Path, id: &str) -> Result<Value, String> {
         sessions = rows.collect::<Result<Vec<_>, _>>().map_err(|e| fail(&e))?;
     }
     let mut v = json!({"id": id});
-    for k in ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "status", "turns"] {
+    for k in [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "status",
+        "turns",
+    ] {
         v[k] = out[k].clone();
     }
     v["sessions"] = Value::Array(sessions);
@@ -261,12 +280,28 @@ mod tests {
     #[test]
     fn query_rejects_unknown_keys_and_bad_values() {
         let path = std::env::temp_dir().join("dtech-aidlc-no-such-project");
-        let roots = [home::Root { name: "a".into(), path, hub: false }];
-        assert_eq!(query(&roots, "").unwrap(), json!({"events": [], "skipped": ["a"]}));
-        let bad = ["x=1", "limit=0", "limit=99999", "trace=../x", "trace", "root=../x", "root=", "root=nope", "root=a&root=a"];
+        let roots = [home::Root {
+            name: "a".into(),
+            path,
+            hub: false,
+        }];
+        assert_eq!(
+            query(&roots, "").unwrap(),
+            json!({"events": [], "skipped": ["a"]})
+        );
+        let bad = [
+            "x=1",
+            "limit=0",
+            "limit=99999",
+            "trace=../x",
+            "trace",
+            "root=../x",
+            "root=",
+            "root=nope",
+            "root=a&root=a",
+        ];
         for bad in bad {
             assert_eq!(query(&roots, bad).unwrap_err(), (400, "bad_query"), "{bad}");
         }
     }
 }
-

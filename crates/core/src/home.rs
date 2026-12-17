@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_PORT: u16 = 7420;
 
 /// Pure override rules; `dir()` feeds it the environment.
-pub fn dir_from(override_: Option<OsString>, user_home: Option<OsString>) -> Result<PathBuf, String> {
+pub fn dir_from(
+    override_: Option<OsString>,
+    user_home: Option<OsString>,
+) -> Result<PathBuf, String> {
     if let Some(o) = override_.filter(|o| !o.is_empty()) {
         let p = PathBuf::from(o);
         return if p.is_absolute() {
@@ -30,7 +33,10 @@ pub fn dir_from(override_: Option<OsString>, user_home: Option<OsString>) -> Res
 
 pub fn dir() -> Result<PathBuf, String> {
     let var = std::env::var_os;
-    dir_from(var("DTECH_AIDLC_HOME"), var("HOME").or_else(|| var("USERPROFILE")))
+    dir_from(
+        var("DTECH_AIDLC_HOME"),
+        var("HOME").or_else(|| var("USERPROFILE")),
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +48,11 @@ pub struct Root {
 }
 
 pub fn status(r: &Root) -> &'static str {
-    if r.path.is_dir() { "ok" } else { "missing" }
+    if r.path.is_dir() {
+        "ok"
+    } else {
+        "missing"
+    }
 }
 
 fn registry_path(home: &Path) -> PathBuf {
@@ -92,7 +102,11 @@ pub fn roots(home: &Path) -> Result<Vec<Root>, String> {
             Some(Value::String(k)) if k == "hub" => true,
             Some(v) => return Err(format!("{f}: invalid kind {v}")),
         };
-        out.push(Root { name: name.into(), path: path.into(), hub });
+        out.push(Root {
+            name: name.into(),
+            path: path.into(),
+            hub,
+        });
     }
     Ok(out)
 }
@@ -125,7 +139,8 @@ fn write_roots(home: &Path, list: &[Root]) -> Result<(), String> {
             row
         })
         .collect();
-    let text = serde_json::to_string_pretty(&json!({"roots": rows})).map_err(|e| e.to_string())? + "\n";
+    let text =
+        serde_json::to_string_pretty(&json!({"roots": rows})).map_err(|e| e.to_string())? + "\n";
     ensure_dir(home)?;
     let p = registry_path(home);
     util::write_atomic(&p, &text).map_err(|e| format!("cannot write {}: {e}", p.display()))
@@ -140,7 +155,10 @@ pub fn register(home: &Path, root: &Path, hub: bool) -> Result<Root, String> {
     let mut list = roots(home)?;
     if let Some(r) = list.iter().find(|r| r.path == path) {
         if hub && !r.hub {
-            return Err(format!("{} is registered as a repo; a hub must be its own folder", path.display()));
+            return Err(format!(
+                "{} is registered as a repo; a hub must be its own folder",
+                path.display()
+            ));
         }
         return Ok(r.clone());
     }
@@ -190,7 +208,12 @@ pub fn remove_missing(home: &Path, name: &str, via: Via) -> Result<Vec<Root>, (u
     }
     let gone = list.remove(i);
     write_roots(home, &list).map_err(|_| (503, "registry_unavailable"))?;
-    audit::record(Scope::Machine(home), "registry", &[(gone.name, json!(gone.path), Value::Null)], via);
+    audit::record(
+        Scope::Machine(home),
+        "registry",
+        &[(gone.name, json!(gone.path), Value::Null)],
+        via,
+    );
     Ok(list)
 }
 
@@ -201,9 +224,13 @@ fn token_path(home: &Path) -> PathBuf {
 /// The stored token: exactly 32 lowercase hex characters. Missing or corrupt is an error.
 pub fn token(home: &Path) -> Result<String, String> {
     let p = token_path(home);
-    let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+    let text =
+        std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
     let t = text.strip_suffix('\n').unwrap_or(&text);
-    if t.len() == 32 && t.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if t.len() == 32
+        && t.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         Ok(t.to_owned())
     } else {
         Err(format!("{}: not a 32-character hex token", p.display()))
@@ -222,7 +249,12 @@ pub fn token_or_create(home: &Path) -> Result<String, String> {
 /// Writes and returns a fresh token; audited (group `access`) in the machine file.
 pub fn rotate_token(home: &Path, via: Via) -> Result<String, String> {
     let t = new_token(home)?;
-    audit::record(Scope::Machine(home), "access", &[("token".into(), Value::Null, json!("token rotated"))], via);
+    audit::record(
+        Scope::Machine(home),
+        "access",
+        &[("token".into(), Value::Null, json!("token rotated"))],
+        via,
+    );
     Ok(t)
 }
 
@@ -258,7 +290,14 @@ fn write_secret(home: &Path, text: &str) -> Result<(), String> {
 
 /// `…` plus the last 4 characters.
 pub fn masked(token: &str) -> String {
-    let tail: String = token.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    let tail: String = token
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     format!("…{tail}")
 }
 
@@ -283,7 +322,11 @@ pub fn saved_port(home: &Path) -> Result<Option<u16>, String> {
     }
     match obj.get("port") {
         None => Ok(None),
-        Some(v) => match v.as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| *n > 0) {
+        Some(v) => match v
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|n| *n > 0)
+        {
             Some(n) => Ok(Some(n)),
             None => Err(bad()),
         },
@@ -298,9 +341,15 @@ pub fn set_port(home: &Path, port: Option<u16>, via: Via) -> Result<(), String> 
     }
     ensure_dir(home)?;
     let p = app_path(home);
-    util::write_atomic(&p, &(Value::Object(obj).to_string() + "\n")).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+    util::write_atomic(&p, &(Value::Object(obj).to_string() + "\n"))
+        .map_err(|e| format!("cannot write {}: {e}", p.display()))?;
     if old != port {
-        audit::record(Scope::Machine(home), "access", &[("port".into(), json!(old), json!(port))], via);
+        audit::record(
+            Scope::Machine(home),
+            "access",
+            &[("port".into(), json!(old), json!(port))],
+            via,
+        );
     }
     Ok(())
 }
@@ -326,7 +375,8 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dtech-aidlc-home-{name}-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("dtech-aidlc-home-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -352,7 +402,10 @@ mod tests {
         std::fs::create_dir_all(&b).unwrap();
         let ra = register(&home, &a, false).unwrap();
         let rb = register(&home, &b, false).unwrap();
-        assert_eq!((ra.name.as_str(), rb.name.as_str()), ("my-repo", "my-repo-2"));
+        assert_eq!(
+            (ra.name.as_str(), rb.name.as_str()),
+            ("my-repo", "my-repo-2")
+        );
         assert!(util::valid_id(&ra.name) && util::valid_id(&rb.name));
         let before = std::fs::read(home.join("registry.json")).unwrap();
         assert_eq!(register(&home, &a, false).unwrap().name, "my-repo");
@@ -390,10 +443,19 @@ mod tests {
         register(&home, &a, false).unwrap();
         register(&home, &m, false).unwrap();
         std::fs::remove_dir_all(&m).unwrap();
-        assert_eq!(remove_missing(&home, "nope", Via::Cli), Err((400, "bad_request")));
-        assert_eq!(remove_missing(&home, "a", Via::Cli), Err((409, "root_present")));
+        assert_eq!(
+            remove_missing(&home, "nope", Via::Cli),
+            Err((400, "bad_request"))
+        );
+        assert_eq!(
+            remove_missing(&home, "a", Via::Cli),
+            Err((409, "root_present"))
+        );
         let left = remove_missing(&home, "m", Via::Cli).unwrap();
-        assert_eq!(left.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["a"]);
+        assert_eq!(
+            left.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["a"]
+        );
         assert_eq!(roots(&home).unwrap(), left);
     }
 
@@ -401,8 +463,16 @@ mod tests {
     fn p1_registry_loads_as_repos_and_round_trips() {
         let home = tmp("p1").join("home");
         let list = vec![
-            Root { name: "a".into(), path: "/x/a".into(), hub: false },
-            Root { name: "b".into(), path: "/x/b".into(), hub: false },
+            Root {
+                name: "a".into(),
+                path: "/x/a".into(),
+                hub: false,
+            },
+            Root {
+                name: "b".into(),
+                path: "/x/b".into(),
+                hub: false,
+            },
         ];
         write_roots(&home, &list).unwrap();
         let p = home.join("registry.json");
@@ -421,9 +491,16 @@ mod tests {
         let home = tmp("kind").join("home");
         std::fs::create_dir_all(&home).unwrap();
         for k in [r#""other""#, "5"] {
-            std::fs::write(home.join("registry.json"), format!(r#"{{"roots":[{{"path":"/a","name":"a","kind":{k}}}]}}"#)).unwrap();
+            std::fs::write(
+                home.join("registry.json"),
+                format!(r#"{{"roots":[{{"path":"/a","name":"a","kind":{k}}}]}}"#),
+            )
+            .unwrap();
             let e = roots(&home).unwrap_err();
-            assert!(e.contains("registry.json") && e.contains("invalid kind"), "{e}");
+            assert!(
+                e.contains("registry.json") && e.contains("invalid kind"),
+                "{e}"
+            );
         }
     }
 
@@ -451,22 +528,32 @@ mod tests {
         let hub = t.join("hub");
         std::fs::create_dir_all(&hub).unwrap();
         register(&home, &hub, true).unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(home.join("registry.json")).unwrap()).unwrap();
+        let v: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join("registry.json")).unwrap())
+                .unwrap();
         assert_eq!(v["roots"][0]["kind"], "hub");
         assert!(roots(&home).unwrap()[0].hub);
     }
 
     #[test]
     fn active_hub_table() {
-        let r = |n: &str, hub| Root { name: n.into(), path: format!("/{n}").into(), hub };
+        let r = |n: &str, hub| Root {
+            name: n.into(),
+            path: format!("/{n}").into(),
+            hub,
+        };
         assert_eq!(active_hub(&[r("x", false)], None), Ok(None));
         let one = [r("x", false), r("a", true)];
         assert_eq!(active_hub(&one, None), Ok(Some(r("a", true))));
         let two = [r("x", false), r("a", true), r("b", true)];
         assert_eq!(active_hub(&two, None), Ok(None));
         assert_eq!(active_hub(&two, Some("b")), Ok(Some(r("b", true))));
-        assert!(active_hub(&two, Some("nope")).unwrap_err().contains("no registered hub named nope"));
-        assert!(active_hub(&two, Some("x")).unwrap_err().contains("x is a repo, not a hub"));
+        assert!(active_hub(&two, Some("nope"))
+            .unwrap_err()
+            .contains("no registered hub named nope"));
+        assert!(active_hub(&two, Some("x"))
+            .unwrap_err()
+            .contains("x is a repo, not a hub"));
     }
 
     #[test]
@@ -474,7 +561,9 @@ mod tests {
         let home = tmp("token").join("home");
         let t1 = token_or_create(&home).unwrap();
         assert_eq!(t1.len(), 32);
-        assert!(t1.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert!(t1
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
         assert_eq!(token_or_create(&home).unwrap(), t1);
         assert_eq!(token(&home).unwrap(), t1);
         #[cfg(unix)]
@@ -495,7 +584,10 @@ mod tests {
         assert_eq!(masked(&t2), format!("…{}", &t2[28..]));
         std::fs::write(home.join("token"), "short\n").unwrap();
         assert!(token_or_create(&home).is_err());
-        assert_eq!(std::fs::read_to_string(home.join("token")).unwrap(), "short\n");
+        assert_eq!(
+            std::fs::read_to_string(home.join("token")).unwrap(),
+            "short\n"
+        );
     }
 
     #[test]
@@ -508,7 +600,13 @@ mod tests {
         assert_eq!(effective_port(Some(7600), &home), Ok(7600));
         set_port(&home, None, Via::Cli).unwrap();
         assert_eq!(effective_port(None, &home), Ok(DEFAULT_PORT));
-        for bad in [r#"{"port":"x"}"#, r#"{"port":0}"#, r#"{"port":70000}"#, r#"{"port":1,"x":2}"#, "[]"] {
+        for bad in [
+            r#"{"port":"x"}"#,
+            r#"{"port":0}"#,
+            r#"{"port":70000}"#,
+            r#"{"port":1,"x":2}"#,
+            "[]",
+        ] {
             std::fs::write(home.join("app.json"), bad).unwrap();
             let e = effective_port(None, &home).unwrap_err();
             assert!(e.contains("app.json"), "{e}");

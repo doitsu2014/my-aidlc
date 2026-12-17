@@ -67,7 +67,9 @@ impl Synthetic {
     }
     /// Same project and config, another session id (own transcript file, own envelope).
     fn rows_as(&self, id: &str, rows: &[Value]) {
-        let path = self.config.join(format!("projects/custom-project/{id}.jsonl"));
+        let path = self
+            .config
+            .join(format!("projects/custom-project/{id}.jsonl"));
         let text: String = rows
             .iter()
             .map(|v| {
@@ -81,8 +83,15 @@ impl Synthetic {
     fn collect_as(&self, id: &str) {
         let env = json!({"session_id":id,"cwd":self.root,"hook_event_name":"Stop",
             "transcript_path":self.config.join(format!("projects/custom-project/{id}.jsonl"))});
-        let out = self.run(&["telemetry", "collect-session", "--json"], env.to_string().as_bytes());
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = self.run(
+            &["telemetry", "collect-session", "--json"],
+            env.to_string().as_bytes(),
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     fn events(&self) -> Vec<Value> {
         query(&self.root, "session=A").unwrap()["events"]
@@ -552,7 +561,9 @@ fn user_row(text: &str) -> Value {
     json!({"type":"user","sessionId":"A","message":{"role":"user","content":text}})
 }
 fn slash_row(args: &str) -> Value {
-    user_row(&format!("<command-name>/dtech-aidlc-design</command-name>\n<command-args>{args}</command-args>"))
+    user_row(&format!(
+        "<command-name>/dtech-aidlc-design</command-name>\n<command-args>{args}</command-args>"
+    ))
 }
 fn db(f: &Synthetic) -> rusqlite::Connection {
     rusqlite::Connection::open(telemetry::dir(&f.root).join("telemetry.db")).unwrap()
@@ -582,27 +593,75 @@ fn at(mut row: Value, ts: &str) -> Value {
 }
 /// Every column of every row, as SQL literals (`NULL` stays distinct from text).
 fn usage_dump(f: &Synthetic) -> Vec<Vec<String>> {
-    let cols = ["session_id", "source", "turn", "owner", "ts", "input_tokens", "output_tokens",
-        "cache_read_input_tokens", "cache_creation_input_tokens", "status", "reason"];
-    let sql = format!("SELECT {} FROM usage_turns ORDER BY session_id, source, turn",
-        cols.iter().map(|c| format!("quote({c})")).collect::<Vec<_>>().join(","));
-    db(f).prepare(&sql).unwrap()
-        .query_map([], |r| (0..cols.len()).map(|i| r.get::<_, String>(i)).collect()).unwrap().map(Result::unwrap).collect()
+    let cols = [
+        "session_id",
+        "source",
+        "turn",
+        "owner",
+        "ts",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "status",
+        "reason",
+    ];
+    let sql = format!(
+        "SELECT {} FROM usage_turns ORDER BY session_id, source, turn",
+        cols.iter()
+            .map(|c| format!("quote({c})"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    db(f)
+        .prepare(&sql)
+        .unwrap()
+        .query_map([], |r| {
+            (0..cols.len()).map(|i| r.get::<_, String>(i)).collect()
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
 }
 fn main_ts(f: &Synthetic) -> Vec<Option<String>> {
-    db(f).prepare("SELECT ts FROM usage_turns WHERE session_id='A' AND source='main' ORDER BY turn").unwrap()
-        .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    db(f)
+        .prepare("SELECT ts FROM usage_turns WHERE session_id='A' AND source='main' ORDER BY turn")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
 }
 #[test]
 fn owner_rows_sum_to_session_total() {
     let f = Synthetic::new();
     make_intents(&f, &["alpha", "beta"]);
-    f.rows(&[slash_row("alpha"), response("r1", 100, 20, 300, 40), user_row("more"), response("r2", 50, 10, 200, 0),
-        slash_row("beta"), response("r3", 7, 1, 2, 3)]);
+    f.rows(&[
+        slash_row("alpha"),
+        response("r1", 100, 20, 300, 40),
+        user_row("more"),
+        response("r2", 50, 10, 200, 0),
+        slash_row("beta"),
+        response("r3", 7, 1, 2, 3),
+    ]);
     let snap = f.collect();
     let c = db(&f);
-    for (i, k) in ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].iter().enumerate() {
-        let sum: i64 = c.query_row(&format!("SELECT SUM({k}) FROM usage_turns WHERE session_id='A' AND source='main'"), [], |r| r.get(0)).unwrap();
+    for (i, k) in [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let sum: i64 = c
+            .query_row(
+                &format!("SELECT SUM({k}) FROM usage_turns WHERE session_id='A' AND source='main'"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         let event: i64 = c.query_row(&format!("SELECT json_extract(json,'$.{k}') FROM events WHERE session_id='A' ORDER BY id DESC LIMIT 1"), [], |r| r.get(0)).unwrap();
         assert_eq!(sum, event, "{k} row sum vs event");
         assert_eq!(Value::from(sum), snap[*k], "{i}");
@@ -618,17 +677,33 @@ fn snapshots_replace_and_reruns_are_idempotent() {
     make_intents(&f, &["alpha"]);
     let mut seen = vec![];
     for total in [100u64, 150, 180] {
-        f.rows(&[at(slash_row("alpha"), T0), at(response("r1", total, 1, 1, 1), "2020-01-01T00:00:01.000Z")]);
+        f.rows(&[
+            at(slash_row("alpha"), T0),
+            at(response("r1", total, 1, 1, 1), "2020-01-01T00:00:01.000Z"),
+        ]);
         f.collect();
-        let sum: i64 = db(&f).query_row("SELECT SUM(input_tokens) FROM usage_turns WHERE session_id='A' AND source='main'", [], |r| r.get(0)).unwrap();
+        let sum: i64 = db(&f)
+            .query_row(
+                "SELECT SUM(input_tokens) FROM usage_turns WHERE session_id='A' AND source='main'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         seen.push(sum);
     }
     assert_eq!(seen, [100, 150, 180]);
     let before = usage_dump(&f);
     assert!(!before.is_empty());
-    assert!(before.iter().all(|r| r[4] == format!("'{T0}'")), "ts is the transcript time: {before:?}");
+    assert!(
+        before.iter().all(|r| r[4] == format!("'{T0}'")),
+        "ts is the transcript time: {before:?}"
+    );
     f.collect();
-    assert_eq!(usage_dump(&f), before, "a rerun changes no column, ts included");
+    assert_eq!(
+        usage_dump(&f),
+        before,
+        "a rerun changes no column, ts included"
+    );
     // events still keep every snapshot
     assert_eq!(f.events().len(), 4);
 }
@@ -661,10 +736,22 @@ fn turn_ts_comes_from_the_transcript() {
     f.rows(&rows(None));
     f.collect();
     let ts = main_ts(&f);
-    assert_eq!(ts, [Some("2020-01-01T00:00:07.000Z"), Some("2020-01-01T00:00:20.000Z"), None, None]
-        .map(|x| x.map(str::to_owned)), "{ts:?}");
+    assert_eq!(
+        ts,
+        [
+            Some("2020-01-01T00:00:07.000Z"),
+            Some("2020-01-01T00:00:20.000Z"),
+            None,
+            None
+        ]
+        .map(|x| x.map(str::to_owned)),
+        "{ts:?}"
+    );
     // turn 1 grows between snapshots: its ts stays
-    f.rows(&rows(Some(at(response("r6", 5, 5, 5, 5), "2020-01-01T00:00:55.000Z"))));
+    f.rows(&rows(Some(at(
+        response("r6", 5, 5, 5, 5),
+        "2020-01-01T00:00:55.000Z",
+    ))));
     f.collect();
     assert_eq!(main_ts(&f), ts, "a grown turn keeps its ts");
     // a subagent row gets the smallest time of its file
@@ -674,29 +761,75 @@ fn turn_ts_comes_from_the_transcript() {
     s["isSidechain"] = json!(true);
     let mut p = user_row("alpha");
     p["isSidechain"] = json!(true);
-    std::fs::write(dir.join("agent-t.jsonl"), format!("{}\n{}\n", at(p, "2020-01-01T00:00:40.000Z"), at(s, "2020-01-01T00:00:30.000Z"))).unwrap();
-    std::fs::write(dir.join("agent-u.jsonl"), format!("{}\n", response("s", 1, 1, 1, 1))).unwrap();
+    std::fs::write(
+        dir.join("agent-t.jsonl"),
+        format!(
+            "{}\n{}\n",
+            at(p, "2020-01-01T00:00:40.000Z"),
+            at(s, "2020-01-01T00:00:30.000Z")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("agent-u.jsonl"),
+        format!("{}\n", response("s", 1, 1, 1, 1)),
+    )
+    .unwrap();
     f.collect();
-    let sub: Vec<(String, Option<String>)> = db(&f).prepare("SELECT source, ts FROM usage_turns WHERE source LIKE 'agent-%' ORDER BY source").unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-    assert_eq!(sub, [("agent-t".to_owned(), Some("2020-01-01T00:00:30.000Z".to_owned())), ("agent-u".to_owned(), None)]);
+    let sub: Vec<(String, Option<String>)> = db(&f)
+        .prepare("SELECT source, ts FROM usage_turns WHERE source LIKE 'agent-%' ORDER BY source")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        sub,
+        [
+            (
+                "agent-t".to_owned(),
+                Some("2020-01-01T00:00:30.000Z".to_owned())
+            ),
+            ("agent-u".to_owned(), None)
+        ]
+    );
     // an unreadable (missing) transcript stores NULL
     f.collect_as("B");
-    let missing: Vec<Option<String>> = db(&f).prepare("SELECT ts FROM usage_turns WHERE session_id='B'").unwrap()
-        .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    let missing: Vec<Option<String>> = db(&f)
+        .prepare("SELECT ts FROM usage_turns WHERE session_id='B'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
     assert_eq!(missing, [None]);
     // the overflow row stores NULL
     for i in 0..256 {
         subagent(&f, &format!("agent-n{i:03}.jsonl"), "no id", [1, 1, 1, 1]);
     }
     f.collect();
-    let overflow: Vec<Option<String>> = db(&f).prepare("SELECT ts FROM usage_turns WHERE source='subagents-overflow'").unwrap()
-        .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    let overflow: Vec<Option<String>> = db(&f)
+        .prepare("SELECT ts FROM usage_turns WHERE source='subagents-overflow'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
     assert_eq!(overflow, [None]);
     // every stored time is a fixture time or NULL: nothing comes from the run clock
-    let all: Vec<Option<String>> = db(&f).prepare("SELECT ts FROM usage_turns").unwrap()
-        .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
-    assert!(all.iter().flatten().all(|t| t.starts_with("2020-01-01T00:00:")), "{all:?}");
+    let all: Vec<Option<String>> = db(&f)
+        .prepare("SELECT ts FROM usage_turns")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(
+        all.iter()
+            .flatten()
+            .all(|t| t.starts_with("2020-01-01T00:00:")),
+        "{all:?}"
+    );
     let bytes = std::fs::read(telemetry::dir(&f.root).join("telemetry.db")).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE_"));
 }
@@ -705,28 +838,53 @@ fn turn_ts_comes_from_the_transcript() {
 fn usage_session_order_survives_a_rerun() {
     let f = Synthetic::new();
     make_intents(&f, &["alpha"]);
-    let rows = |day: &str| [at(slash_row("alpha"), &format!("2020-01-{day}T00:00:00.000Z")), at(response("r1", 10, 1, 1, 1), &format!("2020-01-{day}T00:00:01.000Z"))];
+    let rows = |day: &str| {
+        [
+            at(slash_row("alpha"), &format!("2020-01-{day}T00:00:00.000Z")),
+            at(
+                response("r1", 10, 1, 1, 1),
+                &format!("2020-01-{day}T00:00:01.000Z"),
+            ),
+        ]
+    };
     f.rows(&rows("01"));
     f.rows_as("B", &rows("02"));
     f.collect();
     f.collect_as("B");
     let order = |f: &Synthetic| -> Vec<String> {
         let out = f.run(&["usage", "alpha", "--json"], b"");
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        v["sessions"].as_array().unwrap().iter().map(|s| s["session"].as_str().unwrap().to_owned()).collect()
+        v["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["session"].as_str().unwrap().to_owned())
+            .collect()
     };
     let before = order(&f);
     assert_eq!(before, ["A", "B"]);
     f.collect();
-    assert_eq!(order(&f), before, "a rerun on the first session keeps the order");
+    assert_eq!(
+        order(&f),
+        before,
+        "a rerun on the first session keeps the order"
+    );
 }
 
 #[test]
 fn private_text_never_reaches_the_database() {
     let f = Synthetic::new();
     make_intents(&f, &["alpha"]);
-    f.rows(&[user_row("PRIVATE_CONTENT alpha"), slash_row("alpha PRIVATE_CONTENT"), response("r1", 1, 1, 1, 1)]);
+    f.rows(&[
+        user_row("PRIVATE_CONTENT alpha"),
+        slash_row("alpha PRIVATE_CONTENT"),
+        response("r1", 1, 1, 1, 1),
+    ]);
     f.collect();
     let bytes = std::fs::read(telemetry::dir(&f.root).join("telemetry.db")).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE_"));
@@ -743,8 +901,19 @@ fn subagent_files_are_counted_by_prompt_id() {
     let snap = f.collect();
     assert_eq!(snap["input_tokens"], 1000, "main total has no double count");
     let rows = usage_rows(&f);
-    let sub: Vec<_> = rows.iter().filter(|r| r.1 != "main").map(|r| (r.1.as_str(), r.3.as_str(), r.4)).collect();
-    assert_eq!(sub, [("agent-x1", "alpha", Some(10)), ("agent-x2", "(unattributed)", Some(5)), ("agent-x3", "(shared)", Some(7))]);
+    let sub: Vec<_> = rows
+        .iter()
+        .filter(|r| r.1 != "main")
+        .map(|r| (r.1.as_str(), r.3.as_str(), r.4))
+        .collect();
+    assert_eq!(
+        sub,
+        [
+            ("agent-x1", "alpha", Some(10)),
+            ("agent-x2", "(unattributed)", Some(5)),
+            ("agent-x3", "(shared)", Some(7))
+        ]
+    );
     f.collect();
     assert_eq!(usage_rows(&f), rows, "a second run gives the same rows");
 }
@@ -772,5 +941,12 @@ fn subagent_guards_and_cap() {
     f.collect();
     let rows = db(&f).prepare("SELECT input_tokens, status, reason FROM usage_turns WHERE source='subagents-overflow'").unwrap()
         .query_map([], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).unwrap().map(Result::unwrap).collect::<Vec<_>>();
-    assert_eq!(rows, [(None, "unavailable".to_owned(), "collection_limit".to_owned())]);
+    assert_eq!(
+        rows,
+        [(
+            None,
+            "unavailable".to_owned(),
+            "collection_limit".to_owned()
+        )]
+    );
 }

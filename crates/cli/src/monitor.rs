@@ -11,9 +11,16 @@ const MAX_EVENTS: usize = 5000;
 /// when given.
 pub fn data(id: Option<&str>, repo: Option<&str>) -> Result<Value, String> {
     let roots = home::roots(&home::dir()?)?;
-    let mut q: Vec<String> = repo.map(|r| format!("root={r}")).into_iter().chain(id.map(|i| format!("trace={i}"))).collect();
+    let mut q: Vec<String> = repo
+        .map(|r| format!("root={r}"))
+        .into_iter()
+        .chain(id.map(|i| format!("trace={i}")))
+        .collect();
     let fail = |(_, code): (u16, &str)| match code {
-        "bad_query" => "unknown --repo (see dtech-aidlc-web Settings, or the registry) or invalid intent id".to_owned(),
+        "bad_query" => {
+            "unknown --repo (see dtech-aidlc-web Settings, or the registry) or invalid intent id"
+                .to_owned()
+        }
         c => format!("telemetry: {c}"),
     };
     let mut usage = telemetry::usage(&roots, &q.join("&")).map_err(fail)?;
@@ -34,9 +41,21 @@ pub fn render(v: &Value, id: Option<&str>, last: usize) -> String {
             out += &intents(events, usage);
             let n = events.len().min(last);
             out += &format!("\nEvents (newest {n} of {}; times UTC)\n", events.len());
-            let mut rows = vec![head(&["TIME", "REPO", "EVENT", "INTENT", "STAGE", "AGENT", "VIA", "OUTCOME", "DURATION"])];
+            let mut rows = vec![head(&[
+                "TIME", "REPO", "EVENT", "INTENT", "STAGE", "AGENT", "VIA", "OUTCOME", "DURATION",
+            ])];
             for e in events.iter().rev().take(last) {
-                rows.push(vec![time(e), s(&e["repo"]), s(&e["event"]), s(&e["trace_id"]), s(&e["stage"]), s(&e["agent"]), s(&e["via"]), outcome(e), dur(&e["ms"])]);
+                rows.push(vec![
+                    time(e),
+                    s(&e["repo"]),
+                    s(&e["event"]),
+                    s(&e["trace_id"]),
+                    s(&e["stage"]),
+                    s(&e["agent"]),
+                    s(&e["via"]),
+                    outcome(e),
+                    dur(&e["ms"]),
+                ]);
             }
             out += &table(&rows);
         }
@@ -49,8 +68,24 @@ pub fn render(v: &Value, id: Option<&str>, last: usize) -> String {
                     span = Some(&e["span_id"]);
                     out += &format!("{}\n", e["span_id"].as_str().unwrap_or("(no stage)"));
                 }
-                let cells = [time(e), s(&e["event"]), s(&e["agent"]), s(&e["model"]), s(&e["via"]), outcome(e), dur(&e["ms"])];
-                out += &format!("  {}\n", cells.iter().filter(|c| !c.is_empty()).cloned().collect::<Vec<_>>().join("  "));
+                let cells = [
+                    time(e),
+                    s(&e["event"]),
+                    s(&e["agent"]),
+                    s(&e["model"]),
+                    s(&e["via"]),
+                    outcome(e),
+                    dur(&e["ms"]),
+                ];
+                out += &format!(
+                    "  {}\n",
+                    cells
+                        .iter()
+                        .filter(|c| !c.is_empty())
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("  ")
+                );
             }
             if events.is_empty() {
                 out += &format!("  no events for {id}\n");
@@ -58,7 +93,10 @@ pub fn render(v: &Value, id: Option<&str>, last: usize) -> String {
         }
     }
     if let Some(sk) = v["skipped"].as_array().filter(|a| !a.is_empty()) {
-        out += &format!("\nskipped (missing or unreadable): {}\n", sk.iter().map(s).collect::<Vec<_>>().join(", "));
+        out += &format!(
+            "\nskipped (missing or unreadable): {}\n",
+            sk.iter().map(s).collect::<Vec<_>>().join(", ")
+        );
     }
     out.trim_end().to_owned()
 }
@@ -73,22 +111,61 @@ fn intents(events: &[Value], usage: &[Value]) -> String {
         }
     }
     let tok = |repo: &str, owner: &str| {
-        let u = usage.iter().find(|u| u["repo"] == repo && u["owner"] == owner);
-        let n = |k: &str| u.and_then(|u| u[k].as_i64()).map_or("unknown".into(), |x| x.to_string());
-        let star = if u.is_some_and(|u| u["status"] == "partial") { " *" } else { "" };
+        let u = usage
+            .iter()
+            .find(|u| u["repo"] == repo && u["owner"] == owner);
+        let n = |k: &str| {
+            u.and_then(|u| u[k].as_i64())
+                .map_or("unknown".into(), |x| x.to_string())
+        };
+        let star = if u.is_some_and(|u| u["status"] == "partial") {
+            " *"
+        } else {
+            ""
+        };
         (n("input_tokens") + star, n("output_tokens") + star)
     };
-    let mut rows = vec![head(&["REPO", "INTENT", "STAGE", "LAST", "EVENTS", "ERRORS", "TOKENS IN", "TOKENS OUT"])];
+    let mut rows = vec![head(&[
+        "REPO",
+        "INTENT",
+        "STAGE",
+        "LAST",
+        "EVENTS",
+        "ERRORS",
+        "TOKENS IN",
+        "TOKENS OUT",
+    ])];
     for (repo, id) in &order {
-        let list: Vec<&Value> = events.iter().filter(|e| e["repo"] == repo.as_str() && e["trace_id"] == id.as_str()).collect();
+        let list: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["repo"] == repo.as_str() && e["trace_id"] == id.as_str())
+            .collect();
         let errors = list.iter().filter(|e| e["outcome"] == "error").count();
         let (i, o) = tok(repo, id);
-        rows.push(vec![repo.clone(), id.clone(), progress(&list), list.last().map_or(String::new(), |e| time(e)), list.len().to_string(), errors.to_string(), i, o]);
+        rows.push(vec![
+            repo.clone(),
+            id.clone(),
+            progress(&list),
+            list.last().map_or(String::new(), |e| time(e)),
+            list.len().to_string(),
+            errors.to_string(),
+            i,
+            o,
+        ]);
     }
     for owner in ["(unattributed)", "(shared)"] {
         for u in usage.iter().filter(|u| u["owner"] == owner) {
             let (i, o) = tok(&s(&u["repo"]), owner);
-            rows.push(vec![s(&u["repo"]), owner.into(), String::new(), String::new(), String::new(), String::new(), i, o]);
+            rows.push(vec![
+                s(&u["repo"]),
+                owner.into(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                i,
+                o,
+            ]);
         }
     }
     if rows.len() == 1 {
@@ -103,10 +180,20 @@ fn progress(list: &[&Value]) -> String {
     let Some(cur) = list.iter().filter_map(idx).max() else {
         return String::new();
     };
-    let ok_at = |name: &str| list.iter().any(|e| e["event"] == name && e["outcome"] == "ok" && e["stage"] == STAGES[cur].id);
+    let ok_at = |name: &str| {
+        list.iter()
+            .any(|e| e["event"] == name && e["outcome"] == "ok" && e["stage"] == STAGES[cur].id)
+    };
     let done = ok_at("gate.approved") || ok_at("stage.skipped");
-    let mut label = if done && cur == STAGES.len() - 1 { "done 6/6".to_owned() } else { format!("{} {}/6", STAGES[cur].id, cur + 1) };
-    if list.iter().any(|e| e["event"] == "intent.closed" && e["outcome"] == "ok") {
+    let mut label = if done && cur == STAGES.len() - 1 {
+        "done 6/6".to_owned()
+    } else {
+        format!("{} {}/6", STAGES[cur].id, cur + 1)
+    };
+    if list
+        .iter()
+        .any(|e| e["event"] == "intent.closed" && e["outcome"] == "ok")
+    {
         label += ", closed";
     }
     label
@@ -126,16 +213,24 @@ fn head(cols: &[&str]) -> Vec<String> {
 
 /// `2026-12-17T10:00:00.123Z` → `2026-12-17 10:00:00`.
 fn time(e: &Value) -> String {
-    e["ts"].as_str().map_or(String::new(), |t| t.get(..19).unwrap_or(t).replace('T', " "))
+    e["ts"].as_str().map_or(String::new(), |t| {
+        t.get(..19).unwrap_or(t).replace('T', " ")
+    })
 }
 
 fn outcome(e: &Value) -> String {
-    if e["outcome"] == "error" { "! error".into() } else { s(&e["outcome"]) }
+    if e["outcome"] == "error" {
+        "! error".into()
+    } else {
+        s(&e["outcome"])
+    }
 }
 
 /// As the web Monitor: `850 ms`, `12 s`, `3 m 5 s`, `2 h 10 m`.
 fn dur(ms: &Value) -> String {
-    let Some(ms) = ms.as_i64() else { return String::new() };
+    let Some(ms) = ms.as_i64() else {
+        return String::new();
+    };
     let x = ms / 1000;
     match ms {
         ..1000 => format!("{ms} ms"),
@@ -148,8 +243,23 @@ fn dur(ms: &Value) -> String {
 /// Left-aligned columns, two spaces apart; trailing blanks trimmed.
 fn table(rows: &[Vec<String>]) -> String {
     let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let w: Vec<usize> = (0..cols).map(|c| rows.iter().map(|r| r.get(c).map_or(0, |x| x.chars().count())).max().unwrap_or(0)).collect();
-    let line = |r: &Vec<String>| r.iter().enumerate().map(|(i, x)| format!("{x:<0$}", w[i])).collect::<Vec<_>>().join("  ").trim_end().to_owned();
+    let w: Vec<usize> = (0..cols)
+        .map(|c| {
+            rows.iter()
+                .map(|r| r.get(c).map_or(0, |x| x.chars().count()))
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let line = |r: &Vec<String>| {
+        r.iter()
+            .enumerate()
+            .map(|(i, x)| format!("{x:<0$}", w[i]))
+            .collect::<Vec<_>>()
+            .join("  ")
+            .trim_end()
+            .to_owned()
+    };
     rows.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
@@ -170,11 +280,30 @@ mod tests {
             "skipped": ["gone"]});
         let all = render(&v, None, 2);
         assert!(all.contains("pay   x1      design 2/6  2026-12-17 10:00:00  3       1       10 *       unknown *"), "{all}");
-        assert!(all.contains("Events (newest 2 of 3; times UTC)") && all.contains("! error  1 m 1 s"), "{all}");
-        assert!(all.ends_with("skipped (missing or unreadable): gone"), "{all}");
+        assert!(
+            all.contains("Events (newest 2 of 3; times UTC)") && all.contains("! error  1 m 1 s"),
+            "{all}"
+        );
+        assert!(
+            all.ends_with("skipped (missing or unreadable): gone"),
+            "{all}"
+        );
         let one = render(&v, Some("x1"), 20);
-        assert!(one.contains("plan\n  2026-12-17 10:00:00  intent.started  cli  ok  5 ms\n"), "{one}");
-        assert!(one.contains("design\n  2026-12-17 10:00:00  stage.reported  cli  ! error  1 m 1 s"), "{one}");
-        assert_eq!(render(&json!({"events": [], "usage": [], "skipped": []}), Some("x9"), 20), "  no intents with events yet\n\nTimeline (times UTC)\n  no events for x9".trim_end());
+        assert!(
+            one.contains("plan\n  2026-12-17 10:00:00  intent.started  cli  ok  5 ms\n"),
+            "{one}"
+        );
+        assert!(
+            one.contains("design\n  2026-12-17 10:00:00  stage.reported  cli  ! error  1 m 1 s"),
+            "{one}"
+        );
+        assert_eq!(
+            render(
+                &json!({"events": [], "usage": [], "skipped": []}),
+                Some("x9"),
+                20
+            ),
+            "  no intents with events yet\n\nTimeline (times UTC)\n  no events for x9".trim_end()
+        );
     }
 }
