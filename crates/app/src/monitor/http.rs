@@ -449,6 +449,10 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             return Response::ok("text/javascript; charset=utf-8", HUB_JS.to_owned())
         }
         ("/api/events" | "/api/usage" | "/api/settings/access" | "/api/settings/registry" | "/api/app", _) => {}
+        (p, _) if ext_api(p) => {}
+        ("/extensions", None) if ctx.hub.is_none() => {
+            return Response::ok("text/html; charset=utf-8", INDEX.to_owned())
+        }
         (p, None) if ctx.hub.is_some() && board_page(p) => {
             return Response::ok("text/html; charset=utf-8", INDEX.to_owned())
         }
@@ -513,6 +517,7 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             "/api/settings/ai" => get_ai(ctx, &token),
             "/api/settings/agents" => get_agents(ctx),
             "/api/settings/github/login" => get_login(ctx, &token),
+            p if ext_api(p) => get_extensions(ctx, p),
             p => match &ctx.hub {
                 Some(h) if hub_api(p) => get_hub(h, p),
                 _ => Response::err(404, "not_found"),
@@ -560,7 +565,39 @@ fn board_page(path: &str) -> bool {
     match segments(path)[..] {
         ["board"] => true,
         ["board", "task" | "intent", id] => util::valid_id(id),
+        ["board", "extensions"] => true,
         _ => false,
+    }
+}
+
+/// `/api/extensions` and `/api/extensions/<kind>/<name>` with an allow-listed kind and name
+/// (GET, both modes, P2d D7).
+fn ext_api(path: &str) -> bool {
+    use dtech_aidlc_core::extension::item_rel;
+    match segments(path)[..] {
+        ["api", "extensions"] => true,
+        ["api", "extensions", k, n] => item_rel(k, n).is_some(),
+        _ => false,
+    }
+}
+
+/// The two extension GETs: the hub with its repos' `origin/<db>`, or in Mode 1 the registered
+/// project roots read from their working copy.
+fn get_extensions(ctx: &Ctx, path: &str) -> Response {
+    use dtech_aidlc_core::extension;
+    let (hub, sources) = match &ctx.hub {
+        Some(h) => (Some(h.path.as_path()), extension::hub_sources(&h.path)),
+        None => {
+            let Ok(roots) = home::roots(&ctx.home) else {
+                return Response::err(503, "registry_unavailable");
+            };
+            let rows = roots.into_iter().filter(|r| !r.hub).map(|r| (r.name, "working-copy".to_owned(), Ok(extension::Source::Dir(r.path)))).collect();
+            (None, rows)
+        }
+    };
+    match segments(path)[..] {
+        ["api", "extensions", k, n] => extension::detail(k, n, hub, &sources).map_or_else(|| Response::err(404, "not_found"), Response::json),
+        _ => Response::json(extension::listing(&sources, hub)),
     }
 }
 
@@ -579,6 +616,8 @@ fn hub_api(path: &str) -> bool {
             util::valid_id(id)
         }
         ["api", "intents", id, "artifacts", stage] => util::valid_id(id) && util::valid_id(stage),
+        ["api", "intents", id, "extensions", stage] => util::valid_id(id) && dtech_aidlc_core::stages::get(stage).is_some(),
+        ["api", "extensions", "hub" | "repo", k, n] => dtech_aidlc_core::extension::item_rel(k, n).is_some(),
         _ => false,
     }
 }
@@ -853,9 +892,14 @@ fn get_hub(h: &home::Root, path: &str) -> Response {
         },
         ["api", "intents", id] => match intent::status(&h.path, Some(id)) {
             Ok(mut v) => {
-                // Every row carries `policy` and `revision` (null when absent) for the board.
+                // Every row carries `policy`, `revision`, `extensions` (the recorded revisions)
+                // and `ext_stale` (null when absent) for the board.
+                let st = intent::state(&h.path, id).unwrap_or_default();
                 for row in v["stages"].as_array_mut().into_iter().flatten() {
-                    for k in ["policy", "revision"] {
+                    if let Some(x) = row["stage"].as_str().and_then(|s| st["stages"][s].get("extensions")) {
+                        row["extensions"] = x.clone();
+                    }
+                    for k in ["policy", "revision", "extensions", "ext_stale"] {
                         if row.get(k).is_none() {
                             row[k] = serde_json::Value::Null;
                         }
@@ -876,6 +920,7 @@ fn get_hub(h: &home::Root, path: &str) -> Response {
         ["api", "intents", id, "artifacts", stage] if stages::get(stage).is_some() => {
             intent::artifact(&h.path, id, stage).map_or_else(intent_err, Response::json)
         }
+        ["api", "intents", id, "extensions", stage] => intent::stage_extensions(&h.path, id, stage).map_or_else(intent_err, Response::json),
         _ => Response::err(404, "not_found"),
     }
 }
@@ -3406,6 +3451,152 @@ mod tests {
         std::thread::sleep(Duration::from_secs(3));
         assert!(!parent.join("gh.active").exists(), "gh finished its sign-in");
         assert_eq!(delete().status, 200);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// `git -c user… -C <dir> <args>`, asserted; trimmed stdout.
+    fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-C"])
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// Hub repos with `file://` remotes (`remotes/acme/<name>.git`) holding `files`, and their base
+    /// clones under `<hub>/.dtech-aidlc/repos/`. Returns each repo's `origin/main` sha.
+    fn ext_repos(ctx: &Ctx, parent: &std::path::Path, repos: &[(&str, &[(&str, &str)])]) -> Vec<String> {
+        let hub = hub_path(ctx);
+        let mut shas = Vec::new();
+        for (name, files) in repos {
+            let seed = parent.join("seeds").join(name);
+            std::fs::create_dir_all(&seed).unwrap();
+            git_in(&seed, &["init", "-q", "-b", "main"]);
+            std::fs::write(seed.join("README"), "r\n").unwrap();
+            for (rel, text) in *files {
+                std::fs::create_dir_all(seed.join(rel).parent().unwrap()).unwrap();
+                std::fs::write(seed.join(rel), text).unwrap();
+            }
+            git_in(&seed, &["add", "-A"]);
+            git_in(&seed, &["commit", "-q", "-m", "seed"]);
+            let bare = parent.join(format!("remotes/acme/{name}.git"));
+            git_in(parent, &["clone", "-q", "--bare", seed.to_str().unwrap(), bare.to_str().unwrap()]);
+            dtech_aidlc_core::repos::add_hub(&hub, &serde_json::json!({"name": name, "github": format!("acme/{name}"), "description": "r"})).unwrap();
+            let r = dtech_aidlc_core::repos::load_hub(&hub).unwrap().into_iter().find(|r| r.name == *name).unwrap();
+            let clone = dtech_aidlc_core::worktree::ensure_clone(&hub, &r, &ctx.tools.github_url, &[]).unwrap();
+            shas.push(git_in(&clone, &["rev-parse", "origin/main"]));
+        }
+        shas
+    }
+
+    fn hub_file(ctx: &Ctx, rel: &str, text: &str) {
+        let p = hub_path(ctx).join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    /// P2d AC16: the hub listing (7 agents, 6 templates, flags) and the detail read from `origin/main`.
+    #[test]
+    fn extensions_list_hub() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        hub_file(&ctx, ".dtech-aidlc/templates/design.md", "## Hub notes\nh\n");
+        hub_file(&ctx, ".dtech-aidlc/templates/plan.md", "## Extra\nh\n");
+        let shas = ext_repos(&ctx, &parent, &[
+            ("a", &[(".dtech-aidlc/templates/design.md", "## A notes\na\n")]),
+            ("b", &[(".dtech-aidlc/agents/dtech-aidlc-designer.md", "Be careful.\n"), (".dtech-aidlc/templates/plan.md", "## extra\nb\n")]),
+        ]);
+        let r = get(&ctx, "/api/extensions", &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v = json(&r);
+        assert_eq!(v["mode"], "hub");
+        assert_eq!(v["repos"], serde_json::json!([
+            {"name": "a", "source": "origin/main", "base": shas[0], "error": null},
+            {"name": "b", "source": "origin/main", "base": shas[1], "error": null},
+        ]));
+        let items = v["items"].as_array().unwrap();
+        assert_eq!(items.iter().filter(|i| i["kind"] == "agent").count(), 7);
+        assert_eq!(items.iter().filter(|i| i["kind"] == "template").count(), 6);
+        let item = |k: &str, n: &str| items.iter().find(|i| i["kind"] == k && i["name"] == n).unwrap().clone();
+        let design = item("template", "design");
+        assert_eq!((&design["hub"]["present"], &design["repos"]["a"]["present"], &design["repos"]["b"]["present"]), (&true.into(), &true.into(), &false.into()));
+        assert_eq!(design["conflict"], false);
+        assert_eq!(item("template", "plan")["conflict"], true, "hub ## Extra vs repo b ## extra");
+        assert_eq!(item("agent", "dtech-aidlc-designer")["repos"]["b"]["present"], true);
+        assert_eq!(item("agent", "dtech-aidlc-designer")["hub"]["present"], false);
+        assert_eq!(v["audit"], serde_json::json!([]));
+        let d = json(&get(&ctx, "/api/extensions/template/design", &token));
+        assert_eq!((&d["kind"], &d["name"], &d["path"]), (&"template".into(), &"design".into(), &".dtech-aidlc/templates/design.md".into()));
+        assert!(d["standard"].as_str().unwrap().contains("## "), "{d}");
+        assert_eq!(d["hub"]["text"], "## Hub notes\nh\n");
+        assert_eq!((&d["repos"][0]["source"], &d["repos"][0]["base"], &d["repos"][0]["text"]), (&"origin/main".into(), &shas[0].clone().into(), &"## A notes\na\n".into()));
+        assert_eq!(d["errors"], serde_json::json!([]));
+        let pa = d["preview"]["a"].as_str().unwrap();
+        assert!(pa.contains("<!-- hub layer · ") && pa.contains("Hub notes") && pa.contains(&format!("<!-- repo layer · a @ {} · ", &shas[0][..7])) && pa.contains("A notes"), "{pa}");
+        assert!(!d["preview"]["-"].as_str().unwrap().contains("A notes"));
+        let d = json(&get(&ctx, "/api/extensions/template/plan", &token));
+        assert!(d["errors"][0].as_str().unwrap().starts_with("duplicate template heading: ## Extra"), "{d}");
+        assert_eq!(get(&ctx, "/api/extensions/agent/evil", &token).status, 404);
+        assert_eq!(get(&ctx, "/api/extensions/skill/design", &token).status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// P2d AC17 (GET half): Mode 1 lists the registered roots from their working copy.
+    #[test]
+    fn extensions_mode1_read_only() {
+        let (ctx, parent, token) = fixture(&["p"]);
+        std::fs::create_dir_all(parent.join("p/.dtech-aidlc/templates")).unwrap();
+        std::fs::write(parent.join("p/.dtech-aidlc/templates/design.md"), "## P notes\np\n").unwrap();
+        let r = request(&ctx, "GET", "/extensions", "127.0.0.1:12345", "", b"");
+        assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"));
+        assert_eq!(request(&ctx, "GET", "/board/extensions", "127.0.0.1:12345", "", b"").status, 404);
+        let v = json(&get(&ctx, "/api/extensions", &token));
+        assert_eq!((&v["mode"], &v["hub"]), (&"repo".into(), &serde_json::Value::Null));
+        assert_eq!(v["repos"], serde_json::json!([{"name": "p", "source": "working-copy", "base": null, "error": null}]));
+        let design = v["items"].as_array().unwrap().iter().find(|i| i["name"] == "design").unwrap().clone();
+        assert_eq!((&design["hub"], &design["repos"]["p"]["present"]), (&serde_json::Value::Null, &true.into()));
+        let d = json(&get(&ctx, "/api/extensions/template/design", &token));
+        assert!(d["preview"]["p"].as_str().unwrap().contains("P notes"), "{d}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// P2d AC21: approved stage rows carry the recorded revisions; the badge route previews them.
+    #[test]
+    fn intent_stage_extensions_route() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        hub_file(&ctx, ".dtech-aidlc/agents/dtech-aidlc-planner.md", "Plan carefully.\n");
+        let id = intent_at(&ctx, "badges", "design");
+        let v = json(&get(&ctx, &format!("/api/intents/{id}"), &token));
+        let rows = v["stages"].as_array().unwrap();
+        let plan = rows.iter().find(|r| r["stage"] == "plan").unwrap();
+        assert!(plan["extensions"]["hub"].is_string() && plan["extensions"]["repo"].is_null(), "{plan}");
+        assert_eq!(plan["ext_stale"], serde_json::Value::Null);
+        let test = rows.iter().find(|r| r["stage"] == "test").unwrap();
+        assert_eq!((&test["extensions"], &test["ext_stale"]), (&serde_json::Value::Null, &serde_json::Value::Null));
+        let r = get(&ctx, &format!("/api/intents/{id}/extensions/plan"), &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let b = json(&r);
+        assert!(b["current"]["preview"].as_str().unwrap().contains("Plan carefully."), "{b}");
+        assert_eq!(b["changed"], false);
+        assert_eq!(get(&ctx, &format!("/api/intents/{id}/extensions/nope"), &token).status, 404);
+        assert_eq!(get(&ctx, "/api/intents/missing-id/extensions/plan", &token).status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// P2d AC13f (http half): an invalid hub template still lets the intent page load.
+    #[test]
+    fn intent_get_extension_error() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent::start(&hub, "cli", "bad ext", None).unwrap()["id"].as_str().unwrap().to_owned();
+        let std_heading = stages::get("plan").unwrap().headings()[0];
+        hub_file(&ctx, ".dtech-aidlc/templates/plan.md", &format!("## {}\nx\n", std_heading.to_lowercase()));
+        let r = get(&ctx, &format!("/api/intents/{id}"), &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let e = json(&r)["extension_error"].as_str().unwrap().to_owned();
+        assert!(e.starts_with("extensions invalid:") && e.contains("templates/plan.md"), "{e}");
         std::fs::remove_dir_all(parent).unwrap();
     }
 }

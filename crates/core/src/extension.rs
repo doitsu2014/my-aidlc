@@ -33,6 +33,7 @@ pub const REPO_MAX: usize = 64 * 1024;
 /// A hub-layer PUT body `content` cap (UTF-8 bytes).
 pub const CONTENT_MAX: usize = 32 * 1024;
 
+#[derive(Clone)]
 pub enum Source {
     /// Mode 1 project root or hub root: `<root>/.dtech-aidlc/{agents,templates}/…` from disk.
     Dir(PathBuf),
@@ -339,14 +340,219 @@ pub fn preview(stage: &Stage, layers: &[Layer], draft: Option<(&str, &str)>) -> 
     for (kind, name) in [("agent", stage.agent), ("template", stage.id)] {
         out += standard_text(kind, name).unwrap_or_default();
         for e in r.entries.iter().filter(|e| e.kind == kind) {
-            let head = match (&e.repo, &e.base) {
-                (Some(r), Some(b)) => format!("<!-- repo layer · {r} @ {} · {} -->", short(b), e.revision),
-                _ => format!("<!-- {} layer · {} -->", e.layer, e.revision),
-            };
-            out += &format!("\n{head}\n{}", e.text);
+            out += &layer_block(e.layer, e.repo.as_deref(), e.base.as_deref(), &e.revision, &e.text);
         }
     }
     Ok(out)
+}
+
+/// One preview block: `\n<!-- <layer> layer · <rev> -->\n<text>` (a repo adds `<repo> @ <short>`).
+fn layer_block(layer: &str, repo: Option<&str>, base: Option<&str>, revision: &str, text: &str) -> String {
+    let head = match (repo, base) {
+        (Some(r), Some(b)) => format!("<!-- repo layer · {r} @ {} · {revision} -->", short(b)),
+        _ => format!("<!-- {layer} layer · {revision} -->"),
+    };
+    format!("\n{head}\n{text}")
+}
+
+/// A board source row: `(name, source label, Ok(layer source) | Err(row error))`.
+pub type BoardSource = (String, String, Result<Source, String>);
+
+/// `.dtech-aidlc/<agents|templates>/<name>.md` when `kind` and `name` are allow-listed.
+pub fn item_rel(kind: &str, name: &str) -> Option<String> {
+    match kind {
+        "agent" if AGENT_NAMES.contains(&name) => Some(format!(".dtech-aidlc/agents/{name}.md")),
+        "template" if TEMPLATE_NAMES.contains(&name) => Some(format!(".dtech-aidlc/templates/{name}.md")),
+        _ => None,
+    }
+}
+
+/// The stage `resolve` runs for one item: the template's stage, or a stage with that agent (the
+/// loop manager has no stage of its own, so it borrows the first one; only its file is kept).
+fn item_stage(kind: &str, name: &str) -> Option<Stage> {
+    let (s, agent) = match kind {
+        "template" => (crate::stages::get(name)?, None),
+        _ => {
+            let a = *AGENT_NAMES.iter().find(|a| **a == name)?;
+            (STAGES.iter().find(|s| s.agent == a).unwrap_or(&STAGES[0]), Some(a))
+        }
+    };
+    Some(Stage { id: s.id, agent: agent.unwrap_or(s.agent), artifact: s.artifact, inputs: s.inputs, template: s.template })
+}
+
+/// The hub's repo rows for the board: each base clone at `origin/<db>` (a local ref, no fetch).
+pub fn hub_sources(hub: &Path) -> Vec<BoardSource> {
+    let mut out = Vec::new();
+    for r in crate::repos::load_hub(hub).unwrap_or_default() {
+        let clone = crate::worktree::base(hub, &r);
+        if !clone.is_dir() {
+            out.push((r.name.clone(), "-".to_owned(), Err("no clone yet".to_owned())));
+            continue;
+        }
+        let row = match crate::worktree::default_branch(&clone, &r) {
+            Err(e) => ("-".to_owned(), Err(e)),
+            Ok(db) => {
+                let label = format!("origin/{db}");
+                let sha = git(&clone, &["rev-parse", "--verify", "-q", &format!("{label}^{{commit}}")])
+                    .map(|b| String::from_utf8_lossy(&b).trim().to_owned());
+                match sha {
+                    Ok(b) if valid_base(&b) => (label, Ok(Source::Git { repo: r.name.clone(), clone, base: Some(b) })),
+                    _ => (label.clone(), Err(format!("cannot read {label}"))),
+                }
+            }
+        };
+        out.push((r.name, row.0, row.1));
+    }
+    out
+}
+
+fn base_of(src: &Source) -> Option<&str> {
+    match src {
+        Source::Git { base, .. } => base.as_deref(),
+        Source::Dir(_) => None,
+    }
+}
+
+/// The resolve layers of the board: the hub (when any), then every readable repo source.
+fn board_layers(hub: Option<&Path>, sources: &[BoardSource]) -> Vec<Layer> {
+    let mut out: Vec<Layer> = hub.map(|h| Layer { label: "hub", source: Source::Dir(h.to_path_buf()) }).into_iter().collect();
+    out.extend(sources.iter().filter_map(|(_, _, s)| s.as_ref().ok()).map(|s| Layer { label: "repo", source: s.clone() }));
+    out
+}
+
+/// The hub-mode validation errors of one item over `layers` (`draft` replaces the hub text):
+/// the errors that name its file, plus any that name no file (a base commit that cannot be read).
+fn item_errors(kind: &'static str, name: &str, layers: &[Layer], draft: Option<&str>) -> Vec<String> {
+    let (Some(rel), Some(stage)) = (item_rel(kind, name), item_stage(kind, name)) else {
+        return Vec::new();
+    };
+    resolve_with(&stage, layers, draft.map(|t| (kind, t)))
+        .err()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| e.contains(&rel) || !e.contains(".dtech-aidlc/"))
+        .collect()
+}
+
+/// `{present, revision, error}` of one file in one layer.
+fn presence(layer: &Layer, rel: &str) -> (Value, Option<(String, String)>) {
+    match read(layer, rel) {
+        Ok(None) => (json!({"present": false, "revision": null, "error": null}), None),
+        Ok(Some((b, text))) => {
+            let rev = util::fingerprint(&b);
+            (json!({"present": true, "revision": rev, "error": null}), Some((rev, text)))
+        }
+        Err(e) => (json!({"present": true, "revision": null, "error": e}), None),
+    }
+}
+
+/// The last 50 lines of `extensions-audit.jsonl`, newest first.
+fn audit_tail(hub: &Path) -> Vec<Value> {
+    let text = std::fs::read_to_string(hub.join(".dtech-aidlc").join(AUDIT)).unwrap_or_default();
+    text.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(50).collect()
+}
+
+/// The audit file under `<hub>/.dtech-aidlc/`.
+pub const AUDIT: &str = "extensions-audit.jsonl";
+
+/// `GET /api/extensions`: the 7 agent and 6 template items with their hub and repo presence,
+/// the `conflict` flag (a duplicate template heading over hub + all repos) and the audit tail.
+/// `hub: None` is Mode 1: the sources are the registered project roots, no audit.
+// ponytail: one resolve per template item (up to 3 git calls per repo) on every load; cache by
+// base sha if the board gets slow with many repos.
+pub fn listing(sources: &[BoardSource], hub: Option<&Path>) -> Value {
+    let layers = board_layers(hub, sources);
+    let mut items = Vec::new();
+    for (kind, names) in [("agent", &AGENT_NAMES[..]), ("template", &TEMPLATE_NAMES[..])] {
+        for name in names {
+            let rel = item_rel(kind, name).unwrap_or_default();
+            let hub_row = hub.map(|h| presence(&Layer { label: "hub", source: Source::Dir(h.to_path_buf()) }, &rel).0);
+            let mut repos = serde_json::Map::new();
+            for (n, _, s) in sources {
+                let row = match s {
+                    Ok(src) => presence(&Layer { label: "repo", source: src.clone() }, &rel).0,
+                    Err(e) => json!({"present": false, "revision": null, "error": e}),
+                };
+                repos.insert(n.clone(), row);
+            }
+            let conflict = hub.is_some() && kind == "template" && item_errors(kind, name, &layers, None).iter().any(|e| e.starts_with("duplicate template heading"));
+            items.push(json!({"kind": kind, "name": name, "path": rel, "hub": hub_row, "repos": repos, "conflict": conflict}));
+        }
+    }
+    let repos: Vec<Value> = sources
+        .iter()
+        .map(|(n, label, s)| json!({"name": n, "source": label, "base": s.as_ref().ok().and_then(base_of), "error": s.as_ref().err()}))
+        .collect();
+    json!({
+        "mode": if hub.is_some() { "hub" } else { "repo" },
+        "hub": hub.map(|h| json!({"path": h.display().to_string()})),
+        "repos": repos,
+        "items": items,
+        "audit": hub.map(audit_tail).unwrap_or_default(),
+    })
+}
+
+/// `GET /api/extensions/<kind>/<name>`: the standard text, the hub and repo texts, the errors and
+/// the resolved preview per repo (`"-"` = standard + hub). `None` when not allow-listed.
+pub fn detail(kind: &str, name: &str, hub: Option<&Path>, sources: &[BoardSource]) -> Option<Value> {
+    let rel = item_rel(kind, name)?;
+    let kind: &'static str = if kind == "agent" { "agent" } else { "template" };
+    let standard = standard_text(kind, name).unwrap_or_default();
+    let mut errors = Vec::new();
+    let mut base_preview = standard.to_owned();
+    let hub_row = hub.map(|h| match read(&Layer { label: "hub", source: Source::Dir(h.to_path_buf()) }, &rel) {
+        Ok(Some((b, text))) => {
+            let rev = util::fingerprint(&b);
+            base_preview += &layer_block("hub", None, None, &rev, &text);
+            json!({"text": text, "revision": rev})
+        }
+        Ok(None) => Value::Null,
+        Err(e) => {
+            errors.push(e);
+            Value::Null
+        }
+    });
+    let mut preview = serde_json::Map::new();
+    preview.insert("-".into(), json!(base_preview));
+    let mut rows = Vec::new();
+    for (n, label, s) in sources {
+        let mut row = json!({"name": n, "source": label, "base": null, "text": null, "revision": null, "error": null});
+        match s {
+            Err(e) => row["error"] = json!(e),
+            Ok(src) => {
+                row["base"] = json!(base_of(src));
+                let layer = Layer { label: if hub.is_some() { "repo" } else { "project" }, source: src.clone() };
+                match read(&layer, &rel) {
+                    Ok(Some((b, text))) => {
+                        let rev = util::fingerprint(&b);
+                        if hub.is_none() && kind == "template" {
+                            if let Err(e) = artifact::extension_headings(&text, &crate::stages::get(name).map(|s| s.headings()).unwrap_or_default()) {
+                                errors.push(format!("{n}: {e}"));
+                            }
+                        }
+                        let layer_name = if hub.is_some() { "repo" } else { "project" };
+                        preview.insert(n.clone(), json!(base_preview.clone() + &layer_block(layer_name, hub.is_some().then_some(n.as_str()), base_of(src), &rev, &text)));
+                        row["text"] = json!(text);
+                        row["revision"] = json!(rev);
+                    }
+                    Ok(None) => {
+                        preview.insert(n.clone(), json!(base_preview));
+                    }
+                    Err(e) => {
+                        if hub.is_none() {
+                            errors.push(format!("{n}: {e}"));
+                        }
+                        row["error"] = json!(e);
+                    }
+                }
+            }
+        }
+        rows.push(row);
+    }
+    if hub.is_some() {
+        errors = item_errors(kind, name, &board_layers(hub, sources), None);
+    }
+    Some(json!({"kind": kind, "name": name, "path": rel, "standard": standard, "hub": hub_row, "repos": rows, "errors": errors, "preview": preview}))
 }
 
 #[cfg(test)]
