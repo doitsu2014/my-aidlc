@@ -237,7 +237,8 @@
       h('span', { class: 'label' }, 'Policy: ' + (r.policy || 'none')),
       h('span', { class: 'label', title: r.revision || '' }, 'Revision: ' + short(r.revision)),
       r.artifact && r.artifact !== '-' ? button('View artifact', () => showArtifact(r.stage).catch(failed)) : h('span', { class: 'label' }, 'No artifact'),
-      r.note ? h('span', { class: 'text-xs text-muted' }, r.note) : null);
+      r.note ? h('span', { class: 'text-xs text-muted' }, r.note) : null,
+      extBadges(id, r));
     const cur = rows.find((r) => r.stage === s.stage);
     const running = s.runner && s.runner.state === 'running';
     const needsHuman = !running && cur && cur.status === 'ready' && cur.policy === 'human';
@@ -246,6 +247,7 @@
         [fmt(e.at), e.action, e.stage, viaLabel(e.via), e.by, e.revision ? 'revision ' + short(e.revision) : '', e.reason || e.note || '']
           .filter(Boolean).join(' · '))));
     const stagesTab = h('div', { class: 'flex flex-col gap-6' },
+      s.extension_error ? h('div', { role: 'alert', class: 'callout card err' }, 'Extensions: ' + s.extension_error) : null,
       runnerPanel(s),
       needsHuman ? approval(id, cur) : null,
       affectedPanel(s.repos || []),
@@ -272,6 +274,30 @@
     page(s.id + ' · ' + (s.title || ''), h('div', { class: 'flex gap-2 items-center' }, link('/board', '← Board'), tabs),
       h('div', { class: 'flex flex-wrap gap-x-4 gap-y-2 items-center' }, info),
       stagesTab, telemetryTab);
+  }
+  // P2d R21: per-stage `ext: hub · <rev>` / `ext: repo · <rev>` badges from the recorded
+  // revisions; a click opens that stage's resolved brief. `ext_stale` gets its own note.
+  function extBadges(id, r) {
+    const x = r.extensions || {};
+    const open = () => extDialog(id, r.stage).catch(failed);
+    const badge = (layer, label) => x[layer] ? h('button', { type: 'button', class: 'text-xs', title: x[layer], onclick: open }, label + short(x[layer])) : null;
+    if (!x.hub && !x.repo && !r.ext_stale) return null;
+    return h('div', { class: 'flex flex-wrap gap-2 items-center' }, badge('hub', 'ext: hub · '), badge('repo', 'ext: repo · '),
+      r.ext_stale ? h('span', { class: 'text-xs err' }, 'Extensions changed since this stage reported; refresh the brief and report again.') : null);
+  }
+  async function extDialog(id, stage) {
+    const b = await getJson('/api/intents/' + enc(id) + '/extensions/' + enc(stage));
+    const d = h('dialog', { class: 'card' });
+    const errs = b.errors || [];
+    d.append(h('div', { class: 'flex flex-col gap-2' },
+      h('h2', { class: 'card-title m-0' }, stage + ' · resolved brief'),
+      b.changed ? h('p', { class: 'm-0 err' }, 'changed since this stage ran') : null,
+      errs.length ? h('ul', { class: 'm-0' }, errs.map((e) => h('li', { class: 'err' }, e))) : null,
+      h('pre', { class: 'm-0 overflow-auto max-h-[70vh] text-xs' }, (b.current && b.current.preview) || '(no preview)'),
+      h('div', { class: 'flex gap-2' }, button('Close', () => d.close()))));
+    d.addEventListener('close', () => d.remove());
+    document.body.appendChild(d);
+    d.showModal();
   }
   // The runner: state and log tail; Retry only when blocked, Run only when not managed and open.
   function runnerPanel(s) {

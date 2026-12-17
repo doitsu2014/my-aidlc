@@ -3863,6 +3863,15 @@ mod tests {
 
     /// P2d AC7: the empty-hub banner strings in `hub.js`.
     #[test]
+    fn hub_js_ext_badges() {
+        // R21: per-stage badges from the recorded revisions open the stage's resolved brief.
+        for l in ["'ext: hub · '", "'ext: repo · '", "'/extensions/'", "extension_error", "ext_stale",
+                  "changed since this stage ran", "extBadges(id, r)", "d.showModal()"] {
+            assert!(HUB_JS.contains(l), "{l}");
+        }
+    }
+
+    #[test]
     fn hub_js_empty_hub_banner() {
         for want in ["Add a repo in Settings → Repos", "/settings#hub-repos", "function repoBanner", "repos.length > 0", "repoBanner(repos)", "repoBanner(rs.repos || [])"] {
             assert!(HUB_JS.contains(want), "{want}");
