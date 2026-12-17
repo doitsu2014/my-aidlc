@@ -4,6 +4,7 @@
 pub mod ai;
 pub mod artifact;
 pub mod config;
+pub mod extension;
 pub mod github;
 pub mod home;
 pub mod hub;

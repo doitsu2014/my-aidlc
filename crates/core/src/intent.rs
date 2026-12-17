@@ -538,20 +538,9 @@ fn log_agent_review(st: &mut Value, action: &str, stage: &str, revision: &str, n
     st["history"].as_array_mut().expect("array").push(event);
 }
 
-/// Stable content fingerprint used to bind review evidence to the exact artifact bytes.
-/// This is a revision identifier, not a cryptographic integrity or identity guarantee.
-fn fingerprint(bytes: &[u8]) -> String {
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("fnv1a64:{:016x}:{}", hash, bytes.len())
-}
-
 fn artifact_revision(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read artifact: {e}"))?;
-    Ok(fingerprint(&bytes))
+    Ok(util::fingerprint(&bytes))
 }
 
 /// Fingerprint tracked changes (including staged changes) and untracked file contents.
@@ -562,7 +551,7 @@ fn build_implementation_revision(root: &Path, id: &str, st: &Value) -> Result<St
     if !frozen.is_empty() {
         let mut evidence = crate::worktree::evidence(root, id, &frozen)?;
         evidence.extend_from_slice(artifact_revision(&intent_dir(root, id).join("plan.md"))?.as_bytes());
-        return Ok(format!("build:{}", fingerprint(&evidence)));
+        return Ok(format!("build:{}", util::fingerprint(&evidence)));
     }
     let run_git = |args: &[&str]| -> Result<Vec<u8>, String> {
         let out = std::process::Command::new("git")
@@ -601,7 +590,7 @@ fn build_implementation_revision(root: &Path, id: &str, st: &Value) -> Result<St
     }
     let plan = artifact_revision(&intent_dir(root, id).join("plan.md"))?;
     evidence.extend_from_slice(plan.as_bytes());
-    Ok(format!("build:{}", fingerprint(&evidence)))
+    Ok(format!("build:{}", util::fingerprint(&evidence)))
 }
 
 fn build_plan_revision(path: &Path) -> Result<String, String> {

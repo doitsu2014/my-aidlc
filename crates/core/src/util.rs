@@ -152,6 +152,17 @@ pub fn os_random(_buf: &mut [u8]) -> io::Result<()> {
     Err(io::Error::other("no OS random source"))
 }
 
+/// Stable content fingerprint used to bind review evidence to the exact artifact bytes.
+/// This is a revision identifier, not a cryptographic integrity or identity guarantee.
+pub fn fingerprint(bytes: &[u8]) -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("fnv1a64:{:016x}:{}", hash, bytes.len())
+}
+
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
