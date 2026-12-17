@@ -1,7 +1,7 @@
 //! `report` names every missing or empty section of the artifact.
 mod common;
 use common::*;
-use dtech_aidlc::intent;
+use dtech_aidlc_core::intent;
 
 #[test]
 fn template_extension_validation_rejects_malformed_or_duplicate_sections() {
@@ -14,12 +14,12 @@ fn template_extension_validation_rejects_malformed_or_duplicate_sections() {
         "## Extra\nx\n## extra\ny",
     ] {
         assert!(
-            dtech_aidlc::artifact::extension_headings(fragment, &standard).is_err(),
+            dtech_aidlc_core::artifact::extension_headings(fragment, &standard).is_err(),
             "{fragment}"
         );
     }
     assert_eq!(
-        dtech_aidlc::artifact::extension_headings("## Extra\ntext\n### nested\nmore", &standard)
+        dtech_aidlc_core::artifact::extension_headings("## Extra\ntext\n### nested\nmore", &standard)
             .unwrap(),
         ["Extra"]
     );

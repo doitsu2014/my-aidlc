@@ -1,0 +1,25 @@
+//! dtech-aidlc-core: the AI-native SDLC loop (plan → design → build → test → deploy → maintain).
+//! The core library used by `dtech-aidlc` (crates/cli) and `dtech-aidlc-web` (crates/web).
+
+pub mod ai;
+pub mod artifact;
+pub mod config;
+pub mod extension;
+pub mod github;
+pub mod home;
+pub mod hub;
+pub mod install;
+pub mod intent;
+pub mod keychain;
+pub mod repos;
+pub mod runner;
+#[cfg(unix)]
+pub mod runner_loop;
+pub mod stages;
+pub mod store;
+pub mod task;
+pub mod session_usage;
+pub mod spawn;
+pub mod telemetry;
+pub mod util;
+pub mod worktree;

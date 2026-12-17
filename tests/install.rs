@@ -1,7 +1,7 @@
 //! Claude Code install: agents, commands, deny rules, MCP server; safe to rerun.
 mod common;
 use common::*;
-use dtech_aidlc::{config, install, stages};
+use dtech_aidlc_core::{config, install, stages};
 use serde_json::{json, Value};
 
 #[test]
@@ -40,6 +40,21 @@ fn install_writes_every_file_with_the_configured_model() {
     }
     let mcp: Value = serde_json::from_str(&read(&root, ".mcp.json")).unwrap();
     assert_eq!(mcp["mcpServers"]["dtech-aidlc"]["command"], "dtech-aidlc-mcp");
+}
+
+#[test]
+fn agents_mention_inline_extensions() {
+    // P2d D9: hub briefs carry layer text inline; repo text comes from the base commit.
+    let root = tmp();
+    install::install(&root, "claude").unwrap();
+    for a in ["planner", "designer", "builder", "tester", "releaser", "operator", "loop-manager"] {
+        let t = read(&root, &format!(".claude/agents/dtech-aidlc-{a}.md"));
+        assert!(t.contains("`extensions.layers`") && t.contains("base commit"), "{a}");
+    }
+    assert!(read(&root, ".claude/agents/dtech-aidlc-loop-manager.md").contains("`agent_extension` and `extensions`"));
+    assert!(read(&root, ".claude/commands/dtech-aidlc-loop.md").contains("`agent_extension` and `extensions`"));
+    let expand = read(&root, ".claude/commands/dtech-aidlc-expand.md");
+    assert!(expand.contains("/board/extensions") && expand.contains("standard → hub → repo") && expand.contains("no automatic winner"));
 }
 
 #[test]

@@ -1,23 +1,37 @@
-[package]
-name = "dtech-aidlc"
-version = "2.12.0"
+[workspace]
+members = ["crates/core", "crates/web", "crates/cli"]
+resolver = "2"
+
+[workspace.package]
+version = "2.18.0"
 edition = "2021"
 license = "MIT"
 publish = false
 rust-version = "1.100"
-default-run = "dtech-aidlc"
 
-[dependencies]
+[workspace.dependencies]
 serde_json = { version = "1.0", features = ["preserve_order"] }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 
-[lib]
-path = "rust-cli/lib.rs"
+# cargo-leptos: the hydrate lib to wasm, Tailwind, then the ssr server (`cargo leptos build --release`).
+[[workspace.metadata.leptos]]
+name = "dtech-aidlc-web"
+output-name = "dtech-aidlc-web"
+bin-package = "dtech-aidlc-web"
+lib-package = "dtech-aidlc-web"
+site-root = "target/site"
+site-pkg-dir = "pkg"
+tailwind-input-file = "crates/web/style/tailwind.css"
+bin-features = ["ssr"]
+bin-default-features = false
+lib-features = ["hydrate"]
+lib-default-features = false
+lib-profile-release = "wasm-release"
+hash-files = false
 
-[[bin]]
-name = "dtech-aidlc"
-path = "rust-cli/main.rs"
-
-[[bin]]
-name = "dtech-aidlc-mcp"
-path = "rust-cli/mcp_main.rs"
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

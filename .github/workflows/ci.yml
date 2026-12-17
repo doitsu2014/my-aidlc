@@ -55,10 +55,63 @@ jobs:
         run: Add-Content -Path $env:GITHUB_PATH -Value "$env:GITHUB_WORKSPACE\target\debug"
 
       - name: Build
-        run: cargo build --locked
+        run: cargo build --locked --workspace
 
       - name: Test
-        run: cargo test --locked --no-fail-fast
+        run: cargo test --locked --workspace --no-fail-fast
 
       - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  # The web UI: the hydrate lib to wasm, Tailwind, and the ssr server with the site embedded.
+  site:
+    name: site (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    env:
+      CARGO_LEPTOS_VERSION: 0.3.13
+      LEPTOS_TAILWIND_VERSION: v4.3.5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            experimental: false
+          # Best effort only, not a release claim.
+          - os: ubuntu-latest
+            experimental: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust 1.100 with wasm32
+        run: |
+          rustup toolchain install 1.100 --profile minimal --component clippy --target wasm32-unknown-unknown
+          rustup default 1.100
+
+      - name: Cache cargo-leptos
+        id: cargo-leptos
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-leptos
+          key: cargo-leptos-${{ runner.os }}-${{ env.CARGO_LEPTOS_VERSION }}
+
+      - name: Install cargo-leptos
+        if: steps.cargo-leptos.outputs.cache-hit != 'true'
+        run: cargo install cargo-leptos --locked --version "$CARGO_LEPTOS_VERSION"
+
+      - name: Build the site
+        run: cargo leptos build --release
+
+      - name: Clippy (wasm)
+        run: cargo clippy -p dtech-aidlc-web --lib --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Test with the site embedded
+        run: cargo test -p dtech-aidlc-web --locked
+
+      - name: Install
+        run: cargo install --path crates/web --locked --root "$RUNNER_TEMP/inst"
+
+      - name: Sizes (printed, not a gate)
+        run: |
+          ls -l "$RUNNER_TEMP/inst/bin/dtech-aidlc-web" target/site/pkg/dtech-aidlc-web.wasm
+          echo "soft budgets: binary <= 25 MB, wasm <= 3 MB"

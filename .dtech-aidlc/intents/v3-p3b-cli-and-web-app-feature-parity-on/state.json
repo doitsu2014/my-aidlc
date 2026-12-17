@@ -1,0 +1,61 @@
+{
+  "id": "v3-p3b-cli-and-web-app-feature-parity-on",
+  "title": "v3 P3b: CLI and web app feature parity on one core, PR/CI on board, runner gaps, P3a leftovers (docs/plans/v3-core-app-hub)",
+  "parent": "v3-p3a-web-app-on-leptos-ssr-hydrate-and",
+  "created": "2026-12-17T09:49:45.105Z",
+  "stage": "design",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-17T10:05:13.110Z",
+      "revision": "fnv1a64:bf2802a4c634f4a9:13298"
+    },
+    "design": {
+      "status": "pending"
+    },
+    "build": {
+      "status": "pending"
+    },
+    "test": {
+      "status": "pending"
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-17T09:49:45.105Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-17T09:51:51.116Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-17T10:05:13.110Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "decision": "approve",
+      "actor": "local",
+      "revision": "fnv1a64:bf2802a4c634f4a9:13298",
+      "reason": null
+    }
+  ]
+}

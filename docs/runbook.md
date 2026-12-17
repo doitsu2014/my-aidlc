@@ -28,7 +28,7 @@ plan → design → build → test → deploy → maintain ─┐
 
 ## One-time setup
 
-1. **Install.** `cargo install --path . --locked`, then `dtech-aidlc install` in your project. Restart Claude Code and approve the `dtech-aidlc` MCP server.
+1. **Install.** `cargo install --path crates/cli --locked` (and `cargo install --path crates/web --locked` for the web app, `dtech-aidlc-web`), then `dtech-aidlc install` in your project. Restart Claude Code and approve the `dtech-aidlc` MCP server.
 2. **Write `CLAUDE.md`** at the repo root. Run `/init`, then cut it to one page:
    - one command each for build, test and lint, with an example of healthy output;
    - the conventions that matter;
@@ -262,7 +262,48 @@ Claude runs a gate only with `dtech-aidlc decide`, and only after you answer the
 
 The deploy command asks a second question ("Accept the release?") before it approves.
 
+### Gates in a hub
+
+A hub (`dtech-aidlc init --hub <dir>`) has a gate policy per stage in its `config.json` `gates`: `human` or `delegated`. Defaults: plan..test `delegated`, deploy and maintain `human`. Change them on `/settings` (Workflow).
+
+- `human`: the loop's agent review is refused (`stage <s> needs a human decision (gate policy human)`). The loop stops, and a person decides on the board (`/board/intent/<id>`, Approval panel) or with `dtech-aidlc approve|reject`.
+- `delegated`: the loop's agent review decides. The board refuses a decision; the CLI is still allowed.
+- The policy is snapshotted when a stage opens. A change applies only to stages that have not started.
+- The board always sends the revision it showed. Pass `--revision <r>` to the CLI for the same check (`report` and `next` print it; for build use `review_revision`). A changed artifact fails with no state change.
+- Each human decision adds `decision`, `actor: "local"`, `revision` and `reason` to its `history` entry. A board decision has `via: "board"` and `origin: "app"`; the timeline shows `agent-review` as "delegated" and `ask` as "cli (ask)".
+- An invalid `config.json` blocks every transition that keeps an intent open (since 2.15.0, also in Mode 1). Fix the file to continue; `close` still works.
+
+### The runner in a hub (Unix)
+
+`dtech-aidlc-web` on a hub runs intents by spawning `claude -p`, one session per stage, at most `max_parallel` at a time; a session past `stage_timeout` loses its process group and the run is `blocked`. The web app prints `runner: <n> queued, max_parallel <m>` as its second startup line. `dtech-aidlc hub run [--hub <name>]` runs the same queue in a terminal, without the web app. Only one process runs a hub's queue: the first to take `<hub>/.dtech-aidlc/runner.lock`. A second one stops (`hub run`) or serves the board without running (`dtech-aidlc-web` prints `runner: not started here: …`).
+
+1. Pick how sessions reach a model (Settings, AI): the `machine` profile uses `claude`'s own login on this machine (log in once; run **Test**), an `apikey` profile or an `endpoint` gateway profile uses a key you store with the key field or `printf '%s\n' "$KEY" | dtech-aidlc ai set-key <profile>`. Then pick GitHub access (Settings, GitHub): method A uses the machine `gh` login (**Sign in** shows a device code, or `gh auth login` / `dtech-aidlc github login`), method B a fine-grained PAT (`printf '%s\n' "$PAT" | dtech-aidlc github set-token`), needed if the hub clones private repos. Check repos on Settings, Repos with **Check access**: Design refuses a repo that is `read-only` or `not-found`.
+2. New task intents (`dtech-aidlc start "<idea>" --task <id>` or the board's Add intent) are queued at once and start as soon as a slot is free. This costs tokens straight away. Other intents start with **Run** on `/board/intent/<id>`.
+3. Plan..Test with policy `delegated` are decided by the session's agent review. A `human` stage, Deploy and Maintain end as `awaiting_approval`: decide on the board or with the CLI, and the next stage is queued.
+4. A `blocked` run shows its reason and log tail on the intent page. Fix the cause, then press **Retry**; nothing respawns on its own. A Build that needs a different repo set shows the `dtech-aidlc back <id> design --note "…"` command to run.
+5. From Build on, the session works in `<hub>/.dtech-aidlc/worktrees/<id>/<repo>` on branch `aidlc/<id>`, made from the repo's `path` clone (a fetch, a branch and a worktree entry are added there) or a hub clone in `<hub>/.dtech-aidlc/repos/`. dtech-aidlc removes only folders under `worktrees/<id>/` and never deletes a branch.
+
+Binaries and URLs come from `DTECH_AIDLC_CLAUDE` (else the hub `config.json` `claude_bin`, else `claude`), `DTECH_AIDLC_GH` (else `gh`; account switch needs gh 2.40+) and `DTECH_AIDLC_GITHUB_URL` (default `https://github.com/`). The runner sets `DTECH_AIDLC_ROOT` to the hub for each session; the CLI uses it as the project root. `dtech-aidlc github status|login|logout` manages the machine `gh` accounts from a terminal; Settings, GitHub offers Switch and Sign out. Account changes are audited on the hub, never with token values.
+
+AI profiles and GitHub method B: keys and the PAT live only in the OS keychain (macOS `/usr/bin/security`, Linux `secret-tool` from libsecret-tools); with neither, only `machine` and method A work. `config.json` gets a `hub_id` the first time a secret is stored, and keychain items are named after it, so a copied hub folder shares them. Each spawn builds its env once: the allowlist, `DTECH_AIDLC_ROOT`, the profile's `ANTHROPIC_*` names, then under B `GH_TOKEN`, an empty `GH_CONFIG_DIR` and a `GIT_CONFIG_COUNT` credential helper (git 2.31+). A missing key, token or keychain blocks the stage before any git call or spawn, with a reason that names the profile or method; an auth failure inside a session is `blocked` and never respawned. `DTECH_AIDLC_FAKE_KEYCHAIN` stores secrets as plain files for tests and dev builds and is ignored by release builds; the board shows `keychain: fake (test)`.
+
+Security limits: agents run with Bash and can read `ANTHROPIC_*` and `GH_TOKEN` from their own env, and same-user processes can read a session's env and the keychain items; use a key made only for the hub and a PAT limited to the hub repos. A session runs with `allow: Bash`, an allowlisted env and deny rules for the gate commands, `decide`, the token, `gh pr merge` and edits to the hub's `config.json`, `repos.json`, `settings-audit.jsonl`, `state.json`, `runner.json` and session settings. Deny rules stop mistakes, not a determined agent (`sh -c` or a `gh api` call is not matched). A session uses the machine `gh` account, so it can push wherever that account can. The hub itself never merges.
+
 If you add `Bash(dtech-aidlc decide:*)` to `allow`, your answer is the only human step. For a regulated team, put `Bash(dtech-aidlc decide:*)` in managed `ask` (always prompt) or `deny` (typed `!` gates only), and put the deny rules and hooks in managed settings that engineers cannot change. See [settings](https://code.claude.com/docs/en/settings). Check `history` in `state.json` if in doubt.
+
+### Hub repos and extensions
+
+**Empty hub.** A hub with no repos in `repos.json` cannot pass Design (every hub intent needs `## Affected repos`). `start` and `task new` warn on stderr, and the board shows a banner. Add a repo in Settings → Repos (`dtech-aidlc-web`, then `/settings#hub-repos`), then report Design again.
+
+**Layers.** Each stage reads standard → hub layer (`<hub>/.dtech-aidlc/agents/<agent>.md`, `templates/<stage>.md`) → repo layers (the same paths in each frozen repo, from Build on). Edit the hub layer on `/board/extensions` (Save validates first; the Expand wizard guides a new one). Change a repo layer through a commit or PR in that repo: Build and later read it from the repo's base commit in `state.json` `repos[i].base`, never from the worktree. The endpoints are `GET /api/extensions`, `GET /api/extensions/<kind>/<name>`, `PUT /api/extensions/hub/<kind>/<name>` and `GET /api/intents/<id>/extensions/<stage>`.
+
+**Extension conflicts.** `extensions invalid:` lists every problem with its layer label, for example `duplicate template heading: ## Extra in hub .dtech-aidlc/templates/build.md and repo a:.dtech-aidlc/templates/build.md@1a2b3c4`. No side wins: rename or remove the heading in one layer (hub on `/board/extensions`, repo by a commit), then Retry the run. A repo fix reaches only intents whose base includes it; an intent already past Build start keeps its base, so fix the hub side, or send the intent back to Design for a new freeze. Existing hubs: repos that already carried Mode 1 extensions can now clash at Build start.
+
+**Stale after an extension edit.** Editing a hub file (or a base change) after `report` marks the ready stage `stale: extensions changed`; decisions with a revision get `stale_revision`. Get a fresh brief, bring the artifact in line, and report again. The `ext: hub · <rev>` badge on the intent page opens the resolved brief and says whether it changed.
+
+**Save is stricter than `next`.** A board hub-layer Save also refuses a clash with every hub repo's `origin/<default branch>` layer, not only the frozen repos of some intent. So a Save can be refused while every current intent still resolves; fix the repo side or choose another heading.
+
+**Audit and tamper.** Each Save appends to `<hub>/.dtech-aidlc/extensions-audit.jsonl` (no content). Runner sessions cannot Edit or Write the hub layer; a Bash write is not blocked but changes the revision, so the stage goes stale with no audit line.
 
 ## Writing good artifacts
 
@@ -286,17 +327,26 @@ Commit `.dtech-aidlc/intents/`, `.dtech-aidlc/lessons.md`, `.dtech-aidlc/config.
 
 dtech-aidlc tells git to ignore `.dtech-aidlc/telemetry/`.
 
+A hub kept in git should ignore `.dtech-aidlc/intents/*/runs/`, `.dtech-aidlc/worktrees/` and `.dtech-aidlc/repos/` (session logs, worktrees and hub clones).
+
 ## Telemetry
 
 Every operation from the CLI or MCP writes one event: trace = intent, span = stage, plus agent, model, via, origin, outcome and duration. It never writes titles, notes or artifact text.
 
-`dtech-aidlc monitor` shows events per intent on `127.0.0.1`. Use it to see where intents wait: a long gap before `gate.approved` is a review bottleneck, not a coding one.
+`dtech-aidlc-web` shows events per intent for every registered repo on `127.0.0.1`. Use it to see where intents wait: a long gap before `gate.approved` is a review bottleneck, not a coding one. `dtech-aidlc monitor` prints the same data as text in a terminal (intents with stage, events, errors and tokens, then the newest events; `monitor <id>` for one intent's timeline; `--json` for the raw rows), with no server.
 
-The page shows tiles, a chart and a sidebar of intents, with a 7d / 30d / 90d / All range picker (default 30d). It reads the newest 5000 events and says `latest 5000 only` when older data may be missing. Chart.js 4.6.2 is vendored in `rust-cli/monitor/assets/chart.umd.min.js` and served at `/chart.umd.min.js`; at each release check `npm view chart.js version` and its advisories, then re-vendor (steps in the comment above `CHART_JS` in `http.rs`).
+- **Registry.** `dtech-aidlc install` registers the repo in `~/.dtech-aidlc/registry.json`; re-run it once in repos installed before 2.14.0. `serve` re-reads the registry on each request. A repo whose folder is gone shows as `missing` and is skipped; remove it on `/settings`. Started inside an unregistered repo, `serve` prints a hint to run `dtech-aidlc install` there.
+- **Token.** `serve` prints `http://127.0.0.1:<port>/monitor#token=<token>` once. The token is fixed and lives in `~/.dtech-aidlc/token` (`0600`). `dtech-aidlc token show` prints it; `dtech-aidlc token rotate` (or Rotate on `/settings`, after re-entering the current token) replaces it at once, and other open tabs then ask you to sign in again.
+- **Port.** `--port <n>`, else `~/.dtech-aidlc/app.json` (saved on `/settings`, applies after a restart), else 7420. A busy port is an error; start with `--port <n>` to pick another.
+- **Home.** `DTECH_AIDLC_HOME=<absolute path>` moves `~/.dtech-aidlc` for the CLI, the app and the tests. Use a temp dir to try things without touching your real registry.
+- **Hub mode.** `serve` picks the hub once at startup. With exactly one hub registered it runs in hub mode and prints `monitor: hub "<name>" → http://127.0.0.1:<port>/board#token=…`; `--hub <registry name>` picks one when two or more are registered. Without `--hub`, two or more hubs mean repo mode and the line `monitor: several hubs registered (a, b); start with --hub <name> to open a board`. A hub registered while `serve` runs needs a restart. If the hub folder disappears, the hub API routes answer 503 `hub_unavailable` and `/monitor` keeps working.
+- **Board.** `/board` (tasks in New / Active / Done, New task, Mark Done?), `/board/task/<id>` (intents, usage, Add intent) and `/board/intent/<id>` (stages, telemetry, audit timeline, Approval). Hub settings on `/settings` (General, Repos, Workflow) append every change to `<hub>/.dtech-aidlc/settings-audit.jsonl`, and a token rotate adds `{"group":"access","key":"token","new":"token rotated"}` without the value.
+
+The page has a top nav (Monitor, Settings) and a Repo filter in the top bar ("All repos" adds a Repo column to the intents and events tables). Monitor shows tiles, a chart and the intents table (click a row to select the intent), with a 7d / 30d / 90d / All range picker (default 30d). It reads the newest 5000 events and says `latest 5000 only` when older data may be missing. Chart.js 4.6.2 is vendored in `crates/web/src/monitor/assets/chart.umd.min.js` and served at `/chart.umd.min.js`; at each release check `npm view chart.js version` and its advisories, then re-vendor (steps in the comment above `CHART_JS` in `http.rs`).
 
 ### Session usage contract and limits
 
-Checked against 20 real Claude Code transcripts. The fixtures below and in `tests/session_usage.rs` / `rust-cli/session_usage.rs` were constructed for this change, not captured or sanitized from real conversations. Synthetic passes validate only an assumed adapter contract; no real fixture is required for these tests, and no real-version support claim follows from them.
+Checked against 20 real Claude Code transcripts. The fixtures below and in `tests/session_usage.rs` / `crates/core/src/session_usage.rs` were constructed for this change, not captured or sanitized from real conversations. Synthetic passes validate only an assumed adapter contract; no real fixture is required for these tests, and no real-version support claim follows from them.
 
 Assumed transcript row shape: top-level `type: "assistant"`, owner `sessionId`, object `message` with stable `id` and object `usage`. Its four independently optional fields are `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`. Synthetic exclusions use boolean top-level `isSidechain: true` and `isSubagent: true`; these spellings are fixture conventions, not verified real-version aliases. Rows of any other `type` are skipped. A row of an unknown type (not `user`, `system` or `progress`) that carries a `message.usage` object invalidates exact coverage (`unsupported_transcript`). Foreign owners are excluded; absent ownership/ID or unsupported assistant shape invalidates exact coverage.
 
@@ -359,14 +409,23 @@ PY
 
 The explicit JSON and persisted version-1 SQLite event both contain `(150, 30, 500, 40)`, two responses, `complete`, `main_transcript`; processed input is 690, not fresh input 690 or cache reads 540. Repeating collection produces another replacement with identical totals. Change the synthetic envelope event to `SessionEnd` to obtain `checkpoint: "session_end"`.
 
-For API inspection, run `dtech-aidlc monitor --port 8765` **in the disposable project** in another terminal. Copy its displayed bearer token into `TOKEN` locally (do not put it in a URL), then query:
+For API inspection, register the disposable project in a disposable home and start the dashboard in another terminal (export the same `SYNTHETIC` there first):
 
 ```sh
+export DTECH_AIDLC_HOME="$SYNTHETIC/home"
+(cd "$SYNTHETIC/project" && dtech-aidlc install)
+dtech-aidlc-web --port 8765
+```
+
+Back in the first terminal, read the token into `TOKEN` locally (do not put it in a URL), then query:
+
+```sh
+TOKEN=$(DTECH_AIDLC_HOME="$SYNTHETIC/home" dtech-aidlc token show)
 curl --silent --show-error --header "Authorization: Bearer $TOKEN" \
   'http://127.0.0.1:8765/api/events?session=Synthetic_A&limit=1000'
 ```
 
-The same endpoint accepts `trace=<existing-intent>&session=Synthetic_A` and applies both filters; a whole-session snapshot has no invented trace, so that combination normally excludes it. Session IDs allow 1–128 ASCII letters/digits/underscores/hyphens. Stop the disposable monitor, then remove only the disposable root with `rm -rf -- "$SYNTHETIC"`.
+The same endpoint accepts `trace=<existing-intent>&session=Synthetic_A` and applies both filters; a whole-session snapshot has no invented trace, so that combination normally excludes it. Session IDs allow 1–128 ASCII letters/digits/underscores/hyphens. Each row carries `"repo": "project"`; add `&root=project` to read only that repo. Stop the disposable server, then remove only the disposable root (it holds the disposable home too) with `rm -rf -- "$SYNTHETIC"`.
 
 ### Stop and SessionEnd hooks
 

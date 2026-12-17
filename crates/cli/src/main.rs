@@ -1,0 +1,508 @@
+//! `dtech-aidlc` CLI. Runs in the current folder. `--json` prints the raw result.
+
+mod admin;
+mod monitor;
+
+use dtech_aidlc_core::{config, home, hub, install, intent, repos, session_usage, task, telemetry, util};
+use std::io::Read;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const HELP: &str = "dtech-aidlc — the AI-native SDLC loop: plan → design → build → test → deploy → maintain
+
+Setup
+  dtech-aidlc install [--harness claude]       agents, slash commands, gate guard, MCP server; creates missing .dtech-aidlc/config.json as {}
+  dtech-aidlc config model                     model per agent
+  dtech-aidlc config model <agent> <model>     opus | sonnet | haiku | fable | inherit | claude-<id> | default
+  dtech-aidlc repos                            list .dtech-aidlc/repos.json repository dependencies
+  dtech-aidlc init --hub <dir> [--name \"<n>\"]   create a hub (tasks, board, gate policy) and register it
+
+Loop (people and agents)
+  dtech-aidlc start \"<idea>\" [--parent <id>]
+  dtech-aidlc status [<id>]
+  dtech-aidlc next [<id>]                      brief for the current stage
+  dtech-aidlc report [<id>] <stage>            check the artifact, mark it ready for review
+  dtech-aidlc review <id> <stage> <approve|reject|plan-accept> <revision> [--note \"...\"]
+
+Tasks (hubs)
+  dtech-aidlc task new \"<title>\" [--description \"...\"] [--hints a,b]
+  dtech-aidlc task list
+  dtech-aidlc task show <id>
+  dtech-aidlc task done <id>                     mark the task Done (final)
+  dtech-aidlc start \"<idea>\" --task <id> [--hints a,b]   start an intent under a task
+
+Gates (people only)
+  dtech-aidlc approve <id> <stage> [--note \"...\"] [--revision <r>]
+  dtech-aidlc reject  <id> <stage> --note \"...\" [--revision <r>]
+  dtech-aidlc back    <id> <stage> --note \"...\"     go back to an earlier stage
+  dtech-aidlc skip    <id> <stage> --reason \"...\"
+  dtech-aidlc close   <id> --reason \"...\"           end the intent at any stage
+
+Gates for Claude after a question
+  dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note \"...\"]
+
+Hub runner
+  dtech-aidlc hub run [--hub <name>]           run the hub's queued intents in this terminal (no web app)
+
+Monitor (text; the dashboard and board are dtech-aidlc-web)
+  dtech-aidlc monitor [--repo <name>] [--limit <n>]   intents and the newest events of all registered repos
+  dtech-aidlc monitor <id> [--repo <name>]            one intent's timeline
+
+Telemetry
+  dtech-aidlc telemetry collect-session [--hook]  session envelope on stdin; --hook is silent
+  dtech-aidlc usage <id> [--json]              token usage, sessions, events and errors of one intent
+
+Settings (machine and hub)
+{ADMIN}
+
+Add --json to any command for machine-readable output.";
+
+struct Args {
+    pos: Vec<String>,
+    flags: Vec<(String, String)>,
+    json: bool,
+}
+
+impl Args {
+    fn parse(raw: Vec<String>) -> Result<Args, String> {
+        let mut a = Args { pos: vec![], flags: vec![], json: false };
+        let mut it = raw.into_iter();
+        while let Some(x) = it.next() {
+            match x.as_str() {
+                "--json" => a.json = true,
+                "--hook" => a.flags.push((x, String::new())),
+                "--parent" | "--note" | "--reason" | "--harness" | "--hub" | "--name" | "--task"
+                | "--hints" | "--description" | "--revision" | "--repo" | "--limit" => {
+                    let v = it.next().ok_or(format!("{x} needs a value"))?;
+                    a.flags.push((x, v));
+                }
+                f if f.starts_with("--") => return Err(format!("unknown option {f}")),
+                _ => a.pos.push(x),
+            }
+        }
+        Ok(a)
+    }
+
+    fn flag(&self, name: &str) -> Option<&str> {
+        self.flags.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    /// Fails on options this command does not take.
+    fn only(&self, allowed: &[&str]) -> Result<(), String> {
+        match self.flags.iter().find(|(k, _)| !allowed.contains(&k.as_str())) {
+            Some((k, _)) => Err(format!("{k} does not apply to this command")),
+            None => Ok(()),
+        }
+    }
+}
+
+fn usage(msg: &str) -> Result<Value, String> {
+    Err(format!("{msg}\nRun `dtech-aidlc help` for usage."))
+}
+
+/// The registered hub that contains `root`.
+fn need_hub(root: &Path) -> Result<PathBuf, String> {
+    hub::find(&home::dir()?, root).ok_or_else(|| "not a hub: run dtech-aidlc init --hub <dir>, then run this inside it".into())
+}
+
+/// On success in a hub with no repos, the empty-hub warning on stderr; `r` is returned as is.
+fn warn_empty(root: &Path, r: Result<Value, String>) -> Result<Value, String> {
+    if let (true, Some(w)) = (r.is_ok(), repos::empty_hub_warning(root)) {
+        eprintln!("dtech-aidlc: warning: {w}");
+    }
+    r
+}
+
+/// `a, b` → `["a", "b"]`; empty items are dropped.
+fn hints(s: &str) -> Vec<String> {
+    s.split(',').map(str::trim).filter(|h| !h.is_empty()).map(str::to_owned).collect()
+}
+
+/// Text output of `approve`/`reject` stays 2.14.0's; `--json` keeps the new `revision` key.
+fn text_drops_revision(a: &Args, mut v: Value) -> Value {
+    if !a.json {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("revision");
+        }
+    }
+    v
+}
+
+/// The folder commands run on: `.` (Mode 1, unchanged), or `DTECH_AIDLC_ROOT` when set, which
+/// must be a registered hub (runner sessions work in worktrees outside the hub).
+fn cli_root() -> Result<PathBuf, String> {
+    let Some(v) = std::env::var_os("DTECH_AIDLC_ROOT").filter(|v| !v.is_empty()) else {
+        return Ok(PathBuf::from("."));
+    };
+    let shown = PathBuf::from(&v);
+    let err = || format!("DTECH_AIDLC_ROOT {} is not a registered hub", shown.display());
+    let p = shown.canonicalize().map_err(|_| err())?;
+    match hub::find(&home::dir()?, &p) {
+        Some(h) if h == p => Ok(p),
+        _ => Err(err()),
+    }
+}
+
+fn run(a: &Args) -> Result<Value, String> {
+    let root = cli_root()?;
+    let p: Vec<&str> = a.pos.iter().map(String::as_str).collect();
+    match p.as_slice() {
+        ["install"] => {
+            a.only(&["--harness"])?;
+            // Resolve and validate the home first, so a failure leaves the repo untouched.
+            let home = home::dir()?;
+            home::roots(&home)?;
+            let mut out = install::install(&root, a.flag("--harness").unwrap_or("claude"))?;
+            let r = home::register(&home, &root, false)?;
+            out["registry"] = serde_json::json!({"name": r.name, "path": r.path});
+            Ok(out)
+        }
+        ["init"] => {
+            a.only(&["--hub", "--name"])?;
+            let dir = a.flag("--hub").ok_or("init needs --hub <dir>")?;
+            // An invalid registry fails before any write.
+            let home = home::dir()?;
+            home::roots(&home)?;
+            hub::init(&home, std::path::Path::new(dir), a.flag("--name"))
+        }
+        ["repos"] => match home::dir().ok().and_then(|h| hub::find(&h, &root)) {
+            Some(h) => repos::list_hub(&h),
+            None => repos::list(&root),
+        },
+        ["config", "model"] => config::list(&root),
+        ["config", "model", agent, model] => config::set(&root, agent, model),
+        ["start", title @ ..] if !title.is_empty() => match a.flag("--task") {
+            Some(t) => {
+                a.only(&["--task", "--hints"])?;
+                let hub = need_hub(&root)?;
+                warn_empty(&hub, task::add_intent(&hub, "cli", t, &title.join(" "), a.flag("--hints").map(hints)).map_err(|(_, m)| m))
+            }
+            None if a.flag("--hints").is_some() => Err("--hints needs --task".into()),
+            None => {
+                a.only(&["--parent"])?;
+                warn_empty(&root, intent::start(&root, "cli", &title.join(" "), a.flag("--parent")))
+            }
+        },
+        ["task", "new", title @ ..] if !title.is_empty() => {
+            a.only(&["--description", "--hints"])?;
+            let hub = need_hub(&root)?;
+            let h = a.flag("--hints").map(hints).unwrap_or_default();
+            warn_empty(&hub, task::new(&hub, &title.join(" "), a.flag("--description").unwrap_or(""), h).map_err(|(_, m)| m))
+        }
+        ["task", "list"] => {
+            a.only(&[])?;
+            task::list(&need_hub(&root)?).map_err(|(_, m)| m)
+        }
+        ["task", "show", id] => {
+            a.only(&[])?;
+            task::show(&need_hub(&root)?, id).map_err(|(_, m)| m)
+        }
+        ["task", "done", id] => {
+            a.only(&[])?;
+            task::done(&need_hub(&root)?, id).map_err(|(_, m)| m)
+        }
+        ["status"] => intent::status(&root, None),
+        ["status", id] => intent::status(&root, Some(id)),
+        ["next"] => intent::next(&root, "cli", None),
+        ["next", id] => intent::next(&root, "cli", Some(id)),
+        ["report", stage] => intent::report(&root, "cli", None, stage),
+        ["report", id, stage] => intent::report(&root, "cli", Some(id), stage),
+        ["review", id, stage, decision, revision] => {
+            a.only(&["--note"])?;
+            intent::agent_review(&root, id, stage, decision, revision, a.flag("--note"))
+        }
+        ["approve", id, stage] => {
+            a.only(&["--note", "--revision"])?;
+            let r = intent::gate(&root, "cli", id, stage, "approve", a.flag("--revision"), a.flag("--note"));
+            Ok(text_drops_revision(a, r?))
+        }
+        ["reject", id, stage] => {
+            a.only(&["--note", "--revision"])?;
+            let note = a.flag("--note").ok_or("reject needs --note \"what to change\"")?;
+            let r = intent::gate(&root, "cli", id, stage, "reject", a.flag("--revision"), Some(note));
+            Ok(text_drops_revision(a, r?))
+        }
+        ["back", id, stage] => {
+            a.only(&["--note"])?;
+            let note = a.flag("--note").ok_or("back needs --note \"what to change\"")?;
+            intent::back(&root, id, stage, note)
+        }
+        ["decide", id, action, rest @ ..] if rest.len() <= 1 => {
+            a.only(&["--note"])?;
+            intent::decide(&root, id, action, rest.first().copied(), a.flag("--note"))
+        }
+        ["skip", id, stage] => {
+            a.only(&["--reason"])?;
+            let reason = a.flag("--reason").ok_or("skip needs --reason \"why\"")?;
+            intent::skip(&root, id, stage, reason)
+        }
+        ["close", id] => {
+            a.only(&["--reason"])?;
+            let reason = a.flag("--reason").ok_or("close needs --reason \"why\"")?;
+            intent::close(&root, id, reason)
+        }
+        ["hub", "run"] => {
+            a.only(&["--hub"])?;
+            hub_run(a.flag("--hub"))
+        }
+        [] => usage("no command given"),
+        [cmd, ..] => usage(&format!("unknown command or wrong arguments: {cmd}")),
+    }
+}
+
+/// `hub run`: the hub's queue in this terminal, as the web app runs it, until Ctrl+C.
+#[cfg(unix)]
+fn hub_run(pick: Option<&str>) -> Result<Value, String> {
+    use dtech_aidlc_core::{runner_loop, spawn};
+    let home = home::dir()?;
+    let h = home::active_hub(&home::roots(&home)?, pick)?.ok_or("no hub: register one with dtech-aidlc init --hub <dir>")?;
+    let lock = runner_loop::lock(&h.path)?;
+    let env = spawn::utf8_env(std::env::vars_os());
+    let tools = spawn::Tools::from_env(&h.path, &env);
+    eprintln!("hub {} (Ctrl+C to stop)", h.path.display());
+    eprintln!("{}", runner_loop::banner(&h.path));
+    runner_loop::run_forever(h.path, home, tools, env, lock)
+}
+
+#[cfg(not(unix))]
+fn hub_run(_: Option<&str>) -> Result<Value, String> {
+    Err("hub run is not supported on this platform".into())
+}
+
+/// Human-readable output: tables for lists, `key: value` lines otherwise, the action last.
+fn render(v: &Value) -> String {
+    let mut out = String::new();
+    let cell = |v: &Value| match v {
+        Value::String(s) => s.clone(),
+        Value::Null => "-".into(),
+        other => other.to_string(),
+    };
+    if let Some(rows) = v["intents"].as_array() {
+        if rows.is_empty() {
+            return "No intents yet. Start one with /dtech-aidlc-plan <idea> or dtech-aidlc start \"<idea>\".".into();
+        }
+        for r in rows {
+            out += &format!("{:<42} {:<9} {:<9} {}\n", cell(&r["id"]), cell(&r["stage"]), cell(&r["status"]), cell(&r["title"]));
+        }
+        return out.trim_end().into();
+    }
+    if let Some(rows) = v.as_array() {
+        for r in rows {
+            let line: Vec<String> = r.as_object().into_iter().flatten().map(|(_, x)| format!("{:<22}", cell(x))).collect();
+            out += line.join(" ").trim_end();
+            out.push('\n');
+        }
+        return out.trim_end().into();
+    }
+    let Some(obj) = v.as_object() else {
+        return cell(v);
+    };
+    for (k, x) in obj {
+        match (k.as_str(), x) {
+            ("action" | "template" | "history", _) | (_, Value::Null) => {}
+            ("stages", Value::Array(rows)) => {
+                out += "stages:\n";
+                for r in rows {
+                    out += &format!("  {:<9} {:<9} {:<48} {}\n", cell(&r["stage"]), cell(&r["status"]), cell(&r["artifact"]), cell(&r["note"]));
+                }
+            }
+            (_, Value::Array(items)) => {
+                let items: Vec<String> = items.iter().map(cell).collect();
+                out += &format!("{k}: {}\n", if items.is_empty() { "-".into() } else { items.join(", ") });
+            }
+            _ => out += &format!("{k}: {}\n", cell(x)),
+        }
+    }
+    if let Some(action) = v["action"].as_str() {
+        out += &format!("\n→ {action}\n");
+    }
+    out.trim_end().into()
+}
+
+/// Text output of the `task` commands: one row per task, or `key: value` lines for one task.
+fn render_task(v: &Value) -> String {
+    let s = |x: &Value| x.as_str().map(str::to_owned).unwrap_or_else(|| x.to_string());
+    if let Some(rows) = v.as_array() {
+        if rows.is_empty() {
+            return "No tasks yet. Create one with dtech-aidlc task new \"<title>\".".into();
+        }
+        let line = |r: &Value| {
+            let n = r["intents"].as_array().map_or(0, Vec::len);
+            format!("{:<8} {:<7} {}  ({n} intents)", s(&r["id"]), s(&r["status"]), s(&r["title"]))
+        };
+        return rows.iter().map(line).collect::<Vec<_>>().join("\n");
+    }
+    let Some(obj) = v.as_object() else { return s(v) };
+    let mut out: Vec<String> = vec![];
+    for (k, x) in obj {
+        let text = match x {
+            Value::Array(items) if items.is_empty() => "none".into(),
+            Value::String(t) if t.is_empty() => "none".into(),
+            Value::Array(items) => items.iter().map(s).collect::<Vec<_>>().join(", "),
+            _ => s(x),
+        };
+        out.push(format!("{k}: {text}"));
+    }
+    out.join("\n")
+}
+
+fn collect_session(raw: Vec<String>) -> ExitCode {
+    // Recognize hook intent before parsing, so even malformed options stay silent.
+    let hook = raw.iter().any(|s| s == "--hook" || s.starts_with("--hook="));
+    let result = (|| -> Result<(Value, bool), String> {
+        let args = Args::parse(raw).map_err(|_| "invalid collector arguments")?;
+        args.only(&["--hook"]).map_err(|_| "invalid collector arguments")?;
+        if args.pos != ["telemetry", "collect-session"] || (hook && args.json) {
+            return Err("invalid collector arguments".into());
+        }
+        let started = std::time::Instant::now();
+        if !telemetry::enabled() { return Ok((serde_json::json!({"disabled":true}), args.json)); }
+        let mut bytes = Vec::new();
+        std::io::stdin().take(65537).read_to_end(&mut bytes).map_err(|_| "cannot read session envelope")?;
+        if bytes.len() > 65536 { return Err("session envelope exceeds limit".into()); }
+        let input: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid session envelope JSON")?;
+        let root = cli_root()?;
+        let (snapshot, rows) = session_usage::collect(&root, &input)?;
+        if snapshot["disabled"] != true {
+            let mut fields = snapshot.as_object().expect("snapshot object").clone();
+            fields.insert("via".into(), serde_json::json!("cli"));
+            fields.insert("origin".into(), serde_json::json!(util::origin()));
+            fields.insert("ms".into(), serde_json::json!(started.elapsed().as_millis().min(u64::MAX as u128) as u64));
+            fields.insert("outcome".into(), serde_json::json!(if snapshot["usage_status"] == "available" {"ok"} else {"error"}));
+            let session = snapshot["session_id"].as_str().unwrap_or_default();
+            // Any store error is ignored: the hook never fails.
+            let _ = dtech_aidlc_core::store::record_session(&root, &telemetry::stamp(fields), session, &rows);
+        }
+        Ok((snapshot,args.json))
+    })();
+    if hook { return ExitCode::SUCCESS; }
+    match result {
+        Ok((v,true)) => println!("{}",serde_json::to_string_pretty(&v).expect("json")),
+        Ok((v,false)) => {
+            // Unlike generic workflow rendering, unknown counts must remain visible.
+            for (k,x) in v.as_object().expect("snapshot object") {
+                println!("{k}: {}", x.as_str().map(str::to_owned).unwrap_or_else(|| x.to_string()));
+            }
+        }
+        Err(e) => { eprintln!("dtech-aidlc: {e}"); return ExitCode::FAILURE; }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `usage <id>`: unlike generic rendering, unknown (`null`) counts print as `unknown`.
+fn usage_report(a: &Args) -> ExitCode {
+    let result = a.only(&[]).and_then(|_| match a.pos.as_slice() {
+        [_, id] => telemetry::usage_report(&PathBuf::from("."), id),
+        _ => Err("usage needs one intent id".into()),
+    });
+    match result {
+        Ok(v) if a.json => println!("{}", serde_json::to_string_pretty(&v).expect("json")),
+        Ok(v) => {
+            let show = |x: &Value| x.as_str().map(str::to_owned).unwrap_or_else(|| if x.is_null() { "unknown".into() } else { x.to_string() });
+            for (k, x) in v.as_object().expect("report object") {
+                if k != "sessions" {
+                    println!("{k}: {}", show(x));
+                }
+            }
+            for s in v["sessions"].as_array().into_iter().flatten() {
+                let toks: Vec<String> = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+                    .iter().map(|k| format!("{k}={}", show(&s[*k]))).collect();
+                println!("session {}: turns={} {}", show(&s["session"]), show(&s["turns"]), toks.join(" "));
+            }
+        }
+        Err(e) => {
+            eprintln!("dtech-aidlc: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `monitor [<id>]`: the web Monitor's data as text (`--json`: the raw events and usage).
+fn monitor_report(a: &Args) -> ExitCode {
+    let result = a.only(&["--repo", "--limit"]).and_then(|_| {
+        let id = match a.pos.as_slice() {
+            [_] => None,
+            [_, id] => Some(id.as_str()),
+            _ => return Err("monitor takes at most one intent id".into()),
+        };
+        let last = match a.flag("--limit") {
+            None => 20,
+            Some(n) => n.parse().ok().filter(|n| *n > 0).ok_or("--limit needs a whole number from 1")?,
+        };
+        Ok((monitor::data(id, a.flag("--repo"))?, id, last))
+    });
+    match result {
+        Ok((v, _, _)) if a.json => println!("{}", serde_json::to_string_pretty(&v).expect("json")),
+        Ok((v, id, last)) => println!("{}", monitor::render(&v, id, last)),
+        Err(e) => {
+            eprintln!("dtech-aidlc: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn main() -> ExitCode {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.iter().take(2).map(String::as_str).eq(["telemetry", "collect-session"]) {
+        return collect_session(raw);
+    }
+    if raw.iter().any(|s| s == "--hook") {
+        eprintln!("dtech-aidlc: --hook does not apply to this command");
+        return ExitCode::from(2);
+    }
+    match raw.first().map(String::as_str) {
+        None | Some("help" | "--help" | "-h") => {
+            let admin: Vec<String> = admin::USAGE.lines().map(|l| format!("  {l}")).collect();
+            println!("{}", HELP.replace("{ADMIN}", &admin.join("\n")));
+            return ExitCode::SUCCESS;
+        }
+        Some("token" | "github" | "ai") => {
+            let args: Vec<&str> = raw.iter().map(String::as_str).collect();
+            return match admin::run(&args) {
+                Ok(c) => ExitCode::from(c),
+                Err(e) => {
+                    eprintln!("dtech-aidlc: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some("version" | "--version" | "-V") => {
+            println!("dtech-aidlc {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
+    let args = match Args::parse(raw) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("dtech-aidlc: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match args.pos.first().map(String::as_str) {
+        Some("usage") => return usage_report(&args),
+        Some("monitor") => return monitor_report(&args),
+        _ => {}
+    }
+    match run(&args) {
+        Ok(v) if args.json || args.pos == ["repos"] => {
+            println!("{}", serde_json::to_string_pretty(&v).expect("json"));
+            ExitCode::SUCCESS
+        }
+        Ok(v) if args.pos.first().map(String::as_str) == Some("task") => {
+            println!("{}", render_task(&v));
+            ExitCode::SUCCESS
+        }
+        Ok(v) => {
+            println!("{}", render(&v));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("dtech-aidlc: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "dtech-aidlc-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json = { workspace = true }
+rusqlite = { workspace = true }

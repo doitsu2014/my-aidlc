@@ -1,7 +1,7 @@
 //! Constructed synthetic fixtures only. Real transcripts are checked by hand (see CHANGELOG 2.0.8).
 mod common;
 use common::*;
-use dtech_aidlc::telemetry;
+use dtech_aidlc_core::telemetry;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::PathBuf;
@@ -42,6 +42,7 @@ impl Synthetic {
             .current_dir(&self.root)
             .env("CLAUDE_CONFIG_DIR", &self.config)
             .env("HOME", self.root.join("synthetic-home"))
+            .env("DTECH_AIDLC_HOME", test_home(&self.root))
             .env("DTECH_AIDLC_TELEMETRY", "on")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -84,7 +85,7 @@ impl Synthetic {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
     fn events(&self) -> Vec<Value> {
-        telemetry::query(&self.root, "session=A").unwrap()["events"]
+        query(&self.root, "session=A").unwrap()["events"]
             .as_array()
             .unwrap()
             .clone()
@@ -289,7 +290,7 @@ fn cli_hook_errors_are_silent_and_explicit_errors_are_sanitized() {
         assert!(!out.status.success());
         assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE_"));
     }
-    assert!(telemetry::query(&f.root, "").unwrap()["events"]
+    assert!(query(&f.root, "").unwrap()["events"]
         .as_array()
         .unwrap()
         .is_empty());

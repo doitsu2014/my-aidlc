@@ -2,6 +2,150 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+Web app on Leptos (SSR + hydrate) and Tailwind:
+
+- `dtech-aidlc-web` is a Leptos app rendered on the server, then hydrated in the browser; HTTP is axum on hyper. Every `/api` route keeps its methods, status codes, JSON bodies, `Allow` and `WWW-Authenticate` headers; the token, Host, Origin and body-size rules are unchanged.
+- One screen per route: `/monitor`, `/settings`, `/extensions` (Mode 1), `/board`, `/board/task/<id>`, `/board/intent/<id>`, `/board/extensions` (hub). `/` opens the Monitor, or the board in a hub. A single dark top bar holds Board · Monitor · Extensions · Settings, the Repo picker and the Mode, GitHub and connection pills. Settings is a tab list (Arrow keys, Home and End); `/settings#hub-repos` opens Repos. Task cards show repo-hint chips and stage dots. Range, Auto-refresh, theme and Refresh moved into the Monitor's own toolbar; dark is the default and the theme no longer follows the OS.
+- Install is two steps: `cargo leptos build --release`, then `cargo install --path crates/web --locked` (see README "Install"). `cargo install` alone gives a server whose pages are not interactive, with a build warning and a startup line `monitor: UI assets not embedded; build with cargo leptos build --release`.
+- Page responses carry `Content-Security-Policy` with a fresh `'nonce-…'` and `'wasm-unsafe-eval'` added to `script-src` (no `'unsafe-inline'`, no `'unsafe-eval'`); every other response keeps the old CSP. The old `/app.js`, `/app.css`, `/hub.js` and `/ext.js` are gone (404); the client is under `/pkg/`.
+- Socket-level differences (well-formed requests answer exactly as before): a stalled request head is closed after 5 s instead of a 408 JSON reply; a head that cannot be parsed gets an empty-body 400 instead of `{"error":"bad_request"}`; a head over 8 KiB gets an empty-body 431 instead of `{"error":"header_too_large"}`; responses carry a `Date` header and pages are sent chunked (no `Content-Length`); the server no longer drains unread request bytes after an error reply.
+
+Two apps on one core:
+
+- The workspace is `crates/core` (library), `crates/cli` and `crates/web`. The CLI and the web app each depend only on core, never on each other. The hub runner loop and session spawning moved into core.
+- `dtech-aidlc-app` is gone. `dtech-aidlc-app serve` is now `dtech-aidlc-web [--port <n>] [--hub <name>]`, installed with `cargo install --path crates/web --locked`. `dtech-aidlc monitor` no longer starts a server: it prints the Monitor's data as text (`monitor [<id>] [--repo <name>] [--limit <n>] [--json]`). `--port` and `--hub` are gone from it; use `dtech-aidlc-web`.
+- `token`, `github` and `ai` moved to the CLI: `dtech-aidlc token show|rotate`, `dtech-aidlc github …`, `dtech-aidlc ai …`, with the same arguments, output and exit codes. Errors start with `dtech-aidlc:`. `dtech-aidlc-app mcp` is gone; use `dtech-aidlc-mcp`, which `install` already writes to `.mcp.json`.
+- New: `dtech-aidlc hub run [--hub <name>]` runs a hub's queue in a terminal, without the web app (Unix).
+- One runner per hub: whichever process takes `<hub>/.dtech-aidlc/runner.lock` first runs the queue. `hub run` exits with an error when another process holds the lock. `dtech-aidlc-web` still serves the board and prints `runner: not started here: …`.
+- Runner sessions deny `Bash(dtech-aidlc token:*)` in place of `Bash(dtech-aidlc-app token:*)`. Messages that named `dtech-aidlc-app` now name `dtech-aidlc` or `dtech-aidlc-web`.
+
+## 2.18.0
+
+P2c fixes:
+
+- AI Test masks every secret it can see with one policy: the profile key or bearer and, under GitHub method B, `GH_TOKEN`. A value of 12 or more chars shows as `…` plus its last 4 chars, a shorter one as `****`; the longest secret is masked first and empty values are ignored. This covers the probe output, `ai-tests.json`, the HTTP body, the CLI output and every error AI Test returns. A runner session's own log is still whatever the agent prints.
+- AI Test: a probe whose wait fails kills and reaps its process group, and its reader threads are joined.
+- `ai-tests.json` is read, merged and written under a lock, so two concurrent tests keep both entries (per process; the CLI and serve can still race).
+- Deleting an AI profile saves `config.json` first and deletes the keychain item after. A failed save keeps the key; a failed keychain delete still returns success and is audited as `<profile>.keychain: delete_failed`.
+- Settings, GitHub Sign in: the login lock is never held across a `gh` call. A second Sign in while one is starting gets 409 `sign_in_running` at once, `GET /api/settings/github/login` answers at once, and a Cancel during the start ends the flow with 409 `sign_in_cancelled`.
+
+Empty hub:
+
+- `dtech-aidlc start` and `dtech-aidlc task new` in a hub with no repos print `dtech-aidlc: warning: this hub has no repos. Add a repo in Settings → Repos …` on stderr. stdout (also `--json`) and the exit code are unchanged. Mode 1 and MCP `start` print nothing.
+- The board shows the same advice as a banner on `/board`, the task page and the New task / Add intent dialogs, with a link to Settings → Repos.
+- A Design `report` that misses or breaks `## Affected repos`, and a Design approve with an unknown repo, end with `Fix the hub's repo list in Settings → Repos.`
+
+Two-layer extensions in a hub:
+
+- A hub resolves each stage as standard → hub layer (`<hub>/.dtech-aidlc/agents/`, `templates/`) → repo layer (the same paths inside each frozen repo, in `## Affected repos` order). Each layer adds to the one before and never replaces it. Plan and Design use the hub layer only; Build and later add the repo layers.
+- The repo layer is read from the repo's base commit, recorded once per frozen repo in `state.json` `repos[i].base` when Build starts (`git merge-base HEAD origin/<default branch>` in the worktree) and never moved. A base that is not 40 hex blocks the run and never reaches git. Changes in the worktree or newer commits on origin do not change what the stage reads.
+- Validation in a hub collects every error: a heading that matches a standard heading, a heading in two layers (case-insensitive, `duplicate template heading: ## <h> in <A> and <B>`), text before the first heading, an empty file, a repo file that is a symlink or over 64 KiB, or a base that cannot be read. No side wins automatically; the brief, `report` and Run fail with `extensions invalid:` and the list.
+- The hub brief adds `extensions` (`revision`, `hub`, `repo`, `layers`, each agent layer with its inline `text`). Agents apply that text instead of reading `agent_extension`.
+- `report` records the stage's extension revisions in `state.json` `stages.<s>.extensions` (approve keeps them). When the hub files or a base change after `report`, the ready stage is stale: `status` shows `ext_stale` and `stale: extensions changed`, the brief asks for a fresh report, a board or CLI decision with a revision gets 409 `stale_revision`, and the agent review refuses to approve.
+- A hub `status` with invalid extensions now succeeds with `extension_error` and a Blocked action (it used to fail). Mode 1 is unchanged.
+- Mode 1 behaves as in 2.17.0: one project layer, the same brief bytes, the same first-error messages, no new state or brief key.
+- **Existing hubs:** a hub whose frozen repos already carry Mode 1 extensions that clash with the hub layer or with each other now blocks at Build start (runner `blocked` with the list) where 2.17.0 ran. Fix one side, then Retry.
+- The runner checks the stage brief before every spawn (every stage): an extension error blocks before any session starts.
+- Runner sessions get Edit/Write denies on the hub `.dtech-aidlc/agents/**`, `.dtech-aidlc/templates/**` and `extensions-audit.jsonl`.
+
+Board and routes:
+
+- `/board/extensions` (hub): Agents (7) and Templates (6) with H/R marks and a `conflict` tag, the standard / hub / repo / resolved-brief columns, live validation, Save for the hub layer (disabled while errors exist), the audit, and an Expand wizard (type, layer, target, existing content, example; Save writes the hub layer, the repo layer offers Copy suggestion).
+- `/extensions` (Mode 1): the same view, read-only, over the registered projects' working copies.
+- The intent page shows `ext: hub · <rev>` / `ext: repo · <rev>` per stage; a click opens the stage's resolved brief and says when it changed since the stage ran. `extension_error` is an error callout.
+- `GET /api/extensions`, `GET /api/extensions/<agent|template>/<name>`, `GET /api/intents/<id>/extensions/<stage>`.
+- `PUT /api/extensions/hub/<kind>/<name>` with `{content, revision, dry_run?}`: allow-listed names only, bearer + Origin + Host checks, a 64 KiB body cap (other routes keep 4 KiB), `content` at most 32 KiB, an optimistic `revision` (409 `stale_revision`), empty content deletes the file, 400 `extension_invalid` with `errors`, 409 `extension_unsafe` for a symlink. `PUT …/repo/…` is 403 `repo_layer_read_only`; any other shape is 404 or 405.
+- Each hub-layer save appends `{"layer":"hub","kind","name","revision","actor":"local","at"}` to `<hub>/.dtech-aidlc/extensions-audit.jsonl` (no content).
+
+Known ceilings:
+
+- The hub-layer save lock is per process; a hand edit or a second process can still race, caught by the revision check and by stale marking.
+- A session's Bash can still write the hub layer: it is detected (the revision changes, the ready stage goes stale, no audit line), not prevented.
+- `ext_stale` resolves the layers (up to 3 git calls per frozen repo) on each status/board poll of a ready hub stage.
+- A board hub-layer Save is stricter than `next`: it refuses a clash with every hub repo's `origin/<default branch>` layer.
+
+## 2.17.0
+
+P2b fixes:
+
+- Runner: an intent waiting at a `human` gate stays `awaiting_approval` and `runner.json` is written once (no more queued/awaiting flapping). Moves to `awaiting_approval` and `done` never wait for a free `max_parallel` slot.
+- Runner restart: `serve` stops a session left from before only when the recorded process identity (pgid, start time, first command word) still matches exactly. Runs recorded by 2.16.0 have no identity and are only marked `blocked`, never signalled.
+- Runner: a panic in a tick is caught and printed (`runner: tick panicked: …`); the loop keeps going. Environment variables that are not UTF-8 are skipped instead of crashing serve.
+- `task add` / Add intent is all or nothing: if queueing or linking fails, the new intent folder is removed (its `intent.started` telemetry event stays).
+- `dtech-aidlc task new` text output prints `description: none` for an empty description. A `github logout` is audited as `account.logout` (the account signed out), plus `account` only when the active login changed.
+- Affected repos now apply to every intent in a hub, not only task intents: the Design brief asks for the `## Affected repos` table, `report` checks it, approving Design freezes it, Build works in worktrees. A hub with no repos in `repos.json` cannot pass Design.
+
+AI profiles (Settings, AI and `dtech-aidlc-app ai`):
+
+- `config.json -> ai` holds profiles of kind `machine` (Claude Code's own login on this machine; the default when `ai` is missing), `apikey` (an Anthropic API key) or `endpoint` (an LLM gateway: `base_url`, `auth` `bearer` or `apikey`). Each profile may map the aliases `opus`, `sonnet`, `haiku`, `fable` to model ids and set a `default_model`. No secret is ever in `config.json`; unknown profile keys are refused.
+- Session env names: key → `ANTHROPIC_API_KEY`, bearer → `ANTHROPIC_AUTH_TOKEN`, gateway → `ANTHROPIC_BASE_URL`, aliases → `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL`. Inherited `ANTHROPIC_*`, `CLAUDE_CODE_*`, `GH_TOKEN`, `GITHUB_TOKEN` and `GIT_CONFIG_*` still never reach a session.
+- The runner spawns each stage with the active profile, built once per spawn: a profile change affects only the next spawn. A missing key, a keychain error or an invalid profile blocks the stage before any git call or spawn, naming the profile. An agent set to `inherit` gets the profile's `default_model`. `runner.json` records per stage `ai.<stage> = {profile, model, model_source, at}`; the intent page shows `AI profile <p> · model <m> (<source>)`.
+- AI Test sends one tiny request per mapped model (Bedrock-style ids allowed) through the same env the runner uses, and reports `ok`, `no_permission`, `model_not_found` or `error` with the latency. Results go to `.dtech-aidlc/ai-tests.json` (no secret). It is the only AI network call; saving never calls out.
+- Board: Settings, AI (profiles, Add/Edit with the alias table, write-only key field, Test, Delete, masked env preview, a warning when the machine login is not verified) and Settings, Agents (read-only, with the Resolved model). New routes: `GET|PUT /api/settings/ai`, `POST /api/settings/ai/test`, `GET /api/settings/agents`.
+- CLI: `dtech-aidlc-app ai status [--json]`, `ai use <p>`, `ai set-key <p>` (one line from stdin), `ai remove-key <p>`, `ai test <p> [--json]` (exit 1 when a probe fails). Every change is one `ai` audit line, never with a key.
+
+GitHub:
+
+- Method B: a fine-grained PAT stored in the OS keychain (`config.json -> github.method`, `A` by default). Under B every hub `gh` call and every session gets `GH_TOKEN`, an empty `GH_CONFIG_DIR` (no fallback to the machine login) and a process-only git credential helper through `GIT_CONFIG_COUNT` (git 2.31 or later); the token is in no file. Check access under B with no token is 409 `no_token`; a stage is blocked with `GitHub method B: no token set; …`.
+- Settings, GitHub: an A/B switch; for B a token field with Test (pasted token, not stored), Save, Replace, Remove, the login, the expiry (`Expiry: unknown (GitHub sent no expiry)` when GitHub sends none) and a warning at 7 days or less, plus the permission checklist (Contents RW, Pull requests RW, Metadata R, Checks R, Actions R; not verified by API). New route `POST /api/settings/github/test`; `GET /api/settings/github` now returns `{method, keychain, a, b}`.
+- CLI: `dtech-aidlc-app github method <A|B>`, `github set-token` (stdin), `github remove-token`; audited as `method` and `token`.
+- Method A Sign in on the board: device code flow (`gh auth login --web`), one at a time, with the code, the link, Cancel and a 15-minute timeout; the account change is audited once. Routes `GET|POST|DELETE /api/settings/github/login`. If serve crashes mid-flow, gh runs until the code expires.
+
+Keychain and limits:
+
+- Secrets live only in the OS keychain: macOS `/usr/bin/security` (secret on stdin), Linux `secret-tool` from libsecret-tools with a running Secret Service. With neither, only the `machine` profile and method A work (keychain routes answer 503 `keychain_unavailable`).
+- `hub_id` (16 hex characters) is added to `config.json` the first time a secret is stored; keychain items are named after it. Copying a hub folder copies the id, so the copy shares its keychain items.
+- `DTECH_AIDLC_FAKE_KEYCHAIN=<dir>` stores secrets as plain files for tests and dev builds only; release builds ignore it. The board shows `keychain: fake (test)` when it is active.
+- Security limits: agents run with Bash and can read `ANTHROPIC_*` and `GH_TOKEN` from their own env, and same-user processes can read a session's env and the keychain items. Use a key made only for the hub and a fine-grained PAT limited to the hub repos.
+
+## 2.16.0
+
+- Runner (hubs, Unix only): `dtech-aidlc-app serve` on a hub now also runs intents by spawning `claude -p` sessions. It prints a second startup line, `runner: <n> queued, max_parallel <m>`, then checks the queue every second. Each managed intent has `<hub>/.dtech-aidlc/intents/<id>/runner.json` with a state: `queued`, `running`, `awaiting_approval`, `blocked` or `done`. Queued intents start first come first served, at most `max_parallel` at a time; a session past `stage_timeout` has its process group killed and is `blocked`. One spawn per run: a session that exits without moving the stage is `blocked` with the reason and a log tail (`runs/<stage>-<n>.log`), and only Retry spawns it again. After a restart, `queued`, `awaiting_approval` and `blocked` stay as they were; a `running` entry whose process is gone becomes `blocked`. On other platforms serve prints `runner: not supported on this platform`.
+- Cost note: new task intents (`dtech-aidlc start --task` and the board's Add intent) are queued when they are created, so a running `serve` on the hub starts a `claude -p` session for them straight away, and every session uses tokens. Plain intents and intents from 2.15.0 run only after you press **Run**.
+- Board: the intent page gets a Runner panel (state, stage, PID, elapsed time, retries, reason, log tail). **Retry** shows only when the run is `blocked`, **Run** only when the intent is not managed and not done or closed, and the Approval panel is hidden while a session runs. New endpoints `POST /api/intents/<id>/retry` and `POST /api/intents/<id>/run` take `{}` and the same bearer, `Origin` and `Host` checks as every write. `GET /api/intents/<id>` adds `runner` (null when not managed) and always has `repos`; task detail rows add `runner`.
+- Gates under the runner: Plan..Test with policy `delegated` are decided by the session's own agent review; a `human` stage, Deploy and Maintain wait as `awaiting_approval` for a person on the board or CLI, then the next tick queues the next stage.
+- Affected repos (hub task intents only: intents started under a task): the Design brief asks for an `## Affected repos` table (Repo, Why, Deploy order) and `report` checks it against the hub `repos.json`. Approving Design freezes the set into the intent state with branch `aidlc/<id>`. The board shows "Affected repos: chosen at Design" until then, and a table with branch, PR "—" and CI "—" after. A Build session that needs a different set writes `repos-change.md` and is `blocked` with the `dtech-aidlc back <id> design` command to run. A task intent whose Design was skipped is `blocked` at Build with "no affected repos frozen". Plain `start` intents in a hub keep 2.15.0 behaviour.
+- Worktrees: from Build on, each frozen repo gets a git worktree at `<hub>/.dtech-aidlc/worktrees/<id>/<repo>` on branch `aidlc/<id>`, from the repo's `path` clone or a hub clone at `<hub>/.dtech-aidlc/repos/<name>/`. Only folders under `worktrees/<id>/` are ever removed; branches and your own checkout are never touched. Build's review revision covers every worktree.
+- Check access: Settings, Repos gets an Access column and a **Check access** button (`POST /api/settings/repos/check` with `{"name"}`). It asks `gh repo view` for your permission: `push`, `read-only` or `not-found`, and fills an unset default branch. A `gh` failure answers 502 `gh_failed` with gh's first error line and writes nothing. Each change is audited. The unchecked value is now spelled `not-checked` (was "not checked") in the API, the board and `dtech-aidlc repos`.
+- GitHub settings: Settings, GitHub lists the machine `gh` accounts with Switch and Sign out (`GET`/`PUT /api/settings/github` with `{"switch": "<login>"}` or `{"logout": "<login>"}`). New CLI: `dtech-aidlc-app github status [--json] [--hub <name>]`, `github login [--hub <name>]` (runs `gh auth login --web` in your terminal) and `github logout [--user <login>] [--hub <name>]`. Each account change on a hub appends one `github`/`account` line to the settings audit; token values never reach the API, the audit or the output. All `gh` calls go through one allowlist (`repo view`, `auth status|switch|logout|login`, `api user`); the hub never merges a PR. Switch needs gh 2.40 or later.
+- Environment: `DTECH_AIDLC_CLAUDE` (the `claude` binary; else the hub `config.json` `claude_bin`, else `claude` on `PATH`), `DTECH_AIDLC_GH` (the `gh` binary, else `gh`), `DTECH_AIDLC_GITHUB_URL` (clone URL prefix, default `https://github.com/`) and `DTECH_AIDLC_ROOT` (set by the runner for each session; the CLI uses it as the project root).
+- Session limits: a session gets only an allowlisted env (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `SSH_AUTH_SOCK`, `GH_CONFIG_DIR`, `DTECH_AIDLC_HOME`, `DTECH_AIDLC_TELEMETRY`, plus `DTECH_AIDLC_ROOT`); `ANTHROPIC_API_KEY`, `CLAUDE_CODE_*`, `GH_TOKEN` and `GITHUB_TOKEN` are dropped, so log in with `claude` once before you start serve. Its settings deny the gate commands, `decide`, the token, `gh pr merge` and edits to the hub files that decide gates. Deny rules stop mistakes, not a determined agent.
+- Fixed: `dtech-aidlc task new` and `task list` print task-shaped text (no unrelated line, no trailing junk line); `--json` was already right.
+- Fixed: a gate command on an intent that does not exist records no telemetry event, so Monitor no longer shows a ghost intent.
+
+## 2.15.0
+
+- Hubs: `dtech-aidlc init --hub <dir> [--name "<n>"]` creates `<dir>/.dtech-aidlc/config.json` with `name`, `description`, the default `gates` (plan..test `delegated`, deploy and maintain `human`), `max_parallel: 1` and `stage_timeout: "30m"`, and registers the folder once in `~/.dtech-aidlc/registry.json` with `"kind": "hub"`. A second run changes nothing. Registry entries without `kind` stay repos and are written back byte-identical; a path already registered as a repo cannot become a hub.
+- Tasks (hubs only): `dtech-aidlc task new "<title>" [--description "…"] [--hints a,b]`, `task list`, `task show <id>`, `task done <id>`. Ids are `t-0001`, `t-0002`, … A task is `New`, becomes `Active` when its first intent starts, and is `Done` only when you say so (`task done` or the board's Confirm). When every intent is done or closed and at least one is done, the task carries `suggest_done: true` and the board asks "Mark Done?". Outside a hub the task commands fail with `not a hub`.
+- `dtech-aidlc start "<idea>" --task <id> [--hints a,b]` starts an intent under a task: its state gets `task`, `repo_hints` (the task's hints unless `--hints` overrides them) and `repos: []`. A `start` without `--task` writes the same state as 2.14.0.
+- Hub `repos.json` uses `{name, github, path?, default_branch?, description}`. Old `{name, url}` entries with a GitHub URL read as `github: owner/repo`; a non-GitHub `url` is an error in a hub. `dtech-aidlc repos` in a hub lists the hub shape. Saving a repo with a `path` checks locally (no process, no network) that the folder is a main clone whose `origin` is that GitHub repo. Mode 1 `repos.json` and `dtech-aidlc repos` output are unchanged.
+- Gate policy: a hub's `gates` say per stage whether a `human` or the loop's agent review (`delegated`) decides. The policy is snapshotted into the intent state when a stage opens, so a later change never alters a stage that has started. On a `human` stage, `dtech-aidlc review … approve|reject` fails with "needs a human decision (gate policy human)" and the loop stops there; the board refuses decisions on `delegated` stages. The CLI may decide either. Mode 1 has no `gates` and behaves as before.
+- `dtech-aidlc approve|reject <id> <stage> … --revision <r>` binds the decision to the reviewed artifact: it is accepted only if `<r>` equals the reported revision and the artifact on disk now, else it fails with no change. Without `--revision` the 2.14.0 checks apply. Human gate history entries gain `decision`, `actor: "local"`, `revision` and `reason`; approved stage entries gain `revision`. The `--json` output of `approve` and `reject` gains one key, `revision`; the text output is unchanged. A reject note over 2000 characters is refused.
+- `dtech-aidlc-app serve` and `dtech-aidlc monitor` take `--hub <registry name>`. With exactly one hub registered (or `--hub`), serve runs in hub mode and prints the board link `http://127.0.0.1:<port>/board#token=…`; with two or more hubs and no `--hub`, it runs in repo mode and prints `monitor: several hubs registered (…); start with --hub <name> to open a board`. The hub is chosen at startup: a hub registered while serve runs needs a restart.
+- Board (hub mode): `/board` (New / Active / Done columns, New task with repo-hint chips, Mark Done?), `/board/task/<id>` (intents with a Repos column, usage summed from `/api/usage`, Add intent with the task's hints) and `/board/intent/<id>` (six stages with artifact, policy, status and revision, Stages and Telemetry tabs, the audit timeline, and an Approval panel with Approve and Reject on a ready `human` stage). The board posts the revision it showed to `POST /api/intents/<id>/gate`, which calls the same gate function as the CLI; a changed artifact gives "The artifact changed since this page loaded". The top nav gets a Board link, and the hub name shows in the nav, the tab title and the Repo selector. Monitor intent rows of the hub link to their board page.
+- Hub settings at `/settings`: General (name, description), Repos (add, edit, delete; access shows "not checked") and Workflow (gates, `max_parallel`, `stage_timeout`; the last two are only stored for now). Every hub settings write, and a token rotate while a hub is active, appends one line per changed key to `<hub>/.dtech-aidlc/settings-audit.jsonl`; the token value is never written. New endpoints: `GET /api/app`, `/api/tasks*`, `/api/intents/<id>[/artifacts/<stage>|/gate]` and `GET`/`PUT /api/settings/{general,repos,workflow}`. They answer 404 in repo mode. POST, like PUT, needs the bearer token, the exact `Origin`, `Content-Type: application/json` and at most 4 KiB.
+- Behaviour change: an invalid `.dtech-aidlc/config.json` now blocks every transition that keeps an intent open, before anything is written, in hubs and in Mode 1. In 2.14.0, `approve`, `skip` and agent-review `approve` already failed on it, but only after writing the state, and the other verbs ignored it. The new failures are `start`, `report`, `reject`, `back`, agent-review `reject` and `plan-accept`. `close`, and the approve that finishes the last stage, still work. Fix `config.json` to continue.
+
+## 2.14.0
+
+- Machine-wide registry: `dtech-aidlc install` now also writes the absolute repo path and a name to `~/.dtech-aidlc/registry.json` (`{"roots":[{"path","name"}]}`). This is a new write outside the repo. Re-run `dtech-aidlc install` in each existing repo to register it; a second run writes nothing. An invalid `registry.json` is an error and is never overwritten (install fails before it touches the repo), and install fails when no home dir can be resolved (neither `HOME`/`USERPROFILE` nor `DTECH_AIDLC_HOME`).
+- `DTECH_AIDLC_HOME=<absolute path>` replaces `~/.dtech-aidlc` for the CLI, the app and the tests. A relative value is an error.
+- `dtech-aidlc-app serve` shows every registered repo in one dashboard and re-reads the registry on each request. A registered repo whose folder is gone is listed as `missing` and skipped. An invalid `registry.json` or `app.json` stops `serve` at startup with an error naming the file. Started inside an unregistered repo, it prints one hint to run `dtech-aidlc install` there.
+- Fixed token in `~/.dtech-aidlc/token` (32 hex characters, file mode `0600`, home dir `0700` on Unix). `dtech-aidlc-app token show` prints it (creating it once); `dtech-aidlc-app token rotate` replaces it. A rotate takes effect at once, with no restart. The startup link is `http://127.0.0.1:<port>/monitor#token=<token>`.
+- Fixed port: `--port <n>`, else `~/.dtech-aidlc/app.json` `{"port": n}`, else 7420. A busy port is an error that names the port and suggests `--port`; there is no random-port fallback any more.
+- `dtech-aidlc monitor [--port <n>]` is now an alias of `dtech-aidlc-app serve`: same registry, token and port. The single-repo mode and its per-run random token are removed.
+- Dashboard: a top nav (Monitor, Settings) replaces the sidebar, a Repo filter ("All repos" or one repo) sits in the top bar, and the intents and events tables show a Repo column under "All repos". `/api/events` and `/api/usage` take `root=<name>`, every row carries `repo`, and responses add `skipped`.
+- `/settings` page and endpoints: `GET`/`PUT /api/settings/access` (masked token, save the port, rotate after re-entering the current token) and `GET`/`PUT /api/settings/registry` (list roots with status, remove a missing root). PUT needs the bearer token, an exact `Origin`, `Content-Type: application/json` and a body of at most 4 KiB. Other methods get 405 with `Allow`.
+
+## 2.13.0
+
+- New binary `dtech-aidlc-app` with two commands: `dtech-aidlc-app mcp [--project <dir>]` (the stdio MCP server, same output as `dtech-aidlc-mcp`) and `dtech-aidlc-app serve [--port <n>]` (the read-only dashboard, same as `dtech-aidlc monitor`).
+- `dtech-aidlc-mcp` is deprecated. It stays through 2.13.x as a binary of `crates/cli`, and `dtech-aidlc install` still writes it into `.mcp.json`. The release that removes it must first switch `install` to `dtech-aidlc-app` with `["mcp","--project","."]`.
+- New install commands: `cargo install --path crates/cli --locked` (installs `dtech-aidlc` and `dtech-aidlc-mcp`) and `cargo install --path crates/app --locked` (installs `dtech-aidlc-app`). `cargo install --path .` no longer works.
+- The markdown prompts, commands and templates moved from `core/` to `assets/`, and the Rust code moved into the Cargo workspace `crates/{core,app,cli}`.
+
 ## 2.12.0
 
 - Build must be complete before Test in `/dtech-aidlc-loop`: `review <id> build approve` is refused unless the current `plan.md` revision has a `plan-accept`. A `plan.md` changed after acceptance loses it at `report` and must be plan-accepted again. The loop manager may revise and re-accept the plan as a Build repair.

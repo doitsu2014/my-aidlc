@@ -1,0 +1,178 @@
+# Test report: v3 P3a: web app on Leptos SSR + hydrate and Tailwind, separate routes, same /api contract (docs/plans/v3-core-app-hub)
+
+Tested on branch `feat/v3-p3a-leptos` at `ca3a65a` (9 build commits `ad8dba2..ca3a65a` on `d4e1aa8`), macOS, rustc 1.100.1, cargo-leptos 0.3.13, Tailwind v4.3.5, Google Chrome headless driven over CDP. All servers, homes, hubs and repos used temporary directories under the scratchpad; the user's registry, keychain, `gh` account and AI keys were not touched. Screenshots are in `.dtech-aidlc/intents/v3-p3a-web-app-on-leptos-ssr-hydrate-and/screens/` (25 PNG files). No source file was changed and nothing was committed or pushed.
+
+## Commands run
+
+- `cargo test --workspace --locked` — exit 0 (402 passed, 0 failed, summed from every `test result:` line).
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo check -p dtech-aidlc-web --lib --no-default-features --features hydrate --target wasm32-unknown-unknown` — exit 0.
+- `cargo leptos build --release` (repo root) — exit 0. `target/site/pkg/` holds the wasm (2,008,323 B), JS glue, CSS and d.ts files. The CSS contains `items-start` (`grep -c` = 1).
+- `cargo test -p dtech-aidlc-web --locked -- --list`, compared with the spec's mapping table and with the 90 old test names at `d4e1aa8` — exit 0 (see AC1).
+- `cargo build --release -p dtech-aidlc-web` — exit 0. This re-embeds the site, which the `cargo leptos build` binary had not done (see Gaps).
+- `cargo test -p dtech-aidlc-web --locked` run again with a freshly built site — exit 0 (102 lib + 7 `serve.rs`, 0 failed).
+- AC11: `dtech-aidlc-web --port 47711 --hub hub` in the background, then `dtech-aidlc hub run --hub hub` — exit 1 with the lock message. Both processes were stopped by PID.
+- AC14 clean clone: `git clone --branch feat/v3-p3a-leptos <local repo> <tmp>/src`, then the README Install steps with `CARGO_INSTALL_ROOT=<tmp>/root`:
+  - `rustup target add wasm32-unknown-unknown` — exit 0.
+  - `cargo install cargo-leptos --locked --version 0.3.13` — exit 0. It was already installed in `~/.cargo/bin`, so cargo printed "Ignored … already installed". A from-source build of the same pinned version into a temp root (`--offline`) also exited 0.
+  - `LEPTOS_TAILWIND_VERSION=v4.3.5 cargo leptos build --release` — exit 0 (wasm build 2m25s, whole build about 3m).
+  - `cargo install --path crates/web --locked` — exit 0.
+- Installed binary run from an empty directory with a temp `HOME`: `dtech-aidlc-web --port 47741` — started with no "UI assets not embedded" line.
+- `curl` checks against a running hub server: headers, Host, Origin and method rows, nonce freshness, script tags.
+- Headless Chrome over CDP, hub mode (port 47720) and Mode 1 (port 47721): see AC12 and AC13.
+- `git diff --stat d4e1aa8 -- crates/cli crates/core` — empty. `git diff --stat main -- crates/cli crates/core` — 30 files changed, 11,531 insertions (see AC16).
+- A script that splits the `#[cfg(test)]` module into test chunks and compares them between `d4e1aa8` and HEAD (AC2).
+
+## Results
+
+- **Suite:** 402 passed, 0 failed, 0 ignored across the workspace. Web: 102 lib tests and 7 `serve.rs` tests. 109 web tests are listed, 108 unique names. The core, CLI and MCP crates also pass.
+- **Clippy:** clean with `-D warnings` on all targets. The wasm check and the wasm-release build are clean.
+- **Site build:** `cargo leptos build --release` and the clean-clone build both exit 0. The wasm is byte-identical between the two (2,008,323 B). The CSS is 27,965 B in the repo and 27,640 B in the clean clone, and both contain `items-start`.
+- **Release binary:** 35.4 MB in the repo (37.4 MB installed, clean clone). This is over the plan's 25 MB soft budget; the plan lists the size as a note, not a gate.
+- **Flakiness:** none seen in the 3 full runs of the web tests. The builder's notes mention `login_lock_not_held_across_gh` and the core test `method_b_env_and_helper` as load-sensitive. Both passed here.
+- **Browser checks** (details under AC12 and AC13): zero CSP or Trusted Types messages in the console in every run. The only console entries were the expected 401 and 404 responses from deliberate probes (wrong token, rotated token, `/board` in Mode 1) and Chrome's verbose "Password field is not contained in a form" note.
+- **Defect found:** the Monitor Tokens tile shows `-0` when there are no token events (see AC12).
+- **Process incident:** the runner started the real `claude` binary twice in a temporary hub (see Gaps).
+
+## Acceptance criteria check
+
+- **AC1 — pass.**
+  - `cargo test --workspace --locked` exits 0 (402 passed).
+  - All 90 old test names (84 in `http.rs`, 6 in `serve.rs`) are still listed. Compared by script against `d4e1aa8`: none missing.
+  - Every test name in the spec's mapping table is listed. The only names the extraction flagged as "missing" were prose identifiers (`check`, `route`, `console`, `port`, …), not tests.
+  - `unauthorized_shows_sign_in_again` moved to `app::client::tests`.
+  - The 6 `serve.rs` tests pass, plus the one added test `site_assets_served_without_source_tree`.
+- **AC2 — pass.**
+  - I compared the test chunks of `http.rs` at `d4e1aa8` and at HEAD. 55 are byte-identical and 28 differ, and 1 is gone (the moved test above).
+  - Of the 28 that differ, the ones with changed `assert` lines are the UI string tests and pages tests ported 1:1 as listed in the mapping (`hub_js_*`, `ext_js_*`, `pages_and_top_nav`, `board_routes_hub_vs_mode1`, `token_stays_in_the_header`, `intents_table_shows_usage`, `repo_column_only_under_all_repos`, `assets_are_csp_safe`).
+  - Among the unchanged route tests, only `extensions_mode1_read_only` has a changed assert, by the mechanical `.as_str()` edit. `chart_js_is_served` differs only in its `get` closure.
+  - The other differing chunks have no assert changes. The differences are doc comments, the `over_socket` and `spawn_server` helpers, and `pub(crate)` on a fixture.
+  - The raw `git diff … | grep assert` shows 134 lines, all in those ported tests. No status or JSON literal changed in any unchanged route test.
+- **AC3 — pass.** `monitor::server::tests::connection_cap_is_16` passes (17th connection gets `HTTP/1.1 503` with `{"error":"busy"}`).
+- **AC4 — pass.**
+  - `oversized_bodies_are_413` asserts 413 `body_too_large` for `Content-Length: 5000` on `/api/settings/access`.
+  - The same test asserts 401 for the same PUT without a bearer.
+  - It also asserts 413 for 65537 bytes on `/api/extensions/hub/template/design`.
+  - `put_body_is_read_over_a_socket` passes (body in two writes, 200).
+- **AC5 — pass.**
+  - `security_headers_on_every_response` passes.
+  - Live check with `curl` against the running server:
+    - `Host: localhost:<port>` on `/monitor` returned 421.
+    - `Origin: https://invalid.example` on `/api/app` returned 403.
+    - `POST /monitor` returned 405 with `Allow: GET`.
+    - `/board` (200), `/api/app` (401) and `/pkg/dtech-aidlc-web.wasm` (200) all carried `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cross-Origin-Resource-Policy: same-origin` and a CSP.
+- **AC6 — pass.**
+  - `pages_show_only_their_view` passes.
+  - Live DOM check in Chrome (`document.getElementById` for the six view ids), Mode 1: `/` and `/monitor` have only `view-monitor`, `/extensions` only `view-extensions`, `/settings` only `view-settings`. `GET /board` returns 404.
+  - Live DOM check, hub: `/board` has only `view-board`, `/board/task/t-0002` only `view-task`, `/board/intent/<id>` only `view-intent`, `/board/extensions` only `view-extensions`, `/settings` only `view-settings`, `/monitor` only `view-monitor`.
+  - I did not exercise the 404 for `/extensions` in hub mode by hand. The unit test does.
+- **AC7 — pass.**
+  - `settings_has_one_tabpanel` and `next_tab_keys` pass.
+  - Live check in hub mode: 8 tabs (Access, Registry, General, Repos, Workflow, GitHub, AI, Agents), exactly 1 `role=tabpanel` and 1 `aria-selected=true` after every tab click.
+  - Keyboard run with real key events: ArrowRight went Access → Registry. End went to Agents. ArrowRight wrapped to Access, and the focused element was a tab with `tabindex=0`. ArrowLeft wrapped to Agents. Home went to Access.
+- **AC8 — pass.**
+  - `board_routes_hub_vs_mode1` and `hub_settings_404_in_mode1` pass.
+  - Live Mode 1: the top bar has Monitor, Extensions and Settings, and no Board link. `GET /board` returns 404 and `GET /api/tasks` returns 404 even with a valid bearer.
+  - Live hub: exactly one Board link in the top bar.
+- **AC9 — pass, with a wording deviation.**
+  - `pages_are_csp_safe` passes.
+  - Live page CSP: `default-src 'none'; script-src 'self' 'nonce-<n>' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'`. No `unsafe-inline` and no `'unsafe-eval'`.
+  - Two requests gave different nonces.
+  - The page has one `<script src="/chart.umd.min.js" defer>`, one `<script type="module" nonce=…>` and two more `<script nonce=…>` tags. Every inline script has the nonce.
+  - Non-page responses (`/api/app`, `/pkg/*.wasm`) carry exactly today's CSP.
+  - Deviation: the nonce is 16 random bytes in base64url (22 characters), not hex as AC9 words it. The plan's "As built" notes this and the test checks it. I count it as meeting the intent (at least 16 random bytes, fresh per response).
+- **AC10 — pass.**
+  - `token_stays_in_the_header` and `startup_prints_token_once_and_hint` pass.
+  - Live: stderr printed the token once, in the first-open fragment URL. The fetched pages (`/board`, `/monitor`) carry no token. After my UI sessions the page title was `tsthub · dtech-aidlc`.
+  - The Settings → Access tab shows only the last 4 characters of the token (`…4f0a`).
+- **AC11 — pass.**
+  - All 6 `tests/serve.rs` tests pass, including `hub_startup_runner_line` and `busy_port_is_an_error`.
+  - Manual check with a temp hub: `dtech-aidlc-web --hub hub` printed `runner: 0 queued, max_parallel 1`. Then `dtech-aidlc hub run --hub hub` exited 1 with `dtech-aidlc: another process already runs this hub's queue (dtech-aidlc-web or dtech-aidlc hub run)`.
+  - Note on a second `dtech-aidlc-web --hub hub` (the intent's signal 8 says it "still gets the error"): it does not exit. It serves the board and prints `runner: not started here: another process already runs this hub's queue …`. The `d4e1aa8` code does the same (`start_runner` → `eprintln!("runner: not started here: {e}")`), so P3a keeps today's behaviour. The wording in signal 8 is loose for this case.
+- **AC12 — partial: pass for what was checked, with one defect and some items left for a human.** Checked live in headless Chrome against `manual-checklist.md` items, in both modes. The runner was pointed at `/usr/bin/false` via `DTECH_AIDLC_CLAUDE`, and `gh` likewise, so no model sessions started in these runs.
+  - Monitor (hub, 91 seeded events across 20 days):
+    - 5 Chart.js canvases drawn, and 4 sparklines.
+    - Range toggles 7d and 30d change the table counts (35, then 83).
+    - Filters: outcome=error shows 8 of 91, agent=tester 20, search `stage.approved` 28, Clear filters 91, intent picker (`hub/cart-totals-fix`) 44.
+    - Clicking an event row opens the timeline with start, length and the events.
+    - Theme toggle switches dark to light.
+    - Auto-refresh moved "Updated" from 15:55:17 to 15:55:22.
+    - The timezone line reads "Times: local, UTC+07:00".
+    - The Repo picker lists "All repos" and the hub's repo.
+    - The Repo column shows under "All repos".
+    - Not checked: timezone switch to UTC, and the Repo picker narrowing to one repo.
+  - **Defect (minor):** with no `session.usage` events, the Tokens tile shows `-0` (screenshot `hub-monitor-data.png`). Cause: `compact(n)` in `crates/web/src/app/format.rs` ends in `format!("{}", n.round())`, and a float sum over an empty list is `-0.0` in Rust. The old JS showed `0`. I did not change code.
+  - Board (hub):
+    - Create a task through the New task dialog: works, lands on `/board/task/t-0003`.
+    - Add intent through its dialog: works.
+    - Mark Done: a `confirm()` dialog "Mark t-0001 Done? Done is final.", then the task moved to the Done column.
+    - Gate approve with a stale revision: after I changed the artifact and ran `report` again, the Approve showed "The artifact changed since this page loaded. Reload to review the new revision."
+    - Approve after a reload: plan became `approved`.
+    - Reject with no reason: "A reason is required to reject."
+    - Reject with a reason: the stage returned to pending, "rejected: Needs more detail".
+    - Retry on a blocked intent: Retries went 0 to 1 and the runner state went to queued.
+    - Run on an intent with no runner record: the runner went to queued at the design stage.
+    - Gate buttons only appear for a stage with gate policy `human`. I set plan to human through Settings → Workflow first.
+    - Not checked: the artifact view dialog and the Telemetry sub-tab content.
+  - Extensions:
+    - Mode 1 `/extensions` is read-only ("read-only in Mode 1", no Save button).
+    - Hub `/board/extensions`: selecting the design template, editing the text and Save gave "Saved · rev 120ce6b39f", and `templates/design.md` has the text on disk.
+    - The Expand wizard dialog opens with Type, Layer, Agent, Existing content, Example and New hub layer text, and Save hub layer and Close buttons.
+    - Not checked: the wizard's own Save, and the dry-run result text beyond "validation errors." appearing in the view.
+  - Settings (hub), each saved and checked on disk or in `settings-audit.jsonl`:
+    - Access: port save, "Saved. Restart dtech-aidlc-web to use it."
+    - General: name and description saved (`description` = "QA hub").
+    - Repos: a repo was added (`repos.json`).
+    - Workflow: plan gate set to human (`config.json`).
+    - GitHub: method A to B to A switches were audited.
+    - AI: a second profile `alt` was added.
+    - Registry and Agents have no save controls (read-only tables).
+    - Not run: GitHub Sign in, the GitHub token Test, and the AI profile Test. They would call `gh`, the keychain or the network.
+  - Rotated token: Access → Rotate (with the current token) gave "Rotated. Other open tabs must sign in again."; reloading with the old token showed "Token changed or missing. Open the link printed by dtech-aidlc-web, or run dtech-aidlc token show." A wrong token in Mode 1 shows the same text.
+  - Console: no CSP or Trusted Types violations in any run (hub and Mode 1, every page).
+- **AC13 — partial: the objective parts pass; the visual-match judgement needs a human.**
+  - Dark theme: body background `rgb(15, 20, 25)` on every page.
+  - One top bar on every page with Board · Monitor · Extensions · Settings, the Repo picker, and three pills: "Mode: hub" (or "Mode: repo"), "GitHub: …" and "connected". `topbar_pills_render` passes.
+  - Task cards show hint chips (the `demo` chip on "Hinted task", screenshot `hub-board-hints.png`) and stage-progress dots (6 per intent).
+  - Settings tabs switch with ArrowLeft, ArrowRight, Home and End (see AC7).
+  - `grep -c items-start` on the site CSS gives 1, in the repo build and in the clean-clone build.
+  - Differences I saw against `mockup-initial.png` (rendered from `docs/plans/v3-core-app-hub/mockup.html`):
+    - The mockup has a "dtech-aidlc" wordmark plus the hub name; the app shows only the hub name.
+    - The mockup's Mode is a select; the app has a "Mode: hub" pill.
+    - The mockup's pills read "@user ✓" and "localhost:7420 · token ok"; the app's read "GitHub: not signed in" and "connected".
+    - The mockup's page header is "Tasks" with counts and the route path; the app shows "Board · <hub>".
+    - The mockup's cards are larger and more spaced, and its "Confirm" banner is inside the card.
+  - Whether this counts as a match for NFR-USE-01 is a human decision. Screenshots: `screens/hub-board.png`, `hub-board-hints.png`, `hub-monitor-data.png`, `hub-settings-access.png`, `hub-intent-stale.png`, `m1-*.png`, `mockup-initial.png`.
+- **AC14 — pass.**
+  - Clean clone of the branch, the README Install steps with a temp `CARGO_INSTALL_ROOT`, all four commands exit 0 (see Commands run). One binary `dtech-aidlc-web` was installed to `<tmp>/root/bin` (`which` was not run; the file exists there, 37.4 MB).
+  - Run from an empty directory with a temp `HOME`: no "UI assets not embedded" line, `GET /pkg/dtech-aidlc-web.wasm` returned 200 `application/wasm` (2,008,323 B), `/pkg/dtech-aidlc-web.js` 200, `/pkg/dtech-aidlc-web.css` 200, `/monitor` 200, `/chart.umd.min.js` 200.
+  - In Chrome the installed binary hydrated: pills "Mode: repo" and "connected", 5 charts, no console messages.
+  - `site_assets_served_without_source_tree` passes locally. Its CI run was not checked (see AC15).
+  - README Install and CHANGELOG "Unreleased" were not re-read word by word by me; the README steps worked as written.
+- **AC15 — not checked.** CI runs on push, and I did not push. The `site` job's commands were run locally and pass: `cargo leptos build --release`, the wasm clippy through `cargo check` of the same feature set (the exact `cargo clippy … --target wasm32-unknown-unknown -- -D warnings` command was not run separately), `cargo test -p dtech-aidlc-web --locked` with the site embedded, and the workspace clippy. The macOS and Windows jobs are unverified.
+- **AC16 — pass, with a note.**
+  - `git diff --stat d4e1aa8 -- crates/cli crates/core` is empty (the branch point of P3a).
+  - `git diff --stat main -- crates/cli crates/core` is not empty (30 files). The branch starts from `feat/v3-p2d-extensions`, which is not on `main`. The plan's "As built" notes the same.
+  - The CLI tests pass in the workspace run.
+  - I did not run `dtech-aidlc monitor` against a fixture home for a text diff. The CLI source is untouched, so I take this as covered by the tests.
+- **AC17 — pass.** `absolute_form_is_400` passes, and `authenticated_session_queries_preserve_route_protections` (which includes the chunked-PUT row) passes.
+
+## Gaps
+
+- **AC15 not checked:** CI on push (macOS `site` job, Windows and macOS `build-test`). Needs a push.
+- **AC13 visual match needs a human.** The structure matches (dark theme, single bar, nav, pills, chips, dots), but there are visible differences from the mockup (listed under AC13).
+- **Defect, minor:** the Monitor Tokens tile shows `-0` instead of `0` when there are no token events. The fix belongs in `compact` (normalise `-0.0`); a unit test for `compact(-0.0)` is missing.
+- **AC12 items not exercised:**
+  - timezone switch to UTC;
+  - the Repo picker narrowing to one repo;
+  - the wizard's Save;
+  - the dry-run result wording;
+  - the artifact view dialog;
+  - GitHub Sign in and Test, AI profile Test and key set (they need `gh`, the keychain or the network);
+  - a stage in `ready` under a real `claude` session (I made the `ready` state by hand with the CLI `report`).
+- **Runner/process incident during testing.** My fixture started two intents in a temp hub. The web process's runner then ran them and started the real `claude` binary twice (PIDs 31235 and 31303), before I had set `DTECH_AIDLC_CLAUDE`. Both exited 1 within seconds. Their log, `runs/plan-1.log`, shows only permission-rule messages, and no model session ran. The working directory was the temp hub, not a real repo. From then on every hub run used `DTECH_AIDLC_CLAUDE=/usr/bin/false`.
+- **Pre-existing, outside P3a (not a P3a failure):** that log says current `claude` rejects the runner's `runs/settings.json` deny rules written as `Write(<path>)`: "only Edit(path) rules are" matched. This is runner code in core and was not touched by this intent. It may block real runner sessions on current `claude` versions and is worth a separate look.
+- **Build quirk, as the plan warns:** the binary left by `cargo leptos build --release` alone did not embed the site (it printed "UI assets not embedded"). The README's second step, `cargo install --path crates/web`, does embed it (shown in AC14). The documented flow is fine; running `target/release/dtech-aidlc-web` straight from `cargo leptos build` is not.
+- **Binary size 35.4 MB** is over the plan's 25 MB soft budget (a recorded note, not a gate). Windows builds were not tried.
+- **Coverage not by tests, only by my manual run:** the Board gate and runner flows and the Settings saves are covered by my manual run only (no browser test in the suite, by the spec's choice). AC2 was checked with my own script over test chunks, not by the exact reviewer `grep`.
+- **Spec wording to reconcile:** AC9's "nonce of at least 16 random bytes in hex" is built as base64url (see AC9), and signal 8's "a second `dtech-aidlc-web` gets the error" is, in code, the line `runner: not started here: …` and a running server (see AC11).

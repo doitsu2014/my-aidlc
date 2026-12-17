@@ -1,0 +1,600 @@
+//! The only door to `gh` (spec D10, D11): an allowlist of subcommands, a clean env and a time
+//! limit. The hub never merges, so `pr` is not on the list.
+
+use crate::keychain::Keychain;
+use serde_json::{json, Value};
+use std::io::Read;
+use std::path::Path;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+/// `(subcommand, verb)` pairs `gh` may run.
+pub const ALLOWED: [(&str, &str); 6] =
+    [("repo", "view"), ("auth", "status"), ("auth", "switch"), ("auth", "logout"), ("auth", "login"), ("api", "user")];
+
+const HOST: [&str; 2] = ["--hostname", "github.com"];
+
+fn allowed(args: &[&str]) -> Result<(), String> {
+    match args {
+        [a, b, ..] if ALLOWED.contains(&(*a, *b)) => Ok(()),
+        _ => Err(format!("gh {} is not allowed", args.iter().take(2).copied().collect::<Vec<_>>().join(" "))),
+    }
+}
+
+fn command(bin: &Path, env: &[(String, String)], args: &[&str]) -> Command {
+    let mut c = Command::new(bin);
+    c.args(args).env_clear().envs(env.iter().map(|(k, v)| (k, v)));
+    c
+}
+
+/// Runs an allowed `gh` command with only `env`, no stdin, output captured, 30 s limit.
+pub fn gh(bin: &Path, env: &[(String, String)], args: &[&str]) -> Result<Output, String> {
+    run(bin, env, args, Duration::from_secs(30))
+}
+
+fn run(bin: &Path, env: &[(String, String)], args: &[&str], limit: Duration) -> Result<Output, String> {
+    allowed(args)?;
+    let mut child = command(bin, env, args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "gh not found".to_owned(),
+            _ => format!("cannot start gh: {e}"),
+        })?;
+    // Readers on threads so a full pipe never stalls the child.
+    let reader = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = r.read_to_end(&mut b);
+            b
+        })
+    };
+    let out = reader(Box::new(child.stdout.take().expect("piped")));
+    let err = reader(Box::new(child.stderr.take().expect("piped")));
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| format!("gh: {e}"))? {
+            break s;
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("gh timed out after {} ms", limit.as_millis()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Ok(Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+}
+
+fn first_err_line(o: &Output) -> String {
+    let s = String::from_utf8_lossy(&o.stderr);
+    s.lines().find(|l| !l.trim().is_empty()).unwrap_or("gh failed").trim().to_owned()
+}
+
+/// `(access, default_branch)`: `push`, `read-only` or `not-found`. Other failures are `Err`.
+pub fn check_access(bin: &Path, env: &[(String, String)], slug: &str) -> Result<(String, Option<String>), String> {
+    let o = gh(bin, env, &["repo", "view", slug, "--json", "name,defaultBranchRef,viewerPermission"])?;
+    if !o.status.success() {
+        if String::from_utf8_lossy(&o.stderr).contains("Could not resolve to a Repository") {
+            return Ok(("not-found".into(), None));
+        }
+        return Err(first_err_line(&o));
+    }
+    let v: Value = serde_json::from_slice(&o.stdout).map_err(|e| format!("gh repo view: bad JSON: {e}"))?;
+    let access = match v["viewerPermission"].as_str() {
+        Some("ADMIN" | "MAINTAIN" | "WRITE") => "push",
+        _ => "read-only",
+    };
+    let branch = v["defaultBranchRef"]["name"].as_str().filter(|b| !b.is_empty()).map(str::to_owned);
+    Ok((access.into(), branch))
+}
+
+fn valid_login(s: &str) -> bool {
+    (1..=39).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// `{gh: "ok"|"missing", accounts: [{login, active}], logged_in}`. Only the `account <login>` and
+/// `Active account:` lines are read, so token lines never reach the result.
+pub fn status(bin: &Path, env: &[(String, String)]) -> Value {
+    let o = match gh(bin, env, &["auth", "status", HOST[0], HOST[1]]) {
+        Ok(o) => o,
+        Err(e) if e == "gh not found" => return json!({"gh": "missing", "accounts": [], "logged_in": false}),
+        Err(_) => return json!({"gh": "ok", "accounts": [], "logged_in": false}),
+    };
+    let text = format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let mut accounts: Vec<(String, bool)> = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.split_once(" account ").map(|(_, r)| r) {
+            if let Some(login) = rest.split_whitespace().next().filter(|l| valid_login(l)) {
+                accounts.push((login.to_owned(), false));
+            }
+        } else if line.trim_start_matches([' ', '-']).starts_with("Active account: true") {
+            if let Some(last) = accounts.last_mut() {
+                last.1 = true;
+            }
+        }
+    }
+    let list: Vec<Value> = accounts.iter().map(|(l, a)| json!({"login": l, "active": a})).collect();
+    json!({"gh": "ok", "logged_in": !list.is_empty(), "accounts": list})
+}
+
+/// The active login in a `status` value, or null.
+pub fn active(status: &Value) -> Value {
+    status["accounts"].as_array().into_iter().flatten().find(|a| a["active"] == true).map_or(Value::Null, |a| a["login"].clone())
+}
+
+/// The audit changes of a logout (P2c fix 6): `account.logout` names the logged-out account;
+/// `account` is added only when the active login changed.
+pub fn logout_changes(before: &Value, after: &Value, login: &str) -> Vec<crate::hub::Change> {
+    let mut out = vec![("account.logout".to_owned(), json!(login), Value::Null)];
+    let (old, new) = (active(before), active(after));
+    if old != new {
+        out.push(("account".into(), old, new));
+    }
+    out
+}
+
+// ---- Method B (P2c D6): a fine-grained PAT in the keychain seam, never in a file. ----
+
+/// The keychain account of the hub's PAT.
+pub const PAT_ACCOUNT: &str = "github-pat";
+
+pub fn pat_service(hub_id: &str) -> String {
+    format!("dtech-aidlc-hub/{hub_id}")
+}
+
+/// `config.json -> github.method`, default `A` (the machine gh login).
+pub fn method(root: &Path) -> String {
+    crate::config::load(root).ok().and_then(|c| c.get("github")?.get("method")?.as_str().map(str::to_owned)).unwrap_or_else(|| "A".into())
+}
+
+const NO_TOKEN: &str = "GitHub method B: no token set; set it in Settings -> GitHub or dtech-aidlc github set-token";
+
+/// The stored PAT; `Ok(None)` without one (or without a `hub_id` yet).
+pub fn token(root: &Path, kc: &Keychain) -> Result<Option<String>, String> {
+    match crate::config::hub_id(root, false)? {
+        Some(id) => kc.get(&pat_service(&id), PAT_ACCOUNT),
+        None => Ok(None),
+    }
+}
+
+/// The env every hub `gh` and `git` call adds under the active method. A: nothing (the machine
+/// login). B: `GH_TOKEN`, an empty `GH_CONFIG_DIR` (no fallback to the machine login), and a
+/// process-only git credential helper that reads `GH_TOKEN` (no file, no argv).
+pub fn auth_env(hub: &Path, kc: &Keychain) -> Result<Vec<(String, String)>, String> {
+    if method(hub) != "B" {
+        return Ok(vec![]);
+    }
+    let pat = token(hub, kc).map_err(|e| format!("GitHub method B: keychain error: {e}"))?.ok_or(NO_TOKEN)?;
+    b_env(hub, &pat)
+}
+
+/// The method B vars for `pat` (saved or a pasted one under Test).
+pub fn b_env(hub: &Path, pat: &str) -> Result<Vec<(String, String)>, String> {
+    let dir = hub.join(".dtech-aidlc").join("gh-b");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let key = "credential.https://github.com.helper";
+    let helper = r#"!f() { if [ "$1" = get ]; then printf 'username=x-access-token\npassword=%s\n' "$GH_TOKEN"; fi; }; f"#;
+    Ok([
+        ("GH_TOKEN", pat),
+        ("GH_CONFIG_DIR", &dir.display().to_string()),
+        ("GIT_CONFIG_COUNT", "2"),
+        ("GIT_CONFIG_KEY_0", key),
+        ("GIT_CONFIG_VALUE_0", ""),
+        ("GIT_CONFIG_KEY_1", key),
+        ("GIT_CONFIG_VALUE_1", helper),
+    ]
+    .iter()
+    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+    .collect())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TokenInfo {
+    pub login: String,
+    pub expires_at: Option<String>,
+}
+
+/// `gh api user -i` with `env` (the B env): the login and the token expiry header, if any.
+pub fn test_token(bin: &Path, env: &[(String, String)]) -> Result<TokenInfo, String> {
+    let o = gh(bin, env, &["api", "user", "-i"])?;
+    let out = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
+    if !o.status.success() {
+        if out.contains("HTTP 401") || String::from_utf8_lossy(&o.stderr).contains("HTTP 401") {
+            return Err("token rejected (401)".into());
+        }
+        return Err(first_err_line(&o));
+    }
+    let (head, body) = out.split_once("\n\n").unwrap_or(("", &out));
+    let expires_at = head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        if !k.trim().eq_ignore_ascii_case("github-authentication-token-expiration") {
+            return None;
+        }
+        // `2027-01-05 00:00:00 UTC` -> `2027-01-05T00:00:00Z`
+        let mut parts = v.split_whitespace();
+        Some(format!("{}T{}Z", parts.next()?, parts.next()?))
+    });
+    let v: Value = serde_json::from_str(body.trim()).map_err(|e| format!("gh api user: bad JSON: {e}"))?;
+    let login = v["login"].as_str().filter(|l| valid_login(l)).ok_or("gh api user: no login")?.to_owned();
+    Ok(TokenInfo { login, expires_at })
+}
+
+/// Whole days from `now_ms` to an ISO `YYYY-MM-DDTHH:MM:SSZ` time (floor); `None` if unparsable.
+pub fn expires_in_days(expires_at: &str, now_ms: i64) -> Option<i64> {
+    let b = expires_at.as_bytes();
+    let num = |r: std::ops::Range<usize>| expires_at.get(r)?.parse::<i64>().ok();
+    if b.len() < 19 || b[4] != b'-' || b[10] != b'T' {
+        return None;
+    }
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let secs = num(11..13)? * 3600 + num(14..16)? * 60 + num(17..19)?;
+    // Howard Hinnant's days-from-civil.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    Some((days * 86_400_000 + secs * 1000 - now_ms).div_euclid(86_400_000))
+}
+
+pub type Error = (u16, String);
+
+fn kc_err(kc: &Keychain, e: String) -> Error {
+    match kc {
+        Keychain::Missing(_) => (503, "keychain_unavailable".into()),
+        _ => (500, e),
+    }
+}
+
+pub fn set_token(root: &Path, kc: &Keychain, secret: &str) -> Result<Vec<crate::hub::Change>, Error> {
+    if let Keychain::Missing(_) = kc {
+        return Err((503, "keychain_unavailable".into()));
+    }
+    if !crate::keychain::valid_secret(secret) {
+        return Err((400, "token".into()));
+    }
+    let id = crate::config::hub_id(root, true).map_err(|e| (500, e))?.expect("created");
+    let had = kc.get(&pat_service(&id), PAT_ACCOUNT).map_err(|e| kc_err(kc, e))?.is_some();
+    kc.set(&pat_service(&id), PAT_ACCOUNT, secret).map_err(|e| kc_err(kc, e))?;
+    let (old, new) = if had { (Value::from("set"), "replaced") } else { (Value::Null, "set") };
+    Ok(vec![("token".into(), old, Value::from(new))])
+}
+
+pub fn remove_token(root: &Path, kc: &Keychain) -> Result<Vec<crate::hub::Change>, Error> {
+    if let Keychain::Missing(_) = kc {
+        return Err((503, "keychain_unavailable".into()));
+    }
+    if token(root, kc).map_err(|e| kc_err(kc, e))?.is_none() {
+        return Ok(vec![]);
+    }
+    let id = crate::config::hub_id(root, false).map_err(|e| (500, e))?.expect("a token has a hub id");
+    kc.delete(&pat_service(&id), PAT_ACCOUNT).map_err(|e| kc_err(kc, e))?;
+    Ok(vec![("token".into(), Value::from("set"), Value::from("removed"))])
+}
+
+fn write_github(root: &Path, f: impl FnOnce(&mut Value)) -> Result<(), Error> {
+    let mut cfg = crate::config::load(root).map_err(|e| (500, e))?;
+    let mut g = cfg.get("github").cloned().unwrap_or_else(|| json!({"method": "A"}));
+    f(&mut g);
+    cfg.insert("github".into(), g);
+    crate::config::validate(&cfg).map_err(|(f, _)| (400, f))?;
+    crate::config::write(root, &cfg).map_err(|e| (500, e))
+}
+
+/// `A` or `B`; the audit `new` names the B account when a Test has seen it.
+pub fn set_method(root: &Path, m: &str) -> Result<Vec<crate::hub::Change>, Error> {
+    if !matches!(m, "A" | "B") {
+        return Err((400, "method".into()));
+    }
+    let old = method(root);
+    if old == m {
+        return Ok(vec![]);
+    }
+    let mut login = None;
+    write_github(root, |g| {
+        g["method"] = json!(m);
+        login = g["b"]["login"].as_str().map(str::to_owned);
+    })?;
+    let new = match login.filter(|_| m == "B") {
+        Some(l) => format!("B account {l}"),
+        None => m.to_owned(),
+    };
+    Ok(vec![("method".into(), json!(old), json!(new))])
+}
+
+/// Stores a saved-token Test result in `github.b` (no audit row in D9).
+pub fn save_check(root: &Path, info: &TokenInfo) -> Result<(), Error> {
+    write_github(root, |g| {
+        g["b"] = json!({"login": info.login, "expires_at": info.expires_at, "checked_at": crate::util::now_iso()});
+    })
+}
+
+fn checked(o: Output) -> Result<(), String> {
+    if o.status.success() {
+        Ok(())
+    } else {
+        Err(first_err_line(&o))
+    }
+}
+
+/// `gh auth switch --hostname github.com --user <login>`.
+pub fn switch(bin: &Path, env: &[(String, String)], login: &str) -> Result<(), String> {
+    checked(gh(bin, env, &["auth", "switch", HOST[0], HOST[1], "--user", login])?)
+}
+
+/// `gh auth logout --hostname github.com --user <login>`.
+pub fn logout(bin: &Path, env: &[(String, String)], login: &str) -> Result<(), String> {
+    checked(gh(bin, env, &["auth", "logout", HOST[0], HOST[1], "--user", login])?)
+}
+
+/// `gh auth login --web --hostname github.com` on the caller's terminal (stdio inherited).
+pub fn login_interactive(bin: &Path, env: &[(String, String)]) -> Result<(), String> {
+    let args = ["auth", "login", "--web", HOST[0], HOST[1]];
+    allowed(&args)?;
+    let s = command(bin, env, &args).status().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "gh not found".to_owned(),
+        _ => format!("cannot start gh: {e}"),
+    })?;
+    if s.success() {
+        Ok(())
+    } else {
+        Err(format!("gh auth login exited {}", s.code().unwrap_or(-1)))
+    }
+}
+
+// ---- Device-code sign-in for method A (P2c D7) ----
+
+/// How long `login_device` waits for gh to print the code.
+const DEVICE_WAIT: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(15) };
+
+pub const DEVICE_URL: &str = "https://github.com/login/device";
+
+/// A running `gh auth login --web`: its code, the URL to open, and the rest of its output lines.
+pub struct DeviceLogin {
+    pub child: Child,
+    pub code: String,
+    pub url: String,
+    pub lines: Receiver<String>,
+}
+
+fn valid_code(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 9 && b[4] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// Kills the login's process group and reaps it.
+pub fn stop_login(child: &mut Child) {
+    let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Starts `gh auth login --web` in its own process group and waits for the one-time code.
+pub fn login_device(bin: &Path, env: &[(String, String)]) -> Result<DeviceLogin, String> {
+    use std::io::BufRead;
+    let args = ["auth", "login", "--web", HOST[0], HOST[1], "--git-protocol", "https", "--skip-ssh-key"];
+    allowed(&args)?;
+    let mut c = command(bin, env, &args);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "gh not found".to_owned(),
+        _ => format!("cannot start gh: {e}"),
+    })?;
+    let (tx, rx) = channel();
+    let out: Box<dyn Read + Send> = Box::new(child.stdout.take().expect("piped"));
+    let err: Box<dyn Read + Send> = Box::new(child.stderr.take().expect("piped"));
+    for r in [out, err] {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for l in std::io::BufReader::new(r).lines().map_while(Result::ok) {
+                if tx.send(l).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let (start, mut code, mut url) = (Instant::now(), None, None);
+    while code.is_none() {
+        let Some(left) = DEVICE_WAIT.checked_sub(start.elapsed()) else { break };
+        let Ok(line) = rx.recv_timeout(left) else { break };
+        if url.is_none() && line.contains(DEVICE_URL) {
+            url = Some(DEVICE_URL.to_owned());
+        }
+        if let Some((_, rest)) = line.split_once("one-time code:") {
+            code = rest.split_whitespace().next().filter(|c| valid_code(c)).map(str::to_owned);
+        }
+    }
+    let Some(code) = code else {
+        stop_login(&mut child);
+        return Err("gh did not print a device code".into());
+    };
+    // The URL line may follow the code line.
+    while url.is_none() {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(l) if l.contains(DEVICE_URL) => url = Some(DEVICE_URL.to_owned()),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    Ok(DeviceLogin { child, code, url: url.unwrap_or_else(|| DEVICE_URL.into()), lines: rx })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    fn fake(name: &str) -> (PathBuf, PathBuf) {
+        let d = std::env::temp_dir().join(format!("dtech-aidlc-github-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let d = d.canonicalize().unwrap();
+        let gh = d.join("gh");
+        let text = include_str!("../../../tests/fixtures/fake-gh.sh").replace("__DIR__", &d.display().to_string());
+        std::fs::write(&gh, text).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (d, gh)
+    }
+
+    fn env() -> Vec<(String, String)> {
+        vec![("PATH".into(), "/usr/bin:/bin".into())]
+    }
+
+    #[test]
+    fn refuses_outside_allowlist() {
+        let (d, gh) = fake("refuse");
+        let e = super::gh(&gh, &env(), &["pr", "merge", "1"]).unwrap_err();
+        assert_eq!(e, "gh pr merge is not allowed");
+        assert!(super::gh(&gh, &env(), &["auth"]).is_err());
+        assert!(!d.join("gh.log").exists());
+    }
+
+    #[test]
+    fn allowed_has_no_pr() {
+        assert!(ALLOWED.iter().all(|(a, _)| *a != "pr"));
+    }
+
+    #[test]
+    fn check_access_table() {
+        let (_d, gh) = fake("access");
+        assert_eq!(check_access(&gh, &env(), "acme/a").unwrap(), ("push".into(), Some("main".into())));
+        assert_eq!(check_access(&gh, &env(), "acme/b").unwrap().0, "read-only");
+        assert_eq!(check_access(&gh, &env(), "acme/c").unwrap(), ("not-found".into(), None));
+        assert!(check_access(&gh, &env(), "acme/d").unwrap_err().contains("not logged in"));
+    }
+
+    #[test]
+    fn status_parses_accounts() {
+        let (_d, gh) = fake("status");
+        let s = status(&gh, &env());
+        assert_eq!(s["gh"], "ok");
+        assert_eq!(s["logged_in"], true);
+        assert_eq!(s["accounts"], json!([{"login": "alice", "active": true}, {"login": "bob", "active": false}]));
+        assert!(!s.to_string().contains("gho_"));
+        let missing = status(&gh.with_file_name("nope"), &env());
+        assert_eq!(missing["gh"], "missing");
+    }
+
+    #[test]
+    fn logout_changes_table() {
+        let st = |active: &str, logins: &[&str]| json!({"accounts": logins.iter().map(|l| json!({"login": l, "active": *l == active})).collect::<Vec<_>>()});
+        let before = st("alice", &["alice", "bob"]);
+        assert_eq!(logout_changes(&before, &st("alice", &["alice"]), "bob"), vec![("account.logout".to_owned(), json!("bob"), Value::Null)]);
+        assert_eq!(
+            logout_changes(&before, &st("bob", &["bob"]), "alice"),
+            vec![("account.logout".to_owned(), json!("alice"), Value::Null), ("account".to_owned(), json!("alice"), json!("bob"))]
+        );
+    }
+
+    #[test]
+    fn timeout_kills() {
+        let (d, _) = fake("timeout");
+        let slow = d.join("slow");
+        std::fs::write(&slow, "#!/bin/sh\nexec sleep 5\n").unwrap();
+        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = Instant::now();
+        let e = run(&slow, &env(), &["auth", "status"], Duration::from_millis(300)).unwrap_err();
+        assert!(e.contains("timed out"), "{e}");
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn auth_env_a_and_b() {
+        let (d, _) = fake("auth-env");
+        let hub = d.join("hub");
+        std::fs::create_dir_all(hub.join(".dtech-aidlc")).unwrap();
+        let kc = Keychain::Fake(d.join("kc"));
+        assert_eq!(auth_env(&hub, &kc), Ok(vec![]));
+        set_method(&hub, "B").unwrap();
+        assert_eq!(auth_env(&hub, &kc).unwrap_err(), NO_TOKEN);
+        set_token(&hub, &kc, "github_pat_TEST_SECRET_9876").unwrap();
+        let env = auth_env(&hub, &kc).unwrap();
+        let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["GH_TOKEN", "GH_CONFIG_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"]);
+        assert_eq!(env[0].1, "github_pat_TEST_SECRET_9876");
+        assert_eq!(env[1].1, hub.join(".dtech-aidlc/gh-b").display().to_string());
+        assert!(hub.join(".dtech-aidlc/gh-b").is_dir());
+        assert_eq!(env[6].1, r#"!f() { if [ "$1" = get ]; then printf 'username=x-access-token\npassword=%s\n' "$GH_TOKEN"; fi; }; f"#);
+        assert!(!std::fs::read_to_string(hub.join(".dtech-aidlc/config.json")).unwrap().contains("TEST_SECRET"));
+    }
+
+    #[test]
+    fn test_token_headers() {
+        let (d, gh) = fake("token");
+        std::fs::write(d.join("gh.token"), "github_pat_TEST_SECRET_9876").unwrap();
+        let env = |t: &str| vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned()), ("GH_TOKEN".to_owned(), t.to_owned())];
+        assert_eq!(test_token(&gh, &env("github_pat_TEST_SECRET_9876")), Ok(TokenInfo { login: "botuser".into(), expires_at: None }));
+        std::fs::write(d.join("gh.expiry"), "2027-01-05 00:00:00 UTC").unwrap();
+        assert_eq!(test_token(&gh, &env("github_pat_TEST_SECRET_9876")).unwrap().expires_at.as_deref(), Some("2027-01-05T00:00:00Z"));
+        assert_eq!(test_token(&gh, &env("wrong")).unwrap_err(), "token rejected (401)");
+        let log = std::fs::read_to_string(d.join("gh.env.log")).unwrap();
+        assert!(log.lines().all(|l| l.starts_with("GH_TOKEN-set:yes GH_CONFIG_DIR:")) && !log.contains("TEST_SECRET"), "{log}");
+    }
+
+    #[test]
+    fn expires_in_days_math() {
+        let now = 1_798_761_600_000; // 2027-01-01T00:00:00Z
+        assert_eq!(expires_in_days("2027-01-06T00:00:01Z", now), Some(5));
+        assert_eq!(expires_in_days("2027-01-01T00:00:00Z", now), Some(0));
+        assert_eq!(expires_in_days("2026-12-31T23:00:00Z", now), Some(-1));
+        assert_eq!(expires_in_days("soon", now), None);
+    }
+
+    #[test]
+    fn token_changes_table() {
+        let (d, _) = fake("token-changes");
+        let hub = d.join("hub");
+        std::fs::create_dir_all(hub.join(".dtech-aidlc")).unwrap();
+        let kc = Keychain::Fake(d.join("kc"));
+        let c = |k: &str, o: Value, n: Value| vec![(k.to_owned(), o, n)];
+        assert_eq!(set_method(&hub, "B"), Ok(c("method", json!("A"), json!("B"))));
+        assert_eq!(set_method(&hub, "B"), Ok(vec![]));
+        assert_eq!(set_method(&hub, "C").unwrap_err(), (400, "method".into()));
+        assert_eq!(set_token(&hub, &kc, "github_pat_TEST_SECRET_9876"), Ok(c("token", Value::Null, json!("set"))));
+        assert_eq!(set_token(&hub, &kc, "github_pat_TEST_SECRET_9877"), Ok(c("token", json!("set"), json!("replaced"))));
+        assert_eq!(set_token(&hub, &kc, "bad token").unwrap_err(), (400, "token".into()));
+        assert_eq!(remove_token(&hub, &kc), Ok(c("token", json!("set"), json!("removed"))));
+        assert_eq!(remove_token(&hub, &kc), Ok(vec![]));
+        let missing = Keychain::Missing(crate::keychain::MISSING.into());
+        assert_eq!(set_token(&hub, &missing, "github_pat_TEST_SECRET_9876").unwrap_err().0, 503);
+        save_check(&hub, &TokenInfo { login: "botuser".into(), expires_at: None }).unwrap();
+        assert_eq!(set_method(&hub, "A"), Ok(c("method", json!("B"), json!("A"))));
+        assert_eq!(set_method(&hub, "B"), Ok(c("method", json!("A"), json!("B account botuser"))));
+    }
+
+    fn gone(pid: u32) -> bool {
+        let o = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+        let st = String::from_utf8_lossy(&o.stdout);
+        st.trim().is_empty() || st.trim().starts_with('Z')
+    }
+
+    #[test]
+    fn login_device_parses_code() {
+        let (d, gh) = fake("device");
+        let mut l = login_device(&gh, &env()).unwrap();
+        assert_eq!((l.code.as_str(), l.url.as_str()), ("AB12-CD34", DEVICE_URL));
+        assert!(l.child.wait().unwrap().success());
+        assert_eq!(std::fs::read_to_string(d.join("gh.active")).unwrap().trim(), "bob");
+        assert!(std::fs::read_to_string(d.join("gh.log")).unwrap().contains("auth login --web --hostname github.com --git-protocol https --skip-ssh-key"));
+    }
+
+    #[test]
+    fn login_device_no_code_kills() {
+        let (d, _) = fake("device-none");
+        let silent = d.join("silent");
+        std::fs::write(&silent, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = Instant::now();
+        let e = login_device(&silent, &env()).err().unwrap();
+        assert_eq!(e, "gh did not print a device code");
+        assert!(start.elapsed() < Duration::from_secs(6));
+        let o = Command::new("pgrep").args(["-f", &silent.display().to_string()]).output().unwrap();
+        assert!(String::from_utf8_lossy(&o.stdout).lines().all(|p| gone(p.trim().parse().unwrap())), "the login was left running");
+    }
+}

@@ -1,0 +1,485 @@
+//! Hub runner state: `<intent>/runner.json` (spec D1) and the pure decision table (spec D3).
+//! No process is spawned here; the runner loop (`runner_loop`) acts on [`decide`]. An intent with no
+//! `runner.json` is not managed.
+
+use crate::{intent, util};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::Mutex;
+
+/// A spawned session's identity as `ps` shows it: start time (`lstart`) and the first command
+/// token. `recover` signals only when both still match (P2c fix 2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ident {
+    pub start: String,
+    pub argv0: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    pub state: String,
+    pub stage: String,
+    pub queued_at: i64,
+    pub started_at: Option<i64>,
+    pub pid: Option<u32>,
+    pub spawns: u32,
+    pub retries: u32,
+    pub reason: Option<String>,
+    pub log: Option<String>,
+    pub exit: Option<i32>,
+    /// The `stage_timeout` in force when the session was spawned (spec D2).
+    pub timeout_ms: Option<i64>,
+    /// Recorded right after spawn; `None` for P2b entries.
+    pub ident: Option<Ident>,
+    /// Per stage: `{profile, model, model_source, at}` (P2c D4).
+    pub ai: serde_json::Map<String, Value>,
+}
+
+impl Run {
+    pub fn to_json(&self) -> Value {
+        json!({"state": self.state, "stage": self.stage, "queued_at": self.queued_at, "started_at": self.started_at,
+               "pid": self.pid, "spawns": self.spawns, "retries": self.retries, "reason": self.reason,
+               "log": self.log, "exit": self.exit, "timeout_ms": self.timeout_ms,
+               "ident": self.ident.as_ref().map(|i| json!({"start": i.start, "argv0": i.argv0})), "ai": self.ai})
+    }
+
+    pub fn from_json(v: &Value) -> Result<Run, String> {
+        let bad = || "runner.json is not a valid runner state".to_owned();
+        let s = |k: &str| v[k].as_str().map(str::to_owned);
+        let n = |k: &str| v[k].as_u64().and_then(|n| u32::try_from(n).ok());
+        Ok(Run {
+            state: s("state").ok_or_else(bad)?,
+            stage: s("stage").ok_or_else(bad)?,
+            queued_at: v["queued_at"].as_i64().ok_or_else(bad)?,
+            started_at: v["started_at"].as_i64(),
+            pid: n("pid"),
+            spawns: n("spawns").unwrap_or(0),
+            retries: n("retries").unwrap_or(0),
+            reason: s("reason"),
+            log: s("log"),
+            exit: v["exit"].as_i64().and_then(|n| i32::try_from(n).ok()),
+            timeout_ms: v["timeout_ms"].as_i64(),
+            ident: match (v["ident"]["start"].as_str(), v["ident"]["argv0"].as_str()) {
+                (Some(start), Some(argv0)) => Some(Ident { start: start.into(), argv0: argv0.into() }),
+                _ => None,
+            },
+            ai: v["ai"].as_object().cloned().unwrap_or_default(),
+        })
+    }
+}
+
+/// HTTP status and error code, as the board routes return them.
+pub type Error = (u16, &'static str);
+
+#[derive(Debug, PartialEq)]
+pub enum Next {
+    Stay,
+    Queue,
+    Await(Option<String>),
+    Block(String),
+    Done(Option<String>),
+    Spawn,
+    KillBlock(String),
+    StageMoved,
+}
+
+// ponytail: the lock is per process; the CLI (`start --task`) and `serve` can still race on one
+// file. Add a lock file if that shows up.
+static LOCK: Mutex<()> = Mutex::new(());
+
+const WRITE_FAILED: Error = (500, "runner_write_failed");
+
+fn file(hub: &Path, id: &str) -> std::path::PathBuf {
+    intent::intent_dir(hub, id).join("runner.json")
+}
+
+fn exists(hub: &Path, id: &str) -> bool {
+    util::valid_id(id) && intent::intent_dir(hub, id).join("state.json").is_file()
+}
+
+/// The intent's runner state; a missing file is `None` (not managed).
+pub fn load(hub: &Path, id: &str) -> Result<Option<Run>, String> {
+    if !util::valid_id(id) {
+        return Err(format!("invalid intent id: {id}"));
+    }
+    match std::fs::read_to_string(file(hub, id)) {
+        Ok(t) => Run::from_json(&serde_json::from_str(&t).map_err(|e| format!("{id}/runner.json: {e}"))?).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {id}/runner.json: {e}")),
+    }
+}
+
+/// Read-modify-write under the lock. The outer error is I/O; the inner one is `f`'s. Writes
+/// only when `f` changed something.
+pub fn update<E>(hub: &Path, id: &str, f: impl FnOnce(Option<Run>) -> Result<Run, E>) -> Result<Result<Run, E>, String> {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let cur = load(hub, id)?;
+    let new = match f(cur.clone()) {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(e)),
+    };
+    if cur.as_ref() != Some(&new) {
+        let text = serde_json::to_string_pretty(&new.to_json()).expect("json") + "\n";
+        util::write_atomic(&file(hub, id), &text).map_err(|e| format!("cannot write {id}/runner.json: {e}"))?;
+    }
+    Ok(Ok(new))
+}
+
+/// Every intent with a readable `runner.json`, by id.
+pub fn all(hub: &Path) -> Vec<(String, Run)> {
+    let Ok(rd) = std::fs::read_dir(intent::intents_dir(hub)) else { return vec![] };
+    let mut out: Vec<(String, Run)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let id = e.file_name().to_str()?.to_owned();
+            let r = load(hub, &id).ok()??;
+            Some((id, r))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// The `queued` ids, first come first served by `(queued_at, id)` (spec `pick`).
+pub fn queued_order(all: &[(String, Run)]) -> Vec<String> {
+    let mut q: Vec<&(String, Run)> = all.iter().filter(|(_, r)| r.state == "queued").collect();
+    q.sort_by(|a, b| (a.1.queued_at, &a.0).cmp(&(b.1.queued_at, &b.0)));
+    q.into_iter().map(|(id, _)| id.clone()).collect()
+}
+
+/// Queues the intent at its current stage; an existing `runner.json` is left alone.
+pub fn enqueue(hub: &Path, id: &str, now_ms: i64) -> Result<Run, String> {
+    let stage = intent::current_of(hub, id)?;
+    update(hub, id, |cur| -> Result<Run, String> {
+        Ok(cur.unwrap_or_else(|| Run {
+            state: "queued".into(),
+            stage: stage.into(),
+            queued_at: now_ms,
+            started_at: None,
+            pid: None,
+            spawns: 0,
+            retries: 0,
+            reason: None,
+            log: None,
+            exit: None,
+            timeout_ms: None,
+            ident: None,
+            ai: Default::default(),
+        }))
+    })?
+}
+
+/// Board Retry: only from `blocked`.
+pub fn retry(hub: &Path, id: &str, now_ms: i64) -> Result<Run, Error> {
+    if !exists(hub, id) {
+        return Err((404, "no_intent"));
+    }
+    update(hub, id, |cur| match cur {
+        Some(mut r) if r.state == "blocked" => {
+            r.state = "queued".into();
+            r.retries += 1;
+            r.reason = None;
+            r.queued_at = now_ms;
+            Ok(r)
+        }
+        _ => Err((409, "not_blocked")),
+    })
+    .map_err(|_| WRITE_FAILED)?
+}
+
+/// Board Run: puts an unmanaged, open intent under the runner.
+pub fn run(hub: &Path, id: &str, now_ms: i64) -> Result<Run, Error> {
+    if !exists(hub, id) {
+        return Err((404, "no_intent"));
+    }
+    let cur = intent::current_of(hub, id).map_err(|_| WRITE_FAILED)?;
+    if matches!(cur, intent::DONE | intent::CLOSED) {
+        return Err((409, "intent_finished"));
+    }
+    if load(hub, id).map_err(|_| WRITE_FAILED)?.is_some() {
+        return Err((409, "already_managed"));
+    }
+    enqueue(hub, id, now_ms).map_err(|_| WRITE_FAILED)
+}
+
+/// Deploy and Maintain always need a person: agent review covers only Plan..Test.
+pub fn human_needed(stage: &str, policy: Option<&str>) -> bool {
+    policy == Some("human") || matches!(stage, "deploy" | "maintain")
+}
+
+/// The last 40 lines, at most the last 8 KiB, of the run's log; `None` without a readable log.
+pub fn log_tail(intent_dir: &Path, run: &Run) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const MAX: usize = 8 * 1024;
+    let rel = Path::new(run.log.as_deref()?);
+    if !rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let mut f = std::fs::File::open(intent_dir.join(rel)).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(MAX as u64))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = lines[lines.len().saturating_sub(40)..].join("\n");
+    // Lossy decoding can widen a cut multi-byte char; keep the byte bound exact.
+    while out.len() > MAX {
+        out.remove(0);
+    }
+    Some(out)
+}
+
+/// `30m`, `1m` or `2h`, as the timeout is written in the config.
+fn duration(ms: i64) -> String {
+    if ms % 3_600_000 == 0 {
+        format!("{}h", ms / 3_600_000)
+    } else {
+        format!("{}m", ms / 60_000)
+    }
+}
+
+/// The spec D3 table. `policy` is the current stage's effective gate policy, `exited` the
+/// child's exit code (`None` while it runs), `repos_change` whether `repos-change.md` changed
+/// after `started_at`. Worktree `prepare` and repo checks are the app's.
+pub fn decide(st: &Value, run: &Run, policy: Option<&str>, exited: Option<i32>, now_ms: i64, repos_change: bool) -> Next {
+    let cur = intent::current(st);
+    match cur {
+        intent::CLOSED => return Next::Done(Some("closed".into())),
+        intent::DONE => return Next::Done(None),
+        _ => {}
+    }
+    let ready = st["stages"][cur]["status"] == "ready";
+    let moved = cur != run.stage;
+    let wait = || {
+        let delegated = policy == Some("delegated") && matches!(cur, "deploy" | "maintain");
+        Next::Await(delegated.then(|| {
+            format!("stage {cur} is delegated but agent review covers only Plan–Test; decide it with `dtech-aidlc approve|reject`")
+        }))
+    };
+    match (run.state.as_str(), exited) {
+        ("queued", _) if ready && human_needed(cur, policy) => wait(),
+        ("queued", _) => Next::Spawn,
+        ("running", None) => match (run.started_at, run.timeout_ms) {
+            (Some(at), Some(t)) if now_ms - at > t => Next::KillBlock(format!("stage_timeout {} exceeded", duration(t))),
+            _ if moved => Next::StageMoved,
+            _ => Next::Stay,
+        },
+        ("running", Some(_)) if moved => Next::Queue,
+        ("running", Some(_)) if repos_change => {
+            let id = st["id"].as_str().unwrap_or_default();
+            Next::Block(format!(
+                "Build needs a different repo set (see repos-change.md). Send it back with: dtech-aidlc back {id} design --note \"…\""
+            ))
+        }
+        ("running", Some(_)) if ready && human_needed(cur, policy) => wait(),
+        ("running", Some(_)) if ready => Next::Block("ready but the delegated review made no decision".into()),
+        ("running", Some(code)) => Next::Block(format!("session exited {code} without reporting")),
+        ("awaiting_approval", _) if !ready || moved => Next::Queue,
+        _ => Next::Stay,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stages::STAGES;
+    use std::path::PathBuf;
+
+    /// `(home, hub)`: a fresh temp dir with an initialized hub.
+    fn hub(name: &str) -> (PathBuf, PathBuf) {
+        let d = std::env::temp_dir().join(format!("dtech-aidlc-runner-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let d = d.canonicalize().unwrap();
+        let (home, hub) = (d.join("home"), d.join("hub"));
+        crate::hub::init(&home, &hub, Some("Hub")).unwrap();
+        (home, hub)
+    }
+
+    fn start(hub: &Path, title: &str) -> String {
+        intent::start(hub, "cli", title, None).unwrap()["id"].as_str().unwrap().to_owned()
+    }
+
+    /// A state whose stages before `stage` are approved and `stage` has `status`.
+    fn st(stage: &str, status: &str) -> Value {
+        let mut stages = serde_json::Map::new();
+        let mut before = true;
+        for s in STAGES {
+            if s.id == stage {
+                before = false;
+                stages.insert(s.id.into(), json!({"status": status}));
+            } else {
+                stages.insert(s.id.into(), json!({"status": if before { "approved" } else { "pending" }}));
+            }
+        }
+        json!({"id": "x", "stages": stages})
+    }
+
+    fn run_at(state: &str, stage: &str) -> Run {
+        Run {
+            state: state.into(),
+            stage: stage.into(),
+            queued_at: 1,
+            started_at: Some(1_000),
+            pid: Some(42),
+            spawns: 1,
+            retries: 0,
+            reason: None,
+            log: None,
+            exit: None,
+            timeout_ms: Some(60_000),
+            ident: None,
+            ai: Default::default(),
+        }
+    }
+
+    #[test]
+    fn decide_table() {
+        let d = Some("delegated");
+        let h = Some("human");
+        let closed = {
+            let mut s = st("design", "pending");
+            s["closed"] = json!({"reason": "x"});
+            s
+        };
+        let done = st("maintain", "approved");
+        let deleg = "stage deploy is delegated but agent review covers only Plan–Test; decide it with `dtech-aidlc approve|reject`";
+        type Case<'a> = (&'a str, Value, Run, Option<&'a str>, Option<i32>, i64, bool, Next);
+        let cases: Vec<Case> = vec![
+            // any state
+            ("closed", closed.clone(), run_at("running", "design"), d, None, 2_000, false, Next::Done(Some("closed".into()))),
+            ("closed queued", closed, run_at("queued", "design"), d, None, 2_000, false, Next::Done(Some("closed".into()))),
+            ("done", done, run_at("awaiting_approval", "maintain"), h, None, 2_000, false, Next::Done(None)),
+            // queued
+            ("queued ready human", st("design", "ready"), run_at("queued", "design"), h, None, 2_000, false, Next::Await(None)),
+            ("queued ready deploy delegated", st("deploy", "ready"), run_at("queued", "deploy"), d, None, 2_000, false, Next::Await(Some(deleg.into()))),
+            ("queued ready deploy human", st("deploy", "ready"), run_at("queued", "deploy"), h, None, 2_000, false, Next::Await(None)),
+            ("queued ready delegated", st("design", "ready"), run_at("queued", "design"), d, None, 2_000, false, Next::Spawn),
+            ("queued pending", st("build", "pending"), run_at("queued", "build"), d, None, 2_000, false, Next::Spawn),
+            // running, alive
+            ("timeout", st("design", "pending"), run_at("running", "design"), d, None, 61_001, false, Next::KillBlock("stage_timeout 1m exceeded".into())),
+            ("stage moved alive", st("build", "pending"), run_at("running", "design"), d, None, 2_000, false, Next::StageMoved),
+            ("alive", st("design", "pending"), run_at("running", "design"), d, None, 2_000, false, Next::Stay),
+            // running, exited
+            ("exited moved", st("build", "pending"), run_at("running", "design"), d, Some(0), 2_000, true, Next::Queue),
+            ("repos change", st("build", "pending"), run_at("running", "build"), d, Some(0), 2_000, true, Next::Block(
+                "Build needs a different repo set (see repos-change.md). Send it back with: dtech-aidlc back x design --note \"…\"".into())),
+            ("exited ready human", st("test", "ready"), run_at("running", "test"), h, Some(0), 2_000, false, Next::Await(None)),
+            ("exited ready deploy delegated", st("deploy", "ready"), run_at("running", "deploy"), d, Some(0), 2_000, false, Next::Await(Some(deleg.into()))),
+            ("exited ready delegated", st("test", "ready"), run_at("running", "test"), d, Some(0), 2_000, false, Next::Block("ready but the delegated review made no decision".into())),
+            ("exited pending", st("test", "pending"), run_at("running", "test"), d, Some(3), 2_000, false, Next::Block("session exited 3 without reporting".into())),
+            // awaiting_approval
+            ("awaiting not ready", st("design", "pending"), run_at("awaiting_approval", "design"), h, None, 2_000, false, Next::Queue),
+            ("awaiting moved", st("build", "pending"), run_at("awaiting_approval", "design"), h, None, 2_000, false, Next::Queue),
+            ("awaiting", st("design", "ready"), run_at("awaiting_approval", "design"), h, None, 2_000, false, Next::Stay),
+            // blocked
+            ("blocked", st("design", "pending"), run_at("blocked", "design"), d, None, 2_000, false, Next::Stay),
+        ];
+        for (name, s, r, p, exited, now, rc, want) in cases {
+            assert_eq!(decide(&s, &r, p, exited, now, rc), want, "{name}");
+        }
+        let mut r = run_at("running", "design");
+        r.timeout_ms = Some(7_200_000);
+        assert_eq!(decide(&st("design", "pending"), &r, d, None, 7_201_001, false), Next::KillBlock("stage_timeout 2h exceeded".into()));
+        r.timeout_ms = Some(1_800_000);
+        assert_eq!(decide(&st("design", "pending"), &r, d, None, 1_801_001, false), Next::KillBlock("stage_timeout 30m exceeded".into()));
+    }
+
+    #[test]
+    fn human_needed_table() {
+        assert!(human_needed("design", Some("human")));
+        assert!(!human_needed("design", Some("delegated")));
+        assert!(!human_needed("test", None));
+        assert!(human_needed("deploy", Some("delegated")));
+        assert!(human_needed("maintain", None));
+    }
+
+    #[test]
+    fn queued_order_fcfs() {
+        let q = |id: &str, at: i64| {
+            let mut r = run_at("queued", "plan");
+            r.queued_at = at;
+            (id.to_owned(), r)
+        };
+        let mut all = vec![q("c", 3), q("b", 1), q("a", 1), ("z".into(), run_at("running", "plan"))];
+        assert_eq!(queued_order(&all), ["a", "b", "c"]);
+        all[2].1.queued_at = 9; // `a` re-queued later
+        assert_eq!(queued_order(&all), ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn retry_and_run_codes() {
+        let (_home, h) = hub("codes");
+        assert_eq!(retry(&h, "nope", 5), Err((404, "no_intent")));
+        assert_eq!(run(&h, "nope", 5), Err((404, "no_intent")));
+        assert_eq!(run(&h, "../x", 5), Err((404, "no_intent")));
+        let id = start(&h, "one");
+        assert_eq!(load(&h, &id), Ok(None));
+        assert_eq!(retry(&h, &id, 5), Err((409, "not_blocked")));
+        let r = run(&h, &id, 5).unwrap();
+        assert_eq!((r.state.as_str(), r.stage.as_str(), r.queued_at, r.spawns, r.retries), ("queued", "plan", 5, 0, 0));
+        assert_eq!(load(&h, &id), Ok(Some(r)));
+        assert_eq!(run(&h, &id, 6), Err((409, "already_managed")));
+        assert_eq!(retry(&h, &id, 6), Err((409, "not_blocked")));
+        update(&h, &id, |r| -> Result<Run, ()> {
+            let mut r = r.unwrap();
+            r.state = "blocked".into();
+            r.reason = Some("x".into());
+            Ok(r)
+        })
+        .unwrap()
+        .unwrap();
+        let r = retry(&h, &id, 7).unwrap();
+        assert_eq!((r.state.as_str(), r.retries, r.reason.clone(), r.queued_at), ("queued", 1, None, 7));
+        assert_eq!(load(&h, &id).unwrap(), Some(r));
+        // enqueue leaves an existing file alone
+        assert_eq!(enqueue(&h, &id, 99).unwrap().queued_at, 7);
+        let closed = start(&h, "two");
+        intent::close(&h, &closed, "dropped").unwrap();
+        assert_eq!(run(&h, &closed, 5), Err((409, "intent_finished")));
+        let ids: Vec<String> = all(&h).into_iter().map(|(i, _)| i).collect();
+        assert_eq!(ids, [id]);
+    }
+
+    #[test]
+    fn log_tail_limits() {
+        let (_home, h) = hub("tail");
+        let id = start(&h, "tail");
+        let dir = intent::intent_dir(&h, &id);
+        let mut r = run_at("running", "plan");
+        assert_eq!(log_tail(&dir, &r), None);
+        r.log = Some("runs/plan-1.log".into());
+        assert_eq!(log_tail(&dir, &r), None);
+        std::fs::create_dir_all(dir.join("runs")).unwrap();
+        let text: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(dir.join("runs/plan-1.log"), text).unwrap();
+        let t = log_tail(&dir, &r).unwrap();
+        let lines: Vec<&str> = t.lines().collect();
+        assert_eq!((lines.len(), lines[0], lines[39]), (40, "line 61", "line 100"));
+        std::fs::write(dir.join("runs/plan-1.log"), "x".repeat(20 * 1024)).unwrap();
+        assert!(log_tail(&dir, &r).unwrap().len() <= 8 * 1024);
+        r.log = Some("../state.json".into());
+        assert_eq!(log_tail(&dir, &r), None);
+    }
+
+    #[test]
+    fn runner_json_round_trip() {
+        let mut r = run_at("blocked", "build");
+        r.reason = Some("why".into());
+        r.log = Some("runs/build-1.log".into());
+        r.exit = Some(1);
+        assert_eq!(Run::from_json(&r.to_json()), Ok(r));
+        let d1 = json!({"state": "running", "stage": "design", "queued_at": 1765880000000_i64, "started_at": 1765880003000_i64,
+                        "pid": 48122, "spawns": 1, "retries": 0, "reason": null, "log": "runs/design-1.log", "exit": null});
+        let r = Run::from_json(&d1).unwrap();
+        assert_eq!((r.pid, r.started_at, r.timeout_ms, r.log.as_deref()), (Some(48122), Some(1765880003000), None, Some("runs/design-1.log")));
+        assert!(Run::from_json(&json!({"state": "queued"})).is_err());
+        // A P2b file has neither `ident` nor `ai`.
+        assert_eq!((r.ident.clone(), r.ai.is_empty()), (None, true));
+        let mut r = run_at("running", "design");
+        r.ident = Some(Ident { start: "Mon Jan  1 00:00:00 2001".into(), argv0: "/bin/sh".into() });
+        r.ai.insert("design".into(), json!({"profile": "corp", "model": "gw-sonnet", "model_source": "default_model", "at": "x"}));
+        assert_eq!(Run::from_json(&r.to_json()), Ok(r));
+    }
+}
