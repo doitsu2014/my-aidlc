@@ -117,7 +117,65 @@ pub fn validate(cfg: &Map<String, Value>) -> Result<(), (String, String)> {
             return bad("claude_bin", "must be an absolute path");
         }
     }
+    if let Some(v) = cfg.get("ai") {
+        crate::ai::validate(v)?;
+    }
+    if let Some(v) = cfg.get("github") {
+        validate_github(v)?;
+    }
+    if let Some(v) = cfg.get("hub_id") {
+        if !v.as_str().is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+            return bad("hub_id", "must be 16 lowercase hex characters");
+        }
+    }
     Ok(())
+}
+
+/// `{"method": "A"|"B", "b"?: {"login", "expires_at": string|null, "checked_at"}}`; no token.
+fn validate_github(v: &Value) -> Result<(), (String, String)> {
+    let bad = |f: &str, m: &str| Err((f.to_owned(), format!("{f} {m}")));
+    let Some(g) = v.as_object() else { return bad("github", "must be an object") };
+    if let Some(k) = g.keys().find(|k| !["method", "b"].contains(&k.as_str())) {
+        return bad(&format!("github.{k}"), "is not a known key");
+    }
+    if !matches!(g.get("method").and_then(Value::as_str), Some("A" | "B")) {
+        return bad("github.method", "must be \"A\" or \"B\"");
+    }
+    if let Some(b) = g.get("b") {
+        let Some(b) = b.as_object() else { return bad("github.b", "must be an object") };
+        if let Some(k) = b.keys().find(|k| !["login", "expires_at", "checked_at"].contains(&k.as_str())) {
+            return bad(&format!("github.b.{k}"), "is not a known key");
+        }
+        let login = b.get("login").and_then(Value::as_str).is_some_and(|s| (1..=39).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'));
+        if !login {
+            return bad("github.b.login", "must be a GitHub login");
+        }
+        if !matches!(b.get("expires_at"), Some(Value::String(_) | Value::Null)) {
+            return bad("github.b.expires_at", "must be a string or null");
+        }
+        if !b.get("checked_at").is_some_and(Value::is_string) {
+            return bad("github.b.checked_at", "must be a string");
+        }
+    }
+    Ok(())
+}
+
+/// The hub's random id (keychain service names). When absent and `create`, 8 random bytes are
+/// written as 16 hex characters. Copying a hub copies its id, so the copy shares keychain items.
+pub fn hub_id(root: &Path, create: bool) -> Result<Option<String>, String> {
+    let mut cfg = load(root)?;
+    if let Some(id) = cfg.get("hub_id").and_then(Value::as_str) {
+        return Ok(Some(id.to_owned()));
+    }
+    if !create {
+        return Ok(None);
+    }
+    let mut b = [0u8; 8];
+    crate::util::os_random(&mut b).map_err(|e| format!("cannot make a hub id: {e}"))?;
+    let id = crate::util::hex(&b);
+    cfg.insert("hub_id".into(), json!(id));
+    write(root, &cfg)?;
+    Ok(Some(id))
 }
 
 /// A hub config is one with `gates`.
@@ -334,5 +392,29 @@ mod tests {
         cfg.insert("gates".into(), gates());
         write(&root, &cfg).unwrap();
         assert_eq!(hub_mode(&root), Ok(true));
+    }
+
+    #[test]
+    fn github_and_hub_id_validate() {
+        let v = |c: Value| validate(c.as_object().unwrap()).map_err(|e| e.0);
+        assert_eq!(v(json!({"github": {"method": "B"}})), Ok(()));
+        assert_eq!(v(json!({"github": {"method": "B", "b": {"login": "bot", "expires_at": null, "checked_at": "2026-12-17T00:00:00Z"}}})), Ok(()));
+        assert_eq!(v(json!({"github": {"method": "C"}})), Err("github.method".into()));
+        assert_eq!(v(json!({"github": {"method": "B", "token": "x"}})), Err("github.token".into()));
+        assert_eq!(v(json!({"github": {"method": "B", "b": {"login": "bot", "expires_at": 5, "checked_at": "x"}}})), Err("github.b.expires_at".into()));
+        assert_eq!(v(json!({"hub_id": "0123456789abcdef"})), Ok(()));
+        assert_eq!(v(json!({"hub_id": "0123456789ABCDEF"})), Err("hub_id".into()));
+        assert_eq!(v(json!({"hub_id": "abc"})), Err("hub_id".into()));
+    }
+
+    #[test]
+    fn hub_id_created_once() {
+        let root = tmp("hub-id");
+        assert_eq!(hub_id(&root, false), Ok(None));
+        let a = hub_id(&root, true).unwrap().unwrap();
+        assert_eq!(a.len(), 16);
+        assert!(a.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert_eq!(hub_id(&root, true).unwrap(), Some(a.clone()));
+        assert_eq!(hub_id(&root, false).unwrap(), Some(a));
     }
 }

@@ -1,0 +1,360 @@
+//! AI profiles (P2c D3): `config.json -> ai` names how `claude -p` reaches a model. No secret is
+//! ever in the config; keys live in the keychain seam. A missing `ai` is the `machine` profile
+//! (Claude Code's own login on this machine).
+
+use crate::keychain::Keychain;
+use crate::config;
+use serde_json::{Map, Value};
+use std::path::Path;
+
+/// The one env-name table (checked against Claude Code docs `model-config` and
+/// `llm-gateway-connect` on 2026-12-17). The only `ANTHROPIC_` names outside test code.
+pub const ENV: [(&str, &str); 7] = [
+    ("api_key", "ANTHROPIC_API_KEY"),
+    ("bearer", "ANTHROPIC_AUTH_TOKEN"),
+    ("base_url", "ANTHROPIC_BASE_URL"),
+    ("opus", "ANTHROPIC_DEFAULT_OPUS_MODEL"),
+    ("sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL"),
+    ("haiku", "ANTHROPIC_DEFAULT_HAIKU_MODEL"),
+    ("fable", "ANTHROPIC_DEFAULT_FABLE_MODEL"),
+];
+
+/// The aliases a profile may map.
+pub const ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+
+/// The keychain account for AI keys.
+pub const ACCOUNT: &str = "dtech-aidlc";
+
+pub fn var(key: &str) -> &'static str {
+    ENV.iter().find(|(k, _)| *k == key).map(|(_, v)| *v).expect("known env key")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Profile {
+    pub name: String,
+    pub kind: String,
+    pub base_url: Option<String>,
+    pub auth: Option<String>,
+    pub models: Vec<(String, String)>,
+    pub default_model: Option<String>,
+}
+
+impl Profile {
+    fn from_json(name: &str, v: &Value) -> Profile {
+        let s = |k: &str| v[k].as_str().map(str::to_owned);
+        let models = v["models"]
+            .as_object()
+            .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
+            .unwrap_or_default();
+        Profile { name: name.into(), kind: s("kind").unwrap_or_default(), base_url: s("base_url"), auth: s("auth"), models, default_model: s("default_model") }
+    }
+
+    /// The model id an alias maps to.
+    pub fn mapped(&self, alias: &str) -> Option<&str> {
+        self.models.iter().find(|(a, _)| a == alias).map(|(_, m)| m.as_str())
+    }
+
+    /// Whether this profile reads a key from the keychain.
+    pub fn needs_key(&self) -> bool {
+        self.kind != "machine"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ai {
+    pub active: Profile,
+    pub profiles: Vec<Profile>,
+}
+
+fn valid_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=40).contains(&b.len())
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+pub fn valid_model_id(s: &str) -> bool {
+    (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/@-".contains(&b))
+}
+
+fn valid_base_url(s: &str) -> bool {
+    let local = ["http://localhost", "http://127.0.0.1"].iter().any(|p| {
+        s.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with(':') || rest.starts_with('/'))
+    });
+    s.len() <= 2048 && !s.chars().any(char::is_whitespace) && (s.starts_with("https://") || local)
+}
+
+/// `config.json -> ai`, rule by rule (spec D3). Err is `(field, message)`.
+pub fn validate(v: &Value) -> Result<(), (String, String)> {
+    let bad = |f: &str, m: &str| Err((f.to_owned(), format!("{f} {m}")));
+    let Some(ai) = v.as_object() else { return bad("ai", "must be an object") };
+    if let Some(k) = ai.keys().find(|k| !["active", "profiles"].contains(&k.as_str())) {
+        return bad(&format!("ai.{k}"), "is not a known key");
+    }
+    let Some(profiles) = ai.get("profiles").and_then(Value::as_object) else { return bad("ai.profiles", "must be an object") };
+    for (name, p) in profiles {
+        let f = |k: &str| format!("ai.profiles.{name}.{k}");
+        if !valid_name(name) {
+            return bad(&format!("ai.profiles.{name}"), "must be a name of a-z, 0-9 and -, at most 40 characters");
+        }
+        let Some(o) = p.as_object() else { return bad(&format!("ai.profiles.{name}"), "must be an object") };
+        if let Some(k) = o.keys().find(|k| !["kind", "base_url", "auth", "models", "default_model"].contains(&k.as_str())) {
+            return bad(&f(k), "is not a known key");
+        }
+        let kind = o.get("kind").and_then(Value::as_str);
+        if !matches!(kind, Some("machine" | "apikey" | "endpoint")) {
+            return bad(&f("kind"), "must be machine, apikey or endpoint");
+        }
+        let endpoint = kind == Some("endpoint");
+        match o.get("base_url") {
+            None if endpoint => return bad(&f("base_url"), "is required for an endpoint profile"),
+            Some(_) if !endpoint => return bad(&f("base_url"), "is only for an endpoint profile"),
+            Some(u) if !u.as_str().is_some_and(valid_base_url) => {
+                return bad(&f("base_url"), "must start with https://, http://localhost or http://127.0.0.1, with no spaces")
+            }
+            _ => {}
+        }
+        match o.get("auth") {
+            None if endpoint => return bad(&f("auth"), "is required for an endpoint profile"),
+            Some(_) if !endpoint => return bad(&f("auth"), "is only for an endpoint profile"),
+            Some(a) if !matches!(a.as_str(), Some("bearer" | "apikey")) => return bad(&f("auth"), "must be bearer or apikey"),
+            _ => {}
+        }
+        if let Some(m) = o.get("models") {
+            let Some(m) = m.as_object() else { return bad(&f("models"), "must be an object") };
+            for (alias, id) in m {
+                if !ALIASES.contains(&alias.as_str()) {
+                    return bad(&f(&format!("models.{alias}")), "is not one of opus, sonnet, haiku, fable");
+                }
+                if !id.as_str().is_some_and(valid_model_id) {
+                    return bad(&f(&format!("models.{alias}")), "must be a model id of A-Z, a-z, 0-9 and ._:/@-");
+                }
+            }
+        }
+        if let Some(d) = o.get("default_model") {
+            if !d.as_str().is_some_and(valid_model_id) {
+                return bad(&f("default_model"), "must be an alias or a model id");
+            }
+        }
+    }
+    match ai.get("active").and_then(Value::as_str) {
+        Some(a) if profiles.contains_key(a) => Ok(()),
+        Some(a) => bad("ai.active", &format!("names no profile: AI profile {a} does not exist")),
+        None => bad("ai.active", "must name a profile"),
+    }
+}
+
+/// The `ai` value, or the default `machine` profile when the config has none.
+pub fn raw(cfg: &Map<String, Value>) -> Value {
+    cfg.get("ai").cloned().unwrap_or_else(|| serde_json::json!({"active": "machine", "profiles": {"machine": {"kind": "machine"}}}))
+}
+
+/// The hub's AI profiles (config validated by `config::load`).
+pub fn load(root: &Path) -> Result<Ai, String> {
+    let v = raw(&config::load(root)?);
+    let profiles: Vec<Profile> = v["profiles"].as_object().into_iter().flatten().map(|(n, p)| Profile::from_json(n, p)).collect();
+    let name = v["active"].as_str().unwrap_or_default();
+    let active = profiles.iter().find(|p| p.name == name).cloned().ok_or_else(|| format!("AI profile {name} does not exist"))?;
+    Ok(Ai { active, profiles })
+}
+
+/// The keychain service of a profile's key.
+pub fn service(hub_id: &str, profile: &str) -> String {
+    format!("dtech-aidlc-hub/{hub_id}/ai/{profile}")
+}
+
+/// The profile's key; `Ok(None)` when none is stored (or the hub has no `hub_id` yet).
+pub fn key(root: &Path, kc: &Keychain, profile: &str) -> Result<Option<String>, String> {
+    match config::hub_id(root, false)? {
+        Some(id) => kc.get(&service(&id, profile), ACCOUNT),
+        None => Ok(None),
+    }
+}
+
+/// The session env a profile adds: its key and base url, and one model var per mapped alias.
+pub fn spawn_vars(root: &Path, kc: &Keychain, profile_name: &str) -> Result<Vec<(String, String)>, String> {
+    let ai = load(root)?;
+    let p = ai.profiles.iter().find(|p| p.name == profile_name).ok_or_else(|| format!("AI profile {profile_name} does not exist"))?;
+    let mut out = Vec::new();
+    if p.needs_key() {
+        let k = key(root, kc, &p.name)
+            .map_err(|e| format!("AI profile {}: keychain error: {e}", p.name))?
+            .ok_or_else(|| format!("AI profile {0}: no key set; set it in Settings -> AI or dtech-aidlc-app ai set-key {0}", p.name))?;
+        if let Some(u) = &p.base_url {
+            out.push((var("base_url").to_owned(), u.clone()));
+        }
+        let name = if p.kind == "endpoint" && p.auth.as_deref() == Some("bearer") { var("bearer") } else { var("api_key") };
+        out.push((name.to_owned(), k));
+    }
+    for (alias, id) in &p.models {
+        out.push((var(alias).to_owned(), id.clone()));
+    }
+    Ok(out)
+}
+
+/// `(--model arg, recorded model, model_source)` for an agent's configured model (spec D3 table).
+pub fn resolve_model(p: &Profile, agent_model: &str) -> (Option<String>, String, &'static str) {
+    if agent_model == "inherit" {
+        return match &p.default_model {
+            Some(d) => (Some(d.clone()), p.mapped(d).unwrap_or(d).to_owned(), "default_model"),
+            None => (None, "inherit".into(), "inherit"),
+        };
+    }
+    if ALIASES.contains(&agent_model) {
+        return match p.mapped(agent_model) {
+            Some(id) => (Some(agent_model.into()), id.into(), "mapped"),
+            None => (Some(agent_model.into()), agent_model.into(), "alias"),
+        };
+    }
+    (Some(agent_model.into()), agent_model.into(), "id")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dtech-aidlc-ai-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
+        d
+    }
+
+    fn with_ai(root: &Path, ai: Value) {
+        std::fs::write(config::path(root), json!({"ai": ai}).to_string()).unwrap();
+    }
+
+    fn three() -> Value {
+        json!({"active": "corp", "profiles": {
+            "machine": {"kind": "machine", "models": {"opus": "m-opus"}},
+            "direct": {"kind": "apikey", "models": {"fable": "f-1"}},
+            "corp": {"kind": "endpoint", "base_url": "https://gw.example/anthropic", "auth": "bearer",
+                     "models": {"opus": "claude-opus-5-5", "sonnet": "anthropic.claude-sonnet-5-5"}, "default_model": "sonnet"},
+            "gwkey": {"kind": "endpoint", "base_url": "http://localhost:4000", "auth": "apikey"}}})
+    }
+
+    #[test]
+    fn missing_ai_is_machine() {
+        let root = tmp("missing");
+        let ai = load(&root).unwrap();
+        assert_eq!((ai.active.name.as_str(), ai.active.kind.as_str(), ai.profiles.len()), ("machine", "machine", 1));
+    }
+
+    #[test]
+    fn three_kinds_load() {
+        let root = tmp("three");
+        with_ai(&root, three());
+        let ai = load(&root).unwrap();
+        assert_eq!(ai.active.name, "corp");
+        assert_eq!(ai.active.auth.as_deref(), Some("bearer"));
+        assert_eq!(ai.active.mapped("sonnet"), Some("anthropic.claude-sonnet-5-5"));
+        let mut kinds: Vec<&str> = ai.profiles.iter().map(|p| p.kind.as_str()).collect();
+        kinds.sort();
+        assert_eq!(kinds, ["apikey", "endpoint", "endpoint", "machine"]);
+    }
+
+    fn err(ai: Value) -> (String, String) {
+        validate(&ai).unwrap_err()
+    }
+
+    #[test]
+    fn secret_fields_refused() {
+        for k in ["key", "token"] {
+            let e = err(json!({"active": "a", "profiles": {"a": {"kind": "apikey", k: "sk-test-SECRET-1234"}}}));
+            assert_eq!(e.0, format!("ai.profiles.a.{k}"));
+            assert!(e.1.contains("not a known key"), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn validation_cases() {
+        let ep = |url: &str| json!({"active": "e", "profiles": {"e": {"kind": "endpoint", "base_url": url, "auth": "bearer"}}});
+        assert_eq!(err(ep("http://gw.example")).0, "ai.profiles.e.base_url");
+        assert_eq!(err(ep("http://localhost.evil.com")).0, "ai.profiles.e.base_url");
+        assert_eq!(err(ep("https://gw x")).0, "ai.profiles.e.base_url");
+        assert!(validate(&ep("http://127.0.0.1:4000/x")).is_ok());
+        assert!(validate(&ep("https://gw")).is_ok());
+        assert!(validate(&ep("http://localhost")).is_ok());
+        let m = |models: Value| json!({"active": "a", "profiles": {"a": {"kind": "machine", "models": models}}});
+        assert_eq!(err(m(json!({"gpt": "x"}))).0, "ai.profiles.a.models.gpt");
+        assert_eq!(err(m(json!({"opus": "bad id"}))).0, "ai.profiles.a.models.opus");
+        assert!(validate(&m(json!({"opus": "arn:aws:bedrock:us-east-1:1:x/y@z"}))).is_ok());
+        let e = err(json!({"active": "nope", "profiles": {"a": {"kind": "machine"}}}));
+        assert_eq!(e, ("ai.active".into(), "ai.active names no profile: AI profile nope does not exist".into()));
+        assert_eq!(err(json!({"active": "Bad_Name", "profiles": {"Bad_Name": {"kind": "machine"}}})).0, "ai.profiles.Bad_Name");
+        assert_eq!(err(json!({"active": "a", "profiles": {"a": {"kind": "apikey", "auth": "bearer"}}})).0, "ai.profiles.a.auth");
+        assert_eq!(err(json!({"active": "a", "profiles": {"a": {"kind": "endpoint", "auth": "bearer"}}})).0, "ai.profiles.a.base_url");
+        assert_eq!(err(json!({"active": "a", "profiles": {"a": {"kind": "cloud"}}})).0, "ai.profiles.a.kind");
+        assert!(validate(&three()).is_ok());
+    }
+
+    #[test]
+    fn resolve_model_table() {
+        let p = Profile::from_json("corp", &three()["profiles"]["corp"]);
+        assert_eq!(resolve_model(&p, "inherit"), (Some("sonnet".into()), "anthropic.claude-sonnet-5-5".into(), "default_model"));
+        let mut bare = p.clone();
+        bare.default_model = None;
+        assert_eq!(resolve_model(&bare, "inherit"), (None, "inherit".into(), "inherit"));
+        assert_eq!(resolve_model(&p, "opus"), (Some("opus".into()), "claude-opus-5-5".into(), "mapped"));
+        assert_eq!(resolve_model(&p, "haiku"), (Some("haiku".into()), "haiku".into(), "alias"));
+        assert_eq!(resolve_model(&p, "claude-x-1"), (Some("claude-x-1".into()), "claude-x-1".into(), "id"));
+    }
+
+    fn set_active(root: &Path, a: &str) {
+        let mut v = three();
+        v["active"] = json!(a);
+        with_ai(root, v);
+        let mut cfg = config::load(root).unwrap();
+        cfg.insert("hub_id".into(), json!("0123456789abcdef"));
+        config::write(root, &cfg).unwrap();
+    }
+
+    #[test]
+    fn spawn_vars_per_kind() {
+        let root = tmp("vars");
+        let kc = Keychain::Fake(root.join("kc"));
+        set_active(&root, "corp");
+        for p in ["direct", "corp", "gwkey"] {
+            kc.set(&service("0123456789abcdef", p), ACCOUNT, "sk-test-SECRET-1234").unwrap();
+        }
+        let v = |p: &str| spawn_vars(&root, &kc, p).unwrap();
+        let s = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<Vec<_>>();
+        assert_eq!(v("machine"), s(&[("ANTHROPIC_DEFAULT_OPUS_MODEL", "m-opus")]));
+        assert_eq!(v("direct"), s(&[("ANTHROPIC_API_KEY", "sk-test-SECRET-1234"), ("ANTHROPIC_DEFAULT_FABLE_MODEL", "f-1")]));
+        assert_eq!(
+            v("corp"),
+            s(&[
+                ("ANTHROPIC_BASE_URL", "https://gw.example/anthropic"),
+                ("ANTHROPIC_AUTH_TOKEN", "sk-test-SECRET-1234"),
+                ("ANTHROPIC_DEFAULT_OPUS_MODEL", "claude-opus-5-5"),
+                ("ANTHROPIC_DEFAULT_SONNET_MODEL", "anthropic.claude-sonnet-5-5"),
+            ])
+        );
+        assert_eq!(v("gwkey"), s(&[("ANTHROPIC_BASE_URL", "http://localhost:4000"), ("ANTHROPIC_API_KEY", "sk-test-SECRET-1234")]));
+    }
+
+    #[test]
+    fn spawn_vars_errors() {
+        let root = tmp("vars-err");
+        let kc = Keychain::Fake(root.join("kc"));
+        set_active(&root, "corp");
+        assert_eq!(
+            spawn_vars(&root, &kc, "corp").unwrap_err(),
+            "AI profile corp: no key set; set it in Settings -> AI or dtech-aidlc-app ai set-key corp"
+        );
+        assert_eq!(spawn_vars(&root, &kc, "ghost").unwrap_err(), "AI profile ghost does not exist");
+        let e = spawn_vars(&root, &Keychain::Missing(crate::keychain::MISSING.into()), "corp").unwrap_err();
+        assert!(e.starts_with("AI profile corp: keychain error: no OS keychain"), "{e}");
+        let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+        if String::from_utf8_lossy(&uid.stdout).trim() != "0" {
+            use std::os::unix::fs::PermissionsExt;
+            kc.set("x", "y", "sk-test-SECRET-1234").unwrap();
+            std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o000)).unwrap();
+            let e = spawn_vars(&root, &kc, "corp").unwrap_err();
+            std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(e.starts_with("AI profile corp: keychain error: fake keychain:"), "{e}");
+        }
+    }
+}
