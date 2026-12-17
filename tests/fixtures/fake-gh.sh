@@ -19,19 +19,26 @@ case "$1 $2 $3" in
       echo "gh: Bad credentials (HTTP 401)" >&2
       exit 1
     fi ;;
+  "auth login --web")
+    # Device-code sign-in (P2c D11): the code lines, a delay, then the exit code.
+    echo "! First copy your one-time code: AB12-CD34" >&2
+    echo "Open this URL to continue in your web browser: https://github.com/login/device" >&2
+    sleep "$(cat "__DIR__/gh.login.delay" 2>/dev/null || echo 1)"
+    code=$(cat "__DIR__/gh.login.exit" 2>/dev/null || echo 0)
+    if [ "$code" = 0 ]; then echo bob > "__DIR__/gh.active"; else echo "fake: login failed" >&2; fi
+    exit "$code" ;;
   "auth status "*)
-    cat <<'EOF'
-github.com
-  ✓ Logged in to github.com account alice (keyring)
-  - Active account: true
-  - Git operations protocol: https
-  - Token: gho_************************************
-
-  ✓ Logged in to github.com account bob (keyring)
-  - Active account: false
-  - Git operations protocol: https
-  - Token: gho_************************************
-EOF
+    # The active account is __DIR__/gh.active (default alice).
+    active=$(cat "__DIR__/gh.active" 2>/dev/null || echo alice)
+    echo "github.com"
+    for a in alice bob; do
+      if [ "$a" = "$active" ]; then on=true; else on=false; fi
+      [ "$a" = bob ] && echo
+      echo "  ✓ Logged in to github.com account $a (keyring)"
+      echo "  - Active account: $on"
+      echo "  - Git operations protocol: https"
+      echo "  - Token: gho_************************************"
+    done
     ;;
 esac
 exit 0

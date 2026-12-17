@@ -469,7 +469,41 @@
       h('p', { class: 'm-0' }, a.gh === 'missing' ? 'gh: missing. Install the GitHub CLI (gh 2.40 or later).' : a.logged_in ? 'gh: signed in' : 'gh: not signed in'),
       rows.length ? h('div', { class: 'overflow-x-auto' }, h('table', { class: 'w-full border-collapse' },
         h('thead', null, h('tr', null, ['Account', 'Action'].map((c) => h('th', null, c)))), h('tbody', null, rows))) : null,
+      signIn(),
       h('p', { class: 'm-0 text-xs text-muted' }, 'Sign in: run dtech-aidlc-app github login in a terminal'));
+  }
+  // Device-code Sign in: gh prints a code; the person opens the link and types it. Polls every 2 s.
+  function signIn() {
+    const box = h('div', { class: 'flex flex-col gap-2' });
+    const L = '/api/settings/github/login';
+    let timer = null;
+    const show = (v) => {
+      if (v.state === 'waiting') {
+        box.replaceChildren(
+          h('p', { class: 'm-0' }, 'Open the link and enter this code:'),
+          h('code', { class: 'text-2xl font-mono select-all' }, v.code),
+          h('a', { href: v.url, target: '_blank', rel: 'noopener' }, v.url),
+          h('div', { class: 'flex gap-2' }, button('Cancel', async () => { clearTimeout(timer); await send('DELETE', L); start(); })));
+        timer = setTimeout(poll, 2000);
+      } else if (v.state === 'done') {
+        getJson('/api/settings/github').then(githubGroup).catch(failed);
+      } else {
+        box.replaceChildren(v.state === 'error' ? h('p', { class: 'm-0 err' }, 'Sign in failed: ' + v.message) : '', start(true));
+      }
+    };
+    const poll = async () => { try { show(await getJson(L)); } catch (e) { box.replaceChildren(h('p', { class: 'm-0 err' }, String(e.message || e))); } };
+    function start(only) {
+      const b = button('Sign in', async () => {
+        const r = await send('POST', L, {});
+        if (r.status === 409 || r.ok) { show(r.ok ? await r.json() : Object.assign(await r.json(), { state: 'waiting' })); return; }
+        box.replaceChildren(h('p', { class: 'm-0 err' }, await problem(r)), start(true));
+      }, true);
+      if (only) return b;
+      box.replaceChildren(b);
+      return b;
+    }
+    poll();
+    return box;
   }
   function githubB(b, put, msg) {
     const tok = h('input', { type: 'password', autocomplete: 'new-password', placeholder: b.set ? b.last4 + ' (paste a new PAT to replace)' : 'github_pat_…' });

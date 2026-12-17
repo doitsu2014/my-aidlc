@@ -5,7 +5,8 @@ use crate::keychain::Keychain;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 /// `(subcommand, verb)` pairs `gh` may run.
@@ -345,6 +346,84 @@ pub fn login_interactive(bin: &Path, env: &[(String, String)]) -> Result<(), Str
     }
 }
 
+// ---- Device-code sign-in for method A (P2c D7) ----
+
+/// How long `login_device` waits for gh to print the code.
+const DEVICE_WAIT: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(15) };
+
+pub const DEVICE_URL: &str = "https://github.com/login/device";
+
+/// A running `gh auth login --web`: its code, the URL to open, and the rest of its output lines.
+pub struct DeviceLogin {
+    pub child: Child,
+    pub code: String,
+    pub url: String,
+    pub lines: Receiver<String>,
+}
+
+fn valid_code(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 9 && b[4] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// Kills the login's process group and reaps it.
+pub fn stop_login(child: &mut Child) {
+    let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Starts `gh auth login --web` in its own process group and waits for the one-time code.
+pub fn login_device(bin: &Path, env: &[(String, String)]) -> Result<DeviceLogin, String> {
+    use std::io::BufRead;
+    let args = ["auth", "login", "--web", HOST[0], HOST[1], "--git-protocol", "https", "--skip-ssh-key"];
+    allowed(&args)?;
+    let mut c = command(bin, env, &args);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "gh not found".to_owned(),
+        _ => format!("cannot start gh: {e}"),
+    })?;
+    let (tx, rx) = channel();
+    let out: Box<dyn Read + Send> = Box::new(child.stdout.take().expect("piped"));
+    let err: Box<dyn Read + Send> = Box::new(child.stderr.take().expect("piped"));
+    for r in [out, err] {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for l in std::io::BufReader::new(r).lines().map_while(Result::ok) {
+                if tx.send(l).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let (start, mut code, mut url) = (Instant::now(), None, None);
+    while code.is_none() {
+        let Some(left) = DEVICE_WAIT.checked_sub(start.elapsed()) else { break };
+        let Ok(line) = rx.recv_timeout(left) else { break };
+        if url.is_none() && line.contains(DEVICE_URL) {
+            url = Some(DEVICE_URL.to_owned());
+        }
+        if let Some((_, rest)) = line.split_once("one-time code:") {
+            code = rest.split_whitespace().next().filter(|c| valid_code(c)).map(str::to_owned);
+        }
+    }
+    let Some(code) = code else {
+        stop_login(&mut child);
+        return Err("gh did not print a device code".into());
+    };
+    // The URL line may follow the code line.
+    while url.is_none() {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(l) if l.contains(DEVICE_URL) => url = Some(DEVICE_URL.to_owned()),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    Ok(DeviceLogin { child, code, url: url.unwrap_or_else(|| DEVICE_URL.into()), lines: rx })
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -487,5 +566,35 @@ mod tests {
         save_check(&hub, &TokenInfo { login: "botuser".into(), expires_at: None }).unwrap();
         assert_eq!(set_method(&hub, "A"), Ok(c("method", json!("B"), json!("A"))));
         assert_eq!(set_method(&hub, "B"), Ok(c("method", json!("A"), json!("B account botuser"))));
+    }
+
+    fn gone(pid: u32) -> bool {
+        let o = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+        let st = String::from_utf8_lossy(&o.stdout);
+        st.trim().is_empty() || st.trim().starts_with('Z')
+    }
+
+    #[test]
+    fn login_device_parses_code() {
+        let (d, gh) = fake("device");
+        let mut l = login_device(&gh, &env()).unwrap();
+        assert_eq!((l.code.as_str(), l.url.as_str()), ("AB12-CD34", DEVICE_URL));
+        assert!(l.child.wait().unwrap().success());
+        assert_eq!(std::fs::read_to_string(d.join("gh.active")).unwrap().trim(), "bob");
+        assert!(std::fs::read_to_string(d.join("gh.log")).unwrap().contains("auth login --web --hostname github.com --git-protocol https --skip-ssh-key"));
+    }
+
+    #[test]
+    fn login_device_no_code_kills() {
+        let (d, _) = fake("device-none");
+        let silent = d.join("silent");
+        std::fs::write(&silent, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = Instant::now();
+        let e = login_device(&silent, &env()).err().unwrap();
+        assert_eq!(e, "gh did not print a device code");
+        assert!(start.elapsed() < Duration::from_secs(6));
+        let o = Command::new("pgrep").args(["-f", &silent.display().to_string()]).output().unwrap();
+        assert!(String::from_utf8_lossy(&o.stdout).lines().all(|p| gone(p.trim().parse().unwrap())), "the login was left running");
     }
 }

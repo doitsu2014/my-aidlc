@@ -429,8 +429,8 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
     {
         return Response::err(403, "origin_rejected");
     }
-    // A PUT or POST must also carry exactly one Origin, ours.
-    if (put || post) && all("origin")[..] != [origin.as_str()] {
+    // A PUT, POST or DELETE must also carry exactly one Origin, ours.
+    if (put || post || method == "DELETE") && all("origin")[..] != [origin.as_str()] {
         return Response::err(403, "origin_rejected");
     }
     // Row 8: exact raw target, no percent-decoding, query only on /api/events and /api/usage.
@@ -486,10 +486,18 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             ("/api/settings/ai", Ok(obj)) => put_ai(ctx, &token, &obj),
             ("/api/settings/ai/test", Ok(obj)) => post_ai_test(ctx, &token, &obj),
             ("/api/settings/github/test", Ok(obj)) => post_github_test(ctx, &token, &obj),
+            ("/api/settings/github/login", Ok(obj)) if obj.is_empty() => post_login(ctx, &token),
+            ("/api/settings/github/login", Ok(_)) => bad(),
             (p, Ok(obj)) => match &ctx.hub {
                 Some(h) if hub_api(p) => post_hub(h, p, &obj),
                 _ => Response::err(404, "not_found"),
             },
+        };
+    }
+    if method == "DELETE" {
+        return match path {
+            "/api/settings/github/login" => delete_login(),
+            _ => Response::err(404, "not_found"),
         };
     }
     if !matches!(path, "/api/events" | "/api/usage") {
@@ -504,6 +512,7 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
             "/api/settings/github" => get_github(ctx, &token),
             "/api/settings/ai" => get_ai(ctx, &token),
             "/api/settings/agents" => get_agents(ctx),
+            "/api/settings/github/login" => get_login(ctx, &token),
             p => match &ctx.hub {
                 Some(h) if hub_api(p) => get_hub(h, p),
                 _ => Response::err(404, "not_found"),
@@ -538,6 +547,7 @@ fn allowed(path: &str) -> &'static str {
         ["api", "settings", "access" | "registry" | "general" | "repos" | "workflow" | "github" | "ai"] => "GET, PUT",
         ["api", "settings", "ai" | "github", "test"] => "POST",
         ["api", "tasks"] => "GET, POST",
+        ["api", "settings", "github", "login"] => "GET, POST, DELETE",
         ["api", "tasks", _, "intents" | "done"] | ["api", "intents", _, "gate" | "retry" | "run"] | ["api", "settings", "repos", "check"] => {
             "POST"
         }
@@ -560,6 +570,7 @@ fn hub_api(path: &str) -> bool {
         ["api", "settings", "general" | "repos" | "workflow" | "github" | "ai" | "agents"]
         | ["api", "settings", "repos", "check"]
         | ["api", "settings", "ai" | "github", "test"]
+        | ["api", "settings", "github", "login"]
         | ["api", "tasks"] => true,
         ["api", "tasks", id]
         | ["api", "tasks", id, "intents" | "done"]
@@ -1175,6 +1186,129 @@ fn put_github(ctx: &Ctx, token: &str, o: &Obj) -> Response {
     };
     audited(h, "github", changes);
     get_github(ctx, token)
+}
+
+// ---- Device-code Sign in for method A (P2c D7) ----
+
+/// One flow per serve. `child` is `None` once reaped; `done` is the outcome.
+struct Flow {
+    gen: u64,
+    child: Option<std::process::Child>,
+    code: String,
+    url: String,
+    started: Instant,
+    done: Option<Result<(), String>>,
+    last_err: String,
+    lines: std::sync::mpsc::Receiver<String>,
+    before: serde_json::Value,
+    audited: bool,
+}
+
+static LOGIN: std::sync::Mutex<Option<Flow>> = std::sync::Mutex::new(None);
+static LOGIN_GEN: AtomicUsize = AtomicUsize::new(0);
+
+/// The device-code lifetime; short in tests (reviewer note 3: a `cfg!` value, not a
+/// `#[cfg(test)]` item).
+const LOGIN_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(3) } else { Duration::from_secs(900) };
+
+fn login_lock() -> std::sync::MutexGuard<'static, Option<Flow>> {
+    LOGIN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn login_view(f: Option<&Flow>) -> serde_json::Value {
+    let Some(f) = f else { return serde_json::json!({"state": "idle", "code": null, "url": null, "message": null}) };
+    let (state, message) = match &f.done {
+        None => ("waiting", None),
+        Some(Ok(())) => ("done", None),
+        Some(Err(e)) => ("error", Some(e.clone())),
+    };
+    serde_json::json!({"state": state, "code": f.code, "url": f.url, "message": message})
+}
+
+/// Polls the flow `gen` every second: records the exit (and reaps it), or kills it at the timeout.
+fn login_waiter(gen: u64) {
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let mut g = login_lock();
+        let Some(f) = g.as_mut().filter(|f| f.gen == gen && f.done.is_none()) else { return };
+        while let Ok(l) = f.lines.try_recv() {
+            if !l.trim().is_empty() {
+                f.last_err = l.trim().to_owned();
+            }
+        }
+        let Some(child) = f.child.as_mut() else { return };
+        match child.try_wait() {
+            Ok(Some(st)) if st.success() => f.done = Some(Ok(())),
+            Ok(Some(st)) => {
+                let msg = if f.last_err.is_empty() { format!("gh exited {}", st.code().unwrap_or(-1)) } else { f.last_err.clone() };
+                f.done = Some(Err(msg));
+            }
+            Ok(None) if f.started.elapsed() >= LOGIN_TIMEOUT => {
+                github::stop_login(child);
+                f.done = Some(Err("timed out".into()));
+            }
+            Ok(None) => continue,
+            Err(e) => {
+                github::stop_login(child);
+                f.done = Some(Err(format!("gh: {e}")));
+            }
+        }
+        f.child = None;
+        return;
+    }
+}
+
+/// Starts `gh auth login --web` with the machine env; 409 while a flow is waiting.
+fn post_login(ctx: &Ctx, token: &str) -> Response {
+    if ctx.hub.is_none() {
+        return Response::err(404, "not_found");
+    }
+    let mut g = login_lock();
+    if let Some(f) = g.as_ref().filter(|f| f.done.is_none()) {
+        let mut r = Response::err(409, "sign_in_running");
+        r.body = serde_json::json!({"error": "sign_in_running", "code": f.code, "url": f.url}).to_string();
+        return r;
+    }
+    let env = machine_env(ctx, token);
+    let before = github::status(&ctx.tools.gh, &env);
+    let d = match github::login_device(&ctx.tools.gh, &env) {
+        Ok(d) => d,
+        Err(e) => return Response::err_msg(502, "gh_failed", &e),
+    };
+    let gen = LOGIN_GEN.fetch_add(1, Ordering::SeqCst) as u64 + 1;
+    let flow = Flow { gen, child: Some(d.child), code: d.code, url: d.url, started: Instant::now(), done: None,
+        last_err: String::new(), lines: d.lines, before, audited: false };
+    let view = login_view(Some(&flow));
+    *g = Some(flow);
+    drop(g);
+    std::thread::spawn(move || login_waiter(gen));
+    Response::json(view)
+}
+
+/// The flow state; after a successful sign-in, the account change is audited once.
+fn get_login(ctx: &Ctx, token: &str) -> Response {
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    let mut g = login_lock();
+    if let Some(f) = g.as_mut().filter(|f| matches!(f.done, Some(Ok(()))) && !f.audited) {
+        f.audited = true;
+        let after = github::status(&ctx.tools.gh, &machine_env(ctx, token));
+        let (old, new) = (github::active(&f.before), github::active(&after));
+        audited(h, "github", vec![("account".into(), old, new)]);
+    }
+    Response::json(login_view(g.as_ref()))
+}
+
+/// Cancels: kills and reaps gh, clears the flow.
+fn delete_login() -> Response {
+    let mut g = login_lock();
+    if let Some(mut f) = g.take() {
+        if let Some(c) = f.child.as_mut() {
+            github::stop_login(c);
+        }
+    }
+    Response::json(login_view(None))
 }
 
 /// Exactly `stage`, `decision`, a non-empty `revision`, and an optional `reason` (string or null).
@@ -2457,7 +2591,8 @@ mod tests {
     /// P2c AC20: the GitHub method B panel (layout is a manual look).
     #[test]
     fn hub_js_github_b_hooks() {
-        for x in ["'/api/settings/github/test'", "remove_token", "Pull requests RW", "GitHub sent no expiry", "method: method.value", "type: 'password'"] {
+        for x in ["'/api/settings/github/test'", "remove_token", "Pull requests RW", "GitHub sent no expiry", "method: method.value", "type: 'password'",
+            "'/api/settings/github/login'", "rel: 'noopener'", "target: '_blank'", "send('DELETE', L)"] {
             assert!(HUB_JS.contains(x), "hub.js lacks {x}");
         }
         assert!(!HUB_JS.contains("innerHTML"));
@@ -3047,6 +3182,72 @@ mod tests {
             assert_eq!(request(&ctx, m, p, h, &[&auth, "Origin: http://evil\r\n", CT, &cl].concat(), b.as_bytes()).status, 403, "{p}");
             assert_eq!(request(&ctx, m, p, "localhost:12345", &[&auth, ORIGIN, CT, &cl].concat(), b.as_bytes()).status, 421, "{p}");
         }
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC24, in one test because the flow is process-wide: start, 409 while waiting, done with one
+    /// `account` audit line, a failed login, the timeout, cancel; gh never outlives a case.
+    #[cfg(unix)]
+    #[test]
+    fn github_device_login_flow() {
+        let (ctx, parent, token) = fixture_gh();
+        let l = "/api/settings/github/login";
+        let fake = parent.join("fakebin/gh").display().to_string();
+        let none_left = || {
+            let o = std::process::Command::new("pgrep").args(["-f", &fake]).output().unwrap();
+            assert!(String::from_utf8_lossy(&o.stdout).trim().is_empty(), "gh still running: {}", String::from_utf8_lossy(&o.stdout));
+        };
+        let wait_for = |state: &str| {
+            let t = Instant::now();
+            loop {
+                let v = json(&get(&ctx, l, &token));
+                if v["state"] == state {
+                    return v;
+                }
+                assert!(t.elapsed() < Duration::from_secs(12), "still {v}");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        };
+        // Guards first.
+        let cl = "Content-Length: 2\r\n";
+        assert_eq!(request(&ctx, "POST", l, "127.0.0.1:12345", &[ORIGIN, CT, cl].concat(), b"{}").status, 401);
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        assert_eq!(request(&ctx, "POST", l, "127.0.0.1:12345", &[&auth, "Origin: http://evil\r\n", CT, cl].concat(), b"{}").status, 403);
+        assert_eq!(request(&ctx, "DELETE", l, "127.0.0.1:12345", &auth, b"").status, 403);
+        assert_eq!(json(&get(&ctx, l, &token))["state"], "idle");
+        // 1. Success: waiting, 409, done, one audit line alice -> bob.
+        let before = audit_lines(&ctx).len();
+        let v = json(&post(&ctx, l, "{}", &token));
+        assert_eq!((&v["state"], &v["code"], &v["url"]), (&serde_json::json!("waiting"), &serde_json::json!("AB12-CD34"), &serde_json::json!("https://github.com/login/device")));
+        let r = post(&ctx, l, "{}", &token);
+        assert_eq!((r.status, json(&r)["error"].as_str(), json(&r)["code"].as_str()), (409, Some("sign_in_running"), Some("AB12-CD34")));
+        wait_for("done");
+        wait_for("done");
+        let lines = &audit_lines(&ctx)[before..];
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!((&lines[0]["key"], &lines[0]["old"], &lines[0]["new"]), (&serde_json::json!("account"), &serde_json::json!("alice"), &serde_json::json!("bob")));
+        none_left();
+        // 2. gh exits 1.
+        std::fs::remove_file(parent.join("gh.active")).unwrap();
+        std::fs::write(parent.join("gh.login.exit"), "1").unwrap();
+        assert_eq!(post(&ctx, l, "{}", &token).status, 200);
+        let v = wait_for("error");
+        assert_eq!(v["message"], "fake: login failed");
+        none_left();
+        // 3. The timeout (3 s in tests) kills it.
+        std::fs::write(parent.join("gh.login.exit"), "0").unwrap();
+        std::fs::write(parent.join("gh.login.delay"), "10").unwrap();
+        assert_eq!(post(&ctx, l, "{}", &token).status, 200);
+        let v = wait_for("error");
+        assert_eq!(v["message"], "timed out");
+        none_left();
+        // 4. Cancel.
+        assert_eq!(post(&ctx, l, "{}", &token).status, 200);
+        let r = request(&ctx, "DELETE", l, "127.0.0.1:12345", &[&auth, ORIGIN].concat(), b"");
+        assert_eq!((r.status, json(&r)["state"].as_str()), (200, Some("idle")));
+        none_left();
+        assert_eq!(json(&get(&ctx, l, &token))["state"], "idle");
+        assert_eq!(audit_lines(&ctx).len(), before + 1);
         std::fs::remove_dir_all(parent).unwrap();
     }
 }
