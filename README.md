@@ -109,10 +109,13 @@ A `human` stage stops the loop: agent review is refused there, and a person deci
 
 - 💸 **Cost**: a new task intent (`start --task` or the board's Add intent) is queued at once, so a running serve starts a session for it straight away. Plain intents run only after **Run** on the intent page.
 - 🔁 **States**: `queued`, `running`, `awaiting_approval` (a `human` stage, Deploy or Maintain waits for you), `blocked` (timeout, or a session that exited without moving the stage; the reason and log tail are on the intent page) and `done`. **Retry** queues a blocked run again; nothing respawns on its own.
-- 🗂️ **Affected repos**: for task intents, Design writes an `## Affected repos` table; approving Design freezes it. From Build on, each repo gets a worktree at `<hub>/.dtech-aidlc/worktrees/<id>/<repo>` on branch `aidlc/<id>`, from the repo's `path` clone or a hub clone in `<hub>/.dtech-aidlc/repos/`.
+- 🗂️ **Affected repos**: for every hub intent, Design writes an `## Affected repos` table; approving Design freezes it. From Build on, each repo gets a worktree at `<hub>/.dtech-aidlc/worktrees/<id>/<repo>` on branch `aidlc/<id>`, from the repo's `path` clone or a hub clone in `<hub>/.dtech-aidlc/repos/`.
 - 🔑 **GitHub**: Settings, Repos has **Check access** (`push`, `read-only`, `not-found`, via `gh repo view`). Settings, GitHub lists the machine `gh` accounts with Switch and Sign out; sign in with `dtech-aidlc-app github login` in a terminal. The hub never merges a PR.
-- 🔒 **Limits**: a session gets an allowlisted env without `ANTHROPIC_API_KEY`, `CLAUDE_CODE_*`, `GH_TOKEN` or `GITHUB_TOKEN`, so log in with `claude` once first. Its settings deny the gate commands, the token and edits to the hub files that decide gates. Deny rules stop mistakes, not a determined agent, and a session uses the machine `gh` account, which can push.
-- 🙈 A hub kept in git should ignore `.dtech-aidlc/intents/*/runs/`, `.dtech-aidlc/worktrees/` and `.dtech-aidlc/repos/`.
+- 🔒 **Limits**: a session gets an allowlisted env; inherited `ANTHROPIC_*`, `CLAUDE_CODE_*`, `GH_TOKEN` and `GITHUB_TOKEN` never pass, only what the active AI profile and GitHub method add. With the default `machine` profile, log in with `claude` once first. Its settings deny the gate commands, the token and edits to the hub files that decide gates. Deny rules stop mistakes, not a determined agent, and a session uses the machine `gh` account, which can push.
+- 🤖 **AI profiles** (Settings, AI or `dtech-aidlc-app ai`): `machine` (Claude Code's login on this machine, the default), `apikey` or `endpoint` (an LLM gateway). Keys go to the OS keychain (macOS `security`, Linux `secret-tool`), never to `config.json`. Map `opus`/`sonnet`/`haiku`/`fable` to model ids; **Test** sends one tiny request per model through the runner's own env. Each stage records the profile and model it ran with.
+- 🔐 **GitHub method B**: a fine-grained PAT in the keychain (Contents RW, Pull requests RW, Metadata R, Checks R, Actions R, only the hub repos). Sessions and Check access then use `GH_TOKEN` and an env-only git credential helper (git 2.31+), never the machine login. Method A keeps the machine `gh` accounts, with a device-code **Sign in** on the board.
+- ⚠️ **Secret limits**: agents can read their own env (`ANTHROPIC_*`, `GH_TOKEN`) and same-user processes can read keychain items. `set-key` and `set-token` read one line from stdin: pipe the value (a terminal echoes it). Without a keychain only `machine` and method A work. `DTECH_AIDLC_FAKE_KEYCHAIN` is for tests only and ignored in release builds.
+- 🙈 A hub kept in git should ignore `.dtech-aidlc/intents/*/runs/`, `.dtech-aidlc/worktrees/`, `.dtech-aidlc/repos/`, `.dtech-aidlc/gh-b/`, `.dtech-aidlc/ai-test/` and `.dtech-aidlc/ai-tests.json`.
 
 Binaries: `DTECH_AIDLC_CLAUDE` (else the hub `config.json` `claude_bin`, else `claude`), `DTECH_AIDLC_GH` (else `gh`; switch needs gh 2.40+), `DTECH_AIDLC_GITHUB_URL` (clone prefix, default `https://github.com/`). The runner sets `DTECH_AIDLC_ROOT` for each session.
 
@@ -199,6 +202,8 @@ dtech-aidlc monitor [--port <n>] [--hub <name>]     alias of dtech-aidlc-app ser
 dtech-aidlc-app serve [--port <n>] [--hub <name>]   dashboard for all registered repos (default port 7420); board in hub mode
 dtech-aidlc-app token show|rotate                   print or replace the fixed access token
 dtech-aidlc-app github status [--json] | login | logout [--user <l>]   [--hub <name>]: the machine gh accounts
+dtech-aidlc-app github method <A|B> | set-token | remove-token        [--hub <name>]: method B PAT (stdin)
+dtech-aidlc-app ai status [--json] | use <p> | set-key <p> | remove-key <p> | test <p> [--json]   AI profiles
 dtech-aidlc telemetry collect-session [--hook]      JSON envelope on stdin
 ```
 

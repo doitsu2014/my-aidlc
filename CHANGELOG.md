@@ -2,6 +2,40 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.17.0
+
+P2b fixes:
+
+- Runner: an intent waiting at a `human` gate stays `awaiting_approval` and `runner.json` is written once (no more queued/awaiting flapping). Moves to `awaiting_approval` and `done` never wait for a free `max_parallel` slot.
+- Runner restart: `serve` stops a session left from before only when the recorded process identity (pgid, start time, first command word) still matches exactly. Runs recorded by 2.16.0 have no identity and are only marked `blocked`, never signalled.
+- Runner: a panic in a tick is caught and printed (`runner: tick panicked: …`); the loop keeps going. Environment variables that are not UTF-8 are skipped instead of crashing serve.
+- `task add` / Add intent is all or nothing: if queueing or linking fails, the new intent folder is removed (its `intent.started` telemetry event stays).
+- `dtech-aidlc task new` text output prints `description: none` for an empty description. A `github logout` is audited as `account.logout` (the account signed out), plus `account` only when the active login changed.
+- Affected repos now apply to every intent in a hub, not only task intents: the Design brief asks for the `## Affected repos` table, `report` checks it, approving Design freezes it, Build works in worktrees. A hub with no repos in `repos.json` cannot pass Design.
+
+AI profiles (Settings, AI and `dtech-aidlc-app ai`):
+
+- `config.json -> ai` holds profiles of kind `machine` (Claude Code's own login on this machine; the default when `ai` is missing), `apikey` (an Anthropic API key) or `endpoint` (an LLM gateway: `base_url`, `auth` `bearer` or `apikey`). Each profile may map the aliases `opus`, `sonnet`, `haiku`, `fable` to model ids and set a `default_model`. No secret is ever in `config.json`; unknown profile keys are refused.
+- Session env names: key → `ANTHROPIC_API_KEY`, bearer → `ANTHROPIC_AUTH_TOKEN`, gateway → `ANTHROPIC_BASE_URL`, aliases → `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL`. Inherited `ANTHROPIC_*`, `CLAUDE_CODE_*`, `GH_TOKEN`, `GITHUB_TOKEN` and `GIT_CONFIG_*` still never reach a session.
+- The runner spawns each stage with the active profile, built once per spawn: a profile change affects only the next spawn. A missing key, a keychain error or an invalid profile blocks the stage before any git call or spawn, naming the profile. An agent set to `inherit` gets the profile's `default_model`. `runner.json` records per stage `ai.<stage> = {profile, model, model_source, at}`; the intent page shows `AI profile <p> · model <m> (<source>)`.
+- AI Test sends one tiny request per mapped model (Bedrock-style ids allowed) through the same env the runner uses, and reports `ok`, `no_permission`, `model_not_found` or `error` with the latency. Results go to `.dtech-aidlc/ai-tests.json` (no secret). It is the only AI network call; saving never calls out.
+- Board: Settings, AI (profiles, Add/Edit with the alias table, write-only key field, Test, Delete, masked env preview, a warning when the machine login is not verified) and Settings, Agents (read-only, with the Resolved model). New routes: `GET|PUT /api/settings/ai`, `POST /api/settings/ai/test`, `GET /api/settings/agents`.
+- CLI: `dtech-aidlc-app ai status [--json]`, `ai use <p>`, `ai set-key <p>` (one line from stdin), `ai remove-key <p>`, `ai test <p> [--json]` (exit 1 when a probe fails). Every change is one `ai` audit line, never with a key.
+
+GitHub:
+
+- Method B: a fine-grained PAT stored in the OS keychain (`config.json -> github.method`, `A` by default). Under B every hub `gh` call and every session gets `GH_TOKEN`, an empty `GH_CONFIG_DIR` (no fallback to the machine login) and a process-only git credential helper through `GIT_CONFIG_COUNT` (git 2.31 or later); the token is in no file. Check access under B with no token is 409 `no_token`; a stage is blocked with `GitHub method B: no token set; …`.
+- Settings, GitHub: an A/B switch; for B a token field with Test (pasted token, not stored), Save, Replace, Remove, the login, the expiry (`Expiry: unknown (GitHub sent no expiry)` when GitHub sends none) and a warning at 7 days or less, plus the permission checklist (Contents RW, Pull requests RW, Metadata R, Checks R, Actions R; not verified by API). New route `POST /api/settings/github/test`; `GET /api/settings/github` now returns `{method, keychain, a, b}`.
+- CLI: `dtech-aidlc-app github method <A|B>`, `github set-token` (stdin), `github remove-token`; audited as `method` and `token`.
+- Method A Sign in on the board: device code flow (`gh auth login --web`), one at a time, with the code, the link, Cancel and a 15-minute timeout; the account change is audited once. Routes `GET|POST|DELETE /api/settings/github/login`. If serve crashes mid-flow, gh runs until the code expires.
+
+Keychain and limits:
+
+- Secrets live only in the OS keychain: macOS `/usr/bin/security` (secret on stdin), Linux `secret-tool` from libsecret-tools with a running Secret Service. With neither, only the `machine` profile and method A work (keychain routes answer 503 `keychain_unavailable`).
+- `hub_id` (16 hex characters) is added to `config.json` the first time a secret is stored; keychain items are named after it. Copying a hub folder copies the id, so the copy shares its keychain items.
+- `DTECH_AIDLC_FAKE_KEYCHAIN=<dir>` stores secrets as plain files for tests and dev builds only; release builds ignore it. The board shows `keychain: fake (test)` when it is active.
+- Security limits: agents run with Bash and can read `ANTHROPIC_*` and `GH_TOKEN` from their own env, and same-user processes can read a session's env and the keychain items. Use a key made only for the hub and a fine-grained PAT limited to the hub repos.
+
 ## 2.16.0
 
 - Runner (hubs, Unix only): `dtech-aidlc-app serve` on a hub now also runs intents by spawning `claude -p` sessions. It prints a second startup line, `runner: <n> queued, max_parallel <m>`, then checks the queue every second. Each managed intent has `<hub>/.dtech-aidlc/intents/<id>/runner.json` with a state: `queued`, `running`, `awaiting_approval`, `blocked` or `done`. Queued intents start first come first served, at most `max_parallel` at a time; a session past `stage_timeout` has its process group killed and is `blocked`. One spawn per run: a session that exits without moving the stage is `blocked` with the reason and a log tail (`runs/<stage>-<n>.log`), and only Retry spawns it again. After a restart, `queued`, `awaiting_approval` and `blocked` stay as they were; a `running` entry whose process is gone becomes `blocked`. On other platforms serve prints `runner: not supported on this platform`.
