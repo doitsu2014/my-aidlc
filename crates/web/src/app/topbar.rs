@@ -29,10 +29,14 @@ pub fn TopBar() -> impl IntoView {
         if mode == Mode::Hub {
             super::client::spawn(async move {
                 if let Ok(app) = session.get("/api/app").await {
-                    set_document_title(&format!("{} · dtech-aidlc", app["hub"]["name"].as_str().unwrap_or("")));
                     hub.set(Some(app["hub"].clone()));
                 }
             });
+        }
+    });
+    Effect::new(move |_| {
+        if let Some(name) = hub.get().and_then(|h| h["name"].as_str().map(str::to_owned)) {
+            set_document_title(&format!("{name} · dtech-aidlc"));
         }
     });
     let path = use_location().pathname;

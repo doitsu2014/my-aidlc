@@ -149,6 +149,50 @@ pub fn SignInNotice() -> impl IntoView {
     }
 }
 
+/// `location.hash` (empty on the server).
+pub fn location_hash() -> String {
+    browser::hash()
+}
+
+/// Moves the keyboard focus to the element with this id (client only).
+pub fn focus(id: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)) {
+            if let Ok(el) = el.dyn_into::<web_sys::HtmlElement>() {
+                let _ = el.focus();
+            }
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = id;
+}
+
+/// `window.confirm` (client only; the server render never asks).
+pub fn confirm(text: &str) -> bool {
+    #[cfg(feature = "hydrate")]
+    return web_sys::window().and_then(|w| w.confirm_with_message(text).ok()).unwrap_or(false);
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = text;
+        false
+    }
+}
+
+/// The browser's UTC offset in minutes east (0 on the server).
+pub fn tz_offset_min() -> i32 {
+    #[cfg(feature = "hydrate")]
+    return -(js_sys::Date::new_0().get_timezone_offset() as i32);
+    #[cfg(not(feature = "hydrate"))]
+    0
+}
+
+/// `YYYY-MM-DD HH:MM:SS` of an RFC 3339 time, in the browser's local time.
+pub fn local(ts: &str) -> String {
+    super::format::fmt(ts, tz_offset_min())
+}
+
 /// Runs a future on the client (event handlers, effects).
 pub fn spawn(fut: impl std::future::Future<Output = ()> + 'static) {
     leptos::task::spawn_local(fut);

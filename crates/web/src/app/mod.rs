@@ -3,6 +3,8 @@
 //! loading state and never reads the token.
 
 pub mod client;
+pub mod format;
+pub mod settings;
 pub mod topbar;
 
 use leptos::prelude::*;
@@ -84,7 +86,7 @@ pub fn App() -> impl IntoView {
                 <Routes fallback=|| ()>
                     <Route path=path!("/") view=home/>
                     <Route path=path!("/monitor") view=|| ui! { <ViewRoot id="view-monitor"/> }/>
-                    <Route path=path!("/settings") view=|| ui! { <ViewRoot id="view-settings"/> }/>
+                    <Route path=path!("/settings") view=|| ui! { <settings::SettingsView/> }/>
                     <Route path=path!("/extensions") view=|| ui! { <ViewRoot id="view-extensions"/> }/>
                     <Route path=path!("/board") view=|| ui! { <ViewRoot id="view-board"/> }/>
                     <Route path=path!("/board/task/:id") view=|| ui! { <ViewRoot id="view-task"/> }/>
@@ -100,4 +102,62 @@ pub fn App() -> impl IntoView {
 #[component]
 fn ViewRoot(id: &'static str) -> impl IntoView {
     ui! { <main id=id class="px-4 py-6 flex flex-col gap-6"></main> }
+}
+
+/// A titled card section.
+#[component]
+pub fn Card(#[prop(into)] title: String, #[prop(optional, into)] id: Option<String>, children: Children) -> impl IntoView {
+    ui! {
+        <section id=id class="card flex flex-col gap-4 min-w-0">
+            <h2 class="card-title m-0">{title}</h2>
+            {children()}
+        </section>
+    }
+}
+
+/// A labelled form field.
+#[component]
+pub fn Field(#[prop(into)] label: String, #[prop(optional)] grow: bool, children: Children) -> impl IntoView {
+    ui! { <label class="field" class:grow=grow>{label}{children()}</label> }
+}
+
+/// A status line (`role="status"`) that shows `msg`.
+#[component]
+pub fn Status(msg: RwSignal<String>) -> impl IntoView {
+    ui! { <p class="m-0 text-sm text-muted" role="status">{move || msg.get()}</p> }
+}
+
+/// A modal dialog over the page while `open` is true.
+#[component]
+pub fn Modal(#[prop(into)] title: String, open: RwSignal<bool>, children: ChildrenFn) -> impl IntoView {
+    let title = StoredValue::new(title);
+    let children = StoredValue::new(children);
+    ui! {
+        <Show when=move || open.get()>
+            <div class="fixed inset-0 z-20 flex items-start justify-center overflow-auto bg-black/60 p-6">
+                <div role="dialog" aria-modal="true" class="card flex flex-col gap-4 w-full max-w-3xl">
+                    <h2 class="card-title m-0">{title.get_value()}</h2>
+                    {children.with_value(|c| c())}
+                </div>
+            </div>
+        </Show>
+    }
+}
+
+/// A view of an `/api` result: the content, or the error text.
+pub fn or_error<T: IntoView + 'static>(r: Result<serde_json::Value, client::ApiError>, f: impl FnOnce(serde_json::Value) -> T) -> AnyView {
+    match r {
+        Ok(v) => f(v).into_any(),
+        Err(e) => ui! { <p class="m-0 err">{e.to_string()}</p> }.into_any(),
+    }
+}
+
+/// The server render of one component, with the contexts the page provides (tests).
+#[cfg(all(test, feature = "ssr"))]
+pub(crate) fn render<V: IntoView + 'static>(mode: Mode, f: impl FnOnce() -> V) -> String {
+    Owner::new().with(|| {
+        provide_context(mode);
+        client::provide_session();
+        f().to_html()
+    })
 }

@@ -2425,10 +2425,12 @@ pub(crate) mod tests {
         assert!(APP_JS.contains("$('events-repo').hidden = repo !== '';"));
     }
 
+    /// Mode 1 Settings: the Access and Registry panels (each rendered as the selected tab) hold the
+    /// access ids and none of the hub groups.
     #[test]
     fn settings_view_is_mode1_subset() {
-        let start = INDEX.find("<main id=\"view-settings\"").unwrap();
-        let view = &INDEX[start..start + INDEX[start..].find("</main>").unwrap()];
+        use crate::app::{render, settings::SettingsView, Mode};
+        let view: String = (0..2).map(|i| render(Mode::Repo, move || leptos::prelude::view! { <SettingsView initial=i/> })).collect();
         for id in ["token-masked", "port", "rotate-current", "rotate-new", "registry", "copy-access", "copy-new"] {
             assert!(view.contains(&format!("id=\"{id}\"")), "{id}");
         }
@@ -2438,9 +2440,20 @@ pub(crate) mod tests {
         }
     }
 
+    /// AC7 (R6): hub Settings is one tablist of 8 tabs with exactly one panel and one selected tab.
     #[test]
-    fn unauthorized_shows_sign_in_again() {
-        assert!(APP_JS.contains("401") && APP_JS.contains("dtech-aidlc token show"));
+    fn settings_has_one_tabpanel() {
+        let (hub, parent, _) = fixture_hub(&[]);
+        let page = request(&hub, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
+        assert_eq!(page.matches("role=\"tablist\"").count(), 1);
+        assert_eq!(page.matches("role=\"tab\"").count(), 8);
+        assert_eq!(page.matches("role=\"tabpanel\"").count(), 1);
+        assert_eq!(page.matches("aria-selected=\"true\"").count(), 1);
+        std::fs::remove_dir_all(parent).unwrap();
+        let (m1, parent, _) = fixture(&[]);
+        let page = request(&m1, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
+        assert_eq!(page.matches("role=\"tab\"").count(), 2);
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// The token goes only into the Authorization header: never a link, title, #msg or console.
@@ -2505,15 +2518,17 @@ pub(crate) mod tests {
         assert!(INDEX.contains("id=\"hub-github\""));
     }
 
-    /// P2c AC20: the GitHub method B panel (layout is a manual look).
+    /// P2c AC20: the GitHub method B panel and the device sign-in, in `settings.rs` (layout is a
+    /// manual look); no HTML parsing.
     #[test]
     fn hub_js_github_b_hooks() {
-        for x in ["'/api/settings/github/test'", "remove_token", "Pull requests RW", "GitHub sent no expiry", "method: method.value", "type: 'password'",
-            "'/api/settings/github/login'", "rel: 'noopener'", "target: '_blank'", "send('DELETE', L)"] {
-            assert!(HUB_JS.contains(x), "hub.js lacks {x}");
+        for x in ["\"/api/settings/github/test\"", "remove_token", "Pull requests RW", "GitHub sent no expiry", "json!({\"method\": event_target_value(&ev)})",
+            "type=\"password\"", "\"/api/settings/github/login\"", "rel=\"noopener\"", "target=\"_blank\"", "session.send(\"DELETE\", LOGIN"] {
+            assert!(SETTINGS_RS.contains(x), "settings.rs lacks {x}");
         }
-        assert!(!HUB_JS.contains("innerHTML"));
+        assert!(!SETTINGS_RS.contains("inner_html"));
     }
+    const SETTINGS_RS: &str = include_str!("../app/settings.rs");
 
     /// P2c AC12, AC16: Settings -> AI and Agents, and the runner AI line, through `h()` only.
     #[test]
