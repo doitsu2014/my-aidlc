@@ -114,6 +114,47 @@ fn utf8(bytes: Vec<u8>, rel: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("extension is not valid UTF-8: {rel}"))
 }
 
+/// `^[0-9a-f]{40}$`: state.json is agent-editable, so nothing else may reach git argv.
+pub fn valid_base(base: &str) -> bool {
+    base.len() == 40 && base.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn invalid_base(repo: &str) -> String {
+    format!("repo {repo}: invalid base commit in state.json")
+}
+
+/// `git -C <dir> <args>`: stdout bytes, or the first stderr line.
+fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| format!("cannot run git: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("git failed").to_owned());
+    }
+    Ok(out.stdout)
+}
+
+/// One blob at `base` in `clone`: absent → `None`; a symlink or a blob over `REPO_MAX` is an
+/// error; any git failure fails closed.
+fn read_git(repo: &str, clone: &Path, base: &str, rel: &str, l: &str) -> Result<Option<Vec<u8>>, String> {
+    if !valid_base(base) {
+        return Err(invalid_base(repo));
+    }
+    let fail = |e: String| format!("repo {repo}: cannot read base commit {}: {e}", short(base));
+    let ls = git(clone, &["ls-tree", base, "--", rel]).map_err(fail)?;
+    if ls.is_empty() {
+        return Ok(None);
+    }
+    if ls.starts_with(b"120000 ") {
+        return Err(format!("{l}: is a symlink"));
+    }
+    let obj = format!("{base}:{rel}");
+    let size = git(clone, &["cat-file", "-s", &obj]).map_err(fail)?;
+    let size: usize = String::from_utf8_lossy(&size).trim().parse().map_err(|_| fail("unexpected object size".into()))?;
+    if size > REPO_MAX {
+        return Err(format!("{l}: larger than 64 KiB"));
+    }
+    git(clone, &["cat-file", "blob", &obj]).map(Some).map_err(fail)
+}
+
 /// The file label used in errors: none for `project` (Mode 1 messages stay 2.17.0's).
 fn label(layer: &Layer, rel: &str) -> String {
     match (&layer.source, layer.label) {
@@ -136,7 +177,10 @@ fn read(layer: &Layer, rel: &str) -> Result<Option<(Vec<u8>, String)>, String> {
     let l = label(layer, rel);
     let bytes = match &layer.source {
         Source::Dir(root) => read_dir_file(root, rel).map_err(|e| prefixed(&l, e))?,
-        Source::Git { .. } => return Err("git layers are not supported yet (todo)".into()),
+        Source::Git { repo, clone, base } => match base {
+            None => None,
+            Some(b) => read_git(repo, clone, b, rel, &l)?,
+        },
     };
     match bytes {
         None => Ok(None),
@@ -175,14 +219,28 @@ fn resolve_with(stage: &Stage, layers: &[Layer], draft: Option<(&str, &str)>) ->
     let mut agent_extension = None;
     let mut fragments: Vec<String> = Vec::new();
     let mut added_headings = Vec::new();
-    let unprepared: Vec<String> = Vec::new();
+    let mut unprepared: Vec<String> = Vec::new();
     let mut repo_lines = String::new();
     // lowercased heading → (file label, heading as first written)
     let mut seen: HashMap<String, (String, String)> = HashMap::new();
     for layer in layers {
         let project = layer.label == "project";
         let (repo, base) = match &layer.source {
-            Source::Git { repo, base, .. } => (Some(repo.clone()), base.clone()),
+            Source::Git { repo, base, .. } => {
+                match base.as_deref() {
+                    None => {
+                        unprepared.push(repo.clone());
+                        repo_lines += &format!("{repo} unprepared\n");
+                        continue;
+                    }
+                    Some(b) if !valid_base(b) => {
+                        errors.push(invalid_base(repo));
+                        continue;
+                    }
+                    Some(_) => {}
+                }
+                (Some(repo.clone()), base.clone())
+            }
             Source::Dir(_) => (None, None),
         };
         for (kind, rel) in [("agent", agent_rel(stage)), ("template", template_rel(stage))] {
@@ -250,7 +308,7 @@ fn resolve_with(stage: &Stage, layers: &[Layer], draft: Option<(&str, &str)>) ->
     let revisions = json!({
         "revision": revision, "hub": hub, "repo": repo,
         "layers": entries.iter().map(|e| e.to_json(false)).collect::<Vec<_>>(),
-        "unprepared": unprepared,
+        "unprepared": unprepared.clone(),
     });
     Ok(Resolved {
         inputs,
@@ -261,6 +319,34 @@ fn resolve_with(stage: &Stage, layers: &[Layer], draft: Option<(&str, &str)>) ->
         unprepared,
         revisions,
     })
+}
+
+/// The embedded standard text: an agent body or a stage template.
+pub fn standard_text(kind: &str, name: &str) -> Option<&'static str> {
+    match kind {
+        "agent" => AGENTS.iter().find(|a| a.0 == name).map(|a| a.1),
+        "template" => crate::stages::get(name).map(|s| s.template),
+        _ => None,
+    }
+}
+
+/// The board's "Resolved brief" for the stage, per kind (agent, then template): the standard
+/// text, then each layer's text under a `<!-- … layer · <rev> -->` line. `draft` replaces the hub
+/// text of that kind and is validated like the file. Never used by `next`.
+pub fn preview(stage: &Stage, layers: &[Layer], draft: Option<(&str, &str)>) -> Result<String, Vec<String>> {
+    let r = resolve_with(stage, layers, draft)?;
+    let mut out = String::new();
+    for (kind, name) in [("agent", stage.agent), ("template", stage.id)] {
+        out += standard_text(kind, name).unwrap_or_default();
+        for e in r.entries.iter().filter(|e| e.kind == kind) {
+            let head = match (&e.repo, &e.base) {
+                (Some(r), Some(b)) => format!("<!-- repo layer · {r} @ {} · {} -->", short(b), e.revision),
+                _ => format!("<!-- {} layer · {} -->", e.layer, e.revision),
+            };
+            out += &format!("\n{head}\n{}", e.text);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -367,5 +453,158 @@ mod tests {
         assert!(r.revisions["revision"].as_str().unwrap().starts_with("ext:fnv1a64:"));
         assert!(r.revisions["hub"].is_string() && r.revisions["repo"].is_null());
         assert!(r.revisions["layers"][0].get("text").is_none());
+    }
+
+    // ---- repo layers (git) ----
+
+    use crate::worktree::tests::{remote, sh};
+
+    /// Commits `files` (path, bytes; `None` = a symlink to README.md) in the work repo of
+    /// `acme/<name>`, pushes, clones into `<t>/clones/<name>`; the layer pins that commit.
+    fn repo_layer(t: &Path, name: &str, files: &[(&str, Option<&[u8]>)]) -> Layer {
+        let slug = format!("acme/{name}");
+        remote(t, &slug);
+        let work = t.join("work").join(&slug);
+        for (rel, bytes) in files {
+            let p = work.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            match bytes {
+                Some(b) => std::fs::write(&p, b).unwrap(),
+                None => std::os::unix::fs::symlink("../../README.md", &p).unwrap(),
+            }
+        }
+        sh(&work, &["add", "-A"]);
+        sh(&work, &["commit", "-q", "-m", "ext"]);
+        sh(&work, &["push", "-q", "origin", "main"]);
+        let clone = t.join("clones").join(name);
+        std::fs::create_dir_all(t.join("clones")).unwrap();
+        sh(t, &["clone", "-q", t.join("remotes").join(format!("{slug}.git")).to_str().unwrap(), clone.to_str().unwrap()]);
+        let base = sh(&clone, &["rev-parse", "origin/main"]);
+        Layer { label: "repo", source: Source::Git { repo: name.into(), clone, base: Some(base) } }
+    }
+
+    fn hub_layer(t: &Path, template: Option<&str>) -> Layer {
+        let hub = t.join("hub");
+        std::fs::create_dir_all(hub.join(".dtech-aidlc/templates")).unwrap();
+        if let Some(x) = template {
+            std::fs::write(hub.join(".dtech-aidlc/templates/build.md"), x).unwrap();
+        }
+        Layer { label: "hub", source: Source::Dir(hub) }
+    }
+
+    fn build() -> &'static Stage {
+        crate::stages::get("build").unwrap()
+    }
+
+    fn base_of(l: &Layer) -> String {
+        match &l.source {
+            Source::Git { base, .. } => base.clone().unwrap(),
+            _ => unreachable!(),
+        }
+    }
+
+    const TPL: &str = ".dtech-aidlc/templates/build.md";
+    const AGT: &str = ".dtech-aidlc/agents/dtech-aidlc-builder.md";
+
+    #[test]
+    fn hub_repo_duplicate_case_insensitive() {
+        let t = crate::worktree::tests::tmp("ext-hubrepo");
+        let a = repo_layer(&t, "a", &[(TPL, Some(b"## extra\ny\n"))]);
+        let short = base_of(&a)[..7].to_owned();
+        let e = resolve(build(), &[hub_layer(&t, Some("## Extra\nx\n")), a]).err().unwrap();
+        assert_eq!(e, vec![format!("duplicate template heading: ## Extra in hub {TPL} and repo a:{TPL}@{short}")]);
+    }
+
+    #[test]
+    fn repo_repo_duplicate() {
+        let t = crate::worktree::tests::tmp("ext-reporepo");
+        let a = repo_layer(&t, "a", &[(TPL, Some(b"## Notes\ny\n"))]);
+        let b = repo_layer(&t, "b", &[(TPL, Some(b"## NOTES\nz\n"))]);
+        let e = resolve(build(), &[hub_layer(&t, None), a, b]).err().unwrap();
+        assert!(e.len() == 1 && e[0].contains("## Notes in repo a:") && e[0].contains(" and repo b:"), "{e:?}");
+    }
+
+    #[test]
+    fn repo_empty_file() {
+        let t = crate::worktree::tests::tmp("ext-repoempty");
+        let a = repo_layer(&t, "a", &[(AGT, Some(b"\n"))]);
+        let short = base_of(&a)[..7].to_owned();
+        let e = resolve(build(), &[a]).err().unwrap();
+        assert_eq!(e, vec![format!("repo a:{AGT}@{short}: extension file is empty")]);
+    }
+
+    #[test]
+    fn repo_symlink_and_oversize() {
+        let t = crate::worktree::tests::tmp("ext-reposym");
+        let big = format!("## Big\n{}\n", "x".repeat(REPO_MAX));
+        let a = repo_layer(&t, "a", &[(AGT, None), (TPL, Some(big.as_bytes()))]);
+        let short = base_of(&a)[..7].to_owned();
+        let e = resolve(build(), &[a]).err().unwrap();
+        assert_eq!(e, vec![format!("repo a:{AGT}@{short}: is a symlink"), format!("repo a:{TPL}@{short}: larger than 64 KiB")]);
+    }
+
+    #[test]
+    fn repo_layer_composes_and_git_failure_fails_closed() {
+        let t = crate::worktree::tests::tmp("ext-repook");
+        let a = repo_layer(&t, "a", &[(TPL, Some(b"## Repo part\ny\n")), (AGT, Some(b"Repo agent.\n"))]);
+        let base = base_of(&a);
+        let r = resolve(build(), &[hub_layer(&t, Some("## Hub part\nx\n")), a]).ok().unwrap();
+        assert_eq!(r.added_headings, vec!["Hub part", "Repo part"]);
+        assert_eq!(r.fragment.as_deref(), Some("## Hub part\nx\n\n## Repo part\ny\n"));
+        assert!(r.inputs.is_empty(), "repo agent paths are not Dir inputs");
+        let line = format!("a {base} agent {AGT} {}\na {base} template {TPL} {}\n", util::fingerprint(b"Repo agent.\n"), util::fingerprint(b"## Repo part\ny\n"));
+        assert_eq!(r.revisions["repo"], json!(util::fingerprint(line.as_bytes())));
+        assert_eq!(r.revisions["layers"][1]["base"], json!(base));
+        // A base the clone does not have.
+        let gone = "0".repeat(40);
+        let l = Layer { label: "repo", source: Source::Git { repo: "a".into(), clone: t.join("clones/a"), base: Some(gone) } };
+        let e = resolve(build(), &[l]).err().unwrap();
+        assert!(e[0].starts_with("repo a: cannot read base commit 0000000: "), "{e:?}");
+    }
+
+    #[test]
+    fn invalid_base_runs_no_git() {
+        let t = crate::worktree::tests::tmp("ext-badbase");
+        let a = repo_layer(&t, "a", &[(TPL, Some(b"## A\ny\n"))]);
+        let clone = match a.source { Source::Git { clone, .. } => clone, _ => unreachable!() };
+        let x = t.join("x");
+        for bad in [format!("--output={}", x.display()), "HEAD".into(), "a".repeat(39), "A".repeat(40)] {
+            let l = Layer { label: "repo", source: Source::Git { repo: "a".into(), clone: clone.clone(), base: Some(bad.clone()) } };
+            let e = resolve(build(), &[l]).err().unwrap();
+            assert_eq!(e, vec!["repo a: invalid base commit in state.json".to_owned()], "{bad}");
+            let l = Layer { label: "repo", source: Source::Git { repo: "a".into(), clone: clone.clone(), base: Some(bad.clone()) } };
+            assert!(template_fragment(build(), &l).unwrap_err().contains("invalid base commit in state.json"));
+        }
+        assert!(!x.exists());
+    }
+
+    #[test]
+    fn unprepared_listed() {
+        let t = crate::worktree::tests::tmp("ext-unprep");
+        let l = Layer { label: "repo", source: Source::Git { repo: "a".into(), clone: t.join("nowhere"), base: None } };
+        let r = resolve(build(), &[hub_layer(&t, None), l]).ok().unwrap();
+        assert_eq!(r.unprepared, vec!["a"]);
+        assert_eq!(r.revisions["unprepared"], json!(["a"]));
+        assert_eq!(r.revisions["repo"], json!(util::fingerprint(b"a unprepared\n")));
+        assert!(r.revisions["hub"].is_null() && r.entries.is_empty());
+    }
+
+    #[test]
+    fn preview_order() {
+        let t = crate::worktree::tests::tmp("ext-preview");
+        let a = repo_layer(&t, "a", &[(TPL, Some(b"## Repo part\ny\n"))]);
+        let short = base_of(&a)[..7].to_owned();
+        let layers = [hub_layer(&t, Some("## Hub part\nx\n")), a];
+        let p = preview(build(), &layers, None).unwrap();
+        let std = standard_text("template", "build").unwrap();
+        let (i_std, i_hub, i_repo) = (p.find(std).unwrap(), p.find("<!-- hub layer · fnv1a64:").unwrap(), p.find(&format!("<!-- repo layer · a @ {short} · fnv1a64:")).unwrap());
+        assert!(i_std < i_hub && i_hub < i_repo, "{p}");
+        assert!(p.contains("## Hub part") && p.contains("## Repo part"));
+        // A draft replaces the hub text of that kind, and is validated like the file.
+        let p = preview(build(), &layers, Some(("template", "## Draft part\nz\n"))).unwrap();
+        assert!(p.contains("## Draft part") && !p.contains("## Hub part"));
+        let e = preview(build(), &layers, Some(("template", "## repo PART\nz\n"))).unwrap_err();
+        assert!(e[0].starts_with("duplicate template heading: ## repo PART in hub"), "{e:?}");
+        assert!(standard_text("agent", "dtech-aidlc-builder").is_some() && standard_text("agent", "nope").is_none());
     }
 }
