@@ -3,11 +3,13 @@
 //! home dir (`home::token`). Port: `--port`, else `app.json`, else 7420; a busy port is an error.
 
 pub mod http;
+mod server;
 
 use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::{home, hub};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
+use std::sync::Arc;
 
 /// The only address the monitor listens on.
 pub const BIND: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -54,7 +56,13 @@ pub fn run(port: Option<&str>, hub: Option<&str>) -> Result<u8, String> {
             eprintln!("monitor: {} is not registered; run dtech-aidlc install there", cwd.display());
         }
     }
-    http::serve(listener, home, active, tools, env)
+    let port = listener.local_addr().map_or(port, |a| a.port());
+    let ctx = http::Ctx { home, port, hub: active, tools, base_env: env };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start the server runtime: {e}"))?;
+    rt.block_on(server::serve(listener, Arc::new(ctx)))
 }
 
 /// Runs the hub's queue on a thread, unless another process holds the hub's runner lock: then

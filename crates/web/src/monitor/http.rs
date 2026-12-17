@@ -6,24 +6,14 @@
 use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::keychain::{self, Keychain};
 use dtech_aidlc_core::{ai, github, home, hub, runner, util};
-use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// CFG-010.
-const MAX_CONNECTIONS: usize = 16;
-const HEAD_DEADLINE: Duration = Duration::from_secs(5);
-const MAX_HEAD: usize = 8 * 1024;
-const MAX_BODY: usize = 4096;
-const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-const DRAIN_BYTES: usize = 1024 * 1024;
-const DRAIN_TIME: Duration = Duration::from_secs(1);
+pub(crate) const MAX_BODY: usize = 4096;
 
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
+pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
 const INDEX: &str = include_str!("assets/index.html");
 const APP_JS: &str = include_str!("assets/app.js");
@@ -38,15 +28,11 @@ const EXT_JS: &str = include_str!("assets/ext.js");
 const CHART_JS: &str = include_str!("assets/chart.umd.min.js");
 
 pub struct Response {
-    status: u16,
-    content_type: &'static str,
-    body: String,
-    allow: Option<&'static str>,
-    www_authenticate: bool,
-    /// Read and discard the unread request bytes (bounded) so the reply is delivered.
-    /// Runs for every error reply except 408/503 (wider than IF-018/CFG-010's refused-method
-    /// case); measured bound is about 1 MiB or 1 s, whichever comes first (DRAIN_BYTES/DRAIN_TIME).
-    drain: bool,
+    pub(crate) status: u16,
+    pub(crate) content_type: &'static str,
+    pub(crate) body: String,
+    pub(crate) allow: Option<&'static str>,
+    pub(crate) www_authenticate: bool,
 }
 
 impl Response {
@@ -57,18 +43,16 @@ impl Response {
             body,
             allow: None,
             www_authenticate: false,
-            drain: false,
         }
     }
 
-    fn err(status: u16, code: &str) -> Response {
+    pub(crate) fn err(status: u16, code: &str) -> Response {
         Response {
             status,
             content_type: "application/json",
             body: format!("{{\"error\":\"{code}\"}}"),
             allow: (status == 405).then_some("GET"),
             www_authenticate: status == 401,
-            drain: !matches!(status, 408 | 503),
         }
     }
 
@@ -97,7 +81,7 @@ fn not_allowed(allow: &'static str) -> Response {
     r
 }
 
-fn reason(status: u16) -> &'static str {
+pub(crate) fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         400 => "Bad Request",
@@ -117,26 +101,6 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn write_response(s: &mut TcpStream, r: &Response) {
-    let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: {CSP}\r\n",
-        r.status,
-        reason(r.status),
-        r.content_type,
-        r.body.len()
-    );
-    if let Some(v) = r.allow {
-        head.push_str(&format!("Allow: {v}\r\n"));
-    }
-    if r.www_authenticate {
-        head.push_str("WWW-Authenticate: Bearer\r\n");
-    }
-    head.push_str("\r\n");
-    head.push_str(&r.body);
-    let _ = s.write_all(head.as_bytes());
-    let _ = s.flush();
-}
-
 /// Constant-time token comparison: lengths first (public), then an XOR fold of every byte.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -154,138 +118,15 @@ pub fn guarded<F: FnOnce() -> Response>(f: F) -> Response {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Response::err(500, "internal_error"))
 }
 
-/// Releases the connection slot when dropped, also on a panic.
-struct Slot(Arc<AtomicUsize>);
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
+#[derive(Clone)]
 pub(crate) struct Ctx {
-    home: PathBuf,
-    port: u16,
+    pub(crate) home: PathBuf,
+    pub(crate) port: u16,
     /// The hub resolved once at startup; `None` is Mode 1.
-    hub: Option<home::Root>,
+    pub(crate) hub: Option<home::Root>,
     /// The external tools and the base env for `gh` calls (Check access, GitHub settings).
-    tools: Tools,
-    base_env: Vec<(String, String)>,
-}
-
-/// Accept loop. Never returns; the process ends on a signal.
-pub fn serve(listener: TcpListener, home: PathBuf, hub: Option<home::Root>, tools: Tools, base_env: Vec<(String, String)>) -> ! {
-    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-    let ctx = Arc::new(Ctx { home, port, hub, tools, base_env });
-    let slots = Arc::new(AtomicUsize::new(0));
-    loop {
-        let mut stream = match listener.accept() {
-            Ok((s, _)) => s,
-            Err(_) => {
-                std::thread::sleep(Duration::from_millis(10));
-                continue;
-            }
-        };
-        if slots.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-            slots.fetch_sub(1, Ordering::SeqCst);
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-            write_response(&mut stream, &Response::err(503, "busy"));
-            continue;
-        }
-        let slot = Slot(slots.clone());
-        let ctx = ctx.clone();
-        // A failed spawn drops the closure, and with it the slot.
-        let _ = std::thread::Builder::new().spawn(move || {
-            let _slot = slot;
-            handle(stream, &ctx);
-        });
-    }
-}
-
-fn handle(mut s: TcpStream, ctx: &Ctx) {
-    let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
-    let resp = match guarded(|| process(&mut s, ctx)) {
-        r if r.status == 0 => return,
-        r => r,
-    };
-    write_response(&mut s, &resp);
-    if resp.drain {
-        let _ = s.shutdown(Shutdown::Write);
-        drain(&mut s);
-    }
-}
-
-fn drain(s: &mut TcpStream) {
-    let start = Instant::now();
-    let mut left = DRAIN_BYTES;
-    let mut buf = [0u8; 16 * 1024];
-    while left > 0 {
-        let Some(rest) = DRAIN_TIME.checked_sub(start.elapsed()) else {
-            break;
-        };
-        if s.set_read_timeout(Some(rest.max(Duration::from_millis(1))))
-            .is_err()
-        {
-            break;
-        }
-        match s.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => left = left.saturating_sub(n),
-        }
-    }
-}
-
-fn is_timeout(e: &std::io::Error) -> bool {
-    // Windows reports a read timeout as TimedOut, Unix as WouldBlock.
-    matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
-}
-
-enum Head {
-    /// The head without its `\r\n\r\n`, and any bytes already read past it.
-    Complete(Vec<u8>, Vec<u8>),
-    Timeout,
-    TooLarge,
-    Closed,
-}
-
-fn read_head(s: &mut TcpStream, start: Instant) -> Head {
-    let mut buf: Vec<u8> = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 2048];
-    loop {
-        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            return if i + 4 > MAX_HEAD {
-                Head::TooLarge
-            } else {
-                let extra = buf.split_off(i + 4);
-                buf.truncate(i);
-                Head::Complete(buf, extra)
-            };
-        }
-        if buf.len() >= MAX_HEAD + 3 {
-            return Head::TooLarge;
-        }
-        let Some(rest) = HEAD_DEADLINE.checked_sub(start.elapsed()) else {
-            return Head::Timeout;
-        };
-        if s.set_read_timeout(Some(rest.max(Duration::from_millis(1))))
-            .is_err()
-        {
-            return Head::Closed;
-        }
-        match s.read(&mut chunk) {
-            Ok(0) => return Head::Closed,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(e) if is_timeout(&e) => return Head::Timeout,
-            Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            Err(_) => return Head::Closed,
-        }
-    }
-}
-
-/// Status 0 means "close without a reply" (the peer went away before a full head).
-fn silent() -> Response {
-    let mut r = Response::err(500, "internal_error");
-    r.status = 0;
-    r
+    pub(crate) tools: Tools,
+    pub(crate) base_env: Vec<(String, String)>,
 }
 
 fn bad() -> Response {
@@ -293,15 +134,16 @@ fn bad() -> Response {
 }
 
 /// The extension routes take 64 KiB bodies (P2d D7); every other PUT or POST 4 KiB.
-const EXT_MAX_BODY: usize = 64 * 1024;
+pub(crate) const EXT_MAX_BODY: usize = 64 * 1024;
 
 /// The body cap of a request path.
-fn max_body(path: &str) -> usize {
+pub(crate) fn max_body(path: &str) -> usize {
     if path.starts_with("/api/extensions/") { EXT_MAX_BODY } else { MAX_BODY }
 }
 
 /// One parsed request: header names lowercased, values OWS-trimmed (RFC 9110 space/tab), the
 /// body empty unless `body_len` allowed reading it.
+#[derive(Clone)]
 pub(crate) struct Request {
     pub(crate) method: String,
     pub(crate) path: String,
@@ -328,86 +170,6 @@ pub(crate) fn body_len(method: &str, path: &str, headers: &[(String, String)]) -
         [v] => v.parse().ok().filter(|n| (1..=max_body(path)).contains(n)),
         _ => None,
     }
-}
-
-fn process(s: &mut TcpStream, ctx: &Ctx) -> Response {
-    let start = Instant::now();
-    let (head, mut body) = match read_head(s, start) {
-        Head::Complete(h, extra) => (h, extra),
-        Head::Timeout => return Response::err(408, "request_timeout"),
-        Head::TooLarge => return Response::err(431, "header_too_large"),
-        Head::Closed => return silent(),
-    };
-    let mut r = match parse(&head) {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
-    match body_len(&r.method, &r.path, &r.headers) {
-        Some(n) => {
-            let mut chunk = [0u8; 2048];
-            while body.len() < n {
-                let Some(rest) = HEAD_DEADLINE.checked_sub(start.elapsed()) else {
-                    return Response::err(408, "request_timeout");
-                };
-                if s.set_read_timeout(Some(rest.max(Duration::from_millis(1)))).is_err() {
-                    return silent();
-                }
-                match s.read(&mut chunk[..(n - body.len()).min(2048)]) {
-                    Ok(0) => return silent(),
-                    Ok(k) => body.extend_from_slice(&chunk[..k]),
-                    Err(e) if is_timeout(&e) => return Response::err(408, "request_timeout"),
-                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                    Err(_) => return silent(),
-                }
-            }
-        }
-        None => body.clear(),
-    }
-    r.body = body;
-    if let Err(resp) = check(&r, ctx.port) {
-        return resp;
-    }
-    route(&r, ctx)
-}
-
-/// Splits a raw head into a `Request` (row 3 byte rule and the request-line shape).
-fn parse(head: &[u8]) -> Result<Request, Response> {
-    // Row 3: ASCII only, no control bytes (CR and LF only as the CRLF line ends).
-    if head
-        .iter()
-        .any(|&b| b >= 0x80 || b == 0x7f || (b < 0x20 && !matches!(b, b'\r' | b'\n' | b'\t')))
-    {
-        return Err(bad());
-    }
-    let Ok(text) = std::str::from_utf8(head) else {
-        return Err(bad());
-    };
-    let mut lines = text.split("\r\n");
-    let request_line = lines.next().unwrap_or("");
-    let parts: Vec<&str> = request_line.split(' ').collect();
-    let [method, target, version] = parts[..] else {
-        return Err(bad());
-    };
-    if !target.starts_with('/') || !matches!(version, "HTTP/1.0" | "HTTP/1.1") || request_line.contains(['\r', '\n']) {
-        return Err(bad());
-    }
-    let mut headers: Vec<(String, String)> = Vec::new();
-    for line in lines {
-        if line.contains(['\r', '\n']) {
-            return Err(bad());
-        }
-        let Some((name, value)) = line.split_once(':') else {
-            return Err(bad());
-        };
-        // RFC 9110 OWS (space/tab) around a field value is stripped, so a trailing space
-        // after the bearer token is accepted; the token itself is compared exactly (IF-018).
-        headers.push((name.to_ascii_lowercase(), value.trim_matches(|c| c == ' ' || c == '\t').to_owned()));
-    }
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p, Some(q.to_owned())),
-        None => (target, None),
-    };
-    Ok(Request { method: method.to_owned(), path: path.to_owned(), query, headers, body: Vec::new() })
 }
 
 /// Rows 3–7: the byte rule, the method table, Host, Transfer-Encoding, GET body, Origin.
@@ -1494,11 +1256,14 @@ fn put_registry(ctx: &Ctx, o: &Obj) -> Response {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
 
     /// A parent temp dir with `home/` and one registered dir per name, plus the created token.
-    fn fixture(names: &[&str]) -> (Ctx, PathBuf, String) {
+    pub(crate) fn fixture(names: &[&str]) -> (Ctx, PathBuf, String) {
         static N: AtomicUsize = AtomicUsize::new(0);
         let parent = std::env::temp_dir().join(format!(
             "dtech-http-{}-{}-{}",
@@ -1523,17 +1288,47 @@ mod tests {
         Tools { claude: dir.join("missing-claude"), gh: dir.join("missing-gh"), github_url: format!("file://{}/remotes/", dir.display()) }
     }
 
+    /// What a test reads from a reply.
+    struct Reply {
+        status: u16,
+        content_type: String,
+        body: String,
+        allow: Option<String>,
+    }
+    /// The test bodies name the reply `Response`, as when they called `route` directly.
+    type Response = Reply;
+
+    /// One request through the real router (guard, `/api` adapter, pages), as the strings say.
     fn request(ctx: &Ctx, method: &str, target: &str, host: &str, extra: &str, body: &[u8]) -> Response {
-        let head = format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n{extra}");
-        let mut r = match parse(head.trim_end_matches("\r\n").as_bytes()) {
-            Ok(r) => r,
-            Err(resp) => return resp,
-        };
-        r.body = body.to_vec();
-        match check(&r, ctx.port) {
-            Ok(()) => route(&r, ctx),
-            Err(resp) => resp,
+        use tower::ServiceExt;
+        let mut req = axum::http::Request::builder().method(method).uri(target).header("host", host);
+        for line in extra.split("\r\n").filter(|l| !l.is_empty()) {
+            let (name, value) = line.split_once(':').expect("header line");
+            // `header` appends, so repeated headers stay repeated.
+            req = req.header(name, value.trim_matches(|c| c == ' ' || c == '\t'));
         }
+        let req = req.body(axum::body::Body::from(body.to_vec())).expect("request");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let resp = super::super::server::router(Arc::new(ctx.clone())).oneshot(req).await.unwrap();
+            let header = |n: &str| resp.headers().get(n).map(|v| v.to_str().unwrap().to_owned());
+            let (content_type, allow) = (header("content-type").unwrap_or_default(), header("allow"));
+            let status = resp.status().as_u16();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            Reply { status, content_type, body: String::from_utf8(bytes.to_vec()).unwrap(), allow }
+        })
+    }
+
+    /// Starts `server::serve` for `ctx` on a free port in a background thread; the port.
+    pub(crate) fn spawn_server(ctx: &Ctx) -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ctx = Arc::new(Ctx { port, ..ctx.clone() });
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+            rt.block_on(super::super::server::serve(listener, ctx))
+        });
+        port
     }
 
     const ORIGIN: &str = "Origin: http://127.0.0.1:12345\r\n";
@@ -1545,8 +1340,8 @@ mod tests {
         request(ctx, "PUT", path, "127.0.0.1:12345", &h, body.as_bytes())
     }
 
-    fn allow(r: &Response) -> Option<&'static str> {
-        r.allow
+    fn allow(r: &Response) -> Option<&str> {
+        r.allow.as_deref()
     }
 
     fn get(ctx: &Ctx, target: &str, token: &str) -> Response {
@@ -1793,15 +1588,11 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// `process` reads a PUT body that arrives after the head, over a real socket.
+    /// The server reads a PUT body that arrives after the head, over a real socket.
     #[test]
     fn put_body_is_read_over_a_socket() {
         let (ctx, parent, token) = fixture(&[]);
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let home = ctx.home.clone();
-        let tools = test_tools(&parent);
-        std::thread::spawn(move || serve(listener, home, None, tools, vec![]));
+        let port = spawn_server(&ctx);
         let body = r#"{"port":7500}"#;
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(s, "PUT /api/settings/access HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), &body[..3]).unwrap();
@@ -1816,7 +1607,7 @@ mod tests {
     }
 
     /// The P1 fixture plus one hub, `payments-hub` (config name "Payments Hub"), active in the ctx.
-    fn fixture_hub(names: &[&str]) -> (Ctx, PathBuf, String) {
+    pub(crate) fn fixture_hub(names: &[&str]) -> (Ctx, PathBuf, String) {
         let (mut ctx, parent, token) = fixture(names);
         dtech_aidlc_core::hub::init(&ctx.home, &parent.join("payments-hub"), Some("Payments Hub")).unwrap();
         ctx.hub = home::roots(&ctx.home).unwrap().into_iter().find(|r| r.hub);
@@ -1834,13 +1625,13 @@ mod tests {
         let (hub, parent, token) = fixture_hub(&[]);
         for t in ["/board", "/board/task/t-0001", "/board/intent/x"] {
             let r = request(&hub, "GET", t, "127.0.0.1:12345", "", b"");
-            assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"), "{t}");
+            assert_eq!((r.status, r.content_type.as_str()), (200, "text/html; charset=utf-8"), "{t}");
         }
         for t in ["/board/task/BAD..", "/board/task/", "/board/intent/x/y", "/board?x=1", "/board/other/x"] {
             assert_eq!(request(&hub, "GET", t, "127.0.0.1:12345", "", b"").status, 404, "{t}");
         }
         let js = request(&hub, "GET", "/hub.js", "127.0.0.1:12345", "", b"");
-        assert_eq!((js.status, js.content_type), (200, "text/javascript; charset=utf-8"));
+        assert_eq!((js.status, js.content_type.as_str()), (200, "text/javascript; charset=utf-8"));
         // The POST check order on a hub route: 403, 401, 415, 413, 400, then the (not yet built) handler.
         let gate = "/api/intents/x/gate";
         let b = r#"{"stage":"deploy"}"#;
@@ -1913,15 +1704,11 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// `process` reads a POST body that arrives after the head, over a real socket.
+    /// The server reads a POST body that arrives after the head, over a real socket.
     #[test]
     fn post_body_is_read_over_a_socket() {
         let (ctx, parent, token) = fixture_hub(&[]);
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (home, hub) = (ctx.home.clone(), ctx.hub.clone());
-        let tools = test_tools(&parent);
-        std::thread::spawn(move || serve(listener, home, hub, tools, vec![]));
+        let port = spawn_server(&ctx);
         let send = |body: &str, split: usize| {
             let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
             write!(s, "POST /api/tasks HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), &body[..split]).unwrap();
@@ -2660,7 +2447,7 @@ mod tests {
         let (ctx, parent, _) = fixture(&[]);
         for t in ["/", "/monitor", "/settings"] {
             let r = request(&ctx, "GET", t, "127.0.0.1:12345", "", b"");
-            assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"), "{t}");
+            assert_eq!((r.status, r.content_type.as_str()), (200, "text/html; charset=utf-8"), "{t}");
         }
         assert_eq!(request(&ctx, "GET", "/monitor?x=1", "127.0.0.1:12345", "", b"").status, 404);
         let top = INDEX.find("id=\"topbar\"").unwrap();
@@ -2674,11 +2461,11 @@ mod tests {
         assert!(APP_JS.contains("/api/settings/registry") && !APP_JS.contains("$('side')"));
         // P2d: the Extensions view is a page in both modes (`/extensions` only without a hub).
         let r = request(&ctx, "GET", "/extensions", "127.0.0.1:12345", "", b"");
-        assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"));
+        assert_eq!((r.status, r.content_type.as_str()), (200, "text/html; charset=utf-8"));
         std::fs::remove_dir_all(parent).unwrap();
         let (hub, parent, _) = fixture_hub(&[]);
         let r = request(&hub, "GET", "/board/extensions", "127.0.0.1:12345", "", b"");
-        assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"));
+        assert_eq!((r.status, r.content_type.as_str()), (200, "text/html; charset=utf-8"));
         assert_eq!(request(&hub, "GET", "/extensions", "127.0.0.1:12345", "", b"").status, 404);
         std::fs::remove_dir_all(parent).unwrap();
     }
@@ -3641,7 +3428,7 @@ mod tests {
         std::fs::create_dir_all(parent.join("p/.dtech-aidlc/templates")).unwrap();
         std::fs::write(parent.join("p/.dtech-aidlc/templates/design.md"), "## P notes\np\n").unwrap();
         let r = request(&ctx, "GET", "/extensions", "127.0.0.1:12345", "", b"");
-        assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"));
+        assert_eq!((r.status, r.content_type.as_str()), (200, "text/html; charset=utf-8"));
         assert_eq!(request(&ctx, "GET", "/board/extensions", "127.0.0.1:12345", "", b"").status, 404);
         let v = json(&get(&ctx, "/api/extensions", &token));
         assert_eq!((&v["mode"], &v["hub"]), (&"repo".into(), &serde_json::Value::Null));
@@ -3716,11 +3503,8 @@ mod tests {
     }
 
     /// One raw request over a real socket to a hub server; the whole reply.
-    fn over_socket(ctx: &Ctx, parent: &std::path::Path, path: &str, body: &str, token: &str) -> String {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (home, hub, tools) = (ctx.home.clone(), ctx.hub.clone(), test_tools(parent));
-        std::thread::spawn(move || serve(listener, home, hub, tools, vec![]));
+    fn over_socket(ctx: &Ctx, _parent: &std::path::Path, path: &str, body: &str, token: &str) -> String {
+        let port = spawn_server(ctx);
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(s, "PUT {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
         let _ = s.write_all(body.as_bytes());
@@ -3917,7 +3701,7 @@ mod tests {
     fn ext_js_served_and_csp_safe() {
         let (ctx, parent, _) = fixture(&[]);
         let r = request(&ctx, "GET", "/ext.js", "127.0.0.1:12345", "", b"");
-        assert_eq!((r.status, r.content_type), (200, "text/javascript; charset=utf-8"));
+        assert_eq!((r.status, r.content_type.as_str()), (200, "text/javascript; charset=utf-8"));
         assert_eq!(r.body, EXT_JS);
         assert_eq!(request(&ctx, "GET", "/ext.js?x=1", "127.0.0.1:12345", "", b"").status, 404);
         let (hub_js, ext_js) = (INDEX.find("<script src=\"/hub.js\" defer>").unwrap(), INDEX.find("<script src=\"/ext.js\" defer>").unwrap());
