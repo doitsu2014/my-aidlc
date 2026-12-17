@@ -121,6 +121,20 @@ pub fn done(root: &Path, id: &str) -> Result<Value, Error> {
 
 /// Starts an intent under the task (hints default to the task's) and links it.
 pub fn add_intent(root: &Path, via: &str, task_id: &str, title: &str, hints: Option<Vec<String>>) -> Result<Value, Error> {
+    add_intent_with(root, via, task_id, title, hints, runner::enqueue)
+}
+
+/// `add_intent` with the enqueue step injected. All or nothing (P2c fix 5): when the enqueue or
+/// the task write fails, the new intent folder is removed.
+// ponytail: the rolled-back intent's `intent.started` telemetry event stays; telemetry is append-only.
+fn add_intent_with(
+    root: &Path,
+    via: &str,
+    task_id: &str,
+    title: &str,
+    hints: Option<Vec<String>>,
+    enqueue: fn(&Path, &str, i64) -> Result<runner::Run, String>,
+) -> Result<Value, Error> {
     let mut t = load(root, task_id)?;
     if t["status"] == "Done" {
         return Err((409, format!("task {task_id} is Done")));
@@ -134,15 +148,21 @@ pub fn add_intent(root: &Path, via: &str, task_id: &str, title: &str, hints: Opt
         return Err((400, "a title is required".into()));
     }
     let out = intent::start_in_task(root, via, title, None, Some((task_id, hints))).map_err(|e| (500, e))?;
-    runner::enqueue(root, out["id"].as_str().unwrap_or_default(), util::now_ms()).map_err(|e| (500, e))?;
-    if !t["intents"].is_array() {
-        t["intents"] = json!([]);
+    let id = out["id"].as_str().unwrap_or_default().to_owned();
+    let linked = enqueue(root, &id, util::now_ms()).map_err(|e| (500, e)).and_then(|_| {
+        if !t["intents"].is_array() {
+            t["intents"] = json!([]);
+        }
+        t["intents"].as_array_mut().expect("array").push(json!(id));
+        if t["status"] == "New" {
+            t["status"] = json!("Active");
+        }
+        write(root, &t)
+    });
+    if let Err(e) = linked {
+        let _ = std::fs::remove_dir_all(intent::intent_dir(root, &id));
+        return Err(e);
     }
-    t["intents"].as_array_mut().expect("array").push(out["id"].clone());
-    if t["status"] == "New" {
-        t["status"] = json!("Active");
-    }
-    write(root, &t)?;
     Ok(out)
 }
 
@@ -194,5 +214,20 @@ mod tests {
         write(&root, &t).unwrap();
         assert_eq!(show(&root, "t-0001").unwrap()["intents"], json!([id]));
         assert_eq!(show(&root, "t-0002").unwrap_err().0, 404);
+    }
+
+    #[test]
+    fn add_intent_rolls_back() {
+        let root = tmp("rollback");
+        new(&root, "a", "", vec![]).unwrap();
+        let count = || std::fs::read_dir(intent::intents_dir(&root)).map(|d| d.count()).unwrap_or(0);
+        let before = count();
+        let e = add_intent_with(&root, "cli", "t-0001", "one", None, |_, _, _| Err("boom".into())).unwrap_err();
+        assert_eq!(e, (500, "boom".into()));
+        assert_eq!(count(), before, "the intent folder was left behind");
+        assert_eq!(load(&root, "t-0001").unwrap()["intents"], json!([]));
+        let id = add_intent(&root, "cli", "t-0001", "two", None).unwrap()["id"].as_str().unwrap().to_owned();
+        assert_eq!(load(&root, "t-0001").unwrap()["intents"], json!([id]));
+        assert_eq!(runner::load(&root, &id).unwrap().unwrap().state, "queued");
     }
 }
