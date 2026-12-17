@@ -1013,7 +1013,9 @@ mod tests {
             assert_eq!(home::register(&home, &parent.join(n), false).unwrap().name, *n);
         }
         let token = home::token_or_create(&home).unwrap();
-        (Ctx { home, port: 12345, hub: None, tools: test_tools(&parent), base_env: vec![] }, parent, token)
+        // No test reaches the real keychain (P2c R0).
+        let base_env = vec![("DTECH_AIDLC_FAKE_KEYCHAIN".into(), parent.join("keychain").display().to_string())];
+        (Ctx { home, port: 12345, hub: None, tools: test_tools(&parent), base_env }, parent, token)
     }
 
     /// Tools that can never reach a real binary: missing paths inside the test temp dir.
@@ -2297,7 +2299,7 @@ mod tests {
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
         ctx.tools.gh = gh;
         assert!(ctx.tools.gh.starts_with(&parent) && ctx.tools.claude.starts_with(&parent));
-        ctx.base_env = vec![("PATH".into(), "/usr/bin:/bin".into()), ("DTECH_AIDLC_HOME".into(), ctx.home.display().to_string())];
+        ctx.base_env.extend([("PATH".into(), "/usr/bin:/bin".into()), ("DTECH_AIDLC_HOME".into(), ctx.home.display().to_string())]);
         (ctx, parent, token)
     }
 

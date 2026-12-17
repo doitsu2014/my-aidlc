@@ -101,6 +101,7 @@ fn base_env(fx: &Fx) -> Vec<(String, String)> {
         ("PATH".into(), path),
         ("HOME".into(), fx.dir.join("userhome").display().to_string()),
         ("DTECH_AIDLC_HOME".into(), fx.home.display().to_string()),
+        ("DTECH_AIDLC_FAKE_KEYCHAIN".into(), fx.dir.join("keychain").display().to_string()),
     ]
 }
 

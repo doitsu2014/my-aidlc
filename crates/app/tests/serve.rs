@@ -32,6 +32,8 @@ fn app(home: &Path, args: &[&str]) -> Command {
     c.args(args).env("DTECH_AIDLC_HOME", home);
     // A serve started by a test can never reach a real `claude` or `gh`.
     c.env("DTECH_AIDLC_CLAUDE", home.join("missing-claude")).env("DTECH_AIDLC_GH", home.join("missing-gh"));
+    // ... nor the real keychain (P2c R0).
+    c.env("DTECH_AIDLC_FAKE_KEYCHAIN", home.join("keychain"));
     c
 }
 

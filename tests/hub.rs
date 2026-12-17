@@ -259,6 +259,7 @@ impl Server {
             // The runner can never reach a real binary from a test serve.
             .env("DTECH_AIDLC_CLAUDE", home.join("missing-claude"))
             .env("DTECH_AIDLC_GH", home.join("missing-gh"))
+            .env("DTECH_AIDLC_FAKE_KEYCHAIN", home.join("keychain"))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .spawn()

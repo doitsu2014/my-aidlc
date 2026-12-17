@@ -71,6 +71,7 @@ pub fn mcp(root: &Path, lines: &[Value]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_dtech-aidlc-mcp"))
         .args(["--project", root.to_str().unwrap()])
         .env("DTECH_AIDLC_HOME", test_home(root))
+        .env("DTECH_AIDLC_FAKE_KEYCHAIN", test_home(root).join("keychain"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -99,6 +100,7 @@ pub fn cli(root: &Path, args: &[&str]) -> (bool, String, String) {
         .args(args)
         .current_dir(root)
         .env("DTECH_AIDLC_HOME", test_home(root))
+        .env("DTECH_AIDLC_FAKE_KEYCHAIN", test_home(root).join("keychain"))
         .output()
         .unwrap();
     (out.status.success(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())

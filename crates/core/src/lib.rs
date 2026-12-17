@@ -8,6 +8,7 @@ pub mod home;
 pub mod hub;
 pub mod install;
 pub mod intent;
+pub mod keychain;
 pub mod repos;
 pub mod runner;
 pub mod stages;
