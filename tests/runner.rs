@@ -997,3 +997,57 @@ fn method_b_without_token_blocks() {
     assert_eq!(x.reason.as_deref(), Some("GitHub method B: no token set; set it in Settings -> GitHub or dtech-aidlc-app github set-token"));
     assert!(!fx.hub.join(".dtech-aidlc/repos").exists(), "a git clone ran");
 }
+
+// ---- P2d: AI Test masking ----
+
+const MASK_PAT: &str = "ghp_TESTSECRET0000000000001";
+const MASK_KEY: &str = "sk-TESTSECRET000000000002";
+const MASK_BEARER: &str = "bt-TESTSECRET0000000003";
+
+/// Method B with `MASK_PAT`, profile `apikey` (key `MASK_KEY`) and `corpb` (endpoint + bearer,
+/// key `MASK_BEARER`).
+fn mask_fixture(fx: &Fx) {
+    use dtech_aidlc_core::ai;
+    method_b(fx, false);
+    dtech_aidlc_core::github::set_token(&fx.hub, &kc(fx), MASK_PAT).unwrap();
+    ai::upsert_profile(&fx.hub, "apikey", &json!({"kind": "apikey"})).unwrap();
+    let ep = json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"sonnet": "gw-sonnet"}});
+    ai::upsert_profile(&fx.hub, "corpb", &ep).unwrap();
+    ai::set_key(&fx.hub, &kc(fx), "apikey", MASK_KEY).unwrap();
+    ai::set_key(&fx.hub, &kc(fx), "corpb", MASK_BEARER).unwrap();
+}
+
+/// P2d AC1: no secret of either profile run (PAT, apikey key, bearer key) reaches `detail` or a
+/// hub file; each shows at most as `…` + its last 4.
+#[test]
+fn ai_test_masks_every_secret() {
+    let fx = hub_fixture(&[]);
+    mask_fixture(&fx);
+    let tools = fake(&fx, "probe-env");
+    let check = |details: &[String]| {
+        for s in [MASK_PAT, MASK_KEY, MASK_BEARER] {
+            for d in details {
+                assert!(!d.contains(s), "{s} in detail: {d}");
+            }
+            assert_eq!(holds(&fx.hub, s.as_bytes()), None, "{s} in a hub file");
+        }
+        assert!(details.iter().all(|d| !d.contains("TESTSECRET")), "{details:?}");
+        assert_eq!(holds(&fx.hub, b"TESTSECRET"), None);
+    };
+    let mut all = Vec::new();
+    for (p, tail) in [("apikey", "…0002"), ("corpb", "…0003")] {
+        let res = dtech_aidlc_app::runner::ai_test(&fx.hub, &fx.home, &base_env(&fx), &kc(&fx), &tools, p).unwrap();
+        let details: Vec<String> = res.iter().map(|r| r.detail.clone()).collect();
+        check(&details);
+        // The probe really printed the secrets (masked), so a silent fake cannot pass.
+        for d in &details {
+            assert!(d.contains("GH_TOKEN=…0001") && d.contains(tail), "{p}: {d}");
+        }
+        all.extend(details);
+    }
+    check(&all);
+    // An `Err` after the env is built carries no secret either.
+    std::fs::remove_file(&tools.claude).unwrap();
+    let e = dtech_aidlc_app::runner::ai_test(&fx.hub, &fx.home, &base_env(&fx), &kc(&fx), &tools, "corpb").unwrap_err();
+    assert!(!e.contains("TESTSECRET"), "{e}");
+}

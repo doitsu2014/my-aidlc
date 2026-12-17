@@ -156,9 +156,31 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Replaces each non-empty secret in `text`: `…` + last 4 chars when the secret has at least
+/// 12 chars, else `****`. Longest secret first, so a secret that contains another is masked whole.
+pub fn mask_secrets(text: &str, secrets: &[String]) -> String {
+    let mut s: Vec<&String> = secrets.iter().filter(|s| !s.is_empty()).collect();
+    s.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    s.into_iter().fold(text.to_owned(), |acc, x| {
+        let n = x.chars().count();
+        let m = if n >= 12 { format!("…{}", x.chars().skip(n - 4).collect::<String>()) } else { "****".to_owned() };
+        acc.replace(x.as_str(), &m)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mask_secrets_policy() {
+        assert_eq!(mask_secrets("a-b", &["".into()]), "a-b");
+        assert_eq!(mask_secrets("x short1 y", &["short1".into()]), "x **** y");
+        let (inner, outer) = ("abcdefghijkl0001".to_owned(), "abcdefghijkl0001XYZW".to_owned());
+        let out = mask_secrets(&format!("{inner} {outer}"), &[inner.clone(), outer.clone()]);
+        assert_eq!(out, "…0001 …XYZW");
+        assert!(!out.contains("abcdefgh"));
+    }
 
     #[test]
     fn iso_formats_known_instants() {

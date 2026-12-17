@@ -44,6 +44,19 @@ case "$mode" in
       404) echo "API Error: 404 not_found_error model" >&2; exit 1 ;;
       *) echo "fake: no probe answer for $m" >&2; exit 1 ;;
     esac ;;
+  probe-env)
+    # AI Test masking (P2d AC1): the secret vars first, so they reach `detail`, then all of env.
+    # stdout is valid JSON: newlines become spaces, control chars go, `\` and `"` are escaped.
+    s=
+    for k in GH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; do
+      eval "v=\${$k-}"
+      [ -n "$v" ] && s="$s$k=$v "
+    done
+    rest=$(env | tr '\n' ' ' | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g')
+    printf '{"is_error":true,"result":"%s%s"}\n' "$s" "$rest"
+    printf '%s\n' "$s" >&2
+    env >&2
+    exit 1 ;;
   auth401)
     echo "API Error: 401 authentication_error"
     exit 1 ;;

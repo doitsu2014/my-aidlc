@@ -3250,4 +3250,41 @@ mod tests {
         assert_eq!(audit_lines(&ctx).len(), before + 1);
         std::fs::remove_dir_all(parent).unwrap();
     }
+
+    /// P2d AC1: `POST /api/settings/ai/test` under method B with a PAT, an apikey key and a
+    /// bearer key, and a fake claude that prints its env: no raw secret in either body.
+    #[cfg(unix)]
+    #[test]
+    fn ai_test_route_masks() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let kc = kc(&ctx);
+        let secrets = ["ghp_TESTSECRET0000000000001", "sk-TESTSECRET000000000002", "bt-TESTSECRET0000000003"];
+        github::set_method(&hub, "B").unwrap();
+        github::set_token(&hub, &kc, secrets[0]).unwrap();
+        ai::upsert_profile(&hub, "apikey", &serde_json::json!({"kind": "apikey"})).unwrap();
+        let ep = serde_json::json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"sonnet": "gw-sonnet"}});
+        ai::upsert_profile(&hub, "corpb", &ep).unwrap();
+        ai::set_key(&hub, &kc, "apikey", secrets[1]).unwrap();
+        ai::set_key(&hub, &kc, "corpb", secrets[2]).unwrap();
+        let claude = parent.join("fakebin/fake-claude");
+        std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        std::fs::write(&claude, include_str!("../../../../tests/fixtures/fake-claude.sh").replace("__DIR__", &parent.display().to_string())).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(parent.join("fake.mode"), "probe-env").unwrap();
+        ctx.tools.claude = claude;
+        assert!(ctx.tools.claude.starts_with(&parent) && ctx.tools.gh.starts_with(&parent));
+        ctx.base_env.push(("PATH".into(), "/usr/bin:/bin".into()));
+        let mut bodies = String::new();
+        for p in ["apikey", "corpb"] {
+            let r = post(&ctx, "/api/settings/ai/test", &format!(r#"{{"profile":"{p}"}}"#), &token);
+            assert!(r.status == 200 && r.body.contains("GH_TOKEN=…0001"), "{p}: {} {}", r.status, r.body);
+            bodies += &r.body;
+        }
+        for s in secrets {
+            assert!(!bodies.contains(s), "{s} in: {bodies}");
+        }
+        std::fs::remove_dir_all(parent).unwrap();
+    }
 }

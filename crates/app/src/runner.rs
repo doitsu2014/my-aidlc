@@ -413,9 +413,20 @@ fn first_line(text: &str) -> String {
 /// Runs the probes for `profile` and stores them in `<hub>/.dtech-aidlc/ai-tests.json`. An env
 /// or keychain problem is the same `Err` the runner blocks with.
 pub fn ai_test(hub: &Path, home: &Path, base: &[(String, String)], kc: &Keychain, tools: &Tools, profile: &str) -> Result<Vec<Probe>, String> {
-    use std::io::Read;
+    // A `session_env` error is the block text and carries no secret value.
     let se = spawn::session_env(hub, home, base, kc, Some(profile))?;
-    let secrets: Vec<String> = se.vars.iter().filter(|(k, _)| [ai::var("api_key"), ai::var("bearer")].contains(&k.as_str())).map(|(_, v)| v.clone()).collect();
+    let names = [ai::var("api_key"), ai::var("bearer"), "GH_TOKEN"];
+    let mut secrets: Vec<String> = Vec::new();
+    for (k, v) in se.vars.iter().chain(se.git.iter()) {
+        if names.contains(&k.as_str()) && !secrets.contains(v) {
+            secrets.push(v.clone());
+        }
+    }
+    ai_test_inner(hub, tools, profile, se, &secrets).map_err(|e| util::mask_secrets(&e, &secrets))
+}
+
+fn ai_test_inner(hub: &Path, tools: &Tools, profile: &str, se: spawn::SessionEnv, secrets: &[String]) -> Result<Vec<Probe>, String> {
+    use std::io::Read;
     let env: Vec<(String, String)> = se.vars.into_iter().filter(|(k, _)| k != "DTECH_AIDLC_ROOT").collect();
     let mut targets: Vec<Option<String>> = Vec::new();
     let default = se.profile.default_model.as_deref().map(|d| se.profile.mapped(d).unwrap_or(d).to_owned());
@@ -465,7 +476,7 @@ pub fn ai_test(hub: &Path, home: &Path, base: &[(String, String)], kc: &Keychain
             }
             std::thread::sleep(Duration::from_millis(50));
         };
-        let mask = |s: String| secrets.iter().fold(s, |acc, x| acc.replace(x.as_str(), "****"));
+        let mask = |s: String| util::mask_secrets(&s, secrets);
         let (stdout, stderr) = (mask(so.join().unwrap_or_default()), mask(se_.join().unwrap_or_default()));
         let (status, detail) = match code {
             Some(c) => classify(c, &stdout, &stderr),

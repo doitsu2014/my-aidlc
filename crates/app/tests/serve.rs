@@ -410,3 +410,42 @@ fn github_b_cli() {
     assert_eq!(keys, ["method", "token", "token"]);
     assert!(!audit.contains("TEST_SECRET") && !all_out.contains("TEST_SECRET"), "{audit}");
 }
+
+/// P2d AC1: `ai test <p> --json` under method B with a PAT, an apikey key and a bearer key, and
+/// a fake claude that prints its env: no raw secret in stdout or stderr of either run.
+#[cfg(unix)]
+#[test]
+fn ai_test_cli_masks() {
+    use dtech_aidlc_core::{ai, github, keychain::Keychain};
+    use std::os::unix::fs::PermissionsExt;
+    let t = tmp();
+    let home = hubs(&t, &["pay"]);
+    let hub = t.join("pay");
+    let kc = Keychain::Fake(home.join("keychain"));
+    let secrets = ["ghp_TESTSECRET0000000000001", "sk-TESTSECRET000000000002", "bt-TESTSECRET0000000003"];
+    github::set_method(&hub, "B").unwrap();
+    github::set_token(&hub, &kc, secrets[0]).unwrap();
+    ai::upsert_profile(&hub, "apikey", &serde_json::json!({"kind": "apikey"})).unwrap();
+    let ep = serde_json::json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"sonnet": "gw-sonnet"}});
+    ai::upsert_profile(&hub, "corpb", &ep).unwrap();
+    ai::set_key(&hub, &kc, "apikey", secrets[1]).unwrap();
+    ai::set_key(&hub, &kc, "corpb", secrets[2]).unwrap();
+    let claude = t.join("fake-claude");
+    std::fs::write(&claude, include_str!("../../../tests/fixtures/fake-claude.sh").replace("__DIR__", &t.display().to_string())).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(t.join("fake.mode"), "probe-env").unwrap();
+    let mut all_out = String::new();
+    for p in ["apikey", "corpb"] {
+        let mut c = app(&home, &["ai", "test", p, "--json"]);
+        c.env("DTECH_AIDLC_CLAUDE", &claude);
+        let out = run_bounded(c);
+        let (so, se) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(so.contains("GH_TOKEN=…0001"), "{p}: the probe printed nothing: {so}{se}");
+        all_out += &so;
+        all_out += &se;
+    }
+    for s in secrets {
+        assert!(!all_out.contains(s), "{s} in: {all_out}");
+    }
+    std::fs::remove_dir_all(t).unwrap();
+}
