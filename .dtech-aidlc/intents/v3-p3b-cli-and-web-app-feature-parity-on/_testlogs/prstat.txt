@@ -1,0 +1,6 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+     Running unittests src\lib.rs (target\debug\build\dtech-aidlc-core/22746659838b7945\out\dtech_aidlc_core-22746659838b7945.exe)
+pr_status::tests::classify_table: test
+pr_status::tests::row_rejects_non_github_url: test
+
+2 tests, 0 benchmarks

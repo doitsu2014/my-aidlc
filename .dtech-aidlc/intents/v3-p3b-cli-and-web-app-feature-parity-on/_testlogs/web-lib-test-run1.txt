@@ -1,0 +1,144 @@
+   Compiling dtech-aidlc-web v2.19.0 (D:\Workspace\doitsu-technology\my-aidlc\crates\web)
+warning: dtech-aidlc-web@2.19.0: site not built: run cargo leptos build --release before cargo install
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.20s
+     Running unittests src\lib.rs (target\debug\build\dtech-aidlc-web/f24b5a98c650592c\out\dtech_aidlc_web-f24b5a98c650592c.exe)
+
+running 96 tests
+test app::format::tests::next_tab_keys ... ok
+test app::format::tests::compact_negative_zero_prints_zero ... ok
+test app::format::tests::numbers_format_like_app_js ... ok
+test app::format::tests::buckets_and_slots_follow_local_days ... ok
+test app::format::tests::repo_column_only_under_all_repos ... ok
+test app::format::tests::times_parse_and_format_like_app_js ... ok
+test app::format::tests::progress_and_change_like_app_js ... ok
+test app::client::tests::unauthorized_shows_sign_in_again ... ok
+test app::format::tests::token_deltas_are_rises_per_session ... ok
+test monitor::http::tests::bind_is_loopback ... ok
+test monitor::http::tests::ct_eq_table ... ok
+test monitor::http::tests::assets_are_csp_safe ... ok
+test monitor::http::tests::ext_js_wizard_shape ... ok
+test monitor::http::tests::ext_js_mode_gates_save ... FAILED
+test monitor::http::tests::chart_js_is_served ... ok
+test monitor::http::tests::ext_put_auth_origin_host ... ok
+test monitor::http::tests::ai_route_guards ... ok
+test monitor::http::tests::api_app_root_is_registry_name ... ok
+test monitor::http::tests::ext_js_served_and_csp_safe ... ok
+test monitor::http::tests::extensions_mode1_read_only ... ok
+test monitor::http::tests::ai_get_preview_and_warn ... ok
+test monitor::http::tests::ai_put_never_spawns ... ok
+test monitor::http::tests::ext_put_invalid ... ok
+test monitor::http::tests::ai_key_routes ... ok
+test monitor::http::tests::hub_js_ai_hooks ... ok
+test monitor::http::tests::hub_js_board_strings ... ok
+test monitor::http::tests::hub_js_empty_hub_banner ... ok
+test monitor::http::tests::hub_js_ext_badges ... ok
+test monitor::http::tests::hub_js_github_b_hooks ... ok
+test monitor::http::tests::ext_put_caps_and_revision ... ok
+test monitor::http::tests::hub_js_monitor_links ... ok
+test monitor::http::tests::gate_on_missing_intent_records_nothing ... ok
+test monitor::http::tests::hub_js_runner_and_github_hooks ... ok
+test monitor::http::tests::hub_js_title_and_selector ... ok
+test monitor::http::tests::audit_three_lines_then_rotate ... ok
+test monitor::http::tests::get_with_body_still_400 ... ok
+test monitor::http::tests::github_b_route_guards ... ok
+test monitor::http::tests::general_put_and_api_app ... ok
+test monitor::http::tests::hub_settings_404_in_mode1 ... ok
+test monitor::http::tests::ai_audit_lines ... ok
+test monitor::http::tests::board_routes_hub_vs_mode1 ... ok
+test monitor::http::tests::hub_folder_missing_is_503 ... ok
+test monitor::http::tests::hub_js_hub_mode_only ... ok
+test monitor::http::tests::methods_table_matches_old_answers ... ok
+test monitor::http::tests::authenticated_session_queries_preserve_route_protections ... ok
+test monitor::http::tests::intents_table_shows_usage ... ok
+test monitor::http::tests::parity_no_missing_write_route ... ok
+test monitor::http::tests::invalid_app_json_is_503 ... ok
+test monitor::http::tests::intent_get_extension_error ... ok
+test monitor::http::tests::invalid_registry_or_token_is_503 ... ok
+test monitor::http::tests::intent_get_runner_ai ... ok
+test monitor::http::tests::reads_create_no_db_under_roots_or_home ... ok
+test monitor::http::tests::missing_root_is_listed_and_all_repos_still_ok ... ok
+test monitor::http::tests::repo_column_only_under_all_repos ... ok
+test monitor::http::tests::pages_and_top_nav ... ok
+test monitor::http::tests::put_body_is_read_over_a_socket ... ok
+test monitor::http::tests::registry_rows_kind ... ok
+test monitor::http::tests::repos_put_with_access_is_400 ... ok
+test monitor::http::tests::repos_rows_not_checked ... ok
+test monitor::http::tests::intent_get_runner_and_log_tail ... ok
+test monitor::http::tests::settings_get_shapes ... ok
+test monitor::http::tests::repos_put_shapes ... ok
+test monitor::http::tests::settings_view_is_mode1_subset ... ok
+test monitor::http::tests::post_body_is_read_over_a_socket ... ok
+test monitor::http::tests::rotate_invalidates_old_token_at_once ... ok
+test monitor::http::tests::settings_has_one_tabpanel ... ok
+test monitor::http::tests::retry_route_table ... ok
+test monitor::http::tests::run_route ... ok
+test monitor::http::tests::intent_stage_extensions_route ... ok
+test monitor::http::tests::settings_put_writes_files ... ok
+test monitor::http::tests::intent_get_repos_before_and_after_freeze ... ok
+test monitor::server::tests::app_sources_are_csp_safe ... ok
+test monitor::server::tests::absolute_form_is_400 ... ok
+test monitor::http::tests::token_stays_in_the_header ... ok
+test monitor::server::tests::oversized_bodies_are_413 ... ok
+test monitor::http::tests::board_approve_history ... ok
+test monitor::http::tests::workflow_put_field_errors ... ok
+test monitor::server::tests::security_headers_on_every_response ... ok
+test monitor::http::tests::stale_revision_board ... ok
+test monitor::http::tests::stale_revision_on_ext_change ... ok
+test monitor::server::tests::pages_show_only_their_view ... ok
+test site_check_tests::site_complete_needs_js_wasm_css ... ok
+test monitor::server::tests::pages_are_csp_safe ... ok
+test monitor::server::tests::topbar_pills_render ... ok
+test monitor::http::tests::ext_put_repo_refused ... FAILED
+test monitor::http::tests::ext_put_writes_and_audits ... FAILED
+test monitor::http::tests::extensions_list_hub ... FAILED
+test monitor::server::tests::busy_writers_bounded ... ok
+test monitor::http::tests::snapshot_vs_board ... ok
+test monitor::http::tests::tasks_api ... ok
+test monitor::http::tests::token_only_in_rotate_response ... ok
+test monitor::http::tests::gate_status_table ... ok
+test monitor::http::tests::intent_rows_and_build_revision ... FAILED
+test monitor::server::tests::connection_cap_is_16 ... ok
+test monitor::server::tests::write_stall_times_out_unread ... ok
+test monitor::server::tests::write_stall_slow_handler_not_timed ... ok
+
+failures:
+
+---- monitor::http::tests::ext_js_mode_gates_save stdout ----
+
+thread 'monitor::http::tests::ext_js_mode_gates_save' (30788) panicked at crates\web\src\monitor\http.rs:3538:94:
+called `Option::unwrap()` on a `None` value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- monitor::http::tests::ext_put_repo_refused stdout ----
+
+thread 'monitor::http::tests::ext_put_repo_refused' (36876) panicked at crates\web\src\monitor\http.rs:3155:104:
+called `Result::unwrap()` on an `Err` value: "a: clone failed: fatal: could not create work tree dir '\\\\?\\C:\\Users\\Admin\\AppData\\Local\\Temp\\dtech-http-23312-1797514847952-15\\payments-hub\\.dtech-aidlc\\repos\\a': Invalid argument"
+
+---- monitor::http::tests::ext_put_writes_and_audits stdout ----
+
+thread 'monitor::http::tests::ext_put_writes_and_audits' (1512) panicked at crates\web\src\monitor\http.rs:3155:104:
+called `Result::unwrap()` on an `Err` value: "a: clone failed: fatal: could not create work tree dir '\\\\?\\C:\\Users\\Admin\\AppData\\Local\\Temp\\dtech-http-23312-1797514847987-17\\payments-hub\\.dtech-aidlc\\repos\\a': Invalid argument"
+
+---- monitor::http::tests::extensions_list_hub stdout ----
+
+thread 'monitor::http::tests::extensions_list_hub' (27876) panicked at crates\web\src\monitor\http.rs:3155:104:
+called `Result::unwrap()` on an `Err` value: "a: clone failed: fatal: could not create work tree dir '\\\\?\\C:\\Users\\Admin\\AppData\\Local\\Temp\\dtech-http-23312-1797514848003-19\\payments-hub\\.dtech-aidlc\\repos\\a': Invalid argument"
+
+---- monitor::http::tests::intent_rows_and_build_revision stdout ----
+
+thread 'monitor::http::tests::intent_rows_and_build_revision' (26936) panicked at crates\web\src\monitor\http.rs:1961:93:
+called `Result::unwrap()` on an `Err` value: "app: clone failed: fatal: could not create work tree dir '\\\\?\\C:\\Users\\Admin\\AppData\\Local\\Temp\\dtech-http-23312-1797514848131-35\\payments-hub\\.dtech-aidlc\\repos\\app': Invalid argument"
+
+
+failures:
+    monitor::http::tests::ext_js_mode_gates_save
+    monitor::http::tests::ext_put_repo_refused
+    monitor::http::tests::ext_put_writes_and_audits
+    monitor::http::tests::extensions_list_hub
+    monitor::http::tests::intent_rows_and_build_revision
+
+test result: FAILED. 91 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.01s
+
+error: test failed, to rerun pass `-p dtech-aidlc-web --lib`
+error: 1 target failed:
+    `-p dtech-aidlc-web --lib`

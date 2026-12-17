@@ -1,0 +1,3 @@
+   Compiling dtech-aidlc-web v2.19.0 (D:\Workspace\doitsu-technology\my-aidlc\crates\web)
+warning: dtech-aidlc-web@2.19.0: site not built: run cargo leptos build --release before cargo install
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.51s
