@@ -9,7 +9,7 @@ use dtech_aidlc_core::{ai, config, intent, repos, stages, util, worktree};
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// How long a session may keep running after its stage moved on (spec D3).
@@ -410,6 +410,27 @@ fn first_line(text: &str) -> String {
     text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no output").chars().take(200).collect()
 }
 
+/// Polls `child` every 50 ms: its exit code, or `None` after killing its group at `limit`. A
+/// `poll` error kills and reaps the group before it is returned.
+fn wait_probe(child: &mut Child, limit: Duration, mut poll: impl FnMut(&mut Child) -> std::io::Result<Option<ExitStatus>>) -> Result<Option<i32>, String> {
+    let start = Instant::now();
+    loop {
+        match poll(child) {
+            Ok(Some(s)) => return Ok(Some(exit_code(s))),
+            Ok(None) => {}
+            Err(e) => {
+                kill_group(child.id(), Some(child));
+                return Err(format!("probe: {e}"));
+            }
+        }
+        if start.elapsed() >= limit {
+            kill_group(child.id(), Some(child));
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Runs the probes for `profile` and stores them in `<hub>/.dtech-aidlc/ai-tests.json`. An env
 /// or keychain problem is the same `Err` the runner blocks with.
 pub fn ai_test(hub: &Path, home: &Path, base: &[(String, String)], kc: &Keychain, tools: &Tools, profile: &str) -> Result<Vec<Probe>, String> {
@@ -466,15 +487,13 @@ fn ai_test_inner(hub: &Path, tools: &Tools, profile: &str, se: spawn::SessionEnv
         };
         let so = reader(Box::new(child.stdout.take().expect("piped")));
         let se_ = reader(Box::new(child.stderr.take().expect("piped")));
-        let code = loop {
-            if let Some(s) = child.try_wait().map_err(|e| format!("probe: {e}"))? {
-                break Some(exit_code(s));
+        let code = match wait_probe(&mut child, Duration::from_secs(90), Child::try_wait) {
+            Ok(c) => c,
+            Err(e) => {
+                // The group is dead, so the pipes are closed and both readers end.
+                let _ = (so.join(), se_.join());
+                return Err(e);
             }
-            if start.elapsed() >= Duration::from_secs(90) {
-                kill_group(child.id(), Some(&mut child));
-                break None;
-            }
-            std::thread::sleep(Duration::from_millis(50));
         };
         let mask = |s: String| util::mask_secrets(&s, secrets);
         let (stdout, stderr) = (mask(so.join().unwrap_or_default()), mask(se_.join().unwrap_or_default()));
@@ -514,6 +533,17 @@ mod tests {
         let long = "x".repeat(300);
         let e = classify(2, "", &format!("\n{long}\nsecond"));
         assert_eq!((e.0, e.1.len()), ("error", 200));
+    }
+
+    /// P2d AC2: a poll error kills and reaps the probe's group.
+    #[test]
+    fn wait_probe_kills_on_error() {
+        let mut c = Command::new("sh").args(["-c", "sleep 30"]).process_group(0).spawn().unwrap();
+        let pgid = c.id();
+        let r = wait_probe(&mut c, Duration::from_secs(90), |_| Err(std::io::Error::other("boom")));
+        assert_eq!(r, Err("probe: boom".to_owned()));
+        let alive = Command::new("kill").args(["-0", &format!("-{pgid}")]).stderr(Stdio::null()).status().unwrap().success();
+        assert!(!alive, "group {pgid} still alive");
     }
 
     #[test]
