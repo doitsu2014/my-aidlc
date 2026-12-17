@@ -162,7 +162,7 @@ impl Drop for Slot {
     }
 }
 
-struct Ctx {
+pub(crate) struct Ctx {
     home: PathBuf,
     port: u16,
     /// The hub resolved once at startup; `None` is Mode 1.
@@ -300,24 +300,32 @@ fn max_body(path: &str) -> usize {
     if path.starts_with("/api/extensions/") { EXT_MAX_BODY } else { MAX_BODY }
 }
 
-/// `Some(n)` when the head is a PUT or POST with exactly one `Content-Length` in
-/// `1..=max_body(target)`. Everything else is left to `route`, the single place for the rules.
-fn body_len(head: &[u8]) -> Option<usize> {
-    let text = std::str::from_utf8(head).ok()?;
-    if !text.starts_with("PUT ") && !text.starts_with("POST ") {
+/// One parsed request: header names lowercased, values OWS-trimmed (RFC 9110 space/tab), the
+/// body empty unless `body_len` allowed reading it.
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) query: Option<String>,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
+}
+
+impl Request {
+    /// Every value of the header `name` (lowercase), in order.
+    fn all(&self, name: &str) -> Vec<&str> {
+        self.headers.iter().filter(|(n, _)| n == name).map(|(_, v)| v.as_str()).collect()
+    }
+}
+
+/// `Some(n)` when the request is a PUT or POST with exactly one `Content-Length` in
+/// `1..=max_body(path)`. Everything else is left to `route`, the single place for the rules.
+pub(crate) fn body_len(method: &str, path: &str, headers: &[(String, String)]) -> Option<usize> {
+    if method != "PUT" && method != "POST" {
         return None;
     }
-    let target = text.split("\r\n").next()?.split(' ').nth(1)?;
-    let cap = max_body(target.split('?').next().unwrap_or(target));
-    let lens: Vec<&str> = text
-        .split("\r\n")
-        .skip(1)
-        .filter_map(|l| l.split_once(':'))
-        .filter(|(n, _)| n.eq_ignore_ascii_case("content-length"))
-        .map(|(_, v)| v.trim_matches(|c| c == ' ' || c == '\t'))
-        .collect();
+    let lens: Vec<&str> = headers.iter().filter(|(n, _)| n == "content-length").map(|(_, v)| v.as_str()).collect();
     match lens[..] {
-        [v] => v.parse().ok().filter(|n| (1..=cap).contains(n)),
+        [v] => v.parse().ok().filter(|n| (1..=max_body(path)).contains(n)),
         _ => None,
     }
 }
@@ -330,7 +338,11 @@ fn process(s: &mut TcpStream, ctx: &Ctx) -> Response {
         Head::TooLarge => return Response::err(431, "header_too_large"),
         Head::Closed => return silent(),
     };
-    match body_len(&head) {
+    let mut r = match parse(&head) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    match body_len(&r.method, &r.path, &r.headers) {
         Some(n) => {
             let mut chunk = [0u8; 2048];
             while body.len() < n {
@@ -351,99 +363,111 @@ fn process(s: &mut TcpStream, ctx: &Ctx) -> Response {
         }
         None => body.clear(),
     }
-    route(&head, &body, ctx)
+    r.body = body;
+    if let Err(resp) = check(&r, ctx.port) {
+        return resp;
+    }
+    route(&r, ctx)
 }
 
-fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
+/// Splits a raw head into a `Request` (row 3 byte rule and the request-line shape).
+fn parse(head: &[u8]) -> Result<Request, Response> {
     // Row 3: ASCII only, no control bytes (CR and LF only as the CRLF line ends).
     if head
         .iter()
         .any(|&b| b >= 0x80 || b == 0x7f || (b < 0x20 && !matches!(b, b'\r' | b'\n' | b'\t')))
     {
-        return bad();
+        return Err(bad());
     }
     let Ok(text) = std::str::from_utf8(head) else {
-        return bad();
+        return Err(bad());
     };
     let mut lines = text.split("\r\n");
     let request_line = lines.next().unwrap_or("");
     let parts: Vec<&str> = request_line.split(' ').collect();
     let [method, target, version] = parts[..] else {
-        return bad();
+        return Err(bad());
     };
-    if method.is_empty()
-        || !method
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-        || !target.starts_with('/')
-        || !matches!(version, "HTTP/1.0" | "HTTP/1.1")
-        || request_line.contains(['\r', '\n'])
-    {
-        return bad();
+    if !target.starts_with('/') || !matches!(version, "HTTP/1.0" | "HTTP/1.1") || request_line.contains(['\r', '\n']) {
+        return Err(bad());
     }
-    let mut headers: Vec<(String, &str)> = Vec::new();
+    let mut headers: Vec<(String, String)> = Vec::new();
     for line in lines {
         if line.contains(['\r', '\n']) {
-            return bad();
+            return Err(bad());
         }
         let Some((name, value)) = line.split_once(':') else {
-            return bad();
+            return Err(bad());
         };
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic() && b != b':') {
-            return bad();
-        }
         // RFC 9110 OWS (space/tab) around a field value is stripped, so a trailing space
         // after the bearer token is accepted; the token itself is compared exactly (IF-018).
-        headers.push((
-            name.to_ascii_lowercase(),
-            value.trim_matches(|c| c == ' ' || c == '\t'),
-        ));
+        headers.push((name.to_ascii_lowercase(), value.trim_matches(|c| c == ' ' || c == '\t').to_owned()));
     }
-    // Row 4: the method table; anything else is 405 with `Allow`. Only a PUT or POST body is
-    // read (the drain delivers other replies).
     let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
+        Some((p, q)) => (p, Some(q.to_owned())),
         None => (target, None),
     };
-    let allow = allowed(path);
+    Ok(Request { method: method.to_owned(), path: path.to_owned(), query, headers, body: Vec::new() })
+}
+
+/// Rows 3–7: the byte rule, the method table, Host, Transfer-Encoding, GET body, Origin.
+pub(crate) fn check(r: &Request, port: u16) -> Result<(), Response> {
+    // Row 3 on each part (the transport may have parsed the head already).
+    let bad_byte = |s: &str| s.bytes().any(|b| b >= 0x80 || b == 0x7f || (b < 0x20 && b != b'\t'));
+    if bad_byte(&r.method)
+        || bad_byte(&r.path)
+        || r.query.as_deref().is_some_and(bad_byte)
+        || r.headers.iter().any(|(n, v)| bad_byte(n) || bad_byte(v))
+    {
+        return Err(bad());
+    }
+    let method = r.method.as_str();
+    if method.is_empty() || !method.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)) {
+        return Err(bad());
+    }
+    if r.headers.iter().any(|(name, _)| name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic() && b != b':')) {
+        return Err(bad());
+    }
+    // Row 4: the method table; anything else is 405 with `Allow`. Only a PUT or POST body is
+    // read.
+    let allow = allowed(&r.path);
     if !allow.split(", ").any(|m| m == method) {
-        return not_allowed(allow);
+        return Err(not_allowed(allow));
     }
     let (put, post) = (method == "PUT", method == "POST");
-    let all = |name: &str| -> Vec<&str> {
-        headers
-            .iter()
-            .filter(|(n, _)| n == name)
-            .map(|(_, v)| *v)
-            .collect()
-    };
     // Row 5. A GET carries no body; a PUT or POST at most one `Content-Length`.
-    let hosts = all("host");
-    let lens = all("content-length");
+    let hosts = r.all("host");
+    let lens = r.all("content-length");
     if hosts.len() > 1
-        || !all("transfer-encoding").is_empty()
+        || !r.all("transfer-encoding").is_empty()
         || (method == "GET" && lens.iter().any(|v| *v != "0"))
         || ((put || post) && lens.len() > 1)
     {
-        return bad();
+        return Err(bad());
     }
     // Row 6.
-    if hosts.first().copied() != Some(format!("127.0.0.1:{}", ctx.port).as_str()) {
-        return Response::err(421, "host_rejected");
+    if hosts.first().copied() != Some(format!("127.0.0.1:{port}").as_str()) {
+        return Err(Response::err(421, "host_rejected"));
     }
     // Row 7.
-    let origin = format!("http://127.0.0.1:{}", ctx.port);
-    if all("origin").iter().any(|v| *v != origin)
-        || all("sec-fetch-site")
-            .iter()
-            .any(|v| !matches!(*v, "same-origin" | "none"))
+    let origin = format!("http://127.0.0.1:{port}");
+    let origins = r.all("origin");
+    if origins.iter().any(|v| *v != origin)
+        || r.all("sec-fetch-site").iter().any(|v| !matches!(*v, "same-origin" | "none"))
     {
-        return Response::err(403, "origin_rejected");
+        return Err(Response::err(403, "origin_rejected"));
     }
     // A PUT, POST or DELETE must also carry exactly one Origin, ours.
-    if (put || post || method == "DELETE") && all("origin")[..] != [origin.as_str()] {
-        return Response::err(403, "origin_rejected");
+    if (put || post || method == "DELETE") && origins[..] != [origin.as_str()] {
+        return Err(Response::err(403, "origin_rejected"));
     }
+    Ok(())
+}
+
+/// Row 8 (which paths exist), row 9 (the token) and the dispatch, for a request `check` passed.
+pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
+    let (method, path, query) = (r.method.as_str(), r.path.as_str(), r.query.as_deref());
+    let (put, post) = (method == "PUT", method == "POST");
     // Row 8: exact raw target, no percent-decoding, query only on /api/events and /api/usage.
     match (path, query) {
         ("/" | "/monitor" | "/settings", None) => {
@@ -478,7 +502,7 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
     let Ok(token) = home::token(&ctx.home) else {
         return Response::err(503, "token_unavailable");
     };
-    let auth = all("authorization");
+    let auth = r.all("authorization");
     let presented = match auth[..] {
         [one] => one.strip_prefix("Bearer "),
         _ => None,
@@ -493,7 +517,7 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
     }
     if put || post {
         let seg = segments(path);
-        return match (path, json_body(&all, path, body)) {
+        return match (path, json_body(r)) {
             (_, Err(r)) => r,
             (_, Ok(_)) if matches!(seg[..], ["api", "extensions", "repo", _, _]) => Response::err(403, "repo_layer_read_only"),
             (_, Ok(obj)) if matches!(seg[..], ["api", "extensions", "hub", _, _]) => match &ctx.hub {
@@ -683,11 +707,12 @@ fn get_app(ctx: &Ctx) -> Response {
 }
 
 /// PUT body rules, in order: Content-Type 415, Content-Length 400/413, length match 400, JSON object 400.
-fn json_body<'a>(all: &impl Fn(&str) -> Vec<&'a str>, path: &str, body: &[u8]) -> Result<Obj, Response> {
-    if !matches!(all("content-type")[..], ["application/json" | "application/json; charset=utf-8"]) {
+fn json_body(r: &Request) -> Result<Obj, Response> {
+    let (path, body) = (r.path.as_str(), r.body.as_slice());
+    if !matches!(r.all("content-type")[..], ["application/json" | "application/json; charset=utf-8"]) {
         return Err(Response::err(415, "unsupported_media_type"));
     }
-    let n = match all("content-length")[..] {
+    let n = match r.all("content-length")[..] {
         [v] => v.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(bad)?,
         _ => return Err(bad()),
     };
@@ -1499,7 +1524,16 @@ mod tests {
     }
 
     fn request(ctx: &Ctx, method: &str, target: &str, host: &str, extra: &str, body: &[u8]) -> Response {
-        route(format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n{extra}").trim_end_matches("\r\n").as_bytes(), body, ctx)
+        let head = format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n{extra}");
+        let mut r = match parse(head.trim_end_matches("\r\n").as_bytes()) {
+            Ok(r) => r,
+            Err(resp) => return resp,
+        };
+        r.body = body.to_vec();
+        match check(&r, ctx.port) {
+            Ok(()) => route(&r, ctx),
+            Err(resp) => resp,
+        }
     }
 
     const ORIGIN: &str = "Origin: http://127.0.0.1:12345\r\n";
@@ -2600,7 +2634,7 @@ mod tests {
     #[test]
     fn chart_js_is_served() {
         let (ctx, parent, _) = fixture(&[]);
-        let get = |target: &str| route(format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:12345").as_bytes(), b"", &ctx);
+        let get = |target: &str| request(&ctx, "GET", target, "127.0.0.1:12345", "", b"");
         let ok = get("/chart.umd.min.js");
         assert_eq!(ok.status, 200);
         assert_eq!(ok.content_type, "text/javascript; charset=utf-8");
