@@ -313,13 +313,30 @@ pub fn status(root: &Path, id: Option<&str>) -> Result<Value, String> {
                     row[k] = v.clone();
                 }
             }
+            if ext_stale(root, &st, s) {
+                row["ext_stale"] = json!(true);
+                if row["note"] == "" {
+                    row["note"] = json!("stale: extensions changed");
+                }
+            }
             row
         })
         .collect();
+    // A hub with invalid extensions still shows its status (D6); Mode 1 fails as in 2.17.0.
+    let (action, ext_err) = match brief(root, &st) {
+        Ok(b) => (b["action"].clone(), None),
+        Err(e) if e.starts_with(EXT_INVALID) && hub_rules(root, &st) => {
+            (json!(format!("Blocked: {e} Fix the extension; no side wins automatically.")), Some(e))
+        }
+        Err(e) => return Err(e),
+    };
     let mut out = json!({
         "id": id, "title": st["title"], "parent": st["parent"], "stage": current(&st),
-        "stages": rows, "history": st["history"], "action": brief(root, &st)?["action"],
+        "stages": rows, "history": st["history"], "action": action,
     });
+    if let Some(e) = ext_err {
+        out["extension_error"] = json!(e);
+    }
     for k in ["task", "repo_hints", "repos"] {
         if let Some(v) = st.get(k) {
             out[k] = v.clone();
@@ -385,6 +402,35 @@ pub fn record_bases(root: &Path, id: &str) -> Result<(), String> {
         save(root, &mut st)?;
     }
     Ok(())
+}
+
+/// True when the current `ready` hub stage `s` was reported under other extensions than the ones
+/// that resolve now, or they no longer resolve (D6). The cheap checks run first.
+fn ext_stale(root: &Path, st: &Value, s: &Stage) -> bool {
+    let recorded = &st["stages"][s.id]["extensions"]["revision"];
+    if current(st) != s.id || status_of(st, s.id) != READY || !recorded.is_string() || !hub_rules(root, st) {
+        return false;
+    }
+    // ponytail: ext_stale runs resolve (up to 3 git subprocesses per frozen repo) on every
+    // status/next/board poll of a ready hub stage; fine for a few repos, cache by (base, hub file
+    // mtimes) if polls get slow.
+    extension::resolve(s, &layers(root, st, s)).map_or(true, |r| r.revisions["revision"] != *recorded)
+}
+
+/// The badge brief (D6): `{stage, recorded, current: {revisions, preview}, changed, errors}` over
+/// the stage's layers with the recorded bases and the current hub files.
+pub fn stage_extensions(root: &Path, id: &str, stage_id: &str) -> Result<Value, String> {
+    let s = stage(stage_id)?;
+    let st = load(root, id)?;
+    let ls = layers(root, &st, s);
+    let recorded = st["stages"][s.id].get("extensions").cloned().unwrap_or(Value::Null);
+    let (revisions, preview, errors) = match (extension::resolve(s, &ls), extension::preview(s, &ls, None)) {
+        (Ok(r), Ok(p)) => (r.revisions, json!(p), Vec::new()),
+        (Err(e), _) | (_, Err(e)) => (Value::Null, Value::Null, e),
+    };
+    let changed = recorded["revision"].is_string() && recorded["revision"] != revisions["revision"];
+    Ok(json!({"stage": s.id, "recorded": recorded, "current": {"revisions": revisions, "preview": preview},
+              "changed": changed, "errors": errors}))
 }
 
 /// The prefix of a hub `resolve` error (P2d D4).
@@ -464,9 +510,11 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
         .collect();
     inputs.extend(resolved.inputs.iter().cloned());
     let output = util::rel(root, &dir.join(s.artifact));
+    let recorded = &st["stages"][cur]["extensions"]["revision"];
+    let ext_changed = hub && status == READY && recorded.is_string() && resolved.revisions["revision"] != *recorded;
     let stale: Vec<String> = STAGES
         .iter()
-        .filter(|x| st["stages"][x.id]["stale"] == true)
+        .filter(|x| st["stages"][x.id]["stale"] == true || (ext_changed && x.id == cur))
         .map(|x| util::rel(root, &dir.join(x.artifact)))
         .collect();
     let mut action = if status == READY {
@@ -669,10 +717,11 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
             .map_err(|_| format!("{rel} does not exist; write it first"))?;
         let hub = hub_rules(root, &st);
         // Mode 1 keeps 2.17.0's template-only check (the agent file is not read).
-        let extra = if hub {
-            extension::resolve(s, &layers(root, &st, s)).map_err(|e| ext_error(true, e))?.added_headings
+        let (extra, revisions) = if hub {
+            let r = extension::resolve(s, &layers(root, &st, s)).map_err(|e| ext_error(true, e))?;
+            (r.added_headings, Some(r.revisions))
         } else {
-            extension::template_fragment(s, &Layer { label: "project", source: Source::Dir(root.to_path_buf()) })?.1
+            (extension::template_fragment(s, &Layer { label: "project", source: Source::Dir(root.to_path_buf()) })?.1, None)
         };
         let hub_design = s.id == "design" && hub;
         let required: Vec<&str> = s
@@ -691,6 +740,9 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
             repos::affected(&text, &repos::load_hub(root)?).map_err(|e| format!("spec.md: {AFFECTED}: {e}. {}", repos::REPOS_HINT))?;
         }
         st["stages"][s.id]["status"] = json!(READY);
+        if let Some(r) = revisions {
+            st["stages"][s.id]["extensions"] = r;
+        }
         let artifact_revision = artifact_revision(&path)?;
         st["stages"][s.id]["artifact_revision"] = json!(artifact_revision);
         let revision = if s.id == "build" { build_plan_revision(&path)? } else { artifact_revision };
@@ -800,7 +852,7 @@ fn gate_inner(
             return Err(refuse(409, "not_ready", not_ready()));
         }
         let actual = review_revision(root, id, s, &st).map_err(|m| refuse(500, "gate_failed", m))?;
-        if expected.as_deref() != Some(r) || actual != r {
+        if expected.as_deref() != Some(r) || actual != r || ext_stale(root, &st, s) {
             return Err(refuse(409, "stale_revision", "the artifact changed since this revision; reload and review the current revision"));
         }
     }
@@ -834,8 +886,10 @@ fn gate_inner(
             entry["note"] = json!(n);
         }
         entry["revision"] = json!(rev);
-        if let Some(p) = st["stages"][s.id].get("policy") {
-            entry["policy"] = p.clone();
+        for k in ["policy", "extensions"] {
+            if let Some(v) = st["stages"][s.id].get(k) {
+                entry[k] = v.clone();
+            }
         }
         st["stages"][s.id] = entry;
     } else {
@@ -1041,6 +1095,9 @@ pub fn agent_review(
         if revision.is_empty() || revision != actual || expected != revision {
             return Err("review evidence is missing or stale for the current artifact revision".into());
         }
+        if decision == "approve" && ext_stale(root, &st, s) {
+            return Err("review evidence is stale: extensions changed since report".into());
+        }
         let note = note.unwrap_or("").trim();
         if decision == "reject" && note.is_empty() {
             return Err("a rejected review needs a note".into());
@@ -1054,6 +1111,7 @@ pub fn agent_review(
                 freeze_repos(root, &mut st, &actual)?;
             }
             let policy = st["stages"][s.id].get("policy").cloned();
+            let extensions = st["stages"][s.id].get("extensions").cloned();
             st["stages"][s.id] = json!({
                 "status": APPROVED, "by": "delegated-agent-reviewer", "via": "agent-review",
                 "revision": actual, "note": note, "at": util::now_iso(),
@@ -1061,6 +1119,9 @@ pub fn agent_review(
             });
             if let Some(p) = policy {
                 st["stages"][s.id]["policy"] = p;
+            }
+            if let Some(x) = extensions {
+                st["stages"][s.id]["extensions"] = x;
             }
             log_agent_review(&mut st, "approve", s.id, &actual, Some(note));
             let next = brief(root, &st)?;
@@ -1517,5 +1578,93 @@ mod tests {
             assert_eq!(std::fs::read(intent_dir(&hub, "x").join("state.json")).unwrap(), before, "{bad}");
         }
         assert!(!x.exists());
+    }
+
+    /// `at_build` with a hub `templates/build.md`, two commits of a repo agent file on `a`, bases recorded
+    /// and Build reported; returns `(hub, review revision)`.
+    fn build_ready(name: &str) -> (PathBuf, String) {
+        let hub = at_build(name);
+        std::fs::create_dir_all(hub.join(".dtech-aidlc/templates")).unwrap();
+        std::fs::write(hub.join(".dtech-aidlc/templates/build.md"), "## Hub part\nx\n").unwrap();
+        push_file(&hub, "a", ".dtech-aidlc/agents/dtech-aidlc-builder.md", Some("Agent a v1.\n"));
+        push_file(&hub, "a", ".dtech-aidlc/agents/dtech-aidlc-builder.md", Some("Agent a v2.\n"));
+        set_bases(&hub);
+        write_artifact(&hub, "x", "build");
+        let plan = intent_dir(&hub, "x").join("plan.md");
+        std::fs::write(&plan, std::fs::read_to_string(&plan).unwrap() + "\n## Hub part\nDone.\n").unwrap();
+        report(&hub, "cli", Some("x"), "build").unwrap();
+        let rev = load(&hub, "x").unwrap()["stages"]["build"]["review_revision"].as_str().unwrap().to_owned();
+        (hub, rev)
+    }
+
+    fn assert_ext_stale(hub: &Path, rev: &str, stale: bool) {
+        let row = status(hub, Some("x")).unwrap()["stages"][2].clone();
+        assert_eq!(row["stage"], "build");
+        assert_eq!(row["ext_stale"] == true, stale, "{row}");
+        let b = next(hub, "cli", Some("x")).unwrap();
+        assert_eq!(b["stale"].as_array().unwrap().iter().any(|p| p.as_str().unwrap().ends_with("/plan.md")), stale, "{b}");
+        if stale {
+            assert_eq!(row["note"], "stale: extensions changed");
+            assert!(b["action"].as_str().unwrap().contains("Stale, rewrite"), "{b}");
+            let e = gate(hub, "board", "x", "build", "approve", Some(rev), None).unwrap_err();
+            assert_eq!((e.status, e.code), (409, "stale_revision"));
+            assert_eq!(agent_review(hub, "x", "build", "approve", rev, None).unwrap_err(), "review evidence is stale: extensions changed since report");
+        }
+    }
+
+    /// P2d AC14: a hub file edit, or another recorded base, makes the ready stage stale.
+    #[test]
+    fn ext_stale_after_hub_edit() {
+        let (hub, rev) = build_ready("ext-stale");
+        assert_ext_stale(&hub, &rev, false);
+        let tpl = hub.join(".dtech-aidlc/templates/build.md");
+        std::fs::write(&tpl, "## Hub part\nchanged\n").unwrap();
+        assert_ext_stale(&hub, &rev, true);
+        std::fs::write(&tpl, "## Hub part\nx\n").unwrap();
+        assert_ext_stale(&hub, &rev, false);
+        let mut st = load(&hub, "x").unwrap();
+        let older = crate::worktree::tests::sh(&hub.join(".dtech-aidlc/repos/a"), &["rev-parse", "origin/main~1"]);
+        st["repos"][0]["base"] = json!(older);
+        save(&hub, &mut st).unwrap();
+        assert_ext_stale(&hub, &rev, true);
+    }
+
+    /// P2d AC15: the revisions live in state.json (not runner.json) and survive approve.
+    #[test]
+    fn ext_revisions_in_state_only() {
+        let (hub, _) = build_ready("ext-state");
+        let st = load(&hub, "x").unwrap();
+        let ext = &st["stages"]["build"]["extensions"];
+        assert!(ext["revision"].as_str().unwrap().starts_with("ext:fnv1a64:"), "{st}");
+        assert!(ext["hub"].is_string() && ext["layers"].as_array().unwrap().iter().all(|l| l.get("text").is_none()), "{ext}");
+        crate::runner::enqueue(&hub, "x", 1).unwrap();
+        let rj = std::fs::read_to_string(intent_dir(&hub, "x").join("runner.json")).unwrap();
+        assert!(!rj.contains("extensions"), "{rj}");
+        approve(&hub, "x", "build", None).unwrap();
+        let st2 = load(&hub, "x").unwrap();
+        assert_eq!(st2["stages"]["build"]["status"], "approved");
+        assert_eq!(&st2["stages"]["build"]["extensions"], ext);
+        // The badge brief over the same layers: unchanged, with a preview.
+        let b = stage_extensions(&hub, "x", "build").unwrap();
+        assert_eq!((b["changed"].clone(), b["recorded"].clone()), (json!(false), ext.clone()));
+        assert!(b["current"]["preview"].as_str().unwrap().contains("## Hub part"), "{b}");
+    }
+
+    /// P2d D6: a hub `status` survives invalid extensions; Mode 1 still fails.
+    #[test]
+    fn status_tolerates_ext_error() {
+        let hub = at_build("ext-status");
+        std::fs::create_dir_all(hub.join(".dtech-aidlc/templates")).unwrap();
+        std::fs::write(hub.join(".dtech-aidlc/templates/build.md"), "## risks\nx\n").unwrap();
+        let out = status(&hub, Some("x")).unwrap();
+        let e = out["extension_error"].as_str().unwrap();
+        assert!(e.starts_with(EXT_INVALID) && e.contains("## risks"), "{out}");
+        assert!(out["action"].as_str().unwrap().starts_with("Blocked: extensions invalid:"), "{out}");
+        assert!(out["action"].as_str().unwrap().ends_with("Fix the extension; no side wins automatically."), "{out}");
+        let root = tmp("ext-status-mode1");
+        let id = new_intent(&root, "m");
+        std::fs::create_dir_all(root.join(".dtech-aidlc/templates")).unwrap();
+        std::fs::write(root.join(".dtech-aidlc/templates/plan.md"), "preamble\n## X\nx\n").unwrap();
+        assert_eq!(status(&root, Some(&id)).unwrap_err(), "template extension has content before its first ## heading");
     }
 }

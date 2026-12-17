@@ -2206,6 +2206,23 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    /// P2d AC14 board half: a hub extension edited after report makes the loaded revision stale.
+    #[test]
+    fn stale_revision_on_ext_change() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let id = intent_at(&ctx, "ext stale", "design");
+        let r1 = st(&ctx, &id)["stages"]["design"]["revision"].as_str().unwrap().to_owned();
+        assert!(st(&ctx, &id)["stages"]["design"]["extensions"]["revision"].is_string());
+        let tpl = hub_path(&ctx).join(".dtech-aidlc/templates/design.md");
+        std::fs::create_dir_all(tpl.parent().unwrap()).unwrap();
+        std::fs::write(&tpl, "## Extra\nx\n").unwrap();
+        let before = st_bytes(&ctx, &id);
+        let r = post(&ctx, &format!("/api/intents/{id}/gate"), &gate_body("design", "approve", &r1, None), &token);
+        assert_eq!((r.status, json(&r)), (409, serde_json::json!({"error": "stale_revision"})));
+        assert_eq!(st_bytes(&ctx, &id), before);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
     /// AC9 board half: a policy change never alters a stage that already opened.
     #[test]
     fn snapshot_vs_board() {
