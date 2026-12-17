@@ -495,12 +495,22 @@ pub fn listing(sources: &[BoardSource], hub: Option<&Path>) -> Value {
 /// `GET /api/extensions/<kind>/<name>`: the standard text, the hub and repo texts, the errors and
 /// the resolved preview per repo (`"-"` = standard + hub). `None` when not allow-listed.
 pub fn detail(kind: &str, name: &str, hub: Option<&Path>, sources: &[BoardSource]) -> Option<Value> {
+    detail_with(kind, name, hub, sources, None)
+}
+
+/// `detail`, with the hub text replaced by `draft` (trimmed-empty = absent).
+fn detail_with(kind: &str, name: &str, hub: Option<&Path>, sources: &[BoardSource], draft: Option<&str>) -> Option<Value> {
     let rel = item_rel(kind, name)?;
     let kind: &'static str = if kind == "agent" { "agent" } else { "template" };
     let standard = standard_text(kind, name).unwrap_or_default();
     let mut errors = Vec::new();
     let mut base_preview = standard.to_owned();
-    let hub_row = hub.map(|h| match read(&Layer { label: "hub", source: Source::Dir(h.to_path_buf()) }, &rel) {
+    let hub_text = |h: &Path| match draft {
+        Some(t) if t.trim().is_empty() => Ok(None),
+        Some(t) => Ok(Some((t.as_bytes().to_vec(), t.to_owned()))),
+        None => read(&Layer { label: "hub", source: Source::Dir(h.to_path_buf()) }, &rel),
+    };
+    let hub_row = hub.map(|h| match hub_text(h) {
         Ok(Some((b, text))) => {
             let rev = util::fingerprint(&b);
             base_preview += &layer_block("hub", None, None, &rev, &text);
@@ -550,9 +560,81 @@ pub fn detail(kind: &str, name: &str, hub: Option<&Path>, sources: &[BoardSource
         rows.push(row);
     }
     if hub.is_some() {
-        errors = item_errors(kind, name, &board_layers(hub, sources), None);
+        errors = item_errors(kind, name, &board_layers(hub, sources), draft.filter(|t| !t.trim().is_empty()));
     }
     Some(json!({"kind": kind, "name": name, "path": rel, "standard": standard, "hub": hub_row, "repos": rows, "errors": errors, "preview": preview}))
+}
+
+/// Serializes hub extension writes in this process.
+static EXT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `(status, code, errors)` of a refused hub write.
+pub type SaveError = (u16, &'static str, Vec<String>);
+
+/// `PUT /api/extensions/hub/<kind>/<name>` (P2d D7): under `EXT_LOCK`, (1) `expected` must equal
+/// the current file revision (null = absent) else 409 `stale_revision`; (2) trimmed-empty
+/// `content` deletes; (3) the draft is validated against the standard headings and every hub
+/// repo's `origin/<db>` layer, else 400 `extension_invalid`; (4) a dry run returns
+/// `{errors, preview, revision}`; (5) the file is written atomically inside the canonical
+/// `<hub>/.dtech-aidlc` (a symlinked dir or target is 409 `extension_unsafe`) and audited.
+// ponytail: per-process lock; a hand edit or a second process can still race, caught by the
+// revision check and by stage stale marking.
+pub fn save_hub(hub: &Path, kind: &str, name: &str, content: &str, expected: Option<&str>, dry_run: bool) -> Result<Value, SaveError> {
+    let rel = item_rel(kind, name).ok_or((404, "not_found", Vec::new()))?;
+    let kind: &'static str = if kind == "agent" { "agent" } else { "template" };
+    let _g = EXT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let unsafe_ = |e: String| (409, "extension_unsafe", vec![e]);
+    let current = read_dir_file(hub, &rel).map_err(unsafe_)?.map(|b| util::fingerprint(&b));
+    if expected != current.as_deref() {
+        return Err((409, "stale_revision", Vec::new()));
+    }
+    let delete = content.trim().is_empty();
+    let sources = hub_sources(hub);
+    let view = detail_with(kind, name, Some(hub), &sources, Some(content)).unwrap_or_default();
+    let hub_label = format!("hub {rel}");
+    let errors: Vec<String> = if delete {
+        Vec::new()
+    } else {
+        view["errors"].as_array().into_iter().flatten().filter_map(|e| e.as_str()).filter(|e| e.contains(&hub_label)).map(str::to_owned).collect()
+    };
+    if !errors.is_empty() && !dry_run {
+        return Err((400, "extension_invalid", errors));
+    }
+    let revision = (!delete).then(|| util::fingerprint(content.as_bytes()));
+    if dry_run {
+        return Ok(json!({"errors": errors, "preview": view["preview"], "revision": revision}));
+    }
+    let failed = |e: std::io::Error| (500, "extension_write_failed", vec![e.to_string()]);
+    let dot = hub.join(".dtech-aidlc");
+    let root = dot.canonicalize().map_err(failed)?;
+    let dir = dot.join(if kind == "agent" { "agents" } else { "templates" });
+    std::fs::create_dir_all(&dir).map_err(failed)?;
+    let cdir = dir.canonicalize().map_err(failed)?;
+    if !cdir.starts_with(&root) {
+        return Err(unsafe_(format!("extension escapes the hub: {rel}")));
+    }
+    let target = cdir.join(format!("{name}.md"));
+    if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(unsafe_(format!("extension is a symlink: {rel}")));
+    }
+    if delete {
+        match std::fs::remove_file(&target) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+            _ => {}
+        }
+    } else {
+        util::write_atomic(&target, content).map_err(failed)?;
+    }
+    let line = json!({"layer": "hub", "kind": kind, "name": name, "revision": revision, "actor": "local", "at": util::now_iso()});
+    let appended = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dot.join(AUDIT))
+        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes()));
+    if appended.is_err() {
+        eprintln!("monitor: extensions audit append failed for {kind} {name}");
+    }
+    Ok(json!({"layer": "hub", "kind": kind, "name": name, "path": rel, "revision": revision, "preview": view["preview"]}))
 }
 
 #[cfg(test)]

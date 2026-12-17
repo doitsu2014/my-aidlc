@@ -1,6 +1,6 @@
 //! The monitor HTTP layer: raw `std::net`, one request per connection. Each path has its methods
-//! (`allowed`); PUT and POST carry a JSON body capped at 4 KiB (`MAX_BODY`), read within the head
-//! deadline. Board pages and the hub API exist only when serve opened a hub (`Ctx.hub`). Nothing
+//! (`allowed`); PUT and POST carry a JSON body capped at 4 KiB (`MAX_BODY`; 64 KiB on the extension
+//! routes, `max_body`), read within the head deadline. Board pages and the hub API exist only when serve opened a hub (`Ctx.hub`). Nothing
 //! here writes to stdout, and no request is logged.
 
 use crate::spawn::Tools;
@@ -291,13 +291,23 @@ fn bad() -> Response {
     Response::err(400, "bad_request")
 }
 
-/// `Some(n)` when the head is a PUT or POST with exactly one `Content-Length` in `1..=MAX_BODY`.
-/// Everything else is left to `route`, the single place for the rules.
+/// The extension routes take 64 KiB bodies (P2d D7); every other PUT or POST 4 KiB.
+const EXT_MAX_BODY: usize = 64 * 1024;
+
+/// The body cap of a request path.
+fn max_body(path: &str) -> usize {
+    if path.starts_with("/api/extensions/") { EXT_MAX_BODY } else { MAX_BODY }
+}
+
+/// `Some(n)` when the head is a PUT or POST with exactly one `Content-Length` in
+/// `1..=max_body(target)`. Everything else is left to `route`, the single place for the rules.
 fn body_len(head: &[u8]) -> Option<usize> {
     let text = std::str::from_utf8(head).ok()?;
     if !text.starts_with("PUT ") && !text.starts_with("POST ") {
         return None;
     }
+    let target = text.split("\r\n").next()?.split(' ').nth(1)?;
+    let cap = max_body(target.split('?').next().unwrap_or(target));
     let lens: Vec<&str> = text
         .split("\r\n")
         .skip(1)
@@ -306,7 +316,7 @@ fn body_len(head: &[u8]) -> Option<usize> {
         .map(|(_, v)| v.trim_matches(|c| c == ' ' || c == '\t'))
         .collect();
     match lens[..] {
-        [v] => v.parse().ok().filter(|n| (1..=MAX_BODY).contains(n)),
+        [v] => v.parse().ok().filter(|n| (1..=cap).contains(n)),
         _ => None,
     }
 }
@@ -478,8 +488,14 @@ fn route(head: &[u8], body: &[u8], ctx: &Ctx) -> Response {
         }
     }
     if put || post {
-        return match (path, json_body(&all, body)) {
+        let seg = segments(path);
+        return match (path, json_body(&all, path, body)) {
             (_, Err(r)) => r,
+            (_, Ok(_)) if matches!(seg[..], ["api", "extensions", "repo", _, _]) => Response::err(403, "repo_layer_read_only"),
+            (_, Ok(obj)) if matches!(seg[..], ["api", "extensions", "hub", _, _]) => match &ctx.hub {
+                Some(h) => put_extension(h, seg[3], seg[4], &obj),
+                None => Response::err(404, "not_found"),
+            },
             ("/api/settings/access", Ok(obj)) => put_access(ctx, &token, &obj),
             ("/api/settings/registry", Ok(obj)) => put_registry(ctx, &obj),
             ("/api/settings/general", Ok(obj)) => put_general(ctx, &obj),
@@ -556,6 +572,7 @@ fn allowed(path: &str) -> &'static str {
         ["api", "tasks", _, "intents" | "done"] | ["api", "intents", _, "gate" | "retry" | "run"] | ["api", "settings", "repos", "check"] => {
             "POST"
         }
+        ["api", "extensions", "hub" | "repo", _, _] => "PUT",
         _ => "GET",
     }
 }
@@ -578,6 +595,34 @@ fn ext_api(path: &str) -> bool {
         ["api", "extensions"] => true,
         ["api", "extensions", k, n] => item_rel(k, n).is_some(),
         _ => false,
+    }
+}
+
+/// `{"content": string, "revision": string|null, "dry_run"?: bool}` → `extension::save_hub`;
+/// a refusal is `{error, errors}`.
+fn put_extension(h: &home::Root, kind: &str, name: &str, o: &Obj) -> Response {
+    use dtech_aidlc_core::extension;
+    use serde_json::Value;
+    let revision = match o.get("revision") {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(s)) => Some(Some(s.as_str())),
+        _ => None,
+    };
+    let dry_run = o.get("dry_run").map_or(Some(false), Value::as_bool);
+    let content = o.get("content").and_then(Value::as_str);
+    let (true, Some(content), Some(revision), Some(dry_run)) = (shape(o, &["content", "revision"], &["dry_run"]), content, revision, dry_run) else {
+        return bad();
+    };
+    if content.len() > extension::CONTENT_MAX {
+        return Response::field_err(400, "content");
+    }
+    match extension::save_hub(&h.path, kind, name, content, revision, dry_run) {
+        Ok(v) => Response::json(v),
+        Err((status, code, errors)) => {
+            let mut r = Response::err(status, code);
+            r.body = serde_json::json!({"error": code, "errors": errors}).to_string();
+            r
+        }
     }
 }
 
@@ -634,7 +679,7 @@ fn get_app(ctx: &Ctx) -> Response {
 }
 
 /// PUT body rules, in order: Content-Type 415, Content-Length 400/413, length match 400, JSON object 400.
-fn json_body<'a>(all: &impl Fn(&str) -> Vec<&'a str>, body: &[u8]) -> Result<Obj, Response> {
+fn json_body<'a>(all: &impl Fn(&str) -> Vec<&'a str>, path: &str, body: &[u8]) -> Result<Obj, Response> {
     if !matches!(all("content-type")[..], ["application/json" | "application/json; charset=utf-8"]) {
         return Err(Response::err(415, "unsupported_media_type"));
     }
@@ -642,7 +687,7 @@ fn json_body<'a>(all: &impl Fn(&str) -> Vec<&'a str>, body: &[u8]) -> Result<Obj
         [v] => v.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(bad)?,
         _ => return Err(bad()),
     };
-    if n > MAX_BODY {
+    if n > max_body(path) {
         return Err(Response::err(413, "body_too_large"));
     }
     if body.len() != n {
@@ -3597,6 +3642,210 @@ mod tests {
         assert_eq!(r.status, 200, "{}", r.body);
         let e = json(&r)["extension_error"].as_str().unwrap().to_owned();
         assert!(e.starts_with("extensions invalid:") && e.contains("templates/plan.md"), "{e}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    fn ext_body(content: &str, revision: Option<&str>, dry_run: Option<bool>) -> String {
+        let mut v = serde_json::json!({"content": content, "revision": revision});
+        if let Some(d) = dry_run {
+            v["dry_run"] = d.into();
+        }
+        v.to_string()
+    }
+
+    /// Every file under `<hub>/.dtech-aidlc` with its bytes (the "nothing written" compare).
+    fn hub_tree(ctx: &Ctx) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        listing(&hub_path(ctx).join(".dtech-aidlc")).into_iter().map(|p| {
+            let b = if p.is_file() { Some(std::fs::read(&p).unwrap()) } else { None };
+            (p, b)
+        }).collect()
+    }
+
+    fn ext_audit(ctx: &Ctx) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(hub_path(ctx).join(".dtech-aidlc/extensions-audit.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// One raw request over a real socket to a hub server; the whole reply.
+    fn over_socket(ctx: &Ctx, parent: &std::path::Path, path: &str, body: &str, token: &str) -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (home, hub, tools) = (ctx.home.clone(), ctx.hub.clone(), test_tools(parent));
+        std::thread::spawn(move || serve(listener, home, hub, tools, vec![]));
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "PUT {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+        let _ = s.write_all(body.as_bytes());
+        let _ = s.flush();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    }
+
+    const DESIGN_PUT: &str = "/api/extensions/hub/template/design";
+
+    /// P2d AC19a: bearer, Origin and Host come first; nothing is written.
+    #[test]
+    fn ext_put_auth_origin_host() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let before = hub_tree(&ctx);
+        let body = ext_body("## Extra\nx\n", None, None);
+        let len = format!("Content-Length: {}\r\n", body.len());
+        let r = request(&ctx, "PUT", DESIGN_PUT, "127.0.0.1:12345", &format!("{ORIGIN}{CT}{len}"), body.as_bytes());
+        assert_eq!((r.status, json(&r)), (401, serde_json::json!({"error": "unauthorized"})));
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        let r = request(&ctx, "PUT", DESIGN_PUT, "127.0.0.1:12345", &format!("{auth}Origin: http://evil.example\r\n{CT}{len}"), body.as_bytes());
+        assert_eq!((r.status, json(&r)), (403, serde_json::json!({"error": "origin_rejected"})));
+        let r = request(&ctx, "PUT", DESIGN_PUT, "localhost:12345", &format!("{auth}{ORIGIN}{CT}{len}"), body.as_bytes());
+        assert_eq!((r.status, json(&r)), (421, serde_json::json!({"error": "host_rejected"})));
+        assert_eq!(hub_tree(&ctx), before);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// P2d AC19b: an invalid template is 400 `extension_invalid` with errors; nothing changes.
+    #[test]
+    fn ext_put_invalid() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        hub_file(&ctx, ".dtech-aidlc/templates/design.md", "## Old\nx\n");
+        let rev = dtech_aidlc_core::util::fingerprint(b"## Old\nx\n");
+        let before = hub_tree(&ctx);
+        let r = put(&ctx, DESIGN_PUT, &ext_body("preamble\n## Extra\nx\n", Some(&rev), None), &token);
+        assert_eq!(r.status, 400, "{}", r.body);
+        let v = json(&r);
+        assert_eq!(v["error"], "extension_invalid");
+        assert!(v["errors"][0].as_str().unwrap().contains("content before its first ## heading"), "{v}");
+        let r = put(&ctx, DESIGN_PUT, &ext_body("## x\n", Some(&rev), Some(true)), &token);
+        assert_eq!((r.status, json(&r)["errors"].as_array().unwrap().is_empty()), (200, false), "empty section, dry run");
+        for body in [r###"{"content":"## A\nx\n"}"###, r#"{"content":1,"revision":null}"#, r#"{"content":"x","revision":1}"#, r#"{"content":"x","revision":null,"dry_run":"yes"}"#, r#"{"content":"x","revision":null,"extra":1}"#] {
+            let r = put(&ctx, DESIGN_PUT, body, &token);
+            assert_eq!((r.status, json(&r)), (400, serde_json::json!({"error": "bad_request"})), "{body}");
+        }
+        assert_eq!(hub_tree(&ctx), before);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// P2d AC19c and AC18: a dry run writes nothing; the real PUT writes, audits once, and
+    /// `GET /api/extensions` shows that revision first.
+    #[test]
+    fn ext_put_writes_and_audits() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        ext_repos(&ctx, &parent, &[("a", &[(".dtech-aidlc/templates/design.md", "## Extra\na\n")])]);
+        let before = hub_tree(&ctx);
+        let r = put(&ctx, DESIGN_PUT, &ext_body("## EXTRA\nh\n", None, Some(true)), &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v = json(&r);
+        assert!(v["errors"][0].as_str().unwrap().starts_with("duplicate template heading: ## EXTRA in hub "), "{v}");
+        assert_eq!(hub_tree(&ctx), before, "dry run writes nothing");
+        let r = put(&ctx, DESIGN_PUT, &ext_body("## Hub only\nh\n", None, Some(true)), &token);
+        let v = json(&r);
+        assert_eq!((r.status, &v["errors"]), (200, &serde_json::json!([])));
+        assert!(v["preview"]["a"].as_str().unwrap().contains("Hub only"), "{v}");
+        assert_eq!(hub_tree(&ctx), before);
+        let r = put(&ctx, DESIGN_PUT, &ext_body("## Hub only\nh\n", None, None), &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v = json(&r);
+        let rev = dtech_aidlc_core::util::fingerprint(b"## Hub only\nh\n");
+        assert_eq!((&v["layer"], &v["kind"], &v["name"], &v["path"], &v["revision"]), (&"hub".into(), &"template".into(), &"design".into(), &".dtech-aidlc/templates/design.md".into(), &rev.clone().into()));
+        assert_eq!(std::fs::read_to_string(hub_path(&ctx).join(".dtech-aidlc/templates/design.md")).unwrap(), "## Hub only\nh\n");
+        let audit = ext_audit(&ctx);
+        assert_eq!(audit.len(), 1);
+        let mut keys: Vec<&str> = audit[0].as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, ["actor", "at", "kind", "layer", "name", "revision"]);
+        assert_eq!((&audit[0]["layer"], &audit[0]["actor"], &audit[0]["revision"]), (&"hub".into(), &"local".into(), &rev.clone().into()));
+        assert_eq!(json(&get(&ctx, "/api/extensions", &token))["audit"][0]["revision"], rev.as_str());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// P2d AC19d: the repo layer is read-only here; the base clone and a worktree stay clean.
+    #[test]
+    fn ext_put_repo_refused() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        ext_repos(&ctx, &parent, &[("a", &[])]);
+        let clone = hub_path(&ctx).join(".dtech-aidlc/repos/a");
+        let wt = hub_path(&ctx).join(".dtech-aidlc/worktrees/x/a");
+        git_in(&clone, &["worktree", "add", "-q", "-b", "aidlc/x", wt.to_str().unwrap()]);
+        let before = hub_tree(&ctx);
+        let r = put(&ctx, "/api/extensions/repo/template/design", &ext_body("## Extra\nx\n", None, None), &token);
+        assert_eq!((r.status, json(&r)), (403, serde_json::json!({"error": "repo_layer_read_only"})));
+        assert_eq!(git_in(&clone, &["status", "--porcelain"]), "");
+        assert_eq!(git_in(&wt, &["status", "--porcelain"]), "");
+        assert_eq!(hub_tree(&ctx), before);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// P2d AC19e: unknown names, encoded slashes and extra segments never reach the disk; a
+    /// symlinked `templates` dir is refused. P2d AC17 PUT half: Mode 1 has no PUT route.
+    #[test]
+    fn ext_put_paths() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let before = hub_tree(&ctx);
+        let body = ext_body("## Extra\nx\n", None, None);
+        for p in ["/api/extensions/hub/skill/x", "/api/extensions/hub/agent/evil", "/api/extensions/hub/agent/..%2F..%2Fconfig"] {
+            let r = put(&ctx, p, &body, &token);
+            assert_eq!((r.status, json(&r)), (404, serde_json::json!({"error": "not_found"})), "{p}");
+        }
+        let r = put(&ctx, "/api/extensions/hub/template/../config", &body, &token);
+        assert_eq!((r.status, json(&r)), (405, serde_json::json!({"error": "method_not_allowed"})));
+        assert_eq!(hub_tree(&ctx), before);
+        assert!(ext_audit(&ctx).is_empty());
+        let outside = parent.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, hub_path(&ctx).join(".dtech-aidlc/templates")).unwrap();
+        let r = put(&ctx, DESIGN_PUT, &body, &token);
+        assert_eq!(r.status, 409, "{}", r.body);
+        assert_eq!(json(&r)["error"], "extension_unsafe");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        assert!(ext_audit(&ctx).is_empty());
+        // A symlinked target file is refused too.
+        std::fs::remove_file(hub_path(&ctx).join(".dtech-aidlc/templates")).unwrap();
+        hub_file(&ctx, ".dtech-aidlc/notes.md", "n\n");
+        std::fs::create_dir_all(hub_path(&ctx).join(".dtech-aidlc/agents")).unwrap();
+        std::os::unix::fs::symlink(hub_path(&ctx).join(".dtech-aidlc/notes.md"), hub_path(&ctx).join(".dtech-aidlc/agents/dtech-aidlc-planner.md")).unwrap();
+        let rev = dtech_aidlc_core::util::fingerprint(b"n\n");
+        let r = put(&ctx, "/api/extensions/hub/agent/dtech-aidlc-planner", &ext_body("Be brief.\n", Some(&rev), None), &token);
+        assert_eq!((r.status, json(&r)["error"].clone()), (409, "extension_unsafe".into()), "{}", r.body);
+        assert_eq!(std::fs::read_to_string(hub_path(&ctx).join(".dtech-aidlc/notes.md")).unwrap(), "n\n");
+        std::fs::remove_dir_all(parent).unwrap();
+        // Mode 1: 404, nothing written.
+        let (m1, parent, token) = fixture(&["p"]);
+        let before = listing(&parent);
+        let r = put(&m1, "/api/extensions/hub/agent/dtech-aidlc-planner", &body, &token);
+        assert_eq!((r.status, json(&r)), (404, serde_json::json!({"error": "not_found"})));
+        assert_eq!(listing(&parent), before);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// P2d AC19f: the 64 KiB body cap (over a socket), the 32 KiB content cap, a stale revision,
+    /// and an empty content that deletes and audits `revision: null`.
+    #[test]
+    fn ext_put_caps_and_revision() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let before = hub_tree(&ctx);
+        let huge = ext_body(&format!("## Extra\n{}\n", "x".repeat(65 * 1024)), None, None);
+        let out = over_socket(&ctx, &parent, DESIGN_PUT, &huge, &token);
+        assert!(out.starts_with("HTTP/1.1 413 ") && out.contains("body_too_large"), "{out}");
+        let big = ext_body(&format!("## Extra\n{}\n", "x".repeat(33 * 1024)), None, None);
+        let out = over_socket(&ctx, &parent, DESIGN_PUT, &big, &token);
+        assert!(out.starts_with("HTTP/1.1 400 ") && out.contains(r#"{"error":"invalid_field","field":"content"}"#), "{out}");
+        assert_eq!(hub_tree(&ctx), before);
+        // A 20 KiB content is read in full over the socket and saved.
+        let ok = format!("## Extra\n{}\n", "y".repeat(20 * 1024));
+        let out = over_socket(&ctx, &parent, DESIGN_PUT, &ext_body(&ok, None, None), &token);
+        assert!(out.starts_with("HTTP/1.1 200 "), "{}", &out[..out.len().min(300)]);
+        let rev = dtech_aidlc_core::util::fingerprint(ok.as_bytes());
+        let r = put(&ctx, DESIGN_PUT, &ext_body("## Other\nz\n", None, None), &token);
+        assert_eq!((r.status, json(&r)["error"].clone()), (409, "stale_revision".into()));
+        let r = put(&ctx, DESIGN_PUT, &ext_body("## Other\nz\n", Some("fnv1a64:0000000000000000:1"), None), &token);
+        assert_eq!((r.status, json(&r)["error"].clone()), (409, "stale_revision".into()));
+        let r = put(&ctx, DESIGN_PUT, &ext_body("  \n", Some(&rev), None), &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(json(&r)["revision"], serde_json::Value::Null);
+        assert!(!hub_path(&ctx).join(".dtech-aidlc/templates/design.md").exists());
+        let audit = ext_audit(&ctx);
+        assert_eq!((audit.len(), &audit[1]["revision"]), (2, &serde_json::Value::Null));
         std::fs::remove_dir_all(parent).unwrap();
     }
 }
