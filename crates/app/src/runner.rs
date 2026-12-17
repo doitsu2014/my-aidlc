@@ -276,6 +276,8 @@ impl Runner {
         } else {
             dir.clone()
         };
+        // Invalid extensions block every stage before any session (P2d D9).
+        intent::check_brief(&hub, id)?;
         let clones: Vec<PathBuf> = repos::load_hub(&hub)
             .unwrap_or_default()
             .iter()

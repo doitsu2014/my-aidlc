@@ -471,6 +471,12 @@ fn layers(root: &Path, st: &Value, s: &Stage) -> Vec<Layer> {
     out
 }
 
+/// The current stage's brief builds (extensions resolve); no telemetry. The runner calls it
+/// before every spawn (P2d D9).
+pub fn check_brief(root: &Path, id: &str) -> Result<(), String> {
+    brief(root, &load(root, id)?).map(|_| ())
+}
+
 fn brief(root: &Path, st: &Value) -> Result<Value, String> {
     let id = id_of(st);
     let title = st["title"].as_str().unwrap_or_default();

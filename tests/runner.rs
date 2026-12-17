@@ -1085,3 +1085,45 @@ fn ai_tests_json_keeps_concurrent_entries() {
         assert!(v["p1"].is_object() && v["p2"].is_object(), "round {round}: {v}");
     }
 }
+
+/// P2d AC13f (runner half): a hub/repo heading conflict blocks Build before any session.
+#[test]
+fn ext_conflict_blocks_build_spawn() {
+    let fx = flow_fixture(&[]);
+    let clone_a = fx.dir.join("clones/a");
+    std::fs::create_dir_all(clone_a.join(".dtech-aidlc/templates")).unwrap();
+    std::fs::write(clone_a.join(".dtech-aidlc/templates/build.md"), "## extra\nfrom a\n").unwrap();
+    git(&clone_a, &["add", "-A"]);
+    git(&clone_a, &["commit", "-q", "-m", "ext"]);
+    git(&clone_a, &["push", "-q", "origin", "HEAD:main"]);
+    std::fs::create_dir_all(fx.hub.join(".dtech-aidlc/templates")).unwrap();
+    std::fs::write(fx.hub.join(".dtech-aidlc/templates/build.md"), "## Extra\nfrom hub\n").unwrap();
+    let id = add(&fx, "Conflict", 1);
+    let mut r = runner_for(&fx, flow_tools(&fx, &id), flow_env(&fx));
+    let x = drive(&mut r, &fx, &id);
+    // A start refused in `try_start` keeps the last run's `stage`; the intent itself is at Build.
+    assert_eq!(x.state, "blocked", "{x:?}");
+    assert_eq!(intent::current_of(&fx.hub, &id).unwrap(), "build");
+    let reason = x.reason.unwrap_or_default();
+    assert!(reason.starts_with("extensions invalid:") && reason.contains("## Extra"), "{reason}");
+    assert_eq!(call_stages(&fx), ["plan", "design"]);
+    assert!(!fx.dir.join("calls/3").exists());
+}
+
+/// P2d AC13g: a hub-layer conflict blocks Plan too, before any session or worktree.
+#[test]
+fn ext_conflict_blocks_plan_spawn() {
+    let fx = flow_fixture(&[]);
+    let heading = dtech_aidlc_core::stages::get("plan").unwrap().headings()[0].to_uppercase();
+    std::fs::create_dir_all(fx.hub.join(".dtech-aidlc/templates")).unwrap();
+    std::fs::write(fx.hub.join(".dtech-aidlc/templates/plan.md"), format!("## {heading}\nx\n")).unwrap();
+    let id = add(&fx, "Plan conflict", 1);
+    let mut r = runner_for(&fx, flow_tools(&fx, &id), flow_env(&fx));
+    r.tick(util::now_ms());
+    let x = run(&fx, &id);
+    assert_eq!((x.state.as_str(), x.stage.as_str()), ("blocked", "plan"), "{x:?}");
+    let reason = x.reason.unwrap_or_default();
+    assert!(reason.contains("hub .dtech-aidlc/templates/plan.md") && reason.contains(&format!("## {heading}")), "{reason}");
+    assert_eq!(calls(&fx), 0);
+    assert!(!fx.hub.join(".dtech-aidlc/worktrees").join(&id).exists());
+}

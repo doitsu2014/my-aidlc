@@ -93,7 +93,8 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
     deny.push("Read(~/.dtech-aidlc/token)".into());
     // `//` is Claude's absolute-path form.
     deny.push(format!("Read(/{}/token)", home.display()));
-    let state = ["config.json", "repos.json", "settings-audit.jsonl", "intents/*/state.json", "intents/*/runner.json", "intents/*/runs/settings.json"];
+    // The hub extension layer is board-edited only (P2d D9); repo extensions stay writable.
+    let state = ["config.json", "repos.json", "settings-audit.jsonl", "intents/*/state.json", "intents/*/runner.json", "intents/*/runs/settings.json", "agents/**", "templates/**", "extensions-audit.jsonl"];
     let mut paths: Vec<String> = state.iter().map(|f| format!("/{}/.dtech-aidlc/{f}", hub.display())).collect();
     if matches!(stage, "plan" | "design") {
         paths.extend(base_clones.iter().map(|c| format!("/{}/**", c.display())));
@@ -280,7 +281,7 @@ mod tests {
         for r in ["Bash(dtech-aidlc-app token:*)", "Bash(gh pr merge:*)", "Read(~/.dtech-aidlc/token)", "Read(//h/.dtech-aidlc/token)"] {
             assert!(plan.contains(&r.to_owned()), "{r}");
         }
-        let files = ["config.json", "repos.json", "settings-audit.jsonl", "intents/*/state.json", "intents/*/runner.json", "intents/*/runs/settings.json"];
+        let files = ["config.json", "repos.json", "settings-audit.jsonl", "intents/*/state.json", "intents/*/runner.json", "intents/*/runs/settings.json", "agents/**", "templates/**", "extensions-audit.jsonl"];
         for stage in ["plan", "design", "build", "deploy"] {
             let d = deny(stage);
             for f in files {
