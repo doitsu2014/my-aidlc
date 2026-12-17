@@ -244,6 +244,10 @@ fn run(a: &Args) -> Result<Value, String> {
             a.only(&["--port", "--hub"])?;
             web(a)
         }
+        ["hub", "run"] => {
+            a.only(&["--hub"])?;
+            hub_run(a.flag("--hub"))
+        }
         [] => usage("no command given"),
         [cmd, ..] => usage(&format!("unknown command or wrong arguments: {cmd}")),
     }
@@ -271,6 +275,25 @@ fn web(a: &Args) -> Result<Value, String> {
         let s = c.status().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
         std::process::exit(s.code().unwrap_or(1));
     }
+}
+
+/// `hub run`: the hub's queue in this terminal, as the web app runs it, until Ctrl+C.
+#[cfg(unix)]
+fn hub_run(pick: Option<&str>) -> Result<Value, String> {
+    use dtech_aidlc_core::{runner_loop, spawn};
+    let home = home::dir()?;
+    let h = home::active_hub(&home::roots(&home)?, pick)?.ok_or("no hub: register one with dtech-aidlc init --hub <dir>")?;
+    let lock = runner_loop::lock(&h.path)?;
+    let env = spawn::utf8_env(std::env::vars_os());
+    let tools = spawn::Tools::from_env(&h.path, &env);
+    eprintln!("hub {} (Ctrl+C to stop)", h.path.display());
+    eprintln!("{}", runner_loop::banner(&h.path));
+    runner_loop::run_forever(h.path, home, tools, env, lock)
+}
+
+#[cfg(not(unix))]
+fn hub_run(_: Option<&str>) -> Result<Value, String> {
+    Err("hub run is not supported on this platform".into())
 }
 
 /// Human-readable output: tables for lists, `key: value` lines otherwise, the action last.
@@ -433,7 +456,8 @@ fn main() -> ExitCode {
     }
     match raw.first().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => {
-            println!("{}", HELP.replace("{ADMIN}", admin::USAGE));
+            let admin: Vec<String> = admin::USAGE.lines().map(|l| format!("  {l}")).collect();
+            println!("{}", HELP.replace("{ADMIN}", &admin.join("\n")));
             return ExitCode::SUCCESS;
         }
         Some("token" | "github" | "ai") => {

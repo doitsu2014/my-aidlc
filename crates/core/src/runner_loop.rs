@@ -76,6 +76,41 @@ pub fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
     }
 }
 
+/// Proof that this process owns the hub's queue: an OS lock on `<hub>/.dtech-aidlc/runner.lock`,
+/// released when the process exits, even on a crash.
+pub struct HubLock(#[allow(dead_code)] std::fs::File);
+
+/// Takes the hub's runner lock, so the web app and `dtech-aidlc hub run` never both spawn
+/// sessions for the same queue.
+pub fn lock(hub: &Path) -> Result<HubLock, String> {
+    let p = hub.join(".dtech-aidlc/runner.lock");
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&p).map_err(|e| format!("cannot open {}: {e}", p.display()))?;
+    match f.try_lock() {
+        Ok(()) => Ok(HubLock(f)),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err("another process already runs this hub's queue (dtech-aidlc-web or dtech-aidlc hub run)".into())
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("cannot lock {}: {e}", p.display())),
+    }
+}
+
+/// The startup line: `runner: <n> queued, max_parallel <m>`.
+pub fn banner(hub: &Path) -> String {
+    let (max, _) = config::runner_limits(hub);
+    let queued = runner::queued_order(&runner::all(hub)).len();
+    format!("runner: {queued} queued, max_parallel {max}")
+}
+
+/// `recover` once, then a tick every second, forever. Holding `_lock` keeps the queue ours.
+pub fn run_forever(hub: PathBuf, home: PathBuf, tools: Tools, env: Vec<(String, String)>, _lock: HubLock) -> ! {
+    let mut r = Runner::new(hub, home, tools, env);
+    guarded("recover", || r.recover());
+    loop {
+        guarded("tick", || r.tick(util::now_ms()));
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
 fn exit_code(s: std::process::ExitStatus) -> i32 {
     s.code().unwrap_or(-1)
 }

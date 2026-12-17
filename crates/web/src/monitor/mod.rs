@@ -5,8 +5,6 @@
 pub mod http;
 
 use dtech_aidlc_core::spawn::Tools;
-#[cfg(unix)]
-use dtech_aidlc_core::{config, runner, util};
 use dtech_aidlc_core::{home, hub};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
@@ -59,20 +57,19 @@ pub fn run(port: Option<&str>, hub: Option<&str>) -> Result<u8, String> {
     http::serve(listener, home, active, tools, env)
 }
 
-/// Prints the runner line and starts the loop: `recover` once, then a tick every second.
+/// Runs the hub's queue on a thread, unless another process holds the hub's runner lock: then
+/// the board still serves and that process runs the queue.
 #[cfg(unix)]
 fn start_runner(h: &home::Root, home: &Path, tools: &Tools, env: &[(String, String)]) {
-    let (max, _) = config::runner_limits(&h.path);
-    let queued = runner::queued_order(&runner::all(&h.path)).len();
-    eprintln!("runner: {queued} queued, max_parallel {max}");
-    let mut r = dtech_aidlc_core::runner_loop::Runner::new(h.path.clone(), home.to_path_buf(), tools.clone(), env.to_vec());
-    std::thread::spawn(move || {
-        dtech_aidlc_core::runner_loop::guarded("recover", || r.recover());
-        loop {
-            dtech_aidlc_core::runner_loop::guarded("tick", || r.tick(util::now_ms()));
-            std::thread::sleep(std::time::Duration::from_secs(1));
+    use dtech_aidlc_core::runner_loop;
+    match runner_loop::lock(&h.path) {
+        Ok(l) => {
+            eprintln!("{}", runner_loop::banner(&h.path));
+            let (hub, home, tools, env) = (h.path.clone(), home.to_path_buf(), tools.clone(), env.to_vec());
+            std::thread::spawn(move || runner_loop::run_forever(hub, home, tools, env, l));
         }
-    });
+        Err(e) => eprintln!("runner: not started here: {e}"),
+    }
 }
 
 #[cfg(not(unix))]

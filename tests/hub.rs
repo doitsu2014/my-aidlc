@@ -769,3 +769,18 @@ fn empty_hub_warns_on_stderr() {
     let (ok, _, err) = cli(&mode1, &["start", "Z"]);
     assert!(ok && !err.contains("warning"), "{err}");
 }
+
+/// One runner per hub: while a process holds the hub's runner lock, a second lock fails and
+/// `dtech-aidlc hub run` refuses instead of spawning sessions for the same queue.
+#[cfg(unix)]
+#[test]
+fn hub_run_refuses_a_locked_hub() {
+    use dtech_aidlc_core::runner_loop;
+    let (home, a, _) = two_hubs();
+    let held = runner_loop::lock(&a).unwrap();
+    assert!(runner_loop::lock(&a).is_err());
+    let (ok, _, err) = cli_as_tester(&a, &home, &["hub", "run", "--hub", "a"]);
+    assert!(!ok && err.contains("another process already runs this hub's queue"), "{err}");
+    drop(held);
+    assert!(runner_loop::lock(&a).is_ok());
+}
