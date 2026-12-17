@@ -7,6 +7,7 @@
 //! gate only through `decide`, after the user answered a question; history records `via: ask`.
 
 use crate::stages::{self, Stage, STAGES};
+use crate::extension::{self, Layer, Source};
 use crate::{artifact, config, repos, task, telemetry, util};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -362,24 +363,42 @@ pub fn next(root: &Path, via: &str, id: Option<&str>) -> Result<Value, String> {
     })
 }
 
-fn extension(root: &Path, rel: &str) -> Result<Option<String>, String> {
-    let path = root.join(rel);
-    if !path.exists() {
-        return Ok(None);
+/// The prefix of a hub `resolve` error (P2d D4).
+pub const EXT_INVALID: &str = "extensions invalid:";
+
+/// A `resolve` error: Mode 1 joins the errors with "\n" (one error = the 2.17.0 string); a hub
+/// lists them under `EXT_INVALID`.
+fn ext_error(hub: bool, errs: Vec<String>) -> String {
+    if hub { format!("{EXT_INVALID}\n- {}", errs.join("\n- ")) } else { errs.join("\n") }
+}
+
+/// A frozen row's `base`: missing or null = not recorded; any other non-string is kept as an
+/// invalid value so it fails the 40-hex check instead of passing silently.
+fn row_base(row: &Value) -> Option<String> {
+    match row.get("base") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str().unwrap_or_default().to_owned()),
     }
-    let root_abs = root
-        .canonicalize()
-        .map_err(|e| format!("cannot resolve project root: {e}"))?;
-    let actual = path
-        .canonicalize()
-        .map_err(|e| format!("cannot read {rel}: {e}"))?;
-    if !actual.starts_with(&root_abs) {
-        return Err(format!("extension escapes project root: {rel}"));
+}
+
+/// The extension layers of a stage (D4): Mode 1 the project root; a hub its root, plus from
+/// Build on one repo layer per frozen row (in `st.repos` order) read at its recorded base.
+fn layers(root: &Path, st: &Value, s: &Stage) -> Vec<Layer> {
+    if !hub_rules(root, st) {
+        return vec![Layer { label: "project", source: Source::Dir(root.to_path_buf()) }];
     }
-    let bytes = std::fs::read(&actual).map_err(|e| format!("cannot read {rel}: {e}"))?;
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|_| format!("extension is not valid UTF-8: {rel}"))
+    let mut out = vec![Layer { label: "hub", source: Source::Dir(root.to_path_buf()) }];
+    if stages::index(s.id) >= stages::index("build") {
+        // A frozen repo missing from repos.json is skipped; `worktree::frozen` fails Build on it.
+        let all = repos::load_hub(root).unwrap_or_default();
+        for row in st["repos"].as_array().into_iter().flatten() {
+            let name = row["name"].as_str().unwrap_or_default();
+            if let Some(r) = all.iter().find(|r| r.name == name) {
+                out.push(Layer { label: "repo", source: Source::Git { repo: name.to_owned(), clone: crate::worktree::base(root, r), base: row_base(row) } });
+            }
+        }
+    }
+    out
 }
 
 fn brief(root: &Path, st: &Value) -> Result<Value, String> {
@@ -400,14 +419,8 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
     };
     let status = status_of(st, cur);
     let (model, source) = config::model_for(root, s.agent)?;
-    let agent_rel = format!(".dtech-aidlc/agents/{}.md", s.agent);
-    let agent_extension = extension(root, &agent_rel)?;
-    let template_rel = format!(".dtech-aidlc/templates/{}.md", s.id);
-    let template_extension = extension(root, &template_rel)?;
-    let added_headings = match template_extension.as_deref() {
-        Some(text) => artifact::extension_headings(text, &s.headings())?,
-        None => Vec::new(),
-    };
+    let hub = hub_rules(root, st);
+    let resolved = extension::resolve(s, &layers(root, st, s)).map_err(|e| ext_error(hub, e))?;
     let dir = intent_dir(root, &id);
     let parent = st["parent"].as_str().filter(|p| util::valid_id(p));
     let mut inputs: Vec<String> = s
@@ -425,9 +438,7 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
             p.is_file().then(|| util::rel(root, &p))
         })
         .collect();
-    if agent_extension.is_some() {
-        inputs.push(agent_rel.clone());
-    }
+    inputs.extend(resolved.inputs.iter().cloned());
     let output = util::rel(root, &dir.join(s.artifact));
     let stale: Vec<String> = STAGES
         .iter()
@@ -455,13 +466,18 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
         "inputs": inputs, "output": output,
         "revision": if dir.join(s.artifact).is_file() { Some(if s.id == "build" { build_plan_revision(&dir.join("plan.md"))? } else { artifact_revision(&dir.join(s.artifact))? }) } else { None },
         "review_revision": if dir.join(s.artifact).is_file() { review_revision(root, &id, s, st).ok() } else { None },
-        "headings": s.headings().into_iter().chain(added_headings.iter().map(String::as_str)).collect::<Vec<_>>(),
-        "agent_extension": agent_extension.as_ref().map(|_| agent_rel),
+        "headings": s.headings().into_iter().chain(resolved.added_headings.iter().map(String::as_str)).collect::<Vec<_>>(),
+        "agent_extension": resolved.agent_extension,
         "note": st["stages"][cur]["note"], "stale": stale,
-        "template": format!("{}{}", s.template.replace("{{title}}", title), template_extension.as_deref().map(|x| format!("\n{x}")).unwrap_or_default()),
+        "template": format!("{}{}", s.template.replace("{{title}}", title), resolved.fragment.as_deref().map(|x| format!("\n{x}")).unwrap_or_default()),
         "action": action,
     });
-    if hub_rules(root, st) {
+    if hub {
+        // Every agent entry carries its text: from Build on the session cwd is the worktree,
+        // where the hub-relative `agent_extension` path does not resolve.
+        let mut ext = resolved.revisions.clone();
+        ext["layers"] = resolved.entries.iter().map(|e| e.to_json(e.kind == "agent")).collect();
+        out["extensions"] = ext;
         hub_brief(root, st, s, &mut out)?;
     }
     Ok(out)
@@ -627,13 +643,14 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
         let rel = util::rel(root, &path);
         let text = std::fs::read_to_string(&path)
             .map_err(|_| format!("{rel} does not exist; write it first"))?;
-        let template_rel = format!(".dtech-aidlc/templates/{}.md", s.id);
-        let extension_text = extension(root, &template_rel)?;
-        let extra = match extension_text.as_deref() {
-            Some(fragment) => artifact::extension_headings(fragment, &s.headings())?,
-            None => Vec::new(),
+        let hub = hub_rules(root, &st);
+        // Mode 1 keeps 2.17.0's template-only check (the agent file is not read).
+        let extra = if hub {
+            extension::resolve(s, &layers(root, &st, s)).map_err(|e| ext_error(true, e))?.added_headings
+        } else {
+            extension::template_fragment(s, &Layer { label: "project", source: Source::Dir(root.to_path_buf()) })?.1
         };
-        let hub_design = s.id == "design" && hub_rules(root, &st);
+        let hub_design = s.id == "design" && hub;
         let required: Vec<&str> = s
             .headings()
             .into_iter()
@@ -1309,5 +1326,125 @@ mod tests {
         std::fs::remove_dir_all(hub.join(".dtech-aidlc/worktrees/x/a")).unwrap();
         let e = build_revision(&hub, "x", &st).unwrap_err();
         assert!(e.contains("a: worktree") && e.contains("missing"), "{e}");
+    }
+
+    /// Commits `rel` = `text` in the work repo of `acme/<name>`, pushes it and fetches it into
+    /// the hub base clone; returns the base clone's new `origin/main`.
+    fn push_file(hub: &Path, name: &str, rel: &str, text: Option<&str>) -> String {
+        use crate::worktree::tests::sh;
+        let work = hub.parent().unwrap().join("work/acme").join(name);
+        let p = work.join(rel);
+        match text {
+            Some(t) => {
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(&p, t).unwrap();
+            }
+            None => std::fs::remove_file(&p).unwrap(),
+        }
+        sh(&work, &["add", "-A"]);
+        sh(&work, &["commit", "-q", "-m", rel]);
+        sh(&work, &["push", "-q", "origin", "main"]);
+        let clone = hub.join(".dtech-aidlc/repos").join(name);
+        sh(&clone, &["fetch", "-q", "origin"]);
+        sh(&clone, &["rev-parse", "origin/main"])
+    }
+
+    /// Marks `root` as a hub: config.json with the default `gates` (what `config::hub_mode` checks).
+    fn hub_config(root: &Path) {
+        let g: Map<String, Value> = config::DEFAULT_GATES.iter().map(|(k, v)| ((*k).into(), json!(v))).collect();
+        config::write(root, &Map::from_iter([("gates".to_owned(), Value::Object(g))])).unwrap();
+    }
+
+    /// `frozen_build` as a hub (`gates: {}`) with `x` at Build saved on disk (no bases yet).
+    fn at_build(name: &str) -> PathBuf {
+        let (hub, mut st) = frozen_build(name);
+        hub_config(&hub);
+        st["title"] = json!("X");
+        st["stages"] = json!({"plan": {"status": "approved"}, "design": {"status": "approved"}});
+        save(&hub, &mut st).unwrap();
+        hub
+    }
+
+    /// Sets each frozen row's `base` to its base clone's `origin/main`; returns the saved state.
+    fn set_bases(hub: &Path) -> Value {
+        let mut st = load(hub, "x").unwrap();
+        for r in st["repos"].as_array_mut().unwrap() {
+            let n = r["name"].as_str().unwrap().to_owned();
+            r["base"] = json!(crate::worktree::tests::sh(&hub.join(".dtech-aidlc/repos").join(n), &["rev-parse", "origin/main"]));
+        }
+        save(hub, &mut st).unwrap();
+        st
+    }
+
+    /// P2d AC10: at Plan and Design a hub brief has hub layers only, even when a hinted repo's
+    /// `origin/main` carries an extension for that stage.
+    #[test]
+    fn hub_plan_design_layers() {
+        use crate::worktree::tests as w;
+        let t = w::tmp("ext-plan-design");
+        w::remote(&t, "acme/a");
+        let hub = t.join("hub");
+        std::fs::create_dir_all(hub.join(".dtech-aidlc/agents")).unwrap();
+        std::fs::create_dir_all(hub.join(".dtech-aidlc/templates")).unwrap();
+        hub_config(&hub);
+        std::fs::write(repos::path(&hub), r#"{"repos":[{"name":"a","github":"acme/a"}]}"#).unwrap();
+        crate::worktree::ensure_clone(&hub, &w::repo("a", None), &w::github_url(&t), &[]).unwrap();
+        push_file(&hub, "a", ".dtech-aidlc/templates/design.md", Some("## Repo design\nr\n"));
+        std::fs::write(hub.join(".dtech-aidlc/agents/dtech-aidlc-planner.md"), "Hub planner.\n").unwrap();
+        std::fs::write(hub.join(".dtech-aidlc/agents/dtech-aidlc-designer.md"), "Hub designer.\n").unwrap();
+        std::fs::write(hub.join(".dtech-aidlc/templates/design.md"), "## Hub design\nh\n").unwrap();
+        let task = task::new(&hub, "T", "", vec!["a".into()]).unwrap()["id"].as_str().unwrap().to_owned();
+        let id = task::add_intent(&hub, "cli", &task, "X", None).unwrap()["id"].as_str().unwrap().to_owned();
+        let check = |stage: &str, agent_text: &str| {
+            let b = next(&hub, "cli", Some(&id)).unwrap();
+            assert_eq!(b["stage"], stage);
+            let layers = b["extensions"]["layers"].as_array().unwrap();
+            assert!(!layers.is_empty() && layers.iter().all(|l| l["layer"] == "hub"), "{b}");
+            assert!(layers.iter().any(|l| l["kind"] == "agent" && l["text"] == agent_text), "{b}");
+            assert!(b["extensions"]["repo"].is_null(), "{b}");
+            assert!(!b["template"].as_str().unwrap().contains("## Repo design"));
+            b
+        };
+        check("plan", "Hub planner.\n");
+        write_artifact(&hub, &id, "plan");
+        report(&hub, "cli", Some(&id), "plan").unwrap();
+        approve(&hub, &id, "plan", None).unwrap();
+        let b = check("design", "Hub designer.\n");
+        assert!(b["template"].as_str().unwrap().contains("## Hub design"));
+        assert!(b["headings"].as_array().unwrap().contains(&json!("Hub design")));
+    }
+
+    /// P2d AC11: at Build the layers are standard, hub, then the frozen repos in order, read at
+    /// their recorded bases; agent entries carry their text.
+    #[test]
+    fn hub_build_layer_order() {
+        let hub = at_build("ext-build-order");
+        std::fs::create_dir_all(hub.join(".dtech-aidlc/agents")).unwrap();
+        std::fs::create_dir_all(hub.join(".dtech-aidlc/templates")).unwrap();
+        std::fs::write(hub.join(".dtech-aidlc/agents/dtech-aidlc-builder.md"), "Agent hub.\n").unwrap();
+        std::fs::write(hub.join(".dtech-aidlc/templates/build.md"), "## From hub\nh\n").unwrap();
+        push_file(&hub, "a", ".dtech-aidlc/templates/build.md", Some("## From a\nx\n"));
+        push_file(&hub, "a", ".dtech-aidlc/agents/dtech-aidlc-builder.md", Some("Agent a.\n"));
+        push_file(&hub, "b", ".dtech-aidlc/templates/build.md", Some("## From b\ny\n"));
+        let st = set_bases(&hub);
+        let b = brief(&hub, &st).unwrap();
+        let tpl = b["template"].as_str().unwrap();
+        let last_std = format!("## {}", stages::get("build").unwrap().headings().last().unwrap());
+        let std_end = tpl.find(&last_std).unwrap();
+        let (h, ra, rb) = (tpl.find("## From hub").unwrap(), tpl.find("## From a").unwrap(), tpl.find("## From b").unwrap());
+        assert!(std_end < h && h < ra && ra < rb, "{tpl}");
+        let heads: Vec<&str> = b["headings"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(heads[heads.len() - 3..], ["From hub", "From a", "From b"]);
+        let layers = b["extensions"]["layers"].as_array().unwrap();
+        let a_base = st["repos"][0]["base"].clone();
+        let row = |layer: &str, repo: Option<&str>, kind: &str| layers.iter().find(|l| l["layer"] == layer && l["kind"] == kind && repo.is_none_or(|r| l["repo"] == r)).unwrap_or_else(|| panic!("{layer} {kind} in {b}")).clone();
+        let a_tpl = row("repo", Some("a"), "template");
+        assert_eq!((a_tpl["base"].clone(), a_tpl["path"].clone()), (a_base.clone(), json!(".dtech-aidlc/templates/build.md")));
+        assert!(a_tpl.get("text").is_none());
+        assert_eq!(row("repo", Some("a"), "agent")["text"], "Agent a.\n");
+        assert_eq!(row("hub", None, "agent")["text"], "Agent hub.\n");
+        assert_eq!(row("repo", Some("b"), "template")["base"], st["repos"][1]["base"]);
+        assert!(b["extensions"]["repo"].is_string() && b["extensions"]["hub"].is_string());
+        assert_eq!(b["agent_extension"], ".dtech-aidlc/agents/dtech-aidlc-builder.md");
     }
 }
