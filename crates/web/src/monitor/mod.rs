@@ -56,6 +56,9 @@ pub fn run(port: Option<&str>, hub: Option<&str>) -> Result<u8, String> {
             eprintln!("monitor: {} is not registered; run dtech-aidlc install there", cwd.display());
         }
     }
+    if server::SITE.is_empty() {
+        eprintln!("monitor: UI assets not embedded; build with cargo leptos build --release");
+    }
     let port = listener.local_addr().map_or(port, |a| a.port());
     let ctx = http::Ctx { home, port, hub: active, tools, base_env: env };
     let rt = tokio::runtime::Builder::new_multi_thread()

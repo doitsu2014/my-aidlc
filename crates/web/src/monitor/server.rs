@@ -4,11 +4,15 @@
 //! 5 s for the head and the body, the `http::max_body` caps.
 
 use super::http::{self, Ctx, Request};
+use crate::app::{shell, App, Mode};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
+use axum::routing::get;
 use axum::Router;
+use leptos::prelude::*;
+use leptos_axum::{generate_route_list, LeptosRoutes, ResponseOptions};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use std::sync::Arc;
@@ -25,9 +29,69 @@ const MAX_HEAD: usize = 8 * 1024;
 #[derive(Clone, Copy)]
 struct Accepted(Instant);
 
+// The site `cargo leptos build` wrote, embedded by build.rs: `(path, content type, bytes)`.
+include!(concat!(env!("OUT_DIR"), "/site.rs"));
+
+/// The page CSP: today's, plus this response's nonce and `'wasm-unsafe-eval'` (R8).
+pub(crate) fn page_csp(nonce: &str) -> String {
+    format!("default-src 'none'; script-src 'self' 'nonce-{nonce}' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'")
+}
+
 /// The single seam production and the tests both use.
 pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
-    Router::new().fallback(api).with_state(ctx.clone()).layer(middleware::from_fn_with_state(ctx, guard))
+    let options = LeptosOptions::builder().output_name("dtech-aidlc-web").site_pkg_dir("pkg").build();
+    let mode = if ctx.hub.is_some() { Mode::Hub } else { Mode::Repo };
+    let pages = Router::new()
+        .leptos_routes_with_context(
+            &options,
+            generate_route_list(App),
+            move || {
+                provide_context(mode);
+                if let (Some(nonce), Some(resp)) = (use_nonce(), use_context::<ResponseOptions>()) {
+                    if let Ok(v) = HeaderValue::from_str(&page_csp(&nonce)) {
+                        resp.insert_header(header::CONTENT_SECURITY_POLICY, v);
+                    }
+                }
+            },
+            {
+                let options = options.clone();
+                move || shell(options.clone(), mode)
+            },
+        )
+        .with_state(options);
+    Router::new()
+        .route("/chart.umd.min.js", get(|| async { asset("text/javascript; charset=utf-8", http::CHART_JS.as_bytes()) }))
+        .route("/pkg/{file}", get(site_file))
+        .fallback(api)
+        .with_state(ctx.clone())
+        .merge(pages)
+        .layer(middleware::from_fn_with_state(ctx, guard))
+}
+
+fn asset(content_type: &'static str, bytes: &'static [u8]) -> axum::response::Response {
+    let mut resp = axum::response::Response::new(Body::from(bytes));
+    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    resp
+}
+
+/// `/pkg/<file>` from the embedded site, else 404 `not_found`.
+async fn site_file(uri: axum::http::Uri) -> axum::response::Response {
+    match SITE.iter().find(|(path, _, _)| *path == uri.path()) {
+        Some((_, content_type, bytes)) => asset(content_type, bytes),
+        None => to_axum(http::Response::err(404, "not_found")),
+    }
+}
+
+/// Is `path` a page or a static asset, and is it served in this mode (R4)? `None`: neither, so
+/// the request goes on to the `/api` adapter (which answers 404 for an unknown path).
+fn page_or_asset(path: &str, hub: bool) -> Option<bool> {
+    match path {
+        "/" | "/monitor" | "/settings" | "/chart.umd.min.js" => Some(true),
+        "/extensions" => Some(!hub),
+        p if p.starts_with("/pkg/") => Some(true),
+        p if p == "/board" || p.starts_with("/board/") => Some(hub && http::board_page(p)),
+        _ => None,
+    }
 }
 
 /// Every request: the `check` rules, then the security headers on the way out.
@@ -64,6 +128,10 @@ fn admit(ctx: &Ctx, req: &axum::extract::Request) -> Result<Request, http::Respo
         body: Vec::new(),
     };
     http::check(&r, ctx.port)?;
+    // Row 8 for pages and assets: no query, and only the pages of this mode.
+    if page_or_asset(&r.path, ctx.hub.is_some()).is_some_and(|served| !served || r.query.is_some()) {
+        return Err(http::Response::err(404, "not_found"));
+    }
     Ok(r)
 }
 
@@ -198,8 +266,216 @@ async fn write_busy(stream: tokio::net::TcpStream, bytes: Arc<[u8]>) {
 #[cfg(test)]
 mod tests {
     use super::super::http::tests::{fixture, fixture_hub, spawn_server};
+    use super::super::http::Ctx;
     use std::io::{Read, Write};
     use std::net::TcpStream;
+    use std::sync::Arc;
+
+    /// One request through the router (Host is ours): status, headers, body.
+    fn call(ctx: &Ctx, method: &str, path: &str, headers: &[(&str, &str)]) -> (u16, axum::http::HeaderMap, String) {
+        use tower::ServiceExt;
+        let mut req = axum::http::Request::builder().method(method).uri(path).header("host", "127.0.0.1:12345");
+        for (n, v) in headers {
+            req = req.header(*n, *v);
+        }
+        let req = req.body(axum::body::Body::empty()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let resp = super::router(Arc::new(ctx.clone())).oneshot(req).await.unwrap();
+            let (status, headers) = (resp.status().as_u16(), resp.headers().clone());
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            (status, headers, String::from_utf8_lossy(&body).into_owned())
+        })
+    }
+
+    const ROOTS: [&str; 6] = ["view-monitor", "view-settings", "view-board", "view-task", "view-intent", "view-extensions"];
+
+    /// The nonce in a page CSP (the R8 string with `'nonce-<n>'`).
+    fn nonce(csp: &str) -> &str {
+        let start = csp.find("'nonce-").expect("nonce in CSP") + "'nonce-".len();
+        &csp[start..start + csp[start..].find('\'').unwrap()]
+    }
+
+    /// AC6 (R4): each page renders only its own view root; the other mode's pages are 404.
+    #[test]
+    fn pages_show_only_their_view() {
+        let (m1, parent1, _) = fixture(&[]);
+        let (hub, parent2, _) = fixture_hub(&[]);
+        let rows = [
+            (&m1, "/", "view-monitor"),
+            (&m1, "/monitor", "view-monitor"),
+            (&m1, "/settings", "view-settings"),
+            (&m1, "/extensions", "view-extensions"),
+            (&hub, "/", "view-board"),
+            (&hub, "/monitor", "view-monitor"),
+            (&hub, "/settings", "view-settings"),
+            (&hub, "/board", "view-board"),
+            (&hub, "/board/task/t-0001", "view-task"),
+            (&hub, "/board/intent/a", "view-intent"),
+            (&hub, "/board/extensions", "view-extensions"),
+        ];
+        for (ctx, path, root) in rows {
+            let (status, headers, body) = call(ctx, "GET", path, &[]);
+            assert_eq!((status, headers["content-type"].to_str().unwrap()), (200, "text/html; charset=utf-8"), "{path}");
+            for id in ROOTS {
+                assert_eq!(body.contains(&format!("id=\"{id}\"")), id == root, "{path}: {id}");
+            }
+        }
+        for (ctx, path) in [(&m1, "/board"), (&m1, "/board/task/a"), (&m1, "/board/intent/a"), (&hub, "/extensions")] {
+            let (status, _, body) = call(ctx, "GET", path, &[]);
+            assert_eq!((status, body.as_str()), (404, r#"{"error":"not_found"}"#), "{path}");
+        }
+        std::fs::remove_dir_all(parent1).unwrap();
+        std::fs::remove_dir_all(parent2).unwrap();
+    }
+
+    /// AC13 (R7): the Mode, GitHub (hub only) and connection pills are in the server render.
+    #[test]
+    fn topbar_pills_render() {
+        let (m1, parent1, _) = fixture(&[]);
+        let (hub, parent2, _) = fixture_hub(&[]);
+        let (_, _, body) = call(&hub, "GET", "/board", &[]);
+        for id in ["pill-mode", "pill-github", "pill-conn"] {
+            assert!(body.contains(&format!("id=\"{id}\"")), "{id}");
+        }
+        assert!(body.contains("Mode: hub"));
+        let (_, _, body) = call(&m1, "GET", "/monitor", &[]);
+        assert!(body.contains("id=\"pill-mode\"") && body.contains("id=\"pill-conn\"") && body.contains("Mode: repo"));
+        assert!(!body.contains("id=\"pill-github\""));
+        std::fs::remove_dir_all(parent1).unwrap();
+        std::fs::remove_dir_all(parent2).unwrap();
+    }
+
+    /// AC5 (R3): pages, `/api` and `/pkg` share the guard and the security headers, 4xx included.
+    #[test]
+    fn security_headers_on_every_response() {
+        let (ctx, parent, _) = fixture(&[]);
+        for path in ["/monitor", "/settings", "/api/app", "/pkg/dtech-aidlc-web.js"] {
+            let replies = [
+                (Some(421), host_call(&ctx, path, "localhost:12345")),
+                (Some(403), call(&ctx, "GET", path, &[("origin", "https://invalid.example")])),
+                (Some(405), call(&ctx, "POST", path, &[])),
+                (None, call(&ctx, "GET", path, &[])),
+            ];
+            for (want, (status, h, _)) in replies {
+                if let Some(want) = want {
+                    assert_eq!(status, want, "{path}");
+                }
+                if want == Some(405) {
+                    assert_eq!(h["allow"], "GET", "{path}");
+                }
+                assert_eq!(h["cache-control"], "no-store", "{path}");
+                assert_eq!(h["x-content-type-options"], "nosniff", "{path}");
+                assert_eq!(h["referrer-policy"], "no-referrer", "{path}");
+                assert_eq!(h["cross-origin-resource-policy"], "same-origin", "{path}");
+                assert!(h.contains_key("content-security-policy"), "{path}");
+            }
+        }
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    fn host_call(ctx: &Ctx, path: &str, host: &str) -> (u16, axum::http::HeaderMap, String) {
+        use tower::ServiceExt;
+        let req = axum::http::Request::builder().uri(path).header("host", host).body(axum::body::Body::empty()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let resp = super::router(Arc::new(ctx.clone())).oneshot(req).await.unwrap();
+            (resp.status().as_u16(), resp.headers().clone(), String::new())
+        })
+    }
+
+    /// AC9 (R8): every page has the R8 CSP with a fresh 16-byte nonce, and every script is
+    /// `src=` or carries that nonce. Other responses keep today's CSP.
+    #[test]
+    fn pages_are_csp_safe() {
+        let (m1, parent1, _) = fixture(&[]);
+        let (hub, parent2, _) = fixture_hub(&[]);
+        let pages = [(&m1, "/"), (&m1, "/monitor"), (&m1, "/settings"), (&m1, "/extensions"), (&hub, "/board"),
+            (&hub, "/board/task/t-0001"), (&hub, "/board/intent/a"), (&hub, "/board/extensions"), (&hub, "/settings")];
+        let mut seen = Vec::new();
+        for (ctx, path) in pages {
+            let (_, h, body) = call(ctx, "GET", path, &[]);
+            let csp = h["content-security-policy"].to_str().unwrap();
+            let n = nonce(csp);
+            // Leptos's nonce: 16 random bytes, base64url without padding.
+            assert!(n.len() >= 22 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "{path}: {n}");
+            assert_eq!(csp, super::page_csp(n), "{path}");
+            assert!(!csp.contains("'unsafe-inline'") && !csp.contains("'unsafe-eval'"), "{path}");
+            assert!(!seen.contains(&n.to_owned()), "nonce reused");
+            seen.push(n.to_owned());
+            for (i, _) in body.match_indices("<script") {
+                let tag = &body[i..i + body[i..].find('>').unwrap()];
+                let ok = tag.contains("src=\"/chart.umd.min.js\"") || tag.contains("src=\"/pkg/") || tag.contains(&format!("nonce=\"{n}\""));
+                assert!(ok, "{path}: {tag}");
+            }
+            for b in ["style=", "http://", "https://"] {
+                assert!(!body.contains(b), "{path} contains {b}");
+            }
+            let mut rest = body.as_str();
+            while let Some(i) = rest.find(" on") {
+                let word: String = rest[i + 3..].chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+                assert!(word.is_empty() || !rest[i + 3 + word.len()..].starts_with('='), "{path}: inline handler on{word}=");
+                rest = &rest[i + 3..];
+            }
+        }
+        let (_, h, _) = call(&m1, "GET", "/api/app", &[]);
+        assert_eq!(h["content-security-policy"], super::http::CSP);
+        let (_, h, _) = call(&m1, "GET", "/chart.umd.min.js", &[]);
+        assert_eq!(h["content-security-policy"], super::http::CSP);
+        std::fs::remove_dir_all(parent1).unwrap();
+        std::fs::remove_dir_all(parent2).unwrap();
+    }
+
+    /// Every `.rs` file under `src/app`, as `(path, text)`.
+    fn app_sources() -> Vec<(String, String)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            if e.path().extension().is_some_and(|x| x == "rs") {
+                out.push((e.path().display().to_string(), std::fs::read_to_string(e.path()).unwrap()));
+            }
+        }
+        assert!(!out.is_empty());
+        out
+    }
+
+    /// R8: the UI source builds no HTML from strings, sets no inline style and loads nothing remote.
+    /// Views use `ui!` (no static-HTML shortcut); plain `view!` is only in the macro and `shell`.
+    #[test]
+    fn app_sources_are_csp_safe() {
+        let banned = ["inner_html", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "style=", ".style(", "http://", "https://", "url("];
+        let mut plain_views = 0;
+        for (path, text) in app_sources() {
+            for b in banned {
+                assert!(!text.contains(b), "{path} contains {b}");
+            }
+            plain_views += text.matches("view! {").count();
+        }
+        assert_eq!(plain_views, 2, "plain view! outside the ui! macro and shell");
+    }
+
+    /// The embedded CSS is Tailwind v4 output with no `url(` or `@import`.
+    #[cfg(site_embedded)]
+    #[test]
+    fn site_css_is_csp_safe() {
+        let (_, _, css) = super::SITE.iter().find(|(p, _, _)| *p == "/pkg/dtech-aidlc-web.css").expect("site css");
+        let css = std::str::from_utf8(css).unwrap();
+        assert!(css.starts_with("/*! tailwindcss v4."), "Tailwind v4 banner");
+        assert!(!css.contains("url(") && !css.contains("@import"));
+        assert!(css.contains("items-start"));
+    }
+
+    /// The wasm can reach the DOM only through the JS glue: no HTML-string sink and no eval there.
+    #[cfg(site_embedded)]
+    #[test]
+    fn site_js_has_no_html_sinks() {
+        let (_, ct, js) = super::SITE.iter().find(|(p, _, _)| *p == "/pkg/dtech-aidlc-web.js").expect("site js");
+        assert_eq!(*ct, "text/javascript; charset=utf-8");
+        let js = std::str::from_utf8(js).unwrap();
+        for b in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "http://", "https://"] {
+            assert!(!js.contains(b), "glue contains {b}");
+        }
+    }
 
     /// Sends `raw` (the body may be cut short by the server's reply) and returns the whole reply.
     fn exchange(port: u16, raw: &[u8]) -> String {

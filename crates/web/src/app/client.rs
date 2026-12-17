@@ -1,0 +1,235 @@
+//! The client half of the `/api` contract: the token from the first-open `#token=` fragment, kept
+//! in memory only, sent only as `Authorization: Bearer`. In-app links keep `location.hash`, so a
+//! reload still signs in. Nothing here runs during the server render.
+
+use super::ui;
+use leptos::prelude::*;
+use serde_json::Value;
+use std::fmt;
+
+/// Shown on a 401: the token was rotated or the link had none.
+pub const SIGNIN: &str = "Token changed or missing. Open the link printed by dtech-aidlc-web, or run dtech-aidlc token show.";
+
+/// The state of the last `/api` call, for the connection pill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conn {
+    Unknown,
+    Ok,
+    Unauthorized,
+    Offline,
+}
+
+/// A failed `/api` call.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ApiError {
+    Unauthorized,
+    Status(u16, Value),
+    Network,
+}
+
+impl fmt::Display for ApiError {
+    /// The field name, the error code in words, or the status (as `problem()` in the old hub.js).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ApiError::Unauthorized => f.write_str(SIGNIN),
+            ApiError::Network => f.write_str("Monitor not reachable"),
+            ApiError::Status(status, body) => match (body["error"].as_str(), body["message"].as_str(), body["field"].as_str()) {
+                (Some("stale_revision"), _, _) => f.write_str(STALE),
+                (Some("gh_failed"), Some(m), _) => write!(f, "gh: {m}"),
+                (_, _, Some(field)) => write!(f, "Invalid {field}"),
+                (Some(code), _, _) => write!(f, "{} ({status})", code.replace('_', " ")),
+                _ => write!(f, "Error {status}"),
+            },
+        }
+    }
+}
+
+/// Shown when a gate decision names a revision the artifact no longer has.
+pub const STALE: &str = "The artifact changed since this page loaded. Reload to review the new revision.";
+
+/// 2xx → the JSON body; 401 → `Unauthorized`; anything else → `Status`.
+pub fn classify_status(status: u16, body: Value) -> Result<Value, ApiError> {
+    match status {
+        200..=299 => Ok(body),
+        401 => Err(ApiError::Unauthorized),
+        _ => Err(ApiError::Status(status, body)),
+    }
+}
+
+/// The signed-in session: the token (memory only) and the last call's state.
+#[derive(Clone, Copy)]
+pub struct Session {
+    token: RwSignal<String>,
+    pub conn: RwSignal<Conn>,
+}
+
+/// Provides the `Session`; on the client the token comes from `#token=` once.
+pub fn provide_session() {
+    let session = Session { token: RwSignal::new(String::new()), conn: RwSignal::new(Conn::Unknown) };
+    #[cfg(feature = "hydrate")]
+    session.token.set(browser::token_from_hash());
+    provide_context(session);
+}
+
+pub fn use_session() -> Session {
+    expect_context::<Session>()
+}
+
+impl Session {
+    pub async fn get(self, path: &str) -> Result<Value, ApiError> {
+        self.req("GET", path, None).await
+    }
+
+    pub async fn send(self, method: &str, path: &str, body: &Value) -> Result<Value, ApiError> {
+        self.req(method, path, Some(body)).await
+    }
+
+    /// One `/api` call with the bearer header; JSON body on writes.
+    pub async fn req(self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, ApiError> {
+        let bearer = format!("Bearer {}", self.token.get_untracked());
+        let result = browser::fetch(method, path, &bearer, body).await;
+        self.conn.set(match &result {
+            Err(ApiError::Unauthorized) => Conn::Unauthorized,
+            Err(ApiError::Network) => Conn::Offline,
+            _ => Conn::Ok,
+        });
+        result
+    }
+
+    /// The rotate response carries the new token: later calls use it.
+    pub fn replace_token(self, token: &str) {
+        self.token.set(token.to_owned());
+    }
+
+    /// Copies the access token (Settings → Access → Copy).
+    pub fn copy_token(self) {
+        copy_text(&self.token.get_untracked());
+    }
+}
+
+/// Copies text to the clipboard (client only).
+pub fn copy_text(text: &str) {
+    #[cfg(feature = "hydrate")]
+    browser::copy(text);
+    #[cfg(not(feature = "hydrate"))]
+    let _ = text;
+}
+
+/// Returns a function that navigates in the app and keeps `location.hash` (the token).
+pub fn use_navigate_keep_hash() -> impl Fn(&str) + Clone + 'static {
+    let navigate = leptos_router::hooks::use_navigate();
+    move |path: &str| {
+        let hash = browser::hash();
+        navigate(&format!("{path}{hash}"), leptos_router::NavigateOptions { scroll: false, ..Default::default() });
+    }
+}
+
+/// An in-app link that keeps the token fragment.
+#[component]
+pub fn NavLink(#[prop(into)] href: String, #[prop(optional, into)] class: String, #[prop(optional, into)] current: Option<Signal<bool>>, children: Children) -> impl IntoView {
+    let go = use_navigate_keep_hash();
+    let target = href.clone();
+    let current = move || current.map(|c| c.get().to_string());
+    ui! {
+        <a href=href class=class aria-current=current on:click=move |ev| {
+            ev.prevent_default();
+            go(&target);
+        }>{children()}</a>
+    }
+}
+
+/// The 401 text, once a call was refused.
+#[component]
+pub fn SignInNotice() -> impl IntoView {
+    let session = use_session();
+    ui! {
+        <Show when=move || session.conn.get() == Conn::Unauthorized>
+            <p role="alert" class="m-0 px-4 py-2 border-b border-border bg-err-dim text-err text-sm">{SIGNIN}</p>
+        </Show>
+    }
+}
+
+/// Runs a future on the client (event handlers, effects).
+pub fn spawn(fut: impl std::future::Future<Output = ()> + 'static) {
+    leptos::task::spawn_local(fut);
+}
+
+#[cfg(feature = "hydrate")]
+mod browser {
+    use super::{classify_status, ApiError};
+    use serde_json::Value;
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
+
+    pub fn hash() -> String {
+        web_sys::window().and_then(|w| w.location().hash().ok()).unwrap_or_default()
+    }
+
+    /// `#token=<value>` (the first-open link), or empty.
+    pub fn token_from_hash() -> String {
+        let hash = hash();
+        hash.trim_start_matches('#')
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("token="))
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    pub fn copy(text: &str) {
+        if let Some(w) = web_sys::window() {
+            let _ = w.navigator().clipboard().write_text(text);
+        }
+    }
+
+    pub async fn fetch(method: &str, path: &str, bearer: &str, body: Option<&Value>) -> Result<Value, ApiError> {
+        let net = |_: JsValue| ApiError::Network;
+        let window = web_sys::window().ok_or(ApiError::Network)?;
+        let headers = web_sys::Headers::new().map_err(net)?;
+        headers.set("Authorization", bearer).map_err(net)?;
+        let init = web_sys::RequestInit::new();
+        init.set_method(method);
+        if let Some(b) = body {
+            headers.set("Content-Type", "application/json").map_err(net)?;
+            init.set_body(&JsValue::from_str(&b.to_string()));
+        }
+        init.set_headers(&headers);
+        let request = web_sys::Request::new_with_str_and_init(path, &init).map_err(net)?;
+        let response: web_sys::Response = JsFuture::from(window.fetch_with_request(&request)).await.map_err(net)?.dyn_into().map_err(net)?;
+        let text = JsFuture::from(response.text().map_err(net)?).await.map_err(net)?.as_string().unwrap_or_default();
+        classify_status(response.status(), serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+}
+
+/// The server render never calls `/api` (data loads on the client only).
+#[cfg(not(feature = "hydrate"))]
+mod browser {
+    use super::ApiError;
+    use serde_json::Value;
+
+    pub fn hash() -> String {
+        String::new()
+    }
+
+    pub async fn fetch(_: &str, _: &str, _: &str, _: Option<&Value>) -> Result<Value, ApiError> {
+        Err(ApiError::Network)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unauthorized_shows_sign_in_again() {
+        assert!(SIGNIN.contains("dtech-aidlc token show"));
+        assert_eq!(ApiError::Unauthorized.to_string(), SIGNIN);
+        assert_eq!(classify_status(401, Value::Null), Err(ApiError::Unauthorized));
+        assert_eq!(classify_status(200, serde_json::json!({"a": 1})), Ok(serde_json::json!({"a": 1})));
+        let stale = classify_status(409, serde_json::json!({"error": "stale_revision"})).unwrap_err();
+        assert_eq!(stale.to_string(), STALE);
+        let field = classify_status(400, serde_json::json!({"error": "invalid_field", "field": "name"})).unwrap_err();
+        assert_eq!(field.to_string(), "Invalid name");
+        let code = classify_status(503, serde_json::json!({"error": "hub_unavailable"})).unwrap_err();
+        assert_eq!(code.to_string(), "hub unavailable (503)");
+    }
+}

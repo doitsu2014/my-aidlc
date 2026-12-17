@@ -1,0 +1,106 @@
+/* Tailwind v4 input, built by cargo-leptos (standalone Tailwind CLI, LEPTOS_TAILWIND_VERSION).
+   Classes come from the Rust components in src/app. Colours are the dark tokens of
+   docs/plans/v3-core-app-hub/mockup.html; dark is the default, the theme button sets
+   data-theme="light" on <html>. No url() and no remote @import (CSP style-src 'self'). */
+@import "tailwindcss";
+@source "../src/app";
+
+@theme {
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Helvetica, sans-serif;
+  --color-bg: #0f1419;
+  --color-surface: #161d26;
+  --color-surface-2: #1c2530;
+  --color-surface-3: #232e3b;
+  --color-border: #2b3644;
+  --color-text: #e6edf3;
+  --color-muted: #9aa7b4;
+  --color-accent: #4fd1c5;
+  --color-on-accent: #0b1f1e;
+  --color-accent-dim: #143433;
+  --color-ok: #6cc07a;
+  --color-ok-dim: #17301c;
+  --color-warn: #e3b341;
+  --color-warn-dim: #2e2614;
+  --color-err: #f47067;
+  --color-err-dim: #33191a;
+  --color-series-1: #4fd1c5;
+  --color-series-2: #e3b341;
+  --color-series-3: #6cb6ff;
+  --color-series-4: #f47067;
+  --color-series-5: #b083f0;
+  --color-series-6: #6cc07a;
+  --color-series-7: #ff8a3d;
+  --color-series-8: #ff6fb5;
+  --color-series-other: #6f6e69;
+}
+
+@layer base {
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --color-bg: #f6f8fa;
+    --color-surface: #ffffff;
+    --color-surface-2: #f0f3f6;
+    --color-surface-3: #e6ebf0;
+    --color-border: #d0d7de;
+    --color-text: #1f2328;
+    --color-muted: #57606a;
+    --color-accent: #0f7b72;
+    --color-on-accent: #ffffff;
+    --color-accent-dim: #ddf4f1;
+    --color-ok: #1a7f37;
+    --color-ok-dim: #dafbe1;
+    --color-warn: #9a6700;
+    --color-warn-dim: #fff4d4;
+    --color-err: #cf222e;
+    --color-err-dim: #ffebe9;
+  }
+  :root { color-scheme: dark; font-family: var(--font-sans); font-size: 14px; }
+  body { @apply bg-bg text-text antialiased; }
+  th, td { @apply text-left px-3 py-2 border-b border-border whitespace-nowrap text-[13px]; }
+  th { @apply bg-surface-2 text-xs font-semibold uppercase tracking-wide text-muted; }
+  tbody tr:last-child td { @apply border-b-0; }
+  tbody tr:hover td { @apply bg-surface-2; }
+  button, select, input:not([type="checkbox"]):not([type="radio"]), textarea {
+    @apply px-2.5 py-1 text-[13px] border border-border rounded-md bg-surface text-text;
+  }
+  button { @apply cursor-pointer font-medium; }
+  button:hover { @apply bg-surface-2; }
+  button[aria-pressed="true"], button[aria-pressed="true"]:hover { @apply bg-accent border-accent text-on-accent; }
+  button:disabled { @apply opacity-45 cursor-not-allowed; }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--color-accent); }
+  :focus-visible { @apply outline-2 outline-accent outline-offset-2; }
+  pre, code { font-family: var(--font-mono); }
+  a { @apply text-accent hover:underline; }
+  dialog { @apply m-auto max-w-3xl w-full text-text; }
+  dialog::backdrop { @apply bg-black/60; }
+}
+
+@layer components {
+  .card { @apply border border-border rounded-lg bg-surface p-4; }
+  .card-title { @apply mt-0 mb-3 text-xs font-semibold uppercase tracking-wide text-muted; }
+  .pill { @apply inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-2 px-2.5 py-0.5 text-xs text-muted; }
+  .tab { @apply px-3 py-1.5 rounded-md text-sm font-medium text-muted no-underline hover:bg-surface-2 hover:no-underline aria-[current=true]:bg-surface-2 aria-[current=true]:text-text; }
+  .subtab { @apply px-3 py-1.5 -mb-px border-0 border-b-2 border-transparent rounded-none bg-transparent text-sm text-muted aria-selected:border-accent aria-selected:text-text; }
+  .chip { @apply inline-flex items-center rounded-full bg-surface-3 px-2 py-0.5 text-[11px] text-muted; }
+  .dot { @apply inline-block size-2.5 rounded-full flex-none bg-surface-3; }
+  .dot-done { @apply bg-ok; }
+  .dot-current { @apply bg-accent ring-2 ring-accent-dim; }
+  .field { @apply flex flex-col gap-1 text-xs font-medium uppercase tracking-wide text-muted; }
+  .field > select, .field > input, .field > textarea { @apply text-sm normal-case tracking-normal text-text; }
+  .btn-primary { @apply bg-accent border-accent text-on-accent hover:bg-accent hover:opacity-90; }
+  .tile { @apply flex flex-col gap-1; }
+  .tile-label { @apply text-sm text-muted; }
+  .tile-num { @apply text-3xl font-semibold tracking-tight tabular-nums; }
+  .num { @apply text-right tabular-nums; }
+  .err { @apply text-err font-semibold; }
+  .label { @apply text-sm text-muted; }
+  .has-error > td { @apply bg-err-dim; }
+  .badge-ok { @apply inline-block rounded-full px-2 text-xs font-semibold bg-ok-dim text-ok; }
+  .badge-err { @apply inline-block rounded-full px-2 text-xs font-semibold bg-err-dim text-err; }
+  .chg { @apply text-xs font-semibold tabular-nums text-muted; }
+  .chg-up { @apply text-ok; }
+  .chg-down { @apply text-err; }
+  .callout { @apply border-warn bg-warn-dim; }
+  .side-item { @apply flex w-full items-center gap-2 text-left p-2 rounded-md border-transparent bg-transparent hover:bg-surface-2 aria-[current=true]:bg-surface-2 aria-[current=true]:border-border; }
+}

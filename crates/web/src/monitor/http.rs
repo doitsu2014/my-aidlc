@@ -15,17 +15,20 @@ pub(crate) const MAX_BODY: usize = 4096;
 
 pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
+#[cfg(test)] // the old UI, until its tests are ported
 const INDEX: &str = include_str!("assets/index.html");
+#[cfg(test)] // the old UI, until its tests are ported
 const APP_JS: &str = include_str!("assets/app.js");
-const APP_CSS: &str = include_str!("assets/app.css");
+#[cfg(test)] // the old UI, until its tests are ported
 const HUB_JS: &str = include_str!("assets/hub.js");
+#[cfg(test)] // the old UI, until its tests are ported
 const EXT_JS: &str = include_str!("assets/ext.js");
 /// Vendored Chart.js 4.6.2, unchanged bytes of `dist/chart.umd.min.js` from `npm pack chart.js@4.6.2`.
 /// sha256 3f288f4f26882c26b58931fb586a9b4f30370b5de38d69dc005b0bd05b08e113.
 /// Update by hand at each release: check `npm view chart.js version` and the GitHub advisories, re-vendor with
 /// `npm pack chart.js@X` in an empty dir (run nothing from it), then update this comment, the sha256 and the banner
 /// in `assets_are_csp_safe`.
-const CHART_JS: &str = include_str!("assets/chart.umd.min.js");
+pub(crate) const CHART_JS: &str = include_str!("assets/chart.umd.min.js");
 
 pub struct Response {
     pub(crate) status: u16,
@@ -230,32 +233,11 @@ pub(crate) fn check(r: &Request, port: u16) -> Result<(), Response> {
 pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
     let (method, path, query) = (r.method.as_str(), r.path.as_str(), r.query.as_deref());
     let (put, post) = (method == "PUT", method == "POST");
-    // Row 8: exact raw target, no percent-decoding, query only on /api/events and /api/usage.
+    // Row 8 for /api: exact raw target, no percent-decoding, query only on /api/events and /api/usage.
+    // Pages and assets are served by `server` (no query, this mode only).
     match (path, query) {
-        ("/" | "/monitor" | "/settings", None) => {
-            return Response::ok("text/html; charset=utf-8", INDEX.to_owned())
-        }
-        ("/app.js", None) => {
-            return Response::ok("text/javascript; charset=utf-8", APP_JS.to_owned())
-        }
-        ("/chart.umd.min.js", None) => {
-            return Response::ok("text/javascript; charset=utf-8", CHART_JS.to_owned())
-        }
-        ("/app.css", None) => return Response::ok("text/css; charset=utf-8", APP_CSS.to_owned()),
-        ("/hub.js", None) => {
-            return Response::ok("text/javascript; charset=utf-8", HUB_JS.to_owned())
-        }
-        ("/ext.js", None) => {
-            return Response::ok("text/javascript; charset=utf-8", EXT_JS.to_owned())
-        }
         ("/api/events" | "/api/usage" | "/api/settings/access" | "/api/settings/registry" | "/api/app", _) => {}
         (p, _) if ext_api(p) => {}
-        ("/extensions", None) if ctx.hub.is_none() => {
-            return Response::ok("text/html; charset=utf-8", INDEX.to_owned())
-        }
-        (p, None) if ctx.hub.is_some() && board_page(p) => {
-            return Response::ok("text/html; charset=utf-8", INDEX.to_owned())
-        }
         (p, _) if ctx.hub.is_some() && hub_api(p) => {}
         _ => return Response::err(404, "not_found"),
     }
@@ -368,7 +350,7 @@ fn allowed(path: &str) -> &'static str {
 }
 
 /// `/board`, `/board/task/<id>`, `/board/intent/<id>` with a valid id.
-fn board_page(path: &str) -> bool {
+pub(crate) fn board_page(path: &str) -> bool {
     match segments(path)[..] {
         ["board"] => true,
         ["board", "task" | "intent", id] => util::valid_id(id),
@@ -1623,14 +1605,15 @@ pub(crate) mod tests {
     #[test]
     fn board_routes_hub_vs_mode1() {
         let (hub, parent, token) = fixture_hub(&[]);
-        for t in ["/board", "/board/task/t-0001", "/board/intent/x"] {
+        for (t, root) in [("/board", "view-board"), ("/board/task/t-0001", "view-task"), ("/board/intent/x", "view-intent")] {
             let r = request(&hub, "GET", t, "127.0.0.1:12345", "", b"");
             assert_eq!((r.status, r.content_type.as_str()), (200, "text/html; charset=utf-8"), "{t}");
+            assert!(r.body.contains(&format!("id=\"{root}\"")), "{t}");
         }
         for t in ["/board/task/BAD..", "/board/task/", "/board/intent/x/y", "/board?x=1", "/board/other/x"] {
             assert_eq!(request(&hub, "GET", t, "127.0.0.1:12345", "", b"").status, 404, "{t}");
         }
-        let js = request(&hub, "GET", "/hub.js", "127.0.0.1:12345", "", b"");
+        let js = request(&hub, "GET", "/chart.umd.min.js", "127.0.0.1:12345", "", b"");
         assert_eq!((js.status, js.content_type.as_str()), (200, "text/javascript; charset=utf-8"));
         // The POST check order on a hub route: 403, 401, 415, 413, 400, then the (not yet built) handler.
         let gate = "/api/intents/x/gate";
@@ -1682,8 +1665,8 @@ pub(crate) mod tests {
         assert_eq!((r.status, allow(&r)), (405, Some("POST")));
         let r = get(&m1, "/api/app", &t1);
         assert_eq!((r.status, json(&r)), (200, serde_json::json!({"mode": "repo"})));
-        assert_eq!(request(&m1, "GET", "/hub.js", "127.0.0.1:12345", "", b"").status, 200);
-        assert!(!INDEX.contains("/board"));
+        assert_eq!(request(&m1, "GET", "/chart.umd.min.js", "127.0.0.1:12345", "", b"").status, 200);
+        assert!(!topbar(&request(&m1, "GET", "/monitor", "127.0.0.1:12345", "", b"").body).contains("/board"));
         std::fs::remove_dir_all(parent).unwrap();
         std::fs::remove_dir_all(parent1).unwrap();
     }
@@ -2359,46 +2342,10 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// The CSP allows no inline script or style and Trusted Types 'none' (spec R9, AC18).
+    /// The vendored Chart.js: exact banner and its own ban list (pages and the UI source are checked
+    /// by `server::tests::pages_are_csp_safe` and `app_sources_are_csp_safe`).
     #[test]
     fn assets_are_csp_safe() {
-        let banned = [
-            "innerHTML",
-            "outerHTML",
-            "insertAdjacentHTML",
-            "document.write",
-            "eval(",
-            "style=",
-            ".style.",
-            "http://",
-            "https://",
-            "url(",
-            "@import",
-        ];
-        // app.css is Tailwind output: only its exact licence banner at byte 0 may hold a URL.
-        let pre = "/*! tailwindcss v";
-        assert!(
-            APP_CSS.starts_with(pre),
-            "app.css must start with the Tailwind banner"
-        );
-        let end = APP_CSS.find("*/").expect("app.css banner has no end") + 2;
-        let (head, css) = APP_CSS.split_at(end);
-        let ver = head[pre.len()..]
-            .strip_suffix(" | MIT License | https://tailwindcss.com */")
-            .expect("app.css banner is not the Tailwind banner");
-        assert!(
-            !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || c == '.'),
-            "app.css banner has a bad version: {ver}"
-        );
-        for (name, text) in [("index.html", INDEX), ("app.js", APP_JS), ("hub.js", HUB_JS), ("ext.js", EXT_JS), ("app.css", css)] {
-            for b in banned {
-                assert!(!text.contains(b), "{name} contains {b}");
-            }
-            for (i, _) in text.match_indices("<script") {
-                let tag = &text[i..i + text[i..].find('>').unwrap_or(text.len() - i)];
-                assert!(tag.contains("src="), "{name} has an inline <script>");
-            }
-        }
         // Vendored Chart.js: exact version banner, its own ban list, one https string. `.style.` is allowed
         // here only (CSSOM writes pass `style-src 'self'`).
         let banner = "/*!\n * Chart.js v4.6.2\n * https://www.chartjs.org\n * (c) 2026 Chart.js Contributors\n * Released under the MIT License\n */";
@@ -2450,15 +2397,13 @@ pub(crate) mod tests {
             assert_eq!((r.status, r.content_type.as_str()), (200, "text/html; charset=utf-8"), "{t}");
         }
         assert_eq!(request(&ctx, "GET", "/monitor?x=1", "127.0.0.1:12345", "", b"").status, 404);
-        let top = INDEX.find("id=\"topbar\"").unwrap();
-        let end = top + INDEX[top..].find("</header>").unwrap();
-        let bar = &INDEX[top..end];
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        let bar = topbar(&page);
         assert!(bar.contains("href=\"/monitor\"") && bar.contains("href=\"/settings\""));
-        assert!(!INDEX.contains("/board") && !INDEX.contains("id=\"side\""));
+        assert!(!page.contains("href=\"/board") && !page.contains("id=\"side\""));
         let sel = bar.find("<select id=\"repo\"").expect("#repo inside #topbar");
         let first = &bar[sel..][bar[sel..].find("<option").unwrap()..];
-        assert!(first.starts_with("<option value=\"\">All repos</option>"), "{first}");
-        assert!(APP_JS.contains("/api/settings/registry") && !APP_JS.contains("$('side')"));
+        assert!(first.starts_with("<option value=\"\"") && first[..first.find("</option>").unwrap()].ends_with(">All repos"), "{first}");
         // P2d: the Extensions view is a page in both modes (`/extensions` only without a hub).
         let r = request(&ctx, "GET", "/extensions", "127.0.0.1:12345", "", b"");
         assert_eq!((r.status, r.content_type.as_str()), (200, "text/html; charset=utf-8"));
@@ -2582,16 +2527,22 @@ pub(crate) mod tests {
         assert!(INDEX.contains("id=\"hub-ai\"") && INDEX.contains("id=\"hub-agents\""));
     }
 
-    /// AC12: the Board link is added only after `/api/app` says hub; index.html has no `/board`.
+    /// AC12: the Board link is rendered only in a hub: none in Mode 1, exactly one in hub mode.
     #[test]
     fn hub_js_hub_mode_only() {
-        let gate = HUB_JS.find("if (app.mode === 'hub') {").expect("hub mode check");
-        let board = HUB_JS.find("'Board')").expect("Board link");
-        assert!(board > gate, "the Board link sits behind mode === 'hub'");
-        assert!(HUB_JS.matches("'Board')").count() == 1);
-        assert!(!INDEX.contains("/board"));
-        assert!(INDEX.contains("<script src=\"/hub.js\" defer></script>"));
-        assert!(APP_JS.contains("window.dtechApp = Object.freeze({ req, el, fmt, dur, onShow"));
+        let (m1, parent1, _) = fixture(&[]);
+        let (hub, parent2, _) = fixture_hub(&[]);
+        let board_links = |ctx: &Ctx| topbar(&request(ctx, "GET", "/settings", "127.0.0.1:12345", "", b"").body).matches("href=\"/board\"").count();
+        assert_eq!(board_links(&m1), 0);
+        assert_eq!(board_links(&hub), 1);
+        std::fs::remove_dir_all(parent1).unwrap();
+        std::fs::remove_dir_all(parent2).unwrap();
+    }
+
+    /// The server-rendered `<header id="topbar">` of a page.
+    fn topbar(page: &str) -> &str {
+        let top = page.find("id=\"topbar\"").expect("#topbar");
+        &page[top..top + page[top..].find("</header>").unwrap()]
     }
 
     /// AC10: hub name in the title and nav via textContent; Repo selector labels from the registry rows.
@@ -3696,19 +3647,22 @@ pub(crate) mod tests {
         }
     }
 
-    /// P2d D8: `/ext.js` is served like `/hub.js` and loaded by `index.html` after it.
+    /// P2d D8: the client bundle is served from `/pkg` (no query), and the Extensions view root is
+    /// rendered at `/extensions` (Mode 1) and `/board/extensions` (hub).
     #[test]
     fn ext_js_served_and_csp_safe() {
         let (ctx, parent, _) = fixture(&[]);
-        let r = request(&ctx, "GET", "/ext.js", "127.0.0.1:12345", "", b"");
-        assert_eq!((r.status, r.content_type.as_str()), (200, "text/javascript; charset=utf-8"));
-        assert_eq!(r.body, EXT_JS);
-        assert_eq!(request(&ctx, "GET", "/ext.js?x=1", "127.0.0.1:12345", "", b"").status, 404);
-        let (hub_js, ext_js) = (INDEX.find("<script src=\"/hub.js\" defer>").unwrap(), INDEX.find("<script src=\"/ext.js\" defer>").unwrap());
-        assert!(ext_js > hub_js);
-        assert!(INDEX.contains("<main id=\"view-extensions\"") && HUB_JS.contains("window.DtechHub = Object.freeze({ h, getJson, problem, send, modal })"));
-        assert!(EXT_JS.contains("textContent") && !EXT_JS.contains("innerHTML"));
+        #[cfg(site_embedded)]
+        {
+            let r = request(&ctx, "GET", "/pkg/dtech-aidlc-web.js", "127.0.0.1:12345", "", b"");
+            assert_eq!((r.status, r.content_type.as_str()), (200, "text/javascript; charset=utf-8"));
+        }
+        assert_eq!(request(&ctx, "GET", "/pkg/x.js?x=1", "127.0.0.1:12345", "", b"").status, 404);
+        assert!(request(&ctx, "GET", "/extensions", "127.0.0.1:12345", "", b"").body.contains("<main id=\"view-extensions\""));
+        let (hub, parent2, _) = fixture_hub(&[]);
+        assert!(request(&hub, "GET", "/board/extensions", "127.0.0.1:12345", "", b"").body.contains("<main id=\"view-extensions\""));
         std::fs::remove_dir_all(parent).unwrap();
+        std::fs::remove_dir_all(parent2).unwrap();
     }
 
     /// P2d AC17 (asset half): Save and the PUT exist only in hub mode, through one helper.

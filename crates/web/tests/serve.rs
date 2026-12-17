@@ -236,3 +236,25 @@ fn two_hubs_prints_several_line() {
     let _ = g.0.wait();
     assert!(first.starts_with(&format!("monitor: hub \"Hub b\" → http://127.0.0.1:{p}/board#token=")), "{first}");
 }
+
+/// R11 (AC14): the installed binary serves the embedded site from any working directory.
+#[cfg(site_embedded)]
+#[test]
+fn site_assets_served_without_source_tree() {
+    let t = tmp();
+    let (home, cwd) = (t.join("home"), t.join("empty"));
+    std::fs::create_dir_all(&cwd).unwrap();
+    let p = free_port();
+    let mut c = app(&home, &["--port", &p.to_string()]);
+    c.current_dir(&cwd);
+    let (_g, rx) = spawn_lines(c);
+    next_line(&rx);
+    let mut s = TcpStream::connect(("127.0.0.1", p)).unwrap();
+    s.set_read_timeout(Some(TIMEOUT)).unwrap();
+    write!(s, "GET /pkg/dtech-aidlc-web.wasm HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n").unwrap();
+    let mut bytes = Vec::new();
+    s.read_to_end(&mut bytes).unwrap();
+    let r = String::from_utf8_lossy(&bytes);
+    assert!(r.starts_with("HTTP/1.1 200 ") && r.contains("Content-Type: application/wasm"), "{}", r.lines().next().unwrap_or(""));
+    assert!(http_get(p, "/monitor").starts_with("HTTP/1.1 200 "));
+}

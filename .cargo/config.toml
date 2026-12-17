@@ -1,0 +1,4 @@
+# Leptos reads LEPTOS_OUTPUT_NAME at compile time (the hydration script's file names). cargo-leptos
+# sets it; this sets the same value for plain `cargo build`/`test`/`install`, for every crate.
+[env]
+LEPTOS_OUTPUT_NAME = "dtech-aidlc-web"
