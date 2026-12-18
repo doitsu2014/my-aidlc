@@ -118,6 +118,21 @@ impl Session {
     pub fn copy_token(self) {
         copy_text(&self.token.get_untracked());
     }
+
+    /// A same-origin link that signs in when opened in a fresh tab: see `token_link`.
+    pub fn link(self, path: &str, anchor: &str) -> String {
+        token_link(path, &self.token.get_untracked(), anchor)
+    }
+}
+
+/// `path#token=<t>&<anchor>`, or `path#<anchor>` without a token. Only for same-origin relative
+/// paths: the fragment is never sent to the server, and the page keeps it in the address bar.
+pub fn token_link(path: &str, token: &str, anchor: &str) -> String {
+    if token.is_empty() {
+        format!("{path}#{anchor}")
+    } else {
+        format!("{path}#token={token}&{anchor}")
+    }
 }
 
 /// Copies text to the clipboard (client only).
@@ -373,5 +388,17 @@ mod tests {
         let code =
             classify_status(503, serde_json::json!({"error": "hub_unavailable"})).unwrap_err();
         assert_eq!(code.to_string(), "hub unavailable (503)");
+    }
+
+    #[test]
+    fn token_link_with_and_without_token() {
+        assert_eq!(
+            token_link("/board/intent/a", "abc", "decision"),
+            "/board/intent/a#token=abc&decision"
+        );
+        assert_eq!(
+            token_link("/board/intent/a", "", "decision"),
+            "/board/intent/a#decision"
+        );
     }
 }

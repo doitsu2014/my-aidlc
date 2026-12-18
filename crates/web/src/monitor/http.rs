@@ -4036,9 +4036,11 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// The token goes only into the Authorization header: never a link, title, status line, log or
-    /// storage. Its signal is read only in `client.rs`: to build the bearer (`req`), to copy it
-    /// (`copy_token`) and to replace it after a rotate (`replace_token`); pages never contain it.
+    /// The token goes only into the Authorization header: never a link except the same-origin
+    /// fragment links built by `Session::link`, and never a title, status line, log or storage.
+    /// Its signal is read only in `client.rs`: to build the bearer (`req`), to copy it
+    /// (`copy_token`), to build those links (`link`) and to replace it after a rotate
+    /// (`replace_token`); pages never contain it.
     /// Browser storage is allowed only in `theme.rs`, which cannot reach the session and writes
     /// one fixed key.
     #[test]
@@ -4111,6 +4113,7 @@ pub(crate) mod tests {
             [
                 "let bearer = format!(\"Bearer {}\", self.token.get_untracked());",
                 "copy_text(&self.token.get_untracked());",
+                "token_link(path, &self.token.get_untracked(), anchor)",
             ]
         );
         assert!(client.contains("self.token.set(token.to_owned());"));
