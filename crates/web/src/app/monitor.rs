@@ -10,7 +10,7 @@ use super::format::{
 };
 use super::settings::{rows_of, text};
 use super::sidebar::{HubInfo, MonitorIntents, RepoFilter, SideIntent};
-use super::{ui, use_mode, Badge, Mode, PageBar, StageRail};
+use super::{ui, use_mode, Badge, Mode, PageBar, StageChip, StageRail};
 use leptos::prelude::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -883,6 +883,46 @@ pub fn MonitorView() -> impl IntoView {
         })
     };
 
+    // Built apart from the page tree so its view type stays within the compiler's depth limit.
+    let charts = ui! {
+        <div class="grid xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] gap-6">
+            <section class="card p-0 min-w-0">
+                <div class="card-hd flex-wrap">
+                    <h2 class="card-title m-0">"Activity"</h2>
+                    <span class="flex-1"></span>
+                    <span class="text-xs text-muted" hidden=move || metric.get() != "tokens">"Tokens are per session"</span>
+                    {toggles("Group by", group, &[("agent", "Agent"), ("stage", "Stage")], Signal::derive(move || metric.get() == "tokens"))}
+                    {toggles("Metric", metric, &[("ms", "Agent time"), ("tokens", "Tokens")], Signal::stored(false))}
+                </div>
+                <div class="p-4">
+                <div id="range-empty" class="flex flex-col items-center gap-2 py-10 text-center" hidden=move || !model.with(|m| m.chart_empty)>
+                    <h2 class="m-0 text-base font-semibold">"No events in this range"</h2>
+                    <p class="m-0 text-sm text-muted">{move || format!("Nothing ran in the last {} days.", range.get())}</p>
+                    <button id="show-all" type="button" class="btn" on:click=move |_| range.set("0".into())>"Show All"</button>
+                </div>
+                <div class="relative h-72" hidden=move || model.with(|m| m.chart_empty)><canvas id="chart" role="img" aria-label="Chart"></canvas></div>
+                </div>
+            </section>
+            <section class="card p-0 min-w-0">
+                <div class="card-hd"><h2 class="card-title m-0">"Agents and models"</h2></div>
+                <div class="p-4 overflow-x-auto"><table id="agents" class="w-full border-collapse">
+                    <thead><tr><th>"Stage"</th><th>"Agent"</th><th>"Model"</th><th class="num">"Events"</th><th class="num">"Errors"</th><th class="num">"Time (ms)"</th></tr></thead>
+                    <tbody>{move || model.with(|m| m.agents.iter().map(|a| ui! {
+                        <tr>
+                            <td><StageChip stage=a[0].clone()/></td>
+                            <td class:text-subtle={a[1] == "(no agent)"}>{a[1].clone()}</td>
+                            <td class="font-mono text-muted">{a[2].clone()}</td>
+                            <td class="num">{a[3].clone()}</td>
+                            <td class="num" class:err={a[4] != "0"}>{a[4].clone()}</td>
+                            <td class="num">{a[5].clone()}</td>
+                        </tr>
+                    }).collect_view())}</tbody>
+                </table></div>
+            </section>
+        </div>
+    }
+    .into_any();
+
     ui! {
         <main id="view-monitor">
             <PageBar title="Monitor" msg=msg>
@@ -897,31 +937,7 @@ pub fn MonitorView() -> impl IntoView {
                 <p id="cap" class="callout warn m-0" hidden=move || !capped.get()>"Latest 5000 events only, older data may be missing."</p>
                 <div class="flex flex-col gap-6" hidden=move || no_repos.get()>
                 <section id="tiles" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">{tiles}</section>
-                <div class="grid xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] gap-6">
-                    <section class="card p-4 min-w-0">
-                        <div class="flex flex-wrap gap-x-4 gap-y-2 items-center mb-3">
-                            <h2 class="card-title m-0 flex-1">"Activity"</h2>
-                            <span class="text-xs text-muted" hidden=move || metric.get() != "tokens">"Tokens are per session"</span>
-                            {toggles("Group by", group, &[("agent", "Agent"), ("stage", "Stage")], Signal::derive(move || metric.get() == "tokens"))}
-                            {toggles("Metric", metric, &[("ms", "Agent time"), ("tokens", "Tokens")], Signal::stored(false))}
-                        </div>
-                        <div id="range-empty" class="flex flex-col items-center gap-2 py-10 text-center" hidden=move || !model.with(|m| m.chart_empty)>
-                            <h2 class="m-0 text-base font-semibold">"No events in this range"</h2>
-                            <p class="m-0 text-sm text-muted">{move || format!("Nothing ran in the last {} days.", range.get())}</p>
-                            <button id="show-all" type="button" class="btn" on:click=move |_| range.set("0".into())>"Show All"</button>
-                        </div>
-                        <div class="relative h-72" hidden=move || model.with(|m| m.chart_empty)><canvas id="chart" role="img" aria-label="Chart"></canvas></div>
-                    </section>
-                    <section class="card p-4 min-w-0">
-                        <h2 class="card-title">"Agents and models"</h2>
-                        <div class="overflow-x-auto"><table id="agents" class="w-full border-collapse">
-                            <thead><tr><th>"Stage"</th><th>"Agent"</th><th>"Model"</th><th class="num">"Events"</th><th class="num">"Errors"</th><th class="num">"Time (ms)"</th></tr></thead>
-                            <tbody>{move || model.with(|m| m.agents.iter().map(|a| ui! {
-                                <tr><td>{a[0].clone()}</td><td>{a[1].clone()}</td><td>{a[2].clone()}</td><td class="num">{a[3].clone()}</td><td class="num">{a[4].clone()}</td><td class="num">{a[5].clone()}</td></tr>
-                            }).collect_view())}</tbody>
-                        </table></div>
-                    </section>
-                </div>
+                {charts}
                 <section id="sessions" class="card p-4" hidden=move || model.with(|m| m.sessions.is_empty()) && sessions_q.get().is_empty()>
                     <div class="flex flex-wrap gap-x-4 gap-y-2 items-center mb-3">
                         <h2 class="card-title m-0 flex-1">"Session token usage (main transcript, latest snapshot per session)"</h2>
