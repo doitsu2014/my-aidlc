@@ -298,9 +298,11 @@ pub fn bucket_label(t: f64, hourly: bool, offset_min: i32) -> String {
     }
 }
 
-/// The stage position of one intent from its events: one class per stage (`done`, `current`,
-/// `todo`) and the label (`design 2/6`, `done 6/6`, `, closed`).
-pub fn progress(list: &[&serde_json::Value]) -> (Vec<&'static str>, String) {
+/// The stage position of one intent from its events, for the Monitor rail: the rail stage
+/// (`closed`, `done` once maintain is approved, the current stage, or `""` with no stage event),
+/// Done or Current (usage events carry no runner state, so never Waiting or Blocked) and the label
+/// (`design 2/6`, `done 6/6`, `, closed`).
+pub fn progress(list: &[&serde_json::Value]) -> (&'static str, RailState, String) {
     let cur = list
         .iter()
         .filter_map(|e| STAGES.iter().position(|s| e["stage"] == *s))
@@ -314,13 +316,17 @@ pub fn progress(list: &[&serde_json::Value]) -> (Vec<&'static str>, String) {
     let closed = list
         .iter()
         .any(|e| e["event"] == "intent.closed" && e["outcome"] == "ok");
-    let classes = (0..STAGES.len())
-        .map(|i| match cur {
-            Some(c) if i < c || (i == c && cur_done) => "done",
-            Some(c) if i == c => "current",
-            _ => "todo",
-        })
-        .collect();
+    let stage = match cur {
+        _ if closed => "closed",
+        Some(c) if cur_done && c == STAGES.len() - 1 => "done",
+        Some(c) => STAGES[c],
+        None => "",
+    };
+    let state = if cur_done {
+        RailState::Done
+    } else {
+        RailState::Current
+    };
     let mut label = match cur {
         None => String::new(),
         Some(c) if cur_done && c == STAGES.len() - 1 => "done 6/6".to_owned(),
@@ -333,7 +339,137 @@ pub fn progress(list: &[&serde_json::Value]) -> (Vec<&'static str>, String) {
             ", closed"
         };
     }
-    (classes, label)
+    (stage, state, label)
+}
+
+/// Where an intent stands in its current stage, as the stage rail and stepper show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailState {
+    Current,
+    Waiting,
+    Blocked,
+    Done,
+}
+
+/// The six rail segment classes (`done`, `cur`, `wait`, `blocked` or none) and the aria label
+/// (`deploy 5/6, awaiting you`) for an intent at `stage`. `done` and `closed` fill every segment;
+/// an unknown stage (unreadable intent) shows an empty rail with no label.
+pub fn rail(stage: &str, state: RailState) -> ([&'static str; 6], String) {
+    if stage == "done" || stage == "closed" {
+        return (["done"; 6], format!("{stage} 6/6"));
+    }
+    let Some(at) = STAGES.iter().position(|s| *s == stage) else {
+        return ([""; 6], String::new());
+    };
+    let (class, suffix) = match state {
+        RailState::Current => ("cur", ""),
+        RailState::Waiting => ("wait", ", awaiting you"),
+        RailState::Blocked => ("blocked", ", blocked"),
+        RailState::Done => ("done", ", done"),
+    };
+    let mut segs = [""; 6];
+    segs[..at].fill("done");
+    segs[at] = class;
+    (segs, format!("{stage} {}/6{suffix}", at + 1))
+}
+
+/// The rail state of an intent from its current stage status and its runner state (`""` when the
+/// runner does not manage it). The runner wins; without one, `ready` is the stage waiting on its
+/// gate decision.
+pub fn rail_state(status: &str, runner: &str) -> RailState {
+    match (status, runner) {
+        (_, "blocked") => RailState::Blocked,
+        (_, "awaiting_approval") | ("ready", "") => RailState::Waiting,
+        ("approved" | "skipped", _) => RailState::Done,
+        _ => RailState::Current,
+    }
+}
+
+/// The `.badge` class for a runner, stage, outcome or CI state, as `design-system.html#status`
+/// shows it. `ready` is the stage waiting on a gate decision, so it shares `warn` with
+/// `awaiting_approval`. `pass` and `fail` are the `pr_status` CI results. `rejected` is never
+/// stored (a rejection resets the stage to `pending`), so it, `pending`, `skipped` and any other
+/// state get the neutral badge.
+pub fn badge_class(state: &str) -> &'static str {
+    match state {
+        "queued" => "badge info",
+        "running" => "badge info live",
+        "awaiting_approval" | "ready" => "badge warn",
+        "blocked" | "error" | "fail" => "badge err",
+        "approved" | "done" | "ok" | "pass" => "badge ok",
+        _ => "badge",
+    }
+}
+
+/// The current stage row of an intent (`/api/intents/<id>`) when it waits on a human gate
+/// decision: the runner is not running it, its status is `ready` and its policy `human`.
+pub fn decision_row(intent: &serde_json::Value) -> Option<serde_json::Value> {
+    if intent["runner"]["state"] == "running" {
+        return None;
+    }
+    intent["stages"]
+        .as_array()?
+        .iter()
+        .find(|r| r["stage"] == intent["stage"])
+        .filter(|r| r["status"] == "ready" && r["policy"] == "human")
+        .cloned()
+}
+
+/// The stage rows that have an artifact (a path, not empty and not `-`), in stage order, and the
+/// index of the tab to open: the `current` stage's, else the last, else 0.
+pub fn artifact_tabs(rows: &[serde_json::Value], current: &str) -> (Vec<serde_json::Value>, usize) {
+    let tabs: Vec<serde_json::Value> = rows
+        .iter()
+        .filter(|r| {
+            r["artifact"]
+                .as_str()
+                .is_some_and(|a| !a.is_empty() && a != "-")
+        })
+        .cloned()
+        .collect();
+    let at = tabs
+        .iter()
+        .position(|r| r["stage"] == current)
+        .unwrap_or(tabs.len().saturating_sub(1));
+    (tabs, at)
+}
+
+/// A human gate decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Approve,
+    Reject,
+}
+
+impl Decision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Decision::Approve => "approve",
+            Decision::Reject => "reject",
+        }
+    }
+}
+
+pub const REASON_REQUIRED: &str = "A reason is required to reject.";
+
+/// The `POST /api/intents/<id>/gate` body. The reason is trimmed, `null` when empty, and required
+/// to reject.
+pub fn gate_body(
+    stage: &str,
+    decision: Decision,
+    revision: Option<&str>,
+    reason: &str,
+) -> Result<serde_json::Value, &'static str> {
+    let reason = reason.trim();
+    if decision == Decision::Reject && reason.is_empty() {
+        return Err(REASON_REQUIRED);
+    }
+    Ok(serde_json::json!({
+        "stage": stage,
+        "decision": decision.as_str(),
+        "revision": revision,
+        "reason": (!reason.is_empty()).then_some(reason),
+    }))
 }
 
 /// The change text and class of a tile: `▲ +12%`, `▼ 5%`, `new` or `–`. `invert` flips good and
@@ -475,16 +611,22 @@ mod tests {
     fn progress_and_change_like_app_js() {
         let e = |stage: &str, event: &str| serde_json::json!({"stage": stage, "event": event, "outcome": "ok"});
         let (a, b) = (e("plan", "gate.approved"), e("design", "stage.started"));
-        let (classes, label) = progress(&[&a, &b]);
         assert_eq!(
-            (classes[..3].to_vec(), label.as_str()),
-            (vec!["done", "current", "todo"], "design 2/6")
+            progress(&[&a, &b]),
+            ("design", RailState::Current, "design 2/6".to_owned())
         );
         let (m, c) = (
             e("maintain", "gate.approved"),
             e("maintain", "intent.closed"),
         );
-        assert_eq!(progress(&[&m, &c]).1, "done 6/6, closed");
+        assert_eq!(
+            progress(&[&m, &c]),
+            ("closed", RailState::Done, "done 6/6, closed".to_owned())
+        );
+        assert_eq!(
+            progress(&[&m]),
+            ("done", RailState::Done, "done 6/6".to_owned())
+        );
         assert_eq!(
             change(12.0, Some(10.0), false),
             ("▲ +20%".to_owned(), "chg-up")
@@ -495,6 +637,189 @@ mod tests {
         );
         assert_eq!(change(3.0, Some(0.0), true), ("new".to_owned(), "chg-down"));
         assert_eq!(change(3.0, None, false), ("–".to_owned(), ""));
+    }
+
+    #[test]
+    fn rail_covers_six_stages_by_four_states() {
+        let cases = [
+            (RailState::Current, "cur", ""),
+            (RailState::Waiting, "wait", ", awaiting you"),
+            (RailState::Blocked, "blocked", ", blocked"),
+            (RailState::Done, "done", ", done"),
+        ];
+        for (at, stage) in STAGES.iter().enumerate() {
+            for (state, class, suffix) in cases {
+                let (segs, label) = rail(stage, state);
+                for (i, seg) in segs.iter().enumerate() {
+                    let want = match i.cmp(&at) {
+                        std::cmp::Ordering::Less => "done",
+                        std::cmp::Ordering::Equal => class,
+                        std::cmp::Ordering::Greater => "",
+                    };
+                    assert_eq!(*seg, want, "{stage} {state:?} segment {i}");
+                }
+                assert_eq!(label, format!("{stage} {}/6{suffix}", at + 1));
+            }
+        }
+        assert_eq!(
+            rail("deploy", RailState::Waiting).1,
+            "deploy 5/6, awaiting you"
+        );
+    }
+
+    #[test]
+    fn rail_finished_and_unknown_stages() {
+        assert_eq!(
+            rail("done", RailState::Current),
+            (["done"; 6], "done 6/6".to_owned())
+        );
+        assert_eq!(
+            rail("closed", RailState::Blocked),
+            (["done"; 6], "closed 6/6".to_owned())
+        );
+        for stage in ["", "bogus"] {
+            assert_eq!(rail(stage, RailState::Waiting), ([""; 6], String::new()));
+        }
+    }
+
+    #[test]
+    fn rail_state_from_status_and_runner() {
+        let cases = [
+            ("ready", "blocked", RailState::Blocked),
+            ("pending", "awaiting_approval", RailState::Waiting),
+            ("ready", "", RailState::Waiting),
+            ("ready", "running", RailState::Current),
+            ("approved", "", RailState::Done),
+            ("skipped", "", RailState::Done),
+            ("pending", "queued", RailState::Current),
+        ];
+        for (status, runner, want) in cases {
+            assert_eq!(rail_state(status, runner), want, "{status} {runner}");
+        }
+    }
+
+    #[test]
+    fn badge_class_matches_design_system() {
+        let cases = [
+            ("queued", "badge info"),
+            ("running", "badge info live"),
+            ("awaiting_approval", "badge warn"),
+            ("blocked", "badge err"),
+            ("pending", "badge"),
+            ("approved", "badge ok"),
+            ("skipped", "badge"),
+            ("ready", "badge warn"),
+            ("ok", "badge ok"),
+            ("error", "badge err"),
+            ("done", "badge ok"),
+        ];
+        for (state, want) in cases {
+            assert_eq!(badge_class(state), want, "{state}");
+        }
+    }
+
+    #[test]
+    fn badge_class_ci_pass_fail() {
+        assert_eq!(badge_class("pass"), "badge ok");
+        assert_eq!(badge_class("fail"), "badge err");
+    }
+
+    fn intent(runner: &str, status: &str, policy: &str) -> serde_json::Value {
+        serde_json::json!({
+            "stage": "deploy",
+            "runner": if runner.is_empty() { serde_json::Value::Null } else { serde_json::json!({"state": runner}) },
+            "stages": [
+                {"stage": "test", "status": "approved", "policy": "human"},
+                {"stage": "deploy", "status": status, "policy": policy, "revision": "fnv1a64:abc"},
+            ],
+        })
+    }
+
+    #[test]
+    fn decision_row_awaiting_approval_ready_human_returns_row() {
+        let row = decision_row(&intent("awaiting_approval", "ready", "human"));
+        assert_eq!(row.map(|r| r["stage"].clone()), Some("deploy".into()));
+        assert!(decision_row(&intent("", "ready", "human")).is_some());
+    }
+
+    #[test]
+    fn decision_row_delegated_policy_returns_none() {
+        assert_eq!(
+            decision_row(&intent("awaiting_approval", "ready", "delegated")),
+            None
+        );
+    }
+
+    #[test]
+    fn decision_row_pending_status_returns_none() {
+        assert_eq!(
+            decision_row(&intent("awaiting_approval", "pending", "human")),
+            None
+        );
+    }
+
+    #[test]
+    fn decision_row_runner_running_returns_none() {
+        assert_eq!(decision_row(&intent("running", "ready", "human")), None);
+    }
+
+    #[test]
+    fn gate_body_approve_trims_reason() {
+        assert_eq!(
+            gate_body("deploy", Decision::Approve, Some("fnv1a64:abc"), "  ok  "),
+            Ok(
+                serde_json::json!({"stage": "deploy", "decision": "approve", "revision": "fnv1a64:abc", "reason": "ok"})
+            )
+        );
+    }
+
+    #[test]
+    fn gate_body_approve_empty_reason_is_null() {
+        let body = gate_body("deploy", Decision::Approve, Some("fnv1a64:abc"), "").unwrap();
+        assert_eq!(
+            body.to_string(),
+            r#"{"stage":"deploy","decision":"approve","revision":"fnv1a64:abc","reason":null}"#
+        );
+    }
+
+    #[test]
+    fn gate_body_reject_blank_reason_is_reason_required() {
+        assert_eq!(
+            gate_body("deploy", Decision::Reject, Some("fnv1a64:abc"), "   "),
+            Err(REASON_REQUIRED)
+        );
+        assert_eq!(
+            gate_body("deploy", Decision::Reject, None, " fix X ").map(|b| b["reason"].clone()),
+            Ok("fix X".into())
+        );
+    }
+
+    fn rows(artifacts: [&str; 4]) -> Vec<serde_json::Value> {
+        ["plan", "design", "build", "test"]
+            .iter()
+            .zip(artifacts)
+            .map(|(s, a)| serde_json::json!({"stage": s, "artifact": a}))
+            .collect()
+    }
+
+    #[test]
+    fn artifact_tabs_current_with_artifact_selects_it() {
+        let (tabs, at) = artifact_tabs(&rows(["intent.md", "spec.md", "plan.md", "-"]), "build");
+        let stages: Vec<_> = tabs.iter().map(|r| r["stage"].clone()).collect();
+        assert_eq!(stages, ["plan", "design", "build"]);
+        assert_eq!(at, 2);
+    }
+
+    #[test]
+    fn artifact_tabs_current_without_artifact_selects_last() {
+        let (tabs, at) = artifact_tabs(&rows(["intent.md", "spec.md", "plan.md", "-"]), "test");
+        assert_eq!((tabs.len(), at), (3, 2));
+    }
+
+    #[test]
+    fn artifact_tabs_none_is_empty_and_zero() {
+        let (tabs, at) = artifact_tabs(&rows(["", "-", "-", "-"]), "plan");
+        assert_eq!((tabs.len(), at), (0, 0));
     }
 
     #[test]

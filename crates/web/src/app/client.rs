@@ -188,6 +188,24 @@ pub fn focus(id: &str) {
     let _ = id;
 }
 
+/// Scrolls the element `id` into view when the location hash names it: `#<id>`, or one
+/// `&`-separated part of it, since the first-open link puts the token in the same fragment
+/// (`#token=<t>&<id>`). Client only.
+pub fn reveal(id: &str) {
+    #[cfg(feature = "hydrate")]
+    if browser::hash()
+        .trim_start_matches('#')
+        .split('&')
+        .any(|p| p == id)
+    {
+        if let Some(el) = browser::element(id) {
+            el.scroll_into_view();
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = id;
+}
+
 /// Clicks the element with this id, as a user would (client only).
 pub fn click(id: &str) {
     #[cfg(feature = "hydrate")]

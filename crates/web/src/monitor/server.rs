@@ -1219,7 +1219,8 @@ mod tests {
         })
     }
 
-    /// AC3 (R2): the v4 component classes exist, and every `var(--x)` is a default-theme token.
+    /// AC3 (R2): the v4 component classes exist, and every `var(--x)` is a default-theme token or a
+    /// custom property the file declares (the rail and stepper hue `--c`).
     #[test]
     fn tailwind_classes_match_design() {
         let raw = crate_file("style/tailwind.css");
@@ -1248,10 +1249,31 @@ mod tests {
             ".card-hd",
             ".card-ft",
             ".kbd",
+            ".rail",
+            ".rail i",
+            ".rail i.done",
+            ".rail i.cur",
+            ".rail i.wait",
+            ".rail i.blocked",
+            ".stepper",
+            ".step",
+            ".step.done",
+            ".step.cur",
+            ".tl",
+            ".approve",
         ] {
             assert!(has_rule(&css, sel), "no rule for {sel}");
         }
-        for gone in [".pill {", ".tab {"] {
+        // The v3 dot and badge names are split so a grep of `src` for them finds no user left.
+        for gone in [
+            ".pill {",
+            ".tab {",
+            ".dot {",
+            concat!(".dot", "-done {"),
+            concat!(".dot", "-current {"),
+            concat!(".badge", "-ok {"),
+            concat!(".badge", "-err {"),
+        ] {
             assert!(!css.contains(gone), "{gone}");
         }
         let default = tailwind_default(&raw);
@@ -1259,8 +1281,8 @@ mod tests {
             let rest = &css[i + 4..];
             let name = &rest[..rest.find([')', ',']).unwrap()];
             assert!(
-                default.contains_key(name),
-                "var({name}) is not a default token"
+                default.contains_key(name) || css.contains(&format!("{name}:")),
+                "var({name}) is not a default token or declared in the file"
             );
         }
     }

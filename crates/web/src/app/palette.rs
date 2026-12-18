@@ -1,6 +1,8 @@
 //! Global keyboard: `⌘K` / `Ctrl+K` opens the command palette, `?` the shortcuts dialog, `Esc`
-//! closes either. The decisions (`shortcut`, `items`, `filter`) are plain functions; the DOM glue
-//! runs only after hydration. Keys typed in an editable element are never taken.
+//! closes either. `A` / `R` belong to the intent page's decision card, which listens for them
+//! itself and ignores them while any dialog is open. The decisions (`shortcut`, `items`, `filter`)
+//! are plain functions; the DOM glue runs only after hydration. Keys typed in an editable element
+//! are never taken.
 
 use super::client::{self, use_navigate_keep_hash, use_session};
 use super::sidebar::{pages, RepoFilter};
@@ -15,6 +17,9 @@ use std::time::Duration;
 pub enum Overlay {
     Palette,
     Shortcuts,
+    /// A page's own `aria-modal` dialog (any `Modal`). Found in the DOM by `modal_open`; never
+    /// stored in `OverlaySignal`.
+    Dialog,
 }
 
 #[derive(Clone, Copy)]
@@ -25,6 +30,8 @@ pub enum Shortcut {
     OpenPalette,
     OpenShortcuts,
     Close,
+    Approve,
+    FocusReason,
 }
 
 /// A key press, as the global handler sees it.
@@ -48,6 +55,8 @@ pub fn shortcut(k: &KeyPress, in_editable: bool, open: Option<Overlay>) -> Optio
         "k" | "K" if (k.meta || k.ctrl) && !k.alt => Some(Shortcut::OpenPalette),
         // Shift is ignored: most layouts need it for `?`.
         "?" if !(k.ctrl || k.meta || k.alt) => Some(Shortcut::OpenShortcuts),
+        "a" | "A" if !(k.ctrl || k.meta || k.alt) => Some(Shortcut::Approve),
+        "r" | "R" if !(k.ctrl || k.meta || k.alt) => Some(Shortcut::FocusReason),
         _ => None,
     }
 }
@@ -179,6 +188,8 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Esc", "Close"),
     ("↑ ↓ Enter", "Choose in the palette"),
     ("← → Home End", "Move between Settings tabs"),
+    ("A", "Approve the open gate (intent page)"),
+    ("R", "Go to the reject reason (intent page)"),
 ];
 
 pub fn provide_overlays() {
@@ -240,19 +251,32 @@ pub fn Overlays() -> impl IntoView {
     }
 }
 
-/// One window `keydown` listener. It acts only on a shortcut (and then prevents the default);
-/// every other key, arrows and keys in editable elements included, is left alone.
+/// Whether a key event comes from an input, textarea, select or contenteditable element.
+#[cfg(feature = "hydrate")]
+pub fn in_editable(ev: &leptos::ev::KeyboardEvent) -> bool {
+    use wasm_bindgen::JsCast;
+    ev.target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+        .is_some_and(|el| {
+            matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT")
+                || el.is_content_editable()
+        })
+}
+
+/// Whether any `aria-modal` dialog is in the DOM. `Modal` and the palette mount theirs only while
+/// open.
+#[cfg(feature = "hydrate")]
+pub fn modal_open() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector("[aria-modal=\"true\"]").ok().flatten())
+        .is_some()
+}
+
+/// One window `keydown` listener. It acts only on a global shortcut (and then prevents the
+/// default); every other key, arrows, `A`/`R` and keys in editable elements included, is left alone.
 #[cfg(feature = "hydrate")]
 fn global_keys(overlays: OverlaySignal) {
-    use wasm_bindgen::JsCast;
-    let in_editable = |ev: &leptos::ev::KeyboardEvent| {
-        ev.target()
-            .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
-            .is_some_and(|el| {
-                matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT")
-                    || el.is_content_editable()
-            })
-    };
     let _ = window_event_listener(leptos::ev::keydown, move |ev| {
         let key = ev.key();
         let press = KeyPress {
@@ -264,12 +288,14 @@ fn global_keys(overlays: OverlaySignal) {
         let Some(action) = shortcut(&press, in_editable(&ev), overlays.0.get_untracked()) else {
             return;
         };
-        ev.prevent_default();
         match action {
             Shortcut::OpenPalette => open(overlays, Overlay::Palette),
             Shortcut::OpenShortcuts => open(overlays, Overlay::Shortcuts),
             Shortcut::Close => close(overlays),
+            // The decision card's own listener handles these, only while it is shown.
+            Shortcut::Approve | Shortcut::FocusReason => return,
         }
+        ev.prevent_default();
     });
 }
 
@@ -480,6 +506,67 @@ mod tests {
             alt: false,
         };
         assert_eq!(shortcut(&q, true, None), None);
+    }
+
+    #[test]
+    fn a_and_upper_a_approve() {
+        assert_eq!(key("a", false, false, false), Some(Shortcut::Approve));
+        assert_eq!(key("A", false, false, false), Some(Shortcut::Approve));
+    }
+
+    #[test]
+    fn r_and_upper_r_focus_reason() {
+        assert_eq!(key("r", false, false, false), Some(Shortcut::FocusReason));
+        assert_eq!(key("R", false, false, false), Some(Shortcut::FocusReason));
+    }
+
+    fn plain(key: &str) -> KeyPress<'_> {
+        KeyPress {
+            key,
+            ctrl: false,
+            meta: false,
+            alt: false,
+        }
+    }
+
+    #[test]
+    fn a_in_editable_is_none() {
+        assert_eq!(shortcut(&plain("a"), true, None), None);
+        assert_eq!(shortcut(&plain("r"), true, None), None);
+    }
+
+    #[test]
+    fn a_with_ctrl_meta_or_alt_is_none() {
+        assert_eq!(key("a", true, false, false), None);
+        assert_eq!(key("a", false, true, false), None);
+        assert_eq!(key("a", false, false, true), None);
+        assert_eq!(key("r", false, true, false), None);
+    }
+
+    #[test]
+    fn a_with_overlay_open_is_none() {
+        for o in [Overlay::Palette, Overlay::Shortcuts] {
+            assert_eq!(shortcut(&plain("a"), false, Some(o)), None);
+            assert_eq!(shortcut(&plain("r"), false, Some(o)), None);
+        }
+    }
+
+    #[test]
+    fn a_and_r_with_dialog_open_is_none() {
+        for k in ["a", "A", "r", "R"] {
+            assert_eq!(shortcut(&plain(k), false, Some(Overlay::Dialog)), None);
+        }
+        assert_eq!(shortcut(&plain("a"), false, None), Some(Shortcut::Approve));
+        assert_eq!(
+            shortcut(&plain("r"), false, None),
+            Some(Shortcut::FocusReason)
+        );
+    }
+
+    #[test]
+    fn shortcuts_list_a_and_r() {
+        let keys: Vec<&str> = SHORTCUTS.iter().map(|(k, _)| *k).collect();
+        assert!(keys.contains(&"A") && keys.contains(&"R"), "{keys:?}");
     }
 
     #[test]

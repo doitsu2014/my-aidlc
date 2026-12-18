@@ -244,9 +244,9 @@ pub fn ExtensionsPage(
                     <li>
                         <button type="button" class="side-item" aria-current=current.to_string() on:click=move |_| { saved.set(String::new()); selected.set(pick.clone()) }>
                             <span class="flex-1 min-w-0 truncate">{iname.clone()}</span>
-                            {hub_mode.then(|| ui! { <span class=if hub_on { "badge-ok" } else { "label" } title=if hub_on { "hub layer present" } else { "no hub layer" }>{if hub_on { "H" } else { "·" }}</span> })}
-                            <span class=move || if repo_on.get() { "badge-ok" } else { "label" } title=move || if repo_on.get() { "repo layer present" } else { "no repo layer" }>{move || if repo_on.get() { "R" } else { "·" }}</span>
-                            {(it["conflict"] == true).then(|| ui! { <span class="badge-err">"conflict"</span> })}
+                            {hub_mode.then(|| ui! { <span class=if hub_on { "badge ok plain" } else { "label" } title=if hub_on { "hub layer present" } else { "no hub layer" }>{if hub_on { "H" } else { "·" }}</span> })}
+                            <span class=move || if repo_on.get() { "badge ok plain" } else { "label" } title=move || if repo_on.get() { "repo layer present" } else { "no repo layer" }>{move || if repo_on.get() { "R" } else { "·" }}</span>
+                            {(it["conflict"] == true).then(|| ui! { <span class="badge err">"conflict"</span> })}
                         </button>
                     </li>
                 }

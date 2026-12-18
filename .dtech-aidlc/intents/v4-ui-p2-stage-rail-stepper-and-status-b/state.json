@@ -1,0 +1,157 @@
+{
+  "id": "v4-ui-p2-stage-rail-stepper-and-status-b",
+  "title": "v4 UI P2: stage rail, stepper and status badges",
+  "parent": null,
+  "created": "2026-12-18T09:22:27.066Z",
+  "stage": "closed",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-18T09:24:59.196Z",
+      "revision": "fnv1a64:a06b927348259c26:7809"
+    },
+    "design": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-18T09:30:41.880Z",
+      "revision": "fnv1a64:41f2edc147164572:21366"
+    },
+    "build": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-18T10:10:35.881Z",
+      "revision": "plan:fnv1a64:220608de39bdffcf:22494"
+    },
+    "test": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-18T10:21:58.706Z",
+      "revision": "fnv1a64:2a3a3b9b080a1589:8446"
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-18T09:22:27.066Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T09:24:03.144Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T09:24:59.196Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "decision": "approve",
+      "actor": "local",
+      "revision": "fnv1a64:a06b927348259c26:7809",
+      "reason": null
+    },
+    {
+      "at": "2026-12-18T09:30:30.960Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T09:30:41.880Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "decision": "approve",
+      "actor": "local",
+      "revision": "fnv1a64:41f2edc147164572:21366",
+      "reason": null
+    },
+    {
+      "at": "2026-12-18T09:40:07.678Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T10:09:52.507Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T10:10:35.881Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "decision": "approve",
+      "actor": "local",
+      "revision": "plan:fnv1a64:220608de39bdffcf:22494",
+      "reason": null
+    },
+    {
+      "at": "2026-12-18T10:21:37.530Z",
+      "action": "report",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T10:21:58.706Z",
+      "action": "approve",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "decision": "approve",
+      "actor": "local",
+      "revision": "fnv1a64:2a3a3b9b080a1589:8446",
+      "reason": null
+    },
+    {
+      "at": "2026-12-18T10:23:36.982Z",
+      "action": "close",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "note": "Ships with P4 in one PR"
+    }
+  ],
+  "closed": {
+    "reason": "Ships with P4 in one PR",
+    "at_stage": "deploy",
+    "by": "ductranhuu",
+    "origin": "claude-session",
+    "at": "2026-12-18T10:23:36.982Z"
+  }
+}
