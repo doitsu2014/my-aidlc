@@ -385,19 +385,91 @@ pub fn rail_state(status: &str, runner: &str) -> RailState {
     }
 }
 
-/// The `.badge` class for a runner, stage or outcome state, as `design-system.html#status` shows
-/// it. `ready` is the stage waiting on a gate decision, so it shares `warn` with
-/// `awaiting_approval`. `rejected` is never stored (a rejection resets the stage to `pending`), so
-/// it, `pending`, `skipped` and any other state get the neutral badge.
+/// The `.badge` class for a runner, stage, outcome or CI state, as `design-system.html#status`
+/// shows it. `ready` is the stage waiting on a gate decision, so it shares `warn` with
+/// `awaiting_approval`. `pass` and `fail` are the `pr_status` CI results. `rejected` is never
+/// stored (a rejection resets the stage to `pending`), so it, `pending`, `skipped` and any other
+/// state get the neutral badge.
 pub fn badge_class(state: &str) -> &'static str {
     match state {
         "queued" => "badge info",
         "running" => "badge info live",
         "awaiting_approval" | "ready" => "badge warn",
-        "blocked" | "error" => "badge err",
-        "approved" | "done" | "ok" => "badge ok",
+        "blocked" | "error" | "fail" => "badge err",
+        "approved" | "done" | "ok" | "pass" => "badge ok",
         _ => "badge",
     }
+}
+
+/// The current stage row of an intent (`/api/intents/<id>`) when it waits on a human gate
+/// decision: the runner is not running it, its status is `ready` and its policy `human`.
+pub fn decision_row(intent: &serde_json::Value) -> Option<serde_json::Value> {
+    if intent["runner"]["state"] == "running" {
+        return None;
+    }
+    intent["stages"]
+        .as_array()?
+        .iter()
+        .find(|r| r["stage"] == intent["stage"])
+        .filter(|r| r["status"] == "ready" && r["policy"] == "human")
+        .cloned()
+}
+
+/// The stage rows that have an artifact (a path, not empty and not `-`), in stage order, and the
+/// index of the tab to open: the `current` stage's, else the last, else 0.
+pub fn artifact_tabs(rows: &[serde_json::Value], current: &str) -> (Vec<serde_json::Value>, usize) {
+    let tabs: Vec<serde_json::Value> = rows
+        .iter()
+        .filter(|r| {
+            r["artifact"]
+                .as_str()
+                .is_some_and(|a| !a.is_empty() && a != "-")
+        })
+        .cloned()
+        .collect();
+    let at = tabs
+        .iter()
+        .position(|r| r["stage"] == current)
+        .unwrap_or(tabs.len().saturating_sub(1));
+    (tabs, at)
+}
+
+/// A human gate decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Approve,
+    Reject,
+}
+
+impl Decision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Decision::Approve => "approve",
+            Decision::Reject => "reject",
+        }
+    }
+}
+
+pub const REASON_REQUIRED: &str = "A reason is required to reject.";
+
+/// The `POST /api/intents/<id>/gate` body. The reason is trimmed, `null` when empty, and required
+/// to reject.
+pub fn gate_body(
+    stage: &str,
+    decision: Decision,
+    revision: Option<&str>,
+    reason: &str,
+) -> Result<serde_json::Value, &'static str> {
+    let reason = reason.trim();
+    if decision == Decision::Reject && reason.is_empty() {
+        return Err(REASON_REQUIRED);
+    }
+    Ok(serde_json::json!({
+        "stage": stage,
+        "decision": decision.as_str(),
+        "revision": revision,
+        "reason": (!reason.is_empty()).then_some(reason),
+    }))
 }
 
 /// The change text and class of a tile: `▲ +12%`, `▼ 5%`, `new` or `–`. `invert` flips good and
@@ -644,6 +716,110 @@ mod tests {
         for (state, want) in cases {
             assert_eq!(badge_class(state), want, "{state}");
         }
+    }
+
+    #[test]
+    fn badge_class_ci_pass_fail() {
+        assert_eq!(badge_class("pass"), "badge ok");
+        assert_eq!(badge_class("fail"), "badge err");
+    }
+
+    fn intent(runner: &str, status: &str, policy: &str) -> serde_json::Value {
+        serde_json::json!({
+            "stage": "deploy",
+            "runner": if runner.is_empty() { serde_json::Value::Null } else { serde_json::json!({"state": runner}) },
+            "stages": [
+                {"stage": "test", "status": "approved", "policy": "human"},
+                {"stage": "deploy", "status": status, "policy": policy, "revision": "fnv1a64:abc"},
+            ],
+        })
+    }
+
+    #[test]
+    fn decision_row_awaiting_approval_ready_human_returns_row() {
+        let row = decision_row(&intent("awaiting_approval", "ready", "human"));
+        assert_eq!(row.map(|r| r["stage"].clone()), Some("deploy".into()));
+        assert!(decision_row(&intent("", "ready", "human")).is_some());
+    }
+
+    #[test]
+    fn decision_row_delegated_policy_returns_none() {
+        assert_eq!(
+            decision_row(&intent("awaiting_approval", "ready", "delegated")),
+            None
+        );
+    }
+
+    #[test]
+    fn decision_row_pending_status_returns_none() {
+        assert_eq!(
+            decision_row(&intent("awaiting_approval", "pending", "human")),
+            None
+        );
+    }
+
+    #[test]
+    fn decision_row_runner_running_returns_none() {
+        assert_eq!(decision_row(&intent("running", "ready", "human")), None);
+    }
+
+    #[test]
+    fn gate_body_approve_trims_reason() {
+        assert_eq!(
+            gate_body("deploy", Decision::Approve, Some("fnv1a64:abc"), "  ok  "),
+            Ok(
+                serde_json::json!({"stage": "deploy", "decision": "approve", "revision": "fnv1a64:abc", "reason": "ok"})
+            )
+        );
+    }
+
+    #[test]
+    fn gate_body_approve_empty_reason_is_null() {
+        let body = gate_body("deploy", Decision::Approve, Some("fnv1a64:abc"), "").unwrap();
+        assert_eq!(
+            body.to_string(),
+            r#"{"stage":"deploy","decision":"approve","revision":"fnv1a64:abc","reason":null}"#
+        );
+    }
+
+    #[test]
+    fn gate_body_reject_blank_reason_is_reason_required() {
+        assert_eq!(
+            gate_body("deploy", Decision::Reject, Some("fnv1a64:abc"), "   "),
+            Err(REASON_REQUIRED)
+        );
+        assert_eq!(
+            gate_body("deploy", Decision::Reject, None, " fix X ").map(|b| b["reason"].clone()),
+            Ok("fix X".into())
+        );
+    }
+
+    fn rows(artifacts: [&str; 4]) -> Vec<serde_json::Value> {
+        ["plan", "design", "build", "test"]
+            .iter()
+            .zip(artifacts)
+            .map(|(s, a)| serde_json::json!({"stage": s, "artifact": a}))
+            .collect()
+    }
+
+    #[test]
+    fn artifact_tabs_current_with_artifact_selects_it() {
+        let (tabs, at) = artifact_tabs(&rows(["intent.md", "spec.md", "plan.md", "-"]), "build");
+        let stages: Vec<_> = tabs.iter().map(|r| r["stage"].clone()).collect();
+        assert_eq!(stages, ["plan", "design", "build"]);
+        assert_eq!(at, 2);
+    }
+
+    #[test]
+    fn artifact_tabs_current_without_artifact_selects_last() {
+        let (tabs, at) = artifact_tabs(&rows(["intent.md", "spec.md", "plan.md", "-"]), "test");
+        assert_eq!((tabs.len(), at), (3, 2));
+    }
+
+    #[test]
+    fn artifact_tabs_none_is_empty_and_zero() {
+        let (tabs, at) = artifact_tabs(&rows(["", "-", "-", "-"]), "plan");
+        assert_eq!((tabs.len(), at), (0, 0));
     }
 
     #[test]
