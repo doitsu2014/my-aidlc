@@ -308,6 +308,20 @@ pub fn Badge(#[prop(into)] state: String) -> impl IntoView {
     ui! { <span class=class>{label}</span> }
 }
 
+/// A stage as a `.stage` chip; the hue comes from CSS `.stage[data-stage]`, never from Rust. No
+/// stage is a muted dash; a name outside the six stages is plain muted text, never a blank chip.
+#[component]
+pub fn StageChip(#[prop(into)] stage: String) -> impl IntoView {
+    if format::STAGES.contains(&stage.as_str()) {
+        let label = stage.clone();
+        ui! { <span class="stage" data-stage=stage>{label}</span> }.into_any()
+    } else if stage.is_empty() {
+        ui! { <span class="text-subtle">"—"</span> }.into_any()
+    } else {
+        ui! { <span class="text-muted">{stage}</span> }.into_any()
+    }
+}
+
 /// A view of an `/api` result: the content, or the error text.
 pub fn or_error<T: IntoView + 'static>(
     r: Result<serde_json::Value, client::ApiError>,
@@ -455,6 +469,30 @@ mod tests {
         let words: Vec<&str> = class.split_whitespace().filter(|w| *w != "ui").collect();
         assert_eq!(words, ["badge", "info", "live"], "{html}");
         assert!(html.contains(">running<"), "{html}");
+    }
+
+    #[test]
+    fn stage_chip_renders_known_empty_and_other() {
+        let words = |html: &str| -> Vec<String> {
+            classes_of(html, "<span")[0]
+                .split_whitespace()
+                .filter(|w| *w != "ui")
+                .map(str::to_owned)
+                .collect()
+        };
+        let known = render(Mode::Hub, || ui! { <StageChip stage="build"/> });
+        assert_eq!(words(&known), ["stage"], "{known}");
+        assert!(known.contains("data-stage=\"build\""), "{known}");
+        assert!(known.contains(">build<"), "{known}");
+
+        let empty = render(Mode::Hub, || ui! { <StageChip stage=""/> });
+        assert_eq!(words(&empty), ["text-subtle"], "{empty}");
+        assert!(empty.contains('—'), "{empty}");
+
+        let other = render(Mode::Hub, || ui! { <StageChip stage="review"/> });
+        assert_eq!(words(&other), ["text-muted"], "{other}");
+        assert!(other.contains(">review<"), "{other}");
+        assert!(!other.contains("data-stage"), "{other}");
     }
 
     #[test]

@@ -11,7 +11,9 @@ use super::format::{
 };
 use super::settings::{rows_of, text};
 use super::sidebar::{HubInfo, Tasks};
-use super::{or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, StageRail, Stepper};
+use super::{
+    or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, StageChip, StageRail, Stepper,
+};
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 use serde_json::{json, Value};
@@ -232,8 +234,7 @@ fn NeedCard(item: NeedItem, msg: RwSignal<String>) -> impl IntoView {
     let head = |badge: AnyView, id: String| {
         ui! { <div class="flex items-center gap-2">{badge}<span class="flex-1"></span><span class="id">{id}</span></div> }
     };
-    let stage_label = stage.clone();
-    let chip = ui! { <span class="stage" data-stage=stage>{stage_label}</span> };
+    let chip = ui! { <StageChip stage/> };
     let intent = format!("/board/intent/{id}");
     match need {
         Need::Awaiting => ui! {
