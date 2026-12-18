@@ -53,7 +53,13 @@ pub fn with_model(text: &str, model: &str) -> String {
     };
     let new_fm: Vec<String> = fm
         .lines()
-        .map(|l| if l.starts_with("model:") { format!("model: {model}") } else { l.to_owned() })
+        .map(|l| {
+            if l.starts_with("model:") {
+                format!("model: {model}")
+            } else {
+                l.to_owned()
+            }
+        })
         .collect();
     let newline = if fm.contains("\r\n") { "\r\n" } else { "\n" };
     text.replacen(fm, &new_fm.join(newline), 1)
@@ -63,7 +69,9 @@ fn read_json(root: &Path, rel: &str) -> Result<Value, String> {
     match std::fs::read_to_string(root.join(rel)) {
         Ok(t) => match serde_json::from_str::<Value>(&t) {
             Ok(v @ Value::Object(_)) => Ok(v),
-            _ => Err(format!("{rel} is not a JSON object; fix it, then rerun install")),
+            _ => Err(format!(
+                "{rel} is not a JSON object; fix it, then rerun install"
+            )),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         Err(e) => Err(format!("cannot read {rel}: {e}")),
@@ -97,10 +105,20 @@ pub fn install(root: &Path, name: &str) -> Result<Value, String> {
     }
     for (agent, text) in AGENTS {
         let (model, _) = config::model_for(root, agent)?;
-        write(root, &format!("{}/{agent}.md", h.agents_dir), &with_model(text, &model), &mut written)?;
+        write(
+            root,
+            &format!("{}/{agent}.md", h.agents_dir),
+            &with_model(text, &model),
+            &mut written,
+        )?;
     }
     for (cmd, text) in COMMANDS {
-        write(root, &format!("{}/{cmd}.md", h.commands_dir), text, &mut written)?;
+        write(
+            root,
+            &format!("{}/{cmd}.md", h.commands_dir),
+            text,
+            &mut written,
+        )?;
     }
 
     let mut settings = read_json(root, h.settings)?;
@@ -130,9 +148,15 @@ pub fn install(root: &Path, name: &str) -> Result<Value, String> {
         if groups.is_null() {
             *groups = json!([]);
         }
-        let list = groups.as_array_mut().ok_or_else(|| bad(&format!("hooks.{event} is not an array")))?;
+        let list = groups
+            .as_array_mut()
+            .ok_or_else(|| bad(&format!("hooks.{event} is not an array")))?;
         // 2.0.8 wrote the command without `|| true`; upgrade that exact string in place.
-        for x in list.iter_mut().filter_map(|g| g["hooks"].as_array_mut()).flatten() {
+        for x in list
+            .iter_mut()
+            .filter_map(|g| g["hooks"].as_array_mut())
+            .flatten()
+        {
             if x["command"] == "dtech-aidlc telemetry collect-session --hook" {
                 x["command"] = json!(HOOK);
             }
@@ -141,7 +165,9 @@ pub fn install(root: &Path, name: &str) -> Result<Value, String> {
         let present = list.iter().any(|g| {
             g["hooks"].as_array().is_some_and(|hs| {
                 hs.iter().any(|x| {
-                    x["command"].as_str().is_some_and(|c| c.contains("collect-session") && c.contains("--hook"))
+                    x["command"]
+                        .as_str()
+                        .is_some_and(|c| c.contains("collect-session") && c.contains("--hook"))
                 })
             })
         });
@@ -155,7 +181,8 @@ pub fn install(root: &Path, name: &str) -> Result<Value, String> {
     if !mcp["mcpServers"].is_object() {
         mcp["mcpServers"] = json!({});
     }
-    mcp["mcpServers"]["dtech-aidlc"] = json!({"command": "dtech-aidlc-mcp", "args": ["--project", "."]});
+    mcp["mcpServers"]["dtech-aidlc"] =
+        json!({"command": "dtech-aidlc-mcp", "args": ["--project", "."]});
     write(root, h.mcp, &pretty(&mcp), &mut written)?;
 
     std::fs::create_dir_all(crate::intent::intents_dir(root))
@@ -186,6 +213,9 @@ mod tests {
     #[test]
     fn with_model_changes_only_the_frontmatter() {
         let t = "---\nname: a\nmodel: opus\n---\nmodel: opus in body\n";
-        assert_eq!(with_model(t, "haiku"), "---\nname: a\nmodel: haiku\n---\nmodel: opus in body\n");
+        assert_eq!(
+            with_model(t, "haiku"),
+            "---\nname: a\nmodel: haiku\n---\nmodel: opus in body\n"
+        );
     }
 }

@@ -2,8 +2,8 @@
 //! Mode, GitHub and connection pills. Board appears only in a hub.
 
 use super::client::{use_session, Conn, NavLink};
-use super::{use_mode, Mode};
 use super::ui;
+use super::{use_mode, Mode};
 use leptos::prelude::*;
 use leptos_router::hooks::use_location;
 use serde_json::Value;
@@ -35,7 +35,10 @@ pub fn TopBar() -> impl IntoView {
         }
     });
     Effect::new(move |_| {
-        if let Some(name) = hub.get().and_then(|h| h["name"].as_str().map(str::to_owned)) {
+        if let Some(name) = hub
+            .get()
+            .and_then(|h| h["name"].as_str().map(str::to_owned))
+        {
             set_document_title(&format!("{name} · dtech-aidlc"));
         }
     });
@@ -44,13 +47,36 @@ pub fn TopBar() -> impl IntoView {
     let current = move |href: &'static str| {
         Signal::derive(move || {
             let p = path.get();
-            let at = if p.starts_with("/board") && p != "/board/extensions" { "/board".to_owned() } else if p == "/" { if mode == Mode::Hub { "/board" } else { "/monitor" }.to_owned() } else { p };
+            let at = if p.starts_with("/board") && p != "/board/extensions" {
+                "/board".to_owned()
+            } else if p == "/" {
+                if mode == Mode::Hub {
+                    "/board"
+                } else {
+                    "/monitor"
+                }
+                .to_owned()
+            } else {
+                p
+            };
             at == href
         })
     };
-    let extensions = if mode == Mode::Hub { "/board/extensions" } else { "/extensions" };
-    let brand = move || hub.get().and_then(|h| h["name"].as_str().map(str::to_owned)).unwrap_or_else(|| "dtech-aidlc".to_owned());
-    let brand_title = move || hub.get().and_then(|h| h["description"].as_str().map(str::to_owned)).unwrap_or_default();
+    let extensions = if mode == Mode::Hub {
+        "/board/extensions"
+    } else {
+        "/extensions"
+    };
+    let brand = move || {
+        hub.get()
+            .and_then(|h| h["name"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| "dtech-aidlc".to_owned())
+    };
+    let brand_title = move || {
+        hub.get()
+            .and_then(|h| h["description"].as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
     ui! {
         <header id="topbar" class="sticky top-0 z-10 border-b border-border bg-bg">
             <div class="px-4 py-2 flex flex-wrap gap-x-4 gap-y-2 items-center">
@@ -76,9 +102,14 @@ pub fn TopBar() -> impl IntoView {
 fn RepoPicker() -> impl IntoView {
     let session = use_session();
     let RepoFilter(repo) = expect_context::<RepoFilter>();
-    let rows = LocalResource::new(move || async move { session.get("/api/settings/registry").await.ok() });
+    let rows =
+        LocalResource::new(move || async move { session.get("/api/settings/registry").await.ok() });
     let options = move || {
-        let roots = rows.get().flatten().map(|v| v["roots"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
+        let roots = rows
+            .get()
+            .flatten()
+            .map(|v| v["roots"].as_array().cloned().unwrap_or_default())
+            .unwrap_or_default();
         roots
             .into_iter()
             .map(|r| {
@@ -111,10 +142,18 @@ fn ModePill() -> impl IntoView {
 #[component]
 fn GitHubPill() -> impl IntoView {
     let session = use_session();
-    let st = LocalResource::new(move || async move { session.get("/api/settings/github").await.ok() });
+    let st =
+        LocalResource::new(move || async move { session.get("/api/settings/github").await.ok() });
     let text = move || match st.get().flatten() {
         None => "GitHub: …".to_owned(),
-        Some(v) if v["method"] == "B" => format!("GitHub: PAT {}", if v["b"]["set"] == true { "set" } else { "not set" }),
+        Some(v) if v["method"] == "B" => format!(
+            "GitHub: PAT {}",
+            if v["b"]["set"] == true {
+                "set"
+            } else {
+                "not set"
+            }
+        ),
         Some(v) if v["a"]["logged_in"] == true => "GitHub: signed in".to_owned(),
         Some(_) => "GitHub: not signed in".to_owned(),
     };

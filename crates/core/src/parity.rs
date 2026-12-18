@@ -1,0 +1,335 @@
+//! The CLI and web parity table (P3b R10, spec §4): every board route, the CLI command that does
+//! the same thing, and the core function both call. `route` is the path pattern (`*` for an id
+//! segment); `body` names the body variant when one route has several (`""` otherwise); `cli` is
+//! the command prefix `dtech-aidlc help` must contain (`none` when there is no CLI command).
+
+pub struct Row {
+    pub method: &'static str,
+    pub route: &'static str,
+    pub body: &'static str,
+    pub cli: &'static str,
+    pub core_fn: &'static str,
+}
+
+const fn row(
+    method: &'static str,
+    route: &'static str,
+    body: &'static str,
+    cli: &'static str,
+    core_fn: &'static str,
+) -> Row {
+    Row {
+        method,
+        route,
+        body,
+        cli,
+        core_fn,
+    }
+}
+
+pub const ROWS: &[Row] = &[
+    row(
+        "GET",
+        "/api/settings/general",
+        "",
+        "settings general",
+        "hub::general",
+    ),
+    row(
+        "PUT",
+        "/api/settings/general",
+        "",
+        "settings general",
+        "hub::set_general",
+    ),
+    row(
+        "GET",
+        "/api/settings/workflow",
+        "",
+        "settings workflow",
+        "hub::workflow",
+    ),
+    row(
+        "PUT",
+        "/api/settings/workflow",
+        "",
+        "settings workflow",
+        "hub::set_workflow",
+    ),
+    row("GET", "/api/settings/repos", "", "repos", "repos::list_hub"),
+    row(
+        "PUT",
+        "/api/settings/repos",
+        "add",
+        "repos add",
+        "repos::add_hub",
+    ),
+    row(
+        "PUT",
+        "/api/settings/repos",
+        "edit",
+        "repos edit",
+        "repos::edit_hub",
+    ),
+    row(
+        "PUT",
+        "/api/settings/repos",
+        "delete",
+        "repos delete",
+        "repos::delete_hub",
+    ),
+    row(
+        "POST",
+        "/api/settings/repos/check",
+        "",
+        "repos check",
+        "repos::check",
+    ),
+    row("GET", "/api/settings/ai", "", "ai status", "ai::view"),
+    row(
+        "PUT",
+        "/api/settings/ai",
+        "active",
+        "ai use",
+        "ai::set_active",
+    ),
+    row(
+        "PUT",
+        "/api/settings/ai",
+        "profile",
+        "ai profile set",
+        "ai::upsert_profile",
+    ),
+    row(
+        "PUT",
+        "/api/settings/ai",
+        "delete",
+        "ai profile delete",
+        "ai::delete_profile",
+    ),
+    row(
+        "PUT",
+        "/api/settings/ai",
+        "key",
+        "ai set-key",
+        "ai::set_key",
+    ),
+    row(
+        "PUT",
+        "/api/settings/ai",
+        "remove_key",
+        "ai remove-key",
+        "ai::remove_key",
+    ),
+    row(
+        "POST",
+        "/api/settings/ai/test",
+        "",
+        "ai test",
+        "runner_loop::ai_test",
+    ),
+    row(
+        "GET",
+        "/api/settings/agents",
+        "",
+        "config model",
+        "ai::agents_view",
+    ),
+    row(
+        "GET",
+        "/api/settings/github",
+        "",
+        "github status",
+        "github::view",
+    ),
+    row(
+        "PUT",
+        "/api/settings/github",
+        "method",
+        "github method",
+        "github::set_method",
+    ),
+    row(
+        "PUT",
+        "/api/settings/github",
+        "token",
+        "github set-token",
+        "github::set_token",
+    ),
+    row(
+        "PUT",
+        "/api/settings/github",
+        "remove_token",
+        "github remove-token",
+        "github::remove_token",
+    ),
+    row(
+        "PUT",
+        "/api/settings/github",
+        "switch",
+        "github switch",
+        "github::switch_account",
+    ),
+    row(
+        "PUT",
+        "/api/settings/github",
+        "logout",
+        "github logout",
+        "github::logout_account",
+    ),
+    row(
+        "POST",
+        "/api/settings/github/test",
+        "",
+        "github test",
+        "github::test",
+    ),
+    row(
+        "POST",
+        "/api/settings/github/login",
+        "",
+        "github login --device",
+        "device_login::start",
+    ),
+    row(
+        "GET",
+        "/api/settings/github/login",
+        "",
+        "github login --device",
+        "device_login::poll",
+    ),
+    row(
+        "DELETE",
+        "/api/settings/github/login",
+        "",
+        "github login --device",
+        "device_login::cancel",
+    ),
+    row(
+        "GET",
+        "/api/extensions",
+        "",
+        "extensions list",
+        "extension::listing",
+    ),
+    row(
+        "GET",
+        "/api/extensions/*/*",
+        "",
+        "extensions show",
+        "extension::detail",
+    ),
+    row(
+        "PUT",
+        "/api/extensions/hub/*/*",
+        "",
+        "extensions save",
+        "extension::save_hub",
+    ),
+    row("PUT", "/api/extensions/repo/*/*", "", "none", "none"),
+    row(
+        "POST",
+        "/api/intents/*/retry",
+        "",
+        "intent retry",
+        "runner::retry",
+    ),
+    row(
+        "POST",
+        "/api/intents/*/run",
+        "",
+        "intent run",
+        "runner::run",
+    ),
+    row(
+        "POST",
+        "/api/intents/*/gate",
+        "approve",
+        "approve",
+        "intent::gate",
+    ),
+    row(
+        "POST",
+        "/api/intents/*/gate",
+        "reject",
+        "reject",
+        "intent::gate",
+    ),
+    row("GET", "/api/intents/*", "", "status", "intent::detail"),
+    row("GET", "/api/tasks", "", "task list", "task::list"),
+    row("GET", "/api/tasks/*", "", "task show", "task::detail"),
+    row("POST", "/api/tasks", "", "task new", "task::new"),
+    row(
+        "POST",
+        "/api/tasks/*/intents",
+        "",
+        "start",
+        "task::add_intent",
+    ),
+    row("POST", "/api/tasks/*/done", "", "task done", "task::done"),
+    row(
+        "GET",
+        "/api/settings/registry",
+        "",
+        "registry",
+        "home::roots",
+    ),
+    row(
+        "PUT",
+        "/api/settings/registry",
+        "remove",
+        "registry remove",
+        "home::remove_missing",
+    ),
+    row(
+        "GET",
+        "/api/settings/access",
+        "",
+        "port",
+        "home::saved_port",
+    ),
+    row(
+        "PUT",
+        "/api/settings/access",
+        "port",
+        "port",
+        "home::set_port",
+    ),
+    row(
+        "PUT",
+        "/api/settings/access",
+        "rotate",
+        "token rotate",
+        "home::rotate_token",
+    ),
+];
+
+/// Each non-GET method of each `(route, allow)` with no row of the same method and route, as
+/// `"<METHOD> <route>"`: a web write the CLI cannot do.
+pub fn missing(routes: &[(&str, &str)], rows: &[Row]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (route, allow) in routes {
+        for method in allow.split(", ").filter(|m| *m != "GET") {
+            if !rows.iter().any(|r| r.method == method && r.route == *route) {
+                out.push(format!("{method} {route}"));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parity_missing_reports_gap() {
+        let routes = [
+            ("/api/settings/general", "GET, PUT"),
+            ("/api/x", "PUT"),
+            ("/api/settings/github/login", "GET, POST, DELETE"),
+        ];
+        assert_eq!(missing(&routes, ROWS), ["PUT /api/x"]);
+        assert_eq!(missing(&[("/api/y", "GET")], ROWS), Vec::<String>::new());
+    }
+}

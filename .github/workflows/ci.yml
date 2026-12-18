@@ -99,6 +99,40 @@ jobs:
         if: steps.cargo-leptos.outputs.cache-hit != 'true'
         run: cargo install cargo-leptos --locked --version "$CARGO_LEPTOS_VERSION"
 
+      # cargo-leptos 0.3.13 uses a tool found on PATH before it downloads one, so the three
+      # site tools are fetched here and checked against pinned SHA-256 sums first.
+      - name: Fetch site tools (checksummed)
+        env:
+          WASM_BINDGEN_VERSION: 0.2.130
+          WASM_OPT_VERSION: version_123
+        run: |
+          set -euo pipefail
+          grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | grep -q "^version = \"$WASM_BINDGEN_VERSION\"$" \
+            || { echo "Cargo.lock wasm-bindgen is not $WASM_BINDGEN_VERSION: update the pins"; exit 1; }
+          if [ "$RUNNER_OS" = macOS ]; then
+            tw=tailwindcss-macos-arm64; tw_sha=f3f4f5d1727e2b693b8f1c9a1492b5dd87008c86ea286bee1589cb458e6235fc
+            wb=wasm-bindgen-$WASM_BINDGEN_VERSION-aarch64-apple-darwin; wb_sha=b90ddb9357f584b1af897d58ad77e4cce2b48fc17e2a967bc249a87f72809444
+            bn=binaryen-$WASM_OPT_VERSION-arm64-macos; bn_sha=74428be348c1a09863e7b642a1fa948cabf8ec9561052233d8288e941951725b
+          else
+            tw=tailwindcss-linux-x64; tw_sha=e47695cee3f0d90623a91f3939b08bdee610eb5ad99340adff9d4145b284d6cc
+            wb=wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl; wb_sha=9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
+            bn=binaryen-$WASM_OPT_VERSION-x86_64-linux; bn_sha=e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe
+          fi
+          d="$RUNNER_TEMP/site-tools"
+          mkdir -p "$d/bin"
+          cd "$d"
+          curl -fsSLo tailwindcss "https://github.com/tailwindlabs/tailwindcss/releases/download/$LEPTOS_TAILWIND_VERSION/$tw"
+          curl -fsSLo wb.tar.gz "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN_VERSION/$wb.tar.gz"
+          curl -fsSLo bn.tar.gz "https://github.com/WebAssembly/binaryen/releases/download/$WASM_OPT_VERSION/$bn.tar.gz"
+          printf '%s  %s\n' "$tw_sha" tailwindcss "$wb_sha" wb.tar.gz "$bn_sha" bn.tar.gz | shasum -a 256 -c -
+          chmod +x tailwindcss
+          mv tailwindcss bin/
+          tar -xzf wb.tar.gz
+          mv "$wb/wasm-bindgen" bin/
+          tar -xzf bn.tar.gz
+          echo "$d/bin" >> "$GITHUB_PATH"
+          echo "$d/binaryen-$WASM_OPT_VERSION/bin" >> "$GITHUB_PATH"
+
       - name: Build the site
         run: cargo leptos build --release
 

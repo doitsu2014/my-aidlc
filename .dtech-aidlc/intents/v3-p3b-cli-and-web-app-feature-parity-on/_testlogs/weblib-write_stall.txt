@@ -1,0 +1,9 @@
+   Compiling dtech-aidlc-web v2.19.0 (D:\Workspace\doitsu-technology\my-aidlc\crates\web)
+warning: dtech-aidlc-web@2.19.0: site not built: run cargo leptos build --release before cargo install
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.54s
+     Running unittests src\lib.rs (target\debug\build\dtech-aidlc-web/f24b5a98c650592c\out\dtech_aidlc_web-f24b5a98c650592c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 96 filtered out; finished in 0.00s
+

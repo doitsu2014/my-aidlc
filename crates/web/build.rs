@@ -4,6 +4,8 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+include!("site_check.rs");
+
 fn content_type(file: &str) -> Option<&'static str> {
     match file.rsplit_once('.')?.1 {
         "js" => Some("text/javascript; charset=utf-8"),
@@ -19,9 +21,14 @@ fn main() {
     }
     println!("cargo::rustc-check-cfg=cfg(site_embedded)");
     println!("cargo:rerun-if-env-changed=DTECH_AIDLC_WEB_SITE");
-    let site = std::env::var_os("DTECH_AIDLC_WEB_SITE").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR")).join("../../target/site")
-    });
+    let site = std::env::var_os("DTECH_AIDLC_WEB_SITE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(
+                std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+            )
+            .join("../../target/site")
+        });
     let pkg = site.join("pkg");
     println!("cargo:rerun-if-changed={}", pkg.display());
     let mut files: Vec<(String, PathBuf)> = std::fs::read_dir(&pkg)
@@ -32,15 +39,27 @@ fn main() {
         .filter(|(name, _)| content_type(name).is_some())
         .collect();
     files.sort();
+    let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
+    if !files.is_empty() && !site_complete(&names) {
+        println!("cargo:warning=site incomplete: run cargo leptos build --release");
+        files.clear();
+    }
     let mut out = String::from("pub static SITE: &[(&str, &str, &[u8])] = &[\n");
     for (name, path) in &files {
         let abs = path.canonicalize().unwrap_or_else(|_| path.clone());
         println!("cargo:rerun-if-changed={}", abs.display());
-        let _ = writeln!(out, "    (\"/pkg/{name}\", \"{}\", include_bytes!({:?})),", content_type(name).unwrap_or_default(), abs.display().to_string());
+        let _ = writeln!(
+            out,
+            "    (\"/pkg/{name}\", \"{}\", include_bytes!({:?})),",
+            content_type(name).unwrap_or_default(),
+            abs.display().to_string()
+        );
     }
     out.push_str("];\n");
     if files.is_empty() {
-        println!("cargo:warning=site not built: run cargo leptos build --release before cargo install");
+        println!(
+            "cargo:warning=site not built: run cargo leptos build --release before cargo install"
+        );
     } else {
         println!("cargo:rustc-cfg=site_embedded");
     }

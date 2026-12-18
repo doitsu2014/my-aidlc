@@ -15,7 +15,9 @@ fn install(repo: &Path, home: &Path) -> Output {
 }
 
 fn registry(home: &Path) -> Vec<Value> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(home.join("registry.json")).unwrap()).unwrap();
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join("registry.json")).unwrap())
+            .unwrap();
     v["roots"].as_array().unwrap().clone()
 }
 
@@ -27,11 +29,18 @@ fn install_registers_root_once_and_second_repo_adds_one() {
     std::fs::create_dir_all(&b).unwrap();
     for _ in 0..2 {
         let out = install(&a, &home);
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     let roots = registry(&home);
     assert_eq!(roots.len(), 1);
-    assert_eq!(roots[0]["path"], a.canonicalize().unwrap().to_str().unwrap());
+    assert_eq!(
+        roots[0]["path"],
+        a.canonicalize().unwrap().to_str().unwrap()
+    );
     assert!(roots[0]["name"].as_str().unwrap().starts_with('a'));
     assert!(install(&b, &home).status.success());
     assert_eq!(registry(&home).len(), 2);
@@ -47,7 +56,10 @@ fn invalid_registry_is_an_error_and_untouched() {
     let out = install(&repo, &home);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("registry.json"));
-    assert_eq!(std::fs::read_to_string(home.join("registry.json")).unwrap(), r#"{"roots": 5}"#);
+    assert_eq!(
+        std::fs::read_to_string(home.join("registry.json")).unwrap(),
+        r#"{"roots": 5}"#
+    );
     assert!(!repo.join(".claude").exists());
 }
 
@@ -74,14 +86,31 @@ fn monitor_is_text() {
     assert!(cli(&root, &["install"]).0);
     let (ok, out, err) = cli(&root, &["start", "Refund flow", "--json"]);
     assert!(ok, "{err}");
-    let id = serde_json::from_str::<Value>(&out).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = serde_json::from_str::<Value>(&out).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let (ok, out, err) = cli(&root, &["monitor"]);
     assert!(ok, "{err}");
-    assert!(out.starts_with("Intents\nREPO") && out.contains(&id) && out.contains("plan 1/6") && out.contains("intent.started"), "{out}");
+    assert!(
+        out.starts_with("Intents\nREPO")
+            && out.contains(&id)
+            && out.contains("plan 1/6")
+            && out.contains("intent.started"),
+        "{out}"
+    );
     let (ok, out, _) = cli(&root, &["monitor", &id]);
-    assert!(ok && out.contains("Timeline (times UTC)") && out.contains("intent.started"), "{out}");
+    assert!(
+        ok && out.contains("Timeline (times UTC)") && out.contains("intent.started"),
+        "{out}"
+    );
     let (ok, out, _) = cli(&root, &["monitor", "--limit", "1", "--json"]);
-    assert!(ok && serde_json::from_str::<Value>(&out).unwrap()["events"].as_array().is_some_and(|e| !e.is_empty()), "{out}");
+    assert!(
+        ok && serde_json::from_str::<Value>(&out).unwrap()["events"]
+            .as_array()
+            .is_some_and(|e| !e.is_empty()),
+        "{out}"
+    );
     let (ok, _, err) = cli(&root, &["monitor", "--repo", "nope"]);
     assert!(!ok && err.contains("unknown --repo"), "{err}");
     let (ok, _, err) = cli(&root, &["monitor", "--port", "1"]);
@@ -94,7 +123,10 @@ fn init_hub(dir: &Path, home: &Path, name: Option<&str>) -> Output {
     if let Some(n) = name {
         c.args(["--name", n]);
     }
-    c.current_dir(dir.parent().unwrap()).env("DTECH_AIDLC_HOME", home).output().unwrap()
+    c.current_dir(dir.parent().unwrap())
+        .env("DTECH_AIDLC_HOME", home)
+        .output()
+        .unwrap()
 }
 
 #[test]
@@ -102,7 +134,11 @@ fn init_hub_twice_is_idempotent() {
     let t = tmp();
     let (hub, home) = (t.join("hub"), t.join("home"));
     let out = init_hub(&hub, &home, Some("Payments Hub"));
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let cfg_path = hub.join(".dtech-aidlc/config.json");
     let cfg: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
     assert_eq!(cfg["name"], "Payments Hub");
@@ -116,10 +152,20 @@ fn init_hub_twice_is_idempotent() {
     let roots = registry(&home);
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0]["kind"], "hub");
-    assert_eq!(roots[0]["path"], hub.canonicalize().unwrap().to_str().unwrap());
-    let (c1, r1) = (std::fs::read(&cfg_path).unwrap(), std::fs::read(home.join("registry.json")).unwrap());
+    assert_eq!(
+        roots[0]["path"],
+        hub.canonicalize().unwrap().to_str().unwrap()
+    );
+    let (c1, r1) = (
+        std::fs::read(&cfg_path).unwrap(),
+        std::fs::read(home.join("registry.json")).unwrap(),
+    );
     let out = init_hub(&hub, &home, Some("Payments Hub"));
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(std::fs::read(&cfg_path).unwrap(), c1);
     assert_eq!(std::fs::read(home.join("registry.json")).unwrap(), r1);
 }
@@ -134,6 +180,9 @@ fn init_hub_on_a_repo_fails() {
     let out = init_hub(&repo, &home, None);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("registered as a repo"));
-    assert_eq!(std::fs::read(repo.join(".dtech-aidlc/config.json")).unwrap(), cfg);
+    assert_eq!(
+        std::fs::read(repo.join(".dtech-aidlc/config.json")).unwrap(),
+        cfg
+    );
     assert!(registry(&home)[0].get("kind").is_none());
 }

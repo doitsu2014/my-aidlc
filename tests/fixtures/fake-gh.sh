@@ -22,6 +22,7 @@ case "$1 $2 $3" in
   "auth login --web")
     # Device-code sign-in (P2c D11): an optional pre-delay (P2d D10), the code lines, a delay,
     # then the exit code.
+    echo $$ > "__DIR__/gh.login.pid"
     sleep "$(cat "__DIR__/gh.login.predelay" 2>/dev/null || echo 0)"
     echo "! First copy your one-time code: AB12-CD34" >&2
     echo "Open this URL to continue in your web browser: https://github.com/login/device" >&2
@@ -29,6 +30,11 @@ case "$1 $2 $3" in
     code=$(cat "__DIR__/gh.login.exit" 2>/dev/null || echo 0)
     if [ "$code" = 0 ]; then echo bob > "__DIR__/gh.active"; else echo "fake: login failed" >&2; fi
     exit "$code" ;;
+  "pr list --repo")
+    # PR and CI (P3b R11): __DIR__/gh.pr.<owner>-<repo> when it exists, else no PR.
+    if [ -f "__DIR__/gh.pr.fail" ]; then echo "fake: pr list failed" >&2; exit 1; fi
+    f="__DIR__/gh.pr.$(echo "$4" | tr / -)"
+    if [ -f "$f" ]; then cat "$f"; else echo '[]'; fi ;;
   "auth status "*)
     # The active account is __DIR__/gh.active (default alice).
     active=$(cat "__DIR__/gh.active" 2>/dev/null || echo alice)

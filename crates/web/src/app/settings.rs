@@ -4,7 +4,7 @@
 use super::client::{confirm, copy_text, local, spawn, use_session, ApiError, Session};
 use super::format::{next_tab, STAGES};
 use super::topbar::HubInfo;
-use super::{or_error, ui, use_mode, Field, Mode, Modal, Status};
+use super::{or_error, ui, use_mode, Field, Modal, Mode, Status};
 use leptos::prelude::*;
 use serde_json::{json, Value};
 
@@ -89,7 +89,11 @@ pub fn SettingsView(#[prop(optional)] initial: usize) -> impl IntoView {
 }
 
 /// Loads `path` on the client, again whenever `reload` changes.
-fn load(session: Session, path: &'static str, reload: RwSignal<u32>) -> LocalResource<Result<Value, ApiError>> {
+fn load(
+    session: Session,
+    path: &'static str,
+    reload: RwSignal<u32>,
+) -> LocalResource<Result<Value, ApiError>> {
     LocalResource::new(move || {
         reload.track();
         async move { session.get(path).await }
@@ -97,7 +101,14 @@ fn load(session: Session, path: &'static str, reload: RwSignal<u32>) -> LocalRes
 }
 
 /// Runs a write, then shows its error text in `msg` or calls `done` with the reply.
-fn write(session: Session, method: &'static str, path: &'static str, body: Value, msg: RwSignal<String>, done: impl FnOnce(Value) + 'static) {
+fn write(
+    session: Session,
+    method: &'static str,
+    path: &'static str,
+    body: Value,
+    msg: RwSignal<String>,
+    done: impl FnOnce(Value) + 'static,
+) {
     spawn(async move {
         match session.send(method, path, &body).await {
             Ok(v) => done(v),
@@ -123,11 +134,28 @@ fn AccessPanel() -> impl IntoView {
     let rotated = RwSignal::new(None::<String>);
     Effect::new(move |_| {
         if let Some(Ok(a)) = access.get() {
-            port.set(a["port_saved"].as_u64().map(|p| p.to_string()).unwrap_or_default());
+            port.set(
+                a["port_saved"]
+                    .as_u64()
+                    .map(|p| p.to_string())
+                    .unwrap_or_default(),
+            );
         }
     });
-    let masked = move || access.get().and_then(Result::ok).and_then(|a| a["token_masked"].as_str().map(str::to_owned)).unwrap_or_default();
-    let placeholder = move || access.get().and_then(Result::ok).map(|a| a["port_default"].to_string()).unwrap_or_default();
+    let masked = move || {
+        access
+            .get()
+            .and_then(Result::ok)
+            .and_then(|a| a["token_masked"].as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let placeholder = move || {
+        access
+            .get()
+            .and_then(Result::ok)
+            .map(|a| a["port_default"].to_string())
+            .unwrap_or_default()
+    };
     let save_port = move |_| {
         let v = port.get_untracked();
         let value = match v.trim() {
@@ -137,7 +165,14 @@ fn AccessPanel() -> impl IntoView {
                 _ => return msg.set("Port must be 1 to 65535".into()),
             },
         };
-        write(session, "PUT", "/api/settings/access", json!({"port": value}), msg, move |_| msg.set("Saved. Restart dtech-aidlc-web to use it.".into()));
+        write(
+            session,
+            "PUT",
+            "/api/settings/access",
+            json!({"port": value}),
+            msg,
+            move |_| msg.set("Saved. Restart dtech-aidlc-web to use it.".into()),
+        );
     };
     let rotate = move |_| {
         let body = json!({"rotate": true, "current": current.get_untracked()});
@@ -151,7 +186,9 @@ fn AccessPanel() -> impl IntoView {
                     msg.set("Rotated. Other open tabs must sign in again.".into());
                     reload.update(|n| *n += 1);
                 }
-                Err(ApiError::Status(403, _)) => msg.set("Rotate refused: the current value does not match.".into()),
+                Err(ApiError::Status(403, _)) => {
+                    msg.set("Rotate refused: the current value does not match.".into())
+                }
                 Err(e) => msg.set(e.to_string()),
             }
         });
@@ -188,10 +225,17 @@ fn RegistryPanel() -> impl IntoView {
     let msg = RwSignal::new(String::new());
     let remove = move |name: String| {
         let done_name = name.clone();
-        write(session, "PUT", "/api/settings/registry", json!({"remove": name}), msg, move |_| {
-            msg.set(format!("Removed {done_name}"));
-            reload.update(|n| *n += 1);
-        });
+        write(
+            session,
+            "PUT",
+            "/api/settings/registry",
+            json!({"remove": name}),
+            msg,
+            move |_| {
+                msg.set(format!("Removed {done_name}"));
+                reload.update(|n| *n += 1);
+            },
+        );
     };
     let rows = move || {
         registry.get().map(|r| {
@@ -244,7 +288,11 @@ pub fn text(v: &Value) -> String {
 fn GeneralPanel() -> impl IntoView {
     let session = use_session();
     let general = load(session, "/api/settings/general", RwSignal::new(0));
-    let form = move || general.get().map(|r| or_error(r, |g| ui! { <GeneralForm g/> }));
+    let form = move || {
+        general
+            .get()
+            .map(|r| or_error(r, |g| ui! { <GeneralForm g/> }))
+    };
     ui! { {heading("General")} <Suspense>{form}</Suspense> }
 }
 
@@ -256,18 +304,26 @@ fn GeneralForm(g: Value) -> impl IntoView {
     let description = RwSignal::new(text(&g["description"]));
     let hub = use_context::<HubInfo>();
     let save = move |_| {
-        let body = json!({"name": name.get_untracked(), "description": description.get_untracked()});
-        write(session, "PUT", "/api/settings/general", body, msg, move |v| {
-            if let Some(HubInfo(h)) = hub {
-                h.update(|h| {
-                    if let Some(h) = h.as_mut() {
-                        h["name"] = v["name"].clone();
-                        h["description"] = v["description"].clone();
-                    }
-                });
-            }
-            msg.set("Saved.".into());
-        });
+        let body =
+            json!({"name": name.get_untracked(), "description": description.get_untracked()});
+        write(
+            session,
+            "PUT",
+            "/api/settings/general",
+            body,
+            msg,
+            move |v| {
+                if let Some(HubInfo(h)) = hub {
+                    h.update(|h| {
+                        if let Some(h) = h.as_mut() {
+                            h["name"] = v["name"].clone();
+                            h["description"] = v["description"].clone();
+                        }
+                    });
+                }
+                msg.set("Saved.".into());
+            },
+        );
     };
     ui! {
         <div class="flex flex-wrap gap-x-4 gap-y-3 items-end">
@@ -283,7 +339,11 @@ fn GeneralForm(g: Value) -> impl IntoView {
 fn ReposPanel() -> impl IntoView {
     let session = use_session();
     let repos = load(session, "/api/settings/repos", RwSignal::new(0));
-    let body = move || repos.get().map(|r| or_error(r, |v| ui! { <ReposTable repos=rows_of(&v["repos"])/> }));
+    let body = move || {
+        repos
+            .get()
+            .map(|r| or_error(r, |v| ui! { <ReposTable repos=rows_of(&v["repos"])/> }))
+    };
     ui! { <div id="hub-repos" class="flex flex-col gap-4">{heading("Repos")}<Suspense>{body}</Suspense></div> }
 }
 
@@ -294,10 +354,14 @@ fn ReposTable(repos: Vec<Value>) -> impl IntoView {
     let msg = RwSignal::new(String::new());
     let list = RwSignal::new(repos);
     let editing = RwSignal::new(None::<String>);
-    let fields = ["name", "github", "path", "default_branch", "description"].map(|_| RwSignal::new(String::new()));
+    let fields = ["name", "github", "path", "default_branch", "description"]
+        .map(|_| RwSignal::new(String::new()));
     let edit = move |cur: Option<Value>| {
         editing.set(cur.as_ref().map(|c| text(&c["name"])));
-        for (f, k) in fields.iter().zip(["name", "github", "path", "default_branch", "description"]) {
+        for (f, k) in fields
+            .iter()
+            .zip(["name", "github", "path", "default_branch", "description"])
+        {
             f.set(cur.as_ref().map(|c| text(&c[k])).unwrap_or_default());
         }
     };
@@ -310,10 +374,17 @@ fn ReposTable(repos: Vec<Value>) -> impl IntoView {
     };
     let check = move |name: String| {
         msg.set(format!("Checking {name}…"));
-        write(session, "POST", "/api/settings/repos/check", json!({"name": name}), msg, move |v| {
-            list.set(rows_of(&v["repos"]));
-            msg.set(String::new());
-        });
+        write(
+            session,
+            "POST",
+            "/api/settings/repos/check",
+            json!({"name": name}),
+            msg,
+            move |v| {
+                list.set(rows_of(&v["repos"]));
+                msg.set(String::new());
+            },
+        );
     };
     let submit = move |_| {
         let opt = |s: RwSignal<String>| match s.get_untracked().trim() {
@@ -380,7 +451,11 @@ fn ReposTable(repos: Vec<Value>) -> impl IntoView {
 fn WorkflowPanel() -> impl IntoView {
     let session = use_session();
     let workflow = load(session, "/api/settings/workflow", RwSignal::new(0));
-    let form = move || workflow.get().map(|r| or_error(r, |w| ui! { <WorkflowForm w/> }));
+    let form = move || {
+        workflow
+            .get()
+            .map(|r| or_error(r, |w| ui! { <WorkflowForm w/> }))
+    };
     ui! {
         {heading("Workflow")}
         <ul class="m-0 text-sm text-muted">
@@ -400,10 +475,26 @@ fn WorkflowForm(w: Value) -> impl IntoView {
     let max_parallel = RwSignal::new(text(&w["max_parallel"]));
     let timeout = RwSignal::new(text(&w["stage_timeout"]));
     let save = move |_| {
-        let g: serde_json::Map<String, Value> = STAGES.iter().zip(gates).map(|(s, v)| ((*s).to_owned(), json!(v.get_untracked()))).collect();
-        let n = max_parallel.get_untracked().trim().parse::<u64>().map_or(Value::Null, |n| json!(n));
-        let body = json!({"gates": g, "max_parallel": n, "stage_timeout": timeout.get_untracked().trim()});
-        write(session, "PUT", "/api/settings/workflow", body, msg, move |_| msg.set("Saved. Stages that already started keep their policy.".into()));
+        let g: serde_json::Map<String, Value> = STAGES
+            .iter()
+            .zip(gates)
+            .map(|(s, v)| ((*s).to_owned(), json!(v.get_untracked())))
+            .collect();
+        let n = max_parallel
+            .get_untracked()
+            .trim()
+            .parse::<u64>()
+            .map_or(Value::Null, |n| json!(n));
+        let body =
+            json!({"gates": g, "max_parallel": n, "stage_timeout": timeout.get_untracked().trim()});
+        write(
+            session,
+            "PUT",
+            "/api/settings/workflow",
+            body,
+            msg,
+            move |_| msg.set("Saved. Stages that already started keep their policy.".into()),
+        );
     };
     let selects = STAGES
         .iter()
@@ -441,9 +532,14 @@ const LOGIN: &str = "/api/settings/github/login";
 fn GitHubPanel() -> impl IntoView {
     let session = use_session();
     let state = RwSignal::new(None::<Result<Value, ApiError>>);
-    let reload = move || spawn(async move { state.set(Some(session.get("/api/settings/github").await)) });
+    let reload =
+        move || spawn(async move { state.set(Some(session.get("/api/settings/github").await)) });
     Effect::new(move |_| reload());
-    let body = move || state.get().map(|r| or_error(r, |st| ui! { <GitHubForm st state/> }));
+    let body = move || {
+        state
+            .get()
+            .map(|r| or_error(r, |st| ui! { <GitHubForm st state/> }))
+    };
     ui! { <div id="hub-github" class="flex flex-col gap-4">{heading("GitHub")}{body}</div> }
 }
 
@@ -451,7 +547,16 @@ fn GitHubPanel() -> impl IntoView {
 fn GitHubForm(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> impl IntoView {
     let session = use_session();
     let msg = RwSignal::new(String::new());
-    let put = move |body: Value| write(session, "PUT", "/api/settings/github", body, msg, move |v| state.set(Some(Ok(v))));
+    let put = move |body: Value| {
+        write(
+            session,
+            "PUT",
+            "/api/settings/github",
+            body,
+            msg,
+            move |v| state.set(Some(Ok(v))),
+        )
+    };
     let method = text(&st["method"]);
     let keychain = text(&st["keychain"]);
     let kc_line = if keychain == "fake (test)" {
@@ -481,7 +586,11 @@ fn GitHubForm(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
 }
 
 #[component]
-fn GitHubA(a: Value, put: impl Fn(Value) + Copy + Send + Sync + 'static, state: RwSignal<Option<Result<Value, ApiError>>>) -> impl IntoView {
+fn GitHubA(
+    a: Value,
+    put: impl Fn(Value) + Copy + Send + Sync + 'static,
+    state: RwSignal<Option<Result<Value, ApiError>>>,
+) -> impl IntoView {
     let status = if a["gh"] == "missing" {
         "gh: missing. Install the GitHub CLI (gh 2.40 or later)."
     } else if a["logged_in"] == true {
@@ -561,7 +670,8 @@ fn SignIn(state: RwSignal<Option<Result<Value, ApiError>>>) -> impl IntoView {
             flow.set(Some(Ok(json!({"state": "idle"}))));
         })
     };
-    let view = move || match flow.get() {
+    let view = move || {
+        match flow.get() {
         Some(Ok(v)) if v["state"] == "waiting" => {
             let url = text(&v["url"]);
             let href = url.clone();
@@ -584,25 +694,44 @@ fn SignIn(state: RwSignal<Option<Result<Value, ApiError>>>) -> impl IntoView {
         }
         .into_any(),
         None => ().into_any(),
+    }
     };
     ui! { <div class="flex flex-col gap-2">{view}</div> }
 }
 
 #[component]
-fn GitHubB(b: Value, put: impl Fn(Value) + Copy + Send + Sync + 'static, msg: RwSignal<String>, state: RwSignal<Option<Result<Value, ApiError>>>) -> impl IntoView {
+fn GitHubB(
+    b: Value,
+    put: impl Fn(Value) + Copy + Send + Sync + 'static,
+    msg: RwSignal<String>,
+    state: RwSignal<Option<Result<Value, ApiError>>>,
+) -> impl IntoView {
     let session = use_session();
     let token = RwSignal::new(String::new());
     let set = b["set"] == true;
     let test = move |_| {
         let pat = token.get_untracked();
-        let body = if pat.is_empty() { json!({}) } else { json!({ PAT_FIELD: pat }) };
+        let body = if pat.is_empty() {
+            json!({})
+        } else {
+            json!({ PAT_FIELD: pat })
+        };
         msg.set("Testing…".into());
         spawn(async move {
-            match session.send("POST", "/api/settings/github/test", &body).await {
+            match session
+                .send("POST", "/api/settings/github/test", &body)
+                .await
+            {
                 Err(e) => msg.set(e.to_string()),
                 Ok(v) if !pat.is_empty() => {
-                    let expires = v["expires_at"].as_str().map(|e| format!(", expires {e}")).unwrap_or_default();
-                    msg.set(format!("PAT works for {}{expires}. Not saved yet.", text(&v["login"])));
+                    let expires = v["expires_at"]
+                        .as_str()
+                        .map(|e| format!(", expires {e}"))
+                        .unwrap_or_default();
+                    msg.set(format!(
+                        "PAT works for {}{expires}. Not saved yet.",
+                        text(&v["login"])
+                    ));
                 }
                 Ok(_) => state.set(Some(session.get("/api/settings/github").await)),
             }
@@ -617,7 +746,14 @@ fn GitHubB(b: Value, put: impl Fn(Value) + Copy + Send + Sync + 'static, msg: Rw
         put(json!({ PAT_FIELD: pat }));
     };
     let summary = if set {
-        format!("Token: {}{}", text(&b["last4"]), b["login"].as_str().map(|l| format!(" · login {l}")).unwrap_or_else(|| " · not tested".into()))
+        format!(
+            "Token: {}{}",
+            text(&b["last4"]),
+            b["login"]
+                .as_str()
+                .map(|l| format!(" · login {l}"))
+                .unwrap_or_else(|| " · not tested".into())
+        )
     } else {
         "Token: not set".to_owned()
     };
@@ -625,7 +761,11 @@ fn GitHubB(b: Value, put: impl Fn(Value) + Copy + Send + Sync + 'static, msg: Rw
         Some(at) => format!("Expiry: {at} ({} days)", text(&b["expires_in_days"])),
         None => "Expiry: unknown (GitHub sent no expiry)".to_owned(),
     };
-    let placeholder = if set { format!("{} (paste a new PAT to replace)", text(&b["last4"])) } else { "github_pat_…".to_owned() };
+    let placeholder = if set {
+        format!("{} (paste a new PAT to replace)", text(&b["last4"]))
+    } else {
+        "github_pat_…".to_owned()
+    };
     ui! {
         <div class="flex flex-col gap-2">
             <p class="m-0">{summary}</p>
@@ -651,8 +791,14 @@ const KEY_WARN: &str = "Use a key made only for this hub; agents can read their 
 fn AiPanel() -> impl IntoView {
     let session = use_session();
     let state = RwSignal::new(None::<Result<Value, ApiError>>);
-    Effect::new(move |_| spawn(async move { state.set(Some(session.get("/api/settings/ai").await)) }));
-    let body = move || state.get().map(|r| or_error(r, |st| ui! { <AiProfiles st state/> }));
+    Effect::new(move |_| {
+        spawn(async move { state.set(Some(session.get("/api/settings/ai").await)) })
+    });
+    let body = move || {
+        state
+            .get()
+            .map(|r| or_error(r, |st| ui! { <AiProfiles st state/> }))
+    };
     ui! { <div id="hub-ai" class="flex flex-col gap-4">{heading("AI")}{body}</div> }
 }
 
@@ -660,12 +806,23 @@ fn AiPanel() -> impl IntoView {
 fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> impl IntoView {
     let session = use_session();
     let msg = RwSignal::new(String::new());
-    let put = move |body: Value| write(session, "PUT", "/api/settings/ai", body, msg, move |v| state.set(Some(Ok(v))));
+    let put = move |body: Value| {
+        write(session, "PUT", "/api/settings/ai", body, msg, move |v| {
+            state.set(Some(Ok(v)))
+        })
+    };
     let test = move |name: String| {
         msg.set(format!("Testing {name} (one small request per model)…"));
         spawn(async move {
-            match session.send("POST", "/api/settings/ai/test", &json!({"profile": name})).await {
-                Err(ApiError::Status(status, b)) => msg.set(b["message"].as_str().map_or_else(|| format!("Test failed ({status})"), str::to_owned)),
+            match session
+                .send("POST", "/api/settings/ai/test", &json!({"profile": name}))
+                .await
+            {
+                Err(ApiError::Status(status, b)) => msg.set(
+                    b["message"]
+                        .as_str()
+                        .map_or_else(|| format!("Test failed ({status})"), str::to_owned),
+                ),
                 Err(e) => msg.set(e.to_string()),
                 Ok(_) => state.set(Some(session.get("/api/settings/ai").await)),
             }
@@ -682,8 +839,22 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
         if t.is_null() {
             return "never".to_owned();
         }
-        let parts: Vec<String> = rows_of(&t["results"]).iter().map(|p| format!("{} {} {} ms", text(&p["model"]), text(&p["status"]), text(&p["ms"]))).collect();
-        format!("{} · {}", parts.join(", "), local(t["at"].as_str().unwrap_or("")))
+        let parts: Vec<String> = rows_of(&t["results"])
+            .iter()
+            .map(|p| {
+                format!(
+                    "{} {} {} ms",
+                    text(&p["model"]),
+                    text(&p["status"]),
+                    text(&p["ms"])
+                )
+            })
+            .collect();
+        format!(
+            "{} · {}",
+            parts.join(", "),
+            local(t["at"].as_str().unwrap_or(""))
+        )
     };
     let rows = rows_of(&st["profiles"])
         .into_iter()
@@ -709,8 +880,15 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
         .collect_view();
     let preview = match st["env_preview"].as_array() {
         Some(kv) => {
-            let lines: Vec<String> = kv.iter().map(|p| format!("{}={}", text(&p[0]), text(&p[1]))).collect();
-            let t = if lines.is_empty() { "(no ANTHROPIC_* variables)".to_owned() } else { lines.join("\n") };
+            let lines: Vec<String> = kv
+                .iter()
+                .map(|p| format!("{}={}", text(&p[0]), text(&p[1])))
+                .collect();
+            let t = if lines.is_empty() {
+                "(no ANTHROPIC_* variables)".to_owned()
+            } else {
+                lines.join("\n")
+            };
             ui! { <pre class="m-0 text-xs">{t}</pre> }.into_any()
         }
         None => ui! { <p class="m-0 text-sm err">{text(&st["env_error"])}</p> }.into_any(),
@@ -735,7 +913,11 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
 
 /// Add/Edit a profile: fields per kind, the alias table, default model, and a write-only key.
 #[component]
-fn ProfileForm(cur: Option<Value>, open: RwSignal<bool>, state: RwSignal<Option<Result<Value, ApiError>>>) -> impl IntoView {
+fn ProfileForm(
+    cur: Option<Value>,
+    open: RwSignal<bool>,
+    state: RwSignal<Option<Result<Value, ApiError>>>,
+) -> impl IntoView {
     let session = use_session();
     let msg = RwSignal::new(String::new());
     let c = cur.clone().unwrap_or(Value::Null);
@@ -747,7 +929,10 @@ fn ProfileForm(cur: Option<Value>, open: RwSignal<bool>, state: RwSignal<Option<
     let models = ALIASES.map(|a| RwSignal::new(text(&c["models"][a])));
     let default_model = RwSignal::new(text(&c["default_model"]));
     let key = RwSignal::new(String::new());
-    let key_placeholder = StoredValue::new(c["key"].as_str().map_or_else(|| "key".to_owned(), |k| format!("{k} (leave empty to keep)")));
+    let key_placeholder = StoredValue::new(c["key"].as_str().map_or_else(
+        || "key".to_owned(),
+        |k| format!("{k} (leave empty to keep)"),
+    ));
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let k = kind.get_untracked();
@@ -756,8 +941,15 @@ fn ProfileForm(cur: Option<Value>, open: RwSignal<bool>, state: RwSignal<Option<
             p["base_url"] = json!(url.get_untracked().trim());
             p["auth"] = json!(auth.get_untracked());
         }
-        let m: serde_json::Map<String, Value> =
-            ALIASES.iter().zip(models).filter_map(|(a, s)| Some(s.get_untracked().trim().to_owned()).filter(|v| !v.is_empty()).map(|v| ((*a).to_owned(), json!(v)))).collect();
+        let m: serde_json::Map<String, Value> = ALIASES
+            .iter()
+            .zip(models)
+            .filter_map(|(a, s)| {
+                Some(s.get_untracked().trim().to_owned())
+                    .filter(|v| !v.is_empty())
+                    .map(|v| ((*a).to_owned(), json!(v)))
+            })
+            .collect();
         if !m.is_empty() {
             p["models"] = Value::Object(m);
         }
@@ -766,11 +958,20 @@ fn ProfileForm(cur: Option<Value>, open: RwSignal<bool>, state: RwSignal<Option<
         }
         let key_value = key.get_untracked();
         spawn(async move {
-            let r = match session.send("PUT", "/api/settings/ai", &json!({"profile": p})).await {
+            let r = match session
+                .send("PUT", "/api/settings/ai", &json!({"profile": p}))
+                .await
+            {
                 Ok(v) if !key_value.is_empty() && k != "machine" => {
                     key.set(String::new());
                     let _ = v;
-                    session.send("PUT", "/api/settings/ai", &json!({"key": {"profile": p["name"], "value": key_value}})).await
+                    session
+                        .send(
+                            "PUT",
+                            "/api/settings/ai",
+                            &json!({"key": {"profile": p["name"], "value": key_value}}),
+                        )
+                        .await
                 }
                 other => other,
             };

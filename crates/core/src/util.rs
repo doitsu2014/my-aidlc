@@ -65,7 +65,11 @@ fn fold(c: char) -> Option<char> {
 pub fn slug(title: &str) -> String {
     let mut s = String::new();
     for c in title.chars() {
-        let c = if c.is_ascii() { Some(c.to_ascii_lowercase()) } else { fold(c) };
+        let c = if c.is_ascii() {
+            Some(c.to_ascii_lowercase())
+        } else {
+            fold(c)
+        };
         match c {
             Some(c) if c.is_ascii_alphanumeric() => s.push(c),
             _ if !s.is_empty() && !s.ends_with('-') => s.push('-'),
@@ -76,7 +80,11 @@ pub fn slug(title: &str) -> String {
         }
     }
     let s = s.trim_end_matches('-');
-    if s.is_empty() { "intent".into() } else { s.into() }
+    if s.is_empty() {
+        "intent".into()
+    } else {
+        s.into()
+    }
 }
 
 /// Ids that may become a directory name: `[a-z0-9-]`, 1..=64, no leading `-`.
@@ -84,7 +92,9 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && !id.starts_with('-')
-        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Who acts: `DTECH_AIDLC_ACTOR`, else the OS user.
@@ -103,7 +113,8 @@ pub fn origin() -> &'static str {
     }
 }
 
-/// Path Git for Windows accepts. `canonicalize` yields `\\?\C:\…`, which `git clone` rejects.
+/// Path Git for Windows accepts. `canonicalize` yields `\\?\C:\…`, which `git clone` rejects
+/// as a work-tree dest (`Invalid argument`).
 pub fn git_path(path: &Path) -> PathBuf {
     let s = path.to_string_lossy();
     PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(s.as_ref()))
@@ -154,8 +165,14 @@ pub fn os_random(buf: &mut [u8]) -> io::Result<()> {
     let len = u32::try_from(buf.len()).map_err(|_| io::Error::other("buffer too large"))?;
     // SAFETY: `buf` is valid for `len` writable bytes; a null algorithm handle is allowed
     // with BCRYPT_USE_SYSTEM_PREFERRED_RNG.
-    let status =
-        unsafe { BCryptGenRandom(std::ptr::null_mut(), buf.as_mut_ptr(), len, USE_SYSTEM_PREFERRED_RNG) };
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            len,
+            USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
     if status < 0 {
         Err(io::Error::other("BCryptGenRandom failed"))
     } else {
@@ -190,7 +207,11 @@ pub fn mask_secrets(text: &str, secrets: &[String]) -> String {
     s.sort_by_key(|s| std::cmp::Reverse(s.len()));
     s.into_iter().fold(text.to_owned(), |acc, x| {
         let n = x.chars().count();
-        let m = if n >= 12 { format!("…{}", x.chars().skip(n - 4).collect::<String>()) } else { "****".to_owned() };
+        let m = if n >= 12 {
+            format!("…{}", x.chars().skip(n - 4).collect::<String>())
+        } else {
+            "****".to_owned()
+        };
         acc.replace(x.as_str(), &m)
     })
 }
@@ -203,7 +224,10 @@ mod tests {
     fn mask_secrets_policy() {
         assert_eq!(mask_secrets("a-b", &["".into()]), "a-b");
         assert_eq!(mask_secrets("x short1 y", &["short1".into()]), "x **** y");
-        let (inner, outer) = ("abcdefghijkl0001".to_owned(), "abcdefghijkl0001XYZW".to_owned());
+        let (inner, outer) = (
+            "abcdefghijkl0001".to_owned(),
+            "abcdefghijkl0001XYZW".to_owned(),
+        );
         let out = mask_secrets(&format!("{inner} {outer}"), &[inner.clone(), outer.clone()]);
         assert_eq!(out, "…0001 …XYZW");
         assert!(!out.contains("abcdefgh"));
@@ -217,7 +241,10 @@ mod tests {
 
     #[test]
     fn slug_folds_vietnamese_and_caps_length() {
-        assert_eq!(slug("Thêm phân trang cho API khách hàng"), "them-phan-trang-cho-api-khach-hang");
+        assert_eq!(
+            slug("Thêm phân trang cho API khách hàng"),
+            "them-phan-trang-cho-api-khach-hang"
+        );
         assert_eq!(slug("Đổi tên  --  ổn định!"), "doi-ten-on-dinh");
         assert_eq!(slug("!!!"), "intent");
         assert!(slug(&"a".repeat(100)).len() <= 40);
@@ -234,7 +261,10 @@ mod tests {
     #[test]
     fn file_url_is_git_clone_safe() {
         assert_eq!(file_url(Path::new("/tmp/hub")), "file:///tmp/hub");
-        assert_eq!(file_url(Path::new(r"\\?\C:\Users\runner\tmp\hub")), "file:///C:/Users/runner/tmp/hub");
+        assert_eq!(
+            file_url(Path::new(r"\\?\C:\Users\runner\tmp\hub")),
+            "file:///C:/Users/runner/tmp/hub"
+        );
         assert_eq!(file_url(Path::new(r"C:\tmp\hub")), "file:///C:/tmp/hub");
     }
 

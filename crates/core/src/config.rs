@@ -2,6 +2,7 @@
 //! An agent without an entry uses the `model:` in its prompt file.
 //! Hubs add `name`, `description`, `gates`, `max_parallel` and `stage_timeout`, validated when present.
 
+use crate::audit::{self, Scope, Via};
 use crate::stages::{self, AGENTS, STAGES};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -27,7 +28,8 @@ pub fn valid_model(m: &str) -> bool {
     ALIASES.contains(&m)
         || (m.starts_with("claude-")
             && m.len() <= 64
-            && m.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')))
+            && m.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')))
 }
 
 fn known_agent(agent: &str) -> bool {
@@ -64,7 +66,9 @@ pub fn load(root: &Path) -> Result<Map<String, Value>, String> {
 
 /// `1m..=24h`, written `<n>m` or `<n>h` with no leading zero.
 fn valid_timeout(s: &str) -> bool {
-    let Some((n, unit)) = s.split_at_checked(s.len().saturating_sub(1)) else { return false };
+    let Some((n, unit)) = s.split_at_checked(s.len().saturating_sub(1)) else {
+        return false;
+    };
     if n.is_empty() || n.starts_with('0') || !n.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
@@ -80,9 +84,14 @@ fn valid_timeout(s: &str) -> bool {
 pub fn validate(cfg: &Map<String, Value>) -> Result<(), (String, String)> {
     let bad = |f: &str, m: &str| Err((f.to_owned(), format!("{f} {m}")));
     if let Some(v) = cfg.get("name") {
-        let ok = v.as_str().is_some_and(|s| (1..=80).contains(&s.chars().count()) && !s.chars().any(char::is_control));
+        let ok = v.as_str().is_some_and(|s| {
+            (1..=80).contains(&s.chars().count()) && !s.chars().any(char::is_control)
+        });
         if !ok {
-            return bad("name", "must be 1 to 80 characters with no control characters");
+            return bad(
+                "name",
+                "must be 1 to 80 characters with no control characters",
+            );
         }
     }
     if let Some(v) = cfg.get("description") {
@@ -92,8 +101,17 @@ pub fn validate(cfg: &Map<String, Value>) -> Result<(), (String, String)> {
     }
     if let Some(v) = cfg.get("gates") {
         let ids: Vec<&str> = STAGES.iter().map(|s| s.id).collect();
-        let Some(g) = v.as_object().filter(|g| g.len() == ids.len() && ids.iter().all(|k| g.contains_key(*k))) else {
-            return bad("gates", &format!("must be an object with exactly the stages {}", ids.join(", ")));
+        let Some(g) = v
+            .as_object()
+            .filter(|g| g.len() == ids.len() && ids.iter().all(|k| g.contains_key(*k)))
+        else {
+            return bad(
+                "gates",
+                &format!(
+                    "must be an object with exactly the stages {}",
+                    ids.join(", ")
+                ),
+            );
         };
         for id in ids {
             if !matches!(g[id].as_str(), Some("delegated" | "human")) {
@@ -127,7 +145,11 @@ pub fn validate(cfg: &Map<String, Value>) -> Result<(), (String, String)> {
         validate_github(v)?;
     }
     if let Some(v) = cfg.get("hub_id") {
-        if !v.as_str().is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+        if !v.as_str().is_some_and(|s| {
+            s.len() == 16
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }) {
             return bad("hub_id", "must be 16 lowercase hex characters");
         }
     }
@@ -137,7 +159,9 @@ pub fn validate(cfg: &Map<String, Value>) -> Result<(), (String, String)> {
 /// `{"method": "A"|"B", "b"?: {"login", "expires_at": string|null, "checked_at"}}`; no token.
 fn validate_github(v: &Value) -> Result<(), (String, String)> {
     let bad = |f: &str, m: &str| Err((f.to_owned(), format!("{f} {m}")));
-    let Some(g) = v.as_object() else { return bad("github", "must be an object") };
+    let Some(g) = v.as_object() else {
+        return bad("github", "must be an object");
+    };
     if let Some(k) = g.keys().find(|k| !["method", "b"].contains(&k.as_str())) {
         return bad(&format!("github.{k}"), "is not a known key");
     }
@@ -145,11 +169,18 @@ fn validate_github(v: &Value) -> Result<(), (String, String)> {
         return bad("github.method", "must be \"A\" or \"B\"");
     }
     if let Some(b) = g.get("b") {
-        let Some(b) = b.as_object() else { return bad("github.b", "must be an object") };
-        if let Some(k) = b.keys().find(|k| !["login", "expires_at", "checked_at"].contains(&k.as_str())) {
+        let Some(b) = b.as_object() else {
+            return bad("github.b", "must be an object");
+        };
+        if let Some(k) = b
+            .keys()
+            .find(|k| !["login", "expires_at", "checked_at"].contains(&k.as_str()))
+        {
             return bad(&format!("github.b.{k}"), "is not a known key");
         }
-        let login = b.get("login").and_then(Value::as_str).is_some_and(|s| (1..=39).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'));
+        let login = b.get("login").and_then(Value::as_str).is_some_and(|s| {
+            (1..=39).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        });
         if !login {
             return bad("github.b.login", "must be a GitHub login");
         }
@@ -192,43 +223,61 @@ pub fn runner_limits(root: &Path) -> (u64, i64) {
     // `load` errors still surface on every stage transition.
     let cfg = load(root).unwrap_or_default();
     let max = cfg.get("max_parallel").and_then(Value::as_u64).unwrap_or(1);
-    let ms = cfg.get("stage_timeout").and_then(Value::as_str).and_then(|t| {
-        let (n, unit) = t.split_at_checked(t.len().checked_sub(1)?)?;
-        let n: i64 = n.parse().ok()?;
-        match unit {
-            "m" => Some(n * 60_000),
-            "h" => Some(n * 3_600_000),
-            _ => None,
-        }
-    });
+    let ms = cfg
+        .get("stage_timeout")
+        .and_then(Value::as_str)
+        .and_then(|t| {
+            let (n, unit) = t.split_at_checked(t.len().checked_sub(1)?)?;
+            let n: i64 = n.parse().ok()?;
+            match unit {
+                "m" => Some(n * 60_000),
+                "h" => Some(n * 3_600_000),
+                _ => None,
+            }
+        });
     (max, ms.unwrap_or(1_800_000))
 }
 
 /// The configured `claude` binary, if any.
 pub fn claude_bin(root: &Path) -> Option<String> {
-    load(root).ok()?.get("claude_bin")?.as_str().map(str::to_owned)
+    load(root)
+        .ok()?
+        .get("claude_bin")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// The stage's gate policy from `gates`; `None` when the config has no `gates` (Mode 1).
 pub fn gate_policy(root: &Path, stage: &str) -> Result<Option<&'static str>, String> {
     let cfg = load(root)?;
-    Ok(match cfg.get("gates").and_then(|g| g.get(stage)).and_then(Value::as_str) {
-        Some("human") => Some("human"),
-        Some("delegated") => Some("delegated"),
-        _ => None,
-    })
+    Ok(
+        match cfg
+            .get("gates")
+            .and_then(|g| g.get(stage))
+            .and_then(Value::as_str)
+        {
+            Some("human") => Some("human"),
+            Some("delegated") => Some("delegated"),
+            _ => None,
+        },
+    )
 }
 
 /// Writes the whole config atomically.
 pub fn write(root: &Path, cfg: &Map<String, Value>) -> Result<(), String> {
     let text = serde_json::to_string_pretty(cfg).expect("json") + "\n";
-    crate::util::write_atomic(&path(root), &text).map_err(|e| format!("cannot write .dtech-aidlc/config.json: {e}"))
+    crate::util::write_atomic(&path(root), &text)
+        .map_err(|e| format!("cannot write .dtech-aidlc/config.json: {e}"))
 }
 
 /// `(model, source)` where source is `config` or `default`.
 pub fn model_for(root: &Path, agent: &str) -> Result<(String, &'static str), String> {
     let cfg = load(root)?;
-    if let Some(m) = cfg.get("agents").and_then(|a| a.get(agent)).and_then(Value::as_str) {
+    if let Some(m) = cfg
+        .get("agents")
+        .and_then(|a| a.get(agent))
+        .and_then(Value::as_str)
+    {
         return Ok((m.to_owned(), "config"));
     }
     let m = stages::default_model(agent).ok_or_else(|| format!("unknown agent {agent}"))?;
@@ -248,10 +297,14 @@ pub fn list(root: &Path) -> Result<Value, String> {
 }
 
 /// Set (or with `default`, clear) an agent's model, then update installed agent files.
-pub fn set(root: &Path, agent: &str, model: &str) -> Result<Value, String> {
+/// In a hub, the change is audited (group `agents`, key `<agent>.model`).
+pub fn set(root: &Path, agent: &str, model: &str, via: Via) -> Result<Value, String> {
     if !known_agent(agent) {
         let names: Vec<&str> = AGENTS.iter().map(|(n, _)| *n).collect();
-        return Err(format!("unknown agent {agent}; agents: {}", names.join(", ")));
+        return Err(format!(
+            "unknown agent {agent}; agents: {}",
+            names.join(", ")
+        ));
     }
     if model != "default" && !valid_model(model) {
         return Err(format!(
@@ -265,12 +318,23 @@ pub fn set(root: &Path, agent: &str, model: &str) -> Result<Value, String> {
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .expect("validated by load");
-    if model == "default" {
+    let old = agents.get(agent).cloned().unwrap_or(Value::Null);
+    let new = if model == "default" {
         agents.remove(agent);
+        Value::Null
     } else {
         agents.insert(agent.into(), json!(model));
-    }
+        json!(model)
+    };
     write(root, &cfg)?;
+    if old != new && hub_mode(root)? {
+        audit::record(
+            Scope::Hub(root),
+            "agents",
+            &[(format!("{agent}.model"), old, new)],
+            via,
+        );
+    }
     let (effective, source) = model_for(root, agent)?;
     let synced = crate::install::sync_agent(root, agent, &effective)?;
     Ok(json!({"agent": agent, "model": effective, "source": source, "updated": synced}))
@@ -281,14 +345,20 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dtech-aidlc-config-{name}-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("dtech-aidlc-config-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
         d
     }
 
     fn gates() -> Value {
-        Value::Object(DEFAULT_GATES.iter().map(|(k, v)| ((*k).into(), json!(v))).collect())
+        Value::Object(
+            DEFAULT_GATES
+                .iter()
+                .map(|(k, v)| ((*k).into(), json!(v)))
+                .collect(),
+        )
     }
 
     fn field(v: Value) -> Result<(), String> {
@@ -329,7 +399,10 @@ mod tests {
         let ok = json!({"name": "x".repeat(80), "description": "x".repeat(500), "gates": gates(),
                         "max_parallel": 16, "stage_timeout": "1m"});
         assert_eq!(field(ok), Ok(()));
-        assert_eq!(field(json!({"max_parallel": 1, "stage_timeout": "24h"})), Ok(()));
+        assert_eq!(
+            field(json!({"max_parallel": 1, "stage_timeout": "24h"})),
+            Ok(())
+        );
         assert_eq!(field(json!({"stage_timeout": "1440m"})), Ok(()));
     }
 
@@ -359,11 +432,18 @@ mod tests {
     #[test]
     fn claude_bin_validates() {
         for bad in [json!("relative"), json!(""), json!(5)] {
-            assert_eq!(field(json!({"claude_bin": bad})), Err("claude_bin".into()), "{bad}");
+            assert_eq!(
+                field(json!({"claude_bin": bad})),
+                Err("claude_bin".into()),
+                "{bad}"
+            );
         }
         let (_, m) = validate(json!({"claude_bin": "x"}).as_object().unwrap()).unwrap_err();
         assert_eq!(m, "claude_bin must be an absolute path");
-        assert_eq!(field(json!({"claude_bin": "/usr/local/bin/claude"})), Ok(()));
+        assert_eq!(
+            field(json!({"claude_bin": "/usr/local/bin/claude"})),
+            Ok(())
+        );
         let root = tmp("claude-bin");
         assert_eq!(claude_bin(&root), None);
         std::fs::write(path(&root), r#"{"claude_bin":"/usr/local/bin/claude"}"#).unwrap();
@@ -401,12 +481,31 @@ mod tests {
     fn github_and_hub_id_validate() {
         let v = |c: Value| validate(c.as_object().unwrap()).map_err(|e| e.0);
         assert_eq!(v(json!({"github": {"method": "B"}})), Ok(()));
-        assert_eq!(v(json!({"github": {"method": "B", "b": {"login": "bot", "expires_at": null, "checked_at": "2026-12-17T00:00:00Z"}}})), Ok(()));
-        assert_eq!(v(json!({"github": {"method": "C"}})), Err("github.method".into()));
-        assert_eq!(v(json!({"github": {"method": "B", "token": "x"}})), Err("github.token".into()));
-        assert_eq!(v(json!({"github": {"method": "B", "b": {"login": "bot", "expires_at": 5, "checked_at": "x"}}})), Err("github.b.expires_at".into()));
+        assert_eq!(
+            v(
+                json!({"github": {"method": "B", "b": {"login": "bot", "expires_at": null, "checked_at": "2026-12-17T00:00:00Z"}}})
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            v(json!({"github": {"method": "C"}})),
+            Err("github.method".into())
+        );
+        assert_eq!(
+            v(json!({"github": {"method": "B", "token": "x"}})),
+            Err("github.token".into())
+        );
+        assert_eq!(
+            v(
+                json!({"github": {"method": "B", "b": {"login": "bot", "expires_at": 5, "checked_at": "x"}}})
+            ),
+            Err("github.b.expires_at".into())
+        );
         assert_eq!(v(json!({"hub_id": "0123456789abcdef"})), Ok(()));
-        assert_eq!(v(json!({"hub_id": "0123456789ABCDEF"})), Err("hub_id".into()));
+        assert_eq!(
+            v(json!({"hub_id": "0123456789ABCDEF"})),
+            Err("hub_id".into())
+        );
         assert_eq!(v(json!({"hub_id": "abc"})), Err("hub_id".into()));
     }
 
@@ -416,7 +515,9 @@ mod tests {
         assert_eq!(hub_id(&root, false), Ok(None));
         let a = hub_id(&root, true).unwrap().unwrap();
         assert_eq!(a.len(), 16);
-        assert!(a.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert!(a
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
         assert_eq!(hub_id(&root, true).unwrap(), Some(a.clone()));
         assert_eq!(hub_id(&root, false).unwrap(), Some(a));
     }

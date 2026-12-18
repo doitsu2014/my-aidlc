@@ -1,0 +1,8 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+     Running unittests src\lib.rs (target\debug\build\dtech-aidlc-core/22746659838b7945\out\dtech_aidlc_core-22746659838b7945.exe)
+
+running 1 test
+test task::tests::task_detail_rows_and_unreadable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 130 filtered out; finished in 0.03s
+

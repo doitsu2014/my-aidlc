@@ -80,6 +80,22 @@ No AskUserQuestion? Type the gate: `! dtech-aidlc approve <id> <stage>`, `! dtec
 | `printf '%s\n' "$KEY" \| dtech-aidlc ai set-key <profile>` | you | store the profile's key in the OS keychain (stdin only) |
 | `dtech-aidlc ai remove-key <profile>` | you | delete the profile's key |
 | `dtech-aidlc ai test <profile> [--json]` | you | one tiny request per model: `ok`, `no_permission`, `model_not_found`, `error`; exit 1 when one fails |
+| `dtech-aidlc ai profile set <name> < profile.json` | you | add or replace a profile from one JSON object on stdin (its fields, no name) |
+| `dtech-aidlc ai profile delete <name>` | you | delete a profile and its key |
+| `dtech-aidlc github login --device [--json]` | you | one-time code sign-in; prints the code and URL; Enter cancels; `signed in as <login>`, `expired` or `cancelled` |
+| `dtech-aidlc github switch <login>` | you | make another signed-in account active; audited on the hub |
+| `dtech-aidlc github test [--stdin] [--json]` | you | check the hub's PAT (or one from stdin, not stored) with `gh api user` |
+| `dtech-aidlc settings general [--name <n>] [--description <d>]` | you | print or change the hub's name and description |
+| `dtech-aidlc settings workflow [--gates <stage=policy,...>] [--max-parallel <n>] [--stage-timeout <d>]` | you | print or change gates and runner limits; given flags merge with the rest |
+| `dtech-aidlc repos add <name> --github <owner/repo> --description <d> [--path <dir>] [--default-branch <b>]` | you | add a hub repo (`repos edit <name> [flags]`, `repos delete <name>`, `repos check <name>` likewise) |
+| `dtech-aidlc extensions list` / `extensions show <kind> <name>` | you | the hub's extensions; `extensions save <kind> <name> --revision <r\|none> [--dry-run] < file` writes the hub layer |
+| `dtech-aidlc intent run <id>` / `intent retry <id>` | you | queue an intent for the hub runner / queue a blocked one again |
+| `dtech-aidlc registry` / `registry remove <name>` | you | the registered folders; drop one that no longer exists |
+| `dtech-aidlc port` / `port <n>` / `port default` | you | the saved `dtech-aidlc-web` port (used at the next start) |
+| `dtech-aidlc status <id>` (in a hub) | you | also each frozen repo's PR and CI, read live with `gh pr list` |
+| `dtech-aidlc-web --no-run` | you | serve the board without running queued intents |
+
+Every settings write is audited with `"via": "cli"` or `"via": "board"`: hub settings in `<hub>/.dtech-aidlc/settings-audit.jsonl`, the registry, port and token in `<home>/settings-audit.jsonl`.
 
 Add `--json` to any command. `<id>` is optional for `next` and `report` when only one intent is open.
 

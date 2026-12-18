@@ -1,0 +1,256 @@
+   Compiling dtech-aidlc v2.19.0 (D:\Workspace\doitsu-technology\my-aidlc\crates\cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.57s
+     Running unittests src\main.rs (target\debug\build\dtech-aidlc/705374d36bff1a03\out\dtech_aidlc-705374d36bff1a03.exe)
+
+running 1 test
+test monitor::tests::report_shapes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\dtech-aidlc-mcp.rs (target\debug\build\dtech-aidlc/557e670d9c0845c1\out\dtech_aidlc_mcp-557e670d9c0845c1.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running ..\..\tests\admin.rs (target\debug\build\dtech-aidlc/5041a046c5d099b9\out\admin-5041a046c5d099b9.exe)
+
+running 2 tests
+test token_show_and_rotate ... ok
+test github_b_cli ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+
+     Running ..\..\tests\artifact.rs (target\debug\build\dtech-aidlc/3f956cb28ecb8212\out\artifact-3f956cb28ecb8212.exe)
+
+running 4 tests
+test template_extension_validation_rejects_malformed_or_duplicate_sections ... ok
+test the_brief_carries_headings_and_a_titled_template ... ok
+test report_on_the_raw_template_lists_every_empty_section ... ok
+test report_names_a_missing_section_and_passes_once_fixed ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running ..\..\tests\config.rs (target\debug\build\dtech-aidlc/6d8c0b837717eb99\out\config-6d8c0b837717eb99.exe)
+
+running 4 tests
+test defaults_come_from_the_agent_prompts ... ok
+test bad_agent_model_or_file_is_an_error ... ok
+test set_inherit_full_id_and_default ... ok
+test set_rewrites_the_installed_agent_file ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running ..\..\tests\e2e.rs (target\debug\build\dtech-aidlc/a93d2cee2207d6bb\out\e2e-a93d2cee2207d6bb.exe)
+
+running 6 tests
+test cli_errors_go_to_stderr_with_a_nonzero_exit ... ok
+test install_then_config_via_cli ... ok
+test project_designer_extensions_produce_grounded_mockup_contract_in_isolation ... ok
+test decide_and_back_through_the_cli ... ok
+test human_decisions_through_test_leave_later_work_unstarted ... ok
+test loop_via_cli_and_via_mcp_end_in_the_same_state ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.88s
+
+     Running ..\..\tests\hub.rs (target\debug\build\dtech-aidlc/347001a66cc30b2f\out\hub-347001a66cc30b2f.exe)
+
+running 23 tests
+test loop_skill_stops_on_human_policy ... ok
+test mode1_next_unchanged ... ok
+test serve_stderr_and_audit_never_hold_token ... FAILED
+test cli_reject_without_note_unchanged ... ok
+test root_env_not_a_hub ... ok
+test plain_hub_design_brief_has_affected_repos ... ok
+test plain_hub_design_report_needs_repos ... ok
+test root_env_reaches_hub ... ok
+test design_brief_has_affected_repos ... ok
+test cli_revision_check ... ok
+test cli_and_board_decisions_are_equivalent ... FAILED
+test back_marks_design_stale ... ok
+test approve_json_gains_only_revision ... ok
+test task_intents_auto_queue ... ok
+test design_report_checks_section ... ok
+test task_json_unchanged ... ok
+test agent_review_refused_on_human ... ok
+test task_new_list_show ... ok
+test start_under_task ... ok
+test task_text_output ... ok
+test empty_hub_warns_on_stderr ... ok
+test freeze_on_agent_review_and_board ... ok
+test task_done_cli_and_suggest ... ok
+
+failures:
+
+---- serve_stderr_and_audit_never_hold_token stdout ----
+
+thread 'serve_stderr_and_audit_never_hold_token' (13932) panicked at crates\cli\..\..\tests\hub.rs:267:14:
+called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- cli_and_board_decisions_are_equivalent stdout ----
+
+thread 'cli_and_board_decisions_are_equivalent' (7268) panicked at crates\cli\..\..\tests\hub.rs:267:14:
+called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }
+
+
+failures:
+    cli_and_board_decisions_are_equivalent
+    serve_stderr_and_audit_never_hold_token
+
+test result: FAILED. 21 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+
+error: test failed, to rerun pass `-p dtech-aidlc --test hub`
+     Running ..\..\tests\install.rs (target\debug\build\dtech-aidlc/41ca308f8f6d9e51\out\install-41ca308f8f6d9e51.exe)
+
+running 10 tests
+test install_fails_on_broken_config_and_does_not_replace_it ... ok
+test install_leaves_existing_config_and_repos_bytes_unchanged ... ok
+test agents_mention_inline_extensions ... ok
+test install_writes_every_file_with_the_configured_model ... ok
+test unknown_harness_and_broken_json_are_errors ... ok
+test rerun_keeps_user_settings_and_writes_nothing_new ... ok
+test expand_command_installs_and_refreshes_without_changing_extensions ... ok
+test loop_command_installs_and_refreshes_without_changing_extensions ... ok
+test hooks_are_never_overwritten_or_duplicated ... ok
+test install_creates_missing_config_json_as_empty_object ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running ..\..\tests\intent_flow.rs (target\debug\build\dtech-aidlc/ee3d2bb77513af39\out\intent_flow-ee3d2bb77513af39.exe)
+
+running 8 tests
+test extension_file_errors_are_visible ... ok
+test extensions_are_project_scoped_and_report_reads_them_fresh ... ok
+test mode1_extension_golden ... FAILED
+test interruption_and_human_gates_remain_observable ... ok
+test agent_review_is_revision_bound_attributed_and_rejects_stale_evidence ... ok
+test build_plan_accept_requires_current_reported_revision ... ok
+test all_six_stages_compose_their_matching_extension ... ok
+test build_gate_evidence_covers_plan_and_repository_implementation_revision ... ok
+
+failures:
+
+---- mode1_extension_golden stdout ----
+
+thread 'mode1_extension_golden' (24908) panicked at crates\cli\..\..\tests\intent_flow.rs:269:5:
+assertion `left == right` failed
+  left: "{\n  \"id\": \"golden-one\",\n  \"title\": \"Golden one\",\n  \"stage\": \"design\",\n  \"status\": \"pending\",\n  \"agent\": \"dtech-aidlc-designer\",\n  \"model\": \"opus\",\n  \"model_source\": \"default\",\n  \"command\": \"/dtech-aidlc-design\",\n  \"inputs\": [\n    \".dtech-aidlc/intents/golden-one/intent.md\",\n    \".dtech-aidlc/agents/dtech-aidlc-designer.md\"\n  ],\n  \"output\": \".dtech-aidlc/intents/golden-one/spec.md\",\n  \"revision\": null,\n  \"review_revision\": null,\n  \"headings\": [\n    \"Requirements\",\n    \"Design\",\n    \"Diagrams\",\n    \"Acceptance criteria\",\n    \"Risks\",\n    \"Skills applied\",\n    \"Rollout\"\n  ],\n  \"agent_extension\": \".dtech-aidlc/agents/dtech-aidlc-designer.md\",\n  \"note\": null,\n  \"stale\": [],\n  \"template\": \"# Spec: Golden one\\r\\n\\r\\n## Requirements\\r\\n<!-- R1, R2, ... Each traces to the intent's Problem or Outcome. -->\\r\\n\\r\\n## Design\\r\\n<!-- Modules, files, interfaces, data changes. Fit the existing code. -->\\r\\n\\r\\n## Diagrams\\r\\n<!-- Mermaid code blocks. Use case for actors and goals; sequence for each new or changed flow.\\r\\n     Add class / ER / state only when the design changes them. If none fit, write \\\"none\\\" and why. -->\\r\\n\\r\\n## Acceptance criteria\\r\\n<!-- AC1 (R1): Given / When / Then, or command + expected result. -->\\r\\n\\r\\n## Risks\\r\\n<!-- Security, data, compatibility. Mark regulated / critical items. -->\\r\\n\\r\\n## Skills applied\\r\\n<!-- Skill names (and versions if known), or \\\"none\\\". -->\\r\\n\\n## Rollout\\nHow it ships.\\n\",\n  \"action\": \"Run /dtech-aidlc-design golden-one: the dtech-aidlc-designer subagent writes .dtech-aidlc/intents/golden-one/spec.md, then call report for golden-one design.\"\n}\n"
+ right: "{\n  \"id\": \"golden-one\",\n  \"title\": \"Golden one\",\n  \"stage\": \"design\",\n  \"status\": \"pending\",\n  \"agent\": \"dtech-aidlc-designer\",\n  \"model\": \"opus\",\n  \"model_source\": \"default\",\n  \"command\": \"/dtech-aidlc-design\",\n  \"inputs\": [\n    \".dtech-aidlc/intents/golden-one/intent.md\",\n    \".dtech-aidlc/agents/dtech-aidlc-designer.md\"\n  ],\n  \"output\": \".dtech-aidlc/intents/golden-one/spec.md\",\n  \"revision\": null,\n  \"review_revision\": null,\n  \"headings\": [\n    \"Requirements\",\n    \"Design\",\n    \"Diagrams\",\n    \"Acceptance criteria\",\n    \"Risks\",\n    \"Skills applied\",\n    \"Rollout\"\n  ],\n  \"agent_extension\": \".dtech-aidlc/agents/dtech-aidlc-designer.md\",\n  \"note\": null,\n  \"stale\": [],\n  \"template\": \"# Spec: Golden one\\n\\n## Requirements\\n<!-- R1, R2, ... Each traces to the intent's Problem or Outcome. -->\\n\\n## Design\\n<!-- Modules, files, interfaces, data changes. Fit the existing code. -->\\n\\n## Diagrams\\n<!-- Mermaid code blocks. Use case for actors and goals; sequence for each new or changed flow.\\n     Add class / ER / state only when the design changes them. If none fit, write \\\"none\\\" and why. -->\\n\\n## Acceptance criteria\\n<!-- AC1 (R1): Given / When / Then, or command + expected result. -->\\n\\n## Risks\\n<!-- Security, data, compatibility. Mark regulated / critical items. -->\\n\\n## Skills applied\\n<!-- Skill names (and versions if known), or \\\"none\\\". -->\\n\\n## Rollout\\nHow it ships.\\n\",\n  \"action\": \"Run /dtech-aidlc-design golden-one: the dtech-aidlc-designer subagent writes .dtech-aidlc/intents/golden-one/spec.md, then call report for golden-one design.\"\n}\n"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    mode1_extension_golden
+
+test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.23s
+
+error: test failed, to rerun pass `-p dtech-aidlc --test intent_flow`
+     Running ..\..\tests\mcp.rs (target\debug\build\dtech-aidlc/30a094f15f0faa9a\out\mcp-30a094f15f0faa9a.exe)
+
+running 4 tests
+test lists_exactly_four_tools_without_gates ... ok
+test gate_tools_are_unknown_and_errors_are_tool_errors ... ok
+test extensions_have_mcp_cli_parity_and_surface_errors ... ok
+test start_next_report_over_stdio ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running ..\..\tests\parity.rs (target\debug\build\dtech-aidlc/dea02506c38b7345\out\parity-dea02506c38b7345.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running ..\..\tests\policy.rs (target\debug\build\dtech-aidlc/cb7a9c6bf12ddfcb\out\policy-cb7a9c6bf12ddfcb.exe)
+
+running 6 tests
+test snapshot_on_stage_open ... ok
+test invalid_config_fails_closed ... ok
+test invalid_config_blocks_mode1_transitions ... ok
+test snapshot_survives_config_change ... ok
+test no_policy_on_done_or_closed ... ok
+test mode1_never_gets_policy ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+     Running ..\..\tests\registry.rs (target\debug\build\dtech-aidlc/472b2fa4cc0eb615\out\registry-472b2fa4cc0eb615.exe)
+
+running 6 tests
+test install_without_home_fails_and_leaves_repo_untouched ... ok
+test invalid_registry_is_an_error_and_untouched ... ok
+test init_hub_twice_is_idempotent ... ok
+test init_hub_on_a_repo_fails ... ok
+test install_registers_root_once_and_second_repo_adds_one ... ok
+test monitor_is_text ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running ..\..\tests\repos.rs (target\debug\build\dtech-aidlc/e03493315a0aab43\out\repos-e03493315a0aab43.exe)
+
+running 8 tests
+test missing_file_is_an_empty_list ... ok
+test non_object_file_is_an_error ... ok
+test valid_file_lists_name_and_url ... ok
+test duplicate_name_is_an_error ... ok
+test empty_name_or_url_is_an_error ... ok
+test repos_in_a_hub_lists_hub_shape ... ok
+test cli_lists_repos_and_reports_invalid_files ... ok
+test schema_boundaries_are_validated ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running ..\..\tests\runner.rs (target\debug\build\dtech-aidlc/c9ea8cadf8eaeeb4\out\runner-c9ea8cadf8eaeeb4.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running ..\..\tests\session_usage.rs (target\debug\build\dtech-aidlc/99450c8b0832cb5f\out\session_usage-99450c8b0832cb5f.exe)
+
+running 13 tests
+test private_text_never_reaches_the_database ... ok
+test owner_rows_sum_to_session_total ... ok
+test malformed_and_partial_sources_remain_visible ... ok
+test safe_missing_source_and_failed_storage_are_observations_not_validation_errors ... ok
+test subagent_files_are_counted_by_prompt_id ... ok
+test snapshots_replace_and_reruns_are_idempotent ... ok
+test usage_session_order_survives_a_rerun ... ok
+test envelope_and_default_config_validation ... ok
+test synthetic_ac1_duplicates_resumes_isolation_and_privacy ... ok
+test synthetic_collection_limits_and_component_validation_reach_persisted_events ... ok
+test subagent_guards_and_cap ... ok
+test cli_hook_errors_are_silent_and_explicit_errors_are_sanitized ... ok
+test turn_ts_comes_from_the_transcript ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
+
+     Running ..\..\tests\telemetry.rs (target\debug\build\dtech-aidlc/5b9ccc8a4b0cc30d\out\telemetry-5b9ccc8a4b0cc30d.exe)
+
+running 20 tests
+test a_fresh_folder_reads_empty_and_creates_nothing ... ok
+test usage_query_keeps_the_guards ... ok
+test telemetry_off_creates_no_folder ... ok
+test missing_root_is_skipped ... ok
+test legacy_jsonl_is_imported_once_and_kept ... ok
+test unknown_stays_unknown ... ok
+test usage_same_trace_in_two_repos_is_one_row_per_repo ... ok
+test partial_status_for_mixed_rows ... ok
+test writes_go_to_sqlite_not_jsonl ... ok
+test query_filters_by_trace_and_limits ... ok
+test operations_emit_trace_and_span_with_agent_and_model ... ok
+test query_merges_roots_with_repo_name ... ok
+test usage_text_says_unknown_never_zero ... ok
+test usage_report_matches_api_and_sql ... ok
+test query_reads_sqlite_and_keeps_contract ... ok
+test gates_record_via_and_the_new_events_without_notes ... ok
+test missing_intent_records_no_event ... ok
+test session_filters_preserve_snapshots_legacy_order_and_limits ... ok
+test concurrent_writers_do_not_lose_events ... ok
+test store_failures_never_fail_a_stage_command ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.38s
+
+error: 2 targets failed:
+    `-p dtech-aidlc --test hub`
+    `-p dtech-aidlc --test intent_flow`

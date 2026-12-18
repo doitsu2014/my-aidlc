@@ -4,9 +4,9 @@
 mod common;
 
 use common::tmp;
-use dtech_aidlc_core::runner_loop::Runner;
-use dtech_aidlc_core::spawn::{Tools, ALLOW_ENV};
 use dtech_aidlc_core::runner::{self, Run};
+use dtech_aidlc_core::runner_loop::{group_alive, Runner};
+use dtech_aidlc_core::spawn::{Tools, ALLOW_ENV};
 use dtech_aidlc_core::{config, home, hub, intent, task, util};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,9 @@ impl Drop for Fx {
         let _ = std::fs::write(self.dir.join("stop"), "");
         for (_, r) in runner::all(&self.hub) {
             if let (true, Some(pid)) = (r.state == "running", r.pid) {
-                let _ = Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).status();
+                let _ = Command::new("kill")
+                    .args(["-KILL", "--", &format!("-{pid}")])
+                    .status();
             }
         }
     }
@@ -54,7 +56,10 @@ fn hub_fixture(cfg: &[(&str, Value)]) -> Fx {
 
 /// A task intent (queued by `add_intent`) with the given `queued_at`.
 fn add(fx: &Fx, title: &str, queued_at: i64) -> String {
-    let id = task::add_intent(&fx.hub, "cli", "t-0001", title, None).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = task::add_intent(&fx.hub, "cli", "t-0001", title, None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     set(fx, &id, |r| r.queued_at = queued_at);
     id
 }
@@ -79,29 +84,49 @@ fn fake(fx: &Fx, mode: &str) -> Tools {
     let bin = fx.dir.join("fakebin");
     std::fs::create_dir_all(&bin).unwrap();
     let claude = bin.join("fake-claude");
-    let text = include_str!("fixtures/fake-claude.sh").replace("__DIR__", &fx.dir.display().to_string());
+    let text =
+        include_str!("fixtures/fake-claude.sh").replace("__DIR__", &fx.dir.display().to_string());
     std::fs::write(&claude, text).unwrap();
-    Command::new("chmod").arg("755").arg(&claude).status().unwrap();
+    Command::new("chmod")
+        .arg("755")
+        .arg(&claude)
+        .status()
+        .unwrap();
     std::fs::write(fx.dir.join("fake.mode"), mode).unwrap();
-    let t = Tools { claude, gh: fx.dir.join("missing-gh"), github_url: format!("file://{}/remotes/", fx.dir.display()) };
+    let t = Tools {
+        claude,
+        gh: fx.dir.join("missing-gh"),
+        github_url: format!("file://{}/remotes/", fx.dir.display()),
+    };
     checked(fx, t)
 }
 
 fn checked(fx: &Fx, t: Tools) -> Tools {
     for p in [&t.claude, &t.gh] {
-        assert!(p.is_absolute() && p.starts_with(&fx.dir), "{} is not a test tool", p.display());
+        assert!(
+            p.is_absolute() && p.starts_with(&fx.dir),
+            "{} is not a test tool",
+            p.display()
+        );
     }
     t
 }
 
 fn base_env(fx: &Fx) -> Vec<(String, String)> {
     let cli = PathBuf::from(env!("CARGO_BIN_EXE_dtech-aidlc"));
-    let path = format!("{}:{}:/usr/bin:/bin", fx.dir.join("fakebin").display(), cli.parent().unwrap().display());
+    let path = format!(
+        "{}:{}:/usr/bin:/bin",
+        fx.dir.join("fakebin").display(),
+        cli.parent().unwrap().display()
+    );
     vec![
         ("PATH".into(), path),
         ("HOME".into(), fx.dir.join("userhome").display().to_string()),
         ("DTECH_AIDLC_HOME".into(), fx.home.display().to_string()),
-        ("DTECH_AIDLC_FAKE_KEYCHAIN".into(), fx.dir.join("keychain").display().to_string()),
+        (
+            "DTECH_AIDLC_FAKE_KEYCHAIN".into(),
+            fx.dir.join("keychain").display().to_string(),
+        ),
     ]
 }
 
@@ -110,7 +135,9 @@ fn runner_for(fx: &Fx, tools: Tools, env: Vec<(String, String)>) -> Runner {
 }
 
 fn calls(fx: &Fx) -> usize {
-    std::fs::read_dir(fx.dir.join("calls")).map(|d| d.count()).unwrap_or(0)
+    std::fs::read_dir(fx.dir.join("calls"))
+        .map(|d| d.count())
+        .unwrap_or(0)
 }
 
 /// Ticks (with the real clock) until `id` is no longer `running`, for at most 10 s.
@@ -121,16 +148,6 @@ fn tick_until_exit(r: &mut Runner, fx: &Fx, id: &str) {
         std::thread::sleep(Duration::from_millis(50));
         r.tick(util::now_ms());
     }
-}
-
-/// Whether any non-zombie process is in group `pgid` (an unreaped zombie leader does not count;
-/// Linux `kill -0` would still see it).
-fn group_alive(pgid: u32) -> bool {
-    let out = Command::new("ps").args(["-A", "-o", "pgid=,stat="]).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).lines().any(|l| {
-        let mut f = l.split_whitespace();
-        f.next() == Some(&pgid.to_string()) && !f.next().unwrap_or("Z").starts_with('Z')
-    })
 }
 
 /// AC4: first come first served, at most `max_parallel` running.
@@ -151,7 +168,10 @@ fn fcfs_and_max_parallel() {
     let ids = [add(&fx2, "A", 1), add(&fx2, "B", 2), add(&fx2, "C", 3)];
     let mut r2 = runner_for(&fx2, fake(&fx2, "sleep"), base_env(&fx2));
     r2.tick(util::now_ms());
-    assert_eq!(ids.clone().map(|id| run(&fx2, &id).state), ["running", "running", "queued"]);
+    assert_eq!(
+        ids.clone().map(|id| run(&fx2, &id).state),
+        ["running", "running", "queued"]
+    );
 }
 
 /// AC5: a session past `stage_timeout` loses its whole process group and is blocked.
@@ -163,11 +183,17 @@ fn timeout_kills_group() {
     let t0 = util::now_ms();
     r.tick(t0);
     let started = run(&fx, &id);
-    assert_eq!((started.state.as_str(), started.timeout_ms), ("running", Some(60_000)));
+    assert_eq!(
+        (started.state.as_str(), started.timeout_ms),
+        ("running", Some(60_000))
+    );
     let pid = started.pid.unwrap();
     let log = intent::intent_dir(&fx.hub, &id).join("runs/plan-1.log");
     let t = Instant::now();
-    while !std::fs::read_to_string(&log).unwrap_or_default().contains("fake: last line") {
+    while !std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("fake: last line")
+    {
         assert!(t.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -175,10 +201,42 @@ fn timeout_kills_group() {
     assert_eq!(run(&fx, &id).state, "running");
     r.tick(started.started_at.unwrap() + 61_000);
     let after = run(&fx, &id);
-    assert_eq!((after.state.as_str(), after.reason.as_deref()), ("blocked", Some("stage_timeout 1m exceeded")));
+    assert_eq!(
+        (after.state.as_str(), after.reason.as_deref()),
+        ("blocked", Some("stage_timeout 1m exceeded"))
+    );
     assert!(!group_alive(pid), "process group {pid} survived");
     let tail = runner::log_tail(&intent::intent_dir(&fx.hub, &id), &after).unwrap();
     assert!(tail.ends_with("fake: last line"), "{tail}");
+}
+
+/// P3b AC14 (core half): `shutdown` kills every session group it started and blocks its run.
+#[test]
+fn runner_shutdown_kills_and_blocks() {
+    let fx = hub_fixture(&[]);
+    let id = add(&fx, "A", 1);
+    let mut r = runner_for(&fx, fake(&fx, "hang"), base_env(&fx));
+    r.tick(util::now_ms());
+    let started = run(&fx, &id);
+    assert_eq!(started.state, "running");
+    let pid = started.pid.unwrap();
+    let log = intent::intent_dir(&fx.hub, &id).join("runs/plan-1.log");
+    let t = Instant::now();
+    while !std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("fake: last line")
+    {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(group_alive(pid));
+    r.shutdown();
+    assert!(!group_alive(pid), "process group {pid} survived");
+    let after = run(&fx, &id);
+    assert_eq!(
+        (after.state.as_str(), after.reason.as_deref()),
+        ("blocked", Some("stopped: dtech-aidlc-web exited"))
+    );
 }
 
 /// AC6: one session per run; only Retry spawns again.
@@ -190,7 +248,10 @@ fn one_spawn_per_run() {
     r.tick(util::now_ms());
     tick_until_exit(&mut r, &fx, &id);
     let b = run(&fx, &id);
-    assert_eq!((calls(&fx), b.state.as_str(), b.reason.as_deref()), (1, "blocked", Some("session exited 1 without reporting")));
+    assert_eq!(
+        (calls(&fx), b.state.as_str(), b.reason.as_deref()),
+        (1, "blocked", Some("session exited 1 without reporting"))
+    );
     assert_eq!(b.exit, Some(1));
     for _ in 0..3 {
         r.tick(util::now_ms());
@@ -199,7 +260,10 @@ fn one_spawn_per_run() {
     runner::retry(&fx.hub, &id, util::now_ms()).unwrap();
     r.tick(util::now_ms());
     let again = run(&fx, &id);
-    assert_eq!((again.state.as_str(), again.retries, again.spawns), ("running", 1, 2));
+    assert_eq!(
+        (again.state.as_str(), again.retries, again.spawns),
+        ("running", 1, 2)
+    );
     tick_until_exit(&mut r, &fx, &id);
     assert_eq!(calls(&fx), 2);
 }
@@ -213,7 +277,12 @@ fn restart_keeps_states() {
     r1.tick(util::now_ms());
     assert_eq!(run(&fx, &d).state, "running");
     let d_pid = run(&fx, &d).pid.unwrap();
-    let (a, b, c, e) = (add(&fx, "A", 1), add(&fx, "B", 2), add(&fx, "C", 3), add(&fx, "E", 4));
+    let (a, b, c, e) = (
+        add(&fx, "A", 1),
+        add(&fx, "B", 2),
+        add(&fx, "C", 3),
+        add(&fx, "E", 4),
+    );
     common::write_artifact(&fx.hub, &b, "plan");
     intent::report(&fx.hub, "cli", Some(&b), "plan").unwrap();
     set(&fx, &b, |r| r.state = "awaiting_approval".into());
@@ -239,7 +308,11 @@ fn restart_keeps_states() {
     let restart = "app serve restarted while plan was running; the session was stopped. Retry to run it again.";
     for id in [&d, &e] {
         let x = run(&fx, id);
-        assert_eq!((x.state.as_str(), x.reason.as_deref()), ("blocked", Some(restart)), "{id}");
+        assert_eq!(
+            (x.state.as_str(), x.reason.as_deref()),
+            ("blocked", Some(restart)),
+            "{id}"
+        );
     }
     assert!(!group_alive(d_pid), "recover left the session running");
     let keep = |fx: &Fx| [run(fx, &b).state, run(fx, &c).state];
@@ -248,13 +321,20 @@ fn restart_keeps_states() {
     r2.tick(util::now_ms());
     // The slot D held is free now, so A may start; B and C keep their states.
     let ra = run(&fx, &a);
-    assert!(ra.state == "queued" || (ra.state == "running" && ra.spawns == 1), "{ra:?}");
+    assert!(
+        ra.state == "queued" || (ra.state == "running" && ra.spawns == 1),
+        "{ra:?}"
+    );
     assert_eq!(keep(&fx), ["awaiting_approval", "blocked"]);
 }
 
 /// `ps -o <field>= -p <pid>`, trimmed.
 fn ps(pid: u32, field: &str) -> String {
-    let o = Command::new("ps").args(["-o", &format!("{field}="), "-p", &pid.to_string()]).env("LC_ALL", "C").output().unwrap();
+    let o = Command::new("ps")
+        .args(["-o", &format!("{field}="), "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
     String::from_utf8_lossy(&o.stdout).trim().to_owned()
 }
 
@@ -267,23 +347,38 @@ fn recover_needs_exact_ident() {
     // 1. A foreign process whose command line holds the claude path, with a wrong start time.
     let a = add(&fx, "A", 1);
     let script = format!("sleep 30; : {}", tools.claude.display());
-    let mut foreign = Command::new("sh").args(["-c", &script]).process_group(0).spawn().unwrap();
+    let mut foreign = Command::new("sh")
+        .args(["-c", &script])
+        .process_group(0)
+        .spawn()
+        .unwrap();
     let fpid = foreign.id();
     let t = Instant::now();
     while !ps(fpid, "command").contains(&tools.claude.display().to_string()) {
         assert!(t.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(20));
     }
-    let argv0 = ps(fpid, "command").split_whitespace().next().unwrap().to_owned();
+    let argv0 = ps(fpid, "command")
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
     set(&fx, &a, |r| {
         r.state = "running".into();
         r.pid = Some(fpid);
         r.started_at = Some(util::now_ms());
-        r.ident = Some(runner::Ident { start: "Mon Jan  1 00:00:00 2001".into(), argv0 });
+        r.ident = Some(runner::Ident {
+            start: "Mon Jan  1 00:00:00 2001".into(),
+            argv0,
+        });
     });
     // 3. A P2b entry (no ident) on a live process group.
     let c = add(&fx, "C", 3);
-    let mut p2b = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+    let mut p2b = Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
     set(&fx, &c, |r| {
         r.state = "running".into();
         r.pid = Some(p2b.id());
@@ -306,15 +401,24 @@ fn recover_needs_exact_ident() {
     }
     assert!(group_alive(fpid), "recover signalled a foreign group");
     assert!(foreign.try_wait().unwrap().is_none());
-    assert!(p2b.try_wait().unwrap().is_none(), "recover signalled a P2b entry");
+    assert!(
+        p2b.try_wait().unwrap().is_none(),
+        "recover signalled a P2b entry"
+    );
     let t = Instant::now();
     while group_alive(bpid) {
-        assert!(t.elapsed() < Duration::from_secs(6), "recorded session survived recover");
+        assert!(
+            t.elapsed() < Duration::from_secs(6),
+            "recorded session survived recover"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
     // Whole groups, so `sh`'s `sleep` child does not outlive the test.
     for ch in [&mut foreign, &mut p2b] {
-        Command::new("kill").args(["-KILL", "--", &format!("-{}", ch.id())]).status().unwrap();
+        Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", ch.id())])
+            .status()
+            .unwrap();
         ch.wait().unwrap();
     }
 }
@@ -323,10 +427,21 @@ fn recover_needs_exact_ident() {
 fn call(fx: &Fx, n: usize) -> (Vec<String>, String, Vec<(String, String)>) {
     let d = fx.dir.join(format!("calls/{n}"));
     let argv = std::fs::read_to_string(d.join("argv")).unwrap();
-    let argv = argv.trim_end_matches('\0').split('\0').map(str::to_owned).collect();
-    let cwd = std::fs::read_to_string(d.join("cwd")).unwrap().trim_end().to_owned();
+    let argv = argv
+        .trim_end_matches('\0')
+        .split('\0')
+        .map(str::to_owned)
+        .collect();
+    let cwd = std::fs::read_to_string(d.join("cwd"))
+        .unwrap()
+        .trim_end()
+        .to_owned();
     let env = std::fs::read_to_string(d.join("env")).unwrap();
-    let env = env.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+    let env = env
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
     (argv, cwd, env)
 }
 
@@ -357,21 +472,33 @@ fn spawn_records_argv_cwd_env() {
     assert_eq!(cwd, intent::intent_dir(&fx.hub, &id).display().to_string());
     // `sh` itself adds PWD, SHLVL, OLDPWD and `_`.
     for (k, v) in &env {
-        let ok = ALLOW_ENV.contains(&k.as_str()) || matches!(k.as_str(), "DTECH_AIDLC_ROOT" | "PWD" | "SHLVL" | "OLDPWD" | "_");
+        let ok = ALLOW_ENV.contains(&k.as_str())
+            || matches!(
+                k.as_str(),
+                "DTECH_AIDLC_ROOT" | "PWD" | "SHLVL" | "OLDPWD" | "_"
+            );
         assert!(ok, "{k} leaked into the session env");
         assert!(!v.contains(&token), "{k} holds the token");
     }
     assert!(env.contains(&("DTECH_AIDLC_ROOT".into(), fx.hub.display().to_string())));
     let settings = intent::intent_dir(&fx.hub, &id).join("runs/settings.json");
-    assert!(argv.windows(2).any(|w| w[0] == "--settings" && Path::new(&w[1]) == settings));
+    assert!(argv
+        .windows(2)
+        .any(|w| w[0] == "--settings" && Path::new(&w[1]) == settings));
     assert!(settings.is_file());
 
     // `claude_bin` from config.json when the env names no claude.
     let fx2 = hub_fixture(&[("claude_bin", json!(tools.claude.display().to_string()))]);
     let id2 = add(&fx2, "A", 1);
     let env2: Vec<(String, String)> = vec![
-        ("DTECH_AIDLC_GH".into(), fx2.dir.join("missing-gh").display().to_string()),
-        ("DTECH_AIDLC_GITHUB_URL".into(), format!("file://{}/remotes/", fx2.dir.display())),
+        (
+            "DTECH_AIDLC_GH".into(),
+            fx2.dir.join("missing-gh").display().to_string(),
+        ),
+        (
+            "DTECH_AIDLC_GITHUB_URL".into(),
+            format!("file://{}/remotes/", fx2.dir.display()),
+        ),
     ];
     let t2 = Tools::from_env(&fx2.hub, &env2);
     assert_eq!(t2.claude, tools.claude);
@@ -380,19 +507,35 @@ fn spawn_records_argv_cwd_env() {
     let mut r2 = runner_for(&fx2, t2, base_env(&fx2));
     r2.tick(util::now_ms());
     tick_until_exit(&mut r2, &fx2, &id2);
-    assert_eq!(calls(&fx), before + 1, "the configured claude_bin was not spawned");
+    assert_eq!(
+        calls(&fx),
+        before + 1,
+        "the configured claude_bin was not spawned"
+    );
 }
 
 // ---- Step 12: the autonomous flow with gates and worktrees ----
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-C"])
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "init.defaultBranch=main",
+            "-C",
+        ])
         .arg(dir)
         .args(args)
         .output()
         .unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
@@ -409,11 +552,28 @@ fn flow_fixture(cfg: &[(&str, Value)]) -> Fx {
         git(&seed, &["commit", "-q", "-m", "seed"]);
         let remotes = fx.dir.join("remotes/acme");
         std::fs::create_dir_all(&remotes).unwrap();
-        git(&fx.dir, &["clone", "-q", "--bare", &seed.display().to_string(), &remotes.join(format!("{name}.git")).display().to_string()]);
+        git(
+            &fx.dir,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                &seed.display().to_string(),
+                &remotes.join(format!("{name}.git")).display().to_string(),
+            ],
+        );
     }
     let clone_a = fx.dir.join("clones/a");
     std::fs::create_dir_all(clone_a.parent().unwrap()).unwrap();
-    git(&fx.dir, &["clone", "-q", &format!("file://{}/remotes/acme/a.git", fx.dir.display()), &clone_a.display().to_string()]);
+    git(
+        &fx.dir,
+        &[
+            "clone",
+            "-q",
+            &format!("file://{}/remotes/acme/a.git", fx.dir.display()),
+            &clone_a.display().to_string(),
+        ],
+    );
     let repos = json!({"repos": [
         {"name": "a", "github": "acme/a", "description": "Repo A", "path": clone_a.display().to_string()},
         {"name": "b", "github": "acme/b", "description": "Repo B"},
@@ -428,7 +588,11 @@ fn flow_tools(fx: &Fx, id: &str) -> Tools {
     let mut t = fake(fx, "happy");
     std::fs::write(fx.dir.join("fake.id"), id).unwrap();
     let gh = fx.dir.join("fakebin/gh");
-    std::fs::write(&gh, include_str!("fixtures/fake-gh.sh").replace("__DIR__", &fx.dir.display().to_string())).unwrap();
+    std::fs::write(
+        &gh,
+        include_str!("fixtures/fake-gh.sh").replace("__DIR__", &fx.dir.display().to_string()),
+    )
+    .unwrap();
     Command::new("chmod").arg("755").arg(&gh).status().unwrap();
     t.gh = gh;
     let arts = fx.dir.join("artifacts");
@@ -449,8 +613,14 @@ fn flow_tools(fx: &Fx, id: &str) -> Tools {
 
 fn flow_env(fx: &Fx) -> Vec<(String, String)> {
     let mut env = base_env(fx);
-    env.push(("GH_CONFIG_DIR".into(), fx.dir.join("ghconfig").display().to_string()));
-    env.push(("DTECH_AIDLC_GITHUB_URL".into(), format!("file://{}/remotes/", fx.dir.display())));
+    env.push((
+        "GH_CONFIG_DIR".into(),
+        fx.dir.join("ghconfig").display().to_string(),
+    ));
+    env.push((
+        "DTECH_AIDLC_GITHUB_URL".into(),
+        format!("file://{}/remotes/", fx.dir.display()),
+    ));
     env
 }
 
@@ -469,11 +639,21 @@ fn drive(r: &mut Runner, fx: &Fx, id: &str) -> Run {
 }
 
 fn call_stages(fx: &Fx) -> Vec<String> {
-    (1..=calls(fx)).map(|n| std::fs::read_to_string(fx.dir.join(format!("calls/{n}/stage"))).unwrap().trim().to_owned()).collect()
+    (1..=calls(fx))
+        .map(|n| {
+            std::fs::read_to_string(fx.dir.join(format!("calls/{n}/stage")))
+                .unwrap()
+                .trim()
+                .to_owned()
+        })
+        .collect()
 }
 
 fn revision(fx: &Fx, id: &str) -> String {
-    intent::next(&fx.hub, "cli", Some(id)).unwrap()["revision"].as_str().unwrap().to_owned()
+    intent::next(&fx.hub, "cli", Some(id)).unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 fn holds(dir: &Path, needle: &[u8]) -> Option<PathBuf> {
@@ -499,10 +679,18 @@ fn delegated_flow_to_done() {
     let mut r = runner_for(&fx, tools.clone(), flow_env(&fx));
     let x = drive(&mut r, &fx, &id);
     let tail = runner::log_tail(&intent::intent_dir(&fx.hub, &id), &x).unwrap_or_default();
-    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "deploy"), "{x:?}\n{tail}");
+    assert_eq!(
+        (x.state.as_str(), x.stage.as_str()),
+        ("awaiting_approval", "deploy"),
+        "{x:?}\n{tail}"
+    );
     let st = common::state(&fx.hub, &id);
     for s in ["plan", "design", "build", "test"] {
-        let ok = st["history"].as_array().unwrap().iter().any(|h| h["action"] == "approve" && h["stage"] == s && h["via"] == "agent-review");
+        let ok = st["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["action"] == "approve" && h["stage"] == s && h["via"] == "agent-review");
         assert!(ok, "{s} not approved by agent review");
     }
     // P2d D5: every frozen repo's base commit was recorded at Build start.
@@ -510,24 +698,59 @@ fn delegated_flow_to_done() {
     assert!(!rows.is_empty());
     for row in rows {
         let b = row["base"].as_str().unwrap_or_default();
-        assert!(b.len() == 40 && b.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{row}");
+        assert!(
+            b.len() == 40
+                && b.bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "{row}"
+        );
     }
     let n = calls(&fx);
     for _ in 0..3 {
         r.tick(util::now_ms());
     }
-    assert_eq!((calls(&fx), run(&fx, &id).state.as_str()), (n, "awaiting_approval"));
-    intent::gate(&fx.hub, "board", &id, "deploy", "approve", Some(&revision(&fx, &id)), None).unwrap();
+    assert_eq!(
+        (calls(&fx), run(&fx, &id).state.as_str()),
+        (n, "awaiting_approval")
+    );
+    intent::gate(
+        &fx.hub,
+        "board",
+        &id,
+        "deploy",
+        "approve",
+        Some(&revision(&fx, &id)),
+        None,
+    )
+    .unwrap();
     r.tick(util::now_ms());
     let m = run(&fx, &id);
-    assert_eq!((m.state.as_str(), m.stage.as_str(), m.spawns, m.retries), ("running", "maintain", 1, 0));
+    assert_eq!(
+        (m.state.as_str(), m.stage.as_str(), m.spawns, m.retries),
+        ("running", "maintain", 1, 0)
+    );
     let x = drive(&mut r, &fx, &id);
-    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "maintain"));
-    intent::gate(&fx.hub, "board", &id, "maintain", "approve", Some(&revision(&fx, &id)), None).unwrap();
+    assert_eq!(
+        (x.state.as_str(), x.stage.as_str()),
+        ("awaiting_approval", "maintain")
+    );
+    intent::gate(
+        &fx.hub,
+        "board",
+        &id,
+        "maintain",
+        "approve",
+        Some(&revision(&fx, &id)),
+        None,
+    )
+    .unwrap();
     r.tick(util::now_ms());
     assert_eq!(run(&fx, &id).state, "done");
 
-    assert_eq!(call_stages(&fx), ["plan", "design", "build", "test", "deploy", "maintain"]);
+    assert_eq!(
+        call_stages(&fx),
+        ["plan", "design", "build", "test", "deploy", "maintain"]
+    );
     let idir = intent::intent_dir(&fx.hub, &id);
     let wts = fx.hub.join(".dtech-aidlc/worktrees").join(&id);
     let clone_a = fx.dir.join("clones/a");
@@ -538,7 +761,11 @@ fn delegated_flow_to_done() {
         let early = matches!(stage.as_str(), "plan" | "design");
         let had = fx.dir.join(format!("calls/{n}/had-worktrees")).exists();
         if early {
-            assert_eq!((cwd.as_str(), had), (idir.display().to_string().as_str(), false), "{stage}");
+            assert_eq!(
+                (cwd.as_str(), had),
+                (idir.display().to_string().as_str(), false),
+                "{stage}"
+            );
         } else {
             assert_eq!(cwd, wts.display().to_string(), "{stage}");
         }
@@ -549,28 +776,57 @@ fn delegated_flow_to_done() {
         } else {
             assert_eq!(argv[2], loop_text, "{stage}");
         }
-        let settings: Value = serde_json::from_str(&std::fs::read_to_string(fx.dir.join(format!("calls/{n}/settings.json"))).unwrap()).unwrap();
-        let deny: Vec<&str> = settings["permissions"]["deny"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        let settings: Value = serde_json::from_str(
+            &std::fs::read_to_string(fx.dir.join(format!("calls/{n}/settings.json"))).unwrap(),
+        )
+        .unwrap();
+        let deny: Vec<&str> = settings["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
         for c in ["approve", "reject", "back", "skip", "close", "decide"] {
-            assert!(deny.contains(&format!("Bash(dtech-aidlc {c}:*)").as_str()), "{stage}: {c}");
+            assert!(
+                deny.contains(&format!("Bash(dtech-aidlc {c}:*)").as_str()),
+                "{stage}: {c}"
+            );
         }
-        for rule in ["Bash(dtech-aidlc token:*)", "Bash(gh pr merge:*)", "Read(~/.dtech-aidlc/token)", &format!("Read(/{home}/token)")] {
+        for rule in [
+            "Bash(dtech-aidlc token:*)",
+            "Bash(gh pr merge:*)",
+            "Read(~/.dtech-aidlc/token)",
+            &format!("Read(/{home}/token)"),
+        ] {
             assert!(deny.contains(&rule), "{stage}: {rule}");
         }
-        let state_rule = format!("Edit(/{}/.dtech-aidlc/intents/*/state.json)", fx.hub.display());
+        let state_rule = format!(
+            "Edit(/{}/.dtech-aidlc/intents/*/state.json)",
+            fx.hub.display()
+        );
         assert!(deny.contains(&state_rule.as_str()), "{stage}");
         let clone_rule = format!("Edit(/{}/**)", clone_a.display());
-        assert_eq!(deny.contains(&clone_rule.as_str()), early, "{stage}: base clone rule");
+        assert_eq!(
+            deny.contains(&clone_rule.as_str()),
+            early,
+            "{stage}: base clone rule"
+        );
         if stage == "deploy" {
             let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
-            assert!(path.starts_with(&fx.dir.join("fakebin").display().to_string()), "{path}");
+            assert!(
+                path.starts_with(&fx.dir.join("fakebin").display().to_string()),
+                "{path}"
+            );
             for k in ["HOME", "GH_CONFIG_DIR"] {
                 assert!(env.iter().any(|(e, _)| e == k), "{k} missing at deploy");
             }
         }
     }
     for name in ["a", "b"] {
-        assert_eq!(git(&wts.join(name), &["rev-parse", "--abbrev-ref", "HEAD"]), format!("aidlc/{id}"));
+        assert_eq!(
+            git(&wts.join(name), &["rev-parse", "--abbrev-ref", "HEAD"]),
+            format!("aidlc/{id}")
+        );
     }
     let gh = std::fs::read_to_string(fx.dir.join("gh.log")).unwrap();
     assert!(gh.lines().any(|l| l.starts_with("pr create")), "{gh}");
@@ -578,6 +834,54 @@ fn delegated_flow_to_done() {
     for d in [&idir, &wts] {
         assert_eq!(holds(d, token.as_bytes()), None, "token found");
     }
+}
+
+/// P3b AC2: the strict fake refuses `Write(path)` deny rules, as real Claude Code does.
+#[test]
+fn fake_claude_rejects_write_denies() {
+    let fx = hub_fixture(&[]);
+    let tools = fake(&fx, "");
+    let settings = fx.dir.join("deny.json");
+    std::fs::write(&settings, r#"{"permissions":{"deny":["Write(//x)"]}}"#).unwrap();
+    let out = Command::new("sh")
+        .arg(&tools.claude)
+        .arg("--settings")
+        .arg(&settings)
+        .args(["-p", "x"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("is not matched by file permission checks")
+    );
+}
+
+/// P3b AC2: a runner session under the strict fake completes Plan with the generated denies.
+#[test]
+fn plan_completes_with_edit_only_denies() {
+    let fx = flow_fixture(&[]);
+    let id = add(&fx, "Plan only", 1);
+    let tools = flow_tools(&fx, &id);
+    std::fs::write(fx.dir.join("fake.mode.design"), "exit1").unwrap();
+    let mut r = runner_for(&fx, tools, flow_env(&fx));
+    r.tick(util::now_ms());
+    tick_until_exit(&mut r, &fx, &id);
+    let idir = intent::intent_dir(&fx.hub, &id);
+    assert!(idir.join("intent.md").exists());
+    let plan = common::state(&fx.hub, &id)["stages"]["plan"]["status"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(matches!(plan.as_str(), "ready" | "approved"), "{plan}");
+    let settings = std::fs::read_to_string(fx.dir.join("calls/1/settings.json")).unwrap();
+    assert!(!settings.contains("Write("), "{settings}");
+    assert_eq!(
+        holds(
+            &idir.join("runs"),
+            b"is not matched by file permission checks"
+        ),
+        None
+    );
 }
 
 /// AC8: a human Design gate stops the run; a board reject runs Design again.
@@ -588,14 +892,36 @@ fn human_design_waits() {
     let id = add(&fx, "Human", 1);
     let mut r = runner_for(&fx, flow_tools(&fx, &id), flow_env(&fx));
     let x = drive(&mut r, &fx, &id);
-    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "design"), "{x:?}");
-    assert_eq!(common::state(&fx.hub, &id)["stages"]["design"]["status"], "ready");
-    intent::gate(&fx.hub, "board", &id, "design", "reject", Some(&revision(&fx, &id)), Some("x")).unwrap();
+    assert_eq!(
+        (x.state.as_str(), x.stage.as_str()),
+        ("awaiting_approval", "design"),
+        "{x:?}"
+    );
+    assert_eq!(
+        common::state(&fx.hub, &id)["stages"]["design"]["status"],
+        "ready"
+    );
+    intent::gate(
+        &fx.hub,
+        "board",
+        &id,
+        "design",
+        "reject",
+        Some(&revision(&fx, &id)),
+        Some("x"),
+    )
+    .unwrap();
     r.tick(util::now_ms());
     let again = run(&fx, &id);
-    assert_eq!((again.state.as_str(), again.stage.as_str(), again.spawns), ("running", "design", 2));
+    assert_eq!(
+        (again.state.as_str(), again.stage.as_str(), again.spawns),
+        ("running", "design", 2)
+    );
     let x = drive(&mut r, &fx, &id);
-    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "design"));
+    assert_eq!(
+        (x.state.as_str(), x.stage.as_str()),
+        ("awaiting_approval", "design")
+    );
     assert_eq!(call_stages(&fx), ["plan", "design", "design"]);
 }
 
@@ -607,8 +933,18 @@ fn repos_change_blocks() {
     let mut r = runner_for(&fx, flow_tools(&fx, &id), flow_env(&fx));
     std::fs::write(fx.dir.join("fake.mode.build"), "repos-change").unwrap();
     let x = drive(&mut r, &fx, &id);
-    assert_eq!((x.state.as_str(), x.stage.as_str()), ("blocked", "build"), "{x:?}");
-    assert!(x.reason.as_deref().unwrap().contains(&format!("dtech-aidlc back {id} design")), "{x:?}");
+    assert_eq!(
+        (x.state.as_str(), x.stage.as_str()),
+        ("blocked", "build"),
+        "{x:?}"
+    );
+    assert!(
+        x.reason
+            .as_deref()
+            .unwrap()
+            .contains(&format!("dtech-aidlc back {id} design")),
+        "{x:?}"
+    );
     assert_eq!(call_stages(&fx), ["plan", "design", "build"]);
 }
 
@@ -617,7 +953,10 @@ fn repos_change_blocks() {
 fn design_skipped_blocks_build() {
     let fx = hub_fixture(&[]);
     let task_id = add(&fx, "Skipped", 1);
-    let plain = intent::start(&fx.hub, "cli", "Plain", None).unwrap()["id"].as_str().unwrap().to_owned();
+    let plain = intent::start(&fx.hub, "cli", "Plain", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     for id in [&task_id, &plain] {
         common::pass_stage(&fx.hub, id, "plan");
         intent::skip(&fx.hub, id, "design", "x").unwrap();
@@ -628,7 +967,13 @@ fn design_skipped_blocks_build() {
     for id in [&task_id, &plain] {
         let x = run(&fx, id);
         assert_eq!(x.state, "blocked", "{id}");
-        assert!(x.reason.as_deref().unwrap().starts_with("no affected repos frozen"), "{x:?}");
+        assert!(
+            x.reason
+                .as_deref()
+                .unwrap()
+                .starts_with("no affected repos frozen"),
+            "{x:?}"
+        );
     }
     assert_eq!(calls(&fx), 0);
 }
@@ -650,9 +995,16 @@ fn awaiting_is_stable() {
     for _ in 0..6 {
         r.tick(util::now_ms());
         let x = run(&fx, &id);
-        assert_eq!((x.state.as_str(), x.stage.as_str(), x.spawns, x.retries), ("awaiting_approval", "design", 0, 0));
+        assert_eq!(
+            (x.state.as_str(), x.stage.as_str(), x.spawns, x.retries),
+            ("awaiting_approval", "design", 0, 0)
+        );
         let m = std::fs::metadata(&file).unwrap();
-        let now = (m.ino(), m.modified().unwrap(), std::fs::read_to_string(&file).unwrap());
+        let now = (
+            m.ino(),
+            m.modified().unwrap(),
+            std::fs::read_to_string(&file).unwrap(),
+        );
         match &first {
             None => first = Some(now),
             Some(f) => assert_eq!(f, &now, "runner.json rewritten"),
@@ -682,12 +1034,25 @@ fn await_needs_no_slot() {
 #[test]
 fn plain_hub_intent_reaches_build() {
     let fx = flow_fixture(&[]);
-    let id = intent::start(&fx.hub, "cli", "Plain", None).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = intent::start(&fx.hub, "cli", "Plain", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     runner::run(&fx.hub, &id, 1).unwrap();
     let mut r = runner_for(&fx, flow_tools(&fx, &id), flow_env(&fx));
     let x = drive(&mut r, &fx, &id);
-    assert!(!x.reason.as_deref().unwrap_or("").contains("no affected repos frozen"), "{x:?}");
-    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "deploy"), "{x:?}");
+    assert!(
+        !x.reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("no affected repos frozen"),
+        "{x:?}"
+    );
+    assert_eq!(
+        (x.state.as_str(), x.stage.as_str()),
+        ("awaiting_approval", "deploy"),
+        "{x:?}"
+    );
     let stages = call_stages(&fx);
     let n = stages.iter().position(|s| s == "build").unwrap() + 1;
     assert!(fx.dir.join(format!("calls/{n}/had-worktrees")).exists());
@@ -706,17 +1071,49 @@ fn kc(fx: &Fx) -> dtech_aidlc_core::keychain::Keychain {
 /// the first three.
 fn ai_profiles(fx: &Fx) {
     use dtech_aidlc_core::ai;
-    let models = json!({"opus": "gw-opus", "sonnet": "gw-sonnet", "haiku": "gw-haiku", "fable": "gw-fable"});
+    let models =
+        json!({"opus": "gw-opus", "sonnet": "gw-sonnet", "haiku": "gw-haiku", "fable": "gw-fable"});
     let ep = |auth: &str| json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": auth, "models": models});
-    ai::upsert_profile(&fx.hub, "machine", &json!({"kind": "machine", "models": models})).unwrap();
-    ai::upsert_profile(&fx.hub, "direct", &json!({"kind": "apikey", "models": models})).unwrap();
-    ai::upsert_profile(&fx.hub, "gwb", &ep("bearer")).unwrap();
-    ai::upsert_profile(&fx.hub, "gwk", &ep("apikey")).unwrap();
+    ai::upsert_profile(
+        &fx.hub,
+        "machine",
+        &json!({"kind": "machine", "models": models}),
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
+    ai::upsert_profile(
+        &fx.hub,
+        "direct",
+        &json!({"kind": "apikey", "models": models}),
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
+    ai::upsert_profile(
+        &fx.hub,
+        "gwb",
+        &ep("bearer"),
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
+    ai::upsert_profile(
+        &fx.hub,
+        "gwk",
+        &ep("apikey"),
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
     let mut corp = ep("bearer");
     corp["default_model"] = json!("sonnet");
-    ai::upsert_profile(&fx.hub, "corp", &corp).unwrap();
+    ai::upsert_profile(&fx.hub, "corp", &corp, dtech_aidlc_core::audit::Via::Cli).unwrap();
     for p in ["direct", "gwb", "gwk"] {
-        ai::set_key(&fx.hub, &kc(fx), p, AI_SECRET).unwrap();
+        ai::set_key(
+            &fx.hub,
+            &kc(fx),
+            p,
+            AI_SECRET,
+            dtech_aidlc_core::audit::Via::Cli,
+        )
+        .unwrap();
     }
 }
 
@@ -730,7 +1127,11 @@ fn seeded_env(fx: &Fx) -> Vec<(String, String)> {
 }
 
 fn anthropic(env: &[(String, String)]) -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = env.iter().filter(|(k, _)| k.starts_with("ANTHROPIC_")).cloned().collect();
+    let mut v: Vec<(String, String)> = env
+        .iter()
+        .filter(|(k, _)| k.starts_with("ANTHROPIC_"))
+        .cloned()
+        .collect();
     v.sort();
     v
 }
@@ -741,7 +1142,12 @@ fn profile_env_per_kind() {
     let fx = hub_fixture(&[]);
     ai_profiles(&fx);
     let tools = fake(&fx, "");
-    let models = [("ANTHROPIC_DEFAULT_FABLE_MODEL", "gw-fable"), ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "gw-haiku"), ("ANTHROPIC_DEFAULT_OPUS_MODEL", "gw-opus"), ("ANTHROPIC_DEFAULT_SONNET_MODEL", "gw-sonnet")];
+    let models = [
+        ("ANTHROPIC_DEFAULT_FABLE_MODEL", "gw-fable"),
+        ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "gw-haiku"),
+        ("ANTHROPIC_DEFAULT_OPUS_MODEL", "gw-opus"),
+        ("ANTHROPIC_DEFAULT_SONNET_MODEL", "gw-sonnet"),
+    ];
     let url = ("ANTHROPIC_BASE_URL", "https://gw.example");
     let cases = [
         ("machine", vec![]),
@@ -750,19 +1156,32 @@ fn profile_env_per_kind() {
         ("gwk", vec![url, ("ANTHROPIC_API_KEY", AI_SECRET)]),
     ];
     for (n, (p, want)) in cases.into_iter().enumerate() {
-        dtech_aidlc_core::ai::set_active(&fx.hub, p).unwrap();
+        dtech_aidlc_core::ai::set_active(&fx.hub, p, dtech_aidlc_core::audit::Via::Cli).unwrap();
         let id = add(&fx, p, n as i64);
         let mut r = runner_for(&fx, tools.clone(), seeded_env(&fx));
         r.tick(util::now_ms());
         tick_until_exit(&mut r, &fx, &id);
         let (_, _, env) = call(&fx, n + 1);
-        let mut want: Vec<(String, String)> = want.into_iter().chain(models).map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+        let mut want: Vec<(String, String)> = want
+            .into_iter()
+            .chain(models)
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
         want.sort();
         assert_eq!(anthropic(&env), want, "{p}");
         for (k, v) in &env {
-            assert!(v != "parent" && !k.starts_with("CLAUDE_CODE_") && k != "GH_TOKEN" && k != "GITHUB_TOKEN", "{p}: {k}={v}");
+            assert!(
+                v != "parent"
+                    && !k.starts_with("CLAUDE_CODE_")
+                    && k != "GH_TOKEN"
+                    && k != "GITHUB_TOKEN",
+                "{p}: {k}={v}"
+            );
         }
-        assert_eq!(run(&fx, &id).ai[intent::current(&common::state(&fx.hub, &id))]["profile"], p);
+        assert_eq!(
+            run(&fx, &id).ai[intent::current(&common::state(&fx.hub, &id))]["profile"],
+            p
+        );
     }
     assert_eq!(holds(&fx.hub, AI_SECRET.as_bytes()), None);
 }
@@ -772,10 +1191,20 @@ fn profile_env_per_kind() {
 fn inherit_uses_default_model() {
     let fx = hub_fixture(&[]);
     ai_profiles(&fx);
-    dtech_aidlc_core::ai::set_key(&fx.hub, &kc(&fx), "corp", AI_SECRET).unwrap();
-    dtech_aidlc_core::ai::set_active(&fx.hub, "corp").unwrap();
+    dtech_aidlc_core::ai::set_key(
+        &fx.hub,
+        &kc(&fx),
+        "corp",
+        AI_SECRET,
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
+    dtech_aidlc_core::ai::set_active(&fx.hub, "corp", dtech_aidlc_core::audit::Via::Cli).unwrap();
     let mut c = config::load(&fx.hub).unwrap();
-    c.insert("agents".into(), json!({"dtech-aidlc-loop-manager": "inherit"}));
+    c.insert(
+        "agents".into(),
+        json!({"dtech-aidlc-loop-manager": "inherit"}),
+    );
     config::write(&fx.hub, &c).unwrap();
     let id = add(&fx, "A", 1);
     common::pass_stage(&fx.hub, &id, "plan");
@@ -783,9 +1212,16 @@ fn inherit_uses_default_model() {
     r.tick(util::now_ms());
     tick_until_exit(&mut r, &fx, &id);
     let (argv, _, _) = call(&fx, 1);
-    assert!(argv.windows(2).any(|w| w[0] == "--model" && w[1] == "sonnet"), "{argv:?}");
+    assert!(
+        argv.windows(2)
+            .any(|w| w[0] == "--model" && w[1] == "sonnet"),
+        "{argv:?}"
+    );
     let d = &run(&fx, &id).ai["design"];
-    assert_eq!((&d["profile"], &d["model"], &d["model_source"]), (&json!("corp"), &json!("gw-sonnet"), &json!("default_model")));
+    assert_eq!(
+        (&d["profile"], &d["model"], &d["model_source"]),
+        (&json!("corp"), &json!("gw-sonnet"), &json!("default_model"))
+    );
     assert!(d["at"].is_string());
     assert_eq!(holds(&fx.hub, AI_SECRET.as_bytes()), None);
 }
@@ -795,15 +1231,29 @@ fn inherit_uses_default_model() {
 fn profile_change_mid_stage() {
     let fx = flow_fixture(&[]);
     ai_profiles(&fx);
-    dtech_aidlc_core::ai::set_key(&fx.hub, &kc(&fx), "corp", AI_SECRET).unwrap();
-    dtech_aidlc_core::ai::upsert_profile(&fx.hub, "machine", &json!({"kind": "machine"})).unwrap();
-    dtech_aidlc_core::ai::set_active(&fx.hub, "corp").unwrap();
+    dtech_aidlc_core::ai::set_key(
+        &fx.hub,
+        &kc(&fx),
+        "corp",
+        AI_SECRET,
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
+    dtech_aidlc_core::ai::upsert_profile(
+        &fx.hub,
+        "machine",
+        &json!({"kind": "machine"}),
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
+    dtech_aidlc_core::ai::set_active(&fx.hub, "corp", dtech_aidlc_core::audit::Via::Cli).unwrap();
     let id = add(&fx, "A", 1);
     common::pass_stage(&fx.hub, &id, "plan");
     let mut r = runner_for(&fx, fake(&fx, "sleep"), flow_env(&fx));
     r.tick(util::now_ms());
     assert_eq!(run(&fx, &id).state, "running");
-    dtech_aidlc_core::ai::set_active(&fx.hub, "machine").unwrap();
+    dtech_aidlc_core::ai::set_active(&fx.hub, "machine", dtech_aidlc_core::audit::Via::Cli)
+        .unwrap();
     std::fs::write(fx.dir.join("stop"), "").unwrap();
     tick_until_exit(&mut r, &fx, &id);
     std::fs::remove_file(fx.dir.join("stop")).unwrap();
@@ -815,7 +1265,10 @@ fn profile_change_mid_stage() {
     tick_until_exit(&mut r, &fx, &id);
     let x = run(&fx, &id);
     assert_eq!(x.stage, "build", "{x:?}");
-    assert_eq!((&x.ai["design"]["profile"], &x.ai["build"]["profile"]), (&json!("corp"), &json!("machine")));
+    assert_eq!(
+        (&x.ai["design"]["profile"], &x.ai["build"]["profile"]),
+        (&json!("corp"), &json!("machine"))
+    );
     let (_, _, env) = call(&fx, 2);
     assert_eq!(anthropic(&env), vec![]);
 }
@@ -826,12 +1279,16 @@ fn profile_problems_block_before_spawn() {
     use std::os::unix::fs::PermissionsExt;
     let fx = hub_fixture(&[]);
     ai_profiles(&fx);
-    dtech_aidlc_core::ai::set_active(&fx.hub, "corp").unwrap();
+    dtech_aidlc_core::ai::set_active(&fx.hub, "corp", dtech_aidlc_core::audit::Via::Cli).unwrap();
     let tools = fake(&fx, "auth401");
     let blocked = |fx: &Fx, id: &str, r: &mut Runner| {
         r.tick(util::now_ms());
         let x = run(fx, id);
-        assert_eq!((x.state.as_str(), x.spawns, calls(fx)), ("blocked", 0, 0), "{x:?}");
+        assert_eq!(
+            (x.state.as_str(), x.spawns, calls(fx)),
+            ("blocked", 0, 0),
+            "{x:?}"
+        );
         assert!(x.reason.as_deref().unwrap().contains("corp"), "{x:?}");
         x.reason.unwrap()
     };
@@ -843,15 +1300,27 @@ fn profile_problems_block_before_spawn() {
     let uid = Command::new("id").arg("-u").output().unwrap();
     if String::from_utf8_lossy(&uid.stdout).trim() != "0" {
         let b = add(&fx, "B", 2);
-        std::fs::set_permissions(fx.dir.join("keychain"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(
+            fx.dir.join("keychain"),
+            std::fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
         let reason = blocked(&fx, &b, &mut r);
-        std::fs::set_permissions(fx.dir.join("keychain"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(
+            fx.dir.join("keychain"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
         assert!(reason.contains("keychain error"), "{reason}");
     }
     // 3. The active profile removed from `profiles` by hand.
     let c = add(&fx, "C", 3);
-    let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(config::path(&fx.hub)).unwrap()).unwrap();
-    cfg["ai"]["profiles"].as_object_mut().unwrap().remove("corp");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(config::path(&fx.hub)).unwrap()).unwrap();
+    cfg["ai"]["profiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("corp");
     std::fs::write(config::path(&fx.hub), cfg.to_string()).unwrap();
     blocked(&fx, &c, &mut r);
     // An auth failure: blocked once, never respawned.
@@ -861,7 +1330,10 @@ fn profile_problems_block_before_spawn() {
     r.tick(util::now_ms());
     tick_until_exit(&mut r, &fx, &d);
     let x = run(&fx, &d);
-    assert_eq!((x.state.as_str(), x.reason.as_deref(), x.spawns), ("blocked", Some("session exited 1 without reporting"), 1));
+    assert_eq!(
+        (x.state.as_str(), x.reason.as_deref(), x.spawns),
+        ("blocked", Some("session exited 1 without reporting"), 1)
+    );
     for _ in 0..5 {
         r.tick(util::now_ms());
     }
@@ -873,8 +1345,15 @@ fn probe_profile(fx: &Fx) {
     use dtech_aidlc_core::ai;
     let p = json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer",
                    "models": {"opus": "gw-opus", "sonnet": "gw-sonnet", "haiku": "gw-haiku"}});
-    ai::upsert_profile(&fx.hub, "corp", &p).unwrap();
-    ai::set_key(&fx.hub, &kc(fx), "corp", AI_SECRET).unwrap();
+    ai::upsert_profile(&fx.hub, "corp", &p, dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::set_key(
+        &fx.hub,
+        &kc(fx),
+        "corp",
+        AI_SECRET,
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
 }
 
 /// P2c AC15: one probe per model through the runner's env, classified.
@@ -887,16 +1366,37 @@ fn ai_test_probes() {
         std::fs::write(fx.dir.join(format!("probe.{m}")), a).unwrap();
     }
     let env = seeded_env(&fx);
-    let res = dtech_aidlc_core::runner_loop::ai_test(&fx.hub, &fx.home, &env, &kc(&fx), &tools, "corp").unwrap();
+    let res =
+        dtech_aidlc_core::runner_loop::ai_test(&fx.hub, &fx.home, &env, &kc(&fx), &tools, "corp")
+            .unwrap();
     let got: Vec<(&str, &str)> = res.iter().map(|p| (p.model.as_str(), p.status)).collect();
-    assert_eq!(got, [("gw-opus", "ok"), ("gw-sonnet", "no_permission"), ("gw-haiku", "model_not_found")]);
-    let se = dtech_aidlc_core::spawn::session_env(&fx.hub, &fx.home, &env, &kc(&fx), Some("corp")).unwrap();
-    let mut want: Vec<(String, String)> = se.vars.into_iter().filter(|(k, _)| k != "DTECH_AIDLC_ROOT").collect();
+    assert_eq!(
+        got,
+        [
+            ("gw-opus", "ok"),
+            ("gw-sonnet", "no_permission"),
+            ("gw-haiku", "model_not_found")
+        ]
+    );
+    let se = dtech_aidlc_core::spawn::session_env(&fx.hub, &fx.home, &env, &kc(&fx), Some("corp"))
+        .unwrap();
+    let mut want: Vec<(String, String)> = se
+        .vars
+        .into_iter()
+        .filter(|(k, _)| k != "DTECH_AIDLC_ROOT")
+        .collect();
     want.sort();
     for n in 1..=3 {
         let (argv, _, env) = call(&fx, n);
-        assert!(argv.contains(&"--output-format".to_owned()) && argv.contains(&"--max-turns".to_owned()), "{argv:?}");
-        let mut env: Vec<(String, String)> = env.into_iter().filter(|(k, _)| !matches!(k.as_str(), "PWD" | "SHLVL" | "OLDPWD" | "_")).collect();
+        assert!(
+            argv.contains(&"--output-format".to_owned())
+                && argv.contains(&"--max-turns".to_owned()),
+            "{argv:?}"
+        );
+        let mut env: Vec<(String, String)> = env
+            .into_iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "PWD" | "SHLVL" | "OLDPWD" | "_"))
+            .collect();
         env.sort();
         assert_eq!(env, want, "call {n}");
     }
@@ -917,14 +1417,30 @@ fn ai_test_error_equals_block() {
     }
     let fx = hub_fixture(&[]);
     probe_profile(&fx);
-    dtech_aidlc_core::ai::set_active(&fx.hub, "corp").unwrap();
+    dtech_aidlc_core::ai::set_active(&fx.hub, "corp", dtech_aidlc_core::audit::Via::Cli).unwrap();
     let tools = fake(&fx, "probe");
     let id = add(&fx, "A", 1);
-    std::fs::set_permissions(fx.dir.join("keychain"), std::fs::Permissions::from_mode(0o000)).unwrap();
-    let e = dtech_aidlc_core::runner_loop::ai_test(&fx.hub, &fx.home, &base_env(&fx), &kc(&fx), &tools, "corp").unwrap_err();
+    std::fs::set_permissions(
+        fx.dir.join("keychain"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    let e = dtech_aidlc_core::runner_loop::ai_test(
+        &fx.hub,
+        &fx.home,
+        &base_env(&fx),
+        &kc(&fx),
+        &tools,
+        "corp",
+    )
+    .unwrap_err();
     let mut r = runner_for(&fx, tools, base_env(&fx));
     r.tick(util::now_ms());
-    std::fs::set_permissions(fx.dir.join("keychain"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(
+        fx.dir.join("keychain"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
     assert_eq!(run(&fx, &id).reason.as_deref(), Some(e.as_str()));
     assert_eq!(calls(&fx), 0);
 }
@@ -934,9 +1450,15 @@ fn ai_test_error_equals_block() {
 const PAT: &str = "github_pat_TEST_SECRET_9876";
 
 fn method_b(fx: &Fx, with_token: bool) {
-    dtech_aidlc_core::github::set_method(&fx.hub, "B").unwrap();
+    dtech_aidlc_core::github::set_method(&fx.hub, "B", dtech_aidlc_core::audit::Via::Cli).unwrap();
     if with_token {
-        dtech_aidlc_core::github::set_token(&fx.hub, &kc(fx), PAT).unwrap();
+        dtech_aidlc_core::github::set_token(
+            &fx.hub,
+            &kc(fx),
+            PAT,
+            dtech_aidlc_core::audit::Via::Cli,
+        )
+        .unwrap();
     }
 }
 
@@ -953,19 +1475,44 @@ fn method_b_env_and_helper() {
     let (_, _, env) = call(&fx, 1);
     let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     assert_eq!(get("GH_TOKEN").as_deref(), Some(PAT));
-    assert_eq!(get("GH_CONFIG_DIR"), Some(fx.hub.join(".dtech-aidlc/gh-b").display().to_string()));
+    assert_eq!(
+        get("GH_CONFIG_DIR"),
+        Some(fx.hub.join(".dtech-aidlc/gh-b").display().to_string())
+    );
     assert_eq!(get("GIT_CONFIG_COUNT").as_deref(), Some("2"));
     let mut c = Command::new("git");
-    c.args(["-C"]).arg(fx.dir.join("clones/a")).args(["credential", "fill"]).env("GIT_TERMINAL_PROMPT", "0");
-    for k in ["GH_TOKEN", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"] {
+    c.args(["-C"])
+        .arg(fx.dir.join("clones/a"))
+        .args(["credential", "fill"])
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for k in [
+        "GH_TOKEN",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_VALUE_0",
+        "GIT_CONFIG_KEY_1",
+        "GIT_CONFIG_VALUE_1",
+    ] {
         c.env(k, get(k).unwrap());
     }
-    let mut child = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut child = c
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
     use std::io::Write;
-    child.stdin.take().unwrap().write_all(b"protocol=https\nhost=github.com\n\n").unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"protocol=https\nhost=github.com\n\n")
+        .unwrap();
     let out = child.wait_with_output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.lines().any(|l| l == format!("password={PAT}")), "{text}");
+    assert!(
+        text.lines().any(|l| l == format!("password={PAT}")),
+        "{text}"
+    );
     assert_eq!(holds(&fx.hub, b"TEST_SECRET"), None);
 }
 
@@ -977,15 +1524,44 @@ fn delegated_flow_under_b_leaks_nothing() {
     let id = add(&fx, "Flow", 1);
     let mut r = runner_for(&fx, flow_tools(&fx, &id), flow_env(&fx));
     let x = drive(&mut r, &fx, &id);
-    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "deploy"), "{x:?}");
-    intent::gate(&fx.hub, "board", &id, "deploy", "approve", Some(&revision(&fx, &id)), None).unwrap();
+    assert_eq!(
+        (x.state.as_str(), x.stage.as_str()),
+        ("awaiting_approval", "deploy"),
+        "{x:?}"
+    );
+    intent::gate(
+        &fx.hub,
+        "board",
+        &id,
+        "deploy",
+        "approve",
+        Some(&revision(&fx, &id)),
+        None,
+    )
+    .unwrap();
     let x = drive(&mut r, &fx, &id);
-    assert_eq!((x.state.as_str(), x.stage.as_str()), ("awaiting_approval", "maintain"), "{x:?}");
+    assert_eq!(
+        (x.state.as_str(), x.stage.as_str()),
+        ("awaiting_approval", "maintain"),
+        "{x:?}"
+    );
     let gh = std::fs::read_to_string(fx.dir.join("gh.env.log")).unwrap();
-    assert!(gh.lines().any(|l| l == format!("GH_TOKEN-set:yes GH_CONFIG_DIR:{}", fx.hub.join(".dtech-aidlc/gh-b").display())), "{gh}");
+    assert!(
+        gh.lines().any(|l| l
+            == format!(
+                "GH_TOKEN-set:yes GH_CONFIG_DIR:{}",
+                fx.hub.join(".dtech-aidlc/gh-b").display()
+            )),
+        "{gh}"
+    );
     assert_eq!(holds(&fx.hub, b"TEST_SECRET"), None);
     let wts = fx.hub.join(".dtech-aidlc/worktrees").join(&id);
-    for d in [wts.join("a"), wts.join("b"), fx.dir.join("clones/a"), fx.hub.join(".dtech-aidlc/repos/b")] {
+    for d in [
+        wts.join("a"),
+        wts.join("b"),
+        fx.dir.join("clones/a"),
+        fx.hub.join(".dtech-aidlc/repos/b"),
+    ] {
         let cfg = git(&d, &["config", "--list", "--show-origin"]);
         assert!(!cfg.contains("TEST_SECRET"), "{}: {cfg}", d.display());
     }
@@ -1002,7 +1578,10 @@ fn method_b_without_token_blocks() {
     let x = run(&fx, &id);
     assert_eq!((x.state.as_str(), x.spawns, calls(&fx)), ("blocked", 0, 0));
     assert_eq!(x.reason.as_deref(), Some("GitHub method B: no token set; set it in Settings -> GitHub or dtech-aidlc github set-token"));
-    assert!(!fx.hub.join(".dtech-aidlc/repos").exists(), "a git clone ran");
+    assert!(
+        !fx.hub.join(".dtech-aidlc/repos").exists(),
+        "a git clone ran"
+    );
 }
 
 // ---- P2d: AI Test masking ----
@@ -1016,12 +1595,38 @@ const MASK_BEARER: &str = "bt-TESTSECRET0000000003";
 fn mask_fixture(fx: &Fx) {
     use dtech_aidlc_core::ai;
     method_b(fx, false);
-    dtech_aidlc_core::github::set_token(&fx.hub, &kc(fx), MASK_PAT).unwrap();
-    ai::upsert_profile(&fx.hub, "apikey", &json!({"kind": "apikey"})).unwrap();
+    dtech_aidlc_core::github::set_token(
+        &fx.hub,
+        &kc(fx),
+        MASK_PAT,
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
+    ai::upsert_profile(
+        &fx.hub,
+        "apikey",
+        &json!({"kind": "apikey"}),
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
     let ep = json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"sonnet": "gw-sonnet"}});
-    ai::upsert_profile(&fx.hub, "corpb", &ep).unwrap();
-    ai::set_key(&fx.hub, &kc(fx), "apikey", MASK_KEY).unwrap();
-    ai::set_key(&fx.hub, &kc(fx), "corpb", MASK_BEARER).unwrap();
+    ai::upsert_profile(&fx.hub, "corpb", &ep, dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::set_key(
+        &fx.hub,
+        &kc(fx),
+        "apikey",
+        MASK_KEY,
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
+    ai::set_key(
+        &fx.hub,
+        &kc(fx),
+        "corpb",
+        MASK_BEARER,
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
 }
 
 /// P2d AC1: no secret of either profile run (PAT, apikey key, bearer key) reaches `detail` or a
@@ -1038,12 +1643,23 @@ fn ai_test_masks_every_secret() {
             }
             assert_eq!(holds(&fx.hub, s.as_bytes()), None, "{s} in a hub file");
         }
-        assert!(details.iter().all(|d| !d.contains("TESTSECRET")), "{details:?}");
+        assert!(
+            details.iter().all(|d| !d.contains("TESTSECRET")),
+            "{details:?}"
+        );
         assert_eq!(holds(&fx.hub, b"TESTSECRET"), None);
     };
     let mut all = Vec::new();
     for (p, tail) in [("apikey", "…0002"), ("corpb", "…0003")] {
-        let res = dtech_aidlc_core::runner_loop::ai_test(&fx.hub, &fx.home, &base_env(&fx), &kc(&fx), &tools, p).unwrap();
+        let res = dtech_aidlc_core::runner_loop::ai_test(
+            &fx.hub,
+            &fx.home,
+            &base_env(&fx),
+            &kc(&fx),
+            &tools,
+            p,
+        )
+        .unwrap();
         let details: Vec<String> = res.iter().map(|r| r.detail.clone()).collect();
         check(&details);
         // The probe really printed the secrets (masked), so a silent fake cannot pass.
@@ -1055,7 +1671,15 @@ fn ai_test_masks_every_secret() {
     check(&all);
     // An `Err` after the env is built carries no secret either.
     std::fs::remove_file(&tools.claude).unwrap();
-    let e = dtech_aidlc_core::runner_loop::ai_test(&fx.hub, &fx.home, &base_env(&fx), &kc(&fx), &tools, "corpb").unwrap_err();
+    let e = dtech_aidlc_core::runner_loop::ai_test(
+        &fx.hub,
+        &fx.home,
+        &base_env(&fx),
+        &kc(&fx),
+        &tools,
+        "corpb",
+    )
+    .unwrap_err();
     assert!(!e.contains("TESTSECRET"), "{e}");
 }
 
@@ -1064,7 +1688,13 @@ fn ai_test_masks_every_secret() {
 fn ai_tests_json_keeps_concurrent_entries() {
     let fx = hub_fixture(&[]);
     for p in ["p1", "p2"] {
-        dtech_aidlc_core::ai::upsert_profile(&fx.hub, p, &json!({"kind": "machine"})).unwrap();
+        dtech_aidlc_core::ai::upsert_profile(
+            &fx.hub,
+            p,
+            &json!({"kind": "machine"}),
+            dtech_aidlc_core::audit::Via::Cli,
+        )
+        .unwrap();
     }
     let tools = fake(&fx, "probe");
     std::fs::write(fx.dir.join("probe.default"), "ok").unwrap();
@@ -1077,12 +1707,23 @@ fn ai_tests_json_keeps_concurrent_entries() {
                 let (fx, tools, barrier) = (&fx, &tools, &barrier);
                 s.spawn(move || {
                     barrier.wait();
-                    dtech_aidlc_core::runner_loop::ai_test(&fx.hub, &fx.home, &base_env(fx), &kc(fx), tools, p).unwrap();
+                    dtech_aidlc_core::runner_loop::ai_test(
+                        &fx.hub,
+                        &fx.home,
+                        &base_env(fx),
+                        &kc(fx),
+                        tools,
+                        p,
+                    )
+                    .unwrap();
                 });
             }
         });
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert!(v["p1"].is_object() && v["p2"].is_object(), "round {round}: {v}");
+        assert!(
+            v["p1"].is_object() && v["p2"].is_object(),
+            "round {round}: {v}"
+        );
     }
 }
 
@@ -1092,12 +1733,20 @@ fn ext_conflict_blocks_build_spawn() {
     let fx = flow_fixture(&[]);
     let clone_a = fx.dir.join("clones/a");
     std::fs::create_dir_all(clone_a.join(".dtech-aidlc/templates")).unwrap();
-    std::fs::write(clone_a.join(".dtech-aidlc/templates/build.md"), "## extra\nfrom a\n").unwrap();
+    std::fs::write(
+        clone_a.join(".dtech-aidlc/templates/build.md"),
+        "## extra\nfrom a\n",
+    )
+    .unwrap();
     git(&clone_a, &["add", "-A"]);
     git(&clone_a, &["commit", "-q", "-m", "ext"]);
     git(&clone_a, &["push", "-q", "origin", "HEAD:main"]);
     std::fs::create_dir_all(fx.hub.join(".dtech-aidlc/templates")).unwrap();
-    std::fs::write(fx.hub.join(".dtech-aidlc/templates/build.md"), "## Extra\nfrom hub\n").unwrap();
+    std::fs::write(
+        fx.hub.join(".dtech-aidlc/templates/build.md"),
+        "## Extra\nfrom hub\n",
+    )
+    .unwrap();
     let id = add(&fx, "Conflict", 1);
     let mut r = runner_for(&fx, flow_tools(&fx, &id), flow_env(&fx));
     let x = drive(&mut r, &fx, &id);
@@ -1105,7 +1754,10 @@ fn ext_conflict_blocks_build_spawn() {
     assert_eq!(x.state, "blocked", "{x:?}");
     assert_eq!(intent::current_of(&fx.hub, &id).unwrap(), "build");
     let reason = x.reason.unwrap_or_default();
-    assert!(reason.starts_with("extensions invalid:") && reason.contains("## Extra"), "{reason}");
+    assert!(
+        reason.starts_with("extensions invalid:") && reason.contains("## Extra"),
+        "{reason}"
+    );
     assert_eq!(call_stages(&fx), ["plan", "design"]);
     assert!(!fx.dir.join("calls/3").exists());
 }
@@ -1116,14 +1768,26 @@ fn ext_conflict_blocks_plan_spawn() {
     let fx = flow_fixture(&[]);
     let heading = dtech_aidlc_core::stages::get("plan").unwrap().headings()[0].to_uppercase();
     std::fs::create_dir_all(fx.hub.join(".dtech-aidlc/templates")).unwrap();
-    std::fs::write(fx.hub.join(".dtech-aidlc/templates/plan.md"), format!("## {heading}\nx\n")).unwrap();
+    std::fs::write(
+        fx.hub.join(".dtech-aidlc/templates/plan.md"),
+        format!("## {heading}\nx\n"),
+    )
+    .unwrap();
     let id = add(&fx, "Plan conflict", 1);
     let mut r = runner_for(&fx, flow_tools(&fx, &id), flow_env(&fx));
     r.tick(util::now_ms());
     let x = run(&fx, &id);
-    assert_eq!((x.state.as_str(), x.stage.as_str()), ("blocked", "plan"), "{x:?}");
+    assert_eq!(
+        (x.state.as_str(), x.stage.as_str()),
+        ("blocked", "plan"),
+        "{x:?}"
+    );
     let reason = x.reason.unwrap_or_default();
-    assert!(reason.contains("hub .dtech-aidlc/templates/plan.md") && reason.contains(&format!("## {heading}")), "{reason}");
+    assert!(
+        reason.contains("hub .dtech-aidlc/templates/plan.md")
+            && reason.contains(&format!("## {heading}")),
+        "{reason}"
+    );
     assert_eq!(calls(&fx), 0);
     assert!(!fx.hub.join(".dtech-aidlc/worktrees").join(&id).exists());
 }

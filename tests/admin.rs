@@ -11,7 +11,10 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn tmp() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let p = std::env::temp_dir().join(format!(
         "dtech-aidlc-admin-{}-{}-{nanos}",
         std::process::id(),
@@ -25,7 +28,8 @@ fn app(home: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(BIN);
     c.args(args).env("DTECH_AIDLC_HOME", home);
     // A serve started by a test can never reach a real `claude` or `gh`.
-    c.env("DTECH_AIDLC_CLAUDE", home.join("missing-claude")).env("DTECH_AIDLC_GH", home.join("missing-gh"));
+    c.env("DTECH_AIDLC_CLAUDE", home.join("missing-claude"))
+        .env("DTECH_AIDLC_GH", home.join("missing-gh"));
     // ... nor the real keychain (P2c R0).
     c.env("DTECH_AIDLC_FAKE_KEYCHAIN", home.join("keychain"));
     c
@@ -42,21 +46,39 @@ impl Drop for Guard {
 
 /// Runs to exit within the timeout (else kills it and fails).
 fn run_bounded(mut c: Command) -> Output {
-    let child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let child = c
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let mut g = Guard(child);
     let start = Instant::now();
     while g.0.try_wait().unwrap().is_none() {
         assert!(start.elapsed() < TIMEOUT, "process did not exit in time");
         std::thread::sleep(Duration::from_millis(20));
     }
-    let mut out = Output { status: g.0.wait().unwrap(), stdout: vec![], stderr: vec![] };
-    g.0.stdout.take().unwrap().read_to_end(&mut out.stdout).unwrap();
-    g.0.stderr.take().unwrap().read_to_end(&mut out.stderr).unwrap();
+    let mut out = Output {
+        status: g.0.wait().unwrap(),
+        stdout: vec![],
+        stderr: vec![],
+    };
+    g.0.stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut out.stdout)
+        .unwrap();
+    g.0.stderr
+        .take()
+        .unwrap()
+        .read_to_end(&mut out.stderr)
+        .unwrap();
     out
 }
 
 fn is_hex32(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 32
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[test]
@@ -85,10 +107,21 @@ fn hubs(t: &Path, names: &[&str]) -> PathBuf {
     for n in names {
         let d = t.join(n);
         std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
-        std::fs::write(d.join(".dtech-aidlc/config.json"), format!("{{\"name\": \"Hub {n}\", \"description\": \"\"}}")).unwrap();
-        rows.push(format!("{{\"path\": {:?}, \"name\": \"{n}\", \"kind\": \"hub\"}}", d.to_string_lossy()));
+        std::fs::write(
+            d.join(".dtech-aidlc/config.json"),
+            format!("{{\"name\": \"Hub {n}\", \"description\": \"\"}}"),
+        )
+        .unwrap();
+        rows.push(format!(
+            "{{\"path\": {:?}, \"name\": \"{n}\", \"kind\": \"hub\"}}",
+            d.to_string_lossy()
+        ));
     }
-    std::fs::write(home.join("registry.json"), format!("{{\"roots\": [{}]}}", rows.join(","))).unwrap();
+    std::fs::write(
+        home.join("registry.json"),
+        format!("{{\"roots\": [{}]}}", rows.join(",")),
+    )
+    .unwrap();
     home
 }
 
@@ -100,50 +133,113 @@ fn github_cli_against_fake() {
     let t = tmp();
     let home = hubs(&t, &["pay"]);
     let gh = t.join("gh");
-    std::fs::write(&gh, include_str!("fixtures/fake-gh.sh").replace("__DIR__", &t.display().to_string())).unwrap();
+    std::fs::write(
+        &gh,
+        include_str!("fixtures/fake-gh.sh").replace("__DIR__", &t.display().to_string()),
+    )
+    .unwrap();
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut c = app(&home, &["github", "status", "--json"]);
     c.env("DTECH_AIDLC_GH", &gh);
     let out = run_bounded(c);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["accounts"], serde_json::json!([{"login": "alice", "active": true}, {"login": "bob", "active": false}]));
+    // P3b R9: `--json` is the raw `github::view`; the machine status is its `a`.
+    assert_eq!(
+        v["a"]["accounts"],
+        serde_json::json!([{"login": "alice", "active": true}, {"login": "bob", "active": false}])
+    );
+    assert_eq!(
+        (&v["method"], &v["b"]["set"]),
+        (&serde_json::json!("A"), &serde_json::json!(false))
+    );
     let mut c = app(&home, &["github", "status"]);
     c.env("DTECH_AIDLC_GH", &gh);
-    assert_eq!(String::from_utf8(run_bounded(c).stdout).unwrap(), "alice (active)\nbob\n");
+    assert_eq!(
+        String::from_utf8(run_bounded(c).stdout).unwrap(),
+        "alice (active)\nbob\n"
+    );
     let mut c = app(&home, &["github", "logout", "--user", "bob"]);
     c.env("DTECH_AIDLC_GH", &gh);
     let out = run_bounded(c);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let log = std::fs::read_to_string(t.join("gh.log")).unwrap();
-    assert!(log.lines().any(|l| l == "auth logout --hostname github.com --user bob"), "{log}");
+    assert!(
+        log.lines()
+            .any(|l| l == "auth logout --hostname github.com --user bob"),
+        "{log}"
+    );
     let audit = std::fs::read_to_string(t.join("pay/.dtech-aidlc/settings-audit.jsonl")).unwrap();
     let lines: Vec<&str> = audit.lines().collect();
     assert_eq!(lines.len(), 1, "{audit}");
     let a: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
-    assert_eq!((a["group"].as_str(), a["key"].as_str(), &a["old"], &a["new"]), (Some("github"), Some("account.logout"), &serde_json::json!("bob"), &serde_json::Value::Null));
-    assert!(!audit.contains("gho_") && !audit.contains("token"), "{audit}");
+    assert_eq!(
+        (a["group"].as_str(), a["key"].as_str(), &a["old"], &a["new"]),
+        (
+            Some("github"),
+            Some("account.logout"),
+            &serde_json::json!("bob"),
+            &serde_json::Value::Null
+        )
+    );
+    assert!(
+        !audit.contains("gho_") && !audit.contains("token"),
+        "{audit}"
+    );
 }
 
 /// Runs `c` with `input` on stdin, bounded like `run_bounded`.
 fn run_stdin(mut c: Command, input: &str) -> Output {
-    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
     let mut g = Guard(child);
     let start = Instant::now();
     while g.0.try_wait().unwrap().is_none() {
         assert!(start.elapsed() < TIMEOUT, "process did not exit in time");
         std::thread::sleep(Duration::from_millis(20));
     }
-    let mut out = Output { status: g.0.wait().unwrap(), stdout: vec![], stderr: vec![] };
-    g.0.stdout.take().unwrap().read_to_end(&mut out.stdout).unwrap();
-    g.0.stderr.take().unwrap().read_to_end(&mut out.stderr).unwrap();
+    let mut out = Output {
+        status: g.0.wait().unwrap(),
+        stdout: vec![],
+        stderr: vec![],
+    };
+    g.0.stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut out.stdout)
+        .unwrap();
+    g.0.stderr
+        .take()
+        .unwrap()
+        .read_to_end(&mut out.stderr)
+        .unwrap();
     out
 }
 
 /// The fake keychain file of `service`/`account` under `home/keychain`.
 fn fake_item(home: &Path, service: &str, account: &str) -> PathBuf {
-    let hex: String = format!("{service}\n{account}").bytes().map(|b| format!("{b:02x}")).collect();
+    let hex: String = format!("{service}\n{account}")
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     home.join("keychain").join(hex)
 }
 
@@ -155,7 +251,11 @@ fn ai_cli_against_fakes() {
     let t = tmp();
     let home = hubs(&t, &["pay"]);
     let claude = t.join("fake-claude");
-    std::fs::write(&claude, include_str!("fixtures/fake-claude.sh").replace("__DIR__", &t.display().to_string())).unwrap();
+    std::fs::write(
+        &claude,
+        include_str!("fixtures/fake-claude.sh").replace("__DIR__", &t.display().to_string()),
+    )
+    .unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(t.join("fake.mode"), "probe").unwrap();
     let ai = |args: &[&str]| {
@@ -170,9 +270,19 @@ fn ai_cli_against_fakes() {
     };
     let out = run_bounded(ai(&["status", "--json"]));
     check(&out);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!((&v["active"], &v["keychain"]), (&serde_json::json!("machine"), &serde_json::json!("fake (test)")));
+    assert_eq!(
+        (&v["active"], &v["keychain"]),
+        (
+            &serde_json::json!("machine"),
+            &serde_json::json!("fake (test)")
+        )
+    );
     let cfg = t.join("pay/.dtech-aidlc/config.json");
     let corp = serde_json::json!({"name": "Hub pay", "description": "", "ai": {"active": "machine", "profiles": {
         "machine": {"kind": "machine"},
@@ -180,33 +290,82 @@ fn ai_cli_against_fakes() {
     std::fs::write(&cfg, corp.to_string()).unwrap();
     let out = run_stdin(ai(&["set-key", "corp"]), "sk-test-SECRET-1234\n");
     check(&out);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let c: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let c: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
     let hub_id = c["hub_id"].as_str().unwrap().to_owned();
-    let item = fake_item(&home, &format!("dtech-aidlc-hub/{hub_id}/ai/corp"), "dtech-aidlc");
-    assert_eq!(std::fs::read_to_string(&item).unwrap(), "sk-test-SECRET-1234");
+    let item = fake_item(
+        &home,
+        &format!("dtech-aidlc-hub/{hub_id}/ai/corp"),
+        "dtech-aidlc",
+    );
+    assert_eq!(
+        std::fs::read_to_string(&item).unwrap(),
+        "sk-test-SECRET-1234"
+    );
     let out = run_bounded(ai(&["status", "--json"]));
     check(&out);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let row = v["profiles"].as_array().unwrap().iter().find(|r| r["name"] == "corp").unwrap().clone();
+    let row = v["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "corp")
+        .unwrap()
+        .clone();
     assert_eq!(row["key"], "****1234");
     let audit_file = t.join("pay/.dtech-aidlc/settings-audit.jsonl");
-    let n = std::fs::read_to_string(&audit_file).unwrap().lines().count();
+    let n = std::fs::read_to_string(&audit_file)
+        .unwrap()
+        .lines()
+        .count();
     let out = run_bounded(ai(&["use", "corp"]));
     check(&out);
     assert!(out.status.success());
     let audit = std::fs::read_to_string(&audit_file).unwrap();
-    let new: Vec<serde_json::Value> = audit.lines().skip(n).map(|l| serde_json::from_str(l).unwrap()).collect();
+    let new: Vec<serde_json::Value> = audit
+        .lines()
+        .skip(n)
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
     assert_eq!(new.len(), 1, "{audit}");
-    assert_eq!((&new[0]["group"], &new[0]["key"], &new[0]["old"], &new[0]["new"]), (&serde_json::json!("ai"), &serde_json::json!("active"), &serde_json::json!("machine"), &serde_json::json!("corp")));
+    assert_eq!(
+        (
+            &new[0]["group"],
+            &new[0]["key"],
+            &new[0]["old"],
+            &new[0]["new"]
+        ),
+        (
+            &serde_json::json!("ai"),
+            &serde_json::json!("active"),
+            &serde_json::json!("machine"),
+            &serde_json::json!("corp")
+        )
+    );
     for m in ["gw-opus", "gw-sonnet"] {
         std::fs::write(t.join(format!("probe.{m}")), "ok").unwrap();
     }
     let out = run_bounded(ai(&["test", "corp", "--json"]));
     check(&out);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(v["results"].as_array().unwrap().iter().all(|r| r["status"] == "ok"), "{v}");
+    assert!(
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "ok"),
+        "{v}"
+    );
     std::fs::write(t.join("probe.gw-sonnet"), "401").unwrap();
     let out = run_bounded(ai(&["test", "corp", "--json"]));
     check(&out);
@@ -216,8 +375,16 @@ fn ai_cli_against_fakes() {
     assert!(out.status.success());
     assert!(!item.exists());
     let audit = std::fs::read_to_string(&audit_file).unwrap();
-    assert!(!audit.contains("SECRET") && !all_out.contains("SECRET"), "{audit}\n{all_out}");
-    assert!(audit.lines().any(|l| l.contains("\"corp.key\"") && l.contains("\"removed\"")), "{audit}");
+    assert!(
+        !audit.contains("SECRET") && !all_out.contains("SECRET"),
+        "{audit}\n{all_out}"
+    );
+    assert!(
+        audit
+            .lines()
+            .any(|l| l.contains("\"corp.key\"") && l.contains("\"removed\"")),
+        "{audit}"
+    );
 }
 
 /// P2c AC19: `github method B`, `set-token` (stdin) and `remove-token` against the fake keychain.
@@ -228,24 +395,53 @@ fn github_b_cli() {
     let gh = |args: &[&str]| app(&home, &[&["github"], args].concat());
     let mut all_out = String::new();
     let out = run_bounded(gh(&["method", "B"]));
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let out = run_stdin(gh(&["set-token"]), "github_pat_TEST_SECRET_9876\n");
     all_out += &String::from_utf8_lossy(&out.stdout);
     all_out += &String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(t.join("pay/.dtech-aidlc/config.json")).unwrap()).unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let cfg: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(t.join("pay/.dtech-aidlc/config.json")).unwrap(),
+    )
+    .unwrap();
     assert_eq!(cfg["github"]["method"], "B");
-    let item = fake_item(&home, &format!("dtech-aidlc-hub/{}", cfg["hub_id"].as_str().unwrap()), "github-pat");
-    assert_eq!(std::fs::read_to_string(&item).unwrap(), "github_pat_TEST_SECRET_9876");
+    let item = fake_item(
+        &home,
+        &format!("dtech-aidlc-hub/{}", cfg["hub_id"].as_str().unwrap()),
+        "github-pat",
+    );
+    assert_eq!(
+        std::fs::read_to_string(&item).unwrap(),
+        "github_pat_TEST_SECRET_9876"
+    );
     let out = run_bounded(gh(&["remove-token"]));
     all_out += &String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success());
     assert!(!item.exists());
     assert_eq!(run_bounded(gh(&["method", "C"])).status.code(), Some(2));
     let audit = std::fs::read_to_string(t.join("pay/.dtech-aidlc/settings-audit.jsonl")).unwrap();
-    let keys: Vec<String> = audit.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["key"].as_str().unwrap().to_owned()).collect();
+    let keys: Vec<String> = audit
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<serde_json::Value>(l).unwrap()["key"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
     assert_eq!(keys, ["method", "token", "token"]);
-    assert!(!audit.contains("TEST_SECRET") && !all_out.contains("TEST_SECRET"), "{audit}");
+    assert!(
+        !audit.contains("TEST_SECRET") && !all_out.contains("TEST_SECRET"),
+        "{audit}"
+    );
 }
 
 /// P2d AC1: `ai test <p> --json` under method B with a PAT, an apikey key and a bearer key, and
@@ -259,16 +455,44 @@ fn ai_test_cli_masks() {
     let home = hubs(&t, &["pay"]);
     let hub = t.join("pay");
     let kc = Keychain::Fake(home.join("keychain"));
-    let secrets = ["ghp_TESTSECRET0000000000001", "sk-TESTSECRET000000000002", "bt-TESTSECRET0000000003"];
-    github::set_method(&hub, "B").unwrap();
-    github::set_token(&hub, &kc, secrets[0]).unwrap();
-    ai::upsert_profile(&hub, "apikey", &serde_json::json!({"kind": "apikey"})).unwrap();
+    let secrets = [
+        "ghp_TESTSECRET0000000000001",
+        "sk-TESTSECRET000000000002",
+        "bt-TESTSECRET0000000003",
+    ];
+    github::set_method(&hub, "B", dtech_aidlc_core::audit::Via::Cli).unwrap();
+    github::set_token(&hub, &kc, secrets[0], dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::upsert_profile(
+        &hub,
+        "apikey",
+        &serde_json::json!({"kind": "apikey"}),
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
     let ep = serde_json::json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"sonnet": "gw-sonnet"}});
-    ai::upsert_profile(&hub, "corpb", &ep).unwrap();
-    ai::set_key(&hub, &kc, "apikey", secrets[1]).unwrap();
-    ai::set_key(&hub, &kc, "corpb", secrets[2]).unwrap();
+    ai::upsert_profile(&hub, "corpb", &ep, dtech_aidlc_core::audit::Via::Cli).unwrap();
+    ai::set_key(
+        &hub,
+        &kc,
+        "apikey",
+        secrets[1],
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
+    ai::set_key(
+        &hub,
+        &kc,
+        "corpb",
+        secrets[2],
+        dtech_aidlc_core::audit::Via::Cli,
+    )
+    .unwrap();
     let claude = t.join("fake-claude");
-    std::fs::write(&claude, include_str!("fixtures/fake-claude.sh").replace("__DIR__", &t.display().to_string())).unwrap();
+    std::fs::write(
+        &claude,
+        include_str!("fixtures/fake-claude.sh").replace("__DIR__", &t.display().to_string()),
+    )
+    .unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(t.join("fake.mode"), "probe-env").unwrap();
     let mut all_out = String::new();
@@ -276,8 +500,14 @@ fn ai_test_cli_masks() {
         let mut c = app(&home, &["ai", "test", p, "--json"]);
         c.env("DTECH_AIDLC_CLAUDE", &claude);
         let out = run_bounded(c);
-        let (so, se) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(so.contains("GH_TOKEN=…0001"), "{p}: the probe printed nothing: {so}{se}");
+        let (so, se) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(
+            so.contains("GH_TOKEN=…0001"),
+            "{p}: the probe printed nothing: {so}{se}"
+        );
         all_out += &so;
         all_out += &se;
     }

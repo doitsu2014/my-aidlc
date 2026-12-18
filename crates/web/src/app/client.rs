@@ -33,7 +33,11 @@ impl fmt::Display for ApiError {
         match self {
             ApiError::Unauthorized => f.write_str(SIGNIN),
             ApiError::Network => f.write_str("Monitor not reachable"),
-            ApiError::Status(status, body) => match (body["error"].as_str(), body["message"].as_str(), body["field"].as_str()) {
+            ApiError::Status(status, body) => match (
+                body["error"].as_str(),
+                body["message"].as_str(),
+                body["field"].as_str(),
+            ) {
                 (Some("stale_revision"), _, _) => f.write_str(STALE),
                 (Some("gh_failed"), Some(m), _) => write!(f, "gh: {m}"),
                 (_, _, Some(field)) => write!(f, "Invalid {field}"),
@@ -45,7 +49,8 @@ impl fmt::Display for ApiError {
 }
 
 /// Shown when a gate decision names a revision the artifact no longer has.
-pub const STALE: &str = "The artifact changed since this page loaded. Reload to review the new revision.";
+pub const STALE: &str =
+    "The artifact changed since this page loaded. Reload to review the new revision.";
 
 /// 2xx → the JSON body; 401 → `Unauthorized`; anything else → `Status`.
 pub fn classify_status(status: u16, body: Value) -> Result<Value, ApiError> {
@@ -65,7 +70,10 @@ pub struct Session {
 
 /// Provides the `Session`; on the client the token comes from `#token=` once.
 pub fn provide_session() {
-    let session = Session { token: RwSignal::new(String::new()), conn: RwSignal::new(Conn::Unknown) };
+    let session = Session {
+        token: RwSignal::new(String::new()),
+        conn: RwSignal::new(Conn::Unknown),
+    };
     #[cfg(feature = "hydrate")]
     session.token.set(browser::token_from_hash());
     provide_context(session);
@@ -85,7 +93,12 @@ impl Session {
     }
 
     /// One `/api` call with the bearer header; JSON body on writes.
-    pub async fn req(self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, ApiError> {
+    pub async fn req(
+        self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, ApiError> {
         let bearer = format!("Bearer {}", self.token.get_untracked());
         let result = browser::fetch(method, path, &bearer, body).await;
         self.conn.set(match &result {
@@ -120,13 +133,24 @@ pub fn use_navigate_keep_hash() -> impl Fn(&str) + Clone + 'static {
     let navigate = leptos_router::hooks::use_navigate();
     move |path: &str| {
         let hash = browser::hash();
-        navigate(&format!("{path}{hash}"), leptos_router::NavigateOptions { scroll: false, ..Default::default() });
+        navigate(
+            &format!("{path}{hash}"),
+            leptos_router::NavigateOptions {
+                scroll: false,
+                ..Default::default()
+            },
+        );
     }
 }
 
 /// An in-app link that keeps the token fragment.
 #[component]
-pub fn NavLink(#[prop(into)] href: String, #[prop(optional, into)] class: String, #[prop(optional, into)] current: Option<Signal<bool>>, children: Children) -> impl IntoView {
+pub fn NavLink(
+    #[prop(into)] href: String,
+    #[prop(optional, into)] class: String,
+    #[prop(optional, into)] current: Option<Signal<bool>>,
+    children: Children,
+) -> impl IntoView {
     let go = use_navigate_keep_hash();
     let target = href.clone();
     let current = move || current.map(|c| c.get().to_string());
@@ -159,7 +183,10 @@ pub fn focus(id: &str) {
     #[cfg(feature = "hydrate")]
     {
         use wasm_bindgen::JsCast;
-        if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)) {
+        if let Some(el) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id(id))
+        {
             if let Ok(el) = el.dyn_into::<web_sys::HtmlElement>() {
                 let _ = el.focus();
             }
@@ -172,7 +199,9 @@ pub fn focus(id: &str) {
 /// `window.confirm` (client only; the server render never asks).
 pub fn confirm(text: &str) -> bool {
     #[cfg(feature = "hydrate")]
-    return web_sys::window().and_then(|w| w.confirm_with_message(text).ok()).unwrap_or(false);
+    return web_sys::window()
+        .and_then(|w| w.confirm_with_message(text).ok())
+        .unwrap_or(false);
     #[cfg(not(feature = "hydrate"))]
     {
         let _ = text;
@@ -214,7 +243,9 @@ mod browser {
     use wasm_bindgen_futures::JsFuture;
 
     pub fn hash() -> String {
-        web_sys::window().and_then(|w| w.location().hash().ok()).unwrap_or_default()
+        web_sys::window()
+            .and_then(|w| w.location().hash().ok())
+            .unwrap_or_default()
     }
 
     /// `#token=<value>` (the first-open link), or empty.
@@ -233,7 +264,12 @@ mod browser {
         }
     }
 
-    pub async fn fetch(method: &str, path: &str, bearer: &str, body: Option<&Value>) -> Result<Value, ApiError> {
+    pub async fn fetch(
+        method: &str,
+        path: &str,
+        bearer: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, ApiError> {
         let net = |_: JsValue| ApiError::Network;
         let window = web_sys::window().ok_or(ApiError::Network)?;
         let headers = web_sys::Headers::new().map_err(net)?;
@@ -241,14 +277,27 @@ mod browser {
         let init = web_sys::RequestInit::new();
         init.set_method(method);
         if let Some(b) = body {
-            headers.set("Content-Type", "application/json").map_err(net)?;
+            headers
+                .set("Content-Type", "application/json")
+                .map_err(net)?;
             init.set_body(&JsValue::from_str(&b.to_string()));
         }
         init.set_headers(&headers);
         let request = web_sys::Request::new_with_str_and_init(path, &init).map_err(net)?;
-        let response: web_sys::Response = JsFuture::from(window.fetch_with_request(&request)).await.map_err(net)?.dyn_into().map_err(net)?;
-        let text = JsFuture::from(response.text().map_err(net)?).await.map_err(net)?.as_string().unwrap_or_default();
-        classify_status(response.status(), serde_json::from_str(&text).unwrap_or(Value::Null))
+        let response: web_sys::Response = JsFuture::from(window.fetch_with_request(&request))
+            .await
+            .map_err(net)?
+            .dyn_into()
+            .map_err(net)?;
+        let text = JsFuture::from(response.text().map_err(net)?)
+            .await
+            .map_err(net)?
+            .as_string()
+            .unwrap_or_default();
+        classify_status(
+            response.status(),
+            serde_json::from_str(&text).unwrap_or(Value::Null),
+        )
     }
 }
 
@@ -275,13 +324,25 @@ mod tests {
     fn unauthorized_shows_sign_in_again() {
         assert!(SIGNIN.contains("dtech-aidlc token show"));
         assert_eq!(ApiError::Unauthorized.to_string(), SIGNIN);
-        assert_eq!(classify_status(401, Value::Null), Err(ApiError::Unauthorized));
-        assert_eq!(classify_status(200, serde_json::json!({"a": 1})), Ok(serde_json::json!({"a": 1})));
-        let stale = classify_status(409, serde_json::json!({"error": "stale_revision"})).unwrap_err();
+        assert_eq!(
+            classify_status(401, Value::Null),
+            Err(ApiError::Unauthorized)
+        );
+        assert_eq!(
+            classify_status(200, serde_json::json!({"a": 1})),
+            Ok(serde_json::json!({"a": 1}))
+        );
+        let stale =
+            classify_status(409, serde_json::json!({"error": "stale_revision"})).unwrap_err();
         assert_eq!(stale.to_string(), STALE);
-        let field = classify_status(400, serde_json::json!({"error": "invalid_field", "field": "name"})).unwrap_err();
+        let field = classify_status(
+            400,
+            serde_json::json!({"error": "invalid_field", "field": "name"}),
+        )
+        .unwrap_err();
         assert_eq!(field.to_string(), "Invalid name");
-        let code = classify_status(503, serde_json::json!({"error": "hub_unavailable"})).unwrap_err();
+        let code =
+            classify_status(503, serde_json::json!({"error": "hub_unavailable"})).unwrap_err();
         assert_eq!(code.to_string(), "hub unavailable (503)");
     }
 }

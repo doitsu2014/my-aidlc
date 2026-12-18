@@ -2,7 +2,23 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
-## Unreleased
+## 2.19.0
+
+CLI and web app parity (v3 P3b):
+
+- New CLI commands, each calling the same core function as the board: `settings general|workflow`, `repos add|edit|delete|check`, `extensions list|show|save`, `intent run|retry`, `registry [remove <name>]`, `port [<n>|default]`, `ai profile set|delete`, `github switch <login>`, `github test [--stdin]` and `github login --device` (one-time code; Enter cancels; exit 0 signed in, 1 expired, cancelled or a gh error). Exit codes: 0 done, 1 refused, 2 bad usage. `repos add` needs `--description`, as the board does.
+- `github status --json` prints the hub's GitHub view (`method`, `keychain`, `a` = the machine accounts, `b` = the PAT); the accounts moved under `a`. `ai status --json` adds `env_preview` and `warn_machine_unverified`; both text outputs add warning lines. `config model` in a hub prints each agent's resolved model.
+- `status <id>` in a hub shows each frozen repo's PR and CI, read live with `gh pr list` (read-only; `pr merge` stays refused). Mode 1 `status` is unchanged and runs no `gh`.
+- `/api/intents/<id>` rows in `repos` gain `pr` (`{number, url, state}`), `ci` (`none|pending|pass|fail`) and `pr_error`, read at most once a minute per repo; only `https://github.com/` URLs become links. No routes were added.
+- `dtech-aidlc-web --no-run` serves the board without running queued intents (no lock, no recover, no spawn). SIGINT or SIGTERM now stops the app cleanly: every session group is killed and its run is marked `blocked` (`stopped: dtech-aidlc-web exited`). `dtech-aidlc hub run` still leaves its sessions on Ctrl-C (known gap).
+- Runner sessions deny hub state paths with `Edit(path)` rules only; Claude Code rejects `Write(path)` file rules.
+- Settings audit lines gain `"via": "cli"|"board"`; `actor` stays `"local"`. Every setter audits itself, so the CLI and the board record the same lines. Registry, port and token changes go to the new machine file `<home>/settings-audit.jsonl` (token rotation used to go to the active hub's file). A failed audit append no longer fails a CLI command; it prints `audit: append failed for <group>`. Hub extension audit lines gain `via`.
+- A hub extension write refuses a symlinked `.dtech-aidlc`, `agents` or `templates` dir before creating anything (409 `extension_unsafe`).
+- The web server closes a connection whose write stays blocked for 1 s (a client that stops reading), bounds the busy writers to 16 and reads the request head before its 503. `build.rs` embeds the site only when `pkg/` holds js, wasm and css. `-0` prints as `0` on the dashboard.
+- Windows: the workspace builds and the non-unix tests run; there is no runner and no OS keychain (`no OS keychain on this platform: use the machine AI profile and GitHub method A`).
+- CI fetches the site tools (Tailwind, wasm-bindgen, wasm-opt) with pinned SHA-256 sums.
+- Accepted: the empty-body 400/431 answers written by the HTTP parser carry no security headers (loopback only).
+- New dependency: tokio's `signal` feature adds `signal-hook-registry`.
 
 Web app on Leptos (SSR + hydrate) and Tailwind:
 

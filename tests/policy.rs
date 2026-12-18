@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 const ALL: [&str; 6] = ["plan", "design", "build", "test", "deploy", "maintain"];
 
 fn gates(over: &[(&str, &str)]) -> Value {
-    let mut g: Map<String, Value> = config::DEFAULT_GATES.iter().map(|(k, v)| ((*k).into(), json!(v))).collect();
+    let mut g: Map<String, Value> = config::DEFAULT_GATES
+        .iter()
+        .map(|(k, v)| ((*k).into(), json!(v)))
+        .collect();
     for (k, v) in over {
         g.insert((*k).into(), json!(v));
     }
@@ -31,7 +34,10 @@ fn hub_root() -> PathBuf {
 }
 
 fn start(root: &Path) -> String {
-    intent::start(root, "cli", "policy", None).unwrap()["id"].as_str().unwrap().to_owned()
+    intent::start(root, "cli", "policy", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 fn state_bytes(root: &Path, id: &str) -> Vec<u8> {
@@ -41,7 +47,11 @@ fn state_bytes(root: &Path, id: &str) -> Vec<u8> {
 fn policies(root: &Path, id: &str) -> Vec<(String, Value)> {
     let st = state(root, id);
     ALL.iter()
-        .filter_map(|s| st["stages"][*s].get("policy").map(|p| ((*s).to_owned(), p.clone())))
+        .filter_map(|s| {
+            st["stages"][*s]
+                .get("policy")
+                .map(|p| ((*s).to_owned(), p.clone()))
+        })
         .collect()
 }
 
@@ -58,11 +68,20 @@ fn strip_policies(root: &Path, id: &str) {
 fn snapshot_on_stage_open() {
     let root = hub_root();
     let id = start(&root);
-    assert_eq!(policies(&root, &id), vec![("plan".into(), json!("delegated"))]);
+    assert_eq!(
+        policies(&root, &id),
+        vec![("plan".into(), json!("delegated"))]
+    );
     set_gates(&root, &[("design", "human")]);
     pass_stage(&root, &id, "plan");
     let p = policies(&root, &id);
-    assert_eq!(p, vec![("plan".into(), json!("delegated")), ("design".into(), json!("human"))]);
+    assert_eq!(
+        p,
+        vec![
+            ("plan".into(), json!("delegated")),
+            ("design".into(), json!("human"))
+        ]
+    );
 }
 
 #[test]
@@ -78,11 +97,20 @@ fn snapshot_survives_config_change() {
     set_gates(&root, &[("deploy", "delegated")]);
     assert_eq!(state(&root, &id)["stages"]["deploy"]["policy"], "human");
     let row = &intent::status(&root, Some(&id)).unwrap()["stages"][4];
-    assert_eq!((row["stage"].clone(), row["policy"].clone()), (json!("deploy"), json!("human")));
-    assert_eq!(row["revision"], state(&root, &id)["stages"]["deploy"]["revision"]);
+    assert_eq!(
+        (row["stage"].clone(), row["policy"].clone()),
+        (json!("deploy"), json!("human"))
+    );
+    assert_eq!(
+        row["revision"],
+        state(&root, &id)["stages"]["deploy"]["revision"]
+    );
     intent::approve(&root, &id, "deploy", None).unwrap();
     let e = &state(&root, &id)["stages"]["deploy"];
-    assert_eq!((e["status"].clone(), e["policy"].clone()), (json!("approved"), json!("human")));
+    assert_eq!(
+        (e["status"].clone(), e["policy"].clone()),
+        (json!("approved"), json!("human"))
+    );
 }
 
 #[test]
@@ -120,7 +148,11 @@ fn mode1_never_gets_policy() {
         assert_eq!(state(&root, &id)["stage"], "done");
         assert_eq!(policies(&root, &id), vec![]);
         let rows = intent::status(&root, Some(&id)).unwrap()["stages"].clone();
-        assert!(rows.as_array().unwrap().iter().all(|r| r.get("policy").is_none()));
+        assert!(rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r.get("policy").is_none()));
     }
 }
 
@@ -159,9 +191,15 @@ fn invalid_config_blocks_mode1_transitions() {
         assert!(e.contains("not a JSON object"), "{e}");
     }
     assert_eq!(state_bytes(&root, &id), before);
-    let folders = || std::fs::read_dir(intent::intents_dir(&root)).unwrap().count();
+    let folders = || {
+        std::fs::read_dir(intent::intents_dir(&root))
+            .unwrap()
+            .count()
+    };
     let n = folders();
-    assert!(intent::start(&root, "cli", "another", None).unwrap_err().contains("not a JSON object"));
+    assert!(intent::start(&root, "cli", "another", None)
+        .unwrap_err()
+        .contains("not a JSON object"));
     assert_eq!(folders(), n, "a failed start leaves no intent folder");
     intent::close(&root, &id, "stop").unwrap();
 }

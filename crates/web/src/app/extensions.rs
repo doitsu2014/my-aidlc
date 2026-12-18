@@ -5,7 +5,7 @@
 use super::client::{copy_text, spawn, use_session, ApiError, Session};
 use super::format::short;
 use super::settings::{rows_of, text};
-use super::{ui, use_mode, Field, Mode, Modal};
+use super::{ui, use_mode, Field, Modal, Mode};
 use leptos::prelude::*;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -15,9 +15,18 @@ const STALE: &str = "The hub file changed since this page loaded. Reload before 
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// The single write path: the hub layer PUT (a dry run for live validation, then Save).
-async fn put_ext(session: Session, kind: &str, name: &str, content: &str, revision: &Value, dry_run: bool) -> Result<Value, ApiError> {
+async fn put_ext(
+    session: Session,
+    kind: &str,
+    name: &str,
+    content: &str,
+    revision: &Value,
+    dry_run: bool,
+) -> Result<Value, ApiError> {
     let body = json!({"content": content, "revision": revision, "dry_run": dry_run});
-    session.send("PUT", &format!("/api/extensions/hub/{kind}/{name}"), &body).await
+    session
+        .send("PUT", &format!("/api/extensions/hub/{kind}/{name}"), &body)
+        .await
 }
 
 /// A readable message for a refused save: the validation errors, the stale text, the field, the
@@ -61,7 +70,9 @@ pub fn ExtensionsView() -> impl IntoView {
     let page = move || {
         let (list, detail) = (list.get()?, detail.get()?);
         Some(match (list, detail) {
-            (Ok(list), Ok(detail)) => ui! { <ExtensionsPage list detail selected saved reload/> }.into_any(),
+            (Ok(list), Ok(detail)) => {
+                ui! { <ExtensionsPage list detail selected saved reload/> }.into_any()
+            }
             (Err(e), _) | (_, Err(e)) => ui! { <p class="m-0 err">{e.to_string()}</p> }.into_any(),
         })
     };
@@ -83,7 +94,12 @@ pub fn ExtensionsPage(
     let repo = RwSignal::new(repos.first().map(|r| text(&r["name"])).unwrap_or_default());
     let layer = RwSignal::new(if hub_mode { "hub" } else { "repo" });
     let draft = RwSignal::new(text(&detail["hub"]["text"]));
-    let errors = RwSignal::new(rows_of(&detail["errors"]).iter().map(text).collect::<Vec<_>>());
+    let errors = RwSignal::new(
+        rows_of(&detail["errors"])
+            .iter()
+            .map(text)
+            .collect::<Vec<_>>(),
+    );
     let preview_map = RwSignal::new(None::<Value>);
     let seq = StoredValue::new(0u32);
     let wizard_open = RwSignal::new(false);
@@ -91,7 +107,9 @@ pub fn ExtensionsPage(
     let hub_rev = detail["hub"]["revision"].clone();
     let standard_preview = detail["preview"].clone();
     let preview = move || {
-        let m = preview_map.get().unwrap_or_else(|| standard_preview.clone());
+        let m = preview_map
+            .get()
+            .unwrap_or_else(|| standard_preview.clone());
         let r = repo.get();
         m.get(&r).or(m.get("-")).map(text).unwrap_or_default()
     };
@@ -100,16 +118,34 @@ pub fn ExtensionsPage(
         move || {
             let r = repo.get();
             if !hub_mode {
-                return format!("Mode 1 · one layer: {}:.dtech-aidlc/ · read-only here", if r.is_empty() { "-" } else { &r });
+                return format!(
+                    "Mode 1 · one layer: {}:.dtech-aidlc/ · read-only here",
+                    if r.is_empty() { "-" } else { &r }
+                );
             }
             if layer.get() == "hub" {
-                return format!("Hub layer · {}/.dtech-aidlc/ · editable here", text(&list["hub"]["path"]));
+                return format!(
+                    "Hub layer · {}/.dtech-aidlc/ · editable here",
+                    text(&list["hub"]["path"])
+                );
             }
             let source = repos.iter().find(|x| x["name"] == r.as_str()).map_or_else(
                 || "-".to_owned(),
-                |x| format!("{}{}", text(&x["source"]), x["base"].as_str().map(|b| format!(" @ {}", &b[..b.len().min(7)])).unwrap_or_default()),
+                |x| {
+                    format!(
+                        "{}{}",
+                        text(&x["source"]),
+                        x["base"]
+                            .as_str()
+                            .map(|b| format!(" @ {}", &b[..b.len().min(7)]))
+                            .unwrap_or_default()
+                    )
+                },
             );
-            format!("Repo layer · {}:.dtech-aidlc/ · read-only, read from {source}", if r.is_empty() { "-" } else { &r })
+            format!(
+                "Repo layer · {}:.dtech-aidlc/ · read-only, read from {source}",
+                if r.is_empty() { "-" } else { &r }
+            )
         }
     };
     let save_hint = move || {
@@ -159,7 +195,9 @@ pub fn ExtensionsPage(
                     reload.update(|x| *x += 1);
                 }
                 Err(e) => errors.set(match &e {
-                    ApiError::Status(_, b) if !rows_of(&b["errors"]).is_empty() => rows_of(&b["errors"]).iter().map(text).collect(),
+                    ApiError::Status(_, b) if !rows_of(&b["errors"]).is_empty() => {
+                        rows_of(&b["errors"]).iter().map(text).collect()
+                    }
                     _ => vec![message(&e)],
                 }),
             }
@@ -173,7 +211,13 @@ pub fn ExtensionsPage(
         .iter()
         .map(|r| {
             let n = text(&r["name"]);
-            let label = format!("{n}{}", r["error"].as_str().map(|e| format!(" ({e})")).unwrap_or_default());
+            let label = format!(
+                "{n}{}",
+                r["error"]
+                    .as_str()
+                    .map(|e| format!(" ({e})"))
+                    .unwrap_or_default()
+            );
             let n2 = n.clone();
             ui! { <option value=n selected=move || repo.get() == n2>{label}</option> }
         })
@@ -217,10 +261,21 @@ pub fn ExtensionsPage(
             </section>
         }
     };
-    let pre = |t: String| ui! { <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{t}</pre> }.into_any();
+    let pre = |t: String| {
+        ui! { <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{t}</pre> }
+            .into_any()
+    };
     let hub_col = if hub_mode {
-        let placeholder = if kind == "template" { "## Section heading\nWhat the agent must add…" } else { "Extra instruction for this agent…" };
-        let sub = if detail["hub"].is_null() { "absent — type to create".to_owned() } else { format!("rev {}", short(hub_rev.as_str())) };
+        let placeholder = if kind == "template" {
+            "## Section heading\nWhat the agent must add…"
+        } else {
+            "Extra instruction for this agent…"
+        };
+        let sub = if detail["hub"].is_null() {
+            "absent — type to create".to_owned()
+        } else {
+            format!("rev {}", short(hub_rev.as_str()))
+        };
         let schedule = schedule.clone();
         let editor = ui! {
             <textarea rows="16" spellcheck="false" class="w-full font-mono" aria-label="Hub layer text" placeholder=placeholder prop:value=move || draft.get()
@@ -228,23 +283,41 @@ pub fn ExtensionsPage(
         };
         col("Hub layer · editable".into(), sub, editor.into_any())
     } else {
-        col("Hub layer".into(), "not used in Mode 1".into(), pre("no hub layer in Mode 1".into()))
+        col(
+            "Hub layer".into(),
+            "not used in Mode 1".into(),
+            pre("no hub layer in Mode 1".into()),
+        )
     };
     let detail_repos = rows_of(&detail["repos"]);
     let repo_col = {
         let dr = detail_repos.clone();
         let sub = move || {
             let r = repo.get();
-            let rev = dr.iter().find(|x| x["name"] == r.as_str()).and_then(|x| x["revision"].as_str().map(|v| format!(" · rev {}", short(Some(v))))).unwrap_or_default();
+            let rev = dr
+                .iter()
+                .find(|x| x["name"] == r.as_str())
+                .and_then(|x| {
+                    x["revision"]
+                        .as_str()
+                        .map(|v| format!(" · rev {}", short(Some(v))))
+                })
+                .unwrap_or_default();
             format!("{}{rev}", if r.is_empty() { "-" } else { &r })
         };
         let dr = detail_repos.clone();
         let body = move || {
             let r = repo.get();
             let row = dr.iter().find(|x| x["name"] == r.as_str());
-            row.and_then(|x| x["text"].as_str().or(x["error"].as_str())).unwrap_or("absent").to_owned()
+            row.and_then(|x| x["text"].as_str().or(x["error"].as_str()))
+                .unwrap_or("absent")
+                .to_owned()
         };
-        let note = if hub_mode { "edit via commit/PR in the repo — read from base commit" } else { "edit in the repo working copy" };
+        let note = if hub_mode {
+            "edit via commit/PR in the repo — read from base commit"
+        } else {
+            "edit in the repo working copy"
+        };
         ui! {
             <section class="card min-w-0 flex flex-col gap-2">
                 <h3 class="card-title m-0">"Repo layer · read-only"</h3>
@@ -264,7 +337,15 @@ pub fn ExtensionsPage(
             .iter()
             .take(10)
             .map(|a| {
-                let line = format!("{} · {}/{}/{} · rev {} · {}", text(&a["at"]), text(&a["layer"]), text(&a["kind"]), text(&a["name"]), short(a["revision"].as_str()), text(&a["actor"]));
+                let line = format!(
+                    "{} · {}/{}/{} · rev {} · {}",
+                    text(&a["at"]),
+                    text(&a["layer"]),
+                    text(&a["kind"]),
+                    text(&a["name"]),
+                    short(a["revision"].as_str()),
+                    text(&a["actor"])
+                );
                 ui! { <li>{line}</li> }
             })
             .collect_view();
@@ -273,7 +354,11 @@ pub fn ExtensionsPage(
         ui! { <p class="m-0 label">"Mode 1 has no hub audit; repo-layer changes are tracked in the repo’s git history."</p> }.into_any()
     };
     let path = text(&detail["path"]);
-    let kind_label = if kind == "agent" { "agent instruction" } else { "template section" };
+    let kind_label = if kind == "agent" {
+        "agent instruction"
+    } else {
+        "template section"
+    };
     let standard_path = format!("assets/{}", path.trim_start_matches(".dtech-aidlc/"));
     let wizard_list = StoredValue::new(list.clone());
     let seeded = StoredValue::new(vec![(format!("{kind}/{name}"), detail.clone())]);
@@ -334,8 +419,14 @@ pub fn ExtensionsPage(
     }
 }
 
-const TYPES: [(&str, &str); 4] = [("agent", "Agent instruction"), ("template", "Template section"), ("both", "Both"), ("none", "None")];
-const EXAMPLE_AGENT: &str = "Explain how the design addresses the project's accessibility requirements.";
+const TYPES: [(&str, &str); 4] = [
+    ("agent", "Agent instruction"),
+    ("template", "Template section"),
+    ("both", "Both"),
+    ("none", "None"),
+];
+const EXAMPLE_AGENT: &str =
+    "Explain how the design addresses the project's accessibility requirements.";
 const EXAMPLE_TEMPLATE: &str = "## Accessibility considerations\nDescribe the accessibility requirements and how the design addresses them.";
 
 /// The Expand wizard (hub only, D8), as `/dtech-aidlc-expand`. Nothing is sent before the Save
@@ -361,14 +452,23 @@ pub fn Wizard(
     let texts = RwSignal::new(Vec::<(String, String)>::new());
     let msg = RwSignal::new(String::new());
     let repo = StoredValue::new(repo);
-    let names = move |k: &str| rows_of(&list["items"]).iter().filter(|i| i["kind"] == k).map(|i| text(&i["name"])).collect::<Vec<_>>();
+    let names = move |k: &str| {
+        rows_of(&list["items"])
+            .iter()
+            .filter(|i| i["kind"] == k)
+            .map(|i| text(&i["name"]))
+            .collect::<Vec<_>>()
+    };
     let targets = move || match kind.get() {
         "none" => vec![],
         "both" => vec![("agent", agent.get()), ("template", template.get())],
         "template" => vec![("template", template.get())],
         _ => vec![("agent", agent.get())],
     };
-    let radios = move |legend: &'static str, group: &'static str, opts: Vec<(&'static str, String)>, sig: RwSignal<&'static str>| {
+    let radios = move |legend: &'static str,
+                       group: &'static str,
+                       opts: Vec<(&'static str, String)>,
+                       sig: RwSignal<&'static str>| {
         let inputs = opts
             .into_iter()
             .map(|(v, label)| ui! { <label class="flex items-center gap-1 text-sm"><input type="radio" name=group value=v prop:checked=move || sig.get() == v on:change=move |_| sig.set(v)/>{label}</label> })
@@ -376,12 +476,19 @@ pub fn Wizard(
         ui! { <fieldset class="flex flex-wrap gap-2 items-center"><legend class="text-xs text-muted">{legend}</legend>{inputs}</fieldset> }
     };
     let pick = move |label: &'static str, k: &'static str, sig: RwSignal<String>| {
-        let opts = names(k).into_iter().map(|n| { let (v, n2) = (n.clone(), n.clone()); ui! { <option value=v selected=move || sig.get() == n2>{n}</option> } }).collect_view();
+        let opts = names(k)
+            .into_iter()
+            .map(|n| {
+                let (v, n2) = (n.clone(), n.clone());
+                ui! { <option value=v selected=move || sig.get() == n2>{n}</option> }
+            })
+            .collect_view();
         ui! { <Field label=label><select on:change=move |ev| sig.set(event_target_value(&ev))>{opts}</select></Field> }
     };
     let block = move |k: &'static str, n: String| {
         let key = format!("{k}/{n}");
-        let Some(d) = details.with(|ds| ds.iter().find(|(x, _)| *x == key).map(|(_, d)| d.clone())) else {
+        let Some(d) = details.with(|ds| ds.iter().find(|(x, _)| *x == key).map(|(_, d)| d.clone()))
+        else {
             let path = format!("/api/extensions/{key}");
             let key2 = key.clone();
             spawn(async move {
@@ -394,19 +501,50 @@ pub fn Wizard(
         };
         let hub_layer = layer.get() == "hub";
         let r = repo.get_value();
-        let old = if hub_layer { d["hub"]["text"].as_str().map(str::to_owned) } else { rows_of(&d["repos"]).iter().find(|x| x["name"] == r.as_str()).and_then(|x| x["text"].as_str().map(str::to_owned)) };
-        let example = if k == "agent" { EXAMPLE_AGENT } else { EXAMPLE_TEMPLATE };
+        let old = if hub_layer {
+            d["hub"]["text"].as_str().map(str::to_owned)
+        } else {
+            rows_of(&d["repos"])
+                .iter()
+                .find(|x| x["name"] == r.as_str())
+                .and_then(|x| x["text"].as_str().map(str::to_owned))
+        };
+        let example = if k == "agent" {
+            EXAMPLE_AGENT
+        } else {
+            EXAMPLE_TEMPLATE
+        };
         let tk = format!("{}:{key}", layer.get());
         if !texts.with(|t| t.iter().any(|(x, _)| *x == tk)) {
-            let start = old.clone().filter(|o| !o.trim().is_empty()).unwrap_or_else(|| example.to_owned());
+            let start = old
+                .clone()
+                .filter(|o| !o.trim().is_empty())
+                .unwrap_or_else(|| example.to_owned());
             texts.update(|t| t.push((tk.clone(), start)));
         }
         let tk2 = tk.clone();
-        let value = move || texts.with(|t| t.iter().find(|(x, _)| *x == tk2).map(|(_, v)| v.clone()).unwrap_or_default());
+        let value = move || {
+            texts.with(|t| {
+                t.iter()
+                    .find(|(x, _)| *x == tk2)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            })
+        };
         let tk3 = tk.clone();
         let path = text(&d["path"]);
-        let heading = format!("{}{path}", if hub_layer { "hub ".to_owned() } else { format!("{}:", if r.is_empty() { "-" } else { &r }) });
-        let copy_note = format!("Copied. Commit it at {path} in repo {} through a PR.", if r.is_empty() { "-" } else { &r });
+        let heading = format!(
+            "{}{path}",
+            if hub_layer {
+                "hub ".to_owned()
+            } else {
+                format!("{}:", if r.is_empty() { "-" } else { &r })
+            }
+        );
+        let copy_note = format!(
+            "Copied. Commit it at {path} in repo {} through a PR.",
+            if r.is_empty() { "-" } else { &r }
+        );
         let value2 = value.clone();
         ui! {
             <section class="card flex flex-col gap-2">
@@ -434,14 +572,22 @@ pub fn Wizard(
             .into_iter()
             .map(|(k, n)| {
                 let key = format!("{k}/{n}");
-                let d = details.with(|ds| ds.iter().find(|(x, _)| *x == key).map(|(_, d)| d.clone()));
-                let t = texts.with(|t| t.iter().find(|(x, _)| *x == format!("hub:{key}")).map(|(_, v)| v.clone()).unwrap_or_default());
+                let d =
+                    details.with(|ds| ds.iter().find(|(x, _)| *x == key).map(|(_, d)| d.clone()));
+                let t = texts.with(|t| {
+                    t.iter()
+                        .find(|(x, _)| *x == format!("hub:{key}"))
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or_default()
+                });
                 (k, n, d, t)
             })
             .collect();
         spawn(async move {
             for (k, n, d, t) in jobs {
-                let Some(d) = d else { return msg.set(format!("Still loading {k}/{n}.")) };
+                let Some(d) = d else {
+                    return msg.set(format!("Still loading {k}/{n}."));
+                };
                 if let Err(e) = put_ext(session, k, &n, &t, &d["hub"]["revision"], false).await {
                     return msg.set(format!("{k}/{n}: {}", message(&e)));
                 }
@@ -453,10 +599,17 @@ pub fn Wizard(
     };
     let body = move || {
         if kind.get() == "none" {
-            return ui! { <p class="m-0">"Use the standard workflow. No extension is needed."</p> }.into_any();
+            return ui! { <p class="m-0">"Use the standard workflow. No extension is needed."</p> }
+                .into_any();
         }
         let r = repo.get_value();
-        let layers = vec![("hub", "Hub".to_owned()), ("repo", format!("Repo: {}", if r.is_empty() { "-" } else { &r }))];
+        let layers = vec![
+            ("hub", "Hub".to_owned()),
+            (
+                "repo",
+                format!("Repo: {}", if r.is_empty() { "-" } else { &r }),
+            ),
+        ];
         let k = kind.get();
         ui! {
             {radios("Layer", "wiz-layer", layers, layer)}

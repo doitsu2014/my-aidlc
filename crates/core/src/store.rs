@@ -61,7 +61,12 @@ fn legacy_files(root: &Path) -> Vec<PathBuf> {
 /// Never follow a symlinked state folder, ignore file or database out of the project.
 fn check_links(root: &Path) -> Res<()> {
     let d = crate::telemetry::dir(root);
-    for p in [root.join(".dtech-aidlc"), d.clone(), d.join(".gitignore"), db_path(root)] {
+    for p in [
+        root.join(".dtech-aidlc"),
+        d.clone(),
+        d.join(".gitignore"),
+        db_path(root),
+    ] {
         if is_symlink(&p) {
             return Err("symlink in the telemetry path".into());
         }
@@ -80,13 +85,16 @@ pub fn open(root: &Path) -> Res<Connection> {
         std::fs::write(&ignore, "*\n").map_err(s)?;
     }
     let c = Connection::open(db_path(root)).map_err(s)?;
-    c.busy_timeout(std::time::Duration::from_millis(2000)).map_err(s)?;
+    c.busy_timeout(std::time::Duration::from_millis(2000))
+        .map_err(s)?;
     // WAL: readers never wait on a writer, and no journal file is deleted per write (Windows).
     // Persistent; a no-op once set. On failure the default journal still works.
     let _ = c.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()));
     let ready = |c: &Connection| {
-        c.query_row("SELECT 1 FROM meta WHERE key='jsonl_imported'", [], |_| Ok(()))
-            .is_ok()
+        c.query_row("SELECT 1 FROM meta WHERE key='jsonl_imported'", [], |_| {
+            Ok(())
+        })
+        .is_ok()
     };
     if !ready(&c) {
         // One writer creates the schema and imports; a second process waits, then sees `ready`.
@@ -95,8 +103,11 @@ pub fn open(root: &Path) -> Res<Connection> {
             if !ready(&c) {
                 c.execute_batch(SCHEMA).map_err(s)?;
                 import_legacy(root, &c)?;
-                c.execute("INSERT INTO meta(key, value) VALUES('jsonl_imported', '1')", [])
-                    .map_err(s)?;
+                c.execute(
+                    "INSERT INTO meta(key, value) VALUES('jsonl_imported', '1')",
+                    [],
+                )
+                .map_err(s)?;
             }
             Ok(())
         })();
@@ -167,7 +178,9 @@ pub fn record_event(root: &Path, event: &Value) -> Res<()> {
     // race during setup. Drop the lock before writing so SQLite's busy timeout governs writers
     // from this and other processes without extending the caller's lock wait budget.
     let c = {
-        let _guard = write_lock().lock().map_err(|_| "telemetry open lock poisoned".to_owned())?;
+        let _guard = write_lock()
+            .lock()
+            .map_err(|_| "telemetry open lock poisoned".to_owned())?;
         open(root)?
     };
     // IMMEDIATE takes the write lock first, so the busy timeout applies. A plain INSERT
@@ -184,12 +197,20 @@ pub fn record_event(root: &Path, event: &Value) -> Res<()> {
 
 /// One transaction per snapshot: the `session.usage` event, then the session's usage rows
 /// replace the older ones (a newer snapshot never adds to an older one).
-pub fn record_session(root: &Path, event: &Value, session: &str, rows: &[crate::session_usage::UsageRow]) -> Res<()> {
+pub fn record_session(
+    root: &Path,
+    event: &Value,
+    session: &str,
+    rows: &[crate::session_usage::UsageRow],
+) -> Res<()> {
     let c = open(root)?;
     c.execute_batch("BEGIN IMMEDIATE").map_err(s)?;
     let done = (|| -> rusqlite::Result<()> {
         insert_event(&c, event)?;
-        c.execute("DELETE FROM usage_turns WHERE session_id = ?1", params![session])?;
+        c.execute(
+            "DELETE FROM usage_turns WHERE session_id = ?1",
+            params![session],
+        )?;
         let mut st = c.prepare(
             "INSERT INTO usage_turns(session_id,source,turn,owner,ts,input_tokens,output_tokens,
              cache_read_input_tokens,cache_creation_input_tokens,status,reason)
@@ -197,7 +218,19 @@ pub fn record_session(root: &Path, event: &Value, session: &str, rows: &[crate::
         )?;
         for r in rows {
             let n = |i: usize| r.counts[i].map(|v| v as i64);
-            st.execute(params![r.session, r.source, r.turn as i64, r.owner, r.ts, n(0), n(1), n(2), n(3), r.status, r.reason])?;
+            st.execute(params![
+                r.session,
+                r.source,
+                r.turn as i64,
+                r.owner,
+                r.ts,
+                n(0),
+                n(1),
+                n(2),
+                n(3),
+                r.status,
+                r.reason
+            ])?;
         }
         Ok(())
     })();

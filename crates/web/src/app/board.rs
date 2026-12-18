@@ -13,13 +13,22 @@ use serde_json::{json, Value};
 
 const HINT_HELP: &str = "Optional. The AI picks the affected repos during Design and explains any difference from these hints.";
 const EMPTY_HUB: &str = "This hub has no repos. Add a repo in Settings → Repos before Design.";
-const TOKENS: [&str; 4] = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];
+const TOKENS: [&str; 4] = [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+];
 const TOKEN_LABELS: [&str; 4] = ["Input", "Output", "Cache read", "Cache write"];
 
 /// The repos an intent touches, short: `waiting for Design`, `api`, `api +2`.
 pub fn repos_text(rs: &Value) -> String {
     let list = rows_of(rs);
-    let name = |r: &Value| r.as_str().map(str::to_owned).unwrap_or_else(|| text(&r["name"]));
+    let name = |r: &Value| {
+        r.as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| text(&r["name"]))
+    };
     match list.len() {
         0 => "waiting for Design".to_owned(),
         1 => name(&list[0]),
@@ -49,7 +58,11 @@ fn RepoBanner(repos: Vec<Value>) -> impl IntoView {
 
 /// A page heading with its actions and a status line.
 #[component]
-fn PageHead(#[prop(into)] title: Signal<String>, msg: RwSignal<String>, children: Children) -> impl IntoView {
+fn PageHead(
+    #[prop(into)] title: Signal<String>,
+    msg: RwSignal<String>,
+    children: Children,
+) -> impl IntoView {
     ui! {
         <div class="flex flex-wrap gap-x-4 gap-y-2 items-center">
             <h1 class="m-0 text-base font-semibold tracking-tight flex-1">{move || title.get()}</h1>
@@ -59,7 +72,11 @@ fn PageHead(#[prop(into)] title: Signal<String>, msg: RwSignal<String>, children
     }
 }
 
-fn load(session: Session, path: String, reload: RwSignal<u32>) -> LocalResource<Result<Value, ApiError>> {
+fn load(
+    session: Session,
+    path: String,
+    reload: RwSignal<u32>,
+) -> LocalResource<Result<Value, ApiError>> {
     LocalResource::new(move || {
         reload.track();
         let path = path.clone();
@@ -70,7 +87,11 @@ fn load(session: Session, path: String, reload: RwSignal<u32>) -> LocalResource<
 /// The hub name for page titles (`/api/app`, loaded by the top bar).
 fn hub_name() -> Signal<String> {
     let hub = use_context::<HubInfo>().map(|HubInfo(h)| h);
-    Signal::derive(move || hub.and_then(|h| h.get()).map(|h| text(&h["name"])).unwrap_or_default())
+    Signal::derive(move || {
+        hub.and_then(|h| h.get())
+            .map(|h| text(&h["name"]))
+            .unwrap_or_default()
+    })
 }
 
 fn hub_root() -> Signal<Option<String>> {
@@ -89,10 +110,18 @@ pub fn BoardView() -> impl IntoView {
     let msg = RwSignal::new(String::new());
     let new_open = RwSignal::new(false);
     let name = hub_name();
-    let repo_list = move || repos.get().and_then(Result::ok).map(|v| rows_of(&v["repos"]));
+    let repo_list = move || {
+        repos
+            .get()
+            .and_then(Result::ok)
+            .map(|v| rows_of(&v["repos"]))
+    };
     let mark_done = move |id: String| {
         spawn(async move {
-            match session.send("POST", &format!("/api/tasks/{id}/done"), &json!({})).await {
+            match session
+                .send("POST", &format!("/api/tasks/{id}/done"), &json!({}))
+                .await
+            {
                 Ok(_) => reload.update(|n| *n += 1),
                 Err(e) => msg.set(e.to_string()),
             }
@@ -142,9 +171,16 @@ pub fn BoardView() -> impl IntoView {
 fn TaskColumns(tasks: Vec<Value>) -> impl IntoView {
     let cols = ["New", "Active", "Done"]
         .map(|status| {
-            let list: Vec<Value> = tasks.iter().filter(|t| t["status"] == status).cloned().collect();
+            let list: Vec<Value> = tasks
+                .iter()
+                .filter(|t| t["status"] == status)
+                .cloned()
+                .collect();
             let count = list.len();
-            let cards = list.into_iter().map(|t| ui! { <TaskCard t/> }).collect_view();
+            let cards = list
+                .into_iter()
+                .map(|t| ui! { <TaskCard t/> })
+                .collect_view();
             ui! {
                 <section class="card flex-1 min-w-64 flex flex-col gap-2 items-stretch">
                     <h2 class="card-title m-0">{format!("{status} ({count})")}</h2>
@@ -166,7 +202,13 @@ fn TaskCard(t: Value) -> impl IntoView {
     let detail_path = format!("/api/tasks/{id}");
     let detail = LocalResource::new(move || {
         let path = detail_path.clone();
-        async move { if intents == 0 { Ok(Value::Null) } else { session.get(&path).await } }
+        async move {
+            if intents == 0 {
+                Ok(Value::Null)
+            } else {
+                session.get(&path).await
+            }
+        }
     });
     let dots = move || {
         detail.get().and_then(Result::ok).map(|d| {
@@ -180,7 +222,11 @@ fn TaskCard(t: Value) -> impl IntoView {
         })
     };
     let s = if intents == 1 { "" } else { "s" };
-    let (title, description, hints) = (text(&t["title"]), text(&t["description"]), rows_of(&t["repo_hints"]));
+    let (title, description, hints) = (
+        text(&t["title"]),
+        text(&t["description"]),
+        rows_of(&t["repo_hints"]),
+    );
     ui! {
         <article class="border border-border rounded-md bg-surface-2 p-3 flex flex-col gap-1.5">
             <div class="flex items-start gap-2">
@@ -201,7 +247,11 @@ fn TaskCard(t: Value) -> impl IntoView {
 #[component]
 fn HintChips(hints: Vec<Value>) -> impl IntoView {
     let more = hints.len().saturating_sub(2);
-    let chips = hints.iter().take(2).map(|h| ui! { <span class="chip">{text(h)}</span> }).collect_view();
+    let chips = hints
+        .iter()
+        .take(2)
+        .map(|h| ui! { <span class="chip">{text(h)}</span> })
+        .collect_view();
     ui! {
         {if hints.is_empty() { Some(ui! { <span class="text-muted">"repos at Design"</span> }) } else { None }}
         {chips}
@@ -214,7 +264,11 @@ fn HintChips(hints: Vec<Value>) -> impl IntoView {
 fn StageDots(stage: String) -> impl IntoView {
     let at = STAGES.iter().position(|s| *s == stage);
     let finished = matches!(stage.as_str(), "done" | "closed");
-    let label = if finished { stage.clone() } else { at.map_or_else(String::new, |i| format!("{} {}/6", STAGES[i], i + 1)) };
+    let label = if finished {
+        stage.clone()
+    } else {
+        at.map_or_else(String::new, |i| format!("{} {}/6", STAGES[i], i + 1))
+    };
     let dots = STAGES
         .iter()
         .enumerate()
@@ -257,7 +311,12 @@ fn HintPicker(repos: Vec<Value>, picked: RwSignal<Vec<String>>) -> impl IntoView
 fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
     let session = use_session();
     let go = super::client::use_navigate_keep_hash();
-    let (title, description, hints, msg) = (RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(Vec::<String>::new()), RwSignal::new(String::new()));
+    let (title, description, hints, msg) = (
+        RwSignal::new(String::new()),
+        RwSignal::new(String::new()),
+        RwSignal::new(Vec::<String>::new()),
+        RwSignal::new(String::new()),
+    );
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let t = title.get_untracked().trim().to_owned();
@@ -297,7 +356,10 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
 async fn usage_totals(session: Session, root: String, ids: Vec<String>) -> Value {
     let mut tot = json!({"turns": 0, "sessions": 0, "partial": false});
     for id in ids {
-        let Ok(v) = session.get(&format!("/api/usage?root={root}&trace={id}")).await else {
+        let Ok(v) = session
+            .get(&format!("/api/usage?root={root}&trace={id}"))
+            .await
+        else {
             tot["partial"] = json!(true);
             continue;
         };
@@ -307,8 +369,10 @@ async fn usage_totals(session: Session, root: String, ids: Vec<String>) -> Value
                     tot[k] = json!(tot[k].as_f64().unwrap_or(0.0) + n);
                 }
             }
-            tot["turns"] = json!(tot["turns"].as_u64().unwrap_or(0) + u["turns"].as_u64().unwrap_or(0));
-            tot["sessions"] = json!(tot["sessions"].as_u64().unwrap_or(0) + u["sessions"].as_u64().unwrap_or(0));
+            tot["turns"] =
+                json!(tot["turns"].as_u64().unwrap_or(0) + u["turns"].as_u64().unwrap_or(0));
+            tot["sessions"] =
+                json!(tot["sessions"].as_u64().unwrap_or(0) + u["sessions"].as_u64().unwrap_or(0));
             if u["status"] != "available" {
                 tot["partial"] = json!(true);
             }
@@ -328,7 +392,16 @@ fn UsageTiles(tot: Value) -> impl IntoView {
             ui! { <div class="card tile"><span class="tile-label">{format!("{label} tokens")}</span><strong class="tile-num">{v}</strong></div> }
         })
         .collect_view();
-    let note = format!("{} sessions, {} turns{}", text(&tot["sessions"]), text(&tot["turns"]), if partial { ". * some turns unknown; sum of known turns" } else { "" });
+    let note = format!(
+        "{} sessions, {} turns{}",
+        text(&tot["sessions"]),
+        text(&tot["turns"]),
+        if partial {
+            ". * some turns unknown; sum of known turns"
+        } else {
+            ""
+        }
+    );
     ui! {
         <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">{tiles}</div>
         <p class="m-0 text-xs text-muted">{note}</p>
@@ -374,15 +447,29 @@ pub fn TaskView() -> impl IntoView {
     let repos = load(session, "/api/settings/repos".into(), RwSignal::new(0));
     let msg = RwSignal::new(String::new());
     let add_open = RwSignal::new(false);
-    let title = Signal::derive(move || task.get().and_then(Result::ok).map(|t| format!("{} · {}", text(&t["id"]), text(&t["title"]))).unwrap_or_else(id));
-    let repo_list = move || repos.get().and_then(Result::ok).map(|v| rows_of(&v["repos"])).unwrap_or_default();
+    let title = Signal::derive(move || {
+        task.get()
+            .and_then(Result::ok)
+            .map(|t| format!("{} · {}", text(&t["id"]), text(&t["title"])))
+            .unwrap_or_else(id)
+    });
+    let repo_list = move || {
+        repos
+            .get()
+            .and_then(Result::ok)
+            .map(|v| rows_of(&v["repos"]))
+            .unwrap_or_default()
+    };
     let mark_done = move |t: Value| {
         let tid = text(&t["id"]);
         if t["suggest_done"] != true && !confirm(&format!("Mark {tid} Done? Done is final.")) {
             return;
         }
         spawn(async move {
-            match session.send("POST", &format!("/api/tasks/{tid}/done"), &json!({})).await {
+            match session
+                .send("POST", &format!("/api/tasks/{tid}/done"), &json!({}))
+                .await
+            {
                 Ok(_) => reload.update(|n| *n += 1),
                 Err(e) => msg.set(e.to_string()),
             }
@@ -453,18 +540,30 @@ pub fn TaskView() -> impl IntoView {
 }
 
 #[component]
-fn AddIntent(t: Value, repos: Vec<Value>, open: RwSignal<bool>, reload: RwSignal<u32>) -> impl IntoView {
+fn AddIntent(
+    t: Value,
+    repos: Vec<Value>,
+    open: RwSignal<bool>,
+    reload: RwSignal<u32>,
+) -> impl IntoView {
     let session = use_session();
     let tid = text(&t["id"]);
     let picked: Vec<String> = rows_of(&t["repo_hints"]).iter().map(text).collect();
-    let (title, hints, msg) = (RwSignal::new(String::new()), RwSignal::new(picked), RwSignal::new(String::new()));
+    let (title, hints, msg) = (
+        RwSignal::new(String::new()),
+        RwSignal::new(picked),
+        RwSignal::new(String::new()),
+    );
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let t = title.get_untracked().trim().to_owned();
         if t.is_empty() {
             return msg.set("Title is required.".into());
         }
-        let (path, body) = (format!("/api/tasks/{tid}/intents"), json!({"title": t, "repo_hints": hints.get_untracked()}));
+        let (path, body) = (
+            format!("/api/tasks/{tid}/intents"),
+            json!({"title": t, "repo_hints": hints.get_untracked()}),
+        );
         spawn(async move {
             match session.send("POST", &path, &body).await {
                 Ok(_) => {
@@ -504,7 +603,13 @@ pub fn IntentView() -> impl IntoView {
     });
     let msg = RwSignal::new(String::new());
     let telemetry = RwSignal::new(false);
-    let title = Signal::derive(move || intent.get().and_then(Result::ok).map(|s| format!("{} · {}", text(&s["id"]), text(&s["title"]))).unwrap_or_else(id));
+    let title = Signal::derive(move || {
+        intent
+            .get()
+            .and_then(Result::ok)
+            .map(|s| format!("{} · {}", text(&s["id"]), text(&s["title"])))
+            .unwrap_or_else(id)
+    });
     let body = move || {
         intent.get().map(|r| {
             or_error(r, |s| {
@@ -549,7 +654,10 @@ fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     let rows = rows_of(&s["stages"]);
     let cur = rows.iter().find(|r| r["stage"] == s["stage"]).cloned();
     let running = s["runner"]["state"] == "running";
-    let needs_human = !running && cur.as_ref().is_some_and(|c| c["status"] == "ready" && c["policy"] == "human");
+    let needs_human = !running
+        && cur
+            .as_ref()
+            .is_some_and(|c| c["status"] == "ready" && c["policy"] == "human");
     let artifact = RwSignal::new(None::<Result<Value, ApiError>>);
     let show_artifact = {
         let id = id.clone();
@@ -592,12 +700,27 @@ fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
         let items = history
             .iter()
             .map(|e| {
-                let revision = e["revision"].as_str().map(|r| format!("revision {}", short(Some(r)))).unwrap_or_default();
-                let note = e["reason"].as_str().or(e["note"].as_str()).unwrap_or("").to_owned();
-                let parts: Vec<String> = [local(e["at"].as_str().unwrap_or("")), text(&e["action"]), text(&e["stage"]), via_label(&e["via"]), text(&e["by"]), revision, note]
-                    .into_iter()
-                    .filter(|p| !p.is_empty())
-                    .collect();
+                let revision = e["revision"]
+                    .as_str()
+                    .map(|r| format!("revision {}", short(Some(r))))
+                    .unwrap_or_default();
+                let note = e["reason"]
+                    .as_str()
+                    .or(e["note"].as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let parts: Vec<String> = [
+                    local(e["at"].as_str().unwrap_or("")),
+                    text(&e["action"]),
+                    text(&e["stage"]),
+                    via_label(&e["via"]),
+                    text(&e["by"]),
+                    revision,
+                    note,
+                ]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect();
                 ui! { <li class="text-sm">{parts.join(" · ")}</li> }
             })
             .collect_view();
@@ -713,8 +836,14 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     let reason = text(&run["reason"]);
     let back = reason.contains("dtech-aidlc back");
     let blocked = run["state"] == "blocked";
-    let pid = if run["pid"].is_null() { "-".to_owned() } else { text(&run["pid"]) };
-    let elapsed = run["elapsed_ms"].as_f64().map_or_else(|| "-".to_owned(), dur);
+    let pid = if run["pid"].is_null() {
+        "-".to_owned()
+    } else {
+        text(&run["pid"])
+    };
+    let elapsed = run["elapsed_ms"]
+        .as_f64()
+        .map_or_else(|| "-".to_owned(), dur);
     ui! {
         <Card title="Runner">
             <div class="flex flex-wrap gap-x-4 gap-y-1">
@@ -746,16 +875,41 @@ fn AiLines(run: Value) -> impl IntoView {
     let ai = run["ai"].clone();
     let line = |stage: &str| {
         let a = &ai[stage];
-        format!("{}{} · model {} ({})", "AI profile ", text(&a["profile"]), text(&a["model"]), text(&a["model_source"]))
+        format!(
+            "{}{} · model {} ({})",
+            "AI profile ",
+            text(&a["profile"]),
+            text(&a["model"]),
+            text(&a["model_source"])
+        )
     };
     let cur = text(&run["stage"]);
-    let current = ai.get(&cur).map(|_| ui! { <span class="text-sm">{line(&cur)}</span> });
+    let current = ai
+        .get(&cur)
+        .map(|_| ui! { <span class="text-sm">{line(&cur)}</span> });
     let earlier = STAGES
         .iter()
         .filter(|st| **st != cur && ai.get(**st).is_some())
         .map(|st| ui! { <span class="label">{format!("{st}: {}", line(st))}</span> })
         .collect_view();
     ui! { <div class="flex flex-col gap-1">{current}{earlier}</div> }
+}
+
+/// The PR cell: a link to the PR (`pr_status` lets only GitHub PR URLs through), `no PR`, or
+/// `unavailable` with the reason as its title.
+fn pr_cell(r: &Value) -> AnyView {
+    let pr = &r["pr"];
+    match (pr["url"].as_str(), r["pr_error"].as_str()) {
+        (Some(url), _) => {
+            let label = format!("#{} {}", text(&pr["number"]), text(&pr["state"]));
+            ui! { <a href=url.to_owned() target="_blank" rel="noopener noreferrer">{label}</a> }
+                .into_any()
+        }
+        (None, Some(e)) => {
+            ui! { <span class="label" title=e.to_owned()>"unavailable"</span> }.into_any()
+        }
+        (None, None) => ui! { <span class="label">"no PR"</span> }.into_any(),
+    }
 }
 
 /// Affected repos: chosen at Design, frozen when Design is approved.
@@ -768,7 +922,7 @@ fn AffectedRepos(repos: Vec<Value>) -> impl IntoView {
         .iter()
         .map(|r| {
             let dash = |v: &Value| if v.is_null() { "—".to_owned() } else { text(v) };
-            ui! { <tr><td>{text(&r["name"])}</td><td>{text(&r["why"])}</td><td>{text(&r["deploy_order"])}</td><td>{text(&r["branch"])}</td><td>{dash(&r["pr"])}</td><td>{dash(&r["ci"])}</td></tr> }
+            ui! { <tr><td>{text(&r["name"])}</td><td>{text(&r["why"])}</td><td>{text(&r["deploy_order"])}</td><td>{text(&r["branch"])}</td><td>{pr_cell(r)}</td><td>{dash(&r["ci"])}</td></tr> }
         })
         .collect_view();
     ui! {
@@ -805,7 +959,9 @@ fn GatePanel(id: String, row: Value, reload: RwSignal<u32>) -> impl IntoView {
             spawn(async move {
                 match session.send("POST", &path, &body).await {
                     Ok(_) => reload.update(|n| *n += 1),
-                    Err(ApiError::Status(409, b)) if b["error"] == "stale_revision" => msg.set(STALE.into()),
+                    Err(ApiError::Status(409, b)) if b["error"] == "stale_revision" => {
+                        msg.set(STALE.into())
+                    }
                     Err(e) => msg.set(e.to_string()),
                 }
             });
@@ -840,7 +996,11 @@ fn Telemetry(id: String) -> impl IntoView {
         let (root, id) = (root.get(), ev_id.clone());
         async move {
             match root {
-                Some(r) => Some(session.get(&format!("/api/events?root={r}&trace={id}")).await),
+                Some(r) => Some(
+                    session
+                        .get(&format!("/api/events?root={r}&trace={id}"))
+                        .await,
+                ),
                 None => None,
             }
         }

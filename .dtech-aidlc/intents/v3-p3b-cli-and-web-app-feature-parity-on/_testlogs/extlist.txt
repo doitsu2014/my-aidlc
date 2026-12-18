@@ -1,0 +1,17 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running unittests src\lib.rs (target\debug\build\dtech-aidlc-core/22746659838b7945\out\dtech_aidlc_core-22746659838b7945.exe)
+extension::tests::hub_empty_files: test
+extension::tests::hub_heading_matches_standard: test
+extension::tests::hub_preamble: test
+extension::tests::hub_repo_duplicate_case_insensitive: test
+extension::tests::hub_revisions: test
+extension::tests::invalid_base_runs_no_git: test
+extension::tests::names_match_stages: test
+extension::tests::preview_order: test
+extension::tests::project_first_error_only: test
+extension::tests::repo_empty_file: test
+extension::tests::repo_layer_composes_and_git_failure_fails_closed: test
+extension::tests::repo_repo_duplicate: test
+extension::tests::unprepared_listed: test
+
+13 tests, 0 benchmarks

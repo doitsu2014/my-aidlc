@@ -19,8 +19,11 @@ fn template_extension_validation_rejects_malformed_or_duplicate_sections() {
         );
     }
     assert_eq!(
-        dtech_aidlc_core::artifact::extension_headings("## Extra\ntext\n### nested\nmore", &standard)
-            .unwrap(),
+        dtech_aidlc_core::artifact::extension_headings(
+            "## Extra\ntext\n### nested\nmore",
+            &standard
+        )
+        .unwrap(),
         ["Extra"]
     );
 }

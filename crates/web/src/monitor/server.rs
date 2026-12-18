@@ -1,7 +1,8 @@
 //! The transport: axum on hyper, HTTP/1.1 only, one request per connection. `guard` applies the
 //! `http::check` rules and the security headers to every response; `api` hands `/api` requests
-//! to `http::route` on the blocking pool. Limits: 16 connections (then 503 `busy`), an 8 KiB head,
-//! 5 s for the head and the body, the `http::max_body` caps.
+//! to `http::route` on the blocking pool. Limits: 16 connections (then 503 `busy`, from at most
+//! 16 busy writers), an 8 KiB head, 5 s for the head and the body, 1 s for a blocked write, the
+//! `http::max_body` caps.
 
 use super::http::{self, Ctx, Request};
 use crate::app::{shell, App, Mode};
@@ -11,12 +12,17 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::routing::get;
 use axum::Router;
-use leptos::prelude::*;
-use leptos_axum::{generate_route_list, LeptosRoutes, ResponseOptions};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use leptos::prelude::*;
+use leptos_axum::{generate_route_list, LeptosRoutes, ResponseOptions};
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// CFG-010.
 const MAX_CONNECTIONS: usize = 16;
@@ -24,6 +30,16 @@ const MAX_CONNECTIONS: usize = 16;
 const DEADLINE: Duration = Duration::from_secs(5);
 /// hyper's minimum read buffer, which also caps the head.
 const MAX_HEAD: usize = 8 * 1024;
+/// How long one write or flush may stay blocked on a client that does not read (the old
+/// server's write timeout).
+const WRITE_STALL: Duration = Duration::from_secs(1);
+/// The most `write_busy` tasks at once; past it an over-cap connection is dropped at once.
+const BUSY_WRITERS: usize = 16;
+/// The highest number of concurrent `write_busy` tasks seen (test builds only).
+#[cfg(test)]
+static BUSY_NOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static BUSY_PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// When the connection was accepted; the body deadline counts from here.
 #[derive(Clone, Copy)]
@@ -39,8 +55,15 @@ pub(crate) fn page_csp(nonce: &str) -> String {
 
 /// The single seam production and the tests both use.
 pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
-    let options = LeptosOptions::builder().output_name("dtech-aidlc-web").site_pkg_dir("pkg").build();
-    let mode = if ctx.hub.is_some() { Mode::Hub } else { Mode::Repo };
+    let options = LeptosOptions::builder()
+        .output_name("dtech-aidlc-web")
+        .site_pkg_dir("pkg")
+        .build();
+    let mode = if ctx.hub.is_some() {
+        Mode::Hub
+    } else {
+        Mode::Repo
+    };
     let pages = Router::new()
         .leptos_routes_with_context(
             &options,
@@ -60,7 +83,10 @@ pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
         )
         .with_state(options);
     Router::new()
-        .route("/chart.umd.min.js", get(|| async { asset("text/javascript; charset=utf-8", http::CHART_JS.as_bytes()) }))
+        .route(
+            "/chart.umd.min.js",
+            get(|| async { asset("text/javascript; charset=utf-8", http::CHART_JS.as_bytes()) }),
+        )
         .route("/pkg/{file}", get(site_file))
         .fallback(api)
         .with_state(ctx.clone())
@@ -70,13 +96,15 @@ pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
 
 /// The page routes of `App` (found by rendering it once, so kept for the process).
 fn page_routes() -> Vec<leptos_axum::AxumRouteListing> {
-    static ROUTES: std::sync::OnceLock<Vec<leptos_axum::AxumRouteListing>> = std::sync::OnceLock::new();
+    static ROUTES: std::sync::OnceLock<Vec<leptos_axum::AxumRouteListing>> =
+        std::sync::OnceLock::new();
     ROUTES.get_or_init(|| generate_route_list(App)).clone()
 }
 
 fn asset(content_type: &'static str, bytes: &'static [u8]) -> axum::response::Response {
     let mut resp = axum::response::Response::new(Body::from(bytes));
-    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     resp
 }
 
@@ -101,7 +129,11 @@ fn page_or_asset(path: &str, hub: bool) -> Option<bool> {
 }
 
 /// Every request: the `check` rules, then the security headers on the way out.
-async fn guard(State(ctx): State<Arc<Ctx>>, mut req: axum::extract::Request, next: Next) -> axum::response::Response {
+async fn guard(
+    State(ctx): State<Arc<Ctx>>,
+    mut req: axum::extract::Request,
+    next: Next,
+) -> axum::response::Response {
     let mut resp = match admit(&ctx, &req) {
         Ok(r) => {
             req.extensions_mut().insert(r);
@@ -124,7 +156,10 @@ fn admit(ctx: &Ctx, req: &axum::extract::Request) -> Result<Request, http::Respo
     // `iter` yields every value of a repeated header, so duplicates reach `check`.
     for (name, value) in req.headers() {
         let value = value.to_str().map_err(|_| bad())?;
-        headers.push((name.as_str().to_owned(), value.trim_matches(|c| c == ' ' || c == '\t').to_owned()));
+        headers.push((
+            name.as_str().to_owned(),
+            value.trim_matches(|c| c == ' ' || c == '\t').to_owned(),
+        ));
     }
     let r = Request {
         method: req.method().as_str().to_owned(),
@@ -135,7 +170,8 @@ fn admit(ctx: &Ctx, req: &axum::extract::Request) -> Result<Request, http::Respo
     };
     http::check(&r, ctx.port)?;
     // Row 8 for pages and assets: no query, and only the pages of this mode.
-    if page_or_asset(&r.path, ctx.hub.is_some()).is_some_and(|served| !served || r.query.is_some()) {
+    if page_or_asset(&r.path, ctx.hub.is_some()).is_some_and(|served| !served || r.query.is_some())
+    {
         return Err(http::Response::err(404, "not_found"));
     }
     Ok(r)
@@ -144,11 +180,23 @@ fn admit(ctx: &Ctx, req: &axum::extract::Request) -> Result<Request, http::Respo
 /// Today's headers on every response; the default CSP only where the handler set none.
 fn secure(h: &mut HeaderMap) {
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
     if !h.contains_key(header::CONTENT_SECURITY_POLICY) {
-        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(http::CSP));
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(http::CSP),
+        );
     }
 }
 
@@ -160,8 +208,16 @@ async fn api(State(ctx): State<Arc<Ctx>>, req: axum::extract::Request) -> axum::
         return to_axum(http::Response::err(500, "internal_error"));
     };
     if let Some(n) = http::body_len(&r.method, &r.path, &r.headers) {
-        let accepted = parts.extensions.get::<Accepted>().map_or_else(Instant::now, |a| a.0);
-        match tokio::time::timeout(DEADLINE.saturating_sub(accepted.elapsed()), axum::body::to_bytes(body, n)).await {
+        let accepted = parts
+            .extensions
+            .get::<Accepted>()
+            .map_or_else(Instant::now, |a| a.0);
+        match tokio::time::timeout(
+            DEADLINE.saturating_sub(accepted.elapsed()),
+            axum::body::to_bytes(body, n),
+        )
+        .await
+        {
             Err(_) => return to_axum(http::Response::err(408, "request_timeout")),
             Ok(Ok(bytes)) => r.body = bytes.to_vec(),
             // The body ran past its Content-Length or the peer went away: `route` would also
@@ -178,9 +234,13 @@ async fn api(State(ctx): State<Arc<Ctx>>, req: axum::extract::Request) -> axum::
 /// Status, `Content-Type`, body, `Allow` and `WWW-Authenticate`, as the old writer sent them.
 pub(crate) fn to_axum(r: http::Response) -> axum::response::Response {
     let mut resp = axum::response::Response::new(Body::from(r.body));
-    *resp.status_mut() = StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    *resp.status_mut() =
+        StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let h = resp.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(r.content_type));
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(r.content_type),
+    );
     if let Some(allow) = r.allow {
         h.insert(header::ALLOW, HeaderValue::from_static(allow));
     }
@@ -204,8 +264,90 @@ fn busy_bytes() -> Vec<u8> {
     .into_bytes()
 }
 
-/// Accept loop. Never returns; the process ends on a signal.
-pub(crate) async fn serve(listener: std::net::TcpListener, ctx: Arc<Ctx>) -> ! {
+/// Fails a write or flush that stays `Pending` for `WRITE_STALL` with `TimedOut`, so a client
+/// that stops reading frees its connection slot. Reads, and a handler that has not written yet,
+/// are never timed: the timer is armed only by a `Pending` write and cleared by any progress.
+struct WriteStall<S> {
+    inner: S,
+    stall: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<S> WriteStall<S> {
+    fn new(inner: S) -> Self {
+        WriteStall { inner, stall: None }
+    }
+
+    fn timed<T>(&mut self, cx: &mut Context<'_>, r: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+        if r.is_ready() {
+            self.stall = None;
+            return r;
+        }
+        let stall = self
+            .stall
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(WRITE_STALL)));
+        if stall.as_mut().poll(cx).is_ready() {
+            self.stall = None;
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "write stalled",
+            )));
+        }
+        Poll::Pending
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for WriteStall<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for WriteStall<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let me = self.get_mut();
+        let r = Pin::new(&mut me.inner).poll_write(cx, buf);
+        me.timed(cx, r)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let me = self.get_mut();
+        let r = Pin::new(&mut me.inner).poll_write_vectored(cx, bufs);
+        me.timed(cx, r)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let me = self.get_mut();
+        let r = Pin::new(&mut me.inner).poll_flush(cx);
+        me.timed(cx, r)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// Accept loop, until `shutdown` resolves.
+pub(crate) async fn serve(
+    listener: std::net::TcpListener,
+    ctx: Arc<Ctx>,
+    shutdown: impl Future<Output = ()>,
+) {
     let listener = listener
         .set_nonblocking(true)
         .and_then(|()| tokio::net::TcpListener::from_std(listener));
@@ -217,10 +359,16 @@ pub(crate) async fn serve(listener: std::net::TcpListener, ctx: Arc<Ctx>) -> ! {
         }
     };
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let busy_writers = Arc::new(tokio::sync::Semaphore::new(BUSY_WRITERS));
     let busy: Arc<[u8]> = busy_bytes().into();
     let app = router(ctx);
+    tokio::pin!(shutdown);
     loop {
-        let stream = match listener.accept().await {
+        let accepted = tokio::select! {
+            () = &mut shutdown => return,
+            a = listener.accept() => a,
+        };
+        let stream = match accepted {
             Ok((s, _)) => s,
             Err(_) => {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -228,15 +376,23 @@ pub(crate) async fn serve(listener: std::net::TcpListener, ctx: Arc<Ctx>) -> ! {
             }
         };
         let Ok(permit) = slots.clone().try_acquire_owned() else {
-            tokio::spawn(write_busy(stream, busy.clone()));
+            // Past both caps the connection is dropped here, so busy tasks stay bounded.
+            if let Ok(writer) = busy_writers.clone().try_acquire_owned() {
+                let busy = busy.clone();
+                tokio::spawn(async move {
+                    write_busy(stream, busy).await;
+                    drop(writer);
+                });
+            }
             continue;
         };
         let accepted = Accepted(Instant::now());
         let svc = TowerToHyperService::new(app.clone());
-        let svc = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
-            req.extensions_mut().insert(accepted);
-            hyper::service::Service::call(&svc, req)
-        });
+        let svc =
+            hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+                req.extensions_mut().insert(accepted);
+                hyper::service::Service::call(&svc, req)
+            });
         tokio::spawn(async move {
             let _permit = permit;
             let _ = hyper::server::conn::http1::Builder::new()
@@ -245,14 +401,40 @@ pub(crate) async fn serve(listener: std::net::TcpListener, ctx: Arc<Ctx>) -> ! {
                 .header_read_timeout(DEADLINE)
                 .max_buf_size(MAX_HEAD)
                 .title_case_headers(true)
-                .serve_connection(TokioIo::new(stream), svc)
+                .serve_connection(TokioIo::new(WriteStall::new(stream)), svc)
                 .await;
         });
     }
 }
 
-/// Writes the `busy` bytes within 1 s, then closes.
+/// Reads and discards the request head (up to `MAX_HEAD` bytes, or to its blank line, for at
+/// most 500 ms), then writes the `busy` bytes; all within 1 s, then closes. Draining first lets a client that
+/// sent its whole request read the 503 instead of a reset.
 async fn write_busy(stream: tokio::net::TcpStream, bytes: Arc<[u8]>) {
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering;
+        let now = BUSY_NOW.fetch_add(1, Ordering::SeqCst) + 1;
+        BUSY_PEAK.fetch_max(now, Ordering::SeqCst);
+    }
+    let start = Instant::now();
+    let drain = async {
+        let mut head = Vec::new();
+        let mut buf = [0u8; 1024];
+        while head.len() < MAX_HEAD && !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            if stream.readable().await.is_err() {
+                return;
+            }
+            match stream.try_read(&mut buf) {
+                Ok(0) => return,
+                Ok(n) => head.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => return,
+            }
+        }
+    };
+    // Half the budget for the head, so a client that sends nothing still gets its 503.
+    let _ = tokio::time::timeout(Duration::from_millis(500), drain).await;
     let write = async {
         let mut sent = 0;
         while sent < bytes.len() {
@@ -261,12 +443,18 @@ async fn write_busy(stream: tokio::net::TcpStream, bytes: Arc<[u8]>) {
             }
             match stream.try_write(&bytes[sent..]) {
                 Ok(n) => sent += n,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(_) => return,
             }
         }
     };
-    let _ = tokio::time::timeout(Duration::from_secs(1), write).await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(1).saturating_sub(start.elapsed()),
+        write,
+    )
+    .await;
+    #[cfg(test)]
+    BUSY_NOW.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -278,23 +466,46 @@ mod tests {
     use std::sync::Arc;
 
     /// One request through the router (Host is ours): status, headers, body.
-    fn call(ctx: &Ctx, method: &str, path: &str, headers: &[(&str, &str)]) -> (u16, axum::http::HeaderMap, String) {
+    fn call(
+        ctx: &Ctx,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> (u16, axum::http::HeaderMap, String) {
         use tower::ServiceExt;
-        let mut req = axum::http::Request::builder().method(method).uri(path).header("host", "127.0.0.1:12345");
+        let mut req = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "127.0.0.1:12345");
         for (n, v) in headers {
             req = req.header(*n, *v);
         }
         let req = req.body(axum::body::Body::empty()).unwrap();
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async {
-            let resp = super::router(Arc::new(ctx.clone())).oneshot(req).await.unwrap();
+            let resp = super::router(Arc::new(ctx.clone()))
+                .oneshot(req)
+                .await
+                .unwrap();
             let (status, headers) = (resp.status().as_u16(), resp.headers().clone());
-            let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
             (status, headers, String::from_utf8_lossy(&body).into_owned())
         })
     }
 
-    const ROOTS: [&str; 6] = ["view-monitor", "view-settings", "view-board", "view-task", "view-intent", "view-extensions"];
+    const ROOTS: [&str; 6] = [
+        "view-monitor",
+        "view-settings",
+        "view-board",
+        "view-task",
+        "view-intent",
+        "view-extensions",
+    ];
 
     /// The nonce in a page CSP (the R8 string with `'nonce-<n>'`).
     fn nonce(csp: &str) -> &str {
@@ -322,14 +533,31 @@ mod tests {
         ];
         for (ctx, path, root) in rows {
             let (status, headers, body) = call(ctx, "GET", path, &[]);
-            assert_eq!((status, headers["content-type"].to_str().unwrap()), (200, "text/html; charset=utf-8"), "{path}");
+            assert_eq!(
+                (status, headers["content-type"].to_str().unwrap()),
+                (200, "text/html; charset=utf-8"),
+                "{path}"
+            );
             for id in ROOTS {
-                assert_eq!(body.contains(&format!("id=\"{id}\"")), id == root, "{path}: {id}");
+                assert_eq!(
+                    body.contains(&format!("id=\"{id}\"")),
+                    id == root,
+                    "{path}: {id}"
+                );
             }
         }
-        for (ctx, path) in [(&m1, "/board"), (&m1, "/board/task/a"), (&m1, "/board/intent/a"), (&hub, "/extensions")] {
+        for (ctx, path) in [
+            (&m1, "/board"),
+            (&m1, "/board/task/a"),
+            (&m1, "/board/intent/a"),
+            (&hub, "/extensions"),
+        ] {
             let (status, _, body) = call(ctx, "GET", path, &[]);
-            assert_eq!((status, body.as_str()), (404, r#"{"error":"not_found"}"#), "{path}");
+            assert_eq!(
+                (status, body.as_str()),
+                (404, r#"{"error":"not_found"}"#),
+                "{path}"
+            );
         }
         std::fs::remove_dir_all(parent1).unwrap();
         std::fs::remove_dir_all(parent2).unwrap();
@@ -346,7 +574,11 @@ mod tests {
         }
         assert!(body.contains("Mode: hub"));
         let (_, _, body) = call(&m1, "GET", "/monitor", &[]);
-        assert!(body.contains("id=\"pill-mode\"") && body.contains("id=\"pill-conn\"") && body.contains("Mode: repo"));
+        assert!(
+            body.contains("id=\"pill-mode\"")
+                && body.contains("id=\"pill-conn\"")
+                && body.contains("Mode: repo")
+        );
         assert!(!body.contains("id=\"pill-github\""));
         std::fs::remove_dir_all(parent1).unwrap();
         std::fs::remove_dir_all(parent2).unwrap();
@@ -356,10 +588,18 @@ mod tests {
     #[test]
     fn security_headers_on_every_response() {
         let (ctx, parent, _) = fixture(&[]);
-        for path in ["/monitor", "/settings", "/api/app", "/pkg/dtech-aidlc-web.js"] {
+        for path in [
+            "/monitor",
+            "/settings",
+            "/api/app",
+            "/pkg/dtech-aidlc-web.js",
+        ] {
             let replies = [
                 (Some(421), host_call(&ctx, path, "localhost:12345")),
-                (Some(403), call(&ctx, "GET", path, &[("origin", "https://invalid.example")])),
+                (
+                    Some(403),
+                    call(&ctx, "GET", path, &[("origin", "https://invalid.example")]),
+                ),
                 (Some(405), call(&ctx, "POST", path, &[])),
                 (None, call(&ctx, "GET", path, &[])),
             ];
@@ -382,11 +622,25 @@ mod tests {
 
     fn host_call(ctx: &Ctx, path: &str, host: &str) -> (u16, axum::http::HeaderMap, String) {
         use tower::ServiceExt;
-        let req = axum::http::Request::builder().uri(path).header("host", host).body(axum::body::Body::empty()).unwrap();
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let req = axum::http::Request::builder()
+            .uri(path)
+            .header("host", host)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async {
-            let resp = super::router(Arc::new(ctx.clone())).oneshot(req).await.unwrap();
-            (resp.status().as_u16(), resp.headers().clone(), String::new())
+            let resp = super::router(Arc::new(ctx.clone()))
+                .oneshot(req)
+                .await
+                .unwrap();
+            (
+                resp.status().as_u16(),
+                resp.headers().clone(),
+                String::new(),
+            )
         })
     }
 
@@ -396,22 +650,41 @@ mod tests {
     fn pages_are_csp_safe() {
         let (m1, parent1, _) = fixture(&[]);
         let (hub, parent2, _) = fixture_hub(&[]);
-        let pages = [(&m1, "/"), (&m1, "/monitor"), (&m1, "/settings"), (&m1, "/extensions"), (&hub, "/board"),
-            (&hub, "/board/task/t-0001"), (&hub, "/board/intent/a"), (&hub, "/board/extensions"), (&hub, "/settings")];
+        let pages = [
+            (&m1, "/"),
+            (&m1, "/monitor"),
+            (&m1, "/settings"),
+            (&m1, "/extensions"),
+            (&hub, "/board"),
+            (&hub, "/board/task/t-0001"),
+            (&hub, "/board/intent/a"),
+            (&hub, "/board/extensions"),
+            (&hub, "/settings"),
+        ];
         let mut seen = Vec::new();
         for (ctx, path) in pages {
             let (_, h, body) = call(ctx, "GET", path, &[]);
             let csp = h["content-security-policy"].to_str().unwrap();
             let n = nonce(csp);
             // Leptos's nonce: 16 random bytes, base64url without padding.
-            assert!(n.len() >= 22 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "{path}: {n}");
+            assert!(
+                n.len() >= 22
+                    && n.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+                "{path}: {n}"
+            );
             assert_eq!(csp, super::page_csp(n), "{path}");
-            assert!(!csp.contains("'unsafe-inline'") && !csp.contains("'unsafe-eval'"), "{path}");
+            assert!(
+                !csp.contains("'unsafe-inline'") && !csp.contains("'unsafe-eval'"),
+                "{path}"
+            );
             assert!(!seen.contains(&n.to_owned()), "nonce reused");
             seen.push(n.to_owned());
             for (i, _) in body.match_indices("<script") {
                 let tag = &body[i..i + body[i..].find('>').unwrap()];
-                let ok = tag.contains("src=\"/chart.umd.min.js\"") || tag.contains("src=\"/pkg/") || tag.contains(&format!("nonce=\"{n}\""));
+                let ok = tag.contains("src=\"/chart.umd.min.js\"")
+                    || tag.contains("src=\"/pkg/")
+                    || tag.contains(&format!("nonce=\"{n}\""));
                 assert!(ok, "{path}: {tag}");
             }
             for b in ["style=", "http://", "https://"] {
@@ -419,8 +692,14 @@ mod tests {
             }
             let mut rest = body.as_str();
             while let Some(i) = rest.find(" on") {
-                let word: String = rest[i + 3..].chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-                assert!(word.is_empty() || !rest[i + 3 + word.len()..].starts_with('='), "{path}: inline handler on{word}=");
+                let word: String = rest[i + 3..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphabetic())
+                    .collect();
+                assert!(
+                    word.is_empty() || !rest[i + 3 + word.len()..].starts_with('='),
+                    "{path}: inline handler on{word}="
+                );
                 rest = &rest[i + 3..];
             }
         }
@@ -438,7 +717,10 @@ mod tests {
         let mut out = Vec::new();
         for e in std::fs::read_dir(&dir).unwrap().flatten() {
             if e.path().extension().is_some_and(|x| x == "rs") {
-                out.push((e.path().display().to_string(), std::fs::read_to_string(e.path()).unwrap()));
+                out.push((
+                    e.path().display().to_string(),
+                    std::fs::read_to_string(e.path()).unwrap(),
+                ));
             }
         }
         assert!(!out.is_empty());
@@ -449,7 +731,18 @@ mod tests {
     /// Views use `ui!` (no static-HTML shortcut); plain `view!` is only in the macro and `shell`.
     #[test]
     fn app_sources_are_csp_safe() {
-        let banned = ["inner_html", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "style=", ".style(", "http://", "https://", "url("];
+        let banned = [
+            "inner_html",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+            "style=",
+            ".style(",
+            "http://",
+            "https://",
+            "url(",
+        ];
         let mut plain_views = 0;
         for (path, text) in app_sources() {
             for b in banned {
@@ -457,14 +750,20 @@ mod tests {
             }
             plain_views += text.matches("view! {").count();
         }
-        assert_eq!(plain_views, 2, "plain view! outside the ui! macro and shell");
+        assert_eq!(
+            plain_views, 2,
+            "plain view! outside the ui! macro and shell"
+        );
     }
 
     /// The embedded CSS is Tailwind v4 output with no `url(` or `@import`.
     #[cfg(site_embedded)]
     #[test]
     fn site_css_is_csp_safe() {
-        let (_, _, css) = super::SITE.iter().find(|(p, _, _)| *p == "/pkg/dtech-aidlc-web.css").expect("site css");
+        let (_, _, css) = super::SITE
+            .iter()
+            .find(|(p, _, _)| *p == "/pkg/dtech-aidlc-web.css")
+            .expect("site css");
         let css = std::str::from_utf8(css).unwrap();
         assert!(css.starts_with("/*! tailwindcss v4."), "Tailwind v4 banner");
         assert!(!css.contains("url(") && !css.contains("@import"));
@@ -475,10 +774,22 @@ mod tests {
     #[cfg(site_embedded)]
     #[test]
     fn site_js_has_no_html_sinks() {
-        let (_, ct, js) = super::SITE.iter().find(|(p, _, _)| *p == "/pkg/dtech-aidlc-web.js").expect("site js");
+        let (_, ct, js) = super::SITE
+            .iter()
+            .find(|(p, _, _)| *p == "/pkg/dtech-aidlc-web.js")
+            .expect("site js");
         assert_eq!(*ct, "text/javascript; charset=utf-8");
         let js = std::str::from_utf8(js).unwrap();
-        for b in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "http://", "https://"] {
+        for b in [
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+            "new Function",
+            "http://",
+            "https://",
+        ] {
             assert!(!js.contains(b), "glue contains {b}");
         }
     }
@@ -507,8 +818,14 @@ mod tests {
             .collect();
         std::thread::sleep(std::time::Duration::from_millis(300));
         let out = exchange(port, b"");
-        assert!(out.starts_with("HTTP/1.1 503 ") && out.ends_with(r#"{"error":"busy"}"#), "{out}");
-        assert!(out.contains("Content-Security-Policy: default-src 'none'"), "{out}");
+        assert!(
+            out.starts_with("HTTP/1.1 503 ") && out.ends_with(r#"{"error":"busy"}"#),
+            "{out}"
+        );
+        assert!(
+            out.contains("Content-Security-Policy: default-src 'none'"),
+            "{out}"
+        );
         drop(open);
         std::fs::remove_dir_all(parent).unwrap();
     }
@@ -530,16 +847,110 @@ mod tests {
         let (ctx, parent, token) = fixture_hub(&[]);
         let port = spawn_server(&ctx);
         let put = |path: &str, len: usize, auth: bool| {
-            let bearer = if auth { format!("Authorization: Bearer {token}\r\n") } else { String::new() };
+            let bearer = if auth {
+                format!("Authorization: Bearer {token}\r\n")
+            } else {
+                String::new()
+            };
             let mut raw = format!("PUT {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{bearer}Content-Type: application/json\r\nContent-Length: {len}\r\n\r\n").into_bytes();
             raw.resize(raw.len() + len, b'x');
             exchange(port, &raw)
         };
         let out = put("/api/settings/access", 5000, true);
-        assert!(out.starts_with("HTTP/1.1 413 ") && out.ends_with(r#"{"error":"body_too_large"}"#), "{out}");
+        assert!(
+            out.starts_with("HTTP/1.1 413 ") && out.ends_with(r#"{"error":"body_too_large"}"#),
+            "{out}"
+        );
         assert!(put("/api/settings/access", 5000, false).starts_with("HTTP/1.1 401 "));
         let out = put("/api/extensions/hub/template/design", 65537, true);
-        assert!(out.starts_with("HTTP/1.1 413 ") && out.ends_with(r#"{"error":"body_too_large"}"#), "{out}");
+        assert!(
+            out.starts_with("HTTP/1.1 413 ") && out.ends_with(r#"{"error":"body_too_large"}"#),
+            "{out}"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    /// P3b AC6: a client that never reads makes a blocked write fail with `TimedOut` in ~1 s.
+    #[test]
+    fn write_stall_times_out_unread() {
+        use tokio::io::AsyncWriteExt;
+        runtime().block_on(async {
+            let (a, _held_reader) = tokio::io::duplex(64);
+            let mut w = super::WriteStall::new(a);
+            let start = std::time::Instant::now();
+            let r = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                w.write_all(&[b'x'; 4096]),
+            )
+            .await
+            .unwrap();
+            assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(2),
+                "{:?}",
+                start.elapsed()
+            );
+        });
+    }
+
+    /// P3b AC7: over-cap clients that send a whole request read a headered 503, and the busy
+    /// tasks never exceed `BUSY_WRITERS`.
+    #[test]
+    fn busy_writers_bounded() {
+        let (ctx, parent, _) = fixture(&[]);
+        let port = spawn_server(&ctx);
+        let held: Vec<TcpStream> = (0..16)
+            .map(|_| {
+                let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                s.write_all(b"GET /api/app HTTP/1.1\r\nHo").unwrap();
+                s
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let raw = format!("GET /api/app HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let clients: Vec<_> = (0..40)
+            .map(|_| {
+                let raw = raw.clone();
+                std::thread::spawn(move || {
+                    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                    s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                        .unwrap();
+                    let _ = s.write_all(raw.as_bytes());
+                    let mut out = String::new();
+                    let _ = s.read_to_string(&mut out);
+                    out
+                })
+            })
+            .collect();
+        let replies: Vec<String> = clients
+            .into_iter()
+            .map(|c| c.join().unwrap())
+            .filter(|o| !o.is_empty())
+            .collect();
+        assert!(!replies.is_empty());
+        for out in &replies {
+            assert!(
+                out.starts_with("HTTP/1.1 503 ") && out.ends_with(r#"{"error":"busy"}"#),
+                "{out}"
+            );
+            for h in [
+                "Content-Security-Policy: default-src 'none'",
+                "X-Content-Type-Options: nosniff",
+                "Cache-Control: no-store",
+            ] {
+                assert!(out.contains(h), "{h}: {out}");
+            }
+        }
+        let peak = super::BUSY_PEAK.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(peak <= super::BUSY_WRITERS, "peak {peak}");
+        drop(held);
         std::fs::remove_dir_all(parent).unwrap();
     }
 }
