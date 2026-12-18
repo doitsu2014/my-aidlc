@@ -2270,7 +2270,7 @@ pub(crate) mod tests {
             200
         );
         assert!(
-            !topbar(&request(&m1, "GET", "/monitor", "127.0.0.1:12345", "", b"").body)
+            !sidebar(&request(&m1, "GET", "/monitor", "127.0.0.1:12345", "", b"").body)
                 .contains("/board")
         );
         std::fs::remove_dir_all(parent).unwrap();
@@ -3910,7 +3910,7 @@ pub(crate) mod tests {
     const MONITOR_RS: &str = include_str!("../app/monitor.rs");
 
     #[test]
-    fn pages_and_top_nav() {
+    fn pages_and_sidebar_nav() {
         let (ctx, parent, _) = fixture(&[]);
         for t in ["/", "/monitor", "/settings"] {
             let r = request(&ctx, "GET", t, "127.0.0.1:12345", "", b"");
@@ -3925,12 +3925,12 @@ pub(crate) mod tests {
             404
         );
         let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
-        let bar = topbar(&page);
+        let bar = sidebar(&page);
         assert!(bar.contains("href=\"/monitor\"") && bar.contains("href=\"/settings\""));
         assert!(!page.contains("href=\"/board") && !page.contains("id=\"side\""));
         let sel = bar
             .find("<select id=\"repo\"")
-            .expect("#repo inside #topbar");
+            .expect("#repo inside #sidebar");
         let first = &bar[sel..][bar[sel..].find("<option").unwrap()..];
         assert!(
             first.starts_with("<option value=\"\"")
@@ -4030,27 +4030,65 @@ pub(crate) mod tests {
     /// The token goes only into the Authorization header: never a link, title, status line, log or
     /// storage. Its signal is read only in `client.rs`: to build the bearer (`req`), to copy it
     /// (`copy_token`) and to replace it after a rotate (`replace_token`); pages never contain it.
+    /// Browser storage is allowed only in `theme.rs`, which cannot reach the session and writes
+    /// one fixed key.
     #[test]
     fn token_stays_in_the_header() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
         for e in std::fs::read_dir(&dir).unwrap().flatten() {
             let text = std::fs::read_to_string(e.path()).unwrap();
             let name = e.file_name().into_string().unwrap();
-            for b in [
-                "local_storage",
-                "session_storage",
-                "localStorage",
-                "sessionStorage",
-                "console",
-                "leptos::logging",
-                "log!",
-            ] {
+            for b in ["console", "leptos::logging", "log!"] {
                 assert!(!text.contains(b), "{name} contains {b}");
+            }
+            if name != "theme.rs" {
+                for b in [
+                    "local_storage",
+                    "session_storage",
+                    "localStorage",
+                    "sessionStorage",
+                ] {
+                    assert!(!text.contains(b), "{name} contains {b}");
+                }
             }
             if name != "client.rs" {
                 assert!(!text.contains(".token."), "{name} reads the token signal");
             }
         }
+        let theme = std::fs::read_to_string(dir.join("theme.rs")).unwrap();
+        for b in [
+            "session_storage",
+            "sessionStorage",
+            "use_session",
+            "Session",
+            ".token",
+            "token",
+            "bearer",
+            "Bearer",
+            "client::",
+        ] {
+            assert!(!theme.contains(b), "theme.rs contains {b}");
+        }
+        for line in theme.lines().filter(|l| {
+            [
+                "local_storage",
+                "localStorage",
+                "set_item",
+                "get_item",
+                "getItem",
+            ]
+            .iter()
+            .any(|s| l.contains(s))
+        }) {
+            assert!(
+                line.contains("THEME_KEY") || line.contains("'dtech-aidlc.theme'"),
+                "theme.rs storage line without the theme key: {line}"
+            );
+        }
+        assert_eq!(theme.matches("set_item(").count(), 1);
+        assert_eq!(theme.matches("\"dtech-aidlc.theme\"").count(), 1);
+        use crate::app::theme::{PRE_HYDRATE_JS, THEME_KEY};
+        assert!(PRE_HYDRATE_JS.contains(&format!("'{THEME_KEY}'")));
         let client = std::fs::read_to_string(dir.join("client.rs")).unwrap();
         let reads: Vec<&str> = client
             .lines()
@@ -4102,11 +4140,11 @@ pub(crate) mod tests {
         "The artifact changed since this page loaded. Reload to review the new revision.";
     const BOARD_RS: &str = include_str!("../app/board.rs");
     const CLIENT_RS: &str = include_str!("../app/client.rs");
-    const TOPBAR_RS: &str = include_str!("../app/topbar.rs");
+    const SIDEBAR_RS: &str = include_str!("../app/sidebar.rs");
     const APP_MOD_RS: &str = include_str!("../app/mod.rs");
     const SETTINGS_RS: &str = include_str!("../app/settings.rs");
 
-    /// Board/settings/topbar source markers; no `inner_html`.
+    /// Board/settings/sidebar source markers; no `inner_html`.
     #[test]
     fn hub_js_strings() {
         let has = |src: &str, needles: &[&str]| {
@@ -4139,6 +4177,7 @@ pub(crate) mod tests {
                 "Add a repo in Settings → Repos",
                 "/settings#hub-repos",
                 "fn RepoBanner",
+                "card callout warn",
             ],
         );
         has(
@@ -4160,7 +4199,7 @@ pub(crate) mod tests {
             ],
         );
         has(
-            TOPBAR_RS,
+            SIDEBAR_RS,
             &[
                 "set_document_title(&format!(\"{name} · dtech-aidlc\"))",
                 "h[\"name\"].as_str()",
@@ -4187,7 +4226,7 @@ pub(crate) mod tests {
         let (m1, parent1, _) = fixture(&[]);
         let (hub, parent2, _) = fixture_hub(&[]);
         let board_links = |ctx: &Ctx| {
-            topbar(&request(ctx, "GET", "/settings", "127.0.0.1:12345", "", b"").body)
+            sidebar(&request(ctx, "GET", "/settings", "127.0.0.1:12345", "", b"").body)
                 .matches("href=\"/board\"")
                 .count()
         };
@@ -4197,10 +4236,10 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent2).unwrap();
     }
 
-    /// The server-rendered `<header id="topbar">` of a page.
-    fn topbar(page: &str) -> &str {
-        let top = page.find("id=\"topbar\"").expect("#topbar");
-        &page[top..top + page[top..].find("</header>").unwrap()]
+    /// The server-rendered `<aside id="sidebar">` of a page.
+    pub(crate) fn sidebar(page: &str) -> &str {
+        let at = page.find("id=\"sidebar\"").expect("#sidebar");
+        &page[at..at + page[at..].find("</aside>").unwrap()]
     }
 
     /// AC2 (board half): a gate on a missing intent is 404 and records no event.

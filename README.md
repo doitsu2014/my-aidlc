@@ -84,7 +84,7 @@ In the standard workflow, a human directs gate decisions through the CLI. The op
   <img src=".github/screenshots/monitor-light.png" alt="dtech-aidlc monitor: intents with stage progress in a sidebar, tiles for sessions, agent time, tokens and errors, an activity chart by agent, and token usage per session" width="100%">
 </picture>
 
-- 🗂️ **Every registered repo in one place**: a Repo filter in the top bar, a Repo column under "All repos", and intents with their stage progress.
+- 🗂️ **Every registered repo in one place**: a Repo filter in the sidebar, a Repo column under "All repos", and intents with their stage progress.
 - ⚙️ **Settings at `/settings`**: the masked token with Copy and Rotate, the saved port (restart required), and the registry with Remove for repos whose folder is gone.
 - ⏱️ **Sessions, agent time, tokens and errors** for 7, 30 or 90 days, with the change from the period before.
 - 📈 **Activity by agent or by stage**, so you see which stage takes the time.

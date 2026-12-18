@@ -50,6 +50,7 @@ web-sys = { version = "0.3.107", optional = true, features = [
     "KeyboardEvent",
     "Navigator",
     "Clipboard",
+    "Storage",
 ] }
 js-sys = { version = "0.3.107", optional = true }
 wasm-bindgen-futures = { version = "0.4.80", optional = true }

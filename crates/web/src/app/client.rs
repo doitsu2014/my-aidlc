@@ -181,16 +181,18 @@ pub fn location_hash() -> String {
 /// Moves the keyboard focus to the element with this id (client only).
 pub fn focus(id: &str) {
     #[cfg(feature = "hydrate")]
-    {
-        use wasm_bindgen::JsCast;
-        if let Some(el) = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.get_element_by_id(id))
-        {
-            if let Ok(el) = el.dyn_into::<web_sys::HtmlElement>() {
-                let _ = el.focus();
-            }
-        }
+    if let Some(el) = browser::element(id) {
+        let _ = el.focus();
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = id;
+}
+
+/// Clicks the element with this id, as a user would (client only).
+pub fn click(id: &str) {
+    #[cfg(feature = "hydrate")]
+    if let Some(el) = browser::element(id) {
+        el.click();
     }
     #[cfg(not(feature = "hydrate"))]
     let _ = id;
@@ -256,6 +258,15 @@ mod browser {
             .find_map(|kv| kv.strip_prefix("token="))
             .unwrap_or_default()
             .to_owned()
+    }
+
+    /// The HTML element with this id, if any.
+    pub fn element(id: &str) -> Option<web_sys::HtmlElement> {
+        web_sys::window()?
+            .document()?
+            .get_element_by_id(id)?
+            .dyn_into()
+            .ok()
     }
 
     pub fn copy(text: &str) {
