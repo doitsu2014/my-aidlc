@@ -1,0 +1,61 @@
+{
+  "id": "central-sqlite-database-for-machine-loca",
+  "title": "Central SQLite database for machine-local state",
+  "parent": null,
+  "created": "2026-12-18T04:57:06.355Z",
+  "stage": "design",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-18T04:58:50.676Z",
+      "revision": "fnv1a64:d708246f5c227a50:7426"
+    },
+    "design": {
+      "status": "pending"
+    },
+    "build": {
+      "status": "pending"
+    },
+    "test": {
+      "status": "pending"
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-18T04:57:06.356Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T04:58:17.075Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T04:58:50.676Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "decision": "approve",
+      "actor": "local",
+      "revision": "fnv1a64:d708246f5c227a50:7426",
+      "reason": null
+    }
+  ]
+}

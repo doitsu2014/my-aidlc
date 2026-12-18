@@ -1,0 +1,80 @@
+# 01 · Codebase
+
+## Workspace
+
+A Cargo workspace (`Cargo.toml`) with three members. Workspace version is 2.19.0, edition 2021, `rust-version` 1.100.
+
+```mermaid
+flowchart TB
+    subgraph cli["crates/cli"]
+        bin1["dtech-aidlc<br/>src/main.rs · admin.rs · settings.rs · monitor.rs"]
+        bin2["dtech-aidlc-mcp<br/>src/bin/dtech-aidlc-mcp.rs → src/mcp/"]
+    end
+    subgraph web["crates/web"]
+        bin3["dtech-aidlc-web<br/>src/main.rs · src/monitor/ (server)"]
+        app["src/app/ (Leptos UI)<br/>SSR + wasm hydrate"]
+    end
+    core["crates/core<br/>dtech-aidlc-core"]
+    assets[("assets/<br/>agents · commands · templates")]
+    bin1 --> core
+    bin2 --> core
+    bin3 --> core
+    bin3 --> app
+    assets -->|"include_str!"| core
+```
+
+**Dependency rule:** apps depend on `core`; `core` depends on no app. The CLI's only dependencies are `dtech-aidlc-core` and `serde_json`, so it has no HTTP client and calls core in-process. The web crate adds axum 0.8, hyper 1, tokio, leptos and leptos_axum behind the `ssr` feature (the default), and web-sys behind `hydrate`.
+
+## Core module map
+
+| Module | Responsibility | Key functions |
+|---|---|---|
+| `intent` | Intent state machine | `start`, `status`, `next`, `report`, `gate`, `approve`, `reject`, `back`, `skip`, `close`, `agent_review`, `decide`, `detail` |
+| `stages` | The 6 stages, 7 agents and 9 commands, embedded from `assets/` | `STAGES`, `AGENTS`, `COMMANDS`, `get`, `index`, `default_model` |
+| `task` | Hub tasks (Task → Intent) | `new`, `list`, `show`, `done`, `add_intent`, `suggest_done`, `detail` |
+| `hub` | Hub creation and hub-wide settings | `init`, `find`, `general`/`set_general`, `workflow`/`set_workflow` |
+| `home` | Machine home, registry, board token, port | `dir`, `roots`, `register`, `active_hub`, `token*`, `rotate_token`, `effective_port` |
+| `config` | `config.json`: gates, runner limits, models | `load`, `validate`, `gate_policy`, `runner_limits`, `model_for`, `DEFAULT_GATES` |
+| `repos` | Repo lists for Mode 1 and the hub; affected repos parsed from `spec.md`; access checks | `load`, `load_hub`, `add_hub`, `edit_hub`, `delete_hub`, `affected`, `check` |
+| `artifact` | Required `##` sections in artifacts and extension fragments | `check`, `headings`, `extension_headings` |
+| `extension` | Layered agent and template extensions | `resolve`, `template_fragment`, `preview`, `listing`, `detail`, `save_hub` |
+| `install` | Projects agents, commands, hooks, deny rules and MCP config into a repo | `install`, `sync_agent`, `with_model` |
+| `audit` | Settings audit (JSONL) | `record` |
+| `telemetry` · `store` | Workflow events and token usage in SQLite | `record`, `query`, `usage`, `usage_report` · `open`, `record_event`, `record_session` |
+| `session_usage` | Parses Claude Code transcripts into usage rows | `collect` |
+| `parity` | Table of web route ↔ CLI command ↔ core function | `ROWS`, `missing` |
+| `runner` · `runner_loop` | Runner state and the hub runner loop (`runner_loop` is `#[cfg(unix)]`) | see [04](04-runner.md) |
+| `spawn` · `worktree` · `github` · `pr_status` · `ai` · `keychain` · `device_login` | Session spawn, git worktrees, GitHub access, AI profiles, secrets | see [04](04-runner.md) |
+| `util` | Time, ids, `write_atomic`, `fingerprint`, `os_random`, `mask_secrets` | — |
+
+## Embedded assets
+
+`assets/agents/` (7 agents), `assets/commands/` (9 slash commands) and `assets/templates/` (stage templates) are compiled into core with `include_str!` in `stages.rs`; no build script is involved. `install` writes them into a repo's `.claude/`, and the runner passes them to `claude -p` directly. A change to a prompt therefore needs a rebuild and a re-install.
+
+## Web build
+
+- The UI lives in `crates/web/src/app` and is built by **cargo-leptos** into `target/site/pkg` (js, wasm, css). Tailwind v4 runs as cargo-leptos's standalone binary; there is no Node.
+- `build.rs` embeds `target/site/pkg` into the server binary with `include_bytes!`. `site_check.rs` needs at least one `.js`, one `.wasm` and one `.css`; an incomplete site embeds nothing. `DTECH_AIDLC_WEB_SITE` overrides the site path.
+- Chart.js 4.6.2 is vendored with `include_str!` and pinned by sha256.
+
+## Build, test and CI
+
+| Gate | Command |
+|---|---|
+| Tests | `cargo test --locked --workspace` |
+| Lint | `cargo clippy --locked --workspace --all-targets -- -D warnings` |
+| Site | `LEPTOS_TAILWIND_VERSION=v4.3.5 cargo leptos build --release` |
+
+- **CI** (`.github/workflows/ci.yml`) runs on pull requests only.
+  - `build-test` runs on Windows, macOS and Ubuntu.
+  - `site` runs on macOS and Ubuntu. It uses cargo-leptos 0.3.13 and downloads Tailwind, wasm-bindgen and wasm-opt, each checked against a pinned sha256. It also runs a wasm clippy, `cargo test -p dtech-aidlc-web` and a soft size budget (binary 25 MB, wasm 3 MB).
+- **Tests:**
+  - Unit tests sit inline.
+  - Integration tests live in the root `tests/*.rs` (registered as `[[test]]` in `crates/cli/Cargo.toml`), with shared helpers in `tests/common/` and fake `claude` and `gh` scripts in `tests/fixtures/`.
+  - `crates/web/tests/serve.rs` starts the real server binary.
+  - All tests are hermetic (NFR-TST-01).
+- **Release:** there is no release workflow. Install is `cargo install --path crates/cli` (both CLI binaries) and `cargo install --path crates/web` after the site build.
+
+## Platform support
+
+The Mode 1 CLI runs on macOS, Linux and Windows. The hub runner (`runner_loop`), process-group kill and keychain access are Unix only (`/usr/bin/security` on macOS, `secret-tool` on Linux).

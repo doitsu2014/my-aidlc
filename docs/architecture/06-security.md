@@ -1,0 +1,74 @@
+# 06 · Security
+
+The design keeps three things apart: **people** (who hold the board token and decide human gates), **agents** (who do the work in a restricted session) and **secrets** (which only the runner reads, and only to build a session's environment).
+
+## Trust boundary
+
+```mermaid
+flowchart LR
+    subgraph Human["Human side: holds the board token"]
+        TK["~/.dtech-aidlc/token (0600)"]
+        BR["Board (browser)"]
+        CL["CLI"]
+        GT["core: gate / decide"]
+    end
+    subgraph Secrets["Secrets: OS keychain"]
+        KA["AI key"]
+        KG["GitHub PAT (method B)"]
+    end
+    subgraph Agent["Agent side: no board token"]
+        RN["Runner builds a fresh env"]
+        AG["claude -p in its worktree"]
+    end
+    TK --> BR
+    TK --> CL
+    BR -->|"POST /gate · bearer + Origin"| GT
+    CL --> GT
+    KA --> RN
+    KG --> RN
+    RN -->|"AI env + GH_TOKEN"| AG
+    TK -.->|"never"| AG
+    AG -.->|"denied: approve, reject, back, skip, close, decide,<br/>token, gh pr merge, hub state writes"| GT
+```
+
+## Controls by layer
+
+| Threat | Control | Where |
+|---|---|---|
+| A remote attacker reaches the app | bind `127.0.0.1` only; exact `Host` check (421) | `monitor/mod.rs`, `http::check` |
+| A malicious web page drives the API (CSRF, DNS rebinding) | `Origin` must be ours and `Sec-Fetch-Site` same-origin or none (403); writes need exactly one `Origin`; bearer token required | `http::check` |
+| Token theft from the browser | token arrives in the URL fragment once, is kept in memory only, and is sent only as a header; `Referrer-Policy: no-referrer`; `no-store`; a test bans browser storage in `src/app` | `client.rs`, `server.rs`, `http.rs` test `token_stays_in_the_header` |
+| Script injection in the UI | CSP: `script-src 'self'` + nonce, `style-src 'self'`, `trusted-types 'none'`; Chart configs go through `JSON.parse`; no `eval` | `http.rs`, `server.rs`, `chart.rs` |
+| Oversized or malformed requests | 16 connections, 8 KiB head, 5 s deadline, 4 KiB / 64 KiB JSON bodies, no `Transfer-Encoding` | `server.rs`, `http.rs` |
+| Timing attack on the token | constant-time comparison; token re-read per request (rotation is immediate) | `http.rs` |
+| An agent decides its own human gate | `agent_review` refuses `human` policy; Board can't decide `delegated`; session permission rules deny gate commands; runner waits at human gates | `intent.rs`, `spawn.rs`, `runner.rs` |
+| An agent approves stale or unseen content | every decision is bound to a revision (409 when stale); extension changes mark the stage `ext_stale` | `intent.rs` |
+| An agent tampers with hub rules | deny writes to `config.json`, `repos.json`, `state.json`, `runner.json` and the hub `agents/**` and `templates/**`; base clones are read-only during Plan and Design | `spawn.rs` |
+| An agent merges code | sessions are denied `gh pr merge`; the hub's own `gh` use is limited to `pr list` | `spawn.rs`, `github.rs` |
+| Secret leakage | keychain only; secrets passed over stdin to the keychain tool, never in argv; the session env is built from scratch with an allowlist; parent `ANTHROPIC_*`, `GH_TOKEN` and `GITHUB_TOKEN` are dropped; `mask_secrets` for display; telemetry holds no content | `keychain.rs`, `spawn.rs`, `util.rs`, `telemetry.rs` |
+| Path escape via extensions | canonicalized reads under the root; symlinks refused; repo blobs ≤ 64 KiB; base must be a 40-hex commit | `extension.rs` |
+| Half-written state | atomic writes (tmp + rename) | `util::write_atomic` |
+| Mode 1 interactive sessions run gates | `install` adds `permissions.deny` for approve, reject, back, skip and close to `.claude/settings.json`; the MCP server exposes no gate tool | `install.rs`, `mcp/mod.rs` |
+
+## What enforces what
+
+Some boundaries are **code checks** that hold no matter what the agent does. Others are **Claude Code permission rules**, which hold only as long as the session runs under those settings.
+
+| Boundary | Code check | Permission rule |
+|---|---|---|
+| Human gates decided only by people | ✓ (`agent_review` refuses `human`; runner waits) | ✓ |
+| Board can't decide delegated gates | ✓ | — |
+| No merge | ✓ for hub `gh` calls | ✓ for sessions |
+| Agents can't read the board token | ✓ (env scrub) | ✓ (deny read) |
+| Agents can't edit hub state or extensions | — | ✓ |
+| Decisions bound to revisions | ✓ | — |
+| Repair limit (max 2 per stage) | — | prompt text only |
+
+## Known gaps
+
+- **Permission rules are the only barrier** against an agent editing hub state files. A bug or bypass in the harness rules would expose them.
+- **`git push` and `gh pr create` are allowed** for sessions, because Deploy needs them. Only merging is denied. Branch protection on GitHub is the real guard against an unreviewed change landing.
+- **Reviewer identity is not authenticated** (`identity_authenticated: false`). "Separate reviewer" is a process convention.
+- **Per-process locks** on `runner.json` and `ai-tests.json` allow races between the CLI and the web server. There is no per-intent lock at all.
+- **The token sits in the URL fragment** of the first-open link and of in-app navigation, so it can end up in browser history on the local machine (BRD 04 accepts this as minor).
+- **Real-machine paths are untested by CI:** real `claude -p`, `gh` device login, the keychain and LLM gateways all use fakes in tests (NFR-TST-01).
