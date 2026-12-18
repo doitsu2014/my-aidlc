@@ -7,7 +7,6 @@ use super::client::{
 };
 use super::format::{
     artifact_tabs, decision_row, dur, full, gate_body, next_tab, rail_state, short, Decision,
-    STAGES,
 };
 use super::settings::{rows_of, text};
 use super::sidebar::HubInfo;
@@ -846,7 +845,8 @@ fn ExtBadges(id: String, r: Value) -> impl IntoView {
     })
 }
 
-/// The runner: state and log tail; Retry only when blocked, Run only when not managed and open.
+/// The runner (rail): state badge, key/value facts, the reason or the `back` command to copy, the
+/// log tail; Retry only when blocked, Run only when not managed and open.
 #[component]
 fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     let session = use_session();
@@ -863,81 +863,78 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     };
     let run = s["runner"].clone();
     let stage = text(&s["stage"]);
+    let head = |state: String| {
+        ui! { <div class="flex items-center gap-2"><h2 class="card-title m-0">"Runner"</h2><span class="flex-1"></span><Badge state/></div> }
+    };
+    let status = move || ui! { <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p> };
     if run.is_null() {
         if matches!(stage.as_str(), "done" | "closed") {
             return ().into_any();
         }
-        let post = post.clone();
         let note = format!("Not run by the runner. Run queues it at stage {stage}; sessions run claude -p and cost tokens.");
         return ui! {
-            <Card title="Runner">
+            <section class="card p-4 flex flex-col gap-3 min-w-0">
+                {head("not run".to_owned())}
                 <p class="m-0 label">{note}</p>
-                <div class="flex gap-2"><button type="button" class="btn-primary" on:click=move |_| post("run")>"Run"</button></div>
-                <p class="m-0 text-sm" role="alert">{move || msg.get()}</p>
-            </Card>
+                <div class="flex gap-2"><button type="button" class="btn btn-primary" on:click=move |_| post("run")>"Run"</button></div>
+                {status()}
+            </section>
         }
         .into_any();
     }
     let reason = text(&run["reason"]);
     let back = reason.contains("dtech-aidlc back");
     let blocked = run["state"] == "blocked";
-    let pid = if run["pid"].is_null() {
-        "-".to_owned()
-    } else {
-        text(&run["pid"])
-    };
+    let dash = |v: &Value| if v.is_null() { "-".to_owned() } else { text(v) };
     let elapsed = run["elapsed_ms"]
         .as_f64()
         .map_or_else(|| "-".to_owned(), dur);
-    ui! {
-        <Card title="Runner">
-            <div class="flex flex-wrap gap-x-4 gap-y-1">
-                <Badge state=text(&run["state"])/>
-                <span class="label">{format!("Stage: {}", text(&run["stage"]))}</span>
-                <span class="label">{format!("PID: {pid}")}</span>
-                <span class="label">{format!("Elapsed: {elapsed}")}</span>
-                <span class="label">{format!("Retries: {}", text(&run["retries"]))}</span>
-            </div>
-            <AiLines run=run.clone()/>
-            {(!reason.is_empty() && !back).then(|| ui! { <p class="m-0 text-sm">{format!("Reason: {reason}")}</p> })}
-            {back.then(|| ui! {
-                <div class="flex flex-col gap-1">
-                    <span class="text-sm">"Reason (copy the command to a terminal):"</span>
-                    <code class="text-sm select-all">{reason.clone()}</code>
+    let run_stage = text(&run["stage"]);
+    let ai = &run["ai"][&run_stage];
+    let model = ai["model"].as_str().map(|m| {
+        let source = format!("{} · {}", text(&ai["profile"]), text(&ai["model_source"]));
+        ui! { <dt class="text-muted">"Model"</dt><dd class="m-0 font-mono" title=source>{m.to_owned()}</dd> }
+    });
+    let facts = ui! {
+        <dl class="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+            <dt class="text-muted">"Stage"</dt><dd class="m-0">{run_stage.clone()}</dd>
+            <dt class="text-muted">"PID"</dt><dd class="m-0 font-mono">{dash(&run["pid"])}</dd>
+            <dt class="text-muted">"Elapsed"</dt><dd class="m-0">{elapsed}</dd>
+            <dt class="text-muted">"Retries"</dt><dd class="m-0">{dash(&run["retries"])}</dd>
+            {model}
+        </dl>
+    }
+    .into_any();
+    let why = if back {
+        let command = reason.clone();
+        Some(ui! {
+            <div class="flex flex-col gap-1">
+                <span class="text-sm">"Reason (copy the command to a terminal):"</span>
+                <div class="flex items-start gap-2">
+                    <code class="text-sm select-all flex-1 min-w-0 break-words">{reason.clone()}</code>
+                    <button type="button" class="btn btn-ghost" on:click=move |_| copy_text(&command)>"Copy"</button>
                 </div>
-            })}
-            {run["log_tail"].as_str().filter(|l| !l.is_empty()).map(|l| ui! { <pre class="m-0 overflow-auto max-h-64 text-xs">{l.to_owned()}</pre> })}
-            {blocked.then(|| ui! { <div class="flex gap-2"><button type="button" class="btn-primary" on:click=move |_| post("retry")>"Retry"</button></div> })}
-            <p class="m-0 text-sm" role="alert">{move || msg.get()}</p>
-        </Card>
+            </div>
+        }
+        .into_any())
+    } else {
+        (!reason.is_empty())
+            .then(|| ui! { <p class="m-0 text-sm">{format!("Reason: {reason}")}</p> }.into_any())
+    };
+    let log = run["log_tail"].as_str().filter(|l| !l.is_empty()).map(|l| {
+        ui! { <pre class="m-0 font-mono text-xs text-muted bg-bg whitespace-pre-wrap max-h-[150px] overflow-auto border border-border rounded-md p-2">{l.to_owned()}</pre> }
+    });
+    ui! {
+        <section class="card p-4 flex flex-col gap-3 min-w-0">
+            {head(text(&run["state"]))}
+            {facts}
+            {why}
+            {log}
+            {blocked.then(|| ui! { <div class="flex gap-2"><button type="button" class="btn btn-primary" on:click=move |_| post("retry")>"Retry"</button></div> })}
+            {status()}
+        </section>
     }
     .into_any()
-}
-
-/// The AI profile and model each stage ran with (runner state `ai`), current stage first.
-#[component]
-fn AiLines(run: Value) -> impl IntoView {
-    let ai = run["ai"].clone();
-    let line = |stage: &str| {
-        let a = &ai[stage];
-        format!(
-            "{}{} · model {} ({})",
-            "AI profile ",
-            text(&a["profile"]),
-            text(&a["model"]),
-            text(&a["model_source"])
-        )
-    };
-    let cur = text(&run["stage"]);
-    let current = ai
-        .get(&cur)
-        .map(|_| ui! { <span class="text-sm">{line(&cur)}</span> });
-    let earlier = STAGES
-        .iter()
-        .filter(|st| **st != cur && ai.get(**st).is_some())
-        .map(|st| ui! { <span class="label">{format!("{st}: {}", line(st))}</span> })
-        .collect_view();
-    ui! { <div class="flex flex-col gap-1">{current}{earlier}</div> }
 }
 
 /// The PR cell: a link to the PR (`pr_status` lets only GitHub PR URLs through), `no PR`, or
@@ -957,7 +954,8 @@ fn pr_cell(r: &Value) -> AnyView {
     }
 }
 
-/// Affected repos: chosen at Design, frozen when Design is approved.
+/// Affected repos (rail): chosen at Design, frozen when Design is approved. One row per repo in
+/// deploy order, with why and branch under its name.
 #[component]
 fn AffectedRepos(repos: Vec<Value>) -> impl IntoView {
     if repos.is_empty() {
@@ -966,16 +964,32 @@ fn AffectedRepos(repos: Vec<Value>) -> impl IntoView {
     let rows = repos
         .iter()
         .map(|r| {
-            let dash = |v: &Value| if v.is_null() { "—".to_owned() } else { text(v) };
-            ui! { <tr><td>{text(&r["name"])}</td><td>{text(&r["why"])}</td><td>{text(&r["deploy_order"])}</td><td>{text(&r["branch"])}</td><td>{pr_cell(r)}</td><td>{dash(&r["ci"])}</td></tr> }
+            let detail = [text(&r["why"]), text(&r["branch"])]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let ci = if r["ci"].is_null() {
+                ui! { <span class="text-muted">"—"</span> }.into_any()
+            } else {
+                ui! { <Badge state=text(&r["ci"])/> }.into_any()
+            };
+            ui! {
+                <tr>
+                    <td class="text-subtle">{text(&r["deploy_order"])}</td>
+                    <td><b>{text(&r["name"])}</b><div class="text-xs text-muted">{detail}</div></td>
+                    <td>{pr_cell(r)}</td>
+                    <td>{ci}</td>
+                </tr>
+            }
         })
         .collect_view();
     ui! {
         <Card title="Affected repos">
-            <div class="overflow-x-auto"><table class="w-full border-collapse">
-                <thead><tr><th>"Repo"</th><th>"Why"</th><th>"Deploy order"</th><th>"Branch"</th><th>"PR"</th><th>"CI"</th></tr></thead>
+            <table class="w-full border-collapse text-sm">
+                <thead><tr><th>"#"</th><th>"Repo"</th><th>"PR"</th><th>"CI"</th></tr></thead>
                 <tbody>{rows}</tbody>
-            </table></div>
+            </table>
         </Card>
     }
     .into_any()
@@ -1291,6 +1305,75 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("No reported revision yet."), "{html}");
+    }
+
+    fn runner_html(runner: Value, stage: &str) -> String {
+        let s = json!({"id": "I-44", "stage": stage, "runner": runner});
+        render(
+            Mode::Hub,
+            || ui! { <RunnerPanel s reload=RwSignal::new(0)/> },
+        )
+    }
+
+    #[test]
+    fn runner_not_run_shows_note_and_run() {
+        let html = runner_html(Value::Null, "design");
+        assert!(html.contains("Not run by the runner"), "{html}");
+        assert!(buttons(&html).iter().any(|b| b.ends_with(">Run")), "{html}");
+        assert!(html.contains(">not run</span>"), "{html}");
+    }
+
+    #[test]
+    fn runner_blocked_back_reason_shows_retry_code_and_copy() {
+        let reason = "test failed: run dtech-aidlc back I-44 build --note fix";
+        let html = runner_html(
+            json!({"state": "blocked", "stage": "test", "reason": reason, "log_tail": "x"}),
+            "test",
+        );
+        let b = buttons(&html);
+        assert!(b.iter().any(|b| b.ends_with(">Retry")), "{html}");
+        assert!(b.iter().any(|b| b.ends_with(">Copy")), "{html}");
+        assert!(html.contains(&format!(">{reason}</code>")), "{html}");
+    }
+
+    #[test]
+    fn runner_ai_for_stage_shows_model_row() {
+        let html = runner_html(
+            json!({"state": "awaiting_approval", "stage": "deploy", "pid": 4312, "retries": 0,
+                "ai": {"deploy": {"profile": "default", "model": "claude-opus-5-5", "model_source": "profile"},
+                       "build": {"profile": "default", "model": "old-model"}}}),
+            "deploy",
+        );
+        let at = html.find(">Model</dt>").expect("model row");
+        let dd = &html[at..];
+        let dd = &dd[dd.find("<dd").unwrap()..];
+        assert!(
+            dd[..dd.find("</dd>").unwrap()].ends_with(">claude-opus-5-5"),
+            "{html}"
+        );
+        assert!(!html.contains("old-model"), "{html}");
+    }
+
+    #[test]
+    fn affected_repos_empty_says_chosen_at_design() {
+        let html = render(Mode::Hub, || ui! { <AffectedRepos repos=Vec::new()/> });
+        assert!(html.contains("Affected repos: chosen at Design"), "{html}");
+    }
+
+    #[test]
+    fn affected_repos_pr_error_is_unavailable_with_title() {
+        let repos = vec![
+            json!({"name": "api", "why": "tokens", "deploy_order": 1, "branch": "b",
+            "pr": null, "pr_error": "gh: x", "ci": "pass"}),
+        ];
+        let html = render(Mode::Hub, || ui! { <AffectedRepos repos/> });
+        assert!(html.contains("title=\"gh: x\""), "{html}");
+        assert!(html.contains(">unavailable<"), "{html}");
+        assert!(html.contains("tokens · b"), "{html}");
+        assert!(
+            html.contains("badge ok") && html.contains(">pass</span>"),
+            "{html}"
+        );
     }
 
     #[test]
