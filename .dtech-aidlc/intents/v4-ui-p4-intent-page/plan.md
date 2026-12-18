@@ -77,6 +77,12 @@ Steps 1-5 touch separate files and can run in parallel (separate worktrees). Ste
 
 **10. Gate and visual check.** No code change unless a check fails; a fix gets its own commit naming the step it fixes. Commands and screenshot procedure under Proof. Record any deviation here (this file), in the same commit as the deviating change.
 
+**Build record (pass 2).**
+- Deviation, user-requested at plan acceptance: the header title is an `h2` (step 9). Spec R1 said `h1`.
+- Deviation, fixed during step 10: in the 340 px rail the Affected repos table ran past the card (PR cut off, CI hidden), because the base `td` style is `whitespace-nowrap`. The Repo cell now has `whitespace-normal`, so the why and branch line wraps. This is a fix to step 8 in its own commit.
+- Stepper line: it wraps to two lines (`approved · delegated · rev` / `410eb05d7e`). Every tile in the grid row has the same height, so it reads cleanly. `truncate` was not added.
+- **Blocked (spec gap).** `monitor::http::tests::hub_js_strings` in `crates/web/src/monitor/http.rs` checks `board.rs` for the source markers `"Approval"` (the old card title) and `STALE` (the old import). The spec removes both: R3 replaces the "Approval" card, and the Files table says "`STALE` is no longer imported". The spec also lists `http.rs` as "Not changed". The test has failed since step 7, and it is the only failure in `cargo test --locked --workspace`. It was not edited, and the markers were not added back to `board.rs` just to pass it. Proposed fix, for human acceptance: in the `BOARD_RS` list of `hub_js_strings`, replace `"\"Approval\""` with `"gate is waiting for you"` and `"STALE"` with `"stale_revision"`. This is a test-only edit: no CSP code or CSP test changes.
+
 ## Files touched
 
 - `crates/web/src/app/format.rs` — `decision_row`, `artifact_tabs`, `Decision`, `REASON_REQUIRED`, `gate_body`, `badge_class` pass/fail; unit tests (step 1).
@@ -150,3 +156,22 @@ Visual and browser check (AC4, AC5, AC6, AC8, AC9, AC14, AC15). All files in `/p
 - Keyboard (AC4), on A with CDP `Fetch.enable` paused on `*/gate` so nothing is recorded: click `Approve <short>`, record the POST body, fail the request; reload, press `A` with `document.activeElement === document.body`, record the body; the two bodies are byte-identical. Focus `#gate-reason`, type `a` → the field holds `a`, no POST. Press `R` with nothing focused → `document.activeElement.id === 'gate-reason'`, no POST. Navigate to `/board` and press `A` → no POST (listener removed). `?` opens the dialog listing `A` and `R` (AC15).
 - Deep link (AC8): with a 1280×500 viewport, load `/board/intent/<A>#token=<t>&decision` → `#decision`'s `getBoundingClientRect().top` is near 0 and `scrollY > 0`.
 - Pair check: for every dark/light pair, `shasum` of the two PNGs differ and a visual look confirms the theme changed (P2 shipped a duplicated pair). List the files and their hashes in the step 10 report; they go into the PR description at Deploy.
+
+### Evidence (pass 2, 2026-12-18)
+
+Gate on the step 9 tree. The rail-table fix that followed changed only a class string, and the web crate was re-checked after it:
+1. `cargo fmt --check`: exit 0.
+2. `cargo clippy --locked --workspace --all-targets -- -D warnings`: exit 0.
+3. `cargo clippy -p dtech-aidlc-web --lib --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings`: exit 0.
+4. `cargo leptos build --release`: exit 0.
+5. `cargo test --locked --workspace --no-fail-fast`: every binary passes (core 177/177, so the known `login_device_parses_code` flake did not fire) except the web lib, which is 166/167. The one failure is `monitor::http::tests::hub_js_strings` (missing `"Approval"`, `STALE`; see Blocked above).
+6. AC13: the CSP grep over the `http.rs`/`server.rs` diff prints nothing. The `style=` grep over the `src/app` diff prints nothing. `http.rs` is unchanged. AC9: both `board.rs` greps print nothing.
+
+Browser check: scratch hub and `DTECH_AIDLC_HOME` under `…/scratchpad/p4-fixture/`, `dtech-aidlc-web --port 7434 --hub hub --no-run` (startup said `runner: not started (--no-run)`), headless Chrome over CDP at 1440 px. Fixture: A `add-apple-pay` at deploy `ready`/human, with one deploy reject in its history, runner `awaiting_approval` with `ai.deploy.model` and a log. B `runner-blocked-case` at test, runner `blocked` with a `dtech-aidlc back … build` reason. C `runner-not-run-case` at design, no runner row.
+- AC6: Reject with an empty reason shows "A reason is required to reject." and sends 0 `/gate` requests (dark and light).
+- AC5: append to `review.md`, then click Approve. Reject and Approve are both `disabled` and the stale callout shows. The fixture then runs `report` again, as the agent would. `Reload to review` re-enables the card with the new label (`Approve 8b17dbdac1` → `Approve 1cbda68bbe`).
+- AC4 (gate requests paused and failed with CDP `Fetch`, so nothing was recorded): the click body and the `A` key body (with `document.body` focused) are byte-identical: `{"stage":"deploy","decision":"approve","revision":"fnv1a64:b83895f162f0eacb:595","reason":null}`. Typing `a` in `#gate-reason` puts `a` in the field with no request. `R` focuses `gate-reason` with no request. After in-app navigation to `/board`, `A` sends no request (the listener is removed).
+- AC15: `?` opens the dialog, whose last rows are `A Approve the open gate (intent page)` and `R Go to the reject reason (intent page)`.
+- AC8: 1280×500, a fresh load of `#token=<t>&decision` gives `#decision` top 0 and `scrollY` 293. The control without `&decision` gives top 293 and `scrollY` 0.
+- AC9: the `ext: repo · …` chip opens the "deploy · resolved brief" modal.
+- AC14 pairs in `/private/tmp/claude-501/s/903332067631/scratchpad/p4-shots/` (`app-*` next to `mock-*`). Every dark/light pair has different shasums, and `data-theme` was asserted before each capture: default, decision-stale, reject-needs-reason, runner-blocked, runner-not-run, telemetry, ext-brief. There is also `app-shortcuts-dialog-dark.png`.

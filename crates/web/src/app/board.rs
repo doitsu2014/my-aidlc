@@ -1006,7 +1006,7 @@ fn AffectedRepos(repos: Vec<Value>) -> impl IntoView {
             ui! {
                 <tr>
                     <td class="text-subtle">{text(&r["deploy_order"])}</td>
-                    <td><b>{text(&r["name"])}</b><div class="text-xs text-muted">{detail}</div></td>
+                    <td class="whitespace-normal"><b>{text(&r["name"])}</b><div class="text-xs text-muted">{detail}</div></td>
                     <td>{pr_cell(r)}</td>
                     <td>{ci}</td>
                 </tr>
