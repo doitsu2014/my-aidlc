@@ -3,12 +3,13 @@
 //! client, then every 5 s while Auto-refresh is on.
 
 use super::client::{local, spawn, tz_offset_min, use_session, NavLink};
+use super::format::RailState;
 use super::format::{
     self, bucket_label, buckets, change, compact, dur, event_columns, full, intent_columns,
     parse_ts, progress, slot, token_deltas, STAGES,
 };
 use super::settings::{rows_of, text};
-use super::sidebar::{HubInfo, RepoFilter};
+use super::sidebar::{HubInfo, MonitorIntents, RepoFilter, SideIntent};
 use super::{ui, use_mode, Badge, Mode, PageBar, StageRail};
 use leptos::prelude::*;
 use serde_json::Value;
@@ -16,6 +17,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 const LIMIT: usize = 5000;
 const DAY: f64 = 86_400_000.0;
+/// The most intents the sidebar lists (the table lists all of them).
+const SIDE_MAX: usize = 8;
 const NOREPOS: &str = "No repos registered. Run dtech-aidlc install in a repo.";
 const TOKENS: [&str; 4] = [
     "input_tokens",
@@ -36,10 +39,9 @@ const TEXT_FIELDS: [&str; 10] = [
     "session_id",
 ];
 
-/// The filter row.
+/// The filter row; the picked intent lives in `MonitorIntents.trace`.
 #[derive(Clone, Default, PartialEq)]
 struct Filters {
-    trace: String,
     outcome: String,
     event: String,
     agent: String,
@@ -52,13 +54,15 @@ struct IntentRow {
     key: String,
     repo: String,
     id: String,
-    /// All its events (progress and tokens are all-time).
-    all: Vec<Value>,
     /// The last event in the range, the count and the errors in the range.
     last: String,
     count: usize,
     errors: usize,
     usage: Option<Value>,
+    /// The all-time rail and label from `format::progress`, shared by the table and the sidebar.
+    stage: &'static str,
+    state: RailState,
+    label: String,
 }
 
 /// What the page shows, computed from the loaded events (client) or empty (server render).
@@ -133,6 +137,8 @@ struct Inputs<'a> {
     usage: &'a HashMap<String, Value>,
     repo: &'a str,
     f: &'a Filters,
+    /// The picked intent key, `""` for none.
+    trace: &'a str,
     range: u32,
     metric: &'a str,
     group: &'a str,
@@ -147,6 +153,7 @@ fn compute(i: Inputs) -> Model {
         usage,
         repo,
         f,
+        trace,
         range,
         metric,
         group,
@@ -432,15 +439,18 @@ fn compute(i: Inputs) -> Model {
             let r = pick(list.iter().copied(), cur_p);
             let last = r.last()?;
             let n = r.iter().filter(|e| is_err(e)).count();
+            let (stage, state, label) = progress(list);
             Some(IntentRow {
                 key: k.clone(),
                 repo: text(&list[0]["repo"]),
                 id: text(&list[0]["trace_id"]),
-                all: list.iter().map(|e| (*e).clone()).collect(),
                 last: text(&last["ts"]),
                 count: r.len(),
                 errors: n,
                 usage: usage.get(k).cloned(),
+                stage,
+                state,
+                label,
             })
         })
         .collect();
@@ -451,10 +461,10 @@ fn compute(i: Inputs) -> Model {
 
     // Timeline of the picked intent: runs of the same span.
     let mut timeline = Vec::new();
-    if !f.trace.is_empty() {
+    if !trace.is_empty() {
         let mut steps: Vec<&Value> = by_trace
             .iter()
-            .find(|(k, _)| *k == f.trace)
+            .find(|(k, _)| *k == trace)
             .map(|(_, l)| l.clone())
             .unwrap_or_default();
         steps.sort_by(|a, b| ts_of(a).total_cmp(&ts_of(b)));
@@ -513,8 +523,8 @@ fn compute(i: Inputs) -> Model {
     let in_range = pick(events.iter(), cur_p);
     let needle = f.text.to_lowercase();
     let matches = |e: &Value| {
-        (f.trace.is_empty()
-            || (e["trace_id"].as_str().is_some_and(|t| !t.is_empty()) && key(e, all) == f.trace))
+        (trace.is_empty()
+            || (e["trace_id"].as_str().is_some_and(|t| !t.is_empty()) && key(e, all) == trace))
             && (f.outcome.is_empty() || e["outcome"] == f.outcome.as_str())
             && (f.event.is_empty() || e["event"] == f.event.as_str())
             && (f.agent.is_empty() || e["agent"] == f.agent.as_str())
@@ -576,6 +586,24 @@ fn compute(i: Inputs) -> Model {
         event_options,
         agent_options: agent_order(events),
     }
+}
+
+/// The sidebar rows: the newest last event in the range first, ties by key, at most `SIDE_MAX`.
+fn side_intents(intents: &[IntentRow]) -> Vec<SideIntent> {
+    let mut rows: Vec<&IntentRow> = intents.iter().collect();
+    let last = |r: &IntentRow| parse_ts(&r.last).unwrap_or(f64::NEG_INFINITY);
+    rows.sort_by(|a, b| last(b).total_cmp(&last(a)).then_with(|| a.key.cmp(&b.key)));
+    rows.into_iter()
+        .take(SIDE_MAX)
+        .map(|r| SideIntent {
+            key: r.key.clone(),
+            id: r.id.clone(),
+            repo: r.repo.clone(),
+            count: r.count,
+            stage: r.stage,
+            state: r.state,
+        })
+        .collect()
 }
 
 fn outcome_of(s: &Value) -> String {
@@ -640,6 +668,15 @@ pub fn MonitorView() -> impl IntoView {
     let auto = RwSignal::new(true);
     let tz = RwSignal::new(String::new());
     let filters = RwSignal::new(Filters::default());
+    let MonitorIntents {
+        rows: side_rows,
+        trace,
+    } = expect_context::<MonitorIntents>();
+    // The sidebar list and the picked intent belong to this page only.
+    on_cleanup(move || {
+        side_rows.set(Vec::new());
+        trace.set(String::new());
+    });
     let sessions_q = RwSignal::new(String::new());
 
     let load = move || {
@@ -721,9 +758,10 @@ pub fn MonitorView() -> impl IntoView {
     });
 
     let model = Memo::new(move |_| {
-        let (repo, f, range, metric, group, q) = (
+        let (repo, f, picked, range, metric, group, q) = (
             repo.get(),
             filters.get(),
+            trace.get(),
             range.get(),
             metric.get(),
             group.get(),
@@ -736,6 +774,7 @@ pub fn MonitorView() -> impl IntoView {
                     usage: u,
                     repo: &repo,
                     f: &f,
+                    trace: &picked,
                     range: range.parse().unwrap_or(30),
                     metric: &metric,
                     group: &group,
@@ -747,6 +786,8 @@ pub fn MonitorView() -> impl IntoView {
         })
     });
 
+    Effect::new(move |_| side_rows.set(model.with(|m| side_intents(&m.intents))));
+
     // A picked intent, event or agent that the new data no longer has goes back to "all".
     Effect::new(move |_| {
         let (traces, names, agents) = model.with(|m| {
@@ -757,15 +798,12 @@ pub fn MonitorView() -> impl IntoView {
             )
         });
         let stale = |v: &String, list: &[String]| !v.is_empty() && !list.contains(v);
-        if filters.with_untracked(|f| {
-            stale(&f.trace, &traces) || stale(&f.event, &names) || stale(&f.agent, &agents)
-        }) {
+        if trace.with_untracked(|t| stale(t, &traces)) {
+            trace.set(String::new());
+        }
+        if filters.with_untracked(|f| stale(&f.event, &names) || stale(&f.agent, &agents)) {
             filters.update(|f| {
-                for (v, list) in [
-                    (&mut f.trace, &traces),
-                    (&mut f.event, &names),
-                    (&mut f.agent, &agents),
-                ] {
+                for (v, list) in [(&mut f.event, &names), (&mut f.agent, &agents)] {
                     if stale(v, list) {
                         v.clear();
                     }
@@ -799,9 +837,9 @@ pub fn MonitorView() -> impl IntoView {
     let set_filter = move |f: fn(&mut Filters, String)| {
         move |ev| filters.update(|x| f(x, event_target_value(&ev)))
     };
-    let options = move |list: fn(&Model) -> &Vec<String>, current: fn(&Filters) -> String| {
+    let options = move |list: fn(&Model) -> &Vec<String>, current: Signal<String>| {
         move || {
-            let cur = filters.with(current);
+            let cur = current.get();
             model
                 .with(|m| list(m).clone())
                 .into_iter()
@@ -817,9 +855,7 @@ pub fn MonitorView() -> impl IntoView {
         let all = repo.get().is_empty();
         let hub_root = hub.and_then(|h| h.get()).map(|h| text(&h["root"]));
         model.with(|m| {
-            let mut rows: Vec<AnyView> = m.intents.iter().map(|IntentRow { key: k, repo: r, id, all: list, last, count, errors: n, usage: u }| {
-                let refs: Vec<&Value> = list.iter().collect();
-                let (stage, state, label) = progress(&refs);
+            let mut rows: Vec<AnyView> = m.intents.iter().map(|IntentRow { key: k, repo: r, id, last, count, errors: n, usage: u, stage, state, label }| {
                 let k2 = k.clone();
                 let row_repo = if all { r.clone() } else { repo.get_untracked() };
                 let id_cell = if hub_mode && hub_root.as_deref() == Some(row_repo.as_str()) {
@@ -829,10 +865,10 @@ pub fn MonitorView() -> impl IntoView {
                     ui! { <td>{id.clone()}</td> }.into_any()
                 };
                 ui! {
-                    <tr class:has-error={*n > 0} on:click=move |_| filters.update(|f| f.trace = k2.clone())>
+                    <tr class:has-error={*n > 0} on:click=move |_| trace.set(k2.clone())>
                         {all.then(|| ui! { <td>{r.clone()}</td> })}
                         {id_cell}
-                        <td><div class="flex items-center gap-2"><StageRail stage state/><span class="label">{label}</span></div></td>
+                        <td><div class="flex items-center gap-2"><StageRail stage=*stage state=*state/><span class="label">{label.clone()}</span></div></td>
                         <td>{local(last)}</td>
                         <td class="num">{*count}</td>
                         {errors_cell(*n)}
@@ -916,19 +952,19 @@ pub fn MonitorView() -> impl IntoView {
                     </table></div>
                 </section>
                 <section id="filters" class="card p-4 flex flex-wrap gap-x-4 gap-y-3 items-end">
-                    <label class="field">"Intent"<select id="trace" on:change=set_filter(|f, v| f.trace = v)><option value="">"all"</option>{options(|m| &m.trace_options, |f| f.trace.clone())}</select></label>
+                    <label class="field">"Intent"<select id="trace" on:change=move |ev| trace.set(event_target_value(&ev))><option value="">"all"</option>{options(|m| &m.trace_options, trace.into())}</select></label>
                     <label class="field">"Outcome"<select id="f-outcome" on:change=set_filter(|f, v| f.outcome = v)>
                         <option value="" selected=move || filters.with(|f| f.outcome.is_empty())>"all"</option>
                         <option value="ok" selected=move || filters.with(|f| f.outcome == "ok")>"ok"</option>
                         <option value="error" selected=move || filters.with(|f| f.outcome == "error")>"error"</option>
                     </select></label>
-                    <label class="field">"Event"<select id="f-event" on:change=set_filter(|f, v| f.event = v)><option value="">"all"</option>{options(|m| &m.event_options, |f| f.event.clone())}</select></label>
-                    <label class="field">"Agent"<select id="f-agent" on:change=set_filter(|f, v| f.agent = v)><option value="">"all"</option>{options(|m| &m.agent_options, |f| f.agent.clone())}</select></label>
+                    <label class="field">"Event"<select id="f-event" on:change=set_filter(|f, v| f.event = v)><option value="">"all"</option>{options(|m| &m.event_options, Signal::derive(move || filters.with(|f| f.event.clone())))}</select></label>
+                    <label class="field">"Agent"<select id="f-agent" on:change=set_filter(|f, v| f.agent = v)><option value="">"all"</option>{options(|m| &m.agent_options, Signal::derive(move || filters.with(|f| f.agent.clone())))}</select></label>
                     <label class="field grow">"Search"<input id="f-text" type="search" placeholder="Filter events…" prop:value=move || filters.with(|f| f.text.clone()) on:input=set_filter(|f, v| f.text = v)/></label>
-                    <button id="f-clear" type="button" on:click=move |_| filters.set(Filters::default())>"Clear filters"</button>
+                    <button id="f-clear" type="button" on:click=move |_| { filters.set(Filters::default()); trace.set(String::new()); }>"Clear filters"</button>
                     <span id="count" class="text-sm text-muted self-center">{move || model.with(|m| format!("Showing {} of {} events", m.events.len(), m.in_range))}</span>
                 </section>
-                <section id="timeline" class="card p-4" hidden=move || filters.with(|f| f.trace.is_empty())>
+                <section id="timeline" class="card p-4" hidden=move || trace.with(String::is_empty)>
                     <h2 class="card-title">"Timeline"</h2>
                     <ol class="list-none m-0 p-0">{move || model.with(|m| m.timeline.iter().map(|(err, parts)| {
                         let head = parts.len() == 3;
@@ -1036,4 +1072,133 @@ fn draw_charts(model: Memo<Model>, theme: super::theme::ThemeSignal, metric: RwS
         }
         drawn.set_value(out);
     });
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+    use crate::app::format::RailState;
+    use serde_json::json;
+
+    const NOW: f64 = 1_767_225_600_000.0; // 2026-01-01T00:00:00Z
+
+    fn ev(v: Value) -> Value {
+        let mut v = v;
+        if v["ts"].is_null() {
+            v["ts"] = json!("2025-12-31T12:00:00Z");
+        }
+        v
+    }
+
+    /// `compute` under All repos and the All range, with no usage rows.
+    fn run(events: &[Value], metric: &str, group: &str, trace: &str) -> Model {
+        let usage = HashMap::new();
+        let f = Filters::default();
+        compute(Inputs {
+            events,
+            usage: &usage,
+            repo: "",
+            f: &f,
+            trace,
+            range: 0,
+            metric,
+            group,
+            sessions_q: "",
+            now: NOW,
+            offset: 0,
+        })
+    }
+
+    fn row(key: &str, last: &str) -> IntentRow {
+        IntentRow {
+            key: key.into(),
+            repo: "r".into(),
+            id: key.into(),
+            last: last.into(),
+            count: 1,
+            errors: 0,
+            usage: None,
+            stage: "build",
+            state: RailState::Current,
+            label: "build 3/6".into(),
+        }
+    }
+
+    #[test]
+    fn compute_agent_without_name_has_empty_stage_and_sorts_last() {
+        let events = [
+            ev(json!({"event": "agent.run", "agent": "builder", "stage": "build", "model": "m"})),
+            ev(json!({"event": "agent.run", "stage": "build"})),
+        ];
+        let m = run(&events, "ms", "agent", "");
+        assert_eq!(m.agents.len(), 2);
+        assert_eq!(m.agents[0][..2], ["build", "builder"]);
+        assert_eq!(m.agents[1][..2], ["", "(no agent)"]);
+    }
+
+    #[test]
+    fn compute_intent_rows_carry_progress_rail() {
+        let events = [ev(
+            json!({"event": "stage.started", "repo": "r", "trace_id": "a", "stage": "design"}),
+        )];
+        let m = run(&events, "ms", "agent", "");
+        let r = &m.intents[0];
+        assert_eq!(r.key, "r/a");
+        assert_eq!((r.stage, r.state), ("design", RailState::Current));
+        assert_eq!(r.label, "design 2/6");
+    }
+
+    #[test]
+    fn compute_trace_input_filters_events_and_builds_timeline() {
+        let events = [
+            ev(json!({"event": "x", "repo": "r", "trace_id": "a", "span_id": "plan"})),
+            ev(json!({"event": "y", "repo": "r", "trace_id": "b", "span_id": "plan"})),
+        ];
+        let m = run(&events, "ms", "agent", "r/a");
+        assert_eq!(m.events.len(), 1);
+        assert_eq!(m.events[0]["trace_id"], "a");
+        assert!(!m.timeline.is_empty());
+        let m = run(&events, "ms", "agent", "");
+        assert_eq!(m.events.len(), 2);
+        assert!(m.timeline.is_empty());
+    }
+
+    #[test]
+    fn side_intents_newest_first_capped_at_eight() {
+        let rows: Vec<IntentRow> = (1..=10)
+            .map(|d| row(&format!("i{d:02}"), &format!("2026-01-{d:02}T00:00:00Z")))
+            .collect();
+        let side = side_intents(&rows);
+        let keys: Vec<&str> = side.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            ["i10", "i09", "i08", "i07", "i06", "i05", "i04", "i03"]
+        );
+        let tie = [
+            row("b", "2026-01-01T00:00:00Z"),
+            row("a", "2026-01-01T00:00:00Z"),
+        ];
+        let keys: Vec<String> = side_intents(&tie).into_iter().map(|s| s.key).collect();
+        assert_eq!(keys, ["a", "b"]);
+    }
+
+    #[test]
+    fn side_intents_rail_matches_intents_row() {
+        let events = [
+            ev(json!({"event": "s", "repo": "r", "trace_id": "a", "stage": "design"})),
+            ev(json!({"event": "s", "repo": "r", "trace_id": "b", "stage": "maintain"})),
+            ev(
+                json!({"event": "gate.approved", "outcome": "ok", "repo": "r", "trace_id": "b", "stage": "maintain"}),
+            ),
+            ev(json!({"event": "s", "repo": "q", "trace_id": "c", "stage": "build"})),
+        ];
+        let m = run(&events, "ms", "agent", "");
+        let side = side_intents(&m.intents);
+        assert_eq!(side.len(), 3);
+        for s in &side {
+            let r = m.intents.iter().find(|r| r.key == s.key).unwrap();
+            assert_eq!((s.stage, s.state), (r.stage, r.state), "{}", s.key);
+            assert_eq!((&s.id, &s.repo, s.count), (&r.id, &r.repo, r.count));
+        }
+    }
 }
