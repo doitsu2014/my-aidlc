@@ -225,6 +225,77 @@ pub fn Modal(
     }
 }
 
+/// The six-segment stage rail of one intent. Segment hues come from CSS (`.rail i:nth-child`);
+/// the aria label carries stage, position and state, so the state is not colour-only.
+#[component]
+pub fn StageRail(#[prop(into)] stage: String, state: format::RailState) -> impl IntoView {
+    let (segs, label) = format::rail(&stage, state);
+    ui! {
+        <div class="rail" role="img" aria-label=label>
+            {segs.into_iter().map(|c| ui! { <i class=c></i> }).collect_view()}
+        </div>
+    }
+}
+
+/// The six-step stepper of the intent header: number, stage name and the stage row's status
+/// (` · <policy>` when it has one). Step classes follow the rail of the same stage and state.
+#[component]
+pub fn Stepper(
+    #[prop(into)] stage: String,
+    state: format::RailState,
+    rows: Vec<serde_json::Value>,
+) -> impl IntoView {
+    let (segs, _) = format::rail(&stage, state);
+    let steps = format::STAGES
+        .iter()
+        .zip(segs)
+        .enumerate()
+        .map(|(i, (name, seg))| {
+            let (class, current) = match seg {
+                "done" => ("step done", None),
+                "" => ("step", None),
+                _ => ("step cur", Some("step")),
+            };
+            let line_class = match seg {
+                "wait" => "s text-warn",
+                "blocked" => "s text-err",
+                _ => "s",
+            };
+            let line = rows
+                .iter()
+                .find(|r| r["stage"] == *name)
+                .map(|r| {
+                    let status = settings::text(&r["status"]);
+                    match r["policy"].as_str() {
+                        Some(p) if !p.is_empty() => format!("{status} · {p}"),
+                        _ => status,
+                    }
+                })
+                .unwrap_or_default();
+            ui! {
+                <li class=class aria-current=current>
+                    <div class="n">{format!("{:02}", i + 1)}</div>
+                    <div class="t">{*name}</div>
+                    <div class=line_class>{line}</div>
+                </li>
+            }
+        })
+        .collect_view();
+    ui! { <ol class="stepper list-none m-0 p-0">{steps}</ol> }
+}
+
+/// A runner, stage or outcome state as a v4 badge. No state is the not-run state, `pending`.
+#[component]
+pub fn Badge(#[prop(into)] state: String) -> impl IntoView {
+    let label = if state.is_empty() {
+        "pending".to_owned()
+    } else {
+        state
+    };
+    let class = format::badge_class(&label);
+    ui! { <span class=class>{label}</span> }
+}
+
 /// A view of an `/api` result: the content, or the error text.
 pub fn or_error<T: IntoView + 'static>(
     r: Result<serde_json::Value, client::ApiError>,
@@ -244,4 +315,118 @@ pub(crate) fn render<V: IntoView + 'static>(mode: Mode, f: impl FnOnce() -> V) -
         client::provide_session();
         f().to_html()
     })
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::format::{RailState, STAGES};
+    use super::*;
+
+    /// The class attribute values of every `<tag` in `html`, in order.
+    fn classes_of(html: &str, tag: &str) -> Vec<String> {
+        html.split(tag)
+            .skip(1)
+            .map(|el| {
+                let el = &el[..el.find('>').unwrap()];
+                let at = el.find("class=\"").map_or(el.len(), |i| i + 7);
+                el[at..].split('"').next().unwrap_or("").to_owned()
+            })
+            .collect()
+    }
+
+    fn stage_rows(status: &str) -> Vec<serde_json::Value> {
+        STAGES
+            .iter()
+            .map(|s| serde_json::json!({"stage": s, "status": status, "policy": "human"}))
+            .collect()
+    }
+
+    #[test]
+    fn stage_rail_deploy_waiting_renders_six_segments_and_label() {
+        let html = render(
+            Mode::Hub,
+            || ui! { <StageRail stage="deploy" state=RailState::Waiting/> },
+        );
+        let rail = &classes_of(&html, "<div")[0];
+        assert!(rail.split_whitespace().any(|c| c == "rail"), "{html}");
+        assert!(html.contains("role=\"img\""), "{html}");
+        assert!(
+            html.contains("aria-label=\"deploy 5/6, awaiting you\""),
+            "{html}"
+        );
+        let segs = classes_of(&html, "<i");
+        assert_eq!(segs.len(), 6, "{html}");
+        assert!(segs[4].split_whitespace().any(|c| c == "wait"), "{html}");
+    }
+
+    /// The step classes of a rendered stepper, each without the `ui` marker class.
+    fn steps(html: &str) -> Vec<Vec<String>> {
+        classes_of(html, "<li")
+            .iter()
+            .map(|c| {
+                c.split_whitespace()
+                    .filter(|w| *w != "ui")
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stepper_deploy_waiting_marks_four_done_and_current() {
+        let html = render(Mode::Hub, || {
+            ui! { <Stepper stage="deploy" state=RailState::Waiting rows=stage_rows("ready")/> }
+        });
+        let steps = steps(&html);
+        assert_eq!(steps.len(), 6, "{html}");
+        for step in &steps[..4] {
+            assert_eq!(step, &["step", "done"], "{html}");
+        }
+        assert_eq!(steps[4], ["step", "cur"], "{html}");
+        assert_eq!(steps[5], ["step"], "{html}");
+        assert_eq!(html.matches("aria-current=\"step\"").count(), 1, "{html}");
+        let fifth = html.split("<li").nth(5).unwrap();
+        assert!(fifth.contains("aria-current=\"step\""), "{html}");
+        assert!(
+            fifth.contains("text-warn") && fifth.contains("ready · human"),
+            "{html}"
+        );
+        assert_eq!(html.matches("text-warn").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn stepper_build_current_marks_two_done() {
+        let html = render(Mode::Hub, || {
+            ui! { <Stepper stage="build" state=RailState::Current rows=stage_rows("pending")/> }
+        });
+        let steps = steps(&html);
+        assert_eq!(steps.len(), 6, "{html}");
+        assert_eq!(steps[..2], [["step", "done"], ["step", "done"]], "{html}");
+        assert_eq!(steps[2], ["step", "cur"], "{html}");
+        for step in &steps[3..] {
+            assert_eq!(step, &["step"], "{html}");
+        }
+        assert!(
+            !html.contains("text-warn") && !html.contains("text-err"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn badge_empty_state_shows_pending() {
+        let html = render(Mode::Hub, || ui! { <Badge state=""/> });
+        let class = &classes_of(&html, "<span")[0];
+        let words: Vec<&str> = class.split_whitespace().filter(|w| *w != "ui").collect();
+        assert_eq!(words, ["badge"], "{html}");
+        assert!(html.contains(">pending<"), "{html}");
+    }
+
+    #[test]
+    fn badge_running_is_info_live() {
+        let html = render(Mode::Hub, || ui! { <Badge state="running"/> });
+        let class = &classes_of(&html, "<span")[0];
+        let words: Vec<&str> = class.split_whitespace().filter(|w| *w != "ui").collect();
+        assert_eq!(words, ["badge", "info", "live"], "{html}");
+        assert!(html.contains(">running<"), "{html}");
+    }
 }
