@@ -90,6 +90,10 @@ pub fn App() -> impl IntoView {
         list: RwSignal::new(None),
         reload: RwSignal::new(0),
     });
+    provide_context(sidebar::MonitorIntents {
+        rows: RwSignal::new(Vec::new()),
+        trace: RwSignal::new(String::new()),
+    });
     let home = move || match mode {
         Mode::Hub => ui! { <HubHome/> }.into_any(),
         Mode::Repo => ui! { <monitor::MonitorView/> }.into_any(),

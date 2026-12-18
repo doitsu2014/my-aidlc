@@ -2,9 +2,9 @@
 //! connection badges and the theme switch. Board appears only in a hub.
 
 use super::client::{use_session, ApiError, Conn, NavLink};
-use super::format::needs_you;
+use super::format::{needs_you, RailState};
 use super::ui;
-use super::{use_mode, Mode};
+use super::{use_mode, Mode, StageRail};
 use leptos::prelude::*;
 use leptos_router::hooks::use_location;
 use serde_json::Value;
@@ -23,6 +23,25 @@ pub struct HubInfo(pub RwSignal<Option<Value>>);
 pub struct Tasks {
     pub list: RwSignal<Option<Result<Value, ApiError>>>,
     pub reload: RwSignal<u32>,
+}
+
+/// One intent of the Monitor's sidebar list: its key (`repo/id` under All repos), id, repo, events
+/// in the range and the rail of its intents-table row.
+#[derive(Clone, PartialEq)]
+pub struct SideIntent {
+    pub key: String,
+    pub id: String,
+    pub repo: String,
+    pub count: usize,
+    pub stage: &'static str,
+    pub state: RailState,
+}
+
+/// The Monitor writes `rows` and owns `trace`, the picked intent key; both are empty off `/monitor`.
+#[derive(Clone, Copy)]
+pub struct MonitorIntents {
+    pub rows: RwSignal<Vec<SideIntent>>,
+    pub trace: RwSignal<String>,
 }
 
 /// One screen in the sidebar nav (and in the palette's Actions).
@@ -174,6 +193,7 @@ pub fn Sidebar() -> impl IntoView {
             </div>
             <RepoSwitcher/>
             <nav aria-label="Screens" class="nav">{nav}</nav>
+            <MonitorIntentsList/>
             <div class="side-foot">
                 <div class="flex flex-wrap gap-1.5">
                     <ModeBadge/>
@@ -183,6 +203,41 @@ pub fn Sidebar() -> impl IntoView {
                 <super::theme::ThemeSwitch/>
             </div>
         </aside>
+    }
+}
+
+/// The Monitor's newest intents: id, events in the range and the done-or-current rail. A click picks
+/// the intent (filters Events, opens the Timeline); it never navigates. Nothing off `/monitor`.
+#[component]
+fn MonitorIntentsList() -> impl IntoView {
+    let MonitorIntents { rows, trace } = expect_context::<MonitorIntents>();
+    move || {
+        rows.with(|rows| {
+            (!rows.is_empty()).then(|| {
+                let items = rows
+                    .iter()
+                    .map(|r| {
+                        let SideIntent { key, id, repo, count, stage, state } = r.clone();
+                        let (cur, pick) = (key.clone(), key.clone());
+                        let title = (key != id).then_some(repo);
+                        ui! {
+                            <button type="button" class="side-item flex-col items-stretch" title=title
+                                aria-current=move || (trace.get() == cur).then_some("true") on:click=move |_| trace.set(pick.clone())>
+                                <span class="flex items-center gap-2">
+                                    <span class="truncate text-text text-[12.5px]">{id}</span>
+                                    <span class="ml-auto text-xs text-subtle">{count}</span>
+                                </span>
+                                <StageRail stage state/>
+                            </button>
+                        }
+                    })
+                    .collect_view();
+                ui! {
+                    <div class="side-sec text-xs font-semibold uppercase tracking-wide text-subtle">"Intents"</div>
+                    <nav aria-label="Intents" class="flex flex-col gap-0.5">{items}</nav>
+                }
+            })
+        })
     }
 }
 
@@ -401,5 +456,53 @@ mod count_tests {
             let html = count_html(list);
             assert!(!html.contains("count"), "{html}");
         }
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod list_tests {
+    use super::*;
+    use crate::app::format::RailState;
+    use crate::app::{render, Mode};
+
+    fn list_html(rows: Vec<SideIntent>, trace: &str) -> String {
+        let trace = trace.to_owned();
+        render(Mode::Repo, move || {
+            provide_context(MonitorIntents {
+                rows: RwSignal::new(rows),
+                trace: RwSignal::new(trace),
+            });
+            ui! { <MonitorIntentsList/> }
+        })
+    }
+
+    #[test]
+    fn monitor_intents_list_renders_id_count_rail_and_current() {
+        let row = SideIntent {
+            key: "a".into(),
+            id: "a".into(),
+            repo: "r".into(),
+            count: 3,
+            stage: "build",
+            state: RailState::Current,
+        };
+        let html = list_html(vec![row], "a");
+        for want in [
+            "Intents",
+            ">a<",
+            ">3<",
+            "aria-label=\"build 3/6\"",
+            "aria-current=\"true\"",
+        ] {
+            assert!(html.contains(want), "{want}: {html}");
+        }
+        assert!(!html.contains("title="), "{html}");
+    }
+
+    #[test]
+    fn monitor_intents_list_without_rows_renders_nothing() {
+        let html = list_html(Vec::new(), "");
+        assert!(!html.contains("Intents"), "{html}");
+        assert!(!html.contains("<nav"), "{html}");
     }
 }
