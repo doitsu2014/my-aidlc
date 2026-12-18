@@ -112,6 +112,33 @@ pub fn BoardView() -> impl IntoView {
             .and_then(Result::ok)
             .map(|v| rows_of(&v["repos"]))
     };
+    #[cfg(feature = "hydrate")]
+    {
+        use super::palette::{
+            in_editable, modal_open, shortcut, KeyPress, Overlay, OverlaySignal, Shortcut,
+        };
+        let overlays = use_context::<OverlaySignal>();
+        let handle = window_event_listener(leptos::ev::keydown, move |ev| {
+            if ev.repeat() {
+                return;
+            }
+            let key = ev.key();
+            let press = KeyPress {
+                key: &key,
+                ctrl: ev.ctrl_key(),
+                meta: ev.meta_key(),
+                alt: ev.alt_key(),
+            };
+            let open = overlays
+                .and_then(|o| o.0.get_untracked())
+                .or_else(|| modal_open().then_some(Overlay::Dialog));
+            if shortcut(&press, in_editable(&ev), open) == Some(Shortcut::NewTask) {
+                ev.prevent_default();
+                new_open.set(true);
+            }
+        });
+        on_cleanup(move || handle.remove());
+    }
     // The sidebar owns the one `/api/tasks` fetch; the Board only reads it.
     let body = move || {
         tasks.list.with(|l| match l {

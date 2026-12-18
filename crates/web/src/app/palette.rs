@@ -1,6 +1,6 @@
 //! Global keyboard: `⌘K` / `Ctrl+K` opens the command palette, `?` the shortcuts dialog, `Esc`
-//! closes either. `A` / `R` belong to the intent page's decision card, which listens for them
-//! itself and ignores them while any dialog is open. The decisions (`shortcut`, `items`, `filter`)
+//! closes either. `A` / `R` belong to the intent page's decision card and `N` (New task) to the
+//! Board; each listens for its keys itself and ignores them while any dialog is open. The decisions (`shortcut`, `items`, `filter`)
 //! are plain functions; the DOM glue runs only after hydration. Keys typed in an editable element
 //! are never taken.
 
@@ -32,6 +32,7 @@ pub enum Shortcut {
     Close,
     Approve,
     FocusReason,
+    NewTask,
 }
 
 /// A key press, as the global handler sees it.
@@ -57,6 +58,7 @@ pub fn shortcut(k: &KeyPress, in_editable: bool, open: Option<Overlay>) -> Optio
         "?" if !(k.ctrl || k.meta || k.alt) => Some(Shortcut::OpenShortcuts),
         "a" | "A" if !(k.ctrl || k.meta || k.alt) => Some(Shortcut::Approve),
         "r" | "R" if !(k.ctrl || k.meta || k.alt) => Some(Shortcut::FocusReason),
+        "n" | "N" if !(k.ctrl || k.meta || k.alt) => Some(Shortcut::NewTask),
         _ => None,
     }
 }
@@ -190,6 +192,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("← → Home End", "Move between Settings tabs"),
     ("A", "Approve the open gate (intent page)"),
     ("R", "Go to the reject reason (intent page)"),
+    ("N", "New task (Board)"),
 ];
 
 pub fn provide_overlays() {
@@ -293,7 +296,7 @@ fn global_keys(overlays: OverlaySignal) {
             Shortcut::OpenShortcuts => open(overlays, Overlay::Shortcuts),
             Shortcut::Close => close(overlays),
             // The decision card's own listener handles these, only while it is shown.
-            Shortcut::Approve | Shortcut::FocusReason => return,
+            Shortcut::Approve | Shortcut::FocusReason | Shortcut::NewTask => return,
         }
         ev.prevent_default();
     });
@@ -567,6 +570,38 @@ mod tests {
     fn shortcuts_list_a_and_r() {
         let keys: Vec<&str> = SHORTCUTS.iter().map(|(k, _)| *k).collect();
         assert!(keys.contains(&"A") && keys.contains(&"R"), "{keys:?}");
+    }
+
+    #[test]
+    fn n_and_upper_n_new_task() {
+        assert_eq!(key("n", false, false, false), Some(Shortcut::NewTask));
+        assert_eq!(key("N", false, false, false), Some(Shortcut::NewTask));
+    }
+
+    #[test]
+    fn n_in_editable_is_none() {
+        assert_eq!(shortcut(&plain("n"), true, None), None);
+        assert_eq!(shortcut(&plain("N"), true, None), None);
+    }
+
+    #[test]
+    fn n_with_ctrl_meta_or_alt_is_none() {
+        assert_eq!(key("n", true, false, false), None);
+        assert_eq!(key("n", false, true, false), None);
+        assert_eq!(key("n", false, false, true), None);
+    }
+
+    #[test]
+    fn n_with_overlay_or_dialog_is_none() {
+        for o in [Overlay::Palette, Overlay::Shortcuts, Overlay::Dialog] {
+            assert_eq!(shortcut(&plain("n"), false, Some(o)), None);
+            assert_eq!(shortcut(&plain("N"), false, Some(o)), None);
+        }
+    }
+
+    #[test]
+    fn shortcuts_list_n() {
+        assert!(SHORTCUTS.contains(&("N", "New task (Board)")));
     }
 
     #[test]
