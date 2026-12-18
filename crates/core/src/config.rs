@@ -112,7 +112,10 @@ pub fn validate(cfg: &Map<String, Value>) -> Result<(), (String, String)> {
         }
     }
     if let Some(v) = cfg.get("claude_bin") {
-        let ok = v.as_str().is_some_and(|s| (1..=4096).contains(&s.chars().count()) && Path::new(s).is_absolute());
+        let ok = v.as_str().is_some_and(|s| {
+            let n = s.chars().count();
+            (1..=4096).contains(&n) && (Path::new(s).is_absolute() || s.starts_with('/'))
+        });
         if !ok {
             return bad("claude_bin", "must be an absolute path");
         }

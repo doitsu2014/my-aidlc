@@ -29,19 +29,31 @@ pub struct Runner {
 /// an exited leader does not linger as a zombie in the group.
 fn kill_group(pid: u32, mut child: Option<&mut Child>) {
     let group = format!("-{pid}");
-    let signal = |sig: &str| Command::new("kill").args([sig, "--", &group]).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
-    signal("-TERM");
-    let t = Instant::now();
-    while t.elapsed() < Duration::from_secs(5) {
+    // `-s SIGNAL -<pgid>`: util-linux kill on Ubuntu 26 treats `kill -TERM -- -pid` as a failed pid.
+    let signal = |sig: &str| Command::new("kill").args(["-s", sig, &group]).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+    let reap = |child: &mut Option<&mut Child>| {
         if let Some(c) = child.as_deref_mut() {
             let _ = c.try_wait();
         }
-        if !signal("-0") {
+    };
+    signal("TERM");
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(5) {
+        reap(&mut child);
+        if !signal("0") {
             return;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    signal("-KILL");
+    signal("KILL");
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(2) {
+        reap(&mut child);
+        if !signal("0") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     if let Some(c) = child {
         let _ = c.wait();
     }

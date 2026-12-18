@@ -29,7 +29,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 /// `git` with `env` added (the GitHub method B vars, P2c D6).
 fn git_env(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String, String> {
-    run(Command::new("git").arg("-C").arg(dir).args(args).envs(env.iter().map(|(k, v)| (k, v))))
+    run(Command::new("git").arg("-C").arg(crate::util::git_path(dir)).args(args).envs(env.iter().map(|(k, v)| (k, v))))
 }
 
 fn run(cmd: &mut Command) -> Result<String, String> {
@@ -101,7 +101,7 @@ pub fn evidence(hub: &Path, id: &str, frozen: &[(HubRepo, u32)]) -> Result<Vec<u
         if !wt.is_dir() {
             return Err(format!("{name}: worktree {} is missing", wt.display()));
         }
-        let g = |args: &[&str]| run_bytes(Command::new("git").arg("-C").arg(&wt).args(args)).map_err(|e| format!("{name}: {e}"));
+        let g = |args: &[&str]| run_bytes(Command::new("git").arg("-C").arg(crate::util::git_path(&wt)).args(args)).map_err(|e| format!("{name}: {e}"));
         if !g(&["ls-files", "-u", "-z"])?.is_empty() {
             return Err(format!("{name}: cannot review Build implementation with unresolved Git conflicts"));
         }
@@ -130,7 +130,7 @@ pub fn ensure_clone(hub: &Path, repo: &HubRepo, github_url: &str, env: &[(String
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: cannot create {}: {e}", repo.name, parent.display()))?;
         }
         let url = format!("{github_url}{}.git", repo.github);
-        run(Command::new("git").args(["clone", "-q", &url]).arg(&b).envs(env.iter().map(|(k, v)| (k, v)))).map_err(|e| format!("{}: clone failed: {e}", repo.name))?;
+        run(Command::new("git").args(["clone", "-q", &url]).arg(crate::util::git_path(&b)).envs(env.iter().map(|(k, v)| (k, v)))).map_err(|e| format!("{}: clone failed: {e}", repo.name))?;
     }
     Ok(b)
 }
@@ -152,7 +152,7 @@ pub fn prepare(hub: &Path, id: &str, frozen: &[(HubRepo, u32)], github_url: &str
         let reuse = wt.exists() && git_env(&wt, &["rev-parse", "--abbrev-ref", "HEAD"], env).as_deref() == Ok(branch.as_str());
         if !reuse {
             std::fs::create_dir_all(intent_worktrees(hub, id)).map_err(|e| format!("cannot create worktrees folder: {e}"))?;
-            let wt_s = wt.to_string_lossy();
+            let wt_s = crate::util::git_path(&wt).to_string_lossy().into_owned();
             let has_branch = git_env(&b, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")], env).is_ok();
             let start = format!("origin/{db}");
             let args: Vec<&str> = if has_branch {
@@ -186,11 +186,13 @@ pub fn reconcile(hub: &Path, id: &str, keep: &[&str]) -> Result<(), String> {
         let b = repos.iter().find(|r| r.name == name).map(|r| base(hub, r)).or_else(|| {
             let text = std::fs::read_to_string(wt.join(".git")).ok()?;
             let dir = text.trim().strip_prefix("gitdir: ")?;
+            let dir = dir.replace('\\', "/");
             let (b, _) = dir.rsplit_once("/.git/worktrees/")?;
             Some(PathBuf::from(b))
         });
         let b = b.ok_or(format!("{name}: cannot find the base clone of {}", wt.display()))?;
-        git(&b, &["worktree", "remove", "--force", &wt.to_string_lossy()])
+        let wt_s = crate::util::git_path(&wt).to_string_lossy().into_owned();
+        git(&b, &["worktree", "remove", "--force", &wt_s])
             .map_err(|e| format!("{name}: worktree remove failed: {e}"))?;
     }
     Ok(())
@@ -209,9 +211,11 @@ pub(crate) mod tests {
 
     /// `git <args>` in `dir` with a fixed identity; panics on failure.
     pub(crate) fn sh(dir: &Path, args: &[&str]) -> String {
+        let args: Vec<String> = args.iter().map(|a| a.strip_prefix(r"\\?\").unwrap_or(a).to_string()).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]);
-        run(cmd.args(args)).unwrap_or_else(|e| panic!("git {args:?} in {}: {e}", dir.display()))
+        cmd.arg("-C").arg(crate::util::git_path(dir)).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]);
+        run(cmd.args(&args)).unwrap_or_else(|e| panic!("git {args:?} in {}: {e}", dir.display()))
     }
 
     /// A bare repo `<tmp>/remotes/<slug>.git` with one commit on `main` and `HEAD → main`,
@@ -226,7 +230,7 @@ pub(crate) mod tests {
         std::fs::write(work.join("README.md"), "one\n").unwrap();
         sh(&work, &["add", "."]);
         sh(&work, &["commit", "-q", "-m", "one"]);
-        sh(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        sh(&work, &["remote", "add", "origin", &crate::util::git_path(&bare).to_string_lossy()]);
         sh(&work, &["push", "-q", "origin", "main"]);
         bare
     }
@@ -241,7 +245,11 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn github_url(tmp: &Path) -> String {
-        format!("file://{}/remotes/", tmp.display())
+        let mut u = crate::util::file_url(&tmp.join("remotes"));
+        if !u.ends_with('/') {
+            u.push('/');
+        }
+        u
     }
 
     pub(crate) fn repo(name: &str, path: Option<&Path>) -> HubRepo {
@@ -289,6 +297,7 @@ pub(crate) mod tests {
     }
 
     /// AC16: a second intent reuses the hub clone: same inode and mtime, exactly one fetch.
+    #[cfg(unix)]
     #[test]
     fn second_intent_reuses_clone() {
         use std::os::unix::fs::MetadataExt;

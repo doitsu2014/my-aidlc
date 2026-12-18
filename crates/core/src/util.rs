@@ -1,7 +1,7 @@
 //! Small shared helpers: time, ids, who acted and from where, OS randomness.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> i64 {
@@ -100,6 +100,22 @@ pub fn origin() -> &'static str {
     match std::env::var_os("CLAUDECODE") {
         Some(v) if !v.is_empty() => "claude-session",
         _ => "terminal",
+    }
+}
+
+/// Path Git for Windows accepts. `canonicalize` yields `\\?\C:\…`, which `git clone` rejects.
+pub fn git_path(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(s.as_ref()))
+}
+
+/// `file://` URL for a local directory. Windows needs `file:///C:/…`, not `file://\\?\C:\…`.
+pub fn file_url(path: &Path) -> String {
+    let s = git_path(path).to_string_lossy().replace('\\', "/");
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
     }
 }
 
@@ -205,6 +221,21 @@ mod tests {
         assert_eq!(slug("Đổi tên  --  ổn định!"), "doi-ten-on-dinh");
         assert_eq!(slug("!!!"), "intent");
         assert!(slug(&"a".repeat(100)).len() <= 40);
+    }
+
+    #[test]
+    fn git_path_strips_verbatim_prefix() {
+        let p = PathBuf::from(r"\\?\C:\Users\runner\tmp\hub");
+        assert_eq!(git_path(&p), PathBuf::from(r"C:\Users\runner\tmp\hub"));
+        let unix = PathBuf::from("/tmp/hub");
+        assert_eq!(git_path(&unix), unix);
+    }
+
+    #[test]
+    fn file_url_is_git_clone_safe() {
+        assert_eq!(file_url(Path::new("/tmp/hub")), "file:///tmp/hub");
+        assert_eq!(file_url(Path::new(r"\\?\C:\Users\runner\tmp\hub")), "file:///C:/Users/runner/tmp/hub");
+        assert_eq!(file_url(Path::new(r"C:\tmp\hub")), "file:///C:/tmp/hub");
     }
 
     #[test]

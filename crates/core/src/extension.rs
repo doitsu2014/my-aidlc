@@ -674,12 +674,15 @@ mod tests {
         std::fs::write(root.join(rel), [0xff, 0xfe]).unwrap();
         assert_eq!(resolve(design(), &dir("project", &root)).err().unwrap(), vec![format!("extension is not valid UTF-8: {rel}")]);
         std::fs::remove_file(root.join(rel)).unwrap();
-        let outside = root.parent().unwrap().join(format!("dtech-aidlc-ext-outside-{}", std::process::id()));
-        std::fs::write(&outside, "x\n").unwrap();
-        std::os::unix::fs::symlink(&outside, root.join(rel)).unwrap();
-        assert_eq!(resolve(design(), &dir("project", &root)).err().unwrap(), vec![format!("extension escapes project root: {rel}")]);
-        std::fs::remove_file(&outside).unwrap();
-        std::fs::remove_file(root.join(rel)).unwrap();
+        #[cfg(unix)]
+        {
+            let outside = root.parent().unwrap().join(format!("dtech-aidlc-ext-outside-{}", std::process::id()));
+            std::fs::write(&outside, "x\n").unwrap();
+            std::os::unix::fs::symlink(&outside, root.join(rel)).unwrap();
+            assert_eq!(resolve(design(), &dir("project", &root)).err().unwrap(), vec![format!("extension escapes project root: {rel}")]);
+            std::fs::remove_file(&outside).unwrap();
+            std::fs::remove_file(root.join(rel)).unwrap();
+        }
         std::fs::create_dir(root.join(rel)).unwrap();
         let e = resolve(design(), &dir("project", &root)).err().unwrap();
         assert!(e.len() == 1 && e[0].starts_with(&format!("cannot read {rel}: ")), "{e:?}");
@@ -758,7 +761,12 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             match bytes {
                 Some(b) => std::fs::write(&p, b).unwrap(),
-                None => std::os::unix::fs::symlink("../../README.md", &p).unwrap(),
+                None => {
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink("../../README.md", &p).unwrap();
+                    #[cfg(not(unix))]
+                    panic!("symlink repo-layer fixtures are unix-only");
+                }
             }
         }
         sh(&work, &["add", "-A"]);
@@ -821,6 +829,7 @@ mod tests {
         assert_eq!(e, vec![format!("repo a:{AGT}@{short}: extension file is empty")]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn repo_symlink_and_oversize() {
         let t = crate::worktree::tests::tmp("ext-reposym");

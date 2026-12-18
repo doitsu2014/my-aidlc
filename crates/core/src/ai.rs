@@ -487,14 +487,17 @@ mod tests {
         assert_eq!(spawn_vars(&root, &kc, "ghost").unwrap_err(), "AI profile ghost does not exist");
         let e = spawn_vars(&root, &Keychain::Missing(crate::keychain::MISSING.into()), "corp").unwrap_err();
         assert!(e.starts_with("AI profile corp: keychain error: no OS keychain"), "{e}");
-        let uid = std::process::Command::new("id").arg("-u").output().unwrap();
-        if String::from_utf8_lossy(&uid.stdout).trim() != "0" {
-            use std::os::unix::fs::PermissionsExt;
-            kc.set("x", "y", "sk-test-SECRET-1234").unwrap();
-            std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o000)).unwrap();
-            let e = spawn_vars(&root, &kc, "corp").unwrap_err();
-            std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o700)).unwrap();
-            assert!(e.starts_with("AI profile corp: keychain error: fake keychain:"), "{e}");
+        #[cfg(unix)]
+        {
+            let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+            if String::from_utf8_lossy(&uid.stdout).trim() != "0" {
+                use std::os::unix::fs::PermissionsExt;
+                kc.set("x", "y", "sk-test-SECRET-1234").unwrap();
+                std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o000)).unwrap();
+                let e = spawn_vars(&root, &kc, "corp").unwrap_err();
+                std::fs::set_permissions(root.join("kc"), std::fs::Permissions::from_mode(0o700)).unwrap();
+                assert!(e.starts_with("AI profile corp: keychain error: fake keychain:"), "{e}");
+            }
         }
     }
 
@@ -535,12 +538,14 @@ mod tests {
         assert!(!std::fs::read_to_string(config::path(&root)).unwrap().contains("SECRET"));
     }
 
+    #[cfg(unix)]
     fn is_root() -> bool {
         let uid = std::process::Command::new("id").arg("-u").output().unwrap();
         String::from_utf8_lossy(&uid.stdout).trim() == "0"
     }
 
     /// A non-active `corp` profile with a key in the fake keychain; the hub id.
+    #[cfg(unix)]
     fn corp_with_key(root: &Path, kc: &Keychain) -> String {
         let corp = json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "models": {"sonnet": "gw-sonnet"}});
         upsert_profile(root, "corp", &corp).unwrap();
@@ -549,6 +554,7 @@ mod tests {
     }
 
     /// P2d AC4: a failed save keeps the profile and its key; a writable dir removes both.
+    #[cfg(unix)]
     #[test]
     fn delete_profile_save_failure_keeps_key() {
         use std::os::unix::fs::PermissionsExt;
@@ -572,6 +578,7 @@ mod tests {
     }
 
     /// P2d: a keychain delete failure after the save is `Ok`, with the orphan in the changes.
+    #[cfg(unix)]
     #[test]
     fn delete_profile_orphan_audited() {
         use std::os::unix::fs::PermissionsExt;

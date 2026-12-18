@@ -2627,6 +2627,7 @@ pub(crate) mod tests {
         (ctx, parent, token)
     }
 
+    #[cfg(unix)]
     fn gh_log(parent: &std::path::Path) -> String {
         std::fs::read_to_string(parent.join("gh.log")).unwrap_or_default()
     }
@@ -3014,13 +3015,16 @@ pub(crate) mod tests {
 
     // ---- P2c: GitHub method B ----
 
+    #[cfg(unix)]
     const PAT: &str = "github_pat_TEST_SECRET_9876";
 
+    #[cfg(unix)]
     fn pat_item(ctx: &Ctx, parent: &std::path::Path) -> PathBuf {
         let id = dtech_aidlc_core::config::hub_id(&hub_path(ctx), false).unwrap().unwrap();
         parent.join("keychain").join(util::hex(format!("dtech-aidlc-hub/{id}\ngithub-pat").as_bytes()))
     }
 
+    #[cfg(unix)]
     fn gh_env_log(parent: &std::path::Path) -> String {
         std::fs::read_to_string(parent.join("gh.env.log")).unwrap_or_default()
     }
@@ -3056,6 +3060,7 @@ pub(crate) mod tests {
     }
 
     /// `YYYY-MM-DD HH:MM:SS UTC`, as GitHub sends the expiry header, `days` from now plus a minute.
+    #[cfg(unix)]
     fn expiry_in(days: i64) -> String {
         let iso = util::iso(util::now_ms() + days * 86_400_000 + 60_000);
         format!("{} {} UTC", &iso[..10], &iso[11..19])
@@ -3133,6 +3138,7 @@ pub(crate) mod tests {
     /// AC24, in one test because the flow is process-wide: start, 409 while waiting, done with one
     /// `account` audit line, a failed login, the timeout, cancel; gh never outlives a case.
     /// The login statics are process-wide: the login tests run one at a time.
+    #[cfg(unix)]
     static LOGIN_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[cfg(unix)]
@@ -3238,6 +3244,7 @@ pub(crate) mod tests {
     }
 
     /// `(response, elapsed)` of one call.
+    #[cfg(unix)]
     fn timed(f: impl FnOnce() -> Response) -> (Response, Duration) {
         let t = Instant::now();
         let r = f();
@@ -3307,10 +3314,14 @@ pub(crate) mod tests {
 
     /// `git -c user… -C <dir> <args>`, asserted; trimmed stdout.
     fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+        let args: Vec<String> = args
+            .iter()
+            .map(|a| dtech_aidlc_core::util::git_path(std::path::Path::new(a)).to_string_lossy().into_owned())
+            .collect();
         let out = std::process::Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-C"])
-            .arg(dir)
-            .args(args)
+            .arg(dtech_aidlc_core::util::git_path(dir))
+            .args(&args)
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -3334,7 +3345,16 @@ pub(crate) mod tests {
             git_in(&seed, &["add", "-A"]);
             git_in(&seed, &["commit", "-q", "-m", "seed"]);
             let bare = parent.join(format!("remotes/acme/{name}.git"));
-            git_in(parent, &["clone", "-q", "--bare", seed.to_str().unwrap(), bare.to_str().unwrap()]);
+            git_in(
+                parent,
+                &[
+                    "clone",
+                    "-q",
+                    "--bare",
+                    &dtech_aidlc_core::util::git_path(&seed).to_string_lossy(),
+                    &dtech_aidlc_core::util::git_path(&bare).to_string_lossy(),
+                ],
+            );
             dtech_aidlc_core::repos::add_hub(&hub, &serde_json::json!({"name": name, "github": format!("acme/{name}"), "description": "r"})).unwrap();
             let r = dtech_aidlc_core::repos::load_hub(&hub).unwrap().into_iter().find(|r| r.name == *name).unwrap();
             let clone = dtech_aidlc_core::worktree::ensure_clone(&hub, &r, &ctx.tools.github_url, &[]).unwrap();
@@ -3569,7 +3589,7 @@ pub(crate) mod tests {
         ext_repos(&ctx, &parent, &[("a", &[])]);
         let clone = hub_path(&ctx).join(".dtech-aidlc/repos/a");
         let wt = hub_path(&ctx).join(".dtech-aidlc/worktrees/x/a");
-        git_in(&clone, &["worktree", "add", "-q", "-b", "aidlc/x", wt.to_str().unwrap()]);
+        git_in(&clone, &["worktree", "add", "-q", "-b", "aidlc/x", &dtech_aidlc_core::util::git_path(&wt).to_string_lossy()]);
         let before = hub_tree(&ctx);
         let r = put(&ctx, "/api/extensions/repo/template/design", &ext_body("## Extra\nx\n", None, None), &token);
         assert_eq!((r.status, json(&r)), (403, serde_json::json!({"error": "repo_layer_read_only"})));
@@ -3594,6 +3614,8 @@ pub(crate) mod tests {
         assert_eq!((r.status, json(&r)), (405, serde_json::json!({"error": "method_not_allowed"})));
         assert_eq!(hub_tree(&ctx), before);
         assert!(ext_audit(&ctx).is_empty());
+        #[cfg(unix)]
+        {
         let outside = parent.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, hub_path(&ctx).join(".dtech-aidlc/templates")).unwrap();
@@ -3611,6 +3633,7 @@ pub(crate) mod tests {
         let r = put(&ctx, "/api/extensions/hub/agent/dtech-aidlc-planner", &ext_body("Be brief.\n", Some(&rev), None), &token);
         assert_eq!((r.status, json(&r)["error"].clone()), (409, "extension_unsafe".into()), "{}", r.body);
         assert_eq!(std::fs::read_to_string(hub_path(&ctx).join(".dtech-aidlc/notes.md")).unwrap(), "n\n");
+        }
         std::fs::remove_dir_all(parent).unwrap();
         // Mode 1: 404, nothing written.
         let (m1, parent, token) = fixture(&["p"]);
@@ -3718,7 +3741,9 @@ pub(crate) mod tests {
         assert_eq!(EXTENSIONS_RS.matches("\"PUT\"").count(), 1);
         let put_fn = EXTENSIONS_RS.find("async fn put_ext(").unwrap();
         let put_lit = EXTENSIONS_RS.find("\"PUT\"").unwrap();
-        assert!(put_lit > put_fn && put_lit < put_fn + EXTENSIONS_RS[put_fn..].find("\n}\n").unwrap());
+        let rest = &EXTENSIONS_RS[put_fn..];
+        let put_end = rest.find("\n}").or_else(|| rest.find("\r\n}")).unwrap();
+        assert!(put_lit > put_fn && put_lit < put_fn + put_end);
         assert_eq!(EXTENSIONS_RS.matches("put_ext(").count(), 4, "definition + dry run + save + wizard save");
         assert!(EXTENSIONS_RS.contains("const DEBOUNCE: Duration = Duration::from_millis(300);") && EXTENSIONS_RS.contains("set_timeout("));
         assert!(EXTENSIONS_RS.contains("Saved · rev "));

@@ -114,7 +114,10 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
 /// The text after the leading front matter.
 fn body(text: &str) -> &str {
     match stages::frontmatter(text) {
-        Some(fm) => text[fm.len() + 4..].trim_start_matches("\n---").trim_start_matches(['\r', '\n']),
+        Some(fm) => {
+            let start = text.find(fm).expect("frontmatter is a slice of text") + fm.len();
+            text[start..].trim_start_matches("\n---").trim_start_matches("\r\n---").trim_start_matches(['\r', '\n'])
+        }
         None => text,
     }
 }

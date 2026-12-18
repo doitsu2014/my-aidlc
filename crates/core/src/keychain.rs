@@ -31,9 +31,19 @@ fn get_env<'a>(env: &'a [(String, String)], k: &str) -> Option<&'a str> {
 }
 
 fn on_path(env: &[(String, String)], bin: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    get_env(env, "PATH").unwrap_or_default().split(':').filter(|d| !d.is_empty()).any(|d| {
-        std::fs::metadata(Path::new(d).join(bin)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    get_env(env, "PATH").unwrap_or_default().split(sep).filter(|d| !d.is_empty()).any(|d| {
+        let p = Path::new(d).join(bin);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::metadata(&p).is_ok_and(|m| m.is_file())
+                || std::fs::metadata(p.with_extension("exe")).is_ok_and(|m| m.is_file())
+        }
     })
 }
 
@@ -153,16 +163,25 @@ impl Keychain {
                 }
             }
             Keychain::Fake(dir) => {
-                use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("fake keychain: {e}"))?;
-                let mut f = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(0o600)
-                    .open(Self::fake_file(dir, service, account))
-                    .map_err(|e| format!("fake keychain: {e}"))?;
-                f.write_all(secret.as_bytes()).map_err(|e| format!("fake keychain: {e}"))
+                let err = |e: std::io::Error| format!("fake keychain: {e}");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+                    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(err)?;
+                    let mut f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(Self::fake_file(dir, service, account))
+                        .map_err(err)?;
+                    f.write_all(secret.as_bytes()).map_err(err)
+                }
+                #[cfg(not(unix))]
+                {
+                    std::fs::create_dir_all(dir).map_err(err)?;
+                    std::fs::write(Self::fake_file(dir, service, account), secret).map_err(err)
+                }
             }
             Keychain::Missing(m) => Err(m.clone()),
         }
@@ -191,7 +210,6 @@ impl Keychain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("dtech-aidlc-keychain-{name}-{}", std::process::id()));
@@ -222,9 +240,13 @@ mod tests {
         assert_eq!(kc.get("svc", "acct"), Ok(None));
         kc.set("svc", "acct", "sk-test-SECRET-1234").unwrap();
         assert_eq!(kc.get("svc", "acct"), Ok(Some("sk-test-SECRET-1234".into())));
-        let f = Keychain::fake_file(&dir, "svc", "acct");
-        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let f = Keychain::fake_file(&dir, "svc", "acct");
+            assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
         kc.set("svc", "acct", "sk-test-OTHER-5678").unwrap();
         assert_eq!(kc.get("svc", "acct"), Ok(Some("sk-test-OTHER-5678".into())));
         kc.delete("svc", "acct").unwrap();
@@ -246,6 +268,7 @@ mod tests {
         assert_eq!(last4("ab"), "****ab");
     }
 
+    #[cfg(unix)]
     #[test]
     fn fake_unreadable_is_err() {
         // ponytail: root reads a 000 folder anyway, so the case cannot fail there; skipped.
