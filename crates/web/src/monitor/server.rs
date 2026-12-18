@@ -1262,7 +1262,16 @@ mod tests {
         ] {
             assert!(has_rule(&css, sel), "no rule for {sel}");
         }
-        for gone in [".pill {", ".tab {"] {
+        // The v3 dot and badge names are split so a grep of `src` for them finds no user left.
+        for gone in [
+            ".pill {",
+            ".tab {",
+            ".dot {",
+            concat!(".dot", "-done {"),
+            concat!(".dot", "-current {"),
+            concat!(".badge", "-ok {"),
+            concat!(".badge", "-err {"),
+        ] {
             assert!(!css.contains(gone), "{gone}");
         }
         let default = tailwind_default(&raw);

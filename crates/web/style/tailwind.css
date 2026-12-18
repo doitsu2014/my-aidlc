@@ -198,9 +198,6 @@
   /* v3 classes, until the page phases replace them. */
   .card-title { @apply mt-0 mb-3 text-xs font-semibold uppercase tracking-wide text-muted; }
   .subtab { @apply px-3 py-1.5 -mb-px border-0 border-b-2 border-transparent rounded-none bg-transparent text-sm text-muted aria-selected:border-accent aria-selected:text-text; }
-  .dot { @apply inline-block size-2.5 rounded-full flex-none bg-surface-3; }
-  .dot-done { @apply bg-ok; }
-  .dot-current { @apply bg-accent ring-2 ring-accent-dim; }
   .field { @apply flex flex-col gap-1 text-xs font-medium uppercase tracking-wide text-muted; }
   .field > select, .field > input, .field > textarea { @apply text-sm normal-case tracking-normal text-text; }
   .tile { @apply flex flex-col gap-1; }
@@ -210,8 +207,6 @@
   .err { @apply text-err font-semibold; }
   .label { @apply text-sm text-muted; }
   .has-error > td { @apply bg-err-dim; }
-  .badge-ok { @apply inline-block rounded-full px-2 text-xs font-semibold bg-ok-dim text-ok; }
-  .badge-err { @apply inline-block rounded-full px-2 text-xs font-semibold bg-err-dim text-err; }
   .chg { @apply text-xs font-semibold tabular-nums text-muted; }
   .chg-up { @apply text-ok; }
   .chg-down { @apply text-err; }
