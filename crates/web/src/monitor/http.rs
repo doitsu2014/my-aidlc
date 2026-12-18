@@ -3643,6 +3643,15 @@ pub(crate) mod tests {
             (&detail[1]["stage"], &detail[1]["status"]),
             (&serde_json::json!("closed"), &serde_json::json!("closed"))
         );
+        let rows = list()["intents_detail"].clone();
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        for row in rows.as_array().unwrap() {
+            let keys = row.as_object().unwrap();
+            for k in ["stage", "status", "repos", "runner"] {
+                assert!(keys.contains_key(k), "{k} missing in {row}");
+            }
+        }
+        assert_eq!(rows, t["intents_detail"]);
         assert_eq!(
             post(&ctx, "/api/tasks", r#"{"title":"Twin"}"#, &token).status,
             200
