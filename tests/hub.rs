@@ -257,6 +257,10 @@ fn start_under_task() {
         (t["status"].clone(), t["intents"].clone()),
         (json!("Active"), json!([id]))
     );
+    assert_eq!(
+        ok_json(&root, &["task", "list"])[0]["intents_detail"][0]["id"],
+        json!(id)
+    );
     let other = ok_json(
         &root,
         &[
@@ -657,7 +661,7 @@ fn task_json_unchanged() {
         .to_owned();
     let (ok, out, err) = cli(&root, &["task", "list", "--json"]);
     assert!(ok, "{err}");
-    let want = "[\n  {\n    \"id\": \"t-0001\",\n    \"title\": \"X\",\n    \"description\": \"\",\n    \"status\": \"Active\",\n    \"repo_hints\": [],\n    \"intents\": [\n      \"ID\"\n    ],\n    \"suggest_done\": false\n  }\n]\n";
+    let want = "[\n  {\n    \"id\": \"t-0001\",\n    \"title\": \"X\",\n    \"description\": \"\",\n    \"status\": \"Active\",\n    \"repo_hints\": [],\n    \"intents\": [\n      \"ID\"\n    ],\n    \"suggest_done\": false,\n    \"intents_detail\": [\n      {\n        \"id\": \"ID\",\n        \"title\": \"I\",\n        \"stage\": \"plan\",\n        \"status\": \"pending\",\n        \"repos\": [],\n        \"runner\": \"queued\"\n      }\n    ]\n  }\n]\n";
     assert_eq!(out, want.replace("ID", &id));
     let (ok, out, err) = cli(&root, &["task", "show", "t-0001", "--json"]);
     assert!(ok, "{err}");
