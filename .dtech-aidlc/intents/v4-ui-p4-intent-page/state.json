@@ -3,7 +3,7 @@
   "title": "v4 UI P4: Intent page",
   "parent": "v4-ui-p2-stage-rail-stepper-and-status-b",
   "created": "2026-12-18T10:23:41.409Z",
-  "stage": "deploy",
+  "stage": "closed",
   "stages": {
     "plan": {
       "status": "approved",
@@ -194,6 +194,22 @@
       "actor": "local",
       "revision": "fnv1a64:9242d4c49c413bcb:10848",
       "reason": null
+    },
+    {
+      "at": "2026-12-18T15:33:08.726Z",
+      "action": "close",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "note": "merged"
     }
-  ]
+  ],
+  "closed": {
+    "reason": "merged",
+    "at_stage": "deploy",
+    "by": "ductranhuu",
+    "origin": "claude-session",
+    "at": "2026-12-18T15:33:08.726Z"
+  }
 }
