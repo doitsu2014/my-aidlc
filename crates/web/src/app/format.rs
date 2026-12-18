@@ -336,6 +336,64 @@ pub fn progress(list: &[&serde_json::Value]) -> (Vec<&'static str>, String) {
     (classes, label)
 }
 
+/// Where an intent stands in its current stage, as the stage rail and stepper show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailState {
+    Current,
+    Waiting,
+    Blocked,
+    Done,
+}
+
+/// The six rail segment classes (`done`, `cur`, `wait`, `blocked` or none) and the aria label
+/// (`deploy 5/6, awaiting you`) for an intent at `stage`. `done` and `closed` fill every segment;
+/// an unknown stage (unreadable intent) shows an empty rail with no label.
+pub fn rail(stage: &str, state: RailState) -> ([&'static str; 6], String) {
+    if stage == "done" || stage == "closed" {
+        return (["done"; 6], format!("{stage} 6/6"));
+    }
+    let Some(at) = STAGES.iter().position(|s| *s == stage) else {
+        return ([""; 6], String::new());
+    };
+    let (class, suffix) = match state {
+        RailState::Current => ("cur", ""),
+        RailState::Waiting => ("wait", ", awaiting you"),
+        RailState::Blocked => ("blocked", ", blocked"),
+        RailState::Done => ("done", ", done"),
+    };
+    let mut segs = [""; 6];
+    segs[..at].fill("done");
+    segs[at] = class;
+    (segs, format!("{stage} {}/6{suffix}", at + 1))
+}
+
+/// The rail state of an intent from its current stage status and its runner state (`""` when the
+/// runner does not manage it). The runner wins; without one, `ready` is the stage waiting on its
+/// gate decision.
+pub fn rail_state(status: &str, runner: &str) -> RailState {
+    match (status, runner) {
+        (_, "blocked") => RailState::Blocked,
+        (_, "awaiting_approval") | ("ready", "") => RailState::Waiting,
+        ("approved" | "skipped", _) => RailState::Done,
+        _ => RailState::Current,
+    }
+}
+
+/// The `.badge` class for a runner, stage or outcome state, as `design-system.html#status` shows
+/// it. `ready` is the stage waiting on a gate decision, so it shares `warn` with
+/// `awaiting_approval`. `rejected` is never stored (a rejection resets the stage to `pending`), so
+/// it, `pending`, `skipped` and any other state get the neutral badge.
+pub fn badge_class(state: &str) -> &'static str {
+    match state {
+        "queued" => "badge info",
+        "running" => "badge info live",
+        "awaiting_approval" | "ready" => "badge warn",
+        "blocked" | "error" => "badge err",
+        "approved" | "done" | "ok" => "badge ok",
+        _ => "badge",
+    }
+}
+
 /// The change text and class of a tile: `▲ +12%`, `▼ 5%`, `new` or `–`. `invert` flips good and
 /// bad (Errors).
 pub fn change(cur: f64, prev: Option<f64>, invert: bool) -> (String, &'static str) {
@@ -495,6 +553,85 @@ mod tests {
         );
         assert_eq!(change(3.0, Some(0.0), true), ("new".to_owned(), "chg-down"));
         assert_eq!(change(3.0, None, false), ("–".to_owned(), ""));
+    }
+
+    #[test]
+    fn rail_covers_six_stages_by_four_states() {
+        let cases = [
+            (RailState::Current, "cur", ""),
+            (RailState::Waiting, "wait", ", awaiting you"),
+            (RailState::Blocked, "blocked", ", blocked"),
+            (RailState::Done, "done", ", done"),
+        ];
+        for (at, stage) in STAGES.iter().enumerate() {
+            for (state, class, suffix) in cases {
+                let (segs, label) = rail(stage, state);
+                for (i, seg) in segs.iter().enumerate() {
+                    let want = match i.cmp(&at) {
+                        std::cmp::Ordering::Less => "done",
+                        std::cmp::Ordering::Equal => class,
+                        std::cmp::Ordering::Greater => "",
+                    };
+                    assert_eq!(*seg, want, "{stage} {state:?} segment {i}");
+                }
+                assert_eq!(label, format!("{stage} {}/6{suffix}", at + 1));
+            }
+        }
+        assert_eq!(
+            rail("deploy", RailState::Waiting).1,
+            "deploy 5/6, awaiting you"
+        );
+    }
+
+    #[test]
+    fn rail_finished_and_unknown_stages() {
+        assert_eq!(
+            rail("done", RailState::Current),
+            (["done"; 6], "done 6/6".to_owned())
+        );
+        assert_eq!(
+            rail("closed", RailState::Blocked),
+            (["done"; 6], "closed 6/6".to_owned())
+        );
+        for stage in ["", "bogus"] {
+            assert_eq!(rail(stage, RailState::Waiting), ([""; 6], String::new()));
+        }
+    }
+
+    #[test]
+    fn rail_state_from_status_and_runner() {
+        let cases = [
+            ("ready", "blocked", RailState::Blocked),
+            ("pending", "awaiting_approval", RailState::Waiting),
+            ("ready", "", RailState::Waiting),
+            ("ready", "running", RailState::Current),
+            ("approved", "", RailState::Done),
+            ("skipped", "", RailState::Done),
+            ("pending", "queued", RailState::Current),
+        ];
+        for (status, runner, want) in cases {
+            assert_eq!(rail_state(status, runner), want, "{status} {runner}");
+        }
+    }
+
+    #[test]
+    fn badge_class_matches_design_system() {
+        let cases = [
+            ("queued", "badge info"),
+            ("running", "badge info live"),
+            ("awaiting_approval", "badge warn"),
+            ("blocked", "badge err"),
+            ("pending", "badge"),
+            ("approved", "badge ok"),
+            ("skipped", "badge"),
+            ("ready", "badge warn"),
+            ("ok", "badge ok"),
+            ("error", "badge err"),
+            ("done", "badge ok"),
+        ];
+        for (state, want) in cases {
+            assert_eq!(badge_class(state), want, "{state}");
+        }
     }
 
     #[test]
