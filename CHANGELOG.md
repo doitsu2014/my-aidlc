@@ -2,7 +2,13 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
-## Unreleased
+## 2.20.0
+
+v4 UI shell (P1):
+
+- A left sidebar replaces the dark top bar: it lists the current mode's pages with badges, and each screen gets a page bar.
+- Light and dark themes come from the v4 design tokens. The choice is kept in the browser (`localStorage` key `dtech-aidlc.theme`) and applied before the first paint; the CSP is unchanged.
+- ⌘K / Ctrl+K, outside input fields, opens a command palette.
 
 One machine database:
 
