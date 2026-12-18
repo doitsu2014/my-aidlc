@@ -2,6 +2,15 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.21.0
+
+v4 UI: stage rail and intent page (P2, P4):
+
+- Every intent shows a six-segment stage rail (Monitor, Board cards) and a stepper in the intent header: done, current, awaiting you, blocked. The state is also in the rail's label, not only its colour.
+- Runner, stage, outcome and CI states use one set of status badges.
+- The intent page has an h2 title with its task, repos and AI profile; the artifacts as tabs (raw text, Copy); the runner and affected repos in a rail; and the decisions as a timeline, newest first.
+- A decision card appears when the current stage waits on a human gate. It binds your decision to the revision shown and, if the artifact changed since the page loaded, records nothing and offers "Reload to review". `A` approves and `R` goes to the reason field, outside input fields. A deep link to `#decision` scrolls to the card.
+
 ## 2.20.0
 
 v4 UI shell (P1):
