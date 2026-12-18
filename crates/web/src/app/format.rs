@@ -298,9 +298,11 @@ pub fn bucket_label(t: f64, hourly: bool, offset_min: i32) -> String {
     }
 }
 
-/// The stage position of one intent from its events: one class per stage (`done`, `current`,
-/// `todo`) and the label (`design 2/6`, `done 6/6`, `, closed`).
-pub fn progress(list: &[&serde_json::Value]) -> (Vec<&'static str>, String) {
+/// The stage position of one intent from its events, for the Monitor rail: the rail stage
+/// (`closed`, `done` once maintain is approved, the current stage, or `""` with no stage event),
+/// Done or Current (usage events carry no runner state, so never Waiting or Blocked) and the label
+/// (`design 2/6`, `done 6/6`, `, closed`).
+pub fn progress(list: &[&serde_json::Value]) -> (&'static str, RailState, String) {
     let cur = list
         .iter()
         .filter_map(|e| STAGES.iter().position(|s| e["stage"] == *s))
@@ -314,13 +316,17 @@ pub fn progress(list: &[&serde_json::Value]) -> (Vec<&'static str>, String) {
     let closed = list
         .iter()
         .any(|e| e["event"] == "intent.closed" && e["outcome"] == "ok");
-    let classes = (0..STAGES.len())
-        .map(|i| match cur {
-            Some(c) if i < c || (i == c && cur_done) => "done",
-            Some(c) if i == c => "current",
-            _ => "todo",
-        })
-        .collect();
+    let stage = match cur {
+        _ if closed => "closed",
+        Some(c) if cur_done && c == STAGES.len() - 1 => "done",
+        Some(c) => STAGES[c],
+        None => "",
+    };
+    let state = if cur_done {
+        RailState::Done
+    } else {
+        RailState::Current
+    };
     let mut label = match cur {
         None => String::new(),
         Some(c) if cur_done && c == STAGES.len() - 1 => "done 6/6".to_owned(),
@@ -333,7 +339,7 @@ pub fn progress(list: &[&serde_json::Value]) -> (Vec<&'static str>, String) {
             ", closed"
         };
     }
-    (classes, label)
+    (stage, state, label)
 }
 
 /// Where an intent stands in its current stage, as the stage rail and stepper show it.
@@ -533,16 +539,22 @@ mod tests {
     fn progress_and_change_like_app_js() {
         let e = |stage: &str, event: &str| serde_json::json!({"stage": stage, "event": event, "outcome": "ok"});
         let (a, b) = (e("plan", "gate.approved"), e("design", "stage.started"));
-        let (classes, label) = progress(&[&a, &b]);
         assert_eq!(
-            (classes[..3].to_vec(), label.as_str()),
-            (vec!["done", "current", "todo"], "design 2/6")
+            progress(&[&a, &b]),
+            ("design", RailState::Current, "design 2/6".to_owned())
         );
         let (m, c) = (
             e("maintain", "gate.approved"),
             e("maintain", "intent.closed"),
         );
-        assert_eq!(progress(&[&m, &c]).1, "done 6/6, closed");
+        assert_eq!(
+            progress(&[&m, &c]),
+            ("closed", RailState::Done, "done 6/6, closed".to_owned())
+        );
+        assert_eq!(
+            progress(&[&m]),
+            ("done", RailState::Done, "done 6/6".to_owned())
+        );
         assert_eq!(
             change(12.0, Some(10.0), false),
             ("▲ +20%".to_owned(), "chg-up")

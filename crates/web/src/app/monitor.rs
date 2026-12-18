@@ -9,7 +9,7 @@ use super::format::{
 };
 use super::settings::{rows_of, text};
 use super::sidebar::{HubInfo, RepoFilter};
-use super::{ui, use_mode, Mode, PageBar};
+use super::{ui, use_mode, Badge, Mode, PageBar, StageRail};
 use leptos::prelude::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -819,8 +819,7 @@ pub fn MonitorView() -> impl IntoView {
         model.with(|m| {
             let mut rows: Vec<AnyView> = m.intents.iter().map(|IntentRow { key: k, repo: r, id, all: list, last, count, errors: n, usage: u }| {
                 let refs: Vec<&Value> = list.iter().collect();
-                let (classes, label) = progress(&refs);
-                let dots = classes.into_iter().zip(STAGES).map(|(c, s)| ui! { <li class="dot" class:dot-done={c == "done"} class:dot-current={c == "current"} title=s></li> }).collect_view();
+                let (stage, state, label) = progress(&refs);
                 let k2 = k.clone();
                 let row_repo = if all { r.clone() } else { repo.get_untracked() };
                 let id_cell = if hub_mode && hub_root.as_deref() == Some(row_repo.as_str()) {
@@ -833,7 +832,7 @@ pub fn MonitorView() -> impl IntoView {
                     <tr class:has-error={*n > 0} on:click=move |_| filters.update(|f| f.trace = k2.clone())>
                         {all.then(|| ui! { <td>{r.clone()}</td> })}
                         {id_cell}
-                        <td><ol class="inline-flex gap-1 list-none m-0 mr-2 p-0 align-middle">{dots}</ol><span class="label">{label}</span></td>
+                        <td><div class="flex items-center gap-2"><StageRail stage state/><span class="label">{label}</span></div></td>
                         <td>{local(last)}</td>
                         <td class="num">{*count}</td>
                         {errors_cell(*n)}
@@ -901,7 +900,7 @@ pub fn MonitorView() -> impl IntoView {
                             ui! {
                                 <tr class:has-error={oc == "error"}>
                                     <td title=sid.clone()>{sid.chars().take(8).collect::<String>()}</td><td>{local(s["ts"].as_str().unwrap_or(""))}</td><td>{text(&s["checkpoint"])}</td>
-                                    <td><span class=if oc == "error" { "badge-err" } else { "badge-ok" }>{oc.clone()}</span>{status.map(|t| ui! { <span class="label">{t}</span> })}</td>
+                                    <td><Badge state=oc.clone()/>{status.map(|t| ui! { <span class="label">{t}</span> })}</td>
                                     <td class="num">{text(&s["usage_record_count"])}</td>
                                     {["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].map(|k| tok_cell(Some(s).filter(|s| !s[k].is_null()), k))}
                                 </tr>
