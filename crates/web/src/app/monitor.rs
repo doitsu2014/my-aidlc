@@ -75,6 +75,8 @@ struct Model {
     /// `(series index, name, data)`; index `top` is "Other".
     main: Vec<(usize, String, Vec<f64>)>,
     top: usize,
+    /// The series are stages (Agent time by Stage), so they take the stage hues.
+    by_stage: bool,
     hourly: bool,
     chart_empty: bool,
     agents: Vec<[String; 6]>,
@@ -570,6 +572,7 @@ fn compute(i: Inputs) -> Model {
         sparks,
         main,
         top,
+        by_stage: metric == "ms" && group == "stage",
         hourly,
         chart_empty: stamped.is_empty()
             && cur_ops.is_empty()
@@ -650,7 +653,7 @@ fn toggles(
         .iter()
         .map(|(v, text)| ui! { <button type="button" aria-pressed=move || (sig.get() == *v).to_string() disabled=disabled on:click=move |_| sig.set((*v).to_owned())>{*text}</button> })
         .collect_view();
-    ui! { <div class="flex gap-1" role="group" aria-label=label>{buttons}</div> }
+    ui! { <div class="seg" role="group" aria-label=label>{buttons}</div> }
 }
 
 #[component]
@@ -1031,9 +1034,9 @@ fn draw_charts(model: Memo<Model>, theme: super::theme::ThemeSignal, metric: RwS
         drawn.update_value(|d| d.clear());
         let mut out = Vec::new();
         let colors = [
-            "--color-series-2",
-            "--color-series-1",
-            "--color-series-3",
+            "--color-accent",
+            "--color-info",
+            "--color-st-plan",
             "--color-err",
         ];
         for (i, id) in ["spark-sessions", "spark-ms", "spark-tokens", "spark-errors"]
@@ -1056,7 +1059,7 @@ fn draw_charts(model: Memo<Model>, theme: super::theme::ThemeSignal, metric: RwS
             css_var("--color-surface-2"),
         );
         let datasets: Vec<Value> = m.main.iter().map(|(si, name, data)| {
-            let col = if *si < m.top { css_var(&format!("--color-series-{}", si + 1)) } else { css_var("--color-series-other") };
+            let col = css_var(&format::series_var(m.by_stage, *si, m.top, name));
             json!({"label": name, "data": data, "borderColor": col, "backgroundColor": rgba(&col, 0.35), "fill": "stack", "tension": 0.35, "borderWidth": 2,
                 "pointRadius": 0, "pointHoverRadius": 4, "pointHoverBackgroundColor": col, "pointHoverBorderColor": surface, "pointHoverBorderWidth": 2})
         }).collect();
@@ -1134,6 +1137,23 @@ mod tests {
         assert_eq!(m.agents.len(), 2);
         assert_eq!(m.agents[0][..2], ["build", "builder"]);
         assert_eq!(m.agents[1][..2], ["", "(no agent)"]);
+    }
+
+    #[test]
+    fn compute_by_stage_only_for_agent_time() {
+        let events: Vec<Value> = STAGES
+            .iter()
+            .chain(["review"].iter())
+            .map(|st| ev(json!({"event": "agent.run", "agent": "a", "stage": st, "ms": 5})))
+            .collect();
+        let m = run(&events, "ms", "stage", "");
+        assert!(m.by_stage);
+        assert!(!m.main.is_empty());
+        for (_, name, _) in &m.main {
+            assert!(STAGES.contains(&name.as_str()) || name == "Other", "{name}");
+        }
+        assert!(!run(&events, "tokens", "stage", "").by_stage);
+        assert!(!run(&events, "ms", "agent", "").by_stage);
     }
 
     #[test]

@@ -398,6 +398,19 @@ pub fn rail_label(stage: &str, state: RailState) -> (String, &'static str) {
     }
 }
 
+/// The CSS variable of Activity series `index`: `--color-series-other` past the `top` series,
+/// the stage hue when the chart is by stage (Agent time) and `name` is a stage, else the series
+/// palette. Tokens (series per session) never take stage hues.
+pub fn series_var(by_stage: bool, index: usize, top: usize, name: &str) -> String {
+    if index >= top {
+        "--color-series-other".to_owned()
+    } else if by_stage && STAGES.contains(&name) {
+        format!("--color-st-{name}")
+    } else {
+        format!("--color-series-{}", index + 1)
+    }
+}
+
 /// The `.badge` class for a runner, stage, outcome or CI state, as `design-system.html#status`
 /// shows it. `ready` is the stage waiting on a gate decision, so it shares `warn` with
 /// `awaiting_approval`. `pass` and `fail` are the `pr_status` CI results. `rejected` is never
@@ -583,6 +596,16 @@ pub fn change(cur: f64, prev: Option<f64>, invert: bool) -> (String, &'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn series_var_picks_stage_hue_series_or_other() {
+        for (i, st) in STAGES.iter().enumerate() {
+            assert_eq!(series_var(true, i, 8, st), format!("--color-st-{st}"));
+        }
+        assert_eq!(series_var(true, 8, 8, "Other"), "--color-series-other");
+        assert_eq!(series_var(false, 0, 8, "plan"), "--color-series-1");
+        assert_eq!(series_var(false, 7, 7, "x"), "--color-series-other");
+    }
 
     #[test]
     fn next_tab_keys() {
