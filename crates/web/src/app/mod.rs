@@ -208,11 +208,12 @@ pub fn Status(msg: RwSignal<String>) -> impl IntoView {
     ui! { <p class="m-0 text-sm text-muted" role="status">{move || msg.get()}</p> }
 }
 
-/// A modal dialog over the page while `open` is true.
+/// A modal dialog over the page while `open` is true; `narrow` for short forms (480px).
 #[component]
 pub fn Modal(
     #[prop(into)] title: String,
     #[prop(into)] open: Signal<bool>,
+    #[prop(optional)] narrow: bool,
     children: ChildrenFn,
 ) -> impl IntoView {
     let title = StoredValue::new(title);
@@ -220,7 +221,7 @@ pub fn Modal(
     ui! {
         <Show when=move || open.get()>
             <div class="fixed inset-0 z-20 flex items-start justify-center overflow-auto bg-black/60 p-6">
-                <div role="dialog" aria-modal="true" class="card p-4 flex flex-col gap-4 w-full max-w-3xl">
+                <div role="dialog" aria-modal="true" class="card p-4 flex flex-col gap-4 w-full" class:max-w-3xl=!narrow class:modal-narrow=narrow>
                     <h2 class="card-title m-0">{title.get_value()}</h2>
                     {children.with_value(|c| c())}
                 </div>
@@ -454,5 +455,25 @@ mod tests {
         let words: Vec<&str> = class.split_whitespace().filter(|w| *w != "ui").collect();
         assert_eq!(words, ["badge", "info", "live"], "{html}");
         assert!(html.contains(">running<"), "{html}");
+    }
+
+    #[test]
+    fn modal_narrow_toggles_width() {
+        let dialog = |narrow: bool| {
+            let html = render(Mode::Hub, move || {
+                ui! { <Modal title="T" open=Signal::stored(true) narrow>"x"</Modal> }
+            });
+            classes_of(&html, "<div")[1].clone()
+        };
+        let narrow = dialog(true);
+        assert!(
+            narrow.contains("modal-narrow") && !narrow.contains("max-w-3xl"),
+            "{narrow}"
+        );
+        let wide = dialog(false);
+        assert!(
+            wide.contains("max-w-3xl") && !wide.contains("modal-narrow"),
+            "{wide}"
+        );
     }
 }

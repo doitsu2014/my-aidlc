@@ -59,10 +59,11 @@ fn via_label(v: &Value) -> String {
 /// P2d R7: a hub with no repos cannot pass Design; say so where tasks and intents are made.
 #[component]
 fn RepoBanner(repos: Vec<Value>) -> impl IntoView {
+    let session = use_session();
     (repos.is_empty()).then(|| {
         ui! {
             <div role="status" class="card callout warn p-4 flex flex-wrap gap-2 items-center">
-                {EMPTY_HUB}" "<a href="/settings#hub-repos">"Open Settings → Repos"</a>
+                {EMPTY_HUB}" "<a href=session.link("/settings", "hub-repos")>"Open Settings → Repos"</a>
             </div>
         }
     })
@@ -119,7 +120,7 @@ pub fn BoardView() -> impl IntoView {
             Some(Ok(v)) => Some(
                 ui! {
                     <NeedsYou items=needs_you(v) msg/>
-                    <TaskColumns tasks=rows_of(v)/>
+                    <TaskColumns tasks=rows_of(v) new_open/>
                 }
                 .into_any(),
             ),
@@ -133,7 +134,7 @@ pub fn BoardView() -> impl IntoView {
             <div class="px-4 py-6 flex flex-col gap-6">
                 <Suspense>{move || repo_list().map(|repos| ui! { <RepoBanner repos/> })}</Suspense>
                 {body}
-                <Modal title="New task" open=new_open>
+                <Modal title="New task" open=new_open narrow=true>
                     {move || ui! { <NewTask repos=repo_list().unwrap_or_default() open=new_open/> }}
                 </Modal>
             </div>
@@ -253,9 +254,9 @@ fn NeedCard(item: NeedItem, msg: RwSignal<String>) -> impl IntoView {
 }
 
 /// The New, Active and Done columns, newest task first. Done shows its newest card, then
-/// "Show n more".
+/// "Show n more". An empty New column offers to create the first task.
 #[component]
-fn TaskColumns(tasks: Vec<Value>) -> impl IntoView {
+fn TaskColumns(tasks: Vec<Value>, new_open: RwSignal<bool>) -> impl IntoView {
     let cols = ["New", "Active", "Done"]
         .map(|status| {
             let list: Vec<Value> = tasks
@@ -265,7 +266,9 @@ fn TaskColumns(tasks: Vec<Value>) -> impl IntoView {
                 .cloned()
                 .collect();
             let count = list.len();
-            let cards = if status == "Done" {
+            let cards = if count == 0 {
+                empty_column(status, new_open)
+            } else if status == "Done" {
                 ui! { <DoneCards list/> }.into_any()
             } else {
                 list.into_iter()
@@ -282,6 +285,21 @@ fn TaskColumns(tasks: Vec<Value>) -> impl IntoView {
         })
         .collect_view();
     ui! { <div class="kanban">{cols}</div> }
+}
+
+/// The placeholder of an empty column.
+fn empty_column(status: &str, new_open: RwSignal<bool>) -> AnyView {
+    match status {
+        "New" => ui! {
+            <div class="text-subtle text-center p-6 text-xs flex flex-col items-center gap-2">
+                "No tasks."
+                <button type="button" class="btn btn-ghost" on:click=move |_| new_open.set(true)>"Create the first task"</button>
+            </div>
+        }
+        .into_any(),
+        "Active" => ui! { <p class="m-0 text-subtle text-center p-6 text-xs">"Nothing running"</p> }.into_any(),
+        _ => ui! { <p class="m-0 text-subtle text-center p-6 text-xs">"—"</p> }.into_any(),
+    }
 }
 
 /// The Done column's cards: the newest, then "Show n more", which shows the rest in place.
@@ -396,7 +414,7 @@ fn HintPicker(repos: Vec<Value>, picked: RwSignal<Vec<String>>) -> impl IntoView
     ui! {
         <fieldset class="flex flex-wrap gap-2 items-center border border-border rounded-md p-2">
             <legend class="text-xs text-muted">"Repo hints · optional"</legend>
-            {if repos.is_empty() { ui! { <span class="label">"No repos yet. Add them in Settings, Repos."</span> }.into_any() } else { boxes.into_any() }}
+            {if repos.is_empty() { ui! { <span class="label">"No repos yet — add one in Settings → Repos."</span> }.into_any() } else { boxes.into_any() }}
             <p class="m-0 text-xs text-muted w-full">{HINT_HELP}</p>
         </fieldset>
     }
@@ -412,11 +430,14 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
         RwSignal::new(Vec::<String>::new()),
         RwSignal::new(String::new()),
     );
+    // The app's own message, not the browser's: the title has no `required` attribute.
+    let tried = RwSignal::new(false);
+    let invalid = move || tried.get() && title.with(|t| t.trim().is_empty());
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let t = title.get_untracked().trim().to_owned();
         if t.is_empty() {
-            return msg.set("Title is required.".into());
+            return tried.set(true);
         }
         let body = json!({"title": t, "description": description.get_untracked(), "repo_hints": hints.get_untracked()});
         let go = go.clone();
@@ -433,13 +454,17 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
     ui! {
         <form class="flex flex-col gap-4" on:submit=submit>
             <RepoBanner repos=repos.clone()/>
-            <Field label="Title"><input required maxlength="200" bind:value=title/></Field>
-            <Field label="Description"><textarea rows="3" bind:value=description></textarea></Field>
+            <Field label="Title">
+                <input maxlength="200" aria-required="true" class="aria-invalid:border-err" bind:value=title
+                    aria-invalid=move || invalid().then_some("true") aria-describedby=move || invalid().then_some("title-error")/>
+                {move || invalid().then(|| ui! { <span class="err text-xs normal-case tracking-normal" id="title-error">"Title is required."</span> })}
+            </Field>
+            <Field label="Description"><textarea rows="4" placeholder="What should change, and why?" bind:value=description></textarea></Field>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
-            <div class="flex gap-2">
-                <button type="button" on:click=move |_| open.set(false)>"Cancel"</button>
-                <button type="submit" class="btn-primary">"Create"</button>
+            <div class="flex justify-end gap-2">
+                <button type="button" class="btn btn-ghost" on:click=move |_| open.set(false)>"Cancel"</button>
+                <button type="submit" class="btn btn-primary" disabled=invalid>"Create task"</button>
             </div>
         </form>
     }
@@ -1692,7 +1717,7 @@ mod tests {
             task("t-0005", "Done"),
             task("t-0006", "Done"),
         ];
-        let html = board_html(move || ui! { <TaskColumns tasks/> });
+        let html = board_html(move || ui! { <TaskColumns tasks new_open=RwSignal::new(false)/> });
         let counts: Vec<&str> = html
             .split("class=\"n")
             .skip(1)
@@ -1711,5 +1736,52 @@ mod tests {
         );
         assert!(html.contains(">Show 2 more</button>"), "{html}");
         assert!(html.contains("opacity-75"), "{html}");
+    }
+
+    #[test]
+    fn repo_banner_links_to_settings_repos() {
+        let html = board_html(|| ui! { <RepoBanner repos=Vec::new()/> });
+        assert!(html.contains("callout warn"), "{html}");
+        assert!(html.contains("This hub has no repos."), "{html}");
+        let href = &html[html.find("<a").expect("link")..];
+        let href = &href[href.find("href=\"").unwrap() + 6..];
+        let href = &href[..href.find('"').unwrap()];
+        assert!(
+            href.starts_with("/settings#") && href.ends_with("hub-repos"),
+            "{href}"
+        );
+    }
+
+    #[test]
+    fn task_columns_empty_show_create_and_placeholders() {
+        let html =
+            board_html(|| ui! { <TaskColumns tasks=Vec::new() new_open=RwSignal::new(false)/> });
+        for part in [
+            "No tasks.",
+            ">Create the first task</button>",
+            "Nothing running",
+            ">—<",
+        ] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+    }
+
+    #[test]
+    fn new_task_static_fields() {
+        let html = board_html(|| ui! { <NewTask repos=Vec::new() open=RwSignal::new(true)/> });
+        for part in [
+            "maxlength=\"200\"",
+            "aria-required=\"true\"",
+            "aria-invalid:border-err",
+            "<textarea",
+            "placeholder=\"What should change, and why?\"",
+            "No repos yet — add one in Settings → Repos.",
+            ">Create task</button>",
+            ">Cancel</button>",
+        ] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+        assert!(!html.contains(" required"), "{html}");
+        assert!(!html.contains("Title is required."), "{html}");
     }
 }

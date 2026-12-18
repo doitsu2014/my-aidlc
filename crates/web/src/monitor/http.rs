@@ -4187,7 +4187,7 @@ pub(crate) mod tests {
                 "<ExtBadges id=",
                 "<Modal title=title open>",
                 "Add a repo in Settings → Repos",
-                "/settings#hub-repos",
+                "session.link(\"/settings\", \"hub-repos\")",
                 "fn RepoBanner",
                 "card callout warn",
             ],
