@@ -1231,6 +1231,7 @@ mod tests {
             ".btn-danger",
             ".btn-ghost",
             ".seg",
+            ".switch",
             ".badge",
             ".badge.plain",
             ".badge.ok",

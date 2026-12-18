@@ -146,6 +146,10 @@
   .seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--color-surface-2); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
   .seg button { height: 26px; padding: 0 10px; font: 500 12px var(--font-sans); color: var(--color-muted); background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
   .seg button[aria-pressed="true"] { background: var(--color-surface); color: var(--color-text); box-shadow: var(--shadow-1); }
+  .switch { position: relative; display: inline-block; flex: none; width: 30px; height: 18px; padding: 0; border-radius: 99px; background: var(--color-surface-3); border: 1px solid var(--color-border-strong); cursor: pointer; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--color-muted); transition: .15s; }
+  .switch.on { background: var(--color-accent); border-color: var(--color-accent); }
+  .switch.on::after { left: 14px; background: var(--color-on-accent); }
   .card { background: var(--card-fill), var(--color-surface); border-radius: var(--radius-lg); box-shadow: var(--shadow-1), var(--hi); }
   .card-hd { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--color-border); }
   .card-ft { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 16px; border-top: 1px solid var(--color-border); background: var(--color-surface-2); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
