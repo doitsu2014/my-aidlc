@@ -64,6 +64,9 @@ struct IntentRow {
     label: String,
 }
 
+/// One timeline group: its head and its rows, each with its error flag.
+type Group = (Vec<String>, Vec<(bool, Vec<String>)>);
+
 /// What the page shows, computed from the loaded events (client) or empty (server render).
 #[derive(Clone, Default, PartialEq)]
 struct Model {
@@ -82,7 +85,9 @@ struct Model {
     sessions: Vec<Value>,
     intents: Vec<IntentRow>,
     owner_rows: Vec<Value>,
-    timeline: Vec<(bool, Vec<String>)>,
+    /// The picked intent's runs of one span: the head `[span or "(no stage)", "hh:mm · length d"]`
+    /// and the rows `[time, gap, event, agent, model, via, outcome, ms]` with their error flag.
+    timeline: Vec<Group>,
     events: Vec<Value>,
     in_range: usize,
     trace_options: Vec<String>,
@@ -484,24 +489,21 @@ fn compute(i: Inputs) -> Model {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("(no stage)")
                 .to_owned();
-            timeline.push((
-                false,
-                vec![
-                    name,
-                    format!("start {}", format::fmt_ms(t0, offset)),
-                    format!("length {}", dur(ts_of(run[run.len() - 1]) - t0)),
-                ],
-            ));
+            let head = vec![
+                name,
+                format!(
+                    "{} · length {}",
+                    &format::fmt_ms(t0, offset)[11..16],
+                    dur(ts_of(run[run.len() - 1]) - t0)
+                ),
+            ];
+            let mut rows = Vec::new();
             for e in &run {
                 let t = ts_of(e);
                 let gap = prev.map(|p| format!("+{}", dur(t - p))).unwrap_or_default();
-                let outcome = if is_err(e) {
-                    "! error".to_owned()
-                } else {
-                    text(&e["outcome"])
-                };
+                let outcome = text(&e["outcome"]);
                 let ms = e["ms"].as_f64().map(dur).unwrap_or_default();
-                timeline.push((
+                rows.push((
                     is_err(e),
                     vec![
                         format::fmt_ms(t, offset),
@@ -516,6 +518,7 @@ fn compute(i: Inputs) -> Model {
                 ));
                 prev = Some(t);
             }
+            timeline.push((head, rows));
             i += run.len();
         }
     }
@@ -924,16 +927,37 @@ pub fn MonitorView() -> impl IntoView {
     .into_any();
 
     let timeline = ui! {
-        <section id="timeline" class="card p-4" hidden=move || trace.with(String::is_empty)>
-            <h2 class="card-title">"Timeline"</h2>
-            <ol class="list-none m-0 p-0">{move || model.with(|m| m.timeline.iter().map(|(err, parts)| {
-                let head = parts.len() == 3;
+        <section id="timeline" class="card p-0 min-w-0" hidden=move || trace.with(String::is_empty)>
+            <div class="card-hd">
+                <h2 class="card-title m-0">"Timeline"</h2>
+                <b class="text-sm">{move || trace.get()}</b>
+                <span class="text-xs text-muted">{move || model.with(|m| {
+                    let rows = m.timeline.iter().flat_map(|(_, rows)| rows);
+                    let (n, k) = rows.fold((0, 0), |(n, k), (err, _)| (n + 1, k + usize::from(*err)));
+                    format!("{n} events · {k} errors")
+                })}</span>
+                <span class="flex-1"></span>
+                <button id="timeline-clear" type="button" class="btn btn-ghost btn-sm" on:click=move |_| trace.set(String::new())>"✕ clear"</button>
+            </div>
+            <div class="p-4 flex flex-col gap-4">{move || model.with(|m| m.timeline.iter().map(|(head, rows)| {
                 ui! {
-                    <li class=if head { "font-semibold mt-3 py-1 border-b border-border flex gap-4" } else { "flex flex-wrap gap-x-4 py-1 pl-4 tabular-nums" } class:err=*err>
-                        {parts.iter().map(|p| ui! { <span>{p.clone()}</span> }).collect_view()}
-                    </li>
+                    <div class="flex flex-col gap-1">
+                        <div class="flex items-center gap-2">
+                            <StageChip stage=head[0].clone()/>
+                            <span class="text-xs text-muted">{head[1].clone()}</span>
+                        </div>
+                        <div class="overflow-x-auto"><table class="w-full border-collapse">
+                            <tbody>{rows.iter().map(|(err, r)| ui! {
+                                <tr class:has-error=*err>
+                                    <td class="font-mono text-muted">{r[0].clone()}</td><td class="text-muted">{r[1].clone()}</td><td>{r[2].clone()}</td><td>{r[3].clone()}</td>
+                                    <td class="font-mono text-muted">{r[4].clone()}</td><td>{r[5].clone()}</td>
+                                    <td>{(!r[6].is_empty()).then(|| ui! { <Badge state=r[6].clone()/> })}</td><td class="num">{r[7].clone()}</td>
+                                </tr>
+                            }).collect_view()}</tbody>
+                        </table></div>
+                    </div>
                 }
-            }).collect_view())}</ol>
+            }).collect_view())}</div>
         </section>
     }
     .into_any();
@@ -1224,6 +1248,34 @@ mod tests {
         let m = run(&events, "ms", "agent", "");
         assert_eq!(m.events.len(), 2);
         assert!(m.timeline.is_empty());
+    }
+
+    #[test]
+    fn compute_timeline_groups_runs_of_one_span() {
+        let at = |h: u32, extra: Value| {
+            let mut e = json!({"event": "x", "repo": "r", "trace_id": "a",
+                "ts": format!("2025-12-31T{h:02}:00:00Z")});
+            for (k, v) in extra.as_object().unwrap() {
+                e[k] = v.clone();
+            }
+            e
+        };
+        let events = [
+            at(1, json!({"span_id": "plan"})),
+            at(2, json!({"span_id": "plan", "outcome": "error"})),
+            at(3, json!({"span_id": "build", "outcome": "ok"})),
+            at(4, json!({})),
+        ];
+        let m = run(&events, "ms", "agent", "r/a");
+        let heads: Vec<&str> = m.timeline.iter().map(|(h, _)| h[0].as_str()).collect();
+        assert_eq!(heads, ["plan", "build", "(no stage)"]);
+        assert_eq!(m.timeline[0].0[1], "01:00 · length 1 h 0 m");
+        let sizes: Vec<usize> = m.timeline.iter().map(|(_, rows)| rows.len()).collect();
+        assert_eq!(sizes, [2, 1, 1]);
+        let (err, row) = &m.timeline[0].1[1];
+        assert!(*err);
+        assert_eq!(row[6], "error");
+        assert_eq!(m.timeline[1].1[0].1[6], "ok");
     }
 
     #[test]
