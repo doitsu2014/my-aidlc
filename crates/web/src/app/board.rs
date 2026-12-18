@@ -3,9 +3,12 @@
 //! Titles, notes and artifact text are untrusted: they are only ever text nodes.
 
 use super::client::{
-    confirm, copy_text, focus, local, spawn, use_session, ApiError, NavLink, Session, STALE,
+    confirm, copy_text, focus, local, reveal, spawn, use_session, ApiError, NavLink, Session,
 };
-use super::format::{artifact_tabs, decision_row, dur, full, next_tab, rail_state, short, STAGES};
+use super::format::{
+    artifact_tabs, decision_row, dur, full, gate_body, next_tab, rail_state, short, Decision,
+    STAGES,
+};
 use super::settings::{rows_of, text};
 use super::sidebar::HubInfo;
 use super::{or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, StageRail, Stepper};
@@ -978,53 +981,147 @@ fn AffectedRepos(repos: Vec<Value>) -> impl IntoView {
     .into_any()
 }
 
-/// Approve / Reject a ready stage with policy human. Posts the revision this page showed; a
-/// newer revision is refused (`stale_revision`, shown as the STALE text).
+/// The decision card (`#decision`) of a ready stage with policy human. The buttons and the `A` key
+/// share one `decide`, which posts the revision this page showed; a newer revision is refused
+/// (`stale_revision`), which locks the card until the reviewer reloads.
 #[component]
 fn GatePanel(id: String, row: Value, reload: RwSignal<u32>) -> impl IntoView {
     let session = use_session();
     let reason = RwSignal::new(String::new());
     let msg = RwSignal::new(String::new());
+    let stale = RwSignal::new(false);
     let stage = text(&row["stage"]);
     let revision = row["revision"].as_str().map(str::to_owned);
     let ok = revision.is_some();
+    let rev = short(revision.as_deref());
     let path = format!("/api/intents/{id}/gate");
     let decide = {
         let (stage, revision) = (stage.clone(), revision.clone());
-        move |decision: &'static str| {
-            let text = reason.get_untracked().trim().to_owned();
-            if decision == "reject" && text.is_empty() {
-                return msg.set("A reason is required to reject.".into());
+        move |decision: Decision| {
+            if !ok || stale.get_untracked() {
+                return;
             }
-            let body = json!({"stage": stage, "decision": decision, "revision": revision, "reason": if text.is_empty() { Value::Null } else { json!(text) }});
+            let body = match gate_body(
+                &stage,
+                decision,
+                revision.as_deref(),
+                &reason.get_untracked(),
+            ) {
+                Ok(body) => body,
+                Err(m) => return msg.set(m.to_owned()),
+            };
+            msg.set(String::new());
             let path = path.clone();
             spawn(async move {
                 match session.send("POST", &path, &body).await {
                     Ok(_) => reload.update(|n| *n += 1),
                     Err(ApiError::Status(409, b)) if b["error"] == "stale_revision" => {
-                        msg.set(STALE.into())
+                        stale.set(true)
                     }
                     Err(e) => msg.set(e.to_string()),
                 }
             });
         }
     };
-    let approve = decide.clone();
-    let deciding = match &revision {
-        Some(r) => format!("Deciding on revision {}", short(Some(r))),
-        None => "No reported revision yet.".to_owned(),
+    #[cfg(feature = "hydrate")]
+    {
+        use super::palette::{in_editable, shortcut, KeyPress, OverlaySignal, Shortcut};
+        let decide = decide.clone();
+        let overlays = use_context::<OverlaySignal>();
+        let handle = window_event_listener(leptos::ev::keydown, move |ev| {
+            if ev.repeat() {
+                return;
+            }
+            let key = ev.key();
+            let press = KeyPress {
+                key: &key,
+                ctrl: ev.ctrl_key(),
+                meta: ev.meta_key(),
+                alt: ev.alt_key(),
+            };
+            match shortcut(
+                &press,
+                in_editable(&ev),
+                overlays.and_then(|o| o.0.get_untracked()),
+            ) {
+                Some(Shortcut::Approve) => {
+                    ev.prevent_default();
+                    decide(Decision::Approve);
+                }
+                Some(Shortcut::FocusReason) => {
+                    ev.prevent_default();
+                    focus("gate-reason");
+                }
+                _ => {}
+            }
+        });
+        on_cleanup(move || handle.remove());
+    }
+    // After hydration and the route render, as SettingsView reads its deep link.
+    Effect::new(move |_| set_timeout(|| reveal("decision"), std::time::Duration::ZERO));
+    let reject = decide.clone();
+    let disabled = move || !ok || stale.get();
+    let title = {
+        let mut c = stage.chars();
+        let first: String = c
+            .next()
+            .map(|f| f.to_uppercase().collect())
+            .unwrap_or_default();
+        format!("{first}{} gate is waiting for you", c.as_str())
     };
-    ui! {
-        <Card title="Approval">
-            <p class="m-0">{format!("Stage {stage} waits for a human decision (gate policy human).")}</p>
-            <p class="m-0 label" title=revision.clone().unwrap_or_default()>{deciding}</p>
-            <Field label="Reason"><textarea rows="3" maxlength="2000" placeholder="Reason (required to reject)" bind:value=reason></textarea></Field>
-            <div class="flex gap-2">
-                <button type="button" class="btn-primary" disabled=!ok on:click=move |_| approve("approve")>"Approve"</button>
-                <button type="button" disabled=!ok on:click=move |_| decide("reject")>"Reject"</button>
+    let file = file_name(row["artifact"].as_str().unwrap_or("")).to_owned();
+    let bound = if ok {
+        ui! {
+            <p class="m-0 text-sm text-muted">"Gate policy "<b>"human"</b>". Your decision is bound to revision "<span class="font-mono">{rev.clone()}</span>" of "<span class="font-mono">{file}</span>". If the artifact changes before you submit, the decision is refused and you are asked to reload."</p>
+        }
+        .into_any()
+    } else {
+        ui! { <p class="m-0 text-sm text-muted">"Gate policy "<b>"human"</b>". No reported revision yet."</p> }.into_any()
+    };
+    let approve_label = if ok {
+        format!("Approve {rev}")
+    } else {
+        "Approve".to_owned()
+    };
+    let chip = ok.then(|| {
+        let label = format!("rev {rev}");
+        ui! { <span class="chip" title=revision.clone().unwrap_or_default()>{label}</span> }
+    });
+    let stale_callout = move || {
+        stale.get().then(|| ui! {
+            <div role="alert" class="callout err flex flex-wrap items-center gap-2">
+                <span class="flex-1">"The artifact changed since this page loaded. Your decision was not recorded."</span>
+                <button type="button" class="btn" on:click=move |_| reload.update(|n| *n += 1)>"Reload to review"</button>
             </div>
-            <p class="m-0 text-sm" role="alert">{move || msg.get()}</p>
-        </Card>
+        })
+    };
+    let body = ui! {
+        <div class="p-4 flex flex-col gap-3">
+            {bound}
+            <Field label="Reason"><textarea id="gate-reason" rows="3" maxlength="2000" placeholder="Optional to approve, required to reject" bind:value=reason></textarea></Field>
+            <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
+            {stale_callout}
+        </div>
+    }
+    .into_any();
+    let footer = ui! {
+        <div class="card-ft">
+            <span class="text-xs text-muted mr-auto self-center"><span class="kbd">"A"</span>" approve · "<span class="kbd">"R"</span>" reject (outside the editor)"</span>
+            <button type="button" class="btn btn-danger" disabled=disabled on:click=move |_| reject(Decision::Reject)>"Reject"</button>
+            <button type="button" class="btn btn-primary" disabled=disabled on:click=move |_| decide(Decision::Approve)>{approve_label}</button>
+        </div>
+    }
+    .into_any();
+    ui! {
+        <section id="decision" class="card approve p-0 flex flex-col min-w-0">
+            <div class="card-hd">
+                <h2 class="card-title m-0">{title}</h2>
+                <span class="flex-1"></span>
+                {chip}
+            </div>
+            {body}
+            {footer}
+        </section>
     }
 }
 
@@ -1138,6 +1235,62 @@ mod tests {
             html.contains("class=\"ui tl\"") || html.contains("class=\"tl ui\""),
             "{html}"
         );
+    }
+
+    fn gate_row(revision: Option<&str>) -> Value {
+        json!({"stage": "deploy", "revision": revision, "status": "ready", "policy": "human",
+            "artifact": ".dtech-aidlc/intents/x/review.md"})
+    }
+
+    /// The opening tags of the `<button` elements in `html`.
+    fn buttons(html: &str) -> Vec<&str> {
+        html.split("<button")
+            .skip(1)
+            .map(|b| &b[..b.find("</button>").unwrap()])
+            .collect()
+    }
+
+    #[test]
+    fn gate_panel_with_revision_renders_anchor_buttons_and_hint() {
+        let html = render(Mode::Hub, || {
+            let row = gate_row(Some("fnv1a64:a1b2c3d4e5f6"));
+            ui! { <GatePanel id="I-1".to_owned() row reload=RwSignal::new(0)/> }
+        });
+        assert!(html.contains("id=\"decision\""), "{html}");
+        assert!(html.contains("Deploy gate is waiting for you"), "{html}");
+        assert!(html.contains("id=\"gate-reason\""), "{html}");
+        assert!(
+            html.contains(">A</span>") && html.contains(">R</span>"),
+            "{html}"
+        );
+        assert!(html.contains("reject (outside the editor)"), "{html}");
+        assert!(html.contains("review.md"), "{html}");
+        let b = buttons(&html);
+        let approve = b
+            .iter()
+            .find(|b| b.ends_with(">Approve a1b2c3d4e5"))
+            .expect("approve");
+        let reject = b.iter().find(|b| b.ends_with(">Reject")).expect("reject");
+        assert!(
+            !approve.contains("disabled") && !reject.contains("disabled"),
+            "{html}"
+        );
+        assert!(!html.contains("No reported revision yet."), "{html}");
+    }
+
+    #[test]
+    fn gate_panel_without_revision_disables_both_buttons() {
+        let html = render(Mode::Hub, || {
+            ui! { <GatePanel id="I-1".to_owned() row=gate_row(None) reload=RwSignal::new(0)/> }
+        });
+        let b = buttons(&html);
+        let approve = b.iter().find(|b| b.ends_with(">Approve")).expect("approve");
+        let reject = b.iter().find(|b| b.ends_with(">Reject")).expect("reject");
+        assert!(
+            approve.contains("disabled") && reject.contains("disabled"),
+            "{html}"
+        );
+        assert!(html.contains("No reported revision yet."), "{html}");
     }
 
     #[test]
