@@ -161,6 +161,29 @@
   .badge.live::before { animation: badge-pulse 1.6s infinite; }
   .chip { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: var(--radius-sm); font: 500 11.5px var(--font-mono); background: var(--color-surface-2); border: 1px solid var(--color-border); color: var(--color-muted); }
 
+  /* Stage rail: one segment per stage; the stage hue --c comes from nth-child, never from Rust. */
+  .rail { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; min-width: 84px; }
+  .rail i { height: 5px; border-radius: 99px; background: var(--color-surface-3); }
+  .rail i.done { background: var(--c, var(--color-accent)); opacity: .55; }
+  .rail i.cur { background: var(--c, var(--color-accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c, var(--color-accent)) 25%, transparent); }
+  .rail i.blocked { background: var(--color-err); }
+  .rail i.wait { background: repeating-linear-gradient(135deg, var(--color-warn) 0 3px, transparent 3px 6px); }
+  .rail i:nth-child(1){--c:var(--color-st-plan)} .rail i:nth-child(2){--c:var(--color-st-design)} .rail i:nth-child(3){--c:var(--color-st-build)}
+  .rail i:nth-child(4){--c:var(--color-st-test)} .rail i:nth-child(5){--c:var(--color-st-deploy)} .rail i:nth-child(6){--c:var(--color-st-maintain)}
+
+  /* Stepper: the large rail with labels in the intent header. */
+  .stepper { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+  .step { position: relative; padding: 10px 12px 10px; border-radius: var(--radius-md); background: var(--color-surface-2); border: 1px solid var(--color-border); }
+  .step::before { content: ""; position: absolute; left: 10px; right: 10px; top: -1px; height: 3px; border-radius: 0 0 3px 3px; background: var(--color-surface-3); }
+  .step.done::before { background: var(--c); opacity: .6; }
+  .step.cur { border-color: color-mix(in srgb, var(--c) 55%, transparent); background: color-mix(in srgb, var(--c) 8%, var(--color-surface)); }
+  .step.cur::before { background: var(--c); }
+  .step .n { font: 600 11px var(--font-mono); color: var(--color-subtle); }
+  .step .t { font-weight: 600; font-size: 13px; text-transform: capitalize; }
+  .step .s { font-size: 11.5px; color: var(--color-muted); margin-top: 2px; }
+  .step:nth-child(1){--c:var(--color-st-plan)} .step:nth-child(2){--c:var(--color-st-design)} .step:nth-child(3){--c:var(--color-st-build)}
+  .step:nth-child(4){--c:var(--color-st-test)} .step:nth-child(5){--c:var(--color-st-deploy)} .step:nth-child(6){--c:var(--color-st-maintain)}
+
   .side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; background: color-mix(in srgb, var(--color-surface) 70%, transparent); border-right: 1px solid var(--color-border); }
   .logo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--color-accent), var(--color-accent-2)); color: #fff; box-shadow: 0 4px 14px -4px var(--color-accent-ring); font-weight: 800; font-size: 13px; }
   .nav a { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--radius-md); color: var(--color-muted); font-weight: 500; text-decoration: none; }
