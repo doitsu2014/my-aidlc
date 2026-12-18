@@ -3937,6 +3937,84 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn monitor_page_has_every_br_mon_01_panel() {
+        for (ctx, parent, _) in [fixture(&[]), fixture_hub(&[])] {
+            let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+            for id in [
+                "tiles",
+                "spark-sessions",
+                "spark-ms",
+                "spark-tokens",
+                "spark-errors",
+                "chart",
+                "agents",
+                "sessions",
+                "sessions-q",
+                "intents",
+                "events",
+                "trace",
+                "f-outcome",
+                "f-event",
+                "f-agent",
+                "f-text",
+                "f-clear",
+                "count",
+                "timeline",
+                "auto",
+                "theme-dark",
+                "theme-light",
+                "updated",
+                "cap",
+            ] {
+                assert!(page.contains(&format!("id=\"{id}\"")), "{id}: {page}");
+            }
+            let at = page.find("id=\"tiles\"").unwrap();
+            let tiles = &page[at..at + page[at..].find("</section>").unwrap()];
+            for label in ["Sessions", "Agent time", "Tokens", "Errors"] {
+                assert!(tiles.contains(&format!(">{label}<")), "{label}: {tiles}");
+            }
+            std::fs::remove_dir_all(parent).unwrap();
+        }
+    }
+
+    #[test]
+    fn monitor_events_filter_bar_labels_and_count() {
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        for (id, label) in [
+            ("trace", "Intent"),
+            ("f-outcome", "Outcome"),
+            ("f-event", "Event"),
+            ("f-agent", "Agent"),
+        ] {
+            let (tag, _) = tag_with(&page, &format!("id=\"{id}\""));
+            assert!(tag.contains(&format!("aria-label=\"{label}\"")), "{tag}");
+            let at = page.find(tag).unwrap();
+            assert!(
+                page[at..].contains(&format!(">{label}: all</option>")),
+                "{id}"
+            );
+        }
+        let (clear, _) = tag_with(&page, "id=\"f-clear\"");
+        let at = page.find(clear).unwrap() + clear.len();
+        assert!(page[at..].starts_with(">Clear<"), "{clear}");
+        assert!(page.contains("Showing 0 of 0 events"), "{page}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn monitor_sessions_card_is_last() {
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        let sessions = page.find("id=\"sessions\"").unwrap();
+        assert!(sessions > page.find("id=\"events\"").unwrap(), "{page}");
+        let card = &page[sessions..sessions + page[sessions..].find("</section>").unwrap()];
+        assert!(card.contains("id=\"sessions-q\""), "{card}");
+        assert!(card.contains(">Sessions<"), "{card}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
     fn monitor_empty_states_render_hidden() {
         let (ctx, parent, _) = fixture(&[]);
         let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;

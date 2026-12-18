@@ -923,6 +923,99 @@ pub fn MonitorView() -> impl IntoView {
     }
     .into_any();
 
+    let timeline = ui! {
+        <section id="timeline" class="card p-4" hidden=move || trace.with(String::is_empty)>
+            <h2 class="card-title">"Timeline"</h2>
+            <ol class="list-none m-0 p-0">{move || model.with(|m| m.timeline.iter().map(|(err, parts)| {
+                let head = parts.len() == 3;
+                ui! {
+                    <li class=if head { "font-semibold mt-3 py-1 border-b border-border flex gap-4" } else { "flex flex-wrap gap-x-4 py-1 pl-4 tabular-nums" } class:err=*err>
+                        {parts.iter().map(|p| ui! { <span>{p.clone()}</span> }).collect_view()}
+                    </li>
+                }
+            }).collect_view())}</ol>
+        </section>
+    }
+    .into_any();
+    let intents_card = ui! {
+        <section class="card p-0 min-w-0">
+            <div class="card-hd">
+                <h2 class="card-title m-0">"Intents"</h2>
+                <span class="flex-1"></span>
+                <span class="text-xs text-subtle">"Click a row to filter events · progress and tokens are all-time"</span>
+            </div>
+            <div class="p-4 overflow-x-auto"><table id="intents" class="w-full border-collapse">
+                <thead><tr>{move || intent_columns(&repo.get()).into_iter().map(|h| header("intents", h)).collect_view()}</tr></thead>
+                <tbody>{intents_rows}</tbody>
+            </table></div>
+        </section>
+    }
+    .into_any();
+    let events_card = ui! {
+        <section id="events" class="card p-0 min-w-0">
+            <div class="card-hd flex-wrap">
+                <h2 class="card-title m-0">"Events"</h2>
+                <select id="trace" aria-label="Intent" on:change=move |ev| trace.set(event_target_value(&ev))><option value="">"Intent: all"</option>{options(|m| &m.trace_options, trace.into())}</select>
+                <select id="f-outcome" aria-label="Outcome" on:change=set_filter(|f, v| f.outcome = v)>
+                    <option value="" selected=move || filters.with(|f| f.outcome.is_empty())>"Outcome: all"</option>
+                    <option value="ok" selected=move || filters.with(|f| f.outcome == "ok")>"ok"</option>
+                    <option value="error" selected=move || filters.with(|f| f.outcome == "error")>"error"</option>
+                </select>
+                <select id="f-event" aria-label="Event" on:change=set_filter(|f, v| f.event = v)><option value="">"Event: all"</option>{options(|m| &m.event_options, Signal::derive(move || filters.with(|f| f.event.clone())))}</select>
+                <select id="f-agent" aria-label="Agent" on:change=set_filter(|f, v| f.agent = v)><option value="">"Agent: all"</option>{options(|m| &m.agent_options, Signal::derive(move || filters.with(|f| f.agent.clone())))}</select>
+                <input id="f-text" type="search" placeholder="Filter events…" aria-label="Search events" prop:value=move || filters.with(|f| f.text.clone()) on:input=set_filter(|f, v| f.text = v)/>
+                <button id="f-clear" type="button" class="btn btn-ghost btn-sm" on:click=move |_| { filters.set(Filters::default()); trace.set(String::new()); }>"Clear"</button>
+                <span class="flex-1"></span>
+                <span id="count" class="text-xs text-muted">{move || model.with(|m| format!("Showing {} of {} events", m.events.len(), m.in_range))}</span>
+            </div>
+            <div class="p-4 max-h-[70vh] overflow-auto"><table class="w-full border-collapse">
+                <thead><tr>{move || event_columns(&repo.get()).into_iter().map(|h| header("events", h)).collect_view()}</tr></thead>
+                <tbody>{move || {
+                    let all = repo.get().is_empty();
+                    model.with(|m| m.events.iter().map(|e| {
+                        let outcome = text(&e["outcome"]);
+                        ui! {
+                            <tr class:has-error=is_err(e)>
+                                {all.then(|| ui! { <td>{text(&e["repo"])}</td> })}
+                                <td class="font-mono text-muted">{local(e["ts"].as_str().unwrap_or(""))}</td><td>{text(&e["event"])}</td><td>{text(&e["trace_id"])}</td><td><StageChip stage=text(&e["stage"])/></td>
+                                <td>{text(&e["agent"])}</td><td class="font-mono text-muted">{text(&e["model"])}</td><td>{text(&e["via"])}</td>
+                                <td>{(!outcome.is_empty()).then(|| ui! { <Badge state=outcome.clone()/> })}</td><td class="num">{e["ms"].as_f64().map(dur).unwrap_or_default()}</td>
+                            </tr>
+                        }
+                    }).collect_view())
+                }}</tbody>
+            </table></div>
+        </section>
+    }
+    .into_any();
+    let sessions_card = ui! {
+        <section id="sessions" class="card p-0 min-w-0" hidden=move || model.with(|m| m.sessions.is_empty()) && sessions_q.get().is_empty()>
+            <div class="card-hd flex-wrap">
+                <h2 class="card-title m-0">"Sessions"</h2>
+                <span class="text-xs text-subtle">"latest snapshot per session, main transcript"</span>
+                <span class="flex-1"></span>
+                <input id="sessions-q" type="search" placeholder="Search sessions…" aria-label="Search sessions" bind:value=sessions_q/>
+            </div>
+            <div class="p-4 overflow-x-auto"><table class="w-full border-collapse">
+                <thead><tr><th>"Session"</th><th>"Updated"</th><th>"Checkpoint"</th><th>"Outcome"</th><th class="num">"Responses"</th><th class="num">"Input"</th><th class="num">"Output"</th><th class="num">"Cache read"</th><th class="num">"Cache write"</th></tr></thead>
+                <tbody>{move || model.with(|m| m.sessions.iter().map(|s| {
+                    let oc = outcome_of(s);
+                    let sid = text(&s["session_id"]);
+                    let status = (s["usage_status"] != "available").then(|| format!(" {} ({})", text(&s["usage_status"]), text(&s["usage_reason"])));
+                    ui! {
+                        <tr class:has-error={oc == "error"}>
+                            <td title=sid.clone()>{sid.chars().take(8).collect::<String>()}</td><td>{local(s["ts"].as_str().unwrap_or(""))}</td><td>{text(&s["checkpoint"])}</td>
+                            <td><Badge state=oc.clone()/>{status.map(|t| ui! { <span class="label">{t}</span> })}</td>
+                            <td class="num">{text(&s["usage_record_count"])}</td>
+                            {["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].map(|k| tok_cell(Some(s).filter(|s| !s[k].is_null()), k))}
+                        </tr>
+                    }
+                }).collect_view())}</tbody>
+            </table></div>
+        </section>
+    }
+    .into_any();
+
     ui! {
         <main id="view-monitor">
             <PageBar title="Monitor" msg=msg>
@@ -936,81 +1029,12 @@ pub fn MonitorView() -> impl IntoView {
             <div class="px-4 py-6 flex flex-col gap-6">
                 <p id="cap" class="callout warn m-0" hidden=move || !capped.get()>"Latest 5000 events only, older data may be missing."</p>
                 <div class="flex flex-col gap-6" hidden=move || no_repos.get()>
+                {timeline}
                 <section id="tiles" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">{tiles}</section>
                 {charts}
-                <section id="sessions" class="card p-4" hidden=move || model.with(|m| m.sessions.is_empty()) && sessions_q.get().is_empty()>
-                    <div class="flex flex-wrap gap-x-4 gap-y-2 items-center mb-3">
-                        <h2 class="card-title m-0 flex-1">"Session token usage (main transcript, latest snapshot per session)"</h2>
-                        <input id="sessions-q" type="search" placeholder="Search sessions…" aria-label="Search sessions" bind:value=sessions_q/>
-                    </div>
-                    <div class="overflow-x-auto"><table class="w-full border-collapse">
-                        <thead><tr><th>"Session"</th><th>"Updated"</th><th>"Checkpoint"</th><th>"Outcome"</th><th class="num">"Responses"</th><th class="num">"Input"</th><th class="num">"Output"</th><th class="num">"Cache read"</th><th class="num">"Cache write"</th></tr></thead>
-                        <tbody>{move || model.with(|m| m.sessions.iter().map(|s| {
-                            let oc = outcome_of(s);
-                            let sid = text(&s["session_id"]);
-                            let status = (s["usage_status"] != "available").then(|| format!(" {} ({})", text(&s["usage_status"]), text(&s["usage_reason"])));
-                            ui! {
-                                <tr class:has-error={oc == "error"}>
-                                    <td title=sid.clone()>{sid.chars().take(8).collect::<String>()}</td><td>{local(s["ts"].as_str().unwrap_or(""))}</td><td>{text(&s["checkpoint"])}</td>
-                                    <td><Badge state=oc.clone()/>{status.map(|t| ui! { <span class="label">{t}</span> })}</td>
-                                    <td class="num">{text(&s["usage_record_count"])}</td>
-                                    {["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].map(|k| tok_cell(Some(s).filter(|s| !s[k].is_null()), k))}
-                                </tr>
-                            }
-                        }).collect_view())}</tbody>
-                    </table></div>
-                </section>
-                <section class="card p-4">
-                    <h2 class="card-title">"Intents (events and errors follow the range; progress and tokens are all-time)"</h2>
-                    <div class="overflow-x-auto"><table id="intents" class="w-full border-collapse">
-                        <thead><tr>{move || intent_columns(&repo.get()).into_iter().map(|h| header("intents", h)).collect_view()}</tr></thead>
-                        <tbody>{intents_rows}</tbody>
-                    </table></div>
-                </section>
-                <section id="filters" class="card p-4 flex flex-wrap gap-x-4 gap-y-3 items-end">
-                    <label class="field">"Intent"<select id="trace" on:change=move |ev| trace.set(event_target_value(&ev))><option value="">"all"</option>{options(|m| &m.trace_options, trace.into())}</select></label>
-                    <label class="field">"Outcome"<select id="f-outcome" on:change=set_filter(|f, v| f.outcome = v)>
-                        <option value="" selected=move || filters.with(|f| f.outcome.is_empty())>"all"</option>
-                        <option value="ok" selected=move || filters.with(|f| f.outcome == "ok")>"ok"</option>
-                        <option value="error" selected=move || filters.with(|f| f.outcome == "error")>"error"</option>
-                    </select></label>
-                    <label class="field">"Event"<select id="f-event" on:change=set_filter(|f, v| f.event = v)><option value="">"all"</option>{options(|m| &m.event_options, Signal::derive(move || filters.with(|f| f.event.clone())))}</select></label>
-                    <label class="field">"Agent"<select id="f-agent" on:change=set_filter(|f, v| f.agent = v)><option value="">"all"</option>{options(|m| &m.agent_options, Signal::derive(move || filters.with(|f| f.agent.clone())))}</select></label>
-                    <label class="field grow">"Search"<input id="f-text" type="search" placeholder="Filter events…" prop:value=move || filters.with(|f| f.text.clone()) on:input=set_filter(|f, v| f.text = v)/></label>
-                    <button id="f-clear" type="button" on:click=move |_| { filters.set(Filters::default()); trace.set(String::new()); }>"Clear filters"</button>
-                    <span id="count" class="text-sm text-muted self-center">{move || model.with(|m| format!("Showing {} of {} events", m.events.len(), m.in_range))}</span>
-                </section>
-                <section id="timeline" class="card p-4" hidden=move || trace.with(String::is_empty)>
-                    <h2 class="card-title">"Timeline"</h2>
-                    <ol class="list-none m-0 p-0">{move || model.with(|m| m.timeline.iter().map(|(err, parts)| {
-                        let head = parts.len() == 3;
-                        ui! {
-                            <li class=if head { "font-semibold mt-3 py-1 border-b border-border flex gap-4" } else { "flex flex-wrap gap-x-4 py-1 pl-4 tabular-nums" } class:err=*err>
-                                {parts.iter().map(|p| ui! { <span>{p.clone()}</span> }).collect_view()}
-                            </li>
-                        }
-                    }).collect_view())}</ol>
-                </section>
-                <section id="events" class="card p-4">
-                    <h2 class="card-title">"Events"</h2>
-                    <div class="max-h-[70vh] overflow-auto"><table class="w-full border-collapse">
-                        <thead><tr>{move || event_columns(&repo.get()).into_iter().map(|h| header("events", h)).collect_view()}</tr></thead>
-                        <tbody>{move || {
-                            let all = repo.get().is_empty();
-                            model.with(|m| m.events.iter().map(|e| {
-                                let outcome = if is_err(e) { "! error".to_owned() } else { text(&e["outcome"]) };
-                                ui! {
-                                    <tr class:has-error=is_err(e)>
-                                        {all.then(|| ui! { <td>{text(&e["repo"])}</td> })}
-                                        <td>{local(e["ts"].as_str().unwrap_or(""))}</td><td>{text(&e["event"])}</td><td>{text(&e["trace_id"])}</td><td>{text(&e["stage"])}</td>
-                                        <td>{text(&e["agent"])}</td><td>{text(&e["model"])}</td><td>{text(&e["via"])}</td>
-                                        <td class:err=is_err(e)>{outcome}</td><td class="num">{e["ms"].as_f64().map(dur).unwrap_or_default()}</td>
-                                    </tr>
-                                }
-                            }).collect_view())
-                        }}</tbody>
-                    </table></div>
-                </section>
+                {intents_card}
+                {events_card}
+                {sessions_card}
                 </div>
                 <section id="no-repos" class="card p-8 flex flex-col items-center gap-2 text-center" hidden=move || !no_repos.get()>
                     <h2 class="m-0 text-base font-semibold">"No repos registered"</h2>
