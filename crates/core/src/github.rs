@@ -486,7 +486,7 @@ pub fn login_interactive(bin: &Path, env: &[(String, String)]) -> Result<(), Str
 
 /// How long `login_device` waits for gh to print the code.
 const DEVICE_WAIT: Duration = if cfg!(test) {
-    Duration::from_secs(2)
+    Duration::from_millis(300)
 } else {
     Duration::from_secs(15)
 };

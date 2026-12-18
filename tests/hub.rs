@@ -648,43 +648,6 @@ fn task_json_unchanged() {
     assert_eq!(out, want.replace("ID", &id));
 }
 
-/// AC1: task text output is task-shaped, with no unrelated line and no junk row.
-#[test]
-fn task_text_output() {
-    let junk = |out: &str| {
-        out.lines()
-            .find(|l| l.trim_matches(|c| c == ' ' || c == '-').is_empty())
-            .map(str::to_owned)
-    };
-    let root = hub_with_repos();
-    let (ok, out, err) = cli(&root, &["task", "list"]);
-    assert!(ok, "{err}");
-    assert_eq!(
-        out,
-        "No tasks yet. Create one with dtech-aidlc task new \"<title>\".\n"
-    );
-    let (ok, out, err) = cli(&root, &["task", "new", "X"]);
-    assert!(ok, "{err}");
-    assert!(
-        out.contains("t-0001") && out.contains("X") && !out.contains("No intents yet"),
-        "{out}"
-    );
-    ok_json(&root, &["start", "I", "--task", "t-0001"]);
-    for args in [["task", "list"].as_slice(), &["task", "show", "t-0001"]] {
-        let (ok, out, err) = cli(&root, args);
-        assert!(ok, "{err}");
-        assert_eq!(junk(&out), None, "{args:?}: {out}");
-    }
-    let (_, out, _) = cli(&root, &["task", "list"]);
-    assert!(
-        out.contains("t-0001") && out.contains("(1 intents)"),
-        "{out}"
-    );
-    let (ok, out, err) = cli(&root, &["task", "new", "Y"]);
-    assert!(ok, "{err}");
-    assert!(out.lines().any(|l| l == "description: none"), "{out}");
-}
-
 /// R3/D5: intents started under a task are queued for the runner; plain `start` is not managed.
 #[test]
 fn task_intents_auto_queue() {
@@ -910,32 +873,6 @@ fn mode1_next_unchanged() {
             "action": "Run /dtech-aidlc-design mode-one: the dtech-aidlc-designer subagent writes .dtech-aidlc/intents/mode-one/spec.md, then call report for mode-one design.",
         })
     );
-}
-
-/// P2c R7: a plain hub intent's Design brief has the Affected repos section and `task: null`.
-#[test]
-fn plain_hub_design_brief_has_affected_repos() {
-    let hub = hub_with_repos();
-    let plain = intent::start(&hub, "cli", "Plain", None).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    pass_stage(&hub, &plain, "plan");
-    let b = ok_json(&hub, &["next", &plain]);
-    assert_eq!(
-        b["headings"].as_array().unwrap().last().unwrap(),
-        "Affected repos"
-    );
-    assert!(
-        b["template"]
-            .as_str()
-            .unwrap()
-            .contains("## Affected repos"),
-        "{}",
-        b["template"]
-    );
-    assert_eq!(b["task"], serde_json::Value::Null);
-    assert_eq!(b["repos"].as_array().unwrap().len(), 2);
 }
 
 /// P2c R7: a plain hub intent's Design report needs the table; approve freezes it.

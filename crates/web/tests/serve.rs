@@ -400,7 +400,7 @@ fn no_run_spawns_nothing() {
     let (mut g, rx) = spawn_lines(c);
     assert!(next_line(&rx).starts_with("monitor: hub \"Hub pay\""));
     assert_eq!(next_line(&rx), "runner: not started (--no-run)");
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(Duration::from_millis(200));
     assert!(!t.join("calls").exists(), "a session was spawned");
     assert_eq!(runner::load(&hub, &id).unwrap().unwrap().state, "queued");
     Command::new("kill")

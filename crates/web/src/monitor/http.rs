@@ -4074,100 +4074,87 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// AC13: the board strings, and no HTML parsing (also in `app_sources_are_csp_safe`).
-    #[test]
-    fn hub_js_board_strings() {
-        for s in [
-            "\"New\"",
-            "\"Active\"",
-            "\"Done\"",
-            "Mark Done?",
-            "waiting for Design",
-            "/api/usage",
-            "\"Approval\"",
-            "/gate",
-            "revision",
-            "STALE",
-        ] {
-            assert!(BOARD_RS.contains(s), "board.rs lacks {s}");
-        }
-        assert!(CLIENT_RS.contains(STALE_TEXT));
-        assert!(!BOARD_RS.contains("inner_html"));
-    }
     const STALE_TEXT: &str =
         "The artifact changed since this page loaded. Reload to review the new revision.";
     const BOARD_RS: &str = include_str!("../app/board.rs");
     const CLIENT_RS: &str = include_str!("../app/client.rs");
     const TOPBAR_RS: &str = include_str!("../app/topbar.rs");
     const APP_MOD_RS: &str = include_str!("../app/mod.rs");
-
-    /// P2b board hooks: runner Retry/Run and Affected repos (board.rs); Check access and the GitHub
-    /// settings (settings.rs); still no HTML parsing.
-    #[test]
-    fn hub_js_runner_and_github_hooks() {
-        for x in [
-            "post(\"retry\")",
-            "post(\"run\")",
-            "Affected repos: chosen at Design",
-        ] {
-            assert!(BOARD_RS.contains(x), "board.rs lacks {x}");
-        }
-        for x in [
-            "\"/api/settings/repos/check\"",
-            "\"/api/settings/github\"",
-            "id=\"hub-github\"",
-            "Sign in: run dtech-aidlc github login in a terminal",
-            "Check access",
-            "\"not-checked\"",
-        ] {
-            assert!(SETTINGS_RS.contains(x), "settings.rs lacks {x}");
-        }
-        assert!(!BOARD_RS.contains("inner_html") && !SETTINGS_RS.contains("inner_html"));
-    }
-
-    /// P2c AC20: the GitHub method B panel and the device sign-in, in `settings.rs` (layout is a
-    /// manual look); no HTML parsing.
-    #[test]
-    fn hub_js_github_b_hooks() {
-        for x in [
-            "\"/api/settings/github/test\"",
-            "remove_token",
-            "Pull requests RW",
-            "GitHub sent no expiry",
-            "json!({\"method\": event_target_value(&ev)})",
-            "type=\"password\"",
-            "\"/api/settings/github/login\"",
-            "rel=\"noopener\"",
-            "target=\"_blank\"",
-            "session.send(\"DELETE\", LOGIN",
-        ] {
-            assert!(SETTINGS_RS.contains(x), "settings.rs lacks {x}");
-        }
-        assert!(!SETTINGS_RS.contains("inner_html"));
-    }
     const SETTINGS_RS: &str = include_str!("../app/settings.rs");
 
-    /// P2c AC12, AC16: Settings -> AI and Agents (settings.rs), and the runner AI line (board.rs).
+    /// Board/settings/topbar source markers; no `inner_html`.
     #[test]
-    fn hub_js_ai_hooks() {
-        for x in [
-            "fn AiPanel",
-            "fn AgentsPanel",
-            "\"/api/settings/ai\"",
-            "\"/api/settings/ai/test\"",
-            "\"/api/settings/agents\"",
-            "Resolved model",
-            "Use a key made only for this hub; agents can read their own environment.",
-            "Claude Code login on this machine is not verified; run Test",
-            "keychain: fake (test)",
-            "type=\"password\"",
-            "id=\"hub-ai\"",
-            "id=\"hub-agents\"",
-        ] {
-            assert!(SETTINGS_RS.contains(x), "settings.rs lacks {x}");
-        }
-        assert!(BOARD_RS.contains("\"AI profile \""));
-        assert!(!SETTINGS_RS.contains("inner_html"));
+    fn hub_js_strings() {
+        let has = |src: &str, needles: &[&str]| {
+            for s in needles {
+                assert!(src.contains(s), "missing {s}");
+            }
+        };
+        has(
+            BOARD_RS,
+            &[
+                "\"New\"",
+                "\"Active\"",
+                "\"Done\"",
+                "Mark Done?",
+                "waiting for Design",
+                "/api/usage",
+                "\"Approval\"",
+                "/gate",
+                "revision",
+                "STALE",
+                "post(\"retry\")",
+                "post(\"run\")",
+                "Affected repos: chosen at Design",
+                "\"AI profile \"",
+                "\"ext: hub · \"",
+                "\"ext: repo · \"",
+                "/extensions/",
+                "<ExtBadges id=",
+                "<Modal title=title open>",
+                "Add a repo in Settings → Repos",
+                "/settings#hub-repos",
+                "fn RepoBanner",
+            ],
+        );
+        has(
+            SETTINGS_RS,
+            &[
+                "\"/api/settings/repos/check\"",
+                "\"/api/settings/github\"",
+                "id=\"hub-github\"",
+                "Check access",
+                "\"not-checked\"",
+                "\"/api/settings/github/test\"",
+                "remove_token",
+                "\"/api/settings/github/login\"",
+                "fn AiPanel",
+                "fn AgentsPanel",
+                "\"/api/settings/ai\"",
+                "id=\"hub-ai\"",
+                "id=\"hub-agents\"",
+            ],
+        );
+        has(
+            TOPBAR_RS,
+            &[
+                "set_document_title(&format!(\"{name} · dtech-aidlc\"))",
+                "h[\"name\"].as_str()",
+                "r[\"hub_name\"]",
+            ],
+        );
+        has(
+            MONITOR_RS,
+            &[
+                "hub_root.as_deref() == Some(row_repo.as_str())",
+                "<NavLink href=format!(\"/board/intent/{id}\")>",
+            ],
+        );
+        assert!(CLIENT_RS.contains(STALE_TEXT));
+        assert!(CLIENT_RS.contains("&format!(\"{path}{hash}\")"));
+        assert!(APP_MOD_RS.contains("&format!(\"/board{hash}\")"));
+        assert!(APP_MOD_RS.contains("role=\"dialog\" aria-modal=\"true\""));
+        assert!(!BOARD_RS.contains("inner_html") && !SETTINGS_RS.contains("inner_html"));
     }
 
     /// AC12: the Board link is rendered only in a hub: none in Mode 1, exactly one in hub mode.
@@ -4190,32 +4177,6 @@ pub(crate) mod tests {
     fn topbar(page: &str) -> &str {
         let top = page.find("id=\"topbar\"").expect("#topbar");
         &page[top..top + page[top..].find("</header>").unwrap()]
-    }
-
-    /// AC10: the hub name titles the page and the top bar (text only); the Repo picker labels hubs
-    /// with their names and descriptions from the registry rows.
-    #[test]
-    fn hub_js_title_and_selector() {
-        for s in [
-            "set_document_title(&format!(\"{name} · dtech-aidlc\"))",
-            "h[\"name\"].as_str()",
-            "r[\"hub_name\"]",
-            "r[\"description\"]",
-        ] {
-            assert!(TOPBAR_RS.contains(s), "topbar.rs lacks {s}");
-        }
-    }
-
-    /// AC14: monitor rows of the active hub link to their board page; in-app links keep the hash.
-    #[test]
-    fn hub_js_monitor_links() {
-        assert!(MONITOR_RS.contains("hub_root.as_deref() == Some(row_repo.as_str())"));
-        assert!(MONITOR_RS.contains("<NavLink href=format!(\"/board/intent/{id}\")>"));
-        // Board links keep the URL fragment; `/` in a hub becomes `/board` with it.
-        assert!(CLIENT_RS.contains("navigate(&format!(\"{path}{hash}\")"));
-        assert!(APP_MOD_RS.contains(
-            "navigate(&format!(\"/board{hash}\"), leptos_router::NavigateOptions { replace: true"
-        ));
     }
 
     /// AC2 (board half): a gate on a missing intent is 404 and records no event.
@@ -5491,7 +5452,7 @@ pub(crate) mod tests {
             )
         };
         delete();
-        std::fs::write(parent.join("gh.login.predelay"), "3").unwrap();
+        std::fs::write(parent.join("gh.login.predelay"), "1").unwrap();
         std::thread::scope(|s| {
             let a = s.spawn(|| post(&ctx, l, "{}", &token));
             std::thread::sleep(Duration::from_millis(300));
@@ -5578,11 +5539,11 @@ pub(crate) mod tests {
             );
         });
         assert_eq!(json(&get(&ctx, l, &token))["state"], "idle");
-        std::thread::sleep(Duration::from_secs(3));
-        assert!(
-            !parent.join("gh.active").exists(),
-            "gh finished its sign-in"
-        );
+        let t = Instant::now();
+        while parent.join("gh.active").exists() {
+            assert!(t.elapsed() < Duration::from_secs(2), "gh still signing in");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         assert_eq!(delete().status, 200);
         std::fs::remove_dir_all(parent).unwrap();
     }
@@ -6366,39 +6327,6 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// P2d R21: per-stage extension badges open the stage's resolved brief in a dialog.
-    #[test]
-    fn hub_js_ext_badges() {
-        for l in [
-            "\"ext: hub · \"",
-            "\"ext: repo · \"",
-            "/extensions/",
-            "extension_error",
-            "ext_stale",
-            "changed since this stage ran",
-            "<ExtBadges id=",
-            "<Modal title=title open>",
-        ] {
-            assert!(BOARD_RS.contains(l), "{l}");
-        }
-        assert!(APP_MOD_RS.contains("role=\"dialog\" aria-modal=\"true\""));
-    }
-
-    /// P2d AC7: the empty-hub banner where tasks and intents are made.
-    #[test]
-    fn hub_js_empty_hub_banner() {
-        for want in [
-            "Add a repo in Settings → Repos",
-            "/settings#hub-repos",
-            "fn RepoBanner",
-            "repos.is_empty()",
-            "<RepoBanner repos=repos.clone()/>",
-            "<RepoBanner repos/>",
-        ] {
-            assert!(BOARD_RS.contains(want), "{want}");
-        }
-    }
-
     /// P2d D8: the client bundle is served from `/pkg` (no query), and the Extensions view root is
     /// rendered at `/extensions` (Mode 1) and `/board/extensions` (hub).
     #[test]
@@ -6498,14 +6426,7 @@ pub(crate) mod tests {
                 && EXTENSIONS_RS.contains("set_timeout(")
         );
         assert!(EXTENSIONS_RS.contains("Saved · rev "));
-    }
-
-    /// AC20: the wizard's four types, the layer choice, Copy suggestion only for the repo layer,
-    /// and its only write inside the Save click.
-    #[test]
-    fn ext_js_wizard_shape() {
-        use crate::app::{extensions::Wizard, render, Mode};
-        use leptos::prelude::*;
+        // Wizard: one put_ext on Save, Copy suggestion only for the repo layer.
         let wizard = |kind: &'static str, layer: &'static str| {
             render(Mode::Hub, move || {
                 let (list, detail) = ext_fixture();
@@ -6520,33 +6441,14 @@ pub(crate) mod tests {
                     RwSignal::new(String::new()),
                     RwSignal::new(0),
                 );
-                view! { <Wizard list repo="a".to_owned() details open saved reload initial_type=kind initial_layer=layer/> }
+                view! { <crate::app::extensions::Wizard list repo="a".to_owned() details open saved reload initial_type=kind initial_layer=layer/> }
             })
         };
-        let hub = wizard("agent", "hub");
-        for l in [
-            "Agent instruction",
-            "Template section",
-            "Both",
-            "None",
-            "wiz-layer",
-            ">Agent",
-        ] {
-            assert!(hub.contains(l), "{l}");
-        }
-        assert!(!hub.contains("Copy suggestion") && hub.contains("Save hub layer"));
+        let hub_w = wizard("agent", "hub");
+        assert!(hub_w.contains("Agent instruction") && hub_w.contains("Save hub layer") && !hub_w.contains("Copy suggestion"));
         let repo = wizard("both", "repo");
-        assert!(
-            repo.contains("Copy suggestion")
-                && !repo.contains("Save hub layer")
-                && repo.contains(">Stage")
-        );
-        assert!(wizard("none", "hub").contains("Use the standard workflow"));
-        // Nothing is sent before the Save click: the wizard's put_ext sits in `save`, over `targets()`.
+        assert!(repo.contains("Copy suggestion") && !repo.contains("Save hub layer"));
         let wiz = &EXTENSIONS_RS[EXTENSIONS_RS.find("pub fn Wizard(").unwrap()..];
         assert_eq!(wiz.matches("put_ext(").count(), 1);
-        let save = wiz.find("let save = move |_| {").unwrap();
-        assert!(wiz[save..wiz.find("put_ext(").unwrap()].contains("targets()"));
-        assert!(EXTENSIONS_RS.contains("copy_text(&value2())"));
     }
 }

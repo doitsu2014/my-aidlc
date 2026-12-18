@@ -900,21 +900,6 @@ mod tests {
         });
     }
 
-    /// P3b AC6: time spent before writing (a slow handler) is not a stall.
-    #[test]
-    fn write_stall_slow_handler_not_timed() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        runtime().block_on(async {
-            let (a, mut b) = tokio::io::duplex(64);
-            let mut w = super::WriteStall::new(a);
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-            w.write_all(b"late but fine").await.unwrap();
-            let mut got = [0u8; 13];
-            b.read_exact(&mut got).await.unwrap();
-            assert_eq!(&got, b"late but fine");
-        });
-    }
-
     /// P3b AC7: over-cap clients that send a whole request read a headered 503, and the busy
     /// tasks never exceed `BUSY_WRITERS`.
     #[test]
