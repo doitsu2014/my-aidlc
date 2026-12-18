@@ -1261,9 +1261,24 @@ mod tests {
             ".step.cur",
             ".tl",
             ".approve",
+            ".btn-sm",
+            ".kanban",
+            ".col",
+            ".col-hd",
+            ".tcard",
+            ".irow",
+            ".inbox",
+            ".id",
+            ".stage",
+            ".nav a .count",
+            ".modal-narrow",
         ] {
             assert!(has_rule(&css, sel), "no rule for {sel}");
         }
+        assert!(
+            css.contains("@source inline(\"opacity-75 max-w-3xl\");"),
+            "class: toggle utilities must be pinned"
+        );
         // The v3 dot and badge names are split so a grep of `src` for them finds no user left.
         for gone in [
             ".pill {",

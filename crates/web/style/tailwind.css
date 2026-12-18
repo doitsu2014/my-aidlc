@@ -6,6 +6,9 @@
    No url functions and no remote @import (CSP style-src 'self'). */
 @import "tailwindcss";
 @source "../src/app";
+/* Utilities used only in Leptos class: toggles (TaskCard opacity-75, Modal max-w-3xl), pinned here
+   rather than left to the scanner. */
+@source inline("opacity-75 max-w-3xl");
 
 @theme static {
   --font-sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "Helvetica Neue", sans-serif;
@@ -138,6 +141,7 @@
   .btn-danger:hover { background: var(--color-err-dim); }
   .btn-ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--color-muted); }
   .btn-ghost:hover { background: var(--color-surface-2); color: var(--color-text); }
+  .btn-sm { height: 26px; padding: 0 9px; font-size: 12px; }
   .kbd { font: 500 11px var(--font-mono); padding: 1px 5px; border: 1px solid var(--color-border-strong); border-bottom-width: 2px; border-radius: 4px; color: var(--color-muted); }
   .seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--color-surface-2); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
   .seg button { height: 26px; padding: 0 10px; font: 500 12px var(--font-sans); color: var(--color-muted); background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
@@ -195,11 +199,32 @@
   /* The decision card waiting on the reviewer. */
   .approve { box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-warn) 55%, transparent), 0 8px 30px -12px color-mix(in srgb, var(--color-warn) 40%, transparent); }
 
+  /* Board: Kanban columns, task cards and the Needs-you strip. Card padding comes from p-* utilities. */
+  .kanban { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: var(--radius-lg); background: color-mix(in srgb, var(--color-surface) 55%, transparent); border: 1px solid var(--color-border); }
+  .col-hd { display: flex; align-items: center; gap: 8px; padding: 4px 6px 6px; font-weight: 600; font-size: 13px; }
+  .col-hd .n { font-size: 11px; color: var(--color-muted); background: var(--color-surface-3); padding: 0 6px; border-radius: 99px; }
+  .tcard { display: flex; flex-direction: column; gap: 10px; }
+  .tcard:hover { box-shadow: var(--shadow-1), 0 0 0 1px var(--color-border-strong); }
+  .tcard .desc { color: var(--color-muted); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .irow { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; font-size: 12px; }
+  .inbox { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .inbox .card { display: flex; flex-direction: column; gap: 8px; }
+  .id { font: 500 12px var(--font-mono); color: var(--color-subtle); }
+  /* Stage chip: the hue --c comes from data-stage, never from Rust. */
+  .stage { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: 99px; font-size: 11.5px; font-weight: 600;
+    color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
+  .stage::before { content: ""; width: 6px; height: 6px; border-radius: 2px; background: var(--c); }
+  .stage[data-stage="plan"]{--c:var(--color-st-plan)} .stage[data-stage="design"]{--c:var(--color-st-design)} .stage[data-stage="build"]{--c:var(--color-st-build)}
+  .stage[data-stage="test"]{--c:var(--color-st-test)} .stage[data-stage="deploy"]{--c:var(--color-st-deploy)} .stage[data-stage="maintain"]{--c:var(--color-st-maintain)}
+  .modal-narrow { max-width: 480px; }
+
   .side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; background: color-mix(in srgb, var(--color-surface) 70%, transparent); border-right: 1px solid var(--color-border); }
   .logo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--color-accent), var(--color-accent-2)); color: #fff; box-shadow: 0 4px 14px -4px var(--color-accent-ring); font-weight: 800; font-size: 13px; }
   .nav a { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--radius-md); color: var(--color-muted); font-weight: 500; text-decoration: none; }
   .nav a:hover { background: var(--color-surface-2); color: var(--color-text); }
   .nav a[aria-current="true"] { background: var(--color-surface-3); color: var(--color-text); box-shadow: inset 2px 0 0 var(--color-accent); }
+  .nav a .count { margin-left: auto; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 99px; background: var(--color-warn-dim); color: var(--color-warn); }
   .side-sec { margin: 14px 10px 4px; }
   .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px 8px 2px; border-top: 1px solid var(--color-border); font-size: 12px; }
   .pagebar { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 24px; border-bottom: 1px solid var(--color-border); background: color-mix(in srgb, var(--color-bg) 80%, transparent); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 2; }
