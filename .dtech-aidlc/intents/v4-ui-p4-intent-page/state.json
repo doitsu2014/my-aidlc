@@ -1,0 +1,141 @@
+{
+  "id": "v4-ui-p4-intent-page",
+  "title": "v4 UI P4: Intent page",
+  "parent": "v4-ui-p2-stage-rail-stepper-and-status-b",
+  "created": "2026-12-18T10:23:41.409Z",
+  "stage": "deploy",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-18T10:25:03.123Z",
+      "revision": "fnv1a64:e61780ab32f36202:8144"
+    },
+    "design": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-18T10:31:58.652Z",
+      "revision": "fnv1a64:2d5c0feaf7427993:28159"
+    },
+    "build": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-18T12:18:52.172Z",
+      "revision": "plan:fnv1a64:890108a7b18ce00a:33764"
+    },
+    "test": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-18T12:49:34.002Z",
+      "revision": "fnv1a64:6fe08bdbf966923a:10326"
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-18T10:23:41.409Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T10:24:52.030Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T10:25:03.123Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "decision": "approve",
+      "actor": "local",
+      "revision": "fnv1a64:e61780ab32f36202:8144",
+      "reason": null
+    },
+    {
+      "at": "2026-12-18T10:31:40.272Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T10:31:58.652Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "decision": "approve",
+      "actor": "local",
+      "revision": "fnv1a64:2d5c0feaf7427993:28159",
+      "reason": null
+    },
+    {
+      "at": "2026-12-18T10:38:24.058Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T12:08:35.773Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T12:18:52.172Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "decision": "approve",
+      "actor": "local",
+      "revision": "plan:fnv1a64:890108a7b18ce00a:33764",
+      "reason": null
+    },
+    {
+      "at": "2026-12-18T12:27:01.522Z",
+      "action": "report",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T12:49:34.002Z",
+      "action": "approve",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "decision": "approve",
+      "actor": "local",
+      "revision": "fnv1a64:6fe08bdbf966923a:10326",
+      "reason": null
+    }
+  ]
+}
