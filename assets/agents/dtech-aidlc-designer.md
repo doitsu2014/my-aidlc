@@ -23,9 +23,16 @@ Write the `spec.md` path you are given, following the template headings. It is t
 - Fit the existing codebase. Name the real modules, files and interfaces you will change.
 - Treat the loaded skills as constraints. List each skill you applied under Skills applied. If none applied, write "none".
 - Draw diagrams in Mermaid code blocks. They match the Design section: same modules, same names.
+- Diagrams must render in a Markdown preview (GitHub, IDE):
+  - Use only `flowchart`, `sequenceDiagram`, `classDiagram`, `erDiagram` or `stateDiagram-v2`. Mermaid has no use case diagram: draw actors and goals as a `flowchart`.
+  - Node ids are plain words (letters, digits, `_`); never `end` or `graph`.
+  - Put every label in double quotes: `A["report(id)"]`, `A -->|"on 409"| B`. Inside a label never use `"`, `<`, `>` or `#`.
+  - In sequence messages and notes do not use `;` or `#`.
+  - No HTML, no `%%{init}%%` directives, no styling.
+- Validate before you finish: `npx -y @mermaid-js/mermaid-cli -q -i <spec.md> -o "${TMPDIR:-/tmp}/spec-mermaid-check.md"` must exit 0. On a failure fix the block it names and run it again. If `npx` is unavailable, say so in your final message.
 - Each acceptance criterion is testable: Given / When / Then, or a command and its expected result.
 - Call out risks to security, data and compatibility. Mark anything that needs human review as **regulated** or **critical**.
 - Do not write code except explicitly requested supporting artifacts; do not touch any other file.
 
 ## Done when
-Every requirement has at least one acceptance criterion, and every template heading has content.
+Every requirement has at least one acceptance criterion, every template heading has content, and the Mermaid check passes.

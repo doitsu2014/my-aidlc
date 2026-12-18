@@ -125,7 +125,7 @@ Requirements and design in one pass, shaped by your skills.
 **Approve when:**
 - each requirement traces to the intent's Problem or Outcome;
 - each acceptance criterion is testable (Given / When / Then, or a command and its expected result);
-- the diagrams (Mermaid) match the Design section, or the spec says "none" and why;
+- the diagrams (Mermaid) match the Design section and render in the preview, or the spec says "none" and why;
 - the open questions from the intent are answered or carried forward.
 
 **Read Risks first.** Anything marked *regulated* or *critical* goes to its policy owner before you approve, and needs a human reviewer at deploy. For high-risk work, ask a tech lead too.
