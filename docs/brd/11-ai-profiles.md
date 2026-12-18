@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Area | AI |
-| Delivered in | P2c · 2.17.0 (secret masking fix in P2d) |
+| Delivered in | P2c · 2.17.0 (masking fix P2d, CLI parity P3b) |
 | Related | [08 Runner](08-runner.md), [04 App shell](04-app-access-settings.md) |
 
 ## 1. Summary
@@ -61,7 +61,7 @@ flowchart LR
 | BR-AI-06 | A stage keeps the profile it started with; profile and concrete model recorded per stage | M |
 | BR-AI-07 | Profile errors (bad key, unreachable endpoint, unknown model) block the stage with a clear message | M |
 | BR-AI-08 | Masked spawn-env preview on the AI tab; Agents tab shows the resolved model | S |
-| BR-AI-09 | CLI: `dtech-aidlc-app ai status\|use\|set-key\|remove-key\|test` | M |
+| BR-AI-09 | CLI: `dtech-aidlc ai status\|profile set\|profile delete\|use\|set-key\|remove-key\|test` | M |
 | BR-AI-10 | Deleting a profile saves config first, then removes the secret; a failed delete is audited | M |
 | BR-AI-11 | Audit records active changes, key replace/remove and model changes, without values | M |
 
@@ -96,13 +96,13 @@ Secret: keychain item `dtech-aidlc-hub/<hub-id>/ai/<profile>`.
 
 ## 11. Status and known gaps
 
-Delivered P2c; masking and keychain-order fixes in P2d.
+Done, with the gaps below.
 
 | Gap | Impact |
 |---|---|
 | Real keychain and real `claude -p` against a gateway not yet tried | Manual check |
 | Users relying on an inherited `ANTHROPIC_API_KEY` must log in or add a profile (variable is cleared) | Documented |
-| Windows: no keychain by decision (v3 P3b); use the machine AI profile and GitHub method A | NFR-COM-01 |
+| Windows: no keychain by decision (2.19.0); use the machine AI profile and GitHub method A | NFR-COM-01 |
 
 ## 12. Risks, dependencies, open questions
 

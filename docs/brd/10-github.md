@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Area | GH |
-| Delivered in | P2a (repo list), P2b (Check access, method A), P2c (method B, device code) |
+| Delivered in | P2a (repo list), P2b (Check access, method A), P2c (method B, device code), P3b (CLI parity, PR and CI) |
 | Related | [09 Affected repos](09-affected-repos.md), [08 Runner](08-runner.md), [04 App shell](04-app-access-settings.md) |
 
 ## 1. Summary
@@ -56,7 +56,7 @@ flowchart LR
 sequenceDiagram
     actor U as Hub owner
     participant UI as Settings · GitHub
-    participant S as app serve
+    participant S as dtech-aidlc-web
     participant GH as gh CLI
     U->>UI: Sign in with GitHub
     UI->>S: POST login
@@ -74,14 +74,15 @@ sequenceDiagram
 |---|---|---|
 | BR-GH-01 | `repos.json`: `name`, `github` (owner/repo), optional `path`, `default_branch`, `description`; old `{name, url}` still read | M |
 | BR-GH-02 | Saving never calls the network; a local `path` must be a git clone whose origin is that repo | M |
-| BR-GH-03 | Check access (only network call) reports push / read-only / not-found and fills the default branch | M |
+| BR-GH-03 | Check access (Settings or `dtech-aidlc repos check`; the only network call) reports push / read-only / not-found and fills the default branch | M |
 | BR-GH-04 | Method A: status, Sign in with device code on the UI, Switch account, Sign out | M |
 | BR-GH-05 | Method B: PAT stored in the OS keychain; Test, Save, Replace, Remove; warning 7 days before expiry; API returns last 4 characters only | S |
 | BR-GH-06 | Check access uses the active method's credential | M |
 | BR-GH-07 | Runner injects `GH_TOKEN` and an in-process git credential helper; nothing written to worktrees or `.git/config` | M |
 | BR-GH-08 | One branch `aidlc/<intent-id>` per repo; Deploy opens one PR per repo; the hub never merges | M |
-| BR-GH-09 | CLI: `dtech-aidlc-app github status\|login\|logout\|method\|set-token\|remove-token` | M |
+| BR-GH-09 | CLI: `dtech-aidlc github status\|login [--device]\|switch\|test\|logout\|method\|set-token\|remove-token` | M |
 | BR-GH-10 | Audit records method changes, sign-out and token replace/remove, without token values | M |
+| BR-GH-11 | The intent page and `dtech-aidlc status <id>` show each frozen repo's PR and CI, read-only with `gh pr list`; `gh pr merge` stays refused | S |
 
 ## 8. Non-functional requirements
 
@@ -108,13 +109,11 @@ sequenceDiagram
 
 ## 11. Status and known gaps
 
-Delivered P2a–P2c; `GH_TOKEN` masking fixed in P2d.
+Done, with the gap below.
 
 | Gap | Impact |
 |---|---|
 | Real `gh auth login --web`, account switch (`gh` ≥ 2.40) and macOS keychain not yet tried | Manual check |
-| GitHub status pill in the top bar: deferred; `github status` and Settings show the state | NFR-USE-01 |
-| Device login from the CLI (`github login --device`) and read-only PR/CI per repo (`gh pr list`) added in v3 P3b; the hub never merges | — |
 
 ## 12. Risks, dependencies, open questions
 

@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Area | EXT |
-| Delivered in | P2d · 2.18.0 |
+| Delivered in | P2d · 2.18.0 (symlink fix and CLI in P3b) |
 | Related | [09 Affected repos](09-affected-repos.md), [06 Board](06-board.md) |
 
 ## 1. Summary
@@ -62,8 +62,8 @@ flowchart LR
 | BR-EXT-06 | Revisions used are recorded per stage; a changed extension marks a waiting stage stale | M |
 | BR-EXT-07 | `/board/extensions`: Hub / Repo tabs, 7 agents and 6 templates with presence and conflict badges, four columns Standard / Hub (editable) / Repo (read-only) / Resolved brief, live validation, Save disabled on errors | M |
 | BR-EXT-08 | Expand wizard: type (agent / template / both / none), layer, target, existing content and example, Save only on click; repo layer offers "Copy suggestion" with the path | S |
-| BR-EXT-09 | `PUT /api/extensions/hub/<kind>/<name>` with bearer + Origin and the same validation; repo-layer writes refused | M |
-| BR-EXT-10 | Writes go to the exact `agents/` or `templates/` folder; symlinks cannot redirect them | M |
+| BR-EXT-09 | `PUT /api/extensions/hub/<kind>/<name>` with bearer + Origin, and `dtech-aidlc extensions list\|show\|save`, with the same validation; repo-layer writes refused | M |
+| BR-EXT-10 | Writes go to the exact `agents/` or `templates/` folder; a symlinked `.dtech-aidlc`, `agents` or `templates` dir is refused before any write (409 `extension_unsafe`) | M |
 | BR-EXT-11 | Audit `{layer, kind, name, revision, actor, at}` | M |
 | BR-EXT-12 | Intent page shows per-stage badges `ext: hub · <rev>` / `ext: repo · <rev>` that open the resolved brief | S |
 
@@ -93,14 +93,12 @@ flowchart LR
 
 ## 11. Status and known gaps
 
-Delivered P2d; 381 tests pass.
+Done, with the accepted gaps below.
 
 | Gap | Impact |
 |---|---|
-| ~~A symlinked `agents/` or `templates/` passed the hub write check~~ Closed in v3 P3b: a symlinked `.dtech-aidlc`, `agents` or `templates` dir is refused before any write (AC-EXT-05) | — |
-| An agent with shell can overwrite hub extension files; detected via stale and missing audit, not prevented | Accepted risk, document in runbook |
+| An agent with shell can overwrite hub extension files; detected via stale and missing audit, not prevented | Accepted risk; see runbook "Audit and tamper" |
 | Repos whose existing extensions clash block Build start | Accepted, error shown |
-| ~~`items-start` CSS class missing from the built stylesheet~~ Closed in v3 P3a: Tailwind builds from the Rust sources | Cosmetic |
 
 ## 12. Risks, dependencies, open questions
 

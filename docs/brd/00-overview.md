@@ -3,8 +3,8 @@
 | Field | Value |
 |---|---|
 | Product | dtech-aidlc |
-| Release | v3 (2.13.0 → 2.18.0) |
-| Document version | 1.0 · 2026-12-17 · Draft |
+| Release | v3 (2.13.0 → 2.19.0) |
+| Document version | 1.1 · 2026-12-18 · Final |
 | Owner | Hub owner / maintainer |
 
 ## 1. Summary
@@ -14,7 +14,7 @@ dtech-aidlc runs every software change as an **intent** through six stages — P
 v3 turns the v2 CLI into a platform:
 
 - **Core** — all workflow logic in one shared library.
-- **Orchestration app** (`dtech-aidlc-app`) — MCP server plus a local web app with Board, Monitor, Extensions and Settings.
+- **Two apps on that core** — the CLI `dtech-aidlc` (with the MCP server `dtech-aidlc-mcp`) and the local web app `dtech-aidlc-web` (Board, Monitor, Extensions, Settings). Each depends only on core, and every setting and action is available in both.
 - **Two install modes**:
   - **Mode 1 — Repo**: install into the repo you work in (as in v2); one monitor for the whole machine.
   - **Mode 2 — Hub**: a standalone place that manages **Task → Intent** across many GitHub repos, runs `claude -p` end to end, and lets a person approve gates on the Board.
@@ -61,10 +61,10 @@ flowchart LR
     Owner["Hub owner / reviewer (Mode 2)"]
     subgraph Machine["User's machine"]
         CC["Claude Code (interactive)"]
-        App["dtech-aidlc-app serve<br/>Board · Monitor · Extensions · Settings"]
-        MCP["dtech-aidlc-app mcp (stdio)"]
+        App["dtech-aidlc-web<br/>Board · Monitor · Extensions · Settings"]
+        MCP["dtech-aidlc-mcp (stdio)"]
         CLI["dtech-aidlc CLI"]
-        Runner["Runner (inside serve)"]
+        Runner["Runner (in dtech-aidlc-web or hub run)"]
         Agent["claude -p (unattended agent)"]
         Core["crates/core"]
         Store[("State, artifacts, telemetry.db")]
@@ -74,6 +74,8 @@ flowchart LR
     LLM["Anthropic API / LLM gateway"]
     Dev --> CC --> MCP --> Core
     Dev --> CLI --> Core
+    Owner --> CLI
+    CLI --> Runner
     Owner -->|"browser, localhost"| App --> Core
     App --> Runner -->|"spawn"| Agent
     Agent --> MCP
@@ -103,30 +105,28 @@ flowchart LR
     P2a --> P2b["P2b Runner, repos, GitHub A<br/>2.16.0"]
     P2b --> P2c["P2c AI profiles, GitHub B<br/>2.17.0"]
     P2c --> P2d["P2d Extensions<br/>2.18.0"]
-    P2d --> H["Hardening<br/>UI to mockup, real-run fixes"]
+    P2d --> P3a["P3a Web app on Leptos<br/>2.19.0"]
+    P3a --> P3b["P3b CLI and web parity<br/>2.19.0"]
 ```
 
-| Part | Branch | Automated tests | State |
-|---|---|---|---|
-| P0 | `feat/v3-p0-workspace-split` (pushed) | 108 pass | Closed at Deploy |
-| P1 | `feat/v3-p1-registry-monitor` | 138 pass | Awaiting Deploy |
-| P2a | `feat/v3-p2a-hub-board` | 205 pass | Awaiting Deploy |
-| P2b | `feat/v3-p2b-runner` | 268 pass | Awaiting Deploy |
-| P2c | `feat/v3-p2c-ai-github` | 327 pass | Awaiting Deploy |
-| P2d | `feat/v3-p2d-extensions` | 381 pass | Awaiting Deploy |
+Every part is on `main`: P0–P3a in PR #19, P3b in PR #20. Each feature BRD's "Status and known gaps" lists only what is still open. The open items that cut across features are:
 
-Known gaps from the first real run (2026-12-17) are listed in each feature BRD under "Status and known gaps".
+| Open item | BRDs |
+|---|---|
+| Real-machine checks: real `claude -p`, `gh` device login and account switch, OS keychain, a real LLM gateway. Automated tests use fakes for all of these (NFR-TST-01) | 08, 10, 11 |
+| `dtech-aidlc hub run` stopped with Ctrl-C leaves its sessions running (`dtech-aidlc-web` stops them) | 08 |
+| Windows: no runner and no OS keychain (NFR-COM-01) | 08, 11 |
 
 ## 8. Shared rules (apply to every feature)
 
 | ID | Rule |
 |---|---|
-| NFR-SEC-01 | `serve` binds `127.0.0.1` only; every API needs the bearer token (constant-time compare), Host and Origin checks, and body size limits |
+| NFR-SEC-01 | `dtech-aidlc-web` binds `127.0.0.1` only; every API needs the bearer token (constant-time compare), Host and Origin checks, and body size limits |
 | NFR-SEC-02 | Tokens and secrets never appear in URLs (except the first-open fragment), titles, logs, telemetry or audit |
 | NFR-SEC-03 | Agents never hold the board token, never decide a `human` gate, never merge a PR |
 | NFR-SEC-04 | File writes use exact paths; symlinks cannot escape the allowed folder |
 | NFR-REL-01 | State writes are atomic; a failure never leaves half-written tasks or intents |
-| NFR-USE-01 | UI matches the mockup: dark theme, single top bar, Settings tabs, keyboard usable |
+| NFR-USE-01 | UI follows the v3 mockup (git `1a2e734`, `docs/plans/v3-core-app-hub/mockup.html`): dark theme, single top bar, Settings tabs, keyboard usable |
 | NFR-USE-02 | Error messages say how to fix the problem |
 | NFR-TST-01 | Tests are hermetic: no real `claude`, `gh`, keychain, network or home directory |
 | NFR-COM-01 | Mode 1 CLI: macOS, Linux, Windows. Hub, runner, keychain: macOS, Linux |
@@ -182,9 +182,9 @@ flowchart LR
 | Task | User-created request in a hub, holding one or more intents |
 | Hub | Standalone folder managing tasks, intents, repos and settings |
 | Registry | Machine-wide list of roots (repos and hubs) |
-| Runner | Part of `app serve` that queues intents and spawns `claude -p` |
+| Runner | Queues hub intents and spawns `claude -p`; runs in `dtech-aidlc-web` or `dtech-aidlc hub run`, one per hub |
 | Affected repos | Repos an intent touches, chosen at Design |
 | Worktree | Per-intent git working copy on branch `aidlc/<intent-id>` |
 | Extension | Markdown added to an agent prompt or stage template |
 | AI profile | Endpoint, auth and model mapping for `claude -p` |
-| Board token | The app's access token, held only by the person |
+| Board token | The web app's access token, held only by the person |
