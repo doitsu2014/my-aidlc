@@ -184,6 +184,17 @@
   .step:nth-child(1){--c:var(--color-st-plan)} .step:nth-child(2){--c:var(--color-st-design)} .step:nth-child(3){--c:var(--color-st-build)}
   .step:nth-child(4){--c:var(--color-st-test)} .step:nth-child(5){--c:var(--color-st-deploy)} .step:nth-child(6){--c:var(--color-st-maintain)}
 
+  /* Audit timeline: the dot hue --c comes from the entry's data-stage / data-action, never from Rust. */
+  .tl { position: relative; display: flex; flex-direction: column; gap: 14px; padding-left: 18px; }
+  .tl::before { content: ""; position: absolute; left: 4px; top: 4px; bottom: 4px; width: 2px; background: var(--color-border); }
+  .tl > div { position: relative; font-size: 12.5px; }
+  .tl > div::before { content: ""; position: absolute; left: -18px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--color-ok)); box-shadow: 0 0 0 3px var(--color-surface); }
+  .tl > [data-stage="plan"]{--c:var(--color-st-plan)} .tl > [data-stage="design"]{--c:var(--color-st-design)} .tl > [data-stage="build"]{--c:var(--color-st-build)}
+  .tl > [data-stage="test"]{--c:var(--color-st-test)} .tl > [data-stage="deploy"]{--c:var(--color-st-deploy)} .tl > [data-stage="maintain"]{--c:var(--color-st-maintain)}
+  .tl > [data-action="reject"]{--c:var(--color-err)}
+  /* The decision card waiting on the reviewer. */
+  .approve { box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-warn) 55%, transparent), 0 8px 30px -12px color-mix(in srgb, var(--color-warn) 40%, transparent); }
+
   .side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; background: color-mix(in srgb, var(--color-surface) 70%, transparent); border-right: 1px solid var(--color-border); }
   .logo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--color-accent), var(--color-accent-2)); color: #fff; box-shadow: 0 4px 14px -4px var(--color-accent-ring); font-weight: 800; font-size: 13px; }
   .nav a { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--radius-md); color: var(--color-muted); font-weight: 500; text-decoration: none; }

@@ -1259,6 +1259,8 @@ mod tests {
             ".step",
             ".step.done",
             ".step.cur",
+            ".tl",
+            ".approve",
         ] {
             assert!(has_rule(&css, sel), "no rule for {sel}");
         }
