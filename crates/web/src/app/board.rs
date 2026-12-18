@@ -3,10 +3,10 @@
 //! Titles, notes and artifact text are untrusted: they are only ever text nodes.
 
 use super::client::{confirm, local, spawn, use_session, ApiError, NavLink, Session, STALE};
-use super::format::{dur, full, short, STAGES};
+use super::format::{dur, full, rail_state, short, STAGES};
 use super::settings::{rows_of, text};
 use super::sidebar::HubInfo;
-use super::{or_error, ui, Card, Crumb, Field, Modal, PageBar};
+use super::{or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, StageRail};
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 use serde_json::{json, Value};
@@ -207,7 +207,7 @@ fn TaskCard(t: Value) -> impl IntoView {
                 .into_iter()
                 .map(|i| {
                     let iid = text(&i["id"]);
-                    ui! { <div class="flex items-center gap-2"><span class="text-xs text-muted font-mono">{iid}</span><StageDots stage=text(&i["stage"])/></div> }
+                    ui! { <div class="flex items-center gap-2"><span class="text-xs text-muted font-mono">{iid}</span><StageRail stage=text(&i["stage"]) state=rail_state(&text(&i["status"]), &text(&i["runner"]))/></div> }
                 })
                 .collect_view()
         })
@@ -248,28 +248,6 @@ fn HintChips(hints: Vec<Value>) -> impl IntoView {
         {chips}
         {(more > 0).then(|| ui! { <span class="chip">{format!("+{more}")}</span> })}
     }
-}
-
-/// Six dots: done, current, to do (`done` and `closed` intents show all done).
-#[component]
-fn StageDots(stage: String) -> impl IntoView {
-    let at = STAGES.iter().position(|s| *s == stage);
-    let finished = matches!(stage.as_str(), "done" | "closed");
-    let label = if finished {
-        stage.clone()
-    } else {
-        at.map_or_else(String::new, |i| format!("{} {}/6", STAGES[i], i + 1))
-    };
-    let dots = STAGES
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let done = finished || at.is_some_and(|a| i < a);
-            let current = !finished && at == Some(i);
-            ui! { <li class="dot" class:dot-done=done class:dot-current=current title=*s></li> }
-        })
-        .collect_view();
-    ui! { <ol class="inline-flex gap-1 list-none m-0 p-0" aria-label=label>{dots}</ol> }
 }
 
 /// Repo hints as checkboxes over the hub's repos.json.
@@ -489,10 +467,15 @@ pub fn TaskView() -> impl IntoView {
                         .iter()
                         .map(|i| {
                             let iid = text(&i["id"]);
+                            let (stage, status, runner) = (text(&i["stage"]), text(&i["status"]), text(&i["runner"]));
+                            let state = rail_state(&status, &runner);
+                            let shown = if runner.is_empty() { status } else { runner };
                             ui! {
                                 <tr>
                                     <td><NavLink href=format!("/board/intent/{iid}")>{iid.clone()}</NavLink></td>
-                                    <td>{text(&i["title"])}</td><td>{text(&i["stage"])}</td><td>{text(&i["status"])}</td><td>{repos_text(&i["repos"])}</td>
+                                    <td>{text(&i["title"])}</td>
+                                    <td><div class="flex items-center gap-2"><StageRail stage=stage.clone() state/><span class="text-xs text-muted">{stage}</span></div></td>
+                                    <td><Badge state=shown/></td><td>{repos_text(&i["repos"])}</td>
                                 </tr>
                             }
                         })
