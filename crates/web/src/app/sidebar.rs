@@ -1,7 +1,8 @@
 //! The left sidebar: brand, the screens of this mode, the repo switcher, the Mode, GitHub and
 //! connection badges and the theme switch. Board appears only in a hub.
 
-use super::client::{use_session, Conn, NavLink};
+use super::client::{use_session, ApiError, Conn, NavLink};
+use super::format::needs_you;
 use super::ui;
 use super::{use_mode, Mode};
 use leptos::prelude::*;
@@ -15,6 +16,14 @@ pub struct RepoFilter(pub RwSignal<String>);
 /// The hub from `/api/app` (`{root, name, description}`), once loaded.
 #[derive(Clone, Copy)]
 pub struct HubInfo(pub RwSignal<Option<Value>>);
+
+/// The hub's `/api/tasks` list, fetched once per navigation (and per `reload` bump) by the
+/// sidebar, and read by the Board and the Needs-you count. `None` until the first load.
+#[derive(Clone, Copy)]
+pub struct Tasks {
+    pub list: RwSignal<Option<Result<Value, ApiError>>>,
+    pub reload: RwSignal<u32>,
+}
 
 /// One screen in the sidebar nav (and in the palette's Actions).
 #[derive(Debug, PartialEq, Eq)]
@@ -111,6 +120,28 @@ pub fn Sidebar() -> impl IntoView {
         }
     });
     let path = use_location().pathname;
+    // `/` redirects to `/board`: the same page, so no second fetch.
+    let at = Memo::new(move |_| {
+        path.with(|p| {
+            if p == "/" {
+                "/board".to_owned()
+            } else {
+                p.clone()
+            }
+        })
+    });
+    let Tasks { list, reload } = expect_context::<Tasks>();
+    // ponytail: two quick refreshes can resolve out of order (display only); add a generation counter if seen
+    Effect::new(move |_| {
+        if mode != Mode::Hub {
+            return;
+        }
+        at.track();
+        reload.track();
+        super::client::spawn(async move {
+            list.set(Some(session.get("/api/tasks").await));
+        });
+    });
     let nav = pages(mode)
         .iter()
         .map(|p| {
@@ -119,6 +150,7 @@ pub fn Sidebar() -> impl IntoView {
             ui! {
                 <NavLink href=href current=current>
                     <span aria-hidden="true" class="w-4 text-center">{p.icon}</span>{p.label}
+                    {(href == "/board").then(|| ui! { <NeedsYouCount/> })}
                 </NavLink>
             }
         })
@@ -150,6 +182,24 @@ pub fn Sidebar() -> impl IntoView {
                 <super::theme::ThemeSwitch/>
             </div>
         </aside>
+    }
+}
+
+/// The number of Needs-you items on the Board nav link; absent at 0, before the first load and on
+/// an error.
+#[component]
+fn NeedsYouCount() -> impl IntoView {
+    let Tasks { list, .. } = expect_context::<Tasks>();
+    let n = move || {
+        list.with(|l| match l {
+            Some(Ok(v)) => needs_you(v).len(),
+            _ => 0,
+        })
+    };
+    move || {
+        (n() > 0).then(
+            || ui! { <span class="count"><span class="sr-only">"Needs you: "</span>{n()}</span> },
+        )
     }
 }
 
@@ -307,5 +357,48 @@ mod tests {
         );
         assert_eq!(current_page("/extensions", Mode::Repo), "/extensions");
         assert_eq!(current_page("/board", Mode::Repo), "");
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod count_tests {
+    use super::*;
+    use crate::app::{render, Mode};
+
+    fn count_html(list: Option<Result<Value, ApiError>>) -> String {
+        render(Mode::Hub, move || {
+            provide_context(Tasks {
+                list: RwSignal::new(list),
+                reload: RwSignal::new(0),
+            });
+            ui! { <NeedsYouCount/> }
+        })
+    }
+
+    fn waiting(runner: &str) -> Value {
+        serde_json::json!([{"id": "t-0001", "title": "T", "intents": ["a", "b"], "suggest_done": false,
+            "intents_detail": [
+                {"id": "a", "title": "A", "stage": "build", "status": "pending", "repos": [], "runner": runner},
+                {"id": "b", "title": "B", "stage": "plan", "status": "pending", "repos": [], "runner": "blocked"}]}])
+    }
+
+    #[test]
+    fn needs_you_count_shows_two() {
+        let html = count_html(Some(Ok(waiting("awaiting_approval"))));
+        let at = html
+            .find("count")
+            .unwrap_or_else(|| panic!("no count: {html}"));
+        assert!(html[at..].contains(">2<"), "{html}");
+        assert!(html.contains("Needs you: "), "{html}");
+    }
+
+    #[test]
+    fn needs_you_count_hidden_at_zero_none_and_error() {
+        let quiet = serde_json::json!([{"id": "t-0001", "title": "T", "intents": [], "suggest_done": false,
+            "intents_detail": []}]);
+        for list in [Some(Ok(quiet)), None, Some(Err(ApiError::Network))] {
+            let html = count_html(list);
+            assert!(!html.contains("count"), "{html}");
+        }
     }
 }

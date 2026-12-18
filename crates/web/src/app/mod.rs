@@ -86,6 +86,10 @@ pub fn App() -> impl IntoView {
     palette::provide_overlays();
     provide_context(sidebar::RepoFilter(RwSignal::new(String::new())));
     provide_context(sidebar::HubInfo(RwSignal::new(None)));
+    provide_context(sidebar::Tasks {
+        list: RwSignal::new(None),
+        reload: RwSignal::new(0),
+    });
     let home = move || match mode {
         Mode::Hub => ui! { <HubHome/> }.into_any(),
         Mode::Repo => ui! { <monitor::MonitorView/> }.into_any(),

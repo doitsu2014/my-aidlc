@@ -401,6 +401,74 @@ pub fn badge_class(state: &str) -> &'static str {
     }
 }
 
+/// Why an item is in the Needs-you inbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    Awaiting,
+    Blocked,
+    ReadyToClose,
+}
+
+/// One Needs-you item. `id`/`title`/`stage` are the intent's, except for `ReadyToClose`, where
+/// they are the task's (no stage) and `intents` is the task's intent count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeedItem {
+    pub need: Need,
+    pub id: String,
+    pub title: String,
+    pub stage: String,
+    pub task_id: String,
+    pub task_title: String,
+    pub intents: usize,
+}
+
+/// Needs-you items the strip shows before "+n more".
+pub const STRIP_MAX: usize = 3;
+
+/// The Needs-you inbox of a `/api/tasks` list: intents awaiting approval, then blocked intents,
+/// then tasks ready to close; each group in list order (task, then the task's intent order).
+pub fn needs_you(tasks: &serde_json::Value) -> Vec<NeedItem> {
+    let tasks = tasks.as_array().map(Vec::as_slice).unwrap_or_default();
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_owned();
+    let rows_with = |runner: &str, need: Need| {
+        tasks
+            .iter()
+            .flat_map(|t| {
+                t["intents_detail"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(move |r| r["runner"] == runner)
+                    .map(move |r| NeedItem {
+                        need,
+                        id: text(&r["id"]),
+                        title: text(&r["title"]),
+                        stage: text(&r["stage"]),
+                        task_id: text(&t["id"]),
+                        task_title: text(&t["title"]),
+                        intents: 0,
+                    })
+            })
+            .collect::<Vec<_>>()
+    };
+    let ready = tasks
+        .iter()
+        .filter(|t| t["suggest_done"] == true)
+        .map(|t| NeedItem {
+            need: Need::ReadyToClose,
+            id: text(&t["id"]),
+            title: text(&t["title"]),
+            stage: String::new(),
+            task_id: text(&t["id"]),
+            task_title: text(&t["title"]),
+            intents: t["intents"].as_array().map_or(0, Vec::len),
+        });
+    let mut items = rows_with("awaiting_approval", Need::Awaiting);
+    items.extend(rows_with("blocked", Need::Blocked));
+    items.extend(ready);
+    items
+}
+
 /// The current stage row of an intent (`/api/intents/<id>`) when it waits on a human gate
 /// decision: the runner is not running it, its status is `ready` and its policy `human`.
 pub fn decision_row(intent: &serde_json::Value) -> Option<serde_json::Value> {
@@ -828,5 +896,55 @@ mod tests {
         assert_eq!(compact(0.0), "0");
         assert_eq!(compact(-0.4), "0");
         assert_eq!(compact(-1500.0), "-1.5K");
+    }
+
+    fn row(id: &str, runner: &str) -> serde_json::Value {
+        serde_json::json!({"id": id, "title": id.to_uppercase(), "stage": "build", "status": "pending", "repos": [], "runner": runner})
+    }
+
+    #[test]
+    fn needs_you_orders_awaiting_blocked_ready() {
+        let tasks = serde_json::json!([
+            {"id": "t-0001", "title": "One", "intents": ["a", "b"], "suggest_done": false,
+             "intents_detail": [row("a", "blocked"), row("b", "awaiting_approval")]},
+            {"id": "t-0002", "title": "Two", "intents": ["x", "y"], "suggest_done": true,
+             "intents_detail": [row("x", "done"), row("y", "done")]},
+            {"id": "t-0003", "title": "Three", "intents": ["c"], "suggest_done": false,
+             "intents_detail": [row("c", "awaiting_approval")]},
+        ]);
+
+        let items = needs_you(&tasks);
+
+        let order: Vec<(Need, &str)> = items.iter().map(|i| (i.need, i.id.as_str())).collect();
+        assert_eq!(
+            order,
+            [
+                (Need::Awaiting, "b"),
+                (Need::Awaiting, "c"),
+                (Need::Blocked, "a"),
+                (Need::ReadyToClose, "t-0002"),
+            ]
+        );
+        assert_eq!(
+            items[0],
+            NeedItem {
+                need: Need::Awaiting,
+                id: "b".into(),
+                title: "B".into(),
+                stage: "build".into(),
+                task_id: "t-0001".into(),
+                task_title: "One".into(),
+                intents: 0,
+            }
+        );
+        assert_eq!((items[3].title.as_str(), items[3].intents), ("Two", 2));
+    }
+
+    #[test]
+    fn needs_you_nothing_waiting_is_empty() {
+        let quiet = serde_json::json!([{"id": "t-0001", "title": "One", "intents": [], "suggest_done": false}]);
+        assert_eq!(needs_you(&quiet), []);
+        assert_eq!(needs_you(&serde_json::Value::Null), []);
+        assert_eq!(needs_you(&serde_json::json!({})), []);
     }
 }
