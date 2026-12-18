@@ -52,7 +52,7 @@ flowchart TD
 | ID | Requirement | Priority |
 |---|---|---|
 | BR-GATE-01 | `config.json → gates`; default plan/design/build/test `delegated`, deploy/maintain `human` | M |
-| BR-GATE-02 | Edited in Settings → Workflow; a change applies only to stages not yet started | M |
+| BR-GATE-02 | Edited in Settings → Workflow or with `dtech-aidlc settings workflow --gates`; a change applies only to stages not yet started | M |
 | BR-GATE-03 | `POST /api/intents/<id>/gate` and `dtech-aidlc approve\|reject` call the same core function | M |
 | BR-GATE-04 | A decision names the artifact revision; a stale or wrong-stage revision returns 409 | M |
 | BR-GATE-05 | Agent review is refused on a `human` stage | M |
@@ -80,7 +80,7 @@ Decisions stored in the intent's `state.json` history.
 
 ## 11. Status and known gaps
 
-Done (P2a); 205+ tests including endpoint error cases.
+Done.
 
 | Gap | Impact |
 |---|---|

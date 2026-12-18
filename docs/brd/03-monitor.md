@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Area | MON |
-| Delivered in | P1 · 2.14.0 (Board links in P2a) |
+| Delivered in | P1 · 2.14.0 (Board links P2a, Leptos P3a, text monitor P3b) |
 | Related | [02 Machine registry](02-machine-registry.md), [04 App shell](04-app-access-settings.md), [06 Board](06-board.md) |
 
 ## 1. Summary
@@ -34,7 +34,7 @@ Developers (Mode 1), hub owners (Mode 2).
 
 ```mermaid
 flowchart LR
-    R[("registry.json")] --> S["app serve"]
+    R[("registry.json")] --> S["dtech-aidlc-web"]
     S --> D1[("repo A telemetry.db")]
     S --> D2[("repo B telemetry.db")]
     S --> D3[("hub telemetry.db")]
@@ -52,6 +52,7 @@ flowchart LR
 | BR-MON-04 | `/api/events` and `/api/usage` accept a validated `root=` parameter; unknown parameters and path traversal are rejected | M |
 | BR-MON-05 | In a hub, clicking an intent row opens its Board page | S |
 | BR-MON-06 | Intent rows show runner state and concrete model ids | S |
+| BR-MON-07 | `dtech-aidlc monitor [<id>] [--repo] [--limit] [--json]` prints the same data as text, without a server | S |
 
 ## 8. Non-functional requirements
 
@@ -73,13 +74,11 @@ Read-only over existing `telemetry.db` files (`events`, `usage_turns`, `meta`).
 
 ## 11. Status and known gaps
 
-Done in code (P1); hub links added in P2a.
+Done.
 
 | Gap | Impact |
 |---|---|
-| ~~CSS lacks `[hidden]{display:none}`: Settings and Board render below Monitor on every route~~ Closed in v3 P3a: each route renders only its own view (Leptos) | AC-MON-04 met |
-| Visual style still the v2 monitor (light theme), not the mockup | NFR-USE-01 |
-| README screenshots show the old sidebar | Docs only |
+| README screenshots show the v2 monitor (sidebar, light theme) | Docs only |
 
 ## 12. Risks, dependencies, open questions
 

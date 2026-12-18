@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Area | REG |
-| Delivered in | P1 · 2.14.0 · `feat/v3-p1-registry-monitor` |
+| Delivered in | P1 · 2.14.0 (`kind` in P2a, CLI in P3b) |
 | Related | [03 Monitor](03-monitor.md), [05 Hub and tasks](05-hub-tasks.md) |
 
 ## 1. Summary
@@ -36,7 +36,7 @@ Developers and hub owners (indirectly, through the Monitor and Board).
 flowchart LR
     I["dtech-aidlc install"] --> R[("~/.dtech-aidlc/registry.json")]
     H["dtech-aidlc init --hub"] --> R
-    R --> S["dtech-aidlc-app serve"]
+    R --> S["dtech-aidlc-web, dtech-aidlc monitor"]
     S --> C{"Root path exists?"}
     C -->|"yes"| OK["Read its state and telemetry"]
     C -->|"no"| M["Show as missing<br/>(Settings → Registry can remove it)"]
@@ -49,7 +49,7 @@ flowchart LR
 | BR-REG-01 | `install` registers the repo root; running it again changes nothing | M |
 | BR-REG-02 | `init --hub` registers the hub with `kind: hub` | M |
 | BR-REG-03 | A root whose folder is gone is shown as "missing", never as an error | M |
-| BR-REG-04 | Settings → Registry lists roots (name, path, kind, status) and can remove a missing one | S |
+| BR-REG-04 | Settings → Registry and `dtech-aidlc registry [remove <name>]` list roots (name, path, kind, status) and remove a missing one | S |
 | BR-REG-05 | The home folder can be overridden with `DTECH_AIDLC_HOME` | M |
 | BR-REG-06 | An invalid `registry.json` is reported clearly; it is never silently rewritten | M |
 
@@ -77,7 +77,7 @@ flowchart LR
 
 ## 11. Status and known gaps
 
-Done (P1, extended with `kind` in P2a).
+Done.
 
 | Gap | Impact |
 |---|---|

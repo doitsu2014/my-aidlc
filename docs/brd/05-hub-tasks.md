@@ -90,11 +90,7 @@ Stored at `<hub>/.dtech-aidlc/tasks/<id>/task.json`.
 
 ## 11. Status and known gaps
 
-Done (P2a), output fixes in P2b–P2c, empty-hub warning in P2d.
-
-| Gap | Impact |
-|---|---|
-| Board task cards lack hint chips and stage-progress dots shown in the mockup | NFR-USE-01 |
+Done. No open gaps.
 
 ## 12. Risks, dependencies, open questions
 

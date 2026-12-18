@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Area | BRD |
-| Delivered in | P2a (pages), P2b (runner, affected repos), P2c (AI info), P2d (extension badges) |
+| Delivered in | P2a (pages), P2b (runner, affected repos), P2c (AI info), P2d (extension badges), P3a (Leptos), P3b (PR and CI) |
 | Related | [05 Hub and tasks](05-hub-tasks.md), [07 Gate approval](07-gate-approval.md), [08 Runner](08-runner.md) |
 
 ## 1. Summary
@@ -52,10 +52,10 @@ flowchart LR
 | BR-BRD-02 | "+ New task" modal with title, description and multi-select repo hints | M |
 | BR-BRD-03 | `/board/task/<id>`: intents table (id, title, repos, stage, runner state, last update), usage summary, "+ Add intent" | M |
 | BR-BRD-04 | `/board/intent/<id>` Stages tab: per stage artifact link, gate policy, gate status, revision, extension badge | M |
-| BR-BRD-05 | Affected repos panel: "chosen at Design" before approval; afterwards per repo why, deploy order, branch, PR, CI, vs-hints | M |
+| BR-BRD-05 | Affected repos panel: "chosen at Design" before approval; afterwards per repo why, deploy order, branch, PR, CI, vs-hints. PR and CI are read with `gh pr list`, at most once a minute per repo | M |
 | BR-BRD-06 | Runner panel: state, pid, elapsed vs timeout, retries used, log tail, AI profile, concrete model | M |
 | BR-BRD-07 | Approval panel for a waiting `human` gate: artifact and revision, reason box, Approve, Reject (reason required) | M |
-| BR-BRD-08 | Run and Retry buttons (bearer + Origin) | M |
+| BR-BRD-08 | Run and Retry buttons (bearer + Origin); the CLI has `dtech-aidlc intent run\|retry` | M |
 | BR-BRD-09 | Telemetry tab: per stage agent, model, time, tokens, retries, outcome | S |
 | BR-BRD-10 | Audit timeline of decisions | M |
 
@@ -79,13 +79,11 @@ Reads task, intent state, `runner.json`, telemetry; writes only through the gate
 
 ## 11. Status and known gaps
 
-All data and actions present.
+Done.
 
 | Gap | Impact |
 |---|---|
-| ~~Board renders below Monitor and Settings on every route (`[hidden]` CSS missing)~~ Closed in v3 P3a: each board route renders only its own view | AC-BRD-04 met (mockup look: manual check) |
-| Plain light styling; cards and panels simpler than the mockup | NFR-USE-01 |
-| No browser click-through has been done | Manual check pending |
+| Mockup look is checked by eye only (P3a walked every route in headless Chrome) | Manual check |
 
 ## 12. Risks, dependencies, open questions
 

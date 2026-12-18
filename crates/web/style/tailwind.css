@@ -1,6 +1,6 @@
 /* Tailwind v4 input, built by cargo-leptos (standalone Tailwind CLI, LEPTOS_TAILWIND_VERSION).
-   Classes come from the Rust components in src/app. Colours are the dark tokens of
-   docs/plans/v3-core-app-hub/mockup.html; dark is the default, the theme button sets
+   Classes come from the Rust components in src/app. Colours are the dark tokens of the v3
+   mockup (git 1a2e734, docs/plans/v3-core-app-hub/mockup.html); dark is the default, the theme button sets
    data-theme="light" on <html>. No url() and no remote @import (CSP style-src 'self'). */
 @import "tailwindcss";
 @source "../src/app";

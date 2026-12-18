@@ -3,12 +3,12 @@
 | Field | Value |
 |---|---|
 | Area | ACC |
-| Delivered in | P1 (token, port, menu), P2a–P2c (Settings tabs) |
+| Delivered in | P1 (token, port, menu), P2a–P2c (Settings tabs), P3a (Leptos shell), P3b (CLI parity) |
 | Related | [10 GitHub](10-github.md), [11 AI profiles](11-ai-profiles.md), [07 Gate approval](07-gate-approval.md) |
 
 ## 1. Summary
 
-One local web app (`dtech-aidlc-app serve`) with a single horizontal top bar, a fixed access token, a fixed port, and a Settings screen split into tabs. Every settings change is audited.
+One local web app (`dtech-aidlc-web`) with a single horizontal top bar, a fixed access token, a fixed port, and a Settings screen split into tabs. Every settings change is audited.
 
 ## 2. Problem
 
@@ -54,7 +54,7 @@ flowchart TB
 sequenceDiagram
     actor U as Person
     participant UI as Settings · Access
-    participant API as app serve
+    participant API as dtech-aidlc-web
     participant F as ~/.dtech-aidlc/token
     U->>UI: Rotate, type current token
     UI->>API: PUT /api/settings/access
@@ -71,13 +71,14 @@ sequenceDiagram
 | BR-ACC-01 | Single horizontal top bar as in the mockup; Board hidden in Mode 1 | M |
 | BR-ACC-02 | Each route shows only its own screen | M |
 | BR-ACC-03 | Fixed access token in `~/.dtech-aidlc/token` (0600), created from the OS random source | M |
-| BR-ACC-04 | Rotate on Settings (requires current token) and `dtech-aidlc-app token show\|rotate`; new token shown once | M |
-| BR-ACC-05 | Fixed default port 7420, editable, applied after restart (no auto restart) | S |
+| BR-ACC-04 | Rotate on Settings (requires current token) and `dtech-aidlc token show\|rotate`; new token shown once | M |
+| BR-ACC-05 | Fixed default port 7420, editable on Settings or with `dtech-aidlc port`, applied after restart (no auto restart) | S |
 | BR-ACC-06 | Settings tabs: General · Access · Repos · GitHub · AI · Registry · Workflow · Agents. Mode 1: Access, Registry, Agents (read-only) | M |
 | BR-ACC-07 | General: hub name and description; name shown in the top bar and browser title | S |
 | BR-ACC-08 | Agents: model per agent (alias or full id) and resolved model | S |
 | BR-ACC-09 | All writes via `PUT /api/settings/<group>` with bearer + Origin and core validation | M |
-| BR-ACC-10 | Every change appends `{group, key, old, new, actor, at}` to `settings-audit.jsonl`; secret values never recorded | M |
+| BR-ACC-10 | Every change appends `{group, key, old, new, actor, via, at}` (`via`: `cli` or `board`) to `settings-audit.jsonl`; secret values never recorded | M |
+| BR-ACC-11 | Every Settings tab has a CLI equivalent that calls the same core function (`settings`, `repos`, `registry`, `port`, `token`, `github`, `ai`, `extensions`) | M |
 
 ## 8. Non-functional requirements
 
@@ -91,25 +92,25 @@ sequenceDiagram
 | `~/.dtech-aidlc/token` | Access token |
 | `~/.dtech-aidlc/app.json` | `{"port": 7420}` |
 | `<hub>/.dtech-aidlc/config.json` | `name`, `description`, `gates`, `max_parallel`, `stage_timeout`, `agents`, `ai`, `github` |
-| `<hub>/.dtech-aidlc/settings-audit.jsonl` | Settings audit |
+| `<hub>/.dtech-aidlc/settings-audit.jsonl` | Hub settings audit |
+| `~/.dtech-aidlc/settings-audit.jsonl` | Machine settings audit (registry, port, token) |
 
 ## 10. Acceptance criteria
 
 | ID | Criterion |
 |---|---|
-| AC-ACC-01 | Restarting `serve` keeps the same URL and token |
+| AC-ACC-01 | Restarting `dtech-aidlc-web` keeps the same URL and token |
 | AC-ACC-02 | After rotate, the old token gets 401 immediately |
 | AC-ACC-03 | `/settings` shows tabs, one panel at a time, matching the mockup |
 | AC-ACC-04 | Audit file has one line per change and no secret values |
+| AC-ACC-05 | A change made on the CLI and the same change on the board give the same state and audit line, except `via` |
 
 ## 11. Status and known gaps
 
-Delivered across P1–P2c.
+Done.
 
 | Gap | Impact |
 |---|---|
-| ~~Settings renders as one long page with every section visible (no tabs; `[hidden]` CSS missing)~~ Closed in v3 P3a: a WAI-ARIA tab list, one panel at a time | AC-ACC-03 met |
-| ~~Top bar is two rows, no Mode, GitHub or connection pills~~ Closed in v3 P3a: one top bar with the three pills | NFR-USE-01 |
 | Token stays in the URL fragment (plan said session storage); reloading after rotate gives 401 | Minor |
 | A PUT body (≤ 4 KiB) is read before the auth check | Minor |
 
