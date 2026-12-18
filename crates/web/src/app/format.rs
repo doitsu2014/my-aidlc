@@ -120,11 +120,21 @@ pub fn fmt(ts: &str, offset_min: i32) -> String {
         .unwrap_or_default()
 }
 
-/// `Times: local, UTC+hh:mm`.
-pub fn tz_label(offset_min: i32) -> String {
+/// The Monitor's last-load line in local time: `Updated 15:55 · UTC+7` (`UTC+5:30`, `UTC-3:30`,
+/// `UTC+0`: minutes only when not zero).
+pub fn updated_label(ms: f64, offset_min: i32) -> String {
     let sign = if offset_min < 0 { '-' } else { '+' };
     let a = offset_min.unsigned_abs();
-    format!("Times: local, UTC{sign}{:02}:{:02}", a / 60, a % 60)
+    let mm = if a.is_multiple_of(60) {
+        String::new()
+    } else {
+        format!(":{:02}", a % 60)
+    };
+    format!(
+        "Updated {} · UTC{sign}{}{mm}",
+        &fmt_ms(ms, offset_min)[11..16],
+        a / 60
+    )
 }
 
 /// A duration: `950 ms`, `12 s`, `3 m 4 s`, `2 h 5 m`.
@@ -598,6 +608,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn updated_label_formats_local_time_and_offset() {
+        let ms = parse_ts("2026-01-01T08:55:00Z").unwrap();
+        assert_eq!(updated_label(ms, 420), "Updated 15:55 · UTC+7");
+        assert!(updated_label(ms, 330).ends_with("UTC+5:30"));
+        assert!(updated_label(ms, -210).ends_with("UTC-3:30"));
+        assert!(updated_label(ms, 0).ends_with("UTC+0"));
+    }
+
+    #[test]
     fn series_var_picks_stage_hue_series_or_other() {
         for (i, st) in STAGES.iter().enumerate() {
             assert_eq!(series_var(true, i, 8, st), format!("--color-st-{st}"));
@@ -640,8 +659,6 @@ mod tests {
         assert_eq!(fmt("2026-01-02T23:30:00Z", 60), "2026-01-03 00:30:00");
         assert_eq!(fmt("2024-02-29T12:00:00Z", -300), "2024-02-29 07:00:00");
         assert_eq!(fmt("bad", 0), "");
-        assert_eq!(tz_label(420), "Times: local, UTC+07:00");
-        assert_eq!(tz_label(-210), "Times: local, UTC-03:30");
     }
 
     #[test]

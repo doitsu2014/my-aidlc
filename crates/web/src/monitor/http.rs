@@ -3918,6 +3918,61 @@ pub(crate) mod tests {
     }
     const MONITOR_RS: &str = include_str!("../app/monitor.rs");
 
+    /// The opening tag of the element whose attributes contain `attr`, and its class words
+    /// without the `ui` marker.
+    fn tag_with<'a>(html: &'a str, attr: &str) -> (&'a str, Vec<&'a str>) {
+        let at = html
+            .find(attr)
+            .unwrap_or_else(|| panic!("no {attr}: {html}"));
+        let start = html[..at].rfind('<').unwrap();
+        let tag = &html[start..at + html[at..].find('>').unwrap()];
+        let words = tag
+            .find("class=\"")
+            .map(|i| tag[i + 7..].split('"').next().unwrap_or(""))
+            .unwrap_or("")
+            .split_whitespace()
+            .filter(|w| *w != "ui")
+            .collect();
+        (tag, words)
+    }
+
+    #[test]
+    fn monitor_toolbar_is_seg_switch_and_refresh() {
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        let start = page.find("id=\"pagebar\"").unwrap();
+        let bar = &page[start..start + page[start..].find("</header>").unwrap()];
+        let (seg_tag, words) = tag_with(bar, "aria-label=\"Range\"");
+        assert!(words.contains(&"seg"), "{seg_tag}");
+        assert!(seg_tag.contains("role=\"group\""), "{seg_tag}");
+        let seg_at = bar.find(seg_tag).unwrap();
+        let seg = &bar[seg_at..seg_at + bar[seg_at..].find("</div>").unwrap()];
+        for b in ["7d", "30d", "90d", "All"] {
+            assert!(seg.contains(&format!(">{b}</button>")), "{b}: {seg}");
+        }
+        assert_eq!(seg.matches("aria-pressed=\"true\"").count(), 1, "{seg}");
+        let (pressed, _) = tag_with(seg, "aria-pressed=\"true\"");
+        let after = &seg[seg.find(pressed).unwrap() + pressed.len()..];
+        assert!(after.starts_with(">30d<"), "{seg}");
+        let (auto, words) = tag_with(bar, "id=\"auto\"");
+        assert!(auto.contains("role=\"switch\""), "{auto}");
+        assert!(auto.contains("aria-checked=\"true\""), "{auto}");
+        assert!(words.contains(&"switch") && words.contains(&"on"), "{auto}");
+        let at = |id: &str| bar.find(&format!("id=\"{id}\"")).unwrap_or(usize::MAX);
+        assert!(
+            at("updated") < at("auto") && at("auto") < at("refresh"),
+            "{bar}"
+        );
+        assert!(at("refresh") < usize::MAX, "{bar}");
+        let (cap, _) = tag_with(&page, "id=\"cap\"");
+        assert!(cap.contains("hidden"), "{cap}");
+        assert!(
+            page.contains("Latest 5000 events only, older data may be missing."),
+            "{page}"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
     #[test]
     fn pages_and_sidebar_nav() {
         let (ctx, parent, _) = fixture(&[]);

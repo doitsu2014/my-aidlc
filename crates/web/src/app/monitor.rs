@@ -1,6 +1,6 @@
 //! Monitor: tiles with sparklines, the activity chart, the agents, sessions, intents and events
 //! tables, filters and the intent timeline, over `/api/events` and `/api/usage`. Data loads on the
-//! client, then every 5 s while Auto-refresh is on.
+//! client, then every 5 s while Live is on.
 
 use super::client::{local, spawn, tz_offset_min, use_session, NavLink};
 use super::format::RailState;
@@ -669,7 +669,7 @@ pub fn MonitorView() -> impl IntoView {
     let metric = RwSignal::new("ms".to_owned());
     let group = RwSignal::new("agent".to_owned());
     let auto = RwSignal::new(true);
-    let tz = RwSignal::new(String::new());
+    let updated = RwSignal::new(String::new());
     let filters = RwSignal::new(Filters::default());
     let MonitorIntents {
         rows: side_rows,
@@ -727,24 +727,19 @@ pub fn MonitorView() -> impl IntoView {
             msg.set(if registry.is_empty() {
                 NOREPOS.to_owned()
             } else {
-                let more = if list.len() == LIMIT {
-                    " (latest 5000 only, older data may be missing)"
-                } else {
-                    ""
-                };
-                format!(
-                    "Updated {}{more}",
-                    format::fmt_ms(super::client::now_ms(), tz_offset_min())
-                )
+                String::new()
             });
+            updated.set(format::updated_label(
+                super::client::now_ms(),
+                tz_offset_min(),
+            ));
             usage.set(map);
             events.set(list);
         });
     };
-    // First load, a load on each Repo change, then every 5 s while Auto-refresh is on (client only).
+    // First load, a load on each Repo change, then every 5 s while Live is on (client only).
     Effect::new(move |_| {
         repo.track();
-        tz.set(format::tz_label(tz_offset_min()));
         load();
     });
     Effect::new(move |_| {
@@ -760,6 +755,7 @@ pub fn MonitorView() -> impl IntoView {
         }
     });
 
+    let capped = Memo::new(move |_| events.with(|e| e.len() == LIMIT));
     let model = Memo::new(move |_| {
         let (repo, f, picked, range, metric, group, q) = (
             repo.get(),
@@ -892,17 +888,16 @@ pub fn MonitorView() -> impl IntoView {
 
     ui! {
         <main id="view-monitor">
-            <PageBar title="Monitor">
-                <button id="refresh" type="button" class="btn-primary" on:click=move |_| load()>"Refresh"</button>
+            <PageBar title="Monitor" msg=msg>
+                {toggles("Range", range, &[("7", "7d"), ("30", "30d"), ("90", "90d"), ("0", "All")], Signal::stored(false))}
+                <span id="updated" class="text-xs text-subtle" role="status">{move || updated.get()}</span>
+                <button id="auto" type="button" role="switch" class="switch" class:on=move || auto.get() aria-checked=move || auto.get().to_string()
+                    aria-label="Live (refresh every 5 s)" on:click=move |_| auto.update(|a| *a = !*a)></button>
+                <span class="text-xs text-muted">"Live"</span>
+                <button id="refresh" type="button" class="btn" on:click=move |_| load()>"↻ Refresh"</button>
             </PageBar>
             <div class="px-4 py-6 flex flex-col gap-6">
-                <div class="flex flex-wrap gap-x-4 gap-y-2 items-center">
-                    {toggles("Range", range, &[("7", "7d"), ("30", "30d"), ("90", "90d"), ("0", "All")], Signal::stored(false))}
-                    <span class="flex-1"></span>
-                    <span id="msg" class="text-sm text-muted" role="status">{move || msg.get()}</span>
-                    <span id="tz" class="text-sm text-muted">{move || tz.get()}</span>
-                    <label class="text-sm flex items-center gap-2"><input id="auto" type="checkbox" prop:checked=auto on:change=move |ev| auto.set(event_target_checked(&ev))/>" Auto-refresh (5 s)"</label>
-                </div>
+                <p id="cap" class="callout warn m-0" hidden=move || !capped.get()>"Latest 5000 events only, older data may be missing."</p>
                 <section id="tiles" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">{tiles}</section>
                 <div class="grid xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] gap-6">
                     <section class="card p-4 min-w-0">
