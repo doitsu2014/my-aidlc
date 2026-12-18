@@ -8,7 +8,7 @@
 
 ## 1. Summary
 
-Keep one list per machine of every dtech-aidlc root — installed repos and hubs — in `~/.dtech-aidlc/registry.json`, so the app can show all of them.
+Keep one list per machine of every dtech-aidlc root — installed repos and hubs — in the `roots` table of the machine database `~/.dtech-aidlc/dtech-aidlc.db`, so the app can show all of them.
 
 ## 2. Problem
 
@@ -23,7 +23,7 @@ Each repo's state and telemetry are isolated. Nothing on the machine knows which
 
 ## 4. Scope
 
-**In:** registry file, automatic registration on `install` and `init --hub`, missing-root handling, overridable home, remove-root from Settings.
+**In:** registry table, automatic registration on `install` and `init --hub`, missing-root handling, overridable home, remove-root from Settings.
 **Out:** syncing registries across machines.
 
 ## 5. Users
@@ -34,7 +34,7 @@ Developers and hub owners (indirectly, through the Monitor and Board).
 
 ```mermaid
 flowchart LR
-    I["dtech-aidlc install"] --> R[("~/.dtech-aidlc/registry.json")]
+    I["dtech-aidlc install"] --> R[("~/.dtech-aidlc/dtech-aidlc.db<br/>roots table")]
     H["dtech-aidlc init --hub"] --> R
     R --> S["dtech-aidlc-web, dtech-aidlc monitor"]
     S --> C{"Root path exists?"}
@@ -51,7 +51,7 @@ flowchart LR
 | BR-REG-03 | A root whose folder is gone is shown as "missing", never as an error | M |
 | BR-REG-04 | Settings → Registry and `dtech-aidlc registry [remove <name>]` list roots (name, path, kind, status) and remove a missing one | S |
 | BR-REG-05 | The home folder can be overridden with `DTECH_AIDLC_HOME` | M |
-| BR-REG-06 | An invalid `registry.json` is reported clearly; it is never silently rewritten | M |
+| BR-REG-06 | An invalid `registry.json` found at migration stops the migration and every command with an error naming its full path; nothing is imported and the file is left untouched | M |
 
 ## 8. Non-functional requirements
 
@@ -60,12 +60,14 @@ flowchart LR
 
 ## 9. Data
 
-```json
-{"roots": [
-  {"name": "payments-api", "path": "/Users/me/src/payments-api", "kind": "repo"},
-  {"name": "payments-hub", "path": "/Users/me/hubs/payments", "kind": "hub"}
-]}
-```
+Table `roots(id, path UNIQUE, name UNIQUE, hub)` in `~/.dtech-aidlc/dtech-aidlc.db`; the list order is `id`, `hub` marks `kind: hub`.
+
+| id | path | name | hub |
+|---|---|---|---|
+| 1 | `/Users/me/src/payments-api` | `payments-api` | 0 |
+| 2 | `/Users/me/hubs/payments` | `payments-hub` | 1 |
+
+The first open imports the old `registry.json` once and renames it `registry.json.migrated` (never deleted).
 
 ## 10. Acceptance criteria
 
@@ -87,3 +89,4 @@ Done.
 ## 12. Risks, dependencies, open questions
 
 - **Risk:** registry and repo folders drift (moved repos). Mitigation: missing status plus manual remove.
+- **Note:** data rows (tasks, runner state, audit, telemetry) are keyed by root path. `registry remove` never deletes them; re-registering the same path shows them again. A moved root's rows stay under the old path; there is no relink yet (follow-up intent).

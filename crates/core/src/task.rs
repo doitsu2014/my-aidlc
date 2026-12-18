@@ -1,20 +1,17 @@
-//! Tasks in a hub: `<hub>/.dtech-aidlc/tasks/<id>/task.json` =
-//! `{id, title, description, status, repo_hints, intents}`. Status is `New` on create, `Active`
-//! once the first intent starts, and `Done` only on an explicit user action (final in P2a).
-//! Errors are `(HTTP status, message)`.
+//! Tasks in a hub: rows of the machine database (`db`), table `tasks(hub, id, n, json)`, where
+//! `json` is `{id, title, description, status, repo_hints, intents}`. Ids are `t-NNNN`, numbered
+//! highest + 1 per hub. Status is `New` on create, `Active` once the first intent starts, and
+//! `Done` only on an explicit user action (final in P2a). Errors are `(HTTP status, message)`.
 
-use crate::{intent, repos, runner, util};
+use crate::{db, intent, repos, runner, util};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub type Error = (u16, String);
 
-pub fn tasks_dir(root: &Path) -> PathBuf {
-    root.join(".dtech-aidlc").join("tasks")
-}
-
-fn file(root: &Path, id: &str) -> PathBuf {
-    tasks_dir(root).join(id).join("task.json")
+fn open() -> Result<Connection, Error> {
+    db::open_default().map_err(|e| (500, e))
 }
 
 pub(crate) fn load(root: &Path, id: &str) -> Result<Value, Error> {
@@ -22,21 +19,31 @@ pub(crate) fn load(root: &Path, id: &str) -> Result<Value, Error> {
     if !util::valid_id(id) {
         return Err(missing());
     }
-    let text = std::fs::read_to_string(file(root, id)).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => missing(),
-        _ => (500, format!("cannot read task {id}: {e}")),
-    })?;
-    match serde_json::from_str::<Value>(&text) {
+    let text: Option<String> = open()?
+        .query_row(
+            "SELECT json FROM tasks WHERE hub = ?1 AND id = ?2",
+            params![db::key(root), id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| (500, format!("cannot read task {id}: {e}")))?;
+    match serde_json::from_str::<Value>(&text.ok_or_else(missing)?) {
         Ok(v) if v.is_object() => Ok(v),
-        _ => Err((500, format!("tasks/{id}/task.json is not a valid task"))),
+        _ => Err((500, format!("task {id} is not a valid task"))),
     }
 }
 
+/// Inserts or updates the task's row. An update, not a replace: `UPDATE` triggers see it.
 fn write(root: &Path, task: &Value) -> Result<(), Error> {
     let id = task["id"].as_str().unwrap_or_default();
-    let text = serde_json::to_string_pretty(task).expect("json") + "\n";
-    util::write_atomic(&file(root, id), &text)
-        .map_err(|e| (500, format!("cannot write task {id}: {e}")))
+    open()?
+        .execute(
+            "INSERT INTO tasks(hub, id, n, json) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(hub, id) DO UPDATE SET n = excluded.n, json = excluded.json",
+            params![db::key(root), id, number(id), task.to_string()],
+        )
+        .map_err(|e| (500, format!("cannot write task {id}: {e}")))?;
+    Ok(())
 }
 
 /// Every hint must name a repo in the hub's `repos.json`.
@@ -48,22 +55,11 @@ fn check_hints(root: &Path, hints: &[String]) -> Result<(), Error> {
     }
 }
 
-fn number(id: &str) -> Option<u64> {
+/// The number of a `t-NNNN` id; `None` for any other id.
+pub(crate) fn number(id: &str) -> Option<i64> {
     id.strip_prefix("t-")
         .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|n| n.parse().ok())
-}
-
-/// Highest existing `t-NNNN` + 1.
-fn next_number(root: &Path) -> u64 {
-    let Ok(rd) = std::fs::read_dir(tasks_dir(root)) else {
-        return 1;
-    };
-    rd.flatten()
-        .filter_map(|e| number(e.file_name().to_str()?))
-        .max()
-        .unwrap_or(0)
-        + 1
 }
 
 pub fn new(
@@ -77,34 +73,51 @@ pub fn new(
         return Err((400, "a title is required".into()));
     }
     check_hints(root, &hints)?;
-    let dir = tasks_dir(root);
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| (500, format!("cannot create .dtech-aidlc/tasks: {e}")))?;
-    let mut n = next_number(root);
-    let id = loop {
-        let id = format!("t-{n:04}");
-        match std::fs::create_dir(dir.join(&id)) {
-            Ok(()) => break id,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-            Err(e) => return Err((500, format!("cannot create the task folder: {e}"))),
-        }
-    };
+    let fail = |e: rusqlite::Error| (500, format!("cannot create the task: {e}"));
+    let key = db::key(root);
+    let mut c = open()?;
+    // Highest + 1 and the insert in one IMMEDIATE transaction: no two processes get one id.
+    let tx = db::immediate(&mut c).map_err(fail)?;
+    let n: i64 = tx
+        .query_row(
+            "SELECT COALESCE(MAX(n), 0) + 1 FROM tasks WHERE hub = ?1",
+            [&key],
+            |r| r.get(0),
+        )
+        .map_err(fail)?;
+    let id = format!("t-{n:04}");
     let task = json!({"id": id, "title": title, "description": description, "status": "New",
                       "repo_hints": hints, "intents": []});
-    write(root, &task)?;
+    tx.execute(
+        "INSERT INTO tasks(hub, id, n, json) VALUES(?1, ?2, ?3, ?4)",
+        params![key, id, n, task.to_string()],
+    )
+    .map_err(fail)?;
+    tx.commit().map_err(fail)?;
     Ok(task)
 }
 
-/// All tasks by id, each with `suggest_done`.
+/// All tasks by number (other ids last, by id), each with `suggest_done`. An unreadable row
+/// is left out.
 pub fn list(root: &Path) -> Result<Value, Error> {
-    let Ok(rd) = std::fs::read_dir(tasks_dir(root)) else {
-        return Ok(json!([]));
-    };
-    let mut tasks: Vec<Value> = rd
-        .flatten()
-        .filter_map(|e| load(root, e.file_name().to_str()?).ok())
+    let fail = |e: rusqlite::Error| (500, format!("cannot read the tasks: {e}"));
+    let c = open()?;
+    let mut st = c
+        .prepare("SELECT json FROM tasks WHERE hub = ?1 ORDER BY n IS NULL, n, id")
+        .map_err(fail)?;
+    let rows = st
+        .query_map([db::key(root)], |r| r.get::<_, String>(0))
+        .map_err(fail)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(fail)?;
+    let mut tasks: Vec<Value> = rows
+        .iter()
+        .filter_map(|t| {
+            serde_json::from_str::<Value>(t)
+                .ok()
+                .filter(Value::is_object)
+        })
         .collect();
-    tasks.sort_by_key(|t| number(t["id"].as_str().unwrap_or_default()));
     for t in &mut tasks {
         t["suggest_done"] = json!(suggest_done(root, t));
     }
@@ -148,7 +161,7 @@ pub fn add_intent(
 }
 
 /// `add_intent` with the enqueue step injected. All or nothing (P2c fix 5): when the enqueue or
-/// the task write fails, the new intent folder is removed.
+/// the task write fails, the new intent folder and its runner state are removed.
 // ponytail: the rolled-back intent's `intent.started` telemetry event stays; telemetry is append-only.
 fn add_intent_with(
     root: &Path,
@@ -187,6 +200,7 @@ fn add_intent_with(
         });
     if let Err(e) = linked {
         let _ = std::fs::remove_dir_all(intent::intent_dir(root, &id));
+        let _ = runner::forget(root, &id);
         return Err(e);
     }
     Ok(out)
@@ -238,10 +252,11 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn tmp(name: &str) -> PathBuf {
         let d =
-            std::env::temp_dir().join(format!("dtech-aidlc-task-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("dtech-aidlc-task-{name}-{}", crate::util::uniq()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
         d
@@ -251,8 +266,8 @@ mod tests {
     fn next_id_skips_existing() {
         let root = tmp("ids");
         assert_eq!(new(&root, "a", "", vec![]).unwrap()["id"], "t-0001");
-        std::fs::create_dir_all(tasks_dir(&root).join("t-0007")).unwrap();
-        std::fs::create_dir_all(tasks_dir(&root).join("notes")).unwrap();
+        write(&root, &json!({"id": "t-0007", "title": "x"})).unwrap();
+        write(&root, &json!({"id": "notes", "title": "y"})).unwrap();
         assert_eq!(new(&root, "b", "", vec![]).unwrap()["id"], "t-0008");
         assert_eq!(
             new(&root, "  ", "", vec![]),
@@ -265,7 +280,22 @@ mod tests {
             "{}",
             e.1
         );
-        assert!(!tasks_dir(&root).join("t-0009").exists());
+        let ids: Vec<Value> = list(&root)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].clone())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                json!("t-0001"),
+                json!("t-0007"),
+                json!("t-0008"),
+                json!("notes")
+            ]
+        );
     }
 
     #[test]
@@ -310,6 +340,36 @@ mod tests {
             .to_owned();
         assert_eq!(load(&root, "t-0001").unwrap()["intents"], json!([id]));
         assert_eq!(runner::load(&root, &id).unwrap().unwrap().state, "queued");
+    }
+
+    /// AC19 (BR-HUB-09): when the task write fails after a successful enqueue, the rollback
+    /// removes the intent folder and its runner state.
+    #[test]
+    fn add_intent_rollback_forgets_runner_state() {
+        let root = tmp("rollback-runner");
+        new(&root, "a", "", vec![]).unwrap();
+        let count = || {
+            std::fs::read_dir(intent::intents_dir(&root))
+                .map(|d| d.count())
+                .unwrap_or(0)
+        };
+        let before = count();
+        // The shared test database: the trigger fails only this test's hub, and is dropped
+        // before any assert.
+        let c = db::open_default().unwrap();
+        let trigger = format!("fail_task_write_{}", util::now_ms());
+        let key = db::key(&root).replace('\'', "''");
+        c.execute_batch(&format!(
+            "CREATE TRIGGER {trigger} BEFORE UPDATE ON tasks WHEN OLD.hub = '{key}'
+             BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        ))
+        .unwrap();
+        let r = add_intent_with(&root, "cli", "t-0001", "one", None, runner::enqueue);
+        c.execute_batch(&format!("DROP TRIGGER {trigger}")).unwrap();
+        let e = r.unwrap_err();
+        assert!(e.0 == 500 && e.1.contains("injected"), "{e:?}");
+        assert_eq!(count(), before, "the intent folder was left behind");
+        assert_eq!(runner::load(&root, "one"), Ok(None));
     }
 
     /// P3b AC17: an intent row has stage, status, repos and runner; a broken state reads

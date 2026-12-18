@@ -3,7 +3,7 @@
   "title": "Central SQLite database for machine-local state",
   "parent": null,
   "created": "2026-12-18T04:57:06.355Z",
-  "stage": "design",
+  "stage": "closed",
   "stages": {
     "plan": {
       "status": "approved",
@@ -13,13 +13,34 @@
       "revision": "fnv1a64:d708246f5c227a50:7426"
     },
     "design": {
-      "status": "pending"
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:498a0ac1b6f6d843:34297",
+      "note": "Independent review: headings ok, R1-R12 each have AC, Q1-Q7 resolved (Q2 moved-hub and Q4 one-way migration flagged critical for human sign-off), BRD 03 scope and BR-MON-02 revision named and verified, code references verified, mermaid check exit 0. Nits for Build: repos.rs:815 test and hub.rs:3 comment mention settings-audit.jsonl; grep all tests for old filenames.",
+      "at": "2026-12-18T05:16:21.195Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
     },
     "build": {
-      "status": "pending"
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "build:fnv1a64:0a81fc9252c85d47:261391:plan:fnv1a64:904d394b05299350:50585",
+      "note": "Independent review: fmt, build, clippy clean; 472 tests pass (known pre-existing flaky github::tests::login_device_parses_code, fails on untouched HEAD); central_db concurrency tests pass 3x; AC1-AC21 and R1-R12 covered with real tests; lock gaps closed with IMMEDIATE transactions; migration transactional, one-time, renames not deletes; BRD 03 and BR-MON-02 revised; CHANGELOG has rollback notes; no step-14 edits. Nits: AC14 test does not assert runs logs/runner.lock exist; large telemetry.db first-open may exceed busy timeout (accepted in spec).",
+      "at": "2026-12-18T06:26:02.212Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
     },
     "test": {
-      "status": "pending"
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:fc76e7cf2d7aad33:10324",
+      "note": "Independent review: all 21 ACs evidenced; reviewer re-ran central_db 6x (17/17), spot-checked AC2/AC7/AC14/AC15/AC17/AC19/AC20 by hand. Caveats accepted: pre-existing flaky github::tests::login_device_parses_code (fails on untouched HEAD) makes literal cargo test --workspace exit 101 on later runs; concurrent_telemetry_writers overshot 5s bound by 3ms once in ~80 runs under load; AC7 app.json case not run by hand.",
+      "at": "2026-12-18T06:44:16.859Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
     },
     "deploy": {
       "status": "pending"
@@ -56,6 +77,121 @@
       "actor": "local",
       "revision": "fnv1a64:d708246f5c227a50:7426",
       "reason": null
+    },
+    {
+      "at": "2026-12-18T05:14:54.208Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T05:16:21.195Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:498a0ac1b6f6d843:34297",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent review: headings ok, R1-R12 each have AC, Q1-Q7 resolved (Q2 moved-hub and Q4 one-way migration flagged critical for human sign-off), BRD 03 scope and BR-MON-02 revision named and verified, code references verified, mermaid check exit 0. Nits for Build: repos.rs:815 test and hub.rs:3 comment mention settings-audit.jsonl; grep all tests for old filenames."
+    },
+    {
+      "at": "2026-12-18T05:27:51.846Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T05:31:04.258Z",
+      "action": "reject",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:7e0ae470a5f926cd:42096",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "1) AC19 test method (step 5) cannot fail: task::write is an upsert so deleting the row recreates it; use a hub-scoped BEFORE UPDATE ABORT trigger or UPDATE-only write returning 404. 2) Step 1 misses pid-only temp helper runner.rs:334 hub(name); decide github.rs:750 fake_gh. 3) Step 7 must say common::query/common::usage are repointed to test_home(root) (about 30 call sites in tests/telemetry.rs, tests/session_usage.rs). Smaller: stub migrate::pending_roots in step 2; [[test]] central_db needs path; clarify schema creation vs rolled-back tx for AC7 and missing-table check on fresh db; step 13 lists old-filename grep."
+    },
+    {
+      "at": "2026-12-18T05:36:17.519Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T05:37:49.805Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:904d394b05299350:50585",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    {
+      "at": "2026-12-18T06:18:51.195Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T06:26:02.212Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "build:fnv1a64:0a81fc9252c85d47:261391:plan:fnv1a64:904d394b05299350:50585",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent review: fmt, build, clippy clean; 472 tests pass (known pre-existing flaky github::tests::login_device_parses_code, fails on untouched HEAD); central_db concurrency tests pass 3x; AC1-AC21 and R1-R12 covered with real tests; lock gaps closed with IMMEDIATE transactions; migration transactional, one-time, renames not deletes; BRD 03 and BR-MON-02 revised; CHANGELOG has rollback notes; no step-14 edits. Nits: AC14 test does not assert runs logs/runner.lock exist; large telemetry.db first-open may exceed busy timeout (accepted in spec)."
+    },
+    {
+      "at": "2026-12-18T06:42:42.103Z",
+      "action": "report",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T06:44:16.859Z",
+      "action": "approve",
+      "stage": "test",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:fc76e7cf2d7aad33:10324",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent review: all 21 ACs evidenced; reviewer re-ran central_db 6x (17/17), spot-checked AC2/AC7/AC14/AC15/AC17/AC19/AC20 by hand. Caveats accepted: pre-existing flaky github::tests::login_device_parses_code (fails on untouched HEAD) makes literal cargo test --workspace exit 101 on later runs; concurrent_telemetry_writers overshot 5s bound by 3ms once in ~80 runs under load; AC7 app.json case not run by hand."
+    },
+    {
+      "at": "2026-12-18T06:46:17.198Z",
+      "action": "close",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "note": "close intent commit and push"
     }
-  ]
+  ],
+  "closed": {
+    "reason": "close intent commit and push",
+    "at_stage": "deploy",
+    "by": "ductranhuu",
+    "origin": "claude-session",
+    "at": "2026-12-18T06:46:17.198Z"
+  }
 }

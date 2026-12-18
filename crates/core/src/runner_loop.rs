@@ -529,7 +529,7 @@ impl Runner {
             Ok(r)
         });
         if !matches!(wrote, Ok(Ok(_))) {
-            // Never leave a session running that runner.json does not know about.
+            // Never leave a session running that the runner state does not know about.
             kill_group(pid, self.children.get_mut(id));
             self.children.remove(id);
             return Err(format!("cannot record the session: {wrote:?}"));
@@ -621,10 +621,6 @@ fn first_line(text: &str) -> String {
         .collect()
 }
 
-/// Guards the read, merge and write of `ai-tests.json`, never the probes.
-// ponytail: per-process lock; the CLI `ai test` and serve can still race on one file (same ceiling as runner.json's LOCK).
-static AI_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// Polls `child` every 50 ms: its exit code, or `None` after killing its group at `limit`. A
 /// `poll` error kills and reaps the group before it is returned.
 fn wait_probe(
@@ -650,7 +646,7 @@ fn wait_probe(
     }
 }
 
-/// Runs the probes for `profile` and stores them in `<hub>/.dtech-aidlc/ai-tests.json`. An env
+/// Runs the probes for `profile` and stores them as its last AI Test (`ai::record_test`). An env
 /// or keychain problem is the same `Err` the runner blocks with.
 pub fn ai_test(
     hub: &Path,
@@ -758,21 +754,12 @@ fn ai_test_inner(
             detail,
         });
     }
-    let file = hub.join(".dtech-aidlc").join("ai-tests.json");
-    let _g = AI_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut all: serde_json::Value = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if !all.is_object() {
-        all = serde_json::json!({});
-    }
-    all[profile] = serde_json::json!({"at": util::now_iso(), "results": out.iter().map(Probe::to_json).collect::<Vec<_>>()});
-    util::write_atomic(
-        &file,
-        &(serde_json::to_string_pretty(&all).expect("json") + "\n"),
-    )
-    .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    let results: Vec<serde_json::Value> = out.iter().map(Probe::to_json).collect();
+    ai::record_test(
+        hub,
+        profile,
+        &serde_json::json!({"at": util::now_iso(), "results": results}),
+    )?;
     Ok(out)
 }
 

@@ -1445,9 +1445,13 @@ pub(crate) mod tests {
     fn authenticated_session_queries_preserve_route_protections() {
         let (ctx, parent, token) = fixture(&["a"]);
         let root = parent.join("a");
-        std::fs::create_dir_all(dtech_aidlc_core::telemetry::dir(&root)).unwrap();
-        std::fs::write(dtech_aidlc_core::telemetry::dir(&root).join("events-2026-01-01.jsonl"),
-            "{\"v\":1,\"session_id\":\"A_Z-9\",\"input_tokens\":150}\n{\"v\":1,\"trace_id\":\"legacy\"}\n").unwrap();
+        let here = home::dir().unwrap();
+        for e in [
+            serde_json::json!({"v": 1, "session_id": "A_Z-9", "input_tokens": 150}),
+            serde_json::json!({"v": 1, "trace_id": "legacy"}),
+        ] {
+            dtech_aidlc_core::store::record_event(&here, &root, &e).unwrap();
+        }
         let request = |method: &str, target: &str, host: &str, extra: &str| {
             request(&ctx, method, target, host, extra, b"")
         };
@@ -1794,9 +1798,10 @@ pub(crate) mod tests {
             assert_eq!(r.status, status, "{method} {target} {headers:?}");
             assert_eq!(allow(&r), allowed, "{method} {target}");
         }
-        assert!(
-            !ctx.home.join("app.json").exists(),
-            "a rejected PUT wrote app.json"
+        assert_eq!(
+            home::saved_port(&ctx.home),
+            Ok(None),
+            "a rejected PUT saved a port"
         );
         let ok = request("GET", "/api/usage", "127.0.0.1:12345", auth);
         assert_eq!(ok.status, 200);
@@ -1808,6 +1813,7 @@ pub(crate) mod tests {
     fn missing_root_is_listed_and_all_repos_still_ok() {
         let (ctx, parent, token) = fixture(&["a", "m"]);
         dtech_aidlc_core::store::record_event(
+            &home::dir().unwrap(),
             &parent.join("a"),
             &serde_json::json!({"v":1,"ts":"t","event":"e"}),
         )
@@ -1853,30 +1859,31 @@ pub(crate) mod tests {
     #[test]
     fn reads_create_no_db_under_roots_or_home() {
         let (ctx, parent, token) = fixture(&["r"]);
-        std::fs::create_dir_all(parent.join("r").join(".dtech-aidlc")).unwrap();
-        let before = listing(&parent);
+        let root = parent.join("r");
+        std::fs::create_dir_all(root.join(".dtech-aidlc")).unwrap();
+        let before = listing(&root);
         for t in ["/api/events", "/api/usage", "/api/events?root=r"] {
             assert_eq!(get(&ctx, t, &token).status, 200, "{t}");
         }
-        let after = listing(&parent);
-        assert_eq!(before, after);
-        for p in &after {
+        assert_eq!(listing(&root), before);
+        assert!(!root.join(".dtech-aidlc/telemetry").exists());
+        for p in listing(&parent)
+            .iter()
+            .filter(|p| !p.starts_with(&ctx.home))
+        {
             let n = p.to_string_lossy();
             assert!(
                 ![".db", ".db-wal", ".db-shm"].iter().any(|x| n.ends_with(x)),
                 "{n}"
             );
         }
-        let home: Vec<_> = std::fs::read_dir(&ctx.home)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        let mut home: Vec<_> = home
-            .iter()
-            .map(|n| n.to_string_lossy().into_owned())
-            .collect();
-        home.sort();
-        assert_eq!(home, ["registry.json", "token"]);
+        for e in std::fs::read_dir(&ctx.home).unwrap() {
+            let n = e.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(
+                n == "token" || n.starts_with(dtech_aidlc_core::db::FILE),
+                "{n}"
+            );
+        }
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -1906,10 +1913,16 @@ pub(crate) mod tests {
     #[test]
     fn invalid_registry_or_token_is_503() {
         let (ctx, parent, token) = fixture(&["a"]);
-        std::fs::write(ctx.home.join("registry.json"), "garbage").unwrap();
+        let db = dtech_aidlc_core::db::path(&ctx.home);
+        for x in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{x}", db.display()));
+        }
+        std::fs::write(&db, "garbage").unwrap();
         assert_eq!(get(&ctx, "/api/events", &token).status, 503);
-        std::fs::write(ctx.home.join("registry.json"), "{\"roots\":[]}").unwrap();
-        assert_eq!(get(&ctx, "/api/events", &token).status, 200);
+        std::fs::remove_file(&db).unwrap();
+        let ok = get(&ctx, "/api/events", &token);
+        assert_eq!(ok.status, 200);
+        assert_eq!(json(&ok)["events"], serde_json::json!([]));
         std::fs::write(ctx.home.join("token"), "corrupt\n").unwrap();
         assert_eq!(get(&ctx, "/api/events", &token).status, 503);
         std::fs::remove_dir_all(parent).unwrap();
@@ -1919,8 +1932,7 @@ pub(crate) mod tests {
     fn settings_put_writes_files() {
         let (ctx, parent, token) = fixture(&["a", "m"]);
         std::fs::remove_dir_all(parent.join("m")).unwrap();
-        let read = |f: &str| std::fs::read_to_string(ctx.home.join(f)).unwrap();
-        let file = |f: &str| serde_json::from_str::<serde_json::Value>(&read(f)).unwrap();
+        let saved = || home::saved_port(&ctx.home).unwrap();
         let access = "/api/settings/access";
         let r = put(&ctx, access, r#"{"port":7500}"#, &token);
         assert_eq!(
@@ -1930,7 +1942,7 @@ pub(crate) mod tests {
                 serde_json::json!({"port_saved": 7500, "restart_required": true})
             )
         );
-        assert_eq!(file("app.json"), serde_json::json!({"port": 7500}));
+        assert_eq!(saved(), Some(7500));
         let r = put(&ctx, access, r#"{"port":null}"#, &token);
         assert_eq!(
             (r.status, json(&r)),
@@ -1939,7 +1951,7 @@ pub(crate) mod tests {
                 serde_json::json!({"port_saved": null, "restart_required": true})
             )
         );
-        assert_eq!(file("app.json"), serde_json::json!({}));
+        assert_eq!(saved(), None);
         for bad in [
             r#"{"port":0}"#,
             r#"{"port":7500,"x":1}"#,
@@ -1953,7 +1965,7 @@ pub(crate) mod tests {
         ] {
             assert_eq!(put(&ctx, access, bad, &token).status, 400, "{bad}");
         }
-        assert_eq!(file("app.json"), serde_json::json!({}));
+        assert_eq!(saved(), None);
         let r = put(&ctx, access, r#"{"rotate":true,"current":"wrong"}"#, &token);
         assert_eq!(
             (r.status, json(&r)),
@@ -1972,8 +1984,11 @@ pub(crate) mod tests {
         assert_eq!(r.status, 200);
         assert_eq!(json(&r)["roots"].as_array().unwrap().len(), 1);
         assert_eq!(json(&r)["roots"][0]["name"], "a");
-        assert!(!read("registry.json").contains("\"m\""));
-        assert_eq!(home::roots(&ctx.home).unwrap().len(), 1);
+        let roots = home::roots(&ctx.home).unwrap();
+        assert_eq!(
+            roots.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["a"]
+        );
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -2406,18 +2421,27 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    fn audit_lines(ctx: &Ctx) -> Vec<serde_json::Value> {
-        let p = ctx
-            .hub
-            .as_ref()
-            .unwrap()
-            .path
-            .join(".dtech-aidlc/settings-audit.jsonl");
-        std::fs::read_to_string(p)
-            .unwrap_or_default()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
+    /// Every `log` line of `scope`, oldest first.
+    pub(crate) fn audit_of(
+        scope: dtech_aidlc_core::audit::Scope,
+        log: &str,
+    ) -> Vec<serde_json::Value> {
+        let mut v = dtech_aidlc_core::audit::tail(scope, log, 10_000);
+        v.reverse();
+        v
+    }
+
+    /// The same lines as text, one per line.
+    pub(crate) fn audit_text(scope: dtech_aidlc_core::audit::Scope, log: &str) -> String {
+        audit_of(scope, log)
+            .iter()
+            .map(|l| format!("{l}\n"))
             .collect()
+    }
+
+    fn audit_lines(ctx: &Ctx) -> Vec<serde_json::Value> {
+        let hub = &ctx.hub.as_ref().unwrap().path;
+        audit_of(dtech_aidlc_core::audit::Scope::Hub(hub), "settings")
     }
 
     /// The current workflow with `f` applied, as a PUT body.
@@ -2650,12 +2674,10 @@ pub(crate) mod tests {
         );
         let new = json(&r)["token"].as_str().unwrap().to_owned();
         assert_eq!(audit_lines(&ctx).len(), 3);
-        let machine: Vec<serde_json::Value> =
-            std::fs::read_to_string(ctx.home.join("settings-audit.jsonl"))
-                .unwrap()
-                .lines()
-                .map(|l| serde_json::from_str(l).unwrap())
-                .collect();
+        let machine = audit_of(
+            dtech_aidlc_core::audit::Scope::Machine(&ctx.home),
+            "settings",
+        );
         let rows: Vec<(&str, &str)> = machine
             .iter()
             .map(|l| (l["group"].as_str().unwrap(), l["key"].as_str().unwrap()))
@@ -2672,11 +2694,13 @@ pub(crate) mod tests {
                 &serde_json::json!("board")
             )
         );
-        let home_text = std::fs::read_to_string(ctx.home.join("settings-audit.jsonl")).unwrap();
+        let home_text = audit_text(
+            dtech_aidlc_core::audit::Scope::Machine(&ctx.home),
+            "settings",
+        );
         assert!(!home_text.contains(&token) && !home_text.contains(&new));
-        let text =
-            std::fs::read_to_string(parent.join("payments-hub/.dtech-aidlc/settings-audit.jsonl"))
-                .unwrap();
+        let hub = parent.join("payments-hub");
+        let text = audit_text(dtech_aidlc_core::audit::Scope::Hub(&hub), "settings");
         assert!(!text.contains(&token) && !text.contains(&new));
         std::fs::remove_dir_all(parent).unwrap();
     }
@@ -4676,9 +4700,10 @@ pub(crate) mod tests {
                 &serde_json::Value::Null
             )
         );
-        let text =
-            std::fs::read_to_string(hub_path(&ctx).join(".dtech-aidlc/settings-audit.jsonl"))
-                .unwrap();
+        let text = audit_text(
+            dtech_aidlc_core::audit::Scope::Hub(&hub_path(&ctx)),
+            "settings",
+        );
         assert!(!text.contains("gho_") && !text.contains("token"), "{text}");
         let log = gh_log(&parent);
         for body in [
@@ -4877,9 +4902,10 @@ pub(crate) mod tests {
                 "{body}"
             );
         }
-        let text =
-            std::fs::read_to_string(hub_path(&ctx).join(".dtech-aidlc/settings-audit.jsonl"))
-                .unwrap();
+        let text = audit_text(
+            dtech_aidlc_core::audit::Scope::Hub(&hub_path(&ctx)),
+            "settings",
+        );
         assert!(!text.contains("SECRET"));
         std::fs::remove_dir_all(parent).unwrap();
     }
@@ -5056,9 +5082,10 @@ pub(crate) mod tests {
                 ("token".into(), j("set"), j("removed"))
             ]
         );
-        let text =
-            std::fs::read_to_string(hub_path(&ctx).join(".dtech-aidlc/settings-audit.jsonl"))
-                .unwrap();
+        let text = audit_text(
+            dtech_aidlc_core::audit::Scope::Hub(&hub_path(&ctx)),
+            "settings",
+        );
         assert!(!text.contains("TEST_SECRET"));
         std::fs::remove_dir_all(parent).unwrap();
     }
@@ -5893,11 +5920,10 @@ pub(crate) mod tests {
     }
 
     fn ext_audit(ctx: &Ctx) -> Vec<serde_json::Value> {
-        std::fs::read_to_string(hub_path(ctx).join(".dtech-aidlc/extensions-audit.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
+        audit_of(
+            dtech_aidlc_core::audit::Scope::Hub(&hub_path(ctx)),
+            "extensions",
+        )
     }
 
     /// One raw request over a real socket to a hub server; the whole reply.
@@ -6191,41 +6217,41 @@ pub(crate) mod tests {
         assert!(ext_audit(&ctx).is_empty());
         #[cfg(unix)]
         {
-        let outside = parent.join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        std::os::unix::fs::symlink(&outside, hub_path(&ctx).join(".dtech-aidlc/templates"))
+            let outside = parent.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, hub_path(&ctx).join(".dtech-aidlc/templates"))
+                .unwrap();
+            let r = put(&ctx, DESIGN_PUT, &body, &token);
+            assert_eq!(r.status, 409, "{}", r.body);
+            assert_eq!(json(&r)["error"], "extension_unsafe");
+            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+            assert!(ext_audit(&ctx).is_empty());
+            // A symlinked target file is refused too.
+            std::fs::remove_file(hub_path(&ctx).join(".dtech-aidlc/templates")).unwrap();
+            hub_file(&ctx, ".dtech-aidlc/notes.md", "n\n");
+            std::fs::create_dir_all(hub_path(&ctx).join(".dtech-aidlc/agents")).unwrap();
+            std::os::unix::fs::symlink(
+                hub_path(&ctx).join(".dtech-aidlc/notes.md"),
+                hub_path(&ctx).join(".dtech-aidlc/agents/dtech-aidlc-planner.md"),
+            )
             .unwrap();
-        let r = put(&ctx, DESIGN_PUT, &body, &token);
-        assert_eq!(r.status, 409, "{}", r.body);
-        assert_eq!(json(&r)["error"], "extension_unsafe");
-        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-        assert!(ext_audit(&ctx).is_empty());
-        // A symlinked target file is refused too.
-        std::fs::remove_file(hub_path(&ctx).join(".dtech-aidlc/templates")).unwrap();
-        hub_file(&ctx, ".dtech-aidlc/notes.md", "n\n");
-        std::fs::create_dir_all(hub_path(&ctx).join(".dtech-aidlc/agents")).unwrap();
-        std::os::unix::fs::symlink(
-            hub_path(&ctx).join(".dtech-aidlc/notes.md"),
-            hub_path(&ctx).join(".dtech-aidlc/agents/dtech-aidlc-planner.md"),
-        )
-        .unwrap();
-        let rev = dtech_aidlc_core::util::fingerprint(b"n\n");
-        let r = put(
-            &ctx,
-            "/api/extensions/hub/agent/dtech-aidlc-planner",
-            &ext_body("Be brief.\n", Some(&rev), None),
-            &token,
-        );
-        assert_eq!(
-            (r.status, json(&r)["error"].clone()),
-            (409, "extension_unsafe".into()),
-            "{}",
-            r.body
-        );
-        assert_eq!(
-            std::fs::read_to_string(hub_path(&ctx).join(".dtech-aidlc/notes.md")).unwrap(),
-            "n\n"
-        );
+            let rev = dtech_aidlc_core::util::fingerprint(b"n\n");
+            let r = put(
+                &ctx,
+                "/api/extensions/hub/agent/dtech-aidlc-planner",
+                &ext_body("Be brief.\n", Some(&rev), None),
+                &token,
+            );
+            assert_eq!(
+                (r.status, json(&r)["error"].clone()),
+                (409, "extension_unsafe".into()),
+                "{}",
+                r.body
+            );
+            assert_eq!(
+                std::fs::read_to_string(hub_path(&ctx).join(".dtech-aidlc/notes.md")).unwrap(),
+                "n\n"
+            );
         }
         std::fs::remove_dir_all(parent).unwrap();
         // Mode 1: 404, nothing written.
@@ -6445,7 +6471,11 @@ pub(crate) mod tests {
             })
         };
         let hub_w = wizard("agent", "hub");
-        assert!(hub_w.contains("Agent instruction") && hub_w.contains("Save hub layer") && !hub_w.contains("Copy suggestion"));
+        assert!(
+            hub_w.contains("Agent instruction")
+                && hub_w.contains("Save hub layer")
+                && !hub_w.contains("Copy suggestion")
+        );
         let repo = wizard("both", "repo");
         assert!(repo.contains("Copy suggestion") && !repo.contains("Save hub layer"));
         let wiz = &EXTENSIONS_RS[EXTENSIONS_RS.find("pub fn Wizard(").unwrap()..];

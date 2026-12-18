@@ -66,7 +66,7 @@ flowchart LR
 
 ## 9. Data
 
-Reads task, intent state, `runner.json`, telemetry; writes only through the gate, task, run and retry APIs.
+Reads task, intent state, runner state (the `runner` table in `dtech-aidlc.db`), telemetry; writes only through the gate, task, run and retry APIs.
 
 ## 10. Acceptance criteria
 

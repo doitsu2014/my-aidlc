@@ -43,7 +43,7 @@ flowchart LR
 | Timing attack on the token | constant-time comparison; token re-read per request (rotation is immediate) | `http.rs` |
 | An agent decides its own human gate | `agent_review` refuses `human` policy; Board can't decide `delegated`; session permission rules deny gate commands; runner waits at human gates | `intent.rs`, `spawn.rs`, `runner.rs` |
 | An agent approves stale or unseen content | every decision is bound to a revision (409 when stale); extension changes mark the stage `ext_stale` | `intent.rs` |
-| An agent tampers with hub rules | deny writes to `config.json`, `repos.json`, `state.json`, `runner.json` and the hub `agents/**` and `templates/**`; base clones are read-only during Plan and Design | `spawn.rs` |
+| An agent tampers with hub rules | deny writes to `config.json`, `repos.json`, `state.json`, `runs/settings.json`, the machine database (`Edit(/<home>/dtech-aidlc.db*)`) and the hub `agents/**` and `templates/**`; base clones are read-only during Plan and Design | `spawn.rs` |
 | An agent merges code | sessions are denied `gh pr merge`; the hub's own `gh` use is limited to `pr list` | `spawn.rs`, `github.rs` |
 | Secret leakage | keychain only; secrets passed over stdin to the keychain tool, never in argv; the session env is built from scratch with an allowlist; parent `ANTHROPIC_*`, `GH_TOKEN` and `GITHUB_TOKEN` are dropped; `mask_secrets` for display; telemetry holds no content | `keychain.rs`, `spawn.rs`, `util.rs`, `telemetry.rs` |
 | Path escape via extensions | canonicalized reads under the root; symlinks refused; repo blobs ≤ 64 KiB; base must be a 40-hex commit | `extension.rs` |
@@ -66,9 +66,9 @@ Some boundaries are **code checks** that hold no matter what the agent does. Oth
 
 ## Known gaps
 
-- **Permission rules are the only barrier** against an agent editing hub state files. A bug or bypass in the harness rules would expose them.
+- **Permission rules are the only barrier** against an agent editing hub state files and the machine database. A bug or bypass in the harness rules would expose them, and an agent can still change the database through Bash (`sqlite3`): the denies stop mistakes, not a determined agent.
 - **`git push` and `gh pr create` are allowed** for sessions, because Deploy needs them. Only merging is denied. Branch protection on GitHub is the real guard against an unreviewed change landing.
 - **Reviewer identity is not authenticated** (`identity_authenticated: false`). "Separate reviewer" is a process convention.
-- **Per-process locks** on `runner.json` and `ai-tests.json` allow races between the CLI and the web server. There is no per-intent lock at all.
+- **No per-intent lock.** Concurrent writers to one intent can lose an update.
 - **The token sits in the URL fragment** of the first-open link and of in-app navigation, so it can end up in browser history on the local machine (BRD 04 accepts this as minor).
 - **Real-machine paths are untested by CI:** real `claude -p`, `gh` device login, the keychain and LLM gateways all use fakes in tests (NFR-TST-01).

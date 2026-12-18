@@ -5,7 +5,7 @@ As built in **2.19.0** (v3 complete). The documents describe how the system is p
 | Doc | What it covers |
 |---|---|
 | [01 · Codebase](01-codebase.md) | Workspace, crates, dependency rule, core module map, embedded assets, build, test, CI |
-| [02 · State](02-state.md) | Every file on disk for the machine home, a Mode 1 repo and a hub; formats, atomic writes and locks |
+| [02 · State](02-state.md) | Every file on disk for the machine home, a Mode 1 repo and a hub; the machine database; formats, atomic writes and locks |
 | [03 · Intent lifecycle](03-intent-lifecycle.md) | Stages, gate policies, revisions, report/approve/reject/back/skip/close, delegated review, tasks, audit |
 | [04 · Runner](04-runner.md) | Hub runner loop and states, spawning `claude -p`, environment and secrets, worktrees, PRs, GitHub auth, AI profiles |
 | [05 · Apps](05-apps.md) | CLI, MCP server, web server (HTTP, auth, API), Leptos front end, CLI ↔ web parity |
@@ -25,7 +25,7 @@ flowchart LR
         Runner["Hub runner<br/>(thread in web, or hub run)"]
         Agent["claude -p<br/>unattended session"]
         Core["dtech-aidlc-core"]
-        Files[("JSON / Markdown state<br/>telemetry.db (SQLite)")]
+        Files[("JSON / Markdown state<br/>dtech-aidlc.db (SQLite)")]
         KC[("OS keychain")]
     end
     GH["GitHub<br/>repos · PRs · CI"]
@@ -59,7 +59,7 @@ flowchart LR
 ## Architectural principles (as practised)
 
 1. **One core, thin apps.** The CLI, MCP and web call the same core functions. `core::parity` lists each web route against its CLI command and core function, and a test fails on any gap.
-2. **Files are the database.** State is JSON and Markdown under `.dtech-aidlc/`, written atomically (`util::write_atomic`). Only telemetry uses SQLite.
+2. **Files plus one machine database.** Intent state, config and extensions are JSON and Markdown under `.dtech-aidlc/`, written atomically (`util::write_atomic`). Machine-local state (registry, port, audits, tasks, runner state, AI test results, telemetry) is one SQLite file, `<home>/dtech-aidlc.db`, written in `BEGIN IMMEDIATE` transactions.
 3. **Humans hold the gates.** Agents never hold the board token, never decide a `human` gate and never merge. Code checks, Claude Code permission rules and the runner's environment all enforce this; see [06](06-security.md).
 4. **Revisions bind decisions.** Each report hashes its artifact. Approve and reject must name that revision, so a stale page or agent cannot decide on content it hasn't seen.
 5. **Local-first and hermetic.** Nothing listens beyond `127.0.0.1`. Tests use fake `claude` and `gh` scripts, never the real ones, the network or the user's home directory.
@@ -68,8 +68,8 @@ flowchart LR
 
 | Gap | Where | Doc |
 |---|---|---|
-| No per-intent lock. Concurrent writers to one intent can lose an update | `intent.rs`, registry is last-write-wins | [02](02-state.md#atomic-writes-and-locks) |
-| `runner.json` and `ai-tests.json` locks are per process only, so the CLI and the web server can race | `runner.rs`, `runner_loop.rs` | [04](04-runner.md#persistence) |
+| No per-intent lock. Concurrent writers to one intent can lose an update | `intent.rs` | [02](02-state.md#atomic-writes-and-locks) |
+| A moved hub's database rows stay under its old path; no relink yet | `db.rs` | [02](02-state.md#machine-database) |
 | The "max 2 repairs per stage" limit lives only in prompt text, not code | `assets/agents/dtech-aidlc-loop-manager.md` | [03](03-intent-lifecycle.md#delegated-review) |
 | Agents may run `git push` and `gh pr create` (by design for Deploy); only `gh pr merge` is denied | `spawn.rs` | [06](06-security.md#known-gaps) |
 | `dtech-aidlc hub run` stopped with Ctrl-C leaves sessions running | BRD 08 | [04](04-runner.md) |

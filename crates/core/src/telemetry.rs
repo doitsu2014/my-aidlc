@@ -1,21 +1,16 @@
 //! Telemetry: one event per workflow operation, written by the core library for both the
-//! CLI and the MCP server, into the SQLite store `.dtech-aidlc/telemetry/telemetry.db`
-//! (see `store`). Old `events-<date>.jsonl` files are imported once and left in place.
+//! CLI and the MCP server into the machine database (`db`, see `store`), keyed by root.
 //! Trace = intent (`trace_id`), span = stage (`span_id` = `<intent>/<stage>`).
 //! Events hold ids, names and timings only, never titles, notes or file content, so there is
 //! nothing to redact. `DTECH_AIDLC_TELEMETRY=off` turns it off. A write failure never fails
 //! the operation.
 
-use crate::{home, store, util};
-use rusqlite::params_from_iter;
+use crate::{db, home, store, util};
+use rusqlite::{params_from_iter, Connection};
 use serde_json::{json, Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MAX_EVENTS: usize = 5000;
-
-pub fn dir(root: &Path) -> PathBuf {
-    root.join(".dtech-aidlc").join("telemetry")
-}
 
 pub fn enabled() -> bool {
     std::env::var("DTECH_AIDLC_TELEMETRY").map_or(true, |v| v != "off")
@@ -31,12 +26,21 @@ pub fn stamp(fields: Map<String, Value>) -> Value {
 }
 
 pub fn record(root: &Path, fields: Map<String, Value>) {
-    if enabled() {
-        let _ = store::record_event(root, &stamp(fields));
+    if !enabled() {
+        return;
+    }
+    if let Ok(home) = home::dir() {
+        let _ = store::record_event(&home, root, &stamp(fields));
     }
 }
 
 type Fail = (u16, &'static str);
+
+const UNAVAILABLE: Fail = (503, "store_unavailable");
+
+fn open() -> Result<Connection, Fail> {
+    db::open_default().map_err(|_| UNAVAILABLE)
+}
 /// Rows per root name, plus the skipped names.
 type PerRoot = (Vec<(String, Vec<Value>)>, Vec<String>);
 
@@ -50,7 +54,7 @@ fn set_root<'a>(root: &mut Option<&'a str>, v: &'a str, roots: &[home::Root]) ->
 }
 
 /// Runs `one` on each selected root and tags its rows with `"repo"`. Missing roots, and under
-/// "All repos" (no `root=`) roots whose store fails, go to `skipped`. Lists keep registry order.
+/// "All repos" (no `root=`) roots whose read fails, go to `skipped`. Lists keep registry order.
 fn per_root(
     roots: &[home::Root],
     sel: Option<&str>,
@@ -81,8 +85,14 @@ fn per_root(
 /// Read events for the monitor. Query: `trace=<intent id>`, `session=<session id>`,
 /// `limit=<1..=5000>` (default 1000), `root=<registered name>`. Filters are ANDed before the
 /// event limit. Returns the newest `limit` events over the selected roots, oldest first, each
-/// with `"repo"`, plus `"skipped"` root names. Errors are `(http status, code)`.
+/// with `"repo"`, plus `"skipped"` root names. Errors are `(http status, code)`; a database that
+/// cannot be opened is 503 `store_unavailable`.
 pub fn query(roots: &[home::Root], q: &str) -> Result<Value, Fail> {
+    query_with(&open()?, roots, q)
+}
+
+/// [`query`] on the given connection.
+pub fn query_with(c: &Connection, roots: &[home::Root], q: &str) -> Result<Value, Fail> {
     let mut trace = None;
     let mut session = None;
     let mut root = None;
@@ -102,7 +112,7 @@ pub fn query(roots: &[home::Root], q: &str) -> Result<Value, Fail> {
             _ => return Err((400, "bad_query")),
         }
     }
-    let (lists, skipped) = per_root(roots, root, |p| query_one(p, trace, session, limit))?;
+    let (lists, skipped) = per_root(roots, root, |p| query_one(c, p, trace, session, limit))?;
     // k-way merge by `ts` (missing = ""), ties to the earlier root, so each root's own order
     // is kept (legacy rows may lack or share `ts`).
     let ts = |v: &Value| v.get("ts").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -127,19 +137,17 @@ pub fn query(roots: &[home::Root], q: &str) -> Result<Value, Fail> {
     Ok(json!({ "events": events, "skipped": skipped }))
 }
 
-/// One root's newest `limit` events, oldest first; no store is an empty list.
+/// One root's newest `limit` events, oldest first.
 fn query_one(
+    c: &Connection,
     root: &Path,
     trace: Option<&str>,
     session: Option<&str>,
     limit: usize,
 ) -> Result<Vec<Value>, Fail> {
-    let unavailable = |_| (503, "store_unavailable");
-    let Some(c) = store::open_existing(root).map_err(|_| (503, "store_unavailable"))? else {
-        return Ok(Vec::new());
-    };
-    let mut args: Vec<String> = vec![];
-    let mut sql = String::from("SELECT json FROM events WHERE 1=1");
+    let unavailable = |_| UNAVAILABLE;
+    let mut args: Vec<String> = vec![db::key(root)];
+    let mut sql = String::from("SELECT json FROM events WHERE root = ?1");
     for (col, v) in [("trace_id", trace), ("session_id", session)] {
         if let Some(v) = v {
             args.push(v.to_owned());
@@ -169,6 +177,11 @@ fn query_one(
 /// row is unknown, never 0. `status`: `available` when every row is, `unavailable` when no count
 /// of any row is known, else `partial` (the totals add the known counts only).
 pub fn usage(roots: &[home::Root], q: &str) -> Result<Value, Fail> {
+    usage_with(&open()?, roots, q)
+}
+
+/// [`usage`] on the given connection.
+pub fn usage_with(c: &Connection, roots: &[home::Root], q: &str) -> Result<Value, Fail> {
     let mut trace = None;
     let mut root = None;
     for pair in q.split('&').filter(|p| !p.is_empty()) {
@@ -178,28 +191,26 @@ pub fn usage(roots: &[home::Root], q: &str) -> Result<Value, Fail> {
             _ => return Err((400, "bad_query")),
         }
     }
-    let (mut lists, skipped) = per_root(roots, root, |p| usage_one(p, trace))?;
+    let (mut lists, skipped) = per_root(roots, root, |p| usage_one(c, p, trace))?;
     lists.sort_by(|a, b| a.0.cmp(&b.0));
     let usage: Vec<Value> = lists.into_iter().flat_map(|(_, l)| l).collect();
     Ok(json!({ "usage": usage, "skipped": skipped }))
 }
 
-fn usage_one(root: &Path, trace: Option<&str>) -> Result<Vec<Value>, Fail> {
-    let unavailable = |_| (503, "store_unavailable");
-    let Some(c) = store::open_existing(root).map_err(|_| (503, "store_unavailable"))? else {
-        return Ok(Vec::new());
-    };
+fn usage_one(c: &Connection, root: &Path, trace: Option<&str>) -> Result<Vec<Value>, Fail> {
+    let unavailable = |_| UNAVAILABLE;
     let mut stmt = c
         .prepare(
             "SELECT owner, SUM(input_tokens), SUM(output_tokens), SUM(cache_read_input_tokens),
                     SUM(cache_creation_input_tokens), COUNT(*), SUM(status='available'),
                     COUNT(DISTINCT session_id),
                     COUNT(input_tokens)+COUNT(output_tokens)+COUNT(cache_read_input_tokens)+COUNT(cache_creation_input_tokens)
-             FROM usage_turns WHERE (?1 IS NULL OR owner = ?1) GROUP BY owner ORDER BY owner",
+             FROM usage_turns WHERE root = ?2 AND (?1 IS NULL OR owner = ?1)
+             GROUP BY owner ORDER BY owner",
         )
         .map_err(unavailable)?;
     let rows = stmt
-        .query_map([trace], |r| {
+        .query_map(rusqlite::params![trace, db::key(root)], |r| {
             let (turns, ok, known): (i64, i64, i64) = (r.get(5)?, r.get(6)?, r.get(8)?);
             let status = if ok == turns { "available" } else if known == 0 { "unavailable" } else { "partial" };
             Ok(json!({"owner": r.get::<_, String>(0)?,
@@ -219,7 +230,9 @@ pub fn usage_report(root: &Path, id: &str) -> Result<Value, String> {
         return Err(format!("no such intent: {id}"));
     }
     let fail = |e: &dyn std::fmt::Display| format!("telemetry store unavailable: {e}");
-    let mut out = usage_one(root, Some(id))
+    let c = db::open_default().map_err(|e| fail(&e))?;
+    let key = db::key(root);
+    let mut out = usage_one(&c, root, Some(id))
         .map_err(|(_, c)| fail(&c))?
         .into_iter()
         .next()
@@ -228,34 +241,32 @@ pub fn usage_report(root: &Path, id: &str) -> Result<Value, String> {
         out = json!({"input_tokens": null, "output_tokens": null, "cache_read_input_tokens": null,
             "cache_creation_input_tokens": null, "status": "unavailable", "turns": 0, "sessions": 0});
     }
-    let mut sessions = vec![];
-    let (mut events, mut errors) = (0i64, 0i64);
-    if let Some(c) = store::open_existing(root).map_err(|e| fail(&e))? {
-        (events, errors) = c
-            .query_row(
-                "SELECT COUNT(*), COALESCE(SUM(outcome='error'),0) FROM events WHERE trace_id = ?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(|e| fail(&e))?;
-        let mut st = c
-            .prepare(
-                "SELECT session_id, COUNT(*), SUM(input_tokens), SUM(output_tokens),
-                        SUM(cache_read_input_tokens), SUM(cache_creation_input_tokens)
-                 FROM usage_turns WHERE owner = ?1 GROUP BY session_id ORDER BY MIN(ts), session_id",
-            )
-            .map_err(|e| fail(&e))?;
-        let rows = st
-            .query_map([id], |r| {
-                let sid: String = r.get(0)?;
-                Ok(json!({"session": sid.chars().take(8).collect::<String>(), "turns": r.get::<_, i64>(1)?,
-                    "input_tokens": r.get::<_, Option<i64>>(2)?, "output_tokens": r.get::<_, Option<i64>>(3)?,
-                    "cache_read_input_tokens": r.get::<_, Option<i64>>(4)?,
-                    "cache_creation_input_tokens": r.get::<_, Option<i64>>(5)?}))
-            })
-            .map_err(|e| fail(&e))?;
-        sessions = rows.collect::<Result<Vec<_>, _>>().map_err(|e| fail(&e))?;
-    }
+    let (events, errors): (i64, i64) = c
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(outcome='error'),0) FROM events
+             WHERE root = ?2 AND trace_id = ?1",
+            [id, &key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| fail(&e))?;
+    let mut st = c
+        .prepare(
+            "SELECT session_id, COUNT(*), SUM(input_tokens), SUM(output_tokens),
+                    SUM(cache_read_input_tokens), SUM(cache_creation_input_tokens)
+             FROM usage_turns WHERE root = ?2 AND owner = ?1
+             GROUP BY session_id ORDER BY MIN(ts), session_id",
+        )
+        .map_err(|e| fail(&e))?;
+    let rows = st
+        .query_map([id, &key], |r| {
+            let sid: String = r.get(0)?;
+            Ok(json!({"session": sid.chars().take(8).collect::<String>(), "turns": r.get::<_, i64>(1)?,
+                "input_tokens": r.get::<_, Option<i64>>(2)?, "output_tokens": r.get::<_, Option<i64>>(3)?,
+                "cache_read_input_tokens": r.get::<_, Option<i64>>(4)?,
+                "cache_creation_input_tokens": r.get::<_, Option<i64>>(5)?}))
+        })
+        .map_err(|e| fail(&e))?;
+    let sessions = rows.collect::<Result<Vec<_>, _>>().map_err(|e| fail(&e))?;
     let mut v = json!({"id": id});
     for k in [
         "input_tokens",

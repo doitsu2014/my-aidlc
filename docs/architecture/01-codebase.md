@@ -39,8 +39,10 @@ flowchart TB
 | `artifact` | Required `##` sections in artifacts and extension fragments | `check`, `headings`, `extension_headings` |
 | `extension` | Layered agent and template extensions | `resolve`, `template_fragment`, `preview`, `listing`, `detail`, `save_hub` |
 | `install` | Projects agents, commands, hooks, deny rules and MCP config into a repo | `install`, `sync_agent`, `with_model` |
-| `audit` | Settings audit (JSONL) | `record` |
-| `telemetry` · `store` | Workflow events and token usage in SQLite | `record`, `query`, `usage`, `usage_report` · `open`, `record_event`, `record_session` |
+| `db` | The machine database `<home>/dtech-aidlc.db` (WAL, 0600, symlink refused): schema, row key, open (runs the pending imports, one process open mutex) | `FILE`, `path`, `key`, `open`, `open_default` |
+| `migrate` | One-time import of the old state files into the database; renames them to `<name>.migrated` | `machine`, `pending_roots`, `rename_all` |
+| `audit` | Settings and extensions audit (`audit` table) | `record`, `append`, `tail` |
+| `telemetry` · `store` | Workflow events and token usage: `telemetry` reads, `store` holds the telemetry SQL (one IMMEDIATE transaction each, 2 s busy timeout) | `record`, `query`/`query_with`, `usage`/`usage_with`, `usage_report` · `record_event`, `record_session` |
 | `session_usage` | Parses Claude Code transcripts into usage rows | `collect` |
 | `parity` | Table of web route ↔ CLI command ↔ core function | `ROWS`, `missing` |
 | `runner` · `runner_loop` | Runner state and the hub runner loop (`runner_loop` is `#[cfg(unix)]`) | see [04](04-runner.md) |

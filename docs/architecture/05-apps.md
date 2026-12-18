@@ -33,7 +33,7 @@ flowchart LR
 
 ### Server
 
-- **Startup:** `dtech-aidlc-web [--port n] [--hub name] [--no-run]`. The port comes from `--port`, else `app.json`, else 7420; a busy port is an error. The server binds **`127.0.0.1` only**. It prints a one-time URL `…/board#token=…` (or `/monitor`) to the terminal.
+- **Startup:** `dtech-aidlc-web [--port n] [--hub name] [--no-run]`. The port comes from `--port`, else the port saved in `dtech-aidlc.db` (`app` table), else 7420; a busy port is an error. The server binds **`127.0.0.1` only**. It prints a one-time URL `…/board#token=…` (or `/monitor`) to the terminal.
 - **Stack:** axum 0.8 over hyper 1 with a custom `http1` accept loop. Limits are 16 connections (a raw 503 beyond that), an 8 KiB request head, a 5 s deadline for head and body, and a 1 s write-stall timeout.
 - **Request checks** (`http::check`):
   - `Host` must be exactly `127.0.0.1:{port}`, else 421.

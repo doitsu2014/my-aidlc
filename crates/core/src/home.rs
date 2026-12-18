@@ -1,11 +1,11 @@
 //! The machine-wide home dir: `$DTECH_AIDLC_HOME`, else `~/.dtech-aidlc`.
-//! It holds only `registry.json` (`{"roots": [{"path", "name"}]}`), `token` (32 hex, `0600`)
-//! and `app.json` (`{"port": n}` or `{}`). Invalid content is an error, never overwritten.
+//! It holds `token` (32 hex, `0600`) and the machine database `dtech-aidlc.db` (`db`), whose
+//! `roots` table is the registry and whose `app` table holds the saved port.
 
 use crate::audit::{self, Scope, Via};
-use crate::util;
-use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use crate::{db, util};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -43,7 +43,7 @@ pub fn dir() -> Result<PathBuf, String> {
 pub struct Root {
     pub name: String,
     pub path: PathBuf,
-    /// `"kind":"hub"` in `registry.json`; a missing `kind` (P1) is a repo.
+    /// A hub; else a repo.
     pub hub: bool,
 }
 
@@ -55,64 +55,26 @@ pub fn status(r: &Root) -> &'static str {
     }
 }
 
-fn registry_path(home: &Path) -> PathBuf {
-    home.join("registry.json")
+/// Registered roots in registration order. Every error names the database path.
+pub fn roots(home: &Path) -> Result<Vec<Root>, String> {
+    let c = db::open(home)?;
+    read_roots(&c).map_err(|e| format!("{}: {e}", db::path(home).display()))
 }
 
-/// Registered roots; a missing file is `[]`. Every error names the full path of `registry.json`.
-pub fn roots(home: &Path) -> Result<Vec<Root>, String> {
-    let p = registry_path(home);
-    let f = p.display();
-    let text = match std::fs::read_to_string(&p) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{f}: cannot read: {e}")),
-    };
-    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text) else {
-        return Err(format!("{f}: not a JSON object"));
-    };
-    let Some(Value::Array(items)) = obj.get("roots") else {
-        return Err(format!("{f}: \"roots\" must be an array"));
-    };
-    let (mut names, mut paths) = (HashSet::new(), HashSet::new());
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let Some(o) = item.as_object() else {
-            return Err(format!("{f}: each root must be an object"));
-        };
-        let field = |k: &str| {
-            o.get(k)
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| format!("{f}: root \"{k}\" must be a non-empty string"))
-        };
-        let (path, name) = (field("path")?, field("name")?);
-        if !util::valid_id(name) {
-            return Err(format!("{f}: invalid root name {name}"));
-        }
-        if !names.insert(name.to_owned()) {
-            return Err(format!("{f}: duplicate name {name}"));
-        }
-        if !paths.insert(path.to_owned()) {
-            return Err(format!("{f}: duplicate path {path}"));
-        }
-        let hub = match o.get("kind") {
-            None => false,
-            Some(Value::String(k)) if k == "repo" => false,
-            Some(Value::String(k)) if k == "hub" => true,
-            Some(v) => return Err(format!("{f}: invalid kind {v}")),
-        };
-        out.push(Root {
-            name: name.into(),
-            path: path.into(),
-            hub,
-        });
-    }
-    Ok(out)
+fn read_roots(c: &Connection) -> rusqlite::Result<Vec<Root>> {
+    let mut st = c.prepare("SELECT name, path, hub FROM roots ORDER BY id")?;
+    let rows = st.query_map([], |r| {
+        Ok(Root {
+            name: r.get(0)?,
+            path: PathBuf::from(r.get::<_, String>(1)?),
+            hub: r.get(2)?,
+        })
+    })?;
+    rows.collect()
 }
 
 /// Creates the home dir; `0700` on Unix, also when it already exists.
-fn ensure_dir(home: &Path) -> Result<(), String> {
+pub(crate) fn ensure_dir(home: &Path) -> Result<(), String> {
     let err = |e: std::io::Error| format!("cannot create {}: {e}", home.display());
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
@@ -128,31 +90,17 @@ fn ensure_dir(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write_roots(home: &Path, list: &[Root]) -> Result<(), String> {
-    let rows: Vec<Value> = list
-        .iter()
-        .map(|r| {
-            let mut row = json!({"path": r.path.to_string_lossy(), "name": r.name});
-            if r.hub {
-                row["kind"] = json!("hub");
-            }
-            row
-        })
-        .collect();
-    let text =
-        serde_json::to_string_pretty(&json!({"roots": rows})).map_err(|e| e.to_string())? + "\n";
-    ensure_dir(home)?;
-    let p = registry_path(home);
-    util::write_atomic(&p, &text).map_err(|e| format!("cannot write {}: {e}", p.display()))
-}
-
 /// Adds `root` (canonicalized) once; an already registered path is returned unchanged
 /// (so `install` in a hub never downgrades it). A hub on a registered repo path is an error.
 pub fn register(home: &Path, root: &Path, hub: bool) -> Result<Root, String> {
     let path = root
         .canonicalize()
         .map_err(|e| format!("cannot resolve {}: {e}", root.display()))?;
-    let mut list = roots(home)?;
+    let mut c = db::open(home)?;
+    let fail = |e: rusqlite::Error| format!("{}: {e}", db::path(home).display());
+    // One IMMEDIATE transaction: concurrent registers from any process never lose a root.
+    let tx = db::immediate(&mut c).map_err(fail)?;
+    let list = read_roots(&tx).map_err(fail)?;
     if let Some(r) = list.iter().find(|r| r.path == path) {
         if hub && !r.hub {
             return Err(format!(
@@ -172,11 +120,13 @@ pub fn register(home: &Path, root: &Path, hub: bool) -> Result<Root, String> {
         name = format!("{base}-{n}");
         n += 1;
     }
-    let r = Root { name, path, hub };
-    list.push(r.clone());
-    // ponytail: last-write-wins on concurrent installs; re-run install repairs it; add a lock file only if reported
-    write_roots(home, &list)?;
-    Ok(r)
+    tx.execute(
+        "INSERT INTO roots(path, name, hub) VALUES(?1, ?2, ?3)",
+        params![path.to_string_lossy(), name, hub],
+    )
+    .map_err(fail)?;
+    tx.commit().map_err(fail)?;
+    Ok(Root { name, path, hub })
 }
 
 /// The hub `serve` opens: `pick` names a registered hub; without it, the only hub, if exactly one.
@@ -197,9 +147,13 @@ pub fn active_hub(roots: &[Root], pick: Option<&str>) -> Result<Option<Root>, St
     }
 }
 
-/// Drops a root whose path is gone. Errors are `(status, code)` for the HTTP layer.
+/// Drops a root whose path is gone; its data rows stay. Errors are `(status, code)` for the
+/// HTTP layer.
 pub fn remove_missing(home: &Path, name: &str, via: Via) -> Result<Vec<Root>, (u16, &'static str)> {
-    let mut list = roots(home).map_err(|_| (503, "registry_unavailable"))?;
+    const UNAVAILABLE: (u16, &str) = (503, "registry_unavailable");
+    let mut c = db::open(home).map_err(|_| UNAVAILABLE)?;
+    let tx = db::immediate(&mut c).map_err(|_| UNAVAILABLE)?;
+    let mut list = read_roots(&tx).map_err(|_| UNAVAILABLE)?;
     let Some(i) = list.iter().position(|r| r.name == name) else {
         return Err((400, "bad_request"));
     };
@@ -207,7 +161,10 @@ pub fn remove_missing(home: &Path, name: &str, via: Via) -> Result<Vec<Root>, (u
         return Err((409, "root_present"));
     }
     let gone = list.remove(i);
-    write_roots(home, &list).map_err(|_| (503, "registry_unavailable"))?;
+    tx.execute("DELETE FROM roots WHERE name = ?1", [&gone.name])
+        .map_err(|_| UNAVAILABLE)?;
+    tx.commit().map_err(|_| UNAVAILABLE)?;
+    // After the commit: the audit opens its own connection.
     audit::record(
         Scope::Machine(home),
         "registry",
@@ -301,48 +258,33 @@ pub fn masked(token: &str) -> String {
     format!("…{tail}")
 }
 
-fn app_path(home: &Path) -> PathBuf {
-    home.join("app.json")
+/// The saved port, or `None`.
+pub fn saved_port(home: &Path) -> Result<Option<u16>, String> {
+    let c = db::open(home)?;
+    read_port(&c).map_err(|e| format!("{}: {e}", db::path(home).display()))
 }
 
-/// `app.json` `{"port": 1..=65535}` or `{}`; a missing file is `None`.
-pub fn saved_port(home: &Path) -> Result<Option<u16>, String> {
-    let p = app_path(home);
-    let text = match std::fs::read_to_string(&p) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
-    };
-    let bad = || format!("{}: must be {{}} or {{\"port\": 1..65535}}", p.display());
-    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text) else {
-        return Err(bad());
-    };
-    if obj.keys().any(|k| k != "port") {
-        return Err(bad());
-    }
-    match obj.get("port") {
-        None => Ok(None),
-        Some(v) => match v
-            .as_u64()
-            .and_then(|n| u16::try_from(n).ok())
-            .filter(|n| *n > 0)
-        {
-            Some(n) => Ok(Some(n)),
-            None => Err(bad()),
-        },
-    }
+fn read_port(c: &Connection) -> rusqlite::Result<Option<u16>> {
+    let v: Option<String> = c
+        .query_row("SELECT value FROM app WHERE key = 'port'", [], |r| r.get(0))
+        .optional()?;
+    Ok(v.and_then(|v| v.parse().ok()))
 }
 
 pub fn set_port(home: &Path, port: Option<u16>, via: Via) -> Result<(), String> {
-    let old = saved_port(home).ok().flatten();
-    let mut obj = Map::new();
-    if let Some(n) = port {
-        obj.insert("port".into(), json!(n));
+    let mut c = db::open(home)?;
+    let fail = |e: rusqlite::Error| format!("{}: {e}", db::path(home).display());
+    let tx = db::immediate(&mut c).map_err(fail)?;
+    let old = read_port(&tx).map_err(fail)?;
+    match port {
+        Some(n) => tx.execute(
+            "INSERT OR REPLACE INTO app(key, value) VALUES('port', ?1)",
+            [n.to_string()],
+        ),
+        None => tx.execute("DELETE FROM app WHERE key = 'port'", []),
     }
-    ensure_dir(home)?;
-    let p = app_path(home);
-    util::write_atomic(&p, &(Value::Object(obj).to_string() + "\n"))
-        .map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+    .map_err(fail)?;
+    tx.commit().map_err(fail)?;
     if old != port {
         audit::record(
             Scope::Machine(home),
@@ -362,7 +304,7 @@ pub fn parse_port(value: &str) -> Result<u16, String> {
     }
 }
 
-/// `--port` flag, else `app.json`, else 7420. `app.json` is read only without a flag.
+/// `--port` flag, else the saved port, else 7420. The database is read only without a flag.
 pub fn effective_port(flag: Option<u16>, home: &Path) -> Result<u16, String> {
     match flag {
         Some(p) => Ok(p),
@@ -376,7 +318,7 @@ mod tests {
 
     fn tmp(name: &str) -> PathBuf {
         let d =
-            std::env::temp_dir().join(format!("dtech-aidlc-home-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("dtech-aidlc-home-{name}-{}", crate::util::uniq()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -407,22 +349,26 @@ mod tests {
             ("my-repo", "my-repo-2")
         );
         assert!(util::valid_id(&ra.name) && util::valid_id(&rb.name));
-        let before = std::fs::read(home.join("registry.json")).unwrap();
+        let before = roots(&home).unwrap();
         assert_eq!(register(&home, &a, false).unwrap().name, "my-repo");
-        assert_eq!(std::fs::read(home.join("registry.json")).unwrap(), before);
-        assert_eq!(roots(&home).unwrap().len(), 2);
+        assert_eq!(roots(&home).unwrap(), before);
+        assert_eq!(before.len(), 2);
     }
 
     #[test]
     fn invalid_registry_is_an_error_and_untouched() {
         let t = tmp("invalid");
-        let home = t.join("home");
         let repo = t.join("repo");
-        std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&repo).unwrap();
         let dup = r#"{"roots":[{"path":"/a","name":"a"},{"path":"/b","name":"a"}]}"#;
         let bad = r#"{"roots":[{"path":"/a","name":"Bad Name"}]}"#;
-        for text in [r#"{"roots":5}"#, "not json", dup, bad] {
+        for (i, text) in [r#"{"roots":5}"#, "not json", dup, bad]
+            .into_iter()
+            .enumerate()
+        {
+            // Each case is a first open: the migration refuses the file and keeps it.
+            let home = t.join(format!("home-{i}"));
+            std::fs::create_dir_all(&home).unwrap();
             let p = home.join("registry.json");
             std::fs::write(&p, text).unwrap();
             let e = roots(&home).unwrap_err();
@@ -461,36 +407,32 @@ mod tests {
 
     #[test]
     fn p1_registry_loads_as_repos_and_round_trips() {
-        let home = tmp("p1").join("home");
-        let list = vec![
-            Root {
-                name: "a".into(),
-                path: "/x/a".into(),
-                hub: false,
-            },
-            Root {
-                name: "b".into(),
-                path: "/x/b".into(),
-                hub: false,
-            },
-        ];
-        write_roots(&home, &list).unwrap();
-        let p = home.join("registry.json");
-        let before = std::fs::read(&p).unwrap();
-        assert!(!String::from_utf8_lossy(&before).contains("kind"));
-        let loaded = roots(&home).unwrap();
-        assert!(loaded.iter().all(|r| !r.hub));
-        write_roots(&home, &loaded).unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), before);
-        std::fs::write(&p, r#"{"roots":[{"path":"/a","name":"a","kind":"repo"}]}"#).unwrap();
-        assert!(!roots(&home).unwrap()[0].hub);
+        let t = tmp("p1");
+        let migrated = |i: usize, text: &str| {
+            let home = t.join(format!("home-{i}"));
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join("registry.json"), text).unwrap();
+            roots(&home).unwrap()
+        };
+        let p1 = r#"{"roots":[{"path":"/x/a","name":"a"},{"path":"/x/b","name":"b"}]}"#;
+        let loaded = migrated(0, p1);
+        assert_eq!(
+            loaded
+                .iter()
+                .map(|r| (r.name.as_str(), r.hub))
+                .collect::<Vec<_>>(),
+            [("a", false), ("b", false)]
+        );
+        let repo = r#"{"roots":[{"path":"/a","name":"a","kind":"repo"}]}"#;
+        assert!(!migrated(1, repo)[0].hub);
     }
 
     #[test]
     fn bad_kind_is_an_error() {
-        let home = tmp("kind").join("home");
-        std::fs::create_dir_all(&home).unwrap();
+        let t = tmp("kind");
         for k in [r#""other""#, "5"] {
+            let home = t.join(format!("home-{}", k.len()));
+            std::fs::create_dir_all(&home).unwrap();
             std::fs::write(
                 home.join("registry.json"),
                 format!(r#"{{"roots":[{{"path":"/a","name":"a","kind":{k}}}]}}"#),
@@ -512,10 +454,10 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         std::fs::create_dir_all(&hub).unwrap();
         register(&home, &repo, false).unwrap();
-        let before = std::fs::read(home.join("registry.json")).unwrap();
+        let before = roots(&home).unwrap();
         let e = register(&home, &repo, true).unwrap_err();
         assert!(e.contains("registered as a repo"), "{e}");
-        assert_eq!(std::fs::read(home.join("registry.json")).unwrap(), before);
+        assert_eq!(roots(&home).unwrap(), before);
         let h = register(&home, &hub, true).unwrap();
         assert!(h.hub);
         assert_eq!(register(&home, &hub, false).unwrap(), h);
@@ -528,10 +470,6 @@ mod tests {
         let hub = t.join("hub");
         std::fs::create_dir_all(&hub).unwrap();
         register(&home, &hub, true).unwrap();
-        let v: Value =
-            serde_json::from_str(&std::fs::read_to_string(home.join("registry.json")).unwrap())
-                .unwrap();
-        assert_eq!(v["roots"][0]["kind"], "hub");
         assert!(roots(&home).unwrap()[0].hub);
     }
 
@@ -600,17 +538,24 @@ mod tests {
         assert_eq!(effective_port(Some(7600), &home), Ok(7600));
         set_port(&home, None, Via::Cli).unwrap();
         assert_eq!(effective_port(None, &home), Ok(DEFAULT_PORT));
-        for bad in [
+        let t = tmp("port-bad");
+        for (i, bad) in [
             r#"{"port":"x"}"#,
             r#"{"port":0}"#,
             r#"{"port":70000}"#,
             r#"{"port":1,"x":2}"#,
             "[]",
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Each case is a first open: the migration refuses the file and keeps it.
+            let home = t.join(format!("home-{i}"));
+            std::fs::create_dir_all(&home).unwrap();
             std::fs::write(home.join("app.json"), bad).unwrap();
             let e = effective_port(None, &home).unwrap_err();
             assert!(e.contains("app.json"), "{e}");
+            assert_eq!(effective_port(Some(7600), &home), Ok(7600));
         }
-        assert_eq!(effective_port(Some(7600), &home), Ok(7600));
     }
 }

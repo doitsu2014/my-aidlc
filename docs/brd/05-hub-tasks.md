@@ -77,7 +77,7 @@ flowchart LR
  "intents": ["token-bucket-limiter-middleware"]}
 ```
 
-Stored at `<hub>/.dtech-aidlc/tasks/<id>/task.json`.
+Stored in the `tasks` table of `~/.dtech-aidlc/dtech-aidlc.db` (`hub`, `id`, `n`, `json`), keyed by the hub's root path. Ids stay `t-NNNN`, highest + 1 per hub, allocated in one transaction.
 
 ## 10. Acceptance criteria
 

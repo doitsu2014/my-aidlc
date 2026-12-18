@@ -27,6 +27,16 @@ pub fn now_iso() -> String {
     iso(now_ms())
 }
 
+/// `<pid>-<ms>-<n>`, unique per call: test temp folders key rows in the shared test database
+/// (`target/test-home`), which outlives the run, so a reused pid must not see old rows.
+#[cfg(test)]
+pub(crate) fn uniq() -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    format!("{}-{}-{n}", std::process::id(), now_ms())
+}
+
 /// Howard Hinnant's days-to-civil algorithm.
 fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;

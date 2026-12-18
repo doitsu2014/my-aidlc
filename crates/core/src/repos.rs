@@ -511,7 +511,7 @@ mod tests {
 
     fn tmp(name: &str) -> PathBuf {
         let d =
-            std::env::temp_dir().join(format!("dtech-aidlc-repos-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("dtech-aidlc-repos-{name}-{}", crate::util::uniq()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
         d.canonicalize().unwrap()
@@ -812,8 +812,9 @@ mod tests {
             Via::Cli,
         )
         .unwrap();
-        let audit = hub.join(".dtech-aidlc/settings-audit.jsonl");
-        let before = std::fs::read_to_string(&audit).unwrap().lines().count();
+        let audit_len =
+            || crate::audit::tail(crate::audit::Scope::Hub(&hub), "settings", 1000).len();
+        let before = audit_len();
         let kc = Keychain::Fake(d.join("kc"));
         let env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
         let changes = check(&hub, &home, &env, &kc, &gh, "a", Via::Cli).unwrap();
@@ -829,10 +830,7 @@ mod tests {
             (&row["access"], &row["default_branch"]),
             (&json!("push"), &json!("main"))
         );
-        assert_eq!(
-            std::fs::read_to_string(&audit).unwrap().lines().count(),
-            before + changes.len()
-        );
+        assert_eq!(audit_len(), before + changes.len());
         assert_eq!(
             check(&hub, &home, &env, &kc, &gh, "nope", Via::Cli),
             Err((404, String::new()))

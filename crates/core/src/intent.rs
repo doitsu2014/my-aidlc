@@ -1504,7 +1504,7 @@ mod tests {
 
     fn tmp(name: &str) -> PathBuf {
         let d =
-            std::env::temp_dir().join(format!("dtech-aidlc-intent-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("dtech-aidlc-intent-{name}-{}", crate::util::uniq()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
         d.canonicalize().unwrap()
@@ -2279,7 +2279,7 @@ mod tests {
         assert_ext_stale(&hub, &rev, true);
     }
 
-    /// P2d AC15: the revisions live in state.json (not runner.json) and survive approve.
+    /// P2d AC15: the revisions live in state.json (not the runner state) and survive approve.
     #[test]
     fn ext_revisions_in_state_only() {
         let (hub, _) = build_ready("ext-state");
@@ -2302,7 +2302,11 @@ mod tests {
             "{ext}"
         );
         crate::runner::enqueue(&hub, "x", 1).unwrap();
-        let rj = std::fs::read_to_string(intent_dir(&hub, "x").join("runner.json")).unwrap();
+        let rj = crate::runner::load(&hub, "x")
+            .unwrap()
+            .unwrap()
+            .to_json()
+            .to_string();
         assert!(!rj.contains("extensions"), "{rj}");
         approve(&hub, "x", "build", None).unwrap();
         let st2 = load(&hub, "x").unwrap();

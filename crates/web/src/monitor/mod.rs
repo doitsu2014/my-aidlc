@@ -1,6 +1,6 @@
 //! `dtech-aidlc-web`: one telemetry dashboard on
 //! 127.0.0.1 for every root in the machine-wide registry, guarded by the fixed token in the
-//! home dir (`home::token`). Port: `--port`, else `app.json`, else 7420; a busy port is an error.
+//! home dir (`home::token`). Port: `--port`, else the saved port, else 7420; a busy port is an error.
 
 pub mod http;
 mod server;
@@ -19,7 +19,8 @@ pub const BIND: Ipv4Addr = Ipv4Addr::LOCALHOST;
 pub use dtech_aidlc_core::home::parse_port;
 
 /// Serves until SIGINT or SIGTERM, then stops the runner (killing its sessions) and returns 0. An
-/// invalid registry or `app.json`, or a `--hub` that names no registered hub, is a startup error.
+/// unreadable machine database (including an invalid old registry or port file it cannot
+/// import), or a `--hub` that names no registered hub, is a startup error.
 /// The active hub is resolved once, here. `no_run`: the board serves, the queue does not run.
 pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, String> {
     let flag = port.map(parse_port).transpose()?;

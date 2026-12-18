@@ -747,7 +747,7 @@ pub fn test(
 #[cfg(all(test, unix))]
 pub(crate) fn fake_gh(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     use std::os::unix::fs::PermissionsExt;
-    let d = std::env::temp_dir().join(format!("dtech-aidlc-github-{name}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("dtech-aidlc-github-{name}-{}", crate::util::uniq()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let d = d.canonicalize().unwrap();
@@ -1149,11 +1149,7 @@ mod tests {
             changes,
             vec![("account".to_owned(), json!("alice"), json!("bob"))]
         );
-        let audit = std::fs::read_to_string(hub.join(".dtech-aidlc/settings-audit.jsonl")).unwrap();
-        let lines: Vec<Value> = audit
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
+        let lines = crate::audit::tail(crate::audit::Scope::Hub(&hub), "settings", 1000);
         assert_eq!(lines.len(), 1);
         assert_eq!(
             (&lines[0]["group"], &lines[0]["key"], &lines[0]["via"]),
@@ -1178,7 +1174,7 @@ mod tests {
             Err((400, String::new()))
         );
         assert!(!d.join("gh.log").exists(), "gh ran");
-        assert!(!hub.join(".dtech-aidlc/settings-audit.jsonl").exists());
+        assert!(crate::audit::tail(crate::audit::Scope::Hub(&hub), "settings", 1).is_empty());
     }
 
     /// P3b AC17: Test of the saved token stores the check; a pasted token stores nothing.

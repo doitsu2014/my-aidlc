@@ -297,7 +297,7 @@ mod tests {
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!(
             "dtech-aidlc-keychain-{name}-{}",
-            std::process::id()
+            crate::util::uniq()
         ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();

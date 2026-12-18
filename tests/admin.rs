@@ -1,5 +1,7 @@
 //! Spawn tests for `dtech-aidlc token|github|ai`. Every spawn sets `DTECH_AIDLC_HOME` to its own temp dir.
 
+mod common;
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -125,6 +127,20 @@ fn hubs(t: &Path, names: &[&str]) -> PathBuf {
     home
 }
 
+/// The settings audit of `hub` in `home`'s database, oldest first.
+fn hub_audit(home: &Path, hub: &Path) -> Vec<serde_json::Value> {
+    let key = dtech_aidlc_core::db::key(hub);
+    common::audit_lines(home, &key, "settings")
+}
+
+/// The same lines as text, one per line, as the old file held them.
+fn hub_audit_text(home: &Path, hub: &Path) -> String {
+    hub_audit(home, hub)
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
 /// `github status|logout` go through the seam to `DTECH_AIDLC_GH`, and a logout is audited once.
 #[cfg(unix)]
 #[test]
@@ -177,10 +193,10 @@ fn github_cli_against_fake() {
             .any(|l| l == "auth logout --hostname github.com --user bob"),
         "{log}"
     );
-    let audit = std::fs::read_to_string(t.join("pay/.dtech-aidlc/settings-audit.jsonl")).unwrap();
-    let lines: Vec<&str> = audit.lines().collect();
-    assert_eq!(lines.len(), 1, "{audit}");
-    let a: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    let lines = hub_audit(&home, &t.join("pay"));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let a = &lines[0];
+    let audit = hub_audit_text(&home, &t.join("pay"));
     assert_eq!(
         (a["group"].as_str(), a["key"].as_str(), &a["old"], &a["new"]),
         (
@@ -318,21 +334,12 @@ fn ai_cli_against_fakes() {
         .unwrap()
         .clone();
     assert_eq!(row["key"], "****1234");
-    let audit_file = t.join("pay/.dtech-aidlc/settings-audit.jsonl");
-    let n = std::fs::read_to_string(&audit_file)
-        .unwrap()
-        .lines()
-        .count();
+    let n = hub_audit(&home, &t.join("pay")).len();
     let out = run_bounded(ai(&["use", "corp"]));
     check(&out);
     assert!(out.status.success());
-    let audit = std::fs::read_to_string(&audit_file).unwrap();
-    let new: Vec<serde_json::Value> = audit
-        .lines()
-        .skip(n)
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(new.len(), 1, "{audit}");
+    let new: Vec<serde_json::Value> = hub_audit(&home, &t.join("pay")).split_off(n);
+    assert_eq!(new.len(), 1, "{new:?}");
     assert_eq!(
         (
             &new[0]["group"],
@@ -374,7 +381,7 @@ fn ai_cli_against_fakes() {
     check(&out);
     assert!(out.status.success());
     assert!(!item.exists());
-    let audit = std::fs::read_to_string(&audit_file).unwrap();
+    let audit = hub_audit_text(&home, &t.join("pay"));
     assert!(
         !audit.contains("SECRET") && !all_out.contains("SECRET"),
         "{audit}\n{all_out}"
@@ -427,16 +434,11 @@ fn github_b_cli() {
     assert!(out.status.success());
     assert!(!item.exists());
     assert_eq!(run_bounded(gh(&["method", "C"])).status.code(), Some(2));
-    let audit = std::fs::read_to_string(t.join("pay/.dtech-aidlc/settings-audit.jsonl")).unwrap();
-    let keys: Vec<String> = audit
-        .lines()
-        .map(|l| {
-            serde_json::from_str::<serde_json::Value>(l).unwrap()["key"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
+    let keys: Vec<String> = hub_audit(&home, &t.join("pay"))
+        .iter()
+        .map(|l| l["key"].as_str().unwrap().to_owned())
         .collect();
+    let audit = hub_audit_text(&home, &t.join("pay"));
     assert_eq!(keys, ["method", "token", "token"]);
     assert!(
         !audit.contains("TEST_SECRET") && !all_out.contains("TEST_SECRET"),

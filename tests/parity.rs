@@ -87,9 +87,17 @@ fn config(fx: &Fx) -> Value {
         .unwrap()
 }
 
+/// The hub's `log` audit lines in the CLI's database, as text, oldest first.
+fn hub_audit(fx: &Fx, log: &str) -> String {
+    let key = dtech_aidlc_core::db::key(&fx.hub);
+    common::audit_lines(&fx.home, &key, log)
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
 fn audit_vias(fx: &Fx) -> Vec<String> {
-    std::fs::read_to_string(fx.hub.join(".dtech-aidlc/settings-audit.jsonl"))
-        .unwrap_or_default()
+    hub_audit(fx, "settings")
         .lines()
         .map(|l| json_of(l)["via"].as_str().unwrap().to_owned())
         .collect()
@@ -294,7 +302,7 @@ fn github_switch_changes_active() {
         .unwrap()
         .lines()
         .any(|l| l.starts_with("auth switch --hostname github.com --user bob")));
-    let audit = std::fs::read_to_string(fx.hub.join(".dtech-aidlc/settings-audit.jsonl")).unwrap();
+    let audit = hub_audit(&fx, "settings");
     assert!(
         audit.contains(r#""key":"account""#) && audit.contains(r#""via":"cli""#),
         "{audit}"
@@ -398,7 +406,7 @@ fn extensions_list_show_save() {
     );
     assert_eq!(code, 0);
     assert!(out.contains(&rev), "{out}");
-    let ext = std::fs::read_to_string(fx.hub.join(".dtech-aidlc/extensions-audit.jsonl")).unwrap();
+    let ext = hub_audit(&fx, "extensions");
     assert_eq!(ext.lines().count(), 1);
     assert!(ext.contains(r#""via":"cli""#));
     let big = "x".repeat(dtech_aidlc_core::extension::CONTENT_MAX + 1);
@@ -427,20 +435,31 @@ fn intent_retry_and_run() {
         .as_str()
         .unwrap()
         .to_owned();
+    // The CLI keeps runner state in its own home's database; read and change it there.
+    let key = dtech_aidlc_core::db::key(&fx.hub);
+    let load = || {
+        let rows = common::db_json(
+            &fx.home,
+            "SELECT json FROM runner WHERE hub = ?1 AND intent = ?2",
+            &[&key, &id],
+        );
+        runner::Run::from_json(&rows[0]).unwrap()
+    };
     let (code, out, err) = cli(&fx, &["intent", "run", &id, "--json"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(json_of(&out)["runner"]["state"], "queued");
-    assert_eq!(runner::load(&fx.hub, &id).unwrap().unwrap().state, "queued");
+    assert_eq!(load().state, "queued");
     assert_eq!(cli(&fx, &["intent", "retry", &id]).0, 1, "not blocked");
-    runner::update(&fx.hub, &id, |cur| -> Result<runner::Run, ()> {
-        let mut r = cur.unwrap();
-        r.state = "blocked".into();
-        Ok(r)
-    })
-    .unwrap()
-    .unwrap();
+    rusqlite::Connection::open(dtech_aidlc_core::db::path(&fx.home))
+        .unwrap()
+        .execute(
+            "UPDATE runner SET json = json_set(json, '$.state', 'blocked')
+             WHERE hub = ?1 AND intent = ?2",
+            [&key, &id],
+        )
+        .unwrap();
     assert_eq!(cli(&fx, &["intent", "retry", &id]).0, 0);
-    let r = runner::load(&fx.hub, &id).unwrap().unwrap();
+    let r = load();
     assert_eq!((r.state.as_str(), r.retries), ("queued", 1));
     assert_eq!(cli(&fx, &["intent", "run", "nope-1"]).0, 1);
 }
@@ -461,9 +480,12 @@ fn registry_remove_missing_root() {
     let (code, out, err) = cli(&fx, &["registry", "remove", &root.name, "--json"]);
     assert_eq!(code, 0, "{err}");
     assert!(!out.contains(&root.name), "{out}");
-    let reg = std::fs::read_to_string(fx.home.join("registry.json")).unwrap();
-    assert!(!reg.contains(&root.name), "{reg}");
-    let audit = std::fs::read_to_string(fx.home.join("settings-audit.jsonl")).unwrap();
+    let reg = dtech_aidlc_core::home::roots(&fx.home).unwrap();
+    assert!(reg.iter().all(|r| r.name != root.name), "{reg:?}");
+    let audit: String = common::audit_lines(&fx.home, "machine", "settings")
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect();
     assert!(
         audit.contains(r#""group":"registry""#) && audit.contains(r#""via":"cli""#),
         "{audit}"
@@ -473,13 +495,13 @@ fn registry_remove_missing_root() {
 #[test]
 fn port_set_and_default() {
     let fx = fixture();
-    let app = || std::fs::read_to_string(fx.home.join("app.json")).unwrap();
+    let app = || dtech_aidlc_core::home::saved_port(&fx.home).unwrap();
     assert_eq!(cli(&fx, &["port", "7500"]).0, 0);
-    assert_eq!(json_of(&app()), json!({"port": 7500}));
+    assert_eq!(app(), Some(7500));
     let (code, out, _) = cli(&fx, &["port", "--json"]);
     assert_eq!((code, json_of(&out)), (0, json!({"port": 7500})));
     assert_eq!(cli(&fx, &["port", "default"]).0, 0);
-    assert_eq!(json_of(&app()), json!({}));
+    assert_eq!(app(), None);
     assert_eq!(cli(&fx, &["port", "0"]).0, 2);
     assert_eq!(cli(&fx, &["port", "70000"]).0, 2);
 }
@@ -568,7 +590,7 @@ fn github_login_device() {
         "{out}"
     );
     assert!(!gh_alive(&fx));
-    let audit = std::fs::read_to_string(fx.hub.join(".dtech-aidlc/settings-audit.jsonl")).unwrap();
+    let audit = hub_audit(&fx, "settings");
     assert!(
         audit.contains(r#""key":"account""#) && audit.contains(r#""via":"cli""#),
         "{audit}"

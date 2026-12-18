@@ -239,11 +239,13 @@ fn runner_shutdown_kills_and_blocks() {
     );
 }
 
-/// AC6: one session per run; only Retry spawns again.
+/// AC6: one session per run; only Retry spawns again. Central DB AC14 (runner half): the run
+/// log and `runner.lock` stay files, and no `runner.json` is written.
 #[test]
 fn one_spawn_per_run() {
     let fx = hub_fixture(&[]);
     let id = add(&fx, "A", 1);
+    let _lock = dtech_aidlc_core::runner_loop::lock(&fx.hub).unwrap();
     let mut r = runner_for(&fx, fake(&fx, "exit1"), base_env(&fx));
     r.tick(util::now_ms());
     tick_until_exit(&mut r, &fx, &id);
@@ -253,6 +255,11 @@ fn one_spawn_per_run() {
         (1, "blocked", Some("session exited 1 without reporting"))
     );
     assert_eq!(b.exit, Some(1));
+    let dir = intent::intent_dir(&fx.hub, &id);
+    assert_eq!(b.log.as_deref(), Some("runs/plan-1.log"));
+    assert!(dir.join("runs/plan-1.log").is_file());
+    assert!(fx.hub.join(".dtech-aidlc/runner.lock").is_file());
+    assert!(!dir.join("runner.json").exists());
     for _ in 0..3 {
         r.tick(util::now_ms());
     }
@@ -978,10 +985,10 @@ fn design_skipped_blocks_build() {
     assert_eq!(calls(&fx), 0);
 }
 
-/// P2c AC1: an awaiting entry with a stale `run.stage` stays awaiting; `runner.json` is written once.
+/// P2c AC1: an awaiting entry with a stale `run.stage` stays awaiting, and its runner state stays
+/// the same across ticks.
 #[test]
 fn awaiting_is_stable() {
-    use std::os::unix::fs::MetadataExt;
     let gates = json!({"plan": "delegated", "design": "human", "build": "delegated", "test": "delegated", "deploy": "human", "maintain": "human"});
     let fx = hub_fixture(&[("gates", gates)]);
     let id = add(&fx, "A", 1);
@@ -989,7 +996,6 @@ fn awaiting_is_stable() {
     common::write_artifact(&fx.hub, &id, "design");
     intent::report(&fx.hub, "cli", Some(&id), "design").unwrap();
     set(&fx, &id, |r| r.stage = "plan".into());
-    let file = intent::intent_dir(&fx.hub, &id).join("runner.json");
     let mut r = runner_for(&fx, fake(&fx, "sleep"), base_env(&fx));
     let mut first = None;
     for _ in 0..6 {
@@ -999,15 +1005,9 @@ fn awaiting_is_stable() {
             (x.state.as_str(), x.stage.as_str(), x.spawns, x.retries),
             ("awaiting_approval", "design", 0, 0)
         );
-        let m = std::fs::metadata(&file).unwrap();
-        let now = (
-            m.ino(),
-            m.modified().unwrap(),
-            std::fs::read_to_string(&file).unwrap(),
-        );
         match &first {
-            None => first = Some(now),
-            Some(f) => assert_eq!(f, &now, "runner.json rewritten"),
+            None => first = Some(x),
+            Some(f) => assert_eq!(f, &x, "runner state changed"),
         }
     }
     assert_eq!(calls(&fx), 0);
@@ -1400,11 +1400,22 @@ fn ai_test_probes() {
         env.sort();
         assert_eq!(env, want, "call {n}");
     }
-    let saved = std::fs::read_to_string(fx.hub.join(".dtech-aidlc/ai-tests.json")).unwrap();
-    let v: Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(v["corp"]["results"].as_array().unwrap().len(), 3);
-    assert!(v["corp"]["results"][0]["ms"].is_u64());
+    let v = last_test(&fx, "corp");
+    assert_eq!(v["results"].as_array().unwrap().len(), 3);
+    assert!(v["results"][0]["ms"].is_u64());
     assert_eq!(holds(&fx.hub, AI_SECRET.as_bytes()), None);
+}
+
+/// The profile's `last_test` as `ai::status` shows it.
+fn last_test(fx: &Fx, profile: &str) -> Value {
+    let v = dtech_aidlc_core::ai::status(&fx.hub, &kc(fx)).unwrap();
+    v["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == profile)
+        .unwrap()["last_test"]
+        .clone()
 }
 
 /// P2c AC15: AI Test fails with the same text the runner blocks with.
@@ -1683,7 +1694,7 @@ fn ai_test_masks_every_secret() {
     assert!(!e.contains("TESTSECRET"), "{e}");
 }
 
-/// P2d AC3: two concurrent AI Tests keep both entries in `ai-tests.json` (20 rounds).
+/// P2d AC3: two concurrent AI Tests keep both profiles' results (20 rounds).
 #[test]
 fn ai_tests_json_keeps_concurrent_entries() {
     let fx = hub_fixture(&[]);
@@ -1698,9 +1709,12 @@ fn ai_tests_json_keeps_concurrent_entries() {
     }
     let tools = fake(&fx, "probe");
     std::fs::write(fx.dir.join("probe.default"), "ok").unwrap();
-    let file = fx.hub.join(".dtech-aidlc/ai-tests.json");
+    let key = dtech_aidlc_core::db::key(&fx.hub);
     for round in 0..20 {
-        let _ = std::fs::remove_file(&file);
+        dtech_aidlc_core::db::open_default()
+            .unwrap()
+            .execute("DELETE FROM ai_tests WHERE hub = ?1", [&key])
+            .unwrap();
         let barrier = std::sync::Barrier::new(2);
         std::thread::scope(|s| {
             for p in ["p1", "p2"] {
@@ -1719,11 +1733,8 @@ fn ai_tests_json_keeps_concurrent_entries() {
                 });
             }
         });
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert!(
-            v["p1"].is_object() && v["p2"].is_object(),
-            "round {round}: {v}"
-        );
+        let (p1, p2) = (last_test(&fx, "p1"), last_test(&fx, "p2"));
+        assert!(p1.is_object() && p2.is_object(), "round {round}: {p1} {p2}");
     }
 }
 

@@ -14,11 +14,19 @@ fn install(repo: &Path, home: &Path) -> Output {
         .unwrap()
 }
 
+/// The registry rows as `registry.json` held them: `kind` only for a hub.
 fn registry(home: &Path) -> Vec<Value> {
-    let v: Value =
-        serde_json::from_str(&std::fs::read_to_string(home.join("registry.json")).unwrap())
-            .unwrap();
-    v["roots"].as_array().unwrap().clone()
+    dtech_aidlc_core::home::roots(home)
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let mut row = serde_json::json!({"path": r.path, "name": r.name});
+            if r.hub {
+                row["kind"] = "hub".into();
+            }
+            row
+        })
+        .collect()
 }
 
 #[test]
@@ -156,10 +164,7 @@ fn init_hub_twice_is_idempotent() {
         roots[0]["path"],
         hub.canonicalize().unwrap().to_str().unwrap()
     );
-    let (c1, r1) = (
-        std::fs::read(&cfg_path).unwrap(),
-        std::fs::read(home.join("registry.json")).unwrap(),
-    );
+    let (c1, r1) = (std::fs::read(&cfg_path).unwrap(), registry(&home));
     let out = init_hub(&hub, &home, Some("Payments Hub"));
     assert!(
         out.status.success(),
@@ -167,7 +172,7 @@ fn init_hub_twice_is_idempotent() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(std::fs::read(&cfg_path).unwrap(), c1);
-    assert_eq!(std::fs::read(home.join("registry.json")).unwrap(), r1);
+    assert_eq!(registry(&home), r1);
 }
 
 #[test]

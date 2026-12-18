@@ -23,8 +23,7 @@ The v2 monitor shows one repo at a time and starts with a new random token on ev
 
 ## 4. Scope
 
-**In:** all v2 monitor panels, Repo filter and column, `root=` API parameter, cross-links with the Board.
-**Out:** a central telemetry database.
+**In:** all v2 monitor panels, Repo filter and column, `root=` API parameter, cross-links with the Board, a central telemetry database (`dtech-aidlc.db`).
 
 ## 5. Users
 
@@ -34,10 +33,7 @@ Developers (Mode 1), hub owners (Mode 2).
 
 ```mermaid
 flowchart LR
-    R[("registry.json")] --> S["dtech-aidlc-web"]
-    S --> D1[("repo A telemetry.db")]
-    S --> D2[("repo B telemetry.db")]
-    S --> D3[("hub telemetry.db")]
+    S["dtech-aidlc-web"] --> DB[("dtech-aidlc.db<br/>roots, events, usage_turns<br/>rows keyed by root path")]
     S --> UI["/monitor<br/>Repo filter: All | one root"]
     UI -->|"click intent row (hub)"| B["/board/intent/id"]
 ```
@@ -47,7 +43,7 @@ flowchart LR
 | ID | Requirement | Priority |
 |---|---|---|
 | BR-MON-01 | Keep v2 panels: tiles (sessions, agent time, tokens, errors), Activity chart, agents and models, sessions, intents, events with filters, timeline, auto refresh, theme, timezone | M |
-| BR-MON-02 | Read each root's own `telemetry.db`; no central database | M |
+| BR-MON-02 | Read every registered root's telemetry from the machine database `~/.dtech-aidlc/dtech-aidlc.db`, rows keyed by root path; a missing root is skipped | M |
 | BR-MON-03 | Repo filter (All repos or one root); Repo column when showing all | M |
 | BR-MON-04 | `/api/events` and `/api/usage` accept a validated `root=` parameter; unknown parameters and path traversal are rejected | M |
 | BR-MON-05 | In a hub, clicking an intent row opens its Board page | S |
@@ -61,7 +57,7 @@ flowchart LR
 
 ## 9. Data
 
-Read-only over existing `telemetry.db` files (`events`, `usage_turns`, `meta`).
+Read-only over the `events` and `usage_turns` tables in `dtech-aidlc.db`, keyed by `root` (the canonical root path). If the database cannot be opened, the whole request returns 503 `store_unavailable`.
 
 ## 10. Acceptance criteria
 
@@ -82,4 +78,4 @@ Done.
 
 ## 12. Risks, dependencies, open questions
 
-- **Risk:** many large databases slow the page. Upgrade path: a central index, only if measured.
+- **Risk:** one file holds every root's telemetry, so it grows with all of them and a damaged or locked file breaks Monitor for every root. Mitigation: WAL, a 2 s busy timeout, backup by copying the file while no dtech-aidlc process runs.

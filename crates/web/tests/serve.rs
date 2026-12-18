@@ -248,11 +248,41 @@ fn hub_startup_line() {
     assert_eq!(lines.join("\n").matches(&token).count(), 1, "{lines:?}");
 }
 
+/// Queues `id` in `home`'s database, where the spawned app reads runner state.
+#[cfg(unix)]
+fn queue(home: &Path, hub: &Path, id: &str) {
+    use dtech_aidlc_core::{db, runner, util};
+    let v = serde_json::json!({"state": "queued", "stage": "plan", "queued_at": util::now_ms()});
+    let run = runner::Run::from_json(&v).unwrap();
+    db::open(home)
+        .unwrap()
+        .execute(
+            "INSERT INTO runner(hub, intent, json) VALUES(?1, ?2, ?3)",
+            [db::key(hub), id.to_owned(), run.to_json().to_string()],
+        )
+        .unwrap();
+}
+
+/// The runner state of `id` in `home`'s database.
+#[cfg(unix)]
+fn run_of(home: &Path, hub: &Path, id: &str) -> dtech_aidlc_core::runner::Run {
+    use dtech_aidlc_core::{db, runner};
+    let text: String = db::open(home)
+        .unwrap()
+        .query_row(
+            "SELECT json FROM runner WHERE hub = ?1 AND intent = ?2",
+            [db::key(hub), id.to_owned()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    runner::Run::from_json(&serde_json::from_str(&text).unwrap()).unwrap()
+}
+
 /// The runner thread starts with serve: its line comes second, and a missing claude fails closed.
 #[cfg(unix)]
 #[test]
 fn hub_startup_runner_line() {
-    use dtech_aidlc_core::{intent, runner, util};
+    use dtech_aidlc_core::intent;
     let t = tmp();
     let home = hubs(&t, &["pay"]);
     let hub = t.join("pay");
@@ -260,7 +290,7 @@ fn hub_startup_runner_line() {
         .as_str()
         .unwrap()
         .to_owned();
-    runner::run(&hub, &id, util::now_ms()).unwrap();
+    queue(&home, &hub, &id);
     let p = free_port();
     let mut c = app(&home, &["--port", &p.to_string()]);
     c.current_dir(&t);
@@ -269,7 +299,7 @@ fn hub_startup_runner_line() {
     assert_eq!(next_line(&rx), "runner: 1 queued, max_parallel 1");
     let start = Instant::now();
     loop {
-        let r = runner::load(&hub, &id).unwrap().unwrap();
+        let r = run_of(&home, &hub, &id);
         if r.state == "blocked" {
             assert!(
                 r.reason.as_deref().unwrap().starts_with("cannot start"),
@@ -351,7 +381,7 @@ fn site_assets_served_without_source_tree() {
 /// A hub `pay` with one queued intent, and `app` with `fake-claude.sh` (in `mode`) as `claude`.
 #[cfg(unix)]
 fn queued_hub_with_fake(t: &Path, mode: &str, extra: &[&str]) -> (Command, PathBuf, String) {
-    use dtech_aidlc_core::{intent, runner, util};
+    use dtech_aidlc_core::intent;
     use std::os::unix::fs::PermissionsExt;
     let home = hubs(t, &["pay"]);
     let hub = t.join("pay");
@@ -359,7 +389,7 @@ fn queued_hub_with_fake(t: &Path, mode: &str, extra: &[&str]) -> (Command, PathB
         .as_str()
         .unwrap()
         .to_owned();
-    runner::run(&hub, &id, util::now_ms()).unwrap();
+    queue(&home, &hub, &id);
     let fake = t.join("fake-claude");
     std::fs::write(
         &fake,
@@ -394,7 +424,6 @@ fn exit_within(g: &mut Guard, limit: Duration) -> Option<i32> {
 #[cfg(unix)]
 #[test]
 fn no_run_spawns_nothing() {
-    use dtech_aidlc_core::runner;
     let t = tmp();
     let (c, hub, id) = queued_hub_with_fake(&t, "hang", &["--no-run"]);
     let (mut g, rx) = spawn_lines(c);
@@ -402,7 +431,7 @@ fn no_run_spawns_nothing() {
     assert_eq!(next_line(&rx), "runner: not started (--no-run)");
     std::thread::sleep(Duration::from_millis(200));
     assert!(!t.join("calls").exists(), "a session was spawned");
-    assert_eq!(runner::load(&hub, &id).unwrap().unwrap().state, "queued");
+    assert_eq!(run_of(&t.join("home"), &hub, &id).state, "queued");
     Command::new("kill")
         .args(["-TERM", &g.0.id().to_string()])
         .status()
@@ -414,14 +443,15 @@ fn no_run_spawns_nothing() {
 /// the run.
 #[cfg(unix)]
 fn stop_kills_sessions(signal: &str) {
-    use dtech_aidlc_core::{runner, runner_loop};
+    use dtech_aidlc_core::runner_loop;
     let t = tmp();
     let (c, hub, id) = queued_hub_with_fake(&t, "hang", &[]);
+    let home = t.join("home");
     let (mut g, rx) = spawn_lines(c);
     assert!(next_line(&rx).starts_with("monitor: hub \"Hub pay\""));
     let start = Instant::now();
     let session = loop {
-        let r = runner::load(&hub, &id).unwrap().unwrap();
+        let r = run_of(&home, &hub, &id);
         if let (Some(pid), true) = (r.pid, t.join("calls/1/argv").exists()) {
             break pid;
         }
@@ -438,7 +468,7 @@ fn stop_kills_sessions(signal: &str) {
         !runner_loop::group_alive(session),
         "session group {session} survived"
     );
-    let r = runner::load(&hub, &id).unwrap().unwrap();
+    let r = run_of(&home, &hub, &id);
     assert_eq!(
         (r.state.as_str(), r.reason.as_deref()),
         ("blocked", Some("stopped: dtech-aidlc-web exited"))

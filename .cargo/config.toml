@@ -2,3 +2,6 @@
 # sets it; this sets the same value for plain `cargo build`/`test`/`install`, for every crate.
 [env]
 LEPTOS_OUTPUT_NAME = "dtech-aidlc-web"
+# In-process tests and `cargo run` use a home under `target/`, never `~/.dtech-aidlc` (R10).
+# Spawned test binaries get their own `DTECH_AIDLC_HOME` from the test.
+DTECH_AIDLC_HOME = { value = "target/test-home", relative = true, force = true }

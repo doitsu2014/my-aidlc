@@ -46,7 +46,8 @@ stateDiagram-v2
 
 ### Persistence
 
-- Runner state is in `<intent>/runner.json`, written atomically. Its lock is **per process only**, so the CLI and the web server can race on it.
+- Runner state is a row in the `runner` table of `<home>/dtech-aidlc.db` (keyed by hub path and intent id). Each `update` runs in one SQLite `BEGIN IMMEDIATE` transaction, so the CLI and the web server cannot race on it. A rolled-back `add_intent` also drops the row (`runner::forget`).
+- `runs/settings.json` and `<hub>/.dtech-aidlc/runner.lock` (an OS lock, released when the process dies) stay files.
 - Logs are in `<intent>/runs/<stage>-<n>.log`. The Board shows the last 40 lines, capped at 8 KiB.
 
 ## Spawning `claude -p`
@@ -115,4 +116,4 @@ Device login (method A) runs one `gh auth login --web` flow per process, shared 
 - **Active profile:** `ai.active`.
 - **Per stage:** each spawn records `run.ai[stage] = {profile, model, model_source, at}`.
 - **Agent per stage:** the loop manager for plan to test, the releaser for deploy, the operator for maintain.
-- **Test:** sends one probe per mapped model with all tools denied, and writes the results to `ai-tests.json`. Failures are classified as `model_not_found`, `no_permission` or `error`.
+- **Test:** sends one probe per mapped model with all tools denied, and writes the results to the `ai_tests` table of `dtech-aidlc.db` (`ai::record_test`, one `INSERT OR REPLACE`). Failures are classified as `model_not_found`, `no_permission` or `error`.

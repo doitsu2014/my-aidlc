@@ -1,7 +1,7 @@
 //! Constructed synthetic fixtures only. Real transcripts are checked by hand (see CHANGELOG 2.0.8).
 mod common;
 use common::*;
-use dtech_aidlc_core::telemetry;
+use dtech_aidlc_core::db;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::PathBuf;
@@ -93,8 +93,12 @@ impl Synthetic {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    /// The home every collect in this file writes to (the CLI's).
+    fn home(&self) -> PathBuf {
+        test_home(&self.root)
+    }
     fn events(&self) -> Vec<Value> {
-        query(&self.root, "session=A").unwrap()["events"]
+        query_home(&self.home(), &self.root, "session=A").unwrap()["events"]
             .as_array()
             .unwrap()
             .clone()
@@ -299,7 +303,7 @@ fn cli_hook_errors_are_silent_and_explicit_errors_are_sanitized() {
         assert!(!out.status.success());
         assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE_"));
     }
-    assert!(query(&f.root, "").unwrap()["events"]
+    assert!(query_home(&f.home(), &f.root, "").unwrap()["events"]
         .as_array()
         .unwrap()
         .is_empty());
@@ -329,17 +333,18 @@ fn safe_missing_source_and_failed_storage_are_observations_not_validation_errors
     assert!(v["input_tokens"].is_null());
     f.rows(&[response("r", 0, 0, 0, 0)]);
     assert_counts(&f.collect(), [0; 4]);
-    std::fs::remove_dir_all(telemetry::dir(&f.root)).unwrap();
-    std::fs::write(telemetry::dir(&f.root), "blocked").unwrap();
+    // A directory where the database file should be: storing fails, collecting does not.
+    let file = db::path(&f.home());
+    for x in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{x}", file.display()));
+    }
+    std::fs::create_dir(&file).unwrap();
     assert_silent(&f.run(
         &["telemetry", "collect-session", "--hook"],
         f.envelope().to_string().as_bytes(),
     ));
     assert_counts(&f.collect(), [0; 4]);
-    assert_eq!(
-        std::fs::read_to_string(telemetry::dir(&f.root)).unwrap(),
-        "blocked"
-    );
+    assert!(file.is_dir());
 }
 
 #[test]
@@ -417,7 +422,7 @@ fn symlinks_nonregular_sources_and_unreadable_sources() {
         &["telemetry", "collect-session", "--hook"],
         f.envelope().to_string().as_bytes(),
     ));
-    assert!(!telemetry::dir(&f.root).exists());
+    assert!(nothing_stored(&f));
     assert_eq!(
         std::fs::read_to_string(&sentinel).unwrap(),
         "PRIVATE_SECRET"
@@ -486,7 +491,7 @@ fn opt_out_precedes_any_source_access_with_bounded_fifo_trap() {
             );
         }
     }
-    assert!(!telemetry::dir(&f.root).exists());
+    assert!(nothing_stored(&f));
 }
 
 #[test]
@@ -565,8 +570,22 @@ fn slash_row(args: &str) -> Value {
         "<command-name>/dtech-aidlc-design</command-name>\n<command-args>{args}</command-args>"
     ))
 }
+/// The CLI's database; its home is this fixture's own, so every row is this root's.
 fn db(f: &Synthetic) -> rusqlite::Connection {
-    rusqlite::Connection::open(telemetry::dir(&f.root).join("telemetry.db")).unwrap()
+    rusqlite::Connection::open(db::path(&f.home())).unwrap()
+}
+/// No event and no usage row of the root were stored.
+fn nothing_stored(f: &Synthetic) -> bool {
+    let empty = |v: Value, k: &str| v[k].as_array().is_some_and(|a| a.is_empty());
+    empty(query_home(&f.home(), &f.root, "").unwrap(), "events")
+        && empty(usage_home(&f.home(), &f.root, "").unwrap(), "usage")
+}
+/// Whether `text` is anywhere in the bytes of the CLI's database files.
+fn db_holds(f: &Synthetic, text: &str) -> bool {
+    ["", "-wal", "-shm"].iter().any(|x| {
+        std::fs::read(format!("{}{x}", db::path(&f.home()).display()))
+            .is_ok_and(|b| String::from_utf8_lossy(&b).contains(text))
+    })
 }
 fn make_intents(f: &Synthetic, names: &[&str]) {
     for n in names {
@@ -830,8 +849,7 @@ fn turn_ts_comes_from_the_transcript() {
             .all(|t| t.starts_with("2020-01-01T00:00:")),
         "{all:?}"
     );
-    let bytes = std::fs::read(telemetry::dir(&f.root).join("telemetry.db")).unwrap();
-    assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE_"));
+    assert!(!db_holds(&f, "PRIVATE_"));
 }
 
 #[test]
@@ -886,8 +904,7 @@ fn private_text_never_reaches_the_database() {
         response("r1", 1, 1, 1, 1),
     ]);
     f.collect();
-    let bytes = std::fs::read(telemetry::dir(&f.root).join("telemetry.db")).unwrap();
-    assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE_"));
+    assert!(!db_holds(&f, "PRIVATE_"));
 }
 
 #[test]
