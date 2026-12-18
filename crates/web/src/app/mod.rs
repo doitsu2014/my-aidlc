@@ -238,13 +238,17 @@ pub fn StageRail(#[prop(into)] stage: String, state: format::RailState) -> impl 
 }
 
 /// The six-step stepper of the intent header: number, stage name and the stage row's status
-/// (` · <policy>` when it has one). Step classes follow the rail of the same stage and state.
+/// (` · <policy>` and ` · rev <short>` when it has them); the row's note is the step's title.
+/// Step classes follow the rail of the same stage and state.
 #[component]
 pub fn Stepper(
     #[prop(into)] stage: String,
     state: format::RailState,
     rows: Vec<serde_json::Value>,
 ) -> impl IntoView {
+    fn non_empty(v: &serde_json::Value) -> Option<&str> {
+        v.as_str().filter(|s| !s.is_empty())
+    }
     let (segs, _) = format::rail(&stage, state);
     let steps = format::STAGES
         .iter()
@@ -261,19 +265,22 @@ pub fn Stepper(
                 "blocked" => "s text-err",
                 _ => "s",
             };
-            let line = rows
-                .iter()
-                .find(|r| r["stage"] == *name)
+            let row = rows.iter().find(|r| r["stage"] == *name);
+            let line = row
                 .map(|r| {
-                    let status = settings::text(&r["status"]);
-                    match r["policy"].as_str() {
-                        Some(p) if !p.is_empty() => format!("{status} · {p}"),
-                        _ => status,
+                    let mut line = settings::text(&r["status"]);
+                    if let Some(p) = non_empty(&r["policy"]) {
+                        line += &format!(" · {p}");
                     }
+                    if let Some(rev) = non_empty(&r["revision"]) {
+                        line += &format!(" · rev {}", format::short(Some(rev)));
+                    }
+                    line
                 })
                 .unwrap_or_default();
+            let note = row.and_then(|r| non_empty(&r["note"])).map(str::to_owned);
             ui! {
-                <li class=class aria-current=current>
+                <li class=class aria-current=current title=note>
                     <div class="n">{format!("{:02}", i + 1)}</div>
                     <div class="t">{*name}</div>
                     <div class=line_class>{line}</div>
@@ -410,6 +417,21 @@ mod tests {
             !html.contains("text-warn") && !html.contains("text-err"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn stepper_row_with_revision_and_note_shows_rev_and_title() {
+        let mut rows = stage_rows("approved");
+        rows[2] = serde_json::json!({"stage": "build", "status": "pending", "policy": "human",
+            "revision": "fnv1a64:1c0e9a8b7c6d", "note": "rejected: fix X"});
+        let html = render(Mode::Hub, || {
+            ui! { <Stepper stage="build" state=RailState::Current rows/> }
+        });
+        let third = html.split("<li").nth(3).unwrap();
+        assert!(third.contains("pending · human · rev 1c0e9a8b7c"), "{html}");
+        assert!(third.contains("title=\"rejected: fix X\""), "{html}");
+        assert_eq!(html.matches("title=").count(), 1, "{html}");
+        assert_eq!(html.matches(" · rev ").count(), 1, "{html}");
     }
 
     #[test]
