@@ -33,16 +33,18 @@ const TOKEN_LABELS: [&str; 4] = ["Input", "Output", "Cache read", "Cache write"]
 /// The repos an intent touches, short: `waiting for Design`, `api`, `api +2`.
 pub fn repos_text(rs: &Value) -> String {
     let list = rows_of(rs);
-    let name = |r: &Value| {
-        r.as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| text(&r["name"]))
-    };
     match list.len() {
         0 => "waiting for Design".to_owned(),
-        1 => name(&list[0]),
-        n => format!("{} +{}", name(&list[0]), n - 1),
+        1 => repo_name(&list[0]),
+        n => format!("{} +{}", repo_name(&list[0]), n - 1),
     }
+}
+
+/// A repo entry's name: the entry itself, or its `name`.
+fn repo_name(r: &Value) -> String {
+    r.as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| text(&r["name"]))
 }
 
 fn via_label(v: &Value) -> String {
@@ -583,30 +585,18 @@ pub fn IntentView() -> impl IntoView {
     });
     let msg = RwSignal::new(String::new());
     let telemetry = RwSignal::new(false);
-    let title = Signal::derive(move || {
-        intent
-            .get()
-            .and_then(Result::ok)
-            .map(|s| format!("{} · {}", text(&s["id"]), text(&s["title"])))
-            .unwrap_or_else(id)
-    });
     let body = move || {
         intent.get().map(|r| {
             or_error(r, |s| {
-                let info = ui! {
-                    <div class="flex flex-wrap gap-x-4 gap-y-2 items-center">
-                        {s["task"].as_str().map(|t| { let label = format!("Task {t}"); ui! { <NavLink href=format!("/board/task/{t}")>{label}</NavLink> } })}
-                        <span class="label">{format!("Repo hints: {}", Some(rows_of(&s["repo_hints"]).iter().map(text).collect::<Vec<_>>().join(", ")).filter(|h| !h.is_empty()).unwrap_or_else(|| "none".into()))}</span>
-                        <span class="label">{format!("Repos: {}", repos_text(&s["repos"]))}</span>
-                    </div>
-                };
                 let rows = rows_of(&s["stages"]);
                 let cur_status = rows.iter().find(|r| r["stage"] == s["stage"]).map(|r| text(&r["status"])).unwrap_or_default();
-                let state = rail_state(&cur_status, &text(&s["runner"]["state"]));
+                let runner = text(&s["runner"]["state"]);
+                let state = rail_state(&cur_status, &runner);
                 let s2 = s.clone();
                 ui! {
+                    <IntentHeader s=s.clone() state=if s["runner"].is_null() { cur_status } else { runner }/>
                     <Stepper stage=text(&s["stage"]) state rows/>
-                    {info}
+                    {s["extension_error"].as_str().map(|e| ui! { <div role="alert" class="card callout err p-4">{format!("Extensions: {e}")}</div> })}
                     <Show when=move || !telemetry.get() fallback=move || ui! { <Telemetry id=id()/> }>
                         <StagesTab s=s2.clone() reload/>
                     </Show>
@@ -616,8 +606,8 @@ pub fn IntentView() -> impl IntoView {
     };
     ui! {
         <main id="view-intent">
-            <PageBar title msg parent=BOARD_CRUMB>
-                <div class="flex gap-1" role="group" aria-label="Intent view">
+            <PageBar title=Signal::derive(id) msg parent=BOARD_CRUMB>
+                <div class="seg" role="group" aria-label="Intent view">
                     <button type="button" aria-pressed=move || (!telemetry.get()).to_string() on:click=move |_| telemetry.set(false)>"Stages"</button>
                     <button type="button" aria-pressed=move || telemetry.get().to_string() on:click=move |_| telemetry.set(true)>"Telemetry"</button>
                 </div>
@@ -629,6 +619,48 @@ pub fn IntentView() -> impl IntoView {
     }
 }
 
+/// The intent header: id and state badge, the title (an `h2`: the page bar's `#page-title` is the
+/// page's one `h1`), and the task, repos (or repo hints) and AI profile of the running stage.
+#[component]
+fn IntentHeader(s: Value, #[prop(into)] state: String) -> impl IntoView {
+    let chips = |list: Vec<Value>| {
+        list.iter()
+            .map(|r| ui! { <span class="chip">{repo_name(r)}</span> })
+            .collect_view()
+    };
+    let mut meta: Vec<AnyView> = Vec::new();
+    if let Some(t) = s["task"].as_str() {
+        let (href, t) = (format!("/board/task/{t}"), t.to_owned());
+        meta.push(ui! { <span>"Task "<NavLink href>{t}</NavLink></span> }.into_any());
+    }
+    let (repos, hints) = (rows_of(&s["repos"]), rows_of(&s["repo_hints"]));
+    if !repos.is_empty() {
+        meta.push(ui! { <span class="inline-flex flex-wrap items-center gap-1">"Repos "{chips(repos)}</span> }.into_any());
+    } else if !hints.is_empty() {
+        meta.push(ui! { <span class="inline-flex flex-wrap items-center gap-1">"Repo hints "{chips(hints)}</span> }.into_any());
+    }
+    let ai = &s["runner"]["ai"][text(&s["runner"]["stage"])];
+    if let Some(model) = ai["model"].as_str() {
+        let (profile, model) = (text(&ai["profile"]), model.to_owned());
+        meta.push(ui! { <span>"AI profile "<b>{profile}</b>" · "<span class="font-mono">{model}</span></span> }.into_any());
+    }
+    let meta = meta
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| ui! { {(i > 0).then_some(" · ")}{part} })
+        .collect_view();
+    ui! {
+        <header class="flex flex-col gap-1">
+            <div class="flex items-center gap-2">
+                <span class="font-mono text-xs font-medium text-subtle">{text(&s["id"])}</span>
+                <Badge state/>
+            </div>
+            <h2 class="m-0 text-[22px] font-[650] tracking-tight">{text(&s["title"])}</h2>
+            <div class="flex flex-wrap items-center gap-x-1 gap-y-1 text-sm text-muted">{meta}</div>
+        </header>
+    }
+}
+
 /// The Stages view: the decision card (when a human gate waits) and the artifact tabs, beside a
 /// rail with the runner, the affected repos and the audit.
 #[component]
@@ -636,9 +668,7 @@ fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     let id = text(&s["id"]);
     let decision = decision_row(&s).map(|row| ui! { <GatePanel id=id.clone() row reload/> });
     ui! {
-        <div class="flex flex-col gap-6">
-            {s["extension_error"].as_str().map(|e| ui! { <div role="alert" class="card callout err p-4">{format!("Extensions: {e}")}</div> })}
-            <div class="grid grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
+        <div class="grid grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
                 <div class="flex flex-col gap-4 min-w-0">
                     {decision}
                     <ArtifactTabs id=id.clone() rows=rows_of(&s["stages"]) current=text(&s["stage"])/>
@@ -648,7 +678,6 @@ fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
                     <AffectedRepos repos=rows_of(&s["repos"])/>
                     <Audit history=rows_of(&s["history"])/>
                 </div>
-            </div>
         </div>
     }
 }
@@ -1372,6 +1401,42 @@ mod tests {
         assert!(html.contains("tokens · b"), "{html}");
         assert!(
             html.contains("badge ok") && html.contains(">pass</span>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn intent_header_title_is_h2_with_task_repos_and_ai() {
+        let s = json!({"id": "I-42", "title": "Add Apple Pay", "task": "T-12", "stage": "deploy",
+            "repos": [{"name": "api"}, "web"], "repo_hints": ["ignored"],
+            "runner": {"state": "awaiting_approval", "stage": "deploy",
+                "ai": {"deploy": {"profile": "default", "model": "opus"}}}});
+        // NavLink needs a router, and the server router its request URL.
+        let html = render(Mode::Hub, || {
+            provide_context(leptos_router::location::RequestUrl::new(
+                "/board/intent/I-42",
+            ));
+            ui! { <leptos_router::components::Router><IntentHeader s state="awaiting_approval"/></leptos_router::components::Router> }
+        });
+        assert!(!html.contains("<h1"), "{html}");
+        let h2 = &html[html.find("<h2").expect("h2")..];
+        assert!(
+            h2[..h2.find("</h2>").unwrap()].ends_with(">Add Apple Pay"),
+            "{html}"
+        );
+        for part in [
+            ">I-42<",
+            ">awaiting_approval<",
+            ">T-12<",
+            ">api<",
+            ">web<",
+            ">default<",
+            ">opus<",
+        ] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+        assert!(
+            !html.contains("ignored") && !html.contains("Repo hints"),
             "{html}"
         );
     }
