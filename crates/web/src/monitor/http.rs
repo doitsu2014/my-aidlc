@@ -3924,7 +3924,7 @@ pub(crate) mod tests {
         let at = html
             .find(attr)
             .unwrap_or_else(|| panic!("no {attr}: {html}"));
-        let start = html[..at].rfind('<').unwrap();
+        let start = html[..=at].rfind('<').unwrap();
         let tag = &html[start..at + html[at..].find('>').unwrap()];
         let words = tag
             .find("class=\"")
@@ -3934,6 +3934,33 @@ pub(crate) mod tests {
             .filter(|w| *w != "ui")
             .collect();
         (tag, words)
+    }
+
+    #[test]
+    fn monitor_empty_states_render_hidden() {
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        let block = |id: &str, end: &str| {
+            let (tag, _) = tag_with(&page, &format!("id=\"{id}\""));
+            assert!(tag.contains("hidden"), "{tag}");
+            let at = page.find(tag).unwrap();
+            page[at..at + page[at..].find(end).unwrap()].to_owned()
+        };
+        let empty = block("range-empty", "</button>");
+        assert!(empty.contains("No events in this range"), "{empty}");
+        let (show_all, _) = tag_with(&empty, "id=\"show-all\"");
+        assert!(empty.ends_with(&format!("{show_all}>Show All")), "{empty}");
+        let none = block("no-repos", "</section>");
+        for want in [
+            "No repos registered",
+            "Run this in a repo to start collecting telemetry:",
+            ">dtech-aidlc install</code>",
+        ] {
+            assert!(none.contains(want), "{want}: {none}");
+        }
+        let (_, code) = tag_with(&none, "<code");
+        assert_eq!(code, ["chip"], "{none}");
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]

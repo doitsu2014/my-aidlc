@@ -19,7 +19,6 @@ const LIMIT: usize = 5000;
 const DAY: f64 = 86_400_000.0;
 /// The most intents the sidebar lists (the table lists all of them).
 const SIDE_MAX: usize = 8;
-const NOREPOS: &str = "No repos registered. Run dtech-aidlc install in a repo.";
 const TOKENS: [&str; 4] = [
     "input_tokens",
     "output_tokens",
@@ -670,6 +669,7 @@ pub fn MonitorView() -> impl IntoView {
     let group = RwSignal::new("agent".to_owned());
     let auto = RwSignal::new(true);
     let updated = RwSignal::new(String::new());
+    let no_repos = RwSignal::new(false);
     let filters = RwSignal::new(Filters::default());
     let MonitorIntents {
         rows: side_rows,
@@ -724,11 +724,8 @@ pub fn MonitorView() -> impl IntoView {
                     map.insert(k, row);
                 }
             }
-            msg.set(if registry.is_empty() {
-                NOREPOS.to_owned()
-            } else {
-                String::new()
-            });
+            msg.set(String::new());
+            no_repos.set(registry.is_empty());
             updated.set(format::updated_label(
                 super::client::now_ms(),
                 tz_offset_min(),
@@ -898,6 +895,7 @@ pub fn MonitorView() -> impl IntoView {
             </PageBar>
             <div class="px-4 py-6 flex flex-col gap-6">
                 <p id="cap" class="callout warn m-0" hidden=move || !capped.get()>"Latest 5000 events only, older data may be missing."</p>
+                <div class="flex flex-col gap-6" hidden=move || no_repos.get()>
                 <section id="tiles" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">{tiles}</section>
                 <div class="grid xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] gap-6">
                     <section class="card p-4 min-w-0">
@@ -907,8 +905,12 @@ pub fn MonitorView() -> impl IntoView {
                             {toggles("Group by", group, &[("agent", "Agent"), ("stage", "Stage")], Signal::derive(move || metric.get() == "tokens"))}
                             {toggles("Metric", metric, &[("ms", "Agent time"), ("tokens", "Tokens")], Signal::stored(false))}
                         </div>
-                        <p class="m-0 mb-2 text-sm text-muted" hidden=move || !model.with(|m| m.chart_empty)>"No events in this range. Pick All."</p>
-                        <div class="relative h-72"><canvas id="chart" role="img" aria-label="Chart"></canvas></div>
+                        <div id="range-empty" class="flex flex-col items-center gap-2 py-10 text-center" hidden=move || !model.with(|m| m.chart_empty)>
+                            <h2 class="m-0 text-base font-semibold">"No events in this range"</h2>
+                            <p class="m-0 text-sm text-muted">{move || format!("Nothing ran in the last {} days.", range.get())}</p>
+                            <button id="show-all" type="button" class="btn" on:click=move |_| range.set("0".into())>"Show All"</button>
+                        </div>
+                        <div class="relative h-72" hidden=move || model.with(|m| m.chart_empty)><canvas id="chart" role="img" aria-label="Chart"></canvas></div>
                     </section>
                     <section class="card p-4 min-w-0">
                         <h2 class="card-title">"Agents and models"</h2>
@@ -992,6 +994,12 @@ pub fn MonitorView() -> impl IntoView {
                             }).collect_view())
                         }}</tbody>
                     </table></div>
+                </section>
+                </div>
+                <section id="no-repos" class="card p-8 flex flex-col items-center gap-2 text-center" hidden=move || !no_repos.get()>
+                    <h2 class="m-0 text-base font-semibold">"No repos registered"</h2>
+                    <p class="m-0 text-sm text-muted">"Run this in a repo to start collecting telemetry:"</p>
+                    <code class="chip">"dtech-aidlc install"</code>
                 </section>
             </div>
         </main>
