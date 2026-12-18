@@ -1,0 +1,11 @@
+# Build context is the repo root; send only what the build reads.
+*
+!Cargo.toml
+!Cargo.lock
+!.cargo/
+!crates/
+!assets/
+!docs/
+!tests/
+!README.md
+!deploy/entrypoint.sh
