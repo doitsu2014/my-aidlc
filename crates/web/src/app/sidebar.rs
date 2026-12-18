@@ -136,7 +136,8 @@ pub fn Sidebar() -> impl IntoView {
         if mode != Mode::Hub {
             return;
         }
-        at.track();
+        // Read, not only tracked: an unread memo never computes, so it would not follow the path.
+        at.with(|_| ());
         reload.track();
         super::client::spawn(async move {
             list.set(Some(session.get("/api/tasks").await));
