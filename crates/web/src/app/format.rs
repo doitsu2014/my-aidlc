@@ -385,6 +385,19 @@ pub fn rail_state(status: &str, runner: &str) -> RailState {
     }
 }
 
+/// The label after a task card's stage rail and its text colour class: `deploy · you` when the
+/// gate waits on a human, `test · blocked`, the bare stage, or `unreadable` without a stage.
+pub fn rail_label(stage: &str, state: RailState) -> (String, &'static str) {
+    if stage.is_empty() {
+        return ("unreadable".to_owned(), "text-muted");
+    }
+    match state {
+        RailState::Waiting => (format!("{stage} · you"), "text-warn"),
+        RailState::Blocked => (format!("{stage} · blocked"), "text-err"),
+        _ => (stage.to_owned(), "text-muted"),
+    }
+}
+
 /// The `.badge` class for a runner, stage, outcome or CI state, as `design-system.html#status`
 /// shows it. `ready` is the stage waiting on a gate decision, so it shares `warn` with
 /// `awaiting_approval`. `pass` and `fail` are the `pr_status` CI results. `rejected` is never
@@ -946,5 +959,25 @@ mod tests {
         assert_eq!(needs_you(&quiet), []);
         assert_eq!(needs_you(&serde_json::Value::Null), []);
         assert_eq!(needs_you(&serde_json::json!({})), []);
+    }
+
+    #[test]
+    fn rail_label_you_blocked_plain_unreadable() {
+        assert_eq!(
+            rail_label("deploy", RailState::Waiting),
+            ("deploy · you".to_owned(), "text-warn")
+        );
+        assert_eq!(
+            rail_label("test", RailState::Blocked),
+            ("test · blocked".to_owned(), "text-err")
+        );
+        assert_eq!(
+            rail_label("build", RailState::Current),
+            ("build".to_owned(), "text-muted")
+        );
+        assert_eq!(
+            rail_label("", RailState::Blocked),
+            ("unreadable".to_owned(), "text-muted")
+        );
     }
 }
