@@ -1,9 +1,11 @@
 //! The hub board: `/board` (New, Active and Done task columns), `/board/task/<id>` (intents and
-//! usage) and `/board/intent/<id>` (stages, runner, gate, artifacts, extensions, telemetry).
+//! usage) and `/board/intent/<id>` (decision card, artifact tabs, runner, repos, audit, telemetry).
 //! Titles, notes and artifact text are untrusted: they are only ever text nodes.
 
-use super::client::{confirm, local, spawn, use_session, ApiError, NavLink, Session, STALE};
-use super::format::{dur, full, rail_state, short, STAGES};
+use super::client::{
+    confirm, copy_text, focus, local, spawn, use_session, ApiError, NavLink, Session, STALE,
+};
+use super::format::{artifact_tabs, decision_row, dur, full, next_tab, rail_state, short, STAGES};
 use super::settings::{rows_of, text};
 use super::sidebar::HubInfo;
 use super::{or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, StageRail, Stepper};
@@ -625,101 +627,167 @@ pub fn IntentView() -> impl IntoView {
     }
 }
 
-/// Runner, approval, affected repos, one column per stage, the artifact viewer and the audit.
+/// The Stages view: the decision card (when a human gate waits) and the artifact tabs, beside a
+/// rail with the runner, the affected repos and the audit.
 #[component]
 fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
-    let session = use_session();
     let id = text(&s["id"]);
-    let rows = rows_of(&s["stages"]);
-    let cur = rows.iter().find(|r| r["stage"] == s["stage"]).cloned();
-    let running = s["runner"]["state"] == "running";
-    let needs_human = !running
-        && cur
-            .as_ref()
-            .is_some_and(|c| c["status"] == "ready" && c["policy"] == "human");
-    let artifact = RwSignal::new(None::<Result<Value, ApiError>>);
-    let show_artifact = {
-        let id = id.clone();
-        move |stage: String| {
-            let path = format!("/api/intents/{id}/artifacts/{stage}");
-            spawn(async move { artifact.set(Some(session.get(&path).await)) });
+    let decision = decision_row(&s).map(|row| ui! { <GatePanel id=id.clone() row reload/> });
+    ui! {
+        <div class="flex flex-col gap-6">
+            {s["extension_error"].as_str().map(|e| ui! { <div role="alert" class="card callout err p-4">{format!("Extensions: {e}")}</div> })}
+            <div class="grid grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
+                <div class="flex flex-col gap-4 min-w-0">
+                    {decision}
+                    <ArtifactTabs id=id.clone() rows=rows_of(&s["stages"]) current=text(&s["stage"])/>
+                </div>
+                <div class="flex flex-col gap-4 min-w-0">
+                    <RunnerPanel s=s.clone() reload/>
+                    <AffectedRepos repos=rows_of(&s["repos"])/>
+                    <Audit history=rows_of(&s["history"])/>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+/// The last path segment: `spec.md` of `.dtech-aidlc/intents/x/spec.md`.
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// One tab per stage artifact (the current stage's open); the panel shows the path, revision,
+/// extension chips, note and the raw text (escaped, never rendered as HTML).
+#[component]
+fn ArtifactTabs(id: String, rows: Vec<Value>, current: String) -> impl IntoView {
+    let session = use_session();
+    let (tabs, initial) = artifact_tabs(&rows, &current);
+    if tabs.is_empty() {
+        return ui! { <section class="card p-4"><p class="m-0 label">"No artifacts yet."</p></section> }.into_any();
+    }
+    let count = tabs.len();
+    let tabs = StoredValue::new(tabs);
+    let selected = RwSignal::new(initial);
+    let stage_at = move |i: usize| tabs.with_value(|t| text(&t[i]["stage"]));
+    let on_key = move |ev: leptos::ev::KeyboardEvent| {
+        let next = next_tab(selected.get_untracked(), &ev.key(), count);
+        if next != selected.get_untracked() {
+            ev.prevent_default();
+            selected.set(next);
+            focus(&format!("art-tab-{}", stage_at(next)));
         }
     };
-    let columns = rows
-        .iter()
-        .map(|r| {
-            let stage = text(&r["stage"]);
-            let status = text(&r["status"]);
-            let current = if r["stage"] == s["stage"] { " · current" } else { "" };
-            let has_artifact = r["artifact"].as_str().is_some_and(|a| !a.is_empty() && a != "-");
-            let show = show_artifact.clone();
-            let st = stage.clone();
-            ui! {
-                <div class="card p-4 flex-1 min-w-40 flex flex-col gap-1">
-                    <h3 class="card-title m-0">{format!("{stage}{current}")}</h3>
-                    <span><Badge state=status/></span>
-                    <span class="label">{format!("Policy: {}", r["policy"].as_str().unwrap_or("none"))}</span>
-                    <span class="label" title=text(&r["revision"])>{format!("Revision: {}", short(r["revision"].as_str()))}</span>
-                    {if has_artifact { ui! { <button type="button" on:click=move |_| show(st.clone())>"View artifact"</button> }.into_any() } else { ui! { <span class="label">"No artifact"</span> }.into_any() }}
-                    {r["note"].as_str().map(|n| ui! { <span class="text-xs text-muted">{n.to_owned()}</span> })}
-                    <ExtBadges id=id.clone() r=r.clone()/>
-                </div>
-            }
-        })
-        .collect_view();
-    let history: Vec<Value> = rows_of(&s["history"]).into_iter().rev().collect();
-    let timeline = if history.is_empty() {
-        ui! { <p class="m-0 label">"No decisions yet."</p> }.into_any()
-    } else {
-        let items = history
-            .iter()
-            .map(|e| {
-                let revision = e["revision"]
-                    .as_str()
-                    .map(|r| format!("revision {}", short(Some(r))))
-                    .unwrap_or_default();
-                let note = e["reason"]
-                    .as_str()
-                    .or(e["note"].as_str())
-                    .unwrap_or("")
-                    .to_owned();
-                let parts: Vec<String> = [
-                    local(e["at"].as_str().unwrap_or("")),
-                    text(&e["action"]),
-                    text(&e["stage"]),
-                    via_label(&e["via"]),
-                    text(&e["by"]),
-                    revision,
-                    note,
-                ]
-                .into_iter()
-                .filter(|p| !p.is_empty())
-                .collect();
-                ui! { <li class="text-sm">{parts.join(" · ")}</li> }
+    let buttons = tabs.with_value(|t| {
+        t.iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let on = move || selected.get() == i;
+                let label = file_name(r["artifact"].as_str().unwrap_or("")).to_owned();
+                ui! {
+                    <button type="button" role="tab" class="subtab" id=format!("art-tab-{}", text(&r["stage"])) aria-controls="artifact-panel"
+                        aria-selected=move || on().to_string() tabindex=move || if on() { "0" } else { "-1" }
+                        on:click=move |_| selected.set(i)>{label}</button>
+                }
             })
-            .collect_view();
-        ui! { <ol class="list-none m-0 p-0 flex flex-col gap-1">{items}</ol> }.into_any()
+            .collect_view()
+    });
+    let artifact = {
+        let id = id.clone();
+        LocalResource::new(move || {
+            let path = format!("/api/intents/{id}/artifacts/{}", stage_at(selected.get()));
+            async move { session.get(&path).await }
+        })
     };
-    let viewer = move || {
+    // ponytail: refetched on every tab switch; cache per stage if switching feels slow.
+    let copy = move |_| {
+        let text = artifact.get_untracked().and_then(Result::ok);
+        copy_text(text.as_ref().and_then(|a| a["text"].as_str()).unwrap_or(""));
+    };
+    let header = move || {
+        let r = tabs.with_value(|t| t[selected.get()].clone());
+        let rev = r["revision"].as_str().filter(|v| !v.is_empty()).map(|v| {
+            let label = format!("rev {}", short(Some(v)));
+            ui! { <span class="chip" title=v.to_owned()>{label}</span> }
+        });
+        let note = r["note"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .map(|n| ui! { <span class="text-muted">{n.to_owned()}</span> });
+        ui! {
+            <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
+                <span class="font-mono">{text(&r["artifact"])}</span>
+                {rev}
+                <ExtBadges id=id.clone() r=r.clone()/>
+                {note}
+                <span class="flex-1"></span>
+                <button type="button" class="btn btn-ghost" on:click=copy>"Copy"</button>
+            </div>
+        }
+    };
+    let body = move || {
         artifact.get().map(|r| {
             or_error(r, |a| {
-                let head = format!("{} · {} · revision {}", text(&a["stage"]), text(&a["path"]), short(a["revision"].as_str()));
                 let body = a["text"].as_str().map_or_else(|| "(no artifact yet)".to_owned(), str::to_owned);
-                ui! { <section class="card p-4 flex flex-col gap-2 min-w-0"><h2 class="card-title m-0">{head}</h2><pre class="m-0 overflow-auto max-h-[70vh] text-sm whitespace-pre-wrap">{body}</pre></section> }
+                ui! { <pre class="m-0 overflow-auto max-h-[70vh] text-sm whitespace-pre-wrap">{body}</pre> }
             })
         })
     };
     ui! {
-        <div class="flex flex-col gap-6">
-            {s["extension_error"].as_str().map(|e| ui! { <div role="alert" class="card callout err p-4">{format!("Extensions: {e}")}</div> })}
-            <RunnerPanel s=s.clone() reload/>
-            {needs_human.then(|| ui! { <GatePanel id=id.clone() row=cur.clone().unwrap_or_default() reload/> })}
-            <AffectedRepos repos=rows_of(&s["repos"])/>
-            <div class="flex flex-wrap gap-4">{columns}</div>
-            {viewer}
-            <Card title="Audit timeline">{timeline}</Card>
-        </div>
+        <section class="card p-0 flex flex-col min-w-0">
+            <div role="tablist" aria-label="Artifacts" class="flex flex-wrap gap-1 border-b border-border px-2" on:keydown=on_key>
+                {buttons}
+            </div>
+            <div role="tabpanel" id="artifact-panel" class="p-4 flex flex-col gap-3 min-w-0"
+                aria-labelledby=move || format!("art-tab-{}", stage_at(selected.get()))>
+                {header}
+                <Suspense>{body}</Suspense>
+            </div>
+        </section>
     }
+    .into_any()
+}
+
+/// The gate decisions, newest first. The dot hue comes from CSS on `data-stage` / `data-action`.
+#[component]
+fn Audit(history: Vec<Value>) -> impl IntoView {
+    if history.is_empty() {
+        return ui! { <Card title="Audit"><p class="m-0 label">"No decisions yet."</p></Card> }
+            .into_any();
+    }
+    let joined = |parts: [String; 2]| {
+        parts
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    let entries = history
+        .iter()
+        .rev()
+        .map(|e| {
+            let (action, stage) = (text(&e["action"]), text(&e["stage"]));
+            let (data_action, data_stage) = (action.clone(), stage.clone());
+            let who = joined([via_label(&e["via"]), text(&e["by"])]);
+            let said = e["reason"]
+                .as_str()
+                .or(e["note"].as_str())
+                .filter(|n| !n.is_empty())
+                .map(|n| ui! { <div class="text-xs text-muted">{format!("\"{n}\"")}</div> });
+            let revision = e["revision"]
+                .as_str()
+                .map(|r| short(Some(r)))
+                .unwrap_or_default();
+            let when = joined([local(e["at"].as_str().unwrap_or("")), revision]);
+            ui! {
+                <div data-stage=data_stage data-action=data_action>
+                    <b>{action}</b>" "{stage}" · "<span class="text-muted">{who}</span>
+                    {said}
+                    <div class="text-xs text-subtle font-mono">{when}</div>
+                </div>
+            }
+        })
+        .collect_view();
+    ui! { <Card title="Audit"><div class="tl">{entries}</div></Card> }.into_any()
 }
 
 /// P2d R21: per-stage `ext: hub · <rev>` / `ext: repo · <rev>` badges; a click opens the stage's
@@ -742,7 +810,7 @@ fn ExtBadges(id: String, r: Value) -> impl IntoView {
         x[layer].as_str().map(|rev| {
             let text = format!("{label}{}", short(Some(rev)));
             let show = show.clone();
-            ui! { <button type="button" class="text-xs" title=rev.to_owned() on:click=show>{text}</button> }
+            ui! { <button type="button" class="chip" title=rev.to_owned() on:click=show>{text}</button> }
         })
     };
     let any = x["hub"].is_string() || x["repo"].is_string() || stale;
@@ -1004,5 +1072,77 @@ fn Telemetry(id: String) -> impl IntoView {
                 </table></div>
             </Card>
         </div>
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+    use crate::app::{render, Mode};
+
+    fn stage_rows(artifacts: [&str; 4]) -> Vec<Value> {
+        ["plan", "design", "build", "test"]
+            .iter()
+            .zip(artifacts)
+            .map(|(s, a)| json!({"stage": s, "status": "approved", "policy": "human", "artifact": a}))
+            .collect()
+    }
+
+    #[test]
+    fn artifact_tabs_render_one_tab_per_artifact_and_select_current() {
+        let rows = stage_rows([
+            ".dtech-aidlc/intents/x/intent.md",
+            ".dtech-aidlc/intents/x/spec.md",
+            ".dtech-aidlc/intents/x/plan.md",
+            "-",
+        ]);
+        let html = render(Mode::Hub, || {
+            ui! { <ArtifactTabs id="I-1".to_owned() rows current="build".to_owned()/> }
+        });
+        let tabs: Vec<&str> = html.split("role=\"tab\"").skip(1).collect();
+        assert_eq!(tabs.len(), 3, "{html}");
+        for (tab, file) in tabs.iter().zip(["intent.md", "spec.md", "plan.md"]) {
+            assert!(tab.contains(&format!(">{file}</button>")), "{file}: {html}");
+        }
+        assert_eq!(html.matches("aria-selected=\"true\"").count(), 1, "{html}");
+        let selected = tabs
+            .iter()
+            .position(|t| t[..t.find('>').unwrap()].contains("aria-selected=\"true\""));
+        assert_eq!(selected, Some(2), "{html}");
+    }
+
+    #[test]
+    fn artifact_tabs_without_artifacts_say_none_yet() {
+        let html = render(Mode::Hub, || {
+            ui! { <ArtifactTabs id="I-1".to_owned() rows=stage_rows(["-", "", "-", "-"]) current="plan".to_owned()/> }
+        });
+        assert!(html.contains("No artifacts yet."), "{html}");
+        assert!(!html.contains("role=\"tab\""), "{html}");
+    }
+
+    #[test]
+    fn audit_newest_first_reject_has_data_attributes_and_reason() {
+        let history = vec![
+            json!({"action": "approve", "stage": "design", "via": "cli", "by": "dev", "revision": "fnv1a64:77ab310"}),
+            json!({"action": "reject", "stage": "build", "via": "agent-review", "by": "agent", "reason": "idempotency key missing", "revision": "fnv1a64:51bb0c2"}),
+        ];
+        let html = render(Mode::Hub, || ui! { <Audit history/> });
+        let reject = html.find("data-stage=\"build\"").expect("reject entry");
+        let approve = html.find("data-stage=\"design\"").expect("approve entry");
+        assert!(reject < approve, "{html}");
+        let entry = &html[reject..approve];
+        assert!(entry.contains("data-action=\"reject\""), "{html}");
+        assert!(entry.contains("idempotency key missing"), "{html}");
+        assert!(entry.contains("delegated · agent"), "{html}");
+        assert!(
+            html.contains("class=\"ui tl\"") || html.contains("class=\"tl ui\""),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn audit_empty_says_no_decisions() {
+        let html = render(Mode::Hub, || ui! { <Audit history=Vec::new()/> });
+        assert!(html.contains("No decisions yet."), "{html}");
     }
 }
