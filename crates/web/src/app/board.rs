@@ -6,7 +6,7 @@ use super::client::{confirm, local, spawn, use_session, ApiError, NavLink, Sessi
 use super::format::{dur, full, rail_state, short, STAGES};
 use super::settings::{rows_of, text};
 use super::sidebar::HubInfo;
-use super::{or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, StageRail};
+use super::{or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, StageRail, Stepper};
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 use serde_json::{json, Value};
@@ -596,8 +596,12 @@ pub fn IntentView() -> impl IntoView {
                         <span class="label">{format!("Repos: {}", repos_text(&s["repos"]))}</span>
                     </div>
                 };
+                let rows = rows_of(&s["stages"]);
+                let cur_status = rows.iter().find(|r| r["stage"] == s["stage"]).map(|r| text(&r["status"])).unwrap_or_default();
+                let state = rail_state(&cur_status, &text(&s["runner"]["state"]));
                 let s2 = s.clone();
                 ui! {
+                    <Stepper stage=text(&s["stage"]) state rows/>
                     {info}
                     <Show when=move || !telemetry.get() fallback=move || ui! { <Telemetry id=id()/> }>
                         <StagesTab s=s2.clone() reload/>
@@ -646,11 +650,6 @@ fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
         .map(|r| {
             let stage = text(&r["stage"]);
             let status = text(&r["status"]);
-            let status_class = match status.as_str() {
-                "approved" | "skipped" => "badge-ok",
-                "ready" => "font-semibold",
-                _ => "label",
-            };
             let current = if r["stage"] == s["stage"] { " · current" } else { "" };
             let has_artifact = r["artifact"].as_str().is_some_and(|a| !a.is_empty() && a != "-");
             let show = show_artifact.clone();
@@ -658,7 +657,7 @@ fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
             ui! {
                 <div class="card p-4 flex-1 min-w-40 flex flex-col gap-1">
                     <h3 class="card-title m-0">{format!("{stage}{current}")}</h3>
-                    <span><span class=status_class>{status}</span></span>
+                    <span><Badge state=status/></span>
                     <span class="label">{format!("Policy: {}", r["policy"].as_str().unwrap_or("none"))}</span>
                     <span class="label" title=text(&r["revision"])>{format!("Revision: {}", short(r["revision"].as_str()))}</span>
                     {if has_artifact { ui! { <button type="button" on:click=move |_| show(st.clone())>"View artifact"</button> }.into_any() } else { ui! { <span class="label">"No artifact"</span> }.into_any() }}
@@ -822,7 +821,7 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     ui! {
         <Card title="Runner">
             <div class="flex flex-wrap gap-x-4 gap-y-1">
-                <span class="font-semibold" class:err=blocked>{text(&run["state"])}</span>
+                <Badge state=text(&run["state"])/>
                 <span class="label">{format!("Stage: {}", text(&run["stage"]))}</span>
                 <span class="label">{format!("PID: {pid}")}</span>
                 <span class="label">{format!("Elapsed: {elapsed}")}</span>
