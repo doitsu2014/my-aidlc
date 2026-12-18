@@ -18,7 +18,7 @@ One BRD per feature. Start with the overview, then read the feature you need.
 | 11 | [AI profiles](11-ai-profiles.md) | Endpoint, key and model mapping for `claude -p` | P2c · 2.17.0 |
 | 12 | [Extensions](12-extensions.md) | Two-layer extensions and the Extensions screen | P2d · 2.18.0 |
 
-Sources: [v3 plan](../plans/v3-core-app-hub/v3-core-app-hub.md), [architecture](../plans/v3-core-app-hub/architecture.html), [mockup](../plans/v3-core-app-hub/mockup.html), [manual checklist](../plans/v3-core-app-hub/manual-checklist.md).
+Source: the v3 plan, removed once implemented (in git history at 1a2e734, `docs/plans/v3-core-app-hub/`).
 
 ## BRD template
 
