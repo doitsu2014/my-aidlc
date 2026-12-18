@@ -1,9 +1,0 @@
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
-     Running unittests src\lib.rs (target\debug\build\dtech-aidlc-core/22746659838b7945\out\dtech_aidlc_core-22746659838b7945.exe)
-
-running 2 tests
-test pr_status::tests::classify_table ... ok
-test pr_status::tests::row_rejects_non_github_url ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 129 filtered out; finished in 0.00s
-

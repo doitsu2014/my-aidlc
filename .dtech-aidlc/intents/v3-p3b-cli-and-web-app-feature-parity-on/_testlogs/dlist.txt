@@ -1,3 +1,0 @@
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
-     Running unittests src\lib.rs (target\debug\build\dtech-aidlc-core/22746659838b7945\out\dtech_aidlc_core-22746659838b7945.exe)
-0 tests, 0 benchmarks
