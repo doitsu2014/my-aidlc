@@ -1,0 +1,119 @@
+# 04 · Runner
+
+The runner drives hub intents end to end. It spawns one unattended `claude -p` session per stage and waits at human gates. It lives in `core::runner` (state) and `core::runner_loop` (the loop, Unix only).
+
+## Who runs it
+
+| Host | How | Notes |
+|---|---|---|
+| `dtech-aidlc-web` | a thread started with `run_until` | skipped with `--no-run`, or when another process holds the lock |
+| `dtech-aidlc hub run` | `run_forever` in the CLI | stopped with Ctrl-C it leaves its sessions running; the web host kills them (BRD 08) |
+
+Only one runner per hub can be active. It holds an exclusive OS file lock on `<hub>/.dtech-aidlc/runner.lock`.
+
+## Loop
+
+```mermaid
+flowchart LR
+    S([start]) --> REC["recover<br/>kill leftover sessions whose ps identity matches → blocked"]
+    REC --> T["tick (every 1 s)"]
+    T --> D["for each run: decide(state, intent) → move"]
+    D --> A["apply: spawn / kill / requeue / await / done"]
+    A --> T
+    T -->|stop| SH["shutdown: kill all sessions → blocked"]
+```
+
+Each step is wrapped so that a panic doesn't kill the thread. Runs are first come, first served, ordered by `(queued_at, id)`. A new session is spawned only while fewer than `max_parallel` are running; moves that spawn nothing don't use a slot.
+
+## Runner states
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued: Run (Board / CLI)
+    queued --> running: spawn claude -p
+    queued --> awaiting_approval: stage ready and policy human
+    running --> queued: stage moved on
+    running --> blocked: timeout · session exited without report · ready but no delegated decision · repos-change.md written
+    awaiting_approval --> queued: no longer ready, or stage moved
+    blocked --> queued: Retry (retries + 1)
+    queued --> done: intent finished or closed
+    done --> [*]
+```
+
+- **Limits:** `max_parallel` defaults to 1 (range 1–16). `stage_timeout` defaults to `30m` (accepts `m` and `h`); the timeout in force is saved with each spawn.
+- **Retries:** the runner never retries on its own. Only an explicit **Retry** from `blocked` re-queues, and it increments `retries`, which resets when the stage changes.
+- **Stop:** each session runs in its own process group. `kill_group` sends TERM, waits 5 s, then sends KILL. If the stage moves on while a session is running, the session gets a 10 s grace period first.
+
+### Persistence
+
+- Runner state is a row in the `runner` table of `<home>/dtech-aidlc.db` (keyed by hub path and intent id). Each `update` runs in one SQLite `BEGIN IMMEDIATE` transaction, so the CLI and the web server cannot race on it. A rolled-back `add_intent` also drops the row (`runner::forget`).
+- `runs/settings.json` and `<hub>/.dtech-aidlc/runner.lock` (an OS lock, released when the process dies) stay files.
+- Logs are in `<intent>/runs/<stage>-<n>.log`. The Board shows the last 40 lines, capped at 8 KiB.
+
+## Spawning `claude -p`
+
+| Part | Value |
+|---|---|
+| Prompt | `-p <embedded command>`: the loop command for plan to test, the deploy or maintain command otherwise |
+| Rules | `--append-system-prompt RUNNER_RULES`: report with the CLI, no MCP, push and open PRs at Deploy, never merge |
+| Settings | `--settings runs/settings.json`: permission deny rules (see [06](06-security.md)) and a telemetry Stop hook |
+| Agents | `--agents <json>` from the embedded assets with resolved extensions; `--model` when set |
+| MCP | `--strict-mcp-config`: no MCP servers load |
+| Dirs | `--add-dir` for the base clones (plan, design) or the intent folder (build and later) |
+| cwd | the intent folder before Build; `<hub>/.dtech-aidlc/worktrees/<id>` from Build on |
+| stdin / out | stdin null; stdout and stderr go to the run log |
+
+Sessions **report back through the CLI** (`dtech-aidlc report`, `dtech-aidlc review`), not through MCP. Before spawning, the runner validates the agent brief and extensions; an invalid brief blocks the run instead of spawning.
+
+### Environment and secrets
+
+```mermaid
+flowchart LR
+    P["parent env"] -->|"env_clear()"| X(( ))
+    A["ALLOW_ENV (14 names)"] --> E["session env"]
+    R["DTECH_AIDLC_ROOT"] --> E
+    K1["Keychain: AI key"] --> AI["ai::spawn_vars<br/>ANTHROPIC_API_KEY / AUTH_TOKEN / BASE_URL<br/>ANTHROPIC_DEFAULT_*_MODEL"] --> E
+    K2["Keychain: GitHub PAT (method B)"] --> GB["GH_TOKEN, empty GH_CONFIG_DIR,<br/>in-process git credential helper"] --> E
+    E --> S["claude -p"]
+```
+
+- **Built from scratch:** the child environment is cleared, then rebuilt from the allowlist, the hub root, the AI profile variables and the GitHub method B variables.
+- **Never passed:** parent `ANTHROPIC_*`, `CLAUDE_CODE_*`, `GH_TOKEN` and `GITHUB_TOKEN`, or any value that contains the board token. A test enforces this.
+
+### Secrets
+
+Keys are read from the OS keychain with `/usr/bin/security` on macOS or `secret-tool` on Linux. The secret travels over stdin, never in argv, and reaches the session only as environment variables.
+
+## Worktrees and repos
+
+- **Paths:**
+  - Base clone: the repo's own `path`, else `<hub>/.dtech-aidlc/repos/<name>`.
+  - Worktree: `<hub>/.dtech-aidlc/worktrees/<id>/<name>` on branch **`aidlc/<id>`**.
+  - Branches are never deleted.
+- **Preparing a Build:** at Build start the runner refuses to continue when no repos are frozen, blocks repos with `read-only` or `not-found` access, and pins each base commit. `worktree::prepare` then sorts repos by `(deploy_order, name)` and, for each one, clones if needed, fetches, and creates or reuses the branch from `origin/<default>`. It also removes worktrees of repos that left the set.
+- **PRs:** at Deploy the **agent** pushes `aidlc/<id>` and opens one PR per repo, in deploy order.
+- **PR and CI status:** read on demand with `gh pr list --head` per repo, cached in memory, at most one call per repo per 60 s from the Board. CI is classified as none, pending, pass or fail. There is no background polling.
+- **Merging:** nobody in the system merges. The hub's own `gh` calls are limited to `pr list`, and sessions are denied `gh pr merge`.
+
+## GitHub auth
+
+| Method | Credential | Session gets |
+|---|---|---|
+| **A** (default) | the machine's `gh` login | nothing extra; `gh` uses its own config |
+| **B** | fine-grained PAT in the keychain, service `dtech-aidlc-hub/<hub_id>`, account `github-pat` | `GH_TOKEN`, an empty `GH_CONFIG_DIR` and a process-only git credential helper |
+
+Device login (method A) runs one `gh auth login --web` flow per process, shared by the Board and the CLI. The code expires after 900 s, and account changes are audited.
+
+## AI profiles
+
+| Kind | Meaning |
+|---|---|
+| `machine` (default when none is configured) | use the machine's Claude login |
+| `apikey` | an Anthropic API key from the keychain (`dtech-aidlc-hub/<id>/ai/<profile>`) |
+| `endpoint` | a gateway: `base_url` plus `auth` set to bearer or apikey |
+
+- **Model resolution:** aliases `opus`, `sonnet`, `haiku` and `fable` map to model ids. `inherit` uses the profile's default; anything else is used as a literal model id.
+- **Active profile:** `ai.active`.
+- **Per stage:** each spawn records `run.ai[stage] = {profile, model, model_source, at}`.
+- **Agent per stage:** the loop manager for plan to test, the releaser for deploy, the operator for maintain.
+- **Test:** sends one probe per mapped model with all tools denied, and writes the results to the `ai_tests` table of `dtech-aidlc.db` (`ai::record_test`, one `INSERT OR REPLACE`). Failures are classified as `model_not_found`, `no_permission` or `error`.

@@ -1,11 +1,12 @@
 //! The settings audit (P3b R6): every settings write records its own changes here, so the CLI
-//! and the board audit the same way. Hub settings go to `<hub>/.dtech-aidlc/settings-audit.jsonl`,
-//! machine settings (registry, port, token) to `<home>/settings-audit.jsonl`. Values are never
-//! secrets: setters pass `"set"`, `"replaced"` or `"removed"` for keys and tokens.
+//! and the board audit the same way. Rows live in the machine database (`db`), table `audit`:
+//! `scope` is `machine` (registry, port, token) or the hub's `db::key`, `log` is `settings` or
+//! `extensions`, `json` is one line. Values are never secrets: setters pass `"set"`,
+//! `"replaced"` or `"removed"` for keys and tokens.
 
-use crate::util;
+use crate::{db, util};
+use rusqlite::{params, Connection};
 use serde_json::{json, Value};
-use std::io::Write;
 use std::path::Path;
 
 /// `(key, old, new)` of one changed setting.
@@ -27,11 +28,20 @@ impl Via {
     }
 }
 
-/// Where the audit file lives: a hub root, or the machine home dir.
+/// Whose audit: a hub root, or the machine home dir.
 #[derive(Clone, Copy, Debug)]
 pub enum Scope<'a> {
     Hub(&'a Path),
     Machine(&'a Path),
+}
+
+/// The connection and `scope` column of `scope`: the machine rows live in `home`'s database,
+/// a hub's rows in the default home's.
+fn open(scope: Scope) -> Result<(Connection, String), String> {
+    match scope {
+        Scope::Machine(home) => Ok((db::open(home)?, "machine".into())),
+        Scope::Hub(hub) => Ok((db::open_default()?, db::key(hub))),
+    }
 }
 
 /// Appends `{group, key, old, new, actor:"local", via, at}` per change. A failed append is
@@ -40,25 +50,49 @@ pub fn record(scope: Scope, group: &str, changes: &[Change], via: Via) {
     if changes.is_empty() {
         return;
     }
-    let path = match scope {
-        Scope::Hub(hub) => hub.join(".dtech-aidlc").join("settings-audit.jsonl"),
-        Scope::Machine(home) => home.join("settings-audit.jsonl"),
-    };
-    let text: String = changes
+    let lines: Vec<Value> = changes
         .iter()
-        .map(|(key, old, new)| {
-            let line = json!({"group": group, "key": key, "old": old, "new": new, "actor": "local", "via": via.as_str(), "at": util::now_iso()});
-            format!("{line}\n")
-        })
+        .map(|(key, old, new)| json!({"group": group, "key": key, "old": old, "new": new, "actor": "local", "via": via.as_str(), "at": util::now_iso()}))
         .collect();
-    let appended = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(&path)
-        .and_then(|mut f| f.write_all(text.as_bytes()));
-    if appended.is_err() {
+    if append_all(scope, "settings", &lines).is_err() {
         eprintln!("audit: append failed for {group}");
     }
+}
+
+/// Appends one line to `log` (`settings` or `extensions`).
+pub fn append(scope: Scope, log: &str, line: &Value) -> Result<(), String> {
+    append_all(scope, log, std::slice::from_ref(line))
+}
+
+/// All lines in one IMMEDIATE transaction.
+fn append_all(scope: Scope, log: &str, lines: &[Value]) -> Result<(), String> {
+    let (mut c, key) = open(scope)?;
+    let tx = db::immediate(&mut c).map_err(db::s)?;
+    for l in lines {
+        tx.execute(
+            "INSERT INTO audit(scope, log, json) VALUES(?1, ?2, ?3)",
+            params![key, log, l.to_string()],
+        )
+        .map_err(db::s)?;
+    }
+    tx.commit().map_err(db::s)
+}
+
+/// The last `n` lines of `log`, newest first; a database error reads as none.
+pub fn tail(scope: Scope, log: &str, n: usize) -> Vec<Value> {
+    let Ok((c, key)) = open(scope) else {
+        return Vec::new();
+    };
+    let rows = c
+        .prepare("SELECT json FROM audit WHERE scope = ?1 AND log = ?2 ORDER BY id DESC LIMIT ?3")
+        .and_then(|mut st| {
+            st.query_map(params![key, log, n as i64], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap_or_default();
+    rows.iter()
+        .filter_map(|t| serde_json::from_str(t).ok())
+        .collect()
 }
 
 #[cfg(test)]
@@ -73,22 +107,21 @@ mod tests {
 
     fn tmp(name: &str) -> PathBuf {
         let d =
-            std::env::temp_dir().join(format!("dtech-aidlc-audit-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("dtech-aidlc-audit-{name}-{}", crate::util::uniq()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.canonicalize().unwrap()
     }
 
-    fn lines(path: &Path) -> Vec<Value> {
-        std::fs::read_to_string(path)
-            .unwrap_or_default()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
+    /// Every line of `log`, oldest first.
+    fn lines(scope: Scope, log: &str) -> Vec<Value> {
+        let mut v = tail(scope, log, 10_000);
+        v.reverse();
+        v
     }
 
-    fn keys(path: &Path) -> Vec<(String, String)> {
-        lines(path)
+    fn keys(scope: Scope) -> Vec<(String, String)> {
+        lines(scope, "settings")
             .iter()
             .map(|l| {
                 (
@@ -120,8 +153,8 @@ mod tests {
         }
     }
 
-    fn hub_file(fx: &Fx) -> PathBuf {
-        fx.hub.join(".dtech-aidlc/settings-audit.jsonl")
+    fn hub_scope(fx: &Fx) -> Scope<'_> {
+        Scope::Hub(&fx.hub)
     }
 
     /// Calls every hub setter once with a real change.
@@ -168,7 +201,7 @@ mod tests {
     }
 
     /// P3b AC15: every setter audits itself in core, one line per change, with `via`, in the
-    /// right file, and never a secret.
+    /// right scope and log, and never a secret.
     #[test]
     fn every_setter_audits_once() {
         let fx = fixture("every");
@@ -203,36 +236,47 @@ mod tests {
                 .map(|(g, k)| ((*g).to_owned(), (*k).to_owned()))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(keys(&hub_file(&fx)), owned(&want_hub));
-        let machine = fx.home.join("settings-audit.jsonl");
+        assert_eq!(keys(hub_scope(&fx)), owned(&want_hub));
+        let machine = Scope::Machine(&fx.home);
         assert_eq!(
-            keys(&machine),
+            keys(machine),
             owned(&[
                 ("registry", root.name.as_str()),
                 ("access", "port"),
                 ("access", "token")
             ])
         );
-        let ext = lines(&fx.hub.join(".dtech-aidlc/extensions-audit.jsonl"));
+        let ext = lines(hub_scope(&fx), "extensions");
         assert_eq!(
             (ext.len(), &ext[0]["via"], &ext[0]["actor"]),
             (1, &json!("cli"), &json!("local"))
         );
-        for l in lines(&hub_file(&fx)).iter().chain(lines(&machine).iter()) {
+        let hub_lines = lines(hub_scope(&fx), "settings");
+        for l in hub_lines.iter().chain(lines(machine, "settings").iter()) {
             assert_eq!(
                 (&l["actor"], &l["via"]),
                 (&json!("local"), &json!("cli")),
                 "{l}"
             );
         }
-        for f in [
-            hub_file(&fx),
-            machine,
-            fx.hub.join(".dtech-aidlc/extensions-audit.jsonl"),
-        ] {
-            let text = std::fs::read_to_string(&f).unwrap();
-            for secret in [AI_KEY, PAT, fx.token.as_str(), new_token.as_str()] {
-                assert!(!text.contains(secret), "{} holds a secret", f.display());
+        let secrets = [AI_KEY, PAT, fx.token.as_str(), new_token.as_str()];
+        // The hub rows live in the shared test database, which other tests write to: check the
+        // rows. The machine rows live in this test's own home: check its bytes.
+        for l in hub_lines.iter().chain(ext.iter()) {
+            for secret in secrets {
+                assert!(!l.to_string().contains(secret), "{l} holds a secret");
+            }
+        }
+        for f in std::fs::read_dir(&fx.home).unwrap().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if name.starts_with(crate::db::FILE) {
+                let bytes = std::fs::read(f.path()).unwrap();
+                for secret in secrets {
+                    assert!(
+                        !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+                        "{name} holds a secret"
+                    );
+                }
             }
         }
     }
@@ -242,7 +286,7 @@ mod tests {
     fn no_op_write_adds_no_line() {
         let fx = fixture("noop");
         hub::set_general(&fx.hub, "Pay", "", Via::Board).unwrap();
-        let before = keys(&hub_file(&fx)).len();
+        let before = keys(hub_scope(&fx)).len();
         hub::set_general(&fx.hub, "Pay", "", Via::Board).unwrap();
         repos::add_hub(
             &fx.hub,
@@ -260,18 +304,33 @@ mod tests {
         config::set(&fx.hub, "dtech-aidlc-tester", "default", Via::Board).unwrap();
         home::set_port(&fx.home, None, Via::Board).unwrap();
         assert_eq!(
-            keys(&hub_file(&fx)).len(),
+            keys(hub_scope(&fx)).len(),
             before + 1,
             "only the repo add is a change"
         );
-        assert!(!fx.home.join("settings-audit.jsonl").exists());
+        assert!(keys(Scope::Machine(&fx.home)).is_empty());
+    }
+
+    /// Lines come back newest first, at most `n`, per scope and log.
+    #[test]
+    fn append_and_tail_newest_first() {
+        let hub = tmp("tail");
+        let scope = Scope::Hub(&hub);
+        for i in 1..=3 {
+            append(scope, "extensions", &json!({"n": i})).unwrap();
+        }
+        assert_eq!(
+            tail(scope, "extensions", 2),
+            [json!({"n": 3}), json!({"n": 2})]
+        );
+        assert!(tail(scope, "settings", 10).is_empty());
     }
 
     /// An append that cannot happen is logged and returns normally.
     #[test]
     fn record_unwritable_returns() {
         let t = tmp("unwritable");
-        std::fs::create_dir_all(t.join("settings-audit.jsonl")).unwrap();
+        std::fs::create_dir_all(t.join(crate::db::FILE)).unwrap();
         record(
             Scope::Machine(&t),
             "access",

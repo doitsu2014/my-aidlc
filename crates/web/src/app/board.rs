@@ -869,7 +869,7 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     .into_any()
 }
 
-/// The AI profile and model each stage ran with (runner.json `ai`), current stage first.
+/// The AI profile and model each stage ran with (runner state `ai`), current stage first.
 #[component]
 fn AiLines(run: Value) -> impl IntoView {
     let ai = run["ai"].clone();

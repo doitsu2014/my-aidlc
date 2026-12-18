@@ -67,7 +67,7 @@ flowchart LR
         Runner["Runner (in dtech-aidlc-web or hub run)"]
         Agent["claude -p (unattended agent)"]
         Core["crates/core"]
-        Store[("State, artifacts, telemetry.db")]
+        Store[("State files, artifacts, dtech-aidlc.db")]
         KC[("OS keychain")]
     end
     GH["GitHub (repos, PRs, CI)"]

@@ -84,7 +84,7 @@ sequenceDiagram
 
 ## 9. Data
 
-`<root>/.dtech-aidlc/intents/<id>/runner.json` (state, stage, pid, identity, spawns, retries, per-stage AI record) and `runs/` (settings, logs).
+Runner state (state, stage, pid, identity, spawns, retries, per-stage AI record) is a row in the `runner` table of `~/.dtech-aidlc/dtech-aidlc.db`, keyed by hub and intent. `intents/<id>/runs/` (settings, logs) and `<hub>/.dtech-aidlc/runner.lock` stay files.
 
 ## 10. Acceptance criteria
 

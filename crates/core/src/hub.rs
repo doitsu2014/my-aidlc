@@ -1,6 +1,6 @@
-//! Hubs: a folder registered with `"kind":"hub"` whose `.dtech-aidlc/config.json` holds the hub
-//! settings (`name`, `description`, `gates`, `max_parallel`, `stage_timeout`). Hub-scoped settings
-//! writes record themselves in `.dtech-aidlc/settings-audit.jsonl` (`audit::record`).
+//! Hubs: a folder registered as a hub whose `.dtech-aidlc/config.json` holds the hub settings
+//! (`name`, `description`, `gates`, `max_parallel`, `stage_timeout`). Hub-scoped settings writes
+//! are recorded in the machine database (`audit::record`).
 
 use crate::audit::{self, Scope, Via};
 use crate::config::{self, DEFAULT_GATES};
@@ -157,7 +157,8 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dtech-aidlc-hub-{name}-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("dtech-aidlc-hub-{name}-{}", crate::util::uniq()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.canonicalize().unwrap()

@@ -546,12 +546,15 @@ fn collect_session(raw: Vec<String>) -> ExitCode {
             );
             let session = snapshot["session_id"].as_str().unwrap_or_default();
             // Any store error is ignored: the hook never fails.
-            let _ = dtech_aidlc_core::store::record_session(
-                &root,
-                &telemetry::stamp(fields),
-                session,
-                &rows,
-            );
+            if let Ok(home) = home::dir() {
+                let _ = dtech_aidlc_core::store::record_session(
+                    &home,
+                    &root,
+                    &telemetry::stamp(fields),
+                    session,
+                    &rows,
+                );
+            }
         }
         Ok((snapshot, args.json))
     })();

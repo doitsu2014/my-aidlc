@@ -1,0 +1,84 @@
+# 05 · Apps
+
+Three binaries sit on one core: `dtech-aidlc` (CLI), `dtech-aidlc-mcp` (MCP server) and `dtech-aidlc-web` (web app). None of them holds workflow logic.
+
+## CLI · `dtech-aidlc`
+
+- Calls core in-process; there is no HTTP and no daemon. `--json` prints the raw core result for any command.
+- **Command groups:** Setup, Loop, Tasks (hubs), Gates (people only), Gates for Claude (`decide`), Hub runner, Monitor (text), Telemetry, Hub settings, and machine and hub Settings.
+- **Routing:**
+  - `admin.rs` handles `token`, `github` and `ai`.
+  - `settings.rs` handles settings, repos, extensions, `intent retry|run`, the registry and the port, through the same core functions the Board calls (with `Via::Cli`).
+  - `monitor.rs` prints the Monitor's data as plain text (at most 5000 events).
+- `claude -p` sessions use the CLI to report (`report`, `review`). The gate commands are denied to them.
+
+## MCP server · `dtech-aidlc-mcp`
+
+- **Protocol:** a hand-written JSON-RPC 2.0 server over **stdio**, one line per message, 1 MiB cap per line. It was written by hand on purpose (ADR-001 in `mcp/protocol.rs`). Protocol versions: 2025-11-25 and 2025-06-18 via `initialize`; 2026-07-28 via per-request `_meta`.
+- **Tools:** exactly four, `start`, `status`, `next` and `report`, each mapped to `intent::*`. Gates and `decide` are **deliberately left out**.
+- **Launch:** installed into a repo's `.mcp.json` as `dtech-aidlc-mcp --project .`. Hub runner sessions load **no** MCP (`--strict-mcp-config`).
+
+## Web app · `dtech-aidlc-web`
+
+```mermaid
+flowchart LR
+    B["Browser"] -->|"HTTP/1.1, 127.0.0.1:port"| S["hyper accept loop<br/>16 conns · 8 KiB head · 5 s deadline"]
+    S --> C["http::check<br/>Host · Origin · Sec-Fetch-Site · method · headers"]
+    C -->|"/api/*"| A["Bearer token (constant-time)<br/>JSON ≤ 4 KiB / 64 KiB ext"]
+    A --> CORE["core"]
+    C -->|"pages"| L["leptos_axum SSR<br/>per-response CSP nonce"]
+    C -->|"/pkg/*, /chart.umd.min.js"| ST["embedded static assets"]
+    S -.-> RT["runner thread"]
+```
+
+### Server
+
+- **Startup:** `dtech-aidlc-web [--port n] [--hub name] [--no-run]`. The port comes from `--port`, else the port saved in `dtech-aidlc.db` (`app` table), else 7420; a busy port is an error. The server binds **`127.0.0.1` only**. It prints a one-time URL `…/board#token=…` (or `/monitor`) to the terminal.
+- **Stack:** axum 0.8 over hyper 1 with a custom `http1` accept loop. Limits are 16 connections (a raw 503 beyond that), an 8 KiB request head, a 5 s deadline for head and body, and a 1 s write-stall timeout.
+- **Request checks** (`http::check`):
+  - `Host` must be exactly `127.0.0.1:{port}`, else 421.
+  - Any `Origin` must equal `http://127.0.0.1:{port}` and `Sec-Fetch-Site` must be `same-origin` or `none`, else 403. PUT, POST and DELETE must carry exactly one `Origin`.
+  - No `Transfer-Encoding`, and no duplicate `Host`.
+- **Auth:** every `/api/*` call needs exactly one `Authorization: Bearer <token>`. The token is compared in constant time against the `token` file, which is re-read per request, so a rotation takes effect immediately.
+- **Response headers:** `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, CORP `same-origin`, and a CSP. The default CSP is `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'`. Pages add a per-response nonce and `'wasm-unsafe-eval'`.
+- **Mode routing:** `/board*` exists only in hub mode, and `/extensions` only in repo mode. With two or more hubs registered, `--hub` picks which one to open.
+
+### API surface
+
+| Area | Routes | Mode |
+|---|---|---|
+| App | `GET /api/app` | both |
+| Telemetry | `GET /api/events`, `GET /api/usage` (the only routes that take a query string) | both |
+| Machine settings | `GET/PUT /api/settings/access`, `/api/settings/registry` | both |
+| Extensions | `GET /api/extensions[/<kind>/<name>]`; `PUT /api/extensions/hub/<kind>/<name>` (repo layer: 403) | both / hub |
+| Hub settings | `GET/PUT general · repos · workflow · github · ai`; `GET agents`; `POST repos/check · ai/test · github/test`; `GET/POST/DELETE github/login` | hub |
+| Tasks | `GET/POST /api/tasks`; `GET /api/tasks/{id}`; `POST /api/tasks/{id}/intents`, `/api/tasks/{id}/done` | hub |
+| Intents | `GET /api/intents/{id}`, `…/artifacts/{stage}`, `…/extensions/{stage}`; `POST …/gate`, `…/retry`, `…/run` | hub |
+
+### Front end (`crates/web/src/app`)
+
+Leptos with SSR plus WASM hydrate. The server render never reads the token, so all data loads on the client.
+
+| File | Role |
+|---|---|
+| `mod.rs` | `App`, routes, shell (css, deferred `chart.umd.min.js`, hydration scripts); shared `Card`, `Field`, `Status`, `Modal` |
+| `client.rs` | Session: takes the token from `#token=` once, keeps it **in memory only**, and sends it only as the Bearer header. In-app navigation keeps the hash so a reload still signs in |
+| `topbar.rs` | Top bar: tabs, repo picker, mode / GitHub / connection pills |
+| `board.rs` | Board, task and intent pages: runner panel, gate panel, affected repos, telemetry tab |
+| `monitor.rs` | Tiles, charts and tables; refreshes every 5 s; the theme toggle (not saved) |
+| `extensions.rs` · `settings.rs` | Extension layers and wizard · settings panels in an ARIA tablist |
+| `chart.rs` | Chart.js through a `wasm_bindgen` extern; configs go through `JSON.parse` (no eval); callbacks are Rust closures |
+| `format.rs` | Presentation helpers |
+
+Styling is Tailwind v4 compiled by cargo-leptos from `crates/web/style/tailwind.css`. Theme tokens live in `@theme`; light mode is set with `data-theme="light"` on `<html>`.
+
+## CLI ↔ web parity
+
+`core::parity::ROWS` maps each web route (method, route, body) to its CLI command and to the core function both call. `parity::missing` is checked against the web's `METHODS` table and in `tests/parity.rs`, so a new route without a CLI command (or the reverse) fails the build's tests.
+
+## v4 UI impact
+
+The [v4 UI redesign](../plans/v4-ui-redesign/v4-ui-redesign.md) stays inside the front end. Two points touch this architecture:
+
+1. **`task::list` gains `intents_detail`** (plan gap G1). This is a core change behind `GET /api/tasks` and `task list --json`, so parity is unchanged.
+2. **Browser storage.** The test `token_stays_in_the_header` (`crates/web/src/monitor/http.rs`) currently fails if any file in `src/app/` mentions `localStorage` or `local_storage`. That keeps the token out of browser storage. Plan decision D1 (store the theme and Vim preference) needs the test narrowed so it still proves the token is never stored. The CSP stays frozen, which also means there is no inline script to apply the saved theme before hydrate.

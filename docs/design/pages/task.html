@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dtech-aidlc — Task</title>
+<style>
+/* inlined from ../tokens.css + pages.css so the page renders in any viewer */
+/* dtech-aidlc design system v4 — tokens + components.
+   Drop-in successor to crates/web/style/tailwind.css: same token names where they existed
+   (bg, surface*, border, text, muted, accent, ok/warn/err + -dim), new ones added below.
+   System fonts only (Inter/JetBrains Mono used when installed locally), no url(), no remote @import (CSP style-src 'self'). Dark is default. */
+
+/* Theme "Graphite" (dark, default) — neutral near-black, indigo→violet brand. */
+:root {
+  color-scheme: dark;
+  /* neutrals (zinc) */
+  --bg: #09090b;
+  --surface: #111113;
+  --surface-2: #18181b;
+  --surface-3: #232328;
+  --border: #1f1f24;
+  --border-strong: #2e2e35;
+  --text: #f4f4f5;
+  --muted: #a1a1aa;
+  --subtle: #6b6b76;
+  /* brand */
+  --accent: #818cf8;
+  --accent-2: #a78bfa;
+  --accent-hover: #a5b4fc;
+  --on-accent: #ffffff;
+  --accent-dim: rgba(129, 140, 248, .13);
+  --accent-ring: rgba(129, 140, 248, .40);
+  --accent-fill: linear-gradient(180deg, #7c83f7 0%, #6366f1 100%);
+  /* semantic */
+  --ok: #34d399;   --ok-dim: rgba(52, 211, 153, .12);
+  --warn: #fbbf24; --warn-dim: rgba(251, 191, 36, .12);
+  --err: #fb7185;  --err-dim: rgba(251, 113, 133, .12);
+  --info: #38bdf8; --info-dim: rgba(56, 189, 248, .12);
+  /* stages — one hue per stage, used for rails, chips, chart series */
+  --st-plan: #c4b5fd;
+  --st-design: #818cf8;
+  --st-build: #38bdf8;
+  --st-test: #fbbf24;
+  --st-deploy: #fb923c;
+  --st-maintain: #34d399;
+  /* shape + depth */
+  --r-sm: 6px; --r-md: 8px; --r-lg: 12px; --r-xl: 16px;
+  --shadow-1: 0 0 0 1px var(--border), 0 1px 2px rgba(0,0,0,.5);
+  --shadow-2: 0 0 0 1px var(--border-strong), 0 24px 48px -12px rgba(0,0,0,.7);
+  --hi: inset 0 1px 0 rgba(255,255,255,.05);
+  --card-fill: linear-gradient(180deg, rgba(255,255,255,.025), rgba(255,255,255,0) 60%);
+  --glow: radial-gradient(900px 480px at 12% -8%, rgba(99,102,241,.16), transparent 60%),
+          radial-gradient(700px 420px at 100% 0%, rgba(167,139,250,.08), transparent 60%);
+  /* type */
+  --font-sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "Helvetica Neue", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* Theme "Porcelain" (light) — paper white, soft layered shadows instead of hard borders. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f7f8;
+  --surface: #ffffff;
+  --surface-2: #f4f4f6;
+  --surface-3: #ebebef;
+  --border: #e6e6ea;
+  --border-strong: #d4d4da;
+  --text: #0a0a0f;
+  --muted: #55555f;
+  --subtle: #9a9aa5;
+  --accent: #4f46e5;
+  --accent-2: #7c3aed;
+  --accent-hover: #4338ca;
+  --on-accent: #ffffff;
+  --accent-dim: #eef0ff;
+  --accent-ring: rgba(79, 70, 229, .25);
+  --accent-fill: linear-gradient(180deg, #5b54ee 0%, #4338ca 100%);
+  --ok: #047857;   --ok-dim: #e3f8ef;
+  --warn: #b45309; --warn-dim: #fff4e0;
+  --err: #e11d48;  --err-dim: #ffe8ec;
+  --info: #0369a1; --info-dim: #e4f3fc;
+  --st-plan: #8b5cf6; --st-design: #4f46e5; --st-build: #0284c7;
+  --st-test: #d97706; --st-deploy: #ea580c; --st-maintain: #059669;
+  --shadow-1: 0 0 0 1px rgba(10,10,20,.06), 0 1px 2px rgba(10,10,20,.04), 0 2px 6px -2px rgba(10,10,20,.05);
+  --shadow-2: 0 0 0 1px rgba(10,10,20,.06), 0 24px 48px -16px rgba(10,10,20,.22);
+  --hi: inset 0 1px 0 rgba(255,255,255,.8);
+  --card-fill: none;
+  --glow: radial-gradient(900px 480px at 12% -8%, rgba(99,102,241,.08), transparent 60%);
+}
+
+* { box-sizing: border-box; }
+html { font-family: var(--font-sans); font-size: 14px; }
+body { margin: 0; background: var(--glow), var(--bg); background-attachment: fixed; color: var(--text); -webkit-font-smoothing: antialiased; line-height: 1.45; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre, .mono { font-family: var(--font-mono); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
+h1, h2, h3, h4 { margin: 0; letter-spacing: -.01em; }
+.h1 { font-size: 22px; font-weight: 650; }
+.h2 { font-size: 16px; font-weight: 600; }
+.eyebrow { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.muted { color: var(--muted); } .subtle { color: var(--subtle); }
+.num { font-variant-numeric: tabular-nums; }
+.row { display: flex; align-items: center; gap: 8px; }
+.grow { flex: 1; }
+
+/* ---------- buttons ---------- */
+.btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; font: 500 13px var(--font-sans);
+  color: var(--text); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md);
+  box-shadow: var(--hi); cursor: pointer; white-space: nowrap; }
+.btn:hover { background: var(--surface-3); }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn-primary { background: var(--accent-fill); border-color: transparent; color: var(--on-accent); font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 0 0 1px color-mix(in srgb, var(--accent) 60%, black), 0 4px 14px -4px var(--accent-ring); }
+.btn-primary:hover { background: var(--accent-fill); filter: brightness(1.08); }
+.btn-danger { background: transparent; border-color: color-mix(in srgb, var(--err) 45%, transparent); color: var(--err); }
+.btn-danger:hover { background: var(--err-dim); }
+.btn-ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--muted); }
+.btn-ghost:hover { background: var(--surface-2); color: var(--text); }
+.btn-sm { height: 26px; padding: 0 9px; font-size: 12px; }
+.btn-lg { height: 36px; padding: 0 16px; font-size: 14px; }
+.kbd { font: 500 11px var(--font-mono); padding: 1px 5px; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; color: var(--muted); }
+
+/* segmented control (replaces aria-pressed button rows) */
+.seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md); }
+.seg button { height: 26px; padding: 0 10px; font: 500 12px var(--font-sans); color: var(--muted); background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }
+
+/* ---------- inputs ---------- */
+.input, .select, .textarea { width: 100%; height: 32px; padding: 0 10px; font: 13px var(--font-sans); color: var(--text);
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md); }
+.textarea { height: auto; min-height: 84px; padding: 8px 10px; resize: vertical; }
+.input:focus, .select:focus, .textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field > label { font-size: 12px; font-weight: 600; color: var(--text); }
+.field .help { font-size: 12px; color: var(--muted); }
+.field.has-error .input { border-color: var(--err); }
+.field .error { font-size: 12px; color: var(--err); }
+.check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+.check input { accent-color: var(--accent); width: 15px; height: 15px; }
+.switch { position: relative; width: 30px; height: 18px; border-radius: 99px; background: var(--surface-3); border: 1px solid var(--border-strong); }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); transition: .15s; }
+.switch.on { background: var(--accent); border-color: var(--accent); }
+.switch.on::after { left: 14px; background: #fff; }
+
+/* ---------- surfaces ---------- */
+.card { background: var(--card-fill), var(--surface); border-radius: var(--r-lg); box-shadow: var(--shadow-1), var(--hi); }
+.card-hd { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.card-hd .h2 { font-size: 14px; }
+.card-bd { padding: 16px; }
+.card-ft { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 16px; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 var(--r-lg) var(--r-lg); }
+.callout { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r-md); font-size: 13px; border: 1px solid; }
+.callout.warn { background: var(--warn-dim); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
+.callout.err { background: var(--err-dim); border-color: color-mix(in srgb, var(--err) 30%, transparent); }
+.callout.info { background: var(--info-dim); border-color: color-mix(in srgb, var(--info) 30%, transparent); }
+.callout.accent { background: var(--accent-dim); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+
+/* ---------- badges / chips ---------- */
+.badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 99px; font-size: 11.5px; font-weight: 600; background: var(--surface-3); color: var(--muted); white-space: nowrap; }
+.badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.badge.plain::before { display: none; }
+.badge.ok { background: var(--ok-dim); color: var(--ok); }
+.badge.warn { background: var(--warn-dim); color: var(--warn); }
+.badge.err { background: var(--err-dim); color: var(--err); }
+.badge.info { background: var(--info-dim); color: var(--info); }
+.badge.accent { background: var(--accent-dim); color: var(--accent); }
+.badge.live::before { animation: pulse 1.6s infinite; }
+@keyframes pulse { 50% { opacity: .3; } }
+.chip { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: var(--r-sm); font: 500 11.5px var(--font-mono); background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
+.id { font: 500 12px var(--font-mono); color: var(--subtle); }
+
+/* stage chip: <span class="stage" style="--c:var(--st-build)">build</span> */
+.stage { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: 99px; font-size: 11.5px; font-weight: 600;
+  color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
+.stage::before { content: ""; width: 6px; height: 6px; border-radius: 2px; background: var(--c); }
+
+/* stage rail: replaces 6 dots. <div class="rail" data-at="3"> + 6 <i> ; .done .cur .blocked */
+.rail { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; min-width: 84px; }
+.rail i { height: 5px; border-radius: 99px; background: var(--surface-3); }
+.rail i.done { background: var(--c, var(--accent)); opacity: .55; }
+.rail i.cur { background: var(--c, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c, var(--accent)) 25%, transparent); }
+.rail i.blocked { background: var(--err); }
+.rail i.wait { background: repeating-linear-gradient(135deg, var(--warn) 0 3px, transparent 3px 6px); }
+.rail i:nth-child(1){--c:var(--st-plan)} .rail i:nth-child(2){--c:var(--st-design)} .rail i:nth-child(3){--c:var(--st-build)}
+.rail i:nth-child(4){--c:var(--st-test)} .rail i:nth-child(5){--c:var(--st-deploy)} .rail i:nth-child(6){--c:var(--st-maintain)}
+
+/* stepper: large rail with labels, used on Intent page */
+.stepper { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.step { position: relative; padding: 10px 12px 10px; border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--border); }
+.step::before { content: ""; position: absolute; left: 10px; right: 10px; top: -1px; height: 3px; border-radius: 0 0 3px 3px; background: var(--surface-3); }
+.step.done::before { background: var(--c); opacity: .6; }
+.step.cur { border-color: color-mix(in srgb, var(--c) 55%, transparent); background: color-mix(in srgb, var(--c) 8%, var(--surface)); }
+.step.cur::before { background: var(--c); }
+.step .n { font: 600 11px var(--font-mono); color: var(--subtle); }
+.step .t { font-weight: 600; font-size: 13px; text-transform: capitalize; }
+.step .s { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.step:nth-child(1){--c:var(--st-plan)} .step:nth-child(2){--c:var(--st-design)} .step:nth-child(3){--c:var(--st-build)}
+.step:nth-child(4){--c:var(--st-test)} .step:nth-child(5){--c:var(--st-deploy)} .step:nth-child(6){--c:var(--st-maintain)}
+
+/* ---------- tables ---------- */
+.table-wrap { overflow: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { position: sticky; top: 0; text-align: left; padding: 8px 12px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--subtle); background: var(--surface); border-bottom: 1px solid var(--border); white-space: nowrap; }
+td { padding: 9px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: var(--surface-2); }
+tr.is-error td { background: var(--err-dim); }
+tr.is-error td:first-child { box-shadow: inset 2px 0 0 var(--err); }
+th.num, td.num { text-align: right; }
+
+/* ---------- KPI tile ---------- */
+.kpi { padding: 14px 16px 10px; }
+.kpi .v { font-size: 28px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.kpi .d { font-size: 12px; font-weight: 600; }
+.up { color: var(--ok); } .down { color: var(--err); }
+.kpi svg { display: block; width: 100%; height: 36px; margin-top: 6px; }
+
+/* ---------- app shell ---------- */
+.app { display: grid; grid-template-columns: 232px 1fr; min-height: 760px; background: var(--glow), var(--bg); }
+.side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; background: color-mix(in srgb, var(--surface) 70%, transparent); border-right: 1px solid var(--border); }
+.brand { display: flex; align-items: center; gap: 10px; padding: 6px 8px 12px; }
+.logo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; box-shadow: 0 4px 14px -4px var(--accent-ring); font-weight: 800; font-size: 13px; }
+.switcher { display: flex; align-items: center; gap: 8px; padding: 7px 8px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); font-size: 13px; }
+.nav a { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--r-md); color: var(--muted); font-weight: 500; text-decoration: none; }
+.nav a:hover { background: var(--surface-2); color: var(--text); }
+.nav a[aria-current="page"] { background: var(--surface-3); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
+.nav a .count { margin-left: auto; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 99px; background: var(--warn-dim); color: var(--warn); }
+.nav svg { width: 16px; height: 16px; flex: none; }
+.side-sec { margin: 14px 10px 4px; }
+.side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px 8px 2px; border-top: 1px solid var(--border); font-size: 12px; }
+.main { display: flex; flex-direction: column; min-width: 0; }
+.topbar { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 24px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 80%, transparent); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 2; }
+.crumbs { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.crumbs b { color: var(--text); font-weight: 600; }
+.search { display: flex; align-items: center; gap: 8px; width: 280px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--subtle); font-size: 13px; }
+.page { padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 16px; }
+.page-hd { display: flex; align-items: flex-end; gap: 12px; }
+
+/* ---------- modal ---------- */
+.scrim { position: absolute; inset: 0; background: rgba(5,8,12,.62); backdrop-filter: blur(2px); display: grid; place-items: center; }
+.modal { width: 520px; background: var(--surface); border-radius: var(--r-xl); box-shadow: var(--shadow-2); }
+
+/* ---------- presentation chrome for these mockups ---------- */
+.frame { position: relative; border-radius: var(--r-xl); overflow: hidden; box-shadow: var(--shadow-2); border: 1px solid var(--border); }
+.doc { max-width: 1440px; margin: 0 auto; padding: 40px 32px 80px; }
+.doc-hd { display: flex; align-items: center; gap: 12px; margin-bottom: 28px; }
+.doc section { margin: 56px 0 0; }
+.doc section > .eyebrow { margin-bottom: 6px; }
+.doc section > h2 { font-size: 24px; font-weight: 650; margin-bottom: 6px; }
+.doc section > p.lead { color: var(--muted); max-width: 760px; margin: 0 0 20px; }
+.toc { display: flex; flex-wrap: wrap; gap: 6px; }
+.toc a { padding: 4px 10px; border-radius: 99px; border: 1px solid var(--border); color: var(--muted); font-size: 12.5px; }
+.toc a:hover { color: var(--text); text-decoration: none; background: var(--surface-2); }
+
+/* ---------- code editor with optional Vim mode ----------
+   Used only for multi-line Markdown: extension layers, task description, gate reason.
+   Real implementation: CodeMirror 6 + @replit/codemirror-vim, vendored locally (CSP 'self'). */
+.ed { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md); overflow: hidden; }
+.ed:focus-within, .ed.focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.ed-bar { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 10px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+.ed-bar .vim { display: inline-flex; align-items: center; gap: 6px; font: 600 11px var(--font-mono); color: var(--muted); }
+.ed-bar .vim .switch { width: 26px; height: 15px; } .ed-bar .vim .switch::after { width: 9px; height: 9px; } .ed-bar .vim .switch.on::after { left: 12px; }
+.ed-body { display: grid; grid-template-columns: auto 1fr; font: 12.5px/1.7 var(--font-mono); padding: 10px 0; flex: 1; overflow: auto; }
+.ed-gutter { padding: 0 12px 0 14px; text-align: right; color: var(--subtle); user-select: none; white-space: pre; }
+.ed-gutter b { color: var(--text); font-weight: 500; }
+.ed-text { padding-right: 16px; white-space: pre-wrap; color: var(--text); }
+.ed-text .cl { display: block; margin-left: -4px; padding-left: 4px; background: var(--surface-2); }  /* cursor line */
+.ed-text .md-h { color: var(--accent); font-weight: 600; } .ed-text .md-c { color: var(--st-build); } .ed-text .md-m { color: var(--subtle); }
+.cur-block { background: var(--accent); color: var(--on-accent); border-radius: 1px; }             /* NORMAL cursor */
+.cur-bar { box-shadow: -2px 0 0 var(--accent); }                                                    /* INSERT cursor */
+.sel { background: color-mix(in srgb, var(--st-deploy) 28%, transparent); }                         /* VISUAL selection */
+.ed-status { white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 8px; border-top: 1px solid var(--border); background: var(--surface-2); font: 500 11.5px var(--font-mono); color: var(--muted); }
+.mode { padding: 1px 7px; border-radius: 4px; font-weight: 700; letter-spacing: .04em; color: #fff; }
+.mode.normal { background: var(--accent-fill); } .mode.insert { background: var(--ok); color: #04130d; } .mode.visual { background: var(--st-deploy); color: #1a0a00; }
+.ed-status .cmd { color: var(--text); }
+.ed-status .cmd::after { content: ""; display: inline-block; width: 7px; height: 13px; margin-left: 1px; vertical-align: -2px; background: var(--text); animation: pulse 1s steps(1) infinite; }
+
+/* Page-level layout shared by docs/design/pages/*.html (on top of ../tokens.css). */
+  .kanban { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; align-items: start; }
+.col { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: var(--r-lg); background: color-mix(in srgb, var(--surface) 55%, transparent); border: 1px solid var(--border); }
+.col-hd { display: flex; align-items: center; gap: 8px; padding: 4px 6px 6px; font-weight: 600; font-size: 13px; }
+.col-hd .n { font-size: 11px; color: var(--muted); background: var(--surface-3); padding: 0 6px; border-radius: 99px; }
+.tcard { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.tcard:hover { box-shadow: var(--shadow-1), 0 0 0 1px var(--border-strong); }
+.tcard .desc { color: var(--muted); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.irow { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; font-size: 12px; }
+.inbox { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.inbox .card { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.stack { display: flex; flex-direction: column; gap: 16px; }
+.kv { display: grid; grid-template-columns: 90px 1fr; gap: 6px 10px; font-size: 13px; }
+.kv dt { color: var(--muted); } .kv dd { margin: 0; }
+.log { font: 12px/1.6 var(--font-mono); background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 12px; color: var(--muted); max-height: 150px; overflow: auto; }
+.log b { color: var(--text); font-weight: 500; }
+.md { font-size: 13px; line-height: 1.6; } .md h4 { font-size: 15px; margin: 0 0 6px; } .md p { margin: 0 0 10px; color: var(--muted); }
+.md ul { margin: 0 0 10px; padding-left: 18px; color: var(--muted); }
+.tl { position: relative; display: flex; flex-direction: column; gap: 14px; padding-left: 18px; }
+.tl::before { content: ""; position: absolute; left: 4px; top: 4px; bottom: 4px; width: 2px; background: var(--border); }
+.tl > div { position: relative; font-size: 12.5px; }
+.tl > div::before { content: ""; position: absolute; left: -18px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--ok)); box-shadow: 0 0 0 3px var(--surface); }
+.approve { box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 55%, transparent), 0 8px 30px -12px color-mix(in srgb, var(--warn) 40%, transparent); }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.filters .select { width: auto; height: 30px; }
+.ext { display: grid; grid-template-columns: 240px minmax(0, 1fr) minmax(0, 1fr); gap: 0; height: 560px; }
+.ext > * { min-width: 0; border-right: 1px solid var(--border); overflow: auto; }
+.ext > *:last-child { border-right: 0; }
+.tree a { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; color: var(--text); font-size: 13px; text-decoration: none; }
+.tree a:hover { background: var(--surface-2); }
+.tree a[aria-current] { background: var(--accent-dim); color: var(--accent); }
+.tree .hr { margin-left: auto; display: flex; gap: 3px; }
+.tree .hr span { width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font: 600 10px var(--font-mono); background: var(--surface-3); color: var(--subtle); }
+.tree .hr span.on { background: var(--accent-dim); color: var(--accent); }
+.editor { font: 12.5px/1.7 var(--font-mono); padding: 14px 16px; white-space: pre-wrap; color: var(--text); }
+.editor .std { color: var(--subtle); } .editor .add { color: var(--accent); background: var(--accent-dim); display: block; margin: 0 -16px; padding: 0 16px; box-shadow: inset 2px 0 0 var(--accent); }
+.tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--border); }
+.tabs button { white-space: nowrap; height: 38px; padding: 0 12px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); font: 500 13px var(--font-sans); cursor: pointer; }
+.tabs button[aria-selected="true"] { color: var(--text); border-color: var(--accent); }
+.settings { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; }
+.vtabs a { display: flex; gap: 8px; align-items: center; height: 32px; padding: 0 10px; border-radius: var(--r-md); color: var(--muted); font-weight: 500; text-decoration: none; }
+.vtabs a[aria-current] { background: var(--surface-3); color: var(--text); }
+.vtabs .sep { margin: 12px 10px 4px; }
+.policy.stepper { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.policy .step .seg { margin-top: 8px; width: 100%; } .policy .step .seg button { flex: 1; padding: 0 4px; }
+.tight th, .tight td { padding: 8px 10px; } .tight th:first-child, .tight td:first-child { padding-right: 0; }
+.chart { width: 100%; height: 220px; display: block; }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); }
+.legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; background: var(--c); }
+
+.state-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.state > .eyebrow { margin-bottom: 8px; }
+.mini { position: relative; border-radius: var(--r-xl); border: 1px solid var(--border); background: var(--glow), var(--bg); overflow: hidden; }
+.mini .page { padding: 16px; }
+.spec td { white-space: normal; vertical-align: top; } .spec td:first-child { width: 170px; font-weight: 600; }
+.pager { display: flex; gap: 8px; margin-top: 48px; } .pager a { flex: 1; } .pager .card { padding: 14px 16px; }
+/* state previews: size to content instead of full-app height; modals never clip */
+.state .app { min-height: 0; }
+.state .side { padding-bottom: 12px; }
+.mini { height: auto !important; }
+.mini .scrim { position: relative; inset: auto; padding: 36px 24px; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-board" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M2 2.75h3.5v10.5H2zM6.25 2.75h3.5v6.5h-3.5zM10.5 2.75H14v8.5h-3.5z"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M2 9.5 3.6 3h8.8L14 9.5v3.75H2zM2 9.5h3.5l1 1.75h3l1-1.75H14"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.5 13.5h13M3 11l3-4 3 2.5L13.5 4"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM11 9v4M9 11h4"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path fill="none" stroke="currentColor" stroke-width="1.5" d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></symbol>
+</svg>
+<div class="doc">
+  <header class="doc-hd">
+    <a href="index.html" class="logo" style="text-decoration:none">ai</a>
+    <div><div class="eyebrow">dtech-aidlc · pages</div><h1 class="h1">Task</h1></div>
+    <div class="grow"></div>
+    <nav class="toc"><a href="../design-system.html">← Design system</a><a href="board.html">Board</a><a href="task.html" style="color:var(--text);background:var(--surface-3)" aria-current="page">Task</a><a href="intent.html">Intent</a><a href="monitor.html">Monitor</a><a href="extensions.html">Extensions</a><a href="settings.html">Settings</a></nav>
+    <button class="btn" onclick="document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? '' : 'light'">◐ Theme</button>
+  </header>
+  <p class="lead muted" style="max-width:820px;margin:-12px 0 0"><span class="chip">/board/task/:id</span> A task groups the intents for one user goal. The header shows status and actions. Below it: the intents table, each row with its stage rail and repos, then token usage for the whole task.</p>
+
+  <section id="default">
+    <div class="eyebrow">01 · Default</div>
+    <h2>Default state</h2>
+    <div class="frame"><div class="app">
+      <aside class="side">
+        <div class="brand"><div class="logo">ai</div><div><div style="font-weight:650">Acme Hub</div><div class="subtle" style="font-size:11.5px">dtech-aidlc · hub</div></div></div>
+        <div class="switcher"><span class="subtle">▤</span><span>All repos</span><div class="grow"></div><span class="subtle">⌄</span></div>
+        <nav class="nav"><a href="#" aria-current="page"><svg><use href="#i-board"/></svg>Board<span class="count">3</span></a><a href="#"><svg><use href="#i-monitor"/></svg>Monitor</a><a href="#"><svg><use href="#i-ext"/></svg>Extensions</a><a href="#"><svg><use href="#i-gear"/></svg>Settings</a></nav>
+        <div class="side-foot"><div class="row"><span class="badge ok">connected</span><span class="badge accent plain">GitHub ✓</span></div></div>
+      </aside>
+      <main class="main">
+        <div class="topbar"><div class="crumbs">Board <span>/</span> <b>T-12</b></div><div class="grow"></div><button class="btn">+ Add intent</button><button class="btn">Mark Done</button></div>
+        <div class="page">
+      <div class="page-hd"><div><div class="row"><span class="id">T-12</span><span class="badge info">active</span></div><h1 class="h1" style="margin-top:4px">Checkout revamp</h1>
+        <div class="row muted" style="font-size:12.5px;margin-top:4px">Repo hints <span class="chip">api</span><span class="chip">web</span><span class="chip" style="text-decoration:line-through">legacy</span><span class="subtle">(removed)</span></div></div></div>
+      <div class="card card-bd md"><p style="margin:0">Single-page checkout with wallets, address autocomplete and fewer redirects. Conversion target +4% on mobile.</p></div>
+      <div class="card table-wrap"><div class="card-hd"><span class="h2">Intents</span><span class="badge plain">3</span></div>
+        <table><thead><tr><th>Intent</th><th>Title</th><th>Progress</th><th>Status</th><th>Repos</th></tr></thead><tbody>
+          <tr><td><a href="#" class="mono">I-42</a></td><td><b>Add Apple Pay</b></td><td><div class="row"><div class="rail" style="width:96px"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="wait"></i><i></i></div><span class="muted" style="font-size:12px">deploy 5/6</span></div></td><td><span class="badge warn">awaiting_approval</span></td><td><span class="chip">api</span> <span class="chip">web</span></td></tr>
+          <tr><td><a href="#" class="mono">I-43</a></td><td><b>Address autocomplete</b></td><td><div class="row"><div class="rail" style="width:96px"><i class="done"></i><i class="done"></i><i class="cur"></i><i></i><i></i><i></i></div><span class="muted" style="font-size:12px">build 3/6</span></div></td><td><span class="badge info live">running</span></td><td><span class="chip">web</span></td></tr>
+          <tr class="is-error"><td><a href="#" class="mono">I-44</a></td><td><b>Saved cards vault migration</b></td><td><div class="row"><div class="rail" style="width:96px"><i class="done"></i><i class="done"></i><i class="done"></i><i class="blocked"></i><i></i><i></i></div><span class="muted" style="font-size:12px">test 4/6</span></div></td><td><span class="badge err">blocked</span></td><td><span class="chip">api</span> <span class="chip">+2</span></td></tr>
+        </tbody></table></div>
+      <div class="card"><div class="card-hd"><span class="h2">Usage</span><div class="grow"></div><span class="subtle" style="font-size:12px">4 sessions · 37 turns · * some turns unknown</span></div>
+      <div class="card-bd" style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px"><div class="card kpi"><div class="eyebrow">Input</div><div class="v" style="font-size:22px">312,480</div></div><div class="card kpi"><div class="eyebrow">Output</div><div class="v" style="font-size:22px">201,355</div></div><div class="card kpi"><div class="eyebrow">Cache read</div><div class="v" style="font-size:22px">4,812,002</div></div><div class="card kpi"><div class="eyebrow">Cache write</div><div class="v" style="font-size:22px">288,190 *</div></div></div></div></div>
+      </main>
+    </div></div>
+  </section>
+
+  <section id="states">
+    <div class="eyebrow">02 · States</div>
+    <h2>States &amp; variants</h2>
+    <div class="stack">
+    <div class="state-grid"><div class="state"><div class="eyebrow">No intents yet</div><div class="frame"><div class="app">
+      <aside class="side">
+        <div class="brand"><div class="logo">ai</div><div><div style="font-weight:650">Acme Hub</div><div class="subtle" style="font-size:11.5px">dtech-aidlc · hub</div></div></div>
+        <div class="switcher"><span class="subtle">▤</span><span>All repos</span><div class="grow"></div><span class="subtle">⌄</span></div>
+        <nav class="nav"><a href="#" aria-current="page"><svg><use href="#i-board"/></svg>Board<span class="count">3</span></a><a href="#"><svg><use href="#i-monitor"/></svg>Monitor</a><a href="#"><svg><use href="#i-ext"/></svg>Extensions</a><a href="#"><svg><use href="#i-gear"/></svg>Settings</a></nav>
+        <div class="side-foot"><div class="row"><span class="badge ok">connected</span><span class="badge accent plain">GitHub ✓</span></div></div>
+      </aside>
+      <main class="main">
+        <div class="topbar"><div class="crumbs">Board <span>/</span> <b>T-15</b></div><div class="grow"></div><button class="btn btn-primary">+ Add intent</button></div>
+        <div class="page">
+          <div><div class="row"><span class="id">T-15</span><span class="badge plain">new</span></div><h1 class="h1" style="margin-top:4px">Dark-mode emails</h1></div>
+          <div class="card card-bd" style="text-align:center;padding:40px 16px"><div class="h2">No intents yet</div><p class="muted" style="margin:6px 0 14px">An intent is one change that runs through the six stages.</p><button class="btn btn-primary">+ Add intent</button></div></div>
+      </main>
+    </div></div></div><div class="state"><div class="eyebrow">Add intent modal</div><div class="mini" style="height:460px"><div class="scrim">
+      <div class="modal" style="width:460px">
+        <div class="card-hd"><span class="h2">Add intent to T-12</span><div class="grow"></div><button class="btn btn-ghost btn-sm" aria-label="Close">✕</button></div>
+        <div class="card-bd" style="display:flex;flex-direction:column;gap:12px"><div class="field"><label>Intent title</label><input class="input" value="One-tap reorder"></div><fieldset class="field" style="border:0;padding:0;margin:0"><label>Repo hints <span class="subtle" style="font-weight:400">· optional</span></label>
+  <div class="row"><label class="check"><input type="checkbox" checked> api</label><label class="check"><input type="checkbox" checked> web</label><label class="check"><input type="checkbox" checked> mobile</label><label class="check"><input type="checkbox"> search</label></div>
+  <span class="help">The AI picks the affected repos during Design; hints only steer it.</span></fieldset></div>
+        <div class="card-ft"><button class="btn btn-ghost">Cancel</button><button class="btn btn-primary">Add intent</button></div>
+      </div></div></div></div></div><div class="state-grid"><div class="state"><div class="eyebrow">Mark Done confirm</div><div class="mini" style="height:460px"><div class="scrim">
+      <div class="modal" style="width:420px">
+        <div class="card-hd"><span class="h2">Mark T-12 Done?</span><div class="grow"></div><button class="btn btn-ghost btn-sm" aria-label="Close">✕</button></div>
+        <div class="card-bd" style="display:flex;flex-direction:column;gap:12px"><p class="muted" style="margin:0">Done is final. The task leaves the Active column and its intents can no longer be added to.</p></div>
+        <div class="card-ft"><button class="btn btn-ghost">Cancel</button><button class="btn btn-primary">Mark Done</button></div>
+      </div></div></div></div><div class="state"><div class="eyebrow">Usage · loading / unknown</div><div class="stack"><div class="card"><div class="card-hd"><span class="h2">Usage</span><div class="grow"></div><span class="subtle" style="font-size:12px">Loading usage… · * some turns unknown</span></div>
+      <div class="card-bd" style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px"><div class="card kpi"><div class="eyebrow">Input</div><div class="v" style="font-size:22px"><span class="subtle">—</span></div></div><div class="card kpi"><div class="eyebrow">Output</div><div class="v" style="font-size:22px">201,355</div></div><div class="card kpi"><div class="eyebrow">Cache read</div><div class="v" style="font-size:22px">4,812,002</div></div><div class="card kpi"><div class="eyebrow">Cache write</div><div class="v" style="font-size:22px">288,190 *</div></div></div></div></div></div></div>
+    </div>
+  </section>
+
+  <section id="spec">
+    <div class="eyebrow">03 · Spec</div>
+    <h2>Regions &amp; behaviour</h2>
+    <div class="card table-wrap"><table class="spec"><thead><tr><th>Region</th><th>Contents</th><th>Behaviour</th></tr></thead><tbody><tr><td>Header</td><td>Id, status badge, title, repo hints (removed repos struck through)</td><td class="muted">+ Add intent and Mark Done are hidden once the task is Done</td></tr><tr><td>Description</td><td>Rendered Markdown</td><td class="muted">Read-only here; edit from the task menu (Vim editor)</td></tr><tr><td>Intents table</td><td>Intent | Title | Progress rail | Status badge | Repos</td><td class="muted">Repos says “waiting for Design” until Design chooses them; error rows get a red edge</td></tr><tr><td>Usage</td><td>Input, Output, Cache read, Cache write tiles</td><td class="muted">“unknown” when no data; “ *” when some turns are missing</td></tr></tbody></table></div>
+  </section>
+  <div class="pager"><a href="board.html"><div class="card"><div class="eyebrow">← Previous</div><b>Board</b></div></a><a href="intent.html" style="text-align:right"><div class="card"><div class="eyebrow">Next →</div><b>Intent</b></div></a></div>
+</div>
+<script>
+  // Theme switch: header button and sidebar segmented control both drive <html data-theme>.
+  const sync = () => document.querySelectorAll('[data-theme-seg] button').forEach(b =>
+    b.setAttribute('aria-pressed', String((document.documentElement.dataset.theme || '') === b.dataset.t)));
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-theme-seg] button'); if (b) document.documentElement.dataset.theme = b.dataset.t;
+    setTimeout(sync);
+  });
+</script>
+</body>
+</html>

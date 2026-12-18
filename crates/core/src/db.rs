@@ -1,0 +1,133 @@
+//! The machine database `<home>/dtech-aidlc.db`: one SQLite file (WAL, `0600` on Unix) for all
+//! machine-local state. It holds the registry, the saved port, the settings and extensions
+//! audits, hub tasks, runner state, AI test results, and the telemetry of every root. Rows of a
+//! root are keyed by its canonical path ([`key`]). The first open imports the old files once
+//! (`registry.json`, `app.json`, `settings-audit.jsonl`, and per registered root its `tasks/`,
+//! `runner.json`, `ai-tests.json`, audits and `telemetry/`; see `migrate`) and renames them to
+//! `<name>.migrated`. A symlinked database file is refused.
+
+use crate::{home, migrate, util};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+pub const FILE: &str = "dtech-aidlc.db";
+
+/// Every object uses `IF NOT EXISTS`, so running it again is a no-op.
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS imported_roots(path TEXT PRIMARY KEY, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS roots(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL UNIQUE, hub INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS app(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, log TEXT NOT NULL,
+  json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tasks(hub TEXT NOT NULL, id TEXT NOT NULL, n INTEGER, json TEXT NOT NULL,
+  PRIMARY KEY(hub, id));
+CREATE TABLE IF NOT EXISTS runner(hub TEXT NOT NULL, intent TEXT NOT NULL, json TEXT NOT NULL,
+  PRIMARY KEY(hub, intent));
+CREATE TABLE IF NOT EXISTS ai_tests(hub TEXT NOT NULL, profile TEXT NOT NULL, json TEXT NOT NULL,
+  PRIMARY KEY(hub, profile));
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, root TEXT NOT NULL, ts TEXT, event TEXT,
+  trace_id TEXT, span_id TEXT, session_id TEXT, stage TEXT, agent TEXT, model TEXT, via TEXT,
+  origin TEXT, outcome TEXT, ms INTEGER, json TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS events_root ON events(root);
+CREATE INDEX IF NOT EXISTS events_trace ON events(root, trace_id);
+CREATE INDEX IF NOT EXISTS events_session ON events(root, session_id);
+CREATE TABLE IF NOT EXISTS usage_turns(root TEXT NOT NULL, session_id TEXT NOT NULL,
+  source TEXT NOT NULL, turn INTEGER NOT NULL, owner TEXT NOT NULL, ts TEXT, input_tokens INTEGER,
+  output_tokens INTEGER, cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
+  status TEXT, reason TEXT, PRIMARY KEY(root, session_id, source, turn));
+PRAGMA user_version = 1;";
+
+/// Serializes opening in this process: concurrent `PRAGMA journal_mode=WAL` calls can race
+/// during setup on Windows. Held for the whole of [`open`]; nothing inside re-enters it.
+static OPEN_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn path(home: &Path) -> PathBuf {
+    home.join(FILE)
+}
+
+/// A root's row key: its canonical path, else the path as given.
+pub fn key(root: &Path) -> String {
+    root.canonicalize()
+        .unwrap_or_else(|_| root.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub(crate) fn s(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// `open(&home::dir()?)`: the machine database for root-scoped state.
+pub fn open_default() -> Result<Connection, String> {
+    open(&home::dir()?)
+}
+
+/// Opens (creating it) the database in `home` and runs the pending one-time imports.
+/// Every error names the full path of the file it concerns.
+pub fn open(home: &Path) -> Result<Connection, String> {
+    let _g = OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    home::ensure_dir(home)?;
+    let p = path(home);
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", p.display());
+    if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(fail(&"is a symlink; refusing to open it"));
+    }
+    let mut c = Connection::open(&p).map_err(|e| fail(&e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| fail(&e))?;
+    }
+    c.busy_timeout(Duration::from_secs(5))
+        .map_err(|e| fail(&e))?;
+    // WAL: readers never wait on a writer. Persistent, a no-op once set; on a filesystem
+    // without WAL support the default journal still works.
+    let _ = c.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()));
+    let version: i64 = c
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| fail(&e))?;
+    if version < 1 {
+        let tx = immediate(&mut c).map_err(|e| fail(&e))?;
+        tx.execute_batch(SCHEMA).map_err(|e| fail(&e))?;
+        tx.commit().map_err(|e| fail(&e))?;
+    }
+    if !imported(&c).map_err(|e| fail(&e))? {
+        let tx = immediate(&mut c).map_err(|e| fail(&e))?;
+        let renames = if imported(&tx).map_err(|e| fail(&e))? {
+            Vec::new()
+        } else {
+            // An `Err` drops `tx`, which rolls back: nothing is imported, no file is renamed.
+            let renames = migrate::machine(home, &tx)?;
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES('machine_imported', ?1)",
+                [util::now_iso()],
+            )
+            .map_err(|e| fail(&e))?;
+            renames
+        };
+        tx.commit().map_err(|e| fail(&e))?;
+        migrate::rename_all(&renames);
+    }
+    migrate::pending_roots(&mut c).map_err(|e| fail(&e))?;
+    Ok(c)
+}
+
+/// `BEGIN IMMEDIATE`: takes the write lock first, so the busy timeout applies to it.
+pub(crate) fn immediate(c: &mut Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+    c.transaction_with_behavior(TransactionBehavior::Immediate)
+}
+
+fn imported(c: &Connection) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT 1 FROM meta WHERE key = 'machine_imported'",
+        [],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|r| r.is_some())
+}

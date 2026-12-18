@@ -303,12 +303,12 @@ mod tests {
         !stat.is_empty() && !stat.starts_with('Z')
     }
 
-    fn account_lines(hub: &Path) -> usize {
-        std::fs::read_to_string(hub.join(".dtech-aidlc/settings-audit.jsonl"))
-            .unwrap_or_default()
-            .lines()
+    fn account_lines(hub: &Path) -> Vec<String> {
+        crate::audit::tail(crate::audit::Scope::Hub(hub), "settings", 1000)
+            .iter()
+            .map(|l| l.to_string())
             .filter(|l| l.contains(r#""key":"account""#))
-            .count()
+            .collect()
     }
 
     #[test]
@@ -326,8 +326,9 @@ mod tests {
         );
         wait_for(&hub, &gh, State::Done);
         wait_for(&hub, &gh, State::Done);
-        assert_eq!(account_lines(&hub), 1);
-        let line = std::fs::read_to_string(hub.join(".dtech-aidlc/settings-audit.jsonl")).unwrap();
+        let lines = account_lines(&hub);
+        assert_eq!(lines.len(), 1);
+        let line = &lines[0];
         assert!(
             line.contains(r#""old":"alice","new":"bob""#) && line.contains(r#""via":"cli""#),
             "{line}"
@@ -343,7 +344,7 @@ mod tests {
         start(&gh, &env(), true).unwrap();
         let v = wait_for(&hub, &gh, State::Error);
         assert_eq!(v.message.as_deref(), Some("fake: login failed"));
-        assert_eq!(account_lines(&hub), 0);
+        assert!(account_lines(&hub).is_empty());
         assert!(!gh_alive(&d));
     }
 

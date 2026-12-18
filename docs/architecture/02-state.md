@@ -1,0 +1,122 @@
+# 02 · State
+
+Durable state is files plus one machine SQLite database. JSON and Markdown hold workflow state (intents, config, extensions); `<home>/dtech-aidlc.db` holds the registry, saved port, audits, hub tasks, runner state, AI test results and the telemetry of every root. There is no server-side database and no network store.
+
+## Machine home
+
+Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPROFILE` on Windows). The directory is mode 0700.
+
+| File | Content | Written by |
+|---|---|---|
+| `dtech-aidlc.db` | The machine database (SQLite, WAL, mode 0600 on Unix; a symlinked file is refused), see below | `db::open` (any command); the first open runs the one-time import |
+| `token` | Board token, 32 hex characters, mode 0600 | first start of `dtech-aidlc-web`; `token rotate` |
+
+### Machine database
+
+`db::open(home)` creates the schema (`PRAGMA user_version = 1`). No foreign keys: rows of a root are keyed by its canonical path (`db::key`), so `registry remove` never deletes data rows and re-registering the same path shows them again. A moved hub's rows stay under the old path (no relink yet).
+
+| Table | Content | Written by |
+|---|---|---|
+| `meta(key, value)` | `machine_imported` marker | migration |
+| `imported_roots(path, at)` | roots already imported | migration |
+| `roots(id, path UNIQUE, name UNIQUE, hub)` | the registry; order = `id` | `install` (repo), `init --hub` (hub), Settings → Registry |
+| `app(key, value)` | saved port (default 7420) | Settings → Access, `dtech-aidlc port` |
+| `audit(id, scope, log, json)` | `scope` `machine` or the hub's key; `log` `settings` or `extensions` | `audit::record`, extension saves |
+| `tasks(hub, id, n, json)` | hub tasks `{id, title, description, status, repo_hints, intents}` | `task` |
+| `runner(hub, intent, json)` | runner state per intent | `runner::update` |
+| `ai_tests(hub, profile, json)` | last AI profile test results | `ai::record_test` |
+| `events(id, root, ts, event, trace_id, …, json)` | telemetry events; indexes on `root`, `(root, trace_id)`, `(root, session_id)` | `store::record_event` |
+| `usage_turns(root, session_id, source, turn, owner, …)` | token usage per turn | `store::record_session` |
+
+**One-time import (`migrate`).** The first open imports `registry.json`, `app.json` and `settings-audit.jsonl` in one transaction, sets `meta.machine_imported`, then renames each to `<name>.migrated` (never deleted; `.migrated.<n>` if that exists). An invalid `registry.json` or `app.json` stops the migration and every command with an error naming its full path; nothing is imported and the file is untouched. Each registered root whose folder exists is then imported once, in its own transaction recorded in `imported_roots`: its audits, `tasks/` (→ `tasks.migrated/`), each `runner.json` (→ `runner.json.migrated`), `ai-tests.json`, and `telemetry/telemetry.db` (else `events-*.jsonl`), with `telemetry/` → `telemetry.migrated/`. An invalid hub file is reported on stderr and as a machine audit row (group `migration`) and kept. Old files changed or re-created after the import are ignored.
+
+Backup: copy `dtech-aidlc.db` while no dtech-aidlc process runs.
+
+Other environment variables read by core: `DTECH_AIDLC_ACTOR` (actor name in audit), `CLAUDECODE` (marks the origin as Claude), `DTECH_AIDLC_TELEMETRY=off` (disables telemetry), and `CLAUDE_CONFIG_DIR` (transcript location).
+
+## Mode 1 repo
+
+`dtech-aidlc install` writes:
+
+```text
+<repo>/
+├── .claude/
+│   ├── agents/<agent>.md          7 agents, model: line rewritten from config
+│   ├── commands/<cmd>.md          9 slash commands
+│   └── settings.json              + permissions.deny for gate commands
+│                                  + hooks Stop/SessionEnd → telemetry collect-session
+├── .mcp.json                      mcpServers.dtech-aidlc = dtech-aidlc-mcp --project .
+└── .dtech-aidlc/
+    ├── config.json                {"agents": {agent: model}}
+    ├── repos.json                 optional
+    ├── lessons.md                 optional, fed into Plan
+    ├── agents/  templates/        optional project extension layer
+    ├── intents/<id>/
+    │   ├── state.json             stages, statuses, revisions, history
+    │   └── intent.md · spec.md · plan.md · test-report.md · review.md · maintain.md
+    └── telemetry.migrated/        only after the one-time import of an old telemetry/ folder
+```
+
+Telemetry rows live in the machine database, keyed by the repo's path; no per-root `telemetry/` folder or `.gitignore` is created.
+
+## Hub
+
+`dtech-aidlc init --hub <dir>` creates a hub and registers it. On top of the Mode 1 layout (intents, extensions), a hub has:
+
+```text
+<hub>/.dtech-aidlc/
+├── config.json              name, description, gates, max_parallel (1–16), stage_timeout,
+│                            claude_bin, ai (profiles), github (method), hub_id — no secrets
+├── repos.json               [{name, github: "owner/repo", path?, default_branch?, description}]
+├── intents/<id>/
+│   ├── state.json · *.md
+│   └── runs/<stage>-<n>.log session output
+├── repos/<name>/            base clones (unless the repo has its own path)
+├── worktrees/<id>/<repo>/   one worktree per intent per repo, branch aidlc/<id>
+└── runner.lock              exclusive lock held by the active runner
+```
+
+Tasks, runner state, AI test results and the hub's settings and extensions audits are rows in the machine database, keyed by the hub's path (see [Machine database](#machine-database)).
+
+Secrets (AI keys, GitHub PAT) are **never** in these files. They live in the OS keychain under service `dtech-aidlc-hub/<hub_id>/…`; see [04](04-runner.md#secrets).
+
+## Intent `state.json`
+
+| Field | Meaning |
+|---|---|
+| `id`, `title`, `parent`, `created` | identity; `parent` links an intent that continues an earlier one |
+| `task` | owning task id (hub only) |
+| `stage` | cached current position, rewritten on every save (`plan` … `maintain`, `done`, `closed`) |
+| `stages.<stage>.status` | `pending` · `ready` · `approved` · `skipped` |
+| `stages.<stage>.policy` | `delegated` or `human`, snapshotted once when the stage opens, only when `config.json` defines gates (hubs) |
+| `stages.<stage>.artifact_revision` · `revision` · `review_revision` | hashes recorded by `report`; decisions must name them |
+| `stages.<stage>.stale` | artifact predates a reject or back |
+| `repos` | affected repos, frozen when Design is approved (hub only) |
+| `history[]` | `{at, action, stage, by, via, origin, note}`; gate entries add `decision, actor, revision, reason` |
+| `closed` | `{at, note}` when the intent was closed |
+
+Revisions use the format `fnv1a64:<16 hex>:<length>` (`util::fingerprint`). For Build, `revision` is prefixed `plan:` and `review_revision` is `build:` + a hash of the git diff and untracked files.
+
+## Telemetry store
+
+- The `events` and `usage_turns` tables of `dtech-aidlc.db`, every row keyed by `root`. The `events` table receives every core operation, because each one is wrapped in `traced()`, so the CLI, MCP and web record the same way.
+- Events carry ids, names, outcomes and timings only: no content, no secrets.
+- Token usage comes from Claude Code's `Stop` and `SessionEnd` hooks, which run `dtech-aidlc telemetry collect-session --hook`.
+  - `session_usage::collect` reads the hook JSON and checks that `cwd` matches the project root.
+  - It then parses the transcript JSONL (plus subagent files) and attributes the turns to intent ids found under `intents/`.
+  - Each snapshot replaces that session's `usage_turns` rows.
+- Writes (`store::record_event`, `store::record_session`) are one `BEGIN IMMEDIATE` transaction each with a 2 s busy timeout. With `DTECH_AIDLC_TELEMETRY=off` they return before opening the database; reads still work.
+- Reads: `telemetry::query` / `usage` open the default database (an open failure is 503 `store_unavailable` for the whole Monitor request); `query_with` / `usage_with` take a given connection.
+
+## Atomic writes and locks
+
+| Mechanism | Covers | Scope |
+|---|---|---|
+| `util::write_atomic` (write `<path>.tmp`, then rename) | `state.json`, `config.json`, `repos.json`, install outputs, extensions | crash-safe single file |
+| `create_dir` reservation | new intent ids | cross-process |
+| SQLite `BEGIN IMMEDIATE` transaction (WAL, busy timeout) | registry add/remove, task id allocation (`MAX(n)+1` + insert), runner `update`, AI test results, audit appends, telemetry | cross-process |
+| `runner.lock` (`try_lock`) | one runner per hub | cross-process |
+| `EXT_LOCK` + expected revision (409) | hub extension saves | in-process mutex + optimistic check |
+
+**Not locked:**
+- **One intent:** concurrent writers to the same intent can lose an update (no per-intent lock; out of scope per BRD 00 §9).

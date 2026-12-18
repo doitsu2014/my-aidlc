@@ -1,11 +1,12 @@
-//! Hub runner state: `<intent>/runner.json` (spec D1) and the pure decision table (spec D3).
-//! No process is spawned here; the runner loop (`runner_loop`) acts on [`decide`]. An intent with no
-//! `runner.json` is not managed.
+//! Hub runner state (spec D1): one row per intent in the machine database (`db`), table
+//! `runner(hub, intent, json)`, and the pure decision table (spec D3). No process is spawned
+//! here; the runner loop (`runner_loop`) acts on [`decide`]. An intent with no runner state is
+//! not managed. Run logs (`runs/`) stay files.
 
-use crate::{intent, util};
+use crate::{db, intent, util};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::sync::Mutex;
 
 /// A spawned session's identity as `ps` shows it: start time (`lstart`) and the first command
 /// token. `recover` signals only when both still match (P2c fix 2).
@@ -44,7 +45,7 @@ impl Run {
     }
 
     pub fn from_json(v: &Value) -> Result<Run, String> {
-        let bad = || "runner.json is not a valid runner state".to_owned();
+        let bad = || "not a valid runner state".to_owned();
         let s = |k: &str| v[k].as_str().map(str::to_owned);
         let n = |k: &str| v[k].as_u64().and_then(|n| u32::try_from(n).ok());
         Ok(Run {
@@ -86,71 +87,94 @@ pub enum Next {
     StageMoved,
 }
 
-// ponytail: the lock is per process; the CLI (`start --task`) and `serve` can still race on one
-// file. Add a lock file if that shows up.
-static LOCK: Mutex<()> = Mutex::new(());
-
 const WRITE_FAILED: Error = (500, "runner_write_failed");
-
-fn file(hub: &Path, id: &str) -> std::path::PathBuf {
-    intent::intent_dir(hub, id).join("runner.json")
-}
 
 fn exists(hub: &Path, id: &str) -> bool {
     util::valid_id(id) && intent::intent_dir(hub, id).join("state.json").is_file()
 }
 
-/// The intent's runner state; a missing file is `None` (not managed).
+/// The intent's runner state; no row is `None` (not managed).
 pub fn load(hub: &Path, id: &str) -> Result<Option<Run>, String> {
     if !util::valid_id(id) {
         return Err(format!("invalid intent id: {id}"));
     }
-    match std::fs::read_to_string(file(hub, id)) {
-        Ok(t) => {
-            Run::from_json(&serde_json::from_str(&t).map_err(|e| format!("{id}/runner.json: {e}"))?)
-                .map(Some)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot read {id}/runner.json: {e}")),
-    }
+    load_in(&db::open_default()?, hub, id)
 }
 
-/// Read-modify-write under the lock. The outer error is I/O; the inner one is `f`'s. Writes
-/// only when `f` changed something.
+fn load_in(c: &Connection, hub: &Path, id: &str) -> Result<Option<Run>, String> {
+    let text: Option<String> = c
+        .query_row(
+            "SELECT json FROM runner WHERE hub = ?1 AND intent = ?2",
+            params![db::key(hub), id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("cannot read {id} runner state: {e}"))?;
+    let Some(text) = text else { return Ok(None) };
+    let v = serde_json::from_str(&text).map_err(|e| format!("{id} runner state: {e}"))?;
+    Run::from_json(&v).map(Some)
+}
+
+/// Read-modify-write in one IMMEDIATE transaction, so no update from any process is lost. The
+/// outer error is the store's; the inner one is `f`'s. Writes only when `f` changed something.
+/// `f` must not open the database (it would wait on this transaction).
 pub fn update<E>(
     hub: &Path,
     id: &str,
     f: impl FnOnce(Option<Run>) -> Result<Run, E>,
 ) -> Result<Result<Run, E>, String> {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let cur = load(hub, id)?;
+    if !util::valid_id(id) {
+        return Err(format!("invalid intent id: {id}"));
+    }
+    let fail = |e: rusqlite::Error| format!("cannot write {id} runner state: {e}");
+    let mut c = db::open_default()?;
+    let tx = db::immediate(&mut c).map_err(fail)?;
+    let cur = load_in(&tx, hub, id)?;
     let new = match f(cur.clone()) {
         Ok(r) => r,
         Err(e) => return Ok(Err(e)),
     };
     if cur.as_ref() != Some(&new) {
-        let text = serde_json::to_string_pretty(&new.to_json()).expect("json") + "\n";
-        util::write_atomic(&file(hub, id), &text)
-            .map_err(|e| format!("cannot write {id}/runner.json: {e}"))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO runner(hub, intent, json) VALUES(?1, ?2, ?3)",
+            params![db::key(hub), id, new.to_json().to_string()],
+        )
+        .map_err(fail)?;
+        tx.commit().map_err(fail)?;
     }
     Ok(Ok(new))
 }
 
-/// Every intent with a readable `runner.json`, by id.
+/// Drops the intent's runner state (an intent rolled back before it was linked).
+pub fn forget(hub: &Path, id: &str) -> Result<(), String> {
+    db::open_default()?
+        .execute(
+            "DELETE FROM runner WHERE hub = ?1 AND intent = ?2",
+            params![db::key(hub), id],
+        )
+        .map_err(|e| format!("cannot drop {id} runner state: {e}"))?;
+    Ok(())
+}
+
+/// Every intent with readable runner state whose `state.json` exists, by id.
 pub fn all(hub: &Path) -> Vec<(String, Run)> {
-    let Ok(rd) = std::fs::read_dir(intent::intents_dir(hub)) else {
+    let Ok(c) = db::open_default() else {
         return vec![];
     };
-    let mut out: Vec<(String, Run)> = rd
-        .flatten()
-        .filter_map(|e| {
-            let id = e.file_name().to_str()?.to_owned();
-            let r = load(hub, &id).ok()??;
+    let rows: Vec<(String, String)> = c
+        .prepare("SELECT intent, json FROM runner WHERE hub = ?1 ORDER BY intent")
+        .and_then(|mut st| {
+            st.query_map([db::key(hub)], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .unwrap_or_default();
+    rows.into_iter()
+        .filter(|(id, _)| exists(hub, id))
+        .filter_map(|(id, text)| {
+            let r = Run::from_json(&serde_json::from_str(&text).ok()?).ok()?;
             Some((id, r))
         })
-        .collect();
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
+        .collect()
 }
 
 /// The `queued` ids, first come first served by `(queued_at, id)` (spec `pick`).
@@ -160,7 +184,7 @@ pub fn queued_order(all: &[(String, Run)]) -> Vec<String> {
     q.into_iter().map(|(id, _)| id.clone()).collect()
 }
 
-/// Queues the intent at its current stage; an existing `runner.json` is left alone.
+/// Queues the intent at its current stage; existing runner state is left alone.
 pub fn enqueue(hub: &Path, id: &str, now_ms: i64) -> Result<Run, String> {
     let stage = intent::current_of(hub, id)?;
     update(hub, id, |cur| -> Result<Run, String> {
@@ -331,7 +355,7 @@ mod tests {
     /// `(home, hub)`: a fresh temp dir with an initialized hub.
     fn hub(name: &str) -> (PathBuf, PathBuf) {
         let d =
-            std::env::temp_dir().join(format!("dtech-aidlc-runner-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("dtech-aidlc-runner-{name}-{}", crate::util::uniq()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let d = d.canonicalize().unwrap();
@@ -514,7 +538,7 @@ mod tests {
             ("queued", 1, None, 7)
         );
         assert_eq!(load(&h, &id).unwrap(), Some(r));
-        // enqueue leaves an existing file alone
+        // enqueue leaves existing state alone
         assert_eq!(enqueue(&h, &id, 99).unwrap().queued_at, 7);
         let closed = start(&h, "two");
         intent::close(&h, &closed, "dropped").unwrap();

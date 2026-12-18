@@ -40,7 +40,7 @@ flowchart LR
     M["Agents tab: model per agent<br/>(alias or full id)"] --> R
     R -->|"ANTHROPIC_BASE_URL · ANTHROPIC_AUTH_TOKEN or API_KEY<br/>ANTHROPIC_DEFAULT_*_MODEL"| A["claude -p"]
     A --> L["Anthropic API / gateway"]
-    R --> S["runner.json: profile + concrete model per stage"]
+    R --> S[("dtech-aidlc.db<br/>runner state: profile + concrete model per stage<br/>AI test results")]
 ```
 
 | Profile kind | Use when | Env passed | Secret store |

@@ -157,10 +157,36 @@ fn strip(v: Result<Value, (u16, &'static str)>, key: &str) -> Result<Value, (u16
     Ok(v)
 }
 
-pub fn query(root: &Path, q: &str) -> Result<Value, (u16, &'static str)> {
-    strip(telemetry::query(&one(root), q), "events")
+/// `telemetry::query` for `root` alone, on `home`'s database (the home the data was written to).
+pub fn query_home(home: &Path, root: &Path, q: &str) -> Result<Value, (u16, &'static str)> {
+    let c = dtech_aidlc_core::db::open(home).unwrap();
+    strip(telemetry::query_with(&c, &one(root), q), "events")
 }
 
-pub fn usage(root: &Path, q: &str) -> Result<Value, (u16, &'static str)> {
-    strip(telemetry::usage(&one(root), q), "usage")
+/// `telemetry::usage` for `root` alone, on `home`'s database.
+pub fn usage_home(home: &Path, root: &Path, q: &str) -> Result<Value, (u16, &'static str)> {
+    let c = dtech_aidlc_core::db::open(home).unwrap();
+    strip(telemetry::usage_with(&c, &one(root), q), "usage")
+}
+
+/// Column 0 of every row of `sql` on `<home>/dtech-aidlc.db`, parsed as JSON. Reads a spawned
+/// child's database, which the in-process API (on `target/test-home`) never sees.
+pub fn db_json(home: &Path, sql: &str, args: &[&str]) -> Vec<Value> {
+    let c = rusqlite::Connection::open(home.join("dtech-aidlc.db")).unwrap();
+    let mut st = c.prepare(sql).unwrap();
+    let rows = st
+        .query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(0))
+        .unwrap();
+    rows.map(|t| serde_json::from_str(&t.unwrap()).unwrap())
+        .collect()
+}
+
+/// The audit lines of `scope` (`machine` or a hub's `db::key`) and `log` in `home`'s
+/// database, oldest first.
+pub fn audit_lines(home: &Path, scope: &str, log: &str) -> Vec<Value> {
+    db_json(
+        home,
+        "SELECT json FROM audit WHERE scope = ?1 AND log = ?2 ORDER BY id",
+        &[scope, log],
+    )
 }

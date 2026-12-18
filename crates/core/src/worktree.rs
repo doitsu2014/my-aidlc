@@ -278,7 +278,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dtech-aidlc-wt-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("dtech-aidlc-wt-{name}-{}", crate::util::uniq()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.canonicalize().unwrap()

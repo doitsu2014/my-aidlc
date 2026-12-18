@@ -1,14 +1,27 @@
 //! Every operation leaves one event: trace = intent, span = intent/stage, no free text.
+//! In-process writes go to the in-process home (`here()`, `target/test-home`); a spawned CLI
+//! writes to `test_home(root)`. Each read names the home its data was written to.
 mod common;
 use common::*;
-use dtech_aidlc_core::{intent, telemetry};
+use dtech_aidlc_core::{db, home, intent, telemetry};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
-fn events(root: &std::path::Path) -> Vec<Value> {
-    query(root, "limit=5000").unwrap()["events"]
+/// The in-process home.
+fn here() -> PathBuf {
+    home::dir().unwrap()
+}
+
+fn events(home: &Path, root: &Path) -> Vec<Value> {
+    query_home(home, root, "limit=5000").unwrap()["events"]
         .as_array()
         .unwrap()
         .clone()
+}
+
+/// The root's telemetry folder of old versions; nothing creates it any more.
+fn old_dir(root: &Path) -> PathBuf {
+    root.join(".dtech-aidlc").join("telemetry")
 }
 
 #[test]
@@ -23,7 +36,7 @@ fn operations_emit_trace_and_span_with_agent_and_model() {
     intent::approve(&root, &id, "plan", Some("private note")).unwrap();
     let _ = intent::approve(&root, &id, "design", None); // fails: not reported
 
-    let ev = events(&root);
+    let ev = events(&here(), &root);
     let names: Vec<&str> = ev.iter().map(|e| e["event"].as_str().unwrap()).collect();
     assert_eq!(
         names,
@@ -41,56 +54,18 @@ fn operations_emit_trace_and_span_with_agent_and_model() {
     assert_eq!(reported["model"], "opus");
     assert_eq!(reported["via"], "mcp");
     assert_eq!(ev[3]["outcome"], "error");
-    // ids only: titles and notes never reach telemetry
-    let raw = String::from_utf8_lossy(
-        &std::fs::read(telemetry::dir(&root).join("telemetry.db")).unwrap(),
-    )
-    .into_owned();
+    // ids only: titles and notes never reach telemetry (the rows of this root; the shared
+    // test database holds other tests' rows too)
+    let raw = Value::from(ev).to_string();
     assert!(!raw.contains("ACME") && !raw.contains("private note"));
-    assert_eq!(read(&root, ".dtech-aidlc/telemetry/.gitignore"), "*\n");
-}
-
-#[cfg(unix)]
-#[test]
-fn writer_rejects_symlink_destinations_including_dangling_links() {
-    use std::os::unix::fs::symlink;
-    for target_exists in [false, true] {
-        for destination in [
-            ".dtech-aidlc",
-            ".dtech-aidlc/telemetry",
-            ".dtech-aidlc/telemetry/.gitignore",
-            ".dtech-aidlc/telemetry/telemetry.db",
-        ] {
-            let root = tmp();
-            let outside = tmp();
-            let sentinel = outside.join("sentinel");
-            if target_exists {
-                std::fs::write(&sentinel, "unchanged").unwrap();
-            }
-            let dest = root.join(destination);
-            std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
-            symlink(&sentinel, &dest).unwrap();
-            telemetry::record(
-                &root,
-                serde_json::json!({"event":"synthetic"})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            );
-            if target_exists {
-                assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "unchanged");
-            } else {
-                assert!(!sentinel.exists());
-            }
-        }
-    }
+    assert!(!old_dir(&root).exists());
 }
 
 #[test]
 fn session_filters_preserve_snapshots_legacy_order_and_limits() {
     use serde_json::json;
     let root = tmp();
-    let dir = telemetry::dir(&root);
+    let dir = old_dir(&root);
     std::fs::create_dir_all(&dir).unwrap();
     let rows = [
         json!({"v":1,"trace_id":"existing","event":"legacy"}),
@@ -107,7 +82,11 @@ fn session_filters_preserve_snapshots_legacy_order_and_limits() {
         .map(|i| format!("{}\n", json!({"session_id":"A","i":i})))
         .collect::<String>();
     std::fs::write(dir.join("events-2026-01-02.jsonl"), many).unwrap();
-    // the import runs once, on the first read, so both files are written first
+    // the import runs once, on the first open after the root is registered, so both files are
+    // written first; a home of its own
+    let h = tmp().join("home");
+    home::register(&h, &root, false).unwrap();
+    let query = |root: &Path, q: &str| query_home(&h, root, q);
     assert_eq!(
         query(&root, "trace=existing").unwrap()["events"],
         json!([rows[0], rows[1], rows[2]])
@@ -164,6 +143,7 @@ fn query_reads_sqlite_and_keeps_contract() {
         );
         telemetry::record(&root, f);
     }
+    let query = |root: &Path, q: &str| query_home(&here(), root, q);
     let all = query(&root, "limit=5000").unwrap();
     let idx: Vec<i64> = all["events"]
         .as_array()
@@ -192,38 +172,33 @@ fn query_reads_sqlite_and_keeps_contract() {
     for bad in ["x=1", "limit=0", "limit=99999", "trace=../x", "trace"] {
         assert_eq!(query(&root, bad).unwrap_err(), (400, "bad_query"), "{bad}");
     }
-    // reads need no jsonl file
-    assert!(!std::fs::read_dir(telemetry::dir(&root))
-        .unwrap()
-        .flatten()
-        .any(|e| e.file_name().to_string_lossy().ends_with(".jsonl")));
+    // nothing is written under the root
+    assert!(!old_dir(&root).exists());
 }
 
 #[test]
 fn writes_go_to_sqlite_not_jsonl() {
     let root = tmp();
     intent::start(&root, "cli", "x", None).unwrap();
-    let names: Vec<String> = db(&root)
-        .prepare("SELECT event FROM events ORDER BY id")
+    let names: Vec<String> = db(&here())
+        .prepare("SELECT event FROM events WHERE root = ?1 ORDER BY id")
         .unwrap()
-        .query_map([], |r| r.get(0))
+        .query_map([db::key(&root)], |r| r.get(0))
         .unwrap()
         .map(Result::unwrap)
         .collect();
     assert_eq!(names, ["intent.started"]);
-    let files: Vec<String> = std::fs::read_dir(telemetry::dir(&root))
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    assert!(!files.iter().any(|f| f.ends_with(".jsonl")), "{files:?}");
+    assert!(!old_dir(&root).exists());
 }
 
 #[test]
 fn a_fresh_folder_reads_empty_and_creates_nothing() {
     let root = tmp();
-    assert_eq!(query(&root, "").unwrap()["events"], serde_json::json!([]));
-    assert!(!telemetry::dir(&root).exists());
+    assert_eq!(
+        query_home(&here(), &root, "").unwrap()["events"],
+        serde_json::json!([])
+    );
+    assert!(!old_dir(&root).exists());
 }
 
 #[test]
@@ -238,13 +213,13 @@ fn telemetry_off_creates_no_folder() {
         .output()
         .unwrap();
     assert!(out.status.success());
-    assert!(!telemetry::dir(&root).exists());
+    assert!(!old_dir(&root).exists());
+    assert_eq!(events(&test_home(&root), &root), Vec::<Value>::new());
 }
 
 #[test]
 fn concurrent_writers_do_not_lose_events() {
     let root = tmp();
-    drop(dtech_aidlc_core::store::open(&root).unwrap());
     let hs: Vec<_> = (0..2)
         .map(|g| {
             let root = root.clone();
@@ -262,22 +237,40 @@ fn concurrent_writers_do_not_lose_events() {
     for h in hs {
         h.join().unwrap();
     }
-    assert_eq!(count(&db(&root), "SELECT COUNT(*) FROM events"), 100);
+    let n: i64 = db(&here())
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE root = ?1",
+            [db::key(&root)],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 100);
 }
 
 #[test]
 fn store_failures_never_fail_a_stage_command() {
-    // a directory where the database file should be
+    // a directory where the database file should be (the CLI's own home)
     let root = tmp();
-    std::fs::create_dir_all(telemetry::dir(&root).join("telemetry.db")).unwrap();
-    assert!(intent::start(&root, "cli", "still works", None).is_ok());
-    // a lock held longer than the busy timeout (2 s)
+    std::fs::create_dir_all(test_home(&root).join(db::FILE)).unwrap();
+    let out = cli(&root, &["start", "still works"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // a lock held longer than the busy timeout (2 s), on the CLI's home, not the shared one
     let root = tmp();
-    drop(dtech_aidlc_core::store::open(&root).unwrap());
-    let c = db(&root);
+    let h = test_home(&root);
+    drop(db::open(&h).unwrap());
+    let c = db(&h);
     c.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let t = std::time::Instant::now();
-    assert!(intent::start(&root, "cli", "locked", None).is_ok());
+    let out = cli(&root, &["start", "locked"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(t.elapsed() < std::time::Duration::from_secs(5));
     c.execute_batch("ROLLBACK").unwrap();
 }
@@ -291,9 +284,9 @@ fn query_filters_by_trace_and_limits() {
         .to_owned();
     intent::start(&root, "cli", "b", None).unwrap();
     intent::next(&root, "cli", Some(&a)).unwrap();
-    let only_a = query(&root, &format!("trace={a}")).unwrap();
+    let only_a = query_home(&here(), &root, &format!("trace={a}")).unwrap();
     assert_eq!(only_a["events"].as_array().unwrap().len(), 2);
-    let last = query(&root, "limit=1").unwrap();
+    let last = query_home(&here(), &root, "limit=1").unwrap();
     assert_eq!(last["events"][0]["event"], "stage.next");
 }
 
@@ -314,7 +307,7 @@ fn gates_record_via_and_the_new_events_without_notes() {
     intent::decide(&root, &id, "plan-accept", None, None).unwrap();
     intent::decide(&root, &id, "back", Some("design"), Some("secret back note")).unwrap();
 
-    let ev = events(&root);
+    let ev = events(&here(), &root);
     let find = |name: &str| {
         ev.iter()
             .find(|e| e["event"] == name)
@@ -331,77 +324,78 @@ fn gates_record_via_and_the_new_events_without_notes() {
     assert_eq!(find("plan.accepted")["via"], "ask");
     assert_eq!(find("plan.accepted")["stage"], "build");
     assert_eq!(find("gate.back")["via"], "ask");
-    let raw = String::from_utf8_lossy(
-        &std::fs::read(telemetry::dir(&root).join("telemetry.db")).unwrap(),
-    )
-    .into_owned();
+    let raw = Value::from(ev.clone()).to_string();
     assert!(!raw.contains("secret back note"));
 }
 
-fn db(root: &std::path::Path) -> rusqlite::Connection {
-    rusqlite::Connection::open(telemetry::dir(root).join("telemetry.db")).unwrap()
+fn db(home: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(db::path(home)).unwrap()
 }
 fn count(c: &rusqlite::Connection, sql: &str) -> i64 {
     c.query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
+/// A registered root's old `events-*.jsonl` are imported once, on the first open, and kept as
+/// `telemetry.migrated/`; a file written later at the old path is never imported.
 #[test]
 fn legacy_jsonl_is_imported_once_and_kept() {
     let root = tmp();
-    let dir = telemetry::dir(&root);
+    let dir = old_dir(&root);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("events-2026-12-02.jsonl");
     std::fs::write(&file, "{\"v\":1,\"event\":\"a\",\"trace_id\":\"t\"}\nnot json\n{\"v\":1,\"event\":\"b\",\"ms\":5}\n").unwrap();
     let before = std::fs::read(&file).unwrap();
+    let h = tmp().join("home");
+    home::register(&h, &root, false).unwrap();
     for _ in 0..2 {
-        drop(dtech_aidlc_core::store::open(&root).unwrap());
+        drop(db::open(&h).unwrap());
     }
     // a file that appears after the import is not imported
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("events-2026-12-03.jsonl"),
         "{\"v\":1,\"event\":\"late\"}\n",
     )
     .unwrap();
-    drop(dtech_aidlc_core::store::open(&root).unwrap());
-    let c = db(&root);
+    drop(db::open(&h).unwrap());
+    let c = db(&h);
     assert_eq!(count(&c, "SELECT COUNT(*) FROM events"), 2);
-    assert_eq!(
-        count(&c, "SELECT COUNT(*) FROM meta WHERE key='jsonl_imported'"),
-        1
-    );
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM imported_roots"), 1);
     assert_eq!(count(&c, "PRAGMA user_version"), 1);
     let names: Vec<String> = c
-        .prepare("SELECT event FROM events ORDER BY id")
+        .prepare("SELECT event FROM events WHERE root = ?1 ORDER BY id")
         .unwrap()
-        .query_map([], |r| r.get(0))
+        .query_map([db::key(&root)], |r| r.get(0))
         .unwrap()
         .map(Result::unwrap)
         .collect();
     assert_eq!(names, ["a", "b"]);
     assert_eq!(count(&c, "SELECT ms FROM events WHERE event='b'"), 5);
+    let kept = root.join(".dtech-aidlc/telemetry.migrated/events-2026-12-02.jsonl");
     assert_eq!(
-        std::fs::read(&file).unwrap(),
+        std::fs::read(kept).unwrap(),
         before,
         "legacy file must stay untouched"
     );
 }
 
+/// One usage row of `root` in `home`'s database.
 fn put_usage(
-    root: &std::path::Path,
+    home: &Path,
+    root: &Path,
     owner: &str,
     session: &str,
     turn: i64,
     counts: [Option<i64>; 4],
     status: &str,
 ) {
-    drop(dtech_aidlc_core::store::open(root).unwrap());
-    db(root).execute(
-        "INSERT INTO usage_turns(session_id,source,turn,owner,ts,input_tokens,output_tokens,cache_read_input_tokens,cache_creation_input_tokens,status,reason) VALUES(?1,'main',?2,?3,'t',?4,?5,?6,?7,?8,'x')",
-        rusqlite::params![session, turn, owner, counts[0], counts[1], counts[2], counts[3], status],
+    db::open(home).unwrap().execute(
+        "INSERT INTO usage_turns(root,session_id,source,turn,owner,ts,input_tokens,output_tokens,cache_read_input_tokens,cache_creation_input_tokens,status,reason) VALUES(?9,?1,'main',?2,?3,'t',?4,?5,?6,?7,?8,'x')",
+        rusqlite::params![session, turn, owner, counts[0], counts[1], counts[2], counts[3], status, db::key(root)],
     ).unwrap();
 }
-fn owner_usage(root: &std::path::Path, q: &str, owner: &str) -> Option<Value> {
-    usage(root, q).unwrap()["usage"]
+fn owner_usage(home: &Path, root: &Path, q: &str, owner: &str) -> Option<Value> {
+    usage_home(home, root, q).unwrap()["usage"]
         .as_array()
         .unwrap()
         .iter()
@@ -412,8 +406,9 @@ fn owner_usage(root: &std::path::Path, q: &str, owner: &str) -> Option<Value> {
 #[test]
 fn unknown_stays_unknown() {
     let root = tmp();
-    put_usage(&root, "alpha", "S", 0, [None; 4], "unavailable");
+    put_usage(&here(), &root, "alpha", "S", 0, [None; 4], "unavailable");
     put_usage(
+        &here(),
         &root,
         "beta",
         "S",
@@ -421,7 +416,7 @@ fn unknown_stays_unknown() {
         [Some(0), Some(0), Some(0), Some(0)],
         "available",
     );
-    let a = owner_usage(&root, "", "alpha").unwrap();
+    let a = owner_usage(&here(), &root, "", "alpha").unwrap();
     for k in [
         "input_tokens",
         "output_tokens",
@@ -439,15 +434,22 @@ fn unknown_stays_unknown() {
         (Some("unavailable"), Some(1), Some(1))
     );
     // a known zero stays 0
-    assert_eq!(owner_usage(&root, "", "beta").unwrap()["input_tokens"], 0);
+    assert_eq!(
+        owner_usage(&here(), &root, "", "beta").unwrap()["input_tokens"],
+        0
+    );
     // the unknown row is no zero in the database
-    assert_eq!(count(&db(&root), "SELECT COUNT(*) FROM usage_turns WHERE status!='available' AND (input_tokens=0 OR output_tokens=0)"), 0);
+    let zeros: i64 = db(&here()).query_row(
+        "SELECT COUNT(*) FROM usage_turns WHERE root = ?1 AND status!='available' AND (input_tokens=0 OR output_tokens=0)",
+        [db::key(&root)], |r| r.get(0)).unwrap();
+    assert_eq!(zeros, 0);
 }
 
 #[test]
 fn partial_status_for_mixed_rows() {
     let root = tmp();
     put_usage(
+        &here(),
         &root,
         "alpha",
         "S",
@@ -456,6 +458,7 @@ fn partial_status_for_mixed_rows() {
         "available",
     );
     put_usage(
+        &here(),
         &root,
         "alpha",
         "S",
@@ -463,8 +466,9 @@ fn partial_status_for_mixed_rows() {
         [Some(5), Some(1), Some(1), Some(1)],
         "available",
     );
-    put_usage(&root, "alpha", "T", 0, [None; 4], "unavailable");
+    put_usage(&here(), &root, "alpha", "T", 0, [None; 4], "unavailable");
     put_usage(
+        &here(),
         &root,
         "beta",
         "S",
@@ -472,7 +476,7 @@ fn partial_status_for_mixed_rows() {
         [Some(1), None, Some(1), Some(1)],
         "partial",
     );
-    let a = owner_usage(&root, "trace=alpha", "alpha").unwrap();
+    let a = owner_usage(&here(), &root, "trace=alpha", "alpha").unwrap();
     assert_eq!(
         (
             a["status"].as_str(),
@@ -483,10 +487,10 @@ fn partial_status_for_mixed_rows() {
         (Some("partial"), Some(15), Some(3), Some(2))
     );
     assert!(
-        owner_usage(&root, "trace=alpha", "beta").is_none(),
+        owner_usage(&here(), &root, "trace=alpha", "beta").is_none(),
         "trace= returns one owner"
     );
-    let b = owner_usage(&root, "", "beta").unwrap();
+    let b = owner_usage(&here(), &root, "", "beta").unwrap();
     assert_eq!(
         (b["status"].as_str(), b["output_tokens"].is_null()),
         (Some("partial"), true)
@@ -496,10 +500,11 @@ fn partial_status_for_mixed_rows() {
 #[test]
 fn usage_query_keeps_the_guards() {
     let root = tmp();
-    assert_eq!(usage(&root, "").unwrap(), serde_json::json!({"usage": []}));
-    assert!(!telemetry::dir(&root).exists());
+    let usage = |q: &str| usage_home(&here(), &root, q);
+    assert_eq!(usage("").unwrap(), serde_json::json!({"usage": []}));
+    assert!(!old_dir(&root).exists());
     for bad in ["x=1", "session=A", "trace=../x", "trace", "trace=a&limit=1"] {
-        assert_eq!(usage(&root, bad).unwrap_err(), (400, "bad_query"), "{bad}");
+        assert_eq!(usage(bad).unwrap_err(), (400, "bad_query"), "{bad}");
     }
 }
 
@@ -519,8 +524,11 @@ fn usage_report_matches_api_and_sql() {
         .as_str()
         .unwrap()
         .to_owned();
-    intent::approve(&root, &id, "plan", None).unwrap_err(); // one error event
+    // The CLI reads its own home: every row it reports on is written there.
+    let th = test_home(&root);
+    assert!(!cli(&root, &["approve", &id, "plan"]).status.success()); // one error event
     put_usage(
+        &th,
         &root,
         &id,
         "S1234567890",
@@ -529,6 +537,7 @@ fn usage_report_matches_api_and_sql() {
         "available",
     );
     put_usage(
+        &th,
         &root,
         &id,
         "S1234567890",
@@ -537,6 +546,7 @@ fn usage_report_matches_api_and_sql() {
         "available",
     );
     put_usage(
+        &th,
         &root,
         "(unattributed)",
         "S1234567890",
@@ -551,10 +561,10 @@ fn usage_report_matches_api_and_sql() {
         String::from_utf8_lossy(&out.stderr)
     );
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let api = owner_usage(&root, &format!("trace={id}"), &id).unwrap();
-    let sql: (i64, i64, i64, i64) = db(&root).query_row(
-        "SELECT SUM(input_tokens),SUM(output_tokens),SUM(cache_read_input_tokens),SUM(cache_creation_input_tokens) FROM usage_turns WHERE owner=?1",
-        [&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+    let api = owner_usage(&th, &root, &format!("trace={id}"), &id).unwrap();
+    let sql: (i64, i64, i64, i64) = db(&th).query_row(
+        "SELECT SUM(input_tokens),SUM(output_tokens),SUM(cache_read_input_tokens),SUM(cache_creation_input_tokens) FROM usage_turns WHERE owner=?1 AND root=?2",
+        [&id, &db::key(&root)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
     assert_eq!(sql, (15, 3, 30, 4));
     for (k, n) in [
         "input_tokens",
@@ -571,7 +581,7 @@ fn usage_report_matches_api_and_sql() {
             "{k}"
         );
     }
-    let ev = query(&root, &format!("trace={id}")).unwrap()["events"]
+    let ev = query_home(&th, &root, &format!("trace={id}")).unwrap()["events"]
         .as_array()
         .unwrap()
         .clone();
@@ -602,7 +612,15 @@ fn usage_text_says_unknown_never_zero() {
         .as_str()
         .unwrap()
         .to_owned();
-    put_usage(&root, &id, "S", 0, [None; 4], "unavailable");
+    put_usage(
+        &test_home(&root),
+        &root,
+        &id,
+        "S",
+        0,
+        [None; 4],
+        "unavailable",
+    );
     let text = String::from_utf8(cli(&root, &["usage", &id]).stdout).unwrap();
     for k in [
         "input_tokens",
@@ -649,7 +667,7 @@ fn query_merges_roots_with_repo_name() {
     // interleaved: a1 b2 a3 b4
     for (i, r) in [0usize, 1, 0, 1].iter().enumerate() {
         let e = serde_json::json!({"v": 1, "ts": format!("2026-12-16T00:00:0{i}.000Z"), "event": "e", "i": i});
-        dtech_aidlc_core::store::record_event(&roots[*r].path, &e).unwrap();
+        dtech_aidlc_core::store::record_event(&here(), &roots[*r].path, &e).unwrap();
     }
     let v = telemetry::query(&roots, "").unwrap();
     let got: Vec<(i64, &str)> = v["events"]
@@ -682,6 +700,7 @@ fn query_merges_roots_with_repo_name() {
 fn usage_same_trace_in_two_repos_is_one_row_per_repo() {
     let (_t, roots) = two_roots();
     put_usage(
+        &here(),
         &roots[0].path,
         "same-id",
         "S",
@@ -690,6 +709,7 @@ fn usage_same_trace_in_two_repos_is_one_row_per_repo() {
         "available",
     );
     put_usage(
+        &here(),
         &roots[1].path,
         "same-id",
         "S",
@@ -722,6 +742,7 @@ fn usage_same_trace_in_two_repos_is_one_row_per_repo() {
 fn missing_root_is_skipped() {
     let (_t, roots) = two_roots();
     put_usage(
+        &here(),
         &roots[0].path,
         "x",
         "S",
@@ -748,7 +769,9 @@ fn missing_intent_records_no_event() {
         .as_str()
         .unwrap()
         .to_owned();
-    let n = events(&root).len();
+    // The in-process `start` event is in the in-process home; the CLI writes to its own.
+    let th = test_home(&root);
+    let n = events(&th, &root).len();
     for args in [
         vec!["next", "nope"],
         vec!["report", "nope", "plan"],
@@ -761,11 +784,11 @@ fn missing_intent_records_no_event() {
         vec!["review", "nope", "plan", "approve", "r"],
     ] {
         assert!(!cli(&root, &args).status.success(), "{args:?}");
-        assert_eq!(events(&root).len(), n, "{args:?}");
+        assert_eq!(events(&th, &root).len(), n, "{args:?}");
     }
-    assert!(events(&root).iter().all(|e| e["trace_id"] != "nope"));
+    assert!(events(&th, &root).iter().all(|e| e["trace_id"] != "nope"));
     assert!(!cli(&root, &["reject", &id, "plan", "--note", "x"])
         .status
         .success());
-    assert_eq!(events(&root).len(), n + 1);
+    assert_eq!(events(&th, &root).len(), n + 1);
 }

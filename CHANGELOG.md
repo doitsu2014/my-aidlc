@@ -2,6 +2,21 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+One machine database:
+
+- All machine-local state is in one SQLite file, `<home>/dtech-aidlc.db` (home = `$DTECH_AIDLC_HOME`, else `~/.dtech-aidlc`), mode 0600 on Unix, WAL; a symlinked database file is refused. It holds the registry, the saved port, the settings and extensions audits, hub tasks, runner state, AI test results and the telemetry of every root, rows keyed by the root's path. The old `registry.json`, `app.json`, `settings-audit.jsonl`, `extensions-audit.jsonl`, `tasks/t-NNNN/task.json`, `intents/<id>/runner.json`, `ai-tests.json` and per-root `.dtech-aidlc/telemetry/` (`telemetry.db`, `events-*.jsonl`) are no longer read or written; no per-root `telemetry/` folder or `.gitignore` is created. `config.json`, `repos.json`, `state.json`, intent markdown, extensions, the `token`, `runs/` and `runner.lock` stay files.
+- Upgrade: stop `dtech-aidlc-web` and `hub run` before upgrading. The first command imports the old files once and renames them: `<name>.migrated` (or `.migrated.<n>`), `tasks/` → `tasks.migrated/`, `runner.json` → `runner.json.migrated`, `telemetry/` → `telemetry.migrated/`. They are never deleted. Each registered root whose folder exists is imported once; an invalid hub file is reported on stderr and as a machine audit row (group `migration`) and kept. Old telemetry of a root that was never registered is not imported.
+- An invalid `registry.json` or `app.json` now blocks every command, with an error naming its full path, until it is fixed; nothing is imported and the file is left untouched.
+- If `tasks/` or an audit file was tracked in git, it shows as renamed after the import.
+- Rows are keyed by root path: `registry remove` keeps them, and re-registering the same path shows them again. A moved hub loses its tasks and runner state in the view until a relink exists (follow-up).
+- Registry add/remove, task id allocation (ids stay `t-NNNN`, highest + 1 per hub), runner updates, AI test results and audit appends each run in one SQLite `BEGIN IMMEDIATE` transaction, so the CLI and the web server no longer race on them; the registry is no longer last-write-wins.
+- Backup: copy `dtech-aidlc.db` while no dtech-aidlc process runs.
+- Rollback: stop every dtech-aidlc process, delete `dtech-aidlc.db*`, rename the `.migrated` files and folders back, and accept that the changes made since the upgrade are lost. Downgrading over an existing database is unsupported.
+- Runner sessions get a new deny rule `Edit(/<home>/dtech-aidlc.db*)`; it replaces the `Edit` denies on `settings-audit.jsonl`, `intents/*/runner.json` and `extensions-audit.jsonl`. An agent can still reach the database through Bash; the denies stop mistakes, not a determined agent.
+- If the database cannot be opened, `/api/events` and `/api/usage` answer 503 `store_unavailable` for the whole Monitor request. `DTECH_AIDLC_TELEMETRY=off` still writes no event and no usage row; reads still work.
+
 ## 2.19.0
 
 CLI and web app parity (v3 P3b):

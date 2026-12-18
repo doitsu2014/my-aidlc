@@ -587,18 +587,10 @@ fn presence(layer: &Layer, rel: &str) -> (Value, Option<(String, String)>) {
     }
 }
 
-/// The last 50 lines of `extensions-audit.jsonl`, newest first.
+/// The last 50 lines of the hub's extensions audit, newest first.
 fn audit_tail(hub: &Path) -> Vec<Value> {
-    let text = std::fs::read_to_string(hub.join(".dtech-aidlc").join(AUDIT)).unwrap_or_default();
-    text.lines()
-        .rev()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .take(50)
-        .collect()
+    crate::audit::tail(crate::audit::Scope::Hub(hub), "extensions", 50)
 }
-
-/// The audit file under `<hub>/.dtech-aidlc/`.
-pub const AUDIT: &str = "extensions-audit.jsonl";
 
 /// `GET /api/extensions`: the 7 agent and 6 template items with their hub and repo presence,
 /// the `conflict` flag (a duplicate template heading over hub + all repos) and the audit tail.
@@ -870,12 +862,7 @@ pub fn save_hub(
         util::write_atomic(&target, content).map_err(failed)?;
     }
     let line = json!({"layer": "hub", "kind": kind, "name": name, "revision": revision, "actor": "local", "via": via.as_str(), "at": util::now_iso()});
-    let appended = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(dot.join(AUDIT))
-        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes()));
-    if appended.is_err() {
+    if crate::audit::append(crate::audit::Scope::Hub(hub), "extensions", &line).is_err() {
         eprintln!("monitor: extensions audit append failed for {kind} {name}");
     }
     Ok(
@@ -888,7 +875,8 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dtech-aidlc-ext-{name}-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("dtech-aidlc-ext-{name}-{}", crate::util::uniq()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(".dtech-aidlc/agents")).unwrap();
         std::fs::create_dir_all(d.join(".dtech-aidlc/templates")).unwrap();
@@ -963,7 +951,7 @@ mod tests {
                     std::fs::remove_dir_all(&outside).unwrap();
                 }
                 assert!(
-                    !hub.join(".dtech-aidlc").join(AUDIT).exists(),
+                    crate::audit::tail(crate::audit::Scope::Hub(&hub), "extensions", 1).is_empty(),
                     "{kind}: audited"
                 );
             }
@@ -996,7 +984,8 @@ mod tests {
         );
         assert!(
             !outside.join("agents/dtech-aidlc-designer.md").exists()
-                && !outside.join(AUDIT).exists()
+                && crate::audit::tail(crate::audit::Scope::Hub(&hub), "extensions", 1).is_empty()
+                && !outside.join("extensions-audit.jsonl").exists()
         );
         std::fs::remove_dir_all(&outside).unwrap();
     }

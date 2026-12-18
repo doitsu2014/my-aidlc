@@ -3,8 +3,8 @@
 //! (Claude Code's own login on this machine).
 
 use crate::audit::{self, Change, Scope, Via};
-use crate::config;
 use crate::keychain::Keychain;
+use crate::{config, db};
 use serde_json::{Map, Value};
 use std::path::Path;
 
@@ -290,10 +290,7 @@ pub fn resolve_model(p: &Profile, agent_model: &str) -> (Option<String>, String,
 /// for the CLI and the board; keys only as `****abcd`.
 pub fn status(root: &Path, kc: &Keychain) -> Result<Value, String> {
     let v = raw(&config::load(root)?);
-    let tests: Value = std::fs::read_to_string(root.join(".dtech-aidlc").join("ai-tests.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null);
+    let tests = last_tests(root);
     let mut rows = Vec::new();
     for (name, p) in v["profiles"].as_object().into_iter().flatten() {
         let mut row = serde_json::json!({"name": name, "kind": p["kind"], "base_url": p["base_url"], "auth": p["auth"],
@@ -312,6 +309,39 @@ pub fn status(root: &Path, kc: &Keychain) -> Result<Value, String> {
         rows.push(row);
     }
     Ok(serde_json::json!({"active": v["active"], "keychain": kc.label(), "profiles": rows}))
+}
+
+/// The stored AI Test result per profile; a store error reads as none (`null` per profile).
+fn last_tests(root: &Path) -> Value {
+    let rows: Vec<(String, String)> = db::open_default()
+        .ok()
+        .and_then(|c| {
+            let mut st = c
+                .prepare("SELECT profile, json FROM ai_tests WHERE hub = ?1")
+                .ok()?;
+            let rows = st
+                .query_map([db::key(root)], |r| Ok((r.get(0)?, r.get(1)?)))
+                .ok()?;
+            rows.collect::<Result<_, _>>().ok()
+        })
+        .unwrap_or_default();
+    let mut m = Map::new();
+    for (profile, text) in rows {
+        m.insert(profile, serde_json::from_str(&text).unwrap_or(Value::Null));
+    }
+    Value::Object(m)
+}
+
+/// Stores `profile`'s AI Test result (`{at, results}`), replacing its last one. One statement,
+/// so results of different profiles never overwrite each other.
+pub fn record_test(hub: &Path, profile: &str, v: &Value) -> Result<(), String> {
+    db::open_default()?
+        .execute(
+            "INSERT OR REPLACE INTO ai_tests(hub, profile, json) VALUES(?1, ?2, ?3)",
+            rusqlite::params![db::key(hub), profile, v.to_string()],
+        )
+        .map_err(|e| format!("cannot store the AI test of {profile}: {e}"))?;
+    Ok(())
 }
 
 // ---- Mutations (P2c D3, D9): each returns its audit changes, never a secret. No network. ----
@@ -562,7 +592,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dtech-aidlc-ai-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("dtech-aidlc-ai-{name}-{}", crate::util::uniq()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
         d
@@ -997,8 +1027,8 @@ mod tests {
             view(&root, &home, &[], &kc).unwrap()["warn_machine_unverified"],
             true
         );
-        let tests = json!({"machine": {"results": [{"model": "default", "status": "ok"}]}});
-        std::fs::write(root.join(".dtech-aidlc/ai-tests.json"), tests.to_string()).unwrap();
+        let test = json!({"results": [{"model": "default", "status": "ok"}]});
+        record_test(&root, "machine", &test).unwrap();
         assert_eq!(
             view(&root, &home, &[], &kc).unwrap()["warn_machine_unverified"],
             false

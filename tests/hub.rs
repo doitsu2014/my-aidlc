@@ -166,8 +166,18 @@ fn ok_json(root: &Path, args: &[&str]) -> serde_json::Value {
     serde_json::from_str(&out).unwrap()
 }
 
+/// The task rows `id` of the hub in the CLI's database (`test_home`).
+fn task_rows(root: &Path, id: &str) -> Vec<serde_json::Value> {
+    let key = dtech_aidlc_core::db::key(root);
+    db_json(
+        &test_home(root),
+        "SELECT json FROM tasks WHERE hub = ?1 AND id = ?2",
+        &[&key, id],
+    )
+}
+
 fn task_file(root: &Path, id: &str) -> serde_json::Value {
-    serde_json::from_str(&read(root, &format!(".dtech-aidlc/tasks/{id}/task.json"))).unwrap()
+    task_rows(root, id).remove(0)
 }
 
 #[test]
@@ -216,7 +226,7 @@ fn task_new_list_show() {
         !ok && err.contains("nope") && err.contains("repos.json"),
         "{err}"
     );
-    assert!(!root.join(".dtech-aidlc/tasks/t-0003").exists());
+    assert!(task_rows(&root, "t-0003").is_empty());
     let outside = tmp();
     let (ok, _, err) = cli(&outside, &["task", "list"]);
     assert!(!ok && err.contains("not a hub"), "{err}");
@@ -593,9 +603,12 @@ fn serve_stderr_and_audit_never_hold_token() {
         .as_str()
         .unwrap()
         .to_owned();
-    let audit = b.join(".dtech-aidlc/settings-audit.jsonl");
-    let text = std::fs::read_to_string(&audit).unwrap();
-    // The fixture's repo add is audited too (via cli); the board wrote one line.
+    let as_text = |lines: Vec<serde_json::Value>| -> String {
+        lines.iter().map(|l| format!("{l}\n")).collect()
+    };
+    let key = dtech_aidlc_core::db::key(&b);
+    let text = as_text(audit_lines(&home, &key, "settings"));
+    // The board wrote one line.
     assert_eq!(
         text.lines()
             .filter(|l| l.contains(r#""via":"board""#))
@@ -603,15 +616,19 @@ fn serve_stderr_and_audit_never_hold_token() {
         1,
         "{text}"
     );
-    // P3b R6: the rotation is audited in the machine file.
-    let machine = std::fs::read_to_string(home.join("settings-audit.jsonl")).unwrap();
+    // P3b R6: the rotation is audited in the machine rows.
+    let machine = as_text(audit_lines(&home, "machine", "settings"));
     assert_eq!(machine.lines().count(), 1, "{machine}");
     for t in [&text, &machine] {
         assert!(!t.contains(&old) && !t.contains(&new), "{t}");
     }
     // A failing append is reported on stderr, without values.
-    std::fs::remove_file(&audit).unwrap();
-    std::fs::create_dir(&audit).unwrap();
+    rusqlite::Connection::open(dtech_aidlc_core::db::path(&home))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'x'); END",
+        )
+        .unwrap();
     assert_eq!(general(&new, "Pay Hub 2").0, 200);
     let rest = server.stop();
     assert!(
@@ -660,11 +677,15 @@ fn task_intents_auto_queue() {
         .as_str()
         .unwrap()
         .to_owned();
-    let run: serde_json::Value = serde_json::from_str(&read(
-        &root,
-        &format!(".dtech-aidlc/intents/{a}/runner.json"),
-    ))
-    .unwrap();
+    let runner = |id: &str| {
+        let key = dtech_aidlc_core::db::key(&root);
+        db_json(
+            &test_home(&root),
+            "SELECT json FROM runner WHERE hub = ?1 AND intent = ?2",
+            &[&key, id],
+        )
+    };
+    let run = runner(&a).remove(0);
     assert_eq!(
         (
             run["state"].clone(),
@@ -677,7 +698,7 @@ fn task_intents_auto_queue() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(!intent::intent_dir(&root, &b).join("runner.json").exists());
+    assert!(runner(&b).is_empty());
 }
 
 /// The CLI in `dir`, with the test home of `hub` and `DTECH_AIDLC_ROOT` when given.
@@ -759,7 +780,7 @@ fn set_design_gate(root: &Path, policy: &str) {
 
 /// A new task intent under `t-0001` (created when missing), with Plan approved.
 fn task_intent_at_design(root: &Path, title: &str) -> String {
-    if !root.join(".dtech-aidlc/tasks/t-0001").exists() {
+    if task_rows(root, "t-0001").is_empty() {
         ok_json(root, &["task", "new", "Refunds", "--hints", "payments-api"]);
     }
     let id = ok_json(root, &["start", title, "--task", "t-0001"])["id"]

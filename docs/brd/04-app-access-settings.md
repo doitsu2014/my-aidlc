@@ -77,7 +77,7 @@ sequenceDiagram
 | BR-ACC-07 | General: hub name and description; name shown in the top bar and browser title | S |
 | BR-ACC-08 | Agents: model per agent (alias or full id) and resolved model | S |
 | BR-ACC-09 | All writes via `PUT /api/settings/<group>` with bearer + Origin and core validation | M |
-| BR-ACC-10 | Every change appends `{group, key, old, new, actor, via, at}` (`via`: `cli` or `board`) to `settings-audit.jsonl`; secret values never recorded | M |
+| BR-ACC-10 | Every change appends `{group, key, old, new, actor, via, at}` (`via`: `cli` or `board`) as a row in the `audit` table of `~/.dtech-aidlc/dtech-aidlc.db` (log `settings`, scope `machine` or the hub); secret values never recorded | M |
 | BR-ACC-11 | Every Settings tab has a CLI equivalent that calls the same core function (`settings`, `repos`, `registry`, `port`, `token`, `github`, `ai`, `extensions`) | M |
 
 ## 8. Non-functional requirements
@@ -90,10 +90,8 @@ sequenceDiagram
 | File | Content |
 |---|---|
 | `~/.dtech-aidlc/token` | Access token |
-| `~/.dtech-aidlc/app.json` | `{"port": 7420}` |
+| `~/.dtech-aidlc/dtech-aidlc.db` | `app` table: saved port (`7420`); `audit` table: settings audit (scope `machine` for registry, port, token; the hub's key for hub settings) |
 | `<hub>/.dtech-aidlc/config.json` | `name`, `description`, `gates`, `max_parallel`, `stage_timeout`, `agents`, `ai`, `github` |
-| `<hub>/.dtech-aidlc/settings-audit.jsonl` | Hub settings audit |
-| `~/.dtech-aidlc/settings-audit.jsonl` | Machine settings audit (registry, port, token) |
 
 ## 10. Acceptance criteria
 

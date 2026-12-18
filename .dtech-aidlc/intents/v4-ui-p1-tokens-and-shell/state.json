@@ -1,0 +1,48 @@
+{
+  "id": "v4-ui-p1-tokens-and-shell",
+  "title": "v4 UI P1: tokens and shell",
+  "parent": null,
+  "created": "2026-12-18T04:34:32.450Z",
+  "stage": "plan",
+  "stages": {
+    "plan": {
+      "status": "ready",
+      "artifact_revision": "fnv1a64:8544bb5d91174a00:6677",
+      "revision": "fnv1a64:8544bb5d91174a00:6677",
+      "review_revision": "fnv1a64:8544bb5d91174a00:6677"
+    },
+    "design": {
+      "status": "pending"
+    },
+    "build": {
+      "status": "pending"
+    },
+    "test": {
+      "status": "pending"
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-18T04:34:32.450Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T04:35:44.039Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    }
+  ]
+}

@@ -121,7 +121,8 @@ pub fn session_env(
 }
 
 /// `runs/settings.json` for a session: allowed tools, denies (gate commands, the token, hub
-/// state files, and base clones for Plan and Design) and the telemetry Stop hook.
+/// state files, the machine database, and base clones for Plan and Design) and the telemetry
+/// Stop hook.
 pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBuf]) -> Value {
     let mut deny: Vec<String> = ["approve", "reject", "back", "skip", "close", "decide"]
         .iter()
@@ -136,18 +137,17 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
     let state = [
         "config.json",
         "repos.json",
-        "settings-audit.jsonl",
         "intents/*/state.json",
-        "intents/*/runner.json",
         "intents/*/runs/settings.json",
         "agents/**",
         "templates/**",
-        "extensions-audit.jsonl",
     ];
     let mut paths: Vec<String> = state
         .iter()
         .map(|f| format!("/{}/.dtech-aidlc/{f}", hub.display()))
         .collect();
+    // Runner state, AI tests and the audits live in the machine database (and its -wal, -shm).
+    paths.push(format!("/{}/{}*", home.display(), crate::db::FILE));
     if matches!(stage, "plan" | "design") {
         paths.extend(base_clones.iter().map(|c| format!("/{}/**", c.display())));
     }
@@ -289,7 +289,7 @@ mod tests {
 
     fn tmp(name: &str) -> PathBuf {
         let d =
-            std::env::temp_dir().join(format!("dtech-aidlc-spawn-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("dtech-aidlc-spawn-{name}-{}", crate::util::uniq()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
         d.canonicalize().unwrap()
@@ -414,13 +414,10 @@ mod tests {
         let files = [
             "config.json",
             "repos.json",
-            "settings-audit.jsonl",
             "intents/*/state.json",
-            "intents/*/runner.json",
             "intents/*/runs/settings.json",
             "agents/**",
             "templates/**",
-            "extensions-audit.jsonl",
         ];
         for stage in ["plan", "design", "build", "deploy"] {
             let d = deny(stage);
@@ -437,6 +434,16 @@ mod tests {
                     "{stage} {f}"
                 );
             }
+            // AC15: the machine database replaces the runner.json and audit file denies.
+            assert!(
+                d.contains(&"Edit(//h/.dtech-aidlc/dtech-aidlc.db*)".to_owned()),
+                "{stage}"
+            );
+            assert!(
+                !d.iter()
+                    .any(|r| r.contains("runner.json") || r.contains("-audit.jsonl")),
+                "{stage} {d:?}"
+            );
             let clone_rules: Vec<&String> =
                 d.iter().filter(|r| r.contains("/w/clones/a")).collect();
             let want: Vec<&str> = if matches!(stage, "plan" | "design") {

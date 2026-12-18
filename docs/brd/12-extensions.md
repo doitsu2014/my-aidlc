@@ -79,7 +79,7 @@ flowchart LR
 | Standard | `assets/agents/*.md`, `assets/templates/*.md` (embedded) |
 | Hub | `<hub>/.dtech-aidlc/agents/*.md`, `<hub>/.dtech-aidlc/templates/*.md` |
 | Repo | `<repo>/.dtech-aidlc/agents/*.md`, `<repo>/.dtech-aidlc/templates/*.md` at the base commit |
-| Audit | `<hub>/.dtech-aidlc/extensions-audit.jsonl` |
+| Audit | `audit` table in `~/.dtech-aidlc/dtech-aidlc.db` (log `extensions`, scope = the hub's key) |
 
 ## 10. Acceptance criteria
 
