@@ -3,8 +3,8 @@
 
 use super::client::{confirm, copy_text, local, spawn, use_session, ApiError, Session};
 use super::format::{next_tab, STAGES};
-use super::topbar::HubInfo;
-use super::{or_error, ui, use_mode, Field, Modal, Mode, Status};
+use super::sidebar::HubInfo;
+use super::{or_error, ui, use_mode, Field, Modal, Mode, PageBar, Status};
 use leptos::prelude::*;
 use serde_json::{json, Value};
 
@@ -76,14 +76,17 @@ pub fn SettingsView(#[prop(optional)] initial: usize) -> impl IntoView {
         _ => ui! { <AgentsPanel/> }.into_any(),
     };
     ui! {
-        <main id="view-settings" class="px-4 py-6 flex flex-col gap-4">
-            <div role="tablist" aria-label="Settings" class="flex flex-wrap gap-1 border-b border-border" on:keydown=on_key>
-                {tab_buttons}
+        <main id="view-settings">
+            <PageBar title="Settings"/>
+            <div class="px-4 py-6 flex flex-col gap-4">
+                <div role="tablist" aria-label="Settings" class="flex flex-wrap gap-1 border-b border-border" on:keydown=on_key>
+                    {tab_buttons}
+                </div>
+                <section role="tabpanel" id="settings-panel" class="card p-4 flex flex-col gap-4"
+                    aria-labelledby=move || format!("tab-{}", tabs[selected.get()].0)>
+                    {panel}
+                </section>
             </div>
-            <section role="tabpanel" id="settings-panel" class="card flex flex-col gap-4"
-                aria-labelledby=move || format!("tab-{}", tabs[selected.get()].0)>
-                {panel}
-            </section>
         </main>
     }
 }

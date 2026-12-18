@@ -61,16 +61,18 @@ Leptos with SSR plus WASM hydrate. The server render never reads the token, so a
 
 | File | Role |
 |---|---|
-| `mod.rs` | `App`, routes, shell (css, deferred `chart.umd.min.js`, hydration scripts); shared `Card`, `Field`, `Status`, `Modal` |
+| `mod.rs` | `App` (sidebar + page column + overlays), routes, shell (the nonce theme script, css, deferred `chart.umd.min.js`, hydration scripts); shared `PageBar`, `Card`, `Field`, `Status`, `Modal` |
 | `client.rs` | Session: takes the token from `#token=` once, keeps it **in memory only**, and sends it only as the Bearer header. In-app navigation keeps the hash so a reload still signs in |
-| `topbar.rs` | Top bar: tabs, repo picker, mode / GitHub / connection pills |
+| `sidebar.rs` | Sidebar: brand, the nav list of the mode (`pages`), the repo switcher (select and chips), mode / GitHub / connection badges, the theme switch |
+| `theme.rs` | Theme switch and the pre-hydrate theme script; the only file that uses browser storage, for one key (`dtech-aidlc.theme`) |
+| `palette.rs` | `⌘K` / `Ctrl+K` command palette, `?` keyboard shortcuts dialog, the global keys (never inside editable elements) |
 | `board.rs` | Board, task and intent pages: runner panel, gate panel, affected repos, telemetry tab |
-| `monitor.rs` | Tiles, charts and tables; refreshes every 5 s; the theme toggle (not saved) |
+| `monitor.rs` | Tiles, charts and tables; refreshes every 5 s; charts redraw when the theme changes |
 | `extensions.rs` · `settings.rs` | Extension layers and wizard · settings panels in an ARIA tablist |
 | `chart.rs` | Chart.js through a `wasm_bindgen` extern; configs go through `JSON.parse` (no eval); callbacks are Rust closures |
 | `format.rs` | Presentation helpers |
 
-Styling is Tailwind v4 compiled by cargo-leptos from `crates/web/style/tailwind.css`. Theme tokens live in `@theme`; light mode is set with `data-theme="light"` on `<html>`.
+Styling is Tailwind v4 compiled by cargo-leptos from `crates/web/style/tailwind.css`. The v4 design tokens (`docs/design/tokens.css`) live in `@theme static`, so every token ships in the built CSS; light mode is set with `data-theme="light"` on `<html>`. The sidebar theme switch stores the choice, and an inline script applies it before first paint.
 
 ## CLI ↔ web parity
 
@@ -81,4 +83,4 @@ Styling is Tailwind v4 compiled by cargo-leptos from `crates/web/style/tailwind.
 The [v4 UI redesign](../plans/v4-ui-redesign/v4-ui-redesign.md) stays inside the front end. Two points touch this architecture:
 
 1. **`task::list` gains `intents_detail`** (plan gap G1). This is a core change behind `GET /api/tasks` and `task list --json`, so parity is unchanged.
-2. **Browser storage.** The test `token_stays_in_the_header` (`crates/web/src/monitor/http.rs`) currently fails if any file in `src/app/` mentions `localStorage` or `local_storage`. That keeps the token out of browser storage. Plan decision D1 (store the theme and Vim preference) needs the test narrowed so it still proves the token is never stored. The CSP stays frozen, which also means there is no inline script to apply the saved theme before hydrate.
+2. **Browser storage.** The test `token_stays_in_the_header` (`crates/web/src/monitor/http.rs`) fails if any file in `src/app/` other than `theme.rs` mentions `localStorage` or `local_storage`. That keeps the token out of browser storage. Plan decision D1 (store the theme and Vim preference) narrowed the test in v4 P1: it allows browser storage in one file (`theme.rs`) and for one key (`dtech-aidlc.theme`); `theme.rs` cannot reach the session, so the token is still never stored. The CSP stays frozen: the saved theme is applied before first paint by an inline script that carries the response's nonce, which the existing CSP already allows.

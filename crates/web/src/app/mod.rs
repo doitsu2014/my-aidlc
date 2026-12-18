@@ -9,8 +9,10 @@ pub mod client;
 pub mod extensions;
 pub mod format;
 pub mod monitor;
+pub mod palette;
 pub mod settings;
-pub mod topbar;
+pub mod sidebar;
+pub mod theme;
 
 use leptos::prelude::*;
 use leptos_router::components::{Route, Router, Routes};
@@ -63,6 +65,7 @@ pub fn shell(options: LeptosOptions, mode: Mode) -> impl IntoView {
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
                 <meta name="dtech-mode" content=mode.as_str()/>
+                <script nonce=use_nonce()>{theme::PRE_HYDRATE_JS}</script>
                 <title>"dtech-aidlc"</title>
                 <link rel="stylesheet" href="/pkg/dtech-aidlc-web.css"/>
                 <script src="/chart.umd.min.js" defer></script>
@@ -79,25 +82,32 @@ pub fn shell(options: LeptosOptions, mode: Mode) -> impl IntoView {
 pub fn App() -> impl IntoView {
     let mode = use_mode();
     client::provide_session();
+    theme::provide_theme();
+    palette::provide_overlays();
+    provide_context(sidebar::RepoFilter(RwSignal::new(String::new())));
+    provide_context(sidebar::HubInfo(RwSignal::new(None)));
     let home = move || match mode {
         Mode::Hub => ui! { <HubHome/> }.into_any(),
         Mode::Repo => ui! { <monitor::MonitorView/> }.into_any(),
     };
     ui! {
         <Router>
-            <div class="min-h-screen flex flex-col">
-                <topbar::TopBar/>
-                <client::SignInNotice/>
-                <Routes fallback=|| ()>
-                    <Route path=path!("/") view=home/>
-                    <Route path=path!("/monitor") view=monitor::MonitorView/>
-                    <Route path=path!("/settings") view=|| ui! { <settings::SettingsView/> }/>
-                    <Route path=path!("/extensions") view=extensions::ExtensionsView/>
-                    <Route path=path!("/board") view=board::BoardView/>
-                    <Route path=path!("/board/task/:id") view=board::TaskView/>
-                    <Route path=path!("/board/intent/:id") view=board::IntentView/>
-                    <Route path=path!("/board/extensions") view=extensions::ExtensionsView/>
-                </Routes>
+            <div class="grid grid-cols-[232px_1fr] min-h-screen">
+                <sidebar::Sidebar/>
+                <div class="flex flex-col min-w-0">
+                    <client::SignInNotice/>
+                    <Routes fallback=|| ()>
+                        <Route path=path!("/") view=home/>
+                        <Route path=path!("/monitor") view=monitor::MonitorView/>
+                        <Route path=path!("/settings") view=|| ui! { <settings::SettingsView/> }/>
+                        <Route path=path!("/extensions") view=extensions::ExtensionsView/>
+                        <Route path=path!("/board") view=board::BoardView/>
+                        <Route path=path!("/board/task/:id") view=board::TaskView/>
+                        <Route path=path!("/board/intent/:id") view=board::IntentView/>
+                        <Route path=path!("/board/extensions") view=extensions::ExtensionsView/>
+                    </Routes>
+                </div>
+                <palette::Overlays/>
             </div>
         </Router>
     }
@@ -121,6 +131,48 @@ fn HubHome() -> impl IntoView {
     ui! { <board::BoardView/> }
 }
 
+/// The parent page in a breadcrumb.
+#[derive(Clone, Copy)]
+pub struct Crumb {
+    pub label: &'static str,
+    pub href: &'static str,
+}
+
+/// The bar above every page body: the breadcrumb (`#page-title` is its leaf), the palette
+/// trigger and the page's actions; then the page's status line, when it has one.
+#[component]
+pub fn PageBar(
+    #[prop(into)] title: Signal<String>,
+    #[prop(optional)] parent: Option<Crumb>,
+    #[prop(optional)] msg: Option<RwSignal<String>>,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
+    // Absent only in component tests that render a view without `App`.
+    let overlays = use_context::<palette::OverlaySignal>();
+    let open_palette = move |_| {
+        if let Some(o) = overlays {
+            palette::open(o, palette::Overlay::Palette);
+        }
+    };
+    let parent = parent.map(|Crumb { label, href }| {
+        ui! { <client::NavLink href=href>{label}</client::NavLink><span aria-hidden="true">"/"</span> }
+    });
+    ui! {
+        <header id="pagebar" class="pagebar">
+            <nav aria-label="Breadcrumb" class="crumbs">
+                {parent}
+                <h1 id="page-title" tabindex="-1" class="m-0 text-base font-semibold tracking-tight text-text">{move || title.get()}</h1>
+            </nav>
+            <span class="flex-1"></span>
+            <button id="palette-open" type="button" class="btn btn-ghost" aria-keyshortcuts="Meta+K Control+K" on:click=open_palette>
+                "Jump to…"<span class="kbd">"⌘K"</span>
+            </button>
+            {children.map(|c| c())}
+        </header>
+        {msg.map(|msg| ui! { <div class="px-4 pt-2"><Status msg/></div> })}
+    }
+}
+
 /// A titled card section.
 #[component]
 pub fn Card(
@@ -129,7 +181,7 @@ pub fn Card(
     children: Children,
 ) -> impl IntoView {
     ui! {
-        <section id=id class="card flex flex-col gap-4 min-w-0">
+        <section id=id class="card p-4 flex flex-col gap-4 min-w-0">
             <h2 class="card-title m-0">{title}</h2>
             {children()}
         </section>
@@ -156,7 +208,7 @@ pub fn Status(msg: RwSignal<String>) -> impl IntoView {
 #[component]
 pub fn Modal(
     #[prop(into)] title: String,
-    open: RwSignal<bool>,
+    #[prop(into)] open: Signal<bool>,
     children: ChildrenFn,
 ) -> impl IntoView {
     let title = StoredValue::new(title);
@@ -164,7 +216,7 @@ pub fn Modal(
     ui! {
         <Show when=move || open.get()>
             <div class="fixed inset-0 z-20 flex items-start justify-center overflow-auto bg-black/60 p-6">
-                <div role="dialog" aria-modal="true" class="card flex flex-col gap-4 w-full max-w-3xl">
+                <div role="dialog" aria-modal="true" class="card p-4 flex flex-col gap-4 w-full max-w-3xl">
                     <h2 class="card-title m-0">{title.get_value()}</h2>
                     {children.with_value(|c| c())}
                 </div>

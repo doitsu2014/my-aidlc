@@ -5,12 +5,17 @@
 use super::client::{confirm, local, spawn, use_session, ApiError, NavLink, Session, STALE};
 use super::format::{dur, full, short, STAGES};
 use super::settings::{rows_of, text};
-use super::topbar::HubInfo;
-use super::{or_error, ui, Card, Field, Modal};
+use super::sidebar::HubInfo;
+use super::{or_error, ui, Card, Crumb, Field, Modal, PageBar};
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 use serde_json::{json, Value};
 
+/// The breadcrumb parent of the task and intent pages.
+const BOARD_CRUMB: Crumb = Crumb {
+    label: "Board",
+    href: "/board",
+};
 const HINT_HELP: &str = "Optional. The AI picks the affected repos during Design and explains any difference from these hints.";
 const EMPTY_HUB: &str = "This hub has no repos. Add a repo in Settings → Repos before Design.";
 const TOKENS: [&str; 4] = [
@@ -49,27 +54,11 @@ fn via_label(v: &Value) -> String {
 fn RepoBanner(repos: Vec<Value>) -> impl IntoView {
     (repos.is_empty()).then(|| {
         ui! {
-            <div role="status" class="card callout flex flex-wrap gap-2 items-center">
+            <div role="status" class="card callout warn p-4 flex flex-wrap gap-2 items-center">
                 {EMPTY_HUB}" "<a href="/settings#hub-repos">"Open Settings → Repos"</a>
             </div>
         }
     })
-}
-
-/// A page heading with its actions and a status line.
-#[component]
-fn PageHead(
-    #[prop(into)] title: Signal<String>,
-    msg: RwSignal<String>,
-    children: Children,
-) -> impl IntoView {
-    ui! {
-        <div class="flex flex-wrap gap-x-4 gap-y-2 items-center">
-            <h1 class="m-0 text-base font-semibold tracking-tight flex-1">{move || title.get()}</h1>
-            {children()}
-        </div>
-        <p class="m-0 text-sm text-muted" role="status">{move || msg.get()}</p>
-    }
 }
 
 fn load(
@@ -84,7 +73,7 @@ fn load(
     })
 }
 
-/// The hub name for page titles (`/api/app`, loaded by the top bar).
+/// The hub name for page titles (`/api/app`, loaded by the sidebar).
 fn hub_name() -> Signal<String> {
     let hub = use_context::<HubInfo>().map(|HubInfo(h)| h);
     Signal::derive(move || {
@@ -138,7 +127,7 @@ pub fn BoardView() -> impl IntoView {
                         let id = text(&t["id"]);
                         let line = format!("{id} {}: All intents finished Maintain — Mark Done?", text(&t["title"]));
                         ui! {
-                            <div class="card flex flex-wrap gap-x-4 gap-y-2 items-center">
+                            <div class="card p-4 flex flex-wrap gap-x-4 gap-y-2 items-center">
                                 <span class="flex-1">{line}</span>
                                 <button type="button" class="btn-primary" on:click=move |_| mark_done(id.clone())>"Confirm"</button>
                             </div>
@@ -153,15 +142,17 @@ pub fn BoardView() -> impl IntoView {
         })
     };
     ui! {
-        <main id="view-board" class="px-4 py-6 flex flex-col gap-6">
-            <PageHead title=Signal::derive(move || format!("Board · {}", name.get())) msg>
+        <main id="view-board">
+            <PageBar title=Signal::derive(move || format!("Board · {}", name.get())) msg>
                 <button type="button" class="btn-primary" on:click=move |_| new_open.set(true)>"+ New task"</button>
-            </PageHead>
-            <Suspense>{move || repo_list().map(|repos| ui! { <RepoBanner repos/> })}</Suspense>
-            <Suspense>{body}</Suspense>
-            <Modal title="New task" open=new_open>
-                {move || ui! { <NewTask repos=repo_list().unwrap_or_default() open=new_open/> }}
-            </Modal>
+            </PageBar>
+            <div class="px-4 py-6 flex flex-col gap-6">
+                <Suspense>{move || repo_list().map(|repos| ui! { <RepoBanner repos/> })}</Suspense>
+                <Suspense>{body}</Suspense>
+                <Modal title="New task" open=new_open>
+                    {move || ui! { <NewTask repos=repo_list().unwrap_or_default() open=new_open/> }}
+                </Modal>
+            </div>
         </main>
     }
 }
@@ -182,7 +173,7 @@ fn TaskColumns(tasks: Vec<Value>) -> impl IntoView {
                 .map(|t| ui! { <TaskCard t/> })
                 .collect_view();
             ui! {
-                <section class="card flex-1 min-w-64 flex flex-col gap-2 items-stretch">
+                <section class="card p-4 flex-1 min-w-64 flex flex-col gap-2 items-stretch">
                     <h2 class="card-title m-0">{format!("{status} ({count})")}</h2>
                     {cards}
                 </section>
@@ -389,7 +380,7 @@ fn UsageTiles(tot: Value) -> impl IntoView {
         .zip(TOKEN_LABELS)
         .map(|(k, label)| {
             let v = tot[*k].as_f64().map_or_else(|| "unknown".to_owned(), |n| full(n) + if partial { " *" } else { "" });
-            ui! { <div class="card tile"><span class="tile-label">{format!("{label} tokens")}</span><strong class="tile-num">{v}</strong></div> }
+            ui! { <div class="card p-4 tile"><span class="tile-label">{format!("{label} tokens")}</span><strong class="tile-num">{v}</strong></div> }
         })
         .collect_view();
     let note = format!(
@@ -509,7 +500,7 @@ pub fn TaskView() -> impl IntoView {
                         .into_any()
                 };
                 ui! {
-                    <div class="card flex flex-col gap-1">
+                    <div class="card p-4 flex flex-col gap-1">
                         <span>{format!("Status: {}", text(&t["status"]))}</span>
                         <span class="label">{format!("Repo hints: {}", if hints.is_empty() { "none".to_owned() } else { hints.join(", ") })}</span>
                         {Some(text(&t["description"])).filter(|d| !d.is_empty()).map(|d| ui! { <p class="m-0">{d}</p> })}
@@ -526,15 +517,17 @@ pub fn TaskView() -> impl IntoView {
         })
     };
     ui! {
-        <main id="view-task" class="px-4 py-6 flex flex-col gap-6">
-            <PageHead title msg>
-                <div class="flex gap-2 items-center"><NavLink href="/board">"← Board"</NavLink><Suspense>{actions}</Suspense></div>
-            </PageHead>
-            <Suspense>{move || repos.get().and_then(Result::ok).map(|v| ui! { <RepoBanner repos=rows_of(&v["repos"])/> })}</Suspense>
-            <Suspense>{body}</Suspense>
-            <Modal title="Add intent" open=add_open>
-                {move || task.get().and_then(Result::ok).map(|t| ui! { <AddIntent t repos=repo_list() open=add_open reload/> })}
-            </Modal>
+        <main id="view-task">
+            <PageBar title msg parent=BOARD_CRUMB>
+                <div class="flex gap-2 items-center"><Suspense>{actions}</Suspense></div>
+            </PageBar>
+            <div class="px-4 py-6 flex flex-col gap-6">
+                <Suspense>{move || repos.get().and_then(Result::ok).map(|v| ui! { <RepoBanner repos=rows_of(&v["repos"])/> })}</Suspense>
+                <Suspense>{body}</Suspense>
+                <Modal title="Add intent" open=add_open>
+                    {move || task.get().and_then(Result::ok).map(|t| ui! { <AddIntent t repos=repo_list() open=add_open reload/> })}
+                </Modal>
+            </div>
         </main>
     }
 }
@@ -631,17 +624,16 @@ pub fn IntentView() -> impl IntoView {
         })
     };
     ui! {
-        <main id="view-intent" class="px-4 py-6 flex flex-col gap-6">
-            <PageHead title msg>
-                <div class="flex gap-2 items-center">
-                    <NavLink href="/board">"← Board"</NavLink>
-                    <div class="flex gap-1" role="group" aria-label="Intent view">
-                        <button type="button" aria-pressed=move || (!telemetry.get()).to_string() on:click=move |_| telemetry.set(false)>"Stages"</button>
-                        <button type="button" aria-pressed=move || telemetry.get().to_string() on:click=move |_| telemetry.set(true)>"Telemetry"</button>
-                    </div>
+        <main id="view-intent">
+            <PageBar title msg parent=BOARD_CRUMB>
+                <div class="flex gap-1" role="group" aria-label="Intent view">
+                    <button type="button" aria-pressed=move || (!telemetry.get()).to_string() on:click=move |_| telemetry.set(false)>"Stages"</button>
+                    <button type="button" aria-pressed=move || telemetry.get().to_string() on:click=move |_| telemetry.set(true)>"Telemetry"</button>
                 </div>
-            </PageHead>
-            <Suspense>{body}</Suspense>
+            </PageBar>
+            <div class="px-4 py-6 flex flex-col gap-6">
+                <Suspense>{body}</Suspense>
+            </div>
         </main>
     }
 }
@@ -681,7 +673,7 @@ fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
             let show = show_artifact.clone();
             let st = stage.clone();
             ui! {
-                <div class="card flex-1 min-w-40 flex flex-col gap-1">
+                <div class="card p-4 flex-1 min-w-40 flex flex-col gap-1">
                     <h3 class="card-title m-0">{format!("{stage}{current}")}</h3>
                     <span><span class=status_class>{status}</span></span>
                     <span class="label">{format!("Policy: {}", r["policy"].as_str().unwrap_or("none"))}</span>
@@ -731,13 +723,13 @@ fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
             or_error(r, |a| {
                 let head = format!("{} · {} · revision {}", text(&a["stage"]), text(&a["path"]), short(a["revision"].as_str()));
                 let body = a["text"].as_str().map_or_else(|| "(no artifact yet)".to_owned(), str::to_owned);
-                ui! { <section class="card flex flex-col gap-2 min-w-0"><h2 class="card-title m-0">{head}</h2><pre class="m-0 overflow-auto max-h-[70vh] text-sm whitespace-pre-wrap">{body}</pre></section> }
+                ui! { <section class="card p-4 flex flex-col gap-2 min-w-0"><h2 class="card-title m-0">{head}</h2><pre class="m-0 overflow-auto max-h-[70vh] text-sm whitespace-pre-wrap">{body}</pre></section> }
             })
         })
     };
     ui! {
         <div class="flex flex-col gap-6">
-            {s["extension_error"].as_str().map(|e| ui! { <div role="alert" class="card callout err">{format!("Extensions: {e}")}</div> })}
+            {s["extension_error"].as_str().map(|e| ui! { <div role="alert" class="card callout err p-4">{format!("Extensions: {e}")}</div> })}
             <RunnerPanel s=s.clone() reload/>
             {needs_human.then(|| ui! { <GatePanel id=id.clone() row=cur.clone().unwrap_or_default() reload/> })}
             <AffectedRepos repos=rows_of(&s["repos"])/>

@@ -563,25 +563,114 @@ mod tests {
         std::fs::remove_dir_all(parent2).unwrap();
     }
 
-    /// AC13 (R7): the Mode, GitHub (hub only) and connection pills are in the server render.
-    #[test]
-    fn topbar_pills_render() {
+    /// The page routes each mode serves: `(hub, path)`, Mode 1's 4 then the hub's 7 (the same
+    /// rows as `pages_show_only_their_view`).
+    const PAGES: [(bool, &str); 11] = [
+        (false, "/"),
+        (false, "/monitor"),
+        (false, "/settings"),
+        (false, "/extensions"),
+        (true, "/"),
+        (true, "/monitor"),
+        (true, "/settings"),
+        (true, "/board"),
+        (true, "/board/task/t-0001"),
+        (true, "/board/intent/a"),
+        (true, "/board/extensions"),
+    ];
+
+    /// One server render of each of `PAGES`: `(hub, path, body, csp)`.
+    fn every_page() -> Vec<(bool, &'static str, String, String)> {
         let (m1, parent1, _) = fixture(&[]);
         let (hub, parent2, _) = fixture_hub(&[]);
-        let (_, _, body) = call(&hub, "GET", "/board", &[]);
-        for id in ["pill-mode", "pill-github", "pill-conn"] {
-            assert!(body.contains(&format!("id=\"{id}\"")), "{id}");
-        }
-        assert!(body.contains("Mode: hub"));
-        let (_, _, body) = call(&m1, "GET", "/monitor", &[]);
-        assert!(
-            body.contains("id=\"pill-mode\"")
-                && body.contains("id=\"pill-conn\"")
-                && body.contains("Mode: repo")
-        );
-        assert!(!body.contains("id=\"pill-github\""));
+        let out = PAGES
+            .iter()
+            .map(|&(is_hub, path)| {
+                let (status, h, body) = call(if is_hub { &hub } else { &m1 }, "GET", path, &[]);
+                assert_eq!(status, 200, "{path}");
+                let csp = h["content-security-policy"].to_str().unwrap().to_owned();
+                (is_hub, path, body, csp)
+            })
+            .collect();
         std::fs::remove_dir_all(parent1).unwrap();
         std::fs::remove_dir_all(parent2).unwrap();
+        out
+    }
+
+    /// AC6 (R3): the repo switcher, the Mode, GitHub (hub only) and connection badges and the
+    /// theme switch are in the sidebar of every page.
+    #[test]
+    fn sidebar_badges_render() {
+        for (hub, path, body, _) in every_page() {
+            let bar = super::super::http::tests::sidebar(&body);
+            let sel = bar.find("<select id=\"repo\"").expect("#repo");
+            let first = &bar[sel..][bar[sel..].find("<option").unwrap()..];
+            assert!(
+                first.starts_with("<option value=\"\"")
+                    && first[..first.find("</option>").unwrap()].ends_with(">All repos"),
+                "{path}: {first}"
+            );
+            for id in ["repo-list", "pill-mode", "pill-conn"] {
+                assert!(bar.contains(&format!("id=\"{id}\"")), "{path}: {id}");
+            }
+            assert!(bar.contains("aria-label=\"Theme\""), "{path}: theme switch");
+            assert!(
+                bar.contains(if hub { "Mode: hub" } else { "Mode: repo" }),
+                "{path}"
+            );
+            assert_eq!(bar.contains("id=\"pill-github\""), hub, "{path}");
+        }
+    }
+
+    /// AC8 (R5): the stored theme is applied before the stylesheet by an inline script that
+    /// carries this response's nonce.
+    #[test]
+    fn pre_hydrate_theme_script_carries_the_nonce() {
+        for (_, path, body, csp) in every_page() {
+            let n = nonce(&csp);
+            let script = format!(
+                "<script nonce=\"{n}\">{}</script>",
+                crate::app::theme::PRE_HYDRATE_JS
+            );
+            let at = body
+                .find(&script)
+                .unwrap_or_else(|| panic!("{path}: {script}"));
+            let css = body.find("<link rel=\"stylesheet\"").expect("stylesheet");
+            assert!(at < css, "{path}: script after the stylesheet");
+        }
+    }
+
+    /// AC5 (R3), AC7 (R4): every page renders in one sidebar shell (Board is linked only in a
+    /// hub) and starts with a page bar: breadcrumb, title, palette trigger and the page's actions.
+    #[test]
+    fn every_page_renders_in_the_shell() {
+        for (hub, path, body, _) in every_page() {
+            assert_eq!(body.matches("id=\"sidebar\"").count(), 1, "{path}");
+            // The v3 bar id, spelled in two parts so the AC13 source grep for it stays empty.
+            assert!(!body.contains(concat!("id=\"top", "bar\"")), "{path}");
+            let bar = super::super::http::tests::sidebar(&body);
+            if hub {
+                assert_eq!(bar.matches("href=\"/board\"").count(), 1, "{path}");
+            } else {
+                assert!(!bar.contains("href=\"/board"), "{path}");
+            }
+            for id in [
+                "id=\"pagebar\"",
+                "aria-label=\"Breadcrumb\"",
+                "id=\"page-title\"",
+                "id=\"palette-open\"",
+            ] {
+                assert!(body.contains(id), "{path}: {id}");
+            }
+            let at = body.find("id=\"pagebar\"").unwrap();
+            let pagebar = &body[at..at + body[at..].find("</header>").unwrap()];
+            if path.starts_with("/board/task/") || path.starts_with("/board/intent/") {
+                assert!(pagebar.contains("href=\"/board\""), "{path}: Board crumb");
+            }
+            if path == "/monitor" || (path == "/" && !hub) {
+                assert!(pagebar.contains("id=\"refresh\""), "{path}: Refresh");
+            }
+        }
     }
 
     /// AC5 (R3): pages, `/api` and `/pkg` share the guard and the security headers, 4xx included.
@@ -952,5 +1041,248 @@ mod tests {
         assert!(peak <= super::BUSY_WRITERS, "peak {peak}");
         drop(held);
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// A file of this crate, by its path from `crates/web`.
+    fn crate_file(rel: &str) -> String {
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap()
+    }
+
+    /// The CSS without its `/* */` comments.
+    fn strip_comments(css: &str) -> String {
+        let mut out = String::new();
+        let mut rest = css;
+        while let Some(i) = rest.find("/*") {
+            out.push_str(&rest[..i]);
+            rest = &rest[i + rest[i..].find("*/").unwrap() + 2..];
+        }
+        out + rest
+    }
+
+    /// The custom properties `(name, value)` of every block that starts with `header` (exactly,
+    /// e.g. `:root {`), in order. Values have their whitespace collapsed to one space.
+    fn decls(css: &str, header: &str) -> Vec<(String, String)> {
+        let css = strip_comments(css);
+        let mut out = Vec::new();
+        for (i, _) in css.match_indices(header) {
+            let body = &css[i + header.len()..];
+            let body = &body[..body.find('}').unwrap()];
+            for d in body.split(';') {
+                let Some((name, value)) = d.trim().split_once(':') else {
+                    continue;
+                };
+                if name.starts_with("--") {
+                    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+                    out.push((name.to_owned(), value));
+                }
+            }
+        }
+        out
+    }
+
+    /// The spec's token mapping (`tokens.css` name → `tailwind.css` name): `r-*` radii become
+    /// `--radius-*`; shadows, fonts and the four fills keep their name; every other is a colour.
+    fn mapped(name: &str) -> String {
+        let n = name.trim_start_matches("--");
+        if let Some(r) = n.strip_prefix("r-") {
+            format!("--radius-{r}")
+        } else if n.starts_with("shadow-")
+            || n.starts_with("font-")
+            || ["hi", "card-fill", "accent-fill", "glow"].contains(&n)
+        {
+            format!("--{n}")
+        } else {
+            format!("--color-{n}")
+        }
+    }
+
+    /// A `tokens.css` value with every `var(--x)` renamed by `mapped`.
+    fn mapped_value(value: &str) -> String {
+        let mut out = String::new();
+        let mut rest = value;
+        while let Some(i) = rest.find("var(") {
+            out.push_str(&rest[..i + 4]);
+            rest = &rest[i + 4..];
+            let end = rest.find([')', ',']).unwrap();
+            out.push_str(&mapped(rest[..end].trim()));
+            rest = &rest[end..];
+        }
+        out + rest
+    }
+
+    const LIGHT: &str = ":root[data-theme=\"light\"] {";
+
+    /// `tailwind.css` default theme: `@theme static` plus the base `:root` blocks.
+    fn tailwind_default(css: &str) -> std::collections::HashMap<String, String> {
+        let mut all = decls(css, "@theme static {");
+        all.extend(decls(css, ":root {"));
+        all.into_iter().collect()
+    }
+
+    /// AC1 (R1): the Graphite and Porcelain tokens of `docs/design/tokens.css` are in
+    /// `tailwind.css` under the mapped names, with the mapped values; light inherits the radii.
+    #[test]
+    fn tailwind_tokens_match_design() {
+        let design = crate_file("../../docs/design/tokens.css");
+        let css = crate_file("style/tailwind.css");
+        let default = tailwind_default(&css);
+        let light: std::collections::HashMap<String, String> =
+            decls(&css, LIGHT).into_iter().collect();
+        let design_dark = decls(&design, ":root {");
+        let design_light = decls(&design, LIGHT);
+        for (blocks, theme, want) in [
+            (&design_dark, &default, "default"),
+            (&design_light, &light, "light"),
+        ] {
+            for (name, value) in blocks {
+                let to = mapped(name);
+                assert_eq!(
+                    theme.get(&to),
+                    Some(&mapped_value(value)),
+                    "{want} {name} as {to}"
+                );
+            }
+        }
+        let names: Vec<&str> = design_dark.iter().map(|(n, _)| n.as_str()).collect();
+        for n in [
+            "--border-strong",
+            "--subtle",
+            "--accent-2",
+            "--accent-hover",
+            "--accent-ring",
+            "--info",
+            "--info-dim",
+            "--st-plan",
+            "--st-design",
+            "--st-build",
+            "--st-test",
+            "--st-deploy",
+            "--st-maintain",
+            "--accent-fill",
+            "--shadow-1",
+            "--hi",
+            "--card-fill",
+            "--r-sm",
+            "--r-md",
+            "--r-lg",
+        ] {
+            assert!(names.contains(&n), "tokens.css has {n}");
+            assert!(default.contains_key(&mapped(n)), "tailwind.css has {n}");
+        }
+        assert!(design_light.iter().any(|(n, _)| n == "--accent-fill"));
+        assert!(!light.keys().any(|n| n.starts_with("--radius-")));
+        assert_eq!(default["--color-bg"], "#09090b");
+        assert_eq!(default["--color-accent"], "#818cf8");
+        assert_eq!(light["--color-bg"], "#f7f7f8");
+        assert_eq!(light["--color-accent"], "#4f46e5");
+    }
+
+    /// AC2 (R1): the built CSS ships both themes, unused tokens (`st-*`) included.
+    #[cfg(site_embedded)]
+    #[test]
+    fn site_css_has_both_themes() {
+        let (_, _, css) = super::SITE
+            .iter()
+            .find(|(p, _, _)| *p == "/pkg/dtech-aidlc-web.css")
+            .expect("site css");
+        let css: String = std::str::from_utf8(css)
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        let theme = &css[css.find("@layertheme").expect("theme layer")..];
+        for d in [
+            "--color-bg:#09090b",
+            "--color-accent:#818cf8",
+            "--color-st-maintain:",
+        ] {
+            assert!(theme.contains(d), "{d}");
+        }
+        let at = css
+            .find("[data-theme=light]")
+            .or_else(|| css.find("[data-theme=\"light\"]"))
+            .expect("light rule");
+        let light = &css[at..at + css[at..].find('}').unwrap()];
+        for d in ["--color-bg:#f7f7f8", "--color-accent:#4f46e5"] {
+            assert!(light.contains(d), "{d}");
+        }
+    }
+
+    /// `css` has a rule whose selector (or one item of a selector list) is exactly `sel`,
+    /// optionally with `::before`.
+    fn has_rule(css: &str, sel: &str) -> bool {
+        css.match_indices(sel).any(|(i, _)| {
+            let before = css[..i].chars().next_back();
+            let rest = &css[i + sel.len()..];
+            let rest = rest.strip_prefix("::before").unwrap_or(rest).trim_start();
+            before.is_none_or(|c| c.is_whitespace() || c == ',' || c == '}')
+                && (rest.starts_with('{') || rest.starts_with(','))
+        })
+    }
+
+    /// AC3 (R2): the v4 component classes exist, and every `var(--x)` is a default-theme token.
+    #[test]
+    fn tailwind_classes_match_design() {
+        let raw = crate_file("style/tailwind.css");
+        let css = strip_comments(&raw);
+        for sel in [
+            ".btn",
+            ".btn-primary",
+            ".btn-danger",
+            ".btn-ghost",
+            ".seg",
+            ".badge",
+            ".badge.plain",
+            ".badge.ok",
+            ".badge.warn",
+            ".badge.err",
+            ".badge.info",
+            ".badge.accent",
+            ".badge.live",
+            ".chip",
+            ".callout",
+            ".callout.warn",
+            ".callout.err",
+            ".callout.info",
+            ".callout.accent",
+            ".card",
+            ".card-hd",
+            ".card-ft",
+            ".kbd",
+        ] {
+            assert!(has_rule(&css, sel), "no rule for {sel}");
+        }
+        for gone in [".pill {", ".tab {"] {
+            assert!(!css.contains(gone), "{gone}");
+        }
+        let default = tailwind_default(&raw);
+        for (i, _) in css.match_indices("var(--") {
+            let rest = &css[i + 4..];
+            let name = &rest[..rest.find([')', ',']).unwrap()];
+            assert!(
+                default.contains_key(name),
+                "var({name}) is not a default token"
+            );
+        }
+    }
+
+    /// AC4 (R2): the v4 `.card` has no padding, so every `card` class attribute brings its own.
+    #[test]
+    fn cards_keep_their_padding() {
+        let mut found = 0;
+        for (path, text) in app_sources() {
+            for (i, _) in text.match_indices("class=\"") {
+                let value = &text[i + 7..];
+                let value = &value[..value.find('"').unwrap()];
+                let words: Vec<&str> = value.split_whitespace().collect();
+                if words.contains(&"card") {
+                    found += 1;
+                    assert!(
+                        words.iter().any(|w| w.starts_with("p-")),
+                        "{path}: class=\"{value}\""
+                    );
+                }
+            }
+        }
+        assert!(found >= 26, "only {found} card class attributes");
     }
 }

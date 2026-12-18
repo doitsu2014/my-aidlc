@@ -5,7 +5,7 @@
 use super::client::{copy_text, spawn, use_session, ApiError, Session};
 use super::format::short;
 use super::settings::{rows_of, text};
-use super::{ui, use_mode, Field, Modal, Mode};
+use super::{ui, use_mode, Field, Modal, Mode, PageBar};
 use leptos::prelude::*;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -76,7 +76,12 @@ pub fn ExtensionsView() -> impl IntoView {
             (Err(e), _) | (_, Err(e)) => ui! { <p class="m-0 err">{e.to_string()}</p> }.into_any(),
         })
     };
-    ui! { <main id="view-extensions" class="px-4 py-6 flex flex-col gap-6"><Suspense>{page}</Suspense></main> }
+    ui! {
+        <main id="view-extensions">
+            <PageBar title="Extensions"/>
+            <div class="px-4 py-6 flex flex-col gap-6"><Suspense>{page}</Suspense></div>
+        </main>
+    }
 }
 
 /// The extensions page for a loaded listing and item detail.
@@ -254,7 +259,7 @@ pub fn ExtensionsPage(
     };
     let col = |title: String, sub: String, body: AnyView| {
         ui! {
-            <section class="card min-w-0 flex flex-col gap-2">
+            <section class="card p-4 min-w-0 flex flex-col gap-2">
                 <h3 class="card-title m-0">{title}</h3>
                 {(!sub.is_empty()).then(|| ui! { <span class="label">{sub}</span> })}
                 {body}
@@ -319,7 +324,7 @@ pub fn ExtensionsPage(
             "edit in the repo working copy"
         };
         ui! {
-            <section class="card min-w-0 flex flex-col gap-2">
+            <section class="card p-4 min-w-0 flex flex-col gap-2">
                 <h3 class="card-title m-0">"Repo layer · read-only"</h3>
                 <span class="label">{sub}</span>
                 <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{body}</pre>
@@ -376,7 +381,7 @@ pub fn ExtensionsPage(
             <p class="m-0 label">{hint}</p>
         </div>
         <div class="flex flex-wrap gap-4 items-start">
-            <nav class="card flex flex-col gap-2" aria-label="Extension files">
+            <nav class="card p-4 flex flex-col gap-2" aria-label="Extension files">
                 {group("agent", "Agents")}{group("template", "Templates")}
                 <p class="m-0 text-xs text-muted">{if hub_mode { "H hub · R repo · · absent" } else { "R repo · · absent" }}</p>
             </nav>
@@ -389,14 +394,14 @@ pub fn ExtensionsPage(
                     {col("Standard · read-only".into(), standard_path, pre(text(&detail["standard"])))}
                     {hub_col}
                     {repo_col}
-                    <section class="card min-w-0 flex flex-col gap-2">
+                    <section class="card p-4 min-w-0 flex flex-col gap-2">
                         <h3 class="card-title m-0">"Resolved brief"</h3>
                         <span class="label">"what claude -p receives"</span>
                         <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{preview}</pre>
                     </section>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <section class="card flex flex-col gap-2">
+                    <section class="card p-4 flex flex-col gap-2">
                         <h3 class="card-title m-0">"Validation"</h3>
                         <ul class="m-0 flex flex-col gap-1" aria-live="polite">
                             {move || {
@@ -407,7 +412,7 @@ pub fn ExtensionsPage(
                         <div class="flex flex-wrap gap-2 items-center">{save_row}<span class="label" role="status">{move || saved.get()}</span></div>
                         <p class="m-0 label">{save_hint}</p>
                     </section>
-                    <section class="card flex flex-col gap-2"><h3 class="card-title m-0">"Audit"</h3>{audit}</section>
+                    <section class="card p-4 flex flex-col gap-2"><h3 class="card-title m-0">"Audit"</h3>{audit}</section>
                 </div>
             </div>
         </div>
@@ -547,7 +552,7 @@ pub fn Wizard(
         );
         let value2 = value.clone();
         ui! {
-            <section class="card flex flex-col gap-2">
+            <section class="card p-4 flex flex-col gap-2">
                 <h3 class="card-title m-0">{heading}</h3>
                 <span class="label">"Existing content"</span>
                 <pre class="m-0 overflow-auto max-h-48 text-xs whitespace-pre-wrap">{old.unwrap_or_else(|| "absent".into())}</pre>

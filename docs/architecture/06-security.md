@@ -37,7 +37,7 @@ flowchart LR
 |---|---|---|
 | A remote attacker reaches the app | bind `127.0.0.1` only; exact `Host` check (421) | `monitor/mod.rs`, `http::check` |
 | A malicious web page drives the API (CSRF, DNS rebinding) | `Origin` must be ours and `Sec-Fetch-Site` same-origin or none (403); writes need exactly one `Origin`; bearer token required | `http::check` |
-| Token theft from the browser | token arrives in the URL fragment once, is kept in memory only, and is sent only as a header; `Referrer-Policy: no-referrer`; `no-store`; a test bans browser storage in `src/app` | `client.rs`, `server.rs`, `http.rs` test `token_stays_in_the_header` |
+| Token theft from the browser | token arrives in the URL fragment once, is kept in memory only, and is sent only as a header; `Referrer-Policy: no-referrer`; `no-store`; a test bans browser storage in `src/app` except `theme.rs`, which may store only the key `dtech-aidlc.theme` and cannot reach the session | `client.rs`, `server.rs`, `http.rs` test `token_stays_in_the_header` |
 | Script injection in the UI | CSP: `script-src 'self'` + nonce, `style-src 'self'`, `trusted-types 'none'`; Chart configs go through `JSON.parse`; no `eval` | `http.rs`, `server.rs`, `chart.rs` |
 | Oversized or malformed requests | 16 connections, 8 KiB head, 5 s deadline, 4 KiB / 64 KiB JSON bodies, no `Transfer-Encoding` | `server.rs`, `http.rs` |
 | Timing attack on the token | constant-time comparison; token re-read per request (rotation is immediate) | `http.rs` |
