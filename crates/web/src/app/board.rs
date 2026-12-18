@@ -1068,7 +1068,9 @@ fn GatePanel(id: String, row: Value, reload: RwSignal<u32>) -> impl IntoView {
     };
     #[cfg(feature = "hydrate")]
     {
-        use super::palette::{in_editable, shortcut, KeyPress, OverlaySignal, Shortcut};
+        use super::palette::{
+            in_editable, modal_open, shortcut, KeyPress, Overlay, OverlaySignal, Shortcut,
+        };
         let decide = decide.clone();
         let overlays = use_context::<OverlaySignal>();
         let handle = window_event_listener(leptos::ev::keydown, move |ev| {
@@ -1085,7 +1087,9 @@ fn GatePanel(id: String, row: Value, reload: RwSignal<u32>) -> impl IntoView {
             match shortcut(
                 &press,
                 in_editable(&ev),
-                overlays.and_then(|o| o.0.get_untracked()),
+                overlays
+                    .and_then(|o| o.0.get_untracked())
+                    .or_else(|| modal_open().then_some(Overlay::Dialog)),
             ) {
                 Some(Shortcut::Approve) => {
                     ev.prevent_default();

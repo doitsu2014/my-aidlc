@@ -1,6 +1,8 @@
 //! Global keyboard: `⌘K` / `Ctrl+K` opens the command palette, `?` the shortcuts dialog, `Esc`
-//! closes either. `A` / `R` belong to the intent page's decision card, which listens for them itself. The decisions (`shortcut`, `items`, `filter`) are plain functions; the DOM glue
-//! runs only after hydration. Keys typed in an editable element are never taken.
+//! closes either. `A` / `R` belong to the intent page's decision card, which listens for them
+//! itself and ignores them while any dialog is open. The decisions (`shortcut`, `items`, `filter`)
+//! are plain functions; the DOM glue runs only after hydration. Keys typed in an editable element
+//! are never taken.
 
 use super::client::{self, use_navigate_keep_hash, use_session};
 use super::sidebar::{pages, RepoFilter};
@@ -15,6 +17,9 @@ use std::time::Duration;
 pub enum Overlay {
     Palette,
     Shortcuts,
+    /// A page's own `aria-modal` dialog (any `Modal`). Found in the DOM by `modal_open`; never
+    /// stored in `OverlaySignal`.
+    Dialog,
 }
 
 #[derive(Clone, Copy)]
@@ -256,6 +261,16 @@ pub fn in_editable(ev: &leptos::ev::KeyboardEvent) -> bool {
             matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT")
                 || el.is_content_editable()
         })
+}
+
+/// Whether any `aria-modal` dialog is in the DOM. `Modal` and the palette mount theirs only while
+/// open.
+#[cfg(feature = "hydrate")]
+pub fn modal_open() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector("[aria-modal=\"true\"]").ok().flatten())
+        .is_some()
 }
 
 /// One window `keydown` listener. It acts only on a global shortcut (and then prevents the
@@ -534,6 +549,18 @@ mod tests {
             assert_eq!(shortcut(&plain("a"), false, Some(o)), None);
             assert_eq!(shortcut(&plain("r"), false, Some(o)), None);
         }
+    }
+
+    #[test]
+    fn a_and_r_with_dialog_open_is_none() {
+        for k in ["a", "A", "r", "R"] {
+            assert_eq!(shortcut(&plain(k), false, Some(Overlay::Dialog)), None);
+        }
+        assert_eq!(shortcut(&plain("a"), false, None), Some(Shortcut::Approve));
+        assert_eq!(
+            shortcut(&plain("r"), false, None),
+            Some(Shortcut::FocusReason)
+        );
     }
 
     #[test]

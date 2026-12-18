@@ -8,6 +8,8 @@ Scope is the web crate only (`crates/web`, presentation layer). No change to `cr
 
 Steps 1-5 touch separate files and can run in parallel (separate worktrees). Steps 6-9 all edit `crates/web/src/app/board.rs` and run in order after steps 1-3. Step 10 runs last. A single builder runs them 1 → 10.
 
+**Revision (Go back from Deploy, 2026-12-18).** Steps 1-10 are done and committed. The user sent the intent back with: "A and R must not fire while any dialog is open (extension brief modal); add a test." Only step 11 is new work. It runs alone, after step 10, on the current branch head. The other review findings (in-flight guard, hint on a disabled card, WCAG 2.1.4, `decision_row` with a blocked runner, the Windows link failure) are out of scope for this revision.
+
 **1. Pure helpers in `format.rs` (test-first).** Layer: web, pure presentation helpers (no Leptos, no I/O).
 - `pub fn decision_row(intent: &Value) -> Option<Value>`: the row of `intent["stages"]` whose `stage` equals `intent["stage"]`, cloned, when `intent["runner"]["state"] != "running"`, the row's `status == "ready"` and `policy == "human"`. Otherwise `None`. Same rule as `needs_human` at `board.rs:635-639`.
 - `pub fn artifact_tabs(rows: &[Value], current: &str) -> (Vec<Value>, usize)`: rows (in given order) whose `artifact` is a string, not empty and not `-`; index = position of the row whose `stage == current` among them, else `len - 1`, else 0.
@@ -77,11 +79,22 @@ Steps 1-5 touch separate files and can run in parallel (separate worktrees). Ste
 
 **10. Gate and visual check.** No code change unless a check fails; a fix gets its own commit naming the step it fixes. Commands and screenshot procedure under Proof. Record any deviation here (this file), in the same commit as the deviating change.
 
+**11. `A`/`R` are blocked while any modal dialog is open (palette.rs, board.rs; test-first).** Layer: web, keyboard decisions (pure) plus hydrate-only DOM glue. This is the fix for the Go back note.
+- Root cause: `GatePanel`'s listener (`board.rs` ~1085-1089) passes `shortcut()` only the `OverlaySignal` value, and that signal knows only the palette and the shortcuts dialog. A page's own `Modal` (`mod.rs:209`, which renders `role="dialog" aria-modal="true"` inside a `<Show>`) is not tracked. So with the extension brief open (`board.rs:869`, opened from a chip button, so focus is not editable), `A` approves behind it and `R` moves focus out of it. The same is true for every other `Modal`: New task, Add intent, Expand wizard, AI profile.
+- Fix: let `shortcut()` treat any open `aria-modal` dialog as an overlay. It already applies the rule "only Escape acts while an overlay is open", so `shortcut()` itself does not change.
+  - `palette.rs`: `Overlay` gains a third variant, `Dialog`, with the doc line "A page's own `aria-modal` dialog (any `Modal`). Found in the DOM by `modal_open`; never stored in `OverlaySignal`." Nothing matches on `Overlay` exhaustively (it is only compared with `==`), so no other code changes.
+  - `palette.rs`, next to `in_editable`: `#[cfg(feature = "hydrate")] pub fn modal_open() -> bool`. It returns whether `document.query_selector("[aria-modal=\"true\"]")` finds an element, written the same way as `lib.rs:13` (`web_sys::window().and_then(|w| w.document()).and_then(|d| d.query_selector(…).ok().flatten()).is_some()`). `Modal` and the palette mount their dialog only while open (`<Show>`), so a closed dialog is not in the DOM. The `web-sys` `Document` feature is already enabled, so `Cargo.toml` does not change.
+  - `board.rs` `GatePanel` listener: the third argument becomes `overlays.and_then(|o| o.0.get_untracked()).or_else(|| modal_open().then_some(Overlay::Dialog))`, and the `palette` import adds `modal_open, Overlay`. With `Dialog`, `shortcut()` returns `Close` for Escape and `None` for everything else. The listener's `_ => {}` arm ignores `Close`, so it neither approves, moves focus nor calls `preventDefault`.
+  - `global_keys` stays as it is. It already ignores `A`/`R`, and making it check `modal_open` would change `⌘K`/`?` over a modal, which the note does not ask for.
+  - Module doc (palette.rs line 2): add that the card ignores `A`/`R` while any dialog is open.
+- Test first, in `palette::tests`: `a_and_r_with_dialog_open_is_none`. With `Some(Overlay::Dialog)`, `plain("a")`, `plain("A")`, `plain("r")` and `plain("R")` all give `None`. With `None` (no dialog), the same `a` gives `Approve` and `r` gives `FocusReason`. Write it before the variant exists, run it, and see it fail to compile (no `Overlay::Dialog`). Then add the variant and see it pass.
+- Commit: `v4-ui-p4-intent-page step 11: A/R ignore keys while any modal dialog is open`.
+
 **Build record (pass 2).**
 - Deviation, user-requested at plan acceptance: the header title is an `h2` (step 9). Spec R1 said `h1`.
 - Deviation, fixed during step 10: in the 340 px rail the Affected repos table ran past the card (PR cut off, CI hidden), because the base `td` style is `whitespace-nowrap`. The Repo cell now has `whitespace-normal`, so the why and branch line wraps. This is a fix to step 8 in its own commit.
 - Stepper line: it wraps to two lines (`approved · delegated · rev` / `410eb05d7e`). Every tile in the grid row has the same height, so it reads cleanly. `truncate` was not added.
-- **Blocked (spec gap).** `monitor::http::tests::hub_js_strings` in `crates/web/src/monitor/http.rs` checks `board.rs` for the source markers `"Approval"` (the old card title) and `STALE` (the old import). The spec removes both: R3 replaces the "Approval" card, and the Files table says "`STALE` is no longer imported". The spec also lists `http.rs` as "Not changed". The test has failed since step 7, and it is the only failure in `cargo test --locked --workspace`. It was not edited, and the markers were not added back to `board.rs` just to pass it. Proposed fix, for human acceptance: in the `BOARD_RS` list of `hub_js_strings`, replace `"\"Approval\""` with `"gate is waiting for you"` and `"STALE"` with `"stale_revision"`. This is a test-only edit: no CSP code or CSP test changes.
+- **Blocked (spec gap), resolved:** the proposed test-only fix below was accepted and committed in c5c7503. `monitor::http::tests::hub_js_strings` in `crates/web/src/monitor/http.rs` checks `board.rs` for the source markers `"Approval"` (the old card title) and `STALE` (the old import). The spec removes both: R3 replaces the "Approval" card, and the Files table says "`STALE` is no longer imported". The spec also lists `http.rs` as "Not changed". The test has failed since step 7, and it is the only failure in `cargo test --locked --workspace`. It was not edited, and the markers were not added back to `board.rs` just to pass it. Proposed fix, for human acceptance: in the `BOARD_RS` list of `hub_js_strings`, replace `"\"Approval\""` with `"gate is waiting for you"` and `"STALE"` with `"stale_revision"`. This is a test-only edit: no CSP code or CSP test changes.
 
 ## Files touched
 
@@ -91,7 +104,8 @@ Steps 1-5 touch separate files and can run in parallel (separate worktrees). Ste
 - `crates/web/style/tailwind.css` — `.tl` rules, data-attribute hues, `.approve` (step 4).
 - `crates/web/src/monitor/server.rs` — test list of `tailwind_classes_match_design` only; no CSP code or CSP test edited (step 4).
 - `crates/web/src/app/mod.rs` — `Stepper` rev and note title; one SSR test (step 5).
-- `crates/web/src/app/board.rs` — `StagesTab` grid, `ArtifactTabs`, `Audit`, `ExtBadges` chip (6); `GatePanel` (7); `RunnerPanel`, `AiLines` deleted, `AffectedRepos` (8); `IntentView` header, `repo_name` (9); new SSR `tests` module (7-8).
+- `crates/web/src/app/board.rs` — `StagesTab` grid, `ArtifactTabs`, `Audit`, `ExtBadges` chip (6); `GatePanel` (7); `RunnerPanel`, `AiLines` deleted, `AffectedRepos` (8); `IntentView` header, `repo_name` (9); new SSR `tests` module (7-8); the `GatePanel` listener's overlay argument and import (11).
+- `crates/web/src/app/palette.rs` (step 11) — `Overlay::Dialog`, `pub fn modal_open` (hydrate), module doc line, test `a_and_r_with_dialog_open_is_none`.
 - `.dtech-aidlc/intents/v4-ui-p4-intent-page/plan.md` — only if a step deviates (recorded deviations).
 - Not touched: `crates/core`, `crates/cli`, `crates/web/src/monitor/http.rs`, the CSP code in `server.rs`, `Cargo.toml`/`Cargo.lock`.
 
@@ -109,6 +123,15 @@ What could break:
 - **Copy before load.** Copy uses the loaded artifact text; before the fetch returns it copies an empty string. Acceptable; no extra state.
 
 Riskiest step: **7** (`GatePanel`): it combines the new keyboard path, the 409 handling and the remount on reload, and part of it (the listener) is only testable in a browser.
+
+Step 11 (revision):
+- What could break: (a) If any element kept `aria-modal="true"` after its dialog closed, `A`/`R` would stay off for good. Today only `Modal` (`mod.rs:219`) and the palette (`palette.rs:386`) set it, and both are inside `<Show>`. The browser check closes the modal and then presses `A`, to prove the key still works. (b) A future dialog without `aria-modal` would not block the keys. `Modal` is the shared dialog component, so new dialogs get the attribute. (c) The listener runs one `querySelector` per keydown, and only while the decision card is mounted. That cost is negligible. (d) The listener's signature and arms do not change, so the AC4 click/key body equality is not affected.
+- The fixed path can only be tested in a browser: the unit test proves the decision, `shortcut(…, Some(Dialog))` returns `None`. The DOM lookup and its wiring are proved by the headless-Chrome check (Proof, step 11), and the wasm clippy compiles them.
+- Options rejected for step 11:
+  - A `dialog_open: bool` parameter on `shortcut()`: it changes every call site (both listeners and about eight tests), and the existing "overlay open" rule already does the same job.
+  - Registering `Modal` in `OverlaySignal`: there are six `Modal` callers, each driven by its own page signal. Each would have to set and clear the shared signal, and Escape would run `palette::close`, which handles focus for the palette. That is more code and more risk than a DOM lookup.
+  - Checking `modal_open` in `global_keys` too: it would also block `⌘K`/`?` over a modal. That may be good, but it is outside the note.
+  - Matching `[role="dialog"]` instead: `aria-modal="true"` is the attribute that marks the page behind as inert, which is the thing to check. Both current dialogs set both attributes.
 
 Options considered and rejected:
 - Rendered Markdown (pulldown-cmark → Leptos nodes): rejected by the spec (Q1); raw text in `<pre>`.
@@ -134,6 +157,7 @@ Per step (each test names the behaviour it proves; test-first where marked):
 - **Step 6:** `cargo test --locked -p dtech-aidlc-web --lib board::tests` with `artifact_tabs_render_one_tab_per_artifact_and_select_current` (three `role="tab"` labelled `intent.md`, `spec.md`, `plan.md`, exactly one `aria-selected="true"`, on `plan.md` — AC7), `audit_newest_first_reject_has_data_attributes_and_reason` and `audit_empty_says_no_decisions` (AC12). AC9 greps: `grep -n '"View artifact"\|Revision: \|Policy: ' crates/web/src/app/board.rs` prints nothing.
 - **Step 7 (test-first for SSR):** `board::tests::gate_panel_with_revision_renders_anchor_buttons_and_hint` (row `{stage: deploy, revision: "fnv1a64:a1b2c3d4e5f6", status: ready, policy: human, artifact: ".dtech-aidlc/intents/x/review.md"}` → `id="decision"`, `Approve a1b2c3d4e5`, `Reject`, `id="gate-reason"`, both `kbd` keys and "reject (outside the editor)"), `gate_panel_without_revision_disables_both_buttons` (two `disabled`, "No reported revision yet."), AC8. Code review: one `decide`, called by both buttons and the `Approve` key arm; `on_cleanup` removes the handle (AC4 second half). wasm clippy compiles the listener.
 - **Step 8 (test-first):** `board::tests::runner_not_run_shows_note_and_run`, `runner_blocked_back_reason_shows_retry_code_and_copy`, `runner_ai_for_stage_shows_model_row` (`<dt>Model</dt>` then `<dd …>claude-opus-5-5</dd>`) (AC10); `affected_repos_empty_says_chosen_at_design`, `affected_repos_pr_error_is_unavailable_with_title` (AC11). `grep -n 'fn AiLines' crates/web/src/app/board.rs` prints nothing (AC9).
+- **Step 11 (test-first):** `cargo test --locked -p dtech-aidlc-web --lib palette::tests` first fails to compile (`Overlay::Dialog` does not exist yet), then passes with `a_and_r_with_dialog_open_is_none` and every existing palette test green. `cargo clippy -p dtech-aidlc-web --lib --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings` compiles `modal_open` and the listener change. After that, run the full step 10 gate below (all six items) and the browser check "Step 11 dialog check" below.
 - **Step 9:** `board::tests::intent_header_title_is_h2_with_task_repos_and_ai`: the header renders no `<h1`, the title in an `<h2>`, the id, the runner badge, the task link, the repo chips (not the hints while `repos` is set) and `AI profile default · opus` (user-requested `h2`, R1). `cargo test --locked -p dtech-aidlc-web` otherwise green; header checked in the screenshots.
 
 Step 10, the gate, from the repo root, in this order (all must exit 0):
@@ -157,6 +181,18 @@ Visual and browser check (AC4, AC5, AC6, AC8, AC9, AC14, AC15). All files in `/p
 - Deep link (AC8): with a 1280×500 viewport, load `/board/intent/<A>#token=<t>&decision` → `#decision`'s `getBoundingClientRect().top` is near 0 and `scrollY > 0`.
 - Pair check: for every dark/light pair, `shasum` of the two PNGs differ and a visual look confirms the theme changed (P2 shipped a duplicated pair). List the files and their hashes in the step 10 report; they go into the PR description at Deploy.
 
+Step 11 dialog check (headless Chrome, throwaway hub). All files go in the scratch directory, never in the repo:
+- Build: `cargo leptos build --release`, then `cargo build --locked --release -p dtech-aidlc-web --bin dtech-aidlc-web --no-default-features --features ssr` so the server embeds the new site, and `cargo build --locked --release -p dtech-aidlc`.
+- Fixture: reuse `/private/tmp/claude-501/s/903332067631/scratchpad/p4-fixture/` if it is still there. Otherwise rebuild it with the recipe above. Only intent A (`add-apple-pay`, deploy `ready`/human, with `ext:` chips on its artifact header) is needed. `export DTECH_AIDLC_HOME=/private/tmp/claude-501/s/903332067631/scratchpad/p4-fixture/home` (never the real home). Before serving, check that the scratch DB has no queued or running `runner` rows.
+- Serve: `target/release/dtech-aidlc-web --port 7434 --hub <fixture>/hub --no-run` (never 7420). The startup line must say `runner: not started (--no-run)`. Drive Chrome with a Node CDP script in the scratch directory (`--headless=new`, own `--user-data-dir`). Use `Fetch.enable` with pattern `*/gate*`: count every paused request, then fail it (`Fetch.failRequest`), so nothing is recorded.
+- Sequence on `/board/intent/add-apple-pay#token=<t>`:
+  1. Click the `ext: … ·` chip. Assert that `document.querySelector('[aria-modal="true"]')` exists and that `document.activeElement` is not an input, textarea or select.
+  2. Press `A` (`Input.dispatchKeyEvent` keyDown/keyUp, key `a`). Assert 0 `/gate` requests and that the dialog is still open.
+  3. Press `R`. Assert that `document.activeElement.id !== 'gate-reason'` and that there are still 0 requests.
+  4. Click the modal's `Close`. Assert that no `[aria-modal="true"]` is left.
+  5. Press `A` with `document.body` focused. Assert exactly 1 `/gate` request (paused, then failed). Its body must match the AC4 shape, `{"stage":"deploy","decision":"approve",…}`.
+- Record the request counts and assertions under Evidence, then stop the server and Chrome.
+
 ### Evidence (pass 2, 2026-12-18)
 
 Gate on the step 9 tree. The rail-table fix that followed changed only a class string, and the web crate was re-checked after it:
@@ -175,3 +211,23 @@ Browser check: scratch hub and `DTECH_AIDLC_HOME` under `…/scratchpad/p4-fixtu
 - AC8: 1280×500, a fresh load of `#token=<t>&decision` gives `#decision` top 0 and `scrollY` 293. The control without `&decision` gives top 293 and `scrollY` 0.
 - AC9: the `ext: repo · …` chip opens the "deploy · resolved brief" modal.
 - AC14 pairs in `/private/tmp/claude-501/s/903332067631/scratchpad/p4-shots/` (`app-*` next to `mock-*`). Every dark/light pair has different shasums, and `data-theme` was asserted before each capture: default, decision-stale, reject-needs-reason, runner-blocked, runner-not-run, telemetry, ext-brief. There is also `app-shortcuts-dialog-dark.png`.
+
+### Evidence, step 11 (pass 2, 2026-12-18)
+
+Test first: `cargo test --locked -p dtech-aidlc-web --lib palette::tests` with only `a_and_r_with_dialog_open_is_none` added failed to compile (`E0599: no variant … named Dialog found for enum palette::Overlay`). After `Overlay::Dialog`, `modal_open` and the `GatePanel` listener change: 20 passed, 0 failed. Built as planned, no deviation.
+
+Gate on the step 11 tree:
+1. `cargo fmt --check`: exit 0.
+2. `cargo clippy --locked --workspace --all-targets -- -D warnings`: exit 0.
+3. `cargo clippy -p dtech-aidlc-web --lib --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings`: exit 0 (compiles `modal_open` and the listener).
+4. `cargo leptos build --release`: exit 0.
+5. `cargo test --locked --workspace --no-fail-fast`: exit 0. Every binary passes: web lib 168/168, core 177/177 (the `login_device_parses_code` flake did not fire).
+6. AC13: both greps print nothing.
+
+Step 11 dialog check: fixture `…/scratchpad/p4-fixture/` reused, `DTECH_AIDLC_HOME` scratch, runner rows only `awaiting_approval` (A) and `blocked` (B). `dtech-aidlc-web --port 7434 --hub hub --no-run` said `runner: not started (--no-run)`. Headless Chrome over CDP (script `…/scratchpad/p4-dialog.mjs`, output `p4-dialog.out`), `Fetch` paused and failed every `*/gate*` request. On `add-apple-pay` (card `Reject`, `Approve b83895f162`):
+1. Clicked the `ext:` chip: the `deploy · resolved brief` dialog is open (`[aria-modal="true"]` found); active element `BODY`, not editable.
+2. `A`: 0 `/gate` requests; the dialog is still open.
+3. `R`: `document.activeElement.id` is `""` (not `gate-reason`); 0 requests; the dialog is still open.
+4. Clicked `Close`: no `[aria-modal="true"]` left.
+5. `A` with `document.body` focused: exactly 1 `/gate` request (failed), body `{"stage":"deploy","decision":"approve","revision":"fnv1a64:b83895f162f0eacb:595","reason":null}`, the AC4 shape.
+Server and Chrome stopped afterwards.
