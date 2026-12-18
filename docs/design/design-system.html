@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dtech-aidlc — Design System v4</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .sw { border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-1); background: var(--surface); }
+  .sw i { display: block; height: 56px; background: var(--c); }
+  .sw div { padding: 8px 10px; font-size: 12px; }
+  .sw code { color: var(--muted); font-size: 11px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .spec { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .type-row { display: grid; grid-template-columns: 140px 1fr; gap: 16px; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .radius { width: 72px; height: 72px; background: var(--surface-2); border: 1px solid var(--border-strong); display: grid; place-items: end start; padding: 6px; font-size: 11px; color: var(--muted); }
+  .do { border-left: 3px solid var(--ok); } .dont { border-left: 3px solid var(--err); }
+</style>
+</head>
+<body>
+<div class="doc">
+  <header class="doc-hd">
+    <div class="logo">ai</div>
+    <div>
+      <div class="eyebrow">dtech-aidlc · web app</div>
+      <h1 class="h1">Design System v4</h1>
+    </div>
+    <div class="grow"></div>
+    <nav class="toc">
+      <a href="#principles">Principles</a><a href="#color">Color</a><a href="#stages">Stages</a><a href="#type">Type</a>
+      <a href="#shape">Shape</a><a href="#controls">Controls</a><a href="#status">Status</a><a href="#data">Data</a><a href="#overlay">Overlay</a><a href="#editor">Editor · Vim</a>
+      <a href="pages/index.html">Pages →</a>
+    </nav>
+    <button class="btn" onclick="document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? '' : 'light'">◐ Theme</button>
+  </header>
+
+  <section id="principles">
+    <div class="eyebrow">01 · Principles</div>
+    <h2>Calm surface, loud decisions</h2>
+    <p class="lead">The app is a control room for AI work. Most pixels are telemetry the human only glances at; a few are decisions only the human may make. The system is quiet by default and spends colour and weight on what needs a person.</p>
+    <div class="grid3">
+      <div class="card card-bd"><div class="h2">1 · Humans first</div><p class="muted">Gates awaiting a person, and blocked runs, surface in an <b>Inbox</b> on every page and a count in the sidebar. Approve/Reject is never below the fold.</p></div>
+      <div class="card card-bd"><div class="h2">2 · Stage is the spine</div><p class="muted">Every intent shows the same six-segment <b>stage rail</b>, coloured by stage hue. One visual for Board cards, Monitor rows and the Intent stepper.</p></div>
+      <div class="card card-bd"><div class="h2">3 · Evidence in place</div><p class="muted">Artifact, revision, runner log and audit sit beside the decision, not in other tabs. Ids and revisions are monospace and copyable.</p></div>
+    </div>
+  </section>
+
+  <section id="color">
+    <div class="eyebrow">02 · Color</div>
+    <h2>Neutrals, brand, semantic</h2>
+    <p class="lead">Two themes: <b>Graphite</b> (dark, default — zinc neutrals) and <b>Porcelain</b> (light — paper white, soft layered shadows). The brand moves from teal to an <b>indigo → violet</b> gradient: calmer, more premium, and distinct from every status colour. Semantic colours come in a solid + 12% "dim" pair for text-on-tint badges. Toggle the theme to see light values.</p>
+    <div class="swatches">
+      <div class="sw" style="--c:var(--bg)"><i></i><div>bg<br><code>--bg</code></div></div>
+      <div class="sw" style="--c:var(--surface)"><i></i><div>surface<br><code>--surface</code></div></div>
+      <div class="sw" style="--c:var(--surface-2)"><i></i><div>surface-2<br><code>hover / inset</code></div></div>
+      <div class="sw" style="--c:var(--surface-3)"><i></i><div>surface-3<br><code>selected / track</code></div></div>
+      <div class="sw" style="--c:var(--border)"><i></i><div>border<br><code>--border</code></div></div>
+      <div class="sw" style="--c:var(--border-strong)"><i></i><div>border-strong<br><code>controls</code></div></div>
+      <div class="sw" style="--c:var(--text)"><i></i><div>text<br><code>--text</code></div></div>
+      <div class="sw" style="--c:var(--muted)"><i></i><div>muted<br><code>--muted</code></div></div>
+      <div class="sw" style="--c:var(--subtle)"><i></i><div>subtle<br><code>ids, headers</code></div></div>
+      <div class="sw" style="--c:var(--accent)"><i></i><div>accent<br><code>primary action</code></div></div>
+      <div class="sw" style="--c:var(--ok)"><i></i><div>ok<br><code>approved, done</code></div></div>
+      <div class="sw" style="--c:var(--warn)"><i></i><div>warn<br><code>awaiting you</code></div></div>
+      <div class="sw" style="--c:var(--err)"><i></i><div>err<br><code>blocked, error</code></div></div>
+      <div class="sw" style="--c:var(--info)"><i></i><div>info<br><code>running, queued</code></div></div>
+    </div>
+  </section>
+
+  <section id="stages">
+    <div class="eyebrow">03 · Stages</div>
+    <h2>Six hues, one rail</h2>
+    <p class="lead">Each stage owns a hue used for rails, stage chips, stepper bars and chart series grouped by stage. The rail replaces v3's six dots: wider hit area, readable at a glance, and it encodes <i>awaiting you</i> (striped amber) and <i>blocked</i> (red).</p>
+    <div class="grid2">
+      <div class="card card-bd">
+        <div class="spec" style="margin-bottom:16px">
+          <span class="stage" style="--c:var(--st-plan)">plan</span>
+          <span class="stage" style="--c:var(--st-design)">design</span>
+          <span class="stage" style="--c:var(--st-build)">build</span>
+          <span class="stage" style="--c:var(--st-test)">test</span>
+          <span class="stage" style="--c:var(--st-deploy)">deploy</span>
+          <span class="stage" style="--c:var(--st-maintain)">maintain</span>
+        </div>
+        <table>
+          <tbody>
+            <tr><td>Running in build</td><td><div class="rail"><i class="done"></i><i class="done"></i><i class="cur"></i><i></i><i></i><i></i></div></td><td class="muted">build 3/6</td></tr>
+            <tr><td>Awaiting human at deploy</td><td><div class="rail"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="wait"></i><i></i></div></td><td class="muted">deploy 5/6 · you</td></tr>
+            <tr><td>Blocked in test</td><td><div class="rail"><i class="done"></i><i class="done"></i><i class="done"></i><i class="blocked"></i><i></i><i></i></div></td><td class="muted">test 4/6 · blocked</td></tr>
+            <tr><td>Done</td><td><div class="rail"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div></td><td class="muted">done 6/6</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card card-bd">
+        <div class="eyebrow" style="margin-bottom:10px">Stepper · Intent header</div>
+        <div class="stepper">
+          <div class="step done"><div class="n">01</div><div class="t">plan</div><div class="s">approved</div></div>
+          <div class="step done"><div class="n">02</div><div class="t">design</div><div class="s">approved</div></div>
+          <div class="step done"><div class="n">03</div><div class="t">build</div><div class="s">approved</div></div>
+          <div class="step done"><div class="n">04</div><div class="t">test</div><div class="s">approved</div></div>
+          <div class="step cur"><div class="n">05</div><div class="t">deploy</div><div class="s" style="color:var(--warn)">● needs you</div></div>
+          <div class="step"><div class="n">06</div><div class="t">maintain</div><div class="s">pending</div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="type">
+    <div class="eyebrow">04 · Type</div>
+    <h2>System sans + mono</h2>
+    <p class="lead">No web fonts (CSP). One sans for UI, monospace only for identifiers, revisions, paths, commands and logs — never for prose or headings (a change from v3's all-mono monitor).</p>
+    <div class="card card-bd">
+      <div class="type-row"><span class="muted">Page title · 22/650</span><span class="h1">Board · Acme Hub</span></div>
+      <div class="type-row"><span class="muted">Section · 16/600</span><span class="h2">Affected repos</span></div>
+      <div class="type-row"><span class="muted">KPI · 28/650 tnum</span><span class="kpi" style="padding:0"><span class="v">382.7K</span></span></div>
+      <div class="type-row"><span class="muted">Body · 14/400</span><span>Stage deploy waits for a human decision.</span></div>
+      <div class="type-row"><span class="muted">Small · 13/400</span><span style="font-size:13px">Runs <code>claude -p</code> and costs tokens.</span></div>
+      <div class="type-row"><span class="muted">Eyebrow · 11/600 caps</span><span class="eyebrow">Agents and models</span></div>
+      <div class="type-row" style="border:0"><span class="muted">Mono · 12/500</span><span class="mono" style="font-size:12px">I-42 · rev a1b2c3d · .dtech-aidlc/intents/I-42/spec.md</span></div>
+    </div>
+  </section>
+
+  <section id="shape">
+    <div class="eyebrow">05 · Shape &amp; depth</div>
+    <h2>Radius, elevation, spacing</h2>
+    <p class="lead">4-px spacing grid (4 · 8 · 12 · 16 · 24 · 32). Elevation is a 1-px ring plus a soft shadow, with a faint top highlight in dark mode instead of heavier borders.</p>
+    <div class="spec">
+      <div class="radius" style="border-radius:var(--r-sm)">sm 6</div>
+      <div class="radius" style="border-radius:var(--r-md)">md 8</div>
+      <div class="radius" style="border-radius:var(--r-lg)">lg 12</div>
+      <div class="radius" style="border-radius:var(--r-xl)">xl 16</div>
+      <div class="card" style="width:160px;height:72px;display:grid;place-items:center" >shadow-1 · card</div>
+      <div class="card" style="width:160px;height:72px;display:grid;place-items:center;box-shadow:var(--shadow-2)">shadow-2 · modal</div>
+    </div>
+  </section>
+
+  <section id="controls">
+    <div class="eyebrow">06 · Controls</div>
+    <h2>Buttons, inputs, toggles</h2>
+    <p class="lead">One primary per view. Destructive actions are outlined red and always confirm. Segmented controls replace rows of pressed buttons (ranges, group-by, Stages | Telemetry).</p>
+    <div class="grid2">
+      <div class="card card-bd" style="display:flex;flex-direction:column;gap:14px">
+        <div class="spec"><button class="btn btn-primary">+ New task</button><button class="btn">Refresh</button><button class="btn btn-ghost">Cancel</button><button class="btn btn-danger">Reject</button><button class="btn" disabled>Disabled</button></div>
+        <div class="spec"><button class="btn btn-primary btn-lg">✓ Approve deploy</button><button class="btn btn-sm">Copy</button><span class="kbd">⌘K</span><span class="kbd">A</span><span class="kbd">R</span></div>
+        <div class="spec"><div class="seg"><button>7d</button><button aria-pressed="true">30d</button><button>90d</button><button>All</button></div>
+          <div class="seg"><button aria-pressed="true">Stages</button><button>Telemetry</button></div></div>
+        <div class="spec"><span class="switch on"></span><span>Auto-refresh · 5 s</span><span class="switch"></span><span class="muted">off</span><label class="check"><input type="checkbox" checked> api</label><label class="check"><input type="checkbox"> web</label></div>
+      </div>
+      <div class="card card-bd" style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
+        <div class="field"><label>Title</label><input class="input" value="Checkout revamp"><span class="help">Max 200 characters.</span></div>
+        <div class="field has-error"><label>Title</label><input class="input" value=""><span class="error">Title is required.</span></div>
+        <div class="field"><label>Gate policy · deploy</label><select class="select"><option>human</option><option>delegated</option></select></div>
+        <div class="field"><label>Search</label><input class="input" placeholder="Filter events…"></div>
+        <div class="field" style="grid-column:1/-1"><label>Reason</label><textarea class="textarea" placeholder="Required to reject"></textarea></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="status">
+    <div class="eyebrow">07 · Status</div>
+    <h2>Badges &amp; callouts</h2>
+    <p class="lead">Runner states map to one badge each. Callouts carry page-level conditions (empty hub, extension errors, stale revisions).</p>
+    <div class="grid2">
+      <div class="card card-bd" style="display:flex;flex-direction:column;gap:12px">
+        <div class="spec"><span class="badge">pending</span><span class="badge info live">running</span><span class="badge info">queued</span><span class="badge warn">awaiting_approval</span><span class="badge err">blocked</span><span class="badge ok">approved</span><span class="badge">skipped</span></div>
+        <div class="spec"><span class="badge ok">connected</span><span class="badge warn">connecting</span><span class="badge err">offline</span><span class="badge plain">Mode: hub</span><span class="badge accent">GitHub · signed in</span></div>
+        <div class="spec"><span class="chip">api</span><span class="chip">web</span><span class="chip">+2</span><span class="chip">#128 OPEN</span><span class="chip">rev a1b2c3d</span><span class="chip">ext: hub · 3f9e1a2</span></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <div class="callout warn"><b>⚠</b><div><b>This hub has no repos.</b> Add a repo before Design. <a href="#">Open Settings → Repos</a></div></div>
+        <div class="callout err"><b>✕</b><div><b>Artifact changed since this page loaded.</b> Reload to review revision <code>c4d5e6f</code>.</div></div>
+        <div class="callout info"><b>i</b><div>Port changes apply after a restart of <code>dtech-aidlc-web</code>.</div></div>
+        <div class="callout accent"><b>✓</b><div><b>T-12 Checkout revamp</b> — all intents finished Maintain. <a href="#">Mark Done</a></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="data">
+    <div class="eyebrow">08 · Data display</div>
+    <h2>KPI tiles &amp; tables</h2>
+    <p class="lead">Tiles lead with the number, then delta vs previous period, then an area sparkline. Tables use sticky caps headers, right-aligned tabular numbers, and a red left edge for error rows.</p>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px">
+      <div class="card kpi"><div class="eyebrow">Sessions</div><div class="row"><span class="v">48</span><span class="d up">▲ 12%</span></div>
+        <svg viewBox="0 0 100 30" preserveAspectRatio="none"><path d="M0 24 L15 20 L30 22 L45 14 L60 16 L75 8 L100 10 L100 30 L0 30Z" fill="var(--accent-dim)"/><path d="M0 24 L15 20 L30 22 L45 14 L60 16 L75 8 L100 10" fill="none" stroke="var(--accent)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg></div>
+      <div class="card kpi"><div class="eyebrow">Agent time</div><div class="row"><span class="v">3h 12m</span><span class="d up">▲ 4%</span></div>
+        <svg viewBox="0 0 100 30" preserveAspectRatio="none"><path d="M0 20 L20 18 L40 22 L60 12 L80 14 L100 6 L100 30 L0 30Z" fill="var(--info-dim)"/><path d="M0 20 L20 18 L40 22 L60 12 L80 14 L100 6" fill="none" stroke="var(--info)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg></div>
+      <div class="card kpi"><div class="eyebrow">Tokens</div><div class="row"><span class="v">382.7K</span><span class="d down">▼ 5%</span></div>
+        <svg viewBox="0 0 100 30" preserveAspectRatio="none"><path d="M0 10 L20 14 L40 12 L60 18 L80 16 L100 20 L100 30 L0 30Z" fill="color-mix(in srgb, var(--st-plan) 14%, transparent)"/><path d="M0 10 L20 14 L40 12 L60 18 L80 16 L100 20" fill="none" stroke="var(--st-plan)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg></div>
+      <div class="card kpi"><div class="eyebrow">Errors</div><div class="row"><span class="v">3</span><span class="d down">▲ 2</span></div>
+        <svg viewBox="0 0 100 30" preserveAspectRatio="none"><path d="M0 28 L30 28 L45 20 L60 28 L80 24 L100 26 L100 30 L0 30Z" fill="var(--err-dim)"/><path d="M0 28 L30 28 L45 20 L60 28 L80 24 L100 26" fill="none" stroke="var(--err)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg></div>
+    </div>
+    <div class="card table-wrap">
+      <table>
+        <thead><tr><th>Session</th><th>Updated</th><th>Checkpoint</th><th>Outcome</th><th class="num">Responses</th><th class="num">Input</th><th class="num">Output</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">14e20af4</td><td class="muted">12/18 15:50</td><td>turn</td><td><span class="badge ok">ok</span></td><td class="num">123</td><td class="num">69,084</td><td class="num">97,143</td></tr>
+          <tr class="is-error"><td class="mono">1f449161</td><td class="muted">12/18 11:55</td><td>session_end</td><td><span class="badge err">error</span> <span class="muted">source_unavailable</span></td><td class="num">0</td><td class="num subtle">unknown</td><td class="num subtle">unknown</td></tr>
+          <tr><td class="mono">12089dc3</td><td class="muted">12/18 13:41</td><td>session_end</td><td><span class="badge ok">ok</span></td><td class="num">108</td><td class="num">81,029</td><td class="num">61,087</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="overlay">
+    <div class="eyebrow">09 · Overlay</div>
+    <h2>Modal &amp; command palette</h2>
+    <p class="lead">Modals are 520 px, xl radius, with a tinted footer for actions. <span class="kbd">⌘K</span> opens a palette to jump to any task, intent, repo or setting — the biggest navigation upgrade over v3's tab bar.</p>
+    <div class="grid2">
+      <div class="frame" style="height:340px;background:var(--bg)"><div class="scrim">
+        <div class="modal">
+          <div class="card-hd"><span class="h2">New task</span><div class="grow"></div><button class="btn btn-ghost btn-sm">✕</button></div>
+          <div class="card-bd" style="display:flex;flex-direction:column;gap:12px">
+            <div class="field"><label>Title</label><input class="input" value="Checkout revamp"></div>
+            <div class="field"><label>Repo hints <span class="subtle" style="font-weight:400">· optional</span></label>
+              <div class="spec"><label class="check"><input type="checkbox" checked> api</label><label class="check"><input type="checkbox" checked> web</label><label class="check"><input type="checkbox"> mobile</label></div></div>
+          </div>
+          <div class="card-ft"><button class="btn btn-ghost">Cancel</button><button class="btn btn-primary">Create task</button></div>
+        </div></div></div>
+      <div class="frame" style="height:340px;background:var(--bg)"><div class="scrim" style="place-items:start center;padding-top:40px">
+        <div class="modal" style="width:480px">
+          <div class="row" style="padding:12px 14px;border-bottom:1px solid var(--border)"><span class="subtle">⌕</span><span>apple pay</span><div class="grow"></div><span class="kbd">esc</span></div>
+          <div style="padding:6px">
+            <div class="eyebrow" style="padding:8px 10px 4px">Intents</div>
+            <div class="row" style="padding:8px 10px;border-radius:8px;background:var(--surface-2)"><span class="id">I-42</span><span>Add Apple Pay</span><div class="grow"></div><span class="stage" style="--c:var(--st-deploy)">deploy</span></div>
+            <div class="row" style="padding:8px 10px"><span class="id">I-38</span><span>Apple Pay webhook retries</span><div class="grow"></div><span class="stage" style="--c:var(--st-maintain)">maintain</span></div>
+            <div class="eyebrow" style="padding:8px 10px 4px">Tasks</div>
+            <div class="row" style="padding:8px 10px"><span class="id">T-12</span><span>Checkout revamp</span><div class="grow"></div><span class="muted" style="font-size:12px">3 intents</span></div>
+            <div class="eyebrow" style="padding:8px 10px 4px">Actions</div>
+            <div class="row" style="padding:8px 10px"><span>+ New task</span><div class="grow"></div><span class="kbd">N</span></div>
+          </div>
+        </div></div></div>
+    </div>
+  </section>
+  <section id="editor">
+    <div class="eyebrow">10 · Editor</div>
+    <h2>Markdown editor with optional Vim mode</h2>
+    <p class="lead">Used for multi-line Markdown only: the <b>Extensions</b> layer editor, the <b>task description</b> and the <b>gate reason</b>. Vim is off by default. The <span class="mono">VIM</span> switch in the editor bar is a personal preference, remembered in this browser. Single-line inputs (titles, URLs, ports) never get Vim.</p>
+    <div class="grid3">
+      <div class="ed">
+        <div class="ed-bar"><span>Description</span><div class="grow"></div><span class="vim"><span class="switch"></span>VIM</span></div>
+        <div class="ed-body" style="min-height:120px"><div class="ed-gutter"><b>1</b>
+2</div><div class="ed-text"><span class="cl">Single-page checkout with wallets,<span class="cur-bar">&#8203;</span></span>address autocomplete.</div></div>
+        <div class="ed-status"><span>Plain</span><div class="grow"></div><span>1:34</span></div>
+      </div>
+      <div class="ed focus">
+        <div class="ed-bar"><span>Description</span><div class="grow"></div><span class="vim"><span class="switch on"></span>VIM</span></div>
+        <div class="ed-body" style="min-height:120px"><div class="ed-gutter">1
+<b>2</b>
+1</div><div class="ed-text"><span class="md-h">## Goal</span>
+<span class="cl">Single-page <span class="cur-block">c</span>heckout with wallets,</span>address autocomplete.</div></div>
+        <div class="ed-status"><span class="mode normal">NORMAL</span><span class="cmd">:wq</span><div class="grow"></div><span>2:13</span></div>
+      </div>
+      <div class="ed">
+        <div class="ed-bar"><span>Description</span><div class="grow"></div><span class="vim"><span class="switch on"></span>VIM</span></div>
+        <div class="ed-body" style="min-height:120px"><div class="ed-gutter">1
+<b>2</b>
+1</div><div class="ed-text"><span class="md-h">## Goal</span>
+<span class="cl">Single-page <span class="sel">checkout with wallets</span>,</span>address autocomplete.</div></div>
+        <div class="ed-status"><span class="mode visual">VISUAL</span><div class="grow"></div><span>21 chars</span><span>2:33</span></div>
+      </div>
+    </div>
+    <div class="card table-wrap" style="margin-top:16px">
+      <table>
+        <thead><tr><th>Rule</th><th>Behaviour</th></tr></thead>
+        <tbody>
+          <tr><td><b>Esc</b> inside a modal</td><td>Goes back to NORMAL mode and <b>never closes the dialog</b>. Close with <span class="kbd">:q</span> or the ✕ button.</td></tr>
+          <tr><td><span class="kbd">:w</span> / <span class="kbd">:wq</span> / <span class="kbd">:q</span></td><td>Run the same action as the form's primary button: Save hub layer or Create task, with the same validation. <span class="mono">:q</span> on unsaved changes asks for confirmation; <span class="mono">:q!</span> discards them.</td></tr>
+          <tr><td>Gate reason</td><td>Only motions and editing. <b>No ex command approves or rejects a gate.</b> That decision always takes an explicit button press.</td></tr>
+          <tr><td>Page shortcuts</td><td><span class="kbd">A</span> <span class="kbd">R</span> <span class="kbd">N</span> <span class="kbd">⌘K</span> are suspended while an editor has focus.</td></tr>
+          <tr><td>Status line</td><td>Mode pill (NORMAL / INSERT / VISUAL), pending command and cursor position. Mode changes are announced to screen readers through <span class="mono">aria-live="polite"</span>.</td></tr>
+          <tr><td>Line numbers</td><td>Relative when Vim is on (for jumps like <span class="mono">5j</span>), absolute when off.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+</body>
+</html>
