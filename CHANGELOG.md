@@ -12,6 +12,13 @@ Task types:
 - Tasks created before this release have no `type`: no chip, and they show only under the filter's "Type: all". Nothing is backfilled.
 - The AI endpoint URL placeholders no longer spell out a URL scheme (the CSP source check bans `https://` in app sources).
 
+Live session output and a per-intent model:
+
+- Runner sessions run `claude -p … --output-format stream-json --verbose`. The runner turns each event into a readable line as it arrives (`thinking: …`, assistant text, `→ Tool: input`, `← first line of the result (+N lines)`, `✓ result: success · N turns · time · $cost`; subagent lines indented with `│`) and appends it to `intents/<id>/runs/<stage>-<n>.log`, masking the AI profile key and the GitHub token. The log was the final answer only; it is now the whole session. Other stderr and non-JSON lines are kept as they are.
+- `GET /api/intents/<id>/log[?after=<byte offset>]` returns `{log, state, from, next, text}`: the new text of the current (or last) run log, at most 64 KiB, or its last 64 KiB without `after`. `after=<digits>` is the only query this route takes; every other intent route still answers `400 bad_query` to a query.
+- Intent page → Runner: a Live log that updates every 1.5 s while the run is queued or running (the last run's log otherwise), follows the end until you scroll up, with a Follow toggle; the page reloads when the run state changes.
+- Per-intent model: `dtech-aidlc intent model <id> <model|default>` or the Runner card's "Model for next run" select (`PUT /api/intents/<id>/model {"model"}`) stores `model` in the intent's `state.json` and logs a `model` history entry. The next session of the intent uses it as `--model` and for every agent in `--agents`. Precedence: intent model > the agent's `config model` > the agent's default; `inherit` means the AI profile's default model. It applies from the next stage or retry: a running `claude -p` session keeps its model. `status` and `GET /api/intents/<id>` return `model`; `next` reports `model_source: "intent"`. Sessions are denied `dtech-aidlc intent model`.
+
 ## 2.23.0
 
 Docker image with gh and Claude Code; stronger AI profiles:

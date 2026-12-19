@@ -92,7 +92,8 @@ Secrets (AI keys, GitHub PAT) are **never** in these files. They live in the OS 
 | `stages.<stage>.artifact_revision` · `revision` · `review_revision` | hashes recorded by `report`; decisions must name them |
 | `stages.<stage>.stale` | artifact predates a reject or back |
 | `repos` | affected repos, frozen when Design is approved (hub only) |
-| `history[]` | `{at, action, stage, by, via, origin, note}`; gate entries add `decision, actor, revision, reason` |
+| `model` | the model the intent's next runner sessions use (alias, `inherit` or id); absent = the agents' configured models (hub runner only) |
+| `history[]` | `{at, action, stage, by, via, origin, note}`; gate entries add `decision, actor, revision, reason`; a model change is `action: "model"` with the model (or `default`) as `note` |
 | `closed` | `{at, note}` when the intent was closed |
 
 Revisions use the format `fnv1a64:<16 hex>:<length>` (`util::fingerprint`). For Build, `revision` is prefixed `plan:` and `review_revision` is `build:` + a hash of the git diff and untracked files.

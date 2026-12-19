@@ -76,6 +76,8 @@ sequenceDiagram
 | BR-RUN-11 | Runner thread survives panics; state file written only on real change | M |
 | BR-RUN-12 | The `claude` binary is configurable (`DTECH_AIDLC_CLAUDE`) for tests and custom installs | M |
 | BR-RUN-13 | One runner per hub: the first process to take `<hub>/.dtech-aidlc/runner.lock` runs the queue; `hub run` exits with an error when the lock is held | M |
+| BR-RUN-14 | Sessions stream their events (`--output-format stream-json --verbose`); the runner writes them to the run log as readable lines (thinking, text, tool calls, short results, final result) as they arrive, secrets masked; the intent page shows them live (polling `GET /api/intents/<id>/log?after=<offset>`, 1.5 s) | M |
+| BR-RUN-15 | Per-intent model (`dtech-aidlc intent model <id> <model\|default>` or the Runner card): wins over `config model` for `--model` and every agent of the intent's next session; it applies from the next stage or retry, never to the running session; each change is a `model` history entry | M |
 
 ## 8. Non-functional requirements
 
@@ -84,7 +86,7 @@ sequenceDiagram
 
 ## 9. Data
 
-Runner state (state, stage, pid, identity, spawns, retries, per-stage AI record) is a row in the `runner` table of `~/.dtech-aidlc/dtech-aidlc.db`, keyed by hub and intent. `intents/<id>/runs/` (settings, logs) and `<hub>/.dtech-aidlc/runner.lock` stay files.
+The per-intent model is `model` in the intent's `state.json`. Runner state (state, stage, pid, identity, spawns, retries, per-stage AI record) is a row in the `runner` table of `~/.dtech-aidlc/dtech-aidlc.db`, keyed by hub and intent. `intents/<id>/runs/` (settings, logs) and `<hub>/.dtech-aidlc/runner.lock` stay files.
 
 ## 10. Acceptance criteria
 
@@ -95,6 +97,8 @@ Runner state (state, stage, pid, identity, spawns, retries, per-stage AI record)
 | AC-RUN-03 | Session env contains no board token and no inherited `ANTHROPIC_*` |
 | AC-RUN-04 | A real `claude -p` session cannot run gate commands or merge PRs |
 | AC-RUN-05 | `dtech-aidlc-web --no-run` spawns nothing; stopping `dtech-aidlc-web` leaves no `claude` child |
+| AC-RUN-06 | A running session's thinking, tool calls and results appear in the intent page's Live log without a reload; the log file holds the same readable lines and no raw JSON |
+| AC-RUN-07 | After `intent model <id> haiku`, the next session gets `--model haiku` and `haiku` for every agent; the running session is not restarted |
 
 ## 11. Status and known gaps
 
@@ -104,7 +108,8 @@ Done, with the gaps below.
 |---|---|
 | `dtech-aidlc hub run` stopped with Ctrl-C does not stop its sessions (only the web app does) | Known gap |
 | Windows has no runner | NFR-COM-01 |
-| Real `claude` flags (`--settings`, `--append-system-prompt`, …) and the `Edit(path)` denies checked only by hand (AC-RUN-04) | Manual check |
+| Real `claude` flags (`--settings`, `--append-system-prompt`, `--output-format stream-json`, …) and the `Edit(path)` denies checked only by hand (AC-RUN-04) | Manual check |
+| A model change cannot reach a running `claude -p`; it waits for the next stage or Retry | By design (BR-RUN-15) |
 
 ## 12. Risks, dependencies, open questions
 

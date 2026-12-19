@@ -54,6 +54,7 @@ dtech-aidlc close   <id> --reason "…"               people only
 dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note "…"]   Claude, after you answer a question
 
 dtech-aidlc hub run [--hub <name>]                  run the hub's queue in this terminal, no web app (Unix)
+dtech-aidlc intent model <id> <model|default>       the model for the intent's next sessions (a running one keeps its own)
 dtech-aidlc monitor [<id>] [--repo <name>] [--limit <n>]   the Monitor data as text: intents, events, one intent's timeline
 dtech-aidlc-web [--port <n>] [--hub <name>]         dashboard for all registered repos (default port 7420); board in hub mode
 dtech-aidlc token show|rotate                       print or replace the fixed access token
@@ -71,6 +72,7 @@ The runner itself (states, worktrees, Retry, binaries) is described in the [runb
 
 - **Cost.** A new task intent (`start --task` or the board's Add intent) is queued at once, so a running `dtech-aidlc-web` starts a session for it straight away. Plain intents run only after **Run** on the intent page.
 - **AI profiles** (Settings → AI or `dtech-aidlc ai`): `machine` (Claude Code's login on this machine, the default; log in with `claude` once first), `apikey`, `endpoint` (an LLM gateway, `format` `anthropic` or `openai`) and `oauth` (Sign in with Claude). Map `opus`/`sonnet`/`haiku`/`fable` to model ids; **Test** sends one tiny request per model through the runner's own env. Each stage records the profile and model it ran with.
+- **Live log and model.** Each session's events land in `.dtech-aidlc/intents/<id>/runs/<stage>-<n>.log` as readable lines while it runs (`tail -f` it, or watch the intent page's Live log). An intent's model (`dtech-aidlc intent model` or the Runner card) wins over `config model` for every agent of that intent's next session; `inherit` means the AI profile's default. The running `claude -p` keeps the model it started with.
 - **GitHub method B** scopes: a fine-grained PAT with Contents RW, Pull requests RW, Metadata R, Checks R and Actions R, limited to the hub repos. Sessions and Check access then use `GH_TOKEN` and an env-only git credential helper (git 2.31+), never the machine login. Method A keeps the machine `gh` accounts, with a device-code **Sign in** on the board. The hub never merges a PR.
 - **What a hub kept in git should ignore:** `.dtech-aidlc/intents/*/runs/`, `.dtech-aidlc/worktrees/`, `.dtech-aidlc/repos/`, `.dtech-aidlc/gh-b/`, `.dtech-aidlc/ai-test/` and `.dtech-aidlc/ai-tests.json`.
 
