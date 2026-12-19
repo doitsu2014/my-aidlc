@@ -106,20 +106,58 @@ pub fn ExtensionsPage(
             .map(text)
             .collect::<Vec<_>>(),
     );
-    let preview_map = RwSignal::new(None::<Value>);
+    // The last dry run's preview, with the draft it was built from (spec Q4).
+    let preview_map = RwSignal::new(None::<(Value, String)>);
     let seq = StoredValue::new(0u32);
     let wizard_open = RwSignal::new(false);
     let tab = RwSignal::new(if hub_mode { "hub" } else { "repo" });
     let write_error = RwSignal::new(None::<String>);
     let (kind, name) = (text(&detail["kind"]), text(&detail["name"]));
     let hub_rev = detail["hub"]["revision"].clone();
-    let standard_preview = detail["preview"].clone();
-    let preview = move || {
-        let m = preview_map
-            .get()
-            .unwrap_or_else(|| standard_preview.clone());
-        let r = repo.get();
-        m.get(&r).or(m.get("-")).map(text).unwrap_or_default()
+    let loaded = (
+        detail["preview"].clone(),
+        detail["hub"]["text"].as_str().map(str::to_owned),
+    );
+    let (standard, detail_repos) = (text(&detail["standard"]), rows_of(&detail["repos"]));
+    let agent_selected = kind == "agent";
+    // The resolved brief for the context (`-` for the hub, else the repo, falling back to `-`),
+    // split by source against the layer texts that built it.
+    let preview = {
+        let dr = detail_repos.clone();
+        move || {
+            let (m, hub_text) = preview_map
+                .get()
+                .map(|(m, sent)| (m, Some(sent)))
+                .unwrap_or_else(|| loaded.clone());
+            let r = repo.get();
+            let key = if layer.get() == "hub" || r.is_empty() {
+                "-"
+            } else {
+                r.as_str()
+            };
+            let (brief, key) = match m.get(key) {
+                Some(b) => (text(b), key),
+                None => (m.get("-").map(text).unwrap_or_default(), "-"),
+            };
+            let repo_text = (key != "-")
+                .then(|| dr.iter().find(|x| x["name"] == key))
+                .flatten()
+                .and_then(|x| x["text"].as_str());
+            let hub_text = hub_text.as_deref().filter(|_| hub_mode);
+            let layers: Vec<&str> = hub_text.into_iter().chain(repo_text).collect();
+            segments(&brief, agent_selected, &standard, &layers)
+                .into_iter()
+                .map(|(source, piece)| {
+                    let (class, piece) = match source {
+                        Source::Standard => ("res-std", piece.as_str()),
+                        // A block starts on its own line anyway.
+                        Source::Hub => ("res-hub", piece.strip_prefix('\n').unwrap_or(&piece)),
+                        Source::Repo => ("res-repo", piece.strip_prefix('\n').unwrap_or(&piece)),
+                    };
+                    ui! { <span class=class>{piece.to_owned()}</span> }
+                })
+                .collect_view()
+        }
     };
     let hint = {
         let (list, repos) = (list.clone(), repos.clone());
@@ -168,14 +206,16 @@ pub fn ExtensionsPage(
                     return;
                 }
                 spawn(async move {
-                    let r = put_ext(session, &k, &n, &draft.get_untracked(), &rev, true).await;
+                    let sent = draft.get_untracked();
+                    let r = put_ext(session, &k, &n, &sent, &rev, true).await;
                     if seq.get_value() != mine {
                         return;
                     }
                     match r {
                         Ok(b) => {
                             errors.set(rows_of(&b["errors"]).iter().map(text).collect());
-                            preview_map.set(Some(b["preview"].clone()).filter(|p| !p.is_null()));
+                            let p = b["preview"].clone();
+                            preview_map.set((!p.is_null()).then_some((p, sent)));
                         }
                         Err(e) => errors.set(vec![message(&e)]),
                     }
@@ -289,7 +329,6 @@ pub fn ExtensionsPage(
         })
         .collect_view();
     let path = text(&detail["path"]);
-    let detail_repos = rows_of(&detail["repos"]);
     let hub_chip = if detail["hub"].is_null() {
         "new".to_owned()
     } else {
@@ -412,8 +451,13 @@ pub fn ExtensionsPage(
         }
         .into_any()
     };
-    let audit = if hub_mode {
-        let lines = rows_of(&list["audit"])
+    let audit = hub_mode.then(|| {
+        let rows = rows_of(&list["audit"]);
+        if rows.is_empty() {
+            return ui! { <p class="m-0 p-4 text-xs text-subtle">"No hub layer changes yet."</p> }
+                .into_any();
+        }
+        let lines = rows
             .iter()
             .take(10)
             .map(|a| {
@@ -429,9 +473,11 @@ pub fn ExtensionsPage(
                 ui! { <li>{line}</li> }
             })
             .collect_view();
-        ui! { <ol class="m-0 flex flex-col gap-1 text-xs">{lines}</ol> }.into_any()
-    } else {
-        ui! { <p class="m-0 label">"Mode 1 has no hub audit; repo-layer changes are tracked in the repo’s git history."</p> }.into_any()
+        ui! { <ol class="m-0 py-4 pr-4 pl-8 flex flex-col gap-1 text-xs">{lines}</ol> }.into_any()
+    });
+    let pane = RwSignal::new("resolved");
+    let pane_button = move |p: &'static str, label: &'static str| {
+        ui! { <button type="button" aria-pressed=move || (pane.get() == p).to_string() on:click=move |_| pane.set(p)>{label}</button> }
     };
     let wizard_list = StoredValue::new(list.clone());
     let seeded = StoredValue::new(vec![(format!("{kind}/{name}"), detail.clone())]);
@@ -461,13 +507,15 @@ pub fn ExtensionsPage(
                 </div>
                 {footer}
             </div>
-            <div class="min-w-0 p-4 flex flex-col gap-4">
-                <section class="card p-4 min-w-0 flex flex-col gap-2">
-                    <h3 class="card-title m-0">"Resolved brief"</h3>
-                    <span class="label">"what claude -p receives"</span>
-                    <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{preview}</pre>
-                </section>
-                <section class="card p-4 flex flex-col gap-2"><h3 class="card-title m-0">"Audit"</h3>{audit}</section>
+            <div class="flex flex-col">
+                <div class="tabs" role="group" aria-label="Resolved brief or audit">
+                    {pane_button("resolved", "Resolved brief")}
+                    {hub_mode.then(|| pane_button("audit", "Audit"))}
+                    <div class="grow"></div>
+                    <span class="self-center text-xs text-subtle">"what claude -p receives"</span>
+                </div>
+                <pre class="m-0 p-4 overflow-auto text-xs whitespace-pre-wrap" hidden=move || pane.get() != "resolved">{preview}</pre>
+                {audit.map(|a| ui! { <div hidden=move || pane.get() != "audit">{a}</div> })}
             </div>
         </div>
         {hub_mode.then(|| ui! {
@@ -497,6 +545,86 @@ pub(crate) fn write_refusal(errors: &[String]) -> Option<String> {
         0 => format!("E: {first}"),
         more => format!("E: {first} (+{more} more)"),
     })
+}
+
+/// Where a piece of the resolved brief comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    Standard,
+    Hub,
+    Repo,
+}
+
+/// Splits a resolved brief (`core::extension::preview`: per kind, the standard text, then each
+/// layer as `\n<!-- … layer · rev -->\n<text>`) into pieces by source (spec Q4). `layers` is the
+/// selected item's layer texts in preview order, the texts the preview was built from. Its blocks
+/// are the first markers (agent selected) or the last ones (template selected); each ends after
+/// its known text, or, when that text does not match, without running over standard text. The
+/// other kind's blocks end at the next marker, the selected template's standard text, or the end.
+pub fn segments(
+    preview: &str,
+    agent_selected: bool,
+    standard: &str,
+    layers: &[&str],
+) -> Vec<(Source, String)> {
+    // (start of the leading "\n", end of the marker line, source)
+    let markers: Vec<(usize, usize, Source)> = preview
+        .match_indices("\n<!-- ")
+        .filter_map(|(at, _)| {
+            let line = &preview[at + 1..];
+            let line_end = at + 1 + line.find('\n').unwrap_or(line.len());
+            let head = &preview[at + 1..line_end];
+            if !head.ends_with(" -->") || !head.contains(" layer · ") {
+                return None;
+            }
+            let source = if head.starts_with("<!-- hub layer") {
+                Source::Hub
+            } else {
+                Source::Repo
+            };
+            Some((at, line_end, source))
+        })
+        .collect();
+    let (n, k) = (markers.len(), layers.len().min(markers.len()));
+    let first_selected = if agent_selected { 0 } else { n - k };
+    let selected = |i: usize| (first_selected..first_selected + k).contains(&i);
+    let mut out: Vec<(Source, String)> = Vec::new();
+    let mut push = |source: Source, piece: &str| {
+        if piece.is_empty() {
+            return;
+        }
+        match out.last_mut() {
+            Some((s, t)) if *s == source && source == Source::Standard => t.push_str(piece),
+            _ => out.push((source, piece.to_owned())),
+        }
+    };
+    let mut pos = 0;
+    for (i, &(start, line_end, source)) in markers.iter().enumerate() {
+        if start < pos {
+            continue;
+        }
+        push(Source::Standard, &preview[pos..start]);
+        let next = markers.get(i + 1).map_or(preview.len(), |m| m.0);
+        let end = if selected(i) {
+            let known = layers[i - first_selected];
+            let body = line_end + 1;
+            match preview.get(body..) {
+                Some(t) if t.starts_with(known) => (body + known.len()).min(next),
+                _ if !agent_selected || selected(i + 1) => next,
+                _ => line_end,
+            }
+        } else if !agent_selected && !standard.is_empty() {
+            preview[line_end..next]
+                .find(standard)
+                .map_or(next, |at| line_end + at)
+        } else {
+            next
+        };
+        push(source, &preview[start..end]);
+        pos = end;
+    }
+    push(Source::Standard, &preview[pos..]);
+    out
 }
 
 const TYPES: [(&str, &str); 4] = [

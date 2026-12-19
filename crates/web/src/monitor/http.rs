@@ -6887,6 +6887,156 @@ pub(crate) mod tests {
         );
     }
 
+    /// Q4 (a): a marker line opens a hub segment that ends after the selected item's hub text.
+    #[test]
+    fn segments_marker_opens_a_segment() {
+        use crate::app::extensions::{segments, Source};
+        assert_eq!(
+            segments("S\n<!-- hub layer · r1 -->\nH", true, "S", &["H"]),
+            vec![
+                (Source::Standard, "S".to_owned()),
+                (Source::Hub, "\n<!-- hub layer · r1 -->\nH".to_owned())
+            ]
+        );
+    }
+
+    /// Q4 (b): a hub block then a repo block give Hub then Repo segments.
+    #[test]
+    fn segments_hub_then_repo() {
+        use crate::app::extensions::{segments, Source};
+        let p = "S\n<!-- hub layer · r -->\nH\n<!-- repo layer · a @ abc1234 · r -->\nR";
+        assert_eq!(
+            segments(p, true, "S", &["H", "R"]),
+            vec![
+                (Source::Standard, "S".to_owned()),
+                (Source::Hub, "\n<!-- hub layer · r -->\nH".to_owned()),
+                (
+                    Source::Repo,
+                    "\n<!-- repo layer · a @ abc1234 · r -->\nR".to_owned()
+                )
+            ]
+        );
+    }
+
+    /// Q4 (c): with a template selected, the agent's block ends where the template's standard
+    /// text starts, and the template's own block is matched from the end.
+    #[test]
+    fn segments_template_selected_agent_block_ends_at_standard() {
+        use crate::app::extensions::{segments, Source};
+        let p = "AS\n<!-- hub layer · r -->\nAH\nTS\n<!-- hub layer · r -->\nTH";
+        assert_eq!(
+            segments(p, false, "TS", &["TH"]),
+            vec![
+                (Source::Standard, "AS".to_owned()),
+                (Source::Hub, "\n<!-- hub layer · r -->\nAH\n".to_owned()),
+                (Source::Standard, "TS".to_owned()),
+                (Source::Hub, "\n<!-- hub layer · r -->\nTH".to_owned())
+            ]
+        );
+    }
+
+    /// Q4 (d): no marker, no highlight.
+    #[test]
+    fn segments_no_marker_is_all_standard() {
+        use crate::app::extensions::{segments, Source};
+        assert_eq!(
+            segments("plain brief", true, "plain", &["x"]),
+            vec![(Source::Standard, "plain brief".to_owned())]
+        );
+        assert_eq!(segments("", false, "", &[]), vec![]);
+    }
+
+    /// Q4 (e): the highlight follows the draft the preview was built from, and a stale draft
+    /// never lets the hub accent run over the template's standard text.
+    #[test]
+    fn segments_stale_layer_never_spills() {
+        use crate::app::extensions::{segments, Source};
+        let p = "A\n<!-- hub layer · r -->\nH2T\n<!-- hub layer · r -->\nX";
+        let fresh = segments(p, true, "A", &["H2"]);
+        assert_eq!(
+            fresh[..3],
+            [
+                (Source::Standard, "A".to_owned()),
+                (Source::Hub, "\n<!-- hub layer · r -->\nH2".to_owned()),
+                (Source::Standard, "T".to_owned())
+            ]
+        );
+        let stale = segments(p, true, "A", &["H1"]);
+        assert_eq!(
+            stale[..3],
+            [
+                (Source::Standard, "A".to_owned()),
+                (Source::Hub, "\n<!-- hub layer · r -->".to_owned()),
+                (Source::Standard, "\nH2T".to_owned())
+            ]
+        );
+        // The template's own block (not selected) still reads as a hub addition.
+        assert_eq!(
+            stale[3],
+            (Source::Hub, "\n<!-- hub layer · r -->\nX".to_owned())
+        );
+        // Nothing is lost or repeated.
+        assert_eq!(stale.iter().map(|s| s.1.as_str()).collect::<String>(), p);
+        assert_eq!(fresh.iter().map(|s| s.1.as_str()).collect::<String>(), p);
+    }
+
+    /// Q4 (f): the preview map keeps the exact draft the dry run sent, so the highlight compares
+    /// a preview with the text it was built from.
+    #[test]
+    fn ext_dry_run_keeps_sent_draft() {
+        let start = EXTENSIONS_RS.find("let schedule = move ||").unwrap();
+        let dry = &EXTENSIONS_RS[start..];
+        let dry = &dry[..dry.find("DEBOUNCE,").unwrap()];
+        assert_eq!(dry.matches("draft.get_untracked()").count(), 1, "{dry}");
+        assert!(dry.contains("let sent = draft.get_untracked();"), "{dry}");
+        assert!(
+            dry.contains("put_ext(session, &k, &n, &sent, &rev, true)"),
+            "{dry}"
+        );
+        assert!(dry.contains("(p, sent)"), "{dry}");
+    }
+
+    /// AC11 (R11): the resolved pane marks hub additions in a hub and repo additions in Mode 1,
+    /// with the standard text dimmed; Audit is a hub-only toggle, not a tab.
+    #[test]
+    fn ext_page_v4_resolved_pane() {
+        use crate::app::{extensions::ExtensionsPage, render, Mode};
+        use leptos::prelude::*;
+        let page = |mode| {
+            render(mode, || {
+                let (list, mut detail) = ext_fixture();
+                detail["preview"] = serde_json::json!({
+                    "-": "## Std\n<!-- hub layer · fnv1a64:0123456789abcdef:8 -->\n## Extra",
+                    "a": "## Std\n<!-- repo layer · a @ abcdef1 · fnv1a64:1 -->\nrepo text"});
+                detail["repos"] = serde_json::json!([{"name": "a", "text": "repo text"}]);
+                let (selected, saved, reload) = (
+                    RwSignal::new(("template".to_owned(), "design".to_owned())),
+                    RwSignal::new(String::new()),
+                    RwSignal::new(0),
+                );
+                view! { <ExtensionsPage list detail selected saved reload/> }
+            })
+        };
+        let hub = page(Mode::Hub);
+        for s in [
+            "class=\"res-std",
+            ">## Std</span>",
+            "class=\"res-hub",
+            "## Extra</span>",
+            ">Resolved brief<",
+            ">Audit<",
+        ] {
+            assert!(hub.contains(s), "{s} in {hub}");
+        }
+        assert!(!hub.contains("res-repo"), "{hub}");
+        let m1 = page(Mode::Repo);
+        assert!(
+            m1.contains("class=\"res-repo") && m1.contains("repo text</span>"),
+            "{m1}"
+        );
+        assert!(!m1.contains(">Audit<") && !m1.contains("res-hub"), "{m1}");
+    }
+
     /// The extensions fixture: one listing and the selected item's detail.
     fn ext_fixture() -> (serde_json::Value, serde_json::Value) {
         let list = serde_json::json!({"hub": {"path": "/h"}, "repos": [{"name": "a", "source": "origin/main", "base": "abcdef123"}],
