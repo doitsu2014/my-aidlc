@@ -228,7 +228,7 @@
   .nav a { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--radius-md); color: var(--color-muted); font-weight: 500; text-decoration: none; }
   .nav a:hover { background: var(--color-surface-2); color: var(--color-text); }
   .nav a[aria-current="true"] { background: var(--color-surface-3); color: var(--color-text); box-shadow: inset 2px 0 0 var(--color-accent); }
-  .nav a .count { margin-left: auto; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 99px; background: var(--color-warn-dim); color: var(--color-warn); }
+  .nav a .count, .nav-toggle .count { margin-left: auto; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 99px; background: var(--color-warn-dim); color: var(--color-warn); }
   .side-sec { margin: 14px 10px 4px; }
   .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px 8px 2px; border-top: 1px solid var(--color-border); font-size: 12px; }
   .pagebar { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 24px; border-bottom: 1px solid var(--color-border); background: color-mix(in srgb, var(--color-bg) 80%, transparent); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 2; }
@@ -310,6 +310,45 @@
   .chg-up { @apply text-ok; }
   .chg-down { @apply text-err; }
   .side-item { @apply flex w-full items-center gap-2 text-left p-2 rounded-md border-transparent bg-transparent hover:bg-surface-2 aria-[current=true]:bg-surface-2 aria-[current=true]:border-border; }
+
+  /* Below 1024 px (Tailwind's lg): the sidebar is a drawer behind the page bar's menu button
+     (.side.open while Overlay::Drawer), panes stack in one column, and rows too wide for the
+     screen scroll inside their own box, never the page. Desktop never reaches these rules. */
+  .nav-toggle { min-width: 44px; justify-content: center; }
+  .drawer-backdrop { position: fixed; inset: 0; z-index: 24; background: rgb(0 0 0 / .6); }
+  @media (width < 64rem) {
+    .side { position: fixed; inset: 0 auto 0 0; z-index: 25; width: min(280px, 85vw); background: var(--color-surface); box-shadow: var(--shadow-2);
+      transform: translateX(-100%); visibility: hidden; transition: transform .2s, visibility 0s .2s; }
+    /* Visible at once on open, so the focus can move in; hidden only after the slide on close. */
+    .side.open { transform: none; visibility: visible; transition: transform .2s; }
+    .pagebar { flex-wrap: wrap; height: auto; min-height: 52px; padding: 4px 12px; gap: 8px; }
+    .pagebar .kbd { display: none; }
+    /* The breadcrumb fills the first row beside the menu button; the page's actions wrap below. */
+    .crumbs { flex: 1 1 calc(100% - 120px); min-width: 0; flex-wrap: wrap; overflow-wrap: anywhere; }
+    .btn, .btn-sm, .pagebar button:not(.switch), .pagebar select { height: auto; min-height: 44px; }
+    .irow { grid-template-columns: minmax(0, 1fr) auto; }
+    .irow .id { grid-column: 1 / -1; overflow-wrap: anywhere; }
+    /* A table whose rows read as stacked cards (the task's intents). */
+    .stacked thead { display: none; }
+    .stacked tr, .stacked td { display: block; }
+    .stacked tr { padding: 8px 0; border-bottom: 1px solid var(--color-border); }
+    .stacked tbody tr:last-child { border-bottom: 0; }
+    .stacked td { padding: 2px 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+    .stacked tbody tr:hover td { background: none; }
+    .kanban, .inbox { grid-template-columns: minmax(0, 1fr); }
+    .stepper { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .strip { flex-wrap: nowrap; overflow-x: auto; }
+    .strip > * { flex: none; }
+    .approve .card-ft { flex-direction: column; align-items: stretch; }
+    .approve .card-ft .btn { justify-content: center; }
+    .approve .card-ft .btn-primary { order: -1; }
+    .approve .card-ft > span { order: 1; }
+    .ext { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+    .ext > * { border-right: 0; border-bottom: 1px solid var(--color-border); }
+    .ext > *:last-child { border-bottom: 0; }
+    .settings { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) { .side { transition: none; } }
 }
 
 @keyframes badge-pulse { 50% { opacity: .3; } }

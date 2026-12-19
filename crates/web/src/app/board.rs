@@ -714,7 +714,7 @@ pub fn TaskView() -> impl IntoView {
                         {Some(text(&t["description"])).filter(|d| !d.is_empty()).map(|d| ui! { <p class="m-0">{d}</p> })}
                     </div>
                     <Card title="Intents">
-                        <div class="overflow-x-auto"><table class="w-full border-collapse">
+                        <div class="overflow-x-auto"><table class="stacked w-full border-collapse">
                             <thead><tr><th>"Intent"</th><th>"Title"</th><th>"Stage"</th><th>"Status"</th><th>"Repos"</th></tr></thead>
                             <tbody>{rows}</tbody>
                         </table></div>
@@ -887,7 +887,7 @@ fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     let id = text(&s["id"]);
     let decision = decision_row(&s).map(|row| ui! { <GatePanel id=id.clone() row reload/> });
     ui! {
-        <div class="grid grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
+        <div class="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
                 <div class="flex flex-col gap-4 min-w-0">
                     {decision}
                     <ArtifactTabs id=id.clone() rows=rows_of(&s["stages"]) current=text(&s["stage"])/>
@@ -984,7 +984,7 @@ fn ArtifactTabs(id: String, rows: Vec<Value>, current: String) -> impl IntoView 
     };
     ui! {
         <section class="card p-0 flex flex-col min-w-0">
-            <div role="tablist" aria-label="Artifacts" class="flex flex-wrap gap-1 border-b border-border px-2" on:keydown=on_key>
+            <div role="tablist" aria-label="Artifacts" class="strip flex flex-wrap gap-1 border-b border-border px-2" on:keydown=on_key>
                 {buttons}
             </div>
             <div role="tabpanel" id="artifact-panel" class="p-4 flex flex-col gap-3 min-w-0"

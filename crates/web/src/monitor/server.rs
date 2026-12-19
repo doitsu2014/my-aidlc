@@ -1300,6 +1300,35 @@ mod tests {
         ] {
             assert!(has_rule(&css, sel), "no rule for {sel}");
         }
+        // The layout below 1024 px (Tailwind's lg), in one media block.
+        let mobile = css
+            .split("@media (width < 64rem)")
+            .nth(1)
+            .expect("mobile media block");
+        let mobile = &mobile[..mobile.find("@media").unwrap_or(mobile.len())];
+        for sel in [
+            ".side",
+            ".side.open",
+            ".pagebar",
+            ".kanban",
+            ".inbox",
+            ".stepper",
+            ".strip",
+            ".approve .card-ft",
+            ".approve .card-ft .btn-primary",
+            ".crumbs",
+            ".irow",
+            ".stacked thead",
+            ".stacked td",
+            ".ext",
+            ".settings",
+        ] {
+            assert!(has_rule(mobile, sel), "no mobile rule for {sel}");
+        }
+        assert!(mobile.contains("min-height: 44px"), "44 px touch targets");
+        for sel in [".nav-toggle", ".nav-toggle .count", ".drawer-backdrop"] {
+            assert!(has_rule(&css, sel), "no rule for {sel}");
+        }
         assert!(
             css.contains("@source inline(\"opacity-75 max-w-3xl\");"),
             "class: toggle utilities must be pinned"
