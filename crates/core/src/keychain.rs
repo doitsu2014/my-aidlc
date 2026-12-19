@@ -1,7 +1,8 @@
 //! The OS keychain seam (P2c D2): AI keys and the GitHub PAT live only here. macOS uses
 //! `/usr/bin/security`, Linux `secret-tool`; the secret goes on stdin, never in argv. Tests and
 //! dev builds may point `DTECH_AIDLC_FAKE_KEYCHAIN` at a folder of 0600 files (ignored in
-//! release builds). Ceiling: same-user processes can read the macOS item through `security`, and
+//! release builds). A host with no keychain (a container) may opt in to the same 0600 file store
+//! with `DTECH_AIDLC_SECRET_DIR` (unix only): the files are as safe as that folder. Ceiling: same-user processes can read the macOS item through `security`, and
 //! any process in an unlocked Linux session can read the Secret Service item.
 
 use std::io::Write;
@@ -33,6 +34,8 @@ pub enum Keychain {
     Mac(Env),
     Linux(Env),
     Fake(PathBuf),
+    /// `DTECH_AIDLC_SECRET_DIR`: 0600 files in a 0700 folder, for hosts with no keychain.
+    File(PathBuf),
     Missing(String),
 }
 
@@ -145,6 +148,9 @@ impl Keychain {
         if cfg!(not(unix)) {
             return Keychain::Missing(MISSING_PLATFORM.into());
         }
+        if let Some(dir) = get_env(env, "DTECH_AIDLC_SECRET_DIR").filter(|d| !d.is_empty()) {
+            return Keychain::File(PathBuf::from(dir));
+        }
         let kept: Env = env
             .iter()
             .filter(|(k, _)| KEEP_ENV.contains(&k.as_str()))
@@ -165,7 +171,16 @@ impl Keychain {
             Keychain::Mac(_) => "macos",
             Keychain::Linux(_) => "secret-tool",
             Keychain::Fake(_) => "fake (test)",
+            Keychain::File(_) => "file",
             Keychain::Missing(_) => "missing",
+        }
+    }
+
+    /// The name a file-store error starts with.
+    fn file_store(&self) -> &'static str {
+        match self {
+            Keychain::File(_) => "secret file",
+            _ => "fake keychain",
         }
     }
 
@@ -195,11 +210,11 @@ impl Keychain {
                 (1, out, _) if out.is_empty() => Ok(None),
                 (_, _, err) => Err(format!("secret-tool: {}", first_line(&err))),
             },
-            Keychain::Fake(dir) => {
+            Keychain::Fake(dir) | Keychain::File(dir) => {
                 match std::fs::read_to_string(Self::fake_file(dir, service, account)) {
                     Ok(s) => Ok(Some(s)),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                    Err(e) => Err(format!("fake keychain: {e}")),
+                    Err(e) => Err(format!("{}: {e}", self.file_store())),
                 }
             }
             Keychain::Missing(m) => Err(m.clone()),
@@ -231,7 +246,8 @@ impl Keychain {
                     (_, _, err) => Err(format!("secret-tool: {}", first_line(&err))),
                 }
             }
-            Keychain::Fake(dir) => {
+            Keychain::Fake(dir) | Keychain::File(dir) => {
+                let label = self.file_store();
                 let mut b = std::fs::DirBuilder::new();
                 let mut o = std::fs::OpenOptions::new();
                 #[cfg(unix)]
@@ -242,15 +258,15 @@ impl Keychain {
                 }
                 b.recursive(true)
                     .create(dir)
-                    .map_err(|e| format!("fake keychain: {e}"))?;
+                    .map_err(|e| format!("{label}: {e}"))?;
                 let mut f = o
                     .write(true)
                     .create(true)
                     .truncate(true)
                     .open(Self::fake_file(dir, service, account))
-                    .map_err(|e| format!("fake keychain: {e}"))?;
+                    .map_err(|e| format!("{label}: {e}"))?;
                 f.write_all(secret.as_bytes())
-                    .map_err(|e| format!("fake keychain: {e}"))
+                    .map_err(|e| format!("{label}: {e}"))
             }
             Keychain::Missing(m) => Err(m.clone()),
         }
@@ -277,10 +293,10 @@ impl Keychain {
                 (0 | 1, _, _) => Ok(()),
                 (_, _, err) => Err(format!("secret-tool: {}", first_line(&err))),
             },
-            Keychain::Fake(dir) => {
+            Keychain::Fake(dir) | Keychain::File(dir) => {
                 match std::fs::remove_file(Self::fake_file(dir, service, account)) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        Err(format!("fake keychain: {e}"))
+                        Err(format!("{}: {e}", self.file_store()))
                     }
                     _ => Ok(()),
                 }
@@ -351,6 +367,25 @@ mod tests {
         kc.set("svc", "acct", "sk-test-OTHER-5678").unwrap();
         assert_eq!(kc.get("svc", "acct"), Ok(Some("sk-test-OTHER-5678".into())));
         kc.delete("svc", "acct").unwrap();
+        kc.delete("svc", "acct").unwrap();
+        assert_eq!(kc.get("svc", "acct"), Ok(None));
+    }
+
+    /// A container opts in to the file store; it wins over the platform keychain.
+    #[cfg(unix)]
+    #[test]
+    fn secret_dir_is_file_store() {
+        let dir = tmp("secret-dir").join("secrets");
+        let mut e = env("DTECH_AIDLC_SECRET_DIR", dir.to_str().unwrap());
+        e.push(("PATH".into(), "/usr/bin:/bin".into()));
+        let kc = Keychain::from_env(&e);
+        assert_eq!(kc, Keychain::File(dir.clone()));
+        assert_eq!(kc.label(), "file");
+        kc.set("svc", "acct", "sk-test-SECRET-1234").unwrap();
+        assert_eq!(
+            kc.get("svc", "acct"),
+            Ok(Some("sk-test-SECRET-1234".into()))
+        );
         kc.delete("svc", "acct").unwrap();
         assert_eq!(kc.get("svc", "acct"), Ok(None));
     }

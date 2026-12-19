@@ -10,8 +10,9 @@ use std::path::Path;
 
 /// The one env-name table (checked against Claude Code docs `model-config` and
 /// `llm-gateway-connect` on 2026-12-17). The only `ANTHROPIC_` names outside test code.
-pub const ENV: [(&str, &str); 7] = [
+pub const ENV: [(&str, &str); 8] = [
     ("api_key", "ANTHROPIC_API_KEY"),
+    ("oauth", "CLAUDE_CODE_OAUTH_TOKEN"),
     ("bearer", "ANTHROPIC_AUTH_TOKEN"),
     ("base_url", "ANTHROPIC_BASE_URL"),
     ("opus", "ANTHROPIC_DEFAULT_OPUS_MODEL"),
@@ -22,6 +23,21 @@ pub const ENV: [(&str, &str); 7] = [
 
 /// The aliases a profile may map.
 pub const ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+
+/// The kinds of profile: Claude Code's own login, a Claude login token (`claude setup-token`),
+/// an Anthropic API key, a custom endpoint.
+pub const KINDS: [&str; 4] = ["machine", "oauth", "apikey", "endpoint"];
+
+/// The wire formats of an endpoint: Anthropic Messages, or OpenAI Chat Completions (through
+/// the local `ai_proxy`).
+pub const FORMATS: [&str; 2] = ["anthropic", "openai"];
+
+/// The env names that carry a secret.
+pub const SECRET_VARS: [&str; 3] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+];
 
 /// The keychain account for AI keys.
 pub const ACCOUNT: &str = "dtech-aidlc";
@@ -39,6 +55,8 @@ pub struct Profile {
     pub kind: String,
     pub base_url: Option<String>,
     pub auth: Option<String>,
+    /// `anthropic` (default) or `openai`, endpoint profiles only.
+    pub format: Option<String>,
     pub models: Vec<(String, String)>,
     pub default_model: Option<String>,
 }
@@ -59,6 +77,7 @@ impl Profile {
             kind: s("kind").unwrap_or_default(),
             base_url: s("base_url"),
             auth: s("auth"),
+            format: s("format"),
             models,
             default_model: s("default_model"),
         }
@@ -75,6 +94,11 @@ impl Profile {
     /// Whether this profile reads a key from the keychain.
     pub fn needs_key(&self) -> bool {
         self.kind != "machine"
+    }
+
+    /// Whether this endpoint speaks OpenAI Chat Completions (reached through `ai_proxy`).
+    pub fn is_openai(&self) -> bool {
+        self.kind == "endpoint" && self.format.as_deref() == Some("openai")
     }
 }
 
@@ -98,7 +122,7 @@ pub fn valid_model_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._:/@-".contains(&b))
 }
 
-fn valid_base_url(s: &str) -> bool {
+pub fn valid_base_url(s: &str) -> bool {
     let local = ["http://localhost", "http://127.0.0.1"].iter().any(|p| {
         s.strip_prefix(p)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(':') || rest.starts_with('/'))
@@ -133,15 +157,31 @@ pub fn validate(v: &Value) -> Result<(), (String, String)> {
             return bad(&format!("ai.profiles.{name}"), "must be an object");
         };
         if let Some(k) = o.keys().find(|k| {
-            !["kind", "base_url", "auth", "models", "default_model"].contains(&k.as_str())
+            ![
+                "kind",
+                "base_url",
+                "auth",
+                "format",
+                "models",
+                "default_model",
+            ]
+            .contains(&k.as_str())
         }) {
             return bad(&f(k), "is not a known key");
         }
         let kind = o.get("kind").and_then(Value::as_str);
-        if !matches!(kind, Some("machine" | "apikey" | "endpoint")) {
-            return bad(&f("kind"), "must be machine, apikey or endpoint");
+        if !kind.is_some_and(|k| KINDS.contains(&k)) {
+            return bad(&f("kind"), "must be machine, oauth, apikey or endpoint");
         }
         let endpoint = kind == Some("endpoint");
+        match o.get("format") {
+            Some(_) if !endpoint => return bad(&f("format"), "is only for an endpoint profile"),
+            Some(v) if !v.as_str().is_some_and(|v| FORMATS.contains(&v)) => {
+                return bad(&f("format"), "must be anthropic or openai")
+            }
+            _ => {}
+        }
+        let openai = o.get("format").and_then(Value::as_str) == Some("openai");
         match o.get("base_url") {
             None if endpoint => return bad(&f("base_url"), "is required for an endpoint profile"),
             Some(_) if !endpoint => return bad(&f("base_url"), "is only for an endpoint profile"),
@@ -152,7 +192,9 @@ pub fn validate(v: &Value) -> Result<(), (String, String)> {
             _ => {}
         }
         match o.get("auth") {
-            None if endpoint => return bad(&f("auth"), "is required for an endpoint profile"),
+            None if endpoint && !openai => {
+                return bad(&f("auth"), "is required for an endpoint profile")
+            }
             Some(_) if !endpoint => return bad(&f("auth"), "is only for an endpoint profile"),
             Some(a) if !matches!(a.as_str(), Some("bearer" | "apikey")) => {
                 return bad(&f("auth"), "must be bearer or apikey")
@@ -249,15 +291,22 @@ pub fn spawn_vars(
         let k = key(root, kc, &p.name)
             .map_err(|e| format!("AI profile {}: keychain error: {e}", p.name))?
             .ok_or_else(|| format!("AI profile {0}: no key set; set it in Settings -> AI or dtech-aidlc ai set-key {0}", p.name))?;
-        if let Some(u) = &p.base_url {
-            out.push((var("base_url").to_owned(), u.clone()));
-        }
-        let name = if p.kind == "endpoint" && p.auth.as_deref() == Some("bearer") {
-            var("bearer")
+        if p.is_openai() {
+            let (url, token) = crate::ai_proxy::route(root, kc, &p.name)
+                .map_err(|e| format!("AI profile {}: {e}", p.name))?;
+            out.push((var("base_url").to_owned(), url));
+            out.push((var("bearer").to_owned(), token));
         } else {
-            var("api_key")
-        };
-        out.push((name.to_owned(), k));
+            if let Some(u) = &p.base_url {
+                out.push((var("base_url").to_owned(), u.clone()));
+            }
+            let name = match (p.kind.as_str(), p.auth.as_deref()) {
+                ("oauth", _) => var("oauth"),
+                ("endpoint", Some("bearer")) => var("bearer"),
+                _ => var("api_key"),
+            };
+            out.push((name.to_owned(), k));
+        }
     }
     for (alias, id) in &p.models {
         out.push((var(alias).to_owned(), id.clone()));
@@ -293,7 +342,7 @@ pub fn status(root: &Path, kc: &Keychain) -> Result<Value, String> {
     let tests = last_tests(root);
     let mut rows = Vec::new();
     for (name, p) in v["profiles"].as_object().into_iter().flatten() {
-        let mut row = serde_json::json!({"name": name, "kind": p["kind"], "base_url": p["base_url"], "auth": p["auth"],
+        let mut row = serde_json::json!({"name": name, "kind": p["kind"], "base_url": p["base_url"], "auth": p["auth"], "format": p["format"],
             "models": p.get("models").cloned().unwrap_or_else(|| serde_json::json!({})), "default_model": p["default_model"],
             "key": Value::Null, "last_test": tests[name]});
         if p["kind"] != "machine" {
@@ -418,7 +467,7 @@ fn upsert_profile_changes(root: &Path, name: &str, obj: &Value) -> Result<Vec<Ch
         return Ok(vec![(name.into(), Value::Null, obj["kind"].clone())]);
     };
     let mut changes = Vec::new();
-    for f in ["kind", "base_url", "auth", "default_model"] {
+    for f in ["kind", "base_url", "auth", "format", "default_model"] {
         if old[f] != obj[f] {
             changes.push((format!("{name}.{f}"), old[f].clone(), obj[f].clone()));
         }
@@ -537,7 +586,6 @@ pub fn view(
     let mut v = status(hub, kc)?;
     match crate::spawn::session_env(hub, home, base_env, kc, None) {
         Ok(se) => {
-            let secret = [var("api_key"), var("bearer")];
             let rows: Vec<Value> = se
                 .vars
                 .iter()
@@ -545,7 +593,7 @@ pub fn view(
                 .map(|(k, val)| {
                     serde_json::json!([
                         k,
-                        if secret.contains(&k.as_str()) {
+                        if SECRET_VARS.contains(&k.as_str()) {
                             crate::keychain::last4(val)
                         } else {
                             val.clone()
@@ -793,6 +841,74 @@ mod tests {
                 ("ANTHROPIC_API_KEY", "sk-test-SECRET-1234")
             ])
         );
+    }
+
+    /// A Claude login token goes in as `CLAUDE_CODE_OAUTH_TOKEN`; an OpenAI endpoint is reached
+    /// through the local proxy, so its real key never enters the session env.
+    #[test]
+    fn spawn_vars_oauth_and_openai() {
+        let root = tmp("vars-new");
+        let kc = Keychain::Fake(root.join("kc"));
+        let mut v = three();
+        v["profiles"]["sub"] = json!({"kind": "oauth"});
+        v["profiles"]["oai"] = json!({"kind": "endpoint", "format": "openai",
+            "base_url": "https://api.openai.com/v1", "models": {"sonnet": "gpt-5"}});
+        with_ai(&root, v);
+        let id = config::hub_id(&root, true).unwrap().unwrap();
+        for (p, k) in [("sub", "sk-ant-oat01-SECRET"), ("oai", "sk-openai-SECRET")] {
+            kc.set(&service(&id, p), ACCOUNT, k).unwrap();
+        }
+        assert_eq!(
+            spawn_vars(&root, &kc, "sub").unwrap(),
+            [(
+                "CLAUDE_CODE_OAUTH_TOKEN".to_owned(),
+                "sk-ant-oat01-SECRET".to_owned()
+            )]
+        );
+        let o = spawn_vars(&root, &kc, "oai").unwrap();
+        let get = |k: &str| o.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert!(get("ANTHROPIC_BASE_URL")
+            .unwrap()
+            .starts_with("http://127.0.0.1:"));
+        let token = get("ANTHROPIC_AUTH_TOKEN").unwrap();
+        assert_eq!(token.len(), 64);
+        assert!(!o.iter().any(|(_, v)| v.contains("sk-openai")), "{o:?}");
+        assert_eq!(
+            get("ANTHROPIC_DEFAULT_SONNET_MODEL").as_deref(),
+            Some("gpt-5")
+        );
+        // Same profile, same route.
+        assert_eq!(spawn_vars(&root, &kc, "oai").unwrap(), o);
+    }
+
+    #[test]
+    fn format_validation() {
+        let ep = |extra: Value| {
+            let mut p = json!({"kind": "endpoint", "base_url": "https://gw"});
+            p.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            json!({"active": "e", "profiles": {"e": p}})
+        };
+        assert!(
+            validate(&ep(json!({"format": "openai"}))).is_ok(),
+            "openai needs no auth"
+        );
+        assert!(validate(&ep(json!({"format": "anthropic", "auth": "apikey"}))).is_ok());
+        assert_eq!(
+            err(ep(json!({"format": "anthropic"}))).0,
+            "ai.profiles.e.auth"
+        );
+        assert_eq!(
+            err(ep(json!({"format": "gemini", "auth": "bearer"}))).0,
+            "ai.profiles.e.format"
+        );
+        assert_eq!(
+            err(json!({"active": "a", "profiles": {"a": {"kind": "apikey", "format": "openai"}}}))
+                .0,
+            "ai.profiles.a.format"
+        );
+        assert!(validate(&json!({"active": "a", "profiles": {"a": {"kind": "oauth"}}})).is_ok());
     }
 
     #[test]

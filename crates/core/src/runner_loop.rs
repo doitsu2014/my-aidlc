@@ -658,10 +658,10 @@ pub fn ai_test(
 ) -> Result<Vec<Probe>, String> {
     // A `session_env` error is the block text and carries no secret value.
     let se = spawn::session_env(hub, home, base, kc, Some(profile))?;
-    let names = [ai::var("api_key"), ai::var("bearer"), "GH_TOKEN"];
     let mut secrets: Vec<String> = Vec::new();
     for (k, v) in se.vars.iter().chain(se.git.iter()) {
-        if names.contains(&k.as_str()) && !secrets.contains(v) {
+        let secret = ai::SECRET_VARS.contains(&k.as_str()) || k == "GH_TOKEN";
+        if secret && !secrets.contains(v) {
             secrets.push(v.clone());
         }
     }

@@ -24,7 +24,7 @@ An unattended session has no one to log in, and teams often route models through
 
 ## 4. Scope
 
-**In:** profiles (machine, Anthropic API key, custom endpoint), keychain storage, alias → model mapping, default model, Test, active profile, per-stage record, CLI.
+**In:** profiles (machine, Claude account token, Anthropic API key, custom endpoint in Anthropic or OpenAI format), keychain or secret-file storage, Sign in with Claude, Fetch models, alias → model mapping, default model, Test, active profile, per-stage record, CLI.
 **Out:** Amazon Bedrock, Google Vertex, cost budgets.
 
 ## 5. Users
@@ -46,8 +46,10 @@ flowchart LR
 | Profile kind | Use when | Env passed | Secret store |
 |---|---|---|---|
 | machine (default) | The machine is logged in to Claude Code | none extra | Claude Code login |
-| Anthropic API key | Using an Anthropic Console key | `ANTHROPIC_API_KEY` | OS keychain |
-| Custom endpoint | Company gateway or proxy | `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` (bearer) or `ANTHROPIC_API_KEY` | OS keychain |
+| oauth (Claude account) | A Claude subscription, signed in from Settings (`claude setup-token`) | `CLAUDE_CODE_OAUTH_TOKEN` | OS keychain or secret file |
+| Anthropic API key | Using an Anthropic Console key | `ANTHROPIC_API_KEY` | OS keychain or secret file |
+| Custom endpoint, `format: anthropic` | Company gateway or proxy | `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` (bearer) or `ANTHROPIC_API_KEY` | OS keychain or secret file |
+| Custom endpoint, `format: openai` | An OpenAI Chat Completions provider | `ANTHROPIC_BASE_URL` = local proxy, `ANTHROPIC_AUTH_TOKEN` = proxy route token (the real key stays in the hub process) | OS keychain or secret file |
 
 ## 7. Functional requirements
 
@@ -57,13 +59,17 @@ flowchart LR
 | BR-AI-02 | Custom endpoint base URL must be `https://`, except `http://localhost` / `127.0.0.1` | M |
 | BR-AI-03 | Secrets go one way into the OS keychain; the API returns the last 4 characters only | M |
 | BR-AI-04 | Alias → model id mapping per profile (opus, sonnet, haiku, fable when supported) and a default model for `inherit` | M |
-| BR-AI-05 | Test sends one minimal request per mapped model using exactly the runner env; only Test calls the network | M |
+| BR-AI-05 | Test sends one minimal request per mapped model using exactly the runner env; only Test, Fetch models, Sign in with Claude and the OpenAI proxy call the network | M |
 | BR-AI-06 | A stage keeps the profile it started with; profile and concrete model recorded per stage | M |
 | BR-AI-07 | Profile errors (bad key, unreachable endpoint, unknown model) block the stage with a clear message | M |
 | BR-AI-08 | Masked spawn-env preview on the AI tab; Agents tab shows the resolved model | S |
 | BR-AI-09 | CLI: `dtech-aidlc ai status\|profile set\|profile delete\|use\|set-key\|remove-key\|test` | M |
 | BR-AI-10 | Deleting a profile saves config first, then removes the secret; a failed delete is audited | M |
 | BR-AI-11 | Audit records active changes, key replace/remove and model changes, without values | M |
+| BR-AI-12 | Sign in with Claude: run `claude setup-token` in a pseudo-terminal, show its sign-in URL, send the pasted code, store the printed token as the `oauth` profile's key; never return or log the token | M |
+| BR-AI-13 | Fetch models with the form's key (used once) or the stored key; the ids fill the alias inputs | M |
+| BR-AI-14 | `format: openai` endpoints go through a local proxy (127.0.0.1, random per-route token) translating Anthropic Messages to Chat Completions, streaming and tools included | M |
+| BR-AI-15 | With `DTECH_AIDLC_SECRET_DIR` (unix), secrets are 0600 files in that folder when there is no keychain (containers) | M |
 
 ## 8. Non-functional requirements
 
@@ -103,6 +109,9 @@ Done, with the gaps below.
 | Real keychain and real `claude -p` against a gateway not yet tried | Manual check |
 | Users relying on an inherited `ANTHROPIC_API_KEY` must log in or add a profile (variable is cleared) | Documented |
 | Windows: no keychain by decision (2.19.0); use the machine AI profile and GitHub method A | NFR-COM-01 |
+| OpenAI proxy lives in the process that spawned the session; sessions left running across a hub restart lose it | Restart the stage |
+| OpenAI proxy drops thinking blocks, images inside tool results and `reasoning_content`; `count_tokens` is an estimate | Documented |
+| Sign in with Claude reads `claude setup-token` screen output; a change in Claude Code's wording can break it (paste the token instead) | Manual check per Claude Code upgrade |
 
 ## 12. Risks, dependencies, open questions
 

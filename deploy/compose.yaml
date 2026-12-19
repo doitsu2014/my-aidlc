@@ -17,8 +17,11 @@ services:
       - "127.0.0.1:${AIDLC_PORT:-7420}:7421"
     volumes:
       - aidlc-home:/data
+      # gh and Claude Code logins (machine profile, GitHub method A) survive a restart.
+      - aidlc-user:/home/aidlc
       - ${AIDLC_REPOS:-./repos}:/repos
     # command: ["--hub", "my-hub"]   # or ["--no-run"]
 
 volumes:
   aidlc-home:
+  aidlc-user:

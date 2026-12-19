@@ -976,13 +976,21 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
         .map(|p| {
             let name = text(&p["name"]);
             let is_active = name == active;
-            let key = if p["kind"] == "machine" { "Claude Code login".to_owned() } else { p["key"].as_str().unwrap_or("not set").to_owned() };
+            let key = match p["kind"].as_str() {
+                Some("machine") => "Claude Code login".to_owned(),
+                Some("oauth") => p["key"].as_str().map_or_else(|| "not signed in".to_owned(), |k| format!("token {k}")),
+                _ => p["key"].as_str().unwrap_or("not set").to_owned(),
+            };
+            let endpoint = match (text(&p["base_url"]), p["format"].as_str()) {
+                (u, Some("openai")) => format!("{u} (OpenAI)"),
+                (u, _) => u,
+            };
             let (n1, n2, n3) = (name.clone(), name.clone(), name.clone());
             let profile = p.clone();
             ui! {
                 <tr>
                     <td>{format!("{name}{}", if is_active { " (active)" } else { "" })}</td>
-                    <td>{text(&p["kind"])}</td><td>{text(&p["base_url"])}</td><td>{key}</td><td>{last_test(&p["last_test"])}</td>
+                    <td>{text(&p["kind"])}</td><td>{endpoint}</td><td>{key}</td><td>{last_test(&p["last_test"])}</td>
                     <td class="flex gap-1">
                         {(!is_active).then(|| ui! { <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| put(json!({"active": n1.clone()}))>"Set active"</button> })}
                         <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| open(Some(profile.clone()))>"Edit"</button>
@@ -1025,7 +1033,33 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
     }
 }
 
-/// Add/Edit a profile: fields per kind, the alias table, default model, and a write-only key.
+/// `(value, label)` of each profile kind.
+const KINDS: [(&str, &str); 4] = [
+    ("machine", "Claude Code login on this machine"),
+    ("oauth", "Claude account (sign in)"),
+    ("apikey", "Anthropic API key"),
+    ("endpoint", "Custom endpoint"),
+];
+const FORMATS: [(&str, &str); 2] = [
+    ("anthropic", "Anthropic Messages"),
+    ("openai", "OpenAI Chat Completions"),
+];
+const AI_LOGIN: &str = "/api/settings/ai/login";
+
+/// A `<select>` of `(value, label)` options bound to `sig`.
+fn labeled_select(
+    sig: RwSignal<String>,
+    options: &'static [(&'static str, &'static str)],
+) -> impl IntoView {
+    ui! {
+        <select on:change=move |ev| sig.set(event_target_value(&ev))>
+            {options.iter().map(|(v, l)| ui! { <option value=*v selected=move || sig.get() == *v>{*l}</option> }).collect_view()}
+        </select>
+    }
+}
+
+/// Add/Edit a profile: fields per kind, Fetch models into the alias table, default model, a
+/// write-only key, and for `oauth` the Claude sign-in.
 #[component]
 fn ProfileForm(
     cur: Option<Value>,
@@ -1039,21 +1073,26 @@ fn ProfileForm(
     let name = RwSignal::new(text(&c["name"]));
     let kind = RwSignal::new(c["kind"].as_str().unwrap_or("machine").to_owned());
     let url = RwSignal::new(text(&c["base_url"]));
+    let format = RwSignal::new(c["format"].as_str().unwrap_or("anthropic").to_owned());
     let auth = RwSignal::new(c["auth"].as_str().unwrap_or("bearer").to_owned());
     let models = ALIASES.map(|a| RwSignal::new(text(&c["models"][a])));
     let default_model = RwSignal::new(text(&c["default_model"]));
     let key = RwSignal::new(String::new());
+    let available = RwSignal::new(Vec::<String>::new());
     let key_placeholder = StoredValue::new(c["key"].as_str().map_or_else(
         || "key".to_owned(),
         |k| format!("{k} (leave empty to keep)"),
     ));
-    let save = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
+    // The profile as the PUT body wants it.
+    let body = move || {
         let k = kind.get_untracked();
         let mut p = json!({"name": name.get_untracked().trim(), "kind": k});
         if k == "endpoint" {
             p["base_url"] = json!(url.get_untracked().trim());
-            p["auth"] = json!(auth.get_untracked());
+            p["format"] = json!(format.get_untracked());
+            if format.get_untracked() == "anthropic" {
+                p["auth"] = json!(auth.get_untracked());
+            }
         }
         let m: serde_json::Map<String, Value> = ALIASES
             .iter()
@@ -1070,15 +1109,20 @@ fn ProfileForm(
         if !default_model.get_untracked().trim().is_empty() {
             p["default_model"] = json!(default_model.get_untracked().trim());
         }
+        p
+    };
+    // Saves the profile, then a typed key; `then` gets the new AI view.
+    let save_with = move |then: Box<dyn FnOnce(Value) + 'static>| {
+        let p = body();
+        let k = kind.get_untracked();
         let key_value = key.get_untracked();
         spawn(async move {
             let r = match session
                 .send("PUT", "/api/settings/ai", &json!({"profile": p}))
                 .await
             {
-                Ok(v) if !key_value.is_empty() && k != "machine" => {
+                Ok(_) if !key_value.is_empty() && k != "machine" => {
                     key.set(String::new());
-                    let _ = v;
                     session
                         .send(
                             "PUT",
@@ -1091,46 +1135,96 @@ fn ProfileForm(
             };
             match r {
                 Ok(v) => {
-                    state.set(Some(Ok(v)));
-                    open.set(false);
+                    state.set(Some(Ok(v.clone())));
+                    then(v);
                 }
                 Err(e) => msg.set(e.to_string()),
             }
         });
     };
-    let select = |sig: RwSignal<String>, options: &'static [&'static str]| {
-        ui! {
-            <select on:change=move |ev| sig.set(event_target_value(&ev))>
-                {options.iter().map(|o| ui! { <option value=*o selected=move || sig.get() == *o>{*o}</option> }).collect_view()}
-            </select>
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        save_with(Box::new(move |_| open.set(false)));
+    };
+    let fetch = move |_| {
+        msg.set("Fetching models…".into());
+        let mut req = json!({"kind": kind.get_untracked()});
+        if editing {
+            req["profile"] = json!(name.get_untracked().trim());
         }
+        if kind.get_untracked() == "endpoint" {
+            req["base_url"] = json!(url.get_untracked().trim());
+            req["format"] = json!(format.get_untracked());
+            req["auth"] = json!(auth.get_untracked());
+        }
+        if !key.get_untracked().is_empty() {
+            req["key"] = json!(key.get_untracked());
+        }
+        spawn(async move {
+            match session.send("POST", "/api/settings/ai/models", &req).await {
+                Ok(v) => {
+                    let ids: Vec<String> = rows_of(&v["models"]).iter().map(text).collect();
+                    msg.set(format!("{} models; pick one per alias below", ids.len()));
+                    available.set(ids);
+                }
+                Err(ApiError::Status(_, b)) if b["message"].is_string() => {
+                    msg.set(text(&b["message"]))
+                }
+                Err(e) => msg.set(e.to_string()),
+            }
+        });
     };
     let alias_rows = ALIASES
         .iter()
         .zip(models)
-        .map(|(a, s)| ui! { <tr><td>{*a}</td><td><input bind:value=s placeholder="model id (optional)"/></td></tr> })
+        .map(|(a, s)| ui! { <tr><td>{*a}</td><td><input bind:value=s list="ai-models" placeholder="model id (optional)"/></td></tr> })
         .collect_view();
+    let url_placeholder = move || {
+        if format.get() == "openai" {
+            "https://api.openai.com/v1 (base that ends in /v1)"
+        } else {
+            "https://gateway.example/anthropic (https or localhost)"
+        }
+    };
     ui! {
         <form class="flex flex-col gap-4" on:submit=save>
             <Field label="Name"><input bind:value=name disabled=editing/></Field>
-            <Field label="Kind">{select(kind, &["machine", "apikey", "endpoint"])}</Field>
+            <Field label="Kind">{labeled_select(kind, &KINDS)}</Field>
             <Show when=move || kind.get() == "endpoint">
                 <div class="flex flex-col gap-2">
-                    <Field label="Base URL"><input bind:value=url placeholder="gateway URL, https or localhost"/></Field>
-                    <Field label="Auth">{select(auth, &["bearer", "apikey"])}</Field>
+                    <Field label="API format">{labeled_select(format, &FORMATS)}</Field>
+                    <Field label="Base URL"><input bind:value=url placeholder=url_placeholder/></Field>
+                    <Show when=move || format.get() == "anthropic">
+                        <Field label="Auth header">{labeled_select(auth, &[("bearer", "Authorization: Bearer"), ("apikey", "x-api-key")])}</Field>
+                    </Show>
+                    <Show when=move || format.get() == "openai">
+                        <p class="m-0 text-xs text-muted">"Sessions reach this endpoint through a local proxy that turns Claude Code's Anthropic requests into Chat Completions."</p>
+                    </Show>
                 </div>
             </Show>
+            <Show when=move || kind.get() != "machine">
+                <div class="flex flex-col gap-1">
+                    <Field label="API key or token"><input type="password" autocomplete="new-password" placeholder=move || key_placeholder.get_value() bind:value=key/></Field>
+                    <p class="m-0 text-xs text-err">{KEY_WARN}</p>
+                </div>
+            </Show>
+            <Show when=move || kind.get() == "oauth">
+                <ClaudeSignIn name save_with/>
+            </Show>
+            <Show when=move || kind.get() != "machine">
+                <div class="flex gap-2 items-center">
+                    <button type="button" class="btn btn-sm" on:click=fetch>"Fetch models"</button>
+                    <span class="text-xs text-muted">"Lists the endpoint's models with the key above, or the stored key"</span>
+                </div>
+            </Show>
+            <datalist id="ai-models">
+                {move || available.get().into_iter().map(|m| ui! { <option value=m.clone()></option> }).collect_view()}
+            </datalist>
             <table class="w-full border-collapse">
                 <thead><tr><th>"Alias"</th><th>"Model id"</th></tr></thead>
                 <tbody>{alias_rows}</tbody>
             </table>
-            <Field label="Default model"><input bind:value=default_model placeholder="alias or model id (optional)"/></Field>
-            <Show when=move || kind.get() != "machine">
-                <div class="flex flex-col gap-1">
-                    <Field label="Key"><input type="password" autocomplete="new-password" placeholder=move || key_placeholder.get_value() bind:value=key/></Field>
-                    <p class="m-0 text-xs text-err">{KEY_WARN}</p>
-                </div>
-            </Show>
+            <Field label="Default model"><input bind:value=default_model list="ai-models" placeholder="alias or model id (optional)"/></Field>
             <p class="m-0 text-sm text-err" role="alert">{move || msg.get()}</p>
             <div class="flex gap-2">
                 <button type="button" class="btn btn-ghost" on:click=move |_| open.set(false)>"Cancel"</button>
@@ -1138,6 +1232,84 @@ fn ProfileForm(
             </div>
         </form>
     }
+}
+
+/// Sign in with Claude (`claude setup-token` on the server): save the profile, open the link,
+/// paste the code the page shows; the token is stored as the profile's key.
+#[component]
+fn ClaudeSignIn(
+    name: RwSignal<String>,
+    save_with: impl Fn(Box<dyn FnOnce(Value) + 'static>) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let session = use_session();
+    let flow = RwSignal::new(json!({"state": "idle"}));
+    let code = RwSignal::new(String::new());
+    let show = move |r: Result<Value, ApiError>| {
+        match r {
+        Ok(v) => flow.set(v),
+        Err(ApiError::Status(_, b)) => flow.set(json!({"state": "error", "message": b["message"].as_str().or(b["error"].as_str()).unwrap_or("failed")})),
+        Err(e) => flow.set(json!({"state": "error", "message": e.to_string()})),
+    }
+    };
+    let poll = move || spawn(async move { show(session.get(AI_LOGIN).await) });
+    Effect::new(move |_| {
+        if matches!(flow.get()["state"].as_str(), Some("waiting" | "verifying")) {
+            set_timeout(poll, std::time::Duration::from_secs(2));
+        }
+    });
+    let start = move |_| {
+        flow.set(json!({"state": "starting"}));
+        save_with(Box::new(move |_| {
+            let profile = name.get_untracked().trim().to_owned();
+            spawn(async move {
+                show(
+                    session
+                        .send("POST", AI_LOGIN, &json!({"profile": profile}))
+                        .await,
+                )
+            });
+        }));
+    };
+    let submit = move |_| {
+        let c = code.get_untracked().trim().to_owned();
+        code.set(String::new());
+        spawn(async move { show(session.send("POST", AI_LOGIN, &json!({"code": c})).await) });
+    };
+    let cancel = move |_| {
+        spawn(async move {
+            let _ = session.send("DELETE", AI_LOGIN, &json!({})).await;
+            flow.set(json!({"state": "idle"}));
+        })
+    };
+    let view = move || {
+        let v = flow.get();
+        match v["state"].as_str().unwrap_or("idle") {
+            "starting" => ui! { <p class="m-0 text-sm">"Starting claude setup-token…"</p> }.into_any(),
+            "waiting" => {
+                let url = text(&v["url"]);
+                ui! {
+                    <ol class="m-0 pl-5 text-sm flex flex-col gap-1">
+                        <li><a href=url.clone() target="_blank" rel="noopener">"Open the Claude sign-in page"</a>" and approve access."</li>
+                        <li>"Copy the code the page shows, paste it here:"</li>
+                    </ol>
+                    <div class="flex gap-2">
+                        <input class="grow" bind:value=code placeholder="code from claude.ai"/>
+                        <button type="button" class="btn btn-sm btn-primary" on:click=submit>"Submit code"</button>
+                        <button type="button" class="btn btn-sm btn-ghost" on:click=cancel>"Cancel"</button>
+                    </div>
+                }
+                .into_any()
+            }
+            "verifying" => ui! { <p class="m-0 text-sm">"Checking the code…"</p> }.into_any(),
+            "done" => ui! { <p class="m-0 text-sm text-ok">"Signed in: the token is stored as this profile's key."</p> }.into_any(),
+            s => ui! {
+                {(s == "error").then(|| ui! { <p class="m-0 text-sm text-err">{format!("Sign in failed: {}", text(&v["message"]))}</p> })}
+                <div><button type="button" class="btn btn-sm btn-primary" on:click=start>"Sign in with Claude"</button></div>
+            }
+            .into_any(),
+        }
+    };
+    ui! { <div class="callout info flex-col">{view}</div> }
 }
 
 /// Read-only: the model each agent resolves to under the active profile.

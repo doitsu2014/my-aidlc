@@ -45,17 +45,40 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && cargo install --path crates/cli --locked --root /out
 
 FROM debian:bookworm-slim
-# git: worktrees and intents; procps: ps, pgrep, kill for the runner; socat: see entrypoint.sh.
+# git: worktrees and intents; procps: ps, pgrep, kill for the runner; socat: see entrypoint.sh;
+# curl: AI Fetch models and the OpenAI proxy's upstream calls; gh: GitHub method A (sign in from
+# Settings -> GitHub); script (bsdutils, always installed): the terminal for Sign in with Claude.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates git procps socat \
+ && apt-get install -y --no-install-recommends ca-certificates curl git procps socat \
+ && curl -fsSLo /usr/share/keyrings/githubcli-archive-keyring.gpg \
+      https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+ && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+      > /etc/apt/sources.list.d/github-cli.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends gh \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 10001 aidlc \
  && mkdir /data && chown aidlc /data
+
+# Claude Code for the hub runner: the native build, copied out of the installer's home so a
+# volume on /home/aidlc does not hide it. Updates come with the image, not at run time.
+ARG CLAUDE_CODE_VERSION=stable
+RUN HOME=/tmp/claude-install bash -c "curl -fsSL https://claude.ai/install.sh | bash -s -- $CLAUDE_CODE_VERSION" \
+ && install -m 755 "$(readlink -f /tmp/claude-install/.local/bin/claude)" /usr/local/bin/claude \
+ && rm -rf /tmp/claude-install \
+ && mkdir -p /etc/claude-code \
+ && printf '{"env": {"DISABLE_AUTOUPDATER": "1"}}\n' > /etc/claude-code/managed-settings.json \
+ && claude --version
+
 COPY --from=build /out/bin/ /usr/local/bin/
 COPY --chmod=755 deploy/entrypoint.sh /usr/local/bin/entrypoint.sh
-ENV DTECH_AIDLC_HOME=/data
+# No OS keychain in a container: AI keys, Claude tokens and the GitHub PAT go to 0600 files on
+# the /data volume.
+ENV DTECH_AIDLC_HOME=/data \
+    DTECH_AIDLC_SECRET_DIR=/data/secrets
 USER aidlc
 WORKDIR /home/aidlc
+# /home/aidlc keeps the gh and Claude Code logins across restarts (see compose.yaml).
 VOLUME /data
 EXPOSE 7421
 ENTRYPOINT ["entrypoint.sh"]

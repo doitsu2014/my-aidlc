@@ -89,22 +89,19 @@ ssh -N -L 7420:127.0.0.1:7420 user@server
 
 Open `http://127.0.0.1:7420/…#token=…`, using the token from `docker compose logs` on the server.
 
-## Running intents (hub runner) — not in the base image
+## Running intents (hub runner)
 
-The image has no `claude` and no `gh`, so it covers the dashboard, the board, approvals and the CLI. To let the hub runner start sessions, build a derived image. This sketch has not been tested:
+The image carries `gh` and Claude Code (`claude`, pinned with the `CLAUDE_CODE_VERSION` build arg, default `stable`; it updates with the image, not at run time), so the hub runner can start sessions.
 
-```dockerfile
-FROM dtech-aidlc
-USER root
-RUN apt-get update && apt-get install -y --no-install-recommends curl gh && rm -rf /var/lib/apt/lists/*
-USER aidlc
-RUN curl -fsSL https://claude.ai/install.sh | bash
-ENV PATH=/home/aidlc/.local/bin:$PATH
-```
+- **GitHub:** Settings → GitHub → Sign in (method A) shows a one-time code for github.com/login/device. Or use a fine-grained PAT (method B).
+- **AI:** Settings → AI profiles → Add profile:
+  - *Claude account (sign in)*: save, press **Sign in with Claude**, open the link, approve, paste the code back. The long-lived token is stored as the profile's key.
+  - *Anthropic API key*, or *Custom endpoint* with API format *Anthropic Messages* or *OpenAI Chat Completions*: enter the base URL and key, press **Fetch models**, and pick a model per alias.
+  - *Claude Code login on this machine* still works after `docker compose -f deploy/compose.yaml exec -it aidlc claude` (log in there).
 
-Then log in once with `exec -it aidlc claude` and `exec -it aidlc gh auth login`. Mount `/home/aidlc` on a volume so the logins survive a restart.
+The `aidlc-user` volume on `/home/aidlc` keeps the gh and Claude Code logins across restarts.
 
-A container has no OS keychain (Secret Service). Only the `machine` AI profile and GitHub method A work. `apikey`/`endpoint` profiles and a PAT (method B) are blocked with a clear reason (see `docs/runbook.md`).
+A container has no OS keychain, so the image sets `DTECH_AIDLC_SECRET_DIR=/data/secrets`: AI keys, Claude tokens and the PAT are 0600 files on the `aidlc-home` volume. Treat that volume, and its backups, as secret.
 
 ## Upgrade
 

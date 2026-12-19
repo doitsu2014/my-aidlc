@@ -312,6 +312,8 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
             ("/api/settings/repos/check", Ok(obj)) => post_repos_check(ctx, &token, &obj),
             ("/api/settings/ai", Ok(obj)) => put_ai(ctx, &token, &obj),
             ("/api/settings/ai/test", Ok(obj)) => post_ai_test(ctx, &token, &obj),
+            ("/api/settings/ai/models", Ok(obj)) => post_ai_models(ctx, &obj),
+            ("/api/settings/ai/login", Ok(obj)) => post_ai_login(ctx, &obj),
             ("/api/settings/github/test", Ok(obj)) => post_github_test(ctx, &token, &obj),
             ("/api/settings/github/login", Ok(obj)) if obj.is_empty() => post_login(ctx, &token),
             ("/api/settings/github/login", Ok(_)) => bad(),
@@ -324,6 +326,9 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
     if method == "DELETE" {
         return match path {
             "/api/settings/github/login" => delete_login(),
+            "/api/settings/ai/login" => {
+                Response::json(dtech_aidlc_core::claude_login::cancel().to_json())
+            }
             _ => Response::err(404, "not_found"),
         };
     }
@@ -342,6 +347,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
             "/api/settings/ai" => get_ai(ctx, &token),
             "/api/settings/agents" => get_agents(ctx),
             "/api/settings/github/login" => get_login(ctx, &token),
+            "/api/settings/ai/login" => get_ai_login(ctx),
             p if ext_api(p) => get_extensions(ctx, p),
             p => match &ctx.hub {
                 Some(h) if hub_api(p) => get_hub(ctx, h, p),
@@ -382,6 +388,8 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/settings/github", "GET, PUT"),
     ("/api/settings/ai", "GET, PUT"),
     ("/api/settings/ai/test", "POST"),
+    ("/api/settings/ai/models", "POST"),
+    ("/api/settings/ai/login", "GET, POST, DELETE"),
     ("/api/settings/github/test", "POST"),
     ("/api/tasks", "GET, POST"),
     ("/api/settings/github/login", "GET, POST, DELETE"),
@@ -499,6 +507,7 @@ fn hub_api(path: &str) -> bool {
         ["api", "settings", "general" | "repos" | "workflow" | "github" | "ai" | "agents"]
         | ["api", "settings", "repos", "check"]
         | ["api", "settings", "ai" | "github", "test"]
+        | ["api", "settings", "ai", "models" | "login"]
         | ["api", "settings", "github", "login"]
         | ["api", "tasks"] => true,
         ["api", "tasks", id]
@@ -970,6 +979,54 @@ fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     }
 }
 
+/// `{profile?, kind?, base_url?, format?, auth?, key?}` → `{"models": [...]}`: the ids the
+/// endpoint lists. A key given here is used once and never stored, logged or echoed.
+fn post_ai_models(ctx: &Ctx, o: &Obj) -> Response {
+    use dtech_aidlc_core::ai_models;
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    let known = ["profile", "kind", "base_url", "format", "auth", "key"];
+    if o.keys().any(|k| !known.contains(&k.as_str())) || o.values().any(|v| !v.is_string()) {
+        return bad();
+    }
+    let req = serde_json::Value::Object(o.clone());
+    match ai_models::target(&h.path, &kc(ctx), &req).and_then(|t| ai_models::fetch(&t)) {
+        Ok(ids) => Response::json(serde_json::json!({"models": ids})),
+        Err((404, _)) => Response::err(404, "no_profile"),
+        Err((status, msg)) => Response::err_msg(status, "models_failed", &msg),
+    }
+}
+
+/// `{"profile"}` starts `claude setup-token` for an `oauth` profile; `{"code"}` sends the code
+/// the Claude sign-in page shows. 409 while another flow runs.
+fn post_ai_login(ctx: &Ctx, o: &Obj) -> Response {
+    use dtech_aidlc_core::claude_login;
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    let s = |k: &str| o.get(k).and_then(|v| v.as_str()).filter(|_| keys(o, &[k]));
+    let r = match (s("profile"), s("code")) {
+        (Some(p), None) => {
+            claude_login::start(&h.path, &kc(ctx), &ctx.tools.claude, &machine_env(ctx), p)
+        }
+        (None, Some(c)) => claude_login::submit(c),
+        _ => return bad(),
+    };
+    match r {
+        Ok(v) => Response::json(v.to_json()),
+        Err((status, msg)) => Response::err_msg(status, "login_failed", &msg),
+    }
+}
+
+/// The Claude sign-in flow; a captured token is stored once, audited.
+fn get_ai_login(ctx: &Ctx) -> Response {
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    Response::json(dtech_aidlc_core::claude_login::poll(&h.path, &kc(ctx)).to_json())
+}
+
 /// `ai::agents_view`.
 fn get_agents(ctx: &Ctx) -> Response {
     let Some(h) = &ctx.hub else {
@@ -1225,9 +1282,11 @@ pub(crate) mod tests {
             ["api", "settings", "access" | "registry" | "general" | "repos" | "workflow" | "github" | "ai"] => {
                 "GET, PUT"
             }
-            ["api", "settings", "ai" | "github", "test"] => "POST",
+            ["api", "settings", "ai" | "github", "test"] | ["api", "settings", "ai", "models"] => {
+                "POST"
+            }
             ["api", "tasks"] => "GET, POST",
-            ["api", "settings", "github", "login"] => "GET, POST, DELETE",
+            ["api", "settings", "github" | "ai", "login"] => "GET, POST, DELETE",
             ["api", "tasks", _, "intents" | "done"]
             | ["api", "intents", _, "gate" | "retry" | "run"]
             | ["api", "settings", "repos", "check"] => "POST",
@@ -4595,6 +4654,9 @@ pub(crate) mod tests {
                 "fn AiPanel",
                 "fn AgentsPanel",
                 "\"/api/settings/ai\"",
+                "\"/api/settings/ai/models\"",
+                "\"/api/settings/ai/login\"",
+                "fn ClaudeSignIn",
                 "id=\"hub-ai\"",
                 "id=\"hub-agents\"",
             ],
@@ -5284,6 +5346,62 @@ pub(crate) mod tests {
             put(&m1, "/api/settings/ai", r#"{"active":"machine"}"#, &t1).status,
             404
         );
+        std::fs::remove_dir_all(parent).unwrap();
+        std::fs::remove_dir_all(parent1).unwrap();
+    }
+
+    /// Fetch models and Sign in with Claude refuse bad bodies and wrong profiles before any
+    /// network call or spawn.
+    #[test]
+    fn ai_models_and_login_guards() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let models = "/api/settings/ai/models";
+        let login = "/api/settings/ai/login";
+        assert_eq!(post(&ctx, models, r#"{"bogus":"x"}"#, &token).status, 400);
+        assert_eq!(post(&ctx, models, r#"{"key":1}"#, &token).status, 400);
+        assert_eq!(
+            post(&ctx, models, r#"{"profile":"ghost"}"#, &token).status,
+            404
+        );
+        // The machine profile has no model list; a key in the body is never echoed.
+        let r = post(
+            &ctx,
+            models,
+            r#"{"kind":"machine","key":"sk-test-SECRET-1234"}"#,
+            &token,
+        );
+        assert_eq!(r.status, 400);
+        assert!(!r.body.contains("SECRET"), "{}", r.body);
+        let r = post(
+            &ctx,
+            models,
+            r#"{"kind":"endpoint","format":"openai","base_url":"http://10.0.0.1/v1","key":"sk-test-SECRET-1234"}"#,
+            &token,
+        );
+        assert_eq!(r.status, 400, "{}", r.body);
+        assert_eq!(
+            post(&ctx, login, r#"{"profile":"machine"}"#, &token).status,
+            400
+        );
+        assert_eq!(
+            post(&ctx, login, r#"{"profile":"ghost"}"#, &token).status,
+            404
+        );
+        assert_eq!(
+            post(&ctx, login, r#"{"profile":"a","code":"b"}"#, &token).status,
+            400
+        );
+        assert_eq!(post(&ctx, login, r#"{"code":"abc"}"#, &token).status, 409);
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        let g = request(&ctx, "GET", login, "127.0.0.1:12345", &auth, b"");
+        assert_eq!(
+            (g.status, g.body.contains("\"idle\"")),
+            (200, true),
+            "{}",
+            g.body
+        );
+        let (m1, parent1, t1) = fixture(&[]);
+        assert_eq!(post(&m1, models, r#"{"kind":"apikey"}"#, &t1).status, 404);
         std::fs::remove_dir_all(parent).unwrap();
         std::fs::remove_dir_all(parent1).unwrap();
     }

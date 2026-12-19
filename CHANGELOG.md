@@ -2,6 +2,17 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+Docker image with gh and Claude Code; stronger AI profiles:
+
+- The Docker image now carries `gh` (GitHub's apt repo) and Claude Code (native build, `CLAUDE_CODE_VERSION` build arg, auto-update off), so Settings -> GitHub sign-in and the hub runner work in a container. `compose.yaml` adds the `aidlc-user` volume on `/home/aidlc` to keep the gh and Claude logins.
+- Secret store for hosts with no keychain: with `DTECH_AIDLC_SECRET_DIR` set (unix), AI keys, Claude tokens and the GitHub PAT are 0600 files in that 0700 folder; the keychain label is `file`. The image sets it to `/data/secrets`, so `apikey`, `endpoint`, `oauth` profiles and GitHub method B work in a container.
+- New AI profile kind `oauth` (Claude account): Settings -> AI -> Sign in with Claude runs `claude setup-token` on the server, shows the claude.ai sign-in link, takes the code you paste, and stores the long-lived token as the profile's key. Sessions get it as `CLAUDE_CODE_OAUTH_TOKEN`. A token from `claude setup-token` can also be pasted, or set with `ai set-key`.
+- Endpoint profiles gain `format`: `anthropic` (default, as before) or `openai`. An `openai` endpoint's `base_url` is the OpenAI base with `/v1`; sessions reach it through a local proxy (127.0.0.1, per-process token) that turns Claude Code's Anthropic Messages requests, streaming and tool use included, into Chat Completions. A `claude-*` model id the profile does not map goes upstream as its default model. `auth` is optional for `openai`.
+- Fetch models: the profile form lists the endpoint's models (`GET /v1/models` for Anthropic, `GET /models` for OpenAI) with the key typed in the form (used once, not stored) or the stored key, and offers them for each alias. New routes `POST /api/settings/ai/models`, `GET|POST|DELETE /api/settings/ai/login`; new CLI `dtech-aidlc ai models <profile> [--json]`.
+- Outbound calls for Fetch models and the proxy use `curl`, with the URL, headers and body on its stdin, never in its arguments.
+
 ## 2.22.0
 v4 UI: Board inbox, Monitor, Extensions, Settings and Vim (P3, P5, P6):
 - `GET /api/tasks` and `task list --json` gain `intents_detail` on every task: the same rows (`id`, `title`, `stage`, `status`, `repos`, `runner`) that `GET /api/tasks/<id>` and `task show --json` already carry; an unreadable intent is `"status": "unreadable"`. The key is additive; a script that compares the whole JSON of `task list --json` sees it. Nothing else in the CLI or the API changes.

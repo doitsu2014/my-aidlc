@@ -39,7 +39,9 @@ dtech-aidlc ai set-key <profile> [--hub <name>]
 dtech-aidlc ai remove-key <profile> [--hub <name>]
                                          delete the profile's key from the keychain
 dtech-aidlc ai test <profile> [--json] [--hub <name>]
-                                         one tiny request per model; exit 1 when any probe fails";
+                                         one tiny request per model; exit 1 when any probe fails
+dtech-aidlc ai models <profile> [--json] [--hub <name>]
+                                         list the model ids the profile's endpoint offers, with its stored key";
 
 /// `token|github|ai ...`: the exit code (2 on a usage error).
 pub fn run(args: &[&str]) -> Result<u8, String> {
@@ -406,7 +408,7 @@ fn print_ai_status(v: &serde_json::Value) {
     }
 }
 
-/// `ai status|use|set-key|remove-key|test|profile`; each change is audited in the hub.
+/// `ai status|use|set-key|remove-key|test|models|profile`; each change is audited in the hub.
 fn ai_cmd(args: &[&str]) -> Result<u8, String> {
     let (Some(&sub), rest) = (args.first(), args.get(1..).unwrap_or(&[])) else {
         return Ok(usage_code());
@@ -418,7 +420,7 @@ fn ai_cmd(args: &[&str]) -> Result<u8, String> {
     let mut it = rest.iter();
     while let Some(&a) = it.next() {
         match a {
-            "--json" if matches!(sub, "status" | "test") && !json_out => json_out = true,
+            "--json" if matches!(sub, "status" | "test" | "models") && !json_out => json_out = true,
             "--hub" if hub_pick.is_none() => {
                 hub_pick = Some(*it.next().ok_or("--hub needs a name")?)
             }
@@ -449,6 +451,18 @@ fn ai_cmd(args: &[&str]) -> Result<u8, String> {
         }
         "remove-key" => ai::remove_key(&hub, &kc, p, Via::Cli).map_err(|e| ai_err(p, e))?,
         "test" => return ai_test_cmd(&hub, &home, &env, &kc, &tools, p, json_out),
+        "models" => {
+            use dtech_aidlc_core::ai_models;
+            let ids = ai_models::target(&hub, &kc, &serde_json::json!({"profile": p}))
+                .and_then(|t| ai_models::fetch(&t))
+                .map_err(|(_, e)| e)?;
+            if json_out {
+                println!("{}", serde_json::json!({"models": ids}));
+            } else {
+                ids.iter().for_each(|m| println!("{m}"));
+            }
+            return Ok(0);
+        }
         _ => return Ok(usage_code()),
     };
     Ok(0)
