@@ -2,7 +2,7 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
-## Unreleased
+## 2.23.0
 
 Docker image with gh and Claude Code; stronger AI profiles:
 
