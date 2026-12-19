@@ -603,6 +603,43 @@ pub fn change(cur: f64, prev: Option<f64>, invert: bool) -> (String, &'static st
     }
 }
 
+/// The Workflow preview of a gate policy (`gates` in `STAGES` order) as `(sentence, count)`, shown
+/// as `"{sentence}. {count}"`: where runs go unattended, where they wait for a person, and how many
+/// human gates an intent has.
+pub fn policy_preview(gates: &[&str; 6]) -> (String, String) {
+    let cap = |s: &str| s[..1].to_uppercase() + &s[1..];
+    let humans: Vec<String> = STAGES
+        .iter()
+        .zip(gates)
+        .filter(|(_, g)| **g == "human")
+        .map(|(s, _)| cap(s))
+        .collect();
+    let at = match humans.as_slice() {
+        [init @ .., last] if !init.is_empty() => format!("{} and {last}", init.join(", ")),
+        _ => humans.concat(),
+    };
+    let sentence = match gates.iter().position(|g| *g == "human") {
+        None => "Runs go Plan → Maintain unattended and never wait for you".to_owned(),
+        Some(0) => format!("Runs wait for you at {at}"),
+        Some(1) => format!("Runs go Plan unattended, then wait for you at {at}"),
+        Some(i) => format!(
+            "Runs go Plan → {} unattended, then wait for you at {at}",
+            cap(STAGES[i - 1])
+        ),
+    };
+    let n = humans.len();
+    let count = format!(
+        "{n} human gate{} per intent{}.",
+        if n == 1 { "" } else { "s" },
+        if *gates == super::settings::DEFAULT_GATES {
+            " (default)"
+        } else {
+            ""
+        }
+    );
+    (sentence, count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1026,6 +1063,49 @@ mod tests {
         assert_eq!(
             rail_label("", RailState::Blocked),
             ("unreadable".to_owned(), "text-muted")
+        );
+    }
+
+    /// AC13 / Q3: the preview sentence and the human-gate count for each policy shape.
+    #[test]
+    fn policy_preview_describes_the_gate_policy() {
+        let d = "delegated";
+        let h = "human";
+        let case = |g: [&str; 6]| policy_preview(&g);
+        assert_eq!(
+            case([d, d, d, d, h, h]),
+            (
+                "Runs go Plan → Test unattended, then wait for you at Deploy and Maintain".into(),
+                "2 human gates per intent (default).".into()
+            )
+        );
+        assert_eq!(
+            case([d; 6]),
+            (
+                "Runs go Plan → Maintain unattended and never wait for you".into(),
+                "0 human gates per intent.".into()
+            )
+        );
+        assert_eq!(
+            case([d, d, d, d, d, h]),
+            (
+                "Runs go Plan → Deploy unattended, then wait for you at Maintain".into(),
+                "1 human gate per intent.".into()
+            )
+        );
+        assert_eq!(
+            case([h; 6]),
+            (
+                "Runs wait for you at Plan, Design, Build, Test, Deploy and Maintain".into(),
+                "6 human gates per intent.".into()
+            )
+        );
+        assert_eq!(
+            case([d, h, d, d, d, d]),
+            (
+                "Runs go Plan unattended, then wait for you at Design".into(),
+                "1 human gate per intent.".into()
+            )
         );
     }
 }

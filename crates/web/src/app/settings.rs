@@ -3,11 +3,21 @@
 //! (Integrations). Each save calls the same route and body as before.
 
 use super::client::{confirm, copy_text, local, spawn, use_session, ApiError, Session};
-use super::format::{next_tab, STAGES};
+use super::format::{next_tab, policy_preview, STAGES};
 use super::sidebar::HubInfo;
 use super::{or_error, ui, use_mode, Field, Modal, Mode, PageBar, Status};
 use leptos::prelude::*;
 use serde_json::{json, Value};
+
+/// The default gate policy in `STAGES` order; it mirrors `core::config::DEFAULT_GATES`.
+pub const DEFAULT_GATES: [&str; 6] = [
+    "delegated",
+    "delegated",
+    "delegated",
+    "delegated",
+    "human",
+    "human",
+];
 
 /// The tabs of a mode, in order: `(key, label)`. The palette lists them in the same order.
 pub fn tabs(mode: Mode) -> &'static [(&'static str, &'static str)] {
@@ -513,23 +523,36 @@ fn WorkflowPanel() -> impl IntoView {
             .map(|r| or_error(r, |w| ui! { <WorkflowForm w/> }))
     };
     ui! {
-        {heading("Workflow")}
-        <ul class="m-0 text-sm text-muted">
-            <li>"human = the loop stops at this stage and a person approves on the board or CLI (agent review is refused)."</li>
-            <li>"delegated = the loop's agent review decides (board approval is refused)."</li>
-            <li>"Changes apply only to stages that have not started."</li>
-        </ul>
+        {heading("Gate policy")}
+        <p class="m-0 text-sm text-muted">
+            <b>"delegated"</b>" = the loop's agent review decides (board approval is refused). "
+            <b>"human"</b>" = the loop stops at this stage and a person approves on the board or CLI (agent review is refused). "
+            "Changes apply only to stages that have not started."
+        </p>
         <Suspense>{form}</Suspense>
     }
 }
 
+/// The gate policy as six stage tiles with a live preview, the runner limits, and a save bar that
+/// appears only while the form differs from what was loaded.
 #[component]
-fn WorkflowForm(w: Value) -> impl IntoView {
+pub(crate) fn WorkflowForm(w: Value) -> impl IntoView {
     let session = use_session();
     let msg = RwSignal::new(String::new());
     let gates = STAGES.map(|s| RwSignal::new(text(&w["gates"][s])));
     let max_parallel = RwSignal::new(text(&w["max_parallel"]));
     let timeout = RwSignal::new(text(&w["stage_timeout"]));
+    let values = move || (gates.map(|g| g.get()), max_parallel.get(), timeout.get());
+    let loaded = RwSignal::new(untrack(values));
+    let dirty = Memo::new(move |_| loaded.with(|l| *l != values()));
+    let discard = move |_| {
+        let (g, m, t) = loaded.get_untracked();
+        for (sig, v) in gates.iter().zip(g) {
+            sig.set(v);
+        }
+        max_parallel.set(m);
+        timeout.set(t);
+    };
     let save = move |_| {
         let g: serde_json::Map<String, Value> = STAGES
             .iter()
@@ -543,36 +566,56 @@ fn WorkflowForm(w: Value) -> impl IntoView {
             .map_or(Value::Null, |n| json!(n));
         let body =
             json!({"gates": g, "max_parallel": n, "stage_timeout": timeout.get_untracked().trim()});
+        let sent = untrack(values);
         write(
             session,
             "PUT",
             "/api/settings/workflow",
             body,
             msg,
-            move |_| msg.set("Saved. Stages that already started keep their policy.".into()),
+            move |_| {
+                loaded.set(sent);
+                msg.set("Saved. Stages that already started keep their policy.".into());
+            },
         );
     };
-    let selects = STAGES
+    let tiles = STAGES
         .iter()
         .zip(gates)
-        .map(|(s, sig)| {
+        .enumerate()
+        .map(|(i, (stage, sig))| {
+            let seg = ["delegated", "human"].map(|p| {
+                ui! { <button type="button" aria-pressed=move || (sig.get() == p).to_string() on:click=move |_| sig.set(p.to_owned())>{p}</button> }
+            });
             ui! {
-                <Field label=*s>
-                    <select on:change=move |ev| sig.set(event_target_value(&ev))>
-                        {["delegated", "human"].map(|p| ui! { <option value=p selected=move || sig.get() == p>{p}</option> })}
-                    </select>
-                </Field>
+                <div class="step" class:cur=move || sig.get() == "human">
+                    <div class="n">{format!("{:02}", i + 1)}</div>
+                    <div class="t">{*stage}</div>
+                    <div class="seg" role="group" aria-label=format!("{stage} gate")>{seg}</div>
+                </div>
             }
         })
         .collect_view();
+    let preview =
+        Memo::new(move |_| policy_preview(&gates.map(|g| g.get()).each_ref().map(String::as_str)));
     ui! {
-        <div class="flex flex-wrap gap-x-4 gap-y-3 items-end">{selects}</div>
+        <div class="policy">{tiles}</div>
+        <div class="callout accent">
+            <b aria-hidden="true">"→"</b>
+            <div><span id="policy-preview">{move || preview.get().0}</span>". "{move || preview.get().1}</div>
+        </div>
         <div class="flex flex-wrap gap-x-4 gap-y-3 items-end">
             <Field label="Max parallel"><input type="number" min="1" max="16" bind:value=max_parallel/></Field>
             <Field label="Stage timeout"><input bind:value=timeout/></Field>
-            <button type="button" on:click=save>"Save"</button>
         </div>
         <p class="m-0 text-xs text-muted">"Max parallel and stage timeout are stored now and used by the runner later."</p>
+        <Show when=move || dirty.get()>
+            <div class="flex gap-2 items-center justify-end">
+                <span class="mr-auto text-xs text-subtle">"Unsaved changes"</span>
+                <button type="button" class="btn btn-ghost" on:click=discard>"Discard"</button>
+                <button type="button" class="btn btn-primary" on:click=save>"Save"</button>
+            </div>
+        </Show>
         <Status msg/>
     }
 }

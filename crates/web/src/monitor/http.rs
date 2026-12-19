@@ -4366,6 +4366,46 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    /// AC13 (R13): the UI default gate policy cannot drift from core's.
+    #[test]
+    fn settings_default_gates_match_core() {
+        let core = dtech_aidlc_core::config::DEFAULT_GATES.map(|(_, mode)| mode);
+        assert_eq!(crate::app::settings::DEFAULT_GATES, core);
+        let stages = dtech_aidlc_core::config::DEFAULT_GATES.map(|(stage, _)| stage);
+        assert_eq!(stages, crate::app::format::STAGES);
+    }
+
+    /// AC13 (R13, AC-P6-08): the default policy renders six stage groups, the AC-P6-08 sentence
+    /// in its own element, and no save bar while nothing changed.
+    #[test]
+    fn workflow_form_ssr() {
+        use crate::app::{render, settings::WorkflowForm, Mode};
+        use leptos::prelude::*;
+        let w = serde_json::json!({
+            "gates": {"plan": "delegated", "design": "delegated", "build": "delegated",
+                "test": "delegated", "deploy": "human", "maintain": "human"},
+            "max_parallel": 4, "stage_timeout": "45m"
+        });
+        let html = render(Mode::Hub, move || view! { <WorkflowForm w/> });
+        assert_eq!(html.matches(" gate\"").count(), 6, "{html}");
+        assert_eq!(html.matches("role=\"group\"").count(), 6, "{html}");
+        let at = html.find("id=\"policy-preview\"").expect("policy-preview");
+        let text = &html[at..];
+        let text = &text[text.find('>').unwrap() + 1..];
+        assert!(
+            text.starts_with(
+                "Runs go Plan → Test unattended, then wait for you at Deploy and Maintain<"
+            ),
+            "{text}"
+        );
+        assert!(
+            html.contains("2 human gates per intent (default)."),
+            "{html}"
+        );
+        assert!(!html.contains("Unsaved changes"), "{html}");
+        assert!(!html.contains("role=\"tab"), "{html}");
+    }
+
     #[test]
     fn settings_has_one_tabpanel() {
         let (hub, parent, _) = fixture_hub(&[]);
