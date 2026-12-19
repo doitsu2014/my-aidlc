@@ -42,7 +42,7 @@ flowchart TB
 | `db` | The machine database `<home>/dtech-aidlc.db` (WAL, 0600, symlink refused): schema, row key, open (runs the pending imports, one process open mutex) | `FILE`, `path`, `key`, `open`, `open_default` |
 | `migrate` | One-time import of the old state files into the database; renames them to `<name>.migrated` | `machine`, `pending_roots`, `rename_all` |
 | `audit` | Settings and extensions audit (`audit` table) | `record`, `append`, `tail` |
-| `telemetry` · `store` | Workflow events and token usage: `telemetry` reads, `store` holds the telemetry SQL (one IMMEDIATE transaction each, retried while busy for up to 4 s) | `record`, `query`/`query_with`, `usage`/`usage_with`, `usage_report` · `record_event`, `record_session` |
+| `telemetry` · `store` | Workflow events and token usage: `telemetry` reads, `store` holds the telemetry SQL (one IMMEDIATE transaction each, retried while busy for up to 2 s) | `record`, `query`/`query_with`, `usage`/`usage_with`, `usage_report` · `record_event`, `record_session` |
 | `session_usage` | Parses Claude Code transcripts into usage rows | `collect` |
 | `parity` | Table of web route ↔ CLI command ↔ core function | `ROWS`, `missing` |
 | `runner` · `runner_loop` | Runner state and the hub runner loop (`runner_loop` is `#[cfg(unix)]`) | see [04](04-runner.md) |

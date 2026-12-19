@@ -1,6 +1,6 @@
 //! Telemetry writes into the machine database (`db`): `events` and `usage_turns`, every row
 //! keyed by its root (`db::key`). Each write is one IMMEDIATE transaction, retried while the
-//! database is busy for at most 4 s in all (the hook limit is 5 s); the caller drops the event
+//! database is busy for at most 2 s in all (the hook limit is 5 s); the caller drops the event
 //! on failure.
 
 use crate::db;
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 type Res<T> = Result<T, String>;
 
 /// The longest a telemetry write waits for the database.
-const BUSY: Duration = Duration::from_secs(4);
+const BUSY: Duration = Duration::from_secs(2);
 
 /// Runs `write` in one IMMEDIATE transaction on `home`'s database and commits it. A busy error
 /// (another process holds the lock, also where SQLite returns it without waiting, as it can
