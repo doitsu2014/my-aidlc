@@ -1312,32 +1312,151 @@ fn ClaudeSignIn(
     ui! { <div class="callout info flex-col">{view}</div> }
 }
 
-/// Read-only: the model each agent resolves to under the active profile.
+/// The model choices of an agent row: `default` clears the config entry.
+const AGENT_MODELS: [(&str, &str); 6] = [
+    ("default", "Default"),
+    ("opus", "opus"),
+    ("sonnet", "sonnet"),
+    ("haiku", "haiku"),
+    ("fable", "fable"),
+    ("inherit", "inherit (session model)"),
+];
+const AGENTS: &str = "/api/settings/agents";
+
+/// The model of each stage agent, editable, and the model it resolves to under the active
+/// profile. Reload writes a row's model to the installed agent files again.
 #[component]
 fn AgentsPanel() -> impl IntoView {
     let session = use_session();
-    let agents = load(session, "/api/settings/agents", RwSignal::new(0));
+    let state = RwSignal::new(None::<Result<Value, ApiError>>);
+    let msg = RwSignal::new(String::new());
+    let refresh = move || spawn(async move { state.set(Some(session.get(AGENTS).await)) });
+    Effect::new(move |_| refresh());
     let body = move || {
-        agents.get().map(|r| {
+        state.get().map(|r| {
             or_error(r, |v| {
                 let rows = rows_of(&v["agents"])
                     .into_iter()
-                    .map(|a| {
-                        let resolved = format!("{} ({})", text(&a["resolved"]), text(&a["resolved_source"]));
-                        ui! { <tr><td>{text(&a["agent"])}</td><td>{text(&a["stage"])}</td><td>{text(&a["model"])}</td><td>{resolved}</td></tr> }
-                    })
+                    .map(|a| ui! { <AgentRow a state msg/> })
                     .collect_view();
                 ui! {
-                    <p class="m-0 text-sm text-muted">{format!("Active AI profile: {}. Edit models with dtech-aidlc config.", text(&v["profile"]))}</p>
+                    <div class="flex items-center gap-2">
+                        <p class="m-0 text-sm text-muted grow">{format!("Active AI profile: {}. A model change applies to sessions started from now on; a running session keeps its model.", text(&v["profile"]))}</p>
+                        <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| { msg.set(String::new()); refresh() }>"Reload all"</button>
+                    </div>
                     <div class="overflow-x-auto"><table class="w-full border-collapse">
-                        <thead><tr><th>"Agent"</th><th>"Stage"</th><th>"Model"</th><th>"Resolved model"</th></tr></thead>
+                        <thead><tr><th>"Agent"</th><th>"Stage"</th><th>"Model"</th><th>"Resolved model"</th><th><span class="sr-only">"Actions"</span></th></tr></thead>
                         <tbody>{rows}</tbody>
                     </table></div>
                 }
             })
         })
     };
-    ui! { <div id="hub-agents" class="flex flex-col gap-4">{heading("Agents")}<Suspense>{body}</Suspense></div> }
+    ui! {
+        <div id="hub-agents" class="flex flex-col gap-4">
+            {heading("Agents")}
+            {move || state.get().is_none().then(|| ui! { <p class="m-0 label">"Loading…"</p> })}
+            {body}
+            <Status msg/>
+        </div>
+    }
+}
+
+/// One agent: its model picker (a preset or a `claude-…` id), the resolved model and Reload.
+#[component]
+fn AgentRow(
+    a: Value,
+    state: RwSignal<Option<Result<Value, ApiError>>>,
+    msg: RwSignal<String>,
+) -> impl IntoView {
+    let session = use_session();
+    let agent = text(&a["agent"]);
+    let stage = text(&a["stage"]);
+    let current = if a["source"] == "default" {
+        "default".to_owned()
+    } else {
+        text(&a["model"])
+    };
+    let preset = AGENT_MODELS.iter().any(|(v, _)| *v == current);
+    let custom = RwSignal::new(if preset {
+        String::new()
+    } else {
+        current.clone()
+    });
+    let editing = RwSignal::new(!preset);
+    let send = move |body: Value, done: String| {
+        spawn(async move {
+            match session.send("PUT", AGENTS, &body).await {
+                Ok(v) => {
+                    state.set(Some(Ok(v)));
+                    msg.set(done);
+                }
+                Err(e) => msg.set(e.to_string()),
+            }
+        });
+    };
+    let (a1, a2, a3) = (agent.clone(), agent.clone(), agent.clone());
+    let set = move |model: String| {
+        let done = format!("{a1}: model set to {model}.");
+        send(json!({"agent": a1.clone(), "model": model}), done);
+    };
+    let set2 = set.clone();
+    let on_change = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        if v == "custom" {
+            editing.set(true);
+        } else {
+            editing.set(false);
+            set(v);
+        }
+    };
+    let save_custom = move |_| {
+        let m = custom.get_untracked().trim().to_owned();
+        if !m.is_empty() {
+            set2(m);
+        }
+    };
+    let reload = move |_| {
+        let done = format!("{a2}: reloaded.");
+        send(json!({"reload": a2.clone()}), done);
+    };
+    let default_model = if a["source"] == "default" {
+        format!("Default ({})", text(&a["model"]))
+    } else {
+        "Default".to_owned()
+    };
+    let options = AGENT_MODELS
+        .iter()
+        .map(|(v, l)| {
+            let label = if *v == "default" {
+                default_model.clone()
+            } else {
+                (*l).to_owned()
+            };
+            ui! { <option value=*v selected=preset && *v == current>{label}</option> }
+        })
+        .collect_view();
+    let resolved = format!("{} ({})", text(&a["resolved"]), text(&a["resolved_source"]));
+    ui! {
+        <tr>
+            <td>{agent.clone()}</td>
+            <td>{stage}</td>
+            <td>
+                <div class="flex flex-col gap-1">
+                    <select aria-label=format!("Model of {a3}") on:change=on_change>
+                        {options}
+                        <option value="custom" selected=!preset>"Custom id…"</option>
+                    </select>
+                    <div class="flex gap-1" class:hidden=move || !editing.get()>
+                        <input class="grow font-mono" placeholder="claude-sonnet-5-5" aria-label=format!("Custom model id of {agent}") bind:value=custom/>
+                        <button type="button" class="btn btn-sm" on:click=save_custom>"Save"</button>
+                    </div>
+                </div>
+            </td>
+            <td class="font-mono text-sm">{resolved}</td>
+            <td><button type="button" class="btn btn-sm btn-ghost" title="Write this agent's model to its installed agent files again" on:click=reload>"Reload"</button></td>
+        </tr>
+    }
 }
 
 #[cfg(test)]

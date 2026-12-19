@@ -315,6 +315,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
             ("/api/settings/ai/test", Ok(obj)) => post_ai_test(ctx, &token, &obj),
             ("/api/settings/ai/models", Ok(obj)) => post_ai_models(ctx, &obj),
             ("/api/settings/ai/login", Ok(obj)) => post_ai_login(ctx, &obj),
+            ("/api/settings/agents", Ok(obj)) => put_agents(ctx, &obj),
             ("/api/settings/github/test", Ok(obj)) => post_github_test(ctx, &token, &obj),
             ("/api/settings/github/login", Ok(obj)) if obj.is_empty() => post_login(ctx, &token),
             ("/api/settings/github/login", Ok(_)) => bad(),
@@ -330,7 +331,13 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
             "/api/settings/ai/login" => {
                 Response::json(dtech_aidlc_core::claude_login::cancel().to_json())
             }
-            _ => Response::err(404, "not_found"),
+            p => match (&ctx.hub, &segments(p)[..]) {
+                (Some(h), ["api", "tasks", id]) if hub_api(p) => {
+                    dtech_aidlc_core::task::delete(&h.path, id)
+                        .map_or_else(task_err, Response::json)
+                }
+                _ => Response::err(404, "not_found"),
+            },
         };
     }
     if !matches!(path, "/api/events" | "/api/usage") {
@@ -393,12 +400,16 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/settings/ai/login", "GET, POST, DELETE"),
     ("/api/settings/github/test", "POST"),
     ("/api/tasks", "GET, POST"),
+    ("/api/tasks/*", "GET, PUT, DELETE"),
+    ("/api/settings/agents", "GET, PUT"),
     ("/api/settings/github/login", "GET, POST, DELETE"),
     ("/api/tasks/*/intents", "POST"),
     ("/api/tasks/*/done", "POST"),
     ("/api/intents/*/gate", "POST"),
     ("/api/intents/*/retry", "POST"),
     ("/api/intents/*/run", "POST"),
+    ("/api/intents/*/pause", "POST"),
+    ("/api/intents/*/resume", "POST"),
     ("/api/intents/*/model", "PUT"),
     ("/api/settings/repos/check", "POST"),
     ("/api/extensions/hub/*/*", "PUT"),
@@ -515,7 +526,9 @@ fn hub_api(path: &str) -> bool {
         ["api", "tasks", id]
         | ["api", "tasks", id, "intents" | "done"]
         | ["api", "intents", id]
-        | ["api", "intents", id, "gate" | "retry" | "run" | "model" | "log"] => util::valid_id(id),
+        | ["api", "intents", id, "gate" | "retry" | "run" | "pause" | "resume" | "model" | "log"] => {
+            util::valid_id(id)
+        }
         ["api", "intents", id, "artifacts", stage] => util::valid_id(id) && util::valid_id(stage),
         ["api", "intents", id, "extensions", stage] => {
             util::valid_id(id) && dtech_aidlc_core::stages::get(stage).is_some()
@@ -854,6 +867,38 @@ fn put_intent_model(h: &home::Root, id: &str, o: &Obj) -> Response {
     }
 }
 
+/// `{title?, description?, type?, repo_hints?}` (at least one) → `task::update`; the task back.
+fn put_task(h: &home::Root, id: &str, o: &Obj) -> Response {
+    use dtech_aidlc_core::task;
+    let fields = ["title", "description", "type", "repo_hints"];
+    if o.is_empty() || !shape(o, &[], &fields) {
+        return bad();
+    }
+    let text = |k: &str| match o.get(k) {
+        None => Some(None),
+        Some(v) => v.as_str().map(|s| Some(s.to_owned())),
+    };
+    let (Some(title), Some(description), Some(kind), Some(hints)) = (
+        text("title"),
+        text("description"),
+        text("type"),
+        opt_strings(o, "repo_hints"),
+    ) else {
+        return bad();
+    };
+    let kind = match kind.as_deref().map(task::TaskType::parse).transpose() {
+        Ok(k) => k,
+        Err(e) => return task_err(e),
+    };
+    let edit = task::Edit {
+        title,
+        description,
+        kind,
+        hints,
+    };
+    task::update(&h.path, id, edit).map_or_else(task_err, Response::json)
+}
+
 /// PUT or POST of a task, gate, runner or model route. Only reached in hub mode with valid ids
 /// (row 8).
 fn post_hub(h: &home::Root, path: &str, o: &Obj) -> Response {
@@ -890,13 +935,15 @@ fn post_hub(h: &home::Root, path: &str, o: &Obj) -> Response {
         ["api", "tasks", id, "done"] if o.is_empty() => {
             task::done(&h.path, id).map_or_else(task_err, Response::json)
         }
+        ["api", "tasks", id] => put_task(h, id, o),
         ["api", "intents", id, "gate"] => post_gate(h, id, o),
         ["api", "intents", id, "model"] => put_intent_model(h, id, o),
-        ["api", "intents", id, verb @ ("retry" | "run")] if o.is_empty() => {
-            let f = if verb == "retry" {
-                runner::retry
-            } else {
-                runner::run
+        ["api", "intents", id, verb @ ("retry" | "run" | "pause" | "resume")] if o.is_empty() => {
+            let f = match verb {
+                "retry" => runner::retry,
+                "run" => runner::run,
+                "pause" => runner::pause,
+                _ => runner::resume,
             };
             match f(&h.path, id, util::now_ms()) {
                 Ok(_) => Response::json(serde_json::json!({ "runner": runner::view(&h.path, id) })),
@@ -1078,6 +1125,38 @@ fn get_agents(ctx: &Ctx) -> Response {
         |_| Response::err(503, "settings_unavailable"),
         Response::json,
     )
+}
+
+/// `{"agent", "model"}` sets (or with `default`, clears) an agent's model; `{"reload": agent}`
+/// writes its effective model to the installed agent files again. Audited; returns the GET body.
+fn put_agents(ctx: &Ctx, o: &Obj) -> Response {
+    use dtech_aidlc_core::config;
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    let s = |k: &str| o.get(k).and_then(|v| v.as_str());
+    let r = match (s("agent"), s("model"), s("reload")) {
+        (Some(a), Some(m), None) if keys(o, &["agent", "model"]) => {
+            config::set(&h.path, a, m, Via::Board)
+        }
+        (None, None, Some(a)) if keys(o, &["reload"]) => {
+            config::model_for(&h.path, a).and_then(|(m, source)| {
+                let m = if source == "default" {
+                    "default".to_owned()
+                } else {
+                    m
+                };
+                config::set(&h.path, a, &m, Via::Board)
+            })
+        }
+        _ => return bad(),
+    };
+    match r {
+        Ok(_) => get_agents(ctx),
+        Err(e) if e.starts_with("unknown agent") => Response::field_err(400, "agent"),
+        Err(e) if e.starts_with("invalid model") => Response::field_err(400, "model"),
+        Err(_) => Response::err(503, "settings_unavailable"),
+    }
 }
 
 /// `github::machine_env` for this serve.
@@ -1328,9 +1407,11 @@ pub(crate) mod tests {
                 "POST"
             }
             ["api", "tasks"] => "GET, POST",
+            ["api", "tasks", _] => "GET, PUT, DELETE",
+            ["api", "settings", "agents"] => "GET, PUT",
             ["api", "settings", "github" | "ai", "login"] => "GET, POST, DELETE",
             ["api", "tasks", _, "intents" | "done"]
-            | ["api", "intents", _, "gate" | "retry" | "run"]
+            | ["api", "intents", _, "gate" | "retry" | "run" | "pause" | "resume"]
             | ["api", "settings", "repos", "check"] => "POST",
             ["api", "intents", _, "model"] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
@@ -2281,7 +2362,7 @@ pub(crate) mod tests {
             ("GET", gate, "POST"),
             ("PUT", gate, "POST"),
             ("DELETE", "/api/tasks", "GET, POST"),
-            ("PUT", "/api/tasks/t-0001", "GET"),
+            ("POST", "/api/tasks/t-0001", "GET, PUT, DELETE"),
             ("POST", "/api/settings/general", "GET, PUT"),
             ("GET", "/api/tasks/t-0001/done", "POST"),
             ("GET", "/api/intents/x/retry", "POST"),
@@ -2290,7 +2371,9 @@ pub(crate) mod tests {
             ("POST", "/api/settings/github", "GET, PUT"),
             ("POST", "/api/settings/ai", "GET, PUT"),
             ("GET", "/api/settings/ai/test", "POST"),
-            ("PUT", "/api/settings/agents", "GET"),
+            ("POST", "/api/settings/agents", "GET, PUT"),
+            ("GET", "/api/intents/x/pause", "POST"),
+            ("PUT", "/api/intents/x/resume", "POST"),
             ("GET", "/api/settings/github/test", "POST"),
         ] {
             let r = get_or(&hub, m, p, &token);
@@ -3705,6 +3788,146 @@ pub(crate) mod tests {
             [serde_json::json!("bug"), serde_json::json!("feature")]
         );
         assert_eq!(detail["type"], "bug");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// `PUT /api/tasks/<id>` edits, `DELETE` removes (closing open intents), pause and resume
+    /// hold and queue a managed intent.
+    #[test]
+    fn task_edit_delete_and_pause_api() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        assert_eq!(
+            post(&ctx, "/api/tasks", r#"{"title":"A"}"#, &token).status,
+            200
+        );
+        let r = put(
+            &ctx,
+            "/api/tasks/t-0001",
+            r#"{"title":"B","type":"bug","description":"d"}"#,
+            &token,
+        );
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(
+            (
+                &json(&r)["title"],
+                &json(&r)["type"],
+                &json(&r)["description"]
+            ),
+            (
+                &serde_json::json!("B"),
+                &serde_json::json!("bug"),
+                &serde_json::json!("d")
+            )
+        );
+        for (body, code) in [
+            ("{}", 400),
+            (r#"{"x":1}"#, 400),
+            (r#"{"title":2}"#, 400),
+            (r#"{"title":" "}"#, 400),
+            (r#"{"type":"epic"}"#, 400),
+        ] {
+            assert_eq!(
+                put(&ctx, "/api/tasks/t-0001", body, &token).status,
+                code,
+                "{body}"
+            );
+        }
+        assert_eq!(
+            put(&ctx, "/api/tasks/t-0009", r#"{"title":"x"}"#, &token).status,
+            404
+        );
+        let r = post(
+            &ctx,
+            "/api/tasks/t-0001/intents",
+            r#"{"title":"One"}"#,
+            &token,
+        );
+        let id = json(&r)["id"].as_str().unwrap().to_owned();
+        let act = |verb: &str| post(&ctx, &format!("/api/intents/{id}/{verb}"), "{}", &token);
+        assert_eq!(act("resume").status, 409);
+        let r = act("pause");
+        assert_eq!(
+            (r.status, &json(&r)["runner"]["state"]),
+            (200, &serde_json::json!("paused"))
+        );
+        assert_eq!(act("pause").status, 409);
+        let r = act("resume");
+        assert_eq!(
+            (r.status, &json(&r)["runner"]["state"]),
+            (200, &serde_json::json!("queued"))
+        );
+        let r = get_or(&ctx, "DELETE", "/api/tasks/t-0001", &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(json(&r)["closed"], serde_json::json!([id.clone()]));
+        assert_eq!(intent::current_of(&hub, &id), Ok(intent::CLOSED));
+        assert_eq!(get(&ctx, "/api/tasks/t-0001", &token).status, 404);
+        assert_eq!(
+            get_or(&ctx, "DELETE", "/api/tasks/t-0001", &token).status,
+            404
+        );
+        assert_eq!(
+            json(&get(&ctx, "/api/tasks", &token)),
+            serde_json::json!([])
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// `PUT /api/settings/agents` sets, clears and reloads an agent's model.
+    #[test]
+    fn agents_put() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let row = |v: &serde_json::Value| {
+            v["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["agent"] == "dtech-aidlc-builder")
+                .cloned()
+                .unwrap()
+        };
+        let body = r#"{"agent":"dtech-aidlc-builder","model":"haiku"}"#;
+        let r = put(&ctx, "/api/settings/agents", body, &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(
+            (&row(&json(&r))["model"], &row(&json(&r))["source"]),
+            (&serde_json::json!("haiku"), &serde_json::json!("config"))
+        );
+        let r = put(
+            &ctx,
+            "/api/settings/agents",
+            r#"{"reload":"dtech-aidlc-builder"}"#,
+            &token,
+        );
+        assert_eq!(
+            (r.status, &row(&json(&r))["model"]),
+            (200, &serde_json::json!("haiku"))
+        );
+        let body = r#"{"agent":"dtech-aidlc-builder","model":"default"}"#;
+        let r = put(&ctx, "/api/settings/agents", body, &token);
+        assert_eq!(row(&json(&r))["source"], "default");
+        for (body, field) in [
+            (r#"{"agent":"nope","model":"opus"}"#, "agent"),
+            (r#"{"agent":"dtech-aidlc-builder","model":"gpt"}"#, "model"),
+            (r#"{"reload":"nope"}"#, "agent"),
+        ] {
+            let r = put(&ctx, "/api/settings/agents", body, &token);
+            assert_eq!(
+                (r.status, json(&r)),
+                (
+                    400,
+                    serde_json::json!({"error": "invalid_field", "field": field})
+                ),
+                "{body}"
+            );
+        }
+        for body in ["{}", r#"{"agent":"a"}"#, r#"{"reload":"a","agent":"b"}"#] {
+            assert_eq!(
+                put(&ctx, "/api/settings/agents", body, &token).status,
+                400,
+                "{body}"
+            );
+        }
         std::fs::remove_dir_all(parent).unwrap();
     }
 

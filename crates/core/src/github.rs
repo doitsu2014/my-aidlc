@@ -512,10 +512,8 @@ fn valid_code(s: &str) -> bool {
 
 /// Kills the login's process group and reaps it.
 pub fn stop_login(child: &mut Child) {
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{}", child.id())])
-        .stderr(Stdio::null())
-        .status();
+    #[cfg(unix)]
+    crate::util::signal_group(child.id(), crate::util::SIGKILL);
     let _ = child.kill();
     let _ = child.wait();
 }

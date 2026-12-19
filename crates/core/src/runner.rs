@@ -34,6 +34,8 @@ pub struct Run {
     pub ident: Option<Ident>,
     /// Per stage: `{profile, model, model_source, at}` (P2c D4).
     pub ai: serde_json::Map<String, Value>,
+    /// The Claude Code session id of the last spawn (`claude --session-id`), for its usage.
+    pub session: Option<String>,
 }
 
 impl Run {
@@ -41,7 +43,8 @@ impl Run {
         json!({"state": self.state, "stage": self.stage, "queued_at": self.queued_at, "started_at": self.started_at,
                "pid": self.pid, "spawns": self.spawns, "retries": self.retries, "reason": self.reason,
                "log": self.log, "exit": self.exit, "timeout_ms": self.timeout_ms,
-               "ident": self.ident.as_ref().map(|i| json!({"start": i.start, "argv0": i.argv0})), "ai": self.ai})
+               "ident": self.ident.as_ref().map(|i| json!({"start": i.start, "argv0": i.argv0})), "ai": self.ai,
+               "session": self.session})
     }
 
     pub fn from_json(v: &Value) -> Result<Run, String> {
@@ -68,6 +71,7 @@ impl Run {
                 _ => None,
             },
             ai: v["ai"].as_object().cloned().unwrap_or_default(),
+            session: s("session"),
         })
     }
 }
@@ -202,6 +206,7 @@ pub fn enqueue(hub: &Path, id: &str, now_ms: i64) -> Result<Run, String> {
             timeout_ms: None,
             ident: None,
             ai: Default::default(),
+            session: None,
         }))
     })?
 }
@@ -237,6 +242,49 @@ pub fn run(hub: &Path, id: &str, now_ms: i64) -> Result<Run, Error> {
         return Err((409, "already_managed"));
     }
     enqueue(hub, id, now_ms).map_err(|_| WRITE_FAILED)
+}
+
+/// The runner states a person can pause: the run waits, or its session runs (the runner stops it).
+const PAUSABLE: [&str; 4] = ["queued", "running", "awaiting_approval", "blocked"];
+
+/// Board Pause: holds a managed, open intent. A running session is stopped by the runner on its
+/// next tick; nothing is spawned for it until Resume.
+pub fn pause(hub: &Path, id: &str, now_ms: i64) -> Result<Run, Error> {
+    if !exists(hub, id) {
+        return Err((404, "no_intent"));
+    }
+    let cur = intent::current_of(hub, id).map_err(|_| WRITE_FAILED)?;
+    if matches!(cur, intent::DONE | intent::CLOSED) {
+        return Err((409, "intent_finished"));
+    }
+    update(hub, id, |cur| match cur {
+        Some(mut r) if PAUSABLE.contains(&r.state.as_str()) => {
+            r.state = "paused".into();
+            r.reason = Some(format!("paused by a person at {}", util::iso(now_ms)));
+            Ok(r)
+        }
+        Some(r) if r.state == "paused" => Err((409, "already_paused")),
+        Some(_) => Err((409, "not_pausable")),
+        None => Err((409, "not_managed")),
+    })
+    .map_err(|_| WRITE_FAILED)?
+}
+
+/// Board Resume: a paused intent goes back to the queue at its current stage.
+pub fn resume(hub: &Path, id: &str, now_ms: i64) -> Result<Run, Error> {
+    if !exists(hub, id) {
+        return Err((404, "no_intent"));
+    }
+    update(hub, id, |cur| match cur {
+        Some(mut r) if r.state == "paused" => {
+            r.state = "queued".into();
+            r.reason = None;
+            r.queued_at = now_ms;
+            Ok(r)
+        }
+        _ => Err((409, "not_paused")),
+    })
+    .map_err(|_| WRITE_FAILED)?
 }
 
 /// Deploy and Maintain always need a person: agent review covers only Plan..Test.
@@ -463,6 +511,7 @@ mod tests {
             timeout_ms: Some(60_000),
             ident: None,
             ai: Default::default(),
+            session: None,
         }
     }
 
@@ -558,6 +607,30 @@ mod tests {
         assert_eq!(queued_order(&all), ["a", "b", "c"]);
         all[2].1.queued_at = 9; // `a` re-queued later
         assert_eq!(queued_order(&all), ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn pause_and_resume_codes() {
+        let (_home, h) = hub("pause");
+        assert_eq!(pause(&h, "nope", 5), Err((404, "no_intent")));
+        assert_eq!(resume(&h, "nope", 5), Err((404, "no_intent")));
+        let id = start(&h, "one");
+        assert_eq!(pause(&h, &id, 5), Err((409, "not_managed")));
+        run(&h, &id, 5).unwrap();
+        assert_eq!(resume(&h, &id, 6), Err((409, "not_paused")));
+        let r = pause(&h, &id, 6).unwrap();
+        assert_eq!(r.state, "paused");
+        assert!(r.reason.as_deref().is_some_and(|x| x.starts_with("paused")));
+        assert_eq!(pause(&h, &id, 7), Err((409, "already_paused")));
+        assert!(queued_order(&all(&h)).is_empty());
+        let r = resume(&h, &id, 8).unwrap();
+        assert_eq!(
+            (r.state.as_str(), r.reason.clone(), r.queued_at),
+            ("queued", None, 8)
+        );
+        assert_eq!(queued_order(&all(&h)), std::slice::from_ref(&id));
+        intent::close(&h, &id, "dropped").unwrap();
+        assert_eq!(pause(&h, &id, 9), Err((409, "intent_finished")));
     }
 
     #[test]

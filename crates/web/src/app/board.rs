@@ -640,6 +640,33 @@ pub fn TaskView() -> impl IntoView {
     let repos = load(session, "/api/settings/repos".into(), RwSignal::new(0));
     let msg = RwSignal::new(String::new());
     let add_open = RwSignal::new(false);
+    let edit_open = RwSignal::new(false);
+    let go = StoredValue::new_local(super::client::use_navigate_keep_hash());
+    let delete = move |t: Value| {
+        let tid = text(&t["id"]);
+        let open = rows_of(&t["intents_detail"])
+            .iter()
+            .filter(|i| !matches!(i["stage"].as_str(), Some("done" | "closed")))
+            .count();
+        let ask = if open == 0 {
+            format!("Delete {tid}? This cannot be undone.")
+        } else {
+            format!("Delete {tid}? Its {open} open intent(s) will be closed and any running session stopped. This cannot be undone.")
+        };
+        if !confirm(&ask) {
+            return;
+        }
+        let go = go.get_value();
+        spawn(async move {
+            match session
+                .send("DELETE", &format!("/api/tasks/{tid}"), &json!({}))
+                .await
+            {
+                Ok(_) => go("/board"),
+                Err(e) => msg.set(e.to_string()),
+            }
+        });
+    };
     let title = Signal::derive(move || {
         task.get()
             .and_then(Result::ok)
@@ -670,11 +697,19 @@ pub fn TaskView() -> impl IntoView {
     };
     let kind = move || task.get().and_then(Result::ok).and_then(|t| type_badge(&t));
     let actions = move || {
-        task.get().and_then(Result::ok).filter(|t| t["status"] != "Done").map(|t| {
-            let label = if t["suggest_done"] == true { "Mark Done? Confirm" } else { "Mark Done" };
+        task.get().and_then(Result::ok).map(|t| {
+            let open = (t["status"] != "Done").then(|| {
+                let label = if t["suggest_done"] == true { "Mark Done? Confirm" } else { "Mark Done" };
+                let t = t.clone();
+                ui! {
+                    <button type="button" class="btn-primary" on:click=move |_| add_open.set(true)>"+ Add intent"</button>
+                    <button type="button" on:click=move |_| mark_done(t.clone())>{label}</button>
+                }
+            });
             ui! {
-                <button type="button" class="btn-primary" on:click=move |_| add_open.set(true)>"+ Add intent"</button>
-                <button type="button" on:click=move |_| mark_done(t.clone())>{label}</button>
+                {open}
+                <button type="button" on:click=move |_| edit_open.set(true)>"Edit"</button>
+                <button type="button" class="btn-danger" on:click=move |_| delete(t.clone())>"Delete"</button>
             }
         })
     };
@@ -686,7 +721,7 @@ pub fn TaskView() -> impl IntoView {
                 let detail = rows_of(&t["intents_detail"]);
                 let ids: Vec<String> = detail.iter().map(|i| text(&i["id"])).collect();
                 let rows = if detail.is_empty() {
-                    ui! { <tr><td colspan="5" class="label">"No intents yet."</td></tr> }.into_any()
+                    ui! { <tr><td colspan="6" class="label">"No intents yet."</td></tr> }.into_any()
                 } else {
                     detail
                         .iter()
@@ -695,12 +730,14 @@ pub fn TaskView() -> impl IntoView {
                             let (stage, status, runner) = (text(&i["stage"]), text(&i["status"]), text(&i["runner"]));
                             let state = rail_state(&status, &runner);
                             let shown = if runner.is_empty() { status } else { runner };
+                            let pause_id = iid.clone();
                             ui! {
                                 <tr>
                                     <td><NavLink href=format!("/board/intent/{iid}")>{iid.clone()}</NavLink></td>
                                     <td>{text(&i["title"])}</td>
                                     <td><div class="flex items-center gap-2"><StageRail stage=stage.clone() state/><span class="text-xs text-muted">{stage}</span></div></td>
                                     <td><Badge state=shown/></td><td>{repos_text(&i["repos"])}</td>
+                                    <td><PauseButton id=pause_id runner=text(&i["runner"]) reload msg/></td>
                                 </tr>
                             }
                         })
@@ -715,7 +752,7 @@ pub fn TaskView() -> impl IntoView {
                     </div>
                     <Card title="Intents">
                         <div class="overflow-x-auto"><table class="stacked w-full border-collapse">
-                            <thead><tr><th>"Intent"</th><th>"Title"</th><th>"Stage"</th><th>"Status"</th><th>"Repos"</th></tr></thead>
+                            <thead><tr><th>"Intent"</th><th>"Title"</th><th>"Stage"</th><th>"Status"</th><th>"Repos"</th><th><span class="sr-only">"Actions"</span></th></tr></thead>
                             <tbody>{rows}</tbody>
                         </table></div>
                     </Card>
@@ -735,8 +772,127 @@ pub fn TaskView() -> impl IntoView {
                 <Modal title="Add intent" open=add_open>
                     {move || task.get().and_then(Result::ok).map(|t| ui! { <AddIntent t repos=repo_list() open=add_open reload/> })}
                 </Modal>
+                <Modal title="Edit task" open=edit_open>
+                    {move || edit_open.get().then(|| task.get().and_then(Result::ok).map(|t| ui! { <EditTask t repos=repo_list() open=edit_open reload/> })).flatten()}
+                </Modal>
             </div>
         </main>
+    }
+}
+
+/// Pause for a run that waits or runs, Resume for a paused one; nothing otherwise.
+#[component]
+fn PauseButton(
+    id: String,
+    runner: String,
+    reload: RwSignal<u32>,
+    msg: RwSignal<String>,
+) -> impl IntoView {
+    let session = use_session();
+    let verb = match runner.as_str() {
+        "queued" | "running" | "awaiting_approval" | "blocked" => "pause",
+        "paused" => "resume",
+        _ => return ().into_any(),
+    };
+    let label = if verb == "pause" { "Pause" } else { "Resume" };
+    let click = move |_| {
+        if verb == "pause"
+            && runner == "running"
+            && !confirm(&format!(
+                "Pause {id}? Its running session stops now; Resume queues the stage again."
+            ))
+        {
+            return;
+        }
+        let path = format!("/api/intents/{id}/{verb}");
+        spawn(async move {
+            match session.send("POST", &path, &json!({})).await {
+                Ok(_) => reload.update(|n| *n += 1),
+                Err(e) => msg.set(e.to_string()),
+            }
+        });
+    };
+    ui! { <button type="button" class="btn btn-sm" on:click=click>{label}</button> }.into_any()
+}
+
+/// The task's title, type, description and repo hints; Save sends only what changed.
+#[component]
+fn EditTask(
+    t: Value,
+    repos: Vec<Value>,
+    open: RwSignal<bool>,
+    reload: RwSignal<u32>,
+) -> impl IntoView {
+    let session = use_session();
+    let tid = text(&t["id"]);
+    let kind0 = TASK_TYPES
+        .iter()
+        .find(|(v, ..)| t["type"] == *v)
+        .map_or(TASK_TYPES[0].0, |(v, ..)| *v);
+    let hints0: Vec<String> = rows_of(&t["repo_hints"]).iter().map(text).collect();
+    let (title0, desc0) = (text(&t["title"]), text(&t["description"]));
+    let (title, description, hints, kind, msg) = (
+        RwSignal::new(title0.clone()),
+        RwSignal::new(desc0.clone()),
+        RwSignal::new(hints0.clone()),
+        RwSignal::new(kind0),
+        RwSignal::new(String::new()),
+    );
+    let invalid = move || title.with(|t| t.trim().is_empty());
+    let save = move || {
+        if invalid() {
+            return;
+        }
+        let mut body = serde_json::Map::new();
+        let new_title = title.get_untracked().trim().to_owned();
+        if new_title != title0 {
+            body.insert("title".into(), json!(new_title));
+        }
+        if description.get_untracked() != desc0 {
+            body.insert("description".into(), json!(description.get_untracked()));
+        }
+        if kind.get_untracked() != kind0 || t.get("type").is_none() {
+            body.insert("type".into(), json!(kind.get_untracked()));
+        }
+        if hints.get_untracked() != hints0 {
+            body.insert("repo_hints".into(), json!(hints.get_untracked()));
+        }
+        if body.is_empty() {
+            return open.set(false);
+        }
+        let path = format!("/api/tasks/{tid}");
+        spawn(async move {
+            match session.send("PUT", &path, &Value::Object(body)).await {
+                Ok(_) => {
+                    open.set(false);
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => msg.set(e.to_string()),
+            }
+        });
+    };
+    let write = save.clone();
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        save();
+    };
+    ui! {
+        <form class="flex flex-col gap-4" on:submit=submit>
+            <Field label="Title">
+                <input maxlength="200" aria-required="true" class="aria-invalid:border-err" bind:value=title
+                    aria-invalid=move || invalid().then_some("true")/>
+            </Field>
+            <TypePicker kind/>
+            <MarkdownEditor label="Description" value=description rows=6 placeholder="What should change, and why?"
+                on_write=Callback::new(move |()| write()) on_quit=Callback::new(move |_: bool| open.set(false))/>
+            <HintPicker repos picked=hints/>
+            <p class="m-0 text-xs text-muted">"New repo hints apply to intents added from now on; started intents keep their repos."</p>
+            <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
+            <div class="flex justify-end gap-2">
+                <button type="button" class="btn btn-ghost" on:click=move |_| open.set(false)>"Cancel"</button>
+                <button type="submit" class="btn btn-primary" disabled=invalid>"Save"</button>
+            </div>
+        </form>
     }
 }
 
@@ -1135,6 +1291,7 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     let reason = text(&run["reason"]);
     let back = reason.contains("dtech-aidlc back");
     let blocked = run["state"] == "blocked";
+    let pause = ui! { <PauseButton id=id.clone() runner=text(&run["state"]) reload msg/> };
     let dash = |v: &Value| if v.is_null() { "-".to_owned() } else { text(v) };
     let elapsed = run["elapsed_ms"]
         .as_f64()
@@ -1181,7 +1338,10 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
             {picker}
             {why}
             <LivePanel id=id.clone() state=text(&run["state"]) tail=text(&run["log_tail"]) reload/>
-            {blocked.then(|| ui! { <div class="flex gap-2"><button type="button" class="btn btn-primary" on:click=move |_| post("retry")>"Retry"</button></div> })}
+            <div class="flex gap-2">
+                {blocked.then(|| ui! { <button type="button" class="btn btn-primary" on:click=move |_| post("retry")>"Retry"</button> })}
+                {pause}
+            </div>
             {status()}
         </section>
     }

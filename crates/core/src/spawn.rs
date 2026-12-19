@@ -248,7 +248,8 @@ pub fn rules(id: &str, stage: &str, hub: &Path, intent_dir: &Path) -> String {
 }
 
 /// The `claude` arguments for one session. `dirs`: existing base clones for Plan/Design, the
-/// intent folder for Build..Maintain; the hub root is never added.
+/// intent folder for Build..Maintain; the hub root is never added. `session`: the session id
+/// to use (`--session-id`), so the runner can find its transcript.
 #[allow(clippy::too_many_arguments)]
 pub fn argv(
     _tools: &Tools,
@@ -259,6 +260,7 @@ pub fn argv(
     dirs: &[PathBuf],
     settings: &Path,
     agents: &Value,
+    session: Option<&str>,
 ) -> Vec<OsString> {
     let mut a: Vec<OsString> = vec![
         "-p".into(),
@@ -281,6 +283,9 @@ pub fn argv(
     a.push("--strict-mcp-config".into());
     for d in dirs {
         a.extend(["--add-dir".into(), d.into()]);
+    }
+    if let Some(s) = session {
+        a.extend(["--session-id".into(), s.into()]);
     }
     a
 }
@@ -544,6 +549,7 @@ mod tests {
                 &[hub.join("c")],
                 &settings,
                 &agents,
+                None,
             ));
             assert_eq!(a[0], "-p");
             assert!(
@@ -585,6 +591,7 @@ mod tests {
                 &[],
                 &settings,
                 &agents,
+                None,
             ));
             assert!(
                 a[1].starts_with(head) && !a[1].contains("Require an argument"),
@@ -605,7 +612,12 @@ mod tests {
             &[intent::intent_dir(&hub, "x")],
             &settings,
             &agents,
+            Some("0b4e3c1a-8d2f-4f6a-9c1e-2a3b4c5d6e7f"),
         ));
+        assert_eq!(
+            a[a.len() - 2..],
+            ["--session-id", "0b4e3c1a-8d2f-4f6a-9c1e-2a3b4c5d6e7f"]
+        );
         let dirs: Vec<&String> = a
             .windows(2)
             .filter(|w| w[0] == "--add-dir")

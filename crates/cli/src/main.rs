@@ -18,6 +18,7 @@ Setup
   dtech-aidlc install [--harness claude]       agents, slash commands, gate guard, MCP server; creates missing .dtech-aidlc/config.json as {}
   dtech-aidlc config model                     model per agent
   dtech-aidlc config model <agent> <model>     opus | sonnet | haiku | fable | inherit | claude-<id> | default
+  dtech-aidlc config reload <agent>            write the agent's model to its installed agent files again
   dtech-aidlc repos                            list .dtech-aidlc/repos.json repository dependencies
   dtech-aidlc init --hub <dir> [--name \"<n>\"]   create a hub (tasks, board, gate policy) and register it
 
@@ -33,6 +34,8 @@ Tasks (hubs)
   dtech-aidlc task list
   dtech-aidlc task show <id>
   dtech-aidlc task done <id>                     mark the task Done (final)
+  dtech-aidlc task edit <id> [--title \"...\"] [--type feature|story|bug] [--description \"...\"] [--hints a,b]
+  dtech-aidlc task delete <id>                   delete the task; its open intents are closed
   dtech-aidlc start \"<idea>\" --task <id> [--hints a,b]   start an intent under a task
 
 Gates (people only)
@@ -85,7 +88,7 @@ impl Args {
                 "--parent" | "--note" | "--reason" | "--harness" | "--hub" | "--name"
                 | "--task" | "--hints" | "--description" | "--revision" | "--repo" | "--limit"
                 | "--github" | "--path" | "--default-branch" | "--gates" | "--max-parallel"
-                | "--stage-timeout" | "--type" => {
+                | "--stage-timeout" | "--type" | "--title" => {
                     let v = it.next().ok_or(format!("{x} needs a value"))?;
                     a.flags.push((x, v));
                 }
@@ -207,6 +210,15 @@ fn run(a: &Args) -> Result<Value, String> {
         ["config", "model", agent, model] => {
             config::set(&root, agent, model, dtech_aidlc_core::audit::Via::Cli)
         }
+        ["config", "reload", agent] => {
+            let (model, source) = config::model_for(&root, agent)?;
+            let model = if source == "default" {
+                "default".to_owned()
+            } else {
+                model
+            };
+            config::set(&root, agent, &model, dtech_aidlc_core::audit::Via::Cli)
+        }
         ["start", title @ ..] if !title.is_empty() => match a.flag("--task") {
             Some(t) => {
                 a.only(&["--task", "--hints"])?;
@@ -263,6 +275,32 @@ fn run(a: &Args) -> Result<Value, String> {
         ["task", "done", id] => {
             a.only(&[])?;
             task::done(&need_hub(&root)?, id).map_err(|(_, m)| m)
+        }
+        ["task", "edit", id] => {
+            a.only(&["--title", "--description", "--type", "--hints"])?;
+            let kind = a
+                .flag("--type")
+                .map(task::TaskType::parse)
+                .transpose()
+                .map_err(|(_, m)| m)?;
+            let edit = task::Edit {
+                title: a.flag("--title").map(str::to_owned),
+                description: a.flag("--description").map(str::to_owned),
+                kind,
+                hints: a.flag("--hints").map(hints),
+            };
+            if edit.title.is_none()
+                && edit.description.is_none()
+                && edit.kind.is_none()
+                && edit.hints.is_none()
+            {
+                return usage("task edit needs --title, --description, --type or --hints");
+            }
+            task::update(&need_hub(&root)?, id, edit).map_err(|(_, m)| m)
+        }
+        ["task", "delete", id] => {
+            a.only(&[])?;
+            task::delete(&need_hub(&root)?, id).map_err(|(_, m)| m)
         }
         ["status"] => intent::status(&root, None),
         ["status", id] => match home::dir()

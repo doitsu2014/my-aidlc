@@ -430,7 +430,7 @@ pub fn badge_class(state: &str) -> &'static str {
     match state {
         "queued" => "badge info",
         "running" => "badge info live",
-        "awaiting_approval" | "ready" => "badge warn",
+        "awaiting_approval" | "ready" | "paused" => "badge warn",
         "blocked" | "error" | "fail" => "badge err",
         "approved" | "done" | "ok" | "pass" => "badge ok",
         _ => "badge",
