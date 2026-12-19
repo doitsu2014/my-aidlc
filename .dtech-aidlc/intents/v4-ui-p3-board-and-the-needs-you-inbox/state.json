@@ -3,7 +3,7 @@
   "title": "v4 UI P3: Board and the Needs-you inbox",
   "parent": "v4-ui-p4-intent-page",
   "created": "2026-12-18T15:33:16.379Z",
-  "stage": "deploy",
+  "stage": "closed",
   "stages": {
     "plan": {
       "status": "approved",
@@ -199,6 +199,22 @@
       "identity_authenticated": false,
       "independence_authenticated": false,
       "note": "Reviewer approve. Caveat: browser evidence for Review/Retry/Mark Done/six-page count predates fix commit 99f3b40 (one-line, cannot regress); AC17 and AC4 network log are Deploy attachments."
+    },
+    {
+      "at": "2026-12-19T04:57:10.004Z",
+      "action": "close",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "note": "ships with P6"
     }
-  ]
+  ],
+  "closed": {
+    "reason": "ships with P6",
+    "at_stage": "deploy",
+    "by": "ductranhuu",
+    "origin": "claude-session",
+    "at": "2026-12-19T04:57:10.004Z"
+  }
 }

@@ -3,7 +3,7 @@
   "title": "v4 UI P5: Monitor",
   "parent": "v4-ui-p3-board-and-the-needs-you-inbox",
   "created": "2026-12-18T16:50:53.574Z",
-  "stage": "deploy",
+  "stage": "closed",
   "stages": {
     "plan": {
       "status": "approved",
@@ -159,6 +159,22 @@
       "identity_authenticated": false,
       "independence_authenticated": false,
       "note": "Independent reviewer: approve; 118/118 browser checks, greps, 206 web tests re-verified. Flakes (login_device_parses_code, concurrent_telemetry_writers under load) justified; PR items deferred to Deploy"
+    },
+    {
+      "at": "2026-12-19T04:57:10.019Z",
+      "action": "close",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "note": "ships with P6"
     }
-  ]
+  ],
+  "closed": {
+    "reason": "ships with P6",
+    "at_stage": "deploy",
+    "by": "ductranhuu",
+    "origin": "claude-session",
+    "at": "2026-12-19T04:57:10.019Z"
+  }
 }
