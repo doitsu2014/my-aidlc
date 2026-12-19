@@ -23,6 +23,15 @@ pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src '
 /// in `assets_are_csp_safe`.
 pub(crate) const CHART_JS: &str = include_str!("assets/chart.umd.min.js");
 
+/// The Markdown editor: CodeMirror 6 + @replit/codemirror-vim, built from `crates/web/editor/entry.js`.
+/// Pinned: @codemirror/state 6.7.6, view 6.44.3, commands 6.11.2, language 6.13.1, search 6.7.3,
+/// lang-markdown 6.5.3, @replit/codemirror-vim 6.4.0; built with esbuild 0.28.2.
+/// sha256 a826caa514ed00d4982eda7b26e32f35aaee44bdeb95794e4fbc02bf8f86bcc5.
+/// Rebuild by hand: `cd crates/web/editor && npm ci && ./build.sh`, then update this comment. The
+/// licence of every bundled package is in `crates/web/editor/THIRD_PARTY_NOTICES.txt`, appended to
+/// the bundle as its last comment. The bundle has no `innerHTML`. Loaded only by `MarkdownEditor`.
+pub(crate) const EDITOR_JS: &str = include_str!("assets/editor.min.js");
+
 pub struct Response {
     pub(crate) status: u16,
     pub(crate) content_type: &'static str,
@@ -3896,6 +3905,69 @@ pub(crate) mod tests {
             .starts_with("/*!\n * Chart.js v4.6.2"));
         assert_eq!(get("/chart.umd.min.js?x=1").status, 404);
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// The pinned versions of the editor bundle, as `crates/web/editor/package.json` and the banner list them.
+    const EDITOR_PINS: [&str; 7] = [
+        "@codemirror/commands@6.11.2",
+        "@codemirror/lang-markdown@6.5.3",
+        "@codemirror/language@6.13.1",
+        "@codemirror/search@6.7.3",
+        "@codemirror/state@6.7.6",
+        "@codemirror/view@6.44.3",
+        "@replit/codemirror-vim@6.4.0",
+    ];
+
+    /// `/editor.min.js` is served like `/chart.umd.min.js` (no auth, no query) and carries the pin
+    /// banner and the licence notice of every bundled package, direct and transitive.
+    #[test]
+    fn editor_js_is_served() {
+        let (ctx, parent, _) = fixture(&[]);
+        let get = |target: &str| request(&ctx, "GET", target, "127.0.0.1:12345", "", b"");
+        let ok = get("/editor.min.js");
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.content_type, "text/javascript; charset=utf-8");
+        assert_eq!(ok.body, EDITOR_JS);
+        let banner = format!(
+            "/* dtech-aidlc editor bundle: CodeMirror 6 + @replit/codemirror-vim. Pinned: {}. Built with esbuild 0.28.2.",
+            EDITOR_PINS.join(" ")
+        );
+        assert!(ok.body.starts_with(&banner), "editor.min.js banner");
+        assert_eq!(get("/editor.min.js?x=1").status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+
+        let notices = include_str!("../../editor/THIRD_PARTY_NOTICES.txt");
+        assert!(EDITOR_JS.contains(notices), "notices not appended");
+        assert!(notices.contains("Permission is hereby granted"));
+        let transitive = [
+            "@lezer/common@",
+            "@lezer/highlight@",
+            "@lezer/markdown@",
+            "style-mod@",
+            "w3c-keyname@",
+            "crelt@",
+        ];
+        for name in EDITOR_PINS.iter().copied().chain(transitive) {
+            assert!(
+                notices.contains(&format!("== {name}")),
+                "no notice for {name}"
+            );
+        }
+    }
+
+    /// The editor bundle never evaluates strings, writes markup as HTML text or touches storage.
+    #[test]
+    fn editor_js_is_csp_safe() {
+        for b in [
+            "eval(",
+            "new Function",
+            "document.write",
+            "insertAdjacentHTML",
+            "localStorage",
+            "sessionStorage",
+        ] {
+            assert!(!EDITOR_JS.contains(b), "editor.min.js contains {b}");
+        }
     }
 
     /// The Intents table has the four usage columns and the page loads `/api/usage`.

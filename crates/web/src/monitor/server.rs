@@ -87,6 +87,10 @@ pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
             "/chart.umd.min.js",
             get(|| async { asset("text/javascript; charset=utf-8", http::CHART_JS.as_bytes()) }),
         )
+        .route(
+            "/editor.min.js",
+            get(|| async { asset("text/javascript; charset=utf-8", http::EDITOR_JS.as_bytes()) }),
+        )
         .route("/pkg/{file}", get(site_file))
         .fallback(api)
         .with_state(ctx.clone())
@@ -120,7 +124,7 @@ async fn site_file(uri: axum::http::Uri) -> axum::response::Response {
 /// the request goes on to the `/api` adapter (which answers 404 for an unknown path).
 fn page_or_asset(path: &str, hub: bool) -> Option<bool> {
     match path {
-        "/" | "/monitor" | "/settings" | "/chart.umd.min.js" => Some(true),
+        "/" | "/monitor" | "/settings" | "/chart.umd.min.js" | "/editor.min.js" => Some(true),
         "/extensions" => Some(!hub),
         p if p.starts_with("/pkg/") => Some(true),
         p if p == "/board" || p.starts_with("/board/") => Some(hub && http::board_page(p)),
