@@ -83,11 +83,14 @@ pub fn open(home: &Path) -> Result<Connection, String> {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| fail(&e))?;
     }
-    c.busy_timeout(Duration::from_secs(5))
-        .map_err(|e| fail(&e))?;
+    busy_wait(&c, Duration::from_secs(5)).map_err(|e| fail(&e))?;
     // WAL: readers never wait on a writer. Persistent, a no-op once set; on a filesystem
     // without WAL support the default journal still works.
     let _ = c.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()));
+    // In WAL mode NORMAL syncs at checkpoints, not on every commit: still never corrupt, and a
+    // power loss can only drop the newest commits. FULL fsyncs every commit, which on Windows
+    // is slow enough that concurrent writers ran out of their busy timeout.
+    let _ = c.execute_batch("PRAGMA synchronous=NORMAL");
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(|e| fail(&e))?;
@@ -115,6 +118,53 @@ pub fn open(home: &Path) -> Result<Connection, String> {
     }
     migrate::pending_roots(&mut c).map_err(|e| fail(&e))?;
     Ok(c)
+}
+
+/// Waits up to `limit` for a lock another connection holds.
+#[cfg(not(windows))]
+pub(crate) fn busy_wait(c: &Connection, limit: Duration) -> rusqlite::Result<()> {
+    c.busy_timeout(limit)
+}
+
+/// Waits up to `limit` for a lock another connection holds, retrying every 1-2 ms. SQLite's own
+/// busy timeout sleeps 1-100 ms per retry, and on Windows a sleep lasts at least a timer tick:
+/// with several writer processes one of them often ran out of time. The limit is per thread
+/// (the last one set applies to the thread's connections).
+#[cfg(windows)]
+pub(crate) fn busy_wait(c: &Connection, limit: Duration) -> rusqlite::Result<()> {
+    win_busy::LIMIT.with(|b| b.set((limit, None)));
+    c.busy_handler(Some(win_busy::on_busy))
+}
+
+#[cfg(windows)]
+mod win_busy {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        /// The wait limit of this thread's connections, and when the current wait began.
+        pub(super) static LIMIT: Cell<(Duration, Option<Instant>)> =
+            const { Cell::new((Duration::ZERO, None)) };
+    }
+
+    pub(super) fn on_busy(count: i32) -> bool {
+        let now = Instant::now();
+        let (limit, start) = LIMIT.with(|b| {
+            let (limit, start) = b.get();
+            let start = if count == 0 {
+                now
+            } else {
+                start.unwrap_or(now)
+            };
+            b.set((limit, Some(start)));
+            (limit, start)
+        });
+        if now.duration_since(start) >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(if count < 100 { 1 } else { 2 }));
+        true
+    }
 }
 
 /// `BEGIN IMMEDIATE`: takes the write lock first, so the busy timeout applies to it.

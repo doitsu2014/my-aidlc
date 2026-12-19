@@ -13,7 +13,7 @@ type Res<T> = Result<T, String>;
 /// `db::open(home)` with the telemetry busy timeout.
 fn open(home: &Path) -> Res<Connection> {
     let c = db::open(home)?;
-    c.busy_timeout(Duration::from_secs(2)).map_err(db::s)?;
+    db::busy_wait(&c, Duration::from_secs(2)).map_err(db::s)?;
     Ok(c)
 }
 

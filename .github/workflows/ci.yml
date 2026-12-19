@@ -63,6 +63,13 @@ jobs:
       - name: Build core and CLI
         run: cargo build --locked -p dtech-aidlc-core -p dtech-aidlc
 
+      # tests/hub.rs starts `dtech-aidlc-web` from target/debug (no embedded site needed).
+      # Only the binary: on Windows the web crate's cdylib/rlib/bin outputs collide, and
+      # those tests are ignored there.
+      - name: Build the web server for the hub tests
+        if: runner.os != 'Windows'
+        run: cargo build --locked -p dtech-aidlc-web --bin dtech-aidlc-web
+
       - name: Test core and CLI
         run: cargo test --locked -p dtech-aidlc-core -p dtech-aidlc --no-fail-fast
 

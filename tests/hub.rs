@@ -365,7 +365,8 @@ fn cli_as_tester(dir: &Path, home: &Path, args: &[&str]) -> (bool, String, Strin
     )
 }
 
-/// A spawned `dtech-aidlc-web --hub <name>` (built next to the CLI); killed on drop, so a failed assert leaves no process.
+/// A spawned `dtech-aidlc-web --hub <name>` (built next to the CLI: CI builds it before the
+/// tests, `cargo test -p dtech-aidlc-web` does too); killed on drop, so a failed assert leaves no process.
 struct Server {
     child: std::process::Child,
     port: u16,
@@ -476,6 +477,10 @@ fn two_hubs() -> (PathBuf, PathBuf, PathBuf) {
 /// AC15: the same decision through the CLI (hub a) and the board (hub b), on byte-identical
 /// intents, gives equal state except `at`, `via` and `origin`.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs dtech-aidlc-web, which CI does not build on Windows"
+)]
 fn cli_and_board_decisions_are_equivalent() {
     let (home, a, b) = two_hubs();
     let id = intent::start(&a, "cli", "Refund flow", None).unwrap()["id"]
@@ -578,6 +583,10 @@ fn cli_and_board_decisions_are_equivalent() {
 /// AC11/R17: the token is only in the startup line; never in another stderr line or the audit file,
 /// also when an audit append fails and is reported on stderr.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs dtech-aidlc-web, which CI does not build on Windows"
+)]
 fn serve_stderr_and_audit_never_hold_token() {
     let (home, _, b) = two_hubs();
     let server = Server::start(&home, "b");
