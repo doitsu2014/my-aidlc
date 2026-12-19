@@ -4,6 +4,14 @@ Each release lists the behaviour changes a user or a script can notice.
 
 ## Unreleased
 
+Mobile layout (below 1024 px):
+
+- The sidebar becomes a drawer behind a menu button in the page bar, which also shows the Needs-you count. The drawer is a modal: focus moves into it, Esc, the backdrop, its Close button or a nav link close it, focus returns to the menu button, and the page's `A` / `R` / `N` shortcuts do not fire while it is open. The page bar wraps.
+- Board: the Needs-you cards and the New, Active and Done columns stack full width (columns keep their counts); the type filter and New task stay in the page bar.
+- Task page: the header wraps; the intents table reads as stacked rows (id, title, stage rail, status, repos).
+- Intent page: the stepper shows its six stages in two rows of three; one column in the order decision card, artifact tabs, Runner, Affected repos, Audit. Approve and Reject are full width and at least 44 px tall; the artifact tab bar scrolls sideways.
+- Monitor, Extensions and Settings stack their panes and keep wide tables scrolling inside their cards, so no page scrolls sideways at 375 px. Buttons are at least 44 px tall on narrow screens. Desktop (1024 px and wider) is unchanged.
+
 Task types:
 
 - A task has a type: `feature` (default), `story` (user story) or `bug`. Set it with `dtech-aidlc task new "<title>" --type feature|story|bug` or the Type control of the Board's New task dialog; `POST /api/tasks` takes an optional `type` and answers 400 `{"error":"invalid_field","field":"type"}` for any other value.
