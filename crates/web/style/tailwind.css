@@ -235,6 +235,65 @@
   .crumbs { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--color-muted); }
   .crumbs b { color: var(--color-text); font-weight: 600; }
 
+  .eyebrow { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--color-muted); }
+
+  /* Markdown editor (design-system#editor). CodeMirror draws inside the host's shadow root with
+     its own theme built from these tokens; page CSS cannot reach in, so these rules only frame it.
+     The frame carries the focus ring (.ed:focus-within, also for the fallback textarea). The
+     bundle's own inner ring (entry.js theme, .cm-focused) is redundant and goes at the next bundle
+     rebuild. */
+  .ed { display: flex; flex-direction: column; background: var(--color-surface); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); overflow: hidden; }
+  .ed:focus-within { border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-ring); }
+  .ed-bar { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 10px; background: var(--color-surface-2); border-bottom: 1px solid var(--color-border); font-size: 12px; color: var(--color-muted); }
+  .ed-bar .vim { display: inline-flex; align-items: center; gap: 6px; font: 600 11px var(--font-mono); color: var(--color-muted); }
+  .ed-bar .vim .switch { width: 26px; height: 15px; }
+  .ed-bar .vim .switch::after { width: 9px; height: 9px; }
+  .ed-bar .vim .switch.on::after { left: 12px; }
+  .ed-body { display: flex; flex-direction: column; flex: 1; font: 12.5px/1.7 var(--font-mono); }
+  .ed-body > textarea { flex: 1; padding: 10px 14px; border: 0; border-radius: 0; background: transparent; font: inherit; resize: vertical; }
+  .ed-body > textarea:focus-visible { outline: none; }
+  .ed-body > [data-dtech-editor] { flex: 1; }
+  .ed-status { white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 8px; border-top: 1px solid var(--color-border); background: var(--color-surface-2); font: 500 11.5px var(--font-mono); color: var(--color-muted); }
+  .ed-status .cmd { color: var(--color-text); }
+  .ed-status .cmd::after { content: ""; display: inline-block; width: 7px; height: 13px; margin-left: 1px; vertical-align: -2px; background: var(--color-text); animation: badge-pulse 1s steps(1) infinite; }
+  .mode { padding: 1px 7px; border-radius: 4px; font-weight: 700; letter-spacing: .04em; color: #fff; }
+  .mode.normal { background: var(--accent-fill); }
+  .mode.insert { background: var(--color-ok); color: #04130d; }
+  .mode.visual { background: var(--color-st-deploy); color: #1a0a00; }
+
+  /* Extensions: tree | editor card | resolved pane. The tree items are buttons (the selection is
+     page state, not a URL). */
+  .ext { display: grid; grid-template-columns: 240px minmax(0, 1fr) minmax(0, 1fr); min-height: 560px; }
+  .ext > * { min-width: 0; border-right: 1px solid var(--color-border); overflow: auto; }
+  .ext > *:last-child { border-right: 0; }
+  .tree { display: flex; flex-direction: column; gap: 2px; padding: 10px; }
+  .tree button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--color-text); font-size: 13px; font-weight: 400; text-align: left; }
+  .tree button:hover { background: var(--color-surface-2); }
+  .tree button[aria-current="true"] { background: var(--color-accent-dim); color: var(--color-accent); }
+  .tree .hr { margin-left: auto; display: flex; gap: 3px; }
+  .tree .hr span { width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font: 600 10px var(--font-mono); background: var(--color-surface-3); color: var(--color-subtle); }
+  .tree .hr span.on { background: var(--color-accent-dim); color: var(--color-accent); }
+  .tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--color-border); }
+  .tabs button { white-space: nowrap; height: 38px; padding: 0 12px; background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--color-muted); font: 500 13px var(--font-sans); }
+  .tabs button:hover { background: none; color: var(--color-text); }
+  .tabs button[aria-selected="true"], .tabs button[aria-pressed="true"] { background: none; color: var(--color-text); border-color: var(--color-accent); }
+  /* Resolved brief: the standard text dimmed, layer additions marked by source. */
+  .res-std { color: var(--color-subtle); }
+  .res-hub, .res-repo { display: block; margin: 0 -16px; padding: 0 16px; }
+  .res-hub { color: var(--color-accent); background: var(--color-accent-dim); box-shadow: inset 2px 0 0 var(--color-accent); }
+  .res-repo { color: var(--color-st-deploy); background: color-mix(in srgb, var(--color-st-deploy) 12%, transparent); box-shadow: inset 2px 0 0 var(--color-st-deploy); }
+
+  /* Settings: a vertical section list beside the panel; the Workflow gate policy as stage tiles. */
+  .settings { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; align-items: start; }
+  .vtabs { display: flex; flex-direction: column; gap: 2px; }
+  .vtabs button { display: flex; gap: 8px; align-items: center; width: 100%; height: 32px; padding: 0 10px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--color-muted); font-weight: 500; text-align: left; }
+  .vtabs button:hover { background: var(--color-surface-2); color: var(--color-text); }
+  .vtabs button[aria-selected="true"] { background: var(--color-surface-3); color: var(--color-text); }
+  .vtabs .eyebrow { margin: 12px 10px 4px; }
+  .policy { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .policy .step .seg { display: flex; margin-top: 8px; width: 100%; }
+  .policy .step .seg button { flex: 1; padding: 0 4px; }
+
   /* v3 classes, until the page phases replace them. */
   .card-title { @apply mt-0 mb-3 text-xs font-semibold uppercase tracking-wide text-muted; }
   .subtab { @apply px-3 py-1.5 -mb-px border-0 border-b-2 border-transparent rounded-none bg-transparent text-sm text-muted aria-selected:border-accent aria-selected:text-text; }
