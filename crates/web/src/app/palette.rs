@@ -17,6 +17,8 @@ use std::time::Duration;
 pub enum Overlay {
     Palette,
     Shortcuts,
+    /// The sidebar as a drawer below 1024 px (the page bar's menu button opens it).
+    Drawer,
     /// A page's own `aria-modal` dialog (any `Modal`). Found in the DOM by `modal_open`; never
     /// stored in `OverlaySignal`.
     Dialog,
@@ -221,24 +223,27 @@ pub fn open(OverlaySignal(overlay): OverlaySignal, which: Overlay) {
     overlay.set(Some(which));
 }
 
-/// Closes the overlay and gives the focus back to the remembered element (Esc, Close).
+/// Closes the overlay and gives the focus back to the remembered element (Esc, Close). After
+/// the current task: the drawer keeps the page `inert` until the close has rendered.
 pub fn close(OverlaySignal(overlay): OverlaySignal) {
     overlay.set(None);
     #[cfg(feature = "hydrate")]
     if let Some(el) = RETURN_TO.with(|r| r.borrow_mut().take()) {
-        let _ = el.focus();
+        next_tick(move || {
+            let _ = el.focus();
+        });
     }
 }
 
 /// Closes the overlay for a navigation: the focus goes to the new page, not back.
-fn leave(OverlaySignal(overlay): OverlaySignal) {
+pub(crate) fn leave(OverlaySignal(overlay): OverlaySignal) {
     overlay.set(None);
     #[cfg(feature = "hydrate")]
     RETURN_TO.with(|r| r.borrow_mut().take());
 }
 
 /// Runs `f` after the current task (the new route has rendered by then).
-fn next_tick(f: impl FnOnce() + 'static) {
+pub(crate) fn next_tick(f: impl FnOnce() + 'static) {
     set_timeout(f, Duration::ZERO);
 }
 
@@ -558,10 +563,32 @@ mod tests {
 
     #[test]
     fn a_with_overlay_open_is_none() {
-        for o in [Overlay::Palette, Overlay::Shortcuts] {
+        for o in [Overlay::Palette, Overlay::Shortcuts, Overlay::Drawer] {
             assert_eq!(shortcut(&plain("a"), false, Some(o)), None);
             assert_eq!(shortcut(&plain("r"), false, Some(o)), None);
         }
+    }
+
+    #[test]
+    fn drawer_open_takes_only_escape() {
+        for k in ["a", "r", "n", "?"] {
+            assert_eq!(
+                shortcut(&plain(k), false, Some(Overlay::Drawer)),
+                None,
+                "{k}"
+            );
+        }
+        let cmd_k = KeyPress {
+            key: "k",
+            ctrl: false,
+            meta: true,
+            alt: false,
+        };
+        assert_eq!(shortcut(&cmd_k, false, Some(Overlay::Drawer)), None);
+        assert_eq!(
+            shortcut(&plain("Escape"), false, Some(Overlay::Drawer)),
+            Some(Shortcut::Close)
+        );
     }
 
     #[test]
