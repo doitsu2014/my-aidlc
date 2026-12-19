@@ -4344,6 +4344,28 @@ pub(crate) mod tests {
     }
 
     /// AC7 (R6): hub Settings is one tablist of 8 tabs with exactly one panel and one selected tab.
+    /// AC12 (R12): the section list is one vertical tablist grouped Machine, Hub, Integrations;
+    /// Mode 1 shows only Machine.
+    #[test]
+    fn settings_v4_section_list() {
+        let (hub, parent, _) = fixture_hub(&[]);
+        let page = request(&hub, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
+        assert!(page.contains("aria-orientation=\"vertical\""), "{page}");
+        let at = |s: &str| page.find(s).unwrap_or_else(|| panic!("{s} in {page}"));
+        assert!(at(">Machine<") < at(">Hub<") && at(">Hub<") < at(">Integrations<"));
+        assert!(page.contains(">AI profiles<"), "{page}");
+        assert_eq!(page.matches("role=\"presentation\"").count(), 3, "{page}");
+        std::fs::remove_dir_all(parent).unwrap();
+        let (m1, parent, _) = fixture(&[]);
+        let page = request(&m1, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
+        assert!(page.contains(">Machine<"), "{page}");
+        assert!(
+            !page.contains("Integrations") && !page.contains("Workflow"),
+            "{page}"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
     #[test]
     fn settings_has_one_tabpanel() {
         let (hub, parent, _) = fixture_hub(&[]);

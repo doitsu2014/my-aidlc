@@ -11,8 +11,8 @@ pub fn next_tab(current: usize, key: &str, count: usize) -> usize {
         return current;
     }
     match key {
-        "ArrowRight" => (current + 1) % count,
-        "ArrowLeft" => (current + count - 1) % count,
+        "ArrowRight" | "ArrowDown" => (current + 1) % count,
+        "ArrowLeft" | "ArrowUp" => (current + count - 1) % count,
         "Home" => 0,
         "End" => count - 1,
         _ => current,
@@ -624,6 +624,14 @@ mod tests {
         assert_eq!(series_var(true, 8, 8, "Other"), "--color-series-other");
         assert_eq!(series_var(false, 0, 8, "plan"), "--color-series-1");
         assert_eq!(series_var(false, 7, 7, "x"), "--color-series-other");
+    }
+
+    /// R12: the vertical section list also moves with ArrowDown and ArrowUp.
+    #[test]
+    fn next_tab_arrow_up_down() {
+        assert_eq!(next_tab(0, "ArrowDown", 8), 1);
+        assert_eq!(next_tab(0, "ArrowUp", 8), 7);
+        assert_eq!(next_tab(7, "ArrowDown", 8), 0);
     }
 
     #[test]

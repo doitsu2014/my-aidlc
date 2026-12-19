@@ -1,5 +1,6 @@
-//! Settings: a WAI-ARIA tablist with one panel. Mode 1: Access and Registry. A hub adds General,
-//! Repos, Workflow, GitHub, AI and Agents. Each save calls the same route and body as before.
+//! Settings: a vertical WAI-ARIA tablist with one panel, in groups. Mode 1: Access and Registry
+//! (Machine). A hub adds General, Repos, Workflow and Agents (Hub), then GitHub and AI profiles
+//! (Integrations). Each save calls the same route and body as before.
 
 use super::client::{confirm, copy_text, local, spawn, use_session, ApiError, Session};
 use super::format::{next_tab, STAGES};
@@ -8,7 +9,7 @@ use super::{or_error, ui, use_mode, Field, Modal, Mode, PageBar, Status};
 use leptos::prelude::*;
 use serde_json::{json, Value};
 
-/// The tabs of a mode, in order: `(key, label)`.
+/// The tabs of a mode, in order: `(key, label)`. The palette lists them in the same order.
 pub fn tabs(mode: Mode) -> &'static [(&'static str, &'static str)] {
     const ALL: [(&str, &str); 8] = [
         ("access", "Access"),
@@ -16,9 +17,9 @@ pub fn tabs(mode: Mode) -> &'static [(&'static str, &'static str)] {
         ("general", "General"),
         ("repos", "Repos"),
         ("workflow", "Workflow"),
-        ("github", "GitHub"),
-        ("ai", "AI"),
         ("agents", "Agents"),
+        ("github", "GitHub"),
+        ("ai", "AI profiles"),
     ];
     match mode {
         Mode::Repo => &ALL[..2],
@@ -26,20 +27,43 @@ pub fn tabs(mode: Mode) -> &'static [(&'static str, &'static str)] {
     }
 }
 
-/// `/settings`. `initial` is the first selected tab; `/settings#hub-repos` opens Repos.
+/// The group label shown before the tab at this index of `tabs`.
+const GROUPS: [(usize, &str); 3] = [(0, "Machine"), (2, "Hub"), (6, "Integrations")];
+
+/// The section a deep link names (`#repos`, `#hub-repos`, `#token=…&hub-repos`), as an index
+/// into `tabs(mode)`. Sign-in `token=` parts and keys of the other mode are ignored.
+pub fn section_from_hash(hash: &str, mode: Mode) -> Option<usize> {
+    let tabs = tabs(mode);
+    hash.strip_prefix('#')
+        .unwrap_or(hash)
+        .split('&')
+        .filter(|p| !p.starts_with("token="))
+        .map(|p| p.strip_prefix("hub-").unwrap_or(p))
+        .find_map(|p| tabs.iter().position(|(k, _)| *k == p))
+}
+
+/// Whether GitHub access works for the configured method (the GitHub section's ✓).
+fn github_ok(st: &Value) -> bool {
+    if st["method"] == "B" {
+        st["b"]["set"] == true
+    } else {
+        st["a"]["logged_in"] == true
+    }
+}
+
+/// `/settings`. `initial` is the first selected tab; a deep link (`#hub-repos`) overrides it.
 #[component]
 pub fn SettingsView(#[prop(optional)] initial: usize) -> impl IntoView {
-    let tabs = tabs(use_mode());
+    let mode = use_mode();
+    let tabs = tabs(mode);
     let selected = RwSignal::new(initial.min(tabs.len() - 1));
     // The deep link is read after hydration (so the first render matches the server's) and after
     // the router has written the new address (an in-app link to `/settings#hub-repos`).
     Effect::new(move |_| {
         set_timeout(
             move || {
-                if super::client::location_hash().contains("hub-repos") {
-                    if let Some(i) = tabs.iter().position(|(k, _)| *k == "repos") {
-                        selected.set(i);
-                    }
+                if let Some(i) = section_from_hash(&super::client::location_hash(), mode) {
+                    selected.set(i);
                 }
             },
             std::time::Duration::ZERO,
@@ -53,15 +77,44 @@ pub fn SettingsView(#[prop(optional)] initial: usize) -> impl IntoView {
             super::client::focus(&format!("tab-{}", tabs[next].0));
         }
     };
+    // Badges (hub only): the repo count and whether GitHub access works.
+    let session = use_session();
+    let hub = mode == Mode::Hub;
+    let repos = hub.then(|| load(session, "/api/settings/repos", RwSignal::new(0)));
+    let github = hub.then(|| load(session, "/api/settings/github", RwSignal::new(0)));
+    let badge = move |key: &str| {
+        match key {
+        "repos" => repos.map(|r| {
+            (move || {
+                r.get().and_then(Result::ok).map(|v| {
+                    let n = rows_of(&v["repos"]).len();
+                    ui! { <span class="ml-auto text-[11px] text-subtle">{n}</span> }
+                })
+            })
+            .into_any()
+        }),
+        "github" => github.map(|g| {
+            (move || {
+                g.get().and_then(Result::ok).filter(github_ok).map(|_| {
+                    ui! { <span class="badge ok plain ml-auto" aria-hidden="true">"✓"</span><span class="sr-only">", connected"</span> }
+                })
+            })
+            .into_any()
+        }),
+        _ => None,
+    }
+    };
     let tab_buttons = tabs
         .iter()
         .enumerate()
         .map(|(i, (key, label))| {
             let on = move || selected.get() == i;
+            let group = GROUPS.iter().find(|(at, _)| *at == i).map(|(_, g)| *g);
             ui! {
-                <button type="button" role="tab" class="subtab" id=format!("tab-{key}") aria-controls="settings-panel"
+                {group.map(|g| ui! { <div class="eyebrow" role="presentation">{g}</div> })}
+                <button type="button" role="tab" id=format!("tab-{key}") aria-controls="settings-panel"
                     aria-selected=move || on().to_string() tabindex=move || if on() { "0" } else { "-1" }
-                    on:click=move |_| selected.set(i)>{*label}</button>
+                    on:click=move |_| selected.set(i)>{*label}{badge(key)}</button>
             }
         })
         .collect_view();
@@ -78,11 +131,11 @@ pub fn SettingsView(#[prop(optional)] initial: usize) -> impl IntoView {
     ui! {
         <main id="view-settings">
             <PageBar title="Settings"/>
-            <div class="px-4 py-6 flex flex-col gap-4">
-                <div role="tablist" aria-label="Settings" class="flex flex-wrap gap-1 border-b border-border" on:keydown=on_key>
+            <div class="px-4 py-6 settings">
+                <div role="tablist" aria-label="Settings" aria-orientation="vertical" class="vtabs" on:keydown=on_key>
                     {tab_buttons}
                 </div>
-                <section role="tabpanel" id="settings-panel" class="card p-4 flex flex-col gap-4"
+                <section role="tabpanel" id="settings-panel" class="card p-4 min-w-0 flex flex-col gap-4"
                     aria-labelledby=move || format!("tab-{}", tabs[selected.get()].0)>
                     {panel}
                 </section>
@@ -1055,4 +1108,47 @@ fn AgentsPanel() -> impl IntoView {
         })
     };
     ui! { <div id="hub-agents" class="flex flex-col gap-4">{heading("Agents")}<Suspense>{body}</Suspense></div> }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{section_from_hash, tabs, Mode};
+
+    fn at(mode: Mode, key: &str) -> Option<usize> {
+        tabs(mode).iter().position(|(k, _)| *k == key)
+    }
+
+    /// Q5: deep links select a section of the current mode, also behind the sign-in token.
+    #[test]
+    fn section_from_hash_selects_the_linked_section() {
+        assert_eq!(
+            section_from_hash("#hub-repos", Mode::Hub),
+            at(Mode::Hub, "repos")
+        );
+        assert_eq!(
+            section_from_hash("#workflow", Mode::Hub),
+            at(Mode::Hub, "workflow")
+        );
+        assert_eq!(section_from_hash("#workflow", Mode::Repo), None);
+        assert_eq!(section_from_hash("#access", Mode::Repo), Some(0));
+        assert_eq!(section_from_hash("", Mode::Hub), None);
+        assert_eq!(
+            section_from_hash("#token=abc&hub-repos", Mode::Hub),
+            at(Mode::Hub, "repos")
+        );
+        assert_eq!(section_from_hash("#token=abc", Mode::Hub), None);
+        assert_eq!(section_from_hash("#token=abc&decision", Mode::Hub), None);
+    }
+
+    /// R12/D-h: the section order and labels that the list and the palette share.
+    #[test]
+    fn tabs_follow_the_grouped_order() {
+        let keys: Vec<&str> = tabs(Mode::Hub).iter().map(|t| t.0).collect();
+        assert_eq!(
+            keys,
+            ["access", "registry", "general", "repos", "workflow", "agents", "github", "ai"]
+        );
+        assert_eq!(tabs(Mode::Hub)[7].1, "AI profiles");
+        assert_eq!(tabs(Mode::Repo), &tabs(Mode::Hub)[..2]);
+    }
 }
