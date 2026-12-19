@@ -2,7 +2,7 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
-## Unreleased
+## 2.24.0
 
 Mobile layout (below 1024 px):
 
