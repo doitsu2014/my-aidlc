@@ -3,6 +3,7 @@
 //! write is `put_ext`, reachable from the hub branch only.
 
 use super::client::{copy_text, spawn, use_session, ApiError, Session};
+use super::editor::MarkdownEditor;
 use super::format::short;
 use super::settings::{rows_of, text};
 use super::{ui, use_mode, Field, Modal, Mode, PageBar};
@@ -191,7 +192,7 @@ pub fn ExtensionsPage(
         );
     };
     let (k2, n2, rev2) = (kind.clone(), name.clone(), hub_rev.clone());
-    let save = move |_| {
+    let save = move |()| {
         let (k, n, rev) = (k2.clone(), n2.clone(), rev2.clone());
         spawn(async move {
             match put_ext(session, &k, &n, &draft.get_untracked(), &rev, false).await {
@@ -282,9 +283,18 @@ pub fn ExtensionsPage(
             format!("rev {}", short(hub_rev.as_str()))
         };
         let schedule = schedule.clone();
+        // Every edit of the draft (textarea or editor) clears "Saved" and starts the dry run.
+        Effect::new(move |last: Option<String>| {
+            let now = draft.get();
+            if last.is_some_and(|l| l != now) {
+                saved.set(String::new());
+                schedule();
+            }
+            now
+        });
+        let save = save.clone();
         let editor = ui! {
-            <textarea rows="16" spellcheck="false" class="w-full font-mono" aria-label="Hub layer text" placeholder=placeholder prop:value=move || draft.get()
-                on:input=move |ev| { draft.set(event_target_value(&ev)); saved.set(String::new()); schedule() }></textarea>
+            <MarkdownEditor label="Hub layer text" value=draft placeholder=placeholder on_write=Callback::new(move |()| save(()))/>
         };
         col("Hub layer · editable".into(), sub, editor.into_any())
     } else {
@@ -333,7 +343,7 @@ pub fn ExtensionsPage(
         }
     };
     let save_row = if hub_mode {
-        ui! { <button type="button" class="btn-primary" disabled=move || !errors.with(Vec::is_empty) on:click=save>"Save hub layer"</button> }.into_any()
+        ui! { <button type="button" class="btn-primary" disabled=move || !errors.with(Vec::is_empty) on:click=move |_| save(())>"Save hub layer"</button> }.into_any()
     } else {
         ui! { <span class="label">"read-only in Mode 1 — no hub layer to save"</span> }.into_any()
     };

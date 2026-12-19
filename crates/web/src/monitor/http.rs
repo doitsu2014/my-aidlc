@@ -3955,6 +3955,31 @@ pub(crate) mod tests {
         }
     }
 
+    /// A page names `/editor.min.js` only in the nonce'd loader, which imports it on demand; no page
+    /// loads it with a `<script src>`.
+    #[test]
+    fn monitor_loads_editor_only_via_loader() {
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        std::fs::remove_dir_all(parent).unwrap();
+        assert_eq!(page.matches("/editor.min.js").count(), 1, "{page}");
+        assert!(!page.contains("src=\"/editor.min.js\""));
+        let at = page.find("/editor.min.js").unwrap();
+        let open = page[..at].rfind("<script").unwrap();
+        assert!(
+            page[open..].starts_with("<script nonce="),
+            "{}",
+            &page[open..at]
+        );
+        assert!(!page[open..at].contains("</script>"));
+        assert!(page[open..at].ends_with(
+            crate::app::editor::LOADER_JS
+                .split("/editor.min.js")
+                .next()
+                .unwrap()
+        ));
+    }
+
     /// The editor bundle never evaluates strings, writes markup as HTML text or touches storage.
     #[test]
     fn editor_js_is_csp_safe() {

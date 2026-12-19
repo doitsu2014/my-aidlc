@@ -6,6 +6,7 @@ pub mod board;
 #[cfg(feature = "hydrate")]
 pub mod chart;
 pub mod client;
+pub mod editor;
 pub mod extensions;
 pub mod format;
 pub mod monitor;
@@ -66,6 +67,7 @@ pub fn shell(options: LeptosOptions, mode: Mode) -> impl IntoView {
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
                 <meta name="dtech-mode" content=mode.as_str()/>
                 <script nonce=use_nonce()>{theme::PRE_HYDRATE_JS}</script>
+                <script nonce=use_nonce()>{editor::LOADER_JS}</script>
                 <title>"dtech-aidlc"</title>
                 <link rel="stylesheet" href="/pkg/dtech-aidlc-web.css"/>
                 <script src="/chart.umd.min.js" defer></script>

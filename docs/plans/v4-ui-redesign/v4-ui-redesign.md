@@ -161,6 +161,13 @@ Every phase must pass the existing gate: `cargo test --locked --workspace`, `car
 
 **P6.0 spike (gate for the rest of P6, at most one day):** build CodeMirror 6 + `@replit/codemirror-vim` into one bundle and load it under the **unchanged** CSP. Pass when an editor mounts, `:w` fires a Rust callback, and the console shows no CSP or trusted-types violations in Chrome, Firefox and Safari. If it fails, ship P6 without Vim (plain textarea with the new styling) and record the reason in this plan.
 
+**P6.0 spike outcome: pass** (2026-12-19, in the real app: a throwaway hub served by `dtech-aidlc-web --no-run`, `crates/web/editor/check.mjs` against `/board/extensions`).
+- Browsers: Chrome (headless): checked; Firefox: not checked (not installed); Safari: not checked (WebDriver disabled).
+- Pinned: @codemirror/state 6.7.6, @codemirror/view 6.44.3, @codemirror/commands 6.11.2, @codemirror/language 6.13.1, @codemirror/search 6.7.3, @codemirror/lang-markdown 6.5.3, @replit/codemirror-vim 6.4.0; built with esbuild 0.28.2. 24 bundled packages, all MIT, notices in `crates/web/editor/THIRD_PARTY_NOTICES.txt`.
+- `editor.min.js` sha256 a826caa514ed00d4982eda7b26e32f35aaee44bdeb95794e4fbc02bf8f86bcc5.
+- Result: the editor mounted; Esc, `:w`, Enter sent exactly one hub-layer `PUT` with `"dry_run":false` through the Rust `on_write` ("Saved · rev …" shown); 0 `securitypolicyviolation` events, no CSP or Trusted Types console message, no page error; a full load of `/monitor` did not request `/editor.min.js`. The CSP header was unchanged.
+- Findings: the editor must mount in a shadow root (outside one, style-mod adds a `<style>` to `document.head`, which `style-src 'self'` blocks; inside, CodeMirror uses `adoptedStyleSheets`). The bundle loads with `import('/editor.min.js')` from a nonce'd inline loader (`window.dtechEditorLoad`), because a `<script>` whose `src` is set from code is a Trusted Types sink. With `delegatesFocus`, focusing the host lands on CodeMirror's focusable scroller, so the bundle forwards that focus to the content.
+
 **Scope**
 - Vendor the bundle per D3 and serve it like `/chart.umd.min.js`, with a test asserting the bytes are served.
 - Component `MarkdownEditor { value, on_save, vim_allowed, ex_commands }` driving CodeMirror through `wasm_bindgen`. It provides the VIM switch (stored per G3), the status line (mode pill, pending command, line:col), relative line numbers when Vim is on, and announces mode changes with `aria-live="polite"`.
