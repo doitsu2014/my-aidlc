@@ -258,7 +258,8 @@ pub(crate) fn check(r: &Request, port: u16) -> Result<(), Response> {
 pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
     let (method, path, query) = (r.method.as_str(), r.path.as_str(), r.query.as_deref());
     let (put, post) = (method == "PUT", method == "POST");
-    // Row 8 for /api: exact raw target, no percent-decoding, query only on /api/events and /api/usage.
+    // Row 8 for /api: exact raw target, no percent-decoding, query only on /api/events, /api/usage
+    // and /api/intents/<id>/log (`after=<offset>`).
     // Pages and assets are served by `server` (no query, this mode only).
     match (path, query) {
         (
@@ -333,7 +334,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
         };
     }
     if !matches!(path, "/api/events" | "/api/usage") {
-        if query.is_some() {
+        if query.is_some() && !matches!(segments(path)[..], ["api", "intents", _, "log"]) {
             return Response::err(400, "bad_query");
         }
         return match path {
@@ -350,7 +351,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
             "/api/settings/ai/login" => get_ai_login(ctx),
             p if ext_api(p) => get_extensions(ctx, p),
             p => match &ctx.hub {
-                Some(h) if hub_api(p) => get_hub(ctx, h, p),
+                Some(h) if hub_api(p) => get_hub(ctx, h, p, query),
                 _ => Response::err(404, "not_found"),
             },
         };
@@ -398,6 +399,7 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/intents/*/gate", "POST"),
     ("/api/intents/*/retry", "POST"),
     ("/api/intents/*/run", "POST"),
+    ("/api/intents/*/model", "PUT"),
     ("/api/settings/repos/check", "POST"),
     ("/api/extensions/hub/*/*", "PUT"),
     ("/api/extensions/repo/*/*", "PUT"),
@@ -513,7 +515,7 @@ fn hub_api(path: &str) -> bool {
         ["api", "tasks", id]
         | ["api", "tasks", id, "intents" | "done"]
         | ["api", "intents", id]
-        | ["api", "intents", id, "gate" | "retry" | "run"] => util::valid_id(id),
+        | ["api", "intents", id, "gate" | "retry" | "run" | "model" | "log"] => util::valid_id(id),
         ["api", "intents", id, "artifacts", stage] => util::valid_id(id) && util::valid_id(stage),
         ["api", "intents", id, "extensions", stage] => {
             util::valid_id(id) && dtech_aidlc_core::stages::get(stage).is_some()
@@ -787,8 +789,9 @@ fn opt_strings(o: &Obj, k: &str) -> Option<Option<Vec<String>>> {
     }
 }
 
-/// GET of a task or intent route. Only reached in hub mode with valid ids (row 8).
-fn get_hub(ctx: &Ctx, h: &home::Root, path: &str) -> Response {
+/// GET of a task or intent route. Only reached in hub mode with valid ids (row 8); `query` only
+/// on the log route.
+fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Response {
     use dtech_aidlc_core::{intent, stages, task};
     match segments(path)[..] {
         ["api", "tasks"] => task::list(&h.path).map_or_else(task_err, Response::json),
@@ -815,11 +818,44 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str) -> Response {
         ["api", "intents", id, "extensions", stage] => {
             intent::stage_extensions(&h.path, id, stage).map_or_else(intent_err, Response::json)
         }
+        ["api", "intents", id, "log"] => {
+            let Some(after) = log_after(query) else {
+                return Response::err(400, "bad_query");
+            };
+            runner::live(&h.path, id, after)
+                .map_or_else(|(status, code)| Response::err(status, code), Response::json)
+        }
         _ => Response::err(404, "not_found"),
     }
 }
 
-/// POST of a task or gate route. Only reached in hub mode with valid ids (row 8).
+/// The live log's query: none, or exactly `after=<decimal byte offset>`; `None` for anything else.
+fn log_after(query: Option<&str>) -> Option<Option<u64>> {
+    let Some(q) = query else {
+        return Some(None);
+    };
+    let n = q.strip_prefix("after=")?;
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    n.parse().ok().map(Some)
+}
+
+/// `{"model": "<alias|id|default>"}` → `intent::set_model`; an invalid model is 400 on `model`.
+fn put_intent_model(h: &home::Root, id: &str, o: &Obj) -> Response {
+    let model = o.get("model").and_then(|v| v.as_str());
+    let (true, Some(model)) = (shape(o, &["model"], &[]), model) else {
+        return bad();
+    };
+    match dtech_aidlc_core::intent::set_model(&h.path, "board", id, model) {
+        Ok(v) => Response::json(v),
+        Err(e) if e.starts_with("invalid model") => Response::field_err(400, "model"),
+        Err(e) => intent_err(e),
+    }
+}
+
+/// PUT or POST of a task, gate, runner or model route. Only reached in hub mode with valid ids
+/// (row 8).
 fn post_hub(h: &home::Root, path: &str, o: &Obj) -> Response {
     use dtech_aidlc_core::task;
     let title = o.get("title").and_then(|v| v.as_str());
@@ -855,6 +891,7 @@ fn post_hub(h: &home::Root, path: &str, o: &Obj) -> Response {
             task::done(&h.path, id).map_or_else(task_err, Response::json)
         }
         ["api", "intents", id, "gate"] => post_gate(h, id, o),
+        ["api", "intents", id, "model"] => put_intent_model(h, id, o),
         ["api", "intents", id, verb @ ("retry" | "run")] if o.is_empty() => {
             let f = if verb == "retry" {
                 runner::retry
@@ -1295,6 +1332,7 @@ pub(crate) mod tests {
             ["api", "tasks", _, "intents" | "done"]
             | ["api", "intents", _, "gate" | "retry" | "run"]
             | ["api", "settings", "repos", "check"] => "POST",
+            ["api", "intents", _, "model"] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
             _ => "GET",
         }
@@ -5615,6 +5653,132 @@ pub(crate) mod tests {
         .unwrap();
         let v = json(&get(&ctx, &format!("/api/intents/{id}"), &token));
         assert_eq!(v["runner"]["ai"]["design"]["model"], "gw-sonnet", "{v}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// Live log: auth like every /api route, 404 for an unknown intent, `after` offsets, and the
+    /// query rule (only `after=<digits>`, only on this route).
+    #[test]
+    fn intent_log_offsets_auth_and_query_rule() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent::start(&hub, "cli", "live log", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let path = format!("/api/intents/{id}/log");
+        assert_eq!(
+            json(&get(&ctx, &path, &token)),
+            serde_json::json!({"log": null, "state": null, "from": 0, "next": 0, "text": ""})
+        );
+        runner::enqueue(&hub, &id, 1).unwrap();
+        runner::update(&hub, &id, |cur| -> Result<runner::Run, ()> {
+            let mut r = cur.unwrap();
+            r.state = "running".into();
+            r.log = Some("runs/plan-1.log".into());
+            Ok(r)
+        })
+        .unwrap()
+        .unwrap();
+        let runs = intent::intent_dir(&hub, &id).join("runs");
+        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::write(runs.join("plan-1.log"), "thinking: a\n→ Bash: ls\n").unwrap();
+        let all = json(&get(&ctx, &path, &token));
+        assert_eq!(
+            (
+                &all["log"],
+                &all["state"],
+                &all["from"],
+                &all["next"],
+                &all["text"]
+            ),
+            (
+                &serde_json::json!("runs/plan-1.log"),
+                &serde_json::json!("running"),
+                &serde_json::json!(0),
+                &serde_json::json!(25),
+                &serde_json::json!("thinking: a\n→ Bash: ls\n")
+            )
+        );
+        let rest = json(&get(&ctx, &format!("{path}?after=12"), &token));
+        assert_eq!(
+            (&rest["from"], &rest["text"]),
+            (&serde_json::json!(12), &serde_json::json!("→ Bash: ls\n"))
+        );
+        let idle = json(&get(&ctx, &format!("{path}?after=25"), &token));
+        assert_eq!(
+            (&idle["next"], &idle["text"]),
+            (&serde_json::json!(25), &serde_json::json!(""))
+        );
+        for q in [
+            "after=",
+            "after=-1",
+            "after=+1",
+            "after=1&x=2",
+            "x=1",
+            "after=99999999999999999999999",
+        ] {
+            let r = get(&ctx, &format!("{path}?{q}"), &token);
+            assert_eq!(
+                (r.status, json(&r)["error"].clone()),
+                (400, serde_json::json!("bad_query")),
+                "{q}"
+            );
+        }
+        assert_eq!(
+            get(&ctx, &format!("/api/intents/{id}?after=1"), &token).status,
+            400
+        );
+        assert_eq!(get(&ctx, &path, "wrong").status, 401);
+        assert_eq!(get(&ctx, "/api/intents/nope-1/log", &token).status, 404);
+        assert_eq!(get(&ctx, "/api/intents/../log", &token).status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// Model: PUT only, the body shape and model checked (400), stored in the intent and shown by
+    /// the intent view, `default` clears it, an unknown intent is 404.
+    #[test]
+    fn intent_model_put_validates_and_persists() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent::start(&hub, "cli", "model", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let path = format!("/api/intents/{id}/model");
+        for bad_body in [r#"{}"#, r#"{"model":1}"#, r#"{"model":"opus","x":1}"#] {
+            assert_eq!(put(&ctx, &path, bad_body, &token).status, 400, "{bad_body}");
+        }
+        let r = put(&ctx, &path, r#"{"model":"not a model"}"#, &token);
+        assert_eq!(
+            (r.status, json(&r)["field"].clone()),
+            (400, serde_json::json!("model"))
+        );
+        let r = put(&ctx, &path, r#"{"model":"sonnet"}"#, &token);
+        assert_eq!(json(&r), serde_json::json!({"id": id, "model": "sonnet"}));
+        assert_eq!(intent::state(&hub, &id).unwrap()["model"], "sonnet");
+        assert_eq!(
+            json(&get(&ctx, &format!("/api/intents/{id}"), &token))["model"],
+            "sonnet"
+        );
+        assert_eq!(
+            put(&ctx, &path, r#"{"model":"default"}"#, &token).status,
+            200
+        );
+        assert!(intent::state(&hub, &id).unwrap().get("model").is_none());
+        assert_eq!(
+            put(
+                &ctx,
+                "/api/intents/nope-1/model",
+                r#"{"model":"opus"}"#,
+                &token
+            )
+            .status,
+            404
+        );
+        assert_eq!(put(&ctx, &path, r#"{"model":"opus"}"#, "wrong").status, 401);
+        let g = get(&ctx, &path, &token);
+        assert_eq!((g.status, allow(&g)), (405, Some("PUT")));
         std::fs::remove_dir_all(parent).unwrap();
     }
 
