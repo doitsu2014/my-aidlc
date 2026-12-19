@@ -239,9 +239,7 @@
 
   /* Markdown editor (design-system#editor). CodeMirror draws inside the host's shadow root with
      its own theme built from these tokens; page CSS cannot reach in, so these rules only frame it.
-     The frame carries the focus ring (.ed:focus-within, also for the fallback textarea). The
-     bundle's own inner ring (entry.js theme, .cm-focused) is redundant and goes at the next bundle
-     rebuild. */
+     The frame carries the focus ring (.ed:focus-within, also for the fallback textarea). */
   .ed { display: flex; flex-direction: column; background: var(--color-surface); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); overflow: hidden; }
   .ed:focus-within { border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-ring); }
   .ed-bar { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 10px; background: var(--color-surface-2); border-bottom: 1px solid var(--color-border); font-size: 12px; color: var(--color-muted); }
@@ -277,6 +275,8 @@
   .tabs button { white-space: nowrap; height: 38px; padding: 0 12px; background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--color-muted); font: 500 13px var(--font-sans); }
   .tabs button:hover { background: none; color: var(--color-text); }
   .tabs button[aria-selected="true"], .tabs button[aria-pressed="true"] { background: none; color: var(--color-text); border-color: var(--color-accent); }
+  /* Tabs and segments show the accent-ring halo around the focus outline, like the editor frame. */
+  .tabs button:focus-visible, .vtabs button:focus-visible, .seg button:focus-visible { outline-offset: 0; box-shadow: 0 0 0 5px var(--color-accent-ring); }
   /* Resolved brief: the standard text dimmed, layer additions marked by source. */
   .res-std { color: var(--color-subtle); }
   .res-hub, .res-repo { display: block; margin: 0 -16px; padding: 0 16px; }
