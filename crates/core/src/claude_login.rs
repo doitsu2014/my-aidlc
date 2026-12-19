@@ -133,8 +133,7 @@ pub fn find_error(plain: &str) -> Option<String> {
     plain
         .lines()
         .map(str::trim)
-        .filter(|l| l.starts_with('✘') || l.contains("OAuth error"))
-        .last()
+        .rfind(|l| l.starts_with('✘') || l.contains("OAuth error"))
         .map(|l| l.trim_start_matches('✘').trim().chars().take(300).collect())
 }
 

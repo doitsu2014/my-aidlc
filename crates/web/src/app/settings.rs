@@ -1181,9 +1181,9 @@ fn ProfileForm(
         .collect_view();
     let url_placeholder = move || {
         if format.get() == "openai" {
-            "https://api.openai.com/v1 (base that ends in /v1)"
+            "api.openai.com/v1 (https base that ends in /v1)"
         } else {
-            "https://gateway.example/anthropic (https or localhost)"
+            "gateway.example/anthropic (https or localhost)"
         }
     };
     ui! {
