@@ -547,18 +547,19 @@ fn help_lists_parity_rows() {
     }
 }
 
-/// Whether the fake gh of the last sign-in still runs (a zombie does not count).
+/// Whether the fake gh of the last sign-in still runs (a zombie does not count, nor another
+/// process that has since been given its pid).
 fn gh_alive(fx: &Fx) -> bool {
     let pid = std::fs::read_to_string(fx.dir.join("gh.login.pid"))
         .unwrap()
         .trim()
         .to_owned();
     let o = Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid])
+        .args(["-o", "stat=", "-o", "args=", "-p", &pid])
         .output()
         .unwrap();
-    let stat = String::from_utf8_lossy(&o.stdout).trim().to_owned();
-    !stat.is_empty() && !stat.starts_with('Z')
+    let line = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+    !line.is_empty() && !line.starts_with('Z') && line.contains("auth login")
 }
 
 /// Runs `github login --device` to its end; a newline goes to stdin after the code line when
