@@ -50,7 +50,7 @@ No AskUserQuestion? Type the gate: `! dtech-aidlc approve <id> <stage>`, `! dtec
 | `dtech-aidlc install [--harness claude]` | you | agents, commands, deny rules, MCP server |
 | `dtech-aidlc start "<idea>" [--parent <id>]` | you, Claude | new intent at plan |
 | `dtech-aidlc init --hub <dir> [--name "<n>"]` | you | create a hub (tasks, board, gate policy) and register it |
-| `dtech-aidlc task new "<title>" [--description "…"] [--hints a,b]` | you | new task `t-NNNN` in a hub (`New`) |
+| `dtech-aidlc task new "<title>" [--type feature\|story\|bug] [--description "…"] [--hints a,b]` | you | new task `t-NNNN` in a hub (`New`, type `feature` by default) |
 | `dtech-aidlc task list` / `task show <id>` | you | tasks with `suggest_done`; one task with its intents |
 | `dtech-aidlc task done <id>` | you | task → `Done` (final) |
 | `dtech-aidlc start "<idea>" --task <id> [--hints a,b]` | you | intent under a task (task → `Active`), hints from the task unless given |
@@ -90,6 +90,7 @@ No AskUserQuestion? Type the gate: `! dtech-aidlc approve <id> <stage>`, `! dtec
 | `dtech-aidlc repos add <name> --github <owner/repo> --description <d> [--path <dir>] [--default-branch <b>]` | you | add a hub repo (`repos edit <name> [flags]`, `repos delete <name>`, `repos check <name>` likewise) |
 | `dtech-aidlc extensions list` / `extensions show <kind> <name>` | you | the hub's extensions; `extensions save <kind> <name> --revision <r\|none> [--dry-run] < file` writes the hub layer |
 | `dtech-aidlc intent run <id>` / `intent retry <id>` | you | queue an intent for the hub runner / queue a blocked one again |
+| `dtech-aidlc intent model <id> <model\|default>` | you | the model for the intent's next sessions (wins over `config model`); a running session keeps its own |
 | `dtech-aidlc registry` / `registry remove <name>` | you | the registered folders; drop one that no longer exists |
 | `dtech-aidlc port` / `port <n>` / `port default` | you | the saved `dtech-aidlc-web` port (used at the next start) |
 | `dtech-aidlc status <id>` (in a hub) | you | also each frozen repo's PR and CI, read live with `gh pr list` |
@@ -106,7 +107,7 @@ Add `--json` to any command. `<id>` is optional for `next` and `report` when onl
 | Runner state | Means | You |
 |---|---|---|
 | `queued` | waiting for a free slot (`max_parallel`) | nothing |
-| `running` | a session works on the stage (Approval panel hidden) | wait, or watch the log tail |
+| `running` | a session works on the stage (Approval panel hidden) | wait, or watch the Live log (or `tail -f` the run log) |
 | `awaiting_approval` | a `human` stage, Deploy or Maintain is ready | Approve or Reject on the board or CLI |
 | `blocked` | timeout, a session that exited without moving the stage, a missing binary, or a repo-set change | read the reason, fix, then **Retry** (or run the `dtech-aidlc back` command shown) |
 | `done` | Maintain approved | nothing |

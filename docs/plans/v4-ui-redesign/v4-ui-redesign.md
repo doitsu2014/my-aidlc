@@ -23,7 +23,7 @@ The mockups are static HTML. In the app they become Leptos components that use T
 ## Non-goals
 
 - New workflow features. Gate policy, runner, repos and AI profiles are unchanged.
-- Mobile layouts below 1024 px. The app stays desktop-first, as in v3.
+- Mobile layouts below 1024 px. The app stays desktop-first, as in v3. (Lifted after 2.23.0: below 1024 px the shell, Board, Task and Intent pages have a mobile layout, with the sidebar as a drawer and gate decisions usable from a phone; Monitor, Extensions and Settings stack and scroll tables inside their cards. See CHANGELOG.md.)
 - Web fonts. The CSP is `style-src 'self'`, so the app uses system fonts and picks up Inter or JetBrains Mono only when they're installed locally.
 - Drag-and-drop on the Board.
 

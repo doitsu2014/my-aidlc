@@ -461,6 +461,28 @@ pub struct NeedItem {
 /// Needs-you items the strip shows before "+n more".
 pub const STRIP_MAX: usize = 3;
 
+/// Task types as `(value, label, badge class)`, in the New task control's order. Tasks made
+/// before types existed have no `type` and show no chip.
+pub const TASK_TYPES: [(&str, &str, &str); 3] = [
+    ("feature", "Feature", "badge plain accent"),
+    ("story", "Story", "badge plain info"),
+    ("bug", "Bug", "badge plain err"),
+];
+
+/// The `(label, badge class)` of a task's type chip; `None` when it is untyped or unknown.
+pub fn type_chip(task: &serde_json::Value) -> Option<(&'static str, &'static str)> {
+    TASK_TYPES
+        .iter()
+        .find(|(value, ..)| task["type"] == *value)
+        .map(|&(_, label, class)| (label, class))
+}
+
+/// Whether the Board's type filter shows `task`: `""` (All) shows every task, untyped ones
+/// included; a type shows only the tasks of that type.
+pub fn type_matches(task: &serde_json::Value, filter: &str) -> bool {
+    filter.is_empty() || task["type"] == filter
+}
+
 /// The Needs-you inbox of a `/api/tasks` list: intents awaiting approval, then blocked intents,
 /// then tasks ready to close; each group in list order (task, then the task's intent order).
 pub fn needs_you(tasks: &serde_json::Value) -> Vec<NeedItem> {
@@ -640,9 +662,149 @@ pub fn policy_preview(gates: &[&str; 6]) -> (String, String) {
     (sentence, count)
 }
 
+/// The intent model choices of the Runner card: `(value, label)`; `default` clears the override.
+pub const MODEL_CHOICES: [(&str, &str); 6] = [
+    ("default", "Default (agent config)"),
+    ("opus", "opus"),
+    ("sonnet", "sonnet"),
+    ("haiku", "haiku"),
+    ("fable", "fable"),
+    ("inherit", "AI profile default"),
+];
+
+/// The most bytes of run log the live panel keeps; older whole lines are dropped.
+pub const LIVE_MAX: usize = 256 * 1024;
+
+/// The live panel's view of a run log: the log file, the byte offset to read from next (`None`:
+/// ask for the tail) and the text shown.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LiveLog {
+    pub log: String,
+    pub next: Option<u64>,
+    pub text: String,
+}
+
+impl LiveLog {
+    /// The query of the next `/log` poll.
+    pub fn query(&self) -> String {
+        self.next
+            .map_or_else(String::new, |n| format!("?after={n}"))
+    }
+
+    /// After one `/log` answer: a tail replaces the text, a chunk that continues the same log at
+    /// `next` is appended; anything else (a new run's log, a truncated file) asks for the tail again.
+    pub fn merge(&self, answer: &serde_json::Value) -> LiveLog {
+        let log = answer["log"].as_str().unwrap_or_default().to_owned();
+        let (from, next) = (answer["from"].as_u64(), answer["next"].as_u64());
+        let chunk = answer["text"].as_str().unwrap_or_default();
+        let text = match self.next {
+            None => chunk.to_owned(),
+            Some(n) if log == self.log && from == Some(n) => format!("{}{chunk}", self.text),
+            Some(_) => {
+                return LiveLog {
+                    log,
+                    next: None,
+                    text: self.text.clone(),
+                }
+            }
+        };
+        LiveLog {
+            log,
+            next,
+            text: keep_last(text, LIVE_MAX),
+        }
+    }
+}
+
+/// `text` from its first whole line that leaves at most `max` bytes.
+fn keep_last(text: String, max: usize) -> String {
+    if text.len() <= max {
+        return text;
+    }
+    let mut cut = text.len() - max;
+    while !text.is_char_boundary(cut) {
+        cut += 1;
+    }
+    match text[cut..].find('\n') {
+        Some(i) => text[cut + i + 1..].to_owned(),
+        None => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_log_tail_then_appends_contiguous_chunks() {
+        let tail =
+            serde_json::json!({"log": "runs/plan-1.log", "from": 5, "next": 9, "text": "a\nb\n"});
+        let l = LiveLog::default().merge(&tail);
+        assert_eq!(
+            (l.log.as_str(), l.next, l.text.as_str(), l.query()),
+            ("runs/plan-1.log", Some(9), "a\nb\n", "?after=9".into())
+        );
+        let more =
+            serde_json::json!({"log": "runs/plan-1.log", "from": 9, "next": 11, "text": "c\n"});
+        assert_eq!(l.merge(&more).text, "a\nb\nc\n");
+        let idle = serde_json::json!({"log": "runs/plan-1.log", "from": 9, "next": 9, "text": ""});
+        assert_eq!(l.merge(&idle), l);
+        assert_eq!(LiveLog::default().query(), "");
+    }
+
+    #[test]
+    fn live_log_new_log_or_gap_asks_for_the_tail_again() {
+        let l = LiveLog {
+            log: "runs/plan-1.log".into(),
+            next: Some(9),
+            text: "old\n".into(),
+        };
+        let new_run =
+            serde_json::json!({"log": "runs/plan-2.log", "from": 9, "next": 20, "text": "mid"});
+        let reset = l.merge(&new_run);
+        assert_eq!(
+            (reset.log.as_str(), reset.next, reset.text.as_str()),
+            ("runs/plan-2.log", None, "old\n")
+        );
+        let truncated =
+            serde_json::json!({"log": "runs/plan-1.log", "from": 0, "next": 4, "text": "new\n"});
+        assert_eq!(l.merge(&truncated).next, None);
+        assert_eq!(reset.merge(&serde_json::json!({"log": "runs/plan-2.log", "from": 0, "next": 4, "text": "new\n"})).text, "new\n");
+    }
+
+    #[test]
+    fn live_log_keeps_the_last_whole_lines() {
+        // "→" is 3 bytes, so the byte cut can fall inside a char.
+        let line = "→".repeat(33) + "\n";
+        let answer = serde_json::json!({"log": "l", "from": 0, "next": 1, "text": line.repeat(LIVE_MAX / 100 + 7)});
+        let l = LiveLog::default().merge(&answer);
+        assert!(l.text.len() <= LIVE_MAX && l.text.starts_with('→') && l.text.ends_with('\n'));
+        assert_eq!(l.text.len() % 100, 0);
+    }
+
+    #[test]
+    fn type_matches_all_shows_every_task_a_type_only_its_own() {
+        let (bug, untyped) = (serde_json::json!({"type": "bug"}), serde_json::json!({}));
+
+        assert!(type_matches(&bug, "") && type_matches(&untyped, ""));
+        assert!(type_matches(&bug, "bug"));
+        assert!(!type_matches(&bug, "story"));
+        assert!(!type_matches(&untyped, "feature"));
+    }
+
+    #[test]
+    fn type_chip_maps_known_types_and_skips_untyped() {
+        assert_eq!(
+            type_chip(&serde_json::json!({"type": "bug"})),
+            Some(("Bug", "badge plain err"))
+        );
+        assert_eq!(
+            type_chip(&serde_json::json!({"type": "story"})),
+            Some(("Story", "badge plain info"))
+        );
+        assert_eq!(type_chip(&serde_json::json!({})), None);
+        assert_eq!(type_chip(&serde_json::json!({"type": "epic"})), None);
+    }
 
     #[test]
     fn updated_label_formats_local_time_and_offset() {

@@ -68,6 +68,14 @@ case "$mode" in
     printf '%s\n' "$s" >&2
     env >&2
     exit 1 ;;
+  stream)
+    # Live log: stream-json events on stdout, one plain line on stderr.
+    echo '{"type":"system","subtype":"init","model":"claude-fable-5-2","session_id":"s"}'
+    echo '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Plan first."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"dtech-aidlc next"}}]},"parent_tool_use_id":null}'
+    echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"stage plan"}]},"parent_tool_use_id":null}'
+    echo "fake: on stderr" >&2
+    echo '{"type":"result","subtype":"success","is_error":false,"num_turns":2,"duration_ms":1500}'
+    exit 0 ;;
   auth401)
     echo "API Error: 401 authentication_error"
     exit 1 ;;

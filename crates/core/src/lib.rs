@@ -18,6 +18,7 @@ pub mod hub;
 pub mod install;
 pub mod intent;
 pub mod keychain;
+pub mod live_log;
 mod migrate;
 pub mod parity;
 pub mod pr_status;

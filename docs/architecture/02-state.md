@@ -22,7 +22,7 @@ Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPR
 | `roots(id, path UNIQUE, name UNIQUE, hub)` | the registry; order = `id` | `install` (repo), `init --hub` (hub), Settings → Registry |
 | `app(key, value)` | saved port (default 7420) | Settings → Access, `dtech-aidlc port` |
 | `audit(id, scope, log, json)` | `scope` `machine` or the hub's key; `log` `settings` or `extensions` | `audit::record`, extension saves |
-| `tasks(hub, id, n, json)` | hub tasks `{id, title, description, status, repo_hints, intents}` | `task` |
+| `tasks(hub, id, n, json)` | hub tasks `{id, title, description, type, status, repo_hints, intents}` (`type` absent on older rows) | `task` |
 | `runner(hub, intent, json)` | runner state per intent | `runner::update` |
 | `ai_tests(hub, profile, json)` | last AI profile test results | `ai::record_test` |
 | `events(id, root, ts, event, trace_id, …, json)` | telemetry events; indexes on `root`, `(root, trace_id)`, `(root, session_id)` | `store::record_event` |
@@ -92,7 +92,8 @@ Secrets (AI keys, GitHub PAT) are **never** in these files. They live in the OS 
 | `stages.<stage>.artifact_revision` · `revision` · `review_revision` | hashes recorded by `report`; decisions must name them |
 | `stages.<stage>.stale` | artifact predates a reject or back |
 | `repos` | affected repos, frozen when Design is approved (hub only) |
-| `history[]` | `{at, action, stage, by, via, origin, note}`; gate entries add `decision, actor, revision, reason` |
+| `model` | the model the intent's next runner sessions use (alias, `inherit` or id); absent = the agents' configured models (hub runner only) |
+| `history[]` | `{at, action, stage, by, via, origin, note}`; gate entries add `decision, actor, revision, reason`; a model change is `action: "model"` with the model (or `default`) as `note` |
 | `closed` | `{at, note}` when the intent was closed |
 
 Revisions use the format `fnv1a64:<16 hex>:<length>` (`util::fingerprint`). For Build, `revision` is prefixed `plan:` and `review_revision` is `build:` + a hash of the git diff and untracked files.

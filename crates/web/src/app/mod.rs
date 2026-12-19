@@ -97,15 +97,18 @@ pub fn App() -> impl IntoView {
         rows: RwSignal::new(Vec::new()),
         trace: RwSignal::new(String::new()),
     });
+    let palette::OverlaySignal(overlay) = expect_context::<palette::OverlaySignal>();
+    // The open drawer is modal: the page behind it takes no focus or clicks.
+    let drawer_open = move || (overlay.get() == Some(palette::Overlay::Drawer)).then_some("");
     let home = move || match mode {
         Mode::Hub => ui! { <HubHome/> }.into_any(),
         Mode::Repo => ui! { <monitor::MonitorView/> }.into_any(),
     };
     ui! {
         <Router>
-            <div class="grid grid-cols-[232px_1fr] min-h-screen">
+            <div class="grid lg:grid-cols-[232px_1fr] min-h-screen">
                 <sidebar::Sidebar/>
-                <div class="flex flex-col min-w-0">
+                <div class="flex flex-col min-w-0" inert=drawer_open>
                     <client::SignInNotice/>
                     <Routes fallback=|| ()>
                         <Route path=path!("/") view=home/>
@@ -170,6 +173,7 @@ pub fn PageBar(
     });
     ui! {
         <header id="pagebar" class="pagebar">
+            <NavToggle/>
             <nav aria-label="Breadcrumb" class="crumbs">
                 {parent}
                 <h1 id="page-title" tabindex="-1" class="m-0 text-base font-semibold tracking-tight text-text">{move || title.get()}</h1>
@@ -181,6 +185,29 @@ pub fn PageBar(
             {children.map(|c| c())}
         </header>
         {msg.map(|msg| ui! { <div class="px-4 pt-2"><Status msg/></div> })}
+    }
+}
+
+/// The menu button that opens the sidebar drawer below 1024 px, with the Needs-you count.
+#[component]
+fn NavToggle() -> impl IntoView {
+    let overlays = use_context::<palette::OverlaySignal>();
+    let expanded = move || {
+        overlays
+            .is_some_and(|o| o.0.get() == Some(palette::Overlay::Drawer))
+            .to_string()
+    };
+    let open = move |_| {
+        if let Some(o) = overlays {
+            palette::open(o, palette::Overlay::Drawer);
+        }
+    };
+    ui! {
+        <button id="nav-open" type="button" class="btn btn-ghost nav-toggle lg:hidden" aria-controls="sidebar"
+            aria-expanded=expanded on:click=open>
+            <span aria-hidden="true">"☰"</span><span class="sr-only">"Navigation"</span>
+            {(use_context::<sidebar::Tasks>().is_some()).then(|| ui! { <sidebar::NeedsYouCount/> })}
+        </button>
     }
 }
 
@@ -500,6 +527,43 @@ mod tests {
         assert_eq!(words(&other), ["text-muted"], "{other}");
         assert!(other.contains(">review<"), "{other}");
         assert!(!other.contains("data-stage"), "{other}");
+    }
+
+    fn nav_toggle_html(open: Option<palette::Overlay>) -> String {
+        render(Mode::Hub, move || {
+            provide_context(palette::OverlaySignal(RwSignal::new(open)));
+            provide_context(sidebar::Tasks {
+                list: RwSignal::new(Some(Ok(serde_json::json!([{"id": "t-0001", "title": "T",
+                    "intents": ["a"], "suggest_done": false, "intents_detail": [
+                    {"id": "a", "title": "A", "stage": "plan", "status": "ready", "repos": [],
+                     "runner": "awaiting_approval"}]}])))),
+                reload: RwSignal::new(0),
+            });
+            ui! { <NavToggle/> }
+        })
+    }
+
+    #[test]
+    fn nav_toggle_closed_is_collapsed_with_needs_you_count() {
+        let html = nav_toggle_html(None);
+        for want in [
+            "id=\"nav-open\"",
+            "aria-controls=\"sidebar\"",
+            "aria-expanded=\"false\"",
+            "lg:hidden",
+            "Needs you: ",
+            ">1<",
+        ] {
+            assert!(html.contains(want), "{want}: {html}");
+        }
+    }
+
+    #[test]
+    fn nav_toggle_with_drawer_open_is_expanded() {
+        let html = nav_toggle_html(Some(palette::Overlay::Drawer));
+        assert!(html.contains("aria-expanded=\"true\""), "{html}");
+        let other = nav_toggle_html(Some(palette::Overlay::Palette));
+        assert!(other.contains("aria-expanded=\"false\""), "{other}");
     }
 
     #[test]

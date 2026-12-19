@@ -1,8 +1,9 @@
 //! The left sidebar: brand, the screens of this mode, the repo switcher, the Mode, GitHub and
 //! connection badges and the theme switch. Board appears only in a hub.
 
-use super::client::{use_session, ApiError, Conn, NavLink};
+use super::client::{self, use_session, ApiError, Conn, NavLink};
 use super::format::{needs_you, RailState};
+use super::palette::{self, Overlay, OverlaySignal};
 use super::ui;
 use super::{use_mode, Mode, StageRail};
 use leptos::prelude::*;
@@ -185,14 +186,35 @@ pub fn Sidebar() -> impl IntoView {
             .and_then(|h| h["description"].as_str().map(str::to_owned))
             .unwrap_or_default()
     };
+    let overlays = expect_context::<OverlaySignal>();
+    let drawer = move || overlays.0.get() == Some(Overlay::Drawer);
+    Effect::new(move |_| {
+        if drawer() {
+            palette::next_tick(|| client::focus("drawer-close"));
+        }
+    });
+    // A nav link navigates: the focus goes to the new page title, not back to the menu button.
+    let leave_drawer = move |_| {
+        if overlays.0.get_untracked() == Some(Overlay::Drawer) {
+            palette::leave(overlays);
+            palette::next_tick(|| client::focus("page-title"));
+        }
+    };
     ui! {
-        <aside id="sidebar" class="side sticky top-0 h-screen overflow-y-auto" aria-label="Sidebar">
+        <Show when=drawer>
+            <div class="drawer-backdrop" aria-hidden="true" on:click=move |_| palette::close(overlays)></div>
+        </Show>
+        <aside id="sidebar" class="side lg:sticky top-0 h-screen overflow-y-auto" class:open=drawer aria-label="Sidebar"
+            role=move || drawer().then_some("dialog") aria-modal=move || drawer().then_some("true")>
             <div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3">
                 <span class="logo" aria-hidden="true">"ai"</span>
                 <span class="font-semibold tracking-tight" title=brand_title>{brand}</span>
+                <button id="drawer-close" type="button" class="btn btn-ghost ml-auto lg:hidden" on:click=move |_| palette::close(overlays)>
+                    <span aria-hidden="true">"✕"</span><span class="sr-only">"Close navigation"</span>
+                </button>
             </div>
             <RepoSwitcher/>
-            <nav aria-label="Screens" class="nav">{nav}</nav>
+            <nav aria-label="Screens" class="nav" on:click=leave_drawer>{nav}</nav>
             <MonitorIntentsList/>
             <div class="side-foot">
                 <div class="flex flex-wrap gap-1.5">
@@ -241,10 +263,10 @@ fn MonitorIntentsList() -> impl IntoView {
     }
 }
 
-/// The number of Needs-you items on the Board nav link; absent at 0, before the first load and on
-/// an error.
+/// The number of Needs-you items on the Board nav link and the menu button; absent at 0, before
+/// the first load and on an error.
 #[component]
-fn NeedsYouCount() -> impl IntoView {
+pub(crate) fn NeedsYouCount() -> impl IntoView {
     let Tasks { list, .. } = expect_context::<Tasks>();
     let n = move || {
         list.with(|l| match l {

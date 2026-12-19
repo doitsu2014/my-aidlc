@@ -29,7 +29,7 @@ Loop (people and agents)
   dtech-aidlc review <id> <stage> <approve|reject|plan-accept> <revision> [--note \"...\"]
 
 Tasks (hubs)
-  dtech-aidlc task new \"<title>\" [--description \"...\"] [--hints a,b]
+  dtech-aidlc task new \"<title>\" [--type feature|story|bug] [--description \"...\"] [--hints a,b]
   dtech-aidlc task list
   dtech-aidlc task show <id>
   dtech-aidlc task done <id>                     mark the task Done (final)
@@ -85,7 +85,7 @@ impl Args {
                 "--parent" | "--note" | "--reason" | "--harness" | "--hub" | "--name"
                 | "--task" | "--hints" | "--description" | "--revision" | "--repo" | "--limit"
                 | "--github" | "--path" | "--default-branch" | "--gates" | "--max-parallel"
-                | "--stage-timeout" => {
+                | "--stage-timeout" | "--type" => {
                     let v = it.next().ok_or(format!("{x} needs a value"))?;
                     a.flags.push((x, v));
                 }
@@ -233,7 +233,11 @@ fn run(a: &Args) -> Result<Value, String> {
             }
         },
         ["task", "new", title @ ..] if !title.is_empty() => {
-            a.only(&["--description", "--hints"])?;
+            a.only(&["--description", "--type", "--hints"])?;
+            let kind = a
+                .flag("--type")
+                .map_or(Ok(task::TaskType::default()), task::TaskType::parse)
+                .map_err(|(_, m)| m)?;
             let hub = need_hub(&root)?;
             let h = a.flag("--hints").map(hints).unwrap_or_default();
             warn_empty(
@@ -242,6 +246,7 @@ fn run(a: &Args) -> Result<Value, String> {
                     &hub,
                     &title.join(" "),
                     a.flag("--description").unwrap_or(""),
+                    kind,
                     h,
                 )
                 .map_err(|(_, m)| m),
@@ -475,8 +480,10 @@ fn render_task(v: &Value) -> String {
         }
         let line = |r: &Value| {
             let n = r["intents"].as_array().map_or(0, Vec::len);
+            // Tasks made before task types have no `type`: `-`.
+            let kind = r["type"].as_str().unwrap_or("-");
             format!(
-                "{:<8} {:<7} {}  ({n} intents)",
+                "{:<8} {:<7} {kind:<8} {}  ({n} intents)",
                 s(&r["id"]),
                 s(&r["status"]),
                 s(&r["title"])
@@ -749,5 +756,51 @@ fn main() -> ExitCode {
             eprintln!("dtech-aidlc: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(raw: &[&str]) -> Args {
+        Args::parse(raw.iter().map(|s| s.to_string()).collect()).unwrap()
+    }
+
+    #[test]
+    fn task_new_type_flag_parses() {
+        let a = args(&["task", "new", "Crash", "--type", "bug"]);
+
+        assert_eq!(a.flag("--type"), Some("bug"));
+        assert_eq!(a.pos, ["task", "new", "Crash"]);
+        assert!(Args::parse(vec![
+            "task".into(),
+            "new".into(),
+            "x".into(),
+            "--type".into()
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn task_new_unknown_type_fails_before_touching_a_hub() {
+        let e = run(&args(&["task", "new", "x", "--type", "epic"])).unwrap_err();
+
+        assert!(e.contains("unknown task type epic"), "{e}");
+    }
+
+    #[test]
+    fn task_list_text_shows_type_or_dash() {
+        let rows = serde_json::json!([
+            {"id": "t-0001", "status": "New", "type": "bug", "title": "Crash", "intents": []},
+            {"id": "t-0002", "status": "New", "title": "Old", "intents": []}
+        ]);
+
+        let text = render_task(&rows);
+
+        assert_eq!(
+            text,
+            "t-0001   New     bug      Crash  (0 intents)\nt-0002   New     -        Old  (0 intents)"
+        );
     }
 }

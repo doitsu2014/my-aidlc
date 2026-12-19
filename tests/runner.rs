@@ -50,7 +50,7 @@ fn hub_fixture(cfg: &[(&str, Value)]) -> Fx {
         c.insert((*k).into(), v.clone());
     }
     config::write(&hub, &c).unwrap();
-    task::new(&hub, "T", "", vec![]).unwrap();
+    task::new(&hub, "T", "", task::TaskType::Feature, vec![]).unwrap();
     Fx { dir, hub, home }
 }
 
@@ -450,6 +450,51 @@ fn call(fx: &Fx, n: usize) -> (Vec<String>, String, Vec<(String, String)>) {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
     (argv, cwd, env)
+}
+
+/// Live log: stream-json events land in the run log as readable lines; the intent's model is
+/// the session's `--model` only, never a stage agent's.
+#[test]
+fn spawn_streams_readable_log_with_intent_model() {
+    let fx = hub_fixture(&[]);
+    let id = add(&fx, "A", 1);
+    intent::set_model(&fx.hub, "cli", &id, "claude-fable-5-2").unwrap();
+    let mut r = runner_for(&fx, fake(&fx, "stream"), base_env(&fx));
+    r.tick(util::now_ms());
+    tick_until_exit(&mut r, &fx, &id);
+    let (argv, _, _) = call(&fx, 1);
+    let after = |flag: &str| argv.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone());
+    assert_eq!(after("--output-format").as_deref(), Some("stream-json"));
+    assert!(argv.contains(&"--verbose".to_owned()));
+    assert_eq!(after("--model").as_deref(), Some("claude-fable-5-2"));
+    let agents: Value = serde_json::from_str(&after("--agents").unwrap()).unwrap();
+    // Stage agents keep their configured models; only the session's `--model` is the intent's.
+    assert_eq!(
+        agents["dtech-aidlc-planner"]["model"],
+        dtech_aidlc_core::config::model_for(&fx.hub, "dtech-aidlc-planner")
+            .unwrap()
+            .0
+    );
+    assert_ne!(agents["dtech-aidlc-planner"]["model"], "claude-fable-5-2");
+    // The pump threads may still be writing the last lines when the exit is seen.
+    let path = intent::intent_dir(&fx.hub, &id).join("runs/plan-1.log");
+    let t = Instant::now();
+    let mut log = String::new();
+    while !log.contains("✓ result") && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+        log = std::fs::read_to_string(&path).unwrap_or_default();
+    }
+    for line in [
+        "· session started · model claude-fable-5-2",
+        "thinking: Plan first.",
+        "→ Bash: dtech-aidlc next",
+        "← stage plan",
+        "fake: on stderr",
+        "✓ result: success · 2 turns · 1s",
+    ] {
+        assert!(log.lines().any(|l| l == line), "{line:?} not in:\n{log}");
+    }
+    assert!(!log.contains("\"type\""), "raw JSON in the log:\n{log}");
 }
 
 /// AC9, AC10: the fake gets the session argv, the intent folder as cwd, and only allowlisted env.

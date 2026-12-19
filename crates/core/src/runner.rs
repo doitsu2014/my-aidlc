@@ -244,18 +244,19 @@ pub fn human_needed(stage: &str, policy: Option<&str>) -> bool {
     policy == Some("human") || matches!(stage, "deploy" | "maintain")
 }
 
+/// The run's log file; `None` without a log or when its recorded path leaves the intent folder.
+fn log_path(intent_dir: &Path, run: &Run) -> Option<std::path::PathBuf> {
+    let rel = Path::new(run.log.as_deref()?);
+    rel.components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+        .then(|| intent_dir.join(rel))
+}
+
 /// The last 40 lines, at most the last 8 KiB, of the run's log; `None` without a readable log.
 pub fn log_tail(intent_dir: &Path, run: &Run) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     const MAX: usize = 8 * 1024;
-    let rel = Path::new(run.log.as_deref()?);
-    if !rel
-        .components()
-        .all(|c| matches!(c, std::path::Component::Normal(_)))
-    {
-        return None;
-    }
-    let mut f = std::fs::File::open(intent_dir.join(rel)).ok()?;
+    let mut f = std::fs::File::open(log_path(intent_dir, run)?).ok()?;
     let len = f.metadata().ok()?.len();
     f.seek(SeekFrom::Start(len.saturating_sub(MAX as u64)))
         .ok()?;
@@ -269,6 +270,64 @@ pub fn log_tail(intent_dir: &Path, run: &Run) -> Option<String> {
         out.remove(0);
     }
     Some(out)
+}
+
+/// The most bytes one [`log_since`] read returns.
+pub const LOG_CHUNK: u64 = 64 * 1024;
+
+/// Bytes `from..next` of a run log, as text.
+#[derive(Debug, PartialEq)]
+pub struct LogChunk {
+    pub from: u64,
+    pub next: u64,
+    pub text: String,
+}
+
+/// The run log from byte `after`, at most [`LOG_CHUNK`] bytes, ending before a cut UTF-8 char.
+/// Without `after`, or when `after` is past the end (the log was replaced), the last chunk from
+/// its first whole line. `None` without a readable log.
+pub fn log_since(intent_dir: &Path, run: &Run, after: Option<u64>) -> Option<LogChunk> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(log_path(intent_dir, run)?).ok()?;
+    let len = f.metadata().ok()?.len();
+    let resume = after.filter(|a| *a <= len);
+    let mut from = resume.unwrap_or_else(|| len.saturating_sub(LOG_CHUNK));
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::new();
+    f.take(LOG_CHUNK).read_to_end(&mut buf).ok()?;
+    if resume.is_none() && from > 0 {
+        let skip = buf.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
+        buf.drain(..skip);
+        from += skip as u64;
+    }
+    // An incomplete char at the end waits for the next read; invalid bytes elsewhere are lossy.
+    let end = match std::str::from_utf8(&buf) {
+        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+        _ => buf.len(),
+    };
+    Some(LogChunk {
+        from,
+        next: from + end as u64,
+        text: String::from_utf8_lossy(&buf[..end]).into_owned(),
+    })
+}
+
+/// The board's live log: `{log, state, from, next, text}` of the intent's current (or last) run
+/// log; `log` null and empty text when there is none.
+pub fn live(hub: &Path, id: &str, after: Option<u64>) -> Result<Value, Error> {
+    if !exists(hub, id) {
+        return Err((404, "no_intent"));
+    }
+    let run = load(hub, id).map_err(|_| (500, "runner_unavailable"))?;
+    let chunk = run
+        .as_ref()
+        .and_then(|r| log_since(&intent::intent_dir(hub, id), r, after));
+    let (from, next, text) = chunk.map_or((0, 0, String::new()), |c| (c.from, c.next, c.text));
+    Ok(json!({
+        "log": run.as_ref().and_then(|r| r.log.clone()),
+        "state": run.as_ref().map(|r| r.state.clone()),
+        "from": from, "next": next, "text": text,
+    }))
 }
 
 /// `30m`, `1m` or `2h`, as the timeout is written in the config.
@@ -569,6 +628,66 @@ mod tests {
         assert!(log_tail(&dir, &r).unwrap().len() <= 8 * 1024);
         r.log = Some("../state.json".into());
         assert_eq!(log_tail(&dir, &r), None);
+    }
+
+    #[test]
+    fn log_since_reads_from_offset_and_waits_for_cut_char() {
+        let dir = std::env::temp_dir().join(format!("dtech-aidlc-since-{}", util::uniq()));
+        std::fs::create_dir_all(dir.join("runs")).unwrap();
+        let mut r = run_at("running", "plan");
+        assert_eq!(log_since(&dir, &r, Some(0)), None, "no log recorded");
+        r.log = Some("runs/plan-1.log".into());
+        assert_eq!(log_since(&dir, &r, Some(0)), None, "no file yet");
+        // "é" is two bytes; the file ends after its first one.
+        std::fs::write(dir.join("runs/plan-1.log"), b"one\ntwo \xc3").unwrap();
+        let first = log_since(&dir, &r, Some(0)).unwrap();
+        assert_eq!(
+            (first.from, first.next, first.text.as_str()),
+            (0, 8, "one\ntwo ")
+        );
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("runs/plan-1.log"))
+            .unwrap();
+        std::io::Write::write_all(&mut f, b"\xa9\n").unwrap();
+        let rest = log_since(&dir, &r, Some(first.next)).unwrap();
+        assert_eq!((rest.from, rest.next, rest.text.as_str()), (8, 11, "é\n"));
+        let idle = log_since(&dir, &r, Some(rest.next)).unwrap();
+        assert_eq!((idle.from, idle.next, idle.text.as_str()), (11, 11, ""));
+        r.log = Some("../state.json".into());
+        assert_eq!(log_since(&dir, &r, Some(0)), None, "traversal guard");
+    }
+
+    #[test]
+    fn log_since_caps_and_tails_from_a_whole_line() {
+        let dir = std::env::temp_dir().join(format!("dtech-aidlc-cap-{}", util::uniq()));
+        std::fs::create_dir_all(dir.join("runs")).unwrap();
+        let mut r = run_at("running", "plan");
+        r.log = Some("runs/plan-1.log".into());
+        let text: String = (0..20_000).map(|i| format!("line {i:05}\n")).collect();
+        std::fs::write(dir.join("runs/plan-1.log"), &text).unwrap();
+        let len = text.len() as u64;
+        let capped = log_since(&dir, &r, Some(0)).unwrap();
+        assert_eq!((capped.from, capped.next), (0, LOG_CHUNK));
+        for after in [None, Some(len + 1)] {
+            let tail = log_since(&dir, &r, after).unwrap();
+            assert_eq!(tail.next, len, "{after:?}");
+            assert!(tail.from > len - LOG_CHUNK && tail.text.starts_with("line "));
+            assert!(tail.text.ends_with("line 19999\n"));
+        }
+    }
+
+    #[test]
+    fn live_unknown_intent_404_unmanaged_empty() {
+        let (_home, h) = hub("live");
+        assert_eq!(live(&h, "nope-1", None), Err((404, "no_intent")));
+        let id = start(&h, "live");
+        assert_eq!(
+            live(&h, &id, None).unwrap(),
+            json!({"log": null, "state": null, "from": 0, "next": 0, "text": ""})
+        );
+        enqueue(&h, &id, 1).unwrap();
+        assert_eq!(live(&h, &id, Some(5)).unwrap()["state"], "queued");
     }
 
     #[test]

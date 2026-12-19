@@ -283,6 +283,15 @@ pub const ROWS: &[Row] = &[
         "reject",
         "intent::gate",
     ),
+    row(
+        "PUT",
+        "/api/intents/*/model",
+        "",
+        "intent model",
+        "intent::set_model",
+    ),
+    // The CLI reads the same readable log file directly (`tail -f`).
+    row("GET", "/api/intents/*/log", "", "none", "runner::live"),
     row("GET", "/api/intents/*", "", "status", "intent::detail"),
     row("GET", "/api/tasks", "", "task list", "task::list"),
     row("GET", "/api/tasks/*", "", "task show", "task::detail"),

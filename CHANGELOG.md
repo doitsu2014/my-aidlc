@@ -2,6 +2,31 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.24.0
+
+Mobile layout (below 1024 px):
+
+- The sidebar becomes a drawer behind a menu button in the page bar, which also shows the Needs-you count. The drawer is a modal: focus moves into it, Esc, the backdrop, its Close button or a nav link close it, focus returns to the menu button, and the page's `A` / `R` / `N` shortcuts do not fire while it is open. The page bar wraps.
+- Board: the Needs-you cards and the New, Active and Done columns stack full width (columns keep their counts); the type filter and New task stay in the page bar.
+- Task page: the header wraps; the intents table reads as stacked rows (id, title, stage rail, status, repos).
+- Intent page: the stepper shows its six stages in two rows of three; one column in the order decision card, artifact tabs, Runner, Affected repos, Audit. Approve and Reject are full width and at least 44 px tall; the artifact tab bar scrolls sideways.
+- Monitor, Extensions and Settings stack their panes and keep wide tables scrolling inside their cards, so no page scrolls sideways at 375 px. Buttons are at least 44 px tall on narrow screens. Desktop (1024 px and wider) is unchanged.
+
+Task types:
+
+- A task has a type: `feature` (default), `story` (user story) or `bug`. Set it with `dtech-aidlc task new "<title>" --type feature|story|bug` or the Type control of the Board's New task dialog; `POST /api/tasks` takes an optional `type` and answers 400 `{"error":"invalid_field","field":"type"}` for any other value.
+- `task list` / `task show` (text and `--json`) and `GET /api/tasks[/{id}]` return `type`; the text `task list` gains a type column (`-` when unset).
+- The Board shows the type as a chip on task cards and the task page header, and its toolbar filters the task columns by type (Needs-you is not filtered). The type changes no workflow or template.
+- Tasks created before this release have no `type`: no chip, and they show only under the filter's "Type: all". Nothing is backfilled.
+- The AI endpoint URL placeholders no longer spell out a URL scheme (the CSP source check bans `https://` in app sources).
+
+Live session output and a per-intent model:
+
+- Runner sessions run `claude -p … --output-format stream-json --verbose`. The runner turns each event into a readable line as it arrives (`thinking: …`, assistant text, `→ Tool: input`, `← first line of the result (+N lines)`, `✓ result: success · N turns · time · $cost`; subagent lines indented with `│`) and appends it to `intents/<id>/runs/<stage>-<n>.log`, masking the AI profile key and the GitHub token. The log was the final answer only; it is now the whole session. Other stderr and non-JSON lines are kept as they are.
+- `GET /api/intents/<id>/log[?after=<byte offset>]` returns `{log, state, from, next, text}`: the new text of the current (or last) run log, at most 64 KiB, or its last 64 KiB without `after`. `after=<digits>` is the only query this route takes; every other intent route still answers `400 bad_query` to a query.
+- Intent page → Runner: a Live log that updates every 1.5 s while the run is queued or running (the last run's log otherwise), follows the end until you scroll up, with a Follow toggle; the page reloads when the run state changes.
+- Per-intent model: `dtech-aidlc intent model <id> <model|default>` or the Runner card's "Model for next run" select (`PUT /api/intents/<id>/model {"model"}`) stores `model` in the intent's `state.json` and logs a `model` history entry. It drives the runner's top-level session (the loop manager, or the releaser and operator at Deploy and Maintain) as its `--model`; the stage agents that session calls keep their configured models in `--agents`. Precedence for that session: intent model > the agent's `config model` > the agent's default; `inherit` means the AI profile's default model. It applies from the next stage or retry: a running `claude -p` session keeps its model. `status` and `GET /api/intents/<id>` return `model`; `next` still reports the stage agent's configured model. Sessions are denied `dtech-aidlc intent model`.
+
 ## 2.23.0
 
 Docker image with gh and Claude Code; stronger AI profiles:

@@ -48,20 +48,27 @@ stateDiagram-v2
 
 - Runner state is a row in the `runner` table of `<home>/dtech-aidlc.db` (keyed by hub path and intent id). Each `update` runs in one SQLite `BEGIN IMMEDIATE` transaction, so the CLI and the web server cannot race on it. A rolled-back `add_intent` also drops the row (`runner::forget`).
 - `runs/settings.json` and `<hub>/.dtech-aidlc/runner.lock` (an OS lock, released when the process dies) stay files.
-- Logs are in `<intent>/runs/<stage>-<n>.log`. The Board shows the last 40 lines, capped at 8 KiB.
+- Logs are in `<intent>/runs/<stage>-<n>.log`, as readable text (see Live log below). The intent view's `log_tail` is the last 40 lines, capped at 8 KiB; the Live log reads it incrementally.
 
 ## Spawning `claude -p`
 
 | Part | Value |
 |---|---|
 | Prompt | `-p <embedded command>`: the loop command for plan to test, the deploy or maintain command otherwise |
+| Output | `--output-format stream-json --verbose`: one JSON event per line as it happens |
 | Rules | `--append-system-prompt RUNNER_RULES`: report with the CLI, no MCP, push and open PRs at Deploy, never merge |
 | Settings | `--settings runs/settings.json`: permission deny rules (see [06](06-security.md)) and a telemetry Stop hook |
-| Agents | `--agents <json>` from the embedded assets with resolved extensions; `--model` when set |
+| Agents | `--agents <json>` from the embedded assets with resolved extensions; `--model` when set. Every agent's model and `--model` come from the intent's `model` when set (below) |
 | MCP | `--strict-mcp-config`: no MCP servers load |
 | Dirs | `--add-dir` for the base clones (plan, design) or the intent folder (build and later) |
 | cwd | the intent folder before Build; `<hub>/.dtech-aidlc/worktrees/<id>` from Build on |
-| stdin / out | stdin null; stdout and stderr go to the run log |
+| stdin / out | stdin null; stdout and stderr are piped to two `live_log::pump` threads that append to the run log |
+
+### Live log
+
+`core::live_log::pump` reads each stdout line as it arrives and writes its readable form: `· session started · model …`, `thinking: …` (cut at 2000 chars), assistant text (cut at 4000), `→ Tool: <command, file_path, pattern, … or the input JSON>` and `← <first line of the result> (+N lines)` (one line, cut at 200), and `✓|✗ result: <subtype> · N turns · time · $cost`. A subagent's events (`parent_tool_use_id`) are indented with `  │ `. Lines that are not JSON (stderr, an older `claude`) are kept as they are; other event types are dropped. The AI profile key and the GitHub token are masked (`util::mask_secrets`) before the write. The pumps end when the process group closes the pipes, so the last lines may land just after the runner sees the exit.
+
+The board polls `GET /api/intents/<id>/log?after=<offset>` (`runner::live`, `runner::log_since`): at most 64 KiB from a byte offset, ending before a cut UTF-8 char, or the last 64 KiB from its first whole line without `after` or when `after` is past the end. The answer names the `log` file and the run `state`, so the page restarts on a new run's log and reloads on a state change. The recorded log path must be relative and inside the intent folder (same guard as `log_tail`).
 
 Sessions **report back through the CLI** (`dtech-aidlc report`, `dtech-aidlc review`), not through MCP. Before spawning, the runner validates the agent brief and extensions; an invalid brief blocks the run instead of spawning.
 
@@ -113,6 +120,7 @@ Device login (method A) runs one `gh auth login --web` flow per process, shared 
 | `endpoint` | a gateway: `base_url` plus `auth` set to bearer or apikey |
 
 - **Model resolution:** aliases `opus`, `sonnet`, `haiku` and `fable` map to model ids. `inherit` uses the profile's default; anything else is used as a literal model id.
+- **Which model:** the intent's `model` (state.json, set with `dtech-aidlc intent model` or the Runner card) > the agent's `config model` > the agent's default (`intent::model_for`). The intent model is the top-level session's `--model` only (the loop manager, releaser or operator); every stage agent in `--agents` keeps its configured model (`spawn::agents_json`). It is read at spawn, so a change applies from the next stage or retry; a running session keeps its model. Sessions are denied `dtech-aidlc intent model`.
 - **Active profile:** `ai.active`.
 - **Per stage:** each spawn records `run.ai[stage] = {profile, model, model_source, at}`.
 - **Agent per stage:** the loop manager for plan to test, the releaser for deploy, the operator for maintain.

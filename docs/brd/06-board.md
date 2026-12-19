@@ -38,7 +38,7 @@ flowchart LR
     T -->|"open intent"| I["/board/intent/id"]
     I --> S["Stages tab<br/>6 columns · policy · gate · revision · ext badge"]
     I --> R["Affected repos<br/>branch · PR · CI per repo"]
-    I --> N["Runner panel<br/>state · pid · elapsed · retries · log · AI profile · model"]
+    I --> N["Runner panel<br/>state · pid · elapsed · retries · live log · AI profile · model · next-run model"]
     I --> A["Approval panel<br/>(human gate waiting)"]
     I --> TL["Telemetry tab"]
     I --> AU["Audit timeline"]
@@ -53,7 +53,7 @@ flowchart LR
 | BR-BRD-03 | `/board/task/<id>`: intents table (id, title, repos, stage, runner state, last update), usage summary, "+ Add intent" | M |
 | BR-BRD-04 | `/board/intent/<id>` Stages tab: per stage artifact link, gate policy, gate status, revision, extension badge | M |
 | BR-BRD-05 | Affected repos panel: "chosen at Design" before approval; afterwards per repo why, deploy order, branch, PR, CI, vs-hints. PR and CI are read with `gh pr list`, at most once a minute per repo | M |
-| BR-BRD-06 | Runner panel: state, pid, elapsed vs timeout, retries used, log tail, AI profile, concrete model | M |
+| BR-BRD-06 | Runner panel: state, pid, elapsed vs timeout, retries used, live log (follows the end, Follow toggle), AI profile, concrete model, and "Model for next run" (applies from the next stage or retry) | M |
 | BR-BRD-07 | Approval panel for a waiting `human` gate: artifact and revision, reason box, Approve, Reject (reason required) | M |
 | BR-BRD-08 | Run and Retry buttons (bearer + Origin); the CLI has `dtech-aidlc intent run\|retry` | M |
 | BR-BRD-09 | Telemetry tab: per stage agent, model, time, tokens, retries, outcome | S |

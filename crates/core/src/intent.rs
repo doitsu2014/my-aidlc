@@ -340,7 +340,7 @@ pub fn status(root: &Path, id: Option<&str>) -> Result<Value, String> {
     if let Some(e) = ext_err {
         out["extension_error"] = json!(e);
     }
-    for k in ["task", "repo_hints", "repos"] {
+    for k in ["task", "repo_hints", "repos", "model"] {
         if let Some(v) = st.get(k) {
             out[k] = v.clone();
         }
@@ -369,6 +369,43 @@ pub fn artifact(root: &Path, id: &str, stage_id: &str) -> Result<Value, String> 
         json!({"stage": s.id, "path": util::rel(root, &p), "revision": row_revision(&st, s),
               "text": std::fs::read_to_string(&p).ok()}),
     )
+}
+
+/// `(model, source)` for the runner's top-level session of this intent (`agent` is the loop
+/// manager, releaser or operator): the intent's model (source `intent`) over `config::model_for`.
+/// Stage agents the session calls keep their configured models (`spawn::agents_json`).
+pub fn model_for(root: &Path, st: &Value, agent: &str) -> Result<(String, &'static str), String> {
+    match st["model"].as_str() {
+        Some(m) => Ok((m.to_owned(), "intent")),
+        None => config::model_for(root, agent),
+    }
+}
+
+/// Sets (or with `default`, clears) the model of the intent's later runner sessions (the
+/// top-level session only; stage agents keep their configured models): the next stage or
+/// retry, never the running one. A change is logged in the history as `model`.
+/// `model` is an alias (`opus`, `sonnet`, `haiku`, `fable`, `inherit` = the AI profile's default)
+/// or a model id; anything else is an `invalid model` error.
+pub fn set_model(root: &Path, via: &str, id: &str, model: &str) -> Result<Value, String> {
+    if !crate::ai::valid_model_id(model) {
+        return Err(format!(
+            "invalid model {model}; use opus, sonnet, haiku, fable, inherit, a model id such as claude-opus-5-5, or default"
+        ));
+    }
+    let mut st = load(root, id)?;
+    let new = (model != "default").then(|| json!(model));
+    if st.get("model") != new.as_ref() {
+        if let Some(o) = st.as_object_mut() {
+            match &new {
+                Some(m) => o.insert("model".into(), m.clone()),
+                None => o.remove("model"),
+            };
+        }
+        let cur = current(&st);
+        log(&mut st, via, "model", cur, Some(model));
+        save(root, &mut st)?;
+    }
+    Ok(json!({"id": id, "model": new}))
 }
 
 /// The intent's current stage, `done` or `closed`.
@@ -538,6 +575,8 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
         }));
     };
     let status = status_of(st, cur);
+    // The stage agent keeps its configured model; the intent's model only drives the runner's
+    // top-level session.
     let (model, source) = config::model_for(root, s.agent)?;
     let hub = hub_rules(root, st);
     let resolved = extension::resolve(s, &layers(root, st, s)).map_err(|e| ext_error(hub, e))?;
@@ -1586,6 +1625,72 @@ mod tests {
             .clone()
     }
 
+    /// Precedence: the intent's model > the agent's configured model > the agent default.
+    #[test]
+    fn set_model_overrides_config_until_default() {
+        let root = tmp("model");
+        let id = new_intent(&root, "Model");
+        config::write(
+            &root,
+            json!({"agents": {"dtech-aidlc-loop-manager": "haiku", "dtech-aidlc-planner": "haiku"}})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        let session =
+            |root: &Path| model_for(root, &load(root, &id).unwrap(), "dtech-aidlc-loop-manager");
+        assert_eq!(session(&root).unwrap(), ("haiku".into(), "config"));
+        assert!(set_model(&root, "cli", &id, "gpt 4")
+            .unwrap_err()
+            .starts_with("invalid model"));
+        assert_eq!(
+            set_model(&root, "board", &id, "claude-fable-5-2").unwrap(),
+            json!({"id": id, "model": "claude-fable-5-2"})
+        );
+        assert_eq!(
+            session(&root).unwrap(),
+            ("claude-fable-5-2".into(), "intent")
+        );
+        // The stage agent keeps its configured model.
+        let brief = next(&root, "cli", Some(&id)).unwrap();
+        assert_eq!(
+            (&brief["model"], &brief["model_source"]),
+            (&json!("haiku"), &json!("config"))
+        );
+        assert_eq!(
+            status(&root, Some(&id)).unwrap()["model"],
+            "claude-fable-5-2"
+        );
+        let h = last_history(&root, &id);
+        assert_eq!(
+            (&h["action"], &h["stage"], &h["via"], &h["note"]),
+            (
+                &json!("model"),
+                &json!("plan"),
+                &json!("board"),
+                &json!("claude-fable-5-2")
+            )
+        );
+        let entries = || {
+            load(&root, &id).unwrap()["history"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        let before = entries();
+        set_model(&root, "cli", &id, "claude-fable-5-2").unwrap();
+        assert_eq!(entries(), before, "an unchanged model writes nothing");
+        assert_eq!(
+            set_model(&root, "cli", &id, "default").unwrap(),
+            json!({"id": id, "model": null})
+        );
+        assert!(load(&root, &id).unwrap().get("model").is_none());
+        assert_eq!(session(&root).unwrap(), ("haiku".into(), "config"));
+        assert!(set_model(&root, "cli", "nope-1", "opus")
+            .unwrap_err()
+            .starts_with("no intent"));
+    }
+
     #[test]
     fn gate_codes_table() {
         let root = tmp("codes");
@@ -1995,7 +2100,8 @@ mod tests {
             "## Hub design\nh\n",
         )
         .unwrap();
-        let task = task::new(&hub, "T", "", vec!["a".into()]).unwrap()["id"]
+        let task = task::new(&hub, "T", "", task::TaskType::Feature, vec!["a".into()]).unwrap()
+            ["id"]
             .as_str()
             .unwrap()
             .to_owned();
