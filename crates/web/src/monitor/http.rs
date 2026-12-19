@@ -7037,6 +7037,54 @@ pub(crate) mod tests {
         assert!(!m1.contains(">Audit<") && !m1.contains("res-hub"), "{m1}");
     }
 
+    /// AC10 (R10): the only textarea left in Extensions and the Board is `MarkdownEditor`'s own
+    /// (the Board's test module, which asserts the rendered `<textarea`, is not production code).
+    #[test]
+    fn no_textarea_outside_editor() {
+        for (name, src) in [
+            ("extensions.rs", EXTENSIONS_RS),
+            ("board.rs", include_str!("../app/board.rs")),
+        ] {
+            let code = &src[..src.find("#[cfg(all(test").unwrap_or(src.len())];
+            assert!(!code.contains("<textarea"), "{name}");
+            assert!(code.matches("<MarkdownEditor").count() >= 2, "{name}");
+        }
+    }
+
+    /// AC16 (R16): the wizard's icon-only close button has an accessible name, and each target
+    /// is a `MarkdownEditor` with the ex flags of its layer (R6).
+    #[test]
+    fn wizard_close_has_aria_label() {
+        use crate::app::{extensions::Wizard, render, Mode};
+        use leptos::prelude::*;
+        let wizard = |layer: &'static str| {
+            render(Mode::Hub, move || {
+                let (list, detail) = ext_fixture();
+                let details = vec![("template/design".to_owned(), detail)];
+                let (open, saved, reload) = (
+                    RwSignal::new(true),
+                    RwSignal::new(String::new()),
+                    RwSignal::new(0),
+                );
+                view! { <Wizard list repo="a".to_owned() details open saved reload initial_type="template" initial_layer=layer/> }
+            })
+        };
+        let hub = wizard("hub");
+        assert!(
+            hub.contains("aria-label=\"Close the wizard\"") && hub.contains(">✕</button>"),
+            "{hub}"
+        );
+        assert!(
+            hub.contains("data-ex=\"wq\"") && hub.contains("callout info"),
+            "{hub}"
+        );
+        let repo = wizard("repo");
+        assert!(
+            repo.contains("data-ex=\"q\"") && !repo.contains("data-ex=\"wq\""),
+            "{repo}"
+        );
+    }
+
     /// The extensions fixture: one listing and the selected item's detail.
     fn ext_fixture() -> (serde_json::Value, serde_json::Value) {
         let list = serde_json::json!({"hub": {"path": "/h"}, "repos": [{"name": "a", "source": "origin/main", "base": "abcdef123"}],
