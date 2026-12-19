@@ -1,20 +1,49 @@
 //! Telemetry writes into the machine database (`db`): `events` and `usage_turns`, every row
-//! keyed by its root (`db::key`). Each write is one IMMEDIATE transaction with a 2 s busy
-//! timeout (the hook limit is 5 s); the caller drops the event on failure.
+//! keyed by its root (`db::key`). Each write is one IMMEDIATE transaction, retried while the
+//! database is busy for at most 2 s in all (the hook limit is 5 s); the caller drops the event
+//! on failure.
 
 use crate::db;
 use rusqlite::{params, Connection};
 use serde_json::Value;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Res<T> = Result<T, String>;
 
-/// `db::open(home)` with the telemetry busy timeout.
-fn open(home: &Path) -> Res<Connection> {
-    let c = db::open(home)?;
-    c.busy_timeout(Duration::from_secs(2)).map_err(db::s)?;
-    Ok(c)
+/// The longest a telemetry write waits for the database.
+const BUSY: Duration = Duration::from_secs(2);
+
+/// Runs `write` in one IMMEDIATE transaction on `home`'s database and commits it. A busy error
+/// (another process holds the lock, also where SQLite returns it without waiting, as it can
+/// on Windows) rolls back and retries the whole transaction until `BUSY` has passed.
+fn write(home: &Path, write: impl Fn(&Connection) -> rusqlite::Result<()>) -> Res<()> {
+    let start = Instant::now();
+    let mut c = db::open(home)?;
+    loop {
+        let left = BUSY.saturating_sub(start.elapsed());
+        db::busy_wait(&c, left).map_err(db::s)?;
+        let r = db::immediate(&mut c).and_then(|tx| {
+            write(&tx)?;
+            tx.commit()
+        });
+        match r {
+            Err(e) if busy(&e) && start.elapsed() < BUSY => {
+                // 1-16 ms, different per process and attempt, so waiting writers do not retry
+                // in step with each other.
+                let n = std::process::id() ^ start.elapsed().subsec_nanos();
+                std::thread::sleep(Duration::from_millis(1 + u64::from(n % 16)));
+            }
+            r => return r.map_err(db::s),
+        }
+    }
+}
+
+fn busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
 }
 
 pub(crate) fn insert_event(c: &Connection, root: &str, v: &Value) -> rusqlite::Result<()> {
@@ -45,12 +74,10 @@ pub(crate) fn insert_event(c: &Connection, root: &str, v: &Value) -> rusqlite::R
 /// Insert one event of `root` into `home`'s database. The caller ignores the error: telemetry
 /// never fails an operation.
 pub fn record_event(home: &Path, root: &Path, event: &Value) -> Res<()> {
-    let mut c = open(home)?;
     // IMMEDIATE takes the write lock first, so the busy timeout applies. A plain INSERT
     // upgrades a read lock, and two writers can then fail at once with no retry.
-    let tx = db::immediate(&mut c).map_err(db::s)?;
-    insert_event(&tx, &db::key(root), event).map_err(db::s)?;
-    tx.commit().map_err(db::s)
+    let key = db::key(root);
+    write(home, |tx| insert_event(tx, &key, event))
 }
 
 /// One transaction per snapshot: the `session.usage` event, then the session's usage rows
@@ -63,22 +90,17 @@ pub fn record_session(
     rows: &[crate::session_usage::UsageRow],
 ) -> Res<()> {
     let key = db::key(root);
-    let mut c = open(home)?;
-    let tx = db::immediate(&mut c).map_err(db::s)?;
-    insert_event(&tx, &key, event).map_err(db::s)?;
-    tx.execute(
-        "DELETE FROM usage_turns WHERE root = ?1 AND session_id = ?2",
-        params![key, session],
-    )
-    .map_err(db::s)?;
-    {
-        let mut st = tx
-            .prepare(
-                "INSERT INTO usage_turns(root,session_id,source,turn,owner,ts,input_tokens,output_tokens,
-                 cache_read_input_tokens,cache_creation_input_tokens,status,reason)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            )
-            .map_err(db::s)?;
+    write(home, |tx| {
+        insert_event(tx, &key, event)?;
+        tx.execute(
+            "DELETE FROM usage_turns WHERE root = ?1 AND session_id = ?2",
+            params![key, session],
+        )?;
+        let mut st = tx.prepare(
+            "INSERT INTO usage_turns(root,session_id,source,turn,owner,ts,input_tokens,output_tokens,
+             cache_read_input_tokens,cache_creation_input_tokens,status,reason)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+        )?;
         for r in rows {
             let n = |i: usize| r.counts[i].map(|v| v as i64);
             st.execute(params![
@@ -94,9 +116,8 @@ pub fn record_session(
                 n(3),
                 r.status,
                 r.reason
-            ])
-            .map_err(db::s)?;
+            ])?;
         }
-    }
-    tx.commit().map_err(db::s)
+        Ok(())
+    })
 }

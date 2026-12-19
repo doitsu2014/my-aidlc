@@ -106,7 +106,7 @@ Revisions use the format `fnv1a64:<16 hex>:<length>` (`util::fingerprint`). For 
   - `session_usage::collect` reads the hook JSON and checks that `cwd` matches the project root.
   - It then parses the transcript JSONL (plus subagent files) and attributes the turns to intent ids found under `intents/`.
   - Each snapshot replaces that session's `usage_turns` rows.
-- Writes (`store::record_event`, `store::record_session`) are one `BEGIN IMMEDIATE` transaction each with a 2 s busy timeout. With `DTECH_AIDLC_TELEMETRY=off` they return before opening the database; reads still work.
+- Writes (`store::record_event`, `store::record_session`) are one `BEGIN IMMEDIATE` transaction each, retried while the database is busy for up to 2 s in all. With `DTECH_AIDLC_TELEMETRY=off` they return before opening the database; reads still work.
 - Reads: `telemetry::query` / `usage` open the default database (an open failure is 503 `store_unavailable` for the whole Monitor request); `query_with` / `usage_with` take a given connection.
 
 ## Atomic writes and locks
