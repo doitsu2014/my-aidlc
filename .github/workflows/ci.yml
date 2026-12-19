@@ -58,14 +58,16 @@ jobs:
         shell: pwsh
         run: Add-Content -Path $env:GITHUB_PATH -Value "$env:GITHUB_WORKSPACE\target\debug"
 
-      - name: Build
-        run: cargo build --locked --workspace
+      # The web crate is built and tested by the site job below. Keeping it out of
+      # this native workspace gate avoids Cargo's Windows cdylib/bin linker collision.
+      - name: Build core and CLI
+        run: cargo build --locked -p dtech-aidlc-core -p dtech-aidlc
 
-      - name: Test
-        run: cargo test --locked --workspace --no-fail-fast
+      - name: Test core and CLI
+        run: cargo test --locked -p dtech-aidlc-core -p dtech-aidlc --no-fail-fast
 
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Clippy core and CLI
+        run: cargo clippy --locked -p dtech-aidlc-core -p dtech-aidlc --all-targets -- -D warnings
 
   # The web UI: the hydrate lib to wasm, Tailwind, and the ssr server with the site embedded.
   site:

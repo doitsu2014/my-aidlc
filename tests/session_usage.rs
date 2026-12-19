@@ -575,6 +575,7 @@ fn db(f: &Synthetic) -> rusqlite::Connection {
     rusqlite::Connection::open(db::path(&f.home())).unwrap()
 }
 /// No event and no usage row of the root were stored.
+#[allow(dead_code)]
 fn nothing_stored(f: &Synthetic) -> bool {
     let empty = |v: Value, k: &str| v[k].as_array().is_some_and(|a| a.is_empty());
     empty(query_home(&f.home(), &f.root, "").unwrap(), "events")
