@@ -79,7 +79,12 @@ const theme = EditorView.theme({
   ".cm-fat-cursor": { background: "var(--color-accent)", color: "var(--color-surface)" },
   "&:not(.cm-focused) .cm-fat-cursor": { background: "none", outline: "solid 1px var(--color-accent)" },
   ".cm-gutters": { backgroundColor: "var(--color-surface)", color: "var(--color-muted)", border: "none" },
-  ".cm-activeLineGutter": { color: "var(--color-text)" },
+  // CodeMirror's default line and selection tints are made for light pages; tint with the accent.
+  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--color-accent) 7%, transparent)" },
+  ".cm-activeLineGutter": { color: "var(--color-text)", backgroundColor: "color-mix(in srgb, var(--color-accent) 7%, transparent)" },
+  ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": {
+    backgroundColor: "color-mix(in srgb, var(--color-accent) 30%, transparent)",
+  },
   ".cm-panels": { backgroundColor: "var(--color-surface)", color: "var(--color-text)" },
   ".cm-vim-panel input": { color: "var(--color-text)", font: "inherit" },
 });
@@ -138,6 +143,16 @@ function mount(host, opts) {
     opts.placeholder ? placeholder(opts.placeholder) : [],
     keymap.of([...defaultKeymap, ...historyKeymap]),
     theme,
+    // Typing over a selection: Chrome's own contenteditable edit would add a `style` attribute,
+    // which the page CSP (style-src) blocks, so the editor inserts the text itself.
+    EditorView.domEventHandlers({
+      beforeinput(e, v) {
+        if (e.inputType !== "insertText" || !e.data || v.state.selection.ranges.every((r) => r.empty)) return false;
+        e.preventDefault();
+        v.dispatch(v.state.replaceSelection(e.data), { scrollIntoView: true, userEvent: "input.type" });
+        return true;
+      },
+    }),
     EditorView.contentAttributes.of({ "aria-label": opts.label || "", "aria-multiline": "true" }),
     // Like a textarea's maxlength: refuse a change that grows the text past the limit.
     EditorState.changeFilter.of((tr) => !max || tr.newDoc.length <= max || tr.newDoc.length <= tr.startState.doc.length),
