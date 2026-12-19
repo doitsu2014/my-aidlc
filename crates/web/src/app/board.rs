@@ -8,7 +8,8 @@ use super::client::{
 use super::editor::MarkdownEditor;
 use super::format::{
     artifact_tabs, decision_row, dur, full, gate_body, needs_you, next_tab, rail_label, rail_state,
-    short, type_chip, type_matches, Decision, Need, NeedItem, STRIP_MAX, TASK_TYPES,
+    short, type_chip, type_matches, Decision, LiveLog, Need, NeedItem, MODEL_CHOICES, STRIP_MAX,
+    TASK_TYPES,
 };
 use super::settings::{rows_of, text};
 use super::sidebar::{HubInfo, Tasks};
@@ -1092,15 +1093,16 @@ fn ExtBadges(id: String, r: Value) -> impl IntoView {
     })
 }
 
-/// The runner (rail): state badge, key/value facts, the reason or the `back` command to copy, the
-/// log tail; Retry only when blocked, Run only when not managed and open.
+/// The runner (rail): state badge, key/value facts, the next-run model, the reason or the `back`
+/// command to copy, the live log; Retry only when blocked, Run only when not managed and open.
 #[component]
 fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     let session = use_session();
     let msg = RwSignal::new(String::new());
     let id = text(&s["id"]);
+    let runner_path = format!("/api/intents/{id}");
     let post = move |verb: &'static str| {
-        let path = format!("/api/intents/{id}/{verb}");
+        let path = format!("{runner_path}/{verb}");
         spawn(async move {
             match session.send("POST", &path, &json!({})).await {
                 Ok(_) => reload.update(|n| *n += 1),
@@ -1123,6 +1125,7 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
             <section class="card p-4 flex flex-col gap-3 min-w-0">
                 {head("not run".to_owned())}
                 <p class="m-0 label">{note}</p>
+                <ModelPicker id=id.clone() current=text(&s["model"]) reload msg/>
                 <div class="flex gap-2"><button type="button" class="btn btn-primary" on:click=move |_| post("run")>"Run"</button></div>
                 {status()}
             </section>
@@ -1168,20 +1171,147 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
         (!reason.is_empty())
             .then(|| ui! { <p class="m-0 text-sm">{format!("Reason: {reason}")}</p> }.into_any())
     };
-    let log = run["log_tail"].as_str().filter(|l| !l.is_empty()).map(|l| {
-        ui! { <pre class="m-0 font-mono text-xs text-muted bg-bg whitespace-pre-wrap max-h-[150px] overflow-auto border border-border rounded-md p-2">{l.to_owned()}</pre> }
-    });
+    let finished = matches!(stage.as_str(), "done" | "closed");
+    let picker = (!finished)
+        .then(|| ui! { <ModelPicker id=id.clone() current=text(&s["model"]) reload msg/> });
     ui! {
         <section class="card p-4 flex flex-col gap-3 min-w-0">
             {head(text(&run["state"]))}
             {facts}
+            {picker}
             {why}
-            {log}
+            <LivePanel id=id.clone() state=text(&run["state"]) tail=text(&run["log_tail"]) reload/>
             {blocked.then(|| ui! { <div class="flex gap-2"><button type="button" class="btn btn-primary" on:click=move |_| post("retry")>"Retry"</button></div> })}
             {status()}
         </section>
     }
     .into_any()
+}
+
+/// The intent's model for its next sessions. Saving reloads the intent.
+#[component]
+fn ModelPicker(
+    id: String,
+    current: String,
+    reload: RwSignal<u32>,
+    msg: RwSignal<String>,
+) -> impl IntoView {
+    let session = use_session();
+    let current = if current.is_empty() {
+        "default".to_owned()
+    } else {
+        current
+    };
+    let custom = (!MODEL_CHOICES.iter().any(|(v, _)| *v == current)).then(|| current.clone());
+    let options = MODEL_CHOICES
+        .iter()
+        .map(|(v, l)| ((*v).to_owned(), (*l).to_owned()))
+        .chain(custom.map(|c| (c.clone(), c)))
+        .map(|(v, l)| {
+            let selected = v == current;
+            ui! { <option value=v selected=selected>{l}</option> }
+        })
+        .collect_view();
+    let put = move |model: String| {
+        let path = format!("/api/intents/{id}/model");
+        spawn(async move {
+            match session.send("PUT", &path, &json!({ "model": model })).await {
+                Ok(_) => reload.update(|n| *n += 1),
+                Err(e) => msg.set(e.to_string()),
+            }
+        });
+    };
+    ui! {
+        <div class="flex flex-col gap-1">
+            <label class="flex items-center gap-2 text-sm">
+                <span class="text-muted">"Model for next run"</span>
+                <select aria-describedby="model-note" on:change=move |ev| put(event_target_value(&ev))>{options}</select>
+            </label>
+            <p id="model-note" class="m-0 text-xs text-muted">"Applies from the next stage or retry; a running session keeps its model."</p>
+        </div>
+    }
+}
+
+/// How often the live panel polls the log while the run is queued or running.
+const LIVE_POLL: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// The run log, live: polled while the run is queued or running (the last run's log otherwise),
+/// following the end until the reader scrolls up. `tail` (the intent view's `log_tail`) shows
+/// until the first poll answers. A state change reloads the intent.
+#[component]
+fn LivePanel(id: String, state: String, tail: String, reload: RwSignal<u32>) -> impl IntoView {
+    let session = use_session();
+    let live = RwSignal::new(LiveLog {
+        text: tail,
+        ..LiveLog::default()
+    });
+    let follow = RwSignal::new(true);
+    let busy = StoredValue::new(false);
+    let pre = NodeRef::<leptos::html::Pre>::new();
+    let active = matches!(state.as_str(), "queued" | "running");
+    let poll = move || {
+        if busy.get_value() {
+            return;
+        }
+        busy.set_value(true);
+        let (id, state) = (id.clone(), state.clone());
+        spawn(async move {
+            let path = format!(
+                "/api/intents/{id}/log{}",
+                live.with_untracked(LiveLog::query)
+            );
+            if let Ok(a) = session.get(&path).await {
+                live.update(|l| *l = l.merge(&a));
+                if active && a["state"].as_str() != Some(state.as_str()) {
+                    reload.update(|n| *n += 1);
+                }
+            }
+            busy.set_value(false);
+        });
+    };
+    let first = poll.clone();
+    Effect::new(move |_| first());
+    if active {
+        Effect::new(move |_| {
+            let poll = poll.clone();
+            if let Ok(h) = set_interval_with_handle(poll, LIVE_POLL) {
+                on_cleanup(move || h.clear());
+            }
+        });
+    }
+    // After each update: back to the end while following.
+    Effect::new(move |_| {
+        live.track();
+        if follow.get_untracked() {
+            if let Some(el) = pre.get_untracked() {
+                el.set_scroll_top(el.scroll_height());
+            }
+        }
+    });
+    let on_scroll = move |_| {
+        if let Some(el) = pre.get_untracked() {
+            follow.set(el.scroll_height() - el.scroll_top() - el.client_height() < 8);
+        }
+    };
+    let jump = move |_| {
+        follow.set(true);
+        if let Some(el) = pre.get_untracked() {
+            el.set_scroll_top(el.scroll_height());
+        }
+    };
+    let title = if active { "Live" } else { "Last run log" };
+    ui! {
+        <div class="flex flex-col gap-1 min-w-0">
+            <div class="flex items-center gap-2">
+                <span class="text-sm font-medium">{title}</span>
+                <span class="flex-1"></span>
+                <button type="button" class="btn btn-ghost" aria-pressed=move || follow.get().to_string() on:click=jump>"Follow"</button>
+            </div>
+            <pre node_ref=pre on:scroll=on_scroll aria-live="off" class="m-0 font-mono text-xs text-muted bg-bg whitespace-pre-wrap break-words max-h-[320px] overflow-auto border border-border rounded-md p-2">
+                {move || live.with(|l| if l.text.is_empty() { "No output yet.".to_owned() } else { l.text.clone() })}
+            </pre>
+        </div>
+    }
 }
 
 /// The PR cell: a link to the PR (`pr_status` lets only GitHub PR URLs through), `no PR`, or
@@ -1614,6 +1744,49 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("old-model"), "{html}");
+    }
+
+    #[test]
+    fn runner_running_shows_live_log_and_next_run_model() {
+        let s = json!({"id": "I-44", "stage": "build", "model": "claude-fable-5-2",
+            "runner": {"state": "running", "stage": "build", "log_tail": "→ Bash: <ls>"}});
+        let html = render(
+            Mode::Hub,
+            || ui! { <RunnerPanel s reload=RwSignal::new(0)/> },
+        );
+        assert!(html.contains(">Live</span>"), "{html}");
+        assert!(
+            html.contains("→ Bash: &lt;ls&gt;"),
+            "log text is escaped: {html}"
+        );
+        assert!(
+            buttons(&html).iter().any(|b| b.ends_with(">Follow")),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                "Applies from the next stage or retry; a running session keeps its model."
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains("<option value=\"claude-fable-5-2\" selected"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<option value=\"default\" class=\"ui\">Default (agent config)</option>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn runner_done_has_no_model_picker_and_shows_last_log() {
+        let html = runner_html(json!({"state": "done", "stage": "maintain"}), "done");
+        assert!(!html.contains("Model for next run"), "{html}");
+        assert!(
+            html.contains(">Last run log</span>") && html.contains("No output yet."),
+            "{html}"
+        );
     }
 
     #[test]
