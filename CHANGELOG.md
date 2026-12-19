@@ -2,6 +2,20 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+Sign in with Claude:
+
+- A Claude account (`oauth`) profile no longer shows an API key field: Sign in with Claude stores the token. The waiting step shows an Open sign-in page button and the link itself, to copy.
+- Starting a sign-in replaces one that is still waiting. Before, a sign-in left open (its dialog closed without Cancel) blocked every new one with `409 a Claude sign-in is already running` until the hub restarted, so no link was shown.
+
+Roomier Markdown editing:
+
+- New task and Edit task open in a wide dialog (880 px) with a document-size description editor: about half the window high and resizable.
+- Every Markdown editor has an Expand button that fills the window, and Collapse to go back; the status line counts lines and characters.
+- The task page shows the description with its line breaks and indentation kept.
+- Design: `docs/design` (design system, Board, Task, Settings pages) shows the editor sizes, the wide task dialogs and the Claude account profile.
+
 ## 2.25.0
 
 Agent models from the board:

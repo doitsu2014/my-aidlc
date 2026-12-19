@@ -224,6 +224,9 @@
   .stage[data-stage="plan"]{--c:var(--color-st-plan)} .stage[data-stage="design"]{--c:var(--color-st-design)} .stage[data-stage="build"]{--c:var(--color-st-build)}
   .stage[data-stage="test"]{--c:var(--color-st-test)} .stage[data-stage="deploy"]{--c:var(--color-st-deploy)} .stage[data-stage="maintain"]{--c:var(--color-st-maintain)}
   .modal-narrow { max-width: 480px; }
+  .modal-wide { max-width: min(880px, 100%); }
+  /* A task's content as written: line breaks and indentation kept, long lines wrap. */
+  .task-content { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; max-width: 80ch; }
 
   .side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; background: color-mix(in srgb, var(--color-surface) 70%, transparent); border-right: 1px solid var(--color-border); }
   .logo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--color-accent), var(--color-accent-2)); color: #fff; box-shadow: 0 4px 14px -4px var(--color-accent-ring); font-weight: 800; font-size: 13px; }
@@ -253,6 +256,18 @@
   .ed-body > textarea { flex: 1; padding: 10px 14px; border: 0; border-radius: 0; background: transparent; font: inherit; resize: vertical; }
   .ed-body > textarea:focus-visible { outline: none; }
   .ed-body > [data-dtech-editor] { flex: 1; }
+  /* Document size (task content): about half the viewport, resizable by the corner; the editor
+     fills the body. Expanded (any size): the frame covers the window over a scrim, until Collapse. */
+  .ed-lg .ed-body { height: clamp(320px, 52vh, 640px); min-height: 200px; resize: vertical; overflow: hidden; }
+  .ed-lg .ed-body > textarea { resize: none; }
+  .ed-fill { min-height: 0; }
+  .ed.ed-full { position: fixed; inset: 24px; z-index: 40; box-shadow: 0 0 0 100vmax rgb(0 0 0 / .6), var(--shadow-1); }
+  .ed.ed-full .ed-body { height: auto; min-height: 0; resize: none; overflow: hidden; }
+  .ed.ed-full .ed-body > textarea { resize: none; }
+  .ed-expand { border: 0; background: transparent; padding: 2px 6px; border-radius: 6px; font: 500 11.5px var(--font-sans, inherit); color: var(--color-muted); cursor: pointer; }
+  .ed-expand:hover { background: var(--color-surface); color: var(--color-text); }
+  .ed-expand:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+  .ed-status .ed-count { color: var(--color-subtle, var(--color-muted)); }
   .ed-status { white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 8px; border-top: 1px solid var(--color-border); background: var(--color-surface-2); font: 500 11.5px var(--font-mono); color: var(--color-muted); }
   .ed-status .cmd { color: var(--color-text); }
   .ed-status .cmd::after { content: ""; display: inline-block; width: 7px; height: 13px; margin-left: 1px; vertical-align: -2px; background: var(--color-text); animation: badge-pulse 1s steps(1) infinite; }

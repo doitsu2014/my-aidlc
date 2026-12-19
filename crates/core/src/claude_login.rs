@@ -170,7 +170,9 @@ fn command(claude: &Path) -> Command {
     c
 }
 
-/// Starts the flow for `profile` (an `oauth` profile) and waits for the sign-in URL.
+/// Starts the flow for `profile` (an `oauth` profile) and waits for the sign-in URL. A flow that is
+/// still running is stopped first: it waits for a code that only its own page shows, and a board
+/// that was closed mid-way never polls it again, so it would otherwise block every new sign-in.
 pub fn start(
     root: &Path,
     kc: &Keychain,
@@ -195,12 +197,10 @@ pub fn start(
         return Err((503, m.clone()));
     }
     let mut guard = lock();
-    if let Some(f) = guard.as_mut() {
-        if f.end.is_none() && f.child.try_wait().ok().flatten().is_none() {
-            return Err((409, "a Claude sign-in is already running".into()));
-        }
+    if let Some(mut old) = guard.take() {
+        let _ = old.child.kill();
+        let _ = old.child.wait();
     }
-    *guard = None;
     let mut child = command(claude)
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k, v)))
@@ -419,10 +419,49 @@ mod tests {
         assert_eq!(last_words("\n\n"), "claude setup-token ended");
     }
 
+    /// The flow is one per process: tests that start or cancel it take turns.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
     #[test]
     fn idle_without_flow() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(cancel(), View::idle());
         assert_eq!(submit("abc").unwrap_err().0, 409);
         assert_eq!(submit(" ").unwrap_err().0, 400);
+    }
+
+    /// A sign-in left waiting (its board closed, never polled again) does not block the next one:
+    /// a new start stops it and shows a fresh link.
+    #[cfg(unix)]
+    #[test]
+    fn start_replaces_a_waiting_flow() {
+        use std::os::unix::fs::PermissionsExt;
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        if Command::new("script").arg("-V").output().is_err() {
+            return; // no `script` on this machine
+        }
+        let root = std::env::temp_dir().join(format!("dtech-aidlc-login-{}", crate::util::uniq()));
+        std::fs::create_dir_all(root.join(".dtech-aidlc")).unwrap();
+        std::fs::write(
+            crate::config::path(&root),
+            json!({"ai": {"active": "me", "profiles": {"me": {"kind": "oauth"}}}}).to_string(),
+        )
+        .unwrap();
+        let claude = root.join("claude");
+        let script = "#!/bin/sh\necho \"Use the URL below: https://claude.ai/oauth/authorize?n=$$\"\nexec cat >/dev/null\n";
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let kc = Keychain::Fake(root.join("kc"));
+        let env = [("PATH".to_owned(), std::env::var("PATH").unwrap_or_default())];
+        let first = start(&root, &kc, &claude, &env, "me").unwrap();
+        let second = start(&root, &kc, &claude, &env, "me").unwrap();
+        assert_eq!(second.state, "waiting");
+        let (a, b) = (first.url.unwrap(), second.url.unwrap());
+        assert!(
+            a.contains("/oauth/") && b.contains("/oauth/") && a != b,
+            "{a} {b}"
+        );
+        cancel();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

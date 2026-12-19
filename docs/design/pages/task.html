@@ -269,6 +269,18 @@ th.num, td.num { text-align: right; }
 .ed-text .md-h { color: var(--accent); font-weight: 600; } .ed-text .md-c { color: var(--st-build); } .ed-text .md-m { color: var(--subtle); }
 .cur-block { background: var(--accent); color: var(--on-accent); border-radius: 1px; }             /* NORMAL cursor */
 .cur-bar { box-shadow: -2px 0 0 var(--accent); }                                                    /* INSERT cursor */
+/* Sizes. Compact (gate reason, a few lines) · Document .ed-lg (task content: ~half the viewport,
+   resizable by the corner, in the wide modal) · Expanded .ed-full (any editor: fills the window over
+   a scrim; ⤢ Expand / ⤡ Collapse in the bar). The status line counts lines and characters. */
+.ed-lg .ed-body { min-height: 320px; resize: vertical; }
+.ed-full { position: fixed; inset: 24px; z-index: 40; box-shadow: 0 0 0 100vmax rgba(5,8,12,.62), var(--shadow-2); }
+.frame .ed-full, .mini .ed-full { position: relative; inset: auto; margin: 14px; height: calc(100% - 28px); min-height: 340px; }  /* previews only */
+.ed-full .ed-body { flex: 1; resize: none; }
+.ed-expand { border: 0; background: transparent; padding: 2px 6px; border-radius: 6px; font: 500 11.5px var(--font-sans, inherit); color: var(--muted); cursor: pointer; }
+.ed-expand:hover { background: var(--surface); color: var(--text); }
+.ed-status .ed-count { color: var(--subtle); }
+.modal.wide { width: 880px; max-width: 100%; }
+.task-content { white-space: pre-wrap; line-height: 1.6; max-width: 80ch; margin: 0; }
 .sel { background: color-mix(in srgb, var(--st-deploy) 28%, transparent); }                         /* VISUAL selection */
 .ed-status { white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 8px; border-top: 1px solid var(--border); background: var(--surface-2); font: 500 11.5px var(--font-mono); color: var(--muted); }
 .mode { padding: 1px 7px; border-radius: 4px; font-weight: 700; letter-spacing: .04em; color: #fff; }
@@ -369,11 +381,17 @@ th.num, td.num { text-align: right; }
         <div class="side-foot"><div class="row"><span class="badge ok">connected</span><span class="badge accent plain">GitHub ✓</span></div></div>
       </aside>
       <main class="main">
-        <div class="topbar"><div class="crumbs">Board <span>/</span> <b>T-12</b></div><div class="grow"></div><button class="btn">+ Add intent</button><button class="btn">Mark Done</button></div>
+        <div class="topbar"><div class="crumbs">Board <span>/</span> <b>T-12</b></div><div class="grow"></div><button class="btn">Edit</button><button class="btn">+ Add intent</button><button class="btn">Mark Done</button><button class="btn btn-ghost" style="color:var(--err)">Delete</button></div>
         <div class="page">
       <div class="page-hd"><div><div class="row"><span class="id">T-12</span><span class="badge info">active</span></div><h1 class="h1" style="margin-top:4px">Checkout revamp</h1>
         <div class="row muted" style="font-size:12.5px;margin-top:4px">Repo hints <span class="chip">api</span><span class="chip">web</span><span class="chip" style="text-decoration:line-through">legacy</span><span class="subtle">(removed)</span></div></div></div>
-      <div class="card card-bd md"><p style="margin:0">Single-page checkout with wallets, address autocomplete and fewer redirects. Conversion target +4% on mobile.</p></div>
+      <div class="card card-bd md"><div class="eyebrow" style="margin-bottom:6px">Description</div><p class="task-content">## Goal
+Single-page checkout with wallets, address autocomplete and fewer redirects.
+
+## Acceptance
+- Apple Pay and Google Pay on web and mobile
+- Address autocomplete in `AddressForm`
+- Conversion +4% on mobile</p></div>
       <div class="card table-wrap"><div class="card-hd"><span class="h2">Intents</span><span class="badge plain">3</span></div>
         <table><thead><tr><th>Intent</th><th>Title</th><th>Progress</th><th>Status</th><th>Repos</th></tr></thead><tbody>
           <tr><td><a href="#" class="mono">I-42</a></td><td><b>Add Apple Pay</b></td><td><div class="row"><div class="rail" style="width:96px"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="wait"></i><i></i></div><span class="muted" style="font-size:12px">deploy 5/6</span></div></td><td><span class="badge warn">awaiting_approval</span></td><td><span class="chip">api</span> <span class="chip">web</span></td></tr>
@@ -390,6 +408,33 @@ th.num, td.num { text-align: right; }
     <div class="eyebrow">02 · States</div>
     <h2>States &amp; variants</h2>
     <div class="stack">
+    <div class="state"><div class="eyebrow">Edit task modal · wide, document editor</div><div class="mini" style="height:720px"><div class="scrim">
+      <div class="modal wide">
+        <div class="card-hd"><span class="h2">Edit task</span><div class="grow"></div><button class="btn btn-ghost btn-sm" aria-label="Close">✕</button></div>
+        <div class="card-bd" style="display:flex;flex-direction:column;gap:12px"><div class="row" style="gap:12px;align-items:flex-end"><div class="field grow"><label>Title</label><input class="input" value="Checkout revamp"></div><div class="field"><label>Type</label><div class="seg"><button aria-pressed="true">feature</button><button>story</button><button>bug</button></div></div></div><div class="field"><label>Description</label><div class="ed ed-lg focus">
+  <div class="ed-bar"><span>Description</span><div class="grow"></div><button class="ed-expand" type="button">⤢ Expand</button><span class="vim"><span class="switch"></span>VIM</span></div>
+  <div class="ed-body" style="min-height:300px"><div class="ed-gutter">1
+2
+3
+4
+5
+6
+7
+8
+<b>9</b>
+10</div><div class="ed-text"><span class="md-h">## Goal</span>
+Single-page checkout with wallets, address autocomplete and fewer redirects.
+
+<span class="md-h">## Acceptance</span>
+<span class="md-m">-</span> Apple Pay and Google Pay on web and mobile
+<span class="md-m">-</span> Address autocomplete in <span class="md-c">`AddressForm`</span>
+<span class="md-m">-</span> Conversion +4% on mobile
+
+<span class="cl">Out of scope: saved cards.<span class="cur-bar">&#8203;</span></span>
+</div></div>
+  <div class="ed-status"><span>Plain</span><div class="grow"></div><span class="ed-count">10 lines · 262 chars</span><span>9:27</span></div></div></div><fieldset class="field" style="border:0;padding:0;margin:0"><label>Repo hints</label><div class="row"><label class="check"><input type="checkbox" checked> api</label><label class="check"><input type="checkbox" checked> web</label><label class="check"><input type="checkbox"> mobile</label></div><span class="help">New repo hints apply to intents added from now on; started intents keep their repos.</span></fieldset></div>
+        <div class="card-ft"><span class="subtle" style="font-size:12px;margin-right:auto;align-self:center"><span class="kbd">:w</span> save</span><button class="btn btn-ghost">Cancel</button><button class="btn btn-primary">Save</button></div>
+      </div></div></div></div>
     <div class="state-grid"><div class="state"><div class="eyebrow">No intents yet</div><div class="frame"><div class="app">
       <aside class="side">
         <div class="brand"><div class="logo">ai</div><div><div style="font-weight:650">Acme Hub</div><div class="subtle" style="font-size:11.5px">dtech-aidlc · hub</div></div></div>
@@ -423,7 +468,7 @@ th.num, td.num { text-align: right; }
   <section id="spec">
     <div class="eyebrow">03 · Spec</div>
     <h2>Regions &amp; behaviour</h2>
-    <div class="card table-wrap"><table class="spec"><thead><tr><th>Region</th><th>Contents</th><th>Behaviour</th></tr></thead><tbody><tr><td>Header</td><td>Id, status badge, title, repo hints (removed repos struck through)</td><td class="muted">+ Add intent and Mark Done are hidden once the task is Done</td></tr><tr><td>Description</td><td>Rendered Markdown</td><td class="muted">Read-only here; edit from the task menu (Vim editor)</td></tr><tr><td>Intents table</td><td>Intent | Title | Progress rail | Status badge | Repos</td><td class="muted">Repos says “waiting for Design” until Design chooses them; error rows get a red edge</td></tr><tr><td>Usage</td><td>Input, Output, Cache read, Cache write tiles</td><td class="muted">“unknown” when no data; “ *” when some turns are missing</td></tr></tbody></table></div>
+    <div class="card table-wrap"><table class="spec"><thead><tr><th>Region</th><th>Contents</th><th>Behaviour</th></tr></thead><tbody><tr><td>Header</td><td>Id, status badge, title, repo hints (removed repos struck through); Edit, + Add intent, Mark Done, Delete</td><td class="muted">+ Add intent and Mark Done are hidden once the task is Done; Delete confirms, closes open intents and returns to the Board</td></tr><tr><td>Description</td><td>The task content as written: line breaks and indentation kept, long lines wrap, 80ch measure</td><td class="muted">Read-only here; Edit opens the wide modal with the document editor (⤢ Expand for long content)</td></tr><tr><td>Intents table</td><td>Intent | Title | Progress rail | Status badge | Repos</td><td class="muted">Repos says “waiting for Design” until Design chooses them; error rows get a red edge</td></tr><tr><td>Usage</td><td>Input, Output, Cache read, Cache write tiles</td><td class="muted">“unknown” when no data; “ *” when some turns are missing</td></tr></tbody></table></div>
   </section>
   <div class="pager"><a href="board.html"><div class="card"><div class="eyebrow">← Previous</div><b>Board</b></div></a><a href="intent.html" style="text-align:right"><div class="card"><div class="eyebrow">Next →</div><b>Intent</b></div></a></div>
 </div>

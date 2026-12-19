@@ -1088,7 +1088,7 @@ fn post_ai_models(ctx: &Ctx, o: &Obj) -> Response {
 }
 
 /// `{"profile"}` starts `claude setup-token` for an `oauth` profile; `{"code"}` sends the code
-/// the Claude sign-in page shows. 409 while another flow runs.
+/// the Claude sign-in page shows. A new start stops a flow that still runs.
 fn post_ai_login(ctx: &Ctx, o: &Obj) -> Response {
     use dtech_aidlc_core::claude_login;
     let Some(h) = &ctx.hub else {

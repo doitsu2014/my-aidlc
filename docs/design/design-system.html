@@ -205,7 +205,7 @@
   <section id="overlay">
     <div class="eyebrow">09 · Overlay</div>
     <h2>Modal &amp; command palette</h2>
-    <p class="lead">Modals are 520 px, xl radius, with a tinted footer for actions. <span class="kbd">⌘K</span> opens a palette to jump to any task, intent, repo or setting — the biggest navigation upgrade over v3's tab bar.</p>
+    <p class="lead">Modals are 520 px, xl radius, with a tinted footer for actions. Forms whose main field is a document (New task, Edit task) use the <b>wide</b> modal, 880 px, so the Markdown editor gets room. <span class="kbd">⌘K</span> opens a palette to jump to any task, intent, repo or setting — the biggest navigation upgrade over v3's tab bar.</p>
     <div class="grid2">
       <div class="frame" style="height:340px;background:var(--bg)"><div class="scrim">
         <div class="modal">
@@ -235,7 +235,7 @@
   <section id="editor">
     <div class="eyebrow">10 · Editor</div>
     <h2>Markdown editor with optional Vim mode</h2>
-    <p class="lead">Used for multi-line Markdown only: the <b>Extensions</b> layer editor, the <b>task description</b> and the <b>gate reason</b>. Vim is off by default. The <span class="mono">VIM</span> switch in the editor bar is a personal preference, remembered in this browser. Single-line inputs (titles, URLs, ports) never get Vim.</p>
+    <p class="lead">Used for multi-line Markdown only: the <b>Extensions</b> layer editor, the <b>task description</b> and the <b>gate reason</b>. Three sizes: <b>compact</b> (a few lines, e.g. gate reason), <b>document</b> (task content: about half the viewport, resizable by the corner, in the wide modal) and <b>expanded</b> (any editor: <span class="mono">⤢ Expand</span> in the bar fills the window over a scrim; <span class="mono">⤡ Collapse</span> returns to the form with the text and cursor kept). The status line counts lines and characters. Vim is off by default. The <span class="mono">VIM</span> switch in the editor bar is a personal preference, remembered in this browser. Single-line inputs (titles, URLs, ports) never get Vim.</p>
     <div class="grid3">
       <div class="ed">
         <div class="ed-bar"><span>Description</span><div class="grow"></div><span class="vim"><span class="switch"></span>VIM</span></div>
@@ -259,6 +259,55 @@
 <span class="cl">Single-page <span class="sel">checkout with wallets</span>,</span>address autocomplete.</div></div>
         <div class="ed-status"><span class="mode visual">VISUAL</span><div class="grow"></div><span>21 chars</span><span>2:33</span></div>
       </div>
+    </div>
+    <div class="grid2" style="margin-top:16px">
+      <div><div class="eyebrow" style="margin-bottom:8px">Document size · task content</div>
+<div class="ed ed-lg">
+  <div class="ed-bar"><span>Description</span><div class="grow"></div><button class="ed-expand" type="button">⤢ Expand</button><span class="vim"><span class="switch"></span>VIM</span></div>
+  <div class="ed-body" style="min-height:300px"><div class="ed-gutter">1
+2
+3
+4
+5
+6
+7
+8
+<b>9</b>
+10</div><div class="ed-text"><span class="md-h">## Goal</span>
+Single-page checkout with wallets, address autocomplete and fewer redirects.
+
+<span class="md-h">## Acceptance</span>
+<span class="md-m">-</span> Apple Pay and Google Pay on web and mobile
+<span class="md-m">-</span> Address autocomplete in <span class="md-c">`AddressForm`</span>
+<span class="md-m">-</span> Conversion +4% on mobile
+
+<span class="cl">Out of scope: saved cards.<span class="cur-bar">&#8203;</span></span>
+</div></div>
+  <div class="ed-status"><span>Plain</span><div class="grow"></div><span class="ed-count">10 lines · 262 chars</span><span>9:27</span></div></div></div>
+      <div><div class="eyebrow" style="margin-bottom:8px">Expanded · fills the window</div>
+      <div class="frame" style="height:380px;background:var(--bg)">
+<div class="ed ed-lg ed-full">
+  <div class="ed-bar"><span>Description</span><div class="grow"></div><button class="ed-expand" type="button">⤡ Collapse</button><span class="vim"><span class="switch"></span>VIM</span></div>
+  <div class="ed-body" style="min-height:0"><div class="ed-gutter">1
+2
+3
+4
+5
+6
+7
+8
+<b>9</b>
+10</div><div class="ed-text"><span class="md-h">## Goal</span>
+Single-page checkout with wallets, address autocomplete and fewer redirects.
+
+<span class="md-h">## Acceptance</span>
+<span class="md-m">-</span> Apple Pay and Google Pay on web and mobile
+<span class="md-m">-</span> Address autocomplete in <span class="md-c">`AddressForm`</span>
+<span class="md-m">-</span> Conversion +4% on mobile
+
+<span class="cl">Out of scope: saved cards.<span class="cur-bar">&#8203;</span></span>
+</div></div>
+  <div class="ed-status"><span>Plain</span><div class="grow"></div><span class="ed-count">10 lines · 262 chars</span><span>9:27</span></div></div></div></div>
     </div>
     <div class="card table-wrap" style="margin-top:16px">
       <table>

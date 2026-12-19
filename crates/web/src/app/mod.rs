@@ -248,6 +248,9 @@ pub fn Modal(
     #[prop(into)] title: String,
     #[prop(into)] open: Signal<bool>,
     #[prop(optional)] narrow: bool,
+    /// For a document form (task content): 880 px.
+    #[prop(optional)]
+    wide: bool,
     children: ChildrenFn,
 ) -> impl IntoView {
     let title = StoredValue::new(title);
@@ -255,7 +258,7 @@ pub fn Modal(
     ui! {
         <Show when=move || open.get()>
             <div class="fixed inset-0 z-20 flex items-start justify-center overflow-auto bg-black/60 p-6">
-                <div role="dialog" aria-modal="true" class="card p-4 flex flex-col gap-4 w-full" class:max-w-3xl=!narrow class:modal-narrow=narrow>
+                <div role="dialog" aria-modal="true" class="card p-4 flex flex-col gap-4 w-full" class:max-w-3xl=!narrow && !wide class:modal-narrow=narrow class:modal-wide=wide>
                     <h2 class="card-title m-0">{title.get_value()}</h2>
                     {children.with_value(|c| c())}
                 </div>
