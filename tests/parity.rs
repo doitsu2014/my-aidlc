@@ -465,6 +465,30 @@ fn intent_retry_and_run() {
 }
 
 #[test]
+fn intent_model_sets_and_clears() {
+    let fx = fixture();
+    let id = intent::start(&fx.hub, "cli", "Model me", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let model = || intent::state(&fx.hub, &id).unwrap()["model"].clone();
+    let (code, out, err) = cli(&fx, &["intent", "model", &id, "opus", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(json_of(&out), json!({"id": id, "model": "opus"}));
+    assert_eq!(model(), json!("opus"));
+    let history = intent::state(&fx.hub, &id).unwrap()["history"].clone();
+    let last = history.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&last["action"], &last["via"]),
+        (&json!("model"), &json!("cli"))
+    );
+    assert_eq!(cli(&fx, &["intent", "model", &id, "not a model"]).0, 2);
+    assert_eq!(cli(&fx, &["intent", "model", "nope-1", "opus"]).0, 1);
+    assert_eq!(cli(&fx, &["intent", "model", &id, "default"]).0, 0);
+    assert_eq!(model(), Value::Null);
+}
+
+#[test]
 fn registry_remove_missing_root() {
     let fx = fixture();
     let gone = fx.dir.join("gone");

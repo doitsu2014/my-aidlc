@@ -86,6 +86,20 @@ pub struct SessionEnv {
     pub git: Vec<(String, String)>,
 }
 
+impl SessionEnv {
+    /// The secret values (AI profile key, GitHub token) to mask in anything shown or logged.
+    pub fn secrets(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (k, v) in self.vars.iter().chain(self.git.iter()) {
+            let secret = ai::SECRET_VARS.contains(&k.as_str()) || k == "GH_TOKEN";
+            if secret && !out.contains(v) {
+                out.push(v.clone());
+            }
+        }
+        out
+    }
+}
+
 /// The only session env builder (runner, AI Test, Check access): allowlisted base, then
 /// `DTECH_AIDLC_ROOT`, then the profile's vars, then the GitHub method B vars (later names win).
 /// `profile` `None` is the active one. Any profile, token or keychain problem is an `Err`.
@@ -129,6 +143,8 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
         .map(|c| format!("Bash(dtech-aidlc {c}:*)"))
         .collect();
     deny.push("Bash(dtech-aidlc token:*)".into());
+    // The intent's model is a person's choice; a session must not pick its own next model.
+    deny.push("Bash(dtech-aidlc intent model:*)".into());
     deny.push("Bash(gh pr merge:*)".into());
     deny.push("Read(~/.dtech-aidlc/token)".into());
     // `//` is Claude's absolute-path form.
@@ -191,8 +207,9 @@ pub fn prompt(stage: &str, id: &str) -> String {
     body(text).replace("$ARGUMENTS", id)
 }
 
-/// All embedded agents as `--agents` JSON, with the configured models (`inherit` left out).
-pub fn agents_json(root: &Path) -> Result<Value, String> {
+/// All embedded agents as `--agents` JSON, each with the intent's model override when there is
+/// one, else its configured model (`inherit` left out).
+pub fn agents_json(root: &Path, intent_model: Option<&str>) -> Result<Value, String> {
     let mut out = Map::new();
     for (name, text) in stages::AGENTS {
         let description = stages::frontmatter(text)
@@ -200,7 +217,10 @@ pub fn agents_json(root: &Path) -> Result<Value, String> {
             .map(str::trim)
             .unwrap_or_default();
         let mut a = json!({"description": description, "prompt": body(text)});
-        let (model, _) = config::model_for(root, name)?;
+        let model = match intent_model {
+            Some(m) => m.to_owned(),
+            None => config::model_for(root, name)?.0,
+        };
         if model != "inherit" {
             a["model"] = json!(model);
         }
@@ -246,6 +266,11 @@ pub fn argv(
     let mut a: Vec<OsString> = vec![
         "-p".into(),
         prompt(stage, id).into(),
+        // One JSON event per line as it happens (stream-json needs --verbose with -p);
+        // `live_log::pump` turns them into the readable run log.
+        "--output-format".into(),
+        "stream-json".into(),
+        "--verbose".into(),
         "--append-system-prompt".into(),
         rules(id, stage, hub, &intent::intent_dir(hub, id)).into(),
         "--settings".into(),
@@ -460,6 +485,7 @@ mod tests {
             }
             for r in [
                 "Bash(dtech-aidlc token:*)",
+                "Bash(dtech-aidlc intent model:*)",
                 "Bash(gh pr merge:*)",
                 "Read(~/.dtech-aidlc/token)",
                 "Read(//h/.dtech-aidlc/token)",
@@ -508,7 +534,7 @@ mod tests {
     fn argv_shape() {
         let hub = tmp("argv");
         let tools = Tools::from_env(&hub, &[]);
-        let agents = agents_json(&hub).unwrap();
+        let agents = agents_json(&hub, None).unwrap();
         let settings = hub.join(".dtech-aidlc/intents/x/runs/settings.json");
         let loop_head = "Intent: x. Require an argument";
         for stage in ["plan", "design", "build", "test"] {
@@ -530,15 +556,16 @@ mod tests {
                 "{}",
                 a[1]
             );
-            assert_eq!(a[2], "--append-system-prompt");
-            assert!(a[3].contains("intent `x`, stage `") && a[3].contains(stage));
+            assert_eq!(a[2..5], ["--output-format", "stream-json", "--verbose"]);
+            assert_eq!(a[5], "--append-system-prompt");
+            assert!(a[6].contains("intent `x`, stage `") && a[6].contains(stage));
             assert_eq!(
-                (a[4].as_str(), a[5].as_str(), a[6].as_str()),
+                (a[7].as_str(), a[8].as_str(), a[9].as_str()),
                 ("--settings", settings.to_str().unwrap(), "--agents")
             );
-            assert_eq!(serde_json::from_str::<Value>(&a[7]).unwrap(), agents);
+            assert_eq!(serde_json::from_str::<Value>(&a[10]).unwrap(), agents);
             assert_eq!(
-                &a[8..],
+                &a[11..],
                 [
                     "--model",
                     "opus",
@@ -717,7 +744,7 @@ mod tests {
             r#"{"agents":{"dtech-aidlc-tester":"inherit"}}"#,
         )
         .unwrap();
-        let a = agents_json(&hub).unwrap();
+        let a = agents_json(&hub, None).unwrap();
         assert_eq!(a.as_object().unwrap().len(), 7);
         let b = &a["dtech-aidlc-builder"];
         assert!(b["description"]
@@ -730,6 +757,27 @@ mod tests {
         );
         assert_eq!(b["model"], "sonnet");
         assert!(a["dtech-aidlc-tester"].get("model").is_none());
+    }
+
+    /// Precedence: the intent's model > the agent's configured model > the agent default.
+    #[test]
+    fn agents_json_intent_model_overrides_every_agent() {
+        let hub = tmp("agents-override");
+        std::fs::write(
+            hub.join(".dtech-aidlc/config.json"),
+            r#"{"agents":{"dtech-aidlc-tester":"haiku"}}"#,
+        )
+        .unwrap();
+        let a = agents_json(&hub, Some("claude-fable-5-2")).unwrap();
+        for (name, agent) in a.as_object().unwrap() {
+            assert_eq!(agent["model"], "claude-fable-5-2", "{name}");
+        }
+        let inherit = agents_json(&hub, Some("inherit")).unwrap();
+        assert!(inherit
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|agent| agent.get("model").is_none()));
     }
 
     #[test]

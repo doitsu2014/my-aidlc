@@ -340,7 +340,7 @@ pub fn status(root: &Path, id: Option<&str>) -> Result<Value, String> {
     if let Some(e) = ext_err {
         out["extension_error"] = json!(e);
     }
-    for k in ["task", "repo_hints", "repos"] {
+    for k in ["task", "repo_hints", "repos", "model"] {
         if let Some(v) = st.get(k) {
             out[k] = v.clone();
         }
@@ -369,6 +369,41 @@ pub fn artifact(root: &Path, id: &str, stage_id: &str) -> Result<Value, String> 
         json!({"stage": s.id, "path": util::rel(root, &p), "revision": row_revision(&st, s),
               "text": std::fs::read_to_string(&p).ok()}),
     )
+}
+
+/// `(model, source)` for `agent`'s sessions on this intent: the intent's model (source `intent`)
+/// over `config::model_for` (the agent's configured model, else its default).
+pub fn model_for(root: &Path, st: &Value, agent: &str) -> Result<(String, &'static str), String> {
+    match st["model"].as_str() {
+        Some(m) => Ok((m.to_owned(), "intent")),
+        None => config::model_for(root, agent),
+    }
+}
+
+/// Sets (or with `default`, clears) the model every later session of the intent uses: the next
+/// stage or retry, never the running one. A change is logged in the history as `model`.
+/// `model` is an alias (`opus`, `sonnet`, `haiku`, `fable`, `inherit` = the AI profile's default)
+/// or a model id; anything else is an `invalid model` error.
+pub fn set_model(root: &Path, via: &str, id: &str, model: &str) -> Result<Value, String> {
+    if !crate::ai::valid_model_id(model) {
+        return Err(format!(
+            "invalid model {model}; use opus, sonnet, haiku, fable, inherit, a model id such as claude-opus-5-5, or default"
+        ));
+    }
+    let mut st = load(root, id)?;
+    let new = (model != "default").then(|| json!(model));
+    if st.get("model") != new.as_ref() {
+        if let Some(o) = st.as_object_mut() {
+            match &new {
+                Some(m) => o.insert("model".into(), m.clone()),
+                None => o.remove("model"),
+            };
+        }
+        let cur = current(&st);
+        log(&mut st, via, "model", cur, Some(model));
+        save(root, &mut st)?;
+    }
+    Ok(json!({"id": id, "model": new}))
 }
 
 /// The intent's current stage, `done` or `closed`.
@@ -538,7 +573,7 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
         }));
     };
     let status = status_of(st, cur);
-    let (model, source) = config::model_for(root, s.agent)?;
+    let (model, source) = model_for(root, st, s.agent)?;
     let hub = hub_rules(root, st);
     let resolved = extension::resolve(s, &layers(root, st, s)).map_err(|e| ext_error(hub, e))?;
     let dir = intent_dir(root, &id);
@@ -1584,6 +1619,70 @@ mod tests {
             .last()
             .unwrap()
             .clone()
+    }
+
+    /// Precedence: the intent's model > the agent's configured model > the agent default.
+    #[test]
+    fn set_model_overrides_config_until_default() {
+        let root = tmp("model");
+        let id = new_intent(&root, "Model");
+        config::write(
+            &root,
+            json!({"agents": {"dtech-aidlc-planner": "haiku"}})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        let planner =
+            |root: &Path| model_for(root, &load(root, &id).unwrap(), "dtech-aidlc-planner");
+        assert_eq!(planner(&root).unwrap(), ("haiku".into(), "config"));
+        assert!(set_model(&root, "cli", &id, "gpt 4")
+            .unwrap_err()
+            .starts_with("invalid model"));
+        assert_eq!(
+            set_model(&root, "board", &id, "claude-fable-5-2").unwrap(),
+            json!({"id": id, "model": "claude-fable-5-2"})
+        );
+        assert_eq!(
+            planner(&root).unwrap(),
+            ("claude-fable-5-2".into(), "intent")
+        );
+        assert_eq!(
+            next(&root, "cli", Some(&id)).unwrap()["model_source"],
+            "intent"
+        );
+        assert_eq!(
+            status(&root, Some(&id)).unwrap()["model"],
+            "claude-fable-5-2"
+        );
+        let h = last_history(&root, &id);
+        assert_eq!(
+            (&h["action"], &h["stage"], &h["via"], &h["note"]),
+            (
+                &json!("model"),
+                &json!("plan"),
+                &json!("board"),
+                &json!("claude-fable-5-2")
+            )
+        );
+        let entries = || {
+            load(&root, &id).unwrap()["history"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        let before = entries();
+        set_model(&root, "cli", &id, "claude-fable-5-2").unwrap();
+        assert_eq!(entries(), before, "an unchanged model writes nothing");
+        assert_eq!(
+            set_model(&root, "cli", &id, "default").unwrap(),
+            json!({"id": id, "model": null})
+        );
+        assert!(load(&root, &id).unwrap().get("model").is_none());
+        assert_eq!(planner(&root).unwrap(), ("haiku".into(), "config"));
+        assert!(set_model(&root, "cli", "nope-1", "opus")
+            .unwrap_err()
+            .starts_with("no intent"));
     }
 
     #[test]

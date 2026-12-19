@@ -5,7 +5,7 @@
 use crate::Args;
 use dtech_aidlc_core::audit::Via;
 use dtech_aidlc_core::keychain::Keychain;
-use dtech_aidlc_core::{extension, home, hub, repos, runner, spawn, util};
+use dtech_aidlc_core::{extension, home, hub, intent, repos, runner, spawn, util};
 use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::path::PathBuf;
@@ -25,6 +25,9 @@ dtech-aidlc extensions save <agent|template> <name> --revision <r|none> [--dry-r
                                          the hub layer's content from stdin (empty deletes)
 dtech-aidlc intent retry <id>            queue a blocked intent again
 dtech-aidlc intent run <id>              queue an intent for the hub runner
+dtech-aidlc intent model <id> <model|default>
+                                         the model for the intent's next sessions (opus, sonnet,
+                                         haiku, fable, inherit or an id); a running session keeps its own
 dtech-aidlc registry                     the registered repos and hubs
 dtech-aidlc registry remove <name>       drop a registered folder that no longer exists
 dtech-aidlc port                         the saved dtech-aidlc-web port
@@ -96,6 +99,17 @@ pub fn run(a: &Args) -> Result<Value, Fail> {
             f(&h, id, util::now_ms())
                 .map_err(|(_, code)| Fail::Refused(format!("intent {verb}: {code}")))?;
             Ok(json!({"id": id, "runner": runner::view(&h, id)}))
+        }
+        ["intent", "model", id, model] => {
+            only(a, &["--hub"])?;
+            let h = hub_root(a)?;
+            intent::set_model(&h, "cli", id, model).map_err(|e| {
+                if e.starts_with("invalid model") {
+                    Fail::Usage(e)
+                } else {
+                    Fail::Refused(e)
+                }
+            })
         }
         ["registry"] => {
             only(a, &[])?;

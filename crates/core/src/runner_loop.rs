@@ -5,7 +5,7 @@
 use crate::keychain::Keychain;
 use crate::runner::{self, Ident, Next, Run};
 use crate::spawn::{self, Tools};
-use crate::{ai, config, intent, repos, stages, util, worktree};
+use crate::{ai, config, intent, live_log, repos, stages, util, worktree};
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -473,16 +473,17 @@ impl Runner {
             "maintain" => "dtech-aidlc-operator",
             _ => "dtech-aidlc-loop-manager",
         };
-        let (model, _) = config::model_for(&hub, agent)?;
-        let agents = spawn::agents_json(&hub)?;
+        let (model, _) = intent::model_for(&hub, &st, agent)?;
+        let agents = spawn::agents_json(&hub, st["model"].as_str())?;
         let same = run.stage == stage;
         let spawns = if same { run.spawns + 1 } else { 1 };
         let log_rel = format!("runs/{stage}-{spawns}.log");
         let log = std::fs::File::create(dir.join(&log_rel))
             .map_err(|e| format!("cannot create {log_rel}: {e}"))?;
-        let err = log
+        let err_log = log
             .try_clone()
             .map_err(|e| format!("cannot open {log_rel}: {e}"))?;
+        let secrets = se.secrets();
         let (model_arg, recorded, source) = ai::resolve_model(&se.profile, &model);
         let argv = spawn::argv(
             &self.tools,
@@ -494,17 +495,25 @@ impl Runner {
             &settings,
             &agents,
         );
-        let child = Command::new(&self.tools.claude)
+        let mut child = Command::new(&self.tools.claude)
             .args(argv)
             .current_dir(&cwd)
             .env_clear()
             .envs(se.vars)
             .stdin(Stdio::null())
-            .stdout(log)
-            .stderr(err)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .process_group(0)
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", self.tools.claude.display()))?;
+        // Each pump ends when the group closes its end of the pipe (exit or kill).
+        if let Some(out) = child.stdout.take() {
+            let secrets = secrets.clone();
+            std::thread::spawn(move || live_log::pump(out, log, &secrets));
+        }
+        if let Some(err) = child.stderr.take() {
+            std::thread::spawn(move || live_log::pump(err, err_log, &secrets));
+        }
         let pid = child.id();
         let id_rec = ident(pid);
         self.children.insert(id.to_owned(), child);
@@ -658,13 +667,7 @@ pub fn ai_test(
 ) -> Result<Vec<Probe>, String> {
     // A `session_env` error is the block text and carries no secret value.
     let se = spawn::session_env(hub, home, base, kc, Some(profile))?;
-    let mut secrets: Vec<String> = Vec::new();
-    for (k, v) in se.vars.iter().chain(se.git.iter()) {
-        let secret = ai::SECRET_VARS.contains(&k.as_str()) || k == "GH_TOKEN";
-        if secret && !secrets.contains(v) {
-            secrets.push(v.clone());
-        }
-    }
+    let secrets = se.secrets();
     ai_test_inner(hub, tools, profile, se, &secrets).map_err(|e| util::mask_secrets(&e, &secrets))
 }
 
