@@ -453,7 +453,7 @@ fn call(fx: &Fx, n: usize) -> (Vec<String>, String, Vec<(String, String)>) {
 }
 
 /// Live log: stream-json events land in the run log as readable lines; the intent's model is
-/// the session's `--model` and every agent's model.
+/// the session's `--model` only, never a stage agent's.
 #[test]
 fn spawn_streams_readable_log_with_intent_model() {
     let fx = hub_fixture(&[]);
@@ -468,7 +468,14 @@ fn spawn_streams_readable_log_with_intent_model() {
     assert!(argv.contains(&"--verbose".to_owned()));
     assert_eq!(after("--model").as_deref(), Some("claude-fable-5-2"));
     let agents: Value = serde_json::from_str(&after("--agents").unwrap()).unwrap();
-    assert_eq!(agents["dtech-aidlc-planner"]["model"], "claude-fable-5-2");
+    // Stage agents keep their configured models; only the session's `--model` is the intent's.
+    assert_eq!(
+        agents["dtech-aidlc-planner"]["model"],
+        dtech_aidlc_core::config::model_for(&fx.hub, "dtech-aidlc-planner")
+            .unwrap()
+            .0
+    );
+    assert_ne!(agents["dtech-aidlc-planner"]["model"], "claude-fable-5-2");
     // The pump threads may still be writing the last lines when the exit is seen.
     let path = intent::intent_dir(&fx.hub, &id).join("runs/plan-1.log");
     let t = Instant::now();

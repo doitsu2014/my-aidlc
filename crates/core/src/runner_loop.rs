@@ -474,7 +474,7 @@ impl Runner {
             _ => "dtech-aidlc-loop-manager",
         };
         let (model, _) = intent::model_for(&hub, &st, agent)?;
-        let agents = spawn::agents_json(&hub, st["model"].as_str())?;
+        let agents = spawn::agents_json(&hub)?;
         let same = run.stage == stage;
         let spawns = if same { run.spawns + 1 } else { 1 };
         let log_rel = format!("runs/{stage}-{spawns}.log");

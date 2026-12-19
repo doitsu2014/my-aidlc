@@ -319,7 +319,7 @@ If you add `Bash(dtech-aidlc decide:*)` to `allow`, your answer is the only huma
 | Design, Build | `opus` | Keep. Mistakes here cost the most. |
 | Plan, Test, Deploy, Maintain | `sonnet` | `haiku` for the tester on a cheap, well-tested repo. `opus` for the releaser on regulated code. |
 
-In a hub, one intent can use another model for its runner sessions: `dtech-aidlc intent model <id> <model|default>` or **Model for next run** on the intent page. It wins over `config model` for every agent of that intent, from its next stage or retry.
+In a hub, one intent can use another model for its runner sessions: `dtech-aidlc intent model <id> <model|default>` or **Model for next run** on the intent page. It sets the model of that intent's top-level runner session (the loop manager, or the releaser and operator) from its next stage or retry; the stage agents that session calls keep the models from `config model`.
 
 `inherit` uses the main session's model. Set models with `dtech-aidlc config model`. dtech-aidlc rewrites the subagent file, so the change takes effect without editing any prompt. Rerun your evals after a model change.
 

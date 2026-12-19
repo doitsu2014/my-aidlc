@@ -68,7 +68,7 @@ flowchart LR
 | BR-AI-10 | Deleting a profile saves config first, then removes the secret; a failed delete is audited | M |
 | BR-AI-11 | Audit records active changes, key replace/remove and model changes, without values | M |
 | BR-AI-12 | Sign in with Claude: run `claude setup-token` in a pseudo-terminal, show its sign-in URL, send the pasted code, store the printed token as the `oauth` profile's key; never return or log the token | M |
-| BR-AI-14 | Model precedence for a runner session: the intent's model > the agent's configured model > the agent's default; `inherit` = the profile's default model; aliases map through the active profile | M |
+| BR-AI-14 | Model precedence for a runner session: for the top-level session, the intent's model > the agent's configured model > the agent's default; stage agents use their configured model > their default; `inherit` = the profile's default model; aliases map through the active profile | M |
 | BR-AI-13 | Fetch models with the form's key (used once) or the stored key; the ids fill the alias inputs | M |
 | BR-AI-14 | `format: openai` endpoints go through a local proxy (127.0.0.1, random per-route token) translating Anthropic Messages to Chat Completions, streaming and tools included | M |
 | BR-AI-15 | With `DTECH_AIDLC_SECRET_DIR` (unix), secrets are 0600 files in that folder when there is no keychain (containers) | M |

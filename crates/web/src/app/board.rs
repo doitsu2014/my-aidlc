@@ -1227,7 +1227,7 @@ fn ModelPicker(
                 <span class="text-muted">"Model for next run"</span>
                 <select aria-describedby="model-note" on:change=move |ev| put(event_target_value(&ev))>{options}</select>
             </label>
-            <p id="model-note" class="m-0 text-xs text-muted">"Applies from the next stage or retry; a running session keeps its model."</p>
+            <p id="model-note" class="m-0 text-xs text-muted">"Runs the intent's session from the next stage or retry; stage agents keep their configured models. A running session keeps its model."</p>
         </div>
     }
 }
@@ -1765,7 +1765,7 @@ mod tests {
         );
         assert!(
             html.contains(
-                "Applies from the next stage or retry; a running session keeps its model."
+                "Runs the intent's session from the next stage or retry; stage agents keep their configured models. A running session keeps its model."
             ),
             "{html}"
         );

@@ -371,8 +371,9 @@ pub fn artifact(root: &Path, id: &str, stage_id: &str) -> Result<Value, String> 
     )
 }
 
-/// `(model, source)` for `agent`'s sessions on this intent: the intent's model (source `intent`)
-/// over `config::model_for` (the agent's configured model, else its default).
+/// `(model, source)` for the runner's top-level session of this intent (`agent` is the loop
+/// manager, releaser or operator): the intent's model (source `intent`) over `config::model_for`.
+/// Stage agents the session calls keep their configured models (`spawn::agents_json`).
 pub fn model_for(root: &Path, st: &Value, agent: &str) -> Result<(String, &'static str), String> {
     match st["model"].as_str() {
         Some(m) => Ok((m.to_owned(), "intent")),
@@ -380,8 +381,9 @@ pub fn model_for(root: &Path, st: &Value, agent: &str) -> Result<(String, &'stat
     }
 }
 
-/// Sets (or with `default`, clears) the model every later session of the intent uses: the next
-/// stage or retry, never the running one. A change is logged in the history as `model`.
+/// Sets (or with `default`, clears) the model of the intent's later runner sessions (the
+/// top-level session only; stage agents keep their configured models): the next stage or
+/// retry, never the running one. A change is logged in the history as `model`.
 /// `model` is an alias (`opus`, `sonnet`, `haiku`, `fable`, `inherit` = the AI profile's default)
 /// or a model id; anything else is an `invalid model` error.
 pub fn set_model(root: &Path, via: &str, id: &str, model: &str) -> Result<Value, String> {
@@ -573,7 +575,9 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
         }));
     };
     let status = status_of(st, cur);
-    let (model, source) = model_for(root, st, s.agent)?;
+    // The stage agent keeps its configured model; the intent's model only drives the runner's
+    // top-level session.
+    let (model, source) = config::model_for(root, s.agent)?;
     let hub = hub_rules(root, st);
     let resolved = extension::resolve(s, &layers(root, st, s)).map_err(|e| ext_error(hub, e))?;
     let dir = intent_dir(root, &id);
@@ -1628,14 +1632,14 @@ mod tests {
         let id = new_intent(&root, "Model");
         config::write(
             &root,
-            json!({"agents": {"dtech-aidlc-planner": "haiku"}})
+            json!({"agents": {"dtech-aidlc-loop-manager": "haiku", "dtech-aidlc-planner": "haiku"}})
                 .as_object()
                 .unwrap(),
         )
         .unwrap();
-        let planner =
-            |root: &Path| model_for(root, &load(root, &id).unwrap(), "dtech-aidlc-planner");
-        assert_eq!(planner(&root).unwrap(), ("haiku".into(), "config"));
+        let session =
+            |root: &Path| model_for(root, &load(root, &id).unwrap(), "dtech-aidlc-loop-manager");
+        assert_eq!(session(&root).unwrap(), ("haiku".into(), "config"));
         assert!(set_model(&root, "cli", &id, "gpt 4")
             .unwrap_err()
             .starts_with("invalid model"));
@@ -1644,12 +1648,14 @@ mod tests {
             json!({"id": id, "model": "claude-fable-5-2"})
         );
         assert_eq!(
-            planner(&root).unwrap(),
+            session(&root).unwrap(),
             ("claude-fable-5-2".into(), "intent")
         );
+        // The stage agent keeps its configured model.
+        let brief = next(&root, "cli", Some(&id)).unwrap();
         assert_eq!(
-            next(&root, "cli", Some(&id)).unwrap()["model_source"],
-            "intent"
+            (&brief["model"], &brief["model_source"]),
+            (&json!("haiku"), &json!("config"))
         );
         assert_eq!(
             status(&root, Some(&id)).unwrap()["model"],
@@ -1679,7 +1685,7 @@ mod tests {
             json!({"id": id, "model": null})
         );
         assert!(load(&root, &id).unwrap().get("model").is_none());
-        assert_eq!(planner(&root).unwrap(), ("haiku".into(), "config"));
+        assert_eq!(session(&root).unwrap(), ("haiku".into(), "config"));
         assert!(set_model(&root, "cli", "nope-1", "opus")
             .unwrap_err()
             .starts_with("no intent"));

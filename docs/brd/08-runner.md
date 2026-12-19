@@ -77,7 +77,7 @@ sequenceDiagram
 | BR-RUN-12 | The `claude` binary is configurable (`DTECH_AIDLC_CLAUDE`) for tests and custom installs | M |
 | BR-RUN-13 | One runner per hub: the first process to take `<hub>/.dtech-aidlc/runner.lock` runs the queue; `hub run` exits with an error when the lock is held | M |
 | BR-RUN-14 | Sessions stream their events (`--output-format stream-json --verbose`); the runner writes them to the run log as readable lines (thinking, text, tool calls, short results, final result) as they arrive, secrets masked; the intent page shows them live (polling `GET /api/intents/<id>/log?after=<offset>`, 1.5 s) | M |
-| BR-RUN-15 | Per-intent model (`dtech-aidlc intent model <id> <model\|default>` or the Runner card): wins over `config model` for `--model` and every agent of the intent's next session; it applies from the next stage or retry, never to the running session; each change is a `model` history entry | M |
+| BR-RUN-15 | Per-intent model (`dtech-aidlc intent model <id> <model\|default>` or the Runner card): wins over `config model` for the `--model` of the intent's next top-level runner session (the loop manager, releaser or operator); stage agents keep their configured models; it applies from the next stage or retry, never to the running session; each change is a `model` history entry | M |
 
 ## 8. Non-functional requirements
 
@@ -98,7 +98,7 @@ The per-intent model is `model` in the intent's `state.json`. Runner state (stat
 | AC-RUN-04 | A real `claude -p` session cannot run gate commands or merge PRs |
 | AC-RUN-05 | `dtech-aidlc-web --no-run` spawns nothing; stopping `dtech-aidlc-web` leaves no `claude` child |
 | AC-RUN-06 | A running session's thinking, tool calls and results appear in the intent page's Live log without a reload; the log file holds the same readable lines and no raw JSON |
-| AC-RUN-07 | After `intent model <id> haiku`, the next session gets `--model haiku` and `haiku` for every agent; the running session is not restarted |
+| AC-RUN-07 | After `intent model <id> haiku`, the next session gets `--model haiku` while every stage agent in `--agents` keeps its configured model; the running session is not restarted |
 
 ## 11. Status and known gaps
 

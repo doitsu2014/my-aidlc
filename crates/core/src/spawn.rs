@@ -207,9 +207,9 @@ pub fn prompt(stage: &str, id: &str) -> String {
     body(text).replace("$ARGUMENTS", id)
 }
 
-/// All embedded agents as `--agents` JSON, each with the intent's model override when there is
-/// one, else its configured model (`inherit` left out).
-pub fn agents_json(root: &Path, intent_model: Option<&str>) -> Result<Value, String> {
+/// All embedded agents as `--agents` JSON, each with its configured model (`inherit` left out).
+/// The intent's model never reaches them: it is only the session's own `--model`.
+pub fn agents_json(root: &Path) -> Result<Value, String> {
     let mut out = Map::new();
     for (name, text) in stages::AGENTS {
         let description = stages::frontmatter(text)
@@ -217,10 +217,7 @@ pub fn agents_json(root: &Path, intent_model: Option<&str>) -> Result<Value, Str
             .map(str::trim)
             .unwrap_or_default();
         let mut a = json!({"description": description, "prompt": body(text)});
-        let model = match intent_model {
-            Some(m) => m.to_owned(),
-            None => config::model_for(root, name)?.0,
-        };
+        let model = config::model_for(root, name)?.0;
         if model != "inherit" {
             a["model"] = json!(model);
         }
@@ -534,7 +531,7 @@ mod tests {
     fn argv_shape() {
         let hub = tmp("argv");
         let tools = Tools::from_env(&hub, &[]);
-        let agents = agents_json(&hub, None).unwrap();
+        let agents = agents_json(&hub).unwrap();
         let settings = hub.join(".dtech-aidlc/intents/x/runs/settings.json");
         let loop_head = "Intent: x. Require an argument";
         for stage in ["plan", "design", "build", "test"] {
@@ -744,7 +741,7 @@ mod tests {
             r#"{"agents":{"dtech-aidlc-tester":"inherit"}}"#,
         )
         .unwrap();
-        let a = agents_json(&hub, None).unwrap();
+        let a = agents_json(&hub).unwrap();
         assert_eq!(a.as_object().unwrap().len(), 7);
         let b = &a["dtech-aidlc-builder"];
         assert!(b["description"]
@@ -757,27 +754,6 @@ mod tests {
         );
         assert_eq!(b["model"], "sonnet");
         assert!(a["dtech-aidlc-tester"].get("model").is_none());
-    }
-
-    /// Precedence: the intent's model > the agent's configured model > the agent default.
-    #[test]
-    fn agents_json_intent_model_overrides_every_agent() {
-        let hub = tmp("agents-override");
-        std::fs::write(
-            hub.join(".dtech-aidlc/config.json"),
-            r#"{"agents":{"dtech-aidlc-tester":"haiku"}}"#,
-        )
-        .unwrap();
-        let a = agents_json(&hub, Some("claude-fable-5-2")).unwrap();
-        for (name, agent) in a.as_object().unwrap() {
-            assert_eq!(agent["model"], "claude-fable-5-2", "{name}");
-        }
-        let inherit = agents_json(&hub, Some("inherit")).unwrap();
-        assert!(inherit
-            .as_object()
-            .unwrap()
-            .values()
-            .all(|agent| agent.get("model").is_none()));
     }
 
     #[test]

@@ -120,7 +120,7 @@ Device login (method A) runs one `gh auth login --web` flow per process, shared 
 | `endpoint` | a gateway: `base_url` plus `auth` set to bearer or apikey |
 
 - **Model resolution:** aliases `opus`, `sonnet`, `haiku` and `fable` map to model ids. `inherit` uses the profile's default; anything else is used as a literal model id.
-- **Which model:** the intent's `model` (state.json, set with `dtech-aidlc intent model` or the Runner card) > the agent's `config model` > the agent's default (`intent::model_for`). The intent model is used for the session's `--model` and for every agent in `--agents`. It is read at spawn, so a change applies from the next stage or retry; a running session keeps its model. Sessions are denied `dtech-aidlc intent model`.
+- **Which model:** the intent's `model` (state.json, set with `dtech-aidlc intent model` or the Runner card) > the agent's `config model` > the agent's default (`intent::model_for`). The intent model is the top-level session's `--model` only (the loop manager, releaser or operator); every stage agent in `--agents` keeps its configured model (`spawn::agents_json`). It is read at spawn, so a change applies from the next stage or retry; a running session keeps its model. Sessions are denied `dtech-aidlc intent model`.
 - **Active profile:** `ai.active`.
 - **Per stage:** each spawn records `run.ai[stage] = {profile, model, model_source, at}`.
 - **Agent per stage:** the loop manager for plan to test, the releaser for deploy, the operator for maintain.
