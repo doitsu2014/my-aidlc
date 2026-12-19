@@ -4031,6 +4031,21 @@ pub(crate) mod tests {
         assert!(runs.iter().any(|l| l.contains(".run(force)")), "{runs:?}");
     }
 
+    /// AC7: the gate reason `MarkdownEditor` gets neither ex callback, so no Vim command can approve
+    /// or reject.
+    #[test]
+    fn gate_reason_call_has_no_callbacks() {
+        let src = include_str!("../app/board.rs");
+        let panel = &src[src.find("fn GatePanel(").unwrap()..];
+        let call = &panel[panel.find("<MarkdownEditor").unwrap()..];
+        let call = &call[..call.find("/>").unwrap()];
+        assert!(call.contains("id=\"gate-reason\""), "{call}");
+        assert!(
+            !call.contains("on_write") && !call.contains("on_quit"),
+            "{call}"
+        );
+    }
+
     /// The editor bundle never evaluates strings, writes markup as HTML text or touches storage.
     #[test]
     fn editor_js_is_csp_safe() {

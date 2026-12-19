@@ -5,6 +5,7 @@
 use super::client::{
     confirm, copy_text, focus, local, reveal, spawn, use_session, ApiError, NavLink, Session,
 };
+use super::editor::MarkdownEditor;
 use super::format::{
     artifact_tabs, decision_row, dur, full, gate_body, needs_you, next_tab, rail_label, rail_state,
     short, Decision, Need, NeedItem, STRIP_MAX,
@@ -451,7 +452,7 @@ fn HintPicker(repos: Vec<Value>, picked: RwSignal<Vec<String>>) -> impl IntoView
 #[component]
 fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
     let session = use_session();
-    let go = super::client::use_navigate_keep_hash();
+    let go = StoredValue::new_local(super::client::use_navigate_keep_hash());
     let (title, description, hints, msg) = (
         RwSignal::new(String::new()),
         RwSignal::new(String::new()),
@@ -461,14 +462,14 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
     // The app's own message, not the browser's: the title has no `required` attribute.
     let tried = RwSignal::new(false);
     let invalid = move || tried.get() && title.with(|t| t.trim().is_empty());
-    let submit = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
+    // The Create button and the description's `:w` / `:wq` / `:x`.
+    let create = move || {
         let t = title.get_untracked().trim().to_owned();
         if t.is_empty() {
             return tried.set(true);
         }
         let body = json!({"title": t, "description": description.get_untracked(), "repo_hints": hints.get_untracked()});
-        let go = go.clone();
+        let go = go.get_value();
         spawn(async move {
             match session.send("POST", "/api/tasks", &body).await {
                 Ok(v) => {
@@ -479,6 +480,18 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
             }
         });
     };
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        create();
+    };
+    // `:q` is Cancel, asking first when something was typed; `:q!` discards without asking.
+    let quit = move |force: bool| {
+        let typed = title.with_untracked(|t| !t.is_empty())
+            || description.with_untracked(|d| !d.is_empty());
+        if force || !typed || super::client::confirm("Discard this new task?") {
+            open.set(false);
+        }
+    };
     ui! {
         <form class="flex flex-col gap-4" on:submit=submit>
             <RepoBanner repos=repos.clone()/>
@@ -487,7 +500,8 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
                     aria-invalid=move || invalid().then_some("true") aria-describedby=move || invalid().then_some("title-error")/>
                 {move || invalid().then(|| ui! { <span class="err text-xs normal-case tracking-normal" id="title-error">"Title is required."</span> })}
             </Field>
-            <Field label="Description"><textarea rows="4" placeholder="What should change, and why?" bind:value=description></textarea></Field>
+            <MarkdownEditor label="Description" value=description rows=4 placeholder="What should change, and why?"
+                on_write=Callback::new(move |()| create()) on_quit=Callback::new(quit)/>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
             <div class="flex justify-end gap-2">
@@ -1318,7 +1332,7 @@ fn GatePanel(id: String, row: Value, reload: RwSignal<u32>) -> impl IntoView {
     let body = ui! {
         <div class="p-4 flex flex-col gap-3">
             {bound}
-            <Field label="Reason"><textarea id="gate-reason" rows="3" maxlength="2000" placeholder="Optional to approve, required to reject" bind:value=reason></textarea></Field>
+            <MarkdownEditor label="Reason" value=reason id="gate-reason" rows=3 max_length=2000 placeholder="Optional to approve, required to reject"/>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
             {stale_callout}
         </div>
@@ -1496,6 +1510,17 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("No reported revision yet."), "{html}");
+    }
+
+    /// AC7: the gate reason editor answers no ex command, so no `:w` can decide a gate.
+    #[test]
+    fn gate_reason_editor_has_no_ex() {
+        let html = render(Mode::Hub, || {
+            let row = gate_row(Some("fnv1a64:a1b2c3d4e5f6"));
+            ui! { <GatePanel id="I-1".to_owned() row reload=RwSignal::new(0)/> }
+        });
+        assert!(html.contains("data-ex=\"\""), "{html}");
+        assert!(html.contains("id=\"gate-reason\""), "{html}");
     }
 
     #[test]
