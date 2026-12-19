@@ -16,6 +16,10 @@ Roomier Markdown editing:
 - The task page shows the description with its line breaks and indentation kept.
 - Design: `docs/design` (design system, Board, Task, Settings pages) shows the editor sizes, the wide task dialogs and the Claude account profile.
 
+Telemetry:
+
+- A process keeps one database connection for its telemetry writes instead of opening one per event. Opening is the slow, contended part (on Windows several ms, up to a few hundred under load); a write holds the lock for under a millisecond. 8 processes × 100 events went from about 3.2 s to 0.2 s each on Windows, and the per-writer time bound in the concurrency test is 5 s on every OS again.
+
 ## 2.25.0
 
 Agent models from the board:

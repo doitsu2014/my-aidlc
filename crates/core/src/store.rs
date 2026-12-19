@@ -1,12 +1,15 @@
 //! Telemetry writes into the machine database (`db`): `events` and `usage_turns`, every row
 //! keyed by its root (`db::key`). Each write is one IMMEDIATE transaction, retried while the
 //! database is busy for at most 2 s in all (the hook limit is 5 s); the caller drops the event
-//! on failure.
+//! on failure. A process keeps one connection for its telemetry writes: opening the database is
+//! the costly, contended part (WAL index setup), while a write holds the lock for well under a
+//! millisecond.
 
 use crate::db;
 use rusqlite::{params, Connection};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 type Res<T> = Result<T, String>;
@@ -14,16 +17,63 @@ type Res<T> = Result<T, String>;
 /// The longest a telemetry write waits for the database.
 const BUSY: Duration = Duration::from_secs(2);
 
+/// This process's telemetry connection: the database file it opened, that file's identity, and
+/// the connection.
+static CONN: Mutex<Option<(PathBuf, Option<u64>, Connection)>> = Mutex::new(None);
+
+/// The file's identity (inode) where the platform has one: a database replaced at the same path
+/// is not the cached one. Elsewhere (Windows) an open file cannot be deleted or replaced.
+fn file_id(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).ok().map(|m| m.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Runs `write` in one IMMEDIATE transaction on `home`'s database and commits it. A busy error
 /// (another process holds the lock, also where SQLite returns it without waiting, as it can
-/// on Windows) rolls back and retries the whole transaction until `BUSY` has passed.
+/// on Windows) rolls back and retries the whole transaction until `BUSY` has passed. The
+/// connection is kept for the next write to the same database file; any other error drops it.
 fn write(home: &Path, write: impl Fn(&Connection) -> rusqlite::Result<()>) -> Res<()> {
     let start = Instant::now();
-    let mut c = db::open(home)?;
+    let mut slot = CONN.lock().unwrap_or_else(|e| e.into_inner());
+    let path = db::path(home);
+    let same = |p: &PathBuf, id: &Option<u64>| {
+        *p == path
+            && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+            && *id == file_id(&path)
+    };
+    if !matches!(&*slot, Some((p, id, _)) if same(p, id)) {
+        *slot = None;
+        let c = db::open(home)?;
+        *slot = Some((path.clone(), file_id(&path), c));
+    }
+    let Some((_, _, c)) = slot.as_mut() else {
+        unreachable!("set above")
+    };
+    let r = transact(c, start, &write);
+    if r.is_err() {
+        *slot = None;
+    }
+    r
+}
+
+/// The IMMEDIATE transaction of `write`, retried while busy until `BUSY` has passed since `start`.
+fn transact(
+    c: &mut Connection,
+    start: Instant,
+    write: &impl Fn(&Connection) -> rusqlite::Result<()>,
+) -> Res<()> {
     loop {
         let left = BUSY.saturating_sub(start.elapsed());
-        db::busy_wait(&c, left).map_err(db::s)?;
-        let r = db::immediate(&mut c).and_then(|tx| {
+        db::busy_wait(c, left).map_err(db::s)?;
+        let r = db::immediate(c).and_then(|tx| {
             write(&tx)?;
             tx.commit()
         });
