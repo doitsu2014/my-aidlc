@@ -74,7 +74,9 @@ pub fn ExtensionsView() -> impl IntoView {
             (Ok(list), Ok(detail)) => {
                 ui! { <ExtensionsPage list detail selected saved reload/> }.into_any()
             }
-            (Err(e), _) | (_, Err(e)) => ui! { <p class="m-0 err">{e.to_string()}</p> }.into_any(),
+            (Err(e), _) | (_, Err(e)) => {
+                ui! { <p class="m-0 text-sm text-err">{e.to_string()}</p> }.into_any()
+            }
         })
     };
     ui! {

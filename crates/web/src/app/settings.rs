@@ -184,7 +184,7 @@ fn write(
 }
 
 fn heading(text: &'static str) -> impl IntoView {
-    ui! { <h2 class="card-title m-0">{text}</h2> }
+    ui! { <div class="card-hd -mx-4 -mt-4"><h2 class="m-0 text-sm font-semibold">{text}</h2></div> }
 }
 
 // --- Mode 1 and hub: Access and Registry ---
@@ -265,20 +265,20 @@ fn AccessPanel() -> impl IntoView {
         <div class="flex flex-wrap gap-x-4 gap-y-2 items-center">
             <span class="text-sm">"Token"</span>
             <code id="token-masked"><Suspense>{masked}</Suspense></code>
-            <button id="copy-access" type="button" on:click=move |_| session.copy_token()>"Copy"</button>
+            <button id="copy-access" type="button" class="btn" on:click=move |_| session.copy_token()>"Copy"</button>
         </div>
         <div class="flex flex-wrap gap-x-4 gap-y-3 items-end">
             <Field label="Port"><input id="port" type="number" min="1" max="65535" bind:value=port placeholder=placeholder/></Field>
-            <button id="port-save" type="button" on:click=save_port>"Save"</button>
+            <button id="port-save" type="button" class="btn" on:click=save_port>"Save"</button>
             <span class="text-sm text-muted">"Port changes apply after a restart (restart required)."</span>
         </div>
         <div class="flex flex-wrap gap-x-4 gap-y-3 items-end">
             <Field label="Current token"><input id="rotate-current" type="password" autocomplete="off" bind:value=current/></Field>
-            <button id="rotate" type="button" on:click=rotate>"Rotate"</button>
+            <button id="rotate" type="button" class="btn btn-danger" on:click=rotate>"Rotate"</button>
         </div>
         <div id="rotate-out" class="flex flex-wrap gap-x-4 gap-y-3 items-end" hidden=move || rotated.get().is_none()>
             <Field label="New token, shown once" grow=true><input id="rotate-new" readonly prop:value=move || rotated.get().unwrap_or_default()/></Field>
-            <button id="copy-new" type="button" on:click=move |_| copy_text(&rotated.get_untracked().unwrap_or_default())>"Copy"</button>
+            <button id="copy-new" type="button" class="btn" on:click=move |_| copy_text(&rotated.get_untracked().unwrap_or_default())>"Copy"</button>
         </div>
     }
 }
@@ -314,7 +314,7 @@ fn RegistryPanel() -> impl IntoView {
                         ui! {
                             <tr>
                                 <td>{name.clone()}</td><td>{text(&r["path"])}</td><td>{text(&r["status"])}</td>
-                                <td>{missing.then(|| ui! { <button type="button" on:click=move |_| remove(name.clone())>"Remove"</button> })}</td>
+                                <td>{missing.then(|| ui! { <button type="button" class="btn btn-sm btn-danger" on:click=move |_| remove(name.clone())>"Remove"</button> })}</td>
                             </tr>
                         }
                     })
@@ -395,7 +395,7 @@ fn GeneralForm(g: Value) -> impl IntoView {
         <div class="flex flex-wrap gap-x-4 gap-y-3 items-end">
             <Field label="Hub name"><input maxlength="80" bind:value=name/></Field>
             <Field label="Description" grow=true><input maxlength="500" bind:value=description/></Field>
-            <button type="button" on:click=save>"Save"</button>
+            <button type="button" class="btn" on:click=save>"Save"</button>
         </div>
         <Status msg/>
     }
@@ -411,6 +411,16 @@ fn ReposPanel() -> impl IntoView {
             .map(|r| or_error(r, |v| ui! { <ReposTable repos=rows_of(&v["repos"])/> }))
     };
     ui! { <div id="hub-repos" class="flex flex-col gap-4">{heading("Repos")}<Suspense>{body}</Suspense></div> }
+}
+
+/// The badge class of a repo's access: push, read-only, not-found or not-checked.
+fn access_badge(access: &str) -> &'static str {
+    match access {
+        "push" => "badge ok",
+        "read-only" => "badge warn",
+        "not-found" => "badge err",
+        _ => "badge plain",
+    }
 }
 
 /// The repos.json rows with Edit, Check access and Delete, and the add/edit form.
@@ -467,7 +477,8 @@ fn ReposTable(repos: Vec<Value>) -> impl IntoView {
     let rows = move || {
         let repos = list.get();
         if repos.is_empty() {
-            return ui! { <tr><td colspan="7" class="label">"No repos yet."</td></tr> }.into_any();
+            return ui! { <tr><td colspan="7" class="text-muted">"No repos yet."</td></tr> }
+                .into_any();
         }
         repos
             .into_iter()
@@ -480,11 +491,11 @@ fn ReposTable(repos: Vec<Value>) -> impl IntoView {
                 ui! {
                     <tr>
                         <td>{name}</td><td>{text(&r["github"])}</td><td>{text(&r["path"])}</td><td>{text(&r["default_branch"])}</td>
-                        <td>{description}</td><td>{access}</td>
+                        <td>{description}</td><td><span class=access_badge(&access)>{access.clone()}</span></td>
                         <td class="flex gap-1">
-                            <button type="button" on:click=move |_| edit(Some(row.clone()))>"Edit"</button>
-                            <button type="button" on:click=move |_| check(n1.clone())>"Check access"</button>
-                            <button type="button" on:click=move |_| if confirm(&format!("Delete repo {n2}?")) { put(json!({"delete": n2.clone()})) }>"Delete"</button>
+                            <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| edit(Some(row.clone()))>"Edit"</button>
+                            <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| check(n1.clone())>"Check access"</button>
+                            <button type="button" class="btn btn-sm btn-danger" on:click=move |_| if confirm(&format!("Delete repo {n2}?")) { put(json!({"delete": n2.clone()})) }>"Delete"</button>
                         </td>
                     </tr>
                 }
@@ -506,8 +517,8 @@ fn ReposTable(repos: Vec<Value>) -> impl IntoView {
         <div class="flex flex-wrap gap-x-4 gap-y-3 items-end">
             {input("Name", 0, "")}{input("GitHub", 1, "owner/repo")}{input("Path", 2, "optional, absolute")}
             {input("Default branch", 3, "optional")}{input("Description", 4, "")}
-            <button type="button" class="btn-primary" on:click=submit>{move || if editing.get().is_some() { "Save repo" } else { "Add repo" }}</button>
-            <Show when=move || editing.get().is_some()><button type="button" on:click=move |_| edit(None)>"Cancel"</button></Show>
+            <button type="button" class="btn btn-primary" on:click=submit>{move || if editing.get().is_some() { "Save repo" } else { "Add repo" }}</button>
+            <Show when=move || editing.get().is_some()><button type="button" class="btn btn-ghost" on:click=move |_| edit(None)>"Cancel"</button></Show>
         </div>
         <Status msg/>
     }
@@ -657,12 +668,6 @@ fn GitHubForm(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
         )
     };
     let method = text(&st["method"]);
-    let keychain = text(&st["keychain"]);
-    let kc_line = if keychain == "fake (test)" {
-        ui! { <p class="m-0 err">"keychain: fake (test)"</p> }.into_any()
-    } else {
-        ui! { <p class="m-0 label">{format!("keychain: {keychain}")}</p> }.into_any()
-    };
     let m = method.clone();
     let body = if method == "B" {
         ui! { <GitHubB b=st["b"].clone() put msg state/> }.into_any()
@@ -678,9 +683,20 @@ fn GitHubForm(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
                 </select>
             </Field>
         </div>
-        {kc_line}
+        {keychain_line(&st)}
         {body}
         <Status msg/>
+    }
+}
+
+/// Where the secrets live; the test keychain is flagged.
+fn keychain_line(st: &Value) -> AnyView {
+    match text(&st["keychain"]).as_str() {
+        "fake (test)" => {
+            ui! { <p class="m-0"><span class="badge err">"keychain: fake (test)"</span></p> }
+                .into_any()
+        }
+        k => ui! { <p class="m-0 text-sm text-muted">{format!("keychain: {k}")}</p> }.into_any(),
     }
 }
 
@@ -708,8 +724,8 @@ fn GitHubA(
                 <tr>
                     <td>{format!("{login}{}", if active { " (active)" } else { "" })}</td>
                     <td class="flex gap-1">
-                        {(!active).then(|| ui! { <button type="button" on:click=move |_| put(json!({"switch": l1.clone()}))>"Switch"</button> })}
-                        <button type="button" on:click=move |_| if confirm(&format!("Sign out {l2} from gh on this machine?")) { put(json!({"logout": l2.clone()})) }>"Sign out"</button>
+                        {(!active).then(|| ui! { <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| put(json!({"switch": l1.clone()}))>"Switch"</button> })}
+                        <button type="button" class="btn btn-sm btn-danger" on:click=move |_| if confirm(&format!("Sign out {l2} from gh on this machine?")) { put(json!({"logout": l2.clone()})) }>"Sign out"</button>
                     </td>
                 </tr>
             }
@@ -778,18 +794,18 @@ fn SignIn(state: RwSignal<Option<Result<Value, ApiError>>>) -> impl IntoView {
                 <p class="m-0">"Open the link and enter this code:"</p>
                 <code class="text-2xl select-all">{text(&v["code"])}</code>
                 <a href=href target="_blank" rel="noopener">{url}</a>
-                <div class="flex gap-2"><button type="button" on:click=cancel>"Cancel"</button></div>
+                <div class="flex gap-2"><button type="button" class="btn btn-ghost" on:click=cancel>"Cancel"</button></div>
             }
             .into_any()
         }
         Some(Ok(v)) => ui! {
-            {(v["state"] == "error").then(|| ui! { <p class="m-0 err">{format!("Sign in failed: {}", text(&v["message"]))}</p> })}
-            <div><button type="button" class="btn-primary" on:click=start>"Sign in"</button></div>
+            {(v["state"] == "error").then(|| ui! { <p class="m-0 text-sm text-err">{format!("Sign in failed: {}", text(&v["message"]))}</p> })}
+            <div><button type="button" class="btn btn-primary" on:click=start>"Sign in"</button></div>
         }
         .into_any(),
         Some(Err(e)) => ui! {
-            <p class="m-0 err">{e.to_string()}</p>
-            <div><button type="button" class="btn-primary" on:click=start>"Sign in"</button></div>
+            <p class="m-0 text-sm text-err">{e.to_string()}</p>
+            <div><button type="button" class="btn btn-primary" on:click=start>"Sign in"</button></div>
         }
         .into_any(),
         None => ().into_any(),
@@ -868,13 +884,13 @@ fn GitHubB(
     ui! {
         <div class="flex flex-col gap-2">
             <p class="m-0">{summary}</p>
-            {set.then(|| ui! { <p class="m-0 label">{expiry}</p> })}
-            {(b["warn"] == true).then(|| ui! { <p class="m-0 err">{format!("The PAT expires in {} days; replace it soon.", text(&b["expires_in_days"]))}</p> })}
+            {set.then(|| ui! { <p class="m-0 text-sm text-muted">{expiry}</p> })}
+            {(b["warn"] == true).then(|| ui! { <p class="m-0 callout warn">{format!("The PAT expires in {} days; replace it soon.", text(&b["expires_in_days"]))}</p> })}
             <div class="flex flex-wrap gap-2 items-end">
                 <Field label="Token"><input type="password" autocomplete="new-password" placeholder=placeholder bind:value=token/></Field>
-                <button type="button" on:click=test>"Test"</button>
-                <button type="button" class="btn-primary" on:click=save>{if set { "Replace" } else { "Save" }}</button>
-                {set.then(|| ui! { <button type="button" on:click=move |_| if confirm("Remove the hub PAT from the keychain?") { put(json!({"remove_token": true})) }>"Remove"</button> })}
+                <button type="button" class="btn" on:click=test>"Test"</button>
+                <button type="button" class="btn btn-primary" on:click=save>{if set { "Replace" } else { "Save" }}</button>
+                {set.then(|| ui! { <button type="button" class="btn btn-danger" on:click=move |_| if confirm("Remove the hub PAT from the keychain?") { put(json!({"remove_token": true})) }>"Remove"</button> })}
             </div>
             <p class="m-0 text-xs text-muted">{PAT_CHECKLIST}</p>
         </div>
@@ -898,7 +914,7 @@ fn AiPanel() -> impl IntoView {
             .get()
             .map(|r| or_error(r, |st| ui! { <AiProfiles st state/> }))
     };
-    ui! { <div id="hub-ai" class="flex flex-col gap-4">{heading("AI")}{body}</div> }
+    ui! { <div id="hub-ai" class="flex flex-col gap-4">{heading("AI profiles")}{body}</div> }
 }
 
 #[component]
@@ -968,10 +984,10 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
                     <td>{format!("{name}{}", if is_active { " (active)" } else { "" })}</td>
                     <td>{text(&p["kind"])}</td><td>{text(&p["base_url"])}</td><td>{key}</td><td>{last_test(&p["last_test"])}</td>
                     <td class="flex gap-1">
-                        {(!is_active).then(|| ui! { <button type="button" on:click=move |_| put(json!({"active": n1.clone()}))>"Set active"</button> })}
-                        <button type="button" on:click=move |_| open(Some(profile.clone()))>"Edit"</button>
-                        <button type="button" on:click=move |_| test(n2.clone())>"Test"</button>
-                        {(!is_active).then(|| ui! { <button type="button" on:click=move |_| if confirm(&format!("Delete AI profile {n3}?")) { put(json!({"delete": n3.clone()})) }>"Delete"</button> })}
+                        {(!is_active).then(|| ui! { <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| put(json!({"active": n1.clone()}))>"Set active"</button> })}
+                        <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| open(Some(profile.clone()))>"Edit"</button>
+                        <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| test(n2.clone())>"Test"</button>
+                        {(!is_active).then(|| ui! { <button type="button" class="btn btn-sm btn-danger" on:click=move |_| if confirm(&format!("Delete AI profile {n3}?")) { put(json!({"delete": n3.clone()})) }>"Delete"</button> })}
                     </td>
                 </tr>
             }
@@ -990,17 +1006,16 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
             };
             ui! { <pre class="m-0 text-xs">{t}</pre> }.into_any()
         }
-        None => ui! { <p class="m-0 text-sm err">{text(&st["env_error"])}</p> }.into_any(),
+        None => ui! { <p class="m-0 text-sm text-err">{text(&st["env_error"])}</p> }.into_any(),
     };
-    let keychain = text(&st["keychain"]);
     ui! {
-        {if keychain == "fake (test)" { ui! { <p class="m-0 err">"keychain: fake (test)"</p> }.into_any() } else { ui! { <p class="m-0 label">{format!("keychain: {keychain}")}</p> }.into_any() }}
-        {(st["warn_machine_unverified"] == true).then(|| ui! { <p class="m-0 err">"Claude Code login on this machine is not verified; run Test"</p> })}
+        {keychain_line(&st)}
+        {(st["warn_machine_unverified"] == true).then(|| ui! { <p class="m-0 callout warn">"Claude Code login on this machine is not verified; run Test"</p> })}
         <div class="overflow-x-auto"><table class="w-full border-collapse">
             <thead><tr><th>"Profile"</th><th>"Kind"</th><th>"Endpoint"</th><th>"Key"</th><th>"Last Test"</th><th>"Action"</th></tr></thead>
             <tbody>{rows}</tbody>
         </table></div>
-        <div class="flex gap-2"><button type="button" on:click=move |_| open(None)>"Add profile"</button></div>
+        <div class="flex gap-2"><button type="button" class="btn" on:click=move |_| open(None)>"Add profile"</button></div>
         <h3 class="m-0 text-sm font-semibold">"Session env of the active profile (secrets masked)"</h3>
         {preview}
         <Status msg/>
@@ -1113,13 +1128,13 @@ fn ProfileForm(
             <Show when=move || kind.get() != "machine">
                 <div class="flex flex-col gap-1">
                     <Field label="Key"><input type="password" autocomplete="new-password" placeholder=move || key_placeholder.get_value() bind:value=key/></Field>
-                    <p class="m-0 text-xs err">{KEY_WARN}</p>
+                    <p class="m-0 text-xs text-err">{KEY_WARN}</p>
                 </div>
             </Show>
-            <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
+            <p class="m-0 text-sm text-err" role="alert">{move || msg.get()}</p>
             <div class="flex gap-2">
-                <button type="button" on:click=move |_| open.set(false)>"Cancel"</button>
-                <button type="submit" class="btn-primary">"Save"</button>
+                <button type="button" class="btn btn-ghost" on:click=move |_| open.set(false)>"Cancel"</button>
+                <button type="submit" class="btn btn-primary">"Save"</button>
             </div>
         </form>
     }
@@ -1141,7 +1156,7 @@ fn AgentsPanel() -> impl IntoView {
                     })
                     .collect_view();
                 ui! {
-                    <p class="m-0 label">{format!("Active AI profile: {}. Edit models with dtech-aidlc config.", text(&v["profile"]))}</p>
+                    <p class="m-0 text-sm text-muted">{format!("Active AI profile: {}. Edit models with dtech-aidlc config.", text(&v["profile"]))}</p>
                     <div class="overflow-x-auto"><table class="w-full border-collapse">
                         <thead><tr><th>"Agent"</th><th>"Stage"</th><th>"Model"</th><th>"Resolved model"</th></tr></thead>
                         <tbody>{rows}</tbody>
