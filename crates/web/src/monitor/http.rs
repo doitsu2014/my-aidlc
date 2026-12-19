@@ -3980,6 +3980,57 @@ pub(crate) mod tests {
         ));
     }
 
+    /// AC4: the first render (SSR) is the accessible plain editor: the textarea carries the id, the
+    /// shadow host waits hidden and without an id, and the switch and status line are in place.
+    #[test]
+    fn markdown_editor_ssr() {
+        use crate::app::{editor::MarkdownEditor, render, Mode};
+        use leptos::prelude::*;
+        let html = render(Mode::Hub, || {
+            let value = RwSignal::new(String::new());
+            view! { <MarkdownEditor label="Description" value id="X" placeholder="P"/> }
+        });
+        let tag = |needle: &str| {
+            let at = html
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle} in {html}"));
+            let open = html[..at].rfind('<').unwrap();
+            html[open..at + html[at..].find('>').unwrap()].to_owned()
+        };
+        let textarea = tag("<textarea");
+        for a in [
+            "id=\"X\"",
+            "placeholder=\"P\"",
+            "aria-label=\"Description\"",
+        ] {
+            assert!(textarea.contains(a), "{a} in {textarea}");
+        }
+        let switch = tag("role=\"switch\"");
+        assert!(
+            switch.contains("aria-checked=\"false\"") && switch.contains("aria-label=\"Vim mode\""),
+            "{switch}"
+        );
+        assert!(html.contains(">Plain<"), "{html}");
+        assert_eq!(html.matches("aria-live=\"polite\"").count(), 1);
+        let host = tag("<div data-dtech-editor");
+        assert!(host.contains("hidden") && !host.contains("id="), "{host}");
+        assert_eq!(html.matches("id=\"X\"").count(), 1);
+        assert!(!html.contains("style="));
+    }
+
+    /// R5: the owner's `:w` / `:q` callbacks run from a zero timeout, never inside the bundle's ex
+    /// handler (closing a modal unmounts the editor, which destroys the view).
+    #[test]
+    fn editor_defers_owner_callbacks() {
+        let src = include_str!("../app/editor.rs");
+        let src = &src[..src.find("#[cfg(test)]").unwrap_or(src.len())];
+        let runs: Vec<&str> = src.lines().filter(|l| l.contains(".run(")).collect();
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert!(runs.iter().all(|l| l.contains("set_timeout(")), "{runs:?}");
+        assert!(runs.iter().any(|l| l.contains(".run(())")), "{runs:?}");
+        assert!(runs.iter().any(|l| l.contains(".run(force)")), "{runs:?}");
+    }
+
     /// The editor bundle never evaluates strings, writes markup as HTML text or touches storage.
     #[test]
     fn editor_js_is_csp_safe() {
@@ -4299,7 +4350,7 @@ pub(crate) mod tests {
     /// (`copy_token`), to build those links (`link`) and to replace it after a rotate
     /// (`replace_token`); pages never contain it.
     /// Browser storage is allowed only in `theme.rs`, which cannot reach the session and writes
-    /// one fixed key.
+    /// two fixed keys.
     #[test]
     fn token_stays_in_the_header() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
@@ -4349,12 +4400,16 @@ pub(crate) mod tests {
             .any(|s| l.contains(s))
         }) {
             assert!(
-                line.contains("THEME_KEY") || line.contains("'dtech-aidlc.theme'"),
-                "theme.rs storage line without the theme key: {line}"
+                line.contains("THEME_KEY")
+                    || line.contains("VIM_KEY")
+                    || line.contains("'dtech-aidlc.theme'"),
+                "theme.rs storage line without a fixed key: {line}"
             );
         }
-        assert_eq!(theme.matches("set_item(").count(), 1);
+        assert_eq!(theme.matches("set_item(").count(), 2);
+        assert_eq!(theme.matches("get_item(").count(), 1);
         assert_eq!(theme.matches("\"dtech-aidlc.theme\"").count(), 1);
+        assert_eq!(theme.matches("\"dtech-aidlc.vim\"").count(), 1);
         use crate::app::theme::{PRE_HYDRATE_JS, THEME_KEY};
         assert!(PRE_HYDRATE_JS.contains(&format!("'{THEME_KEY}'")));
         let client = std::fs::read_to_string(dir.join("client.rs")).unwrap();

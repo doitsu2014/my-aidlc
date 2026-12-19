@@ -85,6 +85,7 @@ pub fn App() -> impl IntoView {
     let mode = use_mode();
     client::provide_session();
     theme::provide_theme();
+    theme::provide_vim();
     palette::provide_overlays();
     provide_context(sidebar::RepoFilter(RwSignal::new(String::new())));
     provide_context(sidebar::HubInfo(RwSignal::new(None)));
