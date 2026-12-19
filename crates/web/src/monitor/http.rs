@@ -6816,6 +6816,77 @@ pub(crate) mod tests {
         );
     }
 
+    /// AC11/AC16 (R11): the editor card shows the layer tabs, path, rev chip and validation footer
+    /// in a hub; Mode 1 selects the read-only Repo tab with a Copy path button and nothing to save.
+    #[test]
+    fn ext_page_v4_editor_card() {
+        use crate::app::{extensions::ExtensionsPage, render, Mode};
+        use leptos::prelude::*;
+        let page = |mode| {
+            render(mode, || {
+                let (list, detail) = ext_fixture();
+                let (selected, saved, reload) = (
+                    RwSignal::new(("template".to_owned(), "design".to_owned())),
+                    RwSignal::new(String::new()),
+                    RwSignal::new(0),
+                );
+                view! { <ExtensionsPage list detail selected saved reload/> }
+            })
+        };
+        let hub = page(Mode::Hub);
+        for s in [
+            "role=\"tablist\"",
+            ">Standard<",
+            ">Hub ✎<",
+            ">Repo 🔒<",
+            "aria-label=\"Hub layer, editable\"",
+            "aria-label=\"Repo layer, read-only\"",
+            ".dtech-aidlc/templates/design.md",
+            "class=\"chip",
+            ">rev 0123456789<",
+            "Save hub layer",
+            "No validation errors",
+            "class=\"badge ok",
+        ] {
+            assert!(hub.contains(s), "{s} in {hub}");
+        }
+        let selected_tab = &hub[..hub.find("aria-selected=\"true\"").unwrap()];
+        assert!(
+            selected_tab.rfind("id=\"ext-tab-hub\"")
+                > selected_tab.rfind("id=\"ext-tab-standard\""),
+            "the Hub tab starts selected: {hub}"
+        );
+        let m1 = page(Mode::Repo);
+        for s in [
+            "read-only in Mode 1",
+            ">Copy path<",
+            "aria-label=\"Copy path .dtech-aidlc/templates/design.md\"",
+            "in the repo and commit",
+            ">Repo 🔒<",
+        ] {
+            assert!(m1.contains(s), "{s} in {m1}");
+        }
+        assert!(
+            !m1.contains("Hub ✎") && !m1.contains("Save hub layer"),
+            "{m1}"
+        );
+    }
+
+    /// R6: with validation errors `:w` saves nothing and the status line names the first error.
+    #[test]
+    fn ext_write_refusal_names_first_error() {
+        use crate::app::extensions::write_refusal;
+        assert_eq!(write_refusal(&[]), None);
+        assert_eq!(
+            write_refusal(&["bad key\nmore".into()]).as_deref(),
+            Some("E: bad key")
+        );
+        assert_eq!(
+            write_refusal(&["a".into(), "b".into(), "c".into()]).as_deref(),
+            Some("E: a (+2 more)")
+        );
+    }
+
     /// The extensions fixture: one listing and the selected item's detail.
     fn ext_fixture() -> (serde_json::Value, serde_json::Value) {
         let list = serde_json::json!({"hub": {"path": "/h"}, "repos": [{"name": "a", "source": "origin/main", "base": "abcdef123"}],

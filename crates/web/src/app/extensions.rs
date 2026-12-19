@@ -2,9 +2,9 @@
 //! Mode 1 (read-only). Extension text is project-authored and is only ever a text node. The only
 //! write is `put_ext`, reachable from the hub branch only.
 
-use super::client::{copy_text, spawn, use_session, ApiError, Session};
+use super::client::{copy_text, focus, spawn, use_session, ApiError, Session};
 use super::editor::MarkdownEditor;
-use super::format::short;
+use super::format::{next_tab, short};
 use super::settings::{rows_of, text};
 use super::{ui, use_mode, Field, Modal, Mode, PageBar};
 use leptos::prelude::*;
@@ -109,6 +109,8 @@ pub fn ExtensionsPage(
     let preview_map = RwSignal::new(None::<Value>);
     let seq = StoredValue::new(0u32);
     let wizard_open = RwSignal::new(false);
+    let tab = RwSignal::new(if hub_mode { "hub" } else { "repo" });
+    let write_error = RwSignal::new(None::<String>);
     let (kind, name) = (text(&detail["kind"]), text(&detail["name"]));
     let hub_rev = detail["hub"]["revision"].clone();
     let standard_preview = detail["preview"].clone();
@@ -152,15 +154,6 @@ pub fn ExtensionsPage(
                 "Repo layer · {}:.dtech-aidlc/ · read-only, read from {source}",
                 if r.is_empty() { "-" } else { &r }
             )
-        }
-    };
-    let save_hint = move || {
-        if !hub_mode {
-            "Mode 1 resolves the standard prompt plus the project layer only."
-        } else if !errors.with(Vec::is_empty) {
-            "Save is disabled while validation errors exist."
-        } else {
-            "Saves the hub layer · bearer token + Origin"
         }
     };
     // Live validation: a dry-run PUT 300 ms after the last keystroke; a newer one wins.
@@ -211,7 +204,7 @@ pub fn ExtensionsPage(
     };
 
     let layer_button = move |l: &'static str, label: &'static str| {
-        ui! { <button type="button" aria-pressed=move || (layer.get() == l).to_string() on:click=move |_| layer.set(l)>{label}</button> }
+        ui! { <button type="button" aria-pressed=move || (layer.get() == l).to_string() on:click=move |_| { layer.set(l); tab.set(l) }>{label}</button> }
     };
     let repo_options = repos
         .iter()
@@ -268,94 +261,156 @@ pub fn ExtensionsPage(
             <ul class="list-none m-0 p-0 flex flex-col gap-0.5">{lis}</ul>
         }
     };
-    let col = |title: String, sub: String, body: AnyView| {
-        ui! {
-            <section class="card p-4 min-w-0 flex flex-col gap-2">
-                <h3 class="card-title m-0">{title}</h3>
-                {(!sub.is_empty()).then(|| ui! { <span class="label">{sub}</span> })}
-                {body}
-            </section>
+    // The editor card: one tab per layer. The hub editor stays mounted (hidden) on the other tabs,
+    // so its draft and undo history survive a tab switch.
+    let tabs: &'static [(&'static str, &'static str, Option<&'static str>)] =
+        if hub_mode { &HUB_TABS } else { &REPO_TABS };
+    let on_tab_key = move |ev: leptos::ev::KeyboardEvent| {
+        let current = tabs
+            .iter()
+            .position(|t| t.0 == tab.get_untracked())
+            .unwrap_or(0);
+        let next = next_tab(current, &ev.key(), tabs.len());
+        if next != current {
+            ev.prevent_default();
+            tab.set(tabs[next].0);
+            focus(&format!("ext-tab-{}", tabs[next].0));
         }
     };
-    let pre = |t: String| {
-        ui! { <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{t}</pre> }
-            .into_any()
+    let tab_buttons = tabs
+        .iter()
+        .map(|&(key, label, name)| {
+            let on = move || tab.get() == key;
+            ui! {
+                <button type="button" role="tab" id=format!("ext-tab-{key}") aria-controls="ext-layer-panel" aria-label=name
+                    aria-selected=move || on().to_string() tabindex=move || if on() { "0" } else { "-1" }
+                    on:click=move |_| tab.set(key)>{label}</button>
+            }
+        })
+        .collect_view();
+    let path = text(&detail["path"]);
+    let detail_repos = rows_of(&detail["repos"]);
+    let hub_chip = if detail["hub"].is_null() {
+        "new".to_owned()
+    } else {
+        format!("rev {}", short(hub_rev.as_str()))
     };
-    let hub_col = if hub_mode {
+    let chip = {
+        let dr = detail_repos.clone();
+        move || {
+            match tab.get() {
+                "hub" => Some(hub_chip.clone()),
+                "repo" => {
+                    let r = repo.get();
+                    dr.iter()
+                        .find(|x| x["name"] == r.as_str())
+                        .and_then(|x| x["revision"].as_str())
+                        .map(|v| format!("rev {}", short(Some(v))))
+                }
+                _ => None,
+            }
+            .map(|c| ui! { <span class="chip self-center">{c}</span> })
+        }
+    };
+    let layer_text = |where_: String, body: String| {
+        ui! {
+            <div class="px-4 py-2 border-b border-border font-mono text-xs text-muted">{where_}</div>
+            <pre class="m-0 p-4 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{body}</pre>
+        }
+    };
+    let standard_pane = {
+        let (where_, body) = (
+            format!("assets/{}", path.trim_start_matches(".dtech-aidlc/")),
+            text(&detail["standard"]),
+        );
+        move || (tab.get() == "standard").then(|| layer_text(where_.clone(), body.clone()))
+    };
+    let repo_pane = {
+        let (dr, path) = (detail_repos.clone(), path.clone());
+        move || {
+            (tab.get() == "repo").then(|| {
+                let r = repo.get();
+                let body = dr
+                    .iter()
+                    .find(|x| x["name"] == r.as_str())
+                    .and_then(|x| x["text"].as_str().or(x["error"].as_str()))
+                    .unwrap_or("absent")
+                    .to_owned();
+                let r = if r.is_empty() { "-".to_owned() } else { r };
+                ui! {
+                    {layer_text(format!("{r}:{path}"), body)}
+                    {hub_mode.then(|| ui! { <p class="m-0 px-4 pb-3 text-xs text-subtle">"Edit through a commit or PR in the repo. Runs read it from the base commit."</p> })}
+                }
+            })
+        }
+    };
+    let hub_pane = hub_mode.then(|| {
         let placeholder = if kind == "template" {
             "## Section heading\nWhat the agent must add…"
         } else {
             "Extra instruction for this agent…"
         };
-        let sub = if detail["hub"].is_null() {
-            "absent — type to create".to_owned()
-        } else {
-            format!("rev {}", short(hub_rev.as_str()))
-        };
         let schedule = schedule.clone();
-        // Every edit of the draft (textarea or editor) clears "Saved" and starts the dry run.
+        // Every edit of the draft (textarea or editor) clears "Saved" and the `:w` error, and
+        // starts the dry run.
         Effect::new(move |last: Option<String>| {
             let now = draft.get();
             if last.is_some_and(|l| l != now) {
                 saved.set(String::new());
+                write_error.set(None);
                 schedule();
             }
             now
         });
         let save = save.clone();
-        let editor = ui! {
-            <MarkdownEditor label="Hub layer text" value=draft placeholder=placeholder on_write=Callback::new(move |()| save(()))/>
-        };
-        col("Hub layer · editable".into(), sub, editor.into_any())
-    } else {
-        col(
-            "Hub layer".into(),
-            "not used in Mode 1".into(),
-            pre("no hub layer in Mode 1".into()),
-        )
-    };
-    let detail_repos = rows_of(&detail["repos"]);
-    let repo_col = {
-        let dr = detail_repos.clone();
-        let sub = move || {
-            let r = repo.get();
-            let rev = dr
-                .iter()
-                .find(|x| x["name"] == r.as_str())
-                .and_then(|x| {
-                    x["revision"]
-                        .as_str()
-                        .map(|v| format!(" · rev {}", short(Some(v))))
-                })
-                .unwrap_or_default();
-            format!("{}{rev}", if r.is_empty() { "-" } else { &r })
-        };
-        let dr = detail_repos.clone();
-        let body = move || {
-            let r = repo.get();
-            let row = dr.iter().find(|x| x["name"] == r.as_str());
-            row.and_then(|x| x["text"].as_str().or(x["error"].as_str()))
-                .unwrap_or("absent")
-                .to_owned()
-        };
-        let note = if hub_mode {
-            "edit via commit/PR in the repo — read from base commit"
-        } else {
-            "edit in the repo working copy"
-        };
+        // `:w` runs the same `save` as the button, unless validation failed.
+        let on_write = Callback::new(move |()| {
+            match errors.with(|e| write_refusal(e)) {
+                None => save(()),
+                Some(e) => write_error.set(Some(e)),
+            }
+        });
+        let label = format!("Hub layer · {path}");
         ui! {
-            <section class="card p-4 min-w-0 flex flex-col gap-2">
-                <h3 class="card-title m-0">"Repo layer · read-only"</h3>
-                <span class="label">{sub}</span>
-                <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{body}</pre>
-                <span class="label">{note}</span>
-            </section>
+            <div class="p-3 flex flex-col" hidden=move || tab.get() != "hub">
+                <MarkdownEditor label value=draft placeholder=placeholder on_write error=Signal::from(write_error)/>
+            </div>
         }
-    };
-    let save_row = if hub_mode {
-        ui! { <button type="button" class="btn-primary" disabled=move || !errors.with(Vec::is_empty) on:click=move |_| save(())>"Save hub layer"</button> }.into_any()
+    });
+    let footer = if hub_mode {
+        let count = move || match errors.with(Vec::len) {
+            0 => "No validation errors".to_owned(),
+            1 => "1 validation error".to_owned(),
+            n => format!("{n} validation errors"),
+        };
+        let save = save.clone();
+        ui! {
+            <div aria-live="polite">
+                {move || {
+                    let errs = errors.get();
+                    (!errs.is_empty()).then(|| ui! {
+                        <div class="callout err mx-3 mb-3">
+                            <ul class="m-0 pl-4 flex flex-col gap-1">{errs.into_iter().map(|e| ui! { <li class="whitespace-pre-wrap">{e}</li> }).collect_view()}</ul>
+                        </div>
+                    })
+                }}
+            </div>
+            <div class="card-ft items-center">
+                <span class=move || if errors.with(Vec::is_empty) { "badge ok mr-auto" } else { "badge err mr-auto" }>{count}</span>
+                <span class="text-xs text-subtle" role="status">{move || saved.get()}</span>
+                <button type="button" class="btn btn-primary" disabled=move || !errors.with(Vec::is_empty) on:click=move |_| save(())>"Save hub layer"</button>
+            </div>
+        }
+        .into_any()
     } else {
-        ui! { <span class="label">"read-only in Mode 1 — no hub layer to save"</span> }.into_any()
+        let p = path.clone();
+        ui! {
+            <div class="card-ft items-center">
+                <span class="mr-auto text-xs text-subtle">"Edit "<span class="font-mono">{path.clone()}</span>" in the repo and commit"</span>
+                <button type="button" class="btn" aria-label=format!("Copy path {path}") on:click=move |_| copy_text(&p)>"Copy path"</button>
+            </div>
+        }
+        .into_any()
     };
     let audit = if hub_mode {
         let lines = rows_of(&list["audit"])
@@ -378,13 +433,6 @@ pub fn ExtensionsPage(
     } else {
         ui! { <p class="m-0 label">"Mode 1 has no hub audit; repo-layer changes are tracked in the repo’s git history."</p> }.into_any()
     };
-    let path = text(&detail["path"]);
-    let kind_label = if kind == "agent" {
-        "agent instruction"
-    } else {
-        "template section"
-    };
-    let standard_path = format!("assets/{}", path.trim_start_matches(".dtech-aidlc/"));
     let wizard_list = StoredValue::new(list.clone());
     let seeded = StoredValue::new(vec![(format!("{kind}/{name}"), detail.clone())]);
     ui! {
@@ -401,25 +449,17 @@ pub fn ExtensionsPage(
                 {group("agent", "Agents")}{group("template", "Templates")}
                 <p class="m-0 px-2.5 pt-3 text-[11px] text-subtle">{if hub_mode { "H hub · R repo · highlighted = present" } else { "R repo · highlighted = present" }}</p>
             </nav>
-            <div class="min-w-0 p-4 flex flex-col gap-4">
-                <div class="flex flex-wrap gap-2 items-center">
-                    <h3 class="m-0 text-sm font-semibold">{path.clone()}</h3>
-                    <span class="label">{kind_label}</span>
+            <div class="flex flex-col">
+                <div class="tabs" role="tablist" aria-label="Layer" on:keydown=on_tab_key>
+                    {tab_buttons}
+                    <div class="grow"></div>
+                    {(!hub_mode).then(|| ui! { <span class="badge plain self-center">"read-only in Mode 1"</span> })}
+                    {chip}
                 </div>
-                {col("Standard · read-only".into(), standard_path, pre(text(&detail["standard"])))}
-                {hub_col}
-                {repo_col}
-                <section class="card p-4 flex flex-col gap-2">
-                    <h3 class="card-title m-0">"Validation"</h3>
-                    <ul class="m-0 flex flex-col gap-1" aria-live="polite">
-                        {move || {
-                            let errs = errors.get();
-                            if errs.is_empty() { ui! { <li class="label">"No validation errors."</li> }.into_any() } else { errs.into_iter().map(|e| ui! { <li class="err whitespace-pre-wrap">{e}</li> }).collect_view().into_any() }
-                        }}
-                    </ul>
-                    <div class="flex flex-wrap gap-2 items-center">{save_row}<span class="label" role="status">{move || saved.get()}</span></div>
-                    <p class="m-0 label">{save_hint}</p>
-                </section>
+                <div role="tabpanel" id="ext-layer-panel" class="flex-1 flex flex-col" aria-labelledby=move || format!("ext-tab-{}", tab.get())>
+                    {standard_pane}{hub_pane}{repo_pane}
+                </div>
+                {footer}
             </div>
             <div class="min-w-0 p-4 flex flex-col gap-4">
                 <section class="card p-4 min-w-0 flex flex-col gap-2">
@@ -436,6 +476,27 @@ pub fn ExtensionsPage(
             </Modal>
         })}
     }
+}
+
+/// The editor card's layer tabs: `(key, label, accessible name)`.
+const HUB_TABS: [(&str, &str, Option<&str>); 3] = [
+    ("standard", "Standard", None),
+    ("hub", "Hub ✎", Some("Hub layer, editable")),
+    ("repo", "Repo 🔒", Some("Repo layer, read-only")),
+];
+const REPO_TABS: [(&str, &str, Option<&str>); 2] = [
+    ("standard", "Standard", None),
+    ("repo", "Repo 🔒", Some("Repo layer, read-only")),
+];
+
+/// Why `:w` saves nothing: the first validation error as the status line shows it, with the
+/// number of others. `None` when there is no error.
+pub(crate) fn write_refusal(errors: &[String]) -> Option<String> {
+    let first = errors.first()?.lines().next().unwrap_or_default();
+    Some(match errors.len() - 1 {
+        0 => format!("E: {first}"),
+        more => format!("E: {first} (+{more} more)"),
+    })
 }
 
 const TYPES: [(&str, &str); 4] = [
