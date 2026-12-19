@@ -380,7 +380,7 @@ fn TaskCard(t: Value) -> impl IntoView {
             let stage = text(&r["stage"]);
             let state = rail_state(&text(&r["status"]), &text(&r["runner"]));
             let (label, class) = rail_label(&stage, state);
-            ui! { <div class="irow"><span class="id">{text(&r["id"])}</span><StageRail stage state/><span class=class>{label}</span></div> }
+            ui! { <div class="irow"><span class="id" title=text(&r["id"])>{text(&r["id"])}</span><StageRail stage state/><span class=class>{label}</span></div> }
         })
         .collect_view();
     let mut repos: Vec<String> = Vec::new();
