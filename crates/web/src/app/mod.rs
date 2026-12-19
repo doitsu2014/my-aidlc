@@ -6,6 +6,7 @@ pub mod board;
 #[cfg(feature = "hydrate")]
 pub mod chart;
 pub mod client;
+pub mod editor;
 pub mod extensions;
 pub mod format;
 pub mod monitor;
@@ -66,6 +67,7 @@ pub fn shell(options: LeptosOptions, mode: Mode) -> impl IntoView {
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
                 <meta name="dtech-mode" content=mode.as_str()/>
                 <script nonce=use_nonce()>{theme::PRE_HYDRATE_JS}</script>
+                <script nonce=use_nonce()>{editor::LOADER_JS}</script>
                 <title>"dtech-aidlc"</title>
                 <link rel="stylesheet" href="/pkg/dtech-aidlc-web.css"/>
                 <script src="/chart.umd.min.js" defer></script>
@@ -83,9 +85,18 @@ pub fn App() -> impl IntoView {
     let mode = use_mode();
     client::provide_session();
     theme::provide_theme();
+    theme::provide_vim();
     palette::provide_overlays();
     provide_context(sidebar::RepoFilter(RwSignal::new(String::new())));
     provide_context(sidebar::HubInfo(RwSignal::new(None)));
+    provide_context(sidebar::Tasks {
+        list: RwSignal::new(None),
+        reload: RwSignal::new(0),
+    });
+    provide_context(sidebar::MonitorIntents {
+        rows: RwSignal::new(Vec::new()),
+        trace: RwSignal::new(String::new()),
+    });
     let home = move || match mode {
         Mode::Hub => ui! { <HubHome/> }.into_any(),
         Mode::Repo => ui! { <monitor::MonitorView/> }.into_any(),
@@ -204,11 +215,12 @@ pub fn Status(msg: RwSignal<String>) -> impl IntoView {
     ui! { <p class="m-0 text-sm text-muted" role="status">{move || msg.get()}</p> }
 }
 
-/// A modal dialog over the page while `open` is true.
+/// A modal dialog over the page while `open` is true; `narrow` for short forms (480px).
 #[component]
 pub fn Modal(
     #[prop(into)] title: String,
     #[prop(into)] open: Signal<bool>,
+    #[prop(optional)] narrow: bool,
     children: ChildrenFn,
 ) -> impl IntoView {
     let title = StoredValue::new(title);
@@ -216,7 +228,7 @@ pub fn Modal(
     ui! {
         <Show when=move || open.get()>
             <div class="fixed inset-0 z-20 flex items-start justify-center overflow-auto bg-black/60 p-6">
-                <div role="dialog" aria-modal="true" class="card p-4 flex flex-col gap-4 w-full max-w-3xl">
+                <div role="dialog" aria-modal="true" class="card p-4 flex flex-col gap-4 w-full" class:max-w-3xl=!narrow class:modal-narrow=narrow>
                     <h2 class="card-title m-0">{title.get_value()}</h2>
                     {children.with_value(|c| c())}
                 </div>
@@ -301,6 +313,20 @@ pub fn Badge(#[prop(into)] state: String) -> impl IntoView {
     };
     let class = format::badge_class(&label);
     ui! { <span class=class>{label}</span> }
+}
+
+/// A stage as a `.stage` chip; the hue comes from CSS `.stage[data-stage]`, never from Rust. No
+/// stage is a muted dash; a name outside the six stages is plain muted text, never a blank chip.
+#[component]
+pub fn StageChip(#[prop(into)] stage: String) -> impl IntoView {
+    if format::STAGES.contains(&stage.as_str()) {
+        let label = stage.clone();
+        ui! { <span class="stage" data-stage=stage>{label}</span> }.into_any()
+    } else if stage.is_empty() {
+        ui! { <span class="text-subtle">"—"</span> }.into_any()
+    } else {
+        ui! { <span class="text-muted">{stage}</span> }.into_any()
+    }
 }
 
 /// A view of an `/api` result: the content, or the error text.
@@ -450,5 +476,49 @@ mod tests {
         let words: Vec<&str> = class.split_whitespace().filter(|w| *w != "ui").collect();
         assert_eq!(words, ["badge", "info", "live"], "{html}");
         assert!(html.contains(">running<"), "{html}");
+    }
+
+    #[test]
+    fn stage_chip_renders_known_empty_and_other() {
+        let words = |html: &str| -> Vec<String> {
+            classes_of(html, "<span")[0]
+                .split_whitespace()
+                .filter(|w| *w != "ui")
+                .map(str::to_owned)
+                .collect()
+        };
+        let known = render(Mode::Hub, || ui! { <StageChip stage="build"/> });
+        assert_eq!(words(&known), ["stage"], "{known}");
+        assert!(known.contains("data-stage=\"build\""), "{known}");
+        assert!(known.contains(">build<"), "{known}");
+
+        let empty = render(Mode::Hub, || ui! { <StageChip stage=""/> });
+        assert_eq!(words(&empty), ["text-subtle"], "{empty}");
+        assert!(empty.contains('—'), "{empty}");
+
+        let other = render(Mode::Hub, || ui! { <StageChip stage="review"/> });
+        assert_eq!(words(&other), ["text-muted"], "{other}");
+        assert!(other.contains(">review<"), "{other}");
+        assert!(!other.contains("data-stage"), "{other}");
+    }
+
+    #[test]
+    fn modal_narrow_toggles_width() {
+        let dialog = |narrow: bool| {
+            let html = render(Mode::Hub, move || {
+                ui! { <Modal title="T" open=Signal::stored(true) narrow>"x"</Modal> }
+            });
+            classes_of(&html, "<div")[1].clone()
+        };
+        let narrow = dialog(true);
+        assert!(
+            narrow.contains("modal-narrow") && !narrow.contains("max-w-3xl"),
+            "{narrow}"
+        );
+        let wide = dialog(false);
+        assert!(
+            wide.contains("max-w-3xl") && !wide.contains("modal-narrow"),
+            "{wide}"
+        );
     }
 }

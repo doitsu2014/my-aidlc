@@ -2,6 +2,15 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.22.0
+v4 UI: Board inbox, Monitor, Extensions, Settings and Vim (P3, P5, P6):
+- `GET /api/tasks` and `task list --json` gain `intents_detail` on every task: the same rows (`id`, `title`, `stage`, `status`, `repos`, `runner`) that `GET /api/tasks/<id>` and `task show --json` already carry; an unreadable intent is `"status": "unreadable"`. The key is additive; a script that compares the whole JSON of `task list --json` sees it. Nothing else in the CLI or the API changes.
+- Board: a "Needs you" strip (gates waiting, blocked intents, tasks ready to close) with Review, Retry and Mark Done, a count on the sidebar's Board entry, New, Active and Done columns, empty-state hints, a narrow New task dialog, and `N` for New task (outside input fields and dialogs). The task list is fetched once per navigation instead of once per card. The Review and "Open Settings" links carry the token in the URL fragment, like in-app navigation.
+- Monitor: v4 layout with a range switch, a Live switch, sparkline tiles, stage-coloured series, Agents, Intents, Events and Sessions cards, an intent list in the sidebar, a grouped timeline with a clear button, and empty states for an empty range and for no repos.
+- Markdown editor with a VIM switch (New task description, gate reason, Extensions, the Expand wizard). The switch is off by default and kept in the browser (`localStorage` key `dtech-aidlc.vim`). Vim on: modes with a status pill, relative line numbers, `:w`, `:wq`, `:x`, `:q`, `:q!` where the page gives the editor a Save or Close. The gate reason editor has no ex commands, so no Vim command approves or rejects. Page shortcuts (`A`, `R`, `N`, `?`, Ctrl+K) never fire inside an editor. Vim off, or a bundle that fails to load, leaves a plain textarea. Checked in Chrome only; Firefox and Safari are not checked.
+- Editor bundle: `/editor.min.js` (CodeMirror 6 and `@replit/codemirror-vim`, about 696 KB, pinned versions, MIT licences in `crates/web/editor/THIRD_PARTY_NOTICES.txt`) is served like `/chart.umd.min.js` and loaded only on pages that mount an editor. It mounts in a shadow root, so the CSP is unchanged. Rebuild by hand: `cd crates/web/editor && npm ci && ./build.sh`.
+- Extensions: a tree with hub and repo presence marks and conflict badges, an editor card with layer tabs (`:w` saves the hub layer after validation), a resolved pane that marks hub and repo additions, and an Audit tab. Mode 1 stays read-only.
+- Settings: a grouped vertical section list (Machine, Hub, Integrations) with deep links, a Workflow page with six gate tiles, a policy sentence and an unsaved-changes bar, and restyled panels.
 ## 2.21.0
 
 v4 UI: stage rail and intent page (P2, P4):

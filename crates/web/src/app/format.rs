@@ -11,8 +11,8 @@ pub fn next_tab(current: usize, key: &str, count: usize) -> usize {
         return current;
     }
     match key {
-        "ArrowRight" => (current + 1) % count,
-        "ArrowLeft" => (current + count - 1) % count,
+        "ArrowRight" | "ArrowDown" => (current + 1) % count,
+        "ArrowLeft" | "ArrowUp" => (current + count - 1) % count,
         "Home" => 0,
         "End" => count - 1,
         _ => current,
@@ -120,11 +120,21 @@ pub fn fmt(ts: &str, offset_min: i32) -> String {
         .unwrap_or_default()
 }
 
-/// `Times: local, UTC+hh:mm`.
-pub fn tz_label(offset_min: i32) -> String {
+/// The Monitor's last-load line in local time: `Updated 15:55 · UTC+7` (`UTC+5:30`, `UTC-3:30`,
+/// `UTC+0`: minutes only when not zero).
+pub fn updated_label(ms: f64, offset_min: i32) -> String {
     let sign = if offset_min < 0 { '-' } else { '+' };
     let a = offset_min.unsigned_abs();
-    format!("Times: local, UTC{sign}{:02}:{:02}", a / 60, a % 60)
+    let mm = if a.is_multiple_of(60) {
+        String::new()
+    } else {
+        format!(":{:02}", a % 60)
+    };
+    format!(
+        "Updated {} · UTC{sign}{}{mm}",
+        &fmt_ms(ms, offset_min)[11..16],
+        a / 60
+    )
 }
 
 /// A duration: `950 ms`, `12 s`, `3 m 4 s`, `2 h 5 m`.
@@ -385,6 +395,32 @@ pub fn rail_state(status: &str, runner: &str) -> RailState {
     }
 }
 
+/// The label after a task card's stage rail and its text colour class: `deploy · you` when the
+/// gate waits on a human, `test · blocked`, the bare stage, or `unreadable` without a stage.
+pub fn rail_label(stage: &str, state: RailState) -> (String, &'static str) {
+    if stage.is_empty() {
+        return ("unreadable".to_owned(), "text-muted");
+    }
+    match state {
+        RailState::Waiting => (format!("{stage} · you"), "text-warn"),
+        RailState::Blocked => (format!("{stage} · blocked"), "text-err"),
+        _ => (stage.to_owned(), "text-muted"),
+    }
+}
+
+/// The CSS variable of Activity series `index`: `--color-series-other` past the `top` series,
+/// the stage hue when the chart is by stage (Agent time) and `name` is a stage, else the series
+/// palette. Tokens (series per session) never take stage hues.
+pub fn series_var(by_stage: bool, index: usize, top: usize, name: &str) -> String {
+    if index >= top {
+        "--color-series-other".to_owned()
+    } else if by_stage && STAGES.contains(&name) {
+        format!("--color-st-{name}")
+    } else {
+        format!("--color-series-{}", index + 1)
+    }
+}
+
 /// The `.badge` class for a runner, stage, outcome or CI state, as `design-system.html#status`
 /// shows it. `ready` is the stage waiting on a gate decision, so it shares `warn` with
 /// `awaiting_approval`. `pass` and `fail` are the `pr_status` CI results. `rejected` is never
@@ -399,6 +435,74 @@ pub fn badge_class(state: &str) -> &'static str {
         "approved" | "done" | "ok" | "pass" => "badge ok",
         _ => "badge",
     }
+}
+
+/// Why an item is in the Needs-you inbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    Awaiting,
+    Blocked,
+    ReadyToClose,
+}
+
+/// One Needs-you item. `id`/`title`/`stage` are the intent's, except for `ReadyToClose`, where
+/// they are the task's (no stage) and `intents` is the task's intent count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeedItem {
+    pub need: Need,
+    pub id: String,
+    pub title: String,
+    pub stage: String,
+    pub task_id: String,
+    pub task_title: String,
+    pub intents: usize,
+}
+
+/// Needs-you items the strip shows before "+n more".
+pub const STRIP_MAX: usize = 3;
+
+/// The Needs-you inbox of a `/api/tasks` list: intents awaiting approval, then blocked intents,
+/// then tasks ready to close; each group in list order (task, then the task's intent order).
+pub fn needs_you(tasks: &serde_json::Value) -> Vec<NeedItem> {
+    let tasks = tasks.as_array().map(Vec::as_slice).unwrap_or_default();
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_owned();
+    let rows_with = |runner: &str, need: Need| {
+        tasks
+            .iter()
+            .flat_map(|t| {
+                t["intents_detail"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(move |r| r["runner"] == runner)
+                    .map(move |r| NeedItem {
+                        need,
+                        id: text(&r["id"]),
+                        title: text(&r["title"]),
+                        stage: text(&r["stage"]),
+                        task_id: text(&t["id"]),
+                        task_title: text(&t["title"]),
+                        intents: 0,
+                    })
+            })
+            .collect::<Vec<_>>()
+    };
+    let ready = tasks
+        .iter()
+        .filter(|t| t["suggest_done"] == true)
+        .map(|t| NeedItem {
+            need: Need::ReadyToClose,
+            id: text(&t["id"]),
+            title: text(&t["title"]),
+            stage: String::new(),
+            task_id: text(&t["id"]),
+            task_title: text(&t["title"]),
+            intents: t["intents"].as_array().map_or(0, Vec::len),
+        });
+    let mut items = rows_with("awaiting_approval", Need::Awaiting);
+    items.extend(rows_with("blocked", Need::Blocked));
+    items.extend(ready);
+    items
 }
 
 /// The current stage row of an intent (`/api/intents/<id>`) when it waits on a human gate
@@ -499,9 +603,73 @@ pub fn change(cur: f64, prev: Option<f64>, invert: bool) -> (String, &'static st
     }
 }
 
+/// The Workflow preview of a gate policy (`gates` in `STAGES` order) as `(sentence, count)`, shown
+/// as `"{sentence}. {count}"`: where runs go unattended, where they wait for a person, and how many
+/// human gates an intent has.
+pub fn policy_preview(gates: &[&str; 6]) -> (String, String) {
+    let cap = |s: &str| s[..1].to_uppercase() + &s[1..];
+    let humans: Vec<String> = STAGES
+        .iter()
+        .zip(gates)
+        .filter(|(_, g)| **g == "human")
+        .map(|(s, _)| cap(s))
+        .collect();
+    let at = match humans.as_slice() {
+        [init @ .., last] if !init.is_empty() => format!("{} and {last}", init.join(", ")),
+        _ => humans.concat(),
+    };
+    let sentence = match gates.iter().position(|g| *g == "human") {
+        None => "Runs go Plan → Maintain unattended and never wait for you".to_owned(),
+        Some(0) => format!("Runs wait for you at {at}"),
+        Some(1) => format!("Runs go Plan unattended, then wait for you at {at}"),
+        Some(i) => format!(
+            "Runs go Plan → {} unattended, then wait for you at {at}",
+            cap(STAGES[i - 1])
+        ),
+    };
+    let n = humans.len();
+    let count = format!(
+        "{n} human gate{} per intent{}.",
+        if n == 1 { "" } else { "s" },
+        if *gates == super::settings::DEFAULT_GATES {
+            " (default)"
+        } else {
+            ""
+        }
+    );
+    (sentence, count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updated_label_formats_local_time_and_offset() {
+        let ms = parse_ts("2026-01-01T08:55:00Z").unwrap();
+        assert_eq!(updated_label(ms, 420), "Updated 15:55 · UTC+7");
+        assert!(updated_label(ms, 330).ends_with("UTC+5:30"));
+        assert!(updated_label(ms, -210).ends_with("UTC-3:30"));
+        assert!(updated_label(ms, 0).ends_with("UTC+0"));
+    }
+
+    #[test]
+    fn series_var_picks_stage_hue_series_or_other() {
+        for (i, st) in STAGES.iter().enumerate() {
+            assert_eq!(series_var(true, i, 8, st), format!("--color-st-{st}"));
+        }
+        assert_eq!(series_var(true, 8, 8, "Other"), "--color-series-other");
+        assert_eq!(series_var(false, 0, 8, "plan"), "--color-series-1");
+        assert_eq!(series_var(false, 7, 7, "x"), "--color-series-other");
+    }
+
+    /// R12: the vertical section list also moves with ArrowDown and ArrowUp.
+    #[test]
+    fn next_tab_arrow_up_down() {
+        assert_eq!(next_tab(0, "ArrowDown", 8), 1);
+        assert_eq!(next_tab(0, "ArrowUp", 8), 7);
+        assert_eq!(next_tab(7, "ArrowDown", 8), 0);
+    }
 
     #[test]
     fn next_tab_keys() {
@@ -536,8 +704,6 @@ mod tests {
         assert_eq!(fmt("2026-01-02T23:30:00Z", 60), "2026-01-03 00:30:00");
         assert_eq!(fmt("2024-02-29T12:00:00Z", -300), "2024-02-29 07:00:00");
         assert_eq!(fmt("bad", 0), "");
-        assert_eq!(tz_label(420), "Times: local, UTC+07:00");
-        assert_eq!(tz_label(-210), "Times: local, UTC-03:30");
     }
 
     #[test]
@@ -828,5 +994,118 @@ mod tests {
         assert_eq!(compact(0.0), "0");
         assert_eq!(compact(-0.4), "0");
         assert_eq!(compact(-1500.0), "-1.5K");
+    }
+
+    fn row(id: &str, runner: &str) -> serde_json::Value {
+        serde_json::json!({"id": id, "title": id.to_uppercase(), "stage": "build", "status": "pending", "repos": [], "runner": runner})
+    }
+
+    #[test]
+    fn needs_you_orders_awaiting_blocked_ready() {
+        let tasks = serde_json::json!([
+            {"id": "t-0001", "title": "One", "intents": ["a", "b"], "suggest_done": false,
+             "intents_detail": [row("a", "blocked"), row("b", "awaiting_approval")]},
+            {"id": "t-0002", "title": "Two", "intents": ["x", "y"], "suggest_done": true,
+             "intents_detail": [row("x", "done"), row("y", "done")]},
+            {"id": "t-0003", "title": "Three", "intents": ["c"], "suggest_done": false,
+             "intents_detail": [row("c", "awaiting_approval")]},
+        ]);
+
+        let items = needs_you(&tasks);
+
+        let order: Vec<(Need, &str)> = items.iter().map(|i| (i.need, i.id.as_str())).collect();
+        assert_eq!(
+            order,
+            [
+                (Need::Awaiting, "b"),
+                (Need::Awaiting, "c"),
+                (Need::Blocked, "a"),
+                (Need::ReadyToClose, "t-0002"),
+            ]
+        );
+        assert_eq!(
+            items[0],
+            NeedItem {
+                need: Need::Awaiting,
+                id: "b".into(),
+                title: "B".into(),
+                stage: "build".into(),
+                task_id: "t-0001".into(),
+                task_title: "One".into(),
+                intents: 0,
+            }
+        );
+        assert_eq!((items[3].title.as_str(), items[3].intents), ("Two", 2));
+    }
+
+    #[test]
+    fn needs_you_nothing_waiting_is_empty() {
+        let quiet = serde_json::json!([{"id": "t-0001", "title": "One", "intents": [], "suggest_done": false}]);
+        assert_eq!(needs_you(&quiet), []);
+        assert_eq!(needs_you(&serde_json::Value::Null), []);
+        assert_eq!(needs_you(&serde_json::json!({})), []);
+    }
+
+    #[test]
+    fn rail_label_you_blocked_plain_unreadable() {
+        assert_eq!(
+            rail_label("deploy", RailState::Waiting),
+            ("deploy · you".to_owned(), "text-warn")
+        );
+        assert_eq!(
+            rail_label("test", RailState::Blocked),
+            ("test · blocked".to_owned(), "text-err")
+        );
+        assert_eq!(
+            rail_label("build", RailState::Current),
+            ("build".to_owned(), "text-muted")
+        );
+        assert_eq!(
+            rail_label("", RailState::Blocked),
+            ("unreadable".to_owned(), "text-muted")
+        );
+    }
+
+    /// AC13 / Q3: the preview sentence and the human-gate count for each policy shape.
+    #[test]
+    fn policy_preview_describes_the_gate_policy() {
+        let d = "delegated";
+        let h = "human";
+        let case = |g: [&str; 6]| policy_preview(&g);
+        assert_eq!(
+            case([d, d, d, d, h, h]),
+            (
+                "Runs go Plan → Test unattended, then wait for you at Deploy and Maintain".into(),
+                "2 human gates per intent (default).".into()
+            )
+        );
+        assert_eq!(
+            case([d; 6]),
+            (
+                "Runs go Plan → Maintain unattended and never wait for you".into(),
+                "0 human gates per intent.".into()
+            )
+        );
+        assert_eq!(
+            case([d, d, d, d, d, h]),
+            (
+                "Runs go Plan → Deploy unattended, then wait for you at Maintain".into(),
+                "1 human gate per intent.".into()
+            )
+        );
+        assert_eq!(
+            case([h; 6]),
+            (
+                "Runs wait for you at Plan, Design, Build, Test, Deploy and Maintain".into(),
+                "6 human gates per intent.".into()
+            )
+        );
+        assert_eq!(
+            case([d, h, d, d, d, d]),
+            (
+                "Runs go Plan unattended, then wait for you at Design".into(),
+                "1 human gate per intent.".into()
+            )
+        );
     }
 }

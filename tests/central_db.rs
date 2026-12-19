@@ -458,10 +458,12 @@ fn ids(tasks: &Value) -> Vec<String> {
         .collect()
 }
 
-/// `task list` without `suggest_done`, which the list adds.
+/// `task list` without `suggest_done` and `intents_detail`, which the list adds.
 fn bare_tasks(mut tasks: Value) -> Value {
     for t in tasks.as_array_mut().unwrap() {
-        t.as_object_mut().unwrap().remove("suggest_done");
+        let t = t.as_object_mut().unwrap();
+        t.remove("suggest_done");
+        t.remove("intents_detail");
     }
     tasks
 }

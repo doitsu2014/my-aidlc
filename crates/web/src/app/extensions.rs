@@ -2,8 +2,9 @@
 //! Mode 1 (read-only). Extension text is project-authored and is only ever a text node. The only
 //! write is `put_ext`, reachable from the hub branch only.
 
-use super::client::{copy_text, spawn, use_session, ApiError, Session};
-use super::format::short;
+use super::client::{confirm, copy_text, focus, spawn, use_session, ApiError, Session};
+use super::editor::MarkdownEditor;
+use super::format::{next_tab, short};
 use super::settings::{rows_of, text};
 use super::{ui, use_mode, Field, Modal, Mode, PageBar};
 use leptos::prelude::*;
@@ -73,7 +74,9 @@ pub fn ExtensionsView() -> impl IntoView {
             (Ok(list), Ok(detail)) => {
                 ui! { <ExtensionsPage list detail selected saved reload/> }.into_any()
             }
-            (Err(e), _) | (_, Err(e)) => ui! { <p class="m-0 err">{e.to_string()}</p> }.into_any(),
+            (Err(e), _) | (_, Err(e)) => {
+                ui! { <p class="m-0 text-sm text-err">{e.to_string()}</p> }.into_any()
+            }
         })
     };
     ui! {
@@ -105,18 +108,58 @@ pub fn ExtensionsPage(
             .map(text)
             .collect::<Vec<_>>(),
     );
-    let preview_map = RwSignal::new(None::<Value>);
+    // The last dry run's preview, with the draft it was built from (spec Q4).
+    let preview_map = RwSignal::new(None::<(Value, String)>);
     let seq = StoredValue::new(0u32);
     let wizard_open = RwSignal::new(false);
+    let tab = RwSignal::new(if hub_mode { "hub" } else { "repo" });
+    let write_error = RwSignal::new(None::<String>);
     let (kind, name) = (text(&detail["kind"]), text(&detail["name"]));
     let hub_rev = detail["hub"]["revision"].clone();
-    let standard_preview = detail["preview"].clone();
-    let preview = move || {
-        let m = preview_map
-            .get()
-            .unwrap_or_else(|| standard_preview.clone());
-        let r = repo.get();
-        m.get(&r).or(m.get("-")).map(text).unwrap_or_default()
+    let loaded = (
+        detail["preview"].clone(),
+        detail["hub"]["text"].as_str().map(str::to_owned),
+    );
+    let (standard, detail_repos) = (text(&detail["standard"]), rows_of(&detail["repos"]));
+    let agent_selected = kind == "agent";
+    // The resolved brief for the context (`-` for the hub, else the repo, falling back to `-`),
+    // split by source against the layer texts that built it.
+    let preview = {
+        let dr = detail_repos.clone();
+        move || {
+            let (m, hub_text) = preview_map
+                .get()
+                .map(|(m, sent)| (m, Some(sent)))
+                .unwrap_or_else(|| loaded.clone());
+            let r = repo.get();
+            let key = if layer.get() == "hub" || r.is_empty() {
+                "-"
+            } else {
+                r.as_str()
+            };
+            let (brief, key) = match m.get(key) {
+                Some(b) => (text(b), key),
+                None => (m.get("-").map(text).unwrap_or_default(), "-"),
+            };
+            let repo_text = (key != "-")
+                .then(|| dr.iter().find(|x| x["name"] == key))
+                .flatten()
+                .and_then(|x| x["text"].as_str());
+            let hub_text = hub_text.as_deref().filter(|_| hub_mode);
+            let layers: Vec<&str> = hub_text.into_iter().chain(repo_text).collect();
+            segments(&brief, agent_selected, &standard, &layers)
+                .into_iter()
+                .map(|(source, piece)| {
+                    let (class, piece) = match source {
+                        Source::Standard => ("res-std", piece.as_str()),
+                        // A block starts on its own line anyway.
+                        Source::Hub => ("res-hub", piece.strip_prefix('\n').unwrap_or(&piece)),
+                        Source::Repo => ("res-repo", piece.strip_prefix('\n').unwrap_or(&piece)),
+                    };
+                    ui! { <span class=class>{piece.to_owned()}</span> }
+                })
+                .collect_view()
+        }
     };
     let hint = {
         let (list, repos) = (list.clone(), repos.clone());
@@ -153,15 +196,6 @@ pub fn ExtensionsPage(
             )
         }
     };
-    let save_hint = move || {
-        if !hub_mode {
-            "Mode 1 resolves the standard prompt plus the project layer only."
-        } else if !errors.with(Vec::is_empty) {
-            "Save is disabled while validation errors exist."
-        } else {
-            "Saves the hub layer · bearer token + Origin"
-        }
-    };
     // Live validation: a dry-run PUT 300 ms after the last keystroke; a newer one wins.
     let (k1, n1, rev1) = (kind.clone(), name.clone(), hub_rev.clone());
     let schedule = move || {
@@ -174,14 +208,16 @@ pub fn ExtensionsPage(
                     return;
                 }
                 spawn(async move {
-                    let r = put_ext(session, &k, &n, &draft.get_untracked(), &rev, true).await;
+                    let sent = draft.get_untracked();
+                    let r = put_ext(session, &k, &n, &sent, &rev, true).await;
                     if seq.get_value() != mine {
                         return;
                     }
                     match r {
                         Ok(b) => {
                             errors.set(rows_of(&b["errors"]).iter().map(text).collect());
-                            preview_map.set(Some(b["preview"].clone()).filter(|p| !p.is_null()));
+                            let p = b["preview"].clone();
+                            preview_map.set((!p.is_null()).then_some((p, sent)));
                         }
                         Err(e) => errors.set(vec![message(&e)]),
                     }
@@ -191,7 +227,7 @@ pub fn ExtensionsPage(
         );
     };
     let (k2, n2, rev2) = (kind.clone(), name.clone(), hub_rev.clone());
-    let save = move |_| {
+    let save = move |()| {
         let (k, n, rev) = (k2.clone(), n2.clone(), rev2.clone());
         spawn(async move {
             match put_ext(session, &k, &n, &draft.get_untracked(), &rev, false).await {
@@ -210,7 +246,7 @@ pub fn ExtensionsPage(
     };
 
     let layer_button = move |l: &'static str, label: &'static str| {
-        ui! { <button type="button" disabled={!hub_mode && l == "hub"} aria-pressed=move || (layer.get() == l).to_string() on:click=move |_| layer.set(l)>{label}</button> }
+        ui! { <button type="button" aria-pressed=move || (layer.get() == l).to_string() on:click=move |_| { layer.set(l); tab.set(l) }>{label}</button> }
     };
     let repo_options = repos
         .iter()
@@ -240,105 +276,190 @@ pub fn ExtensionsPage(
                 let repo_on = Signal::derive(move || it2["repos"][repo.get()]["present"] == true);
                 let current = selected.with_untracked(|(sk, sn)| *sk == ik && *sn == iname);
                 let pick = (ik.clone(), iname.clone());
+                let hub_title = if hub_on { "hub layer present" } else { "no hub layer" };
+                let repo_title = move || {
+                    if repo_on.get() {
+                        "repo layer present"
+                    } else {
+                        "no repo layer"
+                    }
+                };
                 ui! {
                     <li>
-                        <button type="button" class="side-item" aria-current=current.to_string() on:click=move |_| { saved.set(String::new()); selected.set(pick.clone()) }>
-                            <span class="flex-1 min-w-0 truncate">{iname.clone()}</span>
-                            {hub_mode.then(|| ui! { <span class=if hub_on { "badge ok plain" } else { "label" } title=if hub_on { "hub layer present" } else { "no hub layer" }>{if hub_on { "H" } else { "·" }}</span> })}
-                            <span class=move || if repo_on.get() { "badge ok plain" } else { "label" } title=move || if repo_on.get() { "repo layer present" } else { "no repo layer" }>{move || if repo_on.get() { "R" } else { "·" }}</span>
-                            {(it["conflict"] == true).then(|| ui! { <span class="badge err">"conflict"</span> })}
+                        <button type="button" aria-current=current.then_some("true") on:click=move |_| { saved.set(String::new()); selected.set(pick.clone()) }>
+                            <span class="min-w-0 truncate">{iname.clone()}</span>
+                            <span class="hr">
+                                {hub_mode.then(|| ui! { <span class:on=hub_on title=hub_title>"H"<span class="sr-only">{format!(", {hub_title}")}</span></span> })}
+                                <span class:on=move || repo_on.get() title=repo_title>"R"<span class="sr-only">{move || format!(", {}", repo_title())}</span></span>
+                            </span>
+                            {(it["conflict"] == true).then(|| ui! { <span class="badge warn plain">"conflict"</span> })}
                         </button>
                     </li>
                 }
             })
             .collect_view();
         ui! {
-            <h3 class="card-title m-0">{format!("{title} ({count})")}</h3>
-            <ul class="list-none m-0 p-0 flex flex-col gap-1">{lis}</ul>
+            <div class="eyebrow px-2.5 pt-2 pb-1">{format!("{title} · {count}")}</div>
+            <ul class="list-none m-0 p-0 flex flex-col gap-0.5">{lis}</ul>
         }
     };
-    let col = |title: String, sub: String, body: AnyView| {
+    // The editor card: one tab per layer. The hub editor stays mounted (hidden) on the other tabs,
+    // so its draft and undo history survive a tab switch.
+    let tabs: &'static [(&'static str, &'static str, Option<&'static str>)] =
+        if hub_mode { &HUB_TABS } else { &REPO_TABS };
+    let on_tab_key = move |ev: leptos::ev::KeyboardEvent| {
+        let current = tabs
+            .iter()
+            .position(|t| t.0 == tab.get_untracked())
+            .unwrap_or(0);
+        let next = next_tab(current, &ev.key(), tabs.len());
+        if next != current {
+            ev.prevent_default();
+            tab.set(tabs[next].0);
+            focus(&format!("ext-tab-{}", tabs[next].0));
+        }
+    };
+    let tab_buttons = tabs
+        .iter()
+        .map(|&(key, label, name)| {
+            let on = move || tab.get() == key;
+            ui! {
+                <button type="button" role="tab" id=format!("ext-tab-{key}") aria-controls="ext-layer-panel" aria-label=name
+                    aria-selected=move || on().to_string() tabindex=move || if on() { "0" } else { "-1" }
+                    on:click=move |_| tab.set(key)>{label}</button>
+            }
+        })
+        .collect_view();
+    let path = text(&detail["path"]);
+    let hub_chip = if detail["hub"].is_null() {
+        "new".to_owned()
+    } else {
+        format!("rev {}", short(hub_rev.as_str()))
+    };
+    let chip = {
+        let dr = detail_repos.clone();
+        move || {
+            match tab.get() {
+                "hub" => Some(hub_chip.clone()),
+                "repo" => {
+                    let r = repo.get();
+                    dr.iter()
+                        .find(|x| x["name"] == r.as_str())
+                        .and_then(|x| x["revision"].as_str())
+                        .map(|v| format!("rev {}", short(Some(v))))
+                }
+                _ => None,
+            }
+            .map(|c| ui! { <span class="chip self-center">{c}</span> })
+        }
+    };
+    let layer_text = |where_: String, body: String| {
         ui! {
-            <section class="card p-4 min-w-0 flex flex-col gap-2">
-                <h3 class="card-title m-0">{title}</h3>
-                {(!sub.is_empty()).then(|| ui! { <span class="label">{sub}</span> })}
-                {body}
-            </section>
+            <div class="px-4 py-2 border-b border-border font-mono text-xs text-muted">{where_}</div>
+            <pre class="m-0 p-4 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{body}</pre>
         }
     };
-    let pre = |t: String| {
-        ui! { <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{t}</pre> }
-            .into_any()
+    let standard_pane = {
+        let (where_, body) = (
+            format!("assets/{}", path.trim_start_matches(".dtech-aidlc/")),
+            text(&detail["standard"]),
+        );
+        move || (tab.get() == "standard").then(|| layer_text(where_.clone(), body.clone()))
     };
-    let hub_col = if hub_mode {
+    let repo_pane = {
+        let (dr, path) = (detail_repos.clone(), path.clone());
+        move || {
+            (tab.get() == "repo").then(|| {
+                let r = repo.get();
+                let body = dr
+                    .iter()
+                    .find(|x| x["name"] == r.as_str())
+                    .and_then(|x| x["text"].as_str().or(x["error"].as_str()))
+                    .unwrap_or("absent")
+                    .to_owned();
+                let r = if r.is_empty() { "-".to_owned() } else { r };
+                ui! {
+                    {layer_text(format!("{r}:{path}"), body)}
+                    {hub_mode.then(|| ui! { <p class="m-0 px-4 pb-3 text-xs text-subtle">"Edit through a commit or PR in the repo. Runs read it from the base commit."</p> })}
+                }
+            })
+        }
+    };
+    let hub_pane = hub_mode.then(|| {
         let placeholder = if kind == "template" {
             "## Section heading\nWhat the agent must add…"
         } else {
             "Extra instruction for this agent…"
         };
-        let sub = if detail["hub"].is_null() {
-            "absent — type to create".to_owned()
-        } else {
-            format!("rev {}", short(hub_rev.as_str()))
-        };
         let schedule = schedule.clone();
-        let editor = ui! {
-            <textarea rows="16" spellcheck="false" class="w-full font-mono" aria-label="Hub layer text" placeholder=placeholder prop:value=move || draft.get()
-                on:input=move |ev| { draft.set(event_target_value(&ev)); saved.set(String::new()); schedule() }></textarea>
-        };
-        col("Hub layer · editable".into(), sub, editor.into_any())
-    } else {
-        col(
-            "Hub layer".into(),
-            "not used in Mode 1".into(),
-            pre("no hub layer in Mode 1".into()),
-        )
-    };
-    let detail_repos = rows_of(&detail["repos"]);
-    let repo_col = {
-        let dr = detail_repos.clone();
-        let sub = move || {
-            let r = repo.get();
-            let rev = dr
-                .iter()
-                .find(|x| x["name"] == r.as_str())
-                .and_then(|x| {
-                    x["revision"]
-                        .as_str()
-                        .map(|v| format!(" · rev {}", short(Some(v))))
-                })
-                .unwrap_or_default();
-            format!("{}{rev}", if r.is_empty() { "-" } else { &r })
-        };
-        let dr = detail_repos.clone();
-        let body = move || {
-            let r = repo.get();
-            let row = dr.iter().find(|x| x["name"] == r.as_str());
-            row.and_then(|x| x["text"].as_str().or(x["error"].as_str()))
-                .unwrap_or("absent")
-                .to_owned()
-        };
-        let note = if hub_mode {
-            "edit via commit/PR in the repo — read from base commit"
-        } else {
-            "edit in the repo working copy"
-        };
+        // Every edit of the draft (textarea or editor) clears "Saved" and the `:w` error, and
+        // starts the dry run.
+        Effect::new(move |last: Option<String>| {
+            let now = draft.get();
+            if last.is_some_and(|l| l != now) {
+                saved.set(String::new());
+                write_error.set(None);
+                schedule();
+            }
+            now
+        });
+        let save = save.clone();
+        // `:w` runs the same `save` as the button, unless validation failed.
+        let on_write = Callback::new(move |()| {
+            match errors.with(|e| write_refusal(e)) {
+                None => save(()),
+                Some(e) => write_error.set(Some(e)),
+            }
+        });
+        let label = format!("Hub layer · {path}");
         ui! {
-            <section class="card p-4 min-w-0 flex flex-col gap-2">
-                <h3 class="card-title m-0">"Repo layer · read-only"</h3>
-                <span class="label">{sub}</span>
-                <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{body}</pre>
-                <span class="label">{note}</span>
-            </section>
+            <div class="p-3 flex flex-col" hidden=move || tab.get() != "hub">
+                <MarkdownEditor label value=draft placeholder=placeholder on_write error=Signal::from(write_error)/>
+            </div>
         }
-    };
-    let save_row = if hub_mode {
-        ui! { <button type="button" class="btn-primary" disabled=move || !errors.with(Vec::is_empty) on:click=save>"Save hub layer"</button> }.into_any()
+    });
+    let footer = if hub_mode {
+        let count = move || match errors.with(Vec::len) {
+            0 => "No validation errors".to_owned(),
+            1 => "1 validation error".to_owned(),
+            n => format!("{n} validation errors"),
+        };
+        let save = save.clone();
+        ui! {
+            <div aria-live="polite">
+                {move || {
+                    let errs = errors.get();
+                    (!errs.is_empty()).then(|| ui! {
+                        <div class="callout err mx-3 mb-3">
+                            <ul class="m-0 pl-4 flex flex-col gap-1">{errs.into_iter().map(|e| ui! { <li class="whitespace-pre-wrap">{e}</li> }).collect_view()}</ul>
+                        </div>
+                    })
+                }}
+            </div>
+            <div class="card-ft items-center">
+                <span class=move || if errors.with(Vec::is_empty) { "badge ok mr-auto" } else { "badge err mr-auto" }>{count}</span>
+                <span class="text-xs text-subtle" role="status">{move || saved.get()}</span>
+                <button type="button" class="btn btn-primary" disabled=move || !errors.with(Vec::is_empty) on:click=move |_| save(())>"Save hub layer"</button>
+            </div>
+        }
+        .into_any()
     } else {
-        ui! { <span class="label">"read-only in Mode 1 — no hub layer to save"</span> }.into_any()
+        let p = path.clone();
+        ui! {
+            <div class="card-ft items-center">
+                <span class="mr-auto text-xs text-subtle">"Edit "<span class="font-mono">{path.clone()}</span>" in the repo and commit"</span>
+                <button type="button" class="btn" aria-label=format!("Copy path {path}") on:click=move |_| copy_text(&p)>"Copy path"</button>
+            </div>
+        }
+        .into_any()
     };
-    let audit = if hub_mode {
-        let lines = rows_of(&list["audit"])
+    let audit = hub_mode.then(|| {
+        let rows = rows_of(&list["audit"]);
+        if rows.is_empty() {
+            return ui! { <p class="m-0 p-4 text-xs text-subtle">"No hub layer changes yet."</p> }
+                .into_any();
+        }
+        let lines = rows
             .iter()
             .take(10)
             .map(|a| {
@@ -354,66 +475,49 @@ pub fn ExtensionsPage(
                 ui! { <li>{line}</li> }
             })
             .collect_view();
-        ui! { <ol class="m-0 flex flex-col gap-1 text-xs">{lines}</ol> }.into_any()
-    } else {
-        ui! { <p class="m-0 label">"Mode 1 has no hub audit; repo-layer changes are tracked in the repo’s git history."</p> }.into_any()
+        ui! { <ol class="m-0 py-4 pr-4 pl-8 flex flex-col gap-1 text-xs">{lines}</ol> }.into_any()
+    });
+    let pane = RwSignal::new("resolved");
+    let pane_button = move |p: &'static str, label: &'static str| {
+        ui! { <button type="button" aria-pressed=move || (pane.get() == p).to_string() on:click=move |_| pane.set(p)>{label}</button> }
     };
-    let path = text(&detail["path"]);
-    let kind_label = if kind == "agent" {
-        "agent instruction"
-    } else {
-        "template section"
-    };
-    let standard_path = format!("assets/{}", path.trim_start_matches(".dtech-aidlc/"));
     let wizard_list = StoredValue::new(list.clone());
     let seeded = StoredValue::new(vec![(format!("{kind}/{name}"), detail.clone())]);
     ui! {
-        <div class="flex flex-wrap gap-x-4 gap-y-2 items-center">
-            <h2 class="m-0 text-base font-semibold tracking-tight">"Extensions"</h2>
-            <span class="label flex-1">"Markdown layered on top of the standard prompts — never replaces them"</span>
-            {if hub_mode { ui! { <button type="button" on:click=move |_| wizard_open.set(true)>"Expand wizard"</button> }.into_any() } else { ui! { <span class="label">"read-only in Mode 1"</span> }.into_any() }}
-        </div>
-        <div class="flex flex-wrap gap-x-4 gap-y-2 items-center">
-            <div class="flex gap-1 items-center" role="group" aria-label="Layer">
-                {layer_button("hub", "Hub")}{layer_button("repo", "Repo:")}
-                <select aria-label="Repo for the repo layer" on:change=move |ev| { repo.set(event_target_value(&ev)); saved.set(String::new()) }>{repo_options}</select>
+        <div class="flex flex-wrap gap-x-3 gap-y-2 items-center">
+            <div class="seg items-center" role="group" aria-label="Layer context">
+                {hub_mode.then(|| layer_button("hub", "Hub layer"))}{layer_button("repo", "Repo:")}
+                <select class="h-[26px] py-0 border-0 bg-transparent" aria-label="Repo for the repo layer" on:change=move |ev| { repo.set(event_target_value(&ev)); saved.set(String::new()) }>{repo_options}</select>
             </div>
-            <p class="m-0 label">{hint}</p>
+            <p class="m-0 flex-1 text-xs text-muted">{hint}</p>
+            {hub_mode.then(|| ui! { <button type="button" class="btn" on:click=move |_| wizard_open.set(true)>"Expand wizard"</button> })}
         </div>
-        <div class="flex flex-wrap gap-4 items-start">
-            <nav class="card p-4 flex flex-col gap-2" aria-label="Extension files">
+        <div class="card ext p-0">
+            <nav class="tree" aria-label="Extension files">
                 {group("agent", "Agents")}{group("template", "Templates")}
-                <p class="m-0 text-xs text-muted">{if hub_mode { "H hub · R repo · · absent" } else { "R repo · · absent" }}</p>
+                <p class="m-0 px-2.5 pt-3 text-[11px] text-subtle">{if hub_mode { "H hub · R repo · highlighted = present" } else { "R repo · highlighted = present" }}</p>
             </nav>
-            <div class="flex-1 min-w-0 flex flex-col gap-4">
-                <div class="flex flex-wrap gap-2 items-center">
-                    <h3 class="m-0 text-sm font-semibold">{path.clone()}</h3>
-                    <span class="label">{kind_label}</span>
+            <div class="flex flex-col">
+                <div class="tabs" role="tablist" aria-label="Layer" on:keydown=on_tab_key>
+                    {tab_buttons}
+                    <div class="grow"></div>
+                    {(!hub_mode).then(|| ui! { <span class="badge plain self-center">"read-only in Mode 1"</span> })}
+                    {chip}
                 </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                    {col("Standard · read-only".into(), standard_path, pre(text(&detail["standard"])))}
-                    {hub_col}
-                    {repo_col}
-                    <section class="card p-4 min-w-0 flex flex-col gap-2">
-                        <h3 class="card-title m-0">"Resolved brief"</h3>
-                        <span class="label">"what claude -p receives"</span>
-                        <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{preview}</pre>
-                    </section>
+                <div role="tabpanel" id="ext-layer-panel" class="flex-1 flex flex-col" aria-labelledby=move || format!("ext-tab-{}", tab.get())>
+                    {standard_pane}{hub_pane}{repo_pane}
                 </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <section class="card p-4 flex flex-col gap-2">
-                        <h3 class="card-title m-0">"Validation"</h3>
-                        <ul class="m-0 flex flex-col gap-1" aria-live="polite">
-                            {move || {
-                                let errs = errors.get();
-                                if errs.is_empty() { ui! { <li class="label">"No validation errors."</li> }.into_any() } else { errs.into_iter().map(|e| ui! { <li class="err whitespace-pre-wrap">{e}</li> }).collect_view().into_any() }
-                            }}
-                        </ul>
-                        <div class="flex flex-wrap gap-2 items-center">{save_row}<span class="label" role="status">{move || saved.get()}</span></div>
-                        <p class="m-0 label">{save_hint}</p>
-                    </section>
-                    <section class="card p-4 flex flex-col gap-2"><h3 class="card-title m-0">"Audit"</h3>{audit}</section>
+                {footer}
+            </div>
+            <div class="flex flex-col">
+                <div class="tabs" role="group" aria-label="Resolved brief or audit">
+                    {pane_button("resolved", "Resolved brief")}
+                    {hub_mode.then(|| pane_button("audit", "Audit"))}
+                    <div class="grow"></div>
+                    <span class="self-center text-xs text-subtle">"what claude -p receives"</span>
                 </div>
+                <pre class="m-0 p-4 overflow-auto text-xs whitespace-pre-wrap" hidden=move || pane.get() != "resolved">{preview}</pre>
+                {audit.map(|a| ui! { <div hidden=move || pane.get() != "audit">{a}</div> })}
             </div>
         </div>
         {hub_mode.then(|| ui! {
@@ -422,6 +526,107 @@ pub fn ExtensionsPage(
             </Modal>
         })}
     }
+}
+
+/// The editor card's layer tabs: `(key, label, accessible name)`.
+const HUB_TABS: [(&str, &str, Option<&str>); 3] = [
+    ("standard", "Standard", None),
+    ("hub", "Hub ✎", Some("Hub layer, editable")),
+    ("repo", "Repo 🔒", Some("Repo layer, read-only")),
+];
+const REPO_TABS: [(&str, &str, Option<&str>); 2] = [
+    ("standard", "Standard", None),
+    ("repo", "Repo 🔒", Some("Repo layer, read-only")),
+];
+
+/// Why `:w` saves nothing: the first validation error as the status line shows it, with the
+/// number of others. `None` when there is no error.
+pub(crate) fn write_refusal(errors: &[String]) -> Option<String> {
+    let first = errors.first()?.lines().next().unwrap_or_default();
+    Some(match errors.len() - 1 {
+        0 => format!("E: {first}"),
+        more => format!("E: {first} (+{more} more)"),
+    })
+}
+
+/// Where a piece of the resolved brief comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    Standard,
+    Hub,
+    Repo,
+}
+
+/// Splits a resolved brief (`core::extension::preview`: per kind, the standard text, then each
+/// layer as `\n<!-- … layer · rev -->\n<text>`) into pieces by source (spec Q4). `layers` is the
+/// selected item's layer texts in preview order, the texts the preview was built from. Its blocks
+/// are the first markers (agent selected) or the last ones (template selected); each ends after
+/// its known text, or, when that text does not match, without running over standard text. The
+/// other kind's blocks end at the next marker, the selected template's standard text, or the end.
+pub fn segments(
+    preview: &str,
+    agent_selected: bool,
+    standard: &str,
+    layers: &[&str],
+) -> Vec<(Source, String)> {
+    // (start of the leading "\n", end of the marker line, source)
+    let markers: Vec<(usize, usize, Source)> = preview
+        .match_indices("\n<!-- ")
+        .filter_map(|(at, _)| {
+            let line = &preview[at + 1..];
+            let line_end = at + 1 + line.find('\n').unwrap_or(line.len());
+            let head = &preview[at + 1..line_end];
+            if !head.ends_with(" -->") || !head.contains(" layer · ") {
+                return None;
+            }
+            let source = if head.starts_with("<!-- hub layer") {
+                Source::Hub
+            } else {
+                Source::Repo
+            };
+            Some((at, line_end, source))
+        })
+        .collect();
+    let (n, k) = (markers.len(), layers.len().min(markers.len()));
+    let first_selected = if agent_selected { 0 } else { n - k };
+    let selected = |i: usize| (first_selected..first_selected + k).contains(&i);
+    let mut out: Vec<(Source, String)> = Vec::new();
+    let mut push = |source: Source, piece: &str| {
+        if piece.is_empty() {
+            return;
+        }
+        match out.last_mut() {
+            Some((s, t)) if *s == source && source == Source::Standard => t.push_str(piece),
+            _ => out.push((source, piece.to_owned())),
+        }
+    };
+    let mut pos = 0;
+    for (i, &(start, line_end, source)) in markers.iter().enumerate() {
+        if start < pos {
+            continue;
+        }
+        push(Source::Standard, &preview[pos..start]);
+        let next = markers.get(i + 1).map_or(preview.len(), |m| m.0);
+        let end = if selected(i) {
+            let known = layers[i - first_selected];
+            let body = line_end + 1;
+            match preview.get(body..) {
+                Some(t) if t.starts_with(known) => (body + known.len()).min(next),
+                _ if !agent_selected || selected(i + 1) => next,
+                _ => line_end,
+            }
+        } else if !agent_selected && !standard.is_empty() {
+            preview[line_end..next]
+                .find(standard)
+                .map_or(next, |at| line_end + at)
+        } else {
+            next
+        };
+        push(source, &preview[start..end]);
+        pos = end;
+    }
+    push(Source::Standard, &preview[pos..]);
+    out
 }
 
 const TYPES: [(&str, &str); 4] = [
@@ -434,8 +639,8 @@ const EXAMPLE_AGENT: &str =
     "Explain how the design addresses the project's accessibility requirements.";
 const EXAMPLE_TEMPLATE: &str = "## Accessibility considerations\nDescribe the accessibility requirements and how the design addresses them.";
 
-/// The Expand wizard (hub only, D8), as `/dtech-aidlc-expand`. Nothing is sent before the Save
-/// click; the repo layer gets a suggestion to copy and commit, never a write.
+/// The Expand wizard (hub only, D8), as `/dtech-aidlc-expand`. Nothing is sent before Save (the
+/// button or `:w`); the repo layer gets a suggestion to copy and commit, never a write.
 #[component]
 pub fn Wizard(
     list: Value,
@@ -454,7 +659,9 @@ pub fn Wizard(
     let agent = RwSignal::new("dtech-aidlc-designer".to_owned());
     let template = RwSignal::new("design".to_owned());
     let details = RwSignal::new(details);
-    let texts = RwSignal::new(Vec::<(String, String)>::new());
+    // One text per `layer:kind/name`: (key, starting text, text). The text signals outlive the
+    // editors, which are rebuilt when the type, layer or item changes.
+    let texts = RwSignal::new(Vec::<(String, String, ArcRwSignal<String>)>::new());
     let msg = RwSignal::new(String::new());
     let repo = StoredValue::new(repo);
     let names = move |k: &str| {
@@ -470,15 +677,14 @@ pub fn Wizard(
         "template" => vec![("template", template.get())],
         _ => vec![("agent", agent.get())],
     };
-    let radios = move |legend: &'static str,
-                       group: &'static str,
-                       opts: Vec<(&'static str, String)>,
-                       sig: RwSignal<&'static str>| {
-        let inputs = opts
+    let seg = move |legend: &'static str,
+                    opts: Vec<(&'static str, String)>,
+                    sig: RwSignal<&'static str>| {
+        let buttons = opts
             .into_iter()
-            .map(|(v, label)| ui! { <label class="flex items-center gap-1 text-sm"><input type="radio" name=group value=v prop:checked=move || sig.get() == v on:change=move |_| sig.set(v)/>{label}</label> })
+            .map(|(v, label)| ui! { <button type="button" aria-pressed=move || (sig.get() == v).to_string() on:click=move |_| sig.set(v)>{label}</button> })
             .collect_view();
-        ui! { <fieldset class="flex flex-wrap gap-2 items-center"><legend class="text-xs text-muted">{legend}</legend>{inputs}</fieldset> }
+        ui! { <div class="field"><span>{legend}</span><div class="seg normal-case tracking-normal" role="group" aria-label=legend>{buttons}</div></div> }
     };
     let pick = move |label: &'static str, k: &'static str, sig: RwSignal<String>| {
         let opts = names(k)
@@ -488,90 +694,18 @@ pub fn Wizard(
                 ui! { <option value=v selected=move || sig.get() == n2>{n}</option> }
             })
             .collect_view();
-        ui! { <Field label=label><select on:change=move |ev| sig.set(event_target_value(&ev))>{opts}</select></Field> }
+        ui! { <Field label=label grow=true><select class="select" on:change=move |ev| sig.set(event_target_value(&ev))>{opts}</select></Field> }
     };
-    let block = move |k: &'static str, n: String| {
-        let key = format!("{k}/{n}");
-        let Some(d) = details.with(|ds| ds.iter().find(|(x, _)| *x == key).map(|(_, d)| d.clone()))
-        else {
-            let path = format!("/api/extensions/{key}");
-            let key2 = key.clone();
-            spawn(async move {
-                match session.get(&path).await {
-                    Ok(d) => details.update(|ds| ds.push((key2, d))),
-                    Err(e) => msg.set(e.to_string()),
-                }
-            });
-            return ui! { <p class="m-0 label">{format!("Loading {key}…")}</p> }.into_any();
-        };
-        let hub_layer = layer.get() == "hub";
-        let r = repo.get_value();
-        let old = if hub_layer {
-            d["hub"]["text"].as_str().map(str::to_owned)
-        } else {
-            rows_of(&d["repos"])
-                .iter()
-                .find(|x| x["name"] == r.as_str())
-                .and_then(|x| x["text"].as_str().map(str::to_owned))
-        };
-        let example = if k == "agent" {
-            EXAMPLE_AGENT
-        } else {
-            EXAMPLE_TEMPLATE
-        };
-        let tk = format!("{}:{key}", layer.get());
-        if !texts.with(|t| t.iter().any(|(x, _)| *x == tk)) {
-            let start = old
-                .clone()
-                .filter(|o| !o.trim().is_empty())
-                .unwrap_or_else(|| example.to_owned());
-            texts.update(|t| t.push((tk.clone(), start)));
+    let close = move || open.set(false);
+    // `:q` asks before dropping changed text; `:q!` does not.
+    let quit = Callback::new(move |force: bool| {
+        let dirty =
+            texts.with_untracked(|t| t.iter().any(|(_, start, s)| s.get_untracked() != *start));
+        if force || !dirty || confirm("Discard the wizard's changes?") {
+            close();
         }
-        let tk2 = tk.clone();
-        let value = move || {
-            texts.with(|t| {
-                t.iter()
-                    .find(|(x, _)| *x == tk2)
-                    .map(|(_, v)| v.clone())
-                    .unwrap_or_default()
-            })
-        };
-        let tk3 = tk.clone();
-        let path = text(&d["path"]);
-        let heading = format!(
-            "{}{path}",
-            if hub_layer {
-                "hub ".to_owned()
-            } else {
-                format!("{}:", if r.is_empty() { "-" } else { &r })
-            }
-        );
-        let copy_note = format!(
-            "Copied. Commit it at {path} in repo {} through a PR.",
-            if r.is_empty() { "-" } else { &r }
-        );
-        let value2 = value.clone();
-        ui! {
-            <section class="card p-4 flex flex-col gap-2">
-                <h3 class="card-title m-0">{heading}</h3>
-                <span class="label">"Existing content"</span>
-                <pre class="m-0 overflow-auto max-h-48 text-xs whitespace-pre-wrap">{old.unwrap_or_else(|| "absent".into())}</pre>
-                <span class="label">"Example"</span>
-                <pre class="m-0 overflow-auto max-h-48 text-xs whitespace-pre-wrap">{example}</pre>
-                <span class="label">{if hub_layer { "New hub layer text" } else { "Suggestion" }}</span>
-                <textarea rows="6" spellcheck="false" class="w-full font-mono" aria-label=format!("Suggested text for {path}") prop:value=value
-                    on:input=move |ev| { let v = event_target_value(&ev); texts.update(|t| if let Some(x) = t.iter_mut().find(|(x, _)| *x == tk3) { x.1 = v; }) }></textarea>
-                {(!hub_layer).then(|| ui! {
-                    <div class="flex flex-wrap gap-2 items-center">
-                        <button type="button" on:click=move |_| { copy_text(&value2()); msg.set(copy_note.clone()) }>"Copy suggestion"</button>
-                        <code class="text-xs">{path.clone()}</code>
-                    </div>
-                })}
-            </section>
-        }
-        .into_any()
-    };
-    let save = move |_| {
+    });
+    let save = move |()| {
         msg.set(String::new());
         let jobs: Vec<(&'static str, String, Option<Value>, String)> = targets()
             .into_iter()
@@ -581,8 +715,8 @@ pub fn Wizard(
                     details.with(|ds| ds.iter().find(|(x, _)| *x == key).map(|(_, d)| d.clone()));
                 let t = texts.with(|t| {
                     t.iter()
-                        .find(|(x, _)| *x == format!("hub:{key}"))
-                        .map(|(_, v)| v.clone())
+                        .find(|(x, _, _)| *x == format!("hub:{key}"))
+                        .map(|(_, _, s)| s.get_untracked())
                         .unwrap_or_default()
                 });
                 (k, n, d, t)
@@ -602,6 +736,87 @@ pub fn Wizard(
             reload.update(|x| *x += 1);
         });
     };
+    let block = move |k: &'static str, n: String| {
+        let key = format!("{k}/{n}");
+        let Some(d) = details.with(|ds| ds.iter().find(|(x, _)| *x == key).map(|(_, d)| d.clone()))
+        else {
+            let path = format!("/api/extensions/{key}");
+            let key2 = key.clone();
+            spawn(async move {
+                match session.get(&path).await {
+                    Ok(d) => details.update(|ds| ds.push((key2, d))),
+                    Err(e) => msg.set(e.to_string()),
+                }
+            });
+            return ui! { <p class="m-0 text-sm text-muted">{format!("Loading {key}…")}</p> }
+                .into_any();
+        };
+        let hub_layer = layer.get() == "hub";
+        let r = repo.get_value();
+        let old = if hub_layer {
+            d["hub"]["text"].as_str().map(str::to_owned)
+        } else {
+            rows_of(&d["repos"])
+                .iter()
+                .find(|x| x["name"] == r.as_str())
+                .and_then(|x| x["text"].as_str().map(str::to_owned))
+        };
+        let example = if k == "agent" {
+            EXAMPLE_AGENT
+        } else {
+            EXAMPLE_TEMPLATE
+        };
+        let tk = format!("{}:{key}", layer.get());
+        let found = texts.with_untracked(|t| {
+            t.iter()
+                .find(|(x, _, _)| *x == tk)
+                .map(|(_, _, s)| s.clone())
+        });
+        let value = found.unwrap_or_else(|| {
+            let start = old
+                .clone()
+                .filter(|o| !o.trim().is_empty())
+                .unwrap_or_else(|| example.to_owned());
+            let s = ArcRwSignal::new(start.clone());
+            texts.update(|t| t.push((tk, start, s.clone())));
+            s
+        });
+        let suggestion = value.clone();
+        let value = RwSignal::from(value);
+        let path = text(&d["path"]);
+        let heading = format!(
+            "{}{path}",
+            if hub_layer {
+                "hub ".to_owned()
+            } else {
+                format!("{}:", if r.is_empty() { "-" } else { &r })
+            }
+        );
+        let copy_note = format!(
+            "Copied. Commit it at {path} in repo {} through a PR.",
+            if r.is_empty() { "-" } else { &r }
+        );
+        let editor = if hub_layer {
+            ui! { <MarkdownEditor label=heading rows=6 value on_write=Callback::new(move |()| save(())) on_quit=quit/> }.into_any()
+        } else {
+            ui! { <MarkdownEditor label=heading rows=6 value on_quit=quit/> }.into_any()
+        };
+        ui! {
+            <section class="flex flex-col gap-2">
+                <div class="eyebrow">"Existing content"</div>
+                <pre class="card p-3 m-0 overflow-auto max-h-48 text-xs whitespace-pre-wrap">{old.unwrap_or_else(|| "absent".into())}</pre>
+                <div class="callout info"><b>"i"</b><div class="whitespace-pre-wrap"><b>"Example"</b>" · "{example}</div></div>
+                {editor}
+                {(!hub_layer).then(|| ui! {
+                    <div class="flex flex-wrap gap-2 items-center">
+                        <button type="button" class="btn" on:click=move |_| { copy_text(&suggestion.get_untracked()); msg.set(copy_note.clone()) }>"Copy suggestion"</button>
+                        <code class="text-xs">{path.clone()}</code>
+                    </div>
+                })}
+            </section>
+        }
+        .into_any()
+    };
     let body = move || {
         if kind.get() == "none" {
             return ui! { <p class="m-0">"Use the standard workflow. No extension is needed."</p> }
@@ -617,8 +832,8 @@ pub fn Wizard(
         ];
         let k = kind.get();
         ui! {
-            {radios("Layer", "wiz-layer", layers, layer)}
-            <div class="flex flex-wrap gap-4">
+            <div class="flex flex-wrap gap-4 items-end">
+                {seg("Layer", layers, layer)}
                 {(k != "template").then(|| pick("Agent", "agent", agent))}
                 {(k != "agent").then(|| pick("Stage", "template", template))}
             </div>
@@ -631,19 +846,23 @@ pub fn Wizard(
             return ().into_any();
         }
         if layer.get() == "hub" {
-            ui! { <button type="button" class="btn-primary" on:click=save>"Save hub layer"</button> }.into_any()
+            ui! { <button type="button" class="btn btn-primary" on:click=move |_| save(())>"Save hub layer"</button> }.into_any()
         } else {
-            ui! { <span class="label">"Repo layer: copy the suggestion and commit it in the repo; Build and later read it from the base commit."</span> }.into_any()
+            ui! { <span class="mr-auto text-xs text-subtle">"Repo layer: copy the suggestion and commit it in the repo; Build and later read it from the base commit."</span> }.into_any()
         }
     };
     ui! {
         <div class="flex flex-col gap-4">
-            {radios("Type", "wiz-type", TYPES.iter().map(|(v, l)| (*v, (*l).to_owned())).collect(), kind)}
+            <div class="flex items-end gap-4">
+                {seg("Type", TYPES.iter().map(|(v, l)| (*v, (*l).to_owned())).collect(), kind)}
+                <div class="grow"></div>
+                <button type="button" class="btn btn-ghost btn-sm" aria-label="Close the wizard" on:click=move |_| close()>"✕"</button>
+            </div>
             {body}
-            <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
-            <div class="flex flex-wrap gap-2 items-center">
+            <p class="m-0 text-sm text-err" role="alert">{move || msg.get()}</p>
+            <div class="flex flex-wrap gap-2 items-center justify-end">
                 {foot}
-                <button type="button" on:click=move |_| open.set(false)>"Close"</button>
+                <button type="button" class="btn btn-ghost" on:click=move |_| close()>"Close"</button>
             </div>
         </div>
     }

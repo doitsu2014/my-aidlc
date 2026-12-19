@@ -1,0 +1,220 @@
+{
+  "id": "v4-ui-p3-board-and-the-needs-you-inbox",
+  "title": "v4 UI P3: Board and the Needs-you inbox",
+  "parent": "v4-ui-p4-intent-page",
+  "created": "2026-12-18T15:33:16.379Z",
+  "stage": "closed",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:9f87c3d19af34d50:8839",
+      "note": "Reviewer approve. Suggestions for Design: count hides at 0; classes not style= for board.html inline styles; N guard also for contenteditable/select (P4 shortcut guard).",
+      "at": "2026-12-18T15:36:09.138Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "design": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:bcd38f713399e6a5:37381",
+      "note": "Re-review approve. Builder notes: class: names cannot contain [ (use tuple form or .modal-narrow); .btn-sm after .btn in @layer components.",
+      "at": "2026-12-18T15:55:58.281Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "build": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "build:fnv1a64:249d54ebe5bcefe6:30:plan:fnv1a64:252396fd9280dfa2:37468",
+      "note": "Reviewer approve; gate fmt/clippy/test pass. Non-blocking: irow 44px id column wraps long ids; no SSR test of Review href with token; palette.rs header comment re-wrap.",
+      "at": "2026-12-18T16:42:59.155Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "test": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:5f92865588af7146:9831",
+      "note": "Reviewer approve. Caveat: browser evidence for Review/Retry/Mark Done/six-page count predates fix commit 99f3b40 (one-line, cannot regress); AC17 and AC4 network log are Deploy attachments.",
+      "at": "2026-12-18T16:50:32.105Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-18T15:33:16.379Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T15:34:56.797Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T15:36:09.138Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:9f87c3d19af34d50:8839",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Reviewer approve. Suggestions for Design: count hides at 0; classes not style= for board.html inline styles; N guard also for contenteditable/select (P4 shortcut guard)."
+    },
+    {
+      "at": "2026-12-18T15:44:55.812Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T15:49:16.998Z",
+      "action": "reject",
+      "stage": "design",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:a05b391560273970:32083",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "1) token_stays_in_the_header (http.rs) will fail: Session::link adds a third token.get_untracked line; R6/AC16 wrongly say unchanged - update the test's reads list or read token another way, add to Files table. 2) hub_js_strings pins '/settings#hub-repos' in BOARD_RS; R9/AC13 remove it - name the test change. 3) R12 omits .btn-sm (not in tailwind.css) - add or use utilities; say how .nav a .count is pushed right. Non-blocking: Tasks.list read via with/get_untracked (ApiError maybe not Clone)."
+    },
+    {
+      "at": "2026-12-18T15:53:32.720Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T15:55:58.281Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:bcd38f713399e6a5:37381",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Re-review approve. Builder notes: class: names cannot contain [ (use tuple form or .modal-narrow); .btn-sm after .btn in @layer components."
+    },
+    {
+      "at": "2026-12-18T16:04:52.455Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T16:07:23.882Z",
+      "action": "reject",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:fe727ee64ae040d6:35108",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "1) Drop deviation 3: Tailwind v4.3.5 generates aria-invalid:border-err -> [aria-invalid=true]; use spec's class; fix gate grep to match aria-invalid. 2) Tailwind scanner ignores class:name=... utilities (opacity-75, max-w-3xl); step 6 removes the only literal max-w-3xl so existing modals lose width: make '@source inline(\"opacity-75 max-w-3xl\");' a definite part of step 7, rewrite that Risk, add a source-pin test or grep, use grep -o on minified CSS. Non-blocking: list(&root).unwrap()[0] in step 1 test; consider CSS step before step 5; consider splitting step 6."
+    },
+    {
+      "at": "2026-12-18T16:09:55.854Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T16:11:45.706Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:252396fd9280dfa2:37468",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    {
+      "at": "2026-12-18T16:41:25.771Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T16:42:59.155Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "build:fnv1a64:249d54ebe5bcefe6:30:plan:fnv1a64:252396fd9280dfa2:37468",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Reviewer approve; gate fmt/clippy/test pass. Non-blocking: irow 44px id column wraps long ids; no SSR test of Review href with token; palette.rs header comment re-wrap."
+    },
+    {
+      "at": "2026-12-18T16:49:19.518Z",
+      "action": "report",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T16:50:32.105Z",
+      "action": "approve",
+      "stage": "test",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:5f92865588af7146:9831",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Reviewer approve. Caveat: browser evidence for Review/Retry/Mark Done/six-page count predates fix commit 99f3b40 (one-line, cannot regress); AC17 and AC4 network log are Deploy attachments."
+    },
+    {
+      "at": "2026-12-19T04:57:10.004Z",
+      "action": "close",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "note": "ships with P6"
+    }
+  ],
+  "closed": {
+    "reason": "ships with P6",
+    "at_stage": "deploy",
+    "by": "ductranhuu",
+    "origin": "claude-session",
+    "at": "2026-12-19T04:57:10.004Z"
+  }
+}

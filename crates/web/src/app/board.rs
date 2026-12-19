@@ -5,12 +5,16 @@
 use super::client::{
     confirm, copy_text, focus, local, reveal, spawn, use_session, ApiError, NavLink, Session,
 };
+use super::editor::MarkdownEditor;
 use super::format::{
-    artifact_tabs, decision_row, dur, full, gate_body, next_tab, rail_state, short, Decision,
+    artifact_tabs, decision_row, dur, full, gate_body, needs_you, next_tab, rail_label, rail_state,
+    short, Decision, Need, NeedItem, STRIP_MAX,
 };
 use super::settings::{rows_of, text};
-use super::sidebar::HubInfo;
-use super::{or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, StageRail, Stepper};
+use super::sidebar::{HubInfo, Tasks};
+use super::{
+    or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, StageChip, StageRail, Stepper,
+};
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 use serde_json::{json, Value};
@@ -58,10 +62,11 @@ fn via_label(v: &Value) -> String {
 /// P2d R7: a hub with no repos cannot pass Design; say so where tasks and intents are made.
 #[component]
 fn RepoBanner(repos: Vec<Value>) -> impl IntoView {
+    let session = use_session();
     (repos.is_empty()).then(|| {
         ui! {
             <div role="status" class="card callout warn p-4 flex flex-wrap gap-2 items-center">
-                {EMPTY_HUB}" "<a href="/settings#hub-repos">"Open Settings → Repos"</a>
+                {EMPTY_HUB}" "<a href=session.link("/settings", "hub-repos")>"Open Settings → Repos"</a>
             </div>
         }
     })
@@ -99,9 +104,8 @@ fn hub_root() -> Signal<Option<String>> {
 #[component]
 pub fn BoardView() -> impl IntoView {
     let session = use_session();
-    let reload = RwSignal::new(0);
-    let tasks = load(session, "/api/tasks".into(), reload);
-    let repos = load(session, "/api/settings/repos".into(), reload);
+    let tasks = expect_context::<Tasks>();
+    let repos = load(session, "/api/settings/repos".into(), tasks.reload);
     let msg = RwSignal::new(String::new());
     let new_open = RwSignal::new(false);
     let name = hub_name();
@@ -111,51 +115,56 @@ pub fn BoardView() -> impl IntoView {
             .and_then(Result::ok)
             .map(|v| rows_of(&v["repos"]))
     };
-    let mark_done = move |id: String| {
-        spawn(async move {
-            match session
-                .send("POST", &format!("/api/tasks/{id}/done"), &json!({}))
-                .await
-            {
-                Ok(_) => reload.update(|n| *n += 1),
-                Err(e) => msg.set(e.to_string()),
+    #[cfg(feature = "hydrate")]
+    {
+        use super::palette::{
+            in_editable, modal_open, shortcut, KeyPress, Overlay, OverlaySignal, Shortcut,
+        };
+        let overlays = use_context::<OverlaySignal>();
+        let handle = window_event_listener(leptos::ev::keydown, move |ev| {
+            if ev.repeat() {
+                return;
             }
-        })
-    };
+            let key = ev.key();
+            let press = KeyPress {
+                key: &key,
+                ctrl: ev.ctrl_key(),
+                meta: ev.meta_key(),
+                alt: ev.alt_key(),
+            };
+            let open = overlays
+                .and_then(|o| o.0.get_untracked())
+                .or_else(|| modal_open().then_some(Overlay::Dialog));
+            if shortcut(&press, in_editable(&ev), open) == Some(Shortcut::NewTask) {
+                ev.prevent_default();
+                new_open.set(true);
+            }
+        });
+        on_cleanup(move || handle.remove());
+    }
+    // The sidebar owns the one `/api/tasks` fetch; the Board only reads it.
     let body = move || {
-        tasks.get().map(|r| {
-            or_error(r, |v| {
-                let list = rows_of(&v);
-                let banners = list
-                    .iter()
-                    .filter(|t| t["suggest_done"] == true)
-                    .map(|t| {
-                        let id = text(&t["id"]);
-                        let line = format!("{id} {}: All intents finished Maintain — Mark Done?", text(&t["title"]));
-                        ui! {
-                            <div class="card p-4 flex flex-wrap gap-x-4 gap-y-2 items-center">
-                                <span class="flex-1">{line}</span>
-                                <button type="button" class="btn-primary" on:click=move |_| mark_done(id.clone())>"Confirm"</button>
-                            </div>
-                        }
-                    })
-                    .collect_view();
+        tasks.list.with(|l| match l {
+            None => None,
+            Some(Err(e)) => Some(ui! { <p class="m-0 err">{e.to_string()}</p> }.into_any()),
+            Some(Ok(v)) => Some(
                 ui! {
-                    {banners}
-                    <TaskColumns tasks=list/>
+                    <NeedsYou items=needs_you(v) msg/>
+                    <TaskColumns tasks=rows_of(v) new_open/>
                 }
-            })
+                .into_any(),
+            ),
         })
     };
     ui! {
         <main id="view-board">
             <PageBar title=Signal::derive(move || format!("Board · {}", name.get())) msg>
-                <button type="button" class="btn-primary" on:click=move |_| new_open.set(true)>"+ New task"</button>
+                <button type="button" class="btn btn-primary" aria-keyshortcuts="N" on:click=move |_| new_open.set(true)>"+ New task"</button>
             </PageBar>
             <div class="px-4 py-6 flex flex-col gap-6">
                 <Suspense>{move || repo_list().map(|repos| ui! { <RepoBanner repos/> })}</Suspense>
-                <Suspense>{body}</Suspense>
-                <Modal title="New task" open=new_open>
+                {body}
+                <Modal title="New task" open=new_open narrow=true>
                     {move || ui! { <NewTask repos=repo_list().unwrap_or_default() open=new_open/> }}
                 </Modal>
             </div>
@@ -163,79 +172,237 @@ pub fn BoardView() -> impl IntoView {
     }
 }
 
-/// The New, Active and Done columns.
+/// The Needs-you strip: the first `STRIP_MAX` items, then "+n more", which shows the rest in
+/// place. Absent when nothing needs the reviewer.
 #[component]
-fn TaskColumns(tasks: Vec<Value>) -> impl IntoView {
+fn NeedsYou(items: Vec<NeedItem>, msg: RwSignal<String>) -> impl IntoView {
+    let total = items.len();
+    let expanded = RwSignal::new(false);
+    let items = StoredValue::new(items);
+    let cards = move || {
+        let shown = if expanded.get() { total } else { STRIP_MAX };
+        items.with_value(|items| {
+            items
+                .iter()
+                .take(shown)
+                .map(|item| ui! { <NeedCard item=item.clone() msg/> })
+                .collect_view()
+        })
+    };
+    let more = move || {
+        (!expanded.get() && total > STRIP_MAX).then(|| {
+            let label = format!("+{} more", total - STRIP_MAX);
+            ui! { <button type="button" class="btn btn-ghost mt-2" on:click=move |_| expanded.set(true)>{label}</button> }
+        })
+    };
+    (total > 0).then(|| {
+        ui! {
+            <section aria-label="Needs you">
+                <div class="flex items-center gap-2 mb-2.5">
+                    <h2 class="m-0 text-sm font-semibold">"Needs you"</h2>
+                    <span class="badge warn plain">{total}</span>
+                </div>
+                <div class="inbox">{cards}</div>
+                {more}
+            </section>
+        }
+    })
+}
+
+/// One Needs-you card. Its action posts with an empty body; success refreshes the tasks (strip,
+/// columns and sidebar count), an error goes to the page status line.
+#[component]
+fn NeedCard(item: NeedItem, msg: RwSignal<String>) -> impl IntoView {
+    let session = use_session();
+    let Tasks { reload, .. } = expect_context::<Tasks>();
+    let act = move |path: String| {
+        spawn(async move {
+            match session.send("POST", &path, &json!({})).await {
+                Ok(_) => reload.update(|n| *n += 1),
+                Err(e) => msg.set(e.to_string()),
+            }
+        })
+    };
+    let NeedItem {
+        need,
+        id,
+        title,
+        stage,
+        task_id,
+        task_title,
+        intents,
+    } = item;
+    let head = |badge: AnyView, id: String| {
+        ui! { <div class="flex items-center gap-2">{badge}<span class="flex-1"></span><span class="id">{id}</span></div> }
+    };
+    let chip = ui! { <StageChip stage/> };
+    let intent = format!("/board/intent/{id}");
+    match need {
+        Need::Awaiting => ui! {
+            <article class="card approve p-3 px-3.5">
+                {head(ui! { <Badge state="awaiting_approval"/> }.into_any(), id)}
+                <div class="font-semibold">{title}</div>
+                <div class="flex items-center gap-1.5 text-xs text-muted">{chip}" gate"</div>
+                <div class="flex items-center gap-2">
+                    <a class="btn btn-sm btn-primary" href=session.link(&intent, "decision")>"Review"</a>
+                    <span class="text-xs text-subtle">{format!("{task_id} {task_title}")}</span>
+                </div>
+            </article>
+        }
+        .into_any(),
+        Need::Blocked => {
+            let retry = format!("/api/intents/{id}/retry");
+            ui! {
+                <article class="card p-3 px-3.5">
+                    {head(ui! { <Badge state="blocked"/> }.into_any(), id)}
+                    <div class="font-semibold">{title}</div>
+                    <div class="flex items-center gap-1.5 text-xs text-muted">{chip}</div>
+                    <div class="flex items-center gap-2">
+                        <button type="button" class="btn btn-sm" on:click=move |_| act(retry.clone())>"Retry"</button>
+                        <NavLink class="btn btn-sm btn-ghost" href=intent>"Open"</NavLink>
+                    </div>
+                </article>
+            }
+            .into_any()
+        }
+        Need::ReadyToClose => {
+            let done = format!("/api/tasks/{id}/done");
+            ui! {
+                <article class="card p-3 px-3.5">
+                    {head(ui! { <span class="badge ok">"ready to close"</span> }.into_any(), id)}
+                    <div class="font-semibold">{title}</div>
+                    <div class="text-xs text-muted">{format!("All {intents} intents done or closed")}</div>
+                    <div class="flex items-center gap-2">
+                        <button type="button" class="btn btn-sm btn-primary" on:click=move |_| act(done.clone())>"Mark Done"</button>
+                    </div>
+                </article>
+            }
+            .into_any()
+        }
+    }
+}
+
+/// The New, Active and Done columns, newest task first. Done shows its newest card, then
+/// "Show n more". An empty New column offers to create the first task.
+#[component]
+fn TaskColumns(tasks: Vec<Value>, new_open: RwSignal<bool>) -> impl IntoView {
     let cols = ["New", "Active", "Done"]
         .map(|status| {
             let list: Vec<Value> = tasks
                 .iter()
                 .filter(|t| t["status"] == status)
+                .rev()
                 .cloned()
                 .collect();
             let count = list.len();
-            let cards = list
-                .into_iter()
-                .map(|t| ui! { <TaskCard t/> })
-                .collect_view();
+            let cards = if count == 0 {
+                empty_column(status, new_open)
+            } else if status == "Done" {
+                ui! { <DoneCards list/> }.into_any()
+            } else {
+                list.into_iter()
+                    .map(|t| ui! { <TaskCard t/> })
+                    .collect_view()
+                    .into_any()
+            };
             ui! {
-                <section class="card p-4 flex-1 min-w-64 flex flex-col gap-2 items-stretch">
-                    <h2 class="card-title m-0">{format!("{status} ({count})")}</h2>
+                <section class="col" aria-label=status>
+                    <div class="col-hd">{status}" "<span class="n">{count}</span></div>
                     {cards}
                 </section>
             }
         })
         .collect_view();
-    ui! { <div class="flex flex-wrap gap-4 items-start">{cols}</div> }
+    ui! { <div class="kanban">{cols}</div> }
 }
 
-/// A task: title link, id, description, intent count, hint chips, and stage dots per intent.
-#[component]
-fn TaskCard(t: Value) -> impl IntoView {
-    let session = use_session();
-    let id = text(&t["id"]);
-    let intents = rows_of(&t["intents"]).len();
-    // The per-intent stages come from the task's detail.
-    let detail_path = format!("/api/tasks/{id}");
-    let detail = LocalResource::new(move || {
-        let path = detail_path.clone();
-        async move {
-            if intents == 0 {
-                Ok(Value::Null)
-            } else {
-                session.get(&path).await
-            }
+/// The placeholder of an empty column.
+fn empty_column(status: &str, new_open: RwSignal<bool>) -> AnyView {
+    match status {
+        "New" => ui! {
+            <div class="text-subtle text-center p-6 text-xs flex flex-col items-center gap-2">
+                "No tasks."
+                <button type="button" class="btn btn-ghost" on:click=move |_| new_open.set(true)>"Create the first task"</button>
+            </div>
         }
-    });
-    let dots = move || {
-        detail.get().and_then(Result::ok).map(|d| {
-            rows_of(&d["intents_detail"])
-                .into_iter()
-                .map(|i| {
-                    let iid = text(&i["id"]);
-                    ui! { <div class="flex items-center gap-2"><span class="text-xs text-muted font-mono">{iid}</span><StageRail stage=text(&i["stage"]) state=rail_state(&text(&i["status"]), &text(&i["runner"]))/></div> }
-                })
+        .into_any(),
+        "Active" => ui! { <p class="m-0 text-subtle text-center p-6 text-xs">"Nothing running"</p> }.into_any(),
+        _ => ui! { <p class="m-0 text-subtle text-center p-6 text-xs">"—"</p> }.into_any(),
+    }
+}
+
+/// The Done column's cards: the newest, then "Show n more", which shows the rest in place.
+#[component]
+fn DoneCards(list: Vec<Value>) -> impl IntoView {
+    let total = list.len();
+    let expanded = RwSignal::new(false);
+    let list = StoredValue::new(list);
+    let cards = move || {
+        let shown = if expanded.get() { total } else { 1 };
+        list.with_value(|l| {
+            l.iter()
+                .take(shown)
+                .map(|t| ui! { <TaskCard t=t.clone()/> })
                 .collect_view()
         })
     };
-    let s = if intents == 1 { "" } else { "s" };
-    let (title, description, hints) = (
-        text(&t["title"]),
-        text(&t["description"]),
-        rows_of(&t["repo_hints"]),
-    );
+    let more = move || {
+        (!expanded.get() && total > 1).then(|| {
+            let label = format!("Show {} more", total - 1);
+            ui! { <button type="button" class="btn btn-ghost justify-center" on:click=move |_| expanded.set(true)>{label}</button> }
+        })
+    };
+    ui! { {cards}{more} }
+}
+
+/// A task: title link and id, description, one stage rail per intent (from the list's
+/// `intents_detail`, no fetch of its own), repo chips and the intent count.
+#[component]
+fn TaskCard(t: Value) -> impl IntoView {
+    let id = text(&t["id"]);
+    let done = t["status"] == "Done";
+    let intents = rows_of(&t["intents"]).len();
+    let rows = rows_of(&t["intents_detail"]);
+    let rails = rows
+        .iter()
+        .map(|r| {
+            let stage = text(&r["stage"]);
+            let state = rail_state(&text(&r["status"]), &text(&r["runner"]));
+            let (label, class) = rail_label(&stage, state);
+            ui! { <div class="irow"><span class="id">{text(&r["id"])}</span><StageRail stage state/><span class=class>{label}</span></div> }
+        })
+        .collect_view();
+    let mut repos: Vec<String> = Vec::new();
+    for r in rows.iter().flat_map(|r| rows_of(&r["repos"])) {
+        let name = repo_name(&r);
+        if !repos.contains(&name) {
+            repos.push(name);
+        }
+    }
+    let chips = if repos.is_empty() {
+        rows_of(&t["repo_hints"])
+    } else {
+        repos.into_iter().map(Value::from).collect()
+    };
+    let count = match intents {
+        0 => "No intents yet".to_owned(),
+        1 => "1 intent".to_owned(),
+        n => format!("{n} intents"),
+    };
+    let description = Some(text(&t["description"])).filter(|d| !d.is_empty());
     ui! {
-        <article class="border border-border rounded-md bg-surface-2 p-3 flex flex-col gap-1.5">
+        <article class="card tcard p-3" class:opacity-75=done>
             <div class="flex items-start gap-2">
-                <h3 class="m-0 text-sm font-semibold flex-1"><NavLink href=format!("/board/task/{id}")>{title}</NavLink></h3>
-                <span class="text-xs text-muted font-mono">{id.clone()}</span>
+                <b class="flex-1 min-w-0"><NavLink class="text-text" href=format!("/board/task/{id}")>{text(&t["title"])}</NavLink></b>
+                <span class="id">{id.clone()}</span>
             </div>
-            {Some(description).filter(|d| !d.is_empty()).map(|d| ui! { <p class="m-0 text-xs text-muted line-clamp-2">{d}</p> })}
-            <div class="flex flex-wrap gap-1 items-center text-xs">
-                <span class="text-muted">{format!("{intents} intent{s}")}</span>
-                <HintChips hints/>
+            {description.map(|d| ui! { <p class="desc m-0">{d}</p> })}
+            {rails}
+            <div class="flex flex-wrap items-center gap-1 text-xs">
+                <HintChips hints=chips/>
+                <span class="flex-1"></span>
+                <span class="text-subtle">{count}</span>
             </div>
-            {if intents == 0 { ui! { <span class="text-xs text-muted">"No intents yet"</span> }.into_any() } else { ui! { <div class="flex flex-col gap-1" aria-label="Stage progress per intent"><Suspense>{dots}</Suspense></div> }.into_any() }}
         </article>
     }
 }
@@ -276,7 +443,7 @@ fn HintPicker(repos: Vec<Value>, picked: RwSignal<Vec<String>>) -> impl IntoView
     ui! {
         <fieldset class="flex flex-wrap gap-2 items-center border border-border rounded-md p-2">
             <legend class="text-xs text-muted">"Repo hints · optional"</legend>
-            {if repos.is_empty() { ui! { <span class="label">"No repos yet. Add them in Settings, Repos."</span> }.into_any() } else { boxes.into_any() }}
+            {if repos.is_empty() { ui! { <span class="label">"No repos yet — add one in Settings → Repos."</span> }.into_any() } else { boxes.into_any() }}
             <p class="m-0 text-xs text-muted w-full">{HINT_HELP}</p>
         </fieldset>
     }
@@ -285,21 +452,24 @@ fn HintPicker(repos: Vec<Value>, picked: RwSignal<Vec<String>>) -> impl IntoView
 #[component]
 fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
     let session = use_session();
-    let go = super::client::use_navigate_keep_hash();
+    let go = StoredValue::new_local(super::client::use_navigate_keep_hash());
     let (title, description, hints, msg) = (
         RwSignal::new(String::new()),
         RwSignal::new(String::new()),
         RwSignal::new(Vec::<String>::new()),
         RwSignal::new(String::new()),
     );
-    let submit = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
+    // The app's own message, not the browser's: the title has no `required` attribute.
+    let tried = RwSignal::new(false);
+    let invalid = move || tried.get() && title.with(|t| t.trim().is_empty());
+    // The Create button and the description's `:w` / `:wq` / `:x`.
+    let create = move || {
         let t = title.get_untracked().trim().to_owned();
         if t.is_empty() {
-            return msg.set("Title is required.".into());
+            return tried.set(true);
         }
         let body = json!({"title": t, "description": description.get_untracked(), "repo_hints": hints.get_untracked()});
-        let go = go.clone();
+        let go = go.get_value();
         spawn(async move {
             match session.send("POST", "/api/tasks", &body).await {
                 Ok(v) => {
@@ -310,16 +480,33 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
             }
         });
     };
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        create();
+    };
+    // `:q` is Cancel, asking first when something was typed; `:q!` discards without asking.
+    let quit = move |force: bool| {
+        let typed = title.with_untracked(|t| !t.is_empty())
+            || description.with_untracked(|d| !d.is_empty());
+        if force || !typed || super::client::confirm("Discard this new task?") {
+            open.set(false);
+        }
+    };
     ui! {
         <form class="flex flex-col gap-4" on:submit=submit>
             <RepoBanner repos=repos.clone()/>
-            <Field label="Title"><input required maxlength="200" bind:value=title/></Field>
-            <Field label="Description"><textarea rows="3" bind:value=description></textarea></Field>
+            <Field label="Title">
+                <input maxlength="200" aria-required="true" class="aria-invalid:border-err" bind:value=title
+                    aria-invalid=move || invalid().then_some("true") aria-describedby=move || invalid().then_some("title-error")/>
+                {move || invalid().then(|| ui! { <span class="err text-xs normal-case tracking-normal" id="title-error">"Title is required."</span> })}
+            </Field>
+            <MarkdownEditor label="Description" value=description rows=4 placeholder="What should change, and why?"
+                on_write=Callback::new(move |()| create()) on_quit=Callback::new(quit)/>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
-            <div class="flex gap-2">
-                <button type="button" on:click=move |_| open.set(false)>"Cancel"</button>
-                <button type="submit" class="btn-primary">"Create"</button>
+            <div class="flex justify-end gap-2">
+                <button type="button" class="btn btn-ghost" on:click=move |_| open.set(false)>"Cancel"</button>
+                <button type="submit" class="btn btn-primary" disabled=invalid>"Create task"</button>
             </div>
         </form>
     }
@@ -1145,7 +1332,7 @@ fn GatePanel(id: String, row: Value, reload: RwSignal<u32>) -> impl IntoView {
     let body = ui! {
         <div class="p-4 flex flex-col gap-3">
             {bound}
-            <Field label="Reason"><textarea id="gate-reason" rows="3" maxlength="2000" placeholder="Optional to approve, required to reject" bind:value=reason></textarea></Field>
+            <MarkdownEditor label="Reason" value=reason id="gate-reason" rows=3 max_length=2000 placeholder="Optional to approve, required to reject"/>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
             {stale_callout}
         </div>
@@ -1325,6 +1512,17 @@ mod tests {
         assert!(!html.contains("No reported revision yet."), "{html}");
     }
 
+    /// AC7: the gate reason editor answers no ex command, so no `:w` can decide a gate.
+    #[test]
+    fn gate_reason_editor_has_no_ex() {
+        let html = render(Mode::Hub, || {
+            let row = gate_row(Some("fnv1a64:a1b2c3d4e5f6"));
+            ui! { <GatePanel id="I-1".to_owned() row reload=RwSignal::new(0)/> }
+        });
+        assert!(html.contains("data-ex=\"\""), "{html}");
+        assert!(html.contains("id=\"gate-reason\""), "{html}");
+    }
+
     #[test]
     fn gate_panel_without_revision_disables_both_buttons() {
         let html = render(Mode::Hub, || {
@@ -1449,5 +1647,194 @@ mod tests {
     fn audit_empty_says_no_decisions() {
         let html = render(Mode::Hub, || ui! { <Audit history=Vec::new()/> });
         assert!(html.contains("No decisions yet."), "{html}");
+    }
+
+    /// The server render of a Board component, inside a router (for `NavLink`) and with the
+    /// shared `Tasks` context the sidebar provides.
+    fn board_html<V: IntoView + 'static>(f: impl FnOnce() -> V + Send + 'static) -> String {
+        render(Mode::Hub, || {
+            provide_context(leptos_router::location::RequestUrl::new("/board"));
+            provide_context(Tasks {
+                list: RwSignal::new(None),
+                reload: RwSignal::new(0),
+            });
+            ui! { <leptos_router::components::Router>{f()}</leptos_router::components::Router> }
+        })
+    }
+
+    fn need(need: Need, id: &str) -> NeedItem {
+        NeedItem {
+            need,
+            id: id.into(),
+            title: format!("Title {id}"),
+            stage: "deploy".into(),
+            task_id: "t-0001".into(),
+            task_title: "Refunds".into(),
+            intents: 2,
+        }
+    }
+
+    fn strip(items: Vec<NeedItem>) -> String {
+        board_html(move || ui! { <NeedsYou items msg=RwSignal::new(String::new())/> })
+    }
+
+    #[test]
+    fn needs_you_strip_shows_three_then_more() {
+        let five = ["a", "b", "c", "d", "e"].map(|id| need(Need::Awaiting, id));
+        let html = strip(five.to_vec());
+        let inbox = &html[html.find("inbox").expect("inbox")..];
+        assert_eq!(inbox.matches("<article").count(), 3, "{html}");
+        assert!(html.contains(">+2 more</button>"), "{html}");
+        assert!(html.contains("badge warn plain"), "{html}");
+        assert!(html.contains(">5<"), "{html}");
+
+        let html = strip(five[..3].to_vec());
+        assert_eq!(html.matches("<article").count(), 3, "{html}");
+        assert!(!html.contains("more"), "{html}");
+
+        assert!(!strip(Vec::new()).contains("Needs you"));
+    }
+
+    #[test]
+    fn needs_you_awaiting_card_links_review_to_decision() {
+        let html = strip(vec![need(Need::Awaiting, "b")]);
+        assert!(html.contains("card approve"), "{html}");
+        assert!(html.contains("href=\"/board/intent/b#decision\""), "{html}");
+        assert!(html.contains(">Review</a>"), "{html}");
+        assert!(html.contains("data-stage=\"deploy\""), "{html}");
+        assert!(html.contains("t-0001 Refunds"), "{html}");
+    }
+
+    #[test]
+    fn needs_you_blocked_card_has_retry_and_open() {
+        let html = strip(vec![need(Need::Blocked, "a")]);
+        assert!(html.contains(">blocked<"), "{html}");
+        assert!(html.contains(">Retry</button>"), "{html}");
+        assert!(html.contains("href=\"/board/intent/a\""), "{html}");
+        assert!(html.contains(">Open</a>"), "{html}");
+    }
+
+    #[test]
+    fn needs_you_ready_card_has_mark_done() {
+        let html = strip(vec![need(Need::ReadyToClose, "t-0002")]);
+        assert!(html.contains("badge ok"), "{html}");
+        assert!(html.contains(">ready to close<"), "{html}");
+        assert!(html.contains("All 2 intents done or closed"), "{html}");
+        assert!(html.contains(">Mark Done</button>"), "{html}");
+    }
+
+    fn row(id: &str, stage: &str, runner: &str, repos: Value) -> Value {
+        json!({"id": id, "title": id, "stage": stage, "status": "pending", "repos": repos, "runner": runner})
+    }
+
+    #[test]
+    fn task_card_rails_and_chips() {
+        let t = json!({"id": "t-0001", "title": "Refunds", "description": "Pay back", "status": "Active",
+            "repo_hints": [], "intents": ["a", "b"], "intents_detail": [
+                row("a", "deploy", "awaiting_approval", json!([{"name": "api"}, {"name": "web"}])),
+                row("b", "build", "running", json!([{"name": "web"}, {"name": "ios"}]))]});
+        let html = board_html(move || ui! { <TaskCard t/> });
+        assert_eq!(html.matches("irow").count(), 2, "{html}");
+        assert_eq!(html.matches("class=\"rail").count(), 2, "{html}");
+        for part in [
+            ">api<",
+            ">web<",
+            ">+1<",
+            ">2 intents<",
+            ">deploy · you<",
+            "desc",
+        ] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+        assert!(!html.contains("/api/tasks"), "{html}");
+
+        let empty = json!({"id": "t-0002", "title": "Docs", "description": "", "status": "New",
+            "repo_hints": [], "intents": []});
+        let html = board_html(move || ui! { <TaskCard t=empty/> });
+        assert!(html.contains("No intents yet"), "{html}");
+        assert!(html.contains("repos at Design"), "{html}");
+        assert!(!html.contains("desc"), "{html}");
+    }
+
+    #[test]
+    fn task_columns_counts_and_done_more() {
+        let task = |id: &str, status: &str| {
+            json!({"id": id, "title": format!("Task {id}"), "description": "", "status": status,
+                "repo_hints": [], "intents": []})
+        };
+        let tasks = vec![
+            task("t-0001", "New"),
+            task("t-0002", "New"),
+            task("t-0003", "Active"),
+            task("t-0004", "Done"),
+            task("t-0005", "Done"),
+            task("t-0006", "Done"),
+        ];
+        let html = board_html(move || ui! { <TaskColumns tasks new_open=RwSignal::new(false)/> });
+        let counts: Vec<&str> = html
+            .split("class=\"n")
+            .skip(1)
+            .map(|c| {
+                let c = &c[c.find('>').unwrap() + 1..];
+                &c[..c.find('<').unwrap()]
+            })
+            .collect();
+        assert_eq!(counts, ["2", "1", "3"], "{html}");
+        let new_first = html.find(">t-0002<").unwrap() < html.find(">t-0001<").unwrap();
+        assert!(new_first, "{html}");
+        assert!(html.contains(">t-0006<"), "{html}");
+        assert!(
+            !html.contains(">t-0005<") && !html.contains(">t-0004<"),
+            "{html}"
+        );
+        assert!(html.contains(">Show 2 more</button>"), "{html}");
+        assert!(html.contains("opacity-75"), "{html}");
+    }
+
+    #[test]
+    fn repo_banner_links_to_settings_repos() {
+        let html = board_html(|| ui! { <RepoBanner repos=Vec::new()/> });
+        assert!(html.contains("callout warn"), "{html}");
+        assert!(html.contains("This hub has no repos."), "{html}");
+        let href = &html[html.find("<a").expect("link")..];
+        let href = &href[href.find("href=\"").unwrap() + 6..];
+        let href = &href[..href.find('"').unwrap()];
+        assert!(
+            href.starts_with("/settings#") && href.ends_with("hub-repos"),
+            "{href}"
+        );
+    }
+
+    #[test]
+    fn task_columns_empty_show_create_and_placeholders() {
+        let html =
+            board_html(|| ui! { <TaskColumns tasks=Vec::new() new_open=RwSignal::new(false)/> });
+        for part in [
+            "No tasks.",
+            ">Create the first task</button>",
+            "Nothing running",
+            ">—<",
+        ] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+    }
+
+    #[test]
+    fn new_task_static_fields() {
+        let html = board_html(|| ui! { <NewTask repos=Vec::new() open=RwSignal::new(true)/> });
+        for part in [
+            "maxlength=\"200\"",
+            "aria-required=\"true\"",
+            "aria-invalid:border-err",
+            "<textarea",
+            "placeholder=\"What should change, and why?\"",
+            "No repos yet — add one in Settings → Repos.",
+            ">Create task</button>",
+            ">Cancel</button>",
+        ] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+        assert!(!html.contains(" required"), "{html}");
+        assert!(!html.contains("Title is required."), "{html}");
     }
 }

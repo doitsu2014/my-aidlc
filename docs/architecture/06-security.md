@@ -37,8 +37,8 @@ flowchart LR
 |---|---|---|
 | A remote attacker reaches the app | bind `127.0.0.1` only; exact `Host` check (421) | `monitor/mod.rs`, `http::check` |
 | A malicious web page drives the API (CSRF, DNS rebinding) | `Origin` must be ours and `Sec-Fetch-Site` same-origin or none (403); writes need exactly one `Origin`; bearer token required | `http::check` |
-| Token theft from the browser | token arrives in the URL fragment once, is kept in memory only, and is sent only as a header; `Referrer-Policy: no-referrer`; `no-store`; a test bans browser storage in `src/app` except `theme.rs`, which may store only the key `dtech-aidlc.theme` and cannot reach the session | `client.rs`, `server.rs`, `http.rs` test `token_stays_in_the_header` |
-| Script injection in the UI | CSP: `script-src 'self'` + nonce, `style-src 'self'`, `trusted-types 'none'`; Chart configs go through `JSON.parse`; no `eval` | `http.rs`, `server.rs`, `chart.rs` |
+| Token theft from the browser | token arrives in the URL fragment once, is kept in memory only, and is sent only as a header; `Referrer-Policy: no-referrer`; `no-store`; a test bans browser storage in `src/app` except `theme.rs`, which may store only the keys `dtech-aidlc.theme` and `dtech-aidlc.vim` and cannot reach the session | `client.rs`, `server.rs`, `http.rs` test `token_stays_in_the_header` |
+| Script injection in the UI | CSP: `script-src 'self'` + nonce, `style-src 'self'`, `trusted-types 'none'`; Chart configs go through `JSON.parse`; no `eval`; the vendored editor bundle (`/editor.min.js`, pinned, licences in `crates/web/editor/THIRD_PARTY_NOTICES.txt`) mounts in a shadow root and is imported only from the nonce'd loader | `http.rs`, `server.rs`, `chart.rs` |
 | Oversized or malformed requests | 16 connections, 8 KiB head, 5 s deadline, 4 KiB / 64 KiB JSON bodies, no `Transfer-Encoding` | `server.rs`, `http.rs` |
 | Timing attack on the token | constant-time comparison; token re-read per request (rotation is immediate) | `http.rs` |
 | An agent decides its own human gate | `agent_review` refuses `human` policy; Board can't decide `delegated`; session permission rules deny gate commands; runner waits at human gates | `intent.rs`, `spawn.rs`, `runner.rs` |
@@ -70,5 +70,5 @@ Some boundaries are **code checks** that hold no matter what the agent does. Oth
 - **`git push` and `gh pr create` are allowed** for sessions, because Deploy needs them. Only merging is denied. Branch protection on GitHub is the real guard against an unreviewed change landing.
 - **Reviewer identity is not authenticated** (`identity_authenticated: false`). "Separate reviewer" is a process convention.
 - **No per-intent lock.** Concurrent writers to one intent can lose an update.
-- **The token sits in the URL fragment** of the first-open link and of in-app navigation, so it can end up in browser history on the local machine (BRD 04 accepts this as minor).
+- **The token sits in the URL fragment** of the first-open link, of in-app navigation and of the Board "Review" and "Open Settings" links (`Session::link`, same-origin paths only; visible on hover and in copied link addresses, revoked with `token rotate`), so it can end up in browser history on the local machine (BRD 04 accepts this as minor).
 - **Real-machine paths are untested by CI:** real `claude -p`, `gh` device login, the keychain and LLM gateways all use fakes in tests (NFR-TST-01).

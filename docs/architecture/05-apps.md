@@ -27,7 +27,7 @@ flowchart LR
     C -->|"/api/*"| A["Bearer token (constant-time)<br/>JSON ≤ 4 KiB / 64 KiB ext"]
     A --> CORE["core"]
     C -->|"pages"| L["leptos_axum SSR<br/>per-response CSP nonce"]
-    C -->|"/pkg/*, /chart.umd.min.js"| ST["embedded static assets"]
+    C -->|"/pkg/*, /chart.umd.min.js, /editor.min.js"| ST["embedded static assets"]
     S -.-> RT["runner thread"]
 ```
 
@@ -61,10 +61,11 @@ Leptos with SSR plus WASM hydrate. The server render never reads the token, so a
 
 | File | Role |
 |---|---|
-| `mod.rs` | `App` (sidebar + page column + overlays), routes, shell (the nonce theme script, css, deferred `chart.umd.min.js`, hydration scripts); shared `PageBar`, `Card`, `Field`, `Status`, `Modal` |
+| `mod.rs` | `App` (sidebar + page column + overlays), routes, shell (the nonce theme script, css, deferred `chart.umd.min.js`, the nonce'd `dtechEditorLoad` loader, hydration scripts); shared `PageBar`, `Card`, `Field`, `Status`, `Modal` |
 | `client.rs` | Session: takes the token from `#token=` once, keeps it **in memory only**, and sends it only as the Bearer header. In-app navigation keeps the hash so a reload still signs in |
 | `sidebar.rs` | Sidebar: brand, the nav list of the mode (`pages`), the repo switcher (select and chips), mode / GitHub / connection badges, the theme switch |
-| `theme.rs` | Theme switch and the pre-hydrate theme script; the only file that uses browser storage, for one key (`dtech-aidlc.theme`) |
+| `theme.rs` | Theme switch, the Vim switch and the pre-hydrate theme script; the only file that uses browser storage, for two keys (`dtech-aidlc.theme`, `dtech-aidlc.vim`) |
+| `editor.rs` | `MarkdownEditor`: a plain `<textarea>` first, then the vendored CodeMirror 6 + Vim bundle (`/editor.min.js`, built by hand from `crates/web/editor/`) mounted in a shadow root so `style-src 'self'` holds; loaded only on pages that mount an editor |
 | `palette.rs` | `⌘K` / `Ctrl+K` command palette, `?` keyboard shortcuts dialog, the global keys (never inside editable elements) |
 | `board.rs` | Board, task and intent pages: runner panel, gate panel, affected repos, telemetry tab |
 | `monitor.rs` | Tiles, charts and tables; refreshes every 5 s; charts redraw when the theme changes |
@@ -83,4 +84,4 @@ Styling is Tailwind v4 compiled by cargo-leptos from `crates/web/style/tailwind.
 The [v4 UI redesign](../plans/v4-ui-redesign/v4-ui-redesign.md) stays inside the front end. Two points touch this architecture:
 
 1. **`task::list` gains `intents_detail`** (plan gap G1). This is a core change behind `GET /api/tasks` and `task list --json`, so parity is unchanged.
-2. **Browser storage.** The test `token_stays_in_the_header` (`crates/web/src/monitor/http.rs`) fails if any file in `src/app/` other than `theme.rs` mentions `localStorage` or `local_storage`. That keeps the token out of browser storage. Plan decision D1 (store the theme and Vim preference) narrowed the test in v4 P1: it allows browser storage in one file (`theme.rs`) and for one key (`dtech-aidlc.theme`); `theme.rs` cannot reach the session, so the token is still never stored. The CSP stays frozen: the saved theme is applied before first paint by an inline script that carries the response's nonce, which the existing CSP already allows.
+2. **Browser storage.** The test `token_stays_in_the_header` (`crates/web/src/monitor/http.rs`) fails if any file in `src/app/` other than `theme.rs` mentions `localStorage` or `local_storage`. That keeps the token out of browser storage. Plan decision D1 (store the theme and Vim preference) narrowed the test in v4 P1: it allows browser storage in one file (`theme.rs`) and for two fixed keys (`dtech-aidlc.theme` and `dtech-aidlc.vim`); `theme.rs` cannot reach the session, so the token is still never stored. The CSP stays frozen: the saved theme is applied before first paint by an inline script that carries the response's nonce, which the existing CSP already allows.

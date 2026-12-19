@@ -23,6 +23,15 @@ pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src '
 /// in `assets_are_csp_safe`.
 pub(crate) const CHART_JS: &str = include_str!("assets/chart.umd.min.js");
 
+/// The Markdown editor: CodeMirror 6 + @replit/codemirror-vim, built from `crates/web/editor/entry.js`.
+/// Pinned: @codemirror/state 6.7.6, view 6.44.3, commands 6.11.2, language 6.13.1, search 6.7.3,
+/// lang-markdown 6.5.3, @replit/codemirror-vim 6.4.0; built with esbuild 0.28.2.
+/// sha256 9f5dc8db5bcf8cacf70a02492743f929f0334e834267426285063474331a0d6c.
+/// Rebuild by hand: `cd crates/web/editor && npm ci && ./build.sh`, then update this comment. The
+/// licence of every bundled package is in `crates/web/editor/THIRD_PARTY_NOTICES.txt`, appended to
+/// the bundle as its last comment. The bundle has no `innerHTML`. Loaded only by `MarkdownEditor`.
+pub(crate) const EDITOR_JS: &str = include_str!("assets/editor.min.js");
+
 pub struct Response {
     pub(crate) status: u16,
     pub(crate) content_type: &'static str,
@@ -3643,6 +3652,15 @@ pub(crate) mod tests {
             (&detail[1]["stage"], &detail[1]["status"]),
             (&serde_json::json!("closed"), &serde_json::json!("closed"))
         );
+        let rows = list()["intents_detail"].clone();
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        for row in rows.as_array().unwrap() {
+            let keys = row.as_object().unwrap();
+            for k in ["stage", "status", "repos", "runner"] {
+                assert!(keys.contains_key(k), "{k} missing in {row}");
+            }
+        }
+        assert_eq!(rows, t["intents_detail"]);
         assert_eq!(
             post(&ctx, "/api/tasks", r#"{"title":"Twin"}"#, &token).status,
             200
@@ -3889,6 +3907,160 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    /// The pinned versions of the editor bundle, as `crates/web/editor/package.json` and the banner list them.
+    const EDITOR_PINS: [&str; 7] = [
+        "@codemirror/commands@6.11.2",
+        "@codemirror/lang-markdown@6.5.3",
+        "@codemirror/language@6.13.1",
+        "@codemirror/search@6.7.3",
+        "@codemirror/state@6.7.6",
+        "@codemirror/view@6.44.3",
+        "@replit/codemirror-vim@6.4.0",
+    ];
+
+    /// `/editor.min.js` is served like `/chart.umd.min.js` (no auth, no query) and carries the pin
+    /// banner and the licence notice of every bundled package, direct and transitive.
+    #[test]
+    fn editor_js_is_served() {
+        let (ctx, parent, _) = fixture(&[]);
+        let get = |target: &str| request(&ctx, "GET", target, "127.0.0.1:12345", "", b"");
+        let ok = get("/editor.min.js");
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.content_type, "text/javascript; charset=utf-8");
+        assert_eq!(ok.body, EDITOR_JS);
+        let banner = format!(
+            "/* dtech-aidlc editor bundle: CodeMirror 6 + @replit/codemirror-vim. Pinned: {}. Built with esbuild 0.28.2.",
+            EDITOR_PINS.join(" ")
+        );
+        assert!(ok.body.starts_with(&banner), "editor.min.js banner");
+        assert_eq!(get("/editor.min.js?x=1").status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+
+        let notices = include_str!("../../editor/THIRD_PARTY_NOTICES.txt");
+        assert!(EDITOR_JS.contains(notices), "notices not appended");
+        assert!(notices.contains("Permission is hereby granted"));
+        let transitive = [
+            "@lezer/common@",
+            "@lezer/highlight@",
+            "@lezer/markdown@",
+            "style-mod@",
+            "w3c-keyname@",
+            "crelt@",
+        ];
+        for name in EDITOR_PINS.iter().copied().chain(transitive) {
+            assert!(
+                notices.contains(&format!("== {name}")),
+                "no notice for {name}"
+            );
+        }
+    }
+
+    /// A page names `/editor.min.js` only in the nonce'd loader, which imports it on demand; no page
+    /// loads it with a `<script src>`.
+    #[test]
+    fn monitor_loads_editor_only_via_loader() {
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        std::fs::remove_dir_all(parent).unwrap();
+        assert_eq!(page.matches("/editor.min.js").count(), 1, "{page}");
+        assert!(!page.contains("src=\"/editor.min.js\""));
+        let at = page.find("/editor.min.js").unwrap();
+        let open = page[..at].rfind("<script").unwrap();
+        assert!(
+            page[open..].starts_with("<script nonce="),
+            "{}",
+            &page[open..at]
+        );
+        assert!(!page[open..at].contains("</script>"));
+        assert!(page[open..at].ends_with(
+            crate::app::editor::LOADER_JS
+                .split("/editor.min.js")
+                .next()
+                .unwrap()
+        ));
+    }
+
+    /// AC4: the first render (SSR) is the accessible plain editor: the textarea carries the id, the
+    /// shadow host waits hidden and without an id, and the switch and status line are in place.
+    #[test]
+    fn markdown_editor_ssr() {
+        use crate::app::{editor::MarkdownEditor, render, Mode};
+        use leptos::prelude::*;
+        let html = render(Mode::Hub, || {
+            let value = RwSignal::new(String::new());
+            view! { <MarkdownEditor label="Description" value id="X" placeholder="P"/> }
+        });
+        let tag = |needle: &str| {
+            let at = html
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle} in {html}"));
+            let open = html[..at].rfind('<').unwrap();
+            html[open..at + html[at..].find('>').unwrap()].to_owned()
+        };
+        let textarea = tag("<textarea");
+        for a in [
+            "id=\"X\"",
+            "placeholder=\"P\"",
+            "aria-label=\"Description\"",
+        ] {
+            assert!(textarea.contains(a), "{a} in {textarea}");
+        }
+        let switch = tag("role=\"switch\"");
+        assert!(
+            switch.contains("aria-checked=\"false\"") && switch.contains("aria-label=\"Vim mode\""),
+            "{switch}"
+        );
+        assert!(html.contains(">Plain<"), "{html}");
+        assert_eq!(html.matches("aria-live=\"polite\"").count(), 1);
+        let host = tag("<div data-dtech-editor");
+        assert!(host.contains("hidden") && !host.contains("id="), "{host}");
+        assert_eq!(html.matches("id=\"X\"").count(), 1);
+        assert!(!html.contains("style="));
+    }
+
+    /// R5: the owner's `:w` / `:q` callbacks run from a zero timeout, never inside the bundle's ex
+    /// handler (closing a modal unmounts the editor, which destroys the view).
+    #[test]
+    fn editor_defers_owner_callbacks() {
+        let src = include_str!("../app/editor.rs");
+        let src = &src[..src.find("#[cfg(test)]").unwrap_or(src.len())];
+        let runs: Vec<&str> = src.lines().filter(|l| l.contains(".run(")).collect();
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert!(runs.iter().all(|l| l.contains("set_timeout(")), "{runs:?}");
+        assert!(runs.iter().any(|l| l.contains(".run(())")), "{runs:?}");
+        assert!(runs.iter().any(|l| l.contains(".run(force)")), "{runs:?}");
+    }
+
+    /// AC7: the gate reason `MarkdownEditor` gets neither ex callback, so no Vim command can approve
+    /// or reject.
+    #[test]
+    fn gate_reason_call_has_no_callbacks() {
+        let src = include_str!("../app/board.rs");
+        let panel = &src[src.find("fn GatePanel(").unwrap()..];
+        let call = &panel[panel.find("<MarkdownEditor").unwrap()..];
+        let call = &call[..call.find("/>").unwrap()];
+        assert!(call.contains("id=\"gate-reason\""), "{call}");
+        assert!(
+            !call.contains("on_write") && !call.contains("on_quit"),
+            "{call}"
+        );
+    }
+
+    /// The editor bundle never evaluates strings, writes markup as HTML text or touches storage.
+    #[test]
+    fn editor_js_is_csp_safe() {
+        for b in [
+            "eval(",
+            "new Function",
+            "document.write",
+            "insertAdjacentHTML",
+            "localStorage",
+            "sessionStorage",
+        ] {
+            assert!(!EDITOR_JS.contains(b), "editor.min.js contains {b}");
+        }
+    }
+
     /// The Intents table has the four usage columns and the page loads `/api/usage`.
     #[test]
     fn intents_table_shows_usage() {
@@ -3908,6 +4080,166 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
     const MONITOR_RS: &str = include_str!("../app/monitor.rs");
+
+    /// The opening tag of the element whose attributes contain `attr`, and its class words
+    /// without the `ui` marker.
+    fn tag_with<'a>(html: &'a str, attr: &str) -> (&'a str, Vec<&'a str>) {
+        let at = html
+            .find(attr)
+            .unwrap_or_else(|| panic!("no {attr}: {html}"));
+        let start = html[..=at].rfind('<').unwrap();
+        let tag = &html[start..at + html[at..].find('>').unwrap()];
+        let words = tag
+            .find("class=\"")
+            .map(|i| tag[i + 7..].split('"').next().unwrap_or(""))
+            .unwrap_or("")
+            .split_whitespace()
+            .filter(|w| *w != "ui")
+            .collect();
+        (tag, words)
+    }
+
+    #[test]
+    fn monitor_page_has_every_br_mon_01_panel() {
+        for (ctx, parent, _) in [fixture(&[]), fixture_hub(&[])] {
+            let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+            for id in [
+                "tiles",
+                "spark-sessions",
+                "spark-ms",
+                "spark-tokens",
+                "spark-errors",
+                "chart",
+                "agents",
+                "sessions",
+                "sessions-q",
+                "intents",
+                "events",
+                "trace",
+                "f-outcome",
+                "f-event",
+                "f-agent",
+                "f-text",
+                "f-clear",
+                "count",
+                "timeline",
+                "auto",
+                "theme-dark",
+                "theme-light",
+                "updated",
+                "cap",
+            ] {
+                assert!(page.contains(&format!("id=\"{id}\"")), "{id}: {page}");
+            }
+            let at = page.find("id=\"tiles\"").unwrap();
+            let tiles = &page[at..at + page[at..].find("</section>").unwrap()];
+            for label in ["Sessions", "Agent time", "Tokens", "Errors"] {
+                assert!(tiles.contains(&format!(">{label}<")), "{label}: {tiles}");
+            }
+            std::fs::remove_dir_all(parent).unwrap();
+        }
+    }
+
+    #[test]
+    fn monitor_events_filter_bar_labels_and_count() {
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        for (id, label) in [
+            ("trace", "Intent"),
+            ("f-outcome", "Outcome"),
+            ("f-event", "Event"),
+            ("f-agent", "Agent"),
+        ] {
+            let (tag, _) = tag_with(&page, &format!("id=\"{id}\""));
+            assert!(tag.contains(&format!("aria-label=\"{label}\"")), "{tag}");
+            let at = page.find(tag).unwrap();
+            assert!(
+                page[at..].contains(&format!(">{label}: all</option>")),
+                "{id}"
+            );
+        }
+        let (clear, _) = tag_with(&page, "id=\"f-clear\"");
+        let at = page.find(clear).unwrap() + clear.len();
+        assert!(page[at..].starts_with(">Clear<"), "{clear}");
+        assert!(page.contains("Showing 0 of 0 events"), "{page}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn monitor_sessions_card_is_last() {
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        let sessions = page.find("id=\"sessions\"").unwrap();
+        assert!(sessions > page.find("id=\"events\"").unwrap(), "{page}");
+        let card = &page[sessions..sessions + page[sessions..].find("</section>").unwrap()];
+        assert!(card.contains("id=\"sessions-q\""), "{card}");
+        assert!(card.contains(">Sessions<"), "{card}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn monitor_empty_states_render_hidden() {
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        let block = |id: &str, end: &str| {
+            let (tag, _) = tag_with(&page, &format!("id=\"{id}\""));
+            assert!(tag.contains("hidden"), "{tag}");
+            let at = page.find(tag).unwrap();
+            page[at..at + page[at..].find(end).unwrap()].to_owned()
+        };
+        let empty = block("range-empty", "</button>");
+        assert!(empty.contains("No events in this range"), "{empty}");
+        let (show_all, _) = tag_with(&empty, "id=\"show-all\"");
+        assert!(empty.ends_with(&format!("{show_all}>Show All")), "{empty}");
+        let none = block("no-repos", "</section>");
+        for want in [
+            "No repos registered",
+            "Run this in a repo to start collecting telemetry:",
+            ">dtech-aidlc install</code>",
+        ] {
+            assert!(none.contains(want), "{want}: {none}");
+        }
+        let (_, code) = tag_with(&none, "<code");
+        assert_eq!(code, ["chip"], "{none}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn monitor_toolbar_is_seg_switch_and_refresh() {
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
+        let start = page.find("id=\"pagebar\"").unwrap();
+        let bar = &page[start..start + page[start..].find("</header>").unwrap()];
+        let (seg_tag, words) = tag_with(bar, "aria-label=\"Range\"");
+        assert!(words.contains(&"seg"), "{seg_tag}");
+        assert!(seg_tag.contains("role=\"group\""), "{seg_tag}");
+        let seg_at = bar.find(seg_tag).unwrap();
+        let seg = &bar[seg_at..seg_at + bar[seg_at..].find("</div>").unwrap()];
+        for b in ["7d", "30d", "90d", "All"] {
+            assert!(seg.contains(&format!(">{b}</button>")), "{b}: {seg}");
+        }
+        assert_eq!(seg.matches("aria-pressed=\"true\"").count(), 1, "{seg}");
+        let (pressed, _) = tag_with(seg, "aria-pressed=\"true\"");
+        let after = &seg[seg.find(pressed).unwrap() + pressed.len()..];
+        assert!(after.starts_with(">30d<"), "{seg}");
+        let (auto, words) = tag_with(bar, "id=\"auto\"");
+        assert!(auto.contains("role=\"switch\""), "{auto}");
+        assert!(auto.contains("aria-checked=\"true\""), "{auto}");
+        assert!(words.contains(&"switch") && words.contains(&"on"), "{auto}");
+        let at = |id: &str| bar.find(&format!("id=\"{id}\"")).unwrap_or(usize::MAX);
+        assert!(
+            at("updated") < at("auto") && at("auto") < at("refresh"),
+            "{bar}"
+        );
+        assert!(at("refresh") < usize::MAX, "{bar}");
+        let (cap, _) = tag_with(&page, "id=\"cap\"");
+        assert!(cap.contains("hidden"), "{cap}");
+        assert!(
+            page.contains("Latest 5000 events only, older data may be missing."),
+            "{page}"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
 
     #[test]
     fn pages_and_sidebar_nav() {
@@ -4012,6 +4344,68 @@ pub(crate) mod tests {
     }
 
     /// AC7 (R6): hub Settings is one tablist of 8 tabs with exactly one panel and one selected tab.
+    /// AC12 (R12): the section list is one vertical tablist grouped Machine, Hub, Integrations;
+    /// Mode 1 shows only Machine.
+    #[test]
+    fn settings_v4_section_list() {
+        let (hub, parent, _) = fixture_hub(&[]);
+        let page = request(&hub, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
+        assert!(page.contains("aria-orientation=\"vertical\""), "{page}");
+        let at = |s: &str| page.find(s).unwrap_or_else(|| panic!("{s} in {page}"));
+        assert!(at(">Machine<") < at(">Hub<") && at(">Hub<") < at(">Integrations<"));
+        assert!(page.contains(">AI profiles<"), "{page}");
+        assert_eq!(page.matches("role=\"presentation\"").count(), 3, "{page}");
+        std::fs::remove_dir_all(parent).unwrap();
+        let (m1, parent, _) = fixture(&[]);
+        let page = request(&m1, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
+        assert!(page.contains(">Machine<"), "{page}");
+        assert!(
+            !page.contains("Integrations") && !page.contains("Workflow"),
+            "{page}"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC13 (R13): the UI default gate policy cannot drift from core's.
+    #[test]
+    fn settings_default_gates_match_core() {
+        let core = dtech_aidlc_core::config::DEFAULT_GATES.map(|(_, mode)| mode);
+        assert_eq!(crate::app::settings::DEFAULT_GATES, core);
+        let stages = dtech_aidlc_core::config::DEFAULT_GATES.map(|(stage, _)| stage);
+        assert_eq!(stages, crate::app::format::STAGES);
+    }
+
+    /// AC13 (R13, AC-P6-08): the default policy renders six stage groups, the AC-P6-08 sentence
+    /// in its own element, and no save bar while nothing changed.
+    #[test]
+    fn workflow_form_ssr() {
+        use crate::app::{render, settings::WorkflowForm, Mode};
+        use leptos::prelude::*;
+        let w = serde_json::json!({
+            "gates": {"plan": "delegated", "design": "delegated", "build": "delegated",
+                "test": "delegated", "deploy": "human", "maintain": "human"},
+            "max_parallel": 4, "stage_timeout": "45m"
+        });
+        let html = render(Mode::Hub, move || view! { <WorkflowForm w/> });
+        assert_eq!(html.matches(" gate\"").count(), 6, "{html}");
+        assert_eq!(html.matches("role=\"group\"").count(), 6, "{html}");
+        let at = html.find("id=\"policy-preview\"").expect("policy-preview");
+        let text = &html[at..];
+        let text = &text[text.find('>').unwrap() + 1..];
+        assert!(
+            text.starts_with(
+                "Runs go Plan → Test unattended, then wait for you at Deploy and Maintain<"
+            ),
+            "{text}"
+        );
+        assert!(
+            html.contains("2 human gates per intent (default)."),
+            "{html}"
+        );
+        assert!(!html.contains("Unsaved changes"), "{html}");
+        assert!(!html.contains("role=\"tab"), "{html}");
+    }
+
     #[test]
     fn settings_has_one_tabpanel() {
         let (hub, parent, _) = fixture_hub(&[]);
@@ -4027,11 +4421,13 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// The token goes only into the Authorization header: never a link, title, status line, log or
-    /// storage. Its signal is read only in `client.rs`: to build the bearer (`req`), to copy it
-    /// (`copy_token`) and to replace it after a rotate (`replace_token`); pages never contain it.
+    /// The token goes only into the Authorization header: never a link except the same-origin
+    /// fragment links built by `Session::link`, and never a title, status line, log or storage.
+    /// Its signal is read only in `client.rs`: to build the bearer (`req`), to copy it
+    /// (`copy_token`), to build those links (`link`) and to replace it after a rotate
+    /// (`replace_token`); pages never contain it.
     /// Browser storage is allowed only in `theme.rs`, which cannot reach the session and writes
-    /// one fixed key.
+    /// two fixed keys.
     #[test]
     fn token_stays_in_the_header() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
@@ -4081,12 +4477,16 @@ pub(crate) mod tests {
             .any(|s| l.contains(s))
         }) {
             assert!(
-                line.contains("THEME_KEY") || line.contains("'dtech-aidlc.theme'"),
-                "theme.rs storage line without the theme key: {line}"
+                line.contains("THEME_KEY")
+                    || line.contains("VIM_KEY")
+                    || line.contains("'dtech-aidlc.theme'"),
+                "theme.rs storage line without a fixed key: {line}"
             );
         }
-        assert_eq!(theme.matches("set_item(").count(), 1);
+        assert_eq!(theme.matches("set_item(").count(), 2);
+        assert_eq!(theme.matches("get_item(").count(), 1);
         assert_eq!(theme.matches("\"dtech-aidlc.theme\"").count(), 1);
+        assert_eq!(theme.matches("\"dtech-aidlc.vim\"").count(), 1);
         use crate::app::theme::{PRE_HYDRATE_JS, THEME_KEY};
         assert!(PRE_HYDRATE_JS.contains(&format!("'{THEME_KEY}'")));
         let client = std::fs::read_to_string(dir.join("client.rs")).unwrap();
@@ -4102,6 +4502,7 @@ pub(crate) mod tests {
             [
                 "let bearer = format!(\"Bearer {}\", self.token.get_untracked());",
                 "copy_text(&self.token.get_untracked());",
+                "token_link(path, &self.token.get_untracked(), anchor)",
             ]
         );
         assert!(client.contains("self.token.set(token.to_owned());"));
@@ -4175,7 +4576,7 @@ pub(crate) mod tests {
                 "<ExtBadges id=",
                 "<Modal title=title open>",
                 "Add a repo in Settings → Repos",
-                "/settings#hub-repos",
+                "session.link(\"/settings\", \"hub-repos\")",
                 "fn RepoBanner",
                 "card callout warn",
             ],
@@ -6429,6 +6830,321 @@ pub(crate) mod tests {
         );
         std::fs::remove_dir_all(parent).unwrap();
         std::fs::remove_dir_all(parent2).unwrap();
+    }
+
+    /// AC11 (R11): the toolbar holds the layer context and the wizard; the tree groups the items
+    /// with counts, marks the selection with `aria-current` and flags a conflict.
+    #[test]
+    fn ext_page_v4_tree() {
+        use crate::app::{extensions::ExtensionsPage, render, Mode};
+        use leptos::prelude::*;
+        let page = |mode, conflict: bool| {
+            render(mode, move || {
+                let (mut list, detail) = ext_fixture();
+                list["items"][1]["conflict"] = serde_json::json!(conflict);
+                let (selected, saved, reload) = (
+                    RwSignal::new(("template".to_owned(), "design".to_owned())),
+                    RwSignal::new(String::new()),
+                    RwSignal::new(0),
+                );
+                view! { <ExtensionsPage list detail selected saved reload/> }
+            })
+        };
+        let hub = page(Mode::Hub, true);
+        for s in [
+            "Agents · 1",
+            "Templates · 1",
+            "Expand wizard",
+            "Hub layer",
+            "class=\"tree",
+            "badge warn plain",
+            ">conflict<",
+        ] {
+            assert!(hub.contains(s), "{s} in {hub}");
+        }
+        assert!(hub.find("Agents · 1") < hub.find("Templates · 1"));
+        assert_eq!(hub.matches("aria-current=\"true\"").count(), 1, "{hub}");
+        let current = &hub[hub.find("aria-current=\"true\"").unwrap()..];
+        let current = &current[..current.find("</button>").unwrap()];
+        assert!(current.contains(">design<"), "{current}");
+        let m1 = page(Mode::Repo, false);
+        assert!(
+            m1.contains("Agents · 1") && m1.contains("Templates · 1"),
+            "{m1}"
+        );
+        assert!(
+            !m1.contains("conflict") && !m1.contains(">Hub layer</button>"),
+            "{m1}"
+        );
+    }
+
+    /// AC11/AC16 (R11): the editor card shows the layer tabs, path, rev chip and validation footer
+    /// in a hub; Mode 1 selects the read-only Repo tab with a Copy path button and nothing to save.
+    #[test]
+    fn ext_page_v4_editor_card() {
+        use crate::app::{extensions::ExtensionsPage, render, Mode};
+        use leptos::prelude::*;
+        let page = |mode| {
+            render(mode, || {
+                let (list, detail) = ext_fixture();
+                let (selected, saved, reload) = (
+                    RwSignal::new(("template".to_owned(), "design".to_owned())),
+                    RwSignal::new(String::new()),
+                    RwSignal::new(0),
+                );
+                view! { <ExtensionsPage list detail selected saved reload/> }
+            })
+        };
+        let hub = page(Mode::Hub);
+        for s in [
+            "role=\"tablist\"",
+            ">Standard<",
+            ">Hub ✎<",
+            ">Repo 🔒<",
+            "aria-label=\"Hub layer, editable\"",
+            "aria-label=\"Repo layer, read-only\"",
+            ".dtech-aidlc/templates/design.md",
+            "class=\"chip",
+            ">rev 0123456789<",
+            "Save hub layer",
+            "No validation errors",
+            "class=\"badge ok",
+        ] {
+            assert!(hub.contains(s), "{s} in {hub}");
+        }
+        let selected_tab = &hub[..hub.find("aria-selected=\"true\"").unwrap()];
+        assert!(
+            selected_tab.rfind("id=\"ext-tab-hub\"")
+                > selected_tab.rfind("id=\"ext-tab-standard\""),
+            "the Hub tab starts selected: {hub}"
+        );
+        let m1 = page(Mode::Repo);
+        for s in [
+            "read-only in Mode 1",
+            ">Copy path<",
+            "aria-label=\"Copy path .dtech-aidlc/templates/design.md\"",
+            "in the repo and commit",
+            ">Repo 🔒<",
+        ] {
+            assert!(m1.contains(s), "{s} in {m1}");
+        }
+        assert!(
+            !m1.contains("Hub ✎") && !m1.contains("Save hub layer"),
+            "{m1}"
+        );
+    }
+
+    /// R6: with validation errors `:w` saves nothing and the status line names the first error.
+    #[test]
+    fn ext_write_refusal_names_first_error() {
+        use crate::app::extensions::write_refusal;
+        assert_eq!(write_refusal(&[]), None);
+        assert_eq!(
+            write_refusal(&["bad key\nmore".into()]).as_deref(),
+            Some("E: bad key")
+        );
+        assert_eq!(
+            write_refusal(&["a".into(), "b".into(), "c".into()]).as_deref(),
+            Some("E: a (+2 more)")
+        );
+    }
+
+    /// Q4 (a): a marker line opens a hub segment that ends after the selected item's hub text.
+    #[test]
+    fn segments_marker_opens_a_segment() {
+        use crate::app::extensions::{segments, Source};
+        assert_eq!(
+            segments("S\n<!-- hub layer · r1 -->\nH", true, "S", &["H"]),
+            vec![
+                (Source::Standard, "S".to_owned()),
+                (Source::Hub, "\n<!-- hub layer · r1 -->\nH".to_owned())
+            ]
+        );
+    }
+
+    /// Q4 (b): a hub block then a repo block give Hub then Repo segments.
+    #[test]
+    fn segments_hub_then_repo() {
+        use crate::app::extensions::{segments, Source};
+        let p = "S\n<!-- hub layer · r -->\nH\n<!-- repo layer · a @ abc1234 · r -->\nR";
+        assert_eq!(
+            segments(p, true, "S", &["H", "R"]),
+            vec![
+                (Source::Standard, "S".to_owned()),
+                (Source::Hub, "\n<!-- hub layer · r -->\nH".to_owned()),
+                (
+                    Source::Repo,
+                    "\n<!-- repo layer · a @ abc1234 · r -->\nR".to_owned()
+                )
+            ]
+        );
+    }
+
+    /// Q4 (c): with a template selected, the agent's block ends where the template's standard
+    /// text starts, and the template's own block is matched from the end.
+    #[test]
+    fn segments_template_selected_agent_block_ends_at_standard() {
+        use crate::app::extensions::{segments, Source};
+        let p = "AS\n<!-- hub layer · r -->\nAH\nTS\n<!-- hub layer · r -->\nTH";
+        assert_eq!(
+            segments(p, false, "TS", &["TH"]),
+            vec![
+                (Source::Standard, "AS".to_owned()),
+                (Source::Hub, "\n<!-- hub layer · r -->\nAH\n".to_owned()),
+                (Source::Standard, "TS".to_owned()),
+                (Source::Hub, "\n<!-- hub layer · r -->\nTH".to_owned())
+            ]
+        );
+    }
+
+    /// Q4 (d): no marker, no highlight.
+    #[test]
+    fn segments_no_marker_is_all_standard() {
+        use crate::app::extensions::{segments, Source};
+        assert_eq!(
+            segments("plain brief", true, "plain", &["x"]),
+            vec![(Source::Standard, "plain brief".to_owned())]
+        );
+        assert_eq!(segments("", false, "", &[]), vec![]);
+    }
+
+    /// Q4 (e): the highlight follows the draft the preview was built from, and a stale draft
+    /// never lets the hub accent run over the template's standard text.
+    #[test]
+    fn segments_stale_layer_never_spills() {
+        use crate::app::extensions::{segments, Source};
+        let p = "A\n<!-- hub layer · r -->\nH2T\n<!-- hub layer · r -->\nX";
+        let fresh = segments(p, true, "A", &["H2"]);
+        assert_eq!(
+            fresh[..3],
+            [
+                (Source::Standard, "A".to_owned()),
+                (Source::Hub, "\n<!-- hub layer · r -->\nH2".to_owned()),
+                (Source::Standard, "T".to_owned())
+            ]
+        );
+        let stale = segments(p, true, "A", &["H1"]);
+        assert_eq!(
+            stale[..3],
+            [
+                (Source::Standard, "A".to_owned()),
+                (Source::Hub, "\n<!-- hub layer · r -->".to_owned()),
+                (Source::Standard, "\nH2T".to_owned())
+            ]
+        );
+        // The template's own block (not selected) still reads as a hub addition.
+        assert_eq!(
+            stale[3],
+            (Source::Hub, "\n<!-- hub layer · r -->\nX".to_owned())
+        );
+        // Nothing is lost or repeated.
+        assert_eq!(stale.iter().map(|s| s.1.as_str()).collect::<String>(), p);
+        assert_eq!(fresh.iter().map(|s| s.1.as_str()).collect::<String>(), p);
+    }
+
+    /// Q4 (f): the preview map keeps the exact draft the dry run sent, so the highlight compares
+    /// a preview with the text it was built from.
+    #[test]
+    fn ext_dry_run_keeps_sent_draft() {
+        let start = EXTENSIONS_RS.find("let schedule = move ||").unwrap();
+        let dry = &EXTENSIONS_RS[start..];
+        let dry = &dry[..dry.find("DEBOUNCE,").unwrap()];
+        assert_eq!(dry.matches("draft.get_untracked()").count(), 1, "{dry}");
+        assert!(dry.contains("let sent = draft.get_untracked();"), "{dry}");
+        assert!(
+            dry.contains("put_ext(session, &k, &n, &sent, &rev, true)"),
+            "{dry}"
+        );
+        assert!(dry.contains("(p, sent)"), "{dry}");
+    }
+
+    /// AC11 (R11): the resolved pane marks hub additions in a hub and repo additions in Mode 1,
+    /// with the standard text dimmed; Audit is a hub-only toggle, not a tab.
+    #[test]
+    fn ext_page_v4_resolved_pane() {
+        use crate::app::{extensions::ExtensionsPage, render, Mode};
+        use leptos::prelude::*;
+        let page = |mode| {
+            render(mode, || {
+                let (list, mut detail) = ext_fixture();
+                detail["preview"] = serde_json::json!({
+                    "-": "## Std\n<!-- hub layer · fnv1a64:0123456789abcdef:8 -->\n## Extra",
+                    "a": "## Std\n<!-- repo layer · a @ abcdef1 · fnv1a64:1 -->\nrepo text"});
+                detail["repos"] = serde_json::json!([{"name": "a", "text": "repo text"}]);
+                let (selected, saved, reload) = (
+                    RwSignal::new(("template".to_owned(), "design".to_owned())),
+                    RwSignal::new(String::new()),
+                    RwSignal::new(0),
+                );
+                view! { <ExtensionsPage list detail selected saved reload/> }
+            })
+        };
+        let hub = page(Mode::Hub);
+        for s in [
+            "class=\"res-std",
+            ">## Std</span>",
+            "class=\"res-hub",
+            "## Extra</span>",
+            ">Resolved brief<",
+            ">Audit<",
+        ] {
+            assert!(hub.contains(s), "{s} in {hub}");
+        }
+        assert!(!hub.contains("res-repo"), "{hub}");
+        let m1 = page(Mode::Repo);
+        assert!(
+            m1.contains("class=\"res-repo") && m1.contains("repo text</span>"),
+            "{m1}"
+        );
+        assert!(!m1.contains(">Audit<") && !m1.contains("res-hub"), "{m1}");
+    }
+
+    /// AC10 (R10): the only textarea left in Extensions and the Board is `MarkdownEditor`'s own
+    /// (the Board's test module, which asserts the rendered `<textarea`, is not production code).
+    #[test]
+    fn no_textarea_outside_editor() {
+        for (name, src) in [
+            ("extensions.rs", EXTENSIONS_RS),
+            ("board.rs", include_str!("../app/board.rs")),
+        ] {
+            let code = &src[..src.find("#[cfg(all(test").unwrap_or(src.len())];
+            assert!(!code.contains("<textarea"), "{name}");
+            assert!(code.matches("<MarkdownEditor").count() >= 2, "{name}");
+        }
+    }
+
+    /// AC16 (R16): the wizard's icon-only close button has an accessible name, and each target
+    /// is a `MarkdownEditor` with the ex flags of its layer (R6).
+    #[test]
+    fn wizard_close_has_aria_label() {
+        use crate::app::{extensions::Wizard, render, Mode};
+        use leptos::prelude::*;
+        let wizard = |layer: &'static str| {
+            render(Mode::Hub, move || {
+                let (list, detail) = ext_fixture();
+                let details = vec![("template/design".to_owned(), detail)];
+                let (open, saved, reload) = (
+                    RwSignal::new(true),
+                    RwSignal::new(String::new()),
+                    RwSignal::new(0),
+                );
+                view! { <Wizard list repo="a".to_owned() details open saved reload initial_type="template" initial_layer=layer/> }
+            })
+        };
+        let hub = wizard("hub");
+        assert!(
+            hub.contains("aria-label=\"Close the wizard\"") && hub.contains(">✕</button>"),
+            "{hub}"
+        );
+        assert!(
+            hub.contains("data-ex=\"wq\"") && hub.contains("callout info"),
+            "{hub}"
+        );
+        let repo = wizard("repo");
+        assert!(
+            repo.contains("data-ex=\"q\"") && !repo.contains("data-ex=\"wq\""),
+            "{repo}"
+        );
     }
 
     /// The extensions fixture: one listing and the selected item's detail.

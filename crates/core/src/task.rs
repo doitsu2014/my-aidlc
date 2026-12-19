@@ -97,8 +97,8 @@ pub fn new(
     Ok(task)
 }
 
-/// All tasks by number (other ids last, by id), each with `suggest_done`. An unreadable row
-/// is left out.
+/// All tasks by number (other ids last, by id), each with `suggest_done` and `intents_detail`
+/// (the rows of `detail`). An unreadable row is left out.
 pub fn list(root: &Path) -> Result<Value, Error> {
     let fail = |e: rusqlite::Error| (500, format!("cannot read the tasks: {e}"));
     let c = open()?;
@@ -120,6 +120,8 @@ pub fn list(root: &Path) -> Result<Value, Error> {
         .collect();
     for t in &mut tasks {
         t["suggest_done"] = json!(suggest_done(root, t));
+        // ponytail: rows follow stored intents; a lost link shows only on the task page — merge via one intent scan if it matters
+        t["intents_detail"] = intent_rows(root, &t["intents"]);
     }
     Ok(Value::Array(tasks))
 }
@@ -229,7 +231,13 @@ pub fn suggest_done(root: &Path, task: &Value) -> bool {
 /// runner state; an intent whose state cannot be read is `"status": "unreadable"`.
 pub fn detail(root: &Path, id: &str) -> Result<Value, Error> {
     let mut t = show(root, id)?;
-    let rows: Vec<Value> = t["intents"]
+    t["intents_detail"] = intent_rows(root, &t["intents"]);
+    Ok(t)
+}
+
+/// One `{id, title, stage, status, repos, runner}` row per intent id in `ids`.
+fn intent_rows(root: &Path, ids: &Value) -> Value {
+    let rows: Vec<Value> = ids
         .as_array()
         .into_iter()
         .flatten()
@@ -240,13 +248,13 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, Error> {
                 let row = s["stages"].as_array().and_then(|rows| rows.iter().find(|r| r["stage"] == cur));
                 let status = row.map_or(cur.clone(), |r| r["status"].clone());
                 let repos = s.get("repos").cloned().unwrap_or_else(|| json!([]));
-                json!({"id": i, "title": s["title"], "stage": cur, "status": status, "repos": repos, "runner": runner::view(root, i)["state"]})
+                let runner = runner::load(root, i).ok().flatten().map_or(Value::Null, |r| json!(r.state));
+                json!({"id": i, "title": s["title"], "stage": cur, "status": status, "repos": repos, "runner": runner})
             }
             Err(_) => json!({"id": i, "title": null, "stage": null, "status": "unreadable", "repos": [], "runner": null}),
         })
         .collect();
-    t["intents_detail"] = rows.into();
-    Ok(t)
+    rows.into()
 }
 
 #[cfg(test)]
@@ -405,5 +413,30 @@ mod tests {
             json!({"id": two, "title": null, "stage": null, "status": "unreadable", "repos": [], "runner": null})
         );
         assert_eq!(detail(&root, "t-0404").unwrap_err().0, 404);
+    }
+
+    /// P3 AC2: `list` carries the same per-intent rows as `detail`, unreadable ones included.
+    #[test]
+    fn list_rows_match_detail() {
+        let root = tmp("list-rows");
+        new(&root, "a", "", vec![]).unwrap();
+        add_intent(&root, "cli", "t-0001", "one", None).unwrap();
+        let two = add_intent(&root, "cli", "t-0001", "two", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        std::fs::write(
+            intent::intent_dir(&root, &two).join("state.json"),
+            "{broken",
+        )
+        .unwrap();
+
+        let listed = list(&root).unwrap()[0]["intents_detail"].clone();
+
+        assert_eq!(listed, detail(&root, "t-0001").unwrap()["intents_detail"]);
+        assert_eq!(
+            listed[1],
+            json!({"id": two, "title": null, "stage": null, "status": "unreadable", "repos": [], "runner": null})
+        );
     }
 }

@@ -1,0 +1,228 @@
+{
+  "id": "v4-ui-p6-extensions-settings-and-vim",
+  "title": "v4 UI P6: Extensions, Settings and Vim",
+  "parent": "v4-ui-p5-monitor",
+  "created": "2026-12-19T01:10:26.929Z",
+  "stage": "maintain",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:dd2ae93af33fe1f2:11347",
+      "note": "Independent review: headings, coverage of AC-P6-01..08 and spike gate OK. Design to settle: spike browser bar (Q1), a11y aria-label/accent-ring signals, AC-P6-08 suffix.",
+      "at": "2026-12-19T01:13:49.756Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "design": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:71d72a57f9e62399:62213",
+      "note": "Independent re-review: AC14/AC17 verified on tree; notices feasible; non-blocking: AC14 flags any string literal named label/err; keep new http.rs tests free of \"/api/\" literals (AC15); AC13 compare gate modes only; bundle has extra transitive MIT packages (build.sh derives from metafile).",
+      "at": "2026-12-19T01:49:01.131Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "build": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "build:fnv1a64:8117e1d6c5106d84:30:plan:fnv1a64:b065733e805e788f:50965",
+      "note": "Independent review approve. Nit: http.rs ~4346 settings_v4_section_list inserted between AC7 doc comment and settings_has_one_tabpanel; doc comment misplaced. Visual deviations documented.",
+      "at": "2026-12-19T03:48:56.761Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "test": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:236e8977091d3422:14601",
+      "note": "Independent review approve; spot-checks matched. Note: builder's earlier cargo-test.log shows login_device_parses_code flake; tester's own run passed.",
+      "at": "2026-12-19T03:57:53.217Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "deploy": {
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-19T05:20:12.495Z",
+      "revision": "fnv1a64:ff47ae2ec3dbccd2:9712"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-19T01:10:26.929Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-19T01:13:07.185Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-19T01:13:49.756Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:dd2ae93af33fe1f2:11347",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent review: headings, coverage of AC-P6-01..08 and spike gate OK. Design to settle: spike browser bar (Q1), a11y aria-label/accent-ring signals, AC-P6-08 suffix."
+    },
+    {
+      "at": "2026-12-19T01:27:23.446Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-19T01:33:30.637Z",
+      "action": "reject",
+      "stage": "design",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:a67b76decf3634e5:42329",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Fix: (1) AC10/R10 textarea grep matches board.rs:1804 test string; scope to non-test code. (2) AC15/AC2/AC17 base must be b536149 not main. (3) section_from_hash must split fragment on & and match any part so #token=<t>&hub-repos works; add unit test. (4) segments must use current draft as hub. (5) step 1 split/Vim enable via localStorage seed, host always rendered hidden, check.mjs token via #token=. (6) state frozen test contracts (ExtensionsPage/Wizard/SettingsView props, Wizard last in extensions.rs, strings, settings tablist counts). (7) licence notices (--legal-comments=eof or notices file). (8) misc: deviations, ui! and banned strings in editor.rs, defer destroy on :q, focus/caret on swap, theme.rs set_item/key count asserts."
+    },
+    {
+      "at": "2026-12-19T01:39:52.618Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-19T01:44:11.662Z",
+      "action": "reject",
+      "stage": "design",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:3b7af35a88b31775:57845",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Fix: AC14 grep flags legit 'callout err'/'badge err' tokens (R11/R14) - match only v3 usage; AC17/AC4 style= grep hits vendored editor.min.js and the test literal - limit to crates/web/src/app excl assets and tests literal. Non-blocking: WorkflowForm private for AC13, ext_fixture agents count, save closure signature, do not wrap MarkdownEditor in Field, soften 'no network URLs' risk wording, notices cover transitive packages, assign no_textarea_outside_editor to step 10."
+    },
+    {
+      "at": "2026-12-19T01:47:26.611Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-19T01:49:01.131Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:71d72a57f9e62399:62213",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent re-review: AC14/AC17 verified on tree; notices feasible; non-blocking: AC14 flags any string literal named label/err; keep new http.rs tests free of \"/api/\" literals (AC15); AC13 compare gate modes only; bundle has extra transitive MIT packages (build.sh derives from metafile)."
+    },
+    {
+      "at": "2026-12-19T01:55:30.855Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-19T01:57:20.734Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:b065733e805e788f:50965",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    {
+      "at": "2026-12-19T03:43:19.008Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-19T03:48:56.761Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "build:fnv1a64:8117e1d6c5106d84:30:plan:fnv1a64:b065733e805e788f:50965",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent review approve. Nit: http.rs ~4346 settings_v4_section_list inserted between AC7 doc comment and settings_has_one_tabpanel; doc comment misplaced. Visual deviations documented."
+    },
+    {
+      "at": "2026-12-19T03:57:10.487Z",
+      "action": "report",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-19T03:57:53.217Z",
+      "action": "approve",
+      "stage": "test",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:236e8977091d3422:14601",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent review approve; spot-checks matched. Note: builder's earlier cargo-test.log shows login_device_parses_code flake; tester's own run passed."
+    },
+    {
+      "at": "2026-12-19T05:19:32.988Z",
+      "action": "report",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-19T05:20:12.495Z",
+      "action": "approve",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "decision": "approve",
+      "actor": "local",
+      "revision": "fnv1a64:ff47ae2ec3dbccd2:9712",
+      "reason": null
+    }
+  ]
+}

@@ -6,6 +6,9 @@
    No url functions and no remote @import (CSP style-src 'self'). */
 @import "tailwindcss";
 @source "../src/app";
+/* Utilities used only in Leptos class: toggles (TaskCard opacity-75, Modal max-w-3xl), pinned here
+   rather than left to the scanner. */
+@source inline("opacity-75 max-w-3xl");
 
 @theme static {
   --font-sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "Helvetica Neue", sans-serif;
@@ -138,10 +141,15 @@
   .btn-danger:hover { background: var(--color-err-dim); }
   .btn-ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--color-muted); }
   .btn-ghost:hover { background: var(--color-surface-2); color: var(--color-text); }
+  .btn-sm { height: 26px; padding: 0 9px; font-size: 12px; }
   .kbd { font: 500 11px var(--font-mono); padding: 1px 5px; border: 1px solid var(--color-border-strong); border-bottom-width: 2px; border-radius: 4px; color: var(--color-muted); }
   .seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--color-surface-2); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
   .seg button { height: 26px; padding: 0 10px; font: 500 12px var(--font-sans); color: var(--color-muted); background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
   .seg button[aria-pressed="true"] { background: var(--color-surface); color: var(--color-text); box-shadow: var(--shadow-1); }
+  .switch { position: relative; display: inline-block; flex: none; width: 30px; height: 18px; padding: 0; border-radius: 99px; background: var(--color-surface-3); border: 1px solid var(--color-border-strong); cursor: pointer; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--color-muted); transition: .15s; }
+  .switch.on { background: var(--color-accent); border-color: var(--color-accent); }
+  .switch.on::after { left: 14px; background: var(--color-on-accent); }
   .card { background: var(--card-fill), var(--color-surface); border-radius: var(--radius-lg); box-shadow: var(--shadow-1), var(--hi); }
   .card-hd { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--color-border); }
   .card-ft { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 16px; border-top: 1px solid var(--color-border); background: var(--color-surface-2); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
@@ -195,16 +203,96 @@
   /* The decision card waiting on the reviewer. */
   .approve { box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-warn) 55%, transparent), 0 8px 30px -12px color-mix(in srgb, var(--color-warn) 40%, transparent); }
 
+  /* Board: Kanban columns, task cards and the Needs-you strip. Card padding comes from p-* utilities. */
+  .kanban { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: var(--radius-lg); background: color-mix(in srgb, var(--color-surface) 55%, transparent); border: 1px solid var(--color-border); }
+  .col-hd { display: flex; align-items: center; gap: 8px; padding: 4px 6px 6px; font-weight: 600; font-size: 13px; }
+  .col-hd .n { font-size: 11px; color: var(--color-muted); background: var(--color-surface-3); padding: 0 6px; border-radius: 99px; }
+  .tcard { display: flex; flex-direction: column; gap: 10px; }
+  .tcard:hover { box-shadow: var(--shadow-1), 0 0 0 1px var(--color-border-strong); }
+  .tcard .desc { color: var(--color-muted); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .irow { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; font-size: 12px; }
+  .inbox { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .inbox .card { display: flex; flex-direction: column; gap: 8px; }
+  .id { font: 500 12px var(--font-mono); color: var(--color-subtle); }
+  /* Stage chip: the hue --c comes from data-stage, never from Rust. */
+  .stage { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: 99px; font-size: 11.5px; font-weight: 600;
+    color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
+  .stage::before { content: ""; width: 6px; height: 6px; border-radius: 2px; background: var(--c); }
+  .stage[data-stage="plan"]{--c:var(--color-st-plan)} .stage[data-stage="design"]{--c:var(--color-st-design)} .stage[data-stage="build"]{--c:var(--color-st-build)}
+  .stage[data-stage="test"]{--c:var(--color-st-test)} .stage[data-stage="deploy"]{--c:var(--color-st-deploy)} .stage[data-stage="maintain"]{--c:var(--color-st-maintain)}
+  .modal-narrow { max-width: 480px; }
+
   .side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; background: color-mix(in srgb, var(--color-surface) 70%, transparent); border-right: 1px solid var(--color-border); }
   .logo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--color-accent), var(--color-accent-2)); color: #fff; box-shadow: 0 4px 14px -4px var(--color-accent-ring); font-weight: 800; font-size: 13px; }
   .nav a { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--radius-md); color: var(--color-muted); font-weight: 500; text-decoration: none; }
   .nav a:hover { background: var(--color-surface-2); color: var(--color-text); }
   .nav a[aria-current="true"] { background: var(--color-surface-3); color: var(--color-text); box-shadow: inset 2px 0 0 var(--color-accent); }
+  .nav a .count { margin-left: auto; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 99px; background: var(--color-warn-dim); color: var(--color-warn); }
   .side-sec { margin: 14px 10px 4px; }
   .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px 8px 2px; border-top: 1px solid var(--color-border); font-size: 12px; }
   .pagebar { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 24px; border-bottom: 1px solid var(--color-border); background: color-mix(in srgb, var(--color-bg) 80%, transparent); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 2; }
   .crumbs { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--color-muted); }
   .crumbs b { color: var(--color-text); font-weight: 600; }
+
+  .eyebrow { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--color-muted); }
+
+  /* Markdown editor (design-system#editor). CodeMirror draws inside the host's shadow root with
+     its own theme built from these tokens; page CSS cannot reach in, so these rules only frame it.
+     The frame carries the focus ring (.ed:focus-within, also for the fallback textarea). */
+  .ed { display: flex; flex-direction: column; background: var(--color-surface); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); overflow: hidden; }
+  .ed:focus-within { border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-ring); }
+  .ed-bar { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 10px; background: var(--color-surface-2); border-bottom: 1px solid var(--color-border); font-size: 12px; color: var(--color-muted); }
+  .ed-bar .vim { display: inline-flex; align-items: center; gap: 6px; font: 600 11px var(--font-mono); color: var(--color-muted); }
+  .ed-bar .vim .switch { width: 26px; height: 15px; }
+  .ed-bar .vim .switch::after { width: 9px; height: 9px; }
+  .ed-bar .vim .switch.on::after { left: 12px; }
+  .ed-body { display: flex; flex-direction: column; flex: 1; font: 12.5px/1.7 var(--font-mono); }
+  .ed-body > textarea { flex: 1; padding: 10px 14px; border: 0; border-radius: 0; background: transparent; font: inherit; resize: vertical; }
+  .ed-body > textarea:focus-visible { outline: none; }
+  .ed-body > [data-dtech-editor] { flex: 1; }
+  .ed-status { white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 8px; border-top: 1px solid var(--color-border); background: var(--color-surface-2); font: 500 11.5px var(--font-mono); color: var(--color-muted); }
+  .ed-status .cmd { color: var(--color-text); }
+  .ed-status .cmd::after { content: ""; display: inline-block; width: 7px; height: 13px; margin-left: 1px; vertical-align: -2px; background: var(--color-text); animation: badge-pulse 1s steps(1) infinite; }
+  .mode { padding: 1px 7px; border-radius: 4px; font-weight: 700; letter-spacing: .04em; color: #fff; }
+  .mode.normal { background: var(--accent-fill); }
+  .mode.insert { background: var(--color-ok); color: #04130d; }
+  .mode.visual { background: var(--color-st-deploy); color: #1a0a00; }
+
+  /* Extensions: tree | editor card | resolved pane. The tree items are buttons (the selection is
+     page state, not a URL). */
+  .ext { display: grid; grid-template-columns: 240px minmax(0, 1fr) minmax(0, 1fr); min-height: 560px; }
+  .ext > * { min-width: 0; border-right: 1px solid var(--color-border); overflow: auto; }
+  .ext > *:last-child { border-right: 0; }
+  .tree { display: flex; flex-direction: column; gap: 2px; padding: 10px; }
+  .tree button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--color-text); font-size: 13px; font-weight: 400; text-align: left; }
+  .tree button:hover { background: var(--color-surface-2); }
+  .tree button[aria-current="true"] { background: var(--color-accent-dim); color: var(--color-accent); }
+  .tree .hr { margin-left: auto; display: flex; gap: 3px; }
+  .tree .hr span { width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font: 600 10px var(--font-mono); background: var(--color-surface-3); color: var(--color-subtle); }
+  .tree .hr span.on { background: var(--color-accent-dim); color: var(--color-accent); }
+  .tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--color-border); }
+  .tabs button { white-space: nowrap; height: 38px; padding: 0 12px; background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--color-muted); font: 500 13px var(--font-sans); }
+  .tabs button:hover { background: none; color: var(--color-text); }
+  .tabs button[aria-selected="true"], .tabs button[aria-pressed="true"] { background: none; color: var(--color-text); border-color: var(--color-accent); }
+  /* Tabs and segments show the accent-ring halo around the focus outline, like the editor frame. */
+  .tabs button:focus-visible, .vtabs button:focus-visible, .seg button:focus-visible { outline-offset: 0; box-shadow: 0 0 0 5px var(--color-accent-ring); }
+  /* Resolved brief: the standard text dimmed, layer additions marked by source. */
+  .res-std { color: var(--color-subtle); }
+  .res-hub, .res-repo { display: block; margin: 0 -16px; padding: 0 16px; }
+  .res-hub { color: var(--color-accent); background: var(--color-accent-dim); box-shadow: inset 2px 0 0 var(--color-accent); }
+  .res-repo { color: var(--color-st-deploy); background: color-mix(in srgb, var(--color-st-deploy) 12%, transparent); box-shadow: inset 2px 0 0 var(--color-st-deploy); }
+
+  /* Settings: a vertical section list beside the panel; the Workflow gate policy as stage tiles. */
+  .settings { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; align-items: start; }
+  .vtabs { display: flex; flex-direction: column; gap: 2px; }
+  .vtabs button { display: flex; gap: 8px; align-items: center; width: 100%; height: 32px; padding: 0 10px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--color-muted); font-weight: 500; text-align: left; }
+  .vtabs button:hover { background: var(--color-surface-2); color: var(--color-text); }
+  .vtabs button[aria-selected="true"] { background: var(--color-surface-3); color: var(--color-text); }
+  .vtabs .eyebrow { margin: 12px 10px 4px; }
+  .policy { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .policy .step .seg { display: flex; margin-top: 8px; width: 100%; }
+  .policy .step .seg button { flex: 1; padding: 0 4px; }
 
   /* v3 classes, until the page phases replace them. */
   .card-title { @apply mt-0 mb-3 text-xs font-semibold uppercase tracking-wide text-muted; }

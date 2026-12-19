@@ -1,0 +1,180 @@
+{
+  "id": "v4-ui-p5-monitor",
+  "title": "v4 UI P5: Monitor",
+  "parent": "v4-ui-p3-board-and-the-needs-you-inbox",
+  "created": "2026-12-18T16:50:53.574Z",
+  "stage": "closed",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:bc962ad40510eaa4:7746",
+      "note": "Independent reviewer: approve; headings, ACs, scope checked",
+      "at": "2026-12-18T16:54:06.904Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "design": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:585cee2226a7f75d:32381",
+      "note": "Independent reviewer: approve. Non-blocking: trim computed colours in Test script; mind resource-timing buffer; BR-MON-06 (runner state on rails) flagged in Risks for owner",
+      "at": "2026-12-18T17:05:28.638Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "build": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "build:fnv1a64:2a8b9dbfcb0d2bbe:30:plan:fnv1a64:ca8ae3746f146adc:36283",
+      "note": "Independent reviewer: approve; 206 web tests, fmt, clippy (ssr+wasm) green. Non-blocking: Agents Time column clipped at 1440px, timeline full date, empty status row; BR-MON-06 Q2 and crumb-in-Timeline for owner",
+      "at": "2026-12-18T17:49:03.613Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "test": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:087a3255dc82b4d9:11500",
+      "note": "Independent reviewer: approve; 118/118 browser checks, greps, 206 web tests re-verified. Flakes (login_device_parses_code, concurrent_telemetry_writers under load) justified; PR items deferred to Deploy",
+      "at": "2026-12-19T01:09:49.710Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-18T16:50:53.575Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T16:52:55.262Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T16:54:06.904Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:bc962ad40510eaa4:7746",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent reviewer: approve; headings, ACs, scope checked"
+    },
+    {
+      "at": "2026-12-18T17:03:45.680Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T17:05:28.638Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:585cee2226a7f75d:32381",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent reviewer: approve. Non-blocking: trim computed colours in Test script; mind resource-timing buffer; BR-MON-06 (runner state on rails) flagged in Risks for owner"
+    },
+    {
+      "at": "2026-12-18T17:12:40.604Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T17:16:46.237Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:ca8ae3746f146adc:36283",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    {
+      "at": "2026-12-18T17:47:25.312Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-18T17:49:03.613Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "build:fnv1a64:2a8b9dbfcb0d2bbe:30:plan:fnv1a64:ca8ae3746f146adc:36283",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent reviewer: approve; 206 web tests, fmt, clippy (ssr+wasm) green. Non-blocking: Agents Time column clipped at 1440px, timeline full date, empty status row; BR-MON-06 Q2 and crumb-in-Timeline for owner"
+    },
+    {
+      "at": "2026-12-19T01:08:36.037Z",
+      "action": "report",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-19T01:09:49.710Z",
+      "action": "approve",
+      "stage": "test",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:087a3255dc82b4d9:11500",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent reviewer: approve; 118/118 browser checks, greps, 206 web tests re-verified. Flakes (login_device_parses_code, concurrent_telemetry_writers under load) justified; PR items deferred to Deploy"
+    },
+    {
+      "at": "2026-12-19T04:57:10.019Z",
+      "action": "close",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "note": "ships with P6"
+    }
+  ],
+  "closed": {
+    "reason": "ships with P6",
+    "at_stage": "deploy",
+    "by": "ductranhuu",
+    "origin": "claude-session",
+    "at": "2026-12-19T04:57:10.019Z"
+  }
+}
