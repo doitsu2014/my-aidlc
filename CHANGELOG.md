@@ -2,6 +2,29 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+Agent models from the board:
+
+- Settings → Agents is editable: each stage agent has a model picker (Default, opus, sonnet, haiku, fable, inherit, or a custom `claude-…` id) and a Reload button that writes the agent's model to its installed agent files again. `PUT /api/settings/agents` takes `{"agent","model"}` (`default` clears the entry) or `{"reload": agent}` and returns the GET body; 400 names `agent` or `model`. Audited like `dtech-aidlc config model`. New CLI: `dtech-aidlc config reload <agent>`.
+
+Task edit and delete:
+
+- The task page has Edit (title, type, description, repo hints) and Delete. `PUT /api/tasks/{id}` takes any of `title`, `description`, `type`, `repo_hints`; `DELETE /api/tasks/{id}` closes the task's open intents (the runner stops a running session within a tick) and deletes the task. A deleted task answers 404 and leaves the lists; its id is never given to a new task. Intent folders and worktrees stay. CLI: `dtech-aidlc task edit <id> [--title] [--type] [--description] [--hints]`, `dtech-aidlc task delete <id>`.
+
+Pause and resume:
+
+- A queued, running, waiting or blocked intent can be paused (Runner card and the task page's intents table): runner state `paused`; a running session is stopped on the runner's next tick and nothing is spawned until Resume queues it again at its current stage. `POST /api/intents/{id}/pause|resume` (409 `not_managed`, `already_paused`, `not_paused`, `intent_finished`). CLI: `dtech-aidlc intent pause|resume <id>`.
+
+Stopping sessions in the Docker image:
+
+- The runner signals a session's process group with kill(2) instead of the `kill` command. In the Docker image (Debian bookworm, procps-ng 4) `kill -s TERM -<pgid>` answered 0 and signalled nothing, so a stage timeout, a moved stage or the app stopping never ended the session and the runner thread waited on it forever. Pause depends on this too.
+
+Token usage of runner sessions:
+
+- Usage stayed "unknown" for hub runner sessions: the telemetry hook refused them because they run in the intent folder or worktree, not the hub root. The collector now takes any folder inside the project; runner sessions carry `DTECH_AIDLC_INTENT`, so all their turns and subagents count for that intent.
+- The runner starts each session with its own `--session-id` and records its usage from the transcript every 15 s while it runs and once when it ends, is paused, times out or the app stops, so the task and intent pages show tokens during a run (and for killed sessions, which never reach the Stop hook).
+
 ## 2.24.0
 
 Mobile layout (below 1024 px):

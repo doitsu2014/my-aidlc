@@ -164,6 +164,20 @@ pub const ROWS: &[Row] = &[
         "ai::agents_view",
     ),
     row(
+        "PUT",
+        "/api/settings/agents",
+        "model",
+        "config model",
+        "config::set",
+    ),
+    row(
+        "PUT",
+        "/api/settings/agents",
+        "reload",
+        "config reload",
+        "config::set",
+    ),
+    row(
         "GET",
         "/api/settings/github",
         "",
@@ -284,6 +298,20 @@ pub const ROWS: &[Row] = &[
         "intent::gate",
     ),
     row(
+        "POST",
+        "/api/intents/*/pause",
+        "",
+        "intent pause",
+        "runner::pause",
+    ),
+    row(
+        "POST",
+        "/api/intents/*/resume",
+        "",
+        "intent resume",
+        "runner::resume",
+    ),
+    row(
         "PUT",
         "/api/intents/*/model",
         "",
@@ -304,6 +332,8 @@ pub const ROWS: &[Row] = &[
         "task::add_intent",
     ),
     row("POST", "/api/tasks/*/done", "", "task done", "task::done"),
+    row("PUT", "/api/tasks/*", "", "task edit", "task::update"),
+    row("DELETE", "/api/tasks/*", "", "task delete", "task::delete"),
     row(
         "GET",
         "/api/settings/registry",

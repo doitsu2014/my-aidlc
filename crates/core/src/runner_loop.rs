@@ -5,7 +5,9 @@
 use crate::keychain::Keychain;
 use crate::runner::{self, Ident, Next, Run};
 use crate::spawn::{self, Tools};
-use crate::{ai, config, intent, live_log, repos, stages, util, worktree};
+use crate::{
+    ai, config, intent, live_log, repos, session_usage, stages, store, telemetry, util, worktree,
+};
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -16,6 +18,9 @@ use std::time::{Duration, Instant};
 /// How long a session may keep running after its stage moved on (spec D3).
 const MOVED_GRACE_MS: i64 = 10_000;
 
+/// How often a running session's token usage is read from its transcript.
+const USAGE_EVERY_MS: i64 = 15_000;
+
 pub struct Runner {
     hub: PathBuf,
     home: PathBuf,
@@ -24,27 +29,20 @@ pub struct Runner {
     children: HashMap<String, Child>,
     /// When a running session's stage was first seen moved on.
     moved: HashMap<String, i64>,
+    /// When each running session's usage was last recorded.
+    usage_at: HashMap<String, i64>,
 }
 
 /// Sends TERM to the group, polls for up to 5 s, then KILL. `child` is reaped while polling, so
 /// an exited leader does not linger as a zombie in the group.
 fn kill_group(pid: u32, mut child: Option<&mut Child>) {
-    let group = format!("-{pid}");
-    // `-s SIGNAL -<pgid>`: util-linux kill on Ubuntu 26 treats `kill -TERM -- -pid` as a failed pid.
-    let signal = |sig: &str| {
-        Command::new("kill")
-            .args(["-s", sig, &group])
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    };
+    let signal = |sig: i32| util::signal_group(pid, sig);
     let reap = |child: &mut Option<&mut Child>| {
         if let Some(c) = child.as_deref_mut() {
             let _ = c.try_wait();
         }
     };
-    signal("TERM");
+    signal(util::SIGTERM);
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(5) {
         reap(&mut child);
@@ -54,7 +52,7 @@ fn kill_group(pid: u32, mut child: Option<&mut Child>) {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    signal("KILL");
+    signal(util::SIGKILL);
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(2) {
         reap(&mut child);
@@ -207,14 +205,88 @@ impl Runner {
             base_env,
             children: HashMap::new(),
             moved: HashMap::new(),
+            usage_at: HashMap::new(),
         }
     }
 
+    /// Records the token usage of the run's session (`--session-id`) from its transcript, owned
+    /// by the intent; the newest snapshot replaces the older rows. Never fatal.
+    fn record_usage(&self, id: &str, run: &Run, checkpoint: &str) {
+        let Some(session) = run.session.as_deref() else {
+            return;
+        };
+        if !telemetry::enabled() {
+            return;
+        }
+        let get = |k: &str| {
+            self.base_env
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| std::ffi::OsString::from(v))
+        };
+        let Ok(config) = session_usage::claude_config(get("CLAUDE_CONFIG_DIR"), get("HOME")) else {
+            return;
+        };
+        let started = Instant::now();
+        let Some((snap, rows)) =
+            session_usage::collect_runner(&self.hub, &config, session, id, checkpoint)
+        else {
+            return;
+        };
+        let mut fields = snap.as_object().cloned().unwrap_or_default();
+        fields.insert("via".into(), serde_json::json!("runner"));
+        fields.insert("origin".into(), serde_json::json!("hub-runner"));
+        fields.insert("trace_id".into(), serde_json::json!(id));
+        fields.insert("stage".into(), serde_json::json!(run.stage));
+        fields.insert(
+            "ms".into(),
+            serde_json::json!(started.elapsed().as_millis().min(u64::MAX as u128) as u64),
+        );
+        let ok = snap["usage_status"] == "available";
+        fields.insert(
+            "outcome".into(),
+            serde_json::json!(if ok { "ok" } else { "error" }),
+        );
+        if let Err(e) = store::record_session(
+            &self.home,
+            &self.hub,
+            &telemetry::stamp(fields),
+            session,
+            &rows,
+        ) {
+            eprintln!("runner: usage of {id}: {e}");
+        }
+    }
+
+    /// A paused run: its session (if this runner started one) is stopped, its usage recorded.
+    fn stop_paused(&mut self, id: &str, run: &Run) {
+        if let Some(mut child) = self.children.remove(id) {
+            kill_group(child.id(), Some(&mut child));
+            let exit = child.try_wait().ok().flatten().map(exit_code);
+            self.set(id, |r| {
+                r.exit = exit;
+                r.pid = None;
+            });
+        }
+        if self.usage_at.remove(id).is_some() {
+            self.record_usage(id, run, "session_end");
+        }
+        self.moved.remove(id);
+    }
+
     /// Changes the entry with `f`; a write error is printed, never fatal to the loop.
+    /// A paused entry keeps its state (a person paused it while this runner acted), except
+    /// when it is done.
     fn set(&self, id: &str, f: impl FnOnce(&mut Run)) {
         let r = runner::update(&self.hub, id, |cur| -> Result<Run, ()> {
             let mut r = cur.ok_or(())?;
+            let paused = r.state == "paused";
+            let reason = r.reason.clone();
             f(&mut r);
+            if paused && r.state != "done" {
+                r.state = "paused".into();
+                r.reason = reason;
+            }
             Ok(r)
         });
         if let Err(e) = r {
@@ -230,8 +302,12 @@ impl Runner {
         for (id, mut child) in std::mem::take(&mut self.children) {
             kill_group(child.id(), Some(&mut child));
             self.block(&id, "stopped: dtech-aidlc-web exited".into());
+            if let Ok(Some(run)) = runner::load(&self.hub, &id) {
+                self.record_usage(&id, &run, "session_end");
+            }
         }
         self.moved.clear();
+        self.usage_at.clear();
     }
 
     fn block(&self, id: &str, reason: String) {
@@ -314,6 +390,13 @@ impl Runner {
             match run.state.as_str() {
                 "running" => self.check_running(&id, &run, now_ms),
                 "done" => {}
+                "paused" => {
+                    self.stop_paused(&id, &run);
+                    // A closed intent is done even while paused.
+                    if let Some(n @ Next::Done(_)) = self.decide(&id, &run, None, now_ms) {
+                        self.apply(&id, n, None, now_ms);
+                    }
+                }
                 // Moves that spawn nothing need no slot (P2c fix 4).
                 _ => match self.decide(&id, &run, None, now_ms) {
                     Some(n @ Next::Done(_)) => self.apply(&id, n, None, now_ms),
@@ -362,7 +445,13 @@ impl Runner {
             return;
         };
         match next {
-            Next::Stay => {}
+            Next::Stay => {
+                let last = self.usage_at.get(id).copied().unwrap_or(0);
+                if now_ms - last >= USAGE_EVERY_MS {
+                    self.usage_at.insert(id.to_owned(), now_ms);
+                    self.record_usage(id, run, "turn");
+                }
+            }
             Next::StageMoved => {
                 let since = *self.moved.entry(id.to_owned()).or_insert(now_ms);
                 if now_ms - since >= MOVED_GRACE_MS {
@@ -387,6 +476,8 @@ impl Runner {
                 }
                 self.children.remove(id);
                 self.moved.remove(id);
+                self.usage_at.remove(id);
+                self.record_usage(id, run, "session_end");
                 self.apply(id, n, exit, now_ms);
             }
         }
@@ -485,6 +576,8 @@ impl Runner {
             .map_err(|e| format!("cannot open {log_rel}: {e}"))?;
         let secrets = se.secrets();
         let (model_arg, recorded, source) = ai::resolve_model(&se.profile, &model);
+        // Our own session id: the runner reads the transcript's usage while the session runs.
+        let session = util::uuid_v4().ok();
         let argv = spawn::argv(
             &self.tools,
             &hub,
@@ -494,12 +587,15 @@ impl Runner {
             &dirs,
             &settings,
             &agents,
+            session.as_deref(),
         );
         let mut child = Command::new(&self.tools.claude)
             .args(argv)
             .current_dir(&cwd)
             .env_clear()
             .envs(se.vars)
+            // The telemetry Stop hook gives this session's usage to the intent.
+            .env("DTECH_AIDLC_INTENT", id)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -518,8 +614,13 @@ impl Runner {
         let id_rec = ident(pid);
         self.children.insert(id.to_owned(), child);
         self.moved.remove(id);
+        self.usage_at.insert(id.to_owned(), now_ms);
         let wrote = runner::update(&hub, id, |cur| -> Result<Run, ()> {
             let mut r = cur.ok_or(())?;
+            // Paused while the session started: never mark it running.
+            if r.state == "paused" {
+                return Err(());
+            }
             if !same {
                 r.retries = 0;
             }
@@ -533,6 +634,7 @@ impl Runner {
             r.log = Some(log_rel);
             r.exit = None;
             r.reason = None;
+            r.session = session.clone();
             let rec = serde_json::json!({"profile": se.profile.name, "model": recorded, "model_source": source, "at": util::iso(now_ms)});
             r.ai.insert(stage.to_owned(), rec);
             Ok(r)
@@ -550,6 +652,15 @@ impl Runner {
     /// has the recorded identity (P2c fix 2) is stopped; every such entry is `blocked`.
     pub fn recover(&mut self) {
         for (id, run) in runner::all(&self.hub) {
+            // Paused before the old process could stop its session: stop it now.
+            if run.state == "paused" {
+                if let (Some(pid), Some(rec)) = (run.pid, run.ident.as_ref()) {
+                    if ident(pid).as_ref() == Some(rec) {
+                        kill_group(pid, None);
+                    }
+                }
+                continue;
+            }
             if run.state != "running" {
                 continue;
             }

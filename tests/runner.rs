@@ -210,6 +210,40 @@ fn timeout_kills_group() {
     assert!(tail.ends_with("fake: last line"), "{tail}");
 }
 
+/// Pause stops the running session's whole group on the next tick and spawns nothing until
+/// Resume queues the stage again.
+#[test]
+fn pause_stops_session_until_resume() {
+    let fx = hub_fixture(&[]);
+    let id = add(&fx, "A", 1);
+    let mut r = runner_for(&fx, fake(&fx, "hang"), base_env(&fx));
+    r.tick(util::now_ms());
+    let started = run(&fx, &id);
+    assert_eq!(started.state, "running");
+    let pid = started.pid.unwrap();
+    let log = intent::intent_dir(&fx.hub, &id).join("runs/plan-1.log");
+    let t = Instant::now();
+    while !std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("fake: last line")
+    {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    runner::pause(&fx.hub, &id, util::now_ms()).unwrap();
+    r.tick(util::now_ms());
+    assert!(!group_alive(pid), "process group {pid} survived the pause");
+    let paused = run(&fx, &id);
+    assert_eq!((paused.state.as_str(), paused.pid), ("paused", None));
+    r.tick(util::now_ms());
+    assert_eq!(calls(&fx), 1, "a paused intent spawned again");
+    runner::resume(&fx.hub, &id, util::now_ms()).unwrap();
+    r.tick(util::now_ms());
+    let again = run(&fx, &id);
+    assert_eq!((again.state.as_str(), again.spawns), ("running", 2));
+    r.shutdown();
+}
+
 /// P3b AC14 (core half): `shutdown` kills every session group it started and blocks its run.
 #[test]
 fn runner_shutdown_kills_and_blocks() {
@@ -527,12 +561,21 @@ fn spawn_records_argv_cwd_env() {
         let ok = ALLOW_ENV.contains(&k.as_str())
             || matches!(
                 k.as_str(),
-                "DTECH_AIDLC_ROOT" | "PWD" | "SHLVL" | "OLDPWD" | "_"
+                "DTECH_AIDLC_ROOT" | "DTECH_AIDLC_INTENT" | "PWD" | "SHLVL" | "OLDPWD" | "_"
             );
         assert!(ok, "{k} leaked into the session env");
         assert!(!v.contains(&token), "{k} holds the token");
     }
     assert!(env.contains(&("DTECH_AIDLC_ROOT".into(), fx.hub.display().to_string())));
+    // The telemetry hook gives the session's usage to this intent.
+    assert!(env.contains(&("DTECH_AIDLC_INTENT".into(), id.clone())));
+    // The runner's own session id, recorded so it can read the transcript's usage.
+    let session = argv
+        .windows(2)
+        .find(|w| w[0] == "--session-id")
+        .map(|w| w[1].clone())
+        .expect("--session-id");
+    assert_eq!(run(&fx, &id).session.as_deref(), Some(session.as_str()));
     let settings = intent::intent_dir(&fx.hub, &id).join("runs/settings.json");
     assert!(argv
         .windows(2)

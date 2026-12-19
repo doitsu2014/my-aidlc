@@ -25,6 +25,8 @@ dtech-aidlc extensions save <agent|template> <name> --revision <r|none> [--dry-r
                                          the hub layer's content from stdin (empty deletes)
 dtech-aidlc intent retry <id>            queue a blocked intent again
 dtech-aidlc intent run <id>              queue an intent for the hub runner
+dtech-aidlc intent pause <id>            hold a queued, running or waiting intent (a running session stops)
+dtech-aidlc intent resume <id>           queue a paused intent again
 dtech-aidlc intent model <id> <model|default>
                                          the model for the intent's next sessions (opus, sonnet,
                                          haiku, fable, inherit or an id); a running session keeps its own
@@ -88,13 +90,14 @@ pub fn run(a: &Args) -> Result<Value, Fail> {
                 .ok_or_else(|| Fail::Refused(format!("no extension {kind} {name}")))
         }
         ["extensions", "save", kind, name] => extension_save(a, kind, name),
-        ["intent", verb @ ("retry" | "run"), id] => {
+        ["intent", verb @ ("retry" | "run" | "pause" | "resume"), id] => {
             only(a, &["--hub"])?;
             let h = hub_root(a)?;
-            let f = if *verb == "retry" {
-                runner::retry
-            } else {
-                runner::run
+            let f = match *verb {
+                "retry" => runner::retry,
+                "run" => runner::run,
+                "pause" => runner::pause,
+                _ => runner::resume,
             };
             f(&h, id, util::now_ms())
                 .map_err(|(_, code)| Fail::Refused(format!("intent {verb}: {code}")))?;

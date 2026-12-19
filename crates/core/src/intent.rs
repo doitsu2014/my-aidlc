@@ -1286,7 +1286,7 @@ pub fn close(root: &Path, id: &str, reason: &str) -> Result<Value, String> {
     close_via(root, "cli", id, reason)
 }
 
-fn close_via(root: &Path, via: &str, id: &str, reason: &str) -> Result<Value, String> {
+pub(crate) fn close_via(root: &Path, via: &str, id: &str, reason: &str) -> Result<Value, String> {
     traced(root, via, "intent.closed", Some(id), None, || {
         let reason = reason.trim();
         if reason.is_empty() {

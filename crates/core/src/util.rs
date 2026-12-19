@@ -210,6 +210,44 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// SIGTERM and SIGKILL (the same numbers on Linux and macOS).
+#[cfg(unix)]
+pub const SIGTERM: i32 = 15;
+#[cfg(unix)]
+pub const SIGKILL: i32 = 9;
+
+/// Sends `sig` to process group `pgid` with kill(2); true when it was delivered. The `kill`
+/// command is not used: procps-ng 4's `kill -s TERM -<pgid>` (Debian bookworm, the Docker
+/// image) answers 0 and signals nothing, and util-linux refuses `kill -TERM -- -<pgid>`.
+#[cfg(unix)]
+pub fn signal_group(pgid: u32, sig: i32) -> bool {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    match i32::try_from(pgid) {
+        // 0 and 1 would signal our own group or every process.
+        Ok(p) if p > 1 => unsafe { kill(-p, sig) == 0 },
+        _ => false,
+    }
+}
+
+/// A random RFC 4122 version 4 UUID (`8-4-4-4-12` lowercase hex), as `claude --session-id` takes.
+pub fn uuid_v4() -> io::Result<String> {
+    let mut b = [0u8; 16];
+    os_random(&mut b)?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h = hex(&b);
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    ))
+}
+
 /// Replaces each non-empty secret in `text`: `…` + last 4 chars when the secret has at least
 /// 12 chars, else `****`. Longest secret first, so a secret that contains another is masked whole.
 pub fn mask_secrets(text: &str, secrets: &[String]) -> String {

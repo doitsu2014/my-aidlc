@@ -3,8 +3,9 @@
 //! numbered highest + 1 per hub. Status is `New` on create, `Active` once the first intent starts,
 //! and `Done` only on an explicit user action (final in P2a). `type` is a label only (no workflow
 //! change); tasks created before it existed have no `type` key and stay untyped — the rows are
-//! JSON documents, so there is no column to migrate and nothing is backfilled. Errors are
-//! `(HTTP status, message)`.
+//! JSON documents, so there is no column to migrate and nothing is backfilled. A deleted task
+//! keeps its row with `deleted` set, so its id is never given to a new task (its intents still
+//! name it); every read treats it as missing. Errors are `(HTTP status, message)`.
 
 use crate::{db, intent, repos, runner, util};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -63,6 +64,7 @@ pub(crate) fn load(root: &Path, id: &str) -> Result<Value, Error> {
         .optional()
         .map_err(|e| (500, format!("cannot read task {id}: {e}")))?;
     match serde_json::from_str::<Value>(&text.ok_or_else(missing)?) {
+        Ok(v) if v["deleted"] == true => Err(missing()),
         Ok(v) if v.is_object() => Ok(v),
         _ => Err((500, format!("task {id} is not a valid task"))),
     }
@@ -151,7 +153,7 @@ pub fn list(root: &Path) -> Result<Value, Error> {
         .filter_map(|t| {
             serde_json::from_str::<Value>(t)
                 .ok()
-                .filter(Value::is_object)
+                .filter(|v| v.is_object() && v["deleted"] != true)
         })
         .collect();
     for t in &mut tasks {
@@ -185,6 +187,67 @@ pub fn done(root: &Path, id: &str) -> Result<Value, Error> {
         write(root, &t)?;
     }
     Ok(t)
+}
+
+/// The fields of a task a person can change; `None` keeps the stored value.
+#[derive(Debug, Default)]
+pub struct Edit {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub kind: Option<TaskType>,
+    pub hints: Option<Vec<String>>,
+}
+
+/// Changes the task's title, description, type or repo hints (any status). Hints apply to the
+/// intents added after the change; started intents keep their repos.
+pub fn update(root: &Path, id: &str, edit: Edit) -> Result<Value, Error> {
+    let mut t = load(root, id)?;
+    if let Some(title) = &edit.title {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err((400, "a title is required".into()));
+        }
+        t["title"] = json!(title);
+    }
+    if let Some(d) = edit.description {
+        t["description"] = json!(d);
+    }
+    if let Some(k) = edit.kind {
+        t["type"] = json!(k.as_str());
+    }
+    if let Some(h) = edit.hints {
+        check_hints(root, &h)?;
+        t["repo_hints"] = json!(h);
+    }
+    write(root, &t)?;
+    Ok(t)
+}
+
+/// Deletes the task: each of its intents that is not done or closed is closed (the runner stops
+/// a running session on its next tick), then the task is marked deleted. Intent folders and
+/// worktrees stay. Returns `{id, deleted, closed}`.
+pub fn delete(root: &Path, id: &str) -> Result<Value, Error> {
+    let mut t = show(root, id)?;
+    let reason = format!("task {id} was deleted");
+    let mut closed = Vec::new();
+    for i in t["intents"].as_array().cloned().unwrap_or_default() {
+        let Some(i) = i.as_str() else { continue };
+        match intent::current_of(root, i) {
+            Ok(intent::DONE | intent::CLOSED) | Err(_) => {}
+            Ok(_) => {
+                intent::close_via(root, "board", i, &reason)
+                    .map_err(|e| (500, format!("cannot close intent {i}: {e}")))?;
+                closed.push(i.to_owned());
+            }
+        }
+    }
+    if let Some(o) = t.as_object_mut() {
+        o.remove("suggest_done");
+    }
+    t["deleted"] = json!(true);
+    t["deleted_at"] = json!(util::iso(util::now_ms()));
+    write(root, &t)?;
+    Ok(json!({"id": id, "deleted": true, "closed": closed}))
 }
 
 /// Starts an intent under the task (hints default to the task's) and links it.
@@ -345,6 +408,57 @@ mod tests {
                 json!("t-0008"),
                 json!("notes")
             ]
+        );
+    }
+
+    #[test]
+    fn update_and_delete() {
+        let root = tmp("edit");
+        new(&root, "a", "old", TaskType::Feature, vec![]).unwrap();
+        let t = update(
+            &root,
+            "t-0001",
+            Edit {
+                title: Some("  b ".into()),
+                kind: Some(TaskType::Bug),
+                ..Edit::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (&t["title"], &t["description"], &t["type"]),
+            (&json!("b"), &json!("old"), &json!("bug"))
+        );
+        let e = |edit| update(&root, "t-0001", edit).unwrap_err().0;
+        assert_eq!(
+            e(Edit {
+                title: Some(" ".into()),
+                ..Edit::default()
+            }),
+            400
+        );
+        assert_eq!(
+            e(Edit {
+                hints: Some(vec!["nope".into()]),
+                ..Edit::default()
+            }),
+            400
+        );
+        assert_eq!(update(&root, "t-0009", Edit::default()).unwrap_err().0, 404);
+        let one = add_intent(&root, "cli", "t-0001", "one", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let gone = delete(&root, "t-0001").unwrap();
+        assert_eq!(gone["closed"], json!([one.clone()]));
+        assert_eq!(intent::current_of(&root, &one), Ok(intent::CLOSED));
+        assert_eq!(load(&root, "t-0001").unwrap_err().0, 404);
+        assert_eq!(delete(&root, "t-0001").unwrap_err().0, 404);
+        assert!(list(&root).unwrap().as_array().unwrap().is_empty());
+        // The deleted id is never given again.
+        assert_eq!(
+            new(&root, "c", "", TaskType::Feature, vec![]).unwrap()["id"],
+            "t-0002"
         );
     }
 

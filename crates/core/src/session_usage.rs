@@ -513,33 +513,66 @@ pub fn collect(root: &Path, input: &Value) -> Result<(Value, Vec<UsageRow>), Str
         .filter(|s| valid_session_id(s))
         .ok_or("invalid session id")?;
     let cwd = input["cwd"].as_str().ok_or("invalid project")?;
+    // The project root itself, or a folder inside it: hub runner sessions work in the intent
+    // folder (Plan, Design) or the intent's worktree (Build on), both under the hub.
     if Path::new(cwd)
         .canonicalize()
         .ok()
         .zip(root.canonicalize().ok())
-        .is_none_or(|(a, b)| a != b)
+        .is_none_or(|(a, b)| !a.starts_with(&b))
     {
         return Err("invalid project".into());
     }
-    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))
-        .ok_or("configuration root unavailable")?;
-    let config = if config.is_absolute() {
-        config
-    } else {
-        std::env::current_dir()
-            .map_err(|_| "configuration root unavailable")?
-            .join(config)
-    };
+    let config = claude_config(
+        std::env::var_os("CLAUDE_CONFIG_DIR"),
+        std::env::var_os("HOME"),
+    )?;
     let source = Path::new(
         input["transcript_path"]
             .as_str()
             .ok_or("invalid transcript path")?,
     );
     let path = source_path(&config, source, session)?;
+    let (snap, mut rows) = read_session(root, &path, session, checkpoint);
+    // A hub runner session works for one intent: every turn and subagent is that intent's.
+    if let Some(owner) = std::env::var("DTECH_AIDLC_INTENT")
+        .ok()
+        .filter(|i| util::valid_id(i) && intent::intent_dir(root, i).is_dir())
+    {
+        own(&mut rows, &owner);
+    }
+    Ok((snap, rows))
+}
+
+/// Claude Code's configuration folder: `CLAUDE_CONFIG_DIR`, else `$HOME/.claude`; a relative
+/// value is taken from the current folder.
+pub fn claude_config(
+    config_dir: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Result<PathBuf, String> {
+    let config = config_dir
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| PathBuf::from(h).join(".claude")))
+        .ok_or("configuration root unavailable")?;
+    if config.is_absolute() {
+        Ok(config)
+    } else {
+        Ok(std::env::current_dir()
+            .map_err(|_| "configuration root unavailable")?
+            .join(config))
+    }
+}
+
+/// The main transcript at `path` and its subagent files, as the snapshot and usage rows.
+fn read_session(
+    root: &Path,
+    path: &Path,
+    session: &str,
+    checkpoint: &str,
+) -> (Value, Vec<UsageRow>) {
     let known = known_ids(root);
-    let (snap, mut rows) = match std::fs::File::open(&path) {
+    let (snap, mut rows) = match std::fs::File::open(path) {
         Ok(f) => scan(BufReader::new(f), session, checkpoint, &known, true),
         Err(_) => (
             snapshot(session, checkpoint, 0, [None; 4], false, 0),
@@ -553,8 +586,42 @@ pub fn collect(root: &Path, input: &Value) -> Result<(Value, Vec<UsageRow>), Str
             )],
         ),
     };
-    rows.extend(subagent_rows(&path, session, checkpoint, &known));
-    Ok((snap, rows))
+    rows.extend(subagent_rows(path, session, checkpoint, &known));
+    (snap, rows)
+}
+
+/// Gives every row to `owner`.
+fn own(rows: &mut [UsageRow], owner: &str) {
+    for r in rows {
+        r.owner = owner.to_owned();
+    }
+}
+
+/// Usage of a hub runner session the runner started with `--session-id <session>`: the
+/// transcript `<config>/projects/<any>/<session>.jsonl`, every row owned by intent `owner`.
+/// `None` while the transcript does not exist yet (or `session` is not a valid id).
+pub fn collect_runner(
+    root: &Path,
+    config: &Path,
+    session: &str,
+    owner: &str,
+    checkpoint: &str,
+) -> Option<(Value, Vec<UsageRow>)> {
+    if !valid_session_id(session) || !util::valid_id(owner) {
+        return None;
+    }
+    let projects = config.join("projects");
+    let file = format!("{session}.jsonl");
+    let path = std::fs::read_dir(&projects)
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join(&file))
+        .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))?;
+    // The same envelope rules as the hook's (no `..`, no symlinks, inside the config folder).
+    let path = source_path(config, &path, session).ok()?;
+    let (snap, mut rows) = read_session(root, &path, session, checkpoint);
+    own(&mut rows, owner);
+    Some((snap, rows))
 }
 
 /// Intent ids: the folder names under the intents folder.
