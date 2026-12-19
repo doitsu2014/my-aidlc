@@ -1305,7 +1305,7 @@ fn LivePanel(id: String, state: String, tail: String, reload: RwSignal<u32>) -> 
             <div class="flex items-center gap-2">
                 <span class="text-sm font-medium">{title}</span>
                 <span class="flex-1"></span>
-                <button type="button" class="btn btn-ghost" aria-pressed=move || follow.get().to_string() on:click=jump>"Follow"</button>
+                <button type="button" aria-pressed=move || follow.get().to_string() on:click=jump>"Follow"</button>
             </div>
             <pre node_ref=pre on:scroll=on_scroll aria-live="off" class="m-0 font-mono text-xs text-muted bg-bg whitespace-pre-wrap break-words max-h-[320px] overflow-auto border border-border rounded-md p-2">
                 {move || live.with(|l| if l.text.is_empty() { "No output yet.".to_owned() } else { l.text.clone() })}
