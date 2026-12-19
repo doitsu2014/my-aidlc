@@ -646,7 +646,14 @@ fn pr_fixture(fx: &Fx) -> String {
     }
     let pr = r#"[{"number":12,"url":"https://github.com/acme/a/pull/12","state":"OPEN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}]"#;
     std::fs::write(fx.dir.join("gh.pr.acme-a"), pr).unwrap();
-    dtech_aidlc_core::task::new(&fx.hub, "T", "", vec![]).unwrap();
+    dtech_aidlc_core::task::new(
+        &fx.hub,
+        "T",
+        "",
+        dtech_aidlc_core::task::TaskType::Feature,
+        vec![],
+    )
+    .unwrap();
     let id = dtech_aidlc_core::task::add_intent(&fx.hub, "cli", "t-0001", "pr", None).unwrap()
         ["id"]
         .as_str()

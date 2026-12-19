@@ -50,7 +50,7 @@ No AskUserQuestion? Type the gate: `! dtech-aidlc approve <id> <stage>`, `! dtec
 | `dtech-aidlc install [--harness claude]` | you | agents, commands, deny rules, MCP server |
 | `dtech-aidlc start "<idea>" [--parent <id>]` | you, Claude | new intent at plan |
 | `dtech-aidlc init --hub <dir> [--name "<n>"]` | you | create a hub (tasks, board, gate policy) and register it |
-| `dtech-aidlc task new "<title>" [--description "…"] [--hints a,b]` | you | new task `t-NNNN` in a hub (`New`) |
+| `dtech-aidlc task new "<title>" [--type feature\|story\|bug] [--description "…"] [--hints a,b]` | you | new task `t-NNNN` in a hub (`New`, type `feature` by default) |
 | `dtech-aidlc task list` / `task show <id>` | you | tasks with `suggest_done`; one task with its intents |
 | `dtech-aidlc task done <id>` | you | task → `Done` (final) |
 | `dtech-aidlc start "<idea>" --task <id> [--hints a,b]` | you | intent under a task (task → `Active`), hints from the task unless given |

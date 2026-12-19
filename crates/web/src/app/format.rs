@@ -461,6 +461,28 @@ pub struct NeedItem {
 /// Needs-you items the strip shows before "+n more".
 pub const STRIP_MAX: usize = 3;
 
+/// Task types as `(value, label, badge class)`, in the New task control's order. Tasks made
+/// before types existed have no `type` and show no chip.
+pub const TASK_TYPES: [(&str, &str, &str); 3] = [
+    ("feature", "Feature", "badge plain accent"),
+    ("story", "Story", "badge plain info"),
+    ("bug", "Bug", "badge plain err"),
+];
+
+/// The `(label, badge class)` of a task's type chip; `None` when it is untyped or unknown.
+pub fn type_chip(task: &serde_json::Value) -> Option<(&'static str, &'static str)> {
+    TASK_TYPES
+        .iter()
+        .find(|(value, ..)| task["type"] == *value)
+        .map(|&(_, label, class)| (label, class))
+}
+
+/// Whether the Board's type filter shows `task`: `""` (All) shows every task, untyped ones
+/// included; a type shows only the tasks of that type.
+pub fn type_matches(task: &serde_json::Value, filter: &str) -> bool {
+    filter.is_empty() || task["type"] == filter
+}
+
 /// The Needs-you inbox of a `/api/tasks` list: intents awaiting approval, then blocked intents,
 /// then tasks ready to close; each group in list order (task, then the task's intent order).
 pub fn needs_you(tasks: &serde_json::Value) -> Vec<NeedItem> {
@@ -643,6 +665,30 @@ pub fn policy_preview(gates: &[&str; 6]) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn type_matches_all_shows_every_task_a_type_only_its_own() {
+        let (bug, untyped) = (serde_json::json!({"type": "bug"}), serde_json::json!({}));
+
+        assert!(type_matches(&bug, "") && type_matches(&untyped, ""));
+        assert!(type_matches(&bug, "bug"));
+        assert!(!type_matches(&bug, "story"));
+        assert!(!type_matches(&untyped, "feature"));
+    }
+
+    #[test]
+    fn type_chip_maps_known_types_and_skips_untyped() {
+        assert_eq!(
+            type_chip(&serde_json::json!({"type": "bug"})),
+            Some(("Bug", "badge plain err"))
+        );
+        assert_eq!(
+            type_chip(&serde_json::json!({"type": "story"})),
+            Some(("Story", "badge plain info"))
+        );
+        assert_eq!(type_chip(&serde_json::json!({})), None);
+        assert_eq!(type_chip(&serde_json::json!({"type": "epic"})), None);
+    }
 
     #[test]
     fn updated_label_formats_local_time_and_offset() {

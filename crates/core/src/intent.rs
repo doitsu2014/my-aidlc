@@ -1995,7 +1995,8 @@ mod tests {
             "## Hub design\nh\n",
         )
         .unwrap();
-        let task = task::new(&hub, "T", "", vec!["a".into()]).unwrap()["id"]
+        let task = task::new(&hub, "T", "", task::TaskType::Feature, vec!["a".into()]).unwrap()
+            ["id"]
             .as_str()
             .unwrap()
             .to_owned();

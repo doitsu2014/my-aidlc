@@ -748,6 +748,8 @@ fn task_err((status, message): dtech_aidlc_core::task::Error) -> Response {
             400,
             if message.contains("repo hint") {
                 "repo_hints"
+            } else if message.contains("task type") {
+                "type"
             } else {
                 "title"
             },
@@ -824,16 +826,19 @@ fn post_hub(h: &home::Root, path: &str, o: &Obj) -> Response {
     match segments(path)[..] {
         ["api", "tasks"] => {
             let description = o.get("description").map_or(Some(""), |v| v.as_str());
+            let kind = match o.get("type") {
+                None => Ok(task::TaskType::default()),
+                Some(v) => task::TaskType::parse(v.as_str().unwrap_or_default()),
+            };
             match (
-                shape(o, &["title"], &["description", "repo_hints"]),
+                shape(o, &["title"], &["description", "type", "repo_hints"]),
                 title,
                 description,
                 opt_strings(o, "repo_hints"),
             ) {
-                (true, Some(t), Some(d), Some(hints)) => {
-                    task::new(&h.path, t, d, hints.unwrap_or_default())
-                        .map_or_else(task_err, Response::json)
-                }
+                (true, Some(t), Some(d), Some(hints)) => kind
+                    .and_then(|k| task::new(&h.path, t, d, k, hints.unwrap_or_default()))
+                    .map_or_else(task_err, Response::json),
                 _ => bad(),
             }
         }
@@ -3622,6 +3627,49 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    /// `POST /api/tasks` takes an optional `type` (default `feature`); list and detail return it.
+    #[test]
+    fn tasks_api_type() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let created = |body: &str| {
+            let r = post(&ctx, "/api/tasks", body, &token);
+            assert_eq!(r.status, 200, "{}", r.body);
+            json(&r)["type"].clone()
+        };
+        assert_eq!(created(r#"{"title":"Crash","type":"bug"}"#), "bug");
+        assert_eq!(created(r#"{"title":"Login"}"#), "feature");
+        for body in [
+            r#"{"title":"x","type":"epic"}"#,
+            r#"{"title":"x","type":1}"#,
+        ] {
+            let r = post(&ctx, "/api/tasks", body, &token);
+            assert_eq!(
+                (r.status, json(&r)),
+                (
+                    400,
+                    serde_json::json!({"error": "invalid_field", "field": "type"})
+                ),
+                "{body}"
+            );
+        }
+
+        let list = json(&get(&ctx, "/api/tasks", &token));
+        let detail = json(&get(&ctx, "/api/tasks/t-0001", &token));
+
+        let types: Vec<_> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["type"].clone())
+            .collect();
+        assert_eq!(
+            types,
+            [serde_json::json!("bug"), serde_json::json!("feature")]
+        );
+        assert_eq!(detail["type"], "bug");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
     /// AC6 HTTP half and the task route errors.
     #[test]
     fn tasks_api() {
@@ -5020,7 +5068,14 @@ pub(crate) mod tests {
         let (ctx, parent, token) = fixture_hub(&[]);
         let hub = hub_path(&ctx);
         std::fs::write(dtech_aidlc_core::repos::path(&hub), r#"{"repos":[{"name":"a","github":"acme/a","description":"A"},{"name":"b","github":"acme/b","description":"B"}]}"#).unwrap();
-        dtech_aidlc_core::task::new(&hub, "T", "", vec![]).unwrap();
+        dtech_aidlc_core::task::new(
+            &hub,
+            "T",
+            "",
+            dtech_aidlc_core::task::TaskType::Feature,
+            vec![],
+        )
+        .unwrap();
         let id = dtech_aidlc_core::task::add_intent(&hub, "cli", "t-0001", "freeze", None).unwrap()
             ["id"]
             .as_str()
@@ -5057,7 +5112,14 @@ pub(crate) mod tests {
         std::fs::write(dtech_aidlc_core::repos::path(&hub), r#"{"repos":[{"name":"a","github":"acme/a","description":"A"},{"name":"b","github":"acme/b","description":"B"}]}"#).unwrap();
         let pr = r#"[{"number":12,"url":"https://github.com/acme/a/pull/12","state":"OPEN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}]"#;
         std::fs::write(parent.join("gh.pr.acme-a"), pr).unwrap();
-        dtech_aidlc_core::task::new(&hub, "T", "", vec![]).unwrap();
+        dtech_aidlc_core::task::new(
+            &hub,
+            "T",
+            "",
+            dtech_aidlc_core::task::TaskType::Feature,
+            vec![],
+        )
+        .unwrap();
         let id = dtech_aidlc_core::task::add_intent(&hub, "cli", "t-0001", "pr", None).unwrap()
             ["id"]
             .as_str()

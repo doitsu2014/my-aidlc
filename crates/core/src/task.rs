@@ -1,7 +1,10 @@
 //! Tasks in a hub: rows of the machine database (`db`), table `tasks(hub, id, n, json)`, where
-//! `json` is `{id, title, description, status, repo_hints, intents}`. Ids are `t-NNNN`, numbered
-//! highest + 1 per hub. Status is `New` on create, `Active` once the first intent starts, and
-//! `Done` only on an explicit user action (final in P2a). Errors are `(HTTP status, message)`.
+//! `json` is `{id, title, description, type, status, repo_hints, intents}`. Ids are `t-NNNN`,
+//! numbered highest + 1 per hub. Status is `New` on create, `Active` once the first intent starts,
+//! and `Done` only on an explicit user action (final in P2a). `type` is a label only (no workflow
+//! change); tasks created before it existed have no `type` key and stay untyped — the rows are
+//! JSON documents, so there is no column to migrate and nothing is backfilled. Errors are
+//! `(HTTP status, message)`.
 
 use crate::{db, intent, repos, runner, util};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -9,6 +12,38 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 pub type Error = (u16, String);
+
+/// What a task is. A label for the board and its filter; it changes no workflow or template.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TaskType {
+    #[default]
+    Feature,
+    Story,
+    Bug,
+}
+
+impl TaskType {
+    /// `feature`, `story` or `bug`; anything else is a 400 naming the accepted values.
+    pub fn parse(s: &str) -> Result<TaskType, Error> {
+        match s {
+            "feature" => Ok(TaskType::Feature),
+            "story" => Ok(TaskType::Story),
+            "bug" => Ok(TaskType::Bug),
+            _ => Err((
+                400,
+                format!("unknown task type {s}; use feature, story or bug"),
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskType::Feature => "feature",
+            TaskType::Story => "story",
+            TaskType::Bug => "bug",
+        }
+    }
+}
 
 fn open() -> Result<Connection, Error> {
     db::open_default().map_err(|e| (500, e))
@@ -66,6 +101,7 @@ pub fn new(
     root: &Path,
     title: &str,
     description: &str,
+    kind: TaskType,
     hints: Vec<String>,
 ) -> Result<Value, Error> {
     let title = title.trim();
@@ -86,8 +122,8 @@ pub fn new(
         )
         .map_err(fail)?;
     let id = format!("t-{n:04}");
-    let task = json!({"id": id, "title": title, "description": description, "status": "New",
-                      "repo_hints": hints, "intents": []});
+    let task = json!({"id": id, "title": title, "description": description,
+                      "type": kind.as_str(), "status": "New", "repo_hints": hints, "intents": []});
     tx.execute(
         "INSERT INTO tasks(hub, id, n, json) VALUES(?1, ?2, ?3, ?4)",
         params![key, id, n, task.to_string()],
@@ -273,15 +309,21 @@ mod tests {
     #[test]
     fn next_id_skips_existing() {
         let root = tmp("ids");
-        assert_eq!(new(&root, "a", "", vec![]).unwrap()["id"], "t-0001");
+        assert_eq!(
+            new(&root, "a", "", TaskType::Feature, vec![]).unwrap()["id"],
+            "t-0001"
+        );
         write(&root, &json!({"id": "t-0007", "title": "x"})).unwrap();
         write(&root, &json!({"id": "notes", "title": "y"})).unwrap();
-        assert_eq!(new(&root, "b", "", vec![]).unwrap()["id"], "t-0008");
         assert_eq!(
-            new(&root, "  ", "", vec![]),
+            new(&root, "b", "", TaskType::Feature, vec![]).unwrap()["id"],
+            "t-0008"
+        );
+        assert_eq!(
+            new(&root, "  ", "", TaskType::Feature, vec![]),
             Err((400, "a title is required".into()))
         );
-        let e = new(&root, "c", "", vec!["nope".into()]).unwrap_err();
+        let e = new(&root, "c", "", TaskType::Feature, vec!["nope".into()]).unwrap_err();
         assert_eq!(e.0, 400);
         assert!(
             e.1.contains("nope") && e.1.contains("repos.json"),
@@ -309,7 +351,7 @@ mod tests {
     #[test]
     fn show_repairs_missing_intent_link() {
         let root = tmp("repair");
-        new(&root, "a", "", vec![]).unwrap();
+        new(&root, "a", "", TaskType::Feature, vec![]).unwrap();
         let id = add_intent(&root, "cli", "t-0001", "one", None).unwrap()["id"]
             .as_str()
             .unwrap()
@@ -328,7 +370,7 @@ mod tests {
     #[test]
     fn add_intent_rolls_back() {
         let root = tmp("rollback");
-        new(&root, "a", "", vec![]).unwrap();
+        new(&root, "a", "", TaskType::Feature, vec![]).unwrap();
         let count = || {
             std::fs::read_dir(intent::intents_dir(&root))
                 .map(|d| d.count())
@@ -355,7 +397,7 @@ mod tests {
     #[test]
     fn add_intent_rollback_forgets_runner_state() {
         let root = tmp("rollback-runner");
-        new(&root, "a", "", vec![]).unwrap();
+        new(&root, "a", "", TaskType::Feature, vec![]).unwrap();
         let count = || {
             std::fs::read_dir(intent::intents_dir(&root))
                 .map(|d| d.count())
@@ -385,7 +427,7 @@ mod tests {
     #[test]
     fn task_detail_rows_and_unreadable() {
         let root = tmp("detail");
-        new(&root, "a", "", vec![]).unwrap();
+        new(&root, "a", "", TaskType::Feature, vec![]).unwrap();
         let one = add_intent(&root, "cli", "t-0001", "one", None).unwrap()["id"]
             .as_str()
             .unwrap()
@@ -419,7 +461,7 @@ mod tests {
     #[test]
     fn list_rows_match_detail() {
         let root = tmp("list-rows");
-        new(&root, "a", "", vec![]).unwrap();
+        new(&root, "a", "", TaskType::Feature, vec![]).unwrap();
         add_intent(&root, "cli", "t-0001", "one", None).unwrap();
         let two = add_intent(&root, "cli", "t-0001", "two", None).unwrap()["id"]
             .as_str()
@@ -437,6 +479,55 @@ mod tests {
         assert_eq!(
             listed[1],
             json!({"id": two, "title": null, "stage": null, "status": "unreadable", "repos": [], "runner": null})
+        );
+    }
+
+    #[test]
+    fn task_type_round_trips_through_new_list_and_show() {
+        let root = tmp("type");
+
+        new(&root, "crash", "", TaskType::Bug, vec![]).unwrap();
+        new(&root, "login", "", TaskType::Story, vec![]).unwrap();
+
+        let types: Vec<Value> = list(&root)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["type"].clone())
+            .collect();
+        assert_eq!(types, [json!("bug"), json!("story")]);
+        assert_eq!(show(&root, "t-0001").unwrap()["type"], "bug");
+    }
+
+    /// Rows written before `type` existed are not backfilled: they read back untyped.
+    #[test]
+    fn task_type_absent_on_legacy_rows() {
+        let root = tmp("type-legacy");
+        write(
+            &root,
+            &json!({"id": "t-0001", "title": "old", "status": "New", "intents": []}),
+        )
+        .unwrap();
+
+        let listed = list(&root).unwrap();
+
+        assert!(listed[0].get("type").is_none(), "{listed}");
+        assert!(show(&root, "t-0001").unwrap().get("type").is_none());
+    }
+
+    #[test]
+    fn task_type_parse_accepts_the_three_types_only() {
+        for t in [TaskType::Feature, TaskType::Story, TaskType::Bug] {
+            assert_eq!(TaskType::parse(t.as_str()), Ok(t));
+        }
+        assert_eq!(TaskType::default(), TaskType::Feature);
+        let e = TaskType::parse("epic").unwrap_err();
+        assert_eq!(e.0, 400);
+        assert!(
+            e.1.contains("epic") && e.1.contains("feature, story or bug"),
+            "{}",
+            e.1
         );
     }
 }

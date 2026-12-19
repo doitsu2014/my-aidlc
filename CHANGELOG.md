@@ -2,6 +2,16 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+Task types:
+
+- A task has a type: `feature` (default), `story` (user story) or `bug`. Set it with `dtech-aidlc task new "<title>" --type feature|story|bug` or the Type control of the Board's New task dialog; `POST /api/tasks` takes an optional `type` and answers 400 `{"error":"invalid_field","field":"type"}` for any other value.
+- `task list` / `task show` (text and `--json`) and `GET /api/tasks[/{id}]` return `type`; the text `task list` gains a type column (`-` when unset).
+- The Board shows the type as a chip on task cards and the task page header, and its toolbar filters the task columns by type (Needs-you is not filtered). The type changes no workflow or template.
+- Tasks created before this release have no `type`: no chip, and they show only under the filter's "Type: all". Nothing is backfilled.
+- The AI endpoint URL placeholders no longer spell out a URL scheme (the CSP source check bans `https://` in app sources).
+
 ## 2.23.0
 
 Docker image with gh and Claude Code; stronger AI profiles:

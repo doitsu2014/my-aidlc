@@ -76,7 +76,10 @@ fn op(a: &Value) -> Value {
         }
         "task_new" => {
             let ids: Vec<Value> = (0..a["n"].as_u64().unwrap())
-                .map(|_| task::new(&path("hub"), "t", "", vec![]).unwrap()["id"].clone())
+                .map(|_| {
+                    task::new(&path("hub"), "t", "", task::TaskType::Feature, vec![]).unwrap()["id"]
+                        .clone()
+                })
                 .collect();
             json!(ids)
         }

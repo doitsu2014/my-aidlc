@@ -50,7 +50,7 @@ fn hub_fixture(cfg: &[(&str, Value)]) -> Fx {
         c.insert((*k).into(), v.clone());
     }
     config::write(&hub, &c).unwrap();
-    task::new(&hub, "T", "", vec![]).unwrap();
+    task::new(&hub, "T", "", task::TaskType::Feature, vec![]).unwrap();
     Fx { dir, hub, home }
 }
 

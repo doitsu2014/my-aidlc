@@ -22,7 +22,7 @@ Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPR
 | `roots(id, path UNIQUE, name UNIQUE, hub)` | the registry; order = `id` | `install` (repo), `init --hub` (hub), Settings → Registry |
 | `app(key, value)` | saved port (default 7420) | Settings → Access, `dtech-aidlc port` |
 | `audit(id, scope, log, json)` | `scope` `machine` or the hub's key; `log` `settings` or `extensions` | `audit::record`, extension saves |
-| `tasks(hub, id, n, json)` | hub tasks `{id, title, description, status, repo_hints, intents}` | `task` |
+| `tasks(hub, id, n, json)` | hub tasks `{id, title, description, type, status, repo_hints, intents}` (`type` absent on older rows) | `task` |
 | `runner(hub, intent, json)` | runner state per intent | `runner::update` |
 | `ai_tests(hub, profile, json)` | last AI profile test results | `ai::record_test` |
 | `events(id, root, ts, event, trace_id, …, json)` | telemetry events; indexes on `root`, `(root, trace_id)`, `(root, session_id)` | `store::record_event` |

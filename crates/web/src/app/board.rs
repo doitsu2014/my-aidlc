@@ -8,7 +8,7 @@ use super::client::{
 use super::editor::MarkdownEditor;
 use super::format::{
     artifact_tabs, decision_row, dur, full, gate_body, needs_you, next_tab, rail_label, rail_state,
-    short, Decision, Need, NeedItem, STRIP_MAX,
+    short, type_chip, type_matches, Decision, Need, NeedItem, STRIP_MAX, TASK_TYPES,
 };
 use super::settings::{rows_of, text};
 use super::sidebar::{HubInfo, Tasks};
@@ -108,6 +108,8 @@ pub fn BoardView() -> impl IntoView {
     let repos = load(session, "/api/settings/repos".into(), tasks.reload);
     let msg = RwSignal::new(String::new());
     let new_open = RwSignal::new(false);
+    // `""` is All; otherwise a `TASK_TYPES` value.
+    let type_filter = RwSignal::new(String::new());
     let name = hub_name();
     let repo_list = move || {
         repos
@@ -142,23 +144,31 @@ pub fn BoardView() -> impl IntoView {
         });
         on_cleanup(move || handle.remove());
     }
-    // The sidebar owns the one `/api/tasks` fetch; the Board only reads it.
+    // The sidebar owns the one `/api/tasks` fetch; the Board only reads it. The type filter
+    // narrows the columns only: Needs-you keeps every decision in view.
     let body = move || {
+        let filter = type_filter.get();
         tasks.list.with(|l| match l {
             None => None,
             Some(Err(e)) => Some(ui! { <p class="m-0 err">{e.to_string()}</p> }.into_any()),
             Some(Ok(v)) => Some(
                 ui! {
                     <NeedsYou items=needs_you(v) msg/>
-                    <TaskColumns tasks=rows_of(v) new_open/>
+                    <TaskColumns tasks=rows_of(v).into_iter().filter(|t| type_matches(t, &filter)).collect() new_open/>
                 }
                 .into_any(),
             ),
         })
     };
+    let type_options = TASK_TYPES
+        .map(|(value, label, _)| ui! { <option value=value>{format!("Type: {label}")}</option> })
+        .collect_view();
     ui! {
         <main id="view-board">
             <PageBar title=Signal::derive(move || format!("Board · {}", name.get())) msg>
+                <select aria-label="Filter tasks by type" on:change=move |ev| type_filter.set(event_target_value(&ev))>
+                    <option value="">"Type: all"</option>{type_options}
+                </select>
                 <button type="button" class="btn btn-primary" aria-keyshortcuts="N" on:click=move |_| new_open.set(true)>"+ New task"</button>
             </PageBar>
             <div class="px-4 py-6 flex flex-col gap-6">
@@ -390,10 +400,12 @@ fn TaskCard(t: Value) -> impl IntoView {
         n => format!("{n} intents"),
     };
     let description = Some(text(&t["description"])).filter(|d| !d.is_empty());
+    let kind = type_badge(&t);
     ui! {
         <article class="card tcard p-3" class:opacity-75=done>
             <div class="flex items-start gap-2">
                 <b class="flex-1 min-w-0"><NavLink class="text-text" href=format!("/board/task/{id}")>{text(&t["title"])}</NavLink></b>
+                {kind}
                 <span class="id">{id.clone()}</span>
             </div>
             {description.map(|d| ui! { <p class="desc m-0">{d}</p> })}
@@ -405,6 +417,11 @@ fn TaskCard(t: Value) -> impl IntoView {
             </div>
         </article>
     }
+}
+
+/// The task's type as a badge; nothing for an untyped task.
+fn type_badge(t: &Value) -> Option<impl IntoView> {
+    type_chip(t).map(|(label, class)| ui! { <span class=class>{label}</span> })
 }
 
 /// The task's repo hints as chips (at most two, then `+n`).
@@ -449,6 +466,17 @@ fn HintPicker(repos: Vec<Value>, picked: RwSignal<Vec<String>>) -> impl IntoView
     }
 }
 
+/// The New task type: one pressed button of `TASK_TYPES`. The modal blocks the Board shortcuts.
+#[component]
+fn TypePicker(kind: RwSignal<&'static str>) -> impl IntoView {
+    let buttons = TASK_TYPES
+        .map(|(value, label, _)| {
+            ui! { <button type="button" aria-pressed=move || (kind.get() == value).to_string() on:click=move |_| kind.set(value)>{label}</button> }
+        })
+        .collect_view();
+    ui! { <div class="field"><span>"Type"</span><div class="seg normal-case tracking-normal" role="group" aria-label="Type">{buttons}</div></div> }
+}
+
 #[component]
 fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
     let session = use_session();
@@ -459,6 +487,7 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
         RwSignal::new(Vec::<String>::new()),
         RwSignal::new(String::new()),
     );
+    let kind = RwSignal::new(TASK_TYPES[0].0);
     // The app's own message, not the browser's: the title has no `required` attribute.
     let tried = RwSignal::new(false);
     let invalid = move || tried.get() && title.with(|t| t.trim().is_empty());
@@ -468,7 +497,7 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
         if t.is_empty() {
             return tried.set(true);
         }
-        let body = json!({"title": t, "description": description.get_untracked(), "repo_hints": hints.get_untracked()});
+        let body = json!({"title": t, "description": description.get_untracked(), "type": kind.get_untracked(), "repo_hints": hints.get_untracked()});
         let go = go.get_value();
         spawn(async move {
             match session.send("POST", "/api/tasks", &body).await {
@@ -500,6 +529,7 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
                     aria-invalid=move || invalid().then_some("true") aria-describedby=move || invalid().then_some("title-error")/>
                 {move || invalid().then(|| ui! { <span class="err text-xs normal-case tracking-normal" id="title-error">"Title is required."</span> })}
             </Field>
+            <TypePicker kind/>
             <MarkdownEditor label="Description" value=description rows=4 placeholder="What should change, and why?"
                 on_write=Callback::new(move |()| create()) on_quit=Callback::new(quit)/>
             <HintPicker repos picked=hints/>
@@ -637,6 +667,7 @@ pub fn TaskView() -> impl IntoView {
             }
         });
     };
+    let kind = move || task.get().and_then(Result::ok).and_then(|t| type_badge(&t));
     let actions = move || {
         task.get().and_then(Result::ok).filter(|t| t["status"] != "Done").map(|t| {
             let label = if t["suggest_done"] == true { "Mark Done? Confirm" } else { "Mark Done" };
@@ -695,7 +726,7 @@ pub fn TaskView() -> impl IntoView {
     ui! {
         <main id="view-task">
             <PageBar title msg parent=BOARD_CRUMB>
-                <div class="flex gap-2 items-center"><Suspense>{actions}</Suspense></div>
+                <div class="flex gap-2 items-center"><Suspense>{kind}{actions}</Suspense></div>
             </PageBar>
             <div class="px-4 py-6 flex flex-col gap-6">
                 <Suspense>{move || repos.get().and_then(Result::ok).map(|v| ui! { <RepoBanner repos=rows_of(&v["repos"])/> })}</Suspense>

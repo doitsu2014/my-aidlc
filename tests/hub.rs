@@ -189,7 +189,7 @@ fn task_new_list_show() {
     );
     assert_eq!(
         task_file(&root, "t-0001"),
-        json!({"id":"t-0001","title":"Refunds","description":"","status":"New","repo_hints":["payments-api"],"intents":[]})
+        json!({"id":"t-0001","title":"Refunds","description":"","type":"feature","status":"New","repo_hints":["payments-api"],"intents":[]})
     );
     let sub = root.join("a").join("b");
     std::fs::create_dir_all(&sub).unwrap();
@@ -226,7 +226,11 @@ fn task_new_list_show() {
         !ok && err.contains("nope") && err.contains("repos.json"),
         "{err}"
     );
+    let (ok, _, err) = cli(&root, &["task", "new", "X", "--type", "epic"]);
+    assert!(!ok && err.contains("unknown task type epic"), "{err}");
     assert!(task_rows(&root, "t-0003").is_empty());
+    ok_json(&root, &["task", "new", "Crash", "--type", "bug"]);
+    assert_eq!(task_file(&root, "t-0003")["type"], "bug");
     let outside = tmp();
     let (ok, _, err) = cli(&outside, &["task", "list"]);
     assert!(!ok && err.contains("not a hub"), "{err}");
@@ -648,24 +652,25 @@ fn serve_stderr_and_audit_never_hold_token() {
     }
 }
 
-/// R1: `--json` output of the task commands, captured from 2.15.0 before the text change.
+/// R1: `--json` output of the task commands, captured from 2.15.0 before the text change;
+/// `type` added with task types.
 #[test]
 fn task_json_unchanged() {
     let root = hub_with_repos();
     let (ok, out, err) = cli(&root, &["task", "new", "X", "--json"]);
     assert!(ok, "{err}");
-    assert_eq!(out, "{\n  \"id\": \"t-0001\",\n  \"title\": \"X\",\n  \"description\": \"\",\n  \"status\": \"New\",\n  \"repo_hints\": [],\n  \"intents\": []\n}\n");
+    assert_eq!(out, "{\n  \"id\": \"t-0001\",\n  \"title\": \"X\",\n  \"description\": \"\",\n  \"type\": \"feature\",\n  \"status\": \"New\",\n  \"repo_hints\": [],\n  \"intents\": []\n}\n");
     let id = ok_json(&root, &["start", "I", "--task", "t-0001"])["id"]
         .as_str()
         .unwrap()
         .to_owned();
     let (ok, out, err) = cli(&root, &["task", "list", "--json"]);
     assert!(ok, "{err}");
-    let want = "[\n  {\n    \"id\": \"t-0001\",\n    \"title\": \"X\",\n    \"description\": \"\",\n    \"status\": \"Active\",\n    \"repo_hints\": [],\n    \"intents\": [\n      \"ID\"\n    ],\n    \"suggest_done\": false,\n    \"intents_detail\": [\n      {\n        \"id\": \"ID\",\n        \"title\": \"I\",\n        \"stage\": \"plan\",\n        \"status\": \"pending\",\n        \"repos\": [],\n        \"runner\": \"queued\"\n      }\n    ]\n  }\n]\n";
+    let want = "[\n  {\n    \"id\": \"t-0001\",\n    \"title\": \"X\",\n    \"description\": \"\",\n    \"type\": \"feature\",\n    \"status\": \"Active\",\n    \"repo_hints\": [],\n    \"intents\": [\n      \"ID\"\n    ],\n    \"suggest_done\": false,\n    \"intents_detail\": [\n      {\n        \"id\": \"ID\",\n        \"title\": \"I\",\n        \"stage\": \"plan\",\n        \"status\": \"pending\",\n        \"repos\": [],\n        \"runner\": \"queued\"\n      }\n    ]\n  }\n]\n";
     assert_eq!(out, want.replace("ID", &id));
     let (ok, out, err) = cli(&root, &["task", "show", "t-0001", "--json"]);
     assert!(ok, "{err}");
-    let want = "{\n  \"id\": \"t-0001\",\n  \"title\": \"X\",\n  \"description\": \"\",\n  \"status\": \"Active\",\n  \"repo_hints\": [],\n  \"intents\": [\n    \"ID\"\n  ],\n  \"suggest_done\": false\n}\n";
+    let want = "{\n  \"id\": \"t-0001\",\n  \"title\": \"X\",\n  \"description\": \"\",\n  \"type\": \"feature\",\n  \"status\": \"Active\",\n  \"repo_hints\": [],\n  \"intents\": [\n    \"ID\"\n  ],\n  \"suggest_done\": false\n}\n";
     assert_eq!(out, want.replace("ID", &id));
 }
 

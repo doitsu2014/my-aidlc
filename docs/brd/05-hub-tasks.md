@@ -55,7 +55,7 @@ flowchart LR
 |---|---|---|
 | BR-HUB-01 | `dtech-aidlc init --hub <dir> [--name <n>]` creates a hub and registers it; running it twice changes nothing | M |
 | BR-HUB-02 | `init --hub` refuses a folder already registered as a repo | M |
-| BR-HUB-03 | Create tasks on the Board or with `dtech-aidlc task new "<title>" [--description] [--hints a,b]`; list, show, done | M |
+| BR-HUB-03 | Create tasks on the Board or with `dtech-aidlc task new "<title>" [--type feature\|story\|bug] [--description] [--hints a,b]`; list, show, done | M |
 | BR-HUB-04 | Task status: New on create; Active automatically when the first intent starts; Done only when a person confirms | M |
 | BR-HUB-05 | When every intent of a task is done, the Board suggests "Mark Done?" | S |
 | BR-HUB-06 | A task holds many intents; `dtech-aidlc start "<idea>" --task <id> [--hints]` adds one | M |
@@ -72,10 +72,12 @@ flowchart LR
 
 ```json
 {"id": "t-0007", "title": "Rate-limit public API",
- "description": "Per-key token bucket", "status": "Active",
+ "description": "Per-key token bucket", "type": "feature", "status": "Active",
  "repo_hints": ["payments-api", "web-portal"],
  "intents": ["token-bucket-limiter-middleware"]}
 ```
+
+`type` is `feature` (default), `story` or `bug`: a label shown on the Board card and task page and used by the Board's type filter; it changes no workflow or template. Tasks created before 2.24 have no `type`, show no chip and appear only under the filter's "all".
 
 Stored in the `tasks` table of `~/.dtech-aidlc/dtech-aidlc.db` (`hub`, `id`, `n`, `json`), keyed by the hub's root path. Ids stay `t-NNNN`, highest + 1 per hub, allocated in one transaction.
 
