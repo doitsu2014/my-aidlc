@@ -4,7 +4,7 @@
 // {setVim, setValue, getValue, focus, destroy}.
 import { EditorState, EditorSelection, Compartment } from "@codemirror/state";
 import {
-  EditorView, keymap, lineNumbers, gutter, GutterMarker, drawSelection, highlightActiveLine,
+  EditorView, keymap, lineNumbers, gutter, GutterMarker, drawSelection, highlightActiveLine, placeholder,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
@@ -71,7 +71,8 @@ const theme = EditorView.theme({
     font: "inherit",
     height: "100%",
   },
-  "&.cm-focused": { outline: "none", boxShadow: "0 0 0 3px var(--color-accent-ring)" },
+  // The frame (`.ed:focus-within`) draws the focus ring.
+  "&.cm-focused": { outline: "none" },
   ".cm-scroller": { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" },
   ".cm-content": { caretColor: "var(--color-accent)" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--color-accent)" },
@@ -134,6 +135,7 @@ function mount(host, opts) {
     syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
     markdown(),
     EditorView.lineWrapping,
+    opts.placeholder ? placeholder(opts.placeholder) : [],
     keymap.of([...defaultKeymap, ...historyKeymap]),
     theme,
     EditorView.contentAttributes.of({ "aria-label": opts.label || "", "aria-multiline": "true" }),
@@ -158,7 +160,8 @@ function mount(host, opts) {
   // pass that focus on to the content, where the keys are handled.
   view.scrollDOM.addEventListener("focus", () => view.focus());
   if (vimOn) listenVim();
-  if (opts.focus) view.focus();
+  // The owner unhides the host only after mount returns, and a hidden host cannot take focus.
+  if (opts.focus) setTimeout(() => view.dom.isConnected && view.focus(), 0);
   status();
 
   return {

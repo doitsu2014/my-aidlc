@@ -26,7 +26,7 @@ pub(crate) const CHART_JS: &str = include_str!("assets/chart.umd.min.js");
 /// The Markdown editor: CodeMirror 6 + @replit/codemirror-vim, built from `crates/web/editor/entry.js`.
 /// Pinned: @codemirror/state 6.7.6, view 6.44.3, commands 6.11.2, language 6.13.1, search 6.7.3,
 /// lang-markdown 6.5.3, @replit/codemirror-vim 6.4.0; built with esbuild 0.28.2.
-/// sha256 a826caa514ed00d4982eda7b26e32f35aaee44bdeb95794e4fbc02bf8f86bcc5.
+/// sha256 aad78a6ae0bc842484c290b2234ca4fe8b9a9f1aa176a1338420bcf3be89148f.
 /// Rebuild by hand: `cd crates/web/editor && npm ci && ./build.sh`, then update this comment. The
 /// licence of every bundled package is in `crates/web/editor/THIRD_PARTY_NOTICES.txt`, appended to
 /// the bundle as its last comment. The bundle has no `innerHTML`. Loaded only by `MarkdownEditor`.
