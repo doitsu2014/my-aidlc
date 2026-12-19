@@ -6770,6 +6770,52 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent2).unwrap();
     }
 
+    /// AC11 (R11): the toolbar holds the layer context and the wizard; the tree groups the items
+    /// with counts, marks the selection with `aria-current` and flags a conflict.
+    #[test]
+    fn ext_page_v4_tree() {
+        use crate::app::{extensions::ExtensionsPage, render, Mode};
+        use leptos::prelude::*;
+        let page = |mode, conflict: bool| {
+            render(mode, move || {
+                let (mut list, detail) = ext_fixture();
+                list["items"][1]["conflict"] = serde_json::json!(conflict);
+                let (selected, saved, reload) = (
+                    RwSignal::new(("template".to_owned(), "design".to_owned())),
+                    RwSignal::new(String::new()),
+                    RwSignal::new(0),
+                );
+                view! { <ExtensionsPage list detail selected saved reload/> }
+            })
+        };
+        let hub = page(Mode::Hub, true);
+        for s in [
+            "Agents · 1",
+            "Templates · 1",
+            "Expand wizard",
+            "Hub layer",
+            "class=\"tree",
+            "badge warn plain",
+            ">conflict<",
+        ] {
+            assert!(hub.contains(s), "{s} in {hub}");
+        }
+        assert!(hub.find("Agents · 1") < hub.find("Templates · 1"));
+        assert_eq!(hub.matches("aria-current=\"true\"").count(), 1, "{hub}");
+        let current = &hub[hub.find("aria-current=\"true\"").unwrap()..];
+        let current = &current[..current.find("</button>").unwrap()];
+        assert!(current.contains(">design<"), "{current}");
+        let m1 = page(Mode::Repo, false);
+        assert!(
+            m1.contains("Agents · 1") && m1.contains("Templates · 1"),
+            "{m1}"
+        );
+        assert!(
+            !m1.contains("conflict") && !m1.contains(">Hub layer</button>"),
+            "{m1}"
+        );
+    }
+
     /// The extensions fixture: one listing and the selected item's detail.
     fn ext_fixture() -> (serde_json::Value, serde_json::Value) {
         let list = serde_json::json!({"hub": {"path": "/h"}, "repos": [{"name": "a", "source": "origin/main", "base": "abcdef123"}],

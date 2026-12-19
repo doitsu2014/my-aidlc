@@ -211,7 +211,7 @@ pub fn ExtensionsPage(
     };
 
     let layer_button = move |l: &'static str, label: &'static str| {
-        ui! { <button type="button" disabled={!hub_mode && l == "hub"} aria-pressed=move || (layer.get() == l).to_string() on:click=move |_| layer.set(l)>{label}</button> }
+        ui! { <button type="button" aria-pressed=move || (layer.get() == l).to_string() on:click=move |_| layer.set(l)>{label}</button> }
     };
     let repo_options = repos
         .iter()
@@ -241,21 +241,31 @@ pub fn ExtensionsPage(
                 let repo_on = Signal::derive(move || it2["repos"][repo.get()]["present"] == true);
                 let current = selected.with_untracked(|(sk, sn)| *sk == ik && *sn == iname);
                 let pick = (ik.clone(), iname.clone());
+                let hub_title = if hub_on { "hub layer present" } else { "no hub layer" };
+                let repo_title = move || {
+                    if repo_on.get() {
+                        "repo layer present"
+                    } else {
+                        "no repo layer"
+                    }
+                };
                 ui! {
                     <li>
-                        <button type="button" class="side-item" aria-current=current.to_string() on:click=move |_| { saved.set(String::new()); selected.set(pick.clone()) }>
-                            <span class="flex-1 min-w-0 truncate">{iname.clone()}</span>
-                            {hub_mode.then(|| ui! { <span class=if hub_on { "badge ok plain" } else { "label" } title=if hub_on { "hub layer present" } else { "no hub layer" }>{if hub_on { "H" } else { "·" }}</span> })}
-                            <span class=move || if repo_on.get() { "badge ok plain" } else { "label" } title=move || if repo_on.get() { "repo layer present" } else { "no repo layer" }>{move || if repo_on.get() { "R" } else { "·" }}</span>
-                            {(it["conflict"] == true).then(|| ui! { <span class="badge err">"conflict"</span> })}
+                        <button type="button" aria-current=current.then_some("true") on:click=move |_| { saved.set(String::new()); selected.set(pick.clone()) }>
+                            <span class="min-w-0 truncate">{iname.clone()}</span>
+                            <span class="hr">
+                                {hub_mode.then(|| ui! { <span class:on=hub_on title=hub_title>"H"<span class="sr-only">{format!(", {hub_title}")}</span></span> })}
+                                <span class:on=move || repo_on.get() title=repo_title>"R"<span class="sr-only">{move || format!(", {}", repo_title())}</span></span>
+                            </span>
+                            {(it["conflict"] == true).then(|| ui! { <span class="badge warn plain">"conflict"</span> })}
                         </button>
                     </li>
                 }
             })
             .collect_view();
         ui! {
-            <h3 class="card-title m-0">{format!("{title} ({count})")}</h3>
-            <ul class="list-none m-0 p-0 flex flex-col gap-1">{lis}</ul>
+            <div class="eyebrow px-2.5 pt-2 pb-1">{format!("{title} · {count}")}</div>
+            <ul class="list-none m-0 p-0 flex flex-col gap-0.5">{lis}</ul>
         }
     };
     let col = |title: String, sub: String, body: AnyView| {
@@ -378,52 +388,46 @@ pub fn ExtensionsPage(
     let wizard_list = StoredValue::new(list.clone());
     let seeded = StoredValue::new(vec![(format!("{kind}/{name}"), detail.clone())]);
     ui! {
-        <div class="flex flex-wrap gap-x-4 gap-y-2 items-center">
-            <h2 class="m-0 text-base font-semibold tracking-tight">"Extensions"</h2>
-            <span class="label flex-1">"Markdown layered on top of the standard prompts — never replaces them"</span>
-            {if hub_mode { ui! { <button type="button" on:click=move |_| wizard_open.set(true)>"Expand wizard"</button> }.into_any() } else { ui! { <span class="label">"read-only in Mode 1"</span> }.into_any() }}
-        </div>
-        <div class="flex flex-wrap gap-x-4 gap-y-2 items-center">
-            <div class="flex gap-1 items-center" role="group" aria-label="Layer">
-                {layer_button("hub", "Hub")}{layer_button("repo", "Repo:")}
-                <select aria-label="Repo for the repo layer" on:change=move |ev| { repo.set(event_target_value(&ev)); saved.set(String::new()) }>{repo_options}</select>
+        <div class="flex flex-wrap gap-x-3 gap-y-2 items-center">
+            <div class="seg items-center" role="group" aria-label="Layer context">
+                {hub_mode.then(|| layer_button("hub", "Hub layer"))}{layer_button("repo", "Repo:")}
+                <select class="h-[26px] py-0 border-0 bg-transparent" aria-label="Repo for the repo layer" on:change=move |ev| { repo.set(event_target_value(&ev)); saved.set(String::new()) }>{repo_options}</select>
             </div>
-            <p class="m-0 label">{hint}</p>
+            <p class="m-0 flex-1 text-xs text-muted">{hint}</p>
+            {hub_mode.then(|| ui! { <button type="button" class="btn" on:click=move |_| wizard_open.set(true)>"Expand wizard"</button> })}
         </div>
-        <div class="flex flex-wrap gap-4 items-start">
-            <nav class="card p-4 flex flex-col gap-2" aria-label="Extension files">
+        <div class="card ext p-0">
+            <nav class="tree" aria-label="Extension files">
                 {group("agent", "Agents")}{group("template", "Templates")}
-                <p class="m-0 text-xs text-muted">{if hub_mode { "H hub · R repo · · absent" } else { "R repo · · absent" }}</p>
+                <p class="m-0 px-2.5 pt-3 text-[11px] text-subtle">{if hub_mode { "H hub · R repo · highlighted = present" } else { "R repo · highlighted = present" }}</p>
             </nav>
-            <div class="flex-1 min-w-0 flex flex-col gap-4">
+            <div class="min-w-0 p-4 flex flex-col gap-4">
                 <div class="flex flex-wrap gap-2 items-center">
                     <h3 class="m-0 text-sm font-semibold">{path.clone()}</h3>
                     <span class="label">{kind_label}</span>
                 </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                    {col("Standard · read-only".into(), standard_path, pre(text(&detail["standard"])))}
-                    {hub_col}
-                    {repo_col}
-                    <section class="card p-4 min-w-0 flex flex-col gap-2">
-                        <h3 class="card-title m-0">"Resolved brief"</h3>
-                        <span class="label">"what claude -p receives"</span>
-                        <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{preview}</pre>
-                    </section>
-                </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <section class="card p-4 flex flex-col gap-2">
-                        <h3 class="card-title m-0">"Validation"</h3>
-                        <ul class="m-0 flex flex-col gap-1" aria-live="polite">
-                            {move || {
-                                let errs = errors.get();
-                                if errs.is_empty() { ui! { <li class="label">"No validation errors."</li> }.into_any() } else { errs.into_iter().map(|e| ui! { <li class="err whitespace-pre-wrap">{e}</li> }).collect_view().into_any() }
-                            }}
-                        </ul>
-                        <div class="flex flex-wrap gap-2 items-center">{save_row}<span class="label" role="status">{move || saved.get()}</span></div>
-                        <p class="m-0 label">{save_hint}</p>
-                    </section>
-                    <section class="card p-4 flex flex-col gap-2"><h3 class="card-title m-0">"Audit"</h3>{audit}</section>
-                </div>
+                {col("Standard · read-only".into(), standard_path, pre(text(&detail["standard"])))}
+                {hub_col}
+                {repo_col}
+                <section class="card p-4 flex flex-col gap-2">
+                    <h3 class="card-title m-0">"Validation"</h3>
+                    <ul class="m-0 flex flex-col gap-1" aria-live="polite">
+                        {move || {
+                            let errs = errors.get();
+                            if errs.is_empty() { ui! { <li class="label">"No validation errors."</li> }.into_any() } else { errs.into_iter().map(|e| ui! { <li class="err whitespace-pre-wrap">{e}</li> }).collect_view().into_any() }
+                        }}
+                    </ul>
+                    <div class="flex flex-wrap gap-2 items-center">{save_row}<span class="label" role="status">{move || saved.get()}</span></div>
+                    <p class="m-0 label">{save_hint}</p>
+                </section>
+            </div>
+            <div class="min-w-0 p-4 flex flex-col gap-4">
+                <section class="card p-4 min-w-0 flex flex-col gap-2">
+                    <h3 class="card-title m-0">"Resolved brief"</h3>
+                    <span class="label">"what claude -p receives"</span>
+                    <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{preview}</pre>
+                </section>
+                <section class="card p-4 flex flex-col gap-2"><h3 class="card-title m-0">"Audit"</h3>{audit}</section>
             </div>
         </div>
         {hub_mode.then(|| ui! {
