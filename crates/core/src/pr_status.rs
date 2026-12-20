@@ -249,34 +249,60 @@ pub fn run_job(url: &str) -> Option<(String, Option<String>)> {
     Some((run, job))
 }
 
+/// Drops ANSI escape sequences (`ESC [ … letter`), as colored CI output carries them.
+fn strip_ansi(l: &str) -> String {
+    let mut out = String::with_capacity(l.len());
+    let mut chars = l.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The telling lines of a `gh run view --log-failed` output: each line loses its
-/// `<job>\t<step>\t<timestamp> ` prefix; lines that name a failure (and the next few after a
-/// panic) are kept, else the last 20 lines. At most [`LOG_MAX`] characters, from the end.
+/// `<job>\t<step>\t<timestamp> ` prefix and its colors; lines that name a failure (and the next
+/// few after a panic) are kept, passing tests (`… ok`, `… ignored`, `0 failed`) never are, else
+/// the last 20 lines. At most [`LOG_MAX`] characters, from the start: the first failure tells
+/// the most.
 pub fn log_excerpt(log: &str) -> String {
     let strip = |l: &str| -> String {
         let l = l.rsplit('\t').next().unwrap_or(l);
         // `2026-12-20T09:59:01.1234567Z message`
-        match l.split_once(' ') {
-            Some((ts, m)) if ts.len() >= 20 && ts.ends_with('Z') && ts.as_bytes()[4] == b'-' => {
-                m.to_owned()
-            }
-            _ => l.to_owned(),
-        }
+        let l = match l.split_once(' ') {
+            Some((ts, m)) if ts.len() >= 20 && ts.ends_with('Z') && ts.as_bytes()[4] == b'-' => m,
+            _ => l,
+        };
+        strip_ansi(l)
     };
     let lines: Vec<String> = log.lines().map(strip).collect();
+    let passing = |l: &str| {
+        let t = l.trim_end();
+        t.ends_with("... ok") || t.ends_with("... ignored") || t.contains(" 0 failed")
+    };
     let hit = |l: &str| {
         let low = l.to_lowercase();
-        [
-            "failed",
-            "panicked",
-            "error",
-            "assert",
-            "failures:",
-            "---- ",
-        ]
-        .iter()
-        .any(|k| low.contains(k))
-            && !low.contains("0 failed")
+        !passing(l)
+            && [
+                "failed",
+                "panicked",
+                "error",
+                "assert",
+                "failures:",
+                "---- ",
+            ]
+            .iter()
+            .any(|k| low.contains(k))
     };
     let mut keep = Vec::new();
     let mut after: u32 = 0;
@@ -288,7 +314,7 @@ pub fn log_excerpt(log: &str) -> String {
             } else {
                 after.saturating_sub(1)
             };
-        } else if after > 0 {
+        } else if after > 0 && !passing(l) {
             keep.push(l.clone());
             after -= 1;
         }
@@ -296,12 +322,12 @@ pub fn log_excerpt(log: &str) -> String {
     if keep.is_empty() {
         keep = lines[lines.len().saturating_sub(20)..].to_vec();
     }
-    let mut out = keep.join("\n");
+    let out = keep.join("\n");
     if out.chars().count() > LOG_MAX {
-        let skip = out.chars().count() - LOG_MAX;
-        out = format!("…{}", out.chars().skip(skip).collect::<String>());
+        format!("{}…", out.chars().take(LOG_MAX).collect::<String>())
+    } else {
+        out
     }
-    out
 }
 
 /// The failed log of one check (`gh run view <run> --repo <slug> [--job <job>] --log-failed`),
@@ -579,10 +605,53 @@ mod tests {
         let long = "error: x\n".repeat(500);
         let e = log_excerpt(&long);
         assert!(
-            e.starts_with('…') && e.chars().count() == LOG_MAX + 1,
+            e.ends_with('…') && e.chars().count() == LOG_MAX + 1,
             "{}",
             e.len()
         );
+    }
+
+    /// A real Rust CI log: passing tests whose names say error or failed, colors, and a long
+    /// tail. The failing test, its panic and its values survive; the passing tests do not.
+    #[test]
+    fn log_excerpt_skips_passing_tests_and_colors() {
+        let p = "rust (apps/api)\tRun tests\t2026-12-20T09:59:01.1234567Z ";
+        let mut log = String::new();
+        for i in 0..40 {
+            log += &format!(
+                "{p}test handlers::storage::tests::error_messages_never_include_key_{i} ... ok\n"
+            );
+            log += &format!("{p}test handlers::category::tests::modify_testcase_failed_due_to_rowversion_{i} ... ok\n");
+        }
+        log += &format!("{p}test edit_post_ignores_unadvertised_fields ... FAILED\n");
+        log += &format!("{p}test slow_case ... ignored\n");
+        log += &format!("{p}failures:\n");
+        log += &format!("{p}---- edit_post_ignores_unadvertised_fields stdout ----\n");
+        log += &format!("{p}thread 'edit_post_ignores_unadvertised_fields' panicked at domain_mcp/tests/protocol.rs:1663:5:\n");
+        log += &format!("{p}assertion `left == right` failed\n");
+        log += &format!("{p}  left: 2\n");
+        log += &format!("{p} right: 1\n");
+        log += &format!("{p}test result: FAILED. 35 passed; 1 failed; 0 ignored\n");
+        log += &format!("{p}\u{1b}[1m\u{1b}[91merror\u{1b}[0m: 1 target failed:\n");
+        log += &format!(
+            "{p}error: process didn't exit successfully: `cargo test {}` (exit status: 101)\n",
+            "-x ".repeat(400)
+        );
+        let e = log_excerpt(&log);
+        assert!(!e.contains("... ok") && !e.contains("slow_case"), "{e}");
+        assert!(
+            e.starts_with("test edit_post_ignores_unadvertised_fields ... FAILED"),
+            "{e}"
+        );
+        for want in [
+            "panicked at domain_mcp/tests/protocol.rs:1663:5:",
+            "  left: 2",
+            " right: 1",
+            "error: 1 target failed:",
+        ] {
+            assert!(e.contains(want), "{want}: {e}");
+        }
+        assert!(!e.contains('\u{1b}'), "{e}");
     }
 
     #[cfg(unix)]
