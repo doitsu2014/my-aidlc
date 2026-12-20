@@ -2,6 +2,11 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.28.1
+
+- Fix: the CI failure note of the deploy gate and of a follow-up intent now shows the failing test, its panic and its values. Passing tests whose names contain "error" or "failed" (`… ok`), skipped tests and terminal colors are left out, and a long log is cut at its end instead of its start, so the first failure stays.
+- Fix: the runner integration tests allow `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`, which sessions get since 2.27.2 (Linux and macOS CI were red).
+
 ## 2.28.0
 
 The deploy gate knows about CI:
