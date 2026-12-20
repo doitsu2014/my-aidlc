@@ -662,7 +662,7 @@ fn serve_stderr_and_audit_never_hold_token() {
 }
 
 /// R1: `--json` output of the task commands, captured from 2.15.0 before the text change;
-/// `type` added with task types.
+/// `type` added with task types, `runner_reason` with the runner's questions.
 #[test]
 fn task_json_unchanged() {
     let root = hub_with_repos();
@@ -675,7 +675,7 @@ fn task_json_unchanged() {
         .to_owned();
     let (ok, out, err) = cli(&root, &["task", "list", "--json"]);
     assert!(ok, "{err}");
-    let want = "[\n  {\n    \"id\": \"t-0001\",\n    \"title\": \"X\",\n    \"description\": \"\",\n    \"type\": \"feature\",\n    \"status\": \"Active\",\n    \"repo_hints\": [],\n    \"intents\": [\n      \"ID\"\n    ],\n    \"suggest_done\": false,\n    \"intents_detail\": [\n      {\n        \"id\": \"ID\",\n        \"title\": \"I\",\n        \"stage\": \"plan\",\n        \"status\": \"pending\",\n        \"repos\": [],\n        \"runner\": \"queued\"\n      }\n    ]\n  }\n]\n";
+    let want = "[\n  {\n    \"id\": \"t-0001\",\n    \"title\": \"X\",\n    \"description\": \"\",\n    \"type\": \"feature\",\n    \"status\": \"Active\",\n    \"repo_hints\": [],\n    \"intents\": [\n      \"ID\"\n    ],\n    \"suggest_done\": false,\n    \"intents_detail\": [\n      {\n        \"id\": \"ID\",\n        \"title\": \"I\",\n        \"stage\": \"plan\",\n        \"status\": \"pending\",\n        \"repos\": [],\n        \"runner\": \"queued\",\n        \"runner_reason\": null\n      }\n    ]\n  }\n]\n";
     assert_eq!(out, want.replace("ID", &id));
     let (ok, out, err) = cli(&root, &["task", "show", "t-0001", "--json"]);
     assert!(ok, "{err}");

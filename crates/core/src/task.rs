@@ -334,7 +334,7 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, Error> {
     Ok(t)
 }
 
-/// One `{id, title, stage, status, repos, runner}` row per intent id in `ids`.
+/// One `{id, title, stage, status, repos, runner, runner_reason}` row per intent id in `ids`.
 fn intent_rows(root: &Path, ids: &Value) -> Value {
     let rows: Vec<Value> = ids
         .as_array()
@@ -347,8 +347,10 @@ fn intent_rows(root: &Path, ids: &Value) -> Value {
                 let row = s["stages"].as_array().and_then(|rows| rows.iter().find(|r| r["stage"] == cur));
                 let status = row.map_or(cur.clone(), |r| r["status"].clone());
                 let repos = s.get("repos").cloned().unwrap_or_else(|| json!([]));
-                let runner = runner::load(root, i).ok().flatten().map_or(Value::Null, |r| json!(r.state));
-                json!({"id": i, "title": s["title"], "stage": cur, "status": status, "repos": repos, "runner": runner})
+                let run = runner::load(root, i).ok().flatten();
+                let runner = run.as_ref().map_or(Value::Null, |r| json!(r.state));
+                let reason = run.and_then(|r| r.reason).map_or(Value::Null, Value::from);
+                json!({"id": i, "title": s["title"], "stage": cur, "status": status, "repos": repos, "runner": runner, "runner_reason": reason})
             }
             Err(_) => json!({"id": i, "title": null, "stage": null, "status": "unreadable", "repos": [], "runner": null}),
         })

@@ -7,9 +7,9 @@ use super::client::{
 };
 use super::editor::MarkdownEditor;
 use super::format::{
-    artifact_tabs, decision_row, dur, full, gate_body, needs_you, next_tab, rail_label, rail_state,
-    short, type_chip, type_matches, Decision, LiveLog, Need, NeedItem, MODEL_CHOICES, STRIP_MAX,
-    TASK_TYPES,
+    answer_body, artifact_tabs, decision_row, dur, full, gate_body, needs_you, next_tab,
+    pending_questions, rail_label, rail_state, short, type_chip, type_matches, Decision, LiveLog,
+    Need, NeedItem, MODEL_CHOICES, STRIP_MAX, TASK_TYPES,
 };
 use super::settings::{rows_of, text};
 use super::sidebar::{HubInfo, Tasks};
@@ -242,13 +242,28 @@ fn NeedCard(item: NeedItem, msg: RwSignal<String>) -> impl IntoView {
         task_id,
         task_title,
         intents,
+        reason,
     } = item;
     let head = |badge: AnyView, id: String| {
         ui! { <div class="flex items-center gap-2">{badge}<span class="flex-1"></span><span class="id">{id}</span></div> }
     };
     let chip = ui! { <StageChip stage/> };
     let intent = format!("/board/intent/{id}");
+    let why = (!reason.is_empty())
+        .then(|| ui! { <div class="text-xs text-muted line-clamp-2" title=reason.clone()>{reason.clone()}</div> });
     match need {
+        Need::Input => ui! {
+            <article class="card approve p-3 px-3.5">
+                {head(ui! { <Badge state="needs_input"/> }.into_any(), id)}
+                <div class="font-semibold">{title}</div>
+                <div class="flex items-center gap-1.5 text-xs text-muted">{chip}" · the session asked you"</div>
+                <div class="flex items-center gap-2">
+                    <a class="btn btn-sm btn-primary" href=session.link(&intent, "answer")>"Answer"</a>
+                    <span class="text-xs text-subtle">{format!("{task_id} {task_title}")}</span>
+                </div>
+            </article>
+        }
+        .into_any(),
         Need::Awaiting => ui! {
             <article class="card approve p-3 px-3.5">
                 {head(ui! { <Badge state="awaiting_approval"/> }.into_any(), id)}
@@ -263,12 +278,15 @@ fn NeedCard(item: NeedItem, msg: RwSignal<String>) -> impl IntoView {
         .into_any(),
         Need::Blocked => {
             let retry = format!("/api/intents/{id}/retry");
+            let reply = session.link(&intent, "answer");
             ui! {
                 <article class="card p-3 px-3.5">
                     {head(ui! { <Badge state="blocked"/> }.into_any(), id)}
                     <div class="font-semibold">{title}</div>
                     <div class="flex items-center gap-1.5 text-xs text-muted">{chip}</div>
+                    {why}
                     <div class="flex items-center gap-2">
+                        <a class="btn btn-sm btn-primary" href=reply>"Reply"</a>
                         <button type="button" class="btn btn-sm" on:click=move |_| act(retry.clone())>"Retry"</button>
                         <NavLink class="btn btn-sm btn-ghost" href=intent>"Open"</NavLink>
                     </div>
@@ -790,7 +808,7 @@ fn PauseButton(
 ) -> impl IntoView {
     let session = use_session();
     let verb = match runner.as_str() {
-        "queued" | "running" | "awaiting_approval" | "blocked" => "pause",
+        "queued" | "running" | "awaiting_approval" | "blocked" | "needs_input" => "pause",
         "paused" => "resume",
         _ => return ().into_any(),
     };
@@ -1036,8 +1054,9 @@ fn IntentHeader(s: Value, #[prop(into)] state: String) -> impl IntoView {
     }
 }
 
-/// The Stages view: the decision card (when a human gate waits) and the artifact tabs, beside a
-/// rail with the runner, the affected repos and the audit.
+/// The Stages view: the session's questions, the decision card (when a human gate waits) and the
+/// artifact tabs, beside a rail with the runner, the work-in-progress actions, the affected repos
+/// and the audit.
 #[component]
 fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     let id = text(&s["id"]);
@@ -1045,11 +1064,13 @@ fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     ui! {
         <div class="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
                 <div class="flex flex-col gap-4 min-w-0">
+                    <AskPanel s=s.clone() reload/>
                     {decision}
                     <ArtifactTabs id=id.clone() rows=rows_of(&s["stages"]) current=text(&s["stage"])/>
                 </div>
                 <div class="flex flex-col gap-4 min-w-0">
                     <RunnerPanel s=s.clone() reload/>
+                    <WipPanel s=s.clone() reload/>
                     <AffectedRepos repos=rows_of(&s["repos"])/>
                     <Audit history=rows_of(&s["history"])/>
                 </div>
@@ -1348,6 +1369,300 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     .into_any()
 }
 
+/// The session's questions as a survey (runner `needs_input`), or a reply box when the run is
+/// blocked without questions; the answers so far in a fold. Sending records the answers in
+/// `answers.md` and queues the intent again.
+#[component]
+fn AskPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
+    let session = use_session();
+    let id = text(&s["id"]);
+    let pending = pending_questions(&s);
+    let blocked = s["runner"]["state"] == "blocked";
+    let history = s["ask"]["answers"].as_str().map(str::to_owned);
+    if pending.is_none() && !blocked && history.is_none() {
+        return ().into_any();
+    }
+    let msg = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let note = RwSignal::new(String::new());
+    let questions = pending
+        .as_ref()
+        .map(|q| rows_of(&q["questions"]))
+        .unwrap_or_default();
+    let picks: Vec<(String, RwSignal<Vec<String>>, RwSignal<String>)> = questions
+        .iter()
+        .map(|q| {
+            (
+                text(&q["id"]),
+                RwSignal::new(Vec::new()),
+                RwSignal::new(String::new()),
+            )
+        })
+        .collect();
+    let fields = questions
+        .iter()
+        .zip(picks.iter())
+        .map(|(q, (qid, sel, other))| {
+            let (sel, other) = (*sel, *other);
+            let multi = q["multi"] == true;
+            let kind = if multi { "checkbox" } else { "radio" };
+            let options = rows_of(&q["options"])
+                .iter()
+                .map(|o| {
+                    let o = text(o);
+                    let (o1, o2, name) = (o.clone(), o.clone(), format!("ask-{qid}"));
+                    ui! {
+                        <label class="flex items-center gap-2 text-sm">
+                            <input type=kind name=name prop:checked=move || sel.with(|v| v.contains(&o1))
+                                on:change=move |ev| {
+                                    let on = event_target_checked(&ev);
+                                    sel.update(|v| {
+                                        if !multi { v.clear(); }
+                                        v.retain(|x| *x != o2);
+                                        if on { v.push(o2.clone()); }
+                                    });
+                                }/>
+                            <span>{o}</span>
+                        </label>
+                    }
+                })
+                .collect_view();
+            let free = (q["other"] != false).then(|| {
+                let hint = if q["options"].as_array().is_some_and(|a| !a.is_empty()) {
+                    "Or write your own answer"
+                } else {
+                    "Your answer"
+                };
+                ui! { <input type="text" maxlength="2000" placeholder=hint aria-label=hint prop:value=move || other.get() on:input=move |ev| other.set(event_target_value(&ev))/> }
+            });
+            ui! {
+                <fieldset class="flex flex-col gap-1.5 m-0 p-0 border-0">
+                    <legend class="text-sm font-semibold mb-1">{text(&q["text"])}</legend>
+                    {options}
+                    {free}
+                </fieldset>
+            }
+        })
+        .collect_view();
+    let send = {
+        let (id, picks) = (id.clone(), picks.clone());
+        move |_| {
+            let chosen: Vec<(String, Vec<String>, String)> = picks
+                .iter()
+                .map(|(q, sel, other)| (q.clone(), sel.get_untracked(), other.get_untracked()))
+                .collect();
+            let body = match answer_body(&chosen, &note.get_untracked()) {
+                Ok(b) => b,
+                Err(m) => return msg.set(m.to_owned()),
+            };
+            msg.set(String::new());
+            busy.set(true);
+            let path = format!("/api/intents/{id}/answer");
+            spawn(async move {
+                match session.send("POST", &path, &body).await {
+                    Ok(_) => reload.update(|n| *n += 1),
+                    Err(e) => msg.set(e.to_string()),
+                }
+                busy.set(false);
+            });
+        }
+    };
+    let asking = pending.is_some();
+    let open = asking || blocked;
+    Effect::new(move |_| {
+        if open {
+            set_timeout(|| reveal("answer"), std::time::Duration::ZERO)
+        }
+    });
+    let (title, intro, button) = if asking {
+        (
+            "The session needs your answers".to_owned(),
+            pending
+                .as_ref()
+                .map(|q| text(&q["context"]))
+                .unwrap_or_default(),
+            "Send answers and continue",
+        )
+    } else {
+        (
+            "Reply to the session".to_owned(),
+            "The session stopped without reporting or asking. Read its last message in the Runner log, then tell the next session what to do; sending queues the stage again.".to_owned(),
+            "Send reply and continue",
+        )
+    };
+    let note_label = if asking {
+        "Note for the session · optional"
+    } else {
+        "Reply"
+    };
+    let form = open.then(|| {
+        ui! {
+            <div class="p-4 flex flex-col gap-4">
+                {(!intro.is_empty()).then(|| ui! { <p class="m-0 text-sm whitespace-pre-wrap">{intro.clone()}</p> })}
+                {fields}
+                <MarkdownEditor label=note_label value=note id="answer-note" rows=3 max_length=8000/>
+                <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
+            </div>
+            <div class="card-ft">
+                <span class="text-xs text-muted mr-auto self-center">"Saved to answers.md; the next session reads it."</span>
+                <button type="button" class="btn btn-primary" disabled=move || busy.get() on:click=send>{button}</button>
+            </div>
+        }
+    });
+    let past = history.map(|h| {
+        ui! {
+            <details class="px-4 pb-3" open=!open>
+                <summary class="text-sm text-muted cursor-pointer py-2">"Answers given so far"</summary>
+                <pre class="m-0 text-xs whitespace-pre-wrap break-words">{h}</pre>
+            </details>
+        }
+    });
+    let class = if open {
+        "card approve p-0 flex flex-col min-w-0"
+    } else {
+        "card p-0 flex flex-col min-w-0"
+    };
+    ui! {
+        <section id="answer" class=class>
+            <div class="card-hd"><h2 class="card-title m-0">{if open { title } else { "Answers".to_owned() }}</h2></div>
+            {form}
+            {past}
+        </section>
+    }
+    .into_any()
+}
+
+/// Work in progress (rail): commit and push the intent's worktrees, open draft PRs, close it, or
+/// all three at once. A running session is paused first. The result lists each repo.
+#[component]
+fn WipPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
+    let session = use_session();
+    let id = text(&s["id"]);
+    let stage = text(&s["stage"]);
+    if matches!(stage.as_str(), "done" | "closed") {
+        return ().into_any();
+    }
+    let has_repos = !rows_of(&s["repos"]).is_empty();
+    let message = RwSignal::new(String::new());
+    let reason = RwSignal::new(String::new());
+    let msg = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let result = RwSignal::new(Vec::<String>::new());
+    let act = move |verb: &'static str| {
+        let id = id.clone();
+        let reason_text = reason.get_untracked().trim().to_owned();
+        if matches!(verb, "close" | "ship") && reason_text.is_empty() {
+            return msg.set("Write why you close it first.".to_owned());
+        }
+        let ask = match verb {
+            "commit" => format!("Commit and push aidlc/{id} in every repo? A running session is paused first."),
+            "pr" => format!("Commit, push and open a draft PR per repo for {id}? A running session is paused first."),
+            "ship" => format!("Commit, push, open draft PRs, then close {id}? This cannot be undone."),
+            _ => format!("Close {id}? Its session stops and no more stages run. This cannot be undone."),
+        };
+        if !confirm(&ask) {
+            return;
+        }
+        let mut body = json!({});
+        let m = message.get_untracked().trim().to_owned();
+        if verb != "close" && !m.is_empty() {
+            body["message"] = json!(m);
+        }
+        if matches!(verb, "close" | "ship") {
+            body["reason"] = json!(reason_text);
+        }
+        msg.set(String::new());
+        result.set(Vec::new());
+        busy.set(true);
+        let path = format!("/api/intents/{id}/{verb}");
+        spawn(async move {
+            match session.send("POST", &path, &body).await {
+                Ok(v) => {
+                    result.set(wip_lines(&v));
+                    if let Some(e) = v["error"].as_str() {
+                        msg.set(e.to_owned());
+                    }
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => msg.set(e.to_string()),
+            }
+            busy.set(false);
+        });
+    };
+    let (a1, a2, a3, a4) = (act.clone(), act.clone(), act.clone(), act);
+    let git = has_repos.then(|| {
+        ui! {
+            <Field label="Commit message · optional"><input type="text" maxlength="200" placeholder="WIP: <title> (<id>, stage <stage>)" bind:value=message/></Field>
+            <div class="flex flex-wrap gap-2">
+                <button type="button" class="btn btn-sm" disabled=move || busy.get() on:click=move |_| a1("commit")>"Commit & push"</button>
+                <button type="button" class="btn btn-sm" disabled=move || busy.get() on:click=move |_| a2("pr")>"Open draft PR"</button>
+            </div>
+        }
+    });
+    let note = (!has_repos)
+        .then(|| ui! { <p class="m-0 label">"Commit and PRs need the repos Design freezes."</p> });
+    let ship = has_repos.then(|| ui! {
+        <button type="button" class="btn btn-sm btn-primary" disabled=move || busy.get() on:click=move |_| a3("ship")>"Ship WIP & close"</button>
+    });
+    ui! {
+        <section class="card p-4 flex flex-col gap-3 min-w-0" aria-label="Work in progress">
+            <h2 class="card-title m-0">"Work in progress"</h2>
+            {git}
+            {note}
+            <Field label="Reason to close"><input type="text" maxlength="2000" placeholder="Why it stops here" bind:value=reason/></Field>
+            <div class="flex flex-wrap gap-2">
+                {ship}
+                <button type="button" class="btn btn-sm btn-danger" disabled=move || busy.get() on:click=move |_| a4("close")>"Close"</button>
+            </div>
+            <ul class="m-0 pl-4 text-sm flex flex-col gap-1">{move || result.get().into_iter().map(|l| ui! { <li class="break-words">{l}</li> }).collect_view()}</ul>
+            <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
+        </section>
+    }
+    .into_any()
+}
+
+/// One line per repo of a commit, PR or ship result, then whether the intent closed.
+fn wip_lines(v: &Value) -> Vec<String> {
+    let mut out: Vec<String> = rows_of(&v["repos"])
+        .iter()
+        .map(|r| {
+            let mut parts = vec![text(&r["name"])];
+            if let Some(e) = r["error"].as_str() {
+                parts.push(format!("failed: {e}"));
+            } else if let Some(skip) = r["skipped"].as_str() {
+                parts.push(skip.to_owned());
+            } else {
+                parts.push(match r["committed"].as_str() {
+                    Some(sha) => format!("committed {}", &sha[..sha.len().min(7)]),
+                    None => "nothing new to commit".to_owned(),
+                });
+                if r["pushed"] == true {
+                    parts.push(format!("pushed {}", text(&r["branch"])));
+                }
+                if let Some(pr) = r["pr"].as_str() {
+                    let how = if r["created"] == true {
+                        "draft PR opened"
+                    } else {
+                        "PR already open"
+                    };
+                    parts.push(format!("{how}: {pr}"));
+                }
+            }
+            parts.join(" · ")
+        })
+        .collect();
+    if v["paused"] == true {
+        out.push("The session was paused first; Resume continues the stage.".to_owned());
+    }
+    match (&v["closed"], v["stage"].as_str()) {
+        (Value::Bool(true), _) | (_, Some("closed")) => {
+            out.push("The intent is closed.".to_owned())
+        }
+        _ => {}
+    }
+    out
+}
+
 /// The intent's model for its next sessions. Saving reloads the intent.
 #[component]
 fn ModelPicker(
@@ -1625,13 +1940,18 @@ fn GatePanel(id: String, row: Value, reload: RwSignal<u32>) -> impl IntoView {
         format!("{first}{} gate is waiting for you", c.as_str())
     };
     let file = file_name(row["artifact"].as_str().unwrap_or("")).to_owned();
+    let policy = if row["policy"] == "delegated" {
+        "delegated, handed to you: the loop's review made no decision"
+    } else {
+        "human"
+    };
     let bound = if ok {
         ui! {
-            <p class="m-0 text-sm text-muted">"Gate policy "<b>"human"</b>". Your decision is bound to revision "<span class="font-mono">{rev.clone()}</span>" of "<span class="font-mono">{file}</span>". If the artifact changes before you submit, the decision is refused and you are asked to reload."</p>
+            <p class="m-0 text-sm text-muted">"Gate policy "<b>{policy}</b>". Your decision is bound to revision "<span class="font-mono">{rev.clone()}</span>" of "<span class="font-mono">{file}</span>". If the artifact changes before you submit, the decision is refused and you are asked to reload."</p>
         }
         .into_any()
     } else {
-        ui! { <p class="m-0 text-sm text-muted">"Gate policy "<b>"human"</b>". No reported revision yet."</p> }.into_any()
+        ui! { <p class="m-0 text-sm text-muted">"Gate policy "<b>{policy}</b>". No reported revision yet."</p> }.into_any()
     };
     let approve_label = if ok {
         format!("Approve {rev}")
@@ -2035,6 +2355,7 @@ mod tests {
             task_id: "t-0001".into(),
             task_title: "Refunds".into(),
             intents: 2,
+            reason: "session exited 0 without reporting".into(),
         }
     }
 
@@ -2076,6 +2397,120 @@ mod tests {
         assert!(html.contains(">Retry</button>"), "{html}");
         assert!(html.contains("href=\"/board/intent/a\""), "{html}");
         assert!(html.contains(">Open</a>"), "{html}");
+    }
+
+    #[test]
+    fn needs_you_input_card_links_answer_and_blocked_shows_reason() {
+        let html = strip(vec![need(Need::Input, "q"), need(Need::Blocked, "b")]);
+        assert!(html.contains(">needs_input<"), "{html}");
+        assert!(html.contains("href=\"/board/intent/q#answer\""), "{html}");
+        assert!(html.contains(">Answer</a>"), "{html}");
+        assert!(
+            html.contains("session exited 0 without reporting"),
+            "{html}"
+        );
+        assert!(html.contains("href=\"/board/intent/b#answer\""), "{html}");
+        assert!(html.contains(">Reply</a>"), "{html}");
+    }
+
+    fn intent_with(runner: Value, ask: Value, stage: &str, repos: Value) -> Value {
+        json!({"id": "i-1", "title": "I", "stage": stage, "runner": runner, "ask": ask, "repos": repos,
+               "stages": [{"stage": "test", "status": "pending", "policy": "delegated"}]})
+    }
+
+    #[test]
+    fn ask_panel_shows_the_survey_for_pending_questions() {
+        let q = json!({"questions": {"context": "No C linker here.", "answered_at": null, "questions": [
+            {"id": "env", "text": "Install a toolchain?", "options": ["Yes", "No"], "multi": false, "other": false},
+            {"id": "why", "text": "Anything else?", "options": [], "multi": false, "other": true}
+        ]}, "answers": null});
+        let s = intent_with(json!({"state": "needs_input"}), q, "test", json!([]));
+        let html = board_html(move || ui! { <AskPanel s reload=RwSignal::new(0)/> });
+        assert!(html.contains("The session needs your answers"), "{html}");
+        assert!(html.contains("No C linker here."), "{html}");
+        assert!(
+            html.contains("type=\"radio\"") && html.contains("name=\"ask-env\""),
+            "{html}"
+        );
+        assert!(
+            html.contains(">Install a toolchain?<") && html.contains(">Yes<"),
+            "{html}"
+        );
+        assert!(html.contains("placeholder=\"Your answer\""), "{html}");
+        assert!(
+            html.contains(">Send answers and continue</button>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn ask_panel_offers_a_reply_when_blocked_and_hides_otherwise() {
+        let none = json!({"questions": null, "answers": null});
+        let s = intent_with(json!({"state": "blocked"}), none.clone(), "test", json!([]));
+        let html = board_html(move || ui! { <AskPanel s reload=RwSignal::new(0)/> });
+        assert!(
+            html.contains("Reply to the session")
+                && html.contains(">Send reply and continue</button>"),
+            "{html}"
+        );
+        let s = intent_with(json!({"state": "running"}), none, "test", json!([]));
+        let html = board_html(move || ui! { <AskPanel s reload=RwSignal::new(0)/> });
+        assert!(!html.contains("id=\"answer\""), "{html}");
+        let past = json!({"questions": null, "answers": "# Answers from a person\n\nYes"});
+        let s = intent_with(json!({"state": "running"}), past, "test", json!([]));
+        let html = board_html(move || ui! { <AskPanel s reload=RwSignal::new(0)/> });
+        assert!(
+            html.contains("Answers given so far") && html.contains("# Answers from a person"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn wip_panel_needs_repos_for_git_and_hides_when_finished() {
+        let none = json!({"questions": null, "answers": null});
+        let repos = json!([{"name": "api", "branch": "aidlc/i-1"}]);
+        let s = intent_with(Value::Null, none.clone(), "build", repos);
+        let html = board_html(move || ui! { <WipPanel s reload=RwSignal::new(0)/> });
+        for b in [
+            ">Commit &amp; push</button>",
+            ">Open draft PR</button>",
+            ">Ship WIP &amp; close</button>",
+            ">Close</button>",
+        ] {
+            assert!(html.contains(b), "{b}: {html}");
+        }
+        let s = intent_with(Value::Null, none.clone(), "plan", json!([]));
+        let html = board_html(move || ui! { <WipPanel s reload=RwSignal::new(0)/> });
+        assert!(
+            !html.contains("Commit &amp; push") && html.contains(">Close</button>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("Commit and PRs need the repos Design freezes."),
+            "{html}"
+        );
+        let s = intent_with(Value::Null, none, "closed", json!([]));
+        let html = board_html(move || ui! { <WipPanel s reload=RwSignal::new(0)/> });
+        assert!(!html.contains("Work in progress"), "{html}");
+    }
+
+    #[test]
+    fn wip_lines_per_repo() {
+        let v = json!({"paused": true, "closed": true, "repos": [
+            {"name": "api", "branch": "aidlc/x", "committed": "0123456789abcdef", "pushed": true, "pr": "github.com/o/api/pull/7", "created": true},
+            {"name": "web", "branch": "aidlc/x", "committed": null, "pushed": true, "pr": "github.com/o/web/pull/2", "created": false},
+            {"name": "ops", "committed": null, "pushed": false, "error": "rejected"}
+        ]});
+        assert_eq!(
+            wip_lines(&v),
+            [
+                "api · committed 0123456 · pushed aidlc/x · draft PR opened: github.com/o/api/pull/7",
+                "web · nothing new to commit · pushed aidlc/x · PR already open: github.com/o/web/pull/2",
+                "ops · failed: rejected",
+                "The session was paused first; Resume continues the stage.",
+                "The intent is closed.",
+            ]
+        );
     }
 
     #[test]

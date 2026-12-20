@@ -357,6 +357,11 @@ impl Runner {
                 r.state = "blocked".into();
                 r.reason = Some(reason);
             }),
+            Next::Input(reason) => self.set(id, |r| {
+                ended(r);
+                r.state = "needs_input".into();
+                r.reason = Some(reason);
+            }),
             Next::Stay | Next::Spawn | Next::StageMoved => {}
         }
     }
@@ -373,13 +378,23 @@ impl Runner {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .is_some_and(|t| t.as_millis() as i64 >= at)
         });
+        let asked = run
+            .started_at
+            .is_some_and(|at| crate::ask::asked_since(&self.hub, id, at));
+        let signal = if repos_change {
+            runner::Signal::ReposChange
+        } else if asked {
+            runner::Signal::Asked
+        } else {
+            runner::Signal::None
+        };
         Some(runner::decide(
             &st,
             run,
             policy.as_deref(),
             exited,
             now_ms,
-            repos_change,
+            signal,
         ))
     }
 
@@ -403,7 +418,12 @@ impl Runner {
                     Some(n @ Next::Queue) if run.state == "awaiting_approval" => {
                         self.apply(&id, n, None, now_ms)
                     }
-                    Some(n @ Next::Await(_)) if run.state == "queued" => {
+                    Some(n @ Next::Await(_))
+                        if matches!(run.state.as_str(), "queued" | "blocked") =>
+                    {
+                        self.apply(&id, n, None, now_ms)
+                    }
+                    Some(n @ Next::Queue) if run.state == "needs_input" => {
                         self.apply(&id, n, None, now_ms)
                     }
                     _ => {}

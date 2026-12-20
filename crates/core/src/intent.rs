@@ -1070,11 +1070,23 @@ fn gate_inner(
             ));
         }
     }
+    // A delegated stage is the loop's to decide, unless the runner handed it to a person
+    // because the loop's review made no decision (`awaiting_approval`).
+    let escalated = || {
+        crate::runner::load(root, id)
+            .ok()
+            .flatten()
+            .is_some_and(|r| {
+                r.state == "awaiting_approval"
+                    && r.reason.as_deref() == Some(crate::runner::NO_DECISION)
+            })
+    };
     if via == "board"
         && effective_policy(root, &st, s.id)
             .map_err(|m| refuse(500, "gate_failed", m))?
             .as_deref()
             == Some("delegated")
+        && !escalated()
     {
         return Err(refuse(
             409,
@@ -1509,7 +1521,8 @@ fn plan_accept(root: &Path, id: &str) -> Result<Value, String> {
 
 /// `status` for the board: every stage row carries `policy`, `revision`, `extensions` (the
 /// recorded revisions) and `ext_stale` (null when absent); `repos` (`[]` until Design freezes it)
-/// carries `pr`, `ci` and `pr_error` as null (filled by `pr_status::attach`); plus `runner`.
+/// carries `pr`, `ci` and `pr_error` as null (filled by `pr_status::attach`); plus `runner`, and
+/// `ask` (the newest questions and the answers file, `ask::view`).
 pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
     let mut v = status(root, Some(id))?;
     let st = state(root, id).unwrap_or_default();
@@ -1534,6 +1547,7 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
     }
     v["repos"] = repos;
     v["runner"] = crate::runner::view(root, id);
+    v["ask"] = crate::ask::view(root, id);
     Ok(v)
 }
 

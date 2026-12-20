@@ -60,6 +60,32 @@ RUN apt-get update \
  && useradd --create-home --uid 10001 aidlc \
  && mkdir /data && chown aidlc /data
 
+# The build tools the hub runner's sessions need to build and test the repos they change: a C
+# toolchain and libc headers (cargo links with cc), pkg-config and OpenSSL headers, Node 18 with
+# npm, Chromium for headless checks, and a shared Rust toolchain with the wasm target, plus the
+# pinned cargo-leptos, Tailwind, wasm-bindgen and binaryen from the build stage. Databases stay
+# the repos' own (CI or compose). `--build-arg RUNNER_TOOLCHAIN=0` keeps the image slim.
+ARG RUNNER_TOOLCHAIN=1
+ARG RUST_TOOLCHAIN=1.100
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    CHROME_BIN=/usr/bin/chromium \
+    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium \
+    PATH=/opt/cargo/bin:/opt/binaryen-version_123/bin:$PATH
+RUN if [ "$RUNNER_TOOLCHAIN" = 1 ]; then \
+      apt-get update \
+   && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev \
+        nodejs npm chromium fonts-liberation \
+   && rm -rf /var/lib/apt/lists/* \
+   && curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal \
+        --default-toolchain "$RUST_TOOLCHAIN" --component clippy,rustfmt \
+        --target wasm32-unknown-unknown \
+   && chown -R aidlc /opt/cargo /opt/rustup \
+   && cc --version && node --version && cargo --version; \
+    fi
+COPY --from=build /usr/local/cargo/bin/cargo-leptos /usr/local/bin/tailwindcss /usr/local/bin/wasm-bindgen /usr/local/bin/
+COPY --from=build /opt/binaryen-version_123 /opt/binaryen-version_123
+
 # Claude Code for the hub runner: the native build, copied out of the installer's home so a
 # volume on /home/aidlc does not hide it. Updates come with the image, not at run time.
 ARG CLAUDE_CODE_VERSION=stable

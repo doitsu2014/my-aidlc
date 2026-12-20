@@ -1,4 +1,4 @@
-//! MCP server over stdio. Four tools: `start`, `status`, `next`, `report`. The gates
+//! MCP server over stdio. Five tools: `start`, `status`, `next`, `report`, `ask`. The gates
 //! (approve, reject, back, skip, close) and `decide` are deliberately absent: they are CLI only.
 
 pub mod protocol;
@@ -38,6 +38,21 @@ pub fn tool_list() -> Value {
             "name": "report",
             "description": "Check the stage artifact's required sections and mark it ready for human review. Lists any missing or empty section.",
             "inputSchema": {"type": "object", "properties": {"id": id, "stage": stage}, "required": ["stage"], "additionalProperties": false}
+        },
+        {
+            "name": "ask",
+            "description": "Ask a person questions when you need a human answer or decision, then stop without reporting. The board shows them as a survey; the answers land in the intent's answers.md.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "string", "description": "Intent id."},
+                "context": {"type": "string", "description": "What you found and why you need a person."},
+                "questions": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "object", "properties": {
+                    "id": {"type": "string", "description": "Short id, lowercase with dashes. Defaults to q<n>."},
+                    "text": {"type": "string"},
+                    "options": {"type": "array", "items": {"type": "string"}, "maxItems": 8},
+                    "multi": {"type": "boolean", "description": "Several options may be chosen."},
+                    "other": {"type": "boolean", "description": "A free-text answer is allowed (default true)."}
+                }, "required": ["text"], "additionalProperties": false}}
+            }, "required": ["id", "questions"], "additionalProperties": false}
         }
     ])
 }
@@ -63,9 +78,17 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Value, Value>>
             let stage = arg(args, "stage")?.ok_or("stage is required")?;
             intent::report(root, "mcp", arg(args, "id")?, stage)
         }
+        "ask" => {
+            let id = arg(args, "id")?.ok_or("id is required")?;
+            let mut input = args.clone();
+            if let Some(o) = input.as_object_mut() {
+                o.remove("id");
+            }
+            dtech_aidlc_core::ask::ask(root, "mcp", id, &input).map_err(|e| e.message)
+        }
         _ => Err(String::new()),
     })();
-    if !matches!(name, "start" | "status" | "next" | "report") {
+    if !matches!(name, "start" | "status" | "next" | "report" | "ask") {
         return None;
     }
     Some(r.map_err(|e| json!({ "error": e })))

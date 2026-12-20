@@ -6,6 +6,7 @@ pub mod ai_http;
 pub mod ai_models;
 pub mod ai_proxy;
 pub mod artifact;
+pub mod ask;
 pub mod audit;
 pub mod claude_login;
 pub mod config;
@@ -27,6 +28,7 @@ pub mod runner;
 #[cfg(unix)]
 pub mod runner_loop;
 pub mod session_usage;
+pub mod ship;
 pub mod spawn;
 pub mod stages;
 pub mod store;

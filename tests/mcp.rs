@@ -1,10 +1,10 @@
-//! MCP over stdio: four tools work; the gates are not exposed.
+//! MCP over stdio: five tools work; the gates are not exposed.
 mod common;
 use common::*;
 use serde_json::json;
 
 #[test]
-fn lists_exactly_four_tools_without_gates() {
+fn lists_exactly_five_tools_without_gates() {
     let root = tmp();
     let r = mcp(
         &root,
@@ -19,7 +19,40 @@ fn lists_exactly_four_tools_without_gates() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["start", "status", "next", "report"]);
+    assert_eq!(names, ["start", "status", "next", "report", "ask"]);
+}
+
+#[test]
+fn ask_records_questions_over_stdio() {
+    let root = tmp();
+    let r = mcp(
+        &root,
+        &[
+            init(),
+            call(1, "start", json!({"title": "Ask intent"})),
+            call(
+                2,
+                "ask",
+                json!({"id": "ask-intent", "context": "No linker.", "questions": [{"text": "Install it?", "options": ["Yes", "No"]}]}),
+            ),
+            call(3, "ask", json!({"id": "ask-intent", "questions": []})),
+        ],
+    );
+    assert_eq!(
+        r[2]["result"]["structuredContent"]["questions"], 1,
+        "{}",
+        r[2]
+    );
+    assert_eq!(r[3]["result"]["isError"], true, "{}", r[3]);
+    let q: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join(".dtech-aidlc/intents/ask-intent/questions.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (q["stage"].as_str(), q["context"].as_str()),
+        (Some("plan"), Some("No linker."))
+    );
 }
 
 #[test]

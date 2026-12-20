@@ -89,7 +89,22 @@ pub enum Next {
     Spawn,
     KillBlock(String),
     StageMoved,
+    /// The session asked a person questions (`ask`) and stopped: wait in `needs_input`.
+    Input(String),
 }
+
+/// What changed while the session ran, besides the intent's state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Signal {
+    None,
+    /// `repos-change.md` changed after the session started.
+    ReposChange,
+    /// The session asked questions (`questions.json`) after it started.
+    Asked,
+}
+
+/// Why a ready stage waits on a person after the loop's own review made no decision.
+pub const NO_DECISION: &str = "the delegated review made no decision; approve or reject it here";
 
 const WRITE_FAILED: Error = (500, "runner_write_failed");
 
@@ -245,7 +260,48 @@ pub fn run(hub: &Path, id: &str, now_ms: i64) -> Result<Run, Error> {
 }
 
 /// The runner states a person can pause: the run waits, or its session runs (the runner stops it).
-const PAUSABLE: [&str; 4] = ["queued", "running", "awaiting_approval", "blocked"];
+const PAUSABLE: [&str; 5] = [
+    "queued",
+    "running",
+    "awaiting_approval",
+    "blocked",
+    "needs_input",
+];
+
+/// Board Answer: records a person's answers (or a note) for the next session, then queues an
+/// intent that waited on them (`needs_input`) or was `blocked`. Returns the runner view.
+pub fn answer(
+    hub: &Path,
+    id: &str,
+    input: &Value,
+    now_ms: i64,
+) -> Result<Value, crate::ask::Refused> {
+    let refused = |status, code: &'static str| crate::ask::Refused {
+        status,
+        code,
+        message: code.replace('_', " "),
+    };
+    if !exists(hub, id) {
+        return Err(refused(404, "no_intent"));
+    }
+    let cur = intent::current_of(hub, id).map_err(|_| refused(500, "runner_write_failed"))?;
+    if matches!(cur, intent::DONE | intent::CLOSED) {
+        return Err(refused(409, "intent_finished"));
+    }
+    let section = crate::ask::answer(hub, "board", id, input)?;
+    update(hub, id, |cur| -> Result<Run, ()> {
+        let mut r = cur.ok_or(())?;
+        if matches!(r.state.as_str(), "needs_input" | "blocked") {
+            r.state = "queued".into();
+            r.reason = None;
+            r.queued_at = now_ms;
+        }
+        Ok(r)
+    })
+    .map_err(|_| refused(500, "runner_write_failed"))?
+    .ok();
+    Ok(json!({"answered": section, "runner": view(hub, id)}))
+}
 
 /// Board Pause: holds a managed, open intent. A running session is stopped by the runner on its
 /// next tick; nothing is spawned for it until Resume.
@@ -388,15 +444,15 @@ fn duration(ms: i64) -> String {
 }
 
 /// The spec D3 table. `policy` is the current stage's effective gate policy, `exited` the
-/// child's exit code (`None` while it runs), `repos_change` whether `repos-change.md` changed
-/// after `started_at`. Worktree `prepare` and repo checks are the app's.
+/// child's exit code (`None` while it runs), `signal` what the session left behind after
+/// `started_at`. Worktree `prepare` and repo checks are the app's.
 pub fn decide(
     st: &Value,
     run: &Run,
     policy: Option<&str>,
     exited: Option<i32>,
     now_ms: i64,
-    repos_change: bool,
+    signal: Signal,
 ) -> Next {
     let cur = intent::current(st);
     match cur {
@@ -423,18 +479,25 @@ pub fn decide(
             _ => Next::Stay,
         },
         ("running", Some(_)) if moved => Next::Queue,
-        ("running", Some(_)) if repos_change => {
+        ("running", Some(_)) if signal == Signal::ReposChange => {
             let id = st["id"].as_str().unwrap_or_default();
             Next::Block(format!(
                 "Build needs a different repo set (see repos-change.md). Send it back with: dtech-aidlc back {id} design --note \"…\""
             ))
         }
-        ("running", Some(_)) if ready && human_needed(cur, policy) => wait(),
-        ("running", Some(_)) if ready => {
-            Next::Block("ready but the delegated review made no decision".into())
+        ("running", Some(_)) if signal == Signal::Asked => {
+            Next::Input("waiting for your answers to the session's questions".into())
         }
-        ("running", Some(code)) => Next::Block(format!("session exited {code} without reporting")),
+        ("running", Some(_)) if ready && human_needed(cur, policy) => wait(),
+        // The loop's review made no decision: a person decides, there is nothing to retry.
+        ("running", Some(_)) if ready => Next::Await(Some(NO_DECISION.into())),
+        ("running", Some(code)) => Next::Block(format!(
+            "session exited {code} without reporting or asking; read its last message below, then reply or retry"
+        )),
         ("awaiting_approval", _) if !ready || moved => Next::Queue,
+        // Blocked before 2.27 while ready: the same as a review with no decision.
+        ("blocked", _) if ready && !moved => Next::Await(Some(NO_DECISION.into())),
+        ("needs_input", _) if moved => Next::Queue,
         _ => Next::Stay,
     }
 }
@@ -533,38 +596,47 @@ mod tests {
             Option<&'a str>,
             Option<i32>,
             i64,
-            bool,
+            Signal,
             Next,
         );
         let cases: Vec<Case> = vec![
             // any state
-            ("closed", closed.clone(), run_at("running", "design"), d, None, 2_000, false, Next::Done(Some("closed".into()))),
-            ("closed queued", closed, run_at("queued", "design"), d, None, 2_000, false, Next::Done(Some("closed".into()))),
-            ("done", done, run_at("awaiting_approval", "maintain"), h, None, 2_000, false, Next::Done(None)),
+            ("closed", closed.clone(), run_at("running", "design"), d, None, 2_000, Signal::None, Next::Done(Some("closed".into()))),
+            ("closed queued", closed, run_at("queued", "design"), d, None, 2_000, Signal::None, Next::Done(Some("closed".into()))),
+            ("done", done, run_at("awaiting_approval", "maintain"), h, None, 2_000, Signal::None, Next::Done(None)),
             // queued
-            ("queued ready human", st("design", "ready"), run_at("queued", "design"), h, None, 2_000, false, Next::Await(None)),
-            ("queued ready deploy delegated", st("deploy", "ready"), run_at("queued", "deploy"), d, None, 2_000, false, Next::Await(Some(deleg.into()))),
-            ("queued ready deploy human", st("deploy", "ready"), run_at("queued", "deploy"), h, None, 2_000, false, Next::Await(None)),
-            ("queued ready delegated", st("design", "ready"), run_at("queued", "design"), d, None, 2_000, false, Next::Spawn),
-            ("queued pending", st("build", "pending"), run_at("queued", "build"), d, None, 2_000, false, Next::Spawn),
+            ("queued ready human", st("design", "ready"), run_at("queued", "design"), h, None, 2_000, Signal::None, Next::Await(None)),
+            ("queued ready deploy delegated", st("deploy", "ready"), run_at("queued", "deploy"), d, None, 2_000, Signal::None, Next::Await(Some(deleg.into()))),
+            ("queued ready deploy human", st("deploy", "ready"), run_at("queued", "deploy"), h, None, 2_000, Signal::None, Next::Await(None)),
+            ("queued ready delegated", st("design", "ready"), run_at("queued", "design"), d, None, 2_000, Signal::None, Next::Spawn),
+            ("queued pending", st("build", "pending"), run_at("queued", "build"), d, None, 2_000, Signal::None, Next::Spawn),
             // running, alive
-            ("timeout", st("design", "pending"), run_at("running", "design"), d, None, 61_001, false, Next::KillBlock("stage_timeout 1m exceeded".into())),
-            ("stage moved alive", st("build", "pending"), run_at("running", "design"), d, None, 2_000, false, Next::StageMoved),
-            ("alive", st("design", "pending"), run_at("running", "design"), d, None, 2_000, false, Next::Stay),
+            ("timeout", st("design", "pending"), run_at("running", "design"), d, None, 61_001, Signal::None, Next::KillBlock("stage_timeout 1m exceeded".into())),
+            ("stage moved alive", st("build", "pending"), run_at("running", "design"), d, None, 2_000, Signal::None, Next::StageMoved),
+            ("alive", st("design", "pending"), run_at("running", "design"), d, None, 2_000, Signal::None, Next::Stay),
             // running, exited
-            ("exited moved", st("build", "pending"), run_at("running", "design"), d, Some(0), 2_000, true, Next::Queue),
-            ("repos change", st("build", "pending"), run_at("running", "build"), d, Some(0), 2_000, true, Next::Block(
+            ("exited moved", st("build", "pending"), run_at("running", "design"), d, Some(0), 2_000, Signal::ReposChange, Next::Queue),
+            ("repos change", st("build", "pending"), run_at("running", "build"), d, Some(0), 2_000, Signal::ReposChange, Next::Block(
                 "Build needs a different repo set (see repos-change.md). Send it back with: dtech-aidlc back x design --note \"…\"".into())),
-            ("exited ready human", st("test", "ready"), run_at("running", "test"), h, Some(0), 2_000, false, Next::Await(None)),
-            ("exited ready deploy delegated", st("deploy", "ready"), run_at("running", "deploy"), d, Some(0), 2_000, false, Next::Await(Some(deleg.into()))),
-            ("exited ready delegated", st("test", "ready"), run_at("running", "test"), d, Some(0), 2_000, false, Next::Block("ready but the delegated review made no decision".into())),
-            ("exited pending", st("test", "pending"), run_at("running", "test"), d, Some(3), 2_000, false, Next::Block("session exited 3 without reporting".into())),
+            ("exited ready human", st("test", "ready"), run_at("running", "test"), h, Some(0), 2_000, Signal::None, Next::Await(None)),
+            ("exited ready deploy delegated", st("deploy", "ready"), run_at("running", "deploy"), d, Some(0), 2_000, Signal::None, Next::Await(Some(deleg.into()))),
+            ("exited ready delegated", st("test", "ready"), run_at("running", "test"), d, Some(0), 2_000, Signal::None, Next::Await(Some(NO_DECISION.into()))),
+            ("exited pending", st("test", "pending"), run_at("running", "test"), d, Some(3), 2_000, Signal::None, Next::Block(
+                "session exited 3 without reporting or asking; read its last message below, then reply or retry".into())),
+            ("exited asked", st("test", "pending"), run_at("running", "test"), d, Some(0), 2_000, Signal::Asked, Next::Input(
+                "waiting for your answers to the session's questions".into())),
+            ("exited asked but moved", st("deploy", "pending"), run_at("running", "test"), d, Some(0), 2_000, Signal::Asked, Next::Queue),
             // awaiting_approval
-            ("awaiting not ready", st("design", "pending"), run_at("awaiting_approval", "design"), h, None, 2_000, false, Next::Queue),
-            ("awaiting moved", st("build", "pending"), run_at("awaiting_approval", "design"), h, None, 2_000, false, Next::Queue),
-            ("awaiting", st("design", "ready"), run_at("awaiting_approval", "design"), h, None, 2_000, false, Next::Stay),
+            ("awaiting not ready", st("design", "pending"), run_at("awaiting_approval", "design"), h, None, 2_000, Signal::None, Next::Queue),
+            ("awaiting moved", st("build", "pending"), run_at("awaiting_approval", "design"), h, None, 2_000, Signal::None, Next::Queue),
+            ("awaiting", st("design", "ready"), run_at("awaiting_approval", "design"), h, None, 2_000, Signal::None, Next::Stay),
             // blocked
-            ("blocked", st("design", "pending"), run_at("blocked", "design"), d, None, 2_000, false, Next::Stay),
+            ("blocked", st("design", "pending"), run_at("blocked", "design"), d, None, 2_000, Signal::None, Next::Stay),
+            ("blocked ready", st("build", "ready"), run_at("blocked", "build"), d, None, 2_000, Signal::None, Next::Await(Some(NO_DECISION.into()))),
+            ("blocked ready moved", st("test", "ready"), run_at("blocked", "build"), d, None, 2_000, Signal::None, Next::Stay),
+            // needs_input
+            ("needs input", st("test", "pending"), run_at("needs_input", "test"), d, None, 2_000, Signal::None, Next::Stay),
+            ("needs input moved", st("deploy", "pending"), run_at("needs_input", "test"), d, None, 2_000, Signal::None, Next::Queue),
         ];
         for (name, s, r, p, exited, now, rc, want) in cases {
             assert_eq!(decide(&s, &r, p, exited, now, rc), want, "{name}");
@@ -572,12 +644,26 @@ mod tests {
         let mut r = run_at("running", "design");
         r.timeout_ms = Some(7_200_000);
         assert_eq!(
-            decide(&st("design", "pending"), &r, d, None, 7_201_001, false),
+            decide(
+                &st("design", "pending"),
+                &r,
+                d,
+                None,
+                7_201_001,
+                Signal::None
+            ),
             Next::KillBlock("stage_timeout 2h exceeded".into())
         );
         r.timeout_ms = Some(1_800_000);
         assert_eq!(
-            decide(&st("design", "pending"), &r, d, None, 1_801_001, false),
+            decide(
+                &st("design", "pending"),
+                &r,
+                d,
+                None,
+                1_801_001,
+                Signal::None
+            ),
             Next::KillBlock("stage_timeout 30m exceeded".into())
         );
     }

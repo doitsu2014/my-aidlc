@@ -35,7 +35,8 @@ impl Tools {
 }
 
 /// The only base-env names a session gets (`DTECH_AIDLC_ROOT` is set through `extra`).
-pub const ALLOW_ENV: [&str; 14] = [
+/// `CARGO_HOME` and `RUSTUP_HOME`: the image's shared Rust toolchain (deploy/Dockerfile).
+pub const ALLOW_ENV: [&str; 16] = [
     "PATH",
     "HOME",
     "USER",
@@ -50,6 +51,8 @@ pub const ALLOW_ENV: [&str; 14] = [
     "GH_CONFIG_DIR",
     "DTECH_AIDLC_HOME",
     "DTECH_AIDLC_TELEMETRY",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
 ];
 
 /// The pairs whose name and value are both UTF-8 (P2c fix 3); others are dropped.
@@ -155,6 +158,9 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
         "repos.json",
         "intents/*/state.json",
         "intents/*/runs/settings.json",
+        // A person's answers and the asked questions are written by `dtech-aidlc ask` and the board.
+        "intents/*/answers.md",
+        "intents/*/questions.json",
         "agents/**",
         "templates/**",
     ];
@@ -228,7 +234,11 @@ pub fn agents_json(root: &Path) -> Result<Value, String> {
 
 /// Appended to the session's system prompt (spec D4, notes 4/5).
 pub const RUNNER_RULES: &str = "You run under the dtech-aidlc hub runner for intent `<id>`, stage `<stage>`. \
-No person is present: never ask questions; if you need a human decision, stop and say why. \
+No person is present to chat with. Before you start, read `<intent>/answers.md` if it exists: a person's answers to questions an earlier session asked, newest last; follow them. \
+If you need a human answer or decision (a missing tool or service, a choice only a person can make), do not just stop: \
+pipe JSON to `dtech-aidlc ask <id>` on stdin, `{\"context\": \"what you found and why you stopped\", \"questions\": [{\"text\": \"…\", \"options\": [\"…\", \"…\"]}]}` \
+(each question: `text`, optional `options`, `multi` for several choices, `other: false` to forbid a free answer), then stop without reporting. \
+The board shows the questions to a person and queues this intent again with the answers. \
 Work only on stage `<stage>`; stop as soon as it is approved, waits for a human, or cannot continue. \
 Never run approve, reject, back, skip, close or decide. \
 Hub: `<hub>`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. \
@@ -443,6 +453,8 @@ mod tests {
             "repos.json",
             "intents/*/state.json",
             "intents/*/runs/settings.json",
+            "intents/*/answers.md",
+            "intents/*/questions.json",
             "agents/**",
             "templates/**",
         ];
@@ -785,6 +797,12 @@ mod tests {
                 && r.contains("`/w/hub/.dtech-aidlc/intents/x/repos-change.md`")
         );
         assert!(r.contains("never merge") && r.contains("no MCP server is loaded"));
+        assert!(
+            r.contains("read `/w/hub/.dtech-aidlc/intents/x/answers.md`")
+                && r.contains("pipe JSON to `dtech-aidlc ask x` on stdin")
+                && r.contains("then stop without reporting"),
+            "{r}"
+        );
         assert!(
             r.contains("nested subagents are unavailable")
                 && r.contains("coordinate this stage directly in this main session")

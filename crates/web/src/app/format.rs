@@ -389,7 +389,7 @@ pub fn rail(stage: &str, state: RailState) -> ([&'static str; 6], String) {
 pub fn rail_state(status: &str, runner: &str) -> RailState {
     match (status, runner) {
         (_, "blocked") => RailState::Blocked,
-        (_, "awaiting_approval") | ("ready", "") => RailState::Waiting,
+        (_, "awaiting_approval" | "needs_input") | ("ready", "") => RailState::Waiting,
         ("approved" | "skipped", _) => RailState::Done,
         _ => RailState::Current,
     }
@@ -430,7 +430,7 @@ pub fn badge_class(state: &str) -> &'static str {
     match state {
         "queued" => "badge info",
         "running" => "badge info live",
-        "awaiting_approval" | "ready" | "paused" => "badge warn",
+        "awaiting_approval" | "needs_input" | "ready" | "paused" => "badge warn",
         "blocked" | "error" | "fail" => "badge err",
         "approved" | "done" | "ok" | "pass" => "badge ok",
         _ => "badge",
@@ -440,6 +440,8 @@ pub fn badge_class(state: &str) -> &'static str {
 /// Why an item is in the Needs-you inbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Need {
+    /// The session asked questions (`needs_input`).
+    Input,
     Awaiting,
     Blocked,
     ReadyToClose,
@@ -456,6 +458,8 @@ pub struct NeedItem {
     pub task_id: String,
     pub task_title: String,
     pub intents: usize,
+    /// The runner's reason (why it is blocked or waits); empty when there is none.
+    pub reason: String,
 }
 
 /// Needs-you items the strip shows before "+n more".
@@ -483,8 +487,8 @@ pub fn type_matches(task: &serde_json::Value, filter: &str) -> bool {
     filter.is_empty() || task["type"] == filter
 }
 
-/// The Needs-you inbox of a `/api/tasks` list: intents awaiting approval, then blocked intents,
-/// then tasks ready to close; each group in list order (task, then the task's intent order).
+/// The Needs-you inbox of a `/api/tasks` list: intents with questions, then intents awaiting
+/// approval, then blocked intents, then tasks ready to close; each group in list order (task, then the task's intent order).
 pub fn needs_you(tasks: &serde_json::Value) -> Vec<NeedItem> {
     let tasks = tasks.as_array().map(Vec::as_slice).unwrap_or_default();
     let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_owned();
@@ -505,6 +509,7 @@ pub fn needs_you(tasks: &serde_json::Value) -> Vec<NeedItem> {
                         task_id: text(&t["id"]),
                         task_title: text(&t["title"]),
                         intents: 0,
+                        reason: text(&r["runner_reason"]),
                     })
             })
             .collect::<Vec<_>>()
@@ -520,25 +525,67 @@ pub fn needs_you(tasks: &serde_json::Value) -> Vec<NeedItem> {
             task_id: text(&t["id"]),
             task_title: text(&t["title"]),
             intents: t["intents"].as_array().map_or(0, Vec::len),
+            reason: String::new(),
         });
-    let mut items = rows_with("awaiting_approval", Need::Awaiting);
+    let mut items = rows_with("needs_input", Need::Input);
+    items.extend(rows_with("awaiting_approval", Need::Awaiting));
     items.extend(rows_with("blocked", Need::Blocked));
     items.extend(ready);
     items
 }
 
 /// The current stage row of an intent (`/api/intents/<id>`) when it waits on a human gate
-/// decision: the runner is not running it, its status is `ready` and its policy `human`.
+/// decision: the runner is not running it, its status is `ready`, and its policy is `human` or
+/// the runner handed it to a person because the loop's review made no decision.
 pub fn decision_row(intent: &serde_json::Value) -> Option<serde_json::Value> {
     if intent["runner"]["state"] == "running" {
         return None;
     }
+    let escalated = intent["runner"]["state"] == "awaiting_approval"
+        && intent["runner"]["reason"] == NO_DECISION;
     intent["stages"]
         .as_array()?
         .iter()
         .find(|r| r["stage"] == intent["stage"])
-        .filter(|r| r["status"] == "ready" && r["policy"] == "human")
+        .filter(|r| r["status"] == "ready" && (r["policy"] == "human" || escalated))
         .cloned()
+}
+
+/// The runner's reason when the loop's review made no decision (`runner::NO_DECISION`).
+pub const NO_DECISION: &str = "the delegated review made no decision; approve or reject it here";
+
+/// The intent's questions still waiting for answers (`ask.questions` without `answered_at`).
+pub fn pending_questions(intent: &serde_json::Value) -> Option<serde_json::Value> {
+    let q = &intent["ask"]["questions"];
+    (q.is_object() && q["answered_at"].is_null()).then(|| q.clone())
+}
+
+/// The `/answer` body from each question's `(id, choices, text)` and a note. Every question needs
+/// a choice or text.
+pub fn answer_body(
+    picks: &[(String, Vec<String>, String)],
+    note: &str,
+) -> Result<serde_json::Value, &'static str> {
+    let mut answers = serde_json::Map::new();
+    for (id, choices, text) in picks {
+        let text = text.trim();
+        if choices.is_empty() && text.is_empty() {
+            return Err("Answer every question first.");
+        }
+        answers.insert(
+            id.clone(),
+            serde_json::json!({"choices": choices, "text": text}),
+        );
+    }
+    let note = note.trim();
+    if answers.is_empty() && note.is_empty() {
+        return Err("Write a reply first.");
+    }
+    let mut body = serde_json::json!({"answers": answers});
+    if !note.is_empty() {
+        body["note"] = serde_json::json!(note);
+    }
+    Ok(body)
 }
 
 /// The stage rows that have an artifact (a path, not empty and not `-`), in stage order, and the
@@ -1195,6 +1242,7 @@ mod tests {
                 task_id: "t-0001".into(),
                 task_title: "One".into(),
                 intents: 0,
+                reason: String::new(),
             }
         );
         assert_eq!((items[3].title.as_str(), items[3].intents), ("Two", 2));
@@ -1268,6 +1316,78 @@ mod tests {
                 "Runs go Plan unattended, then wait for you at Design".into(),
                 "1 human gate per intent.".into()
             )
+        );
+    }
+
+    #[test]
+    fn needs_input_comes_first_with_reason() {
+        let tasks = serde_json::json!([{"id": "t-1", "title": "T", "intents": ["a", "b"], "intents_detail": [
+            {"id": "a", "title": "A", "stage": "build", "runner": "blocked", "runner_reason": "session exited 0"},
+            {"id": "b", "title": "B", "stage": "test", "runner": "needs_input", "runner_reason": "waiting"}
+        ]}]);
+        let items = needs_you(&tasks);
+        assert_eq!(
+            items
+                .iter()
+                .map(|i| (i.need, i.id.as_str(), i.reason.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (Need::Input, "b", "waiting"),
+                (Need::Blocked, "a", "session exited 0")
+            ]
+        );
+        assert_eq!(rail_state("pending", "needs_input"), RailState::Waiting);
+        assert_eq!(badge_class("needs_input"), "badge warn");
+    }
+
+    #[test]
+    fn decision_row_when_escalated_or_human() {
+        let intent = |policy: &str, runner: serde_json::Value| {
+            serde_json::json!({
+                "stage": "build", "runner": runner,
+                "stages": [{"stage": "build", "status": "ready", "policy": policy}]
+            })
+        };
+        assert!(decision_row(&intent("human", serde_json::Value::Null)).is_some());
+        assert!(decision_row(&intent("delegated", serde_json::Value::Null)).is_none());
+        let escalated = serde_json::json!({"state": "awaiting_approval", "reason": NO_DECISION});
+        assert!(decision_row(&intent("delegated", escalated)).is_some());
+        assert!(decision_row(&intent(
+            "delegated",
+            serde_json::json!({"state": "awaiting_approval"})
+        ))
+        .is_none());
+        assert!(decision_row(&intent(
+            "delegated",
+            serde_json::json!({"state": "blocked"})
+        ))
+        .is_none());
+    }
+
+    #[test]
+    fn pending_questions_and_answer_body() {
+        let q = serde_json::json!({"questions": [], "answered_at": null});
+        assert!(pending_questions(&serde_json::json!({"ask": {"questions": q}})).is_some());
+        let done = serde_json::json!({"ask": {"questions": {"answered_at": "x"}}});
+        assert!(pending_questions(&done).is_none());
+        assert!(pending_questions(&serde_json::json!({"ask": {"questions": null}})).is_none());
+        let picks = vec![
+            ("env".to_owned(), vec!["Yes".to_owned()], String::new()),
+            ("q2".to_owned(), vec![], " use CI ".to_owned()),
+        ];
+        assert_eq!(
+            answer_body(&picks, " thanks ").unwrap(),
+            serde_json::json!({"answers": {"env": {"choices": ["Yes"], "text": ""}, "q2": {"choices": [], "text": "use CI"}}, "note": "thanks"})
+        );
+        let missing = vec![("env".to_owned(), vec![], " ".to_owned())];
+        assert_eq!(
+            answer_body(&missing, "x"),
+            Err("Answer every question first.")
+        );
+        assert_eq!(answer_body(&[], " "), Err("Write a reply first."));
+        assert_eq!(
+            answer_body(&[], "go on").unwrap(),
+            serde_json::json!({"answers": {}, "note": "go on"})
         );
     }
 }
