@@ -537,6 +537,55 @@ fn plan_accepted_since(st: &Value, started_at: Option<i64>) -> bool {
     })
 }
 
+/// The runner's reason while a deploy waits on a person, from the repos' CI (`detail["repos"]`
+/// after `pr_status::attach`); `None` without CI to report.
+pub fn ci_reason(repos: &Value) -> Option<String> {
+    use crate::pr_status::{rollup, Ci};
+    let names = |k: &str| {
+        let list: Vec<String> = repos
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|r| {
+                let repo = r["name"].as_str().unwrap_or_default().to_owned();
+                r[k].as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(move |c| format!("{repo}: {}", c["name"].as_str().unwrap_or("check")))
+            })
+            .collect();
+        if list.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", list.join(", "))
+        }
+    };
+    match rollup(repos) {
+        Ci::Fail => Some(format!(
+            "CI failed{}; send the deploy back to Build with the CI failure, or approve anyway with a reason",
+            names("failed")
+        )),
+        Ci::Pending => Some(format!(
+            "waiting for CI{}; decide the deploy once it settles",
+            names("pending")
+        )),
+        Ci::Pass => Some("CI passed; approve or reject the deploy".into()),
+        Ci::None => None,
+    }
+}
+
+/// Whether the runner may send a deploy with failing CI back to Build on its own: fewer than
+/// `limit` such backs (`via` runner) are in the intent's history.
+pub fn ci_back_due(st: &Value, limit: u64) -> bool {
+    let done = st["history"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|h| h["action"] == "back" && h["via"] == "runner")
+        .count() as u64;
+    done < limit
+}
+
 /// The board's runner view of `id`, or null when the intent is not managed.
 pub fn view(hub: &Path, id: &str) -> Value {
     let Ok(Some(r)) = load(hub, id) else {
@@ -955,5 +1004,42 @@ mod tests {
             (&v["state"], &v["stage"], &v["elapsed_ms"]),
             (&json!("queued"), &json!("plan"), &Value::Null)
         );
+    }
+
+    #[test]
+    fn ci_reason_names_checks() {
+        let repos = |ci: &str| {
+            json!([{"name": "my-cms", "ci": ci,
+                "failed": [{"name": "rust (apps/api)"}], "pending": [{"name": "js"}]},
+                {"name": "my-aidlc", "ci": null, "failed": [], "pending": []}])
+        };
+        let fail = ci_reason(&repos("fail")).unwrap();
+        assert!(
+            fail.starts_with("CI failed (my-cms: rust (apps/api));"),
+            "{fail}"
+        );
+        let pending = ci_reason(&repos("pending")).unwrap();
+        assert!(
+            pending.starts_with("waiting for CI (my-cms: js)"),
+            "{pending}"
+        );
+        assert_eq!(
+            ci_reason(&repos("pass")).as_deref(),
+            Some("CI passed; approve or reject the deploy")
+        );
+        assert_eq!(ci_reason(&json!([{"ci": null}])), None);
+    }
+
+    #[test]
+    fn ci_back_due_counts_runner_backs() {
+        let st = |n: usize| {
+            let mut h = vec![json!({"action": "back", "via": "board"})];
+            h.extend((0..n).map(|_| json!({"action": "back", "via": "runner"})));
+            json!({"history": h})
+        };
+        assert!(!ci_back_due(&st(0), 0), "0 turns it off");
+        assert!(ci_back_due(&st(0), 1));
+        assert!(!ci_back_due(&st(1), 1));
+        assert!(ci_back_due(&st(1), 2));
     }
 }

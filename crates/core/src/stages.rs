@@ -17,7 +17,12 @@ pub const STAGES: [Stage; 6] = [
         id: "plan",
         agent: "dtech-aidlc-planner",
         artifact: "intent.md",
-        inputs: &["@parent/maintain.md", "@lessons", "@CLAUDE.md"],
+        inputs: &[
+            "@parent/maintain.md",
+            "ci-failure.md",
+            "@lessons",
+            "@CLAUDE.md",
+        ],
         template: include_str!("../../../assets/templates/intent.md"),
     },
     Stage {

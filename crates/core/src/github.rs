@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 /// `(subcommand, verb)` pairs `gh` may run.
 /// `pr create` is the board's draft PR of a work-in-progress intent (`ship`); never merge or edit.
-pub const ALLOWED: [(&str, &str); 8] = [
+/// `run view` reads a failed CI job's log for the deploy gate (read-only).
+pub const ALLOWED: [(&str, &str); 9] = [
     ("repo", "view"),
     ("auth", "status"),
     ("auth", "switch"),
@@ -21,6 +22,7 @@ pub const ALLOWED: [(&str, &str); 8] = [
     ("api", "user"),
     ("pr", "list"),
     ("pr", "create"),
+    ("run", "view"),
 ];
 
 const HOST: [&str; 2] = ["--hostname", "github.com"];

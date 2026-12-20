@@ -258,7 +258,39 @@ pub fn add_intent(
     title: &str,
     hints: Option<Vec<String>>,
 ) -> Result<Value, Error> {
-    add_intent_with(root, via, task_id, title, hints, runner::enqueue)
+    add_intent_with(root, via, task_id, title, hints, None, runner::enqueue)
+}
+
+/// A follow-up intent in the task of `parent` (its child), queued like [`add_intent`]. `seed`,
+/// when given, is written to the new intent's `ci-failure.md` before it is queued, so Plan reads
+/// it.
+pub fn add_followup(
+    root: &Path,
+    via: &str,
+    parent: &str,
+    title: &str,
+    seed: Option<&str>,
+) -> Result<Value, Error> {
+    let st = intent::state(root, parent).map_err(|e| (404, e))?;
+    let Some(task_id) = st["task"].as_str() else {
+        return Err((409, format!("{parent} is not in a task")));
+    };
+    let hints: Vec<String> = st["repos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["name"].as_str().map(str::to_owned))
+        .collect();
+    let hints = if hints.is_empty() { None } else { Some(hints) };
+    add_intent_with(
+        root,
+        via,
+        task_id,
+        title,
+        hints,
+        Some((parent, seed)),
+        runner::enqueue,
+    )
 }
 
 /// `add_intent` with the enqueue step injected. All or nothing (P2c fix 5): when the enqueue or
@@ -270,6 +302,7 @@ fn add_intent_with(
     task_id: &str,
     title: &str,
     hints: Option<Vec<String>>,
+    child: Option<(&str, Option<&str>)>,
     enqueue: fn(&Path, &str, i64) -> Result<runner::Run, String>,
 ) -> Result<Value, Error> {
     let mut t = load(root, task_id)?;
@@ -284,11 +317,17 @@ fn add_intent_with(
     if title.trim().is_empty() {
         return Err((400, "a title is required".into()));
     }
-    let out = intent::start_in_task(root, via, title, None, Some((task_id, hints)))
+    let parent = child.map(|(p, _)| p);
+    let out = intent::start_in_task(root, via, title, parent, Some((task_id, hints)))
         .map_err(|e| (500, e))?;
     let id = out["id"].as_str().unwrap_or_default().to_owned();
-    let linked = enqueue(root, &id, util::now_ms())
-        .map_err(|e| (500, e))
+    let seeded = match child.and_then(|(_, s)| s) {
+        Some(text) => std::fs::write(intent::intent_dir(root, &id).join("ci-failure.md"), text)
+            .map_err(|e| (500, format!("cannot write ci-failure.md: {e}"))),
+        None => Ok(()),
+    };
+    let linked = seeded
+        .and_then(|_| enqueue(root, &id, util::now_ms()).map_err(|e| (500, e)))
         .and_then(|_| {
             if !t["intents"].is_array() {
                 t["intents"] = json!([]);
@@ -493,7 +532,7 @@ mod tests {
                 .unwrap_or(0)
         };
         let before = count();
-        let e = add_intent_with(&root, "cli", "t-0001", "one", None, |_, _, _| {
+        let e = add_intent_with(&root, "cli", "t-0001", "one", None, None, |_, _, _| {
             Err("boom".into())
         })
         .unwrap_err();
@@ -530,12 +569,69 @@ mod tests {
              BEGIN SELECT RAISE(ABORT, 'injected'); END"
         ))
         .unwrap();
-        let r = add_intent_with(&root, "cli", "t-0001", "one", None, runner::enqueue);
+        let r = add_intent_with(&root, "cli", "t-0001", "one", None, None, runner::enqueue);
         c.execute_batch(&format!("DROP TRIGGER {trigger}")).unwrap();
         let e = r.unwrap_err();
         assert!(e.0 == 500 && e.1.contains("injected"), "{e:?}");
         assert_eq!(count(), before, "the intent folder was left behind");
         assert_eq!(runner::load(&root, "one"), Ok(None));
+    }
+
+    /// A follow-up is a child in its parent's task, queued, with the seed as `ci-failure.md`,
+    /// which Plan lists as an input.
+    #[test]
+    fn add_followup_is_a_seeded_child_in_the_task() {
+        let root = tmp("followup");
+        new(&root, "a", "", TaskType::Feature, vec![]).unwrap();
+        let parent = add_intent(&root, "cli", "t-0001", "fix it", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let out = add_followup(
+            &root,
+            "board",
+            &parent,
+            "Fix CI",
+            Some("# CI failure\nrust failed\n"),
+        )
+        .unwrap();
+        let id = out["id"].as_str().unwrap().to_owned();
+        assert_eq!(out["parent"], parent.as_str());
+        assert_eq!(out["task"], "t-0001");
+        let dir = intent::intent_dir(&root, &id);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("ci-failure.md")).unwrap(),
+            "# CI failure\nrust failed\n"
+        );
+        assert_eq!(runner::load(&root, &id).unwrap().unwrap().state, "queued");
+        let t = load(&root, "t-0001").unwrap();
+        assert!(t["intents"].as_array().unwrap().contains(&json!(id)));
+        let brief = intent::next(&root, "cli", Some(&id)).unwrap();
+        assert!(
+            brief["inputs"].to_string().contains("ci-failure.md"),
+            "{brief}"
+        );
+        // No seed: no file. Not in a task: refused.
+        let plain = add_followup(&root, "board", &parent, "Again", None).unwrap();
+        assert!(!intent::intent_dir(&root, plain["id"].as_str().unwrap())
+            .join("ci-failure.md")
+            .exists());
+        let loose = intent::start(&root, "cli", "loose", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            add_followup(&root, "board", &loose, "x", None)
+                .unwrap_err()
+                .0,
+            409
+        );
+        assert_eq!(
+            add_followup(&root, "board", "nope", "x", None)
+                .unwrap_err()
+                .0,
+            404
+        );
     }
 
     /// P3b AC17: an intent row has stage, status, repos and runner; a broken state reads

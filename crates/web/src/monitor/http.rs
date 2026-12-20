@@ -324,6 +324,12 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
                     Some(h),
                     ["api", "intents", id, verb @ ("answer" | "close" | "commit" | "pr" | "ship")],
                 ) if hub_api(p) => post_intent_wip(ctx, h, id, verb, &obj),
+                (Some(h), ["api", "intents", id, "gate"]) if hub_api(p) => {
+                    post_gate(ctx, h, id, &obj)
+                }
+                (Some(h), ["api", "intents", id, "followup"]) if hub_api(p) => {
+                    post_followup(ctx, h, id, &obj)
+                }
                 (Some(h), _) if hub_api(p) => post_hub(h, p, &obj),
                 _ => Response::err(404, "not_found"),
             },
@@ -410,6 +416,7 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/tasks/*/intents", "POST"),
     ("/api/tasks/*/done", "POST"),
     ("/api/intents/*/gate", "POST"),
+    ("/api/intents/*/followup", "POST"),
     ("/api/intents/*/retry", "POST"),
     ("/api/intents/*/run", "POST"),
     ("/api/intents/*/pause", "POST"),
@@ -536,9 +543,8 @@ fn hub_api(path: &str) -> bool {
         | ["api", "tasks", id, "intents" | "done"]
         | ["api", "intents", id]
         | ["api", "intents", id, "gate" | "retry" | "run" | "pause" | "resume" | "model" | "log"]
-        | ["api", "intents", id, "answer" | "close" | "commit" | "pr" | "ship"] => {
-            util::valid_id(id)
-        }
+        | ["api", "intents", id, "answer" | "close" | "commit" | "pr" | "ship"]
+        | ["api", "intents", id, "followup" | "ci-failure"] => util::valid_id(id),
         ["api", "intents", id, "artifacts", stage] => util::valid_id(id) && util::valid_id(stage),
         ["api", "intents", id, "extensions", stage] => {
             util::valid_id(id) && dtech_aidlc_core::stages::get(stage).is_some()
@@ -819,20 +825,16 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
     match segments(path)[..] {
         ["api", "tasks"] => task::list(&h.path).map_or_else(task_err, Response::json),
         ["api", "tasks", id] => task::detail(&h.path, id).map_or_else(task_err, Response::json),
-        ["api", "intents", id] => match intent::detail(&h.path, id) {
-            Ok(mut v) => {
-                // At most one `gh pr list` per repo per minute from the board.
-                let env = github::hub_env(&h.path, &ctx.home, &ctx.base_env, &kc(ctx));
-                let env = env.as_deref().map_err(String::as_str);
-                dtech_aidlc_core::pr_status::attach(
-                    &mut v,
-                    &h.path,
-                    &ctx.tools.gh,
-                    env,
-                    Duration::from_secs(60),
-                );
-                Response::json(v)
-            }
+        ["api", "intents", id] => detail_with_ci(ctx, h, id)
+            .map(|(v, _)| v)
+            .map_or_else(intent_err, Response::json),
+        ["api", "intents", id, "ci-failure"] => match detail_with_ci(ctx, h, id) {
+            Ok((v, env)) => Response::json(dtech_aidlc_core::pr_status::ci_failure(
+                &v,
+                &h.path,
+                &ctx.tools.gh,
+                env.as_deref(),
+            )),
             Err(e) => intent_err(e),
         },
         ["api", "intents", id, "artifacts", stage] if stages::get(stage).is_some() => {
@@ -850,6 +852,53 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
         }
         _ => Response::err(404, "not_found"),
     }
+}
+
+/// An intent's detail and the hub's gh env, when it has one.
+type DetailEnv = (serde_json::Value, Option<Vec<(String, String)>>);
+
+/// `intent::detail` with each repo's PR and CI (at most one `gh pr list` per repo per minute from
+/// the board), and the hub's gh env when there is one.
+fn detail_with_ci(ctx: &Ctx, h: &home::Root, id: &str) -> Result<DetailEnv, String> {
+    let mut v = dtech_aidlc_core::intent::detail(&h.path, id)?;
+    let env = github::hub_env(&h.path, &ctx.home, &ctx.base_env, &kc(ctx));
+    dtech_aidlc_core::pr_status::attach(
+        &mut v,
+        &h.path,
+        &ctx.tools.gh,
+        env.as_deref().map_err(String::as_str),
+        Duration::from_secs(60),
+    );
+    Ok((v, env.ok()))
+}
+
+/// `{"title"?: string}` → `task::add_followup`: a child intent in the same task, seeded with the
+/// CI failure of this intent's PRs when there is one (`ci-failure.md`, which Plan reads).
+fn post_followup(ctx: &Ctx, h: &home::Root, id: &str, o: &Obj) -> Response {
+    let title = match o.get("title") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(t)) => Some(t.trim().to_owned()),
+        Some(_) => return bad(),
+    };
+    if !shape(o, &[], &["title"]) {
+        return bad();
+    }
+    let (v, env) = match detail_with_ci(ctx, h, id) {
+        Ok(x) => x,
+        Err(e) => return intent_err(e),
+    };
+    let failure =
+        dtech_aidlc_core::pr_status::ci_failure(&v, &h.path, &ctx.tools.gh, env.as_deref());
+    let seed = failure["note"]
+        .as_str()
+        .map(|n| format!("# CI failure after {id}\n\n{n}\n"));
+    let title = title
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| format!("Fix CI failure after {id}"));
+    dtech_aidlc_core::task::add_followup(&h.path, "board", id, &title, seed.as_deref()).map_or_else(
+        |(status, message)| Response::err_msg(status, "followup_refused", &message),
+        Response::json,
+    )
 }
 
 /// The live log's query: none, or exactly `after=<decimal byte offset>`; `None` for anything else.
@@ -946,7 +995,6 @@ fn post_hub(h: &home::Root, path: &str, o: &Obj) -> Response {
             task::done(&h.path, id).map_or_else(task_err, Response::json)
         }
         ["api", "tasks", id] => put_task(h, id, o),
-        ["api", "intents", id, "gate"] => post_gate(h, id, o),
         ["api", "intents", id, "model"] => put_intent_model(h, id, o),
         ["api", "intents", id, verb @ ("retry" | "run" | "pause" | "resume")] if o.is_empty() => {
             let f = match verb {
@@ -1405,14 +1453,60 @@ fn post_intent_wip(ctx: &Ctx, h: &home::Root, id: &str, verb: &str, o: &Obj) -> 
 }
 
 /// Exactly `stage`, `decision`, a non-empty `revision`, and an optional `reason` (string or null).
-/// The same `intent::gate` as `dtech-aidlc approve|reject`, with `via "board"`.
-fn post_gate(h: &home::Root, id: &str, o: &Obj) -> Response {
+/// The same `intent::gate` as `dtech-aidlc approve|reject`, with `via "board"`. Decision `back`
+/// also needs `to` (an earlier stage) and a reason: `intent::gate_back`. Approving a deploy whose
+/// CI fails or still runs, or whose release decision is `not-ready`, is an override: it needs a
+/// reason, recorded with what it overrode.
+fn post_gate(ctx: &Ctx, h: &home::Root, id: &str, o: &Obj) -> Response {
     let s = |k: &str| o.get(k).and_then(|v| v.as_str());
     let reason = match o.get("reason") {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::String(r)) => Some(r.as_str()),
         Some(_) => return bad(),
     };
+    if s("decision") == Some("back") {
+        let (true, Some(stage), Some(revision), Some(to)) = (
+            shape(o, &["stage", "decision", "revision", "to"], &["reason"]),
+            s("stage"),
+            s("revision").filter(|r| !r.is_empty()),
+            s("to"),
+        ) else {
+            return bad();
+        };
+        return match dtech_aidlc_core::intent::gate_back(
+            &h.path,
+            "board",
+            id,
+            stage,
+            revision,
+            to,
+            reason.unwrap_or(""),
+        ) {
+            Ok(v) => Response::json(v),
+            Err(e) => Response::err_msg(e.status, e.code, &e.message),
+        };
+    }
+    let mut overridden = None;
+    if s("decision") == Some("approve") && s("stage") == Some("deploy") {
+        let risks = detail_with_ci(ctx, h, id)
+            .map(|(v, _)| dtech_aidlc_core::pr_status::deploy_risks(&v))
+            .unwrap_or_default();
+        if !risks.is_empty() {
+            let why = reason.map(str::trim).unwrap_or("");
+            if why.is_empty() {
+                return Response::err_msg(
+                    409,
+                    "override_reason_required",
+                    &format!(
+                        "approving this deploy overrides: {}; give a reason",
+                        risks.join(", ")
+                    ),
+                );
+            }
+            overridden = Some(format!("Override ({}): {why}", risks.join(", ")));
+        }
+    }
+    let reason = overridden.as_deref().or(reason);
     let (true, Some(stage), Some(decision), Some(revision)) = (
         shape(o, &["stage", "decision", "revision"], &["reason"]),
         s("stage"),
@@ -1470,6 +1564,7 @@ pub(crate) mod tests {
             ["api", "tasks", _, "intents" | "done"]
             | ["api", "intents", _, "gate" | "retry" | "run" | "pause" | "resume"]
             | ["api", "intents", _, "answer" | "close" | "commit" | "pr" | "ship"]
+            | ["api", "intents", _, "followup"]
             | ["api", "settings", "repos", "check"] => "POST",
             ["api", "intents", _, "model"] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
@@ -3166,6 +3261,133 @@ pub(crate) mod tests {
             v["reason"] = r.into();
         }
         v.to_string()
+    }
+
+    /// A deploy whose `review.md` says `not-ready`, reported; returns `(id, revision)`.
+    fn not_ready_deploy(ctx: &Ctx, title: &str) -> (String, String) {
+        let hub = hub_path(ctx);
+        let id = intent_at(ctx, title, "deploy");
+        let p = intent::intent_dir(&hub, &id).join("review.md");
+        let text = std::fs::read_to_string(&p).unwrap().replace(
+            "Content for Release decision.",
+            "not-ready — the DB tests never ran.",
+        );
+        std::fs::write(&p, text).unwrap();
+        let rev = intent::report(&hub, "cli", Some(&id), "deploy").unwrap()["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (id, rev)
+    }
+
+    /// Approving a `not-ready` deploy is an override: refused without a reason, recorded with one.
+    #[test]
+    fn gate_deploy_override_needs_reason() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let (id, rev) = not_ready_deploy(&ctx, "override");
+        let gate = format!("/api/intents/{id}/gate");
+        assert_eq!(
+            json(&get(&ctx, &format!("/api/intents/{id}"), &token))["release_decision"],
+            "not-ready"
+        );
+        let before = st_bytes(&ctx, &id);
+        let r = post(
+            &ctx,
+            &gate,
+            &gate_body("deploy", "approve", &rev, None),
+            &token,
+        );
+        assert_eq!(r.status, 409);
+        assert_eq!(json(&r)["error"], "override_reason_required");
+        assert!(json(&r)["message"]
+            .as_str()
+            .unwrap()
+            .contains("release decision not-ready"));
+        assert_eq!(st_bytes(&ctx, &id), before, "a refusal changes nothing");
+        let r = post(
+            &ctx,
+            &gate,
+            &gate_body("deploy", "approve", &rev, Some("known gap, tracked")),
+            &token,
+        );
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v = st(&ctx, &id);
+        assert_eq!(v["stages"]["deploy"]["status"], "approved");
+        assert_eq!(
+            v["history"].as_array().unwrap().last().unwrap()["reason"],
+            "Override (release decision not-ready): known gap, tracked"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// The board's "go back": bound to the gate's revision, to an earlier stage, with a reason.
+    #[test]
+    fn gate_back_from_board() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let (id, rev) = not_ready_deploy(&ctx, "back");
+        let gate = format!("/api/intents/{id}/gate");
+        let body = |to: &str, rev: &str, reason: Option<&str>| {
+            let mut v = serde_json::json!({"stage": "deploy", "decision": "back", "revision": rev, "to": to});
+            if let Some(r) = reason {
+                v["reason"] = r.into();
+            }
+            v.to_string()
+        };
+        let before = st_bytes(&ctx, &id);
+        for (b, status, code) in [
+            (body("build", &rev, None), 400, "reason_required"),
+            (body("build", &rev, Some(" ")), 400, "reason_required"),
+            (body("deploy", &rev, Some("x")), 400, "bad_back_stage"),
+            (body("maintain", &rev, Some("x")), 400, "bad_back_stage"),
+            (body("nope", &rev, Some("x")), 400, "unknown_stage"),
+            (
+                body("build", "fnv1a64:0:0", Some("x")),
+                409,
+                "stale_revision",
+            ),
+        ] {
+            let r = post(&ctx, &gate, &b, &token);
+            assert_eq!(
+                (r.status, json(&r)["error"].clone()),
+                (status, code.into()),
+                "{b}"
+            );
+        }
+        let missing_to = serde_json::json!({"stage": "deploy", "decision": "back", "revision": rev, "reason": "x"});
+        assert_eq!(
+            post(&ctx, &gate, &missing_to.to_string(), &token).status,
+            400
+        );
+        assert_eq!(st_bytes(&ctx, &id), before, "refusals change nothing");
+        let r = post(
+            &ctx,
+            &gate,
+            &body("build", &rev, Some("CI failed: rust")),
+            &token,
+        );
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v = st(&ctx, &id);
+        assert_eq!(v["stage"], "build");
+        assert_eq!(v["stages"]["build"]["note"], "back: CI failed: rust");
+        assert_eq!(v["stages"]["deploy"]["status"], "pending");
+        let h = v["history"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(
+            (
+                &h["action"],
+                &h["stage"],
+                &h["from"],
+                &h["revision"],
+                &h["via"]
+            ),
+            (
+                &"back".into(),
+                &"build".into(),
+                &"deploy".into(),
+                &rev.clone().into(),
+                &"board".into()
+            )
+        );
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// AC18: the gate route status table; every non-200 row leaves every state unchanged.

@@ -645,6 +645,106 @@ pub fn gate_body(
     }))
 }
 
+pub const REASON_REQUIRED_BACK: &str = "A reason is required to go back.";
+pub const REASON_REQUIRED_OVERRIDE: &str =
+    "A reason is required to approve over the risks shown above.";
+
+/// The approve body when approving overrides `risks` (CI failing or pending, a `not-ready`
+/// release decision): a reason is then required, as the server requires it too.
+pub fn approve_body(
+    stage: &str,
+    revision: Option<&str>,
+    reason: &str,
+    risks: &[&str],
+) -> Result<serde_json::Value, &'static str> {
+    if !risks.is_empty() && reason.trim().is_empty() {
+        return Err(REASON_REQUIRED_OVERRIDE);
+    }
+    gate_body(stage, Decision::Approve, revision, reason)
+}
+
+/// The `POST /api/intents/<id>/gate` body that goes back from `stage` to the earlier `to`.
+pub fn back_body(
+    stage: &str,
+    revision: Option<&str>,
+    to: &str,
+    reason: &str,
+) -> Result<serde_json::Value, &'static str> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err(REASON_REQUIRED_BACK);
+    }
+    Ok(serde_json::json!({
+        "stage": stage, "decision": "back", "revision": revision, "to": to, "reason": reason,
+    }))
+}
+
+/// The stages before `stage`, latest first: where a gate can send the intent back to.
+pub fn earlier_stages(stage: &str) -> Vec<&'static str> {
+    let at = STAGES.iter().position(|s| *s == stage).unwrap_or(0);
+    STAGES[..at].iter().rev().copied().collect()
+}
+
+/// The CI of an intent's repos: `fail` when any fails, else `pending`, else `pass`, else `none`
+/// (repos without a PR or CI do not count), as `pr_status::rollup` on the server.
+pub fn ci_rollup(repos: &serde_json::Value) -> &'static str {
+    let states: Vec<&str> = repos
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["ci"].as_str())
+        .collect();
+    ["fail", "pending", "pass"]
+        .into_iter()
+        .find(|s| states.contains(s))
+        .unwrap_or("none")
+}
+
+/// What approving a deploy overrides, as `pr_status::deploy_risks` on the server.
+pub fn deploy_risks(intent: &serde_json::Value) -> Vec<&'static str> {
+    let mut risks = Vec::new();
+    match ci_rollup(&intent["repos"]) {
+        "fail" => risks.push("CI failing"),
+        "pending" => risks.push("CI pending"),
+        _ => {}
+    }
+    if intent["release_decision"] == "not-ready" {
+        risks.push("release decision not-ready");
+    }
+    risks
+}
+
+/// `(repo, check name, url)` of each check listed under `key` (`failed` or `pending`). The server
+/// (`pr_status`) passes only https URLs.
+pub fn ci_checks(repos: &serde_json::Value, key: &str) -> Vec<(String, String, Option<String>)> {
+    repos
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|r| {
+            let repo = r["name"].as_str().unwrap_or_default().to_owned();
+            r[key].as_array().into_iter().flatten().map(move |c| {
+                (
+                    repo.clone(),
+                    c["name"].as_str().unwrap_or("check").to_owned(),
+                    c["url"].as_str().map(str::to_owned),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The repos whose PR was merged while its CI fails: after Deploy, a broken default branch.
+pub fn merged_failing(repos: &serde_json::Value) -> Vec<serde_json::Value> {
+    repos
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["pr"]["state"] == "merged" && r["ci"] == "fail")
+        .cloned()
+        .collect()
+}
+
 /// The change text and class of a tile: `▲ +12%`, `▼ 5%`, `new` or `–`. `invert` flips good and
 /// bad (Errors).
 pub fn change(cur: f64, prev: Option<f64>, invert: bool) -> (String, &'static str) {
@@ -1389,5 +1489,81 @@ mod tests {
             answer_body(&[], "go on").unwrap(),
             serde_json::json!({"answers": {}, "note": "go on"})
         );
+    }
+
+    #[test]
+    fn approve_body_requires_reason_only_with_risks() {
+        assert!(approve_body("deploy", Some("r"), "", &[]).is_ok());
+        assert_eq!(
+            approve_body("deploy", Some("r"), "  ", &["CI failing"]),
+            Err(REASON_REQUIRED_OVERRIDE)
+        );
+        let b = approve_body("deploy", Some("r"), "known flaky", &["CI failing"]).unwrap();
+        assert_eq!(b["decision"], "approve");
+        assert_eq!(b["reason"], "known flaky");
+    }
+
+    #[test]
+    fn back_body_needs_reason_and_carries_to() {
+        assert_eq!(
+            back_body("deploy", Some("r"), "build", " "),
+            Err(REASON_REQUIRED_BACK)
+        );
+        assert_eq!(
+            back_body("deploy", Some("r"), "build", " fix CI ").unwrap(),
+            serde_json::json!({"stage": "deploy", "decision": "back", "revision": "r", "to": "build", "reason": "fix CI"})
+        );
+    }
+
+    #[test]
+    fn earlier_stages_latest_first() {
+        assert_eq!(
+            earlier_stages("deploy"),
+            ["test", "build", "design", "plan"]
+        );
+        assert!(earlier_stages("plan").is_empty());
+    }
+
+    #[test]
+    fn ci_rollup_and_risks() {
+        use serde_json::json;
+        let repos = |cis: &[serde_json::Value]| {
+            json!(cis.iter().map(|c| json!({"ci": c})).collect::<Vec<_>>())
+        };
+        assert_eq!(ci_rollup(&repos(&[json!(null), json!("none")])), "none");
+        assert_eq!(
+            ci_rollup(&repos(&[json!("pass"), json!("pending")])),
+            "pending"
+        );
+        assert_eq!(
+            ci_rollup(&repos(&[json!("pending"), json!("fail")])),
+            "fail"
+        );
+        let intent = json!({"repos": repos(&[json!("fail")]), "release_decision": "not-ready"});
+        assert_eq!(
+            deploy_risks(&intent),
+            ["CI failing", "release decision not-ready"]
+        );
+        assert!(deploy_risks(
+            &json!({"repos": repos(&[json!("pass")]), "release_decision": "ready"})
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn ci_checks_and_merged_failing() {
+        use serde_json::json;
+        let repos = json!([
+            {"name": "a", "ci": "fail", "pr": {"state": "merged"},
+             "failed": [{"name": "rust", "url": "/a/actions/runs/1/job/2"}, {"name": "x", "url": null}]},
+            {"name": "b", "ci": "fail", "pr": {"state": "open"}, "failed": []}
+        ]);
+        let c = ci_checks(&repos, "failed");
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].2.as_deref(), Some("/a/actions/runs/1/job/2"));
+        assert_eq!(c[1].2, None);
+        let m = merged_failing(&repos);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0]["name"], "a");
     }
 }
