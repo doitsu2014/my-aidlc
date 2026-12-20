@@ -2,7 +2,7 @@
 
 ## Workspace
 
-A Cargo workspace (`Cargo.toml`) with three members. Workspace version is 2.28.1, edition 2021, `rust-version` 1.100.
+A Cargo workspace (`Cargo.toml`) with three members. Workspace version is 2.28.2, edition 2021, `rust-version` 1.100.
 
 ```mermaid
 flowchart TB

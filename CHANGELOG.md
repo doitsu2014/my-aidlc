@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.28.2
+
+- Fix: the CI failure note now holds only the failure on a real CI log. `gh` prints colors as the characters `^[`, which are now dropped too; a line counts as a failure only when it starts like one (`error:`, `error[`, `##[error]`, `left:`, `---- ` and the like) or carries a test runner's `FAILED` or panic, so crate names such as `thiserror` in `Downloaded` and `Compiling` lines and a step script's `::error::` no longer fill it.
+
 ## 2.28.1
 
 - Fix: the CI failure note of the deploy gate and of a follow-up intent now shows the failing test, its panic and its values. Passing tests whose names contain "error" or "failed" (`… ok`), skipped tests and terminal colors are left out, and a long log is cut at its end instead of its start, so the first failure stays.

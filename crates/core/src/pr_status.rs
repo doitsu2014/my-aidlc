@@ -249,8 +249,10 @@ pub fn run_job(url: &str) -> Option<(String, Option<String>)> {
     Some((run, job))
 }
 
-/// Drops ANSI escape sequences (`ESC [ … letter`), as colored CI output carries them.
+/// Drops ANSI color sequences (`ESC [ … letter`). `gh` prints ESC as the two characters `^[`,
+/// so both forms are dropped.
 fn strip_ansi(l: &str) -> String {
+    let l = l.replace("^[[", "\u{1b}[");
     let mut out = String::with_capacity(l.len());
     let mut chars = l.chars().peekable();
     while let Some(c) = chars.next() {
@@ -271,9 +273,9 @@ fn strip_ansi(l: &str) -> String {
 }
 
 /// The telling lines of a `gh run view --log-failed` output: each line loses its
-/// `<job>\t<step>\t<timestamp> ` prefix and its colors; lines that name a failure (and the next
-/// few after a panic) are kept, passing tests (`… ok`, `… ignored`, `0 failed`) never are, else
-/// the last 20 lines. At most [`LOG_MAX`] characters, from the start: the first failure tells
+/// `<job>\t<step>\t<timestamp> ` prefix and its colors; lines that start like a failure, or
+/// carry a test runner's `FAILED` or panic (and the next few after a panic), are kept; passing
+/// tests (`… ok`, `… ignored`, `0 failed`) never are. Without any, the last 20 lines. At most [`LOG_MAX`] characters, from the start: the first failure tells
 /// the most.
 pub fn log_excerpt(log: &str) -> String {
     let strip = |l: &str| -> String {
@@ -290,19 +292,29 @@ pub fn log_excerpt(log: &str) -> String {
         let t = l.trim_end();
         t.ends_with("... ok") || t.ends_with("... ignored") || t.contains(" 0 failed")
     };
+    // A line tells of a failure by how it starts, or by a test runner's FAILED or panic; a word
+    // inside a name (`thiserror`, `assert-json-diff`) or a step script's `::error::` does not.
     let hit = |l: &str| {
-        let low = l.to_lowercase();
+        let t = l.trim_start();
+        let starts = [
+            "error:",
+            "error[",
+            "Error:",
+            "##[error]",
+            "FAIL",
+            "failures:",
+            "---- ",
+            "assertion",
+            "left:",
+            "right:",
+            "AssertionError",
+            "Caused by:",
+        ];
         !passing(l)
-            && [
-                "failed",
-                "panicked",
-                "error",
-                "assert",
-                "failures:",
-                "---- ",
-            ]
-            .iter()
-            .any(|k| low.contains(k))
+            && !l.contains("::error::")
+            && (starts.iter().any(|k| t.starts_with(k))
+                || l.contains(" FAILED")
+                || l.contains("panicked at"))
     };
     let mut keep = Vec::new();
     let mut after: u32 = 0;
@@ -623,6 +635,16 @@ mod tests {
             );
             log += &format!("{p}test handlers::category::tests::modify_testcase_failed_due_to_rowversion_{i} ... ok\n");
         }
+        log += &format!("{p}^[[36;1m  printf '::error::install-action: %s\\n' \"$*\"^[[0m\n");
+        for c in [
+            "thiserror v2.0.18",
+            "tracing-error v0.2.1",
+            "assert-json-diff v2.0.2",
+            "proc-macro-error2 v2.0.1",
+        ] {
+            log += &format!("{p}^[[1m^[[92m  Downloaded^[[0m {c}\n");
+            log += &format!("{p}^[[1m^[[92m   Compiling^[[0m {c}\n");
+        }
         log += &format!("{p}test edit_post_ignores_unadvertised_fields ... FAILED\n");
         log += &format!("{p}test slow_case ... ignored\n");
         log += &format!("{p}failures:\n");
@@ -633,6 +655,7 @@ mod tests {
         log += &format!("{p} right: 1\n");
         log += &format!("{p}test result: FAILED. 35 passed; 1 failed; 0 ignored\n");
         log += &format!("{p}\u{1b}[1m\u{1b}[91merror\u{1b}[0m: 1 target failed:\n");
+        log += &format!("{p}##[error]Process completed with exit code 101.\n");
         log += &format!(
             "{p}error: process didn't exit successfully: `cargo test {}` (exit status: 101)\n",
             "-x ".repeat(400)
@@ -644,6 +667,7 @@ mod tests {
             "{e}"
         );
         for want in [
+            "##[error]Process completed with exit code 101.",
             "panicked at domain_mcp/tests/protocol.rs:1663:5:",
             "  left: 2",
             " right: 1",
@@ -651,7 +675,10 @@ mod tests {
         ] {
             assert!(e.contains(want), "{want}: {e}");
         }
-        assert!(!e.contains('\u{1b}'), "{e}");
+        assert!(!e.contains('\u{1b}') && !e.contains("^["), "{e}");
+        for noise in ["Downloaded", "Compiling", "::error::", "thiserror"] {
+            assert!(!e.contains(noise), "{noise}: {e}");
+        }
     }
 
     #[cfg(unix)]
