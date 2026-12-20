@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+- Fix: a Build whose plan was accepted but whose implementation was never reported no longer waits for you with an Approve button that always failed with "The artifact changed since this page loaded". The runner queues Build pass 2 instead when the session that accepted the plan stops; if a later session stops again without reporting, the stage is blocked with a reason that says so. Intents already waiting this way are queued on the next runner tick.
+
 ## 2.27.0
 
 The runner asks instead of blocking:
