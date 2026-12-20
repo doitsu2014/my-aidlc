@@ -383,7 +383,7 @@ checksum = "669a445ee724c5c69b1b06fe0b63e70a1c84bc9bb7d9696cd4f4e3ec45050408"
 
 [[package]]
 name = "dtech-aidlc"
-version = "2.25.0"
+version = "2.26.0"
 dependencies = [
  "dtech-aidlc-core",
  "rusqlite",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "dtech-aidlc-core"
-version = "2.25.0"
+version = "2.26.0"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "dtech-aidlc-web"
-version = "2.25.0"
+version = "2.26.0"
 dependencies = [
  "axum",
  "dtech-aidlc-core",
