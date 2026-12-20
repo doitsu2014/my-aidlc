@@ -103,6 +103,11 @@ impl SessionEnv {
     }
 }
 
+/// `claude -p` stops background subagents 10 minutes after the main turn ends; a stage loop that
+/// launched its builder in the background lost its work that way. The session waits for them
+/// instead: `stage_timeout` still ends a runaway session.
+pub const BG_WAIT: (&str, &str) = ("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "0");
+
 /// The only session env builder (runner, AI Test, Check access): allowlisted base, then
 /// `DTECH_AIDLC_ROOT`, then the profile's vars, then the GitHub method B vars (later names win).
 /// `profile` `None` is the active one. Any profile, token or keychain problem is an `Err`.
@@ -122,8 +127,10 @@ pub fn session_env(
             .find(|p| p.name == name)
             .ok_or_else(|| format!("AI profile {name} does not exist"))?,
     };
-    let mut extra: Vec<(String, String)> =
-        vec![("DTECH_AIDLC_ROOT".into(), hub.display().to_string())];
+    let mut extra: Vec<(String, String)> = vec![
+        ("DTECH_AIDLC_ROOT".into(), hub.display().to_string()),
+        (BG_WAIT.0.into(), BG_WAIT.1.into()),
+    ];
     extra.extend(ai::spawn_vars(hub, kc, &p.name)?);
     let git = github::auth_env(hub, kc)?;
     extra.extend(git.iter().cloned());
@@ -239,6 +246,7 @@ If you need a human answer or decision (a missing tool or service, a choice only
 pipe JSON to `dtech-aidlc ask <id>` on stdin, `{\"context\": \"what you found and why you stopped\", \"questions\": [{\"text\": \"…\", \"options\": [\"…\", \"…\"]}]}` \
 (each question: `text`, optional `options`, `multi` for several choices, `other: false` to forbid a free answer), then stop without reporting. \
 The board shows the questions to a person and queues this intent again with the answers. \
+Run every subagent in the foreground and wait for its result; never end your turn while a subagent still works, or it is stopped before it finishes. \
 Work only on stage `<stage>`; stop as soon as it is approved, waits for a human, or cannot continue. \
 Never run approve, reject, back, skip, close or decide. \
 Hub: `<hub>`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. \
@@ -738,7 +746,7 @@ mod tests {
             for (k, v) in &se.vars {
                 assert!(
                     v != "parent"
-                        && !k.starts_with("CLAUDE_CODE_")
+                        && (!k.starts_with("CLAUDE_CODE_") || (k.as_str(), v.as_str()) == BG_WAIT)
                         && k != "GH_TOKEN"
                         && k != "GITHUB_TOKEN",
                     "{p}: {k}={v}"
@@ -747,6 +755,10 @@ mod tests {
             assert!(se
                 .vars
                 .contains(&("DTECH_AIDLC_ROOT".into(), hub.display().to_string())));
+            assert!(
+                se.vars.contains(&(BG_WAIT.0.into(), BG_WAIT.1.into())),
+                "{p}"
+            );
         }
         assert_eq!(
             session_env(&hub, &home, &base, &kc, None)

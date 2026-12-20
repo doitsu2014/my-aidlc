@@ -2,6 +2,10 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+- Fix: a runner session no longer loses the work of a subagent it started in the background. `claude -p` stopped background subagents 10 minutes after the main turn ended, so a Build loop that handed pass 2 to a background builder accepted the plan again and again without writing code. Sessions now get `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` (`stage_timeout` still ends a runaway session), and the runner rules tell them to run subagents in the foreground.
+
 ## 2.27.1
 
 - Fix: a Build whose plan was accepted but whose implementation was never reported no longer waits for you with an Approve button that always failed with "The artifact changed since this page loaded". The runner queues Build pass 2 instead when the session that accepted the plan stops; if a later session stops again without reporting, the stage is blocked with a reason that says so. Intents already waiting this way are queued on the next runner tick.
