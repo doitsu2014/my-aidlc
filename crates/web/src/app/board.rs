@@ -175,7 +175,7 @@ pub fn BoardView() -> impl IntoView {
             <div class="px-4 py-6 flex flex-col gap-6">
                 <Suspense>{move || repo_list().map(|repos| ui! { <RepoBanner repos/> })}</Suspense>
                 {body}
-                <Modal title="New task" open=new_open narrow=true>
+                <Modal title="New task" open=new_open wide=true>
                     {move || ui! { <NewTask repos=repo_list().unwrap_or_default() open=new_open/> }}
                 </Modal>
             </div>
@@ -531,7 +531,7 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
                 {move || invalid().then(|| ui! { <span class="err text-xs normal-case tracking-normal" id="title-error">"Title is required."</span> })}
             </Field>
             <TypePicker kind/>
-            <MarkdownEditor label="Description" value=description rows=4 placeholder="What should change, and why?"
+            <MarkdownEditor label="Description" value=description large=true placeholder="What should change, and why?"
                 on_write=Callback::new(move |()| create()) on_quit=Callback::new(quit)/>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
@@ -748,7 +748,7 @@ pub fn TaskView() -> impl IntoView {
                     <div class="card p-4 flex flex-col gap-1">
                         <span>{format!("Status: {}", text(&t["status"]))}</span>
                         <span class="label">{format!("Repo hints: {}", if hints.is_empty() { "none".to_owned() } else { hints.join(", ") })}</span>
-                        {Some(text(&t["description"])).filter(|d| !d.is_empty()).map(|d| ui! { <p class="m-0">{d}</p> })}
+                        {Some(text(&t["description"])).filter(|d| !d.is_empty()).map(|d| ui! { <p class="m-0 task-content">{d}</p> })}
                     </div>
                     <Card title="Intents">
                         <div class="overflow-x-auto"><table class="stacked w-full border-collapse">
@@ -772,7 +772,7 @@ pub fn TaskView() -> impl IntoView {
                 <Modal title="Add intent" open=add_open>
                     {move || task.get().and_then(Result::ok).map(|t| ui! { <AddIntent t repos=repo_list() open=add_open reload/> })}
                 </Modal>
-                <Modal title="Edit task" open=edit_open>
+                <Modal title="Edit task" open=edit_open wide=true>
                     {move || edit_open.get().then(|| task.get().and_then(Result::ok).map(|t| ui! { <EditTask t repos=repo_list() open=edit_open reload/> })).flatten()}
                 </Modal>
             </div>
@@ -883,7 +883,7 @@ fn EditTask(
                     aria-invalid=move || invalid().then_some("true")/>
             </Field>
             <TypePicker kind/>
-            <MarkdownEditor label="Description" value=description rows=6 placeholder="What should change, and why?"
+            <MarkdownEditor label="Description" value=description large=true placeholder="What should change, and why?"
                 on_write=Callback::new(move |()| write()) on_quit=Callback::new(move |_: bool| open.set(false))/>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-xs text-muted">"New repo hints apply to intents added from now on; started intents keep their repos."</p>
@@ -2192,6 +2192,11 @@ mod tests {
             "aria-invalid:border-err",
             "<textarea",
             "placeholder=\"What should change, and why?\"",
+            // the document-size editor that can expand to the window
+            "class=\"ed ed-lg",
+            "class=\"ed-fill",
+            "⤢ Expand",
+            "1 line · 0 chars",
             "No repos yet — add one in Settings → Repos.",
             ">Create task</button>",
             ">Cancel</button>",

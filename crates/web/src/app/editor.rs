@@ -60,7 +60,9 @@ struct Status {
 
 /// A multi-line Markdown editor bound to `value`. `on_write` runs on the Vim `:w`, `:wq` and `:x`;
 /// `on_quit` on `:q` (`false`) and `:q!` (`true`). Without a callback the command does nothing.
-/// `error` is shown on the status line as the owner words it (`E: …`).
+/// `error` is shown on the status line as the owner words it (`E: …`). `large` gives a document
+/// editor (task content): about half the viewport high and resizable. Every editor can expand to
+/// fill the window (the bar's Expand button) and back.
 #[component]
 pub fn MarkdownEditor(
     #[prop(into)] label: String,
@@ -72,8 +74,10 @@ pub fn MarkdownEditor(
     #[prop(optional)] on_write: Option<Callback<()>>,
     #[prop(optional)] on_quit: Option<Callback<bool>>,
     #[prop(optional)] error: Option<Signal<Option<String>>>,
+    #[prop(optional)] large: bool,
 ) -> impl IntoView {
     let rows = rows.unwrap_or(16);
+    let expanded = RwSignal::new(false);
     let ex = Ex {
         write: on_write.is_some(),
         quit: on_quit.is_some(),
@@ -129,11 +133,26 @@ pub fn MarkdownEditor(
         vim.set(on);
         super::theme::set_vim_pref(on);
     };
+    let body_class = if large { "ed-fill" } else { min_height(rows) };
+    let count = move || {
+        let v = value.get();
+        let lines = v.lines().count().max(1);
+        format!(
+            "{lines} {} · {} chars",
+            if lines == 1 { "line" } else { "lines" },
+            v.chars().count()
+        )
+    };
     ui! {
-        <div class="ed" data-ex=ex.attr()>
+        <div class="ed" class:ed-lg=large class:ed-full=move || expanded.get() data-ex=ex.attr()>
             <div class="ed-bar">
                 <span>{bar_label}</span>
                 <div class="grow"></div>
+                <button type="button" class="ed-expand" aria-pressed=move || expanded.get().to_string()
+                    title=move || if expanded.get() { "Back to the form" } else { "Expand to fill the window" }
+                    on:click=move |_| expanded.update(|e| *e = !*e)>
+                    {move || if expanded.get() { "⤡ Collapse" } else { "⤢ Expand" }}
+                </button>
                 <span class="vim">
                     <button type="button" role="switch" class="switch" class:on=move || vim.get() aria-checked=move || vim.get().to_string()
                         aria-label="Vim mode" disabled=move || failed.get() on:click=toggle></button>
@@ -142,7 +161,7 @@ pub fn MarkdownEditor(
             </div>
             <div class="ed-body">
                 {textarea}
-                <div data-dtech-editor="" class=min_height(rows) hidden=move || !mounted.get()
+                <div data-dtech-editor="" class=body_class hidden=move || !mounted.get()
                     id=move || mounted.get().then(|| host_id.clone()).flatten() node_ref=host></div>
             </div>
             <div class="ed-status">
@@ -154,6 +173,7 @@ pub fn MarkdownEditor(
                 }}
                 {move || error.and_then(|e| e.get()).map(|e| ui! { <span class="text-err">{e}</span> })}
                 <div class="grow"></div>
+                <span class="ed-count">{count}</span>
                 <span>{move || { let (l, c) = status.line_col.get(); format!("{l}:{c}") }}</span>
             </div>
         </div>

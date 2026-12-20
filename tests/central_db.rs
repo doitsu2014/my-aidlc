@@ -651,10 +651,8 @@ fn concurrent_ai_tests_keep_all() {
     }
 }
 
-/// AC12: 8 processes × 100 events on 8 roots store all 800, each in under 5 s. Every event opens
-/// and closes the database; on Windows that costs several ms of file work, and a CI runner took
-/// 15 s for the 100 (150 ms an event, well inside the 5 s a hook may take), so there it is 60 s.
-const WRITERS_MS: u64 = if cfg!(windows) { 60_000 } else { 5_000 };
+/// AC12: 8 processes × 100 events on 8 roots store all 800, each in under 5 s.
+const WRITERS_MS: u64 = 5_000;
 #[test]
 fn concurrent_telemetry_writers() {
     let t = tmp();

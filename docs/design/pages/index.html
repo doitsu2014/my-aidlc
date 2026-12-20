@@ -269,6 +269,18 @@ th.num, td.num { text-align: right; }
 .ed-text .md-h { color: var(--accent); font-weight: 600; } .ed-text .md-c { color: var(--st-build); } .ed-text .md-m { color: var(--subtle); }
 .cur-block { background: var(--accent); color: var(--on-accent); border-radius: 1px; }             /* NORMAL cursor */
 .cur-bar { box-shadow: -2px 0 0 var(--accent); }                                                    /* INSERT cursor */
+/* Sizes. Compact (gate reason, a few lines) · Document .ed-lg (task content: ~half the viewport,
+   resizable by the corner, in the wide modal) · Expanded .ed-full (any editor: fills the window over
+   a scrim; ⤢ Expand / ⤡ Collapse in the bar). The status line counts lines and characters. */
+.ed-lg .ed-body { min-height: 320px; resize: vertical; }
+.ed-full { position: fixed; inset: 24px; z-index: 40; box-shadow: 0 0 0 100vmax rgba(5,8,12,.62), var(--shadow-2); }
+.frame .ed-full, .mini .ed-full { position: relative; inset: auto; margin: 14px; height: calc(100% - 28px); min-height: 340px; }  /* previews only */
+.ed-full .ed-body { flex: 1; resize: none; }
+.ed-expand { border: 0; background: transparent; padding: 2px 6px; border-radius: 6px; font: 500 11.5px var(--font-sans, inherit); color: var(--muted); cursor: pointer; }
+.ed-expand:hover { background: var(--surface); color: var(--text); }
+.ed-status .ed-count { color: var(--subtle); }
+.modal.wide { width: 880px; max-width: 100%; }
+.task-content { white-space: pre-wrap; line-height: 1.6; max-width: 80ch; margin: 0; }
 .sel { background: color-mix(in srgb, var(--st-deploy) 28%, transparent); }                         /* VISUAL selection */
 .ed-status { white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 8px; border-top: 1px solid var(--border); background: var(--surface-2); font: 500 11.5px var(--font-mono); color: var(--muted); }
 .mode { padding: 1px 7px; border-radius: 4px; font-weight: 700; letter-spacing: .04em; color: #fff; }

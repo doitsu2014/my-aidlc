@@ -1046,6 +1046,12 @@ const FORMATS: [(&str, &str); 2] = [
 ];
 const AI_LOGIN: &str = "/api/settings/ai/login";
 
+/// Whether a profile kind takes a typed key: not `machine` (Claude Code's own login) and not
+/// `oauth` (Sign in with Claude stores the token).
+fn takes_key(kind: &str) -> bool {
+    !matches!(kind, "machine" | "oauth")
+}
+
 /// A `<select>` of `(value, label)` options bound to `sig`.
 fn labeled_select(
     sig: RwSignal<String>,
@@ -1121,7 +1127,7 @@ fn ProfileForm(
                 .send("PUT", "/api/settings/ai", &json!({"profile": p}))
                 .await
             {
-                Ok(_) if !key_value.is_empty() && k != "machine" => {
+                Ok(_) if !key_value.is_empty() && takes_key(&k) => {
                     key.set(String::new());
                     session
                         .send(
@@ -1202,19 +1208,24 @@ fn ProfileForm(
                     </Show>
                 </div>
             </Show>
-            <Show when=move || kind.get() != "machine">
+            <Show when=move || takes_key(&kind.get())>
                 <div class="flex flex-col gap-1">
                     <Field label="API key or token"><input type="password" autocomplete="new-password" placeholder=move || key_placeholder.get_value() bind:value=key/></Field>
                     <p class="m-0 text-xs text-err">{KEY_WARN}</p>
                 </div>
             </Show>
             <Show when=move || kind.get() == "oauth">
+                <p class="m-0 text-xs text-muted">"No API key: Sign in with Claude stores a long-lived (1-year) token from your Claude subscription as this profile's key."</p>
                 <ClaudeSignIn name save_with/>
             </Show>
             <Show when=move || kind.get() != "machine">
                 <div class="flex gap-2 items-center">
                     <button type="button" class="btn btn-sm" on:click=fetch>"Fetch models"</button>
-                    <span class="text-xs text-muted">"Lists the endpoint's models with the key above, or the stored key"</span>
+                    <span class="text-xs text-muted">{move || if kind.get() == "oauth" {
+                        "Lists the models with the signed-in token"
+                    } else {
+                        "Lists the endpoint's models with the key above, or the stored key"
+                    }}</span>
                 </div>
             </Show>
             <datalist id="ai-models">
@@ -1289,9 +1300,13 @@ fn ClaudeSignIn(
                 let url = text(&v["url"]);
                 ui! {
                     <ol class="m-0 pl-5 text-sm flex flex-col gap-1">
-                        <li><a href=url.clone() target="_blank" rel="noopener">"Open the Claude sign-in page"</a>" and approve access."</li>
-                        <li>"Copy the code the page shows, paste it here:"</li>
+                        <li>"Open the Claude sign-in page and approve access."</li>
+                        <li>"Copy the code the page shows, paste it here."</li>
                     </ol>
+                    <div class="flex gap-2 items-center">
+                        <a class="btn btn-sm btn-primary" href=url.clone() target="_blank" rel="noopener noreferrer">"Open sign-in page ↗"</a>
+                        <input class="grow font-mono text-xs" readonly aria-label="Sign-in link" prop:value=url.clone()/>
+                    </div>
                     <div class="flex gap-2">
                         <input class="grow" bind:value=code placeholder="code from claude.ai"/>
                         <button type="button" class="btn btn-sm btn-primary" on:click=submit>"Submit code"</button>
