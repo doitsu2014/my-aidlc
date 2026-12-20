@@ -2,7 +2,7 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
-## Unreleased
+## 2.26.1
 
 - Sign in with Claude in the AI profile dialog no longer closes the dialog: it saved the profile and redrew the AI panel, which dropped the dialog with its sign-in link and code field. The panel now refreshes when the dialog closes (Save or Close).
 
