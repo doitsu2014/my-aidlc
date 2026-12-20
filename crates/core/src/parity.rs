@@ -299,6 +299,27 @@ pub const ROWS: &[Row] = &[
     ),
     row(
         "POST",
+        "/api/intents/*/gate",
+        "back",
+        "back",
+        "intent::gate_back",
+    ),
+    row(
+        "POST",
+        "/api/intents/*/followup",
+        "",
+        "start",
+        "task::add_followup",
+    ),
+    row(
+        "GET",
+        "/api/intents/*/ci-failure",
+        "",
+        "none",
+        "pr_status::ci_failure",
+    ),
+    row(
+        "POST",
         "/api/intents/*/pause",
         "",
         "intent pause",

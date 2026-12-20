@@ -2,6 +2,18 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.28.0
+
+The deploy gate knows about CI:
+
+- The intent detail lists each PR's failing and still-running checks (`failed`, `pending`: name and link) and the review's `release_decision` (`ready`, `ready-with-risks` or `not-ready`, read from `## Release decision` in `review.md`).
+- The deploy decision card shows the CI and the release decision. When CI fails it lists the failing checks with links and offers "Back to Build with the CI failure": it loads the failing checks and the error lines of one failed job log per repo (`gh run view --log-failed`, now on the hub's `gh` allowlist) into the reason, ready to send. While CI runs, the card reloads every 30 s until you type a reason.
+- Approving a deploy whose CI fails or still runs, or whose release decision is `not-ready`, is "Approve anyway": the board and `POST /api/intents/<id>/gate` refuse it without a reason (`409 override_reason_required`), and record it as `Override (<what>): <reason>`. `dtech-aidlc approve` is unchanged.
+- Every decision card has "Go back" to an earlier stage, like `dtech-aidlc back`: `POST /api/intents/<id>/gate` with `"decision": "back"` and `"to"`, bound to the reviewed revision, a reason required.
+- The runner reads the CI of a deploy that waits on you once a minute and shows it as the run's reason. With `"ci_auto_back": <n>` (0 to 5, default 0) in the hub's `config.json`, it sends a deploy whose CI failed back to Build on its own, with the failure as the note, at most `n` times per intent.
+- After Deploy, an intent whose PR was merged while CI fails shows a callout with the failing checks and "Start follow-up intent": a child intent in the same task (`POST /api/intents/<id>/followup`), queued, whose `ci-failure.md` holds the failure. Plan reads `ci-failure.md` when it exists.
+- The releaser names the failing checks and error lines when CI fails; the operator checks the CI of merged PRs in Maintain.
+
 ## 2.27.2
 
 - Fix: a runner session no longer loses the work of a subagent it started in the background. `claude -p` stopped background subagents 10 minutes after the main turn ended, so a Build loop that handed pass 2 to a background builder accepted the plan again and again without writing code. Sessions now get `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` (`stage_timeout` still ends a runaway session), and the runner rules tell them to run subagents in the foreground.

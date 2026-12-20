@@ -6,7 +6,8 @@ use crate::keychain::Keychain;
 use crate::runner::{self, Ident, Next, Run};
 use crate::spawn::{self, Tools};
 use crate::{
-    ai, config, intent, live_log, repos, session_usage, stages, store, telemetry, util, worktree,
+    ai, config, github, intent, live_log, pr_status, repos, session_usage, stages, store,
+    telemetry, util, worktree,
 };
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
@@ -21,6 +22,9 @@ const MOVED_GRACE_MS: i64 = 10_000;
 /// How often a running session's token usage is read from its transcript.
 const USAGE_EVERY_MS: i64 = 15_000;
 
+/// How often the CI of a deploy that waits on a person is read.
+const CI_EVERY_MS: i64 = 60_000;
+
 pub struct Runner {
     hub: PathBuf,
     home: PathBuf,
@@ -31,6 +35,8 @@ pub struct Runner {
     moved: HashMap<String, i64>,
     /// When each running session's usage was last recorded.
     usage_at: HashMap<String, i64>,
+    /// When each waiting deploy's CI was last read.
+    ci_at: HashMap<String, i64>,
 }
 
 /// Sends TERM to the group, polls for up to 5 s, then KILL. `child` is reaped while polling, so
@@ -206,6 +212,61 @@ impl Runner {
             children: HashMap::new(),
             moved: HashMap::new(),
             usage_at: HashMap::new(),
+            ci_at: HashMap::new(),
+        }
+    }
+
+    /// A deploy that waits on a person: its CI, read at most once a minute, becomes the run's
+    /// reason. When CI failed and the hub's `ci_auto_back` allows it, the deploy goes back to
+    /// Build with the failure as its note, and the run is queued.
+    fn watch_ci(&mut self, id: &str, run: &Run, now_ms: i64) {
+        if self
+            .ci_at
+            .get(id)
+            .is_some_and(|at| now_ms - at < CI_EVERY_MS)
+        {
+            return;
+        }
+        self.ci_at.insert(id.to_owned(), now_ms);
+        let Ok(st) = intent::state(&self.hub, id) else {
+            return;
+        };
+        if intent::current(&st) != "deploy" || st["stages"]["deploy"]["status"] != "ready" {
+            return;
+        }
+        let Ok(mut detail) = intent::detail(&self.hub, id) else {
+            return;
+        };
+        let kc = Keychain::from_env(&self.base_env);
+        let Ok(env) = github::hub_env(&self.hub, &self.home, &self.base_env, &kc) else {
+            return;
+        };
+        let gh = self.tools.gh.clone();
+        pr_status::attach(
+            &mut detail,
+            &self.hub,
+            &gh,
+            Ok(&env),
+            Duration::from_secs(60),
+        );
+        if pr_status::rollup(&detail["repos"]) == pr_status::Ci::Fail
+            && runner::ci_back_due(&st, config::ci_auto_back(&self.hub))
+        {
+            let failure = pr_status::ci_failure(&detail, &self.hub, &gh, Some(&env));
+            if let Some(note) = failure["note"].as_str() {
+                match intent::back_via(&self.hub, "runner", id, "build", note) {
+                    Ok(_) => {
+                        self.ci_at.remove(id);
+                        return self.apply(id, Next::Queue, None, now_ms);
+                    }
+                    Err(e) => eprintln!("runner: CI back of {id}: {e}"),
+                }
+            }
+        }
+        if let Some(reason) = runner::ci_reason(&detail["repos"]) {
+            if run.reason.as_deref() != Some(reason.as_str()) {
+                self.set(id, |r| r.reason = Some(reason));
+            }
         }
     }
 
@@ -428,6 +489,13 @@ impl Runner {
                     }
                     _ => {}
                 },
+            }
+        }
+        for (id, run) in runner::all(&self.hub) {
+            if run.state == "awaiting_approval" {
+                self.watch_ci(&id, &run, now_ms);
+            } else {
+                self.ci_at.remove(&id);
             }
         }
         let all = runner::all(&self.hub);

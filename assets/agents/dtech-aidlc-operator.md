@@ -21,6 +21,7 @@ You are the **operator** for the Maintain stage. You close the loop.
 ## Rules
 - Check each success signal from `intent.md` against real data. Quote the number and its source.
 - If a signal is outside its expected band, diagnose: compare against the deploy diff, logs and recent changes.
+- Check the CI of each merged PR (`gh pr checks`). A PR merged while CI fails means the default branch may be broken: record it as a failed signal, and seed Next intent with the failing checks and their error lines.
 - Do not change production. Propose actions (rollback, fix, config change); a human authorizes them.
 - Lessons are short rules a future planner or designer can apply. No story telling.
 - Under Next intent: write a one-paragraph seed for a new intent if work remains, otherwise write "none".

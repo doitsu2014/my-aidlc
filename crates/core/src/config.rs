@@ -1,6 +1,7 @@
 //! Model per agent: `.dtech-aidlc/config.json` → `{"agents": {"<agent>": "<model>"}}`.
 //! An agent without an entry uses the `model:` in its prompt file.
-//! Hubs add `name`, `description`, `gates`, `max_parallel` and `stage_timeout`, validated when present.
+//! Hubs add `name`, `description`, `gates`, `max_parallel`, `stage_timeout` and `ci_auto_back`,
+//! validated when present.
 
 use crate::audit::{self, Scope, Via};
 use crate::stages::{self, AGENTS, STAGES};
@@ -124,6 +125,11 @@ pub fn validate(cfg: &Map<String, Value>) -> Result<(), (String, String)> {
             return bad("max_parallel", "must be an integer from 1 to 16");
         }
     }
+    if let Some(v) = cfg.get("ci_auto_back") {
+        if !v.as_u64().is_some_and(|n| n <= 5) {
+            return bad("ci_auto_back", "must be an integer from 0 to 5");
+        }
+    }
     if let Some(v) = cfg.get("stage_timeout") {
         if !v.as_str().is_some_and(valid_timeout) {
             return bad("stage_timeout", "must look like 30m or 2h, from 1m to 24h");
@@ -236,6 +242,16 @@ pub fn runner_limits(root: &Path) -> (u64, i64) {
             }
         });
     (max, ms.unwrap_or(1_800_000))
+}
+
+/// `ci_auto_back`: how many times the runner may send a deploy whose CI failed back to Build on
+/// its own, per intent. Default 0: a person decides at the deploy gate.
+pub fn ci_auto_back(root: &Path) -> u64 {
+    load(root)
+        .ok()
+        .and_then(|c| c.get("ci_auto_back").and_then(Value::as_u64))
+        .unwrap_or(0)
+        .min(5)
 }
 
 /// The configured `claude` binary, if any.
@@ -383,6 +399,9 @@ mod tests {
             (json!({"gates": extra}), "gates"),
             (json!({"gates": 5}), "gates"),
             (json!({"gates": auto}), "gates.build"),
+            (json!({"ci_auto_back": 6}), "ci_auto_back"),
+            (json!({"ci_auto_back": -1}), "ci_auto_back"),
+            (json!({"ci_auto_back": "2"}), "ci_auto_back"),
             (json!({"max_parallel": 0}), "max_parallel"),
             (json!({"max_parallel": 17}), "max_parallel"),
             (json!({"max_parallel": 1.5}), "max_parallel"),
@@ -397,7 +416,7 @@ mod tests {
             assert_eq!(field(v.clone()), Err(f.to_owned()), "{v}");
         }
         let ok = json!({"name": "x".repeat(80), "description": "x".repeat(500), "gates": gates(),
-                        "max_parallel": 16, "stage_timeout": "1m"});
+                        "max_parallel": 16, "stage_timeout": "1m", "ci_auto_back": 5});
         assert_eq!(field(ok), Ok(()));
         assert_eq!(
             field(json!({"max_parallel": 1, "stage_timeout": "24h"})),
