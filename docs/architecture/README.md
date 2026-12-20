@@ -1,6 +1,6 @@
 # dtech-aidlc architecture
 
-As built in **2.27.0**. The documents describe how the system is put together: crates, state on disk, the intent lifecycle, the runner, the apps and the security boundary. Requirements live in the [BRDs](../brd/README.md); planned changes live in [plans](../plans/); the UI design lives in [design](../design/README.md).
+As built in **2.27.1**. The documents describe how the system is put together: crates, state on disk, the intent lifecycle, the runner, the apps and the security boundary. Requirements live in the [BRDs](../brd/README.md); planned changes live in [plans](../plans/); the UI design lives in [design](../design/README.md).
 
 | Doc | What it covers |
 |---|---|
