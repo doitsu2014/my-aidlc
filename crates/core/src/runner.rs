@@ -460,7 +460,9 @@ pub fn decide(
         intent::DONE => return Next::Done(None),
         _ => {}
     }
-    let ready = st["stages"][cur]["status"] == "ready";
+    // Build ready on an accepted plan alone is not reviewable: pass 2 has yet to implement it.
+    let pass2 = build_pass2_due(st, cur);
+    let ready = st["stages"][cur]["status"] == "ready" && !pass2;
     let moved = cur != run.stage;
     let wait = || {
         let delegated = policy == Some("delegated") && matches!(cur, "deploy" | "maintain");
@@ -491,6 +493,11 @@ pub fn decide(
         ("running", Some(_)) if ready && human_needed(cur, policy) => wait(),
         // The loop's review made no decision: a person decides, there is nothing to retry.
         ("running", Some(_)) if ready => Next::Await(Some(NO_DECISION.into())),
+        // This session wrote and accepted the plan, then stopped: the next one implements it.
+        ("running", Some(_)) if pass2 && plan_accepted_since(st, run.started_at) => Next::Queue,
+        ("running", Some(code)) if pass2 => Next::Block(format!(
+            "session exited {code} after the Build plan was accepted without reporting the implementation; read its last message below, then reply or retry"
+        )),
         ("running", Some(code)) => Next::Block(format!(
             "session exited {code} without reporting or asking; read its last message below, then reply or retry"
         )),
@@ -500,6 +507,34 @@ pub fn decide(
         ("needs_input", _) if moved => Next::Queue,
         _ => Next::Stay,
     }
+}
+
+/// Build is `ready` on its plan alone: the current plan revision is accepted, but no
+/// implementation was reported after it (pass 2 reports a `build:` review revision).
+fn build_pass2_due(st: &Value, cur: &str) -> bool {
+    let b = &st["stages"]["build"];
+    cur == "build"
+        && b["status"] == "ready"
+        && b["plan_accepted_revision"].is_string()
+        && b["plan_accepted_revision"] == b["revision"]
+        && !b["review_revision"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("build:"))
+}
+
+/// The Build plan was accepted at or after `started_at` (both UTC ISO strings sort by time).
+fn plan_accepted_since(st: &Value, started_at: Option<i64>) -> bool {
+    let Some(ms) = started_at else {
+        return false;
+    };
+    let since = util::iso(ms);
+    st["history"].as_array().is_some_and(|h| {
+        h.iter().any(|e| {
+            e["action"] == "plan-accept"
+                && e["stage"] == "build"
+                && e["at"].as_str().is_some_and(|at| at >= since.as_str())
+        })
+    })
 }
 
 /// The board's runner view of `id`, or null when the intent is not managed.
@@ -599,7 +634,7 @@ mod tests {
             Signal,
             Next,
         );
-        let cases: Vec<Case> = vec![
+        let mut cases: Vec<Case> = vec![
             // any state
             ("closed", closed.clone(), run_at("running", "design"), d, None, 2_000, Signal::None, Next::Done(Some("closed".into()))),
             ("closed queued", closed, run_at("queued", "design"), d, None, 2_000, Signal::None, Next::Done(Some("closed".into()))),
@@ -638,6 +673,31 @@ mod tests {
             ("needs input", st("test", "pending"), run_at("needs_input", "test"), d, None, 2_000, Signal::None, Next::Stay),
             ("needs input moved", st("deploy", "pending"), run_at("needs_input", "test"), d, None, 2_000, Signal::None, Next::Queue),
         ];
+        // Build ready on an accepted plan, implementation not reported (pass 2 due).
+        let plan_only = |accepted_at: &str| {
+            let mut s = st("build", "ready");
+            s["stages"]["build"]["revision"] = json!("plan:r1");
+            s["stages"]["build"]["review_revision"] = json!("plan:r1");
+            s["stages"]["build"]["plan_accepted_revision"] = json!("plan:r1");
+            s["history"] = json!([{"at": accepted_at, "action": "plan-accept", "stage": "build"}]);
+            s
+        };
+        let during = util::iso(1_500);
+        let before = util::iso(500);
+        let implemented = {
+            let mut s = plan_only(&during);
+            s["stages"]["build"]["review_revision"] = json!("build:x:plan:r1");
+            s
+        };
+        cases.extend([
+            ("pass2 exited after accept", plan_only(&during), run_at("running", "build"), d, Some(0), 2_000, Signal::None, Next::Queue),
+            ("pass2 exited again", plan_only(&before), run_at("running", "build"), d, Some(0), 2_000, Signal::None, Next::Block(
+                "session exited 0 after the Build plan was accepted without reporting the implementation; read its last message below, then reply or retry".into())),
+            ("pass2 awaiting", plan_only(&before), run_at("awaiting_approval", "build"), d, None, 2_000, Signal::None, Next::Queue),
+            ("pass2 queued", plan_only(&before), run_at("queued", "build"), h, None, 2_000, Signal::None, Next::Spawn),
+            ("pass2 blocked", plan_only(&before), run_at("blocked", "build"), d, None, 2_000, Signal::None, Next::Stay),
+            ("implemented exited", implemented, run_at("running", "build"), d, Some(0), 2_000, Signal::None, Next::Await(Some(NO_DECISION.into()))),
+        ]);
         for (name, s, r, p, exited, now, rc, want) in cases {
             assert_eq!(decide(&s, &r, p, exited, now, rc), want, "{name}");
         }
