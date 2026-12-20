@@ -4,7 +4,7 @@ One image holds all three binaries: `dtech-aidlc` (CLI), `dtech-aidlc-mcp` and `
 
 | File | What it does |
 |---|---|
-| `Dockerfile` | A two-stage build. Stage 1 uses `rust:1.100` and does what the CI `site` job does: it builds the site with cargo-leptos (Tailwind, wasm-bindgen and wasm-opt are pinned and checked by SHA-256), then installs the binaries. Stage 2 is `debian:bookworm-slim` running as the non-root user `aidlc` (uid 10001). |
+| `Dockerfile` | A two-stage build. Stage 1 uses `rust:1.100` and does what the CI `site` job does: it builds the site with cargo-leptos (Tailwind, wasm-bindgen and wasm-opt are pinned and checked by SHA-256), then installs the binaries. Stage 2 is `debian:bookworm-slim` running as the non-root user `aidlc` (uid 10001), with the tools the runner's sessions build and test with: build-essential, Node 18 and npm, Chromium, a Rust toolchain in `/opt/cargo` and the pinned site tools. Build with `--build-arg RUNNER_TOOLCHAIN=0` to leave them out. |
 | `Dockerfile.dockerignore` | Controls what goes into the build context. Only the files the build reads are sent; `target/` and `.git/` stay out. |
 | `entrypoint.sh` | Creates and registers the default hub (see below), starts `socat` on port 7421, then runs `dtech-aidlc-web --port $AIDLC_PORT --hub <hub>` (default port 7420). |
 | `compose.yaml` | Runs the service with a named volume for the home dir and a bind mount for your repos. |

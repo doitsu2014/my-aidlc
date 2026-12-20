@@ -1,0 +1,393 @@
+//! Work-in-progress actions on an intent, before Deploy: commit and push its worktrees, open a
+//! draft PR per repo, and close it. A running session is paused first, so git never races it.
+//! The board and `dtech-aidlc intent commit|pr|ship` call these.
+
+use crate::ask::Refused;
+use crate::repos::HubRepo;
+use crate::{github, intent, pr_status, runner, util, worktree};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// How long to wait for a paused session to stop before giving up.
+const STOP_WAIT: Duration = Duration::from_secs(15);
+
+fn refuse(status: u16, code: &'static str, message: impl Into<String>) -> Refused {
+    Refused {
+        status,
+        code,
+        message: message.into(),
+    }
+}
+
+/// The intent's open state and frozen repos with their worktrees; refused when it is finished or
+/// Design has not frozen any repo yet.
+fn targets(hub: &Path, id: &str) -> Result<(Value, Vec<(HubRepo, PathBuf)>), Refused> {
+    let st = intent::state(hub, id).map_err(|m| refuse(404, "no_intent", m))?;
+    if matches!(intent::current(&st), intent::DONE | intent::CLOSED) {
+        return Err(refuse(409, "intent_finished", format!("{id} is finished")));
+    }
+    let frozen = worktree::frozen(hub, &st).map_err(|m| refuse(409, "repos_invalid", m))?;
+    if frozen.is_empty() {
+        return Err(refuse(
+            409,
+            "no_repos",
+            "no repos are frozen yet: approve Design first",
+        ));
+    }
+    let mut out: Vec<(HubRepo, PathBuf)> = frozen
+        .into_iter()
+        .map(|(r, _)| {
+            let wt = hub
+                .join(".dtech-aidlc")
+                .join("worktrees")
+                .join(id)
+                .join(&r.name);
+            (r, wt)
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    Ok((st, out))
+}
+
+/// Pauses a running session and waits until the runner has stopped it. Returns whether it
+/// paused one.
+fn stop_session(hub: &Path, id: &str) -> Result<bool, Refused> {
+    let running = |r: &Option<runner::Run>| {
+        r.as_ref()
+            .is_some_and(|r| r.state == "running" || (r.state == "paused" && r.pid.is_some()))
+    };
+    let now = runner::load(hub, id).map_err(|m| refuse(500, "runner_unavailable", m))?;
+    if !running(&now) {
+        return Ok(false);
+    }
+    if now.as_ref().is_some_and(|r| r.state == "running") {
+        runner::pause(hub, id, util::now_ms()).map_err(|(s, c)| refuse(s, c, c))?;
+    }
+    let t = Instant::now();
+    while t.elapsed() < STOP_WAIT {
+        std::thread::sleep(Duration::from_millis(250));
+        if !running(&runner::load(hub, id).unwrap_or(None)) {
+            return Ok(true);
+        }
+    }
+    Err(refuse(
+        409,
+        "session_running",
+        "the session is still stopping; try again in a few seconds",
+    ))
+}
+
+fn git(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String, String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(util::git_path(dir))
+        .args(args)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let line = err
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("git failed");
+        return Err(line.trim().to_owned());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
+}
+
+fn secrets(env: &[(String, String)]) -> Vec<String> {
+    env.iter()
+        .filter(|(k, _)| k == "GH_TOKEN" || k == "GITHUB_TOKEN")
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+/// Commits every change in one worktree (when there is any) and pushes its branch.
+fn commit_one(
+    wt: &Path,
+    branch: &str,
+    message: &str,
+    env: &[(String, String)],
+) -> Result<Value, String> {
+    if !wt.is_dir() {
+        return Ok(json!({"committed": null, "pushed": false, "skipped": "no worktree yet"}));
+    }
+    git(wt, &["add", "-A"], env)?;
+    let dirty = !git(wt, &["status", "--porcelain"], env)?.is_empty();
+    let committed = if dirty {
+        // A machine without a git identity still commits, as the hub.
+        let mut args: Vec<&str> = Vec::new();
+        let named = git(wt, &["config", "user.email"], env).is_ok_and(|e| !e.is_empty());
+        if !named {
+            args.extend([
+                "-c",
+                "user.name=dtech-aidlc",
+                "-c",
+                "user.email=dtech-aidlc@users.noreply.github.com",
+            ]);
+        }
+        args.extend(["commit", "--no-verify", "-m", message]);
+        git(wt, &args, env)?;
+        Some(git(wt, &["rev-parse", "HEAD"], env)?)
+    } else {
+        None
+    };
+    let spec = format!("HEAD:refs/heads/{branch}");
+    git(wt, &["push", "-u", "origin", &spec], env)?;
+    Ok(json!({"committed": committed, "pushed": true}))
+}
+
+/// The commit message: the person's, else a WIP line naming the intent and its stage.
+fn message_or_default(message: Option<&str>, id: &str, st: &Value) -> String {
+    match message.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) => m.to_owned(),
+        None => format!(
+            "WIP: {} ({id}, stage {})",
+            st["title"].as_str().unwrap_or(id),
+            intent::current(st)
+        ),
+    }
+}
+
+/// Commits and pushes `aidlc/<id>` in every frozen repo. `{id, paused, repos: [{name, branch,
+/// committed, pushed, error?}]}`; one repo failing does not stop the others.
+pub fn commit_push(
+    hub: &Path,
+    id: &str,
+    message: Option<&str>,
+    env: &[(String, String)],
+) -> Result<Value, Refused> {
+    let (st, repos) = targets(hub, id)?;
+    let paused = stop_session(hub, id)?;
+    let message = message_or_default(message, id, &st);
+    let branch = format!("aidlc/{id}");
+    let hide = secrets(env);
+    let rows: Vec<Value> = repos
+        .iter()
+        .map(|(r, wt)| {
+            let mut row = commit_one(wt, &branch, &message, env)
+                .unwrap_or_else(|e| json!({"committed": null, "pushed": false, "error": util::mask_secrets(&e, &hide)}));
+            row["name"] = json!(r.name);
+            row["branch"] = json!(branch);
+            row
+        })
+        .collect();
+    Ok(json!({"id": id, "paused": paused, "repos": rows}))
+}
+
+/// The open PR's URL of `branch` in `slug`, if any.
+fn open_pr_url(gh: &Path, env: &[(String, String)], slug: &str, branch: &str) -> Option<String> {
+    let args = [
+        "pr", "list", "--repo", slug, "--head", branch, "--state", "open", "--limit", "1",
+        "--json", "url",
+    ];
+    let o = github::gh(gh, env, &args)
+        .ok()
+        .filter(|o| o.status.success())?;
+    let v: Value = serde_json::from_slice(&o.stdout).ok()?;
+    v[0]["url"].as_str().map(str::to_owned)
+}
+
+/// Commits and pushes (as `commit_push`), then opens a draft PR per repo that has none open.
+/// Each row gains `pr` (the URL) and `created`.
+pub fn open_pr(
+    hub: &Path,
+    id: &str,
+    message: Option<&str>,
+    gh: &Path,
+    env: &[(String, String)],
+) -> Result<Value, Refused> {
+    let (st, repos) = targets(hub, id)?;
+    let mut out = commit_push(hub, id, message, env)?;
+    let hide = secrets(env);
+    let title = format!("[WIP] {}", st["title"].as_str().unwrap_or(id));
+    let body = format!(
+        "Work in progress from dtech-aidlc intent `{id}`, opened from the hub board at stage `{}`, before Deploy. Not reviewed or tested by the loop yet.",
+        intent::current(&st)
+    );
+    for row in out["repos"].as_array_mut().into_iter().flatten() {
+        if row["pushed"] != true {
+            continue;
+        }
+        let name = row["name"].as_str().unwrap_or_default().to_owned();
+        let Some((repo, wt)) = repos.iter().find(|(r, _)| r.name == name) else {
+            continue;
+        };
+        let branch = row["branch"].as_str().unwrap_or_default().to_owned();
+        if let Some(url) = open_pr_url(gh, env, &repo.github, &branch) {
+            row["pr"] = json!(url);
+            row["created"] = json!(false);
+            continue;
+        }
+        let base = match worktree::default_branch(wt, repo) {
+            Ok(b) => b,
+            Err(e) => {
+                row["error"] = json!(e);
+                continue;
+            }
+        };
+        let args = [
+            "pr",
+            "create",
+            "--repo",
+            &repo.github,
+            "--head",
+            &branch,
+            "--base",
+            &base,
+            "--draft",
+            "--title",
+            &title,
+            "--body",
+            &body,
+        ];
+        match github::gh(gh, env, &args) {
+            Ok(o) if o.status.success() => {
+                let url = String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .rev()
+                    .find(|l| l.starts_with("https://"))
+                    .unwrap_or_default()
+                    .to_owned();
+                row["pr"] = json!(url);
+                row["created"] = json!(true);
+            }
+            Ok(o) => {
+                let err = String::from_utf8_lossy(&o.stderr);
+                let line = err
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("gh pr create failed");
+                row["error"] = json!(util::mask_secrets(line.trim(), &hide));
+            }
+            Err(e) => row["error"] = json!(util::mask_secrets(&e, &hide)),
+        }
+    }
+    pr_status::forget(hub);
+    Ok(out)
+}
+
+/// Ship the work in progress and stop: commit, push and draft PRs (as `open_pr`), then close
+/// the intent with `reason`. Refuses to close when any repo failed, so no work is left behind.
+pub fn ship_close(
+    hub: &Path,
+    id: &str,
+    reason: &str,
+    message: Option<&str>,
+    gh: &Path,
+    env: &[(String, String)],
+) -> Result<Value, Refused> {
+    if reason.trim().is_empty() {
+        return Err(refuse(400, "reason_required", "closing needs a reason"));
+    }
+    let mut out = open_pr(hub, id, message, gh, env)?;
+    let failed: Vec<String> = out["repos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r.get("error").is_some())
+        .filter_map(|r| r["name"].as_str().map(str::to_owned))
+        .collect();
+    if !failed.is_empty() {
+        out["closed"] = json!(false);
+        out["error"] = json!(format!(
+            "not closed: {} failed; fix it and ship again",
+            failed.join(", ")
+        ));
+        return Ok(out);
+    }
+    close(hub, id, reason)?;
+    out["closed"] = json!(true);
+    Ok(out)
+}
+
+/// Closes the intent from the board, stopping its session first.
+pub fn close(hub: &Path, id: &str, reason: &str) -> Result<Value, Refused> {
+    if reason.trim().is_empty() {
+        return Err(refuse(400, "reason_required", "closing needs a reason"));
+    }
+    intent::state(hub, id).map_err(|m| refuse(404, "no_intent", m))?;
+    stop_session(hub, id)?;
+    intent::close_via(hub, "board", id, reason).map_err(|m| {
+        if m.contains("already closed") {
+            refuse(409, "intent_finished", m)
+        } else {
+            refuse(500, "close_failed", m)
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hub(name: &str) -> (PathBuf, String) {
+        let d = std::env::temp_dir().join(format!("dtech-aidlc-ship-{name}-{}", util::uniq()));
+        std::fs::create_dir_all(&d).unwrap();
+        let d = d.canonicalize().unwrap();
+        let (home, hub) = (d.join("home"), d.join("hub"));
+        crate::hub::init(&home, &hub, Some("Hub")).unwrap();
+        let id = intent::start(&hub, "cli", "Ship", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (hub, id)
+    }
+
+    #[test]
+    fn refuses_before_design_freezes_repos() {
+        let (h, id) = hub("norepos");
+        let e = commit_push(&h, &id, None, &[]).unwrap_err();
+        assert_eq!((e.status, e.code), (409, "no_repos"));
+        let e = open_pr(&h, &id, None, Path::new("gh"), &[]).unwrap_err();
+        assert_eq!(e.code, "no_repos");
+    }
+
+    #[test]
+    fn close_needs_a_reason_and_closes_once() {
+        let (h, id) = hub("close");
+        assert_eq!(close(&h, &id, " ").unwrap_err().code, "reason_required");
+        close(&h, &id, "shipped by hand").unwrap();
+        assert_eq!(intent::current_of(&h, &id).unwrap(), intent::CLOSED);
+        assert_eq!(close(&h, &id, "again").unwrap_err().code, "intent_finished");
+        assert_eq!(
+            commit_push(&h, &id, None, &[]).unwrap_err().code,
+            "intent_finished"
+        );
+    }
+
+    #[test]
+    fn default_message_names_the_intent() {
+        let st = json!({"title": "Fix it", "stages": {"plan": {"status": "approved"}, "design": {"status": "pending"}}});
+        let m = message_or_default(None, "fix-it", &st);
+        assert!(m.starts_with("WIP: Fix it (fix-it, stage "), "{m}");
+        assert_eq!(message_or_default(Some("  mine "), "x", &st), "mine");
+    }
+
+    #[test]
+    fn commit_one_commits_and_pushes_to_a_bare_remote() {
+        let d = std::env::temp_dir().join(format!("dtech-aidlc-ship-git-{}", util::uniq()));
+        let (remote, wt) = (d.join("remote.git"), d.join("wt"));
+        std::fs::create_dir_all(&wt).unwrap();
+        let sh = |dir: &Path, args: &[&str]| git(dir, args, &[]).unwrap();
+        sh(&d, &["init", "--bare", "-q", remote.to_str().unwrap()]);
+        sh(&wt, &["init", "-q"]);
+        sh(&wt, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        std::fs::write(wt.join("a.txt"), "one").unwrap();
+        let r = commit_one(&wt, "aidlc/x", "WIP one", &[]).unwrap();
+        assert_eq!(r["pushed"], true);
+        let sha = r["committed"].as_str().unwrap().to_owned();
+        assert_eq!(sh(&remote, &["rev-parse", "refs/heads/aidlc/x"]), sha);
+        // Nothing changed: no commit, still pushed.
+        let r = commit_one(&wt, "aidlc/x", "WIP two", &[]).unwrap();
+        assert_eq!(
+            (r["committed"].clone(), r["pushed"].clone()),
+            (Value::Null, json!(true))
+        );
+        let r = commit_one(&d.join("missing"), "aidlc/x", "m", &[]).unwrap();
+        assert_eq!(r["skipped"], "no worktree yet");
+    }
+}

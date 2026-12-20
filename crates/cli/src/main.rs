@@ -28,6 +28,7 @@ Loop (people and agents)
   dtech-aidlc next [<id>]                      brief for the current stage
   dtech-aidlc report [<id>] <stage>            check the artifact, mark it ready for review
   dtech-aidlc review <id> <stage> <approve|reject|plan-accept> <revision> [--note \"...\"]
+  dtech-aidlc ask <id>                         questions for a person as JSON on stdin; then stop
 
 Tasks (hubs)
   dtech-aidlc task new \"<title>\" [--type feature|story|bug] [--description \"...\"] [--hints a,b]
@@ -312,6 +313,16 @@ fn run(a: &Args) -> Result<Value, String> {
         },
         ["next"] => intent::next(&root, "cli", None),
         ["next", id] => intent::next(&root, "cli", Some(id)),
+        ["ask", id] => {
+            a.only(&[])?;
+            let mut text = String::new();
+            std::io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|e| format!("cannot read the questions from stdin: {e}"))?;
+            let input: Value = serde_json::from_str(&text)
+                .map_err(|e| format!("the questions on stdin are not JSON: {e}"))?;
+            dtech_aidlc_core::ask::ask(&root, "cli", id, &input).map_err(|e| e.message)
+        }
         ["report", stage] => intent::report(&root, "cli", None, stage),
         ["report", id, stage] => intent::report(&root, "cli", Some(id), stage),
         ["review", id, stage, decision, revision] => {

@@ -63,6 +63,14 @@ static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(HashMap::new(
 
 const GH_LIMIT: Duration = Duration::from_secs(10);
 
+/// Drops the hub's cached PR reads, so the board sees a PR it just opened.
+pub fn forget(hub: &Path) {
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(h, _), _| h != hub);
+}
+
 /// `{pr, ci, pr_error}` from one `gh pr list` answer.
 fn row_of(out: &str) -> Value {
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(out) else {

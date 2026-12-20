@@ -11,7 +11,8 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 /// `(subcommand, verb)` pairs `gh` may run.
-pub const ALLOWED: [(&str, &str); 7] = [
+/// `pr create` is the board's draft PR of a work-in-progress intent (`ship`); never merge or edit.
+pub const ALLOWED: [(&str, &str); 8] = [
     ("repo", "view"),
     ("auth", "status"),
     ("auth", "switch"),
@@ -19,6 +20,7 @@ pub const ALLOWED: [(&str, &str); 7] = [
     ("auth", "login"),
     ("api", "user"),
     ("pr", "list"),
+    ("pr", "create"),
 ];
 
 const HOST: [&str; 2] = ["--hostname", "github.com"];
@@ -776,18 +778,18 @@ mod tests {
     }
 
     #[test]
-    fn allowed_pr_is_list_only() {
+    fn allowed_pr_is_list_and_create_only() {
         assert_eq!(
             ALLOWED
                 .iter()
                 .filter(|(a, _)| *a == "pr")
                 .collect::<Vec<_>>(),
-            [&("pr", "list")]
+            [&("pr", "list"), &("pr", "create")]
         );
         for args in [
             &["pr", "merge", "1"][..],
-            &["pr", "create"],
             &["pr", "edit", "1"],
+            &["pr", "close", "1"],
         ] {
             assert!(allowed(args).is_err(), "{args:?}");
         }

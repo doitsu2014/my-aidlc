@@ -286,7 +286,7 @@ fn one_spawn_per_run() {
     let b = run(&fx, &id);
     assert_eq!(
         (calls(&fx), b.state.as_str(), b.reason.as_deref()),
-        (1, "blocked", Some("session exited 1 without reporting"))
+        (1, "blocked", Some("session exited 1 without reporting or asking; read its last message below, then reply or retry"))
     );
     assert_eq!(b.exit, Some(1));
     let dir = intent::intent_dir(&fx.hub, &id);
@@ -1420,7 +1420,7 @@ fn profile_problems_block_before_spawn() {
     let x = run(&fx, &d);
     assert_eq!(
         (x.state.as_str(), x.reason.as_deref(), x.spawns),
-        ("blocked", Some("session exited 1 without reporting"), 1)
+        ("blocked", Some("session exited 1 without reporting or asking; read its last message below, then reply or retry"), 1)
     );
     for _ in 0..5 {
         r.tick(util::now_ms());

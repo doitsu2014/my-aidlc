@@ -319,8 +319,12 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
             ("/api/settings/github/test", Ok(obj)) => post_github_test(ctx, &token, &obj),
             ("/api/settings/github/login", Ok(obj)) if obj.is_empty() => post_login(ctx, &token),
             ("/api/settings/github/login", Ok(_)) => bad(),
-            (p, Ok(obj)) => match &ctx.hub {
-                Some(h) if hub_api(p) => post_hub(h, p, &obj),
+            (p, Ok(obj)) => match (&ctx.hub, &seg[..]) {
+                (
+                    Some(h),
+                    ["api", "intents", id, verb @ ("answer" | "close" | "commit" | "pr" | "ship")],
+                ) if hub_api(p) => post_intent_wip(ctx, h, id, verb, &obj),
+                (Some(h), _) if hub_api(p) => post_hub(h, p, &obj),
                 _ => Response::err(404, "not_found"),
             },
         };
@@ -410,6 +414,11 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/intents/*/run", "POST"),
     ("/api/intents/*/pause", "POST"),
     ("/api/intents/*/resume", "POST"),
+    ("/api/intents/*/answer", "POST"),
+    ("/api/intents/*/close", "POST"),
+    ("/api/intents/*/commit", "POST"),
+    ("/api/intents/*/pr", "POST"),
+    ("/api/intents/*/ship", "POST"),
     ("/api/intents/*/model", "PUT"),
     ("/api/settings/repos/check", "POST"),
     ("/api/extensions/hub/*/*", "PUT"),
@@ -526,7 +535,8 @@ fn hub_api(path: &str) -> bool {
         ["api", "tasks", id]
         | ["api", "tasks", id, "intents" | "done"]
         | ["api", "intents", id]
-        | ["api", "intents", id, "gate" | "retry" | "run" | "pause" | "resume" | "model" | "log"] => {
+        | ["api", "intents", id, "gate" | "retry" | "run" | "pause" | "resume" | "model" | "log"]
+        | ["api", "intents", id, "answer" | "close" | "commit" | "pr" | "ship"] => {
             util::valid_id(id)
         }
         ["api", "intents", id, "artifacts", stage] => util::valid_id(id) && util::valid_id(stage),
@@ -1347,6 +1357,53 @@ fn delete_login() -> Response {
     Response::json(dtech_aidlc_core::device_login::cancel().to_json())
 }
 
+/// The work-in-progress actions of an intent: `answer` `{answers?, note?}`, `close` `{reason}`,
+/// `commit` and `pr` `{message?}`, `ship` `{reason, message?}`. A refusal carries its message.
+fn post_intent_wip(ctx: &Ctx, h: &home::Root, id: &str, verb: &str, o: &Obj) -> Response {
+    use dtech_aidlc_core::ship;
+    let s = |k: &str| o.get(k).and_then(|v| v.as_str());
+    let opt = |k: &str| match o.get(k) {
+        None | Some(serde_json::Value::Null) => Some(None),
+        Some(serde_json::Value::String(v)) => Some(Some(v.as_str())),
+        Some(_) => None,
+    };
+    let refused =
+        |e: dtech_aidlc_core::ask::Refused| Response::err_msg(e.status, e.code, &e.message);
+    if verb == "answer" {
+        let body = serde_json::Value::Object(o.clone());
+        return runner::answer(&h.path, id, &body, util::now_ms())
+            .map_or_else(refused, Response::json);
+    }
+    if verb == "close" {
+        let (true, Some(reason)) = (shape(o, &["reason"], &[]), s("reason")) else {
+            return bad();
+        };
+        return ship::close(&h.path, id, reason).map_or_else(refused, Response::json);
+    }
+    let allowed: &[&str] = if verb == "ship" {
+        &["reason", "message"]
+    } else {
+        &["message"]
+    };
+    let required: &[&str] = if verb == "ship" { &["reason"] } else { &[] };
+    let (true, Some(message)) = (shape(o, required, allowed), opt("message")) else {
+        return bad();
+    };
+    let env = match github::hub_env(&h.path, &ctx.home, &ctx.base_env, &kc(ctx)) {
+        Ok(e) => e,
+        Err(e) => return Response::err_msg(409, "github_unavailable", &e),
+    };
+    let r = match verb {
+        "commit" => ship::commit_push(&h.path, id, message, &env),
+        "pr" => ship::open_pr(&h.path, id, message, &ctx.tools.gh, &env),
+        _ => match s("reason") {
+            Some(reason) => ship::ship_close(&h.path, id, reason, message, &ctx.tools.gh, &env),
+            None => return bad(),
+        },
+    };
+    r.map_or_else(refused, Response::json)
+}
+
 /// Exactly `stage`, `decision`, a non-empty `revision`, and an optional `reason` (string or null).
 /// The same `intent::gate` as `dtech-aidlc approve|reject`, with `via "board"`.
 fn post_gate(h: &home::Root, id: &str, o: &Obj) -> Response {
@@ -1412,6 +1469,7 @@ pub(crate) mod tests {
             ["api", "settings", "github" | "ai", "login"] => "GET, POST, DELETE",
             ["api", "tasks", _, "intents" | "done"]
             | ["api", "intents", _, "gate" | "retry" | "run" | "pause" | "resume"]
+            | ["api", "intents", _, "answer" | "close" | "commit" | "pr" | "ship"]
             | ["api", "settings", "repos", "check"] => "POST",
             ["api", "intents", _, "model"] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
@@ -4014,7 +4072,7 @@ pub(crate) mod tests {
         assert_eq!(
             detail[0],
             serde_json::json!({"id": a, "title": "One", "stage": "done", "status": "done",
-            "repos": [{"name": "payments-api", "why": "test", "deploy_order": 1, "branch": format!("aidlc/{a}")}], "runner": "queued"})
+            "repos": [{"name": "payments-api", "why": "test", "deploy_order": 1, "branch": format!("aidlc/{a}")}], "runner": "queued", "runner_reason": null})
         );
         assert_eq!(
             (&detail[1]["stage"], &detail[1]["status"]),

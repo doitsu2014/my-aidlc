@@ -27,6 +27,15 @@ dtech-aidlc intent retry <id>            queue a blocked intent again
 dtech-aidlc intent run <id>              queue an intent for the hub runner
 dtech-aidlc intent pause <id>            hold a queued, running or waiting intent (a running session stops)
 dtech-aidlc intent resume <id>           queue a paused intent again
+dtech-aidlc intent answer <id>           answer the session's questions, JSON on stdin:
+                                         {\"answers\": {\"<qid>\": {\"choices\": [..], \"text\": \"..\"}}, \"note\": \"..\"};
+                                         queues a needs_input or blocked intent again
+dtech-aidlc intent commit <id> [--message <m>]
+                                         pause the session, commit and push aidlc/<id> in every repo
+dtech-aidlc intent pr <id> [--message <m>]
+                                         commit, push and open a draft PR per repo (work in progress)
+dtech-aidlc intent ship <id> --reason <r> [--message <m>]
+                                         commit, push, draft PRs, then close the intent
 dtech-aidlc intent model <id> <model|default>
                                          the model for the intent's next sessions (opus, sonnet,
                                          haiku, fable, inherit or an id); a running session keeps its own
@@ -103,6 +112,18 @@ pub fn run(a: &Args) -> Result<Value, Fail> {
                 .map_err(|(_, code)| Fail::Refused(format!("intent {verb}: {code}")))?;
             Ok(json!({"id": id, "runner": runner::view(&h, id)}))
         }
+        ["intent", "answer", id] => {
+            only(a, &["--hub"])?;
+            let h = hub_root(a)?;
+            let mut text = String::new();
+            std::io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|e| Fail::Usage(format!("cannot read the answers from stdin: {e}")))?;
+            let input: Value = serde_json::from_str(&text)
+                .map_err(|e| Fail::Usage(format!("the answers on stdin are not JSON: {e}")))?;
+            runner::answer(&h, id, &input, util::now_ms()).map_err(|e| Fail::Refused(e.message))
+        }
+        ["intent", verb @ ("commit" | "pr" | "ship"), id] => ship(a, verb, id),
         ["intent", "model", id, model] => {
             only(a, &["--hub"])?;
             let h = hub_root(a)?;
@@ -143,6 +164,31 @@ pub fn run(a: &Args) -> Result<Value, Fail> {
             p.join(" ")
         )),
     }
+}
+
+/// `intent commit|pr|ship`: the board's work-in-progress actions, with the hub's gh env.
+fn ship(a: &Args, verb: &str, id: &str) -> Result<Value, Fail> {
+    use dtech_aidlc_core::{github, ship};
+    only(a, &["--hub", "--message", "--reason"])?;
+    if verb != "ship" && a.flag("--reason").is_some() {
+        return usage("--reason is for intent ship");
+    }
+    let h = hub_root(a)?;
+    let env = spawn::utf8_env(std::env::vars_os());
+    let tools = spawn::Tools::from_env(&h, &env);
+    let gh_env = github::hub_env(&h, &home::dir()?, &env, &Keychain::from_env(&env))?;
+    let message = a.flag("--message");
+    let r = match verb {
+        "commit" => ship::commit_push(&h, id, message, &gh_env),
+        "pr" => ship::open_pr(&h, id, message, &tools.gh, &gh_env),
+        _ => {
+            let reason = a
+                .flag("--reason")
+                .ok_or_else(|| Fail::Usage("intent ship needs --reason \"why\"".into()))?;
+            ship::ship_close(&h, id, reason, message, &tools.gh, &gh_env)
+        }
+    };
+    r.map_err(|e| Fail::Refused(e.message))
 }
 
 fn only(a: &Args, allowed: &[&str]) -> Result<(), Fail> {

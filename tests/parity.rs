@@ -465,6 +465,56 @@ fn intent_retry_and_run() {
 }
 
 #[test]
+fn intent_answer_queues_and_wip_needs_repos() {
+    let fx = fixture();
+    let id = intent::start(&fx.hub, "cli", "Ask me", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let key = dtech_aidlc_core::db::key(&fx.hub);
+    assert_eq!(cli(&fx, &["intent", "run", &id]).0, 0);
+    dtech_aidlc_core::ask::ask(
+        &fx.hub,
+        "cli",
+        &id,
+        &json!({"questions": [{"id": "env", "text": "Install cc?", "options": ["Yes", "No"]}]}),
+    )
+    .unwrap();
+    rusqlite::Connection::open(dtech_aidlc_core::db::path(&fx.home))
+        .unwrap()
+        .execute(
+            "UPDATE runner SET json = json_set(json, '$.state', 'needs_input')
+             WHERE hub = ?1 AND intent = ?2",
+            [&key, &id],
+        )
+        .unwrap();
+    let (code, _, err) = cli_in(&fx, &["intent", "answer", &id], r#"{"answers": {}}"#);
+    assert_eq!(code, 1, "every question needs an answer: {err}");
+    let body = r#"{"answers": {"env": {"choices": ["Yes"]}}, "note": "CI has it"}"#;
+    let (code, out, err) = cli_in(&fx, &["intent", "answer", &id, "--json"], body);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(json_of(&out)["runner"]["state"], "queued");
+    let answers =
+        std::fs::read_to_string(fx.hub.join(format!(".dtech-aidlc/intents/{id}/answers.md")))
+            .unwrap();
+    assert!(
+        answers.contains("**A:** Yes") && answers.contains("CI has it"),
+        "{answers}"
+    );
+    // Commit, PR and ship need the repos Design freezes.
+    for verb in ["commit", "pr"] {
+        let (code, _, err) = cli(&fx, &["intent", verb, &id]);
+        assert_eq!(code, 1, "{verb}");
+        assert!(err.contains("approve Design first"), "{verb}: {err}");
+    }
+    assert_eq!(
+        cli(&fx, &["intent", "ship", &id]).0,
+        2,
+        "ship needs --reason"
+    );
+}
+
+#[test]
 fn intent_model_sets_and_clears() {
     let fx = fixture();
     let id = intent::start(&fx.hub, "cli", "Model me", None).unwrap()["id"]

@@ -2,6 +2,23 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+The runner asks instead of blocking:
+
+- A session that needs a person no longer just stops: it runs `dtech-aidlc ask <id>` (or the MCP `ask` tool) with its questions as JSON, and the runner waits in the new state `needs_input` instead of `blocked`. The board puts it first in Needs you with an Answer button; the intent page shows the questions as a survey (options, several choices, a free answer, a note). Sending writes the answers to `<intent>/answers.md` and queues the stage again; every runner session reads that file first. `dtech-aidlc intent answer <id>` does the same with JSON on stdin.
+- A stage that is `ready` but whose delegated review made no decision now waits for you (`awaiting_approval`) with Approve and Reject on the intent page, instead of `blocked` with Retry. Intents already blocked that way move over on the next runner tick.
+- A blocked card shows the runner's reason and a Reply button: write what the next session should do, and the stage is queued again with your note in `answers.md`. Retry stays.
+
+Work in progress from the board:
+
+- A Work in progress card on the intent page: Commit & push (`aidlc/<id>` in every frozen repo), Open draft PR (one per repo, `[WIP] <title>`; an open PR is reused), Close (with a reason), and Ship WIP & close (all of it; the intent stays open when a repo fails). A running session is paused first. The CLI has `dtech-aidlc intent commit|pr|ship <id>`; the board routes are `POST /api/intents/<id>/commit|pr|ship|close|answer`.
+- The hub may now run `gh pr create` (never merge, edit or close).
+
+Runner image:
+
+- `deploy/Dockerfile` installs what sessions need to build and test the repos: build-essential, pkg-config and OpenSSL headers, Node 18 with npm, Chromium, a shared Rust toolchain (`/opt/cargo`, wasm target, clippy, rustfmt), and the pinned cargo-leptos, Tailwind, wasm-bindgen and binaryen. `--build-arg RUNNER_TOOLCHAIN=0` leaves them out. Sessions now get `CARGO_HOME` and `RUSTUP_HOME`.
+
 ## 2.26.1
 
 - Sign in with Claude in the AI profile dialog no longer closes the dialog: it saved the profile and redrew the AI panel, which dropped the dialog with its sign-in link and code field. The panel now refreshes when the dialog closes (Save or Close).
