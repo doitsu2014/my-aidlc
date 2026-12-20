@@ -6,7 +6,7 @@ mod common;
 use common::tmp;
 use dtech_aidlc_core::runner::{self, Run};
 use dtech_aidlc_core::runner_loop::{group_alive, Runner};
-use dtech_aidlc_core::spawn::{Tools, ALLOW_ENV};
+use dtech_aidlc_core::spawn::{Tools, ALLOW_ENV, BG_WAIT};
 use dtech_aidlc_core::{config, home, hub, intent, task, util};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -562,7 +562,8 @@ fn spawn_records_argv_cwd_env() {
             || matches!(
                 k.as_str(),
                 "DTECH_AIDLC_ROOT" | "DTECH_AIDLC_INTENT" | "PWD" | "SHLVL" | "OLDPWD" | "_"
-            );
+            )
+            || (k.as_str(), v.as_str()) == BG_WAIT;
         assert!(ok, "{k} leaked into the session env");
         assert!(!v.contains(&token), "{k} holds the token");
     }
@@ -1260,7 +1261,7 @@ fn profile_env_per_kind() {
         for (k, v) in &env {
             assert!(
                 v != "parent"
-                    && !k.starts_with("CLAUDE_CODE_")
+                    && (!k.starts_with("CLAUDE_CODE_") || (k.as_str(), v.as_str()) == BG_WAIT)
                     && k != "GH_TOKEN"
                     && k != "GITHUB_TOKEN",
                 "{p}: {k}={v}"
