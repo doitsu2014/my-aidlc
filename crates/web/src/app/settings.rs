@@ -1117,8 +1117,10 @@ fn ProfileForm(
         }
         p
     };
-    // Saves the profile, then a typed key; `then` gets the new AI view.
-    let save_with = move |then: Box<dyn FnOnce(Value) + 'static>| {
+    // Saves the profile, then a typed key; `then` gets the new AI view. With `refresh` the AI
+    // panel shows that view at once, which redraws the panel and so closes this dialog: Sign in
+    // with Claude saves without it, so its steps stay on screen (the panel refreshes on close).
+    let save_with = move |refresh: bool, then: Box<dyn FnOnce(Value) + 'static>| {
         let p = body();
         let k = kind.get_untracked();
         let key_value = key.get_untracked();
@@ -1141,7 +1143,9 @@ fn ProfileForm(
             };
             match r {
                 Ok(v) => {
-                    state.set(Some(Ok(v.clone())));
+                    if refresh {
+                        state.set(Some(Ok(v.clone())));
+                    }
                     then(v);
                 }
                 Err(e) => msg.set(e.to_string()),
@@ -1150,7 +1154,12 @@ fn ProfileForm(
     };
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        save_with(Box::new(move |_| open.set(false)));
+        save_with(true, Box::new(move |_| open.set(false)));
+    };
+    // Closing without Save still shows what a sign-in stored.
+    let close = move |_| {
+        open.set(false);
+        spawn(async move { state.set(Some(session.get("/api/settings/ai").await)) });
     };
     let fetch = move |_| {
         msg.set("Fetching models…".into());
@@ -1238,7 +1247,7 @@ fn ProfileForm(
             <Field label="Default model"><input bind:value=default_model list="ai-models" placeholder="alias or model id (optional)"/></Field>
             <p class="m-0 text-sm text-err" role="alert">{move || msg.get()}</p>
             <div class="flex gap-2">
-                <button type="button" class="btn btn-ghost" on:click=move |_| open.set(false)>"Cancel"</button>
+                <button type="button" class="btn btn-ghost" on:click=close>"Close"</button>
                 <button type="submit" class="btn btn-primary">"Save"</button>
             </div>
         </form>
@@ -1250,7 +1259,7 @@ fn ProfileForm(
 #[component]
 fn ClaudeSignIn(
     name: RwSignal<String>,
-    save_with: impl Fn(Box<dyn FnOnce(Value) + 'static>) + Copy + Send + Sync + 'static,
+    save_with: impl Fn(bool, Box<dyn FnOnce(Value) + 'static>) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let session = use_session();
     let flow = RwSignal::new(json!({"state": "idle"}));
@@ -1270,16 +1279,19 @@ fn ClaudeSignIn(
     });
     let start = move |_| {
         flow.set(json!({"state": "starting"}));
-        save_with(Box::new(move |_| {
-            let profile = name.get_untracked().trim().to_owned();
-            spawn(async move {
-                show(
-                    session
-                        .send("POST", AI_LOGIN, &json!({"profile": profile}))
-                        .await,
-                )
-            });
-        }));
+        save_with(
+            false,
+            Box::new(move |_| {
+                let profile = name.get_untracked().trim().to_owned();
+                spawn(async move {
+                    show(
+                        session
+                            .send("POST", AI_LOGIN, &json!({"profile": profile}))
+                            .await,
+                    )
+                });
+            }),
+        );
     };
     let submit = move |_| {
         let c = code.get_untracked().trim().to_owned();
