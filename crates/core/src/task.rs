@@ -373,7 +373,8 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, Error> {
     Ok(t)
 }
 
-/// One `{id, title, stage, status, repos, runner, runner_reason}` row per intent id in `ids`.
+/// One `{id, title, stage, status, repos, runner, runner_reason, runner_block}` row per intent
+/// id in `ids` (`runner_block`: [`runner::block_info`]).
 fn intent_rows(root: &Path, ids: &Value) -> Value {
     let rows: Vec<Value> = ids
         .as_array()
@@ -388,8 +389,9 @@ fn intent_rows(root: &Path, ids: &Value) -> Value {
                 let repos = s.get("repos").cloned().unwrap_or_else(|| json!([]));
                 let run = runner::load(root, i).ok().flatten();
                 let runner = run.as_ref().map_or(Value::Null, |r| json!(r.state));
+                let block = run.as_ref().map_or(Value::Null, |r| runner::block_info(&s, r));
                 let reason = run.and_then(|r| r.reason).map_or(Value::Null, Value::from);
-                json!({"id": i, "title": s["title"], "stage": cur, "status": status, "repos": repos, "runner": runner, "runner_reason": reason})
+                json!({"id": i, "title": s["title"], "stage": cur, "status": status, "repos": repos, "runner": runner, "runner_reason": reason, "runner_block": block})
             }
             Err(_) => json!({"id": i, "title": null, "stage": null, "status": "unreadable", "repos": [], "runner": null}),
         })
@@ -667,6 +669,38 @@ mod tests {
             json!({"id": two, "title": null, "stage": null, "status": "unreadable", "repos": [], "runner": null})
         );
         assert_eq!(detail(&root, "t-0404").unwrap_err().0, 404);
+    }
+
+    /// R5: a blocked run's row carries its block info; any other row has a null `runner_block`.
+    #[test]
+    fn intent_rows_runner_block_only_when_blocked() {
+        let root = tmp("runner-block");
+        new(&root, "a", "", TaskType::Feature, vec![]).unwrap();
+        let id = |title: &str| {
+            add_intent(&root, "cli", "t-0001", title, None).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let (blocked, queued) = (id("blocked"), id("queued"));
+        for (i, state) in [(&blocked, "blocked"), (&queued, "queued")] {
+            runner::update(&root, i, |_| -> Result<runner::Run, ()> {
+                runner::Run::from_json(&json!({"state": state, "stage": "plan", "queued_at": 1,
+                    "reason": "stage_timeout 30m exceeded"}))
+                .map_err(|_| ())
+            })
+            .unwrap()
+            .unwrap();
+        }
+        let d = detail(&root, "t-0001").unwrap();
+        let rows = d["intents_detail"].as_array().unwrap();
+        let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap().clone();
+        let b = row(&blocked);
+        assert_eq!(
+            (&b["runner_block"]["kind"], &b["runner_block"]["timeout"]),
+            (&json!("stage_timeout"), &json!("30m"))
+        );
+        assert_eq!(row(&queued)["runner_block"], Value::Null);
     }
 
     /// P3 AC2: `list` carries the same per-intent rows as `detail`, unreadable ones included.

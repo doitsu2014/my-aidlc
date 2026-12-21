@@ -460,6 +460,8 @@ pub struct NeedItem {
     pub intents: usize,
     /// The runner's reason (why it is blocked or waits); empty when there is none.
     pub reason: String,
+    /// The plain-language explanation of a blocked run (`runner_block`); `None` otherwise.
+    pub notice: Option<BlockNotice>,
 }
 
 /// Needs-you items the strip shows before "+n more".
@@ -510,6 +512,7 @@ pub fn needs_you(tasks: &serde_json::Value) -> Vec<NeedItem> {
                         task_title: text(&t["title"]),
                         intents: 0,
                         reason: text(&r["runner_reason"]),
+                        notice: block_notice(&r["runner_block"], &text(&r["runner_reason"])),
                     })
             })
             .collect::<Vec<_>>()
@@ -526,12 +529,137 @@ pub fn needs_you(tasks: &serde_json::Value) -> Vec<NeedItem> {
             task_title: text(&t["title"]),
             intents: t["intents"].as_array().map_or(0, Vec::len),
             reason: String::new(),
+            notice: None,
         });
     let mut items = rows_with("needs_input", Need::Input);
     items.extend(rows_with("awaiting_approval", Need::Awaiting));
     items.extend(rows_with("blocked", Need::Blocked));
     items.extend(ready);
     items
+}
+
+/// One suggested way out of a block; `href` links a page that helps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NextStep {
+    pub label: String,
+    pub href: Option<&'static str>,
+}
+
+/// Why a run is blocked, in plain language (spec R6): a headline, the facts behind it and at
+/// least one next step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockNotice {
+    pub headline: String,
+    pub facts: Vec<String>,
+    pub next_steps: Vec<NextStep>,
+}
+
+/// `1 time`, `2 times`.
+fn counted(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// `build` → `Build`.
+fn capitalised(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+fn step(label: impl Into<String>, href: Option<&'static str>) -> NextStep {
+    NextStep {
+        label: label.into(),
+        href,
+    }
+}
+
+/// The plain-language notice for the runner's `block` info (`runner::block_info`) and its raw
+/// `reason`; `None` without block info.
+pub fn block_notice(block: &serde_json::Value, reason: &str) -> Option<BlockNotice> {
+    let kind = block["kind"].as_str()?;
+    let stage = block["stage"].as_str().unwrap_or("");
+    let stage_name = capitalised(stage);
+    let num = |k: &str| block[k].as_u64().unwrap_or(0);
+    let log = block["log"].as_str().filter(|l| !l.is_empty());
+    let read_log = |what: &str| log.map(|l| step(format!("{what} ({l})"), None));
+    let retry = || step("Retry runs the stage again", None);
+    let mut facts = Vec::new();
+    let mut next_steps = Vec::new();
+    let headline = match kind {
+        "stage_timeout" => {
+            let timeout = block["timeout"].as_str().unwrap_or("");
+            facts.push(match (num("count"), block["last_at"].as_str()) {
+                (n, Some(at)) if n > 0 => format!(
+                    "Blocked {} at {stage}, last {}",
+                    counted(n, "time", "times"),
+                    super::client::local(at)
+                ),
+                _ => format!(
+                    "Retried {}; {} started at this stage",
+                    counted(num("retries"), "time", "times"),
+                    counted(num("spawns"), "session", "sessions")
+                ),
+            });
+            let accepts = num("plan_accepts");
+            if accepts >= 2 {
+                facts.push(format!(
+                    "The Build plan was accepted {accepts} times: each session started again from plan review."
+                ));
+            }
+            next_steps.push(step(
+                format!("Raise stage_timeout in Settings → Workflow (now {timeout})"),
+                Some("/settings#workflow"),
+            ));
+            next_steps.extend(read_log("Read the last session log below"));
+            next_steps.push(retry());
+            format!(
+                "The {stage_name} session ran past the {timeout} stage timeout and was stopped."
+            )
+        }
+        "session_exit" => {
+            next_steps.push(step(
+                "Read its last message below, then reply or retry",
+                None,
+            ));
+            next_steps.extend(read_log("The session log"));
+            format!(
+                "The {stage_name} session ended without reporting its stage or asking a question."
+            )
+        }
+        "repos_change" => {
+            next_steps.push(step(
+                "Copy the back command in the Runner panel and run it in a terminal",
+                None,
+            ));
+            "Build needs a different repo set than Design chose.".to_owned()
+        }
+        "stopped" => {
+            next_steps.push(step("Retry to run it again", None));
+            format!("The {stage_name} session was stopped because the app exited.")
+        }
+        "restarted" => {
+            next_steps.push(step("Retry to run it again", None));
+            format!(
+                "The app restarted while the {stage_name} session was running, so it was stopped."
+            )
+        }
+        _ => {
+            next_steps.extend(read_log("Read the last session log below"));
+            next_steps.push(retry());
+            if reason.trim().is_empty() {
+                format!("The runner blocked the {stage_name} stage.")
+            } else {
+                reason.to_owned()
+            }
+        }
+    };
+    Some(BlockNotice {
+        headline,
+        facts,
+        next_steps,
+    })
 }
 
 /// The current stage row of an intent (`/api/intents/<id>`) when it waits on a human gate
@@ -1343,6 +1471,7 @@ mod tests {
                 task_title: "One".into(),
                 intents: 0,
                 reason: String::new(),
+                notice: None,
             }
         );
         assert_eq!((items[3].title.as_str(), items[3].intents), ("Two", 2));
@@ -1417,6 +1546,113 @@ mod tests {
                 "1 human gate per intent.".into()
             )
         );
+    }
+
+    /// The `runner_block` of AC-B1: a Build stage timeout before any block was recorded.
+    fn stage_timeout_block() -> serde_json::Value {
+        serde_json::json!({"kind": "stage_timeout", "stage": "build", "timeout": "30m", "count": 0,
+            "last_at": "2026-12-20T14:07:00Z", "retries": 1, "spawns": 7, "plan_accepts": 6,
+            "log": "runs/build-7.log"})
+    }
+
+    /// AC-B3 (R6): every kind has a headline and at least one next step.
+    #[test]
+    fn block_notice_every_kind_has_headline_and_next_step() {
+        for kind in [
+            "stage_timeout",
+            "session_exit",
+            "repos_change",
+            "stopped",
+            "restarted",
+            "other",
+        ] {
+            let block = serde_json::json!({"kind": kind, "stage": "test", "timeout": "1m", "count": 1,
+                "last_at": "2026-12-20T14:07:00Z", "retries": 0, "spawns": 1, "plan_accepts": 0, "log": null});
+            for reason in ["why", ""] {
+                let n = block_notice(&block, reason).expect(kind);
+                assert!(!n.headline.is_empty(), "{kind}");
+                assert!(!n.next_steps.is_empty(), "{kind}");
+            }
+        }
+    }
+
+    /// AC-B3 (R6): an unknown block shows the runner's own reason.
+    #[test]
+    fn block_notice_other_uses_raw_reason() {
+        let block =
+            serde_json::json!({"kind": "other", "stage": "build", "log": "runs/build-1.log"});
+        let n = block_notice(&block, "cannot prepare worktree").unwrap();
+        assert_eq!(n.headline, "cannot prepare worktree");
+        assert!(n
+            .next_steps
+            .iter()
+            .any(|s| s.label.contains("runs/build-1.log")));
+    }
+
+    /// AC-B3 (R6): no block info, no notice.
+    #[test]
+    fn block_notice_null_block_is_none() {
+        assert_eq!(block_notice(&serde_json::Value::Null, "x"), None);
+    }
+
+    /// AC-B2 (R6): a legacy stage timeout states retries, spawns and the repeated plan
+    /// acceptance; with recorded blocks it states their count and the last time.
+    #[test]
+    fn block_notice_stage_timeout_legacy_and_counted_facts() {
+        let n = block_notice(&stage_timeout_block(), "stage_timeout 30m exceeded").unwrap();
+        assert_eq!(
+            n.headline,
+            "The Build session ran past the 30m stage timeout and was stopped."
+        );
+        assert_eq!(
+            n.facts,
+            [
+                "Retried 1 time; 7 sessions started at this stage",
+                "The Build plan was accepted 6 times: each session started again from plan review."
+            ]
+        );
+        assert_eq!(
+            n.next_steps[0],
+            NextStep {
+                label: "Raise stage_timeout in Settings → Workflow (now 30m)".into(),
+                href: Some("/settings#workflow")
+            }
+        );
+        assert!(n
+            .next_steps
+            .iter()
+            .any(|s| s.label.contains("runs/build-7.log")));
+
+        let mut counted = stage_timeout_block();
+        counted["count"] = serde_json::json!(2);
+        counted["plan_accepts"] = serde_json::json!(1);
+        let n = block_notice(&counted, "stage_timeout 30m exceeded").unwrap();
+        assert_eq!(
+            n.facts,
+            [format!(
+                "Blocked 2 times at build, last {}",
+                fmt("2026-12-20T14:07:00Z", 0)
+            )]
+        );
+    }
+
+    /// R8: a blocked row's notice comes from its `runner_block` and `runner_reason`.
+    #[test]
+    fn needs_you_fills_blocked_notice() {
+        let tasks = serde_json::json!([{"id": "t-1", "title": "T", "intents": ["a"], "intents_detail": [
+            {"id": "a", "title": "A", "stage": "build", "runner": "blocked",
+             "runner_reason": "stage_timeout 30m exceeded", "runner_block": stage_timeout_block()}
+        ]}]);
+        let items = needs_you(&tasks);
+        let notice = items[0].notice.as_ref().expect("notice");
+        assert!(
+            notice.headline.starts_with("The Build session ran past"),
+            "{notice:?}"
+        );
+        let plain = serde_json::json!([{"id": "t-1", "title": "T", "intents": ["a"], "intents_detail": [
+            {"id": "a", "title": "A", "stage": "build", "runner": "blocked", "runner_reason": "x"}
+        ]}]);
+        assert_eq!(needs_you(&plain)[0].notice, None);
     }
 
     #[test]

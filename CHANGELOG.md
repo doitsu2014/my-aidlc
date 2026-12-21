@@ -2,6 +2,14 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.29.0
+
+The hub's intent page, tools and block reasons:
+
+- The intent detail page shows the PR (number, state, link, CI result) in its header, above the stage steps, so it is visible without scrolling. The side column runs Affected repos, Runner, WIP, Audit, and the artifact text scrolls inside its own panel.
+- New Settings group **Admin** with a **Tools** tab (hub only, behind the hub token and the Origin check). It lists the installed versions of gh, claude, node, npm, rustc and cargo. One action, "Update Rust to stable", runs two fixed `rustup` commands into `/opt/rustup`. Only one job runs at a time, it is refused while a runner session runs, it answers 409 `not_managed` when `rustup` is missing, and each update writes an audit row. gh, claude, node and npm are read-only: change them in `deploy/Dockerfile` and rebuild.
+- A blocked intent now says why. Every block (for example `stage_timeout 30m exceeded`) is written to the intent's history with its reason, stage and time. The intent page shows a plain-language notice with the stage, the timeout, how many times it happened, the last time and a next step, and the board card folds out the full reason instead of cutting it at two lines.
+
 ## 2.28.2
 
 - Fix: the CI failure note now holds only the failure on a real CI log. `gh` prints colors as the characters `^[`, which are now dropped too; a line counts as a failure only when it starts like one (`error:`, `error[`, `##[error]`, `left:`, `---- ` and the like) or carries a test runner's `FAILED` or panic, so crate names such as `thiserror` in `Downloaded` and `Compiling` lines and a step script's `::error::` no longer fill it.

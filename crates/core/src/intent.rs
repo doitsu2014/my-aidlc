@@ -77,6 +77,14 @@ pub fn state(root: &Path, id: &str) -> Result<Value, String> {
     load(root, id)
 }
 
+/// Appends the runner's `blocked` entry (`via: runner`, the reason as its note) to the intent's
+/// history, so every block stays visible after a retry clears the runner's reason.
+pub fn record_block(root: &Path, id: &str, stage: &str, reason: &str) -> Result<(), String> {
+    let mut st = load(root, id)?;
+    log(&mut st, "runner", "blocked", stage, Some(reason));
+    save(root, &mut st)
+}
+
 /// The stage's snapshot policy, else the current config value (an intent from before the hub
 /// had `gates`), else none (Mode 1).
 pub fn effective_policy(root: &Path, st: &Value, stage: &str) -> Result<Option<String>, String> {
@@ -2682,6 +2690,41 @@ mod tests {
             status(&root, Some(&id)).unwrap_err(),
             "template extension has content before its first ## heading"
         );
+    }
+
+    /// AC-B6 (R4): one `blocked` entry with every history field, the reason as its note.
+    #[test]
+    fn record_block_appends_one_runner_entry() {
+        let root = tmp("record-block");
+        let id = new_intent(&root, "Blocked once");
+        let before = state(&root, &id).unwrap()["history"]
+            .as_array()
+            .map_or(0, Vec::len);
+        record_block(&root, &id, "plan", "stage_timeout 30m exceeded").unwrap();
+        let history = state(&root, &id).unwrap()["history"].clone();
+        let history = history.as_array().unwrap();
+        assert_eq!(history.len(), before + 1);
+        let e = history.last().unwrap();
+        assert_eq!(
+            (&e["action"], &e["stage"], &e["via"], &e["note"]),
+            (
+                &json!("blocked"),
+                &json!("plan"),
+                &json!("runner"),
+                &json!("stage_timeout 30m exceeded")
+            )
+        );
+        for k in ["at", "by", "origin"] {
+            assert!(e.get(k).is_some(), "{k} missing in {e}");
+        }
+    }
+
+    /// AC-B6 (R4): a missing intent is an error, not a panic, and writes nothing.
+    #[test]
+    fn record_block_missing_intent_returns_err() {
+        let root = tmp("record-block-missing");
+        assert!(record_block(&root, "nope", "plan", "x").is_err());
+        assert!(!intent_dir(&root, "nope").exists());
     }
 
     /// P3b AC17: every stage row has the four board keys; frozen repos carry null PR fields.
