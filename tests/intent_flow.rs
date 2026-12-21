@@ -178,9 +178,25 @@ fn build_gate_evidence_covers_plan_and_repository_implementation_revision() {
             .contains("not complete")
     );
     intent::agent_review(&root, &id, "build", "plan-accept", &plan_revision, None).unwrap();
+    // Pass 2 is due: the brief says so, not "ready for review", so a respawned session does not
+    // review and plan-accept the same plan again.
+    let pass2 = intent::next(&root, "cli", Some(&id)).unwrap()["action"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        pass2.contains("Run Build pass 2")
+            && pass2.contains(&plan_revision)
+            && !pass2.contains("ready for review"),
+        "{pass2}"
+    );
     std::fs::write(root.join("src.rs"), "implemented\n").unwrap();
     intent::report(&root, "cli", Some(&id), "build").unwrap();
     let report = intent::next(&root, "cli", Some(&id)).unwrap();
+    assert!(report["action"]
+        .as_str()
+        .unwrap()
+        .contains("ready for review"));
     let combined = report["review_revision"].as_str().unwrap().to_owned();
     assert!(combined.starts_with("build:"));
     assert_ne!(combined, plan_revision);

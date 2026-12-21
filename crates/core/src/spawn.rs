@@ -253,8 +253,9 @@ Hub: `<hub>`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. \
 dtech-aidlc commands run through the CLI; no MCP server is loaded. \
 Do not push before Deploy. Deploy pushes `aidlc/<id>` and opens one PR per repo in Deploy order, linking the PRs to each other; never merge. \
 If Build needs a different repo set, write `<intent>/repos-change.md` (repos to add or drop, and why) and stop without reporting. \
-If the loop manager cannot start its own subagents (nested subagents are unavailable), coordinate this stage directly in this main session: \
-dispatch the stage agent and then a separate reviewer agent yourself, with the same rules.";
+In Plan, Design, Build and Test this session is `dtech-aidlc-loop-manager`: where the command says to delegate to the loop manager, \
+do that work yourself and never dispatch a `dtech-aidlc-loop-manager` subagent; dispatch the stage agent and then a separate reviewer agent directly, \
+so their steps reach the run log.";
 
 /// `RUNNER_RULES` with the placeholders filled.
 pub fn rules(id: &str, stage: &str, hub: &Path, intent_dir: &Path) -> String {
@@ -297,6 +298,12 @@ pub fn argv(
     ];
     if let Some(m) = model {
         a.extend(["--model".into(), m.into()]);
+    }
+    // Plan..Test: the session itself is the loop manager, so the stage agent and reviewer it
+    // dispatches are direct subagents. A nested subagent's steps never reach stream-json, so
+    // the run log would stand still for as long as it works.
+    if !matches!(stage, "deploy" | "maintain") {
+        a.extend(["--agent".into(), "dtech-aidlc-loop-manager".into()]);
     }
     a.push("--strict-mcp-config".into());
     for d in dirs {
@@ -592,6 +599,8 @@ mod tests {
                 [
                     "--model",
                     "opus",
+                    "--agent",
+                    "dtech-aidlc-loop-manager",
                     "--strict-mcp-config",
                     "--add-dir",
                     hub.join("c").to_str().unwrap()
@@ -620,6 +629,7 @@ mod tests {
             );
             assert!(a[1] != prompt("test", "x"));
             assert!(!a.contains(&"--model".to_owned()));
+            assert!(!a.contains(&"--agent".to_owned()));
             assert_eq!(a.last().unwrap(), "--strict-mcp-config");
         }
         assert_ne!(prompt("deploy", "x"), prompt("maintain", "x"));
@@ -816,8 +826,8 @@ mod tests {
             "{r}"
         );
         assert!(
-            r.contains("nested subagents are unavailable")
-                && r.contains("coordinate this stage directly in this main session")
+            r.contains("this session is `dtech-aidlc-loop-manager`")
+                && r.contains("never dispatch a `dtech-aidlc-loop-manager` subagent")
         );
         assert!(!r.contains('<') && !r.contains('>'));
     }

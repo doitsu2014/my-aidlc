@@ -610,7 +610,7 @@ pub fn decide(
 
 /// Build is `ready` on its plan alone: the current plan revision is accepted, but no
 /// implementation was reported after it (pass 2 reports a `build:` review revision).
-fn build_pass2_due(st: &Value, cur: &str) -> bool {
+pub(crate) fn build_pass2_due(st: &Value, cur: &str) -> bool {
     let b = &st["stages"]["build"];
     cur == "build"
         && b["status"] == "ready"

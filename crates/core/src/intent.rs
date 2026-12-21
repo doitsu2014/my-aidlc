@@ -617,7 +617,14 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
         .filter(|x| st["stages"][x.id]["stale"] == true || (ext_changed && x.id == cur))
         .map(|x| util::rel(root, &dir.join(x.artifact)))
         .collect();
-    let mut action = if status == READY {
+    // Build ready on an accepted plan: pass 2 is due, not a review. Saying "ready for review"
+    // here made every respawned session review and plan-accept the same plan again.
+    let mut action = if crate::runner::build_pass2_due(st, cur) {
+        format!(
+            "The plan is accepted for revision {}: do not review it again. Run Build pass 2: the builder implements plan.md, then call report for {id} build.",
+            st["stages"]["build"]["plan_accepted_revision"].as_str().unwrap_or_default()
+        )
+    } else if status == READY {
         format!("{output} is ready for review. A human runs: dtech-aidlc approve {id} {cur}   or   dtech-aidlc reject {id} {cur} --note \"...\"")
     } else {
         format!(

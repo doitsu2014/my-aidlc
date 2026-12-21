@@ -2,6 +2,11 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.29.1
+
+- Fix: the run log no longer stands still while the builder works. In Plan to Test the runner session is now the loop manager itself (`claude --agent dtech-aidlc-loop-manager`), so the stage agent and the reviewer are its direct subagents and their steps reach the Live log. Before, the loop manager was a subagent and the builder a subagent of it, and `claude` streams no events from a nested subagent. Deploy and Maintain are unchanged. The hub's `claude` needs the `--agent` flag.
+- Fix: a respawned Build session no longer reviews and plan-accepts the same plan again. When the plan is accepted and pass 2 is due, `dtech-aidlc next` now says so ("The plan is accepted for revision …: do not review it again. Run Build pass 2 …") instead of "plan.md is ready for review".
+
 ## 2.29.0
 
 The hub's intent page, tools and block reasons:
