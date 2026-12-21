@@ -2,6 +2,15 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+Markdown in the board:
+
+- A task description and every `.md` intent artifact now show as rendered Markdown (headings, lists, tables, links, code, task lists) instead of raw text. A Preview / Source switch above each one shows the raw text again; Copy still copies the raw file. The board card shows a plain-text excerpt.
+- Mermaid fences (` ```mermaid `) draw as diagrams in both themes. The diagram source runs only in a sandboxed `/mermaid-frame` page (opaque origin, nonce'd scripts, no network) and comes back as a picture; an invalid diagram shows its error and its source. Vendored Mermaid 13.0.0 (MIT) adds about 2.7 MB to the binary.
+- Raw HTML in Markdown is shown as text, images are not fetched (alt text and a link instead), and only `http`, `https` and `mailto` links are active.
+- The page CSP gains `frame-src 'self'` and `img-src blob:`; the frame has its own CSP.
+
 ## 2.30.0
 
 - The hub's intent page puts the Runner and Affected repos on the first screen. Under the stage steps, an Operations band holds the Runner on the left: state, stage and Pause or Retry in its header, Stage, Elapsed, Retries, PID and Model as tiles, and the log in a taller terminal with Follow and Copy. On the right are Affected repos and Work in progress. Each repo is a card with the deploy order, branch and base, a PR pill, the CI badge, and the failing and pending checks as links. The why shows two lines, with the full text under "Files & why". The card's header counts the repos and open PRs and shows the worst CI result. The PR strip in the header is gone. The artifacts take the wide column below. Past answers fold in the rail, with their count, and the audit shows the newest six with "Show all". A blocked run or the session's questions still come first, above the band. Below 1100px every band is one column.
