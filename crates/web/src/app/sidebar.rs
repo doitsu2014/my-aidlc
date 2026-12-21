@@ -5,6 +5,7 @@ use super::client::{self, use_session, ApiError, Conn, NavLink};
 use super::format::{needs_you, RailState};
 use super::palette::{self, Overlay, OverlaySignal};
 use super::ui;
+use super::APP_VERSION;
 use super::{use_mode, Mode, StageRail};
 use leptos::prelude::*;
 use leptos_router::hooks::use_location;
@@ -221,6 +222,7 @@ pub fn Sidebar() -> impl IntoView {
                     <ModeBadge/>
                     {(mode == Mode::Hub).then(|| ui! { <GitHubBadge/> })}
                     <ConnectionBadge/>
+                    <VersionBadge/>
                 </div>
                 <super::theme::ThemeSwitch/>
             </div>
@@ -384,6 +386,12 @@ fn ConnectionBadge() -> impl IntoView {
     }
 }
 
+/// The build version of this hub, `v2.31.0`, as one text node.
+#[component]
+fn VersionBadge() -> impl IntoView {
+    ui! { <span id="app-version" class="badge plain" title="Hub build version">{format!("v{APP_VERSION}")}</span> }
+}
+
 fn set_document_title(title: &str) {
     #[cfg(feature = "hydrate")]
     if let Some(d) = web_sys::window().and_then(|w| w.document()) {
@@ -526,5 +534,46 @@ mod list_tests {
         let html = list_html(Vec::new(), "");
         assert!(!html.contains("Intents"), "{html}");
         assert!(!html.contains("<nav"), "{html}");
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod version_tests {
+    use super::*;
+    use crate::app::{render, Mode};
+
+    /// The text of the `#app-version` element.
+    fn badge_text(html: &str) -> String {
+        let at = html.find("id=\"app-version\"").expect("version badge");
+        let tag = &html[at..];
+        let inner = &tag[tag.find('>').unwrap() + 1..tag.find("</span>").unwrap()];
+        inner.replace("<!>", "")
+    }
+
+    #[test]
+    fn sidebar_in_hub_and_repo_mode_shows_app_version_badge() {
+        for mode in [Mode::Hub, Mode::Repo] {
+            let html = render(mode, || {
+                crate::app::theme::provide_theme();
+                crate::app::palette::provide_overlays();
+                provide_context(leptos_router::location::RequestUrl::new("/"));
+                provide_context(RepoFilter(RwSignal::new(String::new())));
+                provide_context(HubInfo(RwSignal::new(None)));
+                provide_context(Tasks {
+                    list: RwSignal::new(None),
+                    reload: RwSignal::new(0),
+                });
+                provide_context(MonitorIntents {
+                    rows: RwSignal::new(Vec::new()),
+                    trace: RwSignal::new(String::new()),
+                });
+                ui! { <leptos_router::components::Router><Sidebar/></leptos_router::components::Router> }
+            });
+            assert_eq!(
+                badge_text(&html),
+                format!("v{}", env!("CARGO_PKG_VERSION")),
+                "{html}"
+            );
+        }
     }
 }
