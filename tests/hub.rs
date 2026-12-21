@@ -580,6 +580,36 @@ fn cli_and_board_decisions_are_equivalent() {
     assert!(rest.iter().all(|l| !l.contains(&token)), "{rest:?}");
 }
 
+/// The version badge on the served page shows the version `dtech-aidlc --version` prints.
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs dtech-aidlc-web, which CI does not build on Windows"
+)]
+fn app_version_badge_matches_cli_version() {
+    let (home, a, _b) = two_hubs();
+    let server = Server::start(&home, "b");
+    let token = std::fs::read_to_string(home.join("token"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let (status, page) = server.send(&token, "GET", "/", "");
+    assert_eq!(status, 200, "{page}");
+    let at = page
+        .find("id=\"app-version\"")
+        .expect("version badge in the page");
+    let tag = &page[at..];
+    let badge = tag[tag.find('>').unwrap() + 1..tag.find("</span>").unwrap()].replace("<!>", "");
+    let (ok, out, err) = cli(&a, &["--version"]);
+    assert!(ok, "{err}");
+    let version = out
+        .strip_prefix("dtech-aidlc ")
+        .unwrap_or_else(|| panic!("unexpected --version output: {out:?}"))
+        .trim();
+    assert_eq!(badge, format!("v{version}"));
+    server.stop();
+}
+
 /// AC11/R17: the token is only in the startup line; never in another stderr line or the audit file,
 /// also when an audit append fails and is reported on stderr.
 #[test]
