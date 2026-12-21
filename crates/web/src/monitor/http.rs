@@ -23,6 +23,16 @@ pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src '
 /// in `assets_are_csp_safe`.
 pub(crate) const CHART_JS: &str = include_str!("assets/chart.umd.min.js");
 
+/// Vendored Mermaid 13.0.0, unchanged bytes of `dist/mermaid.min.js` from `npm pack mermaid@13.0.0`.
+/// sha256 bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5.
+/// It runs only inside the sandboxed `/mermaid-frame` document, never in the app page. Update by hand with
+/// `crates/web/mermaid/vendor.sh` (edit the version and sha256 there), then update this comment, the sha256
+/// in `mermaid_assets_are_pinned` and the notices in `crates/web/mermaid/THIRD_PARTY_NOTICES.txt`.
+pub(crate) const MERMAID_JS: &str = include_str!("assets/mermaid.min.js");
+
+/// The first-party glue that drives `mermaid.render` inside the frame and talks to the page by `postMessage`.
+pub(crate) const FRAME_JS: &str = include_str!("assets/mermaid-frame.js");
+
 /// The Markdown editor: CodeMirror 6 + @replit/codemirror-vim, built from `crates/web/editor/entry.js`.
 /// Pinned: @codemirror/state 6.7.6, view 6.44.3, commands 6.11.2, language 6.13.1, search 6.7.3,
 /// lang-markdown 6.5.3, @replit/codemirror-vim 6.4.0; built with esbuild 0.28.2.
@@ -4280,6 +4290,40 @@ pub(crate) mod tests {
         let after = get(&ctx, "/api/settings/access", &new).body;
         assert!(!after.contains(&new));
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC10: the vendored Mermaid is the pinned release, and neither script can evaluate strings or write markup.
+    #[test]
+    fn mermaid_assets_are_pinned() {
+        use sha2::{Digest, Sha256};
+        let digest: String = Sha256::digest(MERMAID_JS.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        assert_eq!(
+            digest,
+            "bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5"
+        );
+        assert!(
+            include_str!("http.rs").matches(&digest).count() >= 2,
+            "the doc comment records the sha256"
+        );
+        for banned in ["eval(", "new Function", "</script", "<!--"] {
+            assert!(!MERMAID_JS.contains(banned), "mermaid.min.js: {banned}");
+        }
+        for banned in [
+            "innerHTML",
+            "eval(",
+            "new Function",
+            "document.write",
+            "fetch(",
+        ] {
+            assert!(!FRAME_JS.contains(banned), "mermaid-frame.js: {banned}");
+        }
+        for required in ["securityLevel:'strict'", "event.source !== window.parent"] {
+            assert!(FRAME_JS.contains(required), "mermaid-frame.js: {required}");
+        }
     }
 
     /// The vendored Chart.js: exact banner and its own ban list (pages and the UI source are checked

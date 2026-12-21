@@ -412,6 +412,7 @@ dependencies = [
  "leptos_router",
  "pulldown-cmark",
  "serde_json",
+ "sha2",
  "tokio",
  "tower",
  "wasm-bindgen",

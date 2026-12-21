@@ -50,7 +50,35 @@ include!(concat!(env!("OUT_DIR"), "/site.rs"));
 
 /// The page CSP: today's, plus this response's nonce and `'wasm-unsafe-eval'` (R8).
 pub(crate) fn page_csp(nonce: &str) -> String {
-    format!("default-src 'none'; script-src 'self' 'nonce-{nonce}' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'")
+    format!("default-src 'none'; script-src 'self' 'nonce-{nonce}' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src blob:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'")
+}
+
+/// The CSP of `/mermaid-frame`, which runs the vendored Mermaid inside a sandboxed iframe: scripts only
+/// with this response's nonce, no network (`default-src 'none'`, so no `connect-src`), SVG `<style>`
+/// allowed, and only the hub's own page may embed it.
+pub(crate) fn frame_csp(nonce: &str, port: u16) -> String {
+    format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors http://127.0.0.1:{port}")
+}
+
+/// The frame document: an empty `#out` and the two scripts (the bundle, then the first-party glue)
+/// under one fresh nonce.
+fn frame_response(port: u16) -> axum::response::Response {
+    let nonce = leptos::nonce::Nonce::new();
+    let html = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Diagram renderer</title></head><body><div id=\"out\"></div><script nonce=\"{nonce}\">{}</script><script nonce=\"{nonce}\">{}</script></body></html>",
+        http::MERMAID_JS,
+        http::FRAME_JS
+    );
+    let mut resp = axum::response::Response::new(Body::from(html));
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    if let Ok(csp) = HeaderValue::from_str(&frame_csp(&nonce, port)) {
+        resp.headers_mut()
+            .insert(header::CONTENT_SECURITY_POLICY, csp);
+    }
+    resp
 }
 
 /// The single seam production and the tests both use.
@@ -91,6 +119,10 @@ pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
             "/editor.min.js",
             get(|| async { asset("text/javascript; charset=utf-8", http::EDITOR_JS.as_bytes()) }),
         )
+        .route(
+            "/mermaid-frame",
+            get(|State(ctx): State<Arc<Ctx>>| async move { frame_response(ctx.port) }),
+        )
         .route("/pkg/{file}", get(site_file))
         .fallback(api)
         .with_state(ctx.clone())
@@ -124,7 +156,8 @@ async fn site_file(uri: axum::http::Uri) -> axum::response::Response {
 /// the request goes on to the `/api` adapter (which answers 404 for an unknown path).
 fn page_or_asset(path: &str, hub: bool) -> Option<bool> {
     match path {
-        "/" | "/monitor" | "/settings" | "/chart.umd.min.js" | "/editor.min.js" => Some(true),
+        "/" | "/monitor" | "/settings" | "/chart.umd.min.js" | "/editor.min.js"
+        | "/mermaid-frame" => Some(true),
         "/extensions" => Some(!hub),
         p if p.starts_with("/pkg/") => Some(true),
         p if p == "/board" || p.starts_with("/board/") => Some(hub && http::board_page(p)),
@@ -771,6 +804,14 @@ mod tests {
                 !csp.contains("'unsafe-inline'") && !csp.contains("'unsafe-eval'"),
                 "{path}"
             );
+            for want in [
+                "frame-src 'self'",
+                "img-src blob:",
+                "require-trusted-types-for 'script'",
+                "trusted-types 'none'",
+            ] {
+                assert!(csp.contains(want), "{path}: {want}");
+            }
             assert!(!seen.contains(&n.to_owned()), "nonce reused");
             seen.push(n.to_owned());
             for (i, _) in body.match_indices("<script") {
@@ -802,6 +843,37 @@ mod tests {
         assert_eq!(h["content-security-policy"], super::http::CSP);
         std::fs::remove_dir_all(parent1).unwrap();
         std::fs::remove_dir_all(parent2).unwrap();
+    }
+
+    /// AC9: the Mermaid frame is a nonce-bound, network-free document that only the hub page may embed.
+    #[test]
+    fn mermaid_frame() {
+        let (ctx, parent, _) = fixture(&[]);
+        let mut nonces = Vec::new();
+        for _ in 0..2 {
+            let (status, h, body) = call(&ctx, "GET", "/mermaid-frame", &[]);
+
+            assert_eq!(status, 200);
+            assert_eq!(h["content-type"], "text/html; charset=utf-8");
+            let csp = h["content-security-policy"].to_str().unwrap();
+            let n = nonce(csp).to_owned();
+            assert_eq!(csp, super::frame_csp(&n, 12345));
+            assert!(csp.contains("script-src 'nonce-"), "{csp}");
+            assert!(
+                csp.contains("frame-ancestors http://127.0.0.1:12345"),
+                "{csp}"
+            );
+            assert!(!csp.contains("connect-src"), "{csp}");
+            assert_eq!(body.matches("<script").count(), 2);
+            assert_eq!(body.matches(&format!("<script nonce=\"{n}\">")).count(), 2);
+            assert_eq!(h["cache-control"], "no-store");
+            assert_eq!(h["x-content-type-options"], "nosniff");
+            nonces.push(n);
+        }
+        assert_ne!(nonces[0], nonces[1], "nonce reused");
+        let (status, _, _) = call(&ctx, "GET", "/mermaid-frame?x=1", &[]);
+        assert_eq!(status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// Every `.rs` file under `src/app`, as `(path, text)`.
