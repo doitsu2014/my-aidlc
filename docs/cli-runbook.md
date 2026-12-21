@@ -1,0 +1,333 @@
+# dtech-aidlc CLI runbook
+
+How the loop works, what each stage and step means, and which commands and features you can use. To install, read the [installation guide](installation.md). For how it is built, read the [architecture docs](architecture/README.md).
+
+## 1. The core idea
+
+1. Writing code is no longer the slow part. Planning, review and release are.
+2. So every change runs through six stages. Each stage ends with **one committed artifact**, and the next stage starts by reading it.
+3. Claude writes every artifact. **You decide every gate.**
+4. Maintain feeds what it learned into a new intent, so the line becomes a loop.
+5. The chain of artifacts plus `state.json` history is the audit trail: who asked, what the agent made, who approved it.
+
+```
+plan → design → build → test → deploy → maintain ─┐
+  ↑                                                │
+  └──────────── next intent (--parent) ────────────┘
+```
+
+**Words you will see**
+
+| Word | Means |
+|---|---|
+| **Intent** | One change, from idea to production. Lives in `.dtech-aidlc/intents/<id>/`. |
+| **Stage** | One of the six steps above. Each has one slash command, one subagent and one artifact. |
+| **Artifact** | The Markdown file a stage writes, with required `## ` sections. |
+| **Brief** | What `next` prints: agent, model, inputs, output path, required headings, template. |
+| **Report** | `report` checks that every required section exists and has content, then marks the stage `ready`. |
+| **Gate** | Your decision on a `ready` stage: approve, reject, go back, skip or close. |
+
+## 2. Who does what
+
+| Who | Does | Never does |
+|---|---|---|
+| **You** | Start intents, read artifacts, answer the gate question, authorize production changes | Write artifacts yourself (correct them through a reject note instead) |
+| **Claude** (main session) | Runs the stage command, hands work to the subagent, runs `report`, asks the gate question, runs `dtech-aidlc decide` after your answer | Decides a gate without your answer; runs the typed gate verbs |
+| **Subagent** | Does one stage's work and writes one artifact | Touches another stage's artifact |
+| **dtech-aidlc** | Owns state, checks sections, records history and telemetry | Decides anything |
+
+## 3. Before you start (once per project)
+
+1. **Install** dtech-aidlc and run `dtech-aidlc install` in the project: see the [installation guide](installation.md).
+2. **Write `CLAUDE.md`** at the repo root. Run `/init`, then cut it to one page: one command each for build, test and lint (each exits non-zero on failure), the conventions that matter, and the mistakes Claude keeps making. When Claude makes a mistake twice, add the fix here.
+3. **Write skills** for standards that must hold every time (security, API style, brand, diagrams): `.claude/skills/<name>/SKILL.md`. Its `description` says when it applies. The designer loads every skill that applies.
+4. **Back hard rules with hooks.** A skill is advice; a hook in `.claude/settings.json` blocks the action. Use hooks for protected paths, secrets in the diff, and edits to test files during a bug fix.
+5. **Pick one source of truth per artifact.** If Jira or another tool holds the record, link both ways: the artifact names the ticket id, the ticket names the commit.
+
+## 4. Every stage, the same four steps
+
+```sh
+/dtech-aidlc-<stage> [<id>]        # 1. Claude: brief → subagent → artifact → report
+# 2. you read .dtech-aidlc/intents/<id>/<artifact>
+# 3. Claude asks the gate question: Approve, Reject, Go back, Skip or close
+#    you answer; Claude runs `dtech-aidlc decide <id> …` (the permission prompt stays on)
+/dtech-aidlc-<next stage>          # 4. go on
+```
+
+| Step | What happens | Command underneath |
+|---|---|---|
+| 1. Brief | dtech-aidlc prints what the stage needs: agent, model, input files, output path, headings | `dtech-aidlc next [<id>]` |
+| 2. Work | The stage subagent reads the inputs and writes the artifact | — |
+| 3. Report | Every required section must exist and have real content; template hints `<!-- … -->` do not count. Passing marks the stage `ready` | `dtech-aidlc report [<id>] <stage>` |
+| 4. Gate | You decide; the next stage opens on approve | `decide` (Claude, after you answer) or a typed verb (you) |
+
+No AskUserQuestion in your harness? Claude prints the typed gate; run it yourself with `!`:
+`! dtech-aidlc approve <id> <stage>`, `! dtech-aidlc reject <id> <stage> --note "…"`, `! dtech-aidlc back <id> <stage> --note "…"`.
+
+`<id>` is optional for `next` and `report` when only one intent is open. `/dtech-aidlc-status` lists open intents and the one next action.
+
+## 5. The six stages
+
+| Stage | Command | Subagent (default model) | Artifact | Required sections |
+|---|---|---|---|---|
+| Plan | `/dtech-aidlc-plan <idea>` | `dtech-aidlc-planner` (opus) | `intent.md` | Problem · Who · Outcome · Signals of success · Out of scope |
+| Design | `/dtech-aidlc-design` | `dtech-aidlc-designer` (opus) | `spec.md` | Requirements · Design · Diagrams · Acceptance criteria · Risks · Skills applied |
+| Build | `/dtech-aidlc-build` | `dtech-aidlc-builder` (sonnet) | `plan.md` + commits | Steps · Files touched · Risks · Proof |
+| Test | `/dtech-aidlc-test` | `dtech-aidlc-tester` (sonnet) | `test-report.md` | Commands run · Results · Acceptance criteria check · Gaps |
+| Deploy | `/dtech-aidlc-deploy` | `dtech-aidlc-releaser` (sonnet) | `review.md` + PR | PR · Findings · CI status · Release decision |
+| Maintain | `/dtech-aidlc-maintain` | `dtech-aidlc-operator` (sonnet) | `maintain.md` | Observed · Diagnosis · Action · Lessons · Next intent |
+
+In a hub, Design also requires `## Affected repos`.
+
+### 5.1 Plan → `intent.md`: what and why
+
+Capture the request in the requester's words. No solution yet.
+
+- **Start:** `/dtech-aidlc-plan <idea, ticket link or incident>`. Add `--parent <id>` when the idea comes from an earlier intent's Maintain.
+- **Give Claude:** real sources (ticket links, chat threads, metrics). The planner quotes them and does not invent users or data. Lessons in `.dtech-aidlc/lessons.md` are read too.
+- **Approve when:** a product owner agrees after two minutes of reading; each signal of success is checkable (a metric with a band, or a behavior a test can see); a requester's proposed solution is marked "proposed by requester".
+- **Reject when:** it invents data, names a solution as the problem, or a signal cannot be checked.
+
+### 5.2 Design → `spec.md`: requirements and design in one pass
+
+- **Start:** `/dtech-aidlc-design`.
+- **Give Claude:** your skills in `.claude/skills/`. The designer lists the ones it used under **Skills applied**.
+- **Approve when:** each requirement traces to the intent's Problem or Outcome; each acceptance criterion is testable (Given/When/Then, or a command and its expected result); the Mermaid diagrams match the Design section, or the spec says "none" and why; open questions are answered or carried forward.
+- **Read Risks first.** Anything marked *regulated* or *critical* goes to its policy owner before you approve, and needs a human reviewer at Deploy.
+
+### 5.3 Build → `plan.md` + commits: nothing is built without an accepted plan
+
+Build runs in two passes:
+
+1. **Plan pass.** The builder reads the code and writes `plan.md`. It changes no other file.
+2. **Plan acceptance.** Claude asks: Accept, Change, or Go back to design. Ask yourself: what can this break, which step is riskiest, what was left out? Accept is recorded as `plan-accept` in history. A plan changed after acceptance must be accepted again.
+3. **Implement pass.** The builder follows the plan, tests each step and commits with the intent id. If the work departs from the plan, it updates `plan.md`.
+
+- **Accept the plan when:** an engineer who missed the conversation could build from it alone.
+- **Approve the gate when:** every plan step is committed and its test passes, or a blocked step is named with a reason.
+- **If the builder says the spec is wrong,** do not patch around it: go back to Design.
+
+### 5.4 Test → `test-report.md`: evidence, not claims
+
+- **Start:** `/dtech-aidlc-test`.
+- **Give Claude:** a feedback loop: the build and test commands in `CLAUDE.md`; for UI work, a browser or screenshot tool.
+- **Approve when:** every acceptance criterion is *pass*, *fail* or *not checked*, each with the command and output that prove it.
+- **Read Gaps.** An unchecked criterion is a risk you accept by approving.
+- **On failure:** reject Build with a note, then run `/dtech-aidlc-build`. The tester may add tests but never changes product code.
+- **Bug fixes:** commit a failing test first, see it fail for the right reason, then fix the code without editing the test.
+
+### 5.5 Deploy → `review.md` + PR: up to the production gate, never past it
+
+- **Start:** `/dtech-aidlc-deploy`. The releaser reviews the diff against spec and plan, opens or updates the PR, reads CI and writes a decision.
+- **Findings** are ranked blocker, major, minor, with file and line. The releaser fixes nothing; findings go back to Build.
+- **Decision:** `ready`, `ready-with-risks` or `not-ready`, with one line of reason. Claude asks a second question ("Accept the release?") before approving.
+- **Approve when:** you accept the release. Merge and deploy through your normal pipeline.
+- **Always add a human code review** for auth, payments, data migrations, infrastructure and anything marked regulated or critical. Protect the main branch so the agent has no route to push to it.
+
+### 5.6 Maintain → `maintain.md`: check the outcome, close the loop
+
+- **Start:** `/dtech-aidlc-maintain`. Name the metric and log sources Claude can reach.
+- **Approve when:** each signal of success has a verdict with a number and its source, and Next intent is filled ("none" or a seed).
+- The operator proposes actions (rollback, fix, config change). It never changes production; you authorize.
+- Lessons go to `.dtech-aidlc/lessons.md`, which Plan and Design read next time.
+- If Next intent is not "none": `/dtech-aidlc-plan --parent <id> <seed>`.
+
+## 6. Gates
+
+| Decision | Use when | Effect |
+|---|---|---|
+| **Approve** | The artifact is complete, correct and you would sign it | `ready` → `approved`; your name goes into history; the next stage opens |
+| **Reject** | Something must change. The note says *what*, not just "wrong" | That stage and every later one → `pending`. Works on the open stage or an earlier one. Artifacts stay; the agent revises them with your note |
+| **Go back** | An earlier stage needs a revision | That earlier stage and every later one → `pending`, note `back: <note>`. Later artifacts are marked `stale`; `next` lists them and the agent rewrites them |
+| **Skip** | A real reason exists, e.g. "one-line fix, the intent is the spec" | Stage → `skipped`, reason recorded. Prefer skipping Design for tiny changes; do not skip Test |
+| **Close** | Work dropped, replaced, or finished outside the loop | Intent → `closed` at any stage. Start a follow-up with `--parent <id>` |
+
+**Stage status:** `pending` (not reported, or sent back) · `ready` (passed `report`, waiting for you) · `approved` · `skipped`. An intent's stage is the first one not approved or skipped, `done`, or `closed`.
+
+**Revision check.** `report` and `next` print the artifact's revision. `approve` and `reject` accept `--revision <r>` and refuse if the artifact changed since you read it.
+
+### Why Claude cannot approve
+
+- `dtech-aidlc install` adds deny rules for the typed verbs `approve`, `reject`, `back`, `skip` and `close`. The MCP server offers none of them.
+- Claude runs a gate only with `dtech-aidlc decide`, after you answer. `install` adds no allow rule for it, so the Claude Code permission prompt stays on: your answer is the first human step, the prompt is the second.
+- Bash deny rules are a guard against mistakes, not a security boundary. Each gate records `by` (`$DTECH_AIDLC_ACTOR` or your OS user), `origin` (`claude-session` or `terminal`) and `via` (`ask` = `decide`, `cli` = typed verb, `board` = web app). Check `via` in `state.json` history.
+- A regulated team puts `Bash(dtech-aidlc decide:*)` in managed `ask` (always prompt) or `deny` (typed gates only), and keeps deny rules and hooks in managed settings.
+
+## 7. Features you can use
+
+### 7.1 Let it run to Test: `/dtech-aidlc-loop`
+
+`/dtech-aidlc-loop <id>` hands one intent to the `dtech-aidlc-loop-manager`, which shows the current stage and the stopping reason. An unknown id is treated as a new idea and started as a new intent.
+
+- Within this loop only, a delegated reviewer decides the Plan, Design, Build and Test gates and the separate Build plan acceptance, each tied to the reviewed artifact revision. Reviewer identity and independence are not authenticated or a security guarantee.
+- On a recoverable failure in the current stage it diagnoses, states a fix and retries, at most 2 repairs per stage. Missing, stale or ambiguous evidence still stops it.
+- It never starts Deploy or Maintain. Human workflows outside the loop are unchanged.
+- It is not Claude Code `/loop` and not a recurring job: no interval, no scheduled rerun. Resume it after a decision to re-read state.
+- Do not run concurrent operations on the same intent: there is no per-intent lock.
+
+### 7.2 Models per agent
+
+```sh
+dtech-aidlc config model                              # list
+dtech-aidlc config model dtech-aidlc-tester haiku     # set
+dtech-aidlc config model dtech-aidlc-tester default   # back to the prompt's default
+```
+
+Values: `opus` · `sonnet` · `haiku` · `fable` · `inherit` (the main session's model) · a full id such as `claude-opus-5-5` · `default`. dtech-aidlc rewrites the installed subagent file, so no prompt edit is needed. Keep Design on `opus`; mistakes there cost the most. Use `haiku` for the tester on a cheap, well-tested repo, or `opus` for the releaser on regulated code. In a hub, `dtech-aidlc intent model <id> <model|default>` picks the model for one intent's next runner sessions.
+
+### 7.3 Project extensions
+
+Add project knowledge to an agent, or extra required sections to an artifact, without changing the loop. `/dtech-aidlc-expand` guides you through choosing and writing one; it creates nothing itself.
+
+| File | Adds | Names |
+|---|---|---|
+| `.dtech-aidlc/agents/<agent>.md` | Instructions for one standard agent | `dtech-aidlc-planner`, `-designer`, `-builder`, `-tester`, `-releaser`, `-operator`, `-loop-manager` |
+| `.dtech-aidlc/templates/<stage>.md` | Required sections for one stage's artifact | `plan`, `design`, `build`, `test`, `deploy`, `maintain` |
+
+Rules for a template file: one or more top-level `## ` headings, each with real guidance; no prose before the first heading; no heading that repeats a standard or another extension heading (case-insensitive). The heading becomes required; its guidance is not copied into the artifact.
+
+- Extensions are read from the project root on every `next` and `report`. A missing file means no extension; an unreadable, invalid UTF-8, malformed or root-escaping file fails with its path. No home or global fallback. Contents are never stored in state or telemetry.
+- Standard instructions, standard templates and human gates win over extensions. Conflicts are surfaced for review, not followed. Extensions are trusted project text, not a security boundary. Never put secrets in them.
+- If you edit a template after a brief, run `next` again and bring the artifact in line before `report`.
+- `report` checks that sections exist and have content, not that the instructions were followed. Review the output yourself.
+
+Example: ask the designer for an illustrative HTML mockup. `.dtech-aidlc/agents/dtech-aidlc-designer.md`:
+
+```markdown
+When useful, create a supporting HTML mockup at `mockups/design-preview.html`
+under the current intent directory. Never overwrite an existing file. Keep it
+self-contained: no network, CDNs, external fonts, credentials or real personal
+data. In the spec's `## Screen designs`, link each screen to requirement IDs and
+system paths, or say that evidence is missing.
+```
+
+`.dtech-aidlc/templates/design.md`:
+
+```markdown
+## Screen designs
+For each screen in an optional mockup, list the requirement IDs and system paths
+that ground it, or state that evidence is missing. Label the mockup illustrative.
+```
+
+In a hub, extensions have layers (standard → hub → each affected repo from Build on); see the [app and hub BRDs](brd/README.md).
+
+### 7.4 Hub mode from the terminal
+
+A hub groups tasks across several repos, and a runner starts one `claude -p` session per stage for you. Setup is in the [installation guide](installation.md#5-set-up-a-hub-optional).
+
+```sh
+dtech-aidlc task new "Refunds" --type feature --hints payments-api   # task t-0001 in New
+dtech-aidlc start "Refund API" --task t-0001                          # intent, queued at once (costs tokens)
+dtech-aidlc hub run                                                   # run the queue here (Unix), or use dtech-aidlc-web
+dtech-aidlc status <id>                                               # stages, plus each repo's PR and CI
+```
+
+- Each stage has a gate policy, `human` or `delegated` (`dtech-aidlc settings workflow --gates design=human,…`). Defaults: Plan to Test `delegated`, Deploy and Maintain `human`. A `human` stage waits as `awaiting_approval` for `dtech-aidlc approve|reject` or the board.
+- Runner states: `queued` → `running` → `awaiting_approval`, `needs_input` (the session asked questions: answer with `dtech-aidlc intent answer <id>` or on the board) or `blocked` (read the reason, fix, then `dtech-aidlc intent retry <id>`; nothing respawns on its own).
+- Control an intent: `intent run|pause|resume|retry <id>`; ship work in progress with `intent commit|pr|ship <id>`.
+- Build and later work in `<hub>/.dtech-aidlc/worktrees/<id>/<repo>` on branch `aidlc/<id>`. The hub never merges a PR.
+
+### 7.5 Telemetry and usage
+
+Every CLI and MCP operation writes one event (intent, stage, agent, model, via, origin, outcome, duration) to the machine database. It never stores titles, notes or artifact text. The `Stop` and `SessionEnd` hooks that `install` adds also record token usage per session and per intent.
+
+```sh
+dtech-aidlc monitor              # intents and newest events of every registered repo
+dtech-aidlc monitor <id>         # one intent's timeline
+dtech-aidlc usage <id>           # tokens, sessions, events and errors of one intent
+dtech-aidlc-web                  # the same data in the browser: Monitor
+```
+
+Use it to see where intents wait: a long gap before `gate.approved` is a review bottleneck, not a coding one. Set `DTECH_AIDLC_TELEMETRY=off` to turn it off. Usage numbers that are unknown show as `unknown`, never as a made-up zero.
+
+## 8. Command reference
+
+Add `--json` to any command. `dtech-aidlc help` prints the full list.
+
+**Loop**
+
+| Command | Who | Does |
+|---|---|---|
+| `dtech-aidlc start "<idea>" [--parent <id>] [--task <id>]` | you, Claude | new intent at Plan |
+| `dtech-aidlc status [<id>]` | you, Claude | all intents, or one in full |
+| `dtech-aidlc next [<id>]` | you, Claude | brief for the current stage |
+| `dtech-aidlc report [<id>] <stage>` | you, Claude | check sections → `ready` |
+| `dtech-aidlc approve <id> <stage> [--note "…"] [--revision <r>]` | **you only** | approve, open the next stage |
+| `dtech-aidlc reject <id> <stage> --note "…" [--revision <r>]` | **you only** | that stage and later → `pending` |
+| `dtech-aidlc back <id> <stage> --note "…"` | **you only** | earlier stage and later → `pending`; later artifacts `stale` |
+| `dtech-aidlc skip <id> <stage> --reason "…"` | **you only** | current stage → `skipped` |
+| `dtech-aidlc close <id> --reason "…"` | **you only** | end the intent at any stage |
+| `dtech-aidlc decide <id> <approve\|reject\|back\|skip\|close\|plan-accept> [<stage>] [--note "…"]` | Claude, after your answer | runs that gate with `via: ask` |
+| `dtech-aidlc review <id> <stage> <approve\|reject\|plan-accept> <revision> [--note "…"]` | delegated reviewer | agent review in `/dtech-aidlc-loop` and hub `delegated` stages |
+| `dtech-aidlc ask <id>` | runner session | questions for a person as JSON on stdin, then stop |
+
+**Setup and settings**
+
+| Command | Does |
+|---|---|
+| `dtech-aidlc install [--harness claude]` | agents, commands, deny rules, hooks, MCP server; safe to rerun |
+| `dtech-aidlc config model [<agent> <model>]` / `config reload <agent>` | list or set a model / rewrite the installed agent file |
+| `dtech-aidlc repos` | list `.dtech-aidlc/repos.json` |
+| `dtech-aidlc init --hub <dir> [--name "<n>"]` | create and register a hub |
+| `dtech-aidlc registry` / `registry remove <name>` | registered repos and hubs / drop a missing one |
+| `dtech-aidlc port [<n>\|default]` / `token show\|rotate` | web app port / access token |
+
+**Hub** (add `--hub <name>` when several hubs are registered)
+
+| Command | Does |
+|---|---|
+| `dtech-aidlc task new\|list\|show\|edit\|done\|delete …` | manage tasks |
+| `dtech-aidlc hub run` | run the queue in this terminal (Unix) |
+| `dtech-aidlc intent run\|pause\|resume\|retry\|answer\|commit\|pr\|ship\|model <id> …` | control one intent's runner |
+| `dtech-aidlc settings general\|workflow …` | hub name, gate policy, `max_parallel`, `stage_timeout` |
+| `dtech-aidlc repos add\|edit\|delete\|check <name> …` | hub repos and access check |
+| `dtech-aidlc extensions list\|show\|save …` | hub extension layer |
+| `dtech-aidlc github status\|login\|switch\|logout\|method\|set-token\|remove-token\|test` | GitHub access |
+| `dtech-aidlc ai status\|use\|set-key\|remove-key\|test\|models\|profile set\|profile delete` | AI profiles |
+
+**Monitor and telemetry:** `dtech-aidlc monitor [<id>] [--repo <n>] [--limit <n>]`, `dtech-aidlc usage <id>`, `dtech-aidlc telemetry collect-session [--hook]`.
+
+## 9. Common errors
+
+| Message | Fix |
+|---|---|
+| `plan is pending; its artifact must be reported first` | run the stage command, or `dtech-aidlc report <id> plan` |
+| `… is incomplete: - empty section: ## Who` | fill that section; template hints do not count |
+| `… does not exist; write it first` | the subagent has not written the artifact yet |
+| `<id> is at stage build, not design` | decide the current stage first |
+| `several open intents (a, b); pass an intent id` | add the id |
+| `design has nothing to reject yet` | only a reported or approved stage can be rejected |
+| `build is the open stage or not reached; use reject` | `back` needs an earlier stage; use `reject` for the open one |
+| `extensions invalid: …` | fix the named extension file (duplicate or empty heading, bad file) |
+
+An invalid `.dtech-aidlc/config.json` blocks every transition that keeps an intent open; fix the file (`close` still works).
+
+## 10. What to commit
+
+| Path | Commit? |
+|---|---|
+| `.dtech-aidlc/intents/`, `lessons.md`, `config.json`, `repos.json`, `agents/`, `templates/` | yes |
+| `.claude/settings.json`, `.mcp.json`, `CLAUDE.md`, `.claude/skills/` | yes; review changes to `CLAUDE.md` and skills like code |
+| `.claude/agents/`, `.claude/commands/` | your choice (`install` regenerates them) |
+| Hub: `intents/*/runs/`, `worktrees/`, `repos/` | ignore |
+
+## 11. Start small
+
+You do not need all six stages on day one.
+
+1. Write a `CLAUDE.md` with your build and test commands.
+2. Run Plan → Build → Test on one real change. Skip the others with a reason.
+3. Add Design once you have one skill worth enforcing.
+4. Add Deploy once you have a review checklist and branch protection.
+5. Add Maintain once rollback is one rehearsed command.
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `DTECH_AIDLC_ACTOR` | name recorded as `by` on gates (default: OS user) |
+| `DTECH_AIDLC_TELEMETRY=off` | no telemetry, no transcript reads |
+| `DTECH_AIDLC_HOME` | moves `~/.dtech-aidlc` (absolute path); use a temp dir to experiment |
+| `DTECH_AIDLC_ROOT` | project root; the runner sets it for each session |
+| `DTECH_AIDLC_CLAUDE` / `DTECH_AIDLC_GH` | the `claude` / `gh` binary the hub uses |
+| `DTECH_AIDLC_GITHUB_URL` | clone URL prefix for hub clones (default `https://github.com/`) |
