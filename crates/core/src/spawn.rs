@@ -229,7 +229,8 @@ pub fn agents_json(root: &Path) -> Result<Value, String> {
             .and_then(|fm| fm.lines().find_map(|l| l.strip_prefix("description:")))
             .map(str::trim)
             .unwrap_or_default();
-        let mut a = json!({"description": description, "prompt": body(text)});
+        let prompt = format!("{}\n\n{WAIT_RULES}", body(text));
+        let mut a = json!({"description": description, "prompt": prompt});
         let model = config::model_for(root, name)?.0;
         if model != "inherit" {
             a["model"] = json!(model);
@@ -238,6 +239,15 @@ pub fn agents_json(root: &Path) -> Result<Value, String> {
     }
     Ok(Value::Object(out))
 }
+
+/// How a runner session and every stage agent wait on a long command. Stage agents run as
+/// subagents and never see `RUNNER_RULES`, so `agents_json` appends this to each prompt too.
+pub const WAIT_RULES: &str = "Waiting on long commands: never sleep a fixed time and hope a command is done. \
+Run a long build or test in the foreground with the Bash tool's timeout set high enough for it, up to its maximum. \
+If it can outlast that maximum, run it in the background with its output in a log file and its exit code written to a marker file when it ends, \
+then wait in one Bash call that checks the marker every few seconds and returns as soon as it exists \
+(`until test -f \"$DONE\"; do sleep 5; done`, under a timeout), and repeat that call until it exists. \
+Run one build or test command at a time per worktree: two at once wait on each other's locks.";
 
 /// Appended to the session's system prompt (spec D4, notes 4/5).
 pub const RUNNER_RULES: &str = "You run under the dtech-aidlc hub runner for intent `<id>`, stage `<stage>`. \
@@ -259,7 +269,7 @@ so their steps reach the run log.";
 
 /// `RUNNER_RULES` with the placeholders filled.
 pub fn rules(id: &str, stage: &str, hub: &Path, intent_dir: &Path) -> String {
-    RUNNER_RULES
+    format!("{RUNNER_RULES} {WAIT_RULES}")
         .replace("<id>", id)
         .replace("<stage>", stage)
         .replace("<hub>", &hub.display().to_string())
@@ -799,6 +809,12 @@ mod tests {
                 && !b["prompt"].as_str().unwrap().contains("\nmodel: ")
         );
         assert_eq!(b["model"], "sonnet");
+        for (name, _) in stages::AGENTS {
+            assert!(
+                a[name]["prompt"].as_str().unwrap().ends_with(WAIT_RULES),
+                "{name}"
+            );
+        }
         assert!(a["dtech-aidlc-tester"].get("model").is_none());
     }
 
@@ -829,6 +845,7 @@ mod tests {
             r.contains("this session is `dtech-aidlc-loop-manager`")
                 && r.contains("never dispatch a `dtech-aidlc-loop-manager` subagent")
         );
+        assert!(r.ends_with(WAIT_RULES) && r.contains("never sleep a fixed time"));
         assert!(!r.contains('<') && !r.contains('>'));
     }
 }
