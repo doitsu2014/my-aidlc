@@ -9,8 +9,9 @@ use super::editor::MarkdownEditor;
 use super::format::{
     answer_body, approve_body, artifact_tabs, back_body, block_notice, ci_checks, ci_rollup,
     decision_row, deploy_risks, dur, earlier_stages, full, gate_body, merged_failing, needs_you,
-    next_tab, pending_questions, rail_label, rail_state, short, type_chip, type_matches,
-    BlockNotice, Decision, LiveLog, Need, NeedItem, NextStep, MODEL_CHOICES, STRIP_MAX, TASK_TYPES,
+    next_tab, page_window, pending_questions, rail_label, rail_state, short, type_chip,
+    type_matches, BlockNotice, Decision, LiveLog, Need, NeedItem, NextStep, PageWindow,
+    EVENTS_PAGE_SIZE, MODEL_CHOICES, STRIP_MAX, TASK_TYPES,
 };
 use super::markdown::{self, is_markdown, DocBody, ViewToggle};
 use super::settings::{rows_of, text};
@@ -2468,31 +2469,90 @@ fn Telemetry(id: String) -> impl IntoView {
             }
         }
     });
-    let rows = move || {
-        events.get().flatten().map(|r| {
-            or_error(r, |v| {
-                rows_of(&v["events"])
-                    .into_iter()
-                    .rev()
-                    .map(|e| {
-                        let cells = [local(e["ts"].as_str().unwrap_or("")), text(&e["event"]), text(&e["stage"]), text(&e["agent"]), text(&e["model"]), via_label(&e["via"]), text(&e["outcome"])];
-                        let ms = e["ms"].as_f64().map(dur).unwrap_or_default();
-                        ui! { <tr class:has-error={e["outcome"] == "error"}>{cells.map(|c| ui! { <td>{c}</td> })}<td class="num">{ms}</td></tr> }
-                    })
-                    .collect_view()
-            })
-        })
+    let page = RwSignal::new(0usize);
+    let body = move || match events.get().flatten() {
+        None => ui! { <EventsTable events=Vec::new() page/> }.into_any(),
+        Some(r) => or_error(r, |v| {
+            let newest_first: Vec<Value> = rows_of(&v["events"]).into_iter().rev().collect();
+            ui! { <EventsTable events=newest_first page/> }
+        }),
     };
     ui! {
         <div class="flex flex-col gap-6">
             <Usage ids=vec![id]/>
-            <Card title="Events">
-                <div class="overflow-auto max-h-[70vh]"><table class="w-full border-collapse">
-                    <thead><tr><th>"Time"</th><th>"Event"</th><th>"Stage"</th><th>"Agent"</th><th>"Model"</th><th>"Via"</th><th>"Outcome"</th><th>"ms"</th></tr></thead>
-                    <tbody><Suspense>{rows}</Suspense></tbody>
-                </table></div>
-            </Card>
+            <Card title="Events"><Suspense>{body}</Suspense></Card>
         </div>
+    }
+}
+
+/// The Events table: one page of `events` (newest first), and the pager when there is more than one.
+#[component]
+fn EventsTable(events: Vec<Value>, page: RwSignal<usize>) -> impl IntoView {
+    let wrap = NodeRef::<leptos::html::Div>::new();
+    let total = events.len();
+    let window = move || page_window(total, page.get(), EVENTS_PAGE_SIZE);
+    let rows = move || {
+        let w = window();
+        events[w.start..w.end]
+            .iter()
+            .map(|e| {
+                let cells = [local(e["ts"].as_str().unwrap_or("")), text(&e["event"]), text(&e["stage"]), text(&e["agent"]), text(&e["model"]), via_label(&e["via"]), text(&e["outcome"])];
+                let ms = e["ms"].as_f64().map(dur).unwrap_or_default();
+                ui! { <tr class:has-error={e["outcome"] == "error"}>{cells.map(|c| ui! { <td>{c}</td> })}<td class="num">{ms}</td></tr> }
+            })
+            .collect_view()
+    };
+    let pager = move || {
+        let w = window();
+        (w.pages > 1).then(|| ui! { <EventsPager window=w total page wrap/> })
+    };
+    ui! {
+        <div class="flex flex-col gap-3">
+            <div class="overflow-auto max-h-[70vh]" node_ref=wrap><table class="w-full border-collapse">
+                <thead><tr><th>"Time"</th><th>"Event"</th><th>"Stage"</th><th>"Agent"</th><th>"Model"</th><th>"Via"</th><th>"Outcome"</th><th>"ms"</th></tr></thead>
+                <tbody>{rows}</tbody>
+            </table></div>
+            {pager}
+        </div>
+    }
+}
+
+/// Previous / Next and where the page sits; a page change scrolls the table back to the top.
+#[component]
+fn EventsPager(
+    window: PageWindow,
+    total: usize,
+    page: RwSignal<usize>,
+    wrap: NodeRef<leptos::html::Div>,
+) -> impl IntoView {
+    let scroll_top = move || {
+        if let Some(el) = wrap.get_untracked() {
+            el.set_scroll_top(0);
+        }
+    };
+    let previous = move |_: leptos::ev::MouseEvent| {
+        page.update(|p| *p = p.saturating_sub(1));
+        scroll_top();
+    };
+    let next = move |_: leptos::ev::MouseEvent| {
+        page.update(|p| *p += 1);
+        scroll_top();
+    };
+    let status = format!(
+        "Showing {}–{} of {} · Page {} of {}",
+        window.start + 1,
+        window.end,
+        total,
+        window.page + 1,
+        window.pages
+    );
+    let (first, last) = (window.page == 0, window.page + 1 >= window.pages);
+    ui! {
+        <nav aria-label="Events pages" class="flex items-center gap-3 flex-wrap">
+            <span aria-live="polite">{status}</span>
+            <button type="button" class="btn" disabled=first on:click=previous>"Previous"</button>
+            <button type="button" class="btn" disabled=last on:click=next>"Next"</button>
+        </nav>
     }
 }
 
@@ -2500,6 +2560,116 @@ fn Telemetry(id: String) -> impl IntoView {
 mod tests {
     use super::*;
     use crate::app::{render, Mode};
+
+    /// `n` events, newest first, named `e1..eN`.
+    fn seed(n: usize) -> Vec<Value> {
+        (1..=n)
+            .map(|i| json!({"ts": "2026-01-01T00:00:00Z", "event": format!("e{i}"), "outcome": "ok", "ms": 10}))
+            .collect()
+    }
+
+    fn table_html(events: Vec<Value>, page: usize) -> String {
+        render(Mode::Hub, || {
+            let page = RwSignal::new(page);
+            ui! { <EventsTable events page/> }
+        })
+    }
+
+    fn tbody_rows(html: &str) -> usize {
+        let body = html
+            .split("<tbody")
+            .nth(1)
+            .and_then(|b| b.split("</tbody>").next());
+        body.map_or(0, |b| b.matches("<tr").count())
+    }
+
+    /// The event name of each row, in order (the second cell).
+    fn event_cells(html: &str) -> Vec<String> {
+        let body = html
+            .split("<tbody")
+            .nth(1)
+            .and_then(|b| b.split("</tbody>").next())
+            .unwrap_or("");
+        body.split("<tr")
+            .skip(1)
+            .filter_map(|row| row.split("<td").nth(2))
+            .map(|cell| {
+                let inner = &cell[cell.find('>').unwrap() + 1..cell.find("</td>").unwrap()];
+                inner.replace("<!>", "")
+            })
+            .collect()
+    }
+
+    /// The opening tag of the button labelled `label`.
+    fn button_tag<'a>(html: &'a str, label: &str) -> &'a str {
+        let end = html
+            .find(&format!(">{label}</button>"))
+            .unwrap_or_else(|| panic!("{label}: {html}"));
+        let start = html[..end].rfind("<button").unwrap();
+        &html[start..end]
+    }
+
+    #[test]
+    fn events_table_first_page_shows_50_newest_rows_with_pager_and_previous_disabled() {
+        let html = table_html(seed(120), 0);
+        assert_eq!(tbody_rows(&html), 50, "{html}");
+        assert_eq!(event_cells(&html)[0], "e1", "{html}");
+        assert!(html.contains("Page 1 of 3"), "{html}");
+        assert!(html.contains("Showing 1–50 of 120"), "{html}");
+        assert!(button_tag(&html, "Previous").contains("disabled"), "{html}");
+        assert!(!button_tag(&html, "Next").contains("disabled"), "{html}");
+    }
+
+    #[test]
+    fn events_table_last_page_shows_remaining_rows_with_next_disabled() {
+        let html = table_html(seed(120), 2);
+        assert_eq!(tbody_rows(&html), 20, "{html}");
+        assert!(html.contains("Page 3 of 3"), "{html}");
+        assert!(button_tag(&html, "Next").contains("disabled"), "{html}");
+        assert!(
+            !button_tag(&html, "Previous").contains("disabled"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn events_table_pages_together_show_every_event_once_in_order() {
+        let shown: Vec<String> = (0..3)
+            .flat_map(|p| event_cells(&table_html(seed(120), p)))
+            .collect();
+        let all: Vec<String> = (1..=120).map(|i| format!("e{i}")).collect();
+        assert_eq!(shown, all);
+    }
+
+    #[test]
+    fn events_table_with_50_or_fewer_events_shows_all_rows_and_no_pager() {
+        for n in [12, 0, 50] {
+            let html = table_html(seed(n), 0);
+            assert_eq!(tbody_rows(&html), n, "{n}: {html}");
+            assert!(!html.contains("aria-label=\"Events pages\""), "{n}: {html}");
+            assert!(
+                !html.contains("Previous") && !html.contains("Next"),
+                "{n}: {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn events_table_page_signal_drives_the_rows() {
+        render(Mode::Hub, || {
+            let page = RwSignal::new(0usize);
+            let events = seed(120);
+            assert_eq!(
+                event_cells(&ui! { <EventsTable events=events.clone() page/> }.to_html())[0],
+                "e1"
+            );
+            page.set(1);
+            assert_eq!(
+                event_cells(&ui! { <EventsTable events page/> }.to_html())[0],
+                "e51"
+            );
+        });
+    }
 
     fn stage_rows(artifacts: [&str; 4]) -> Vec<Value> {
         ["plan", "design", "build", "test"]
@@ -3410,7 +3580,10 @@ mod tests {
                 "{path}: {html}"
             );
             if !rendered {
-                assert!(html.contains("<pre class=\"m-0 text-sm whitespace-pre-wrap ui\">## Design"), "{html}");
+                assert!(
+                    html.contains("<pre class=\"m-0 text-sm whitespace-pre-wrap ui\">## Design"),
+                    "{html}"
+                );
             }
         }
     }
@@ -3421,7 +3594,10 @@ mod tests {
             provide_context(RwSignal::new(markdown::MdView::Source));
             ui! { <DocBody text="## Design <i>".to_owned() markdown=true/><ViewToggle/> }
         });
-        assert!(html.contains("<pre class=\"m-0 text-sm whitespace-pre-wrap"), "{html}");
+        assert!(
+            html.contains("<pre class=\"m-0 text-sm whitespace-pre-wrap"),
+            "{html}"
+        );
         assert!(
             html.contains("## Design &lt;i&gt;") && !html.contains("<h3"),
             "{html}"

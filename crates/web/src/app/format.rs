@@ -137,6 +137,34 @@ pub fn updated_label(ms: f64, offset_min: i32) -> String {
     )
 }
 
+/// Rows per page of the Events table.
+pub const EVENTS_PAGE_SIZE: usize = 50;
+
+/// The rows one page shows: `start..end` of the list, and where the page sits.
+#[derive(Debug, PartialEq)]
+pub struct PageWindow {
+    pub start: usize,
+    pub end: usize,
+    /// Zero-based, clamped to the last page.
+    pub page: usize,
+    /// At least 1, even for an empty list.
+    pub pages: usize,
+}
+
+/// The window for `page` (zero-based) of `total` rows; an out-of-range page clamps to the last one.
+/// `size` must be greater than 0.
+pub fn page_window(total: usize, page: usize, size: usize) -> PageWindow {
+    let pages = total.div_ceil(size).max(1);
+    let page = page.min(pages - 1);
+    let start = page * size;
+    PageWindow {
+        start,
+        end: (start + size).min(total),
+        page,
+        pages,
+    }
+}
+
 /// A duration: `950 ms`, `12 s`, `3 m 4 s`, `2 h 5 m`.
 pub fn dur(ms: f64) -> String {
     let ms = ms.max(0.0).round() as u64;
@@ -1009,6 +1037,31 @@ fn keep_last(text: String, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn window(start: usize, end: usize, page: usize, pages: usize) -> PageWindow {
+        PageWindow {
+            start,
+            end,
+            page,
+            pages,
+        }
+    }
+
+    #[test]
+    fn page_window_splits_total_into_full_pages_and_a_short_last_page() {
+        assert_eq!(page_window(137, 0, 50), window(0, 50, 0, 3));
+        assert_eq!(page_window(137, 1, 50), window(50, 100, 1, 3));
+        assert_eq!(page_window(137, 2, 50), window(100, 137, 2, 3));
+    }
+
+    #[test]
+    fn page_window_clamps_out_of_range_and_handles_empty_and_exact() {
+        assert_eq!(page_window(137, 9, 50), window(100, 137, 2, 3));
+        assert_eq!(page_window(0, 0, 50), window(0, 0, 0, 1));
+        assert_eq!(page_window(0, 4, 50), window(0, 0, 0, 1));
+        assert_eq!(page_window(50, 0, 50), window(0, 50, 0, 1));
+        assert_eq!(page_window(51, 1, 50), window(50, 51, 1, 2));
+    }
 
     #[test]
     fn live_log_tail_then_appends_contiguous_chunks() {

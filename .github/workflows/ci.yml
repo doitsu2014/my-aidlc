@@ -78,6 +78,7 @@ jobs:
           cargo test --locked -p dtech-aidlc-core -p dtech-aidlc --no-fail-fast --
           --skip cli_and_board_decisions_are_equivalent
           --skip serve_stderr_and_audit_never_hold_token
+          --skip app_version_badge_matches_cli_version
 
       - name: Clippy core and CLI
         run: cargo clippy --locked -p dtech-aidlc-core -p dtech-aidlc --all-targets -- -D warnings
@@ -164,6 +165,7 @@ jobs:
         run: >-
           cargo test --locked -p dtech-aidlc --test hub --
           cli_and_board_decisions_are_equivalent serve_stderr_and_audit_never_hold_token
+          app_version_badge_matches_cli_version
 
       - name: Wasm size (printed, not a gate)
         run: |

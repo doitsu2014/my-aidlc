@@ -21,6 +21,9 @@ use leptos::prelude::*;
 use leptos_router::components::{Route, Router, Routes};
 use leptos_router::path;
 
+/// The hub's version: the one `dtech-aidlc --version` prints (same workspace version, in `ssr` and `hydrate`).
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// `view!` with a class on every element (`ui`). Any global class turns off Leptos's static-HTML
 /// shortcut, which builds static subtrees in the browser through `template.innerHTML`: a Trusted
 /// Types sink that `require-trusted-types-for 'script'; trusted-types 'none'` blocks. Every view
@@ -400,6 +403,22 @@ mod tests {
                 el[at..].split('"').next().unwrap_or("").to_owned()
             })
             .collect()
+    }
+
+    #[test]
+    fn app_version_equals_workspace_package_version() {
+        let manifest = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml"),
+        )
+        .unwrap();
+        let version = manifest
+            .lines()
+            .skip_while(|l| l.trim() != "[workspace.package]")
+            .skip(1)
+            .take_while(|l| !l.starts_with('['))
+            .find_map(|l| l.strip_prefix("version = "))
+            .map(|v| v.trim().trim_matches('"'));
+        assert_eq!(version, Some(APP_VERSION));
     }
 
     fn stage_rows(status: &str) -> Vec<serde_json::Value> {
