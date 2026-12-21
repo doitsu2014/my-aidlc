@@ -1,0 +1,10 @@
+{
+  "name": "dtech-aidlc-browser-check",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Headless Chrome check of the paged Events table and the version badge. Run by hand: npm install && node check.mjs <out-dir>",
+  "license": "MIT",
+  "devDependencies": {
+    "puppeteer-core": "26.3.0"
+  }
+}

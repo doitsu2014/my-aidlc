@@ -18,3 +18,4 @@ coverage/
 deploy/repos/
 crates/web/editor/node_modules/
 crates/web/mermaid/node_modules/
+crates/web/browser-check/node_modules/
