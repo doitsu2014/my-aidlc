@@ -200,6 +200,7 @@
   .tl > [data-stage="plan"]{--c:var(--color-st-plan)} .tl > [data-stage="design"]{--c:var(--color-st-design)} .tl > [data-stage="build"]{--c:var(--color-st-build)}
   .tl > [data-stage="test"]{--c:var(--color-st-test)} .tl > [data-stage="deploy"]{--c:var(--color-st-deploy)} .tl > [data-stage="maintain"]{--c:var(--color-st-maintain)}
   .tl > [data-action="reject"]{--c:var(--color-err)}
+  .tl > [data-action="blocked"]{--c:var(--color-err)}
   /* The decision card waiting on the reviewer. */
   .approve { box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-warn) 55%, transparent), 0 8px 30px -12px color-mix(in srgb, var(--color-warn) 40%, transparent); }
 

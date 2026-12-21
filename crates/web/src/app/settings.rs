@@ -1,6 +1,6 @@
 //! Settings: a vertical WAI-ARIA tablist with one panel, in groups. Mode 1: Access and Registry
 //! (Machine). A hub adds General, Repos, Workflow and Agents (Hub), then GitHub and AI profiles
-//! (Integrations). Each save calls the same route and body as before.
+//! (Integrations), and Tools (Admin). Each save calls the same route and body as before.
 
 use super::client::{confirm, copy_text, local, spawn, use_session, ApiError, Session};
 use super::format::{next_tab, policy_preview, STAGES};
@@ -21,7 +21,7 @@ pub const DEFAULT_GATES: [&str; 6] = [
 
 /// The tabs of a mode, in order: `(key, label)`. The palette lists them in the same order.
 pub fn tabs(mode: Mode) -> &'static [(&'static str, &'static str)] {
-    const ALL: [(&str, &str); 8] = [
+    const ALL: [(&str, &str); 9] = [
         ("access", "Access"),
         ("registry", "Registry"),
         ("general", "General"),
@@ -30,6 +30,7 @@ pub fn tabs(mode: Mode) -> &'static [(&'static str, &'static str)] {
         ("agents", "Agents"),
         ("github", "GitHub"),
         ("ai", "AI profiles"),
+        ("tools", "Tools"),
     ];
     match mode {
         Mode::Repo => &ALL[..2],
@@ -38,7 +39,12 @@ pub fn tabs(mode: Mode) -> &'static [(&'static str, &'static str)] {
 }
 
 /// The group label shown before the tab at this index of `tabs`.
-const GROUPS: [(usize, &str); 3] = [(0, "Machine"), (2, "Hub"), (6, "Integrations")];
+const GROUPS: [(usize, &str); 4] = [
+    (0, "Machine"),
+    (2, "Hub"),
+    (6, "Integrations"),
+    (8, "Admin"),
+];
 
 /// The section a deep link names (`#repos`, `#hub-repos`, `#token=…&hub-repos`), as an index
 /// into `tabs(mode)`. Sign-in `token=` parts and keys of the other mode are ignored.
@@ -136,6 +142,7 @@ pub fn SettingsView(#[prop(optional)] initial: usize) -> impl IntoView {
         "workflow" => ui! { <WorkflowPanel/> }.into_any(),
         "github" => ui! { <GitHubPanel/> }.into_any(),
         "ai" => ui! { <AiPanel/> }.into_any(),
+        "tools" => ui! { <ToolsPanel/> }.into_any(),
         _ => ui! { <AgentsPanel/> }.into_any(),
     };
     ui! {
@@ -742,6 +749,130 @@ fn GitHubA(
             <SignIn state/>
             <p class="m-0 text-xs text-muted">"Sign in: run dtech-aidlc github login in a terminal"</p>
         </div>
+    }
+}
+
+// --- Hub: Admin → Tools ---
+
+const TOOLS: &str = "/api/settings/tools";
+/// What "Update to stable" does, asked before it runs (spec R13, plan fix 6, risk K3).
+const UPDATE_CONFIRM: &str = "Installs the latest stable Rust for every runner session. A container recreate returns to the image toolchain. Until then it uses up to about 1 GB more disk, and a session that starts during the update may fail its build.";
+const TOOLS_NOTE: &str = "The versions runner sessions use. Rust updates stay until the container is recreated, which returns to the image toolchain; each update is recorded in the settings audit.";
+
+/// The tool versions and the Rust update. Polls every 2 s while the update runs.
+#[component]
+fn ToolsPanel() -> impl IntoView {
+    let session = use_session();
+    let state = RwSignal::new(None::<Result<Value, ApiError>>);
+    let reload = move || spawn(async move { state.set(Some(session.get(TOOLS).await)) });
+    Effect::new(move |_| reload());
+    // While the job runs, ask again every 2 s (the view is dropped when the panel closes).
+    Effect::new(move |_| {
+        if matches!(state.get(), Some(Ok(v)) if v["job"]["state"] == "running") {
+            set_timeout(reload, std::time::Duration::from_secs(2));
+        }
+    });
+    let msg = RwSignal::new(String::new());
+    let install = Callback::new(move |action: String| {
+        if confirm(UPDATE_CONFIRM) {
+            write(
+                session,
+                "POST",
+                "/api/settings/tools/install",
+                json!({"action": action}),
+                msg,
+                move |_| reload(),
+            )
+        }
+    });
+    let body = move || {
+        state
+            .get()
+            .map(|r| or_error(r, |data| ui! { <ToolsTable data install/> }))
+    };
+    ui! {
+        <div id="hub-tools" class="flex flex-col gap-4">
+            {heading("Tools")}
+            <p class="m-0 text-sm text-muted">{TOOLS_NOTE}</p>
+            {body}
+            <Status msg/>
+        </div>
+    }
+}
+
+/// The tools table (Tool, Version, Action) and the update job, from `GET /api/settings/tools`.
+/// `install` gets a managed row's action. Output is only ever text.
+#[component]
+fn ToolsTable(data: Value, install: Callback<String>) -> impl IntoView {
+    let running = data["job"]["state"] == "running";
+    let rows = rows_of(&data["tools"])
+        .into_iter()
+        .map(|t| {
+            let version = match t["status"].as_str() {
+                Some("installed") => ui! { <span class="font-mono">{text(&t["version"])}</span> }.into_any(),
+                Some("failed") => ui! { <span class="err">{text(&t["error"])}</span> }.into_any(),
+                _ => ui! { <span class="text-muted">"not installed"</span> }.into_any(),
+            };
+            let action = match t["action"].as_str().filter(|_| t["managed"] == true) {
+                Some(a) => {
+                    let a = a.to_owned();
+                    ui! { <button type="button" class="btn btn-sm btn-primary" disabled=running on:click=move |_| install.run(a.clone())>"Update to stable"</button> }.into_any()
+                }
+                None => ui! { <span class="text-xs text-muted">{text(&t["hint"])}</span> }.into_any(),
+            };
+            ui! {
+                <tr>
+                    <td><b>{text(&t["label"])}</b><div class="text-xs text-subtle font-mono">{text(&t["path"])}</div></td>
+                    <td class="whitespace-normal">{version}</td>
+                    <td class="whitespace-normal">{action}</td>
+                </tr>
+            }
+        })
+        .collect_view();
+    ui! {
+        <div class="overflow-x-auto"><table class="w-full border-collapse">
+            <thead><tr><th>"Tool"</th><th>"Version"</th><th>"Action"</th></tr></thead>
+            <tbody>{rows}</tbody>
+        </table></div>
+        {tools_job(&data["job"])}
+    }
+}
+
+/// The update job: running (step n of m), done (`before → after`), or failed with its step,
+/// exit, error and output tail in an alert.
+fn tools_job(job: &Value) -> Option<AnyView> {
+    let line = |s: String| ui! { <p class="m-0 text-sm" role="status">{s}</p> }.into_any();
+    match job["state"].as_str()? {
+        "running" => Some(line(format!(
+            "Updating Rust: step {} of {}…",
+            text(&job["step"]),
+            text(&job["steps"])
+        ))),
+        "succeeded" => Some(line(format!(
+            "Rust updated: {} → {}",
+            text(&job["before"]),
+            text(&job["after"])
+        ))),
+        "failed" => {
+            let exit = job["exit"]
+                .as_i64()
+                .map_or_else(String::new, |c| format!(" (exit {c})"));
+            let head = format!(
+                "Rust update failed at step {}{exit}: {}",
+                text(&job["step"]),
+                text(&job["error"])
+            );
+            Some(
+                ui! {
+                    <div class="callout err flex-col" role="alert">
+                        <p class="m-0">{head}</p>
+                        <pre class="m-0 overflow-auto max-h-[40vh] text-xs whitespace-pre-wrap">{text(&job["output_tail"])}</pre>
+                    </div>
+                }
+                .into_any(),
+            )
+        }
+        _ => None,
     }
 }
 
@@ -1516,15 +1647,107 @@ mod tests {
         assert_eq!(section_from_hash("#token=abc&decision", Mode::Hub), None);
     }
 
+    /// AC-C10 (R13): the hub ends with Admin → Tools, which a deep link selects; a repo has none.
+    #[test]
+    fn tabs_hub_ends_with_tools_and_repo_has_none() {
+        assert_eq!(tabs(Mode::Hub).last(), Some(&("tools", "Tools")));
+        assert!(at(Mode::Repo, "tools").is_none());
+    }
+
+    /// AC-C10 (R13): `#tools` selects the Tools section of a hub.
+    #[test]
+    fn section_from_hash_selects_tools() {
+        assert_eq!(
+            section_from_hash("#tools", Mode::Hub),
+            at(Mode::Hub, "tools")
+        );
+        assert_eq!(section_from_hash("#tools", Mode::Repo), None);
+    }
+
     /// R12/D-h: the section order and labels that the list and the palette share.
     #[test]
     fn tabs_follow_the_grouped_order() {
         let keys: Vec<&str> = tabs(Mode::Hub).iter().map(|t| t.0).collect();
         assert_eq!(
             keys,
-            ["access", "registry", "general", "repos", "workflow", "agents", "github", "ai"]
+            [
+                "access", "registry", "general", "repos", "workflow", "agents", "github", "ai",
+                "tools"
+            ]
         );
         assert_eq!(tabs(Mode::Hub)[7].1, "AI profiles");
         assert_eq!(tabs(Mode::Repo), &tabs(Mode::Hub)[..2]);
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod ssr_tests {
+    use super::*;
+    use crate::app::render;
+
+    fn tools_html(data: Value) -> String {
+        render(Mode::Hub, move || {
+            ui! { <ToolsTable data install=Callback::new(|_: String| {})/> }
+        })
+    }
+
+    fn tool(id: &str, managed: bool) -> Value {
+        json!({"id": id, "label": id, "path": id, "version": format!("{id} 1.0"), "status": "installed",
+            "error": null, "managed": managed, "action": managed.then_some("rust-stable"),
+            "hint": (!managed).then_some("Comes with the image. Change it in deploy/Dockerfile and rebuild.")})
+    }
+
+    /// AC-C10 (R13): a read-only row shows its hint and no button; a managed row offers the
+    /// update.
+    #[test]
+    fn tools_table_read_only_row_has_hint_and_no_button() {
+        let html = tools_html(json!({"tools": [tool("gh", false)], "job": {"state": "idle"}}));
+        assert!(
+            html.contains("Change it in deploy/Dockerfile and rebuild"),
+            "{html}"
+        );
+        assert!(!html.contains("<button"), "{html}");
+        let html = tools_html(json!({"tools": [tool("rustc", true)], "job": {"state": "idle"}}));
+        assert!(html.contains(">Update to stable</button>"), "{html}");
+        assert!(html.contains("btn-primary"), "{html}");
+    }
+
+    /// R13: while the update runs, its button is disabled and the step shows.
+    #[test]
+    fn tools_table_running_job_disables_update() {
+        let html = tools_html(json!({"tools": [tool("rustc", true)],
+            "job": {"state": "running", "action": "rust-stable", "step": 1, "steps": 2}}));
+        let button = &html[html.find("<button").expect("button")..];
+        assert!(
+            button[..button.find('>').unwrap()].contains("disabled"),
+            "{html}"
+        );
+        assert!(html.contains("step 1 of 2"), "{html}");
+    }
+
+    /// AC-C4 (R13): a failed update shows its step, exit and error, and the output as text, in
+    /// an alert.
+    #[test]
+    fn tools_failed_job_shows_error_in_alert() {
+        let html = tools_html(
+            json!({"tools": [], "job": {"state": "failed", "action": "rust-stable",
+            "step": 1, "exit": 1, "error": "error: could not download file", "output_tail": "<b>x</b>"}}),
+        );
+        let alert = &html[html.find("role=\"alert\"").expect("alert")..];
+        assert!(
+            alert.contains("step 1 (exit 1): error: could not download file"),
+            "{html}"
+        );
+        assert!(alert.contains("&lt;b&gt;x&lt;/b&gt;"), "{html}");
+    }
+
+    /// R13: a finished update shows the versions before and after.
+    #[test]
+    fn tools_succeeded_job_shows_before_and_after() {
+        let html = tools_html(
+            json!({"tools": [], "job": {"state": "succeeded", "action": "rust-stable",
+            "before": "rustc 1.100.0", "after": "rustc 1.101.0", "output_tail": ""}}),
+        );
+        assert!(html.contains("rustc 1.100.0 → rustc 1.101.0"), "{html}");
     }
 }

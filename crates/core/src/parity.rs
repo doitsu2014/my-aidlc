@@ -158,6 +158,20 @@ pub const ROWS: &[Row] = &[
     ),
     row(
         "GET",
+        "/api/settings/tools",
+        "",
+        "none",
+        "toolbox::versions",
+    ),
+    row(
+        "POST",
+        "/api/settings/tools/install",
+        "",
+        "none",
+        "toolbox::Toolbox::start",
+    ),
+    row(
+        "GET",
         "/api/settings/agents",
         "",
         "config model",

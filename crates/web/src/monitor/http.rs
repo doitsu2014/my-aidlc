@@ -7,9 +7,11 @@
 use dtech_aidlc_core::audit::Via;
 use dtech_aidlc_core::keychain::{self, Keychain};
 use dtech_aidlc_core::spawn::Tools;
+use dtech_aidlc_core::toolbox::Toolbox;
 use dtech_aidlc_core::{ai, github, home, hub, runner, util};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) const MAX_BODY: usize = 4096;
@@ -132,6 +134,8 @@ pub(crate) struct Ctx {
     /// The external tools and the base env for `gh` calls (Check access, GitHub settings).
     pub(crate) tools: Tools,
     pub(crate) base_env: Vec<(String, String)>,
+    /// Settings → Admin → Tools: the tool versions and the one install job of this server.
+    pub(crate) toolbox: Arc<Toolbox>,
 }
 
 fn bad() -> Response {
@@ -316,6 +320,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
             ("/api/settings/ai/models", Ok(obj)) => post_ai_models(ctx, &obj),
             ("/api/settings/ai/login", Ok(obj)) => post_ai_login(ctx, &obj),
             ("/api/settings/agents", Ok(obj)) => put_agents(ctx, &obj),
+            ("/api/settings/tools/install", Ok(obj)) => post_tools_install(ctx, &obj),
             ("/api/settings/github/test", Ok(obj)) => post_github_test(ctx, &token, &obj),
             ("/api/settings/github/login", Ok(obj)) if obj.is_empty() => post_login(ctx, &token),
             ("/api/settings/github/login", Ok(_)) => bad(),
@@ -366,6 +371,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
             "/api/settings/agents" => get_agents(ctx),
             "/api/settings/github/login" => get_login(ctx, &token),
             "/api/settings/ai/login" => get_ai_login(ctx),
+            "/api/settings/tools" => get_tools(ctx),
             p if ext_api(p) => get_extensions(ctx, p),
             p => match &ctx.hub {
                 Some(h) if hub_api(p) => get_hub(ctx, h, p, query),
@@ -430,6 +436,8 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/settings/repos/check", "POST"),
     ("/api/extensions/hub/*/*", "PUT"),
     ("/api/extensions/repo/*/*", "PUT"),
+    ("/api/settings/tools", "GET"),
+    ("/api/settings/tools/install", "POST"),
 ];
 
 /// The `Allow` value of `path` from `METHODS`; an unknown path answers GET only (P1 rule).
@@ -538,6 +546,8 @@ fn hub_api(path: &str) -> bool {
         | ["api", "settings", "ai" | "github", "test"]
         | ["api", "settings", "ai", "models" | "login"]
         | ["api", "settings", "github", "login"]
+        | ["api", "settings", "tools"]
+        | ["api", "settings", "tools", "install"]
         | ["api", "tasks"] => true,
         ["api", "tasks", id]
         | ["api", "tasks", id, "intents" | "done"]
@@ -1166,6 +1176,40 @@ fn post_ai_login(ctx: &Ctx, o: &Obj) -> Response {
     }
 }
 
+/// `{"tools": [..], "job": ..}`: the version of every listed tool (`gh` and `claude` as the
+/// runner resolves them) and the install job.
+fn get_tools(ctx: &Ctx) -> Response {
+    use dtech_aidlc_core::toolbox::Bins;
+    let tools: Vec<serde_json::Value> = ctx
+        .toolbox
+        .versions(&Bins::from_tools(&ctx.tools))
+        .iter()
+        .map(|t| t.to_json())
+        .collect();
+    Response::json(serde_json::json!({"tools": tools, "job": ctx.toolbox.job().to_json()}))
+}
+
+/// `{"action": "rust-stable"}` (that key only) → the running job. Only an action of the fixed
+/// allowlist runs; nothing from the body reaches a command line.
+fn post_tools_install(ctx: &Ctx, o: &Obj) -> Response {
+    use dtech_aidlc_core::toolbox::Action;
+    let Some(h) = &ctx.hub else {
+        return Response::err(404, "not_found");
+    };
+    let action = o
+        .get("action")
+        .and_then(|v| v.as_str())
+        .filter(|_| keys(o, &["action"]))
+        .and_then(Action::parse);
+    let Some(action) = action else {
+        return Response::field_err(400, "action");
+    };
+    match ctx.toolbox.start(&h.path, action) {
+        Ok(job) => Response::json(job.to_json()),
+        Err((status, code)) => Response::err(status, code),
+    }
+}
+
 /// The Claude sign-in flow; a captured token is stored once, audited.
 fn get_ai_login(ctx: &Ctx) -> Response {
     let Some(h) = &ctx.hub else {
@@ -1568,6 +1612,8 @@ pub(crate) mod tests {
             | ["api", "settings", "repos", "check"] => "POST",
             ["api", "intents", _, "model"] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
+            // Added with Settings → Admin → Tools.
+            ["api", "settings", "tools", "install"] => "POST",
             _ => "GET",
         }
     }
@@ -1654,6 +1700,7 @@ pub(crate) mod tests {
                 hub: None,
                 tools: test_tools(&parent),
                 base_env,
+                toolbox: Arc::new(Toolbox::new(Arc::new(RecordingRunner::default()))),
             },
             parent,
             token,
@@ -1670,6 +1717,46 @@ pub(crate) mod tests {
                 dtech_aidlc_core::util::file_url(dir).trim_end_matches('/')
             ),
         }
+    }
+
+    /// The process port for the Tools routes: logs every command; with `ok`, every command
+    /// exits 0 with a version line, else none is found. No test runs a real process.
+    #[derive(Default)]
+    pub(crate) struct RecordingRunner {
+        ok: bool,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl dtech_aidlc_core::toolbox::CommandRunner for RecordingRunner {
+        fn run(
+            &self,
+            program: &std::path::Path,
+            args: &[&str],
+            _limit: Duration,
+        ) -> dtech_aidlc_core::toolbox::CommandOutput {
+            use dtech_aidlc_core::toolbox::CommandOutput;
+            let line = format!("{} {}", program.display(), args.join(" "));
+            self.calls.lock().unwrap().push(line);
+            if self.ok {
+                CommandOutput::Exited {
+                    code: 0,
+                    stdout: format!("{} 1.0.0\n", program.display()),
+                    stderr: String::new(),
+                }
+            } else {
+                CommandOutput::NotFound
+            }
+        }
+    }
+
+    /// `ctx` with a fresh toolbox over a recording runner, and that runner.
+    fn with_runner(mut ctx: Ctx, ok: bool) -> (Ctx, Arc<RecordingRunner>) {
+        let runner = Arc::new(RecordingRunner {
+            ok,
+            ..Default::default()
+        });
+        ctx.toolbox = Arc::new(Toolbox::new(runner.clone()));
+        (ctx, runner)
     }
 
     /// What a test reads from a reply.
@@ -2419,6 +2506,170 @@ pub(crate) mod tests {
             body.len()
         );
         request(ctx, "POST", path, "127.0.0.1:12345", &h, body.as_bytes())
+    }
+
+    const INSTALL: &str = "/api/settings/tools/install";
+
+    /// AC-C5 (R10, R12): only the allowlisted action, as the only key, is accepted; nothing runs
+    /// for a refused body.
+    #[test]
+    fn tools_install_rejects_unknown_action_and_extra_keys() {
+        let (ctx, _, token) = fixture_hub(&[]);
+        let (ctx, runner) = with_runner(ctx, true);
+        for body in [
+            r#"{"action":"gh"}"#,
+            r#"{"action":"rust-stable","args":"x"}"#,
+            r#"{"action":"rust-stable; rm -rf /"}"#,
+            r#"{"action":1}"#,
+            r#"{}"#,
+        ] {
+            let r = post(&ctx, INSTALL, body, &token);
+            assert_eq!(
+                (r.status, json(&r)),
+                (
+                    400,
+                    serde_json::json!({"error": "invalid_field", "field": "action"})
+                ),
+                "{body}"
+            );
+        }
+        assert!(runner.calls.lock().unwrap().is_empty());
+        assert_eq!(ctx.toolbox.job(), dtech_aidlc_core::toolbox::Job::Idle);
+    }
+
+    /// AC-C6 (R12; signal 5): no token, a wrong token or a foreign Origin is refused before
+    /// anything runs; the job stays idle.
+    #[test]
+    fn tools_install_needs_token_and_origin() {
+        let (ctx, _, token) = fixture_hub(&[]);
+        let (ctx, runner) = with_runner(ctx, true);
+        let body = r#"{"action":"rust-stable"}"#;
+        let send = |extra: String| {
+            request(
+                &ctx,
+                "POST",
+                INSTALL,
+                "127.0.0.1:12345",
+                &extra,
+                body.as_bytes(),
+            )
+        };
+        let len = format!("Content-Length: {}\r\n", body.len());
+        let r = send(format!("{ORIGIN}{CT}{len}"));
+        assert_eq!(
+            (r.status, json(&r)["error"].clone()),
+            (401, "unauthorized".into())
+        );
+        let r = send(format!("Authorization: Bearer wrong\r\n{ORIGIN}{CT}{len}"));
+        assert_eq!(
+            (r.status, json(&r)["error"].clone()),
+            (401, "unauthorized".into())
+        );
+        let r = send(format!(
+            "Authorization: Bearer {token}\r\nOrigin: http://evil.example\r\n{CT}{len}"
+        ));
+        assert_eq!(
+            (r.status, json(&r)["error"].clone()),
+            (403, "origin_rejected".into())
+        );
+        let r = request(
+            &ctx,
+            "GET",
+            "/api/settings/tools",
+            "127.0.0.1:12345",
+            "",
+            b"",
+        );
+        assert_eq!(
+            (r.status, json(&r)["error"].clone()),
+            (401, "unauthorized".into())
+        );
+        assert!(runner.calls.lock().unwrap().is_empty());
+        assert_eq!(ctx.toolbox.job(), dtech_aidlc_core::toolbox::Job::Idle);
+    }
+
+    /// AC-C9 (R12): the Tools routes are hub-only.
+    #[test]
+    fn tools_routes_are_404_in_mode1() {
+        let (ctx, _, token) = fixture(&[]);
+        let (ctx, runner) = with_runner(ctx, true);
+        assert_eq!(get(&ctx, "/api/settings/tools", &token).status, 404);
+        assert_eq!(
+            post(&ctx, INSTALL, r#"{"action":"rust-stable"}"#, &token).status,
+            404
+        );
+        assert!(runner.calls.lock().unwrap().is_empty());
+    }
+
+    /// R12: the six tools in order, `gh`/`claude` from the runner's paths, and the idle job.
+    #[test]
+    fn get_tools_lists_six_tools_and_job() {
+        let (ctx, _, token) = fixture_hub(&[]);
+        let r = get(&ctx, "/api/settings/tools", &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v = json(&r);
+        let ids: Vec<&str> = v["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["gh", "claude", "node", "npm", "rustc", "cargo"]);
+        assert_eq!(v["tools"][0]["path"], ctx.tools.gh.display().to_string());
+        assert_eq!(
+            v["tools"][1]["path"],
+            ctx.tools.claude.display().to_string()
+        );
+        assert_eq!(v["tools"][0]["status"], "not_installed");
+        assert_eq!(v["job"], serde_json::json!({"state": "idle"}));
+    }
+
+    /// The spec's 409 `not_managed`: without `rustup` the install is refused, nothing else runs.
+    #[test]
+    fn tools_install_without_rustup_is_409_not_managed() {
+        let (ctx, _, token) = fixture_hub(&[]);
+        let (ctx, runner) = with_runner(ctx, false);
+        let r = post(&ctx, INSTALL, r#"{"action":"rust-stable"}"#, &token);
+        assert_eq!(
+            (r.status, json(&r)),
+            (409, serde_json::json!({"error": "not_managed"}))
+        );
+        assert_eq!(*runner.calls.lock().unwrap(), ["rustup --version"]);
+        assert_eq!(ctx.toolbox.job(), dtech_aidlc_core::toolbox::Job::Idle);
+    }
+
+    /// R11, R12: a valid install answers the running job; it then finishes and the GET shows it.
+    #[test]
+    fn tools_install_runs_the_fixed_steps_and_reports_the_job() {
+        let (ctx, _, token) = fixture_hub(&[]);
+        let (ctx, runner) = with_runner(ctx, true);
+        let r = post(&ctx, INSTALL, r#"{"action":"rust-stable"}"#, &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v = json(&r);
+        assert_eq!(
+            (&v["state"], &v["action"], &v["steps"]),
+            (&"running".into(), &"rust-stable".into(), &2.into())
+        );
+        let t = std::time::Instant::now();
+        while matches!(
+            ctx.toolbox.job(),
+            dtech_aidlc_core::toolbox::Job::Running { .. }
+        ) {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            json(&get(&ctx, "/api/settings/tools", &token))["job"]["state"],
+            "succeeded"
+        );
+        let calls = runner.calls.lock().unwrap().clone();
+        assert!(
+            calls.contains(&"rustup default stable".to_owned()),
+            "{calls:?}"
+        );
+        assert!(calls
+            .iter()
+            .all(|c| !c.starts_with("sh ") && !c.starts_with("bash ")));
     }
 
     #[test]
@@ -4294,7 +4545,7 @@ pub(crate) mod tests {
         assert_eq!(
             detail[0],
             serde_json::json!({"id": a, "title": "One", "stage": "done", "status": "done",
-            "repos": [{"name": "payments-api", "why": "test", "deploy_order": 1, "branch": format!("aidlc/{a}")}], "runner": "queued", "runner_reason": null})
+            "repos": [{"name": "payments-api", "why": "test", "deploy_order": 1, "branch": format!("aidlc/{a}")}], "runner": "queued", "runner_reason": null, "runner_block": null})
         );
         assert_eq!(
             (&detail[1]["stage"], &detail[1]["status"]),
@@ -4991,9 +5242,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// AC7 (R6): hub Settings is one tablist of 8 tabs with exactly one panel and one selected tab.
-    /// AC12 (R12): the section list is one vertical tablist grouped Machine, Hub, Integrations;
-    /// Mode 1 shows only Machine.
+    /// AC7 (R6): hub Settings is one tablist of 9 tabs with exactly one panel and one selected tab.
+    /// AC12 (R12), AC-C10 (R13): the section list is one vertical tablist grouped Machine, Hub,
+    /// Integrations, Admin; Mode 1 shows only Machine (no Admin, no Tools).
     #[test]
     fn settings_v4_section_list() {
         let (hub, parent, _) = fixture_hub(&[]);
@@ -5001,14 +5252,19 @@ pub(crate) mod tests {
         assert!(page.contains("aria-orientation=\"vertical\""), "{page}");
         let at = |s: &str| page.find(s).unwrap_or_else(|| panic!("{s} in {page}"));
         assert!(at(">Machine<") < at(">Hub<") && at(">Hub<") < at(">Integrations<"));
+        assert!(at(">Integrations<") < at(">Admin<"), "{page}");
         assert!(page.contains(">AI profiles<"), "{page}");
-        assert_eq!(page.matches("role=\"presentation\"").count(), 3, "{page}");
+        assert_eq!(page.matches("role=\"presentation\"").count(), 4, "{page}");
         std::fs::remove_dir_all(parent).unwrap();
         let (m1, parent, _) = fixture(&[]);
         let page = request(&m1, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
         assert!(page.contains(">Machine<"), "{page}");
         assert!(
             !page.contains("Integrations") && !page.contains("Workflow"),
+            "{page}"
+        );
+        assert!(
+            !page.contains(">Admin<") && !page.contains(">Tools<"),
             "{page}"
         );
         std::fs::remove_dir_all(parent).unwrap();
@@ -5059,7 +5315,7 @@ pub(crate) mod tests {
         let (hub, parent, _) = fixture_hub(&[]);
         let page = request(&hub, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
         assert_eq!(page.matches("role=\"tablist\"").count(), 1);
-        assert_eq!(page.matches("role=\"tab\"").count(), 8);
+        assert_eq!(page.matches("role=\"tab\"").count(), 9);
         assert_eq!(page.matches("role=\"tabpanel\"").count(), 1);
         assert_eq!(page.matches("aria-selected=\"true\"").count(), 1);
         std::fs::remove_dir_all(parent).unwrap();

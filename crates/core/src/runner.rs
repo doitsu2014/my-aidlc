@@ -108,6 +108,105 @@ pub const NO_DECISION: &str = "the delegated review made no decision; approve or
 
 const WRITE_FAILED: Error = (500, "runner_write_failed");
 
+/// Reason prefixes the runner writes when it blocks a run, read by [`BlockKind::classify`].
+/// `decide` writes the first three in its own `format!`s (left as they are); the classify test
+/// feeds it `decide`'s real output, so a changed text fails there. `runner_loop` writes the
+/// last two through the public constants.
+const STAGE_TIMEOUT_PREFIX: &str = "stage_timeout ";
+const SESSION_EXIT_PREFIX: &str = "session exited ";
+const REPOS_CHANGE_PREFIX: &str = "Build needs a different repo set";
+const STOPPED_PREFIX: &str = "stopped: ";
+/// The reason of a run stopped because the app exited (`runner_loop::Runner::shutdown`).
+pub const STOPPED_APP_EXITED: &str = "stopped: dtech-aidlc-web exited";
+/// The start of the reason of a run found running after a restart (`Runner::recover`).
+pub const RESTARTED_PREFIX: &str = "app serve restarted while ";
+
+/// Why a run is blocked, read from its reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlockKind {
+    /// The session ran past `stage_timeout`; holds the limit as written (`30m`).
+    StageTimeout(String),
+    SessionExit,
+    ReposChange,
+    Stopped,
+    Restarted,
+    Other,
+}
+
+impl BlockKind {
+    pub fn classify(reason: &str) -> BlockKind {
+        if let Some(rest) = reason.strip_prefix(STAGE_TIMEOUT_PREFIX) {
+            let limit = rest.split(' ').next().unwrap_or_default();
+            return BlockKind::StageTimeout(limit.to_owned());
+        }
+        if reason.starts_with(SESSION_EXIT_PREFIX) {
+            BlockKind::SessionExit
+        } else if reason.starts_with(REPOS_CHANGE_PREFIX) {
+            BlockKind::ReposChange
+        } else if reason.starts_with(STOPPED_PREFIX) {
+            BlockKind::Stopped
+        } else if reason.starts_with(RESTARTED_PREFIX) {
+            BlockKind::Restarted
+        } else {
+            BlockKind::Other
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            BlockKind::StageTimeout(_) => "stage_timeout",
+            BlockKind::SessionExit => "session_exit",
+            BlockKind::ReposChange => "repos_change",
+            BlockKind::Stopped => "stopped",
+            BlockKind::Restarted => "restarted",
+            BlockKind::Other => "other",
+        }
+    }
+}
+
+/// The facts behind a blocked run, for the board's explanation (spec R5); null unless `run` is
+/// blocked. `count`/`last_at` come from the `blocked` history entries of the run's stage; blocks
+/// from before those entries existed fall back to the timeout's end for a stage timeout.
+pub fn block_info(st: &Value, run: &Run) -> Value {
+    if run.state != "blocked" {
+        return Value::Null;
+    }
+    let kind = BlockKind::classify(run.reason.as_deref().unwrap_or_default());
+    let timeout = match &kind {
+        BlockKind::StageTimeout(t) => Some(t.clone()),
+        _ => None,
+    };
+    fn entries<'a>(
+        st: &'a Value,
+        action: &'a str,
+        stage: &'a str,
+    ) -> impl Iterator<Item = &'a Value> {
+        st["history"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(move |e| e["action"] == action && e["stage"] == stage)
+    }
+    let entries = |action, stage| entries(st, action, stage);
+    let count = entries("blocked", &run.stage).count();
+    let last_at = entries("blocked", &run.stage)
+        .filter_map(|e| e["at"].as_str())
+        .max()
+        .map(str::to_owned)
+        .or_else(|| match (&timeout, run.started_at, run.timeout_ms) {
+            (Some(_), Some(at), Some(t)) => Some(util::iso(at + t)),
+            _ => None,
+        });
+    let plan_accepts = if run.stage == "build" {
+        entries("plan-accept", "build").count()
+    } else {
+        0
+    };
+    json!({"kind": kind.as_str(), "stage": run.stage, "timeout": timeout, "count": count,
+        "last_at": last_at, "retries": run.retries, "spawns": run.spawns,
+        "plan_accepts": plan_accepts, "log": run.log})
+}
+
 fn exists(hub: &Path, id: &str) -> bool {
     util::valid_id(id) && intent::intent_dir(hub, id).join("state.json").is_file()
 }
@@ -596,8 +695,13 @@ pub fn view(hub: &Path, id: &str) -> Value {
         .filter(|_| r.state == "running")
         .map(|t| util::now_ms() - t);
     let tail = log_tail(&intent::intent_dir(hub, id), &r);
+    let block = if r.state == "blocked" {
+        intent::state(hub, id).map_or(Value::Null, |st| block_info(&st, &r))
+    } else {
+        Value::Null
+    };
     json!({"state": r.state, "stage": r.stage, "pid": r.pid, "elapsed_ms": elapsed, "retries": r.retries,
-        "spawns": r.spawns, "reason": r.reason, "log_tail": tail, "ai": r.ai})
+        "spawns": r.spawns, "reason": r.reason, "log_tail": tail, "ai": r.ai, "block": block})
 }
 
 #[cfg(test)]
@@ -1004,6 +1108,103 @@ mod tests {
             (&v["state"], &v["stage"], &v["elapsed_ms"]),
             (&json!("queued"), &json!("plan"), &Value::Null)
         );
+    }
+
+    /// The reason of a `Next::Block`/`Next::KillBlock`, as `decide` writes it.
+    fn blocked_reason(next: Next) -> String {
+        match next {
+            Next::Block(r) | Next::KillBlock(r) => r,
+            other => panic!("not a block: {other:?}"),
+        }
+    }
+
+    /// AC-B4 (R5): every reason the runner writes when it blocks maps to its kind. The
+    /// `decide` reasons come from `decide` itself, so a changed text fails here.
+    #[test]
+    fn classify_maps_every_produced_reason() {
+        let mut timed = run_at("running", "plan");
+        timed.timeout_ms = Some(7_200_000);
+        let timeout = decide(
+            &st("plan", "pending"),
+            &timed,
+            None,
+            None,
+            1_000 + 7_200_001,
+            Signal::None,
+        );
+        let exited = |signal| {
+            blocked_reason(decide(
+                &st("plan", "pending"),
+                &run_at("running", "plan"),
+                None,
+                Some(1),
+                2_000,
+                signal,
+            ))
+        };
+        let cases = [
+            (
+                blocked_reason(timeout),
+                BlockKind::StageTimeout("2h".into()),
+            ),
+            (exited(Signal::None), BlockKind::SessionExit),
+            (
+                "session exited 0 after the Build plan was accepted without reporting the implementation".into(),
+                BlockKind::SessionExit,
+            ),
+            (exited(Signal::ReposChange), BlockKind::ReposChange),
+            (STOPPED_APP_EXITED.into(), BlockKind::Stopped),
+            (
+                format!("{RESTARTED_PREFIX}build was running; the session was stopped. Retry to run it again."),
+                BlockKind::Restarted,
+            ),
+            ("cannot prepare worktree".into(), BlockKind::Other),
+        ];
+        for (reason, kind) in cases {
+            assert_eq!(BlockKind::classify(&reason), kind, "{reason}");
+            assert!(!kind.as_str().is_empty());
+        }
+    }
+
+    /// The `implement-again` run from AC-B1: blocked on a Build stage timeout, 7 spawns.
+    fn implement_again_run() -> Run {
+        Run::from_json(
+            &json!({"state": "blocked", "stage": "build", "queued_at": 1,
+            "started_at": 1766236020000_i64, "timeout_ms": 1800000, "spawns": 7, "retries": 1,
+            "reason": "stage_timeout 30m exceeded", "log": "runs/build-7.log"}),
+        )
+        .unwrap()
+    }
+
+    /// AC-B1 (R5; signal 6): a legacy block (no history entries) falls back to the timeout's
+    /// end; two entries count, with the newer `at`; a run that is not blocked has no info.
+    #[test]
+    fn block_info_implement_again_stage_timeout_legacy() {
+        let run = implement_again_run();
+        let accepts: Vec<Value> = (0..6)
+            .map(|i| json!({"action": "plan-accept", "stage": "build", "at": format!("2026-12-20T1{i}:00:00Z")}))
+            .collect();
+        let st = json!({"history": accepts.clone()});
+        assert_eq!(
+            block_info(&st, &run),
+            json!({"kind": "stage_timeout", "stage": "build", "timeout": "30m", "count": 0,
+                "last_at": util::iso(1766236020000 + 1800000), "retries": 1, "spawns": 7,
+                "plan_accepts": 6, "log": "runs/build-7.log"})
+        );
+
+        let mut history = accepts;
+        history.push(json!({"action": "blocked", "stage": "build", "at": "2026-12-20T14:07:00Z"}));
+        history.push(json!({"action": "blocked", "stage": "test", "at": "2026-12-20T15:00:00Z"}));
+        history.push(json!({"action": "blocked", "stage": "build", "at": "2026-12-20T14:37:00Z"}));
+        let info = block_info(&json!({"history": history}), &run);
+        assert_eq!(
+            (&info["count"], &info["last_at"]),
+            (&json!(2), &json!("2026-12-20T14:37:00Z"))
+        );
+
+        let mut running = run;
+        running.state = "running".into();
+        assert_eq!(block_info(&st, &running), Value::Null);
     }
 
     #[test]

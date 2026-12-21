@@ -335,10 +335,10 @@ impl Runner {
         self.moved.remove(id);
     }
 
-    /// Changes the entry with `f`; a write error is printed, never fatal to the loop.
-    /// A paused entry keeps its state (a person paused it while this runner acted), except
-    /// when it is done.
-    fn set(&self, id: &str, f: impl FnOnce(&mut Run)) {
+    /// Changes the entry with `f` and returns the stored run; a write error is printed, never
+    /// fatal to the loop. A paused entry keeps its state (a person paused it while this runner
+    /// acted), except when it is done.
+    fn set(&self, id: &str, f: impl FnOnce(&mut Run)) -> Option<Run> {
         let r = runner::update(&self.hub, id, |cur| -> Result<Run, ()> {
             let mut r = cur.ok_or(())?;
             let paused = r.state == "paused";
@@ -350,8 +350,13 @@ impl Runner {
             }
             Ok(r)
         });
-        if let Err(e) = r {
-            eprintln!("runner: {e}");
+        match r {
+            Ok(Ok(run)) => Some(run),
+            Ok(Err(())) => None,
+            Err(e) => {
+                eprintln!("runner: {e}");
+                None
+            }
         }
     }
 
@@ -362,7 +367,7 @@ impl Runner {
     pub fn shutdown(&mut self) {
         for (id, mut child) in std::mem::take(&mut self.children) {
             kill_group(child.id(), Some(&mut child));
-            self.block(&id, "stopped: dtech-aidlc-web exited".into());
+            self.block(&id, runner::STOPPED_APP_EXITED.into());
             if let Ok(Some(run)) = runner::load(&self.hub, &id) {
                 self.record_usage(&id, &run, "session_end");
             }
@@ -372,10 +377,26 @@ impl Runner {
     }
 
     fn block(&self, id: &str, reason: String) {
-        self.set(id, |r| {
+        self.mark_blocked(id, reason, None);
+    }
+
+    /// Blocks the entry with `reason` (storing `exit` when the session ended) and, when the
+    /// stored state is `blocked` (not kept `paused`), appends the block to the intent's
+    /// history. A history write error is printed; it never changes the runner state.
+    fn mark_blocked(&self, id: &str, reason: String, exit: Option<i32>) {
+        let stored = self.set(id, |r| {
+            if exit.is_some() {
+                r.exit = exit;
+            }
             r.state = "blocked".into();
-            r.reason = Some(reason);
+            r.reason = Some(reason.clone());
         });
+        let Some(run) = stored.filter(|r| r.state == "blocked") else {
+            return;
+        };
+        if let Err(e) = intent::record_block(&self.hub, id, &run.stage, &reason) {
+            eprintln!("runner: {id}: cannot record the block: {e}");
+        }
     }
 
     /// Applies a decision that needs no spawn. `exit` is stored when the session ended.
@@ -386,17 +407,21 @@ impl Runner {
             }
         };
         match next {
-            Next::Done(reason) => self.set(id, |r| {
-                ended(r);
-                r.state = "done".into();
-                r.reason = reason;
-            }),
-            Next::Queue => self.set(id, |r| {
-                ended(r);
-                r.state = "queued".into();
-                r.queued_at = now_ms;
-                r.reason = None;
-            }),
+            Next::Done(reason) => {
+                self.set(id, |r| {
+                    ended(r);
+                    r.state = "done".into();
+                    r.reason = reason;
+                });
+            }
+            Next::Queue => {
+                self.set(id, |r| {
+                    ended(r);
+                    r.state = "queued".into();
+                    r.queued_at = now_ms;
+                    r.reason = None;
+                });
+            }
             Next::Await(reason) => {
                 // The stage it waits at, so the next tick does not see it as moved (P2c fix 1).
                 let cur = intent::state(&self.hub, id)
@@ -411,18 +436,16 @@ impl Runner {
                         r.spawns = 0;
                         r.retries = 0;
                     }
-                })
+                });
             }
-            Next::Block(reason) | Next::KillBlock(reason) => self.set(id, |r| {
-                ended(r);
-                r.state = "blocked".into();
-                r.reason = Some(reason);
-            }),
-            Next::Input(reason) => self.set(id, |r| {
-                ended(r);
-                r.state = "needs_input".into();
-                r.reason = Some(reason);
-            }),
+            Next::Block(reason) | Next::KillBlock(reason) => self.mark_blocked(id, reason, exit),
+            Next::Input(reason) => {
+                self.set(id, |r| {
+                    ended(r);
+                    r.state = "needs_input".into();
+                    r.reason = Some(reason);
+                });
+            }
             Next::Stay | Next::Spawn | Next::StageMoved => {}
         }
     }
@@ -760,7 +783,10 @@ impl Runner {
             let stage = run.stage.clone();
             self.block(
                 &id,
-                format!("app serve restarted while {stage} was running; the session was stopped. Retry to run it again."),
+                format!(
+                    "{}{stage} was running; the session was stopped. Retry to run it again.",
+                    runner::RESTARTED_PREFIX
+                ),
             );
         }
     }
