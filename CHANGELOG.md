@@ -2,6 +2,15 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+Markdown in the board:
+
+- A task description and every `.md` intent artifact now show as rendered Markdown (headings, lists, tables, links, code, task lists) instead of raw text. A Preview / Source switch above each one shows the raw text again; Copy still copies the raw file. The board card shows a plain-text excerpt.
+- Mermaid fences (` ```mermaid `) draw as diagrams in both themes. The diagram source runs only in a sandboxed `/mermaid-frame` page (opaque origin, nonce'd scripts, no network) and comes back as a picture; an invalid diagram shows its error and its source. Vendored Mermaid 13.0.0 (MIT) adds about 2.7 MB to the binary.
+- Raw HTML in Markdown is shown as text, images are not fetched (alt text and a link instead), and only `http`, `https` and `mailto` links are active.
+- The page CSP gains `frame-src 'self'` and `img-src blob:`; the frame has its own CSP.
+
 ## 2.27.0
 
 The runner asks instead of blocking:
