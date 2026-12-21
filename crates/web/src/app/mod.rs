@@ -9,6 +9,8 @@ pub mod client;
 pub mod editor;
 pub mod extensions;
 pub mod format;
+pub mod markdown;
+pub mod mermaid;
 pub mod monitor;
 pub mod palette;
 pub mod settings;
@@ -86,6 +88,8 @@ pub fn App() -> impl IntoView {
     client::provide_session();
     theme::provide_theme();
     theme::provide_vim();
+    markdown::provide_md_view();
+    mermaid::provide_mermaid();
     palette::provide_overlays();
     provide_context(sidebar::RepoFilter(RwSignal::new(String::new())));
     provide_context(sidebar::HubInfo(RwSignal::new(None)));
@@ -120,6 +124,7 @@ pub fn App() -> impl IntoView {
                         <Route path=path!("/board/intent/:id") view=board::IntentView/>
                         <Route path=path!("/board/extensions") view=extensions::ExtensionsView/>
                     </Routes>
+                    <mermaid::MermaidHost/>
                 </div>
                 <palette::Overlays/>
             </div>
