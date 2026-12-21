@@ -1,533 +1,90 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dtech-aidlc — Board</title>
+<title>Board · dtech-aidlc pages</title>
 <style>
-/* inlined from ../tokens.css + pages.css so the page renders in any viewer */
-/* dtech-aidlc design system v4 — tokens + components.
-   Drop-in successor to crates/web/style/tailwind.css: same token names where they existed
-   (bg, surface*, border, text, muted, accent, ok/warn/err + -dim), new ones added below.
-   System fonts only (Inter/JetBrains Mono used when installed locally), no url(), no remote @import (CSP style-src 'self'). Dark is default. */
-
-/* Theme "Graphite" (dark, default) — neutral near-black, indigo→violet brand. */
-:root {
-  color-scheme: dark;
-  /* neutrals (zinc) */
-  --bg: #09090b;
-  --surface: #111113;
-  --surface-2: #18181b;
-  --surface-3: #232328;
-  --border: #1f1f24;
-  --border-strong: #2e2e35;
-  --text: #f4f4f5;
-  --muted: #a1a1aa;
-  --subtle: #6b6b76;
-  /* brand */
-  --accent: #818cf8;
-  --accent-2: #a78bfa;
-  --accent-hover: #a5b4fc;
-  --on-accent: #ffffff;
-  --accent-dim: rgba(129, 140, 248, .13);
-  --accent-ring: rgba(129, 140, 248, .40);
-  --accent-fill: linear-gradient(180deg, #7c83f7 0%, #6366f1 100%);
-  /* semantic */
-  --ok: #34d399;   --ok-dim: rgba(52, 211, 153, .12);
-  --warn: #fbbf24; --warn-dim: rgba(251, 191, 36, .12);
-  --err: #fb7185;  --err-dim: rgba(251, 113, 133, .12);
-  --info: #38bdf8; --info-dim: rgba(56, 189, 248, .12);
-  /* stages — one hue per stage, used for rails, chips, chart series */
-  --st-plan: #c4b5fd;
-  --st-design: #818cf8;
-  --st-build: #38bdf8;
-  --st-test: #fbbf24;
-  --st-deploy: #fb923c;
-  --st-maintain: #34d399;
-  /* shape + depth */
-  --r-sm: 6px; --r-md: 8px; --r-lg: 12px; --r-xl: 16px;
-  --shadow-1: 0 0 0 1px var(--border), 0 1px 2px rgba(0,0,0,.5);
-  --shadow-2: 0 0 0 1px var(--border-strong), 0 24px 48px -12px rgba(0,0,0,.7);
-  --hi: inset 0 1px 0 rgba(255,255,255,.05);
-  --card-fill: linear-gradient(180deg, rgba(255,255,255,.025), rgba(255,255,255,0) 60%);
-  --glow: radial-gradient(900px 480px at 12% -8%, rgba(99,102,241,.16), transparent 60%),
-          radial-gradient(700px 420px at 100% 0%, rgba(167,139,250,.08), transparent 60%);
-  /* type */
-  --font-sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "Helvetica Neue", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-}
-
-/* Theme "Porcelain" (light) — paper white, soft layered shadows instead of hard borders. */
-:root[data-theme="light"] {
-  color-scheme: light;
-  --bg: #f7f7f8;
-  --surface: #ffffff;
-  --surface-2: #f4f4f6;
-  --surface-3: #ebebef;
-  --border: #e6e6ea;
-  --border-strong: #d4d4da;
-  --text: #0a0a0f;
-  --muted: #55555f;
-  --subtle: #9a9aa5;
-  --accent: #4f46e5;
-  --accent-2: #7c3aed;
-  --accent-hover: #4338ca;
-  --on-accent: #ffffff;
-  --accent-dim: #eef0ff;
-  --accent-ring: rgba(79, 70, 229, .25);
-  --accent-fill: linear-gradient(180deg, #5b54ee 0%, #4338ca 100%);
-  --ok: #047857;   --ok-dim: #e3f8ef;
-  --warn: #b45309; --warn-dim: #fff4e0;
-  --err: #e11d48;  --err-dim: #ffe8ec;
-  --info: #0369a1; --info-dim: #e4f3fc;
-  --st-plan: #8b5cf6; --st-design: #4f46e5; --st-build: #0284c7;
-  --st-test: #d97706; --st-deploy: #ea580c; --st-maintain: #059669;
-  --shadow-1: 0 0 0 1px rgba(10,10,20,.06), 0 1px 2px rgba(10,10,20,.04), 0 2px 6px -2px rgba(10,10,20,.05);
-  --shadow-2: 0 0 0 1px rgba(10,10,20,.06), 0 24px 48px -16px rgba(10,10,20,.22);
-  --hi: inset 0 1px 0 rgba(255,255,255,.8);
-  --card-fill: none;
-  --glow: radial-gradient(900px 480px at 12% -8%, rgba(99,102,241,.08), transparent 60%);
-}
-
-* { box-sizing: border-box; }
-html { font-family: var(--font-sans); font-size: 14px; }
-body { margin: 0; background: var(--glow), var(--bg); background-attachment: fixed; color: var(--text); -webkit-font-smoothing: antialiased; line-height: 1.45; }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-code, pre, .mono { font-family: var(--font-mono); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
-h1, h2, h3, h4 { margin: 0; letter-spacing: -.01em; }
-.h1 { font-size: 22px; font-weight: 650; }
-.h2 { font-size: 16px; font-weight: 600; }
-.eyebrow { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-.muted { color: var(--muted); } .subtle { color: var(--subtle); }
-.num { font-variant-numeric: tabular-nums; }
-.row { display: flex; align-items: center; gap: 8px; }
-.grow { flex: 1; }
-
-/* ---------- buttons ---------- */
-.btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; font: 500 13px var(--font-sans);
-  color: var(--text); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md);
-  box-shadow: var(--hi); cursor: pointer; white-space: nowrap; }
-.btn:hover { background: var(--surface-3); }
-.btn:disabled { opacity: .45; cursor: not-allowed; }
-.btn-primary { background: var(--accent-fill); border-color: transparent; color: var(--on-accent); font-weight: 600;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 0 0 1px color-mix(in srgb, var(--accent) 60%, black), 0 4px 14px -4px var(--accent-ring); }
-.btn-primary:hover { background: var(--accent-fill); filter: brightness(1.08); }
-.btn-danger { background: transparent; border-color: color-mix(in srgb, var(--err) 45%, transparent); color: var(--err); }
-.btn-danger:hover { background: var(--err-dim); }
-.btn-ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--muted); }
-.btn-ghost:hover { background: var(--surface-2); color: var(--text); }
-.btn-sm { height: 26px; padding: 0 9px; font-size: 12px; }
-.btn-lg { height: 36px; padding: 0 16px; font-size: 14px; }
-.kbd { font: 500 11px var(--font-mono); padding: 1px 5px; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; color: var(--muted); }
-
-/* segmented control (replaces aria-pressed button rows) */
-.seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md); }
-.seg button { height: 26px; padding: 0 10px; font: 500 12px var(--font-sans); color: var(--muted); background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
-.seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }
-
-/* ---------- inputs ---------- */
-.input, .select, .textarea { width: 100%; height: 32px; padding: 0 10px; font: 13px var(--font-sans); color: var(--text);
-  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md); }
-.textarea { height: auto; min-height: 84px; padding: 8px 10px; resize: vertical; }
-.input:focus, .select:focus, .textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-.field { display: flex; flex-direction: column; gap: 6px; }
-.field > label { font-size: 12px; font-weight: 600; color: var(--text); }
-.field .help { font-size: 12px; color: var(--muted); }
-.field.has-error .input { border-color: var(--err); }
-.field .error { font-size: 12px; color: var(--err); }
-.check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
-.check input { accent-color: var(--accent); width: 15px; height: 15px; }
-.switch { position: relative; width: 30px; height: 18px; border-radius: 99px; background: var(--surface-3); border: 1px solid var(--border-strong); }
-.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); transition: .15s; }
-.switch.on { background: var(--accent); border-color: var(--accent); }
-.switch.on::after { left: 14px; background: #fff; }
-
-/* ---------- surfaces ---------- */
-.card { background: var(--card-fill), var(--surface); border-radius: var(--r-lg); box-shadow: var(--shadow-1), var(--hi); }
-.card-hd { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
-.card-hd .h2 { font-size: 14px; }
-.card-bd { padding: 16px; }
-.card-ft { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 16px; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 var(--r-lg) var(--r-lg); }
-.callout { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r-md); font-size: 13px; border: 1px solid; }
-.callout.warn { background: var(--warn-dim); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
-.callout.err { background: var(--err-dim); border-color: color-mix(in srgb, var(--err) 30%, transparent); }
-.callout.info { background: var(--info-dim); border-color: color-mix(in srgb, var(--info) 30%, transparent); }
-.callout.accent { background: var(--accent-dim); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
-
-/* ---------- badges / chips ---------- */
-.badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 99px; font-size: 11.5px; font-weight: 600; background: var(--surface-3); color: var(--muted); white-space: nowrap; }
-.badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.badge.plain::before { display: none; }
-.badge.ok { background: var(--ok-dim); color: var(--ok); }
-.badge.warn { background: var(--warn-dim); color: var(--warn); }
-.badge.err { background: var(--err-dim); color: var(--err); }
-.badge.info { background: var(--info-dim); color: var(--info); }
-.badge.accent { background: var(--accent-dim); color: var(--accent); }
-.badge.live::before { animation: pulse 1.6s infinite; }
-@keyframes pulse { 50% { opacity: .3; } }
-.chip { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: var(--r-sm); font: 500 11.5px var(--font-mono); background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
-.id { font: 500 12px var(--font-mono); color: var(--subtle); }
-
-/* stage chip: <span class="stage" style="--c:var(--st-build)">build</span> */
-.stage { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: 99px; font-size: 11.5px; font-weight: 600;
-  color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
-.stage::before { content: ""; width: 6px; height: 6px; border-radius: 2px; background: var(--c); }
-
-/* stage rail: replaces 6 dots. <div class="rail" data-at="3"> + 6 <i> ; .done .cur .blocked */
-.rail { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; min-width: 84px; }
-.rail i { height: 5px; border-radius: 99px; background: var(--surface-3); }
-.rail i.done { background: var(--c, var(--accent)); opacity: .55; }
-.rail i.cur { background: var(--c, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c, var(--accent)) 25%, transparent); }
-.rail i.blocked { background: var(--err); }
-.rail i.wait { background: repeating-linear-gradient(135deg, var(--warn) 0 3px, transparent 3px 6px); }
-.rail i:nth-child(1){--c:var(--st-plan)} .rail i:nth-child(2){--c:var(--st-design)} .rail i:nth-child(3){--c:var(--st-build)}
-.rail i:nth-child(4){--c:var(--st-test)} .rail i:nth-child(5){--c:var(--st-deploy)} .rail i:nth-child(6){--c:var(--st-maintain)}
-
-/* stepper: large rail with labels, used on Intent page */
-.stepper { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
-.step { position: relative; padding: 10px 12px 10px; border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--border); }
-.step::before { content: ""; position: absolute; left: 10px; right: 10px; top: -1px; height: 3px; border-radius: 0 0 3px 3px; background: var(--surface-3); }
-.step.done::before { background: var(--c); opacity: .6; }
-.step.cur { border-color: color-mix(in srgb, var(--c) 55%, transparent); background: color-mix(in srgb, var(--c) 8%, var(--surface)); }
-.step.cur::before { background: var(--c); }
-.step .n { font: 600 11px var(--font-mono); color: var(--subtle); }
-.step .t { font-weight: 600; font-size: 13px; text-transform: capitalize; }
-.step .s { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
-.step:nth-child(1){--c:var(--st-plan)} .step:nth-child(2){--c:var(--st-design)} .step:nth-child(3){--c:var(--st-build)}
-.step:nth-child(4){--c:var(--st-test)} .step:nth-child(5){--c:var(--st-deploy)} .step:nth-child(6){--c:var(--st-maintain)}
-
-/* ---------- tables ---------- */
-.table-wrap { overflow: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th { position: sticky; top: 0; text-align: left; padding: 8px 12px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--subtle); background: var(--surface); border-bottom: 1px solid var(--border); white-space: nowrap; }
-td { padding: 9px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-tbody tr:last-child td { border-bottom: 0; }
-tbody tr:hover td { background: var(--surface-2); }
-tr.is-error td { background: var(--err-dim); }
-tr.is-error td:first-child { box-shadow: inset 2px 0 0 var(--err); }
-th.num, td.num { text-align: right; }
-
-/* ---------- KPI tile ---------- */
-.kpi { padding: 14px 16px 10px; }
-.kpi .v { font-size: 28px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-.kpi .d { font-size: 12px; font-weight: 600; }
-.up { color: var(--ok); } .down { color: var(--err); }
-.kpi svg { display: block; width: 100%; height: 36px; margin-top: 6px; }
-
-/* ---------- app shell ---------- */
-.app { display: grid; grid-template-columns: 232px 1fr; min-height: 760px; background: var(--glow), var(--bg); }
-.side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; background: color-mix(in srgb, var(--surface) 70%, transparent); border-right: 1px solid var(--border); }
-.brand { display: flex; align-items: center; gap: 10px; padding: 6px 8px 12px; }
-.logo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; box-shadow: 0 4px 14px -4px var(--accent-ring); font-weight: 800; font-size: 13px; }
-.switcher { display: flex; align-items: center; gap: 8px; padding: 7px 8px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); font-size: 13px; }
-.nav a { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--r-md); color: var(--muted); font-weight: 500; text-decoration: none; }
-.nav a:hover { background: var(--surface-2); color: var(--text); }
-.nav a[aria-current="page"] { background: var(--surface-3); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
-.nav a .count { margin-left: auto; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 99px; background: var(--warn-dim); color: var(--warn); }
-.nav svg { width: 16px; height: 16px; flex: none; }
-.side-sec { margin: 14px 10px 4px; }
-.side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px 8px 2px; border-top: 1px solid var(--border); font-size: 12px; }
-.main { display: flex; flex-direction: column; min-width: 0; }
-.topbar { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 24px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 80%, transparent); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 2; }
-.crumbs { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
-.crumbs b { color: var(--text); font-weight: 600; }
-.search { display: flex; align-items: center; gap: 8px; width: 280px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--subtle); font-size: 13px; }
-.page { padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 16px; }
-.page-hd { display: flex; align-items: flex-end; gap: 12px; }
-
-/* ---------- modal ---------- */
-.scrim { position: absolute; inset: 0; background: rgba(5,8,12,.62); backdrop-filter: blur(2px); display: grid; place-items: center; }
-.modal { width: 520px; background: var(--surface); border-radius: var(--r-xl); box-shadow: var(--shadow-2); }
-
-/* ---------- presentation chrome for these mockups ---------- */
-.frame { position: relative; border-radius: var(--r-xl); overflow: hidden; box-shadow: var(--shadow-2); border: 1px solid var(--border); }
-.doc { max-width: 1440px; margin: 0 auto; padding: 40px 32px 80px; }
-.doc-hd { display: flex; align-items: center; gap: 12px; margin-bottom: 28px; }
-.doc section { margin: 56px 0 0; }
-.doc section > .eyebrow { margin-bottom: 6px; }
-.doc section > h2 { font-size: 24px; font-weight: 650; margin-bottom: 6px; }
-.doc section > p.lead { color: var(--muted); max-width: 760px; margin: 0 0 20px; }
-.toc { display: flex; flex-wrap: wrap; gap: 6px; }
-.toc a { padding: 4px 10px; border-radius: 99px; border: 1px solid var(--border); color: var(--muted); font-size: 12.5px; }
-.toc a:hover { color: var(--text); text-decoration: none; background: var(--surface-2); }
-
-/* ---------- code editor with optional Vim mode ----------
-   Used only for multi-line Markdown: extension layers, task description, gate reason.
-   Real implementation: CodeMirror 6 + @replit/codemirror-vim, vendored locally (CSP 'self'). */
-.ed { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md); overflow: hidden; }
-.ed:focus-within, .ed.focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-.ed-bar { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 10px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); }
-.ed-bar .vim { display: inline-flex; align-items: center; gap: 6px; font: 600 11px var(--font-mono); color: var(--muted); }
-.ed-bar .vim .switch { width: 26px; height: 15px; } .ed-bar .vim .switch::after { width: 9px; height: 9px; } .ed-bar .vim .switch.on::after { left: 12px; }
-.ed-body { display: grid; grid-template-columns: auto 1fr; font: 12.5px/1.7 var(--font-mono); padding: 10px 0; flex: 1; overflow: auto; }
-.ed-gutter { padding: 0 12px 0 14px; text-align: right; color: var(--subtle); user-select: none; white-space: pre; }
-.ed-gutter b { color: var(--text); font-weight: 500; }
-.ed-text { padding-right: 16px; white-space: pre-wrap; color: var(--text); }
-.ed-text .cl { display: block; margin-left: -4px; padding-left: 4px; background: var(--surface-2); }  /* cursor line */
-.ed-text .md-h { color: var(--accent); font-weight: 600; } .ed-text .md-c { color: var(--st-build); } .ed-text .md-m { color: var(--subtle); }
-.cur-block { background: var(--accent); color: var(--on-accent); border-radius: 1px; }             /* NORMAL cursor */
-.cur-bar { box-shadow: -2px 0 0 var(--accent); }                                                    /* INSERT cursor */
-/* Sizes. Compact (gate reason, a few lines) · Document .ed-lg (task content: ~half the viewport,
-   resizable by the corner, in the wide modal) · Expanded .ed-full (any editor: fills the window over
-   a scrim; ⤢ Expand / ⤡ Collapse in the bar). The status line counts lines and characters. */
-.ed-lg .ed-body { min-height: 320px; resize: vertical; }
-.ed-full { position: fixed; inset: 24px; z-index: 40; box-shadow: 0 0 0 100vmax rgba(5,8,12,.62), var(--shadow-2); }
-.frame .ed-full, .mini .ed-full { position: relative; inset: auto; margin: 14px; height: calc(100% - 28px); min-height: 340px; }  /* previews only */
-.ed-full .ed-body { flex: 1; resize: none; }
-.ed-expand { border: 0; background: transparent; padding: 2px 6px; border-radius: 6px; font: 500 11.5px var(--font-sans, inherit); color: var(--muted); cursor: pointer; }
-.ed-expand:hover { background: var(--surface); color: var(--text); }
-.ed-status .ed-count { color: var(--subtle); }
-.modal.wide { width: 880px; max-width: 100%; }
-.task-content { white-space: pre-wrap; line-height: 1.6; max-width: 80ch; margin: 0; }
-.sel { background: color-mix(in srgb, var(--st-deploy) 28%, transparent); }                         /* VISUAL selection */
-.ed-status { white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 8px; border-top: 1px solid var(--border); background: var(--surface-2); font: 500 11.5px var(--font-mono); color: var(--muted); }
-.mode { padding: 1px 7px; border-radius: 4px; font-weight: 700; letter-spacing: .04em; color: #fff; }
-.mode.normal { background: var(--accent-fill); } .mode.insert { background: var(--ok); color: #04130d; } .mode.visual { background: var(--st-deploy); color: #1a0a00; }
-.ed-status .cmd { color: var(--text); }
-.ed-status .cmd::after { content: ""; display: inline-block; width: 7px; height: 13px; margin-left: 1px; vertical-align: -2px; background: var(--text); animation: pulse 1s steps(1) infinite; }
-
-/* Page-level layout shared by docs/design/pages/*.html (on top of ../tokens.css). */
-  .kanban { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; align-items: start; }
-.col { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: var(--r-lg); background: color-mix(in srgb, var(--surface) 55%, transparent); border: 1px solid var(--border); }
-.col-hd { display: flex; align-items: center; gap: 8px; padding: 4px 6px 6px; font-weight: 600; font-size: 13px; }
-.col-hd .n { font-size: 11px; color: var(--muted); background: var(--surface-3); padding: 0 6px; border-radius: 99px; }
-.tcard { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-.tcard:hover { box-shadow: var(--shadow-1), 0 0 0 1px var(--border-strong); }
-.tcard .desc { color: var(--muted); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.irow { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; font-size: 12px; }
-.inbox { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.inbox .card { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-.two { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
-.stack { display: flex; flex-direction: column; gap: 16px; }
-.kv { display: grid; grid-template-columns: 90px 1fr; gap: 6px 10px; font-size: 13px; }
-.kv dt { color: var(--muted); } .kv dd { margin: 0; }
-.log { font: 12px/1.6 var(--font-mono); background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 12px; color: var(--muted); max-height: 150px; overflow: auto; }
-.log b { color: var(--text); font-weight: 500; }
-.md { font-size: 13px; line-height: 1.6; } .md h4 { font-size: 15px; margin: 0 0 6px; } .md p { margin: 0 0 10px; color: var(--muted); }
-.md ul { margin: 0 0 10px; padding-left: 18px; color: var(--muted); }
-.tl { position: relative; display: flex; flex-direction: column; gap: 14px; padding-left: 18px; }
-.tl::before { content: ""; position: absolute; left: 4px; top: 4px; bottom: 4px; width: 2px; background: var(--border); }
-.tl > div { position: relative; font-size: 12.5px; }
-.tl > div::before { content: ""; position: absolute; left: -18px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--ok)); box-shadow: 0 0 0 3px var(--surface); }
-.approve { box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 55%, transparent), 0 8px 30px -12px color-mix(in srgb, var(--warn) 40%, transparent); }
-.filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.filters .select { width: auto; height: 30px; }
-.ext { display: grid; grid-template-columns: 240px minmax(0, 1fr) minmax(0, 1fr); gap: 0; height: 560px; }
-.ext > * { min-width: 0; border-right: 1px solid var(--border); overflow: auto; }
-.ext > *:last-child { border-right: 0; }
-.tree a { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; color: var(--text); font-size: 13px; text-decoration: none; }
-.tree a:hover { background: var(--surface-2); }
-.tree a[aria-current] { background: var(--accent-dim); color: var(--accent); }
-.tree .hr { margin-left: auto; display: flex; gap: 3px; }
-.tree .hr span { width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font: 600 10px var(--font-mono); background: var(--surface-3); color: var(--subtle); }
-.tree .hr span.on { background: var(--accent-dim); color: var(--accent); }
-.editor { font: 12.5px/1.7 var(--font-mono); padding: 14px 16px; white-space: pre-wrap; color: var(--text); }
-.editor .std { color: var(--subtle); } .editor .add { color: var(--accent); background: var(--accent-dim); display: block; margin: 0 -16px; padding: 0 16px; box-shadow: inset 2px 0 0 var(--accent); }
-.tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--border); }
-.tabs button { white-space: nowrap; height: 38px; padding: 0 12px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); font: 500 13px var(--font-sans); cursor: pointer; }
-.tabs button[aria-selected="true"] { color: var(--text); border-color: var(--accent); }
-.settings { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; }
-.vtabs a { display: flex; gap: 8px; align-items: center; height: 32px; padding: 0 10px; border-radius: var(--r-md); color: var(--muted); font-weight: 500; text-decoration: none; }
-.vtabs a[aria-current] { background: var(--surface-3); color: var(--text); }
-.vtabs .sep { margin: 12px 10px 4px; }
-.policy.stepper { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.policy .step .seg { margin-top: 8px; width: 100%; } .policy .step .seg button { flex: 1; padding: 0 4px; }
-.tight th, .tight td { padding: 8px 10px; } .tight th:first-child, .tight td:first-child { padding-right: 0; }
-.chart { width: 100%; height: 220px; display: block; }
-.legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); }
-.legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; background: var(--c); }
-
-.state-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.state > .eyebrow { margin-bottom: 8px; }
-.mini { position: relative; border-radius: var(--r-xl); border: 1px solid var(--border); background: var(--glow), var(--bg); overflow: hidden; }
-.mini .page { padding: 16px; }
-.spec td { white-space: normal; vertical-align: top; } .spec td:first-child { width: 170px; font-weight: 600; }
-.pager { display: flex; gap: 8px; margin-top: 48px; } .pager a { flex: 1; } .pager .card { padding: 14px 16px; }
-/* state previews: size to content instead of full-app height; modals never clip */
-.state .app { min-height: 0; }
-.state .side { padding-bottom: 12px; }
-.mini { height: auto !important; }
-.mini .scrim { position: relative; inset: auto; padding: 36px 24px; }
+/* Rules below are copied from the live app stylesheet (Tailwind v4 build, app.css): theme tokens for
+   both themes, base element styles, and only the components/utilities this page uses.
+   Viewport breakpoints are rewritten as container queries on each .frame, so frames render at their own width. */
+@layer properties,theme,base,components,utilities;@layer properties{@supports (((-webkit-hyphens:none)) and (not (margin-trim:block))) or ((-moz-orient:inline) and (not (color:rgb(from red r g b)))){*,:before,:after{--tw-rotate-x:initial;--tw-rotate-y:initial;--tw-rotate-z:initial;--tw-skew-x:initial;--tw-skew-y:initial;--tw-border-style:solid;--tw-font-weight:initial;--tw-tracking:initial;--tw-shadow:0 0 #0000;--tw-shadow-color:initial;--tw-shadow-alpha:100%;--tw-inset-shadow:0 0 #0000;--tw-inset-shadow-color:initial;--tw-inset-shadow-alpha:100%;--tw-ring-color:initial;--tw-ring-shadow:0 0 #0000;--tw-inset-ring-color:initial;--tw-inset-ring-shadow:0 0 #0000;--tw-ring-inset:initial;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-offset-shadow:0 0 #0000;--tw-outline-style:solid;--tw-blur:initial;--tw-brightness:initial;--tw-contrast:initial;--tw-grayscale:initial;--tw-hue-rotate:initial;--tw-invert:initial;--tw-opacity:initial;--tw-saturate:initial;--tw-sepia:initial;--tw-drop-shadow:initial;--tw-drop-shadow-color:initial;--tw-drop-shadow-alpha:100%;--tw-drop-shadow-size:initial;--tw-backdrop-blur:initial;--tw-backdrop-brightness:initial;--tw-backdrop-contrast:initial;--tw-backdrop-grayscale:initial;--tw-backdrop-hue-rotate:initial;--tw-backdrop-invert:initial;--tw-backdrop-opacity:initial;--tw-backdrop-saturate:initial;--tw-backdrop-sepia:initial;--tw-ease:initial;--tw-ordinal:initial;--tw-slashed-zero:initial;--tw-numeric-figure:initial;--tw-numeric-spacing:initial;--tw-numeric-fraction:initial}::backdrop{--tw-rotate-x:initial;--tw-rotate-y:initial;--tw-rotate-z:initial;--tw-skew-x:initial;--tw-skew-y:initial;--tw-border-style:solid;--tw-font-weight:initial;--tw-tracking:initial;--tw-shadow:0 0 #0000;--tw-shadow-color:initial;--tw-shadow-alpha:100%;--tw-inset-shadow:0 0 #0000;--tw-inset-shadow-color:initial;--tw-inset-shadow-alpha:100%;--tw-ring-color:initial;--tw-ring-shadow:0 0 #0000;--tw-inset-ring-color:initial;--tw-inset-ring-shadow:0 0 #0000;--tw-ring-inset:initial;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-offset-shadow:0 0 #0000;--tw-outline-style:solid;--tw-blur:initial;--tw-brightness:initial;--tw-contrast:initial;--tw-grayscale:initial;--tw-hue-rotate:initial;--tw-invert:initial;--tw-opacity:initial;--tw-saturate:initial;--tw-sepia:initial;--tw-drop-shadow:initial;--tw-drop-shadow-color:initial;--tw-drop-shadow-alpha:100%;--tw-drop-shadow-size:initial;--tw-backdrop-blur:initial;--tw-backdrop-brightness:initial;--tw-backdrop-contrast:initial;--tw-backdrop-grayscale:initial;--tw-backdrop-hue-rotate:initial;--tw-backdrop-invert:initial;--tw-backdrop-opacity:initial;--tw-backdrop-saturate:initial;--tw-backdrop-sepia:initial;--tw-ease:initial;--tw-ordinal:initial;--tw-slashed-zero:initial;--tw-numeric-figure:initial;--tw-numeric-spacing:initial;--tw-numeric-fraction:initial}}}@layer theme{:root{--font-sans:"Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "Helvetica Neue", sans-serif;--font-mono:"JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;--color-black:#000;--spacing:.25rem;--container-xl:36rem;--container-3xl:48rem;--text-xs:.75rem;--text-xs--line-height:calc(1 / .75);--text-sm:.875rem;--text-sm--line-height:calc(1.25 / .875);--text-base:1rem;--text-base--line-height:calc(1.5 / 1);--text-2xl:1.5rem;--text-2xl--line-height:calc(2 / 1.5);--text-3xl:1.875rem;--text-3xl--line-height:calc(2.25 / 1.875);--font-weight-medium:500;--font-weight-semibold:600;--tracking-tight:-.025em;--tracking-normal:0em;--tracking-wide:.025em;--radius-sm:6px;--radius-md:8px;--radius-lg:12px;--radius-xl:16px;--ease-in:cubic-bezier(.4, 0, 1, 1);--ease-out:cubic-bezier(0, 0, .2, 1);--ease-in-out:cubic-bezier(.4, 0, .2, 1);--default-transition-duration:.15s;--default-transition-timing-function:cubic-bezier(.4, 0, .2, 1);--default-font-family:var(--font-sans);--default-mono-font-family:var(--font-mono);--color-bg:#09090b;--color-surface:#111113;--color-surface-2:#18181b;--color-surface-3:#232328;--color-border:#1f1f24;--color-border-strong:#2e2e35;--color-text:#f4f4f5;--color-muted:#a1a1aa;--color-subtle:#6b6b76;--color-accent:#818cf8;--color-accent-2:#a78bfa;--color-accent-hover:#a5b4fc;--color-on-accent:#fff;--color-accent-dim:#818cf821;--color-accent-ring:#818cf866;--color-ok:#34d399;--color-ok-dim:#34d3991f;--color-warn:#fbbf24;--color-warn-dim:#fbbf241f;--color-err:#fb7185;--color-err-dim:#fb71851f;--color-info:#38bdf8;--color-info-dim:#38bdf81f;--color-st-plan:#c4b5fd;--color-st-design:#818cf8;--color-st-build:#38bdf8;--color-st-test:#fbbf24;--color-st-deploy:#fb923c;--color-st-maintain:#34d399;--color-series-1:#4fd1c5;--color-series-2:#e3b341;--color-series-3:#6cb6ff;--color-series-4:#f47067;--color-series-5:#b083f0;--color-series-6:#6cc07a;--color-series-7:#ff8a3d;--color-series-8:#ff6fb5;--color-series-other:#6f6e69;--shadow-1:0 0 0 1px var(--color-border), 0 1px 2px #00000080;--shadow-2:0 0 0 1px var(--color-border-strong), 0 24px 48px -12px #000000b3}:host{--font-sans:"Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "Helvetica Neue", sans-serif;--font-mono:"JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;--color-black:#000;--spacing:.25rem;--container-xl:36rem;--container-3xl:48rem;--text-xs:.75rem;--text-xs--line-height:calc(1 / .75);--text-sm:.875rem;--text-sm--line-height:calc(1.25 / .875);--text-base:1rem;--text-base--line-height:calc(1.5 / 1);--text-2xl:1.5rem;--text-2xl--line-height:calc(2 / 1.5);--text-3xl:1.875rem;--text-3xl--line-height:calc(2.25 / 1.875);--font-weight-medium:500;--font-weight-semibold:600;--tracking-tight:-.025em;--tracking-normal:0em;--tracking-wide:.025em;--radius-sm:6px;--radius-md:8px;--radius-lg:12px;--radius-xl:16px;--ease-in:cubic-bezier(.4, 0, 1, 1);--ease-out:cubic-bezier(0, 0, .2, 1);--ease-in-out:cubic-bezier(.4, 0, .2, 1);--default-transition-duration:.15s;--default-transition-timing-function:cubic-bezier(.4, 0, .2, 1);--default-font-family:var(--font-sans);--default-mono-font-family:var(--font-mono);--color-bg:#09090b;--color-surface:#111113;--color-surface-2:#18181b;--color-surface-3:#232328;--color-border:#1f1f24;--color-border-strong:#2e2e35;--color-text:#f4f4f5;--color-muted:#a1a1aa;--color-subtle:#6b6b76;--color-accent:#818cf8;--color-accent-2:#a78bfa;--color-accent-hover:#a5b4fc;--color-on-accent:#fff;--color-accent-dim:#818cf821;--color-accent-ring:#818cf866;--color-ok:#34d399;--color-ok-dim:#34d3991f;--color-warn:#fbbf24;--color-warn-dim:#fbbf241f;--color-err:#fb7185;--color-err-dim:#fb71851f;--color-info:#38bdf8;--color-info-dim:#38bdf81f;--color-st-plan:#c4b5fd;--color-st-design:#818cf8;--color-st-build:#38bdf8;--color-st-test:#fbbf24;--color-st-deploy:#fb923c;--color-st-maintain:#34d399;--color-series-1:#4fd1c5;--color-series-2:#e3b341;--color-series-3:#6cb6ff;--color-series-4:#f47067;--color-series-5:#b083f0;--color-series-6:#6cc07a;--color-series-7:#ff8a3d;--color-series-8:#ff6fb5;--color-series-other:#6f6e69;--shadow-1:0 0 0 1px var(--color-border), 0 1px 2px #00000080;--shadow-2:0 0 0 1px var(--color-border-strong), 0 24px 48px -12px #000000b3}}@layer base{*,:after,:before{box-sizing:border-box;border:0 solid;margin:0;padding:0}::backdrop{box-sizing:border-box;border:0 solid;margin:0;padding:0}::file-selector-button{box-sizing:border-box;border:0 solid;margin:0;padding:0}html{-webkit-text-size-adjust:100%;tab-size:4;line-height:1.5;font-family:var(--default-font-family,-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji");font-feature-settings:var(--default-font-feature-settings,normal);font-variation-settings:var(--default-font-variation-settings,normal);-webkit-tap-highlight-color:transparent}:host{-webkit-text-size-adjust:100%;tab-size:4;line-height:1.5;font-family:var(--default-font-family,-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji");font-feature-settings:var(--default-font-feature-settings,normal);font-variation-settings:var(--default-font-variation-settings,normal);-webkit-tap-highlight-color:transparent}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;-webkit-text-decoration:inherit;-webkit-text-decoration:inherit;-webkit-text-decoration:inherit;-webkit-text-decoration:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,samp,pre{font-family:var(--default-mono-font-family,ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);font-feature-settings:var(--default-mono-font-feature-settings,normal);font-variation-settings:var(--default-mono-font-variation-settings,normal);font-size:1em}small{font-size:80%}sub,sup{vertical-align:baseline;font-size:75%;line-height:0;position:relative}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}:-moz-focusring:where(:not(iframe)){outline:auto}progress{vertical-align:baseline}summary{display:list-item}ol,ul,menu{list-style:none}img,svg,video,canvas,audio,iframe,embed,object{vertical-align:middle;display:block}img,video{max-width:100%;height:auto}button,input,select,optgroup,textarea{font:inherit;font-feature-settings:inherit;font-variation-settings:inherit;letter-spacing:inherit;color:inherit;opacity:1;background-color:#0000;border-radius:0}::file-selector-button{font:inherit;font-feature-settings:inherit;font-variation-settings:inherit;letter-spacing:inherit;color:inherit;opacity:1;background-color:#0000;border-radius:0}:where(select:is([multiple],[size])) optgroup{font-weight:bolder}:where(select:is([multiple],[size])) optgroup option{padding-inline-start:20px}::file-selector-button{margin-inline-end:4px}::placeholder{opacity:1}@supports (not ((-webkit-appearance:-apple-pay-button))) or (contain-intrinsic-size:1px){::placeholder{color:currentColor}@supports (color:color-mix(in lab, red, red)){::placeholder{color:color-mix(in oklab, currentcolor 50%, transparent)}}}textarea{resize:vertical}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-date-and-time-value{min-height:1lh;text-align:inherit}::-webkit-datetime-edit{display:inline-flex}::-webkit-datetime-edit-fields-wrapper{padding:0}::-webkit-datetime-edit{padding-block:0}::-webkit-datetime-edit-year-field{padding-block:0}::-webkit-datetime-edit-month-field{padding-block:0}::-webkit-datetime-edit-day-field{padding-block:0}::-webkit-datetime-edit-hour-field{padding-block:0}::-webkit-datetime-edit-minute-field{padding-block:0}::-webkit-datetime-edit-second-field{padding-block:0}::-webkit-datetime-edit-millisecond-field{padding-block:0}::-webkit-datetime-edit-meridiem-field{padding-block:0}::-webkit-calendar-picker-indicator{line-height:1}:-moz-ui-invalid{box-shadow:none}button{appearance:button}input:where([type=button],[type=reset],[type=submit]){appearance:button}::file-selector-button{appearance:button}::-webkit-inner-spin-button{height:auto}::-webkit-outer-spin-button{height:auto}[hidden]:where(:not([hidden=until-found])){display:none!important}:root[data-theme=light]{--lightningcss-light:initial;--lightningcss-dark: ;color-scheme:light;--color-bg:#f7f7f8;--color-surface:#fff;--color-surface-2:#f4f4f6;--color-surface-3:#ebebef;--color-border:#e6e6ea;--color-border-strong:#d4d4da;--color-text:#0a0a0f;--color-muted:#55555f;--color-subtle:#9a9aa5;--color-accent:#4f46e5;--color-accent-2:#7c3aed;--color-accent-hover:#4338ca;--color-on-accent:#fff;--color-accent-dim:#eef0ff;--color-accent-ring:#4f46e540;--accent-fill:linear-gradient(180deg, #5b54ee 0%, #4338ca 100%);--color-ok:#047857;--color-ok-dim:#e3f8ef;--color-warn:#b45309;--color-warn-dim:#fff4e0;--color-err:#e11d48;--color-err-dim:#ffe8ec;--color-info:#0369a1;--color-info-dim:#e4f3fc;--color-st-plan:#8b5cf6;--color-st-design:#4f46e5;--color-st-build:#0284c7;--color-st-test:#d97706;--color-st-deploy:#ea580c;--color-st-maintain:#059669;--shadow-1:0 0 0 1px #0a0a140f, 0 1px 2px #0a0a140a, 0 2px 6px -2px #0a0a140d;--shadow-2:0 0 0 1px #0a0a140f, 0 24px 48px -16px #0a0a1438;--hi:inset 0 1px 0 #fffc;--card-fill:none;--glow:radial-gradient(900px 480px at 12% -8%, #6366f114, transparent 60%)}:root{--lightningcss-light: ;--lightningcss-dark:initial;color-scheme:dark;font-family:var(--font-sans);--accent-fill:linear-gradient(180deg, #7c83f7 0%, #6366f1 100%);--hi:inset 0 1px 0 #ffffff0d;--card-fill:linear-gradient(180deg, #ffffff06, #fff0 60%);--glow:radial-gradient(900px 480px at 12% -8%, #6366f129, transparent 60%), radial-gradient(700px 420px at 100% 0%, #a78bfa14, transparent 60%);font-size:14px}body{color:var(--color-text);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;background:var(--glow), var(--color-bg);background-attachment:fixed}th,td{border-bottom-style:var(--tw-border-style);border-bottom-width:1px;border-color:var(--color-border);padding-inline:calc(var(--spacing) * 3);padding-block:calc(var(--spacing) * 2);text-align:left;white-space:nowrap;font-size:13px}th{background-color:var(--color-surface-2);font-size:var(--text-xs);line-height:var(--tw-leading,var(--text-xs--line-height));--tw-font-weight:var(--font-weight-semibold);font-weight:var(--font-weight-semibold);--tw-tracking:var(--tracking-wide);letter-spacing:var(--tracking-wide);color:var(--color-muted);text-transform:uppercase}tbody tr:last-child td{border-bottom-style:var(--tw-border-style);border-bottom-width:0}tbody tr:hover td{background-color:var(--color-surface-2)}button,select,textarea{border-radius:var(--radius-md);border-style:var(--tw-border-style);border-width:1px;border-color:var(--color-border);background-color:var(--color-surface);padding-inline:calc(var(--spacing) * 2.5);padding-block:var(--spacing);color:var(--color-text);font-size:13px}input:not([type=checkbox]):not([type=radio]){border-radius:var(--radius-md);border-style:var(--tw-border-style);border-width:1px;border-color:var(--color-border);background-color:var(--color-surface);padding-inline:calc(var(--spacing) * 2.5);padding-block:var(--spacing);color:var(--color-text);font-size:13px}button{cursor:pointer;--tw-font-weight:var(--font-weight-medium);font-weight:var(--font-weight-medium)}button:hover{background-color:var(--color-surface-2)}button[aria-pressed=true],button[aria-pressed=true]:hover{border-color:var(--color-accent);background-color:var(--color-accent-dim);color:var(--color-text)}button:disabled{cursor:not-allowed;opacity:.45}input[type=checkbox]{accent-color:var(--color-accent)}input[type=radio]{accent-color:var(--color-accent)}:focus-visible{outline-style:var(--tw-outline-style);outline-offset:2px;outline-width:2px;outline-color:var(--color-accent)}pre,code{font-family:var(--font-mono)}a{color:var(--color-accent)}@media (hover:hover){a:hover{text-decoration-line:underline}}dialog{width:100%;max-width:var(--container-3xl);color:var(--color-text);margin:auto}dialog::backdrop{background-color:#0009}@supports (color:color-mix(in lab, red, red)){dialog::backdrop{background-color:color-mix(in oklab, var(--color-black) 60%, transparent)}}}@layer components{.btn{height:30px;font:500 13px var(--font-sans);color:var(--color-text);background:var(--color-surface-2);border:1px solid var(--color-border-strong);border-radius:var(--radius-md);box-shadow:var(--hi);cursor:pointer;white-space:nowrap;align-items:center;gap:6px;padding:0 12px;display:inline-flex}.btn:hover{background:var(--color-surface-3)}.btn:disabled{opacity:.45;cursor:not-allowed}.btn-primary{background:var(--accent-fill);color:var(--color-on-accent);box-shadow:inset 0 1px 0 #ffffff38, 0 0 0 1px #4d5495, 0 4px 14px -4px var(--color-accent-ring);border-color:#0000;font-weight:600}@supports (color:color-mix(in lab, red, red)){.btn-primary{box-shadow:inset 0 1px 0 #ffffff38, 0 0 0 1px color-mix(in srgb, var(--color-accent) 60%, black), 0 4px 14px -4px var(--color-accent-ring)}}.btn-primary:hover{background:var(--accent-fill);filter:brightness(1.08)}.btn-ghost{box-shadow:none;color:var(--color-muted);background:0 0;border-color:#0000}.btn-ghost:hover{background:var(--color-surface-2);color:var(--color-text)}.btn-sm{height:26px;padding:0 9px;font-size:12px}.kbd{font:500 11px var(--font-mono);border:1px solid var(--color-border-strong);color:var(--color-muted);border-bottom-width:2px;border-radius:4px;padding:1px 5px}.seg{background:var(--color-surface-2);border:1px solid var(--color-border);border-radius:var(--radius-md);gap:2px;padding:2px;display:inline-flex}.seg button{height:26px;font:500 12px var(--font-sans);color:var(--color-muted);cursor:pointer;background:0 0;border:0;border-radius:6px;padding:0 10px}.seg button[aria-pressed=true]{background:var(--color-surface);color:var(--color-text);box-shadow:var(--shadow-1)}.switch{background:var(--color-surface-3);border:1px solid var(--color-border-strong);cursor:pointer;border-radius:99px;flex:none;width:30px;height:18px;padding:0;display:inline-block;position:relative}.switch:after{content:"";background:var(--color-muted);border-radius:50%;width:12px;height:12px;transition:all .15s;position:absolute;top:2px;left:2px}.switch.on{background:var(--color-accent);border-color:var(--color-accent)}.switch.on:after{background:var(--color-on-accent);left:14px}.card{background:var(--card-fill), var(--color-surface);border-radius:var(--radius-lg);box-shadow:var(--shadow-1), var(--hi)}.card-hd{border-bottom:1px solid var(--color-border);align-items:center;gap:8px;padding:12px 16px;display:flex}.card-ft{border-top:1px solid var(--color-border);background:var(--color-surface-2);border-radius:0 0 var(--radius-lg) var(--radius-lg);justify-content:flex-end;gap:8px;padding:12px 16px;display:flex}.callout.err{background:var(--color-err-dim);border-color:#fb71854d}@supports (color:color-mix(in lab, red, red)){.callout.err{border-color:color-mix(in srgb, var(--color-err) 30%, transparent)}}.callout.accent{background:var(--color-accent-dim);border-color:#818cf859}@supports (color:color-mix(in lab, red, red)){.callout.accent{border-color:color-mix(in srgb, var(--color-accent) 35%, transparent)}}.badge{background:var(--color-surface-3);height:20px;color:var(--color-muted);white-space:nowrap;border-radius:99px;align-items:center;gap:5px;padding:0 7px;font-size:11.5px;font-weight:600;display:inline-flex}.badge:before{content:"";background:currentColor;border-radius:50%;width:6px;height:6px}.badge.plain:before{display:none}.badge.ok{background:var(--color-ok-dim);color:var(--color-ok)}.badge.warn{background:var(--color-warn-dim);color:var(--color-warn)}.badge.err{background:var(--color-err-dim);color:var(--color-err)}.badge.info{background:var(--color-info-dim);color:var(--color-info)}.badge.accent{background:var(--color-accent-dim);color:var(--color-accent)}.badge.live:before{animation:1.6s infinite badge-pulse}.chip{border-radius:var(--radius-sm);height:20px;font:500 11.5px var(--font-mono);background:var(--color-surface-2);border:1px solid var(--color-border);color:var(--color-muted);align-items:center;gap:4px;padding:0 7px;display:inline-flex}.rail{grid-template-columns:repeat(6,1fr);gap:3px;min-width:84px;display:grid}.rail i{background:var(--color-surface-3);border-radius:99px;height:5px}.rail i.done{background:var(--c,var(--color-accent));opacity:.55}.rail i.cur{background:var(--c,var(--color-accent));box-shadow:0 0 0 3px var(--c,#818cf8)}@supports (color:color-mix(in lab, red, red)){.rail i.cur{box-shadow:0 0 0 3px color-mix(in srgb, var(--c,var(--color-accent)) 25%, transparent)}}.rail i.blocked{background:var(--color-err)}.rail i.wait{background:repeating-linear-gradient(135deg, var(--color-warn) 0 3px, transparent 3px 6px)}.rail i:first-child{--c:var(--color-st-plan)}.rail i:nth-child(2){--c:var(--color-st-design)}.rail i:nth-child(3){--c:var(--color-st-build)}.rail i:nth-child(4){--c:var(--color-st-test)}.rail i:nth-child(5){--c:var(--color-st-deploy)}.rail i:nth-child(6){--c:var(--color-st-maintain)}.step.done:before{background:var(--c);opacity:.6}.step.cur{border-color:var(--c)}@supports (color:color-mix(in lab, red, red)){.step.cur{border-color:color-mix(in srgb, var(--c) 55%, transparent)}}.step.cur{background:var(--c)}@supports (color:color-mix(in lab, red, red)){.step.cur{background:color-mix(in srgb, var(--c) 8%, var(--color-surface))}}.step.cur:before{background:var(--c)}.step .n{font:600 11px var(--font-mono);color:var(--color-subtle)}.kanban{grid-template-columns:repeat(3,1fr);align-items:start;gap:14px;display:grid}.col{border-radius:var(--radius-lg);background:#1111138c;flex-direction:column;gap:8px;padding:8px;display:flex}@supports (color:color-mix(in lab, red, red)){.col{background:color-mix(in srgb, var(--color-surface) 55%, transparent)}}.col{border:1px solid var(--color-border)}.col-hd{align-items:center;gap:8px;padding:4px 6px 6px;font-size:13px;font-weight:600;display:flex}.col-hd .n{color:var(--color-muted);background:var(--color-surface-3);border-radius:99px;padding:0 6px;font-size:11px}.tcard{flex-direction:column;gap:10px;display:flex}.tcard:hover{box-shadow:var(--shadow-1), 0 0 0 1px var(--color-border-strong)}.tcard .desc{color:var(--color-muted);-webkit-line-clamp:2;-webkit-box-orient:vertical;font-size:12.5px;display:-webkit-box;overflow:hidden}.irow{grid-template-columns:minmax(0,9rem) minmax(84px,1fr) auto;align-items:center;gap:8px;font-size:12px;display:grid}.irow .id{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.inbox .card{flex-direction:column;gap:8px;display:flex}.id{font:500 12px var(--font-mono);color:var(--color-subtle)}.modal-wide{max-width:min(880px,100%)}.side{background:#111113b3;flex-direction:column;gap:4px;padding:12px 10px;display:flex}@supports (color:color-mix(in lab, red, red)){.side{background:color-mix(in srgb, var(--color-surface) 70%, transparent)}}.side{border-right:1px solid var(--color-border)}.logo{background:linear-gradient(135deg, var(--color-accent), var(--color-accent-2));color:#fff;width:28px;height:28px;box-shadow:0 4px 14px -4px var(--color-accent-ring);border-radius:8px;place-items:center;font-size:13px;font-weight:800;display:grid}.nav a{border-radius:var(--radius-md);height:32px;color:var(--color-muted);align-items:center;gap:10px;padding:0 10px;font-weight:500;text-decoration:none;display:flex}.nav a:hover{background:var(--color-surface-2);color:var(--color-text)}.nav a[aria-current=true]{background:var(--color-surface-3);color:var(--color-text);box-shadow:inset 2px 0 0 var(--color-accent)}.nav a .count,.nav-toggle .count{background:var(--color-warn-dim);color:var(--color-warn);border-radius:99px;margin-left:auto;padding:0 6px;font-size:11px;font-weight:600}.side-foot{border-top:1px solid var(--color-border);flex-direction:column;gap:6px;margin-top:auto;padding:10px 8px 2px;font-size:12px;display:flex}.pagebar{border-bottom:1px solid var(--color-border);background:#09090bcc;align-items:center;gap:12px;height:52px;padding:0 24px;display:flex}@supports (color:color-mix(in lab, red, red)){.pagebar{background:color-mix(in srgb, var(--color-bg) 80%, transparent)}}.pagebar{backdrop-filter:blur(8px);z-index:2;position:sticky;top:0}.crumbs{color:var(--color-muted);align-items:center;gap:6px;font-size:13px;display:flex}.crumbs b{color:var(--color-text);font-weight:600}.eyebrow{text-transform:uppercase;letter-spacing:.06em;color:var(--color-muted);font-size:11px;font-weight:600}.ed{background:var(--color-surface);border:1px solid var(--color-border-strong);border-radius:var(--radius-md);flex-direction:column;display:flex;overflow:hidden}.ed:focus-within{border-color:var(--color-accent);box-shadow:0 0 0 3px var(--color-accent-ring)}.ed-bar{background:var(--color-surface-2);border-bottom:1px solid var(--color-border);height:32px;color:var(--color-muted);align-items:center;gap:8px;padding:0 8px 0 10px;font-size:12px;display:flex}.ed-bar .vim{font:600 11px var(--font-mono);color:var(--color-muted);align-items:center;gap:6px;display:inline-flex}.ed-bar .vim .switch{width:26px;height:15px}.ed-bar .vim .switch:after{width:9px;height:9px}.ed-bar .vim .switch.on:after{left:12px}.ed-body{font:12.5px/1.7 var(--font-mono);flex-direction:column;flex:1;display:flex}.ed-body>textarea{font:inherit;resize:vertical;background:0 0;border:0;border-radius:0;flex:1;padding:10px 14px}.ed-body>textarea:focus-visible{outline:none}.ed-body>[data-dtech-editor]{flex:1}.ed-lg .ed-body{resize:vertical;height:clamp(320px,52vh,640px);min-height:200px;overflow:hidden}.ed-lg .ed-body>textarea{resize:none}.ed.ed-full{z-index:40;box-shadow:0 0 0 100vmax #0009, var(--shadow-1);position:fixed;inset:24px}.ed.ed-full .ed-body{resize:none;height:auto;min-height:0;overflow:hidden}.ed.ed-full .ed-body>textarea{resize:none}.ed-expand{font:500 11.5px var(--font-sans,inherit);color:var(--color-muted);cursor:pointer;background:0 0;border:0;border-radius:6px;padding:2px 6px}.ed-expand:hover{background:var(--color-surface);color:var(--color-text)}.ed-expand:focus-visible{outline:2px solid var(--color-accent);outline-offset:1px}.ed-status .ed-count{color:var(--color-subtle,var(--color-muted))}.ed-status{white-space:nowrap;border-top:1px solid var(--color-border);background:var(--color-surface-2);height:26px;font:500 11.5px var(--font-mono);color:var(--color-muted);align-items:center;gap:10px;padding:0 8px;display:flex;overflow:hidden}.ed-status .cmd{color:var(--color-text)}.ed-status .cmd:after{content:"";vertical-align:-2px;background:var(--color-text);width:7px;height:13px;margin-left:1px;animation:1s step-end infinite badge-pulse;display:inline-block}.seg button:focus-visible{outline-offset:0;box-shadow:0 0 0 5px var(--color-accent-ring)}.vtabs .eyebrow{margin:12px 10px 4px}.policy .step .seg{width:100%;margin-top:8px;display:flex}.policy .step .seg button{flex:1;padding:0 4px}.field{gap:var(--spacing);font-size:var(--text-xs);line-height:var(--tw-leading,var(--text-xs--line-height));--tw-font-weight:var(--font-weight-medium);font-weight:var(--font-weight-medium);--tw-tracking:var(--tracking-wide);letter-spacing:var(--tracking-wide);color:var(--color-muted);text-transform:uppercase;flex-direction:column;display:flex}.field>select,.field>input,.field>textarea{font-size:var(--text-sm);line-height:var(--tw-leading,var(--text-sm--line-height));--tw-tracking:var(--tracking-normal);letter-spacing:var(--tracking-normal);color:var(--color-text);text-transform:none}.err{--tw-font-weight:var(--font-weight-semibold);font-weight:var(--font-weight-semibold);color:var(--color-err)}.nav-toggle{justify-content:center;min-width:44px}.drawer-backdrop{z-index:24;background:#0009;position:fixed;inset:0}@container app (width<1024px){.side{z-index:25;background:var(--color-surface);width:min(280px,85vw);box-shadow:var(--shadow-2);visibility:hidden;transition:transform .2s,visibility 0s .2s;position:fixed;inset:0 auto 0 0;transform:translate(-100%)}.side.open{visibility:visible;transition:transform .2s;transform:none}.pagebar{flex-wrap:wrap;gap:8px;height:auto;min-height:52px;padding:4px 12px}.pagebar .kbd{display:none}.crumbs{overflow-wrap:anywhere;flex-wrap:wrap;flex:calc(100% - 120px);min-width:0}.btn,.btn-sm,.pagebar button:not(.switch),.pagebar select{height:auto;min-height:44px}.irow{grid-template-columns:minmax(0,1fr) auto}.irow .id{overflow-wrap:anywhere;white-space:normal;grid-column:1/-1}.kanban,.inbox{grid-template-columns:minmax(0,1fr)}.approve .card-ft{flex-direction:column;align-items:stretch}.approve .card-ft .btn{justify-content:center}.approve .card-ft .btn-primary{order:-1}.approve .card-ft>span{order:1}}@media (prefers-reduced-motion:reduce){.side{transition:none}}}@layer utilities{.sr-only{clip-path:inset(50%);white-space:nowrap;border-width:0;width:1px;height:1px;margin:-1px;padding:0;position:absolute;overflow:hidden}.fixed{position:fixed}.inset-0{inset:0}.top-0{top:0}.z-30{z-index:30}.m-0{margin:0}.ml-auto{margin-left:auto}.flex{display:flex}.grid{display:grid}.h-screen{height:100vh}.min-h-screen{min-height:100vh}.w-4{width:calc(var(--spacing) * 4)}.w-full{width:100%}.min-w-0{min-width:0}.flex-1{flex:1}.grow{flex-grow:1}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-center{align-items:center}.items-start{align-items:flex-start}.justify-center{justify-content:center}.gap-1{gap:var(--spacing)}.gap-1\.5{gap:calc(var(--spacing) * 1.5)}.gap-2{gap:calc(var(--spacing) * 2)}.gap-2\.5{gap:calc(var(--spacing) * 2.5)}.gap-3{gap:calc(var(--spacing) * 3)}.gap-6{gap:calc(var(--spacing) * 6)}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.bg-black\/60{background-color:#0009}@supports (color:color-mix(in lab, red, red)){.bg-black\/60{background-color:color-mix(in oklab, var(--color-black) 60%, transparent)}}.p-3{padding:calc(var(--spacing) * 3)}.p-4{padding:calc(var(--spacing) * 4)}.p-6{padding:calc(var(--spacing) * 6)}.px-2{padding-inline:calc(var(--spacing) * 2)}.px-4{padding-inline:calc(var(--spacing) * 4)}.py-2{padding-block:calc(var(--spacing) * 2)}.py-6{padding-block:calc(var(--spacing) * 6)}.pt-1\.5{padding-top:calc(var(--spacing) * 1.5)}.pt-2{padding-top:calc(var(--spacing) * 2)}.pb-3{padding-bottom:calc(var(--spacing) * 3)}.text-center{text-align:center}.font-mono{font-family:var(--font-mono)}.text-base{font-size:var(--text-base);line-height:var(--tw-leading,var(--text-base--line-height))}.text-sm{font-size:var(--text-sm);line-height:var(--tw-leading,var(--text-sm--line-height))}.text-xs{font-size:var(--text-xs);line-height:var(--tw-leading,var(--text-xs--line-height))}.font-semibold{--tw-font-weight:var(--font-weight-semibold);font-weight:var(--font-weight-semibold)}.tracking-normal{--tw-tracking:var(--tracking-normal);letter-spacing:var(--tracking-normal)}.tracking-tight{--tw-tracking:var(--tracking-tight);letter-spacing:var(--tracking-tight)}.text-err{color:var(--color-err)}.text-muted{color:var(--color-muted)}.text-subtle{color:var(--color-subtle)}.text-text{color:var(--color-text)}.text-warn{color:var(--color-warn)}.normal-case{text-transform:none}.opacity-75{opacity:.75}.aria-invalid\:border-err[aria-invalid=true]{border-color:var(--color-err)}.aria-pressed\:border-accent[aria-pressed=true]{border-color:var(--color-accent)}.aria-pressed\:bg-accent-dim[aria-pressed=true]{background-color:var(--color-accent-dim)}.aria-pressed\:text-text[aria-pressed=true]{color:var(--color-text)}@container app (width>=1024px){.lg\:sticky{position:sticky}.lg\:hidden{display:none}.lg\:grid-cols-\[232px_1fr\]{grid-template-columns:232px 1fr}}}@keyframes badge-pulse{50%{opacity:.3}}@property --tw-rotate-x{syntax:"*";inherits:false}@property --tw-rotate-y{syntax:"*";inherits:false}@property --tw-rotate-z{syntax:"*";inherits:false}@property --tw-skew-x{syntax:"*";inherits:false}@property --tw-skew-y{syntax:"*";inherits:false}@property --tw-border-style{syntax:"*";inherits:false;initial-value:solid}@property --tw-font-weight{syntax:"*";inherits:false}@property --tw-tracking{syntax:"*";inherits:false}@property --tw-shadow{syntax:"*";inherits:false;initial-value:0 0 #0000}@property --tw-shadow-color{syntax:"*";inherits:false}@property --tw-inset-shadow{syntax:"*";inherits:false;initial-value:0 0 #0000}@property --tw-ring-color{syntax:"*";inherits:false}@property --tw-ring-shadow{syntax:"*";inherits:false;initial-value:0 0 #0000}@property --tw-inset-ring-shadow{syntax:"*";inherits:false;initial-value:0 0 #0000}@property --tw-ring-inset{syntax:"*";inherits:false}@property --tw-ring-offset-width{syntax:"<length>";inherits:false;initial-value:0}@property --tw-ring-offset-shadow{syntax:"*";inherits:false;initial-value:0 0 #0000}@property --tw-outline-style{syntax:"*";inherits:false;initial-value:solid}@property --tw-blur{syntax:"*";inherits:false}@property --tw-brightness{syntax:"*";inherits:false}@property --tw-contrast{syntax:"*";inherits:false}@property --tw-grayscale{syntax:"*";inherits:false}@property --tw-hue-rotate{syntax:"*";inherits:false}@property --tw-invert{syntax:"*";inherits:false}@property --tw-saturate{syntax:"*";inherits:false}@property --tw-sepia{syntax:"*";inherits:false}@property --tw-drop-shadow{syntax:"*";inherits:false}@property --tw-backdrop-blur{syntax:"*";inherits:false}@property --tw-backdrop-brightness{syntax:"*";inherits:false}@property --tw-backdrop-contrast{syntax:"*";inherits:false}@property --tw-backdrop-grayscale{syntax:"*";inherits:false}@property --tw-backdrop-hue-rotate{syntax:"*";inherits:false}@property --tw-backdrop-invert{syntax:"*";inherits:false}@property --tw-backdrop-opacity{syntax:"*";inherits:false}@property --tw-backdrop-saturate{syntax:"*";inherits:false}@property --tw-backdrop-sepia{syntax:"*";inherits:false}@property --tw-ease{syntax:"*";inherits:false}@property --tw-ordinal{syntax:"*";inherits:false}@property --tw-slashed-zero{syntax:"*";inherits:false}@property --tw-numeric-figure{syntax:"*";inherits:false}@property --tw-numeric-spacing{syntax:"*";inherits:false}@property --tw-numeric-fraction{syntax:"*";inherits:false}
+/* ---- design-doc chrome (not part of the app) ---- */
+.doc{max-width:1504px;margin:0 auto;padding:40px 32px 80px}
+.doc-hd{display:flex;align-items:center;gap:12px;margin-bottom:28px}
+.doc-hd .logo{text-decoration:none}
+.doc-hd h1{font-size:22px;font-weight:650;letter-spacing:-.01em}
+.doc .grow{flex:1}
+.toc{display:flex;flex-wrap:wrap;gap:6px}
+.toc a{padding:4px 10px;border-radius:var(--radius-md);color:var(--color-muted);font-size:13px;text-decoration:none}
+.toc a:hover{color:var(--color-text);background:var(--color-surface-2)}
+.toc a[aria-current=page]{color:var(--color-text);background:var(--color-surface-3)}
+.sec{margin-top:56px}
+.sec>.eyebrow{margin-bottom:6px}
+.sec>h2{font-size:24px;font-weight:650;letter-spacing:-.01em;margin-bottom:20px}
+.stack{display:flex;flex-direction:column;gap:40px}
+.row3{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+.state>.eyebrow{margin-bottom:8px}
+.note{font-size:13px;color:var(--color-muted);margin-top:10px;max-width:75ch;line-height:1.55}
+.shot{overflow-x:auto;padding:1px}
+.frame{position:relative;flex:none;border-radius:var(--radius-xl);overflow:hidden;box-shadow:var(--shadow-2);container:app/inline-size;contain:layout paint;background:var(--glow),var(--color-bg);color:var(--color-text);line-height:1.5}
+.frame.bare{container:none}
+.frame .min-h-screen{min-height:var(--fh,0)}
+.frame .h-screen{height:var(--fh,100%)}
+.nt-row{display:grid;grid-template-columns:minmax(0,1fr) 180px;gap:12px}
+.spec td{white-space:normal;vertical-align:top;font-size:13px;line-height:1.55}
+.pager{display:flex;gap:8px;margin-top:48px}
+.pager a{text-decoration:none;color:inherit}
+.pager .card{padding:14px 16px}
 </style>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-board" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M2 2.75h3.5v10.5H2zM6.25 2.75h3.5v6.5h-3.5zM10.5 2.75H14v8.5h-3.5z"/></symbol>
-  <symbol id="i-inbox" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M2 9.5 3.6 3h8.8L14 9.5v3.75H2zM2 9.5h3.5l1 1.75h3l1-1.75H14"/></symbol>
-  <symbol id="i-monitor" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.5 13.5h13M3 11l3-4 3 2.5L13.5 4"/></symbol>
-  <symbol id="i-ext" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM11 9v4M9 11h4"/></symbol>
-  <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path fill="none" stroke="currentColor" stroke-width="1.5" d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></symbol>
-</svg>
 <div class="doc">
-  <header class="doc-hd">
-    <a href="index.html" class="logo" style="text-decoration:none">ai</a>
-    <div><div class="eyebrow">dtech-aidlc · pages</div><h1 class="h1">Board</h1></div>
-    <div class="grow"></div>
-    <nav class="toc"><a href="../design-system.html">← Design system</a><a href="board.html" style="color:var(--text);background:var(--surface-3)" aria-current="page">Board</a><a href="task.html">Task</a><a href="intent.html">Intent</a><a href="monitor.html">Monitor</a><a href="extensions.html">Extensions</a><a href="settings.html">Settings</a></nav>
-    <button class="btn" onclick="document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? '' : 'light'">◐ Theme</button>
-  </header>
-  <p class="lead muted" style="max-width:820px;margin:-12px 0 0"><span class="chip">/board</span> The hub home. A <b>Needs you</b> strip collects gates awaiting a human, blocked runs and tasks ready to be marked done. Below it, a three-column Kanban shows tasks; each task card has one stage rail per intent.</p>
+<header class="doc-hd"><a href="index.html" class="logo">ai</a><div><div class="eyebrow">dtech-aidlc · pages</div><h1>Board</h1></div><div class="grow"></div>
+<nav class="toc" aria-label="Pages"><a href="../design-system.html">← Design system</a><a href="board.html" aria-current="page">Board</a><a href="task.html">Task</a><a href="intent.html">Intent</a><a href="monitor.html">Monitor</a><a href="extensions.html">Extensions</a><a href="settings.html">Settings</a></nav>
+<button class="btn" type="button" onclick="setTheme(document.documentElement.dataset.theme==='light'?'dark':'light')">◐ Theme</button></header>
+<section id="default" class="sec"><div class="eyebrow">01 · Default</div><h2>Default state</h2><div class="shot"><div class="frame" style="width:1440px;height:900px;--fh:900px;"><div class="grid lg:grid-cols-[232px_1fr] min-h-screen"><aside id="sidebar" aria-label="Sidebar" class="side lg:sticky top-0 h-screen overflow-y-auto"><div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3"><span aria-hidden="true" class="logo">ai</span><span class="font-semibold tracking-tight">hub</span><button id="drawer-close" type="button" class="btn btn-ghost ml-auto lg:hidden"><span aria-hidden="true">✕</span><span class="sr-only">Close navigation</span></button></div><select id="repo" aria-label="Repo"><option value="">All repos</option><option value="hub">hub</option><option value="mhub" disabled>mhub (missing)</option></select><nav aria-label="Repos" id="repo-list" class="flex flex-wrap gap-1 py-2"><button type="button" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" aria-pressed="true">All repos</button><button type="button" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" aria-pressed="false">hub</button><button type="button" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" aria-pressed="false" disabled>mhub</button></nav><nav aria-label="Screens" class="nav"><a href="#" aria-current="true"><span aria-hidden="true" class="w-4 text-center">▦</span>Board</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">◔</span>Monitor</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⧉</span>Extensions</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⚙</span>Settings</a></nav><div class="side-foot"><div class="flex flex-wrap gap-1.5"><span id="pill-mode" class="badge plain">Mode: hub</span><span id="pill-github" class="badge">GitHub: signed in</span><span id="pill-conn" role="status" class="badge ok">connected</span></div><div role="group" aria-label="Theme" class="seg"><button id="theme-dark" type="button" data-theme-btn="dark" aria-pressed="true" onclick="setTheme('dark')">Dark</button><button id="theme-light" type="button" data-theme-btn="light" aria-pressed="false" onclick="setTheme('light')">Light</button></div></div></aside><div class="flex flex-col min-w-0"><main id="view-board"><header id="pagebar" class="pagebar"><button id="nav-open" type="button" aria-controls="sidebar" aria-expanded="false" class="btn btn-ghost nav-toggle lg:hidden"><span aria-hidden="true">☰</span><span class="sr-only">Navigation</span></button><nav aria-label="Breadcrumb" class="crumbs"><h1 id="page-title" tabindex="-1" class="m-0 text-base font-semibold tracking-tight text-text">Board · hub</h1></nav><span class="flex-1"></span><button id="palette-open" type="button" aria-keyshortcuts="Meta+K Control+K" class="btn btn-ghost">Jump to…<span class="kbd">⌘K</span></button><select aria-label="Filter tasks by type"><option value="">Type: all</option><option value="feature">Type: Feature</option><option value="story">Type: Story</option><option value="bug">Type: Bug</option></select><button type="button" aria-keyshortcuts="N" class="btn btn-primary">+ New task</button></header><div class="px-4 pt-2"><p role="status" class="m-0 text-sm text-muted"> </p></div><div class="px-4 py-6 flex flex-col gap-6"><div class="kanban"><section class="col" aria-label="New"><div class="col-hd">New <span class="n">0</span></div><div class="text-subtle text-center p-6 text-xs flex flex-col items-center gap-2">No tasks.<button class="btn btn-ghost" type="button">Create the first task</button></div></section><section class="col" aria-label="Active"><div class="col-hd">Active <span class="n">1</span></div><article class="card tcard p-3"><div class="flex items-start gap-2"><b class="flex-1 min-w-0"><a class="text-text" href="#">[my-aidlc] app hub</a></b><span class="badge plain accent">Feature</span><span class="id">t-0005</span></div><p class="desc m-0"># Requirements
 
-  <section id="default">
-    <div class="eyebrow">01 · Default</div>
-    <h2>Default state</h2>
-    <div class="frame"><div class="app">
-      <aside class="side">
-        <div class="brand"><div class="logo">ai</div><div><div style="font-weight:650">Acme Hub</div><div class="subtle" style="font-size:11.5px">dtech-aidlc · hub</div></div></div>
-        <div class="switcher"><span class="subtle">▤</span><span>All repos</span><div class="grow"></div><span class="subtle">⌄</span></div>
-        <nav class="nav">
-          <a href="#" aria-current="page"><svg><use href="#i-board"/></svg>Board<span class="count">3</span></a>
-          <a href="#"><svg><use href="#i-monitor"/></svg>Monitor</a>
-          <a href="#"><svg><use href="#i-ext"/></svg>Extensions</a>
-          <a href="#"><svg><use href="#i-gear"/></svg>Settings</a>
-        </nav>
-        <div class="side-sec eyebrow">Repos</div>
-        <nav class="nav"><a href="#"><span class="chip">api</span><span class="subtle" style="margin-left:auto;font-size:11px">4</span></a><a href="#"><span class="chip">web</span><span class="subtle" style="margin-left:auto;font-size:11px">3</span></a><a href="#"><span class="chip" style="text-decoration:line-through">legacy</span><span class="badge err plain" style="margin-left:auto">missing</span></a></nav>
-        <div class="side-foot">
-          <div class="row"><span class="badge ok">connected</span><span class="badge accent plain">GitHub ✓</span></div>
-          <div class="row muted"><span>Theme</span><div class="grow"></div><div class="seg" data-theme-seg><button aria-pressed="true" data-t="">Dark</button><button data-t="light">Light</button></div></div>
-        </div>
-      </aside>
-      <main class="main">
-        <div class="topbar"><div class="crumbs"><b>Board</b></div><div class="grow"></div><div class="search">⌕ Jump to task, intent, repo… <div class="grow"></div><span class="kbd">⌘K</span></div><button class="btn btn-primary">+ New task</button></div>
-        <div class="page">
-          <div>
-            <div class="row" style="margin-bottom:10px"><span class="h2">Needs you</span><span class="badge warn plain">3</span></div>
-            <div class="inbox">
-              <div class="card approve"><div class="row"><span class="badge warn">awaiting_approval</span><div class="grow"></div><span class="id">I-42</span></div><div style="font-weight:600">Add Apple Pay</div>
-                <div class="row muted" style="font-size:12px"><span class="stage" style="--c:var(--st-deploy)">deploy</span> gate · rev <span class="mono">a1b2c3d</span> · 6 min ago</div><div class="row"><button class="btn btn-sm btn-primary">Review</button><span class="subtle" style="font-size:12px">T-12 Checkout revamp</span></div></div>
-              <div class="card"><div class="row"><span class="badge err">blocked</span><div class="grow"></div><span class="id">I-44</span></div><div style="font-weight:600">Saved cards vault migration</div>
-                <div class="row muted" style="font-size:12px"><span class="stage" style="--c:var(--st-test)">test</span> 2 repairs used · timeout</div><div class="row"><button class="btn btn-sm">Retry</button><button class="btn btn-sm btn-ghost">Open</button></div></div>
-              <div class="card"><div class="row"><span class="badge ok">ready to close</span><div class="grow"></div><span class="id">T-09</span></div><div style="font-weight:600">Audit log export</div>
-                <div class="row muted" style="font-size:12px">All 2 intents finished Maintain</div><div class="row"><button class="btn btn-sm">Mark Done</button></div></div>
-            </div>
-          </div>
-          <div class="kanban">
-            <div class="col">
-              <div class="col-hd">New <span class="n">2</span></div>
-              <div class="card tcard"><div class="row"><b>Dark-mode emails</b><div class="grow"></div><span class="id">T-15</span></div><div class="desc">Transactional emails ignore prefers-color-scheme and render white blocks on iOS Mail.</div><div class="row"><span class="chip">web</span><div class="grow"></div><span class="subtle" style="font-size:12px">No intents yet</span></div></div>
-              <div class="card tcard"><div class="row"><b>Rate-limit public API</b><div class="grow"></div><span class="id">T-14</span></div><div class="desc">Per-key token bucket on /v2.</div><div class="row"><span class="subtle" style="font-size:12px">repos at Design</span></div></div>
-            </div>
-            <div class="col">
-              <div class="col-hd">Active <span class="n">3</span></div>
-              <div class="card tcard"><div class="row"><b>Checkout revamp</b><div class="grow"></div><span class="id">T-12</span></div><div class="desc">Single-page checkout with wallets, address autocomplete and fewer redirects.</div>
-                <div class="irow"><span class="id">I-42</span><div class="rail"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="wait"></i><i></i></div><span class="warn" style="color:var(--warn)">deploy · you</span></div>
-                <div class="irow"><span class="id">I-43</span><div class="rail"><i class="done"></i><i class="done"></i><i class="cur"></i><i></i><i></i><i></i></div><span class="muted">build</span></div>
-                <div class="irow"><span class="id">I-44</span><div class="rail"><i class="done"></i><i class="done"></i><i class="done"></i><i class="blocked"></i><i></i><i></i></div><span style="color:var(--err)">test · blocked</span></div>
-                <div class="row"><span class="chip">api</span><span class="chip">web</span><span class="chip">+1</span><div class="grow"></div><span class="subtle" style="font-size:12px">3 intents</span></div></div>
-              <div class="card tcard"><div class="row"><b>Search relevance v2</b><div class="grow"></div><span class="id">T-11</span></div>
-                <div class="irow"><span class="id">I-39</span><div class="rail"><i class="done"></i><i class="cur"></i><i></i><i></i><i></i><i></i></div><span class="muted">design</span></div>
-                <div class="row"><span class="chip">search</span></div></div>
-            </div>
-            <div class="col">
-              <div class="col-hd">Done <span class="n">8</span></div>
-              <div class="card tcard" style="opacity:.75"><div class="row"><b>SSO for admins</b><div class="grow"></div><span class="id">T-07</span></div>
-                <div class="irow"><span class="id">I-31</span><div class="rail"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div><span class="muted">done</span></div></div>
-              <button class="btn btn-ghost" style="justify-content:center">Show 7 more</button>
-            </div>
-          </div>
-        </div>
-      </main>
-    </div></div>
-  </section>
+App Hub khi show thông tin description của task, hay là các file markdown của intent  nên show dưới dạng preview markdown hỗ trợ mermaid view lên UI.</p><div class="irow"><span class="id" title="implement-again">implement-again</span><div class="rail" role="img" aria-label="test 4/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="cur"></i><i></i><i></i></div><span class="text-muted">test</span></div><div class="flex flex-wrap items-center gap-1 text-xs"><span class="chip">my-aidlc</span><span class="flex-1"></span><span class="text-subtle">1 intent</span></div></article></section><section class="col" aria-label="Done"><div class="col-hd">Done <span class="n">1</span></div><article class="card tcard p-3 opacity-75"><div class="flex items-start gap-2"><b class="flex-1 min-w-0"><a class="text-text" href="#">[my-cms] See post detail, and modify edit post with AI Harnesses (Chat GPT) by MCP</a></b><span class="badge plain accent">Feature</span><span class="id">t-0004</span></div><p class="desc m-0"># Overview
 
-  <section id="states">
-    <div class="eyebrow">02 · States</div>
-    <h2>States &amp; variants</h2>
-    <div class="stack">
-    <div class="state"><div class="eyebrow">Empty hub — no repos yet</div><div class="frame"><div class="app">
-      <aside class="side">
-        <div class="brand"><div class="logo">ai</div><div><div style="font-weight:650">Acme Hub</div><div class="subtle" style="font-size:11.5px">dtech-aidlc · hub</div></div></div>
-        <div class="switcher"><span class="subtle">▤</span><span>All repos</span><div class="grow"></div><span class="subtle">⌄</span></div>
-        <nav class="nav"><a href="#" aria-current="page"><svg><use href="#i-board"/></svg>Board<span class="count">3</span></a><a href="#"><svg><use href="#i-monitor"/></svg>Monitor</a><a href="#"><svg><use href="#i-ext"/></svg>Extensions</a><a href="#"><svg><use href="#i-gear"/></svg>Settings</a></nav>
-        <div class="side-foot"><div class="row"><span class="badge ok">connected</span><span class="badge accent plain">GitHub ✓</span></div></div>
-      </aside>
-      <main class="main">
-        <div class="topbar"><div class="crumbs"><b>Board</b></div><div class="grow"></div><button class="btn btn-primary">+ New task</button></div>
-        <div class="page">
-          <div class="callout warn"><b>⚠</b><div><b>This hub has no repos.</b> Add a repo in Settings → Repos before Design. <a href="#">Open Settings → Repos</a></div></div>
-          <div class="kanban">
-            <div class="col"><div class="col-hd">New <span class="n">0</span></div><div class="subtle" style="padding:24px;text-align:center;font-size:12.5px">No tasks.<br><a href="#">Create the first task</a></div></div>
-            <div class="col"><div class="col-hd">Active <span class="n">0</span></div><div class="subtle" style="padding:24px;text-align:center;font-size:12.5px">Nothing running</div></div>
-            <div class="col"><div class="col-hd">Done <span class="n">0</span></div><div class="subtle" style="padding:24px;text-align:center;font-size:12.5px">—</div></div>
-          </div></div>
-      </main>
-    </div></div></div><div class="stack"><div class="state"><div class="eyebrow">New task modal · wide, document editor</div><div class="mini" style="height:720px"><div class="scrim">
-      <div class="modal wide">
-        <div class="card-hd"><span class="h2">New task</span><div class="grow"></div><button class="btn btn-ghost btn-sm" aria-label="Close">✕</button></div>
-        <div class="card-bd" style="display:flex;flex-direction:column;gap:12px"><div class="row" style="gap:12px;align-items:flex-end"><div class="field grow"><label>Title</label><input class="input" value="Checkout revamp"></div><div class="field"><label>Type</label><div class="seg"><button aria-pressed="true">feature</button><button>story</button><button>bug</button></div></div></div><div class="field"><label>Description</label><div class="ed ed-lg focus">
-  <div class="ed-bar"><span>Description</span><div class="grow"></div><button class="ed-expand" type="button">⤢ Expand</button><span class="vim"><span class="switch"></span>VIM</span></div>
-  <div class="ed-body" style="min-height:300px"><div class="ed-gutter">1
-2
-3
-4
-5
-6
-7
-8
-<b>9</b>
-10</div><div class="ed-text"><span class="md-h">## Goal</span>
-Single-page checkout with wallets, address autocomplete and fewer redirects.
+MCP feature is working good and well-connect to ai harnesses like Chat GPT and Claude.
 
-<span class="md-h">## Acceptance</span>
-<span class="md-m">-</span> Apple Pay and Google Pay on web and mobile
-<span class="md-m">-</span> Address autocomplete in <span class="md-c">`AddressForm`</span>
-<span class="md-m">-</span> Conversion +4% on mobile
+## Problems
 
-<span class="cl">Out of scope: saved cards.<span class="cur-bar">&#8203;</span></span>
-</div></div>
-  <div class="ed-status"><span>Plain</span><div class="grow"></div><span class="ed-count">10 lines · 262 chars</span><span>9:27</span></div></div></div><fieldset class="field" style="border:0;padding:0;margin:0"><label>Repo hints <span class="subtle" style="font-weight:400">· optional</span></label>
-  <div class="row"><label class="check"><input type="checkbox" checked> api</label><label class="check"><input type="checkbox" checked> web</label><label class="check"><input type="checkbox"> mobile</label><label class="check"><input type="checkbox"> search</label></div>
-  <span class="help">The AI picks the affected repos during Design; hints only steer it.</span></fieldset></div>
-        <div class="card-ft"><span class="subtle" style="font-size:12px;margin-right:auto;align-self:center"><span class="kbd">:wq</span> create</span><button class="btn btn-ghost">Cancel</button><button class="btn btn-primary">Create task</button></div>
-      </div></div></div></div><div class="state-grid"><div class="state"><div class="eyebrow">Description expanded (⤢ Expand)</div><div class="mini" style="height:460px;position:relative">
-<div class="ed ed-lg ed-full">
-  <div class="ed-bar"><span>Description</span><div class="grow"></div><button class="ed-expand" type="button">⤡ Collapse</button><span class="vim"><span class="switch"></span>VIM</span></div>
-  <div class="ed-body" style="min-height:0"><div class="ed-gutter">1
-2
-3
-4
-5
-6
-7
-8
-<b>9</b>
-10</div><div class="ed-text"><span class="md-h">## Goal</span>
-Single-page checkout with wallets, address autocomplete and fewer redirects.
+1. Function get post, i can get basic fields only, but i cant modify directly post content with AI harness.</p><div class="irow"><span class="id" title="fix-problems-again">fix-problems-again</span><div class="rail" role="img" aria-label="done 6/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div><span class="text-muted">done</span></div><div class="irow"><span class="id" title="fix-ci-failure-after-fix-problems-again">fix-ci-failure-after-fix-problems-again</span><div class="rail" role="img" aria-label="done 6/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div><span class="text-muted">done</span></div><div class="flex flex-wrap items-center gap-1 text-xs"><span class="chip">my-cms</span><span class="flex-1"></span><span class="text-subtle">2 intents</span></div></article></section></div></div></main></div></div></div></div>
+<p class="note">Live page at 1440 × 900: all repos, three columns with one active and one done task. The ◐ Theme toggle (or the frame’s own Dark/Light switch) shows the Porcelain light theme.</p></section>
+<section id="states" class="sec"><div class="eyebrow">02 · States</div><h2>States &amp; variants</h2><div class="stack"><div class="row3"><div class="state"><div class="eyebrow">Intent awaiting approval</div><div class="shot"><div class="frame bare" style="width:415px;"><div class="p-4"><section class="col" aria-label="Active"><div class="col-hd">Active <span class="n">1</span></div><article class="card tcard p-3"><div class="flex items-start gap-2"><b class="flex-1 min-w-0"><a class="text-text" href="#">[my-aidlc] app hub</a></b><span class="badge plain accent">Feature</span><span class="id">t-0005</span></div><p class="desc m-0"># Requirements
 
-<span class="md-h">## Acceptance</span>
-<span class="md-m">-</span> Apple Pay and Google Pay on web and mobile
-<span class="md-m">-</span> Address autocomplete in <span class="md-c">`AddressForm`</span>
-<span class="md-m">-</span> Conversion +4% on mobile
+App Hub khi show thông tin description của task, hay là các file markdown của intent  nên show dưới dạng preview markdown hỗ trợ mermaid view lên UI.</p><div class="irow"><span class="id" title="implement-again">implement-again</span><div class="rail" role="img" aria-label="test 4/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="wait"></i><i></i><i></i></div><span class="text-warn">test</span></div><div class="flex flex-wrap items-center gap-1 text-xs"><span class="chip">my-aidlc</span><span class="flex-1"></span><span class="text-subtle">1 intent</span></div></article></section></div></div></div></div><div class="state"><div class="eyebrow">Intent blocked</div><div class="shot"><div class="frame bare" style="width:415px;"><div class="p-4"><section class="col" aria-label="Active"><div class="col-hd">Active <span class="n">1</span></div><article class="card tcard p-3"><div class="flex items-start gap-2"><b class="flex-1 min-w-0"><a class="text-text" href="#">[my-aidlc] app hub</a></b><span class="badge plain accent">Feature</span><span class="id">t-0005</span></div><p class="desc m-0"># Requirements
 
-<span class="cl">Out of scope: saved cards.<span class="cur-bar">&#8203;</span></span>
-</div></div>
-  <div class="ed-status"><span>Plain</span><div class="grow"></div><span class="ed-count">10 lines · 262 chars</span><span>9:27</span></div></div></div></div><div class="state"><div class="eyebrow">New task modal · validation</div><div class="mini" style="height:460px"><div class="scrim">
-      <div class="modal" style="width:480px">
-        <div class="card-hd"><span class="h2">New task</span><div class="grow"></div><button class="btn btn-ghost btn-sm" aria-label="Close">✕</button></div>
-        <div class="card-bd" style="display:flex;flex-direction:column;gap:12px"><div class="field has-error"><label>Title</label><input class="input" value=""><span class="error">Title is required.</span></div><div class="field"><label>Description</label><textarea class="textarea" placeholder="What should change, and why?"></textarea></div><div class="field"><label>Repo hints</label><span class="help">No repos yet — add one in Settings → Repos.</span></div></div>
-        <div class="card-ft"><button class="btn btn-ghost">Cancel</button><button class="btn btn-primary" disabled>Create task</button></div>
-      </div></div></div></div></div></div>
-    </div>
-  </section>
+App Hub khi show thông tin description của task, hay là các file markdown của intent  nên show dưới dạng preview markdown hỗ trợ mermaid view lên UI.</p><div class="irow"><span class="id" title="implement-again">implement-again</span><div class="rail" role="img" aria-label="build 3/6"><i class="done"></i><i class="done"></i><i class="blocked"></i><i></i><i></i><i></i></div><span class="text-err">build</span></div><div class="flex flex-wrap items-center gap-1 text-xs"><span class="chip">my-aidlc</span><span class="flex-1"></span><span class="text-subtle">1 intent</span></div></article></section></div></div></div></div></div><div class="state"><div class="eyebrow">Empty board · no tasks</div><div class="shot"><div class="frame" style="width:1208px;"><div class="flex flex-col min-w-0"><main><header class="pagebar"><button type="button" aria-controls="sidebar" aria-expanded="false" class="btn btn-ghost nav-toggle lg:hidden"><span aria-hidden="true">☰</span><span class="sr-only">Navigation</span></button><nav aria-label="Breadcrumb" class="crumbs"><h1 tabindex="-1" class="m-0 text-base font-semibold tracking-tight text-text">Board · hub</h1></nav><span class="flex-1"></span><button type="button" aria-keyshortcuts="Meta+K Control+K" class="btn btn-ghost">Jump to…<span class="kbd">⌘K</span></button><select aria-label="Filter tasks by type"><option value="">Type: all</option><option value="feature">Type: Feature</option><option value="story">Type: Story</option><option value="bug">Type: Bug</option></select><button type="button" aria-keyshortcuts="N" class="btn btn-primary">+ New task</button></header><div class="px-4 pt-2"><p role="status" class="m-0 text-sm text-muted"> </p></div><div class="px-4 py-6 flex flex-col gap-6"><div class="kanban"><section class="col" aria-label="New"><div class="col-hd">New <span class="n">0</span></div><div class="text-subtle text-center p-6 text-xs flex flex-col items-center gap-2">No tasks.<button class="btn btn-ghost" type="button">Create the first task</button></div></section><section class="col" aria-label="Active"><div class="col-hd">Active <span class="n">0</span></div><div class="text-subtle text-center p-6 text-xs flex flex-col items-center gap-2">No tasks.</div></section><section class="col" aria-label="Done"><div class="col-hd">Done <span class="n">0</span></div><div class="text-subtle text-center p-6 text-xs flex flex-col items-center gap-2">No tasks.</div></section></div></div></main></div></div></div><p class="note">Board column only (the sidebar is unchanged). Every column says “No tasks.”; the live capture only shows the New column’s copy, with its <b>Create the first task</b> button that opens New task. Active and Done are assumed to show just “No tasks.”.</p></div><div class="row3"><div class="state"><div class="eyebrow">Narrow screen · under 1024 px</div><div class="shot"><div class="frame" style="width:390px;height:844px;--fh:844px;"><div class="grid lg:grid-cols-[232px_1fr] min-h-screen"><aside aria-label="Sidebar" class="side lg:sticky top-0 h-screen overflow-y-auto"><div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3"><span aria-hidden="true" class="logo">ai</span><span class="font-semibold tracking-tight">hub</span><button type="button" class="btn btn-ghost ml-auto lg:hidden"><span aria-hidden="true">✕</span><span class="sr-only">Close navigation</span></button></div><select aria-label="Repo"><option value="">All repos</option><option value="hub">hub</option><option value="mhub" disabled>mhub (missing)</option></select><nav aria-label="Repos" class="flex flex-wrap gap-1 py-2"><button type="button" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" aria-pressed="true">All repos</button><button type="button" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" aria-pressed="false">hub</button><button type="button" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" aria-pressed="false" disabled>mhub</button></nav><nav aria-label="Screens" class="nav"><a href="#" aria-current="true"><span aria-hidden="true" class="w-4 text-center">▦</span>Board</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">◔</span>Monitor</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⧉</span>Extensions</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⚙</span>Settings</a></nav><div class="side-foot"><div class="flex flex-wrap gap-1.5"><span class="badge plain">Mode: hub</span><span class="badge">GitHub: signed in</span><span role="status" class="badge ok">connected</span></div><div role="group" aria-label="Theme" class="seg"><button type="button" data-theme-btn="dark" aria-pressed="true" onclick="setTheme('dark')">Dark</button><button type="button" data-theme-btn="light" aria-pressed="false" onclick="setTheme('light')">Light</button></div></div></aside><div class="flex flex-col min-w-0"><main><header class="pagebar"><button type="button" aria-controls="sidebar" aria-expanded="false" class="btn btn-ghost nav-toggle lg:hidden"><span aria-hidden="true">☰</span><span class="sr-only">Navigation</span></button><nav aria-label="Breadcrumb" class="crumbs"><h1 tabindex="-1" class="m-0 text-base font-semibold tracking-tight text-text">Board · hub</h1></nav><span class="flex-1"></span><button type="button" aria-keyshortcuts="Meta+K Control+K" class="btn btn-ghost">Jump to…<span class="kbd">⌘K</span></button><select aria-label="Filter tasks by type"><option value="">Type: all</option><option value="feature">Type: Feature</option><option value="story">Type: Story</option><option value="bug">Type: Bug</option></select><button type="button" aria-keyshortcuts="N" class="btn btn-primary">+ New task</button></header><div class="px-4 pt-2"><p role="status" class="m-0 text-sm text-muted"> </p></div><div class="px-4 py-6 flex flex-col gap-6"><div class="kanban"><section class="col" aria-label="New"><div class="col-hd">New <span class="n">0</span></div><div class="text-subtle text-center p-6 text-xs flex flex-col items-center gap-2">No tasks.<button class="btn btn-ghost" type="button">Create the first task</button></div></section><section class="col" aria-label="Active"><div class="col-hd">Active <span class="n">1</span></div><article class="card tcard p-3"><div class="flex items-start gap-2"><b class="flex-1 min-w-0"><a class="text-text" href="#">[my-aidlc] app hub</a></b><span class="badge plain accent">Feature</span><span class="id">t-0005</span></div><p class="desc m-0"># Requirements
 
-  <section id="spec">
-    <div class="eyebrow">03 · Spec</div>
-    <h2>Regions &amp; behaviour</h2>
-    <div class="card table-wrap"><table class="spec"><thead><tr><th>Region</th><th>Contents</th><th>Behaviour</th></tr></thead><tbody><tr><td>Top bar</td><td>Breadcrumb, ⌘K search, <b>+ New task</b> (primary)</td><td class="muted"><span class='kbd'>N</span> opens New task; ⌘K opens the palette</td></tr><tr><td>Needs you</td><td>Up to 3 cards: awaiting_approval → blocked → ready to close; then “+n more”</td><td class="muted">Review opens the intent page scrolled to the decision; Retry re-queues a blocked stage; Mark Done confirms</td></tr><tr><td>Kanban</td><td>New / Active / Done columns with counts; Done shows the latest 1 and “Show n more”</td><td class="muted">No drag-and-drop: status follows the work</td></tr><tr><td>Task card</td><td>Title, mono id, 2-line description, one rail per intent with a stage label, repo chips (max 2, then +n)</td><td class="muted">Card opens the task; rail label turns amber (you) or red (blocked)</td></tr><tr><td>New task modal</td><td>Wide modal (880 px): Title (required, max 200) and Type on one row, Description as a document editor (about half the viewport, resizable, Vim optional), Repo hints</td><td class="muted">⤢ Expand fills the window for long content, ⤡ Collapse returns; Esc in Vim returns to NORMAL and never closes; <span class='mono'>:wq</span> = Create</td></tr></tbody></table></div>
-  </section>
-  <div class="pager"><span style="flex:1"></span><a href="task.html" style="text-align:right"><div class="card"><div class="eyebrow">Next →</div><b>Task</b></div></a></div>
+App Hub khi show thông tin description của task, hay là các file markdown của intent  nên show dưới dạng preview markdown hỗ trợ mermaid view lên UI.</p><div class="irow"><span class="id" title="implement-again">implement-again</span><div class="rail" role="img" aria-label="test 4/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="cur"></i><i></i><i></i></div><span class="text-muted">test</span></div><div class="flex flex-wrap items-center gap-1 text-xs"><span class="chip">my-aidlc</span><span class="flex-1"></span><span class="text-subtle">1 intent</span></div></article></section><section class="col" aria-label="Done"><div class="col-hd">Done <span class="n">1</span></div><article class="card tcard p-3 opacity-75"><div class="flex items-start gap-2"><b class="flex-1 min-w-0"><a class="text-text" href="#">[my-cms] See post detail, and modify edit post with AI Harnesses (Chat GPT) by MCP</a></b><span class="badge plain accent">Feature</span><span class="id">t-0004</span></div><p class="desc m-0"># Overview
+
+MCP feature is working good and well-connect to ai harnesses like Chat GPT and Claude.
+
+## Problems
+
+1. Function get post, i can get basic fields only, but i cant modify directly post content with AI harness.</p><div class="irow"><span class="id" title="fix-problems-again">fix-problems-again</span><div class="rail" role="img" aria-label="done 6/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div><span class="text-muted">done</span></div><div class="irow"><span class="id" title="fix-ci-failure-after-fix-problems-again">fix-ci-failure-after-fix-problems-again</span><div class="rail" role="img" aria-label="done 6/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div><span class="text-muted">done</span></div><div class="flex flex-wrap items-center gap-1 text-xs"><span class="chip">my-cms</span><span class="flex-1"></span><span class="text-subtle">2 intents</span></div></article></section></div></div></main></div></div></div></div><p class="note">The sidebar turns into an off-canvas drawer and ☰ Navigation appears. The page bar wraps, the ⌘K hint is hidden and its controls grow to a 44 px touch height. Columns stack and intent ids get their own line.</p></div><div class="state"><div class="eyebrow">Narrow screen · navigation drawer open</div><div class="shot"><div class="frame" style="width:390px;height:844px;--fh:844px;"><div class="grid lg:grid-cols-[232px_1fr] min-h-screen"><div class="drawer-backdrop"></div><aside aria-label="Sidebar" class="side lg:sticky top-0 h-screen overflow-y-auto open"><div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3"><span aria-hidden="true" class="logo">ai</span><span class="font-semibold tracking-tight">hub</span><button type="button" class="btn btn-ghost ml-auto lg:hidden"><span aria-hidden="true">✕</span><span class="sr-only">Close navigation</span></button></div><select aria-label="Repo"><option value="">All repos</option><option value="hub">hub</option><option value="mhub" disabled>mhub (missing)</option></select><nav aria-label="Repos" class="flex flex-wrap gap-1 py-2"><button type="button" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" aria-pressed="true">All repos</button><button type="button" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" aria-pressed="false">hub</button><button type="button" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" aria-pressed="false" disabled>mhub</button></nav><nav aria-label="Screens" class="nav"><a href="#" aria-current="true"><span aria-hidden="true" class="w-4 text-center">▦</span>Board</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">◔</span>Monitor</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⧉</span>Extensions</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⚙</span>Settings</a></nav><div class="side-foot"><div class="flex flex-wrap gap-1.5"><span class="badge plain">Mode: hub</span><span class="badge">GitHub: signed in</span><span role="status" class="badge ok">connected</span></div><div role="group" aria-label="Theme" class="seg"><button type="button" data-theme-btn="dark" aria-pressed="true" onclick="setTheme('dark')">Dark</button><button type="button" data-theme-btn="light" aria-pressed="false" onclick="setTheme('light')">Light</button></div></div></aside><div class="flex flex-col min-w-0"><main><header class="pagebar"><button type="button" aria-controls="sidebar" aria-expanded="true" class="btn btn-ghost nav-toggle lg:hidden"><span aria-hidden="true">☰</span><span class="sr-only">Navigation</span></button><nav aria-label="Breadcrumb" class="crumbs"><h1 tabindex="-1" class="m-0 text-base font-semibold tracking-tight text-text">Board · hub</h1></nav><span class="flex-1"></span><button type="button" aria-keyshortcuts="Meta+K Control+K" class="btn btn-ghost">Jump to…<span class="kbd">⌘K</span></button><select aria-label="Filter tasks by type"><option value="">Type: all</option><option value="feature">Type: Feature</option><option value="story">Type: Story</option><option value="bug">Type: Bug</option></select><button type="button" aria-keyshortcuts="N" class="btn btn-primary">+ New task</button></header><div class="px-4 pt-2"><p role="status" class="m-0 text-sm text-muted"> </p></div><div class="px-4 py-6 flex flex-col gap-6"><div class="kanban"><section class="col" aria-label="New"><div class="col-hd">New <span class="n">0</span></div><div class="text-subtle text-center p-6 text-xs flex flex-col items-center gap-2">No tasks.<button class="btn btn-ghost" type="button">Create the first task</button></div></section><section class="col" aria-label="Active"><div class="col-hd">Active <span class="n">1</span></div><article class="card tcard p-3"><div class="flex items-start gap-2"><b class="flex-1 min-w-0"><a class="text-text" href="#">[my-aidlc] app hub</a></b><span class="badge plain accent">Feature</span><span class="id">t-0005</span></div><p class="desc m-0"># Requirements
+
+App Hub khi show thông tin description của task, hay là các file markdown của intent  nên show dưới dạng preview markdown hỗ trợ mermaid view lên UI.</p><div class="irow"><span class="id" title="implement-again">implement-again</span><div class="rail" role="img" aria-label="test 4/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="cur"></i><i></i><i></i></div><span class="text-muted">test</span></div><div class="flex flex-wrap items-center gap-1 text-xs"><span class="chip">my-aidlc</span><span class="flex-1"></span><span class="text-subtle">1 intent</span></div></article></section><section class="col" aria-label="Done"><div class="col-hd">Done <span class="n">1</span></div><article class="card tcard p-3 opacity-75"><div class="flex items-start gap-2"><b class="flex-1 min-w-0"><a class="text-text" href="#">[my-cms] See post detail, and modify edit post with AI Harnesses (Chat GPT) by MCP</a></b><span class="badge plain accent">Feature</span><span class="id">t-0004</span></div><p class="desc m-0"># Overview
+
+MCP feature is working good and well-connect to ai harnesses like Chat GPT and Claude.
+
+## Problems
+
+1. Function get post, i can get basic fields only, but i cant modify directly post content with AI harness.</p><div class="irow"><span class="id" title="fix-problems-again">fix-problems-again</span><div class="rail" role="img" aria-label="done 6/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div><span class="text-muted">done</span></div><div class="irow"><span class="id" title="fix-ci-failure-after-fix-problems-again">fix-ci-failure-after-fix-problems-again</span><div class="rail" role="img" aria-label="done 6/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div><span class="text-muted">done</span></div><div class="flex flex-wrap items-center gap-1 text-xs"><span class="chip">my-cms</span><span class="flex-1"></span><span class="text-subtle">2 intents</span></div></article></section></div></div></main></div></div></div></div><p class="note">Drawer is 280 px (at most 85% of the width) and slides in over a 60% black backdrop. ✕ Close navigation closes it; it doesn’t animate when reduced motion is on.</p></div></div><div class="state"><div class="eyebrow">New task modal · Create pressed with an empty title</div><div class="shot"><div class="frame" style="width:1440px;height:900px;--fh:900px;"><div class="grid lg:grid-cols-[232px_1fr] min-h-screen"><aside aria-label="Sidebar" class="side lg:sticky top-0 h-screen overflow-y-auto"><div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3"><span aria-hidden="true" class="logo">ai</span><span class="font-semibold tracking-tight">hub</span><button type="button" class="btn btn-ghost ml-auto lg:hidden"><span aria-hidden="true">✕</span><span class="sr-only">Close navigation</span></button></div><select aria-label="Repo"><option value="">All repos</option><option value="hub">hub</option><option value="mhub" disabled>mhub (missing)</option></select><nav aria-label="Repos" class="flex flex-wrap gap-1 py-2"><button type="button" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" aria-pressed="true">All repos</button><button type="button" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" aria-pressed="false">hub</button><button type="button" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" aria-pressed="false" disabled>mhub</button></nav><nav aria-label="Screens" class="nav"><a href="#" aria-current="true"><span aria-hidden="true" class="w-4 text-center">▦</span>Board</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">◔</span>Monitor</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⧉</span>Extensions</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⚙</span>Settings</a></nav><div class="side-foot"><div class="flex flex-wrap gap-1.5"><span class="badge plain">Mode: hub</span><span class="badge">GitHub: signed in</span><span role="status" class="badge ok">connected</span></div><div role="group" aria-label="Theme" class="seg"><button type="button" data-theme-btn="dark" aria-pressed="true" onclick="setTheme('dark')">Dark</button><button type="button" data-theme-btn="light" aria-pressed="false" onclick="setTheme('light')">Light</button></div></div></aside><div class="flex flex-col min-w-0"><main><header class="pagebar"><button type="button" aria-controls="sidebar" aria-expanded="false" class="btn btn-ghost nav-toggle lg:hidden"><span aria-hidden="true">☰</span><span class="sr-only">Navigation</span></button><nav aria-label="Breadcrumb" class="crumbs"><h1 tabindex="-1" class="m-0 text-base font-semibold tracking-tight text-text">Board · hub</h1></nav><span class="flex-1"></span><button type="button" aria-keyshortcuts="Meta+K Control+K" class="btn btn-ghost">Jump to…<span class="kbd">⌘K</span></button><select aria-label="Filter tasks by type"><option value="">Type: all</option><option value="feature">Type: Feature</option><option value="story">Type: Story</option><option value="bug">Type: Bug</option></select><button type="button" aria-keyshortcuts="N" class="btn btn-primary">+ New task</button></header><div class="px-4 pt-2"><p role="status" class="m-0 text-sm text-muted"> </p></div><div class="px-4 py-6 flex flex-col gap-6"><div class="kanban"><section class="col" aria-label="New"><div class="col-hd">New <span class="n">0</span></div><div class="text-subtle text-center p-6 text-xs flex flex-col items-center gap-2">No tasks.<button class="btn btn-ghost" type="button">Create the first task</button></div></section><section class="col" aria-label="Active"><div class="col-hd">Active <span class="n">1</span></div><article class="card tcard p-3"><div class="flex items-start gap-2"><b class="flex-1 min-w-0"><a class="text-text" href="#">[my-aidlc] app hub</a></b><span class="badge plain accent">Feature</span><span class="id">t-0005</span></div><p class="desc m-0"># Requirements
+
+App Hub khi show thông tin description của task, hay là các file markdown của intent  nên show dưới dạng preview markdown hỗ trợ mermaid view lên UI.</p><div class="irow"><span class="id" title="implement-again">implement-again</span><div class="rail" role="img" aria-label="test 4/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="cur"></i><i></i><i></i></div><span class="text-muted">test</span></div><div class="flex flex-wrap items-center gap-1 text-xs"><span class="chip">my-aidlc</span><span class="flex-1"></span><span class="text-subtle">1 intent</span></div></article></section><section class="col" aria-label="Done"><div class="col-hd">Done <span class="n">1</span></div><article class="card tcard p-3 opacity-75"><div class="flex items-start gap-2"><b class="flex-1 min-w-0"><a class="text-text" href="#">[my-cms] See post detail, and modify edit post with AI Harnesses (Chat GPT) by MCP</a></b><span class="badge plain accent">Feature</span><span class="id">t-0004</span></div><p class="desc m-0"># Overview
+
+MCP feature is working good and well-connect to ai harnesses like Chat GPT and Claude.
+
+## Problems
+
+1. Function get post, i can get basic fields only, but i cant modify directly post content with AI harness.</p><div class="irow"><span class="id" title="fix-problems-again">fix-problems-again</span><div class="rail" role="img" aria-label="done 6/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div><span class="text-muted">done</span></div><div class="irow"><span class="id" title="fix-ci-failure-after-fix-problems-again">fix-ci-failure-after-fix-problems-again</span><div class="rail" role="img" aria-label="done 6/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div><span class="text-muted">done</span></div><div class="flex flex-wrap items-center gap-1 text-xs"><span class="chip">my-cms</span><span class="flex-1"></span><span class="text-subtle">2 intents</span></div></article></section></div></div></main></div></div><div class="fixed inset-0 z-30 bg-black/60 flex items-center justify-center"><div role="dialog" aria-modal="true" aria-label="New task" class="card modal-wide w-full"><div class="card-hd"><h2 class="m-0 text-base font-semibold">New task</h2><span class="flex-1"></span><button type="button" class="btn btn-ghost btn-sm" aria-label="Close">✕</button></div><div class="p-4 flex flex-col gap-3"><div class="nt-row"><label class="field">Title<input type="text" aria-invalid="true" class="aria-invalid:border-err" maxlength="200"><span class="err normal-case tracking-normal">Title is required.</span></label><label class="field">Type<select><option>Feature</option><option>Story</option><option>Bug</option></select></label></div><div class="field">Description<div class="ed ed-lg normal-case tracking-normal"><div class="ed-bar"><span>Markdown</span><span class="flex-1"></span><span class="vim">VIM<button type="button" class="switch" role="switch" aria-checked="false" aria-label="Vim mode"></button></span><button type="button" class="ed-expand">⤢ Expand</button></div><div class="ed-body"><textarea aria-label="Description"></textarea></div><div class="ed-status"><span class="ed-count">0 chars</span></div></div></div><label class="field">Repo hints<input type="text"></label></div><div class="card-ft"><button type="button" class="btn">Cancel</button><button type="button" class="btn btn-primary">Create</button></div></div></div></div></div><p class="note">Wide dialog (880 px max) over the board. Title and Type sit on one row; Description is a Markdown editor with an optional VIM switch and ⤢ Expand, which fills the window. The empty Title gets a red border and an error. This layout is reconstructed from the live stylesheet (dialog, editor and field styles); the capture doesn’t include the modal open, so the field order and editor copy are best guesses.</p></div></div></section>
+<section id="spec" class="sec"><div class="eyebrow">03 · Spec</div><h2>Regions &amp; behaviour</h2><div class="card overflow-x-auto"><table class="spec"><thead><tr><th>Region</th><th>Contents</th><th>Behaviour</th></tr></thead><tbody><tr><td><b>Sidebar</b></td><td>Logo and hub name; <b>Repo</b> select (All repos, then each repo; a missing one is listed as disabled “<span class="font-mono">mhub (missing)</span>”); repo chips mirroring the select; nav Board ▦, Monitor ◔, Extensions ⧉, Settings ⚙; footer pills <b>Mode</b>, <b>GitHub</b>, connection; Dark/Light switch</td><td class="text-muted">The select and chips scope the board to one repo; the pressed chip is the current scope and missing repos can’t be picked. Board is marked current with an accent edge. The connection pill is a live status region. The theme choice is stored per browser and applied before first paint. Sticky, full height at 1024 px and up.</td></tr><tr><td><b>Page bar</b></td><td><b>Board · hub</b> heading; <b>Jump to… ⌘K</b>; <b>Type</b> filter (all / Feature / Story / Bug); <b>+ New task</b> (primary)</td><td class="text-muted">Sticky with a blurred backdrop. ⌘K / Ctrl+K opens the jump palette (a centred overlay list; not part of this capture). <span class="kbd">N</span> opens New task. The type filter narrows all three columns. The heading takes focus after navigation.</td></tr><tr><td><b>Status line</b></td><td>A single muted text line under the page bar</td><td class="text-muted">A live region (role=status) for transient messages; empty in the capture, so it takes no height.</td></tr><tr><td><b>Kanban</b></td><td>Three columns, <b>New / Active / Done</b>, each with a count pill</td><td class="text-muted">Cards stack top to bottom; no drag-and-drop (status follows the work). An empty column shows “No tasks.” (New adds <b>Create the first task</b>). Columns stack into one under 1024 px.</td></tr><tr><td><b>Task card</b></td><td>Title link; type badge (<b>Feature</b>); mono task id; description clamped to 2 lines (raw Markdown flattened); one row per intent: intent id, 6-segment stage rail, stage label; repo chip; intent count</td><td class="text-muted">Title opens the task. The rail runs plan → design → build → test → deploy → maintain in stage hues: finished segments faded, current one glowing, awaiting approval striped amber, blocked red. Long intent ids truncate (full id on hover). Done cards drop to 75% opacity. Hover strengthens the card ring.</td></tr><tr><td><b>New task modal</b></td><td>Title (required, max 200) + Type; Description editor (Markdown, VIM switch, ⤢ Expand, status bar); Repo hints; Cancel / Create</td><td class="text-muted">An empty Title is flagged in place (red border + message); nothing is created until it is valid. ⤢ Expand fills the window for long text.</td></tr></tbody></table></div><p class="note">Changed from the previous doc: removed the “Needs you” inbox, the nav count badge, “Show n more” in Done, “No intents yet”, “+n” repo chips, the hub subtitle and the inline search field. These aren’t on the live page. Added the repo chips, the Mode pill, the Type filter, the type badge on cards, the status line and the narrow-screen drawer.</p></section>
+<div class="pager"><span class="grow"></span><a href="task.html"><div class="card"><div class="eyebrow">Next →</div><b>Task</b></div></a></div>
 </div>
-<script>
-  // Theme switch: header button and sidebar segmented control both drive <html data-theme>.
-  const sync = () => document.querySelectorAll('[data-theme-seg] button').forEach(b =>
-    b.setAttribute('aria-pressed', String((document.documentElement.dataset.theme || '') === b.dataset.t)));
-  document.addEventListener('click', e => {
-    const b = e.target.closest('[data-theme-seg] button'); if (b) document.documentElement.dataset.theme = b.dataset.t;
-    setTimeout(sync);
-  });
-</script>
+<script>function setTheme(t){document.documentElement.dataset.theme=t;document.querySelectorAll('[data-theme-btn]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.themeBtn===t))})}</script>
 </body>
 </html>

@@ -1,485 +1,406 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>dtech-aidlc — Task</title>
 <style>
-/* inlined from ../tokens.css + pages.css so the page renders in any viewer */
-/* dtech-aidlc design system v4 — tokens + components.
-   Drop-in successor to crates/web/style/tailwind.css: same token names where they existed
-   (bg, surface*, border, text, muted, accent, ok/warn/err + -dim), new ones added below.
-   System fonts only (Inter/JetBrains Mono used when installed locally), no url(), no remote @import (CSP style-src 'self'). Dark is default. */
+/* Inlined from the live app stylesheet (app.css, Tailwind v4 build): theme tokens for Graphite (dark) and
+   Porcelain (light), base, the components and the utilities the task page uses. Layer order is kept so the
+   cascade matches the live page. Breakpoint utilities (sm/lg/xl and the < 64rem block) are re-scoped to
+   .wide / .narrow frames below, so each frame renders as its real viewport whatever width this doc is opened at. */
+@property --tw-border-style{syntax:"*";inherits:false;initial-value:solid}
+@property --tw-outline-style{syntax:"*";inherits:false;initial-value:solid}
+@property --tw-font-weight{syntax:"*";inherits:false}
+@property --tw-tracking{syntax:"*";inherits:false}
+@layer theme, base, components, utilities;
 
-/* Theme "Graphite" (dark, default) — neutral near-black, indigo→violet brand. */
-:root {
-  color-scheme: dark;
-  /* neutrals (zinc) */
-  --bg: #09090b;
-  --surface: #111113;
-  --surface-2: #18181b;
-  --surface-3: #232328;
-  --border: #1f1f24;
-  --border-strong: #2e2e35;
-  --text: #f4f4f5;
-  --muted: #a1a1aa;
-  --subtle: #6b6b76;
-  /* brand */
-  --accent: #818cf8;
-  --accent-2: #a78bfa;
-  --accent-hover: #a5b4fc;
-  --on-accent: #ffffff;
-  --accent-dim: rgba(129, 140, 248, .13);
-  --accent-ring: rgba(129, 140, 248, .40);
-  --accent-fill: linear-gradient(180deg, #7c83f7 0%, #6366f1 100%);
-  /* semantic */
-  --ok: #34d399;   --ok-dim: rgba(52, 211, 153, .12);
-  --warn: #fbbf24; --warn-dim: rgba(251, 191, 36, .12);
-  --err: #fb7185;  --err-dim: rgba(251, 113, 133, .12);
-  --info: #38bdf8; --info-dim: rgba(56, 189, 248, .12);
-  /* stages — one hue per stage, used for rails, chips, chart series */
-  --st-plan: #c4b5fd;
-  --st-design: #818cf8;
-  --st-build: #38bdf8;
-  --st-test: #fbbf24;
-  --st-deploy: #fb923c;
-  --st-maintain: #34d399;
-  /* shape + depth */
-  --r-sm: 6px; --r-md: 8px; --r-lg: 12px; --r-xl: 16px;
-  --shadow-1: 0 0 0 1px var(--border), 0 1px 2px rgba(0,0,0,.5);
-  --shadow-2: 0 0 0 1px var(--border-strong), 0 24px 48px -12px rgba(0,0,0,.7);
-  --hi: inset 0 1px 0 rgba(255,255,255,.05);
-  --card-fill: linear-gradient(180deg, rgba(255,255,255,.025), rgba(255,255,255,0) 60%);
-  --glow: radial-gradient(900px 480px at 12% -8%, rgba(99,102,241,.16), transparent 60%),
-          radial-gradient(700px 420px at 100% 0%, rgba(167,139,250,.08), transparent 60%);
-  /* type */
-  --font-sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "Helvetica Neue", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+@layer theme{:root{--font-sans:"Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "Helvetica Neue", sans-serif;--font-mono:"JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;--color-black:#000;--spacing:.25rem;--container-xl:36rem;--container-3xl:48rem;--text-xs:.75rem;--text-xs--line-height:calc(1 / .75);--text-sm:.875rem;--text-sm--line-height:calc(1.25 / .875);--text-base:1rem;--text-base--line-height:calc(1.5 / 1);--text-2xl:1.5rem;--text-2xl--line-height:calc(2 / 1.5);--text-3xl:1.875rem;--text-3xl--line-height:calc(2.25 / 1.875);--font-weight-medium:500;--font-weight-semibold:600;--tracking-tight:-.025em;--tracking-normal:0em;--tracking-wide:.025em;--radius-sm:6px;--radius-md:8px;--radius-lg:12px;--radius-xl:16px;--default-font-family:var(--font-sans);--default-mono-font-family:var(--font-mono);--color-bg:#09090b;--color-surface:#111113;--color-surface-2:#18181b;--color-surface-3:#232328;--color-border:#1f1f24;--color-border-strong:#2e2e35;--color-text:#f4f4f5;--color-muted:#a1a1aa;--color-subtle:#6b6b76;--color-accent:#818cf8;--color-accent-2:#a78bfa;--color-accent-hover:#a5b4fc;--color-on-accent:#fff;--color-accent-dim:#818cf821;--color-accent-ring:#818cf866;--color-ok:#34d399;--color-ok-dim:#34d3991f;--color-warn:#fbbf24;--color-warn-dim:#fbbf241f;--color-err:#fb7185;--color-err-dim:#fb71851f;--color-info:#38bdf8;--color-info-dim:#38bdf81f;--color-st-plan:#c4b5fd;--color-st-design:#818cf8;--color-st-build:#38bdf8;--color-st-test:#fbbf24;--color-st-deploy:#fb923c;--color-st-maintain:#34d399;--shadow-1:0 0 0 1px var(--color-border), 0 1px 2px #00000080;--shadow-2:0 0 0 1px var(--color-border-strong), 0 24px 48px -12px #000000b3}}
+
+@layer base{
+*,:after,:before{box-sizing:border-box;border:0 solid;margin:0;padding:0}
+html{-webkit-text-size-adjust:100%;tab-size:4;line-height:1.5;font-family:var(--default-font-family);-webkit-tap-highlight-color:transparent}
+h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}
+a{color:inherit;text-decoration:inherit}
+b,strong{font-weight:bolder}
+code,kbd,samp,pre{font-family:var(--default-mono-font-family);font-size:1em}
+table{text-indent:0;border-color:inherit;border-collapse:collapse}
+ol,ul,menu{list-style:none}
+img,svg{vertical-align:middle;display:block}
+button,input,select,optgroup,textarea{font:inherit;letter-spacing:inherit;color:inherit;opacity:1;background-color:#0000;border-radius:0}
+button{appearance:button}
+[hidden]:where(:not([hidden=until-found])){display:none!important}
+:root[data-theme=light]{color-scheme:light;--color-bg:#f7f7f8;--color-surface:#fff;--color-surface-2:#f4f4f6;--color-surface-3:#ebebef;--color-border:#e6e6ea;--color-border-strong:#d4d4da;--color-text:#0a0a0f;--color-muted:#55555f;--color-subtle:#9a9aa5;--color-accent:#4f46e5;--color-accent-2:#7c3aed;--color-accent-hover:#4338ca;--color-on-accent:#fff;--color-accent-dim:#eef0ff;--color-accent-ring:#4f46e540;--accent-fill:linear-gradient(180deg, #5b54ee 0%, #4338ca 100%);--color-ok:#047857;--color-ok-dim:#e3f8ef;--color-warn:#b45309;--color-warn-dim:#fff4e0;--color-err:#e11d48;--color-err-dim:#ffe8ec;--color-info:#0369a1;--color-info-dim:#e4f3fc;--color-st-plan:#8b5cf6;--color-st-design:#4f46e5;--color-st-build:#0284c7;--color-st-test:#d97706;--color-st-deploy:#ea580c;--color-st-maintain:#059669;--shadow-1:0 0 0 1px #0a0a140f, 0 1px 2px #0a0a140a, 0 2px 6px -2px #0a0a140d;--shadow-2:0 0 0 1px #0a0a140f, 0 24px 48px -16px #0a0a1438;--hi:inset 0 1px 0 #fffc;--card-fill:none;--glow:radial-gradient(900px 480px at 12% -8%, #6366f114, transparent 60%)}
+:root{color-scheme:dark;font-family:var(--font-sans);--accent-fill:linear-gradient(180deg, #7c83f7 0%, #6366f1 100%);--hi:inset 0 1px 0 #ffffff0d;--card-fill:linear-gradient(180deg, #ffffff06, #fff0 60%);--glow:radial-gradient(900px 480px at 12% -8%, #6366f129, transparent 60%), radial-gradient(700px 420px at 100% 0%, #a78bfa14, transparent 60%);font-size:14px}
+body{color:var(--color-text);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;background:var(--glow), var(--color-bg);background-attachment:fixed}
+th,td{border-bottom-style:var(--tw-border-style);border-bottom-width:1px;border-color:var(--color-border);padding-inline:calc(var(--spacing) * 3);padding-block:calc(var(--spacing) * 2);text-align:left;white-space:nowrap;font-size:13px}
+th{background-color:var(--color-surface-2);font-size:var(--text-xs);line-height:var(--text-xs--line-height);font-weight:var(--font-weight-semibold);letter-spacing:var(--tracking-wide);color:var(--color-muted);text-transform:uppercase}
+tbody tr:last-child td{border-bottom-width:0}
+tbody tr:hover td{background-color:var(--color-surface-2)}
+button,select,textarea{border-radius:var(--radius-md);border-style:var(--tw-border-style);border-width:1px;border-color:var(--color-border);background-color:var(--color-surface);padding-inline:calc(var(--spacing) * 2.5);padding-block:var(--spacing);color:var(--color-text);font-size:13px}
+button{cursor:pointer;font-weight:var(--font-weight-medium)}
+button:hover{background-color:var(--color-surface-2)}
+button[aria-pressed=true],button[aria-pressed=true]:hover{border-color:var(--color-accent);background-color:var(--color-accent-dim);color:var(--color-text)}
+button:disabled{cursor:not-allowed;opacity:.45}
+:focus-visible{outline-style:var(--tw-outline-style);outline-offset:2px;outline-width:2px;outline-color:var(--color-accent)}
+pre,code{font-family:var(--font-mono)}
+a{color:var(--color-accent)}
+@media (hover:hover){a:hover{text-decoration-line:underline}}
 }
 
-/* Theme "Porcelain" (light) — paper white, soft layered shadows instead of hard borders. */
-:root[data-theme="light"] {
-  color-scheme: light;
-  --bg: #f7f7f8;
-  --surface: #ffffff;
-  --surface-2: #f4f4f6;
-  --surface-3: #ebebef;
-  --border: #e6e6ea;
-  --border-strong: #d4d4da;
-  --text: #0a0a0f;
-  --muted: #55555f;
-  --subtle: #9a9aa5;
-  --accent: #4f46e5;
-  --accent-2: #7c3aed;
-  --accent-hover: #4338ca;
-  --on-accent: #ffffff;
-  --accent-dim: #eef0ff;
-  --accent-ring: rgba(79, 70, 229, .25);
-  --accent-fill: linear-gradient(180deg, #5b54ee 0%, #4338ca 100%);
-  --ok: #047857;   --ok-dim: #e3f8ef;
-  --warn: #b45309; --warn-dim: #fff4e0;
-  --err: #e11d48;  --err-dim: #ffe8ec;
-  --info: #0369a1; --info-dim: #e4f3fc;
-  --st-plan: #8b5cf6; --st-design: #4f46e5; --st-build: #0284c7;
-  --st-test: #d97706; --st-deploy: #ea580c; --st-maintain: #059669;
-  --shadow-1: 0 0 0 1px rgba(10,10,20,.06), 0 1px 2px rgba(10,10,20,.04), 0 2px 6px -2px rgba(10,10,20,.05);
-  --shadow-2: 0 0 0 1px rgba(10,10,20,.06), 0 24px 48px -16px rgba(10,10,20,.22);
-  --hi: inset 0 1px 0 rgba(255,255,255,.8);
-  --card-fill: none;
-  --glow: radial-gradient(900px 480px at 12% -8%, rgba(99,102,241,.08), transparent 60%);
+@layer components{
+.btn{height:30px;font:500 13px var(--font-sans);color:var(--color-text);background:var(--color-surface-2);border:1px solid var(--color-border-strong);border-radius:var(--radius-md);box-shadow:var(--hi);cursor:pointer;white-space:nowrap;align-items:center;gap:6px;padding:0 12px;display:inline-flex}
+.btn:hover{background:var(--color-surface-3)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn-primary{background:var(--accent-fill);color:var(--color-on-accent);box-shadow:inset 0 1px 0 #ffffff38, 0 0 0 1px color-mix(in srgb, var(--color-accent) 60%, black), 0 4px 14px -4px var(--color-accent-ring);border-color:#0000;font-weight:600}
+.btn-primary:hover{background:var(--accent-fill);filter:brightness(1.08)}
+.btn-danger{background:0 0;border-color:color-mix(in srgb, var(--color-err) 45%, transparent);color:var(--color-err)}
+.btn-danger:hover{background:var(--color-err-dim)}
+.btn-ghost{box-shadow:none;color:var(--color-muted);background:0 0;border-color:#0000}
+.btn-ghost:hover{background:var(--color-surface-2);color:var(--color-text)}
+.btn-sm{height:26px;padding:0 9px;font-size:12px}
+.kbd{font:500 11px var(--font-mono);border:1px solid var(--color-border-strong);color:var(--color-muted);border-bottom-width:2px;border-radius:4px;padding:1px 5px}
+.seg{background:var(--color-surface-2);border:1px solid var(--color-border);border-radius:var(--radius-md);gap:2px;padding:2px;display:inline-flex}
+.seg button{height:26px;font:500 12px var(--font-sans);color:var(--color-muted);cursor:pointer;background:0 0;border:0;border-radius:6px;padding:0 10px}
+.seg button[aria-pressed=true]{background:var(--color-surface);color:var(--color-text);box-shadow:var(--shadow-1)}
+.seg button:focus-visible{outline-offset:0;box-shadow:0 0 0 5px var(--color-accent-ring)}
+.card{background:var(--card-fill), var(--color-surface);border-radius:var(--radius-lg);box-shadow:var(--shadow-1), var(--hi)}
+.badge{background:var(--color-surface-3);height:20px;color:var(--color-muted);white-space:nowrap;border-radius:99px;align-items:center;gap:5px;padding:0 7px;font-size:11.5px;font-weight:600;display:inline-flex}
+.badge:before{content:"";background:currentColor;border-radius:50%;width:6px;height:6px}
+.badge.plain:before{display:none}
+.badge.ok{background:var(--color-ok-dim);color:var(--color-ok)}
+.badge.info{background:var(--color-info-dim);color:var(--color-info)}
+.badge.accent{background:var(--color-accent-dim);color:var(--color-accent)}
+.badge.live:before{animation:1.6s infinite badge-pulse}
+.chip{border-radius:var(--radius-sm);height:20px;font:500 11.5px var(--font-mono);background:var(--color-surface-2);border:1px solid var(--color-border);color:var(--color-muted);align-items:center;gap:4px;padding:0 7px;display:inline-flex}
+.rail{grid-template-columns:repeat(6,1fr);gap:3px;min-width:84px;display:grid}
+.rail i{background:var(--color-surface-3);border-radius:99px;height:5px}
+.rail i.done{background:var(--c,var(--color-accent));opacity:.55}
+.rail i.cur{background:var(--c,var(--color-accent));box-shadow:0 0 0 3px color-mix(in srgb, var(--c,var(--color-accent)) 25%, transparent)}
+.rail i.blocked{background:var(--color-err)}
+.rail i.wait{background:repeating-linear-gradient(135deg, var(--color-warn) 0 3px, transparent 3px 6px)}
+.rail i:first-child{--c:var(--color-st-plan)}
+.rail i:nth-child(2){--c:var(--color-st-design)}
+.rail i:nth-child(3){--c:var(--color-st-build)}
+.rail i:nth-child(4){--c:var(--color-st-test)}
+.rail i:nth-child(5){--c:var(--color-st-deploy)}
+.rail i:nth-child(6){--c:var(--color-st-maintain)}
+.task-content{white-space:pre-wrap;overflow-wrap:anywhere;max-width:80ch;line-height:1.6}
+.side{background:color-mix(in srgb, var(--color-surface) 70%, transparent);flex-direction:column;gap:4px;padding:12px 10px;display:flex;border-right:1px solid var(--color-border)}
+.logo{background:linear-gradient(135deg, var(--color-accent), var(--color-accent-2));color:#fff;width:28px;height:28px;box-shadow:0 4px 14px -4px var(--color-accent-ring);border-radius:8px;place-items:center;font-size:13px;font-weight:800;display:grid}
+.nav a{border-radius:var(--radius-md);height:32px;color:var(--color-muted);align-items:center;gap:10px;padding:0 10px;font-weight:500;text-decoration:none;display:flex}
+.nav a:hover{background:var(--color-surface-2);color:var(--color-text)}
+.nav a[aria-current=true]{background:var(--color-surface-3);color:var(--color-text);box-shadow:inset 2px 0 0 var(--color-accent)}
+.side-foot{border-top:1px solid var(--color-border);flex-direction:column;gap:6px;margin-top:auto;padding:10px 8px 2px;font-size:12px;display:flex}
+.pagebar{border-bottom:1px solid var(--color-border);background:color-mix(in srgb, var(--color-bg) 80%, transparent);align-items:center;gap:12px;height:52px;padding:0 24px;display:flex;backdrop-filter:blur(8px);z-index:2;position:sticky;top:0}
+.crumbs{color:var(--color-muted);align-items:center;gap:6px;font-size:13px;display:flex}
+.eyebrow{text-transform:uppercase;letter-spacing:.06em;color:var(--color-muted);font-size:11px;font-weight:600}
+.card-title{margin-top:0;margin-bottom:calc(var(--spacing) * 3);font-size:var(--text-xs);line-height:var(--text-xs--line-height);font-weight:var(--font-weight-semibold);letter-spacing:var(--tracking-wide);color:var(--color-muted);text-transform:uppercase}
+.tile{gap:var(--spacing);flex-direction:column;display:flex}
+.tile-label{font-size:var(--text-sm);line-height:var(--text-sm--line-height);color:var(--color-muted)}
+.tile-num{font-size:var(--text-3xl);line-height:var(--text-3xl--line-height);font-weight:var(--font-weight-semibold);letter-spacing:var(--tracking-tight);font-variant-numeric:tabular-nums}
+.label{font-size:var(--text-sm);line-height:var(--text-sm--line-height);color:var(--color-muted)}
+.nav-toggle{justify-content:center;min-width:44px}
+.drawer-backdrop{z-index:24;background:#0009;position:fixed;inset:0}
+
+/* live "@media not all and (width>=64rem)" block, scoped to .narrow frames */
+.narrow .side{z-index:25;background:var(--color-surface);width:min(280px,85%);box-shadow:var(--shadow-2);visibility:hidden;position:absolute;inset:0 auto 0 0;transform:translate(-100%)}
+.narrow .side.open{visibility:visible;transform:none}
+.narrow .drawer-backdrop{position:absolute}
+.narrow .pagebar{flex-wrap:wrap;gap:8px;height:auto;min-height:52px;padding:4px 12px}
+.narrow .pagebar .kbd{display:none}
+.narrow .crumbs{overflow-wrap:anywhere;flex-wrap:wrap;flex:calc(100% - 120px);min-width:0}
+.narrow .btn,.narrow .btn-sm,.narrow .pagebar button:not(.switch),.narrow .pagebar select{height:auto;min-height:44px}
+.narrow .stacked thead{display:none}
+.narrow .stacked tr,.narrow .stacked td{display:block}
+.narrow .stacked tr{border-bottom:1px solid var(--color-border);padding:8px 0}
+.narrow .stacked tbody tr:last-child{border-bottom:0}
+.narrow .stacked td{white-space:normal;overflow-wrap:anywhere;border:0;padding:2px 0}
+.narrow .stacked tbody tr:hover td{background:0 0}
 }
 
-* { box-sizing: border-box; }
-html { font-family: var(--font-sans); font-size: 14px; }
-body { margin: 0; background: var(--glow), var(--bg); background-attachment: fixed; color: var(--text); -webkit-font-smoothing: antialiased; line-height: 1.45; }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-code, pre, .mono { font-family: var(--font-mono); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
-h1, h2, h3, h4 { margin: 0; letter-spacing: -.01em; }
-.h1 { font-size: 22px; font-weight: 650; }
-.h2 { font-size: 16px; font-weight: 600; }
-.eyebrow { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-.muted { color: var(--muted); } .subtle { color: var(--subtle); }
-.num { font-variant-numeric: tabular-nums; }
-.row { display: flex; align-items: center; gap: 8px; }
-.grow { flex: 1; }
+@layer utilities{
+.sr-only{clip-path:inset(50%);white-space:nowrap;border-width:0;width:1px;height:1px;margin:-1px;padding:0;position:absolute;overflow:hidden}
+.top-0{top:0}
+.m-0{margin:0}
+.ml-auto{margin-left:auto}
+.flex{display:flex}
+.grid{display:grid}
+.h-screen{height:100vh}
+.min-h-screen{min-height:100vh}
+.w-4{width:calc(var(--spacing) * 4)}
+.w-full{width:100%}
+.min-w-0{min-width:0}
+.flex-1{flex:1}
+.border-collapse{border-collapse:collapse}
+.grid-cols-1{grid-template-columns:repeat(1,minmax(0,1fr))}
+.flex-col{flex-direction:column}
+.flex-wrap{flex-wrap:wrap}
+.items-center{align-items:center}
+.gap-1{gap:var(--spacing)}
+.gap-1\.5{gap:calc(var(--spacing) * 1.5)}
+.gap-2{gap:calc(var(--spacing) * 2)}
+.gap-2\.5{gap:calc(var(--spacing) * 2.5)}
+.gap-4{gap:calc(var(--spacing) * 4)}
+.gap-6{gap:calc(var(--spacing) * 6)}
+.overflow-x-auto{overflow-x:auto}
+.overflow-y-auto{overflow-y:auto}
+.p-4{padding:calc(var(--spacing) * 4)}
+.px-2{padding-inline:calc(var(--spacing) * 2)}
+.px-4{padding-inline:calc(var(--spacing) * 4)}
+.py-2{padding-block:calc(var(--spacing) * 2)}
+.py-6{padding-block:calc(var(--spacing) * 6)}
+.pt-1\.5{padding-top:calc(var(--spacing) * 1.5)}
+.pt-2{padding-top:calc(var(--spacing) * 2)}
+.pb-3{padding-bottom:calc(var(--spacing) * 3)}
+.text-center{text-align:center}
+.text-base{font-size:var(--text-base);line-height:var(--text-base--line-height)}
+.text-sm{font-size:var(--text-sm);line-height:var(--text-sm--line-height)}
+.text-xs{font-size:var(--text-xs);line-height:var(--text-xs--line-height)}
+.font-semibold{font-weight:var(--font-weight-semibold)}
+.tracking-tight{letter-spacing:var(--tracking-tight)}
+.text-muted{color:var(--color-muted)}
+.text-text{color:var(--color-text)}
+.aria-pressed\:border-accent[aria-pressed=true]{border-color:var(--color-accent)}
+.aria-pressed\:bg-accent-dim[aria-pressed=true]{background-color:var(--color-accent-dim)}
+.aria-pressed\:text-text[aria-pressed=true]{color:var(--color-text)}
+/* live sm (≥40rem) / lg (≥64rem) / xl (≥80rem) utilities: on in the 1440px .wide frames */
+.wide .sm\:grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.wide .lg\:sticky{position:sticky}
+.wide .lg\:hidden{display:none}
+.wide .lg\:grid-cols-\[232px_1fr\]{grid-template-columns:232px 1fr}
+.wide .xl\:grid-cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+/* viewport units → frame size */
+.wide .min-h-screen{min-height:900px}
+.wide .h-screen{height:900px}
+.narrow .min-h-screen{min-height:0}
+.narrow .h-screen{height:auto}
+}
+@keyframes badge-pulse{50%{opacity:.3}}
 
-/* ---------- buttons ---------- */
-.btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; font: 500 13px var(--font-sans);
-  color: var(--text); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md);
-  box-shadow: var(--hi); cursor: pointer; white-space: nowrap; }
-.btn:hover { background: var(--surface-3); }
-.btn:disabled { opacity: .45; cursor: not-allowed; }
-.btn-primary { background: var(--accent-fill); border-color: transparent; color: var(--on-accent); font-weight: 600;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 0 0 1px color-mix(in srgb, var(--accent) 60%, black), 0 4px 14px -4px var(--accent-ring); }
-.btn-primary:hover { background: var(--accent-fill); filter: brightness(1.08); }
-.btn-danger { background: transparent; border-color: color-mix(in srgb, var(--err) 45%, transparent); color: var(--err); }
-.btn-danger:hover { background: var(--err-dim); }
-.btn-ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--muted); }
-.btn-ghost:hover { background: var(--surface-2); color: var(--text); }
-.btn-sm { height: 26px; padding: 0 9px; font-size: 12px; }
-.btn-lg { height: 36px; padding: 0 16px; font-size: 14px; }
-.kbd { font: 500 11px var(--font-mono); padding: 1px 5px; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; color: var(--muted); }
-
-/* segmented control (replaces aria-pressed button rows) */
-.seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md); }
-.seg button { height: 26px; padding: 0 10px; font: 500 12px var(--font-sans); color: var(--muted); background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
-.seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }
-
-/* ---------- inputs ---------- */
-.input, .select, .textarea { width: 100%; height: 32px; padding: 0 10px; font: 13px var(--font-sans); color: var(--text);
-  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md); }
-.textarea { height: auto; min-height: 84px; padding: 8px 10px; resize: vertical; }
-.input:focus, .select:focus, .textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-.field { display: flex; flex-direction: column; gap: 6px; }
-.field > label { font-size: 12px; font-weight: 600; color: var(--text); }
-.field .help { font-size: 12px; color: var(--muted); }
-.field.has-error .input { border-color: var(--err); }
-.field .error { font-size: 12px; color: var(--err); }
-.check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
-.check input { accent-color: var(--accent); width: 15px; height: 15px; }
-.switch { position: relative; width: 30px; height: 18px; border-radius: 99px; background: var(--surface-3); border: 1px solid var(--border-strong); }
-.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); transition: .15s; }
-.switch.on { background: var(--accent); border-color: var(--accent); }
-.switch.on::after { left: 14px; background: #fff; }
-
-/* ---------- surfaces ---------- */
-.card { background: var(--card-fill), var(--surface); border-radius: var(--r-lg); box-shadow: var(--shadow-1), var(--hi); }
-.card-hd { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
-.card-hd .h2 { font-size: 14px; }
-.card-bd { padding: 16px; }
-.card-ft { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 16px; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 var(--r-lg) var(--r-lg); }
-.callout { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r-md); font-size: 13px; border: 1px solid; }
-.callout.warn { background: var(--warn-dim); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
-.callout.err { background: var(--err-dim); border-color: color-mix(in srgb, var(--err) 30%, transparent); }
-.callout.info { background: var(--info-dim); border-color: color-mix(in srgb, var(--info) 30%, transparent); }
-.callout.accent { background: var(--accent-dim); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
-
-/* ---------- badges / chips ---------- */
-.badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 99px; font-size: 11.5px; font-weight: 600; background: var(--surface-3); color: var(--muted); white-space: nowrap; }
-.badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.badge.plain::before { display: none; }
-.badge.ok { background: var(--ok-dim); color: var(--ok); }
-.badge.warn { background: var(--warn-dim); color: var(--warn); }
-.badge.err { background: var(--err-dim); color: var(--err); }
-.badge.info { background: var(--info-dim); color: var(--info); }
-.badge.accent { background: var(--accent-dim); color: var(--accent); }
-.badge.live::before { animation: pulse 1.6s infinite; }
-@keyframes pulse { 50% { opacity: .3; } }
-.chip { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: var(--r-sm); font: 500 11.5px var(--font-mono); background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
-.id { font: 500 12px var(--font-mono); color: var(--subtle); }
-
-/* stage chip: <span class="stage" style="--c:var(--st-build)">build</span> */
-.stage { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: 99px; font-size: 11.5px; font-weight: 600;
-  color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
-.stage::before { content: ""; width: 6px; height: 6px; border-radius: 2px; background: var(--c); }
-
-/* stage rail: replaces 6 dots. <div class="rail" data-at="3"> + 6 <i> ; .done .cur .blocked */
-.rail { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; min-width: 84px; }
-.rail i { height: 5px; border-radius: 99px; background: var(--surface-3); }
-.rail i.done { background: var(--c, var(--accent)); opacity: .55; }
-.rail i.cur { background: var(--c, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c, var(--accent)) 25%, transparent); }
-.rail i.blocked { background: var(--err); }
-.rail i.wait { background: repeating-linear-gradient(135deg, var(--warn) 0 3px, transparent 3px 6px); }
-.rail i:nth-child(1){--c:var(--st-plan)} .rail i:nth-child(2){--c:var(--st-design)} .rail i:nth-child(3){--c:var(--st-build)}
-.rail i:nth-child(4){--c:var(--st-test)} .rail i:nth-child(5){--c:var(--st-deploy)} .rail i:nth-child(6){--c:var(--st-maintain)}
-
-/* stepper: large rail with labels, used on Intent page */
-.stepper { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
-.step { position: relative; padding: 10px 12px 10px; border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--border); }
-.step::before { content: ""; position: absolute; left: 10px; right: 10px; top: -1px; height: 3px; border-radius: 0 0 3px 3px; background: var(--surface-3); }
-.step.done::before { background: var(--c); opacity: .6; }
-.step.cur { border-color: color-mix(in srgb, var(--c) 55%, transparent); background: color-mix(in srgb, var(--c) 8%, var(--surface)); }
-.step.cur::before { background: var(--c); }
-.step .n { font: 600 11px var(--font-mono); color: var(--subtle); }
-.step .t { font-weight: 600; font-size: 13px; text-transform: capitalize; }
-.step .s { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
-.step:nth-child(1){--c:var(--st-plan)} .step:nth-child(2){--c:var(--st-design)} .step:nth-child(3){--c:var(--st-build)}
-.step:nth-child(4){--c:var(--st-test)} .step:nth-child(5){--c:var(--st-deploy)} .step:nth-child(6){--c:var(--st-maintain)}
-
-/* ---------- tables ---------- */
-.table-wrap { overflow: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th { position: sticky; top: 0; text-align: left; padding: 8px 12px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--subtle); background: var(--surface); border-bottom: 1px solid var(--border); white-space: nowrap; }
-td { padding: 9px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-tbody tr:last-child td { border-bottom: 0; }
-tbody tr:hover td { background: var(--surface-2); }
-tr.is-error td { background: var(--err-dim); }
-tr.is-error td:first-child { box-shadow: inset 2px 0 0 var(--err); }
-th.num, td.num { text-align: right; }
-
-/* ---------- KPI tile ---------- */
-.kpi { padding: 14px 16px 10px; }
-.kpi .v { font-size: 28px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-.kpi .d { font-size: 12px; font-weight: 600; }
-.up { color: var(--ok); } .down { color: var(--err); }
-.kpi svg { display: block; width: 100%; height: 36px; margin-top: 6px; }
-
-/* ---------- app shell ---------- */
-.app { display: grid; grid-template-columns: 232px 1fr; min-height: 760px; background: var(--glow), var(--bg); }
-.side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; background: color-mix(in srgb, var(--surface) 70%, transparent); border-right: 1px solid var(--border); }
-.brand { display: flex; align-items: center; gap: 10px; padding: 6px 8px 12px; }
-.logo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; box-shadow: 0 4px 14px -4px var(--accent-ring); font-weight: 800; font-size: 13px; }
-.switcher { display: flex; align-items: center; gap: 8px; padding: 7px 8px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); font-size: 13px; }
-.nav a { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--r-md); color: var(--muted); font-weight: 500; text-decoration: none; }
-.nav a:hover { background: var(--surface-2); color: var(--text); }
-.nav a[aria-current="page"] { background: var(--surface-3); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
-.nav a .count { margin-left: auto; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 99px; background: var(--warn-dim); color: var(--warn); }
-.nav svg { width: 16px; height: 16px; flex: none; }
-.side-sec { margin: 14px 10px 4px; }
-.side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px 8px 2px; border-top: 1px solid var(--border); font-size: 12px; }
-.main { display: flex; flex-direction: column; min-width: 0; }
-.topbar { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 24px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 80%, transparent); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 2; }
-.crumbs { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
-.crumbs b { color: var(--text); font-weight: 600; }
-.search { display: flex; align-items: center; gap: 8px; width: 280px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--subtle); font-size: 13px; }
-.page { padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 16px; }
-.page-hd { display: flex; align-items: flex-end; gap: 12px; }
-
-/* ---------- modal ---------- */
-.scrim { position: absolute; inset: 0; background: rgba(5,8,12,.62); backdrop-filter: blur(2px); display: grid; place-items: center; }
-.modal { width: 520px; background: var(--surface); border-radius: var(--r-xl); box-shadow: var(--shadow-2); }
-
-/* ---------- presentation chrome for these mockups ---------- */
-.frame { position: relative; border-radius: var(--r-xl); overflow: hidden; box-shadow: var(--shadow-2); border: 1px solid var(--border); }
-.doc { max-width: 1440px; margin: 0 auto; padding: 40px 32px 80px; }
-.doc-hd { display: flex; align-items: center; gap: 12px; margin-bottom: 28px; }
-.doc section { margin: 56px 0 0; }
-.doc section > .eyebrow { margin-bottom: 6px; }
-.doc section > h2 { font-size: 24px; font-weight: 650; margin-bottom: 6px; }
-.doc section > p.lead { color: var(--muted); max-width: 760px; margin: 0 0 20px; }
-.toc { display: flex; flex-wrap: wrap; gap: 6px; }
-.toc a { padding: 4px 10px; border-radius: 99px; border: 1px solid var(--border); color: var(--muted); font-size: 12.5px; }
-.toc a:hover { color: var(--text); text-decoration: none; background: var(--surface-2); }
-
-/* ---------- code editor with optional Vim mode ----------
-   Used only for multi-line Markdown: extension layers, task description, gate reason.
-   Real implementation: CodeMirror 6 + @replit/codemirror-vim, vendored locally (CSP 'self'). */
-.ed { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md); overflow: hidden; }
-.ed:focus-within, .ed.focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-.ed-bar { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 10px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); }
-.ed-bar .vim { display: inline-flex; align-items: center; gap: 6px; font: 600 11px var(--font-mono); color: var(--muted); }
-.ed-bar .vim .switch { width: 26px; height: 15px; } .ed-bar .vim .switch::after { width: 9px; height: 9px; } .ed-bar .vim .switch.on::after { left: 12px; }
-.ed-body { display: grid; grid-template-columns: auto 1fr; font: 12.5px/1.7 var(--font-mono); padding: 10px 0; flex: 1; overflow: auto; }
-.ed-gutter { padding: 0 12px 0 14px; text-align: right; color: var(--subtle); user-select: none; white-space: pre; }
-.ed-gutter b { color: var(--text); font-weight: 500; }
-.ed-text { padding-right: 16px; white-space: pre-wrap; color: var(--text); }
-.ed-text .cl { display: block; margin-left: -4px; padding-left: 4px; background: var(--surface-2); }  /* cursor line */
-.ed-text .md-h { color: var(--accent); font-weight: 600; } .ed-text .md-c { color: var(--st-build); } .ed-text .md-m { color: var(--subtle); }
-.cur-block { background: var(--accent); color: var(--on-accent); border-radius: 1px; }             /* NORMAL cursor */
-.cur-bar { box-shadow: -2px 0 0 var(--accent); }                                                    /* INSERT cursor */
-/* Sizes. Compact (gate reason, a few lines) · Document .ed-lg (task content: ~half the viewport,
-   resizable by the corner, in the wide modal) · Expanded .ed-full (any editor: fills the window over
-   a scrim; ⤢ Expand / ⤡ Collapse in the bar). The status line counts lines and characters. */
-.ed-lg .ed-body { min-height: 320px; resize: vertical; }
-.ed-full { position: fixed; inset: 24px; z-index: 40; box-shadow: 0 0 0 100vmax rgba(5,8,12,.62), var(--shadow-2); }
-.frame .ed-full, .mini .ed-full { position: relative; inset: auto; margin: 14px; height: calc(100% - 28px); min-height: 340px; }  /* previews only */
-.ed-full .ed-body { flex: 1; resize: none; }
-.ed-expand { border: 0; background: transparent; padding: 2px 6px; border-radius: 6px; font: 500 11.5px var(--font-sans, inherit); color: var(--muted); cursor: pointer; }
-.ed-expand:hover { background: var(--surface); color: var(--text); }
-.ed-status .ed-count { color: var(--subtle); }
-.modal.wide { width: 880px; max-width: 100%; }
-.task-content { white-space: pre-wrap; line-height: 1.6; max-width: 80ch; margin: 0; }
-.sel { background: color-mix(in srgb, var(--st-deploy) 28%, transparent); }                         /* VISUAL selection */
-.ed-status { white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 8px; border-top: 1px solid var(--border); background: var(--surface-2); font: 500 11.5px var(--font-mono); color: var(--muted); }
-.mode { padding: 1px 7px; border-radius: 4px; font-weight: 700; letter-spacing: .04em; color: #fff; }
-.mode.normal { background: var(--accent-fill); } .mode.insert { background: var(--ok); color: #04130d; } .mode.visual { background: var(--st-deploy); color: #1a0a00; }
-.ed-status .cmd { color: var(--text); }
-.ed-status .cmd::after { content: ""; display: inline-block; width: 7px; height: 13px; margin-left: 1px; vertical-align: -2px; background: var(--text); animation: pulse 1s steps(1) infinite; }
-
-/* Page-level layout shared by docs/design/pages/*.html (on top of ../tokens.css). */
-  .kanban { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; align-items: start; }
-.col { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: var(--r-lg); background: color-mix(in srgb, var(--surface) 55%, transparent); border: 1px solid var(--border); }
-.col-hd { display: flex; align-items: center; gap: 8px; padding: 4px 6px 6px; font-weight: 600; font-size: 13px; }
-.col-hd .n { font-size: 11px; color: var(--muted); background: var(--surface-3); padding: 0 6px; border-radius: 99px; }
-.tcard { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-.tcard:hover { box-shadow: var(--shadow-1), 0 0 0 1px var(--border-strong); }
-.tcard .desc { color: var(--muted); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.irow { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; font-size: 12px; }
-.inbox { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.inbox .card { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-.two { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
-.stack { display: flex; flex-direction: column; gap: 16px; }
-.kv { display: grid; grid-template-columns: 90px 1fr; gap: 6px 10px; font-size: 13px; }
-.kv dt { color: var(--muted); } .kv dd { margin: 0; }
-.log { font: 12px/1.6 var(--font-mono); background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 12px; color: var(--muted); max-height: 150px; overflow: auto; }
-.log b { color: var(--text); font-weight: 500; }
-.md { font-size: 13px; line-height: 1.6; } .md h4 { font-size: 15px; margin: 0 0 6px; } .md p { margin: 0 0 10px; color: var(--muted); }
-.md ul { margin: 0 0 10px; padding-left: 18px; color: var(--muted); }
-.tl { position: relative; display: flex; flex-direction: column; gap: 14px; padding-left: 18px; }
-.tl::before { content: ""; position: absolute; left: 4px; top: 4px; bottom: 4px; width: 2px; background: var(--border); }
-.tl > div { position: relative; font-size: 12.5px; }
-.tl > div::before { content: ""; position: absolute; left: -18px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--ok)); box-shadow: 0 0 0 3px var(--surface); }
-.approve { box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 55%, transparent), 0 8px 30px -12px color-mix(in srgb, var(--warn) 40%, transparent); }
-.filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.filters .select { width: auto; height: 30px; }
-.ext { display: grid; grid-template-columns: 240px minmax(0, 1fr) minmax(0, 1fr); gap: 0; height: 560px; }
-.ext > * { min-width: 0; border-right: 1px solid var(--border); overflow: auto; }
-.ext > *:last-child { border-right: 0; }
-.tree a { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; color: var(--text); font-size: 13px; text-decoration: none; }
-.tree a:hover { background: var(--surface-2); }
-.tree a[aria-current] { background: var(--accent-dim); color: var(--accent); }
-.tree .hr { margin-left: auto; display: flex; gap: 3px; }
-.tree .hr span { width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font: 600 10px var(--font-mono); background: var(--surface-3); color: var(--subtle); }
-.tree .hr span.on { background: var(--accent-dim); color: var(--accent); }
-.editor { font: 12.5px/1.7 var(--font-mono); padding: 14px 16px; white-space: pre-wrap; color: var(--text); }
-.editor .std { color: var(--subtle); } .editor .add { color: var(--accent); background: var(--accent-dim); display: block; margin: 0 -16px; padding: 0 16px; box-shadow: inset 2px 0 0 var(--accent); }
-.tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--border); }
-.tabs button { white-space: nowrap; height: 38px; padding: 0 12px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); font: 500 13px var(--font-sans); cursor: pointer; }
-.tabs button[aria-selected="true"] { color: var(--text); border-color: var(--accent); }
-.settings { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; }
-.vtabs a { display: flex; gap: 8px; align-items: center; height: 32px; padding: 0 10px; border-radius: var(--r-md); color: var(--muted); font-weight: 500; text-decoration: none; }
-.vtabs a[aria-current] { background: var(--surface-3); color: var(--text); }
-.vtabs .sep { margin: 12px 10px 4px; }
-.policy.stepper { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.policy .step .seg { margin-top: 8px; width: 100%; } .policy .step .seg button { flex: 1; padding: 0 4px; }
-.tight th, .tight td { padding: 8px 10px; } .tight th:first-child, .tight td:first-child { padding-right: 0; }
-.chart { width: 100%; height: 220px; display: block; }
-.legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); }
-.legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; background: var(--c); }
-
-.state-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.state > .eyebrow { margin-bottom: 8px; }
-.mini { position: relative; border-radius: var(--r-xl); border: 1px solid var(--border); background: var(--glow), var(--bg); overflow: hidden; }
-.mini .page { padding: 16px; }
-.spec td { white-space: normal; vertical-align: top; } .spec td:first-child { width: 170px; font-weight: 600; }
-.pager { display: flex; gap: 8px; margin-top: 48px; } .pager a { flex: 1; } .pager .card { padding: 14px 16px; }
-/* state previews: size to content instead of full-app height; modals never clip */
-.state .app { min-height: 0; }
-.state .side { padding-bottom: 12px; }
-.mini { height: auto !important; }
-.mini .scrim { position: relative; inset: auto; padding: 36px 24px; }
+/* ---------- document chrome (not part of the app) ---------- */
+.doc{max-width:1504px;margin:0 auto;padding:40px 32px 80px}
+.doc-hd{display:flex;align-items:center;gap:12px;margin-bottom:28px}
+.doc-hd .grow{flex:1}
+.doc-hd a.logo{text-decoration:none}
+.doc-title{font-size:24px;font-weight:650;letter-spacing:-.02em;margin-top:2px}
+.doc .lead{color:var(--color-muted);max-width:820px;line-height:1.6;margin:-12px 0 0}
+.doc .lead code{font-size:12px;color:var(--color-text)}
+.doc>section{margin-top:56px}
+.doc>section>.eyebrow{margin-bottom:6px}
+.doc>section>h2{font-size:24px;font-weight:650;margin-bottom:6px}
+.doc>section>p.lead{margin:0 0 20px}
+.toc{display:flex;flex-wrap:wrap;gap:6px}
+.toc a{padding:4px 10px;border-radius:99px;border:1px solid var(--color-border);color:var(--color-muted);font-size:12.5px;text-decoration:none}
+.toc a:hover{color:var(--color-text);background:var(--color-surface-2)}
+.toc a[aria-current=page]{color:var(--color-text);background:var(--color-surface-3)}
+.shot{overflow-x:auto;padding:2px 2px 8px}
+.frame{position:relative;width:fit-content;border-radius:16px;overflow:hidden;box-shadow:var(--shadow-2);background:var(--glow), var(--color-bg)}
+.wide{width:1440px;height:900px;overflow:hidden}
+.narrow{width:390px;position:relative}
+.narrow.clip{height:720px;overflow:hidden}
+.states{display:flex;flex-direction:column;gap:32px}
+.state-row{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+.state>.eyebrow{margin-bottom:4px}
+.state>.note{color:var(--color-muted);font-size:12.5px;max-width:520px;margin-bottom:10px;line-height:1.5}
+.pad{padding:16px}
+.legend{display:grid;grid-template-columns:auto auto 1fr;gap:12px 16px;align-items:center;font-size:12.5px}
+.legend .text-muted{white-space:nowrap}
+.legend code{font-size:11.5px;color:var(--color-subtle)}
+.is-hover td{background-color:var(--color-surface-2)}
+.is-focus{outline:2px solid var(--color-accent);outline-offset:2px}
+.spec td{white-space:normal;vertical-align:top;line-height:1.55}
+.spec td:first-child{width:170px;font-weight:600}
+.spec td:last-child{color:var(--color-muted)}
+.gone{margin-top:16px}
+.gone ul{list-style:disc;padding-left:20px;color:var(--color-muted);font-size:13px;line-height:1.7}
+.pager{display:flex;gap:8px;margin-top:48px}
+.pager a{flex:1;text-decoration:none;color:var(--color-text)}
+.pager .card{padding:14px 16px}
 </style>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-board" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M2 2.75h3.5v10.5H2zM6.25 2.75h3.5v6.5h-3.5zM10.5 2.75H14v8.5h-3.5z"/></symbol>
-  <symbol id="i-inbox" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M2 9.5 3.6 3h8.8L14 9.5v3.75H2zM2 9.5h3.5l1 1.75h3l1-1.75H14"/></symbol>
-  <symbol id="i-monitor" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.5 13.5h13M3 11l3-4 3 2.5L13.5 4"/></symbol>
-  <symbol id="i-ext" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM11 9v4M9 11h4"/></symbol>
-  <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path fill="none" stroke="currentColor" stroke-width="1.5" d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></symbol>
-</svg>
 <div class="doc">
   <header class="doc-hd">
-    <a href="index.html" class="logo" style="text-decoration:none">ai</a>
-    <div><div class="eyebrow">dtech-aidlc · pages</div><h1 class="h1">Task</h1></div>
+    <a href="index.html" class="logo" aria-label="All pages">ai</a>
+    <div><div class="eyebrow">dtech-aidlc · pages</div><h1 class="doc-title">Task</h1></div>
     <div class="grow"></div>
-    <nav class="toc"><a href="../design-system.html">← Design system</a><a href="board.html">Board</a><a href="task.html" style="color:var(--text);background:var(--surface-3)" aria-current="page">Task</a><a href="intent.html">Intent</a><a href="monitor.html">Monitor</a><a href="extensions.html">Extensions</a><a href="settings.html">Settings</a></nav>
-    <button class="btn" onclick="document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? '' : 'light'">◐ Theme</button>
+    <nav class="toc" aria-label="Pages"><a href="board.html">Board</a><a href="task.html" aria-current="page">Task</a><a href="intent.html">Intent</a><a href="monitor.html">Monitor</a><a href="extensions.html">Extensions</a><a href="settings.html">Settings</a></nav>
+    <button class="btn" id="theme-toggle" type="button">◐ Theme</button>
   </header>
-  <p class="lead muted" style="max-width:820px;margin:-12px 0 0"><span class="chip">/board/task/:id</span> A task groups the intents for one user goal. The header shows status and actions. Below it: the intents table, each row with its stage rail and repos, then token usage for the whole task.</p>
+  <p class="lead"><span class="chip">/board/task/:id</span> A task is one user goal and the intents that carry it. The page bar holds the breadcrumb title, the type badge and the task actions. Below it are three cards: status and description, the intents table with a stage rail per intent, and token usage for the whole task.</p>
 
+  <!-- ======================================================= 01 DEFAULT -->
   <section id="default">
     <div class="eyebrow">01 · Default</div>
     <h2>Default state</h2>
-    <div class="frame"><div class="app">
-      <aside class="side">
-        <div class="brand"><div class="logo">ai</div><div><div style="font-weight:650">Acme Hub</div><div class="subtle" style="font-size:11.5px">dtech-aidlc · hub</div></div></div>
-        <div class="switcher"><span class="subtle">▤</span><span>All repos</span><div class="grow"></div><span class="subtle">⌄</span></div>
-        <nav class="nav"><a href="#" aria-current="page"><svg><use href="#i-board"/></svg>Board<span class="count">3</span></a><a href="#"><svg><use href="#i-monitor"/></svg>Monitor</a><a href="#"><svg><use href="#i-ext"/></svg>Extensions</a><a href="#"><svg><use href="#i-gear"/></svg>Settings</a></nav>
-        <div class="side-foot"><div class="row"><span class="badge ok">connected</span><span class="badge accent plain">GitHub ✓</span></div></div>
-      </aside>
-      <main class="main">
-        <div class="topbar"><div class="crumbs">Board <span>/</span> <b>T-12</b></div><div class="grow"></div><button class="btn">Edit</button><button class="btn">+ Add intent</button><button class="btn">Mark Done</button><button class="btn btn-ghost" style="color:var(--err)">Delete</button></div>
-        <div class="page">
-      <div class="page-hd"><div><div class="row"><span class="id">T-12</span><span class="badge info">active</span></div><h1 class="h1" style="margin-top:4px">Checkout revamp</h1>
-        <div class="row muted" style="font-size:12.5px;margin-top:4px">Repo hints <span class="chip">api</span><span class="chip">web</span><span class="chip" style="text-decoration:line-through">legacy</span><span class="subtle">(removed)</span></div></div></div>
-      <div class="card card-bd md"><div class="eyebrow" style="margin-bottom:6px">Description</div><p class="task-content">## Goal
-Single-page checkout with wallets, address autocomplete and fewer redirects.
+    <p class="lead">The live page at 1440 × 900, showing t-0005 with one running intent and one closed intent. Use ◐ Theme to switch between Graphite (dark) and Porcelain (light).</p>
+    <div class="shot"><div class="frame"><div class="wide">
+<div class="grid lg:grid-cols-[232px_1fr] min-h-screen ui">
+<aside id="sidebar" aria-label="Sidebar" class="side lg:sticky top-0 h-screen overflow-y-auto ui">
+<div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3 ui"><span aria-hidden="true" class="logo ui">ai</span><span class="font-semibold tracking-tight ui">hub</span><button id="drawer-close" type="button" class="btn btn-ghost ml-auto lg:hidden ui"><span aria-hidden="true" class="ui">✕</span><span class="sr-only ui">Close navigation</span></button></div>
+<select id="repo" aria-label="Repo" class="ui"><option value="" class="ui">All repos</option><option value="hub" class="ui">hub</option><option value="mhub" disabled class="ui">mhub (missing)</option></select>
+<nav aria-label="Repos" id="repo-list" class="flex flex-wrap gap-1 py-2 ui"><button type="button" aria-pressed="true" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text ui">All repos</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text ui" type="button" aria-pressed="false">hub</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text ui" type="button" disabled aria-pressed="false">mhub</button></nav>
+<nav aria-label="Screens" class="nav ui"><a href="#" aria-current="true" class="ui"><span aria-hidden="true" class="w-4 text-center ui">▦</span>Board</a><a href="#" aria-current="false" class="ui"><span aria-hidden="true" class="w-4 text-center ui">◔</span>Monitor</a><a href="#" aria-current="false" class="ui"><span aria-hidden="true" class="w-4 text-center ui">⧉</span>Extensions</a><a href="#" aria-current="false" class="ui"><span aria-hidden="true" class="w-4 text-center ui">⚙</span>Settings</a></nav>
+<div class="side-foot ui"><div class="flex flex-wrap gap-1.5 ui"><span id="pill-mode" class="badge plain ui">Mode: hub</span><span id="pill-github" class="badge ui">GitHub: signed in</span><span id="pill-conn" role="status" class="badge ui ok">connected</span></div><div role="group" aria-label="Theme" class="seg ui" data-theme-seg><button id="theme-dark" type="button" aria-pressed="true" data-t="dark" class="ui">Dark</button><button id="theme-light" type="button" aria-pressed="false" data-t="light" class="ui">Light</button></div></div>
+</aside>
+<div class="flex flex-col min-w-0 ui">
+<main id="view-task" class="ui">
+<header id="pagebar" class="pagebar ui">
+<button id="nav-open" type="button" aria-controls="sidebar" aria-expanded="false" class="btn btn-ghost nav-toggle lg:hidden ui"><span aria-hidden="true" class="ui">☰</span><span class="sr-only ui">Navigation</span></button>
+<nav aria-label="Breadcrumb" class="crumbs ui"><a href="#" class="ui">Board</a><span aria-hidden="true" class="ui">/</span><h1 id="page-title" tabindex="-1" class="m-0 text-base font-semibold tracking-tight text-text ui">t-0005 · [my-aidlc] app hub</h1></nav>
+<span class="flex-1 ui"></span>
+<button id="palette-open" type="button" aria-keyshortcuts="Meta+K Control+K" class="btn btn-ghost ui">Jump to…<span class="kbd ui">⌘K</span></button>
+<div class="flex gap-2 items-center ui"><span class="badge plain accent ui">Feature</span><button class="btn-primary ui" type="button">+ Add intent</button><button type="button" class="ui">Mark Done</button><button type="button" class="ui">Edit</button><button class="btn-danger ui" type="button">Delete</button></div>
+</header>
+<div class="px-4 pt-2 ui"><p role="status" class="m-0 text-sm text-muted ui"> </p></div>
+<div class="px-4 py-6 flex flex-col gap-6 ui">
+<div class="card p-4 flex flex-col gap-1 ui"><span class="ui">Status: Active</span><span class="label ui">Repo hints: my-aidlc</span><p class="m-0 task-content ui"># Requirements
 
-## Acceptance
-- Apple Pay and Google Pay on web and mobile
-- Address autocomplete in `AddressForm`
-- Conversion +4% on mobile</p></div>
-      <div class="card table-wrap"><div class="card-hd"><span class="h2">Intents</span><span class="badge plain">3</span></div>
-        <table><thead><tr><th>Intent</th><th>Title</th><th>Progress</th><th>Status</th><th>Repos</th></tr></thead><tbody>
-          <tr><td><a href="#" class="mono">I-42</a></td><td><b>Add Apple Pay</b></td><td><div class="row"><div class="rail" style="width:96px"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="wait"></i><i></i></div><span class="muted" style="font-size:12px">deploy 5/6</span></div></td><td><span class="badge warn">awaiting_approval</span></td><td><span class="chip">api</span> <span class="chip">web</span></td></tr>
-          <tr><td><a href="#" class="mono">I-43</a></td><td><b>Address autocomplete</b></td><td><div class="row"><div class="rail" style="width:96px"><i class="done"></i><i class="done"></i><i class="cur"></i><i></i><i></i><i></i></div><span class="muted" style="font-size:12px">build 3/6</span></div></td><td><span class="badge info live">running</span></td><td><span class="chip">web</span></td></tr>
-          <tr class="is-error"><td><a href="#" class="mono">I-44</a></td><td><b>Saved cards vault migration</b></td><td><div class="row"><div class="rail" style="width:96px"><i class="done"></i><i class="done"></i><i class="done"></i><i class="blocked"></i><i></i><i></i></div><span class="muted" style="font-size:12px">test 4/6</span></div></td><td><span class="badge err">blocked</span></td><td><span class="chip">api</span> <span class="chip">+2</span></td></tr>
-        </tbody></table></div>
-      <div class="card"><div class="card-hd"><span class="h2">Usage</span><div class="grow"></div><span class="subtle" style="font-size:12px">4 sessions · 37 turns · * some turns unknown</span></div>
-      <div class="card-bd" style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px"><div class="card kpi"><div class="eyebrow">Input</div><div class="v" style="font-size:22px">312,480</div></div><div class="card kpi"><div class="eyebrow">Output</div><div class="v" style="font-size:22px">201,355</div></div><div class="card kpi"><div class="eyebrow">Cache read</div><div class="v" style="font-size:22px">4,812,002</div></div><div class="card kpi"><div class="eyebrow">Cache write</div><div class="v" style="font-size:22px">288,190 *</div></div></div></div></div>
-      </main>
-    </div></div>
+App Hub khi show thông tin description của task, hay là các file markdown của intent  nên show dưới dạng preview markdown hỗ trợ mermaid view lên UI.</p></div>
+<section class="card p-4 flex flex-col gap-4 min-w-0 ui"><h2 class="card-title m-0 ui">Intents</h2><div class="overflow-x-auto ui"><table class="stacked w-full border-collapse ui"><thead class="ui"><tr class="ui"><th class="ui">Intent</th><th class="ui">Title</th><th class="ui">Stage</th><th class="ui">Status</th><th class="ui">Repos</th><th class="ui"><span class="sr-only ui">Actions</span></th></tr></thead><tbody class="ui">
+<tr class="ui"><td class="ui"><a class="ui" href="#">implement-again</a></td><td class="ui">implement again</td><td class="ui"><div class="flex items-center gap-2 ui"><div class="rail ui" role="img" aria-label="test 4/6"><i class="done ui"></i><i class="done ui"></i><i class="done ui"></i><i class="cur ui"></i><i class="ui"></i><i class="ui"></i></div><span class="text-xs text-muted ui">test</span></div></td><td class="ui"><span class="badge info live ui">running</span></td><td class="ui">my-aidlc</td><td class="ui"><button class="btn btn-sm ui" type="button">Pause</button></td></tr>
+<tr class="ui"><td class="ui"><a class="ui" href="#">implement-it</a></td><td class="ui">implement it</td><td class="ui"><div class="flex items-center gap-2 ui"><div class="rail ui" role="img" aria-label="closed 6/6"><i class="done ui"></i><i class="done ui"></i><i class="done ui"></i><i class="done ui"></i><i class="done ui"></i><i class="done ui"></i></div><span class="text-xs text-muted ui">closed</span></div></td><td class="ui"><span class="badge ui">closed</span></td><td class="ui">my-aidlc</td><td class="ui"></td></tr>
+</tbody></table></div></section>
+<section class="card p-4 flex flex-col gap-4 min-w-0 ui"><h2 class="card-title m-0 ui">Usage</h2><div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 ui"><div class="card p-4 tile ui"><span class="tile-label ui">Input tokens</span><strong class="tile-num ui">986</strong></div><div class="card p-4 tile ui"><span class="tile-label ui">Output tokens</span><strong class="tile-num ui">241,890</strong></div><div class="card p-4 tile ui"><span class="tile-label ui">Cache read tokens</span><strong class="tile-num ui">21,138,821</strong></div><div class="card p-4 tile ui"><span class="tile-label ui">Cache write tokens</span><strong class="tile-num ui">2,420,421</strong></div></div><p class="m-0 text-xs text-muted ui">14 sessions, 53 turns</p></section>
+</div>
+</main>
+</div>
+</div>
+    </div></div></div>
   </section>
 
+  <!-- ======================================================= 02 STATES -->
   <section id="states">
     <div class="eyebrow">02 · States</div>
     <h2>States &amp; variants</h2>
-    <div class="stack">
-    <div class="state"><div class="eyebrow">Edit task modal · wide, document editor</div><div class="mini" style="height:720px"><div class="scrim">
-      <div class="modal wide">
-        <div class="card-hd"><span class="h2">Edit task</span><div class="grow"></div><button class="btn btn-ghost btn-sm" aria-label="Close">✕</button></div>
-        <div class="card-bd" style="display:flex;flex-direction:column;gap:12px"><div class="row" style="gap:12px;align-items:flex-end"><div class="field grow"><label>Title</label><input class="input" value="Checkout revamp"></div><div class="field"><label>Type</label><div class="seg"><button aria-pressed="true">feature</button><button>story</button><button>bug</button></div></div></div><div class="field"><label>Description</label><div class="ed ed-lg focus">
-  <div class="ed-bar"><span>Description</span><div class="grow"></div><button class="ed-expand" type="button">⤢ Expand</button><span class="vim"><span class="switch"></span>VIM</span></div>
-  <div class="ed-body" style="min-height:300px"><div class="ed-gutter">1
-2
-3
-4
-5
-6
-7
-8
-<b>9</b>
-10</div><div class="ed-text"><span class="md-h">## Goal</span>
-Single-page checkout with wallets, address autocomplete and fewer redirects.
+    <p class="lead">Only states the live app renders are drawn here. They come from the live DOM and the app stylesheet. The page has no dedicated empty, loading or error view: the status line under the page bar is the only feedback slot, and it is empty in the live capture.</p>
+    <div class="states">
 
-<span class="md-h">## Acceptance</span>
-<span class="md-m">-</span> Apple Pay and Google Pay on web and mobile
-<span class="md-m">-</span> Address autocomplete in <span class="md-c">`AddressForm`</span>
-<span class="md-m">-</span> Conversion +4% on mobile
+      <div class="state">
+        <div class="eyebrow">Stage rail &amp; badges</div>
+        <p class="note">A six-segment rail in stage hues: plan, design, build, test, deploy, maintain. The label next to it is the stage name, and the aria-label reads “stage n/6”. Running intents get a pulsing info badge and a Pause button. Closed intents get a neutral badge and no action.</p>
+        <div class="frame" style="width:640px"><div class="pad">
+          <div class="card p-4 legend">
+            <div class="rail" role="img" aria-label="plan 1/6"><i class="cur"></i><i></i><i></i><i></i><i></i><i></i></div><span class="text-xs text-muted">plan</span><code>.cur on segment 1</code>
+            <div class="rail" role="img" aria-label="build 3/6"><i class="done"></i><i class="done"></i><i class="cur"></i><i></i><i></i><i></i></div><span class="text-xs text-muted">build</span><code>.done ×2, .cur</code>
+            <div class="rail" role="img" aria-label="test 4/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="cur"></i><i></i><i></i></div><span class="text-xs text-muted">test</span><code>live: implement-again</code>
+            <div class="rail" role="img" aria-label="closed 6/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div><span class="text-xs text-muted">closed</span><code>live: implement-it, all .done</code>
+            <div class="rail" role="img" aria-label="build 3/6"><i class="done"></i><i class="done"></i><i class="blocked"></i><i></i><i></i><i></i></div><span class="text-xs text-muted">build</span><code>.blocked: stage blocked (solid red)</code>
+            <div class="rail" role="img" aria-label="deploy 5/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="wait"></i><i></i></div><span class="text-xs text-muted">deploy</span><code>.wait: waiting at a gate (amber stripes)</code>
+          </div>
+          <div class="card p-4 flex flex-wrap items-center gap-2" style="margin-top:12px">
+            <span class="badge info live">running</span><span class="badge">closed</span><span class="badge plain accent">Feature</span>
+            <span class="text-xs text-muted" style="margin-left:8px">Type badge text is the task type: Feature, Story or Bug.</span>
+          </div>
+        </div></div>
+      </div>
 
-<span class="cl">Out of scope: saved cards.<span class="cur-bar">&#8203;</span></span>
-</div></div>
-  <div class="ed-status"><span>Plain</span><div class="grow"></div><span class="ed-count">10 lines · 262 chars</span><span>9:27</span></div></div></div><fieldset class="field" style="border:0;padding:0;margin:0"><label>Repo hints</label><div class="row"><label class="check"><input type="checkbox" checked> api</label><label class="check"><input type="checkbox" checked> web</label><label class="check"><input type="checkbox"> mobile</label></div><span class="help">New repo hints apply to intents added from now on; started intents keep their repos.</span></fieldset></div>
-        <div class="card-ft"><span class="subtle" style="font-size:12px;margin-right:auto;align-self:center"><span class="kbd">:w</span> save</span><button class="btn btn-ghost">Cancel</button><button class="btn btn-primary">Save</button></div>
-      </div></div></div></div>
-    <div class="state-grid"><div class="state"><div class="eyebrow">No intents yet</div><div class="frame"><div class="app">
-      <aside class="side">
-        <div class="brand"><div class="logo">ai</div><div><div style="font-weight:650">Acme Hub</div><div class="subtle" style="font-size:11.5px">dtech-aidlc · hub</div></div></div>
-        <div class="switcher"><span class="subtle">▤</span><span>All repos</span><div class="grow"></div><span class="subtle">⌄</span></div>
-        <nav class="nav"><a href="#" aria-current="page"><svg><use href="#i-board"/></svg>Board<span class="count">3</span></a><a href="#"><svg><use href="#i-monitor"/></svg>Monitor</a><a href="#"><svg><use href="#i-ext"/></svg>Extensions</a><a href="#"><svg><use href="#i-gear"/></svg>Settings</a></nav>
-        <div class="side-foot"><div class="row"><span class="badge ok">connected</span><span class="badge accent plain">GitHub ✓</span></div></div>
-      </aside>
-      <main class="main">
-        <div class="topbar"><div class="crumbs">Board <span>/</span> <b>T-15</b></div><div class="grow"></div><button class="btn btn-primary">+ Add intent</button></div>
-        <div class="page">
-          <div><div class="row"><span class="id">T-15</span><span class="badge plain">new</span></div><h1 class="h1" style="margin-top:4px">Dark-mode emails</h1></div>
-          <div class="card card-bd" style="text-align:center;padding:40px 16px"><div class="h2">No intents yet</div><p class="muted" style="margin:6px 0 14px">An intent is one change that runs through the six stages.</p><button class="btn btn-primary">+ Add intent</button></div></div>
-      </main>
-    </div></div></div><div class="state"><div class="eyebrow">Add intent modal</div><div class="mini" style="height:460px"><div class="scrim">
-      <div class="modal" style="width:460px">
-        <div class="card-hd"><span class="h2">Add intent to T-12</span><div class="grow"></div><button class="btn btn-ghost btn-sm" aria-label="Close">✕</button></div>
-        <div class="card-bd" style="display:flex;flex-direction:column;gap:12px"><div class="field"><label>Intent title</label><input class="input" value="One-tap reorder"></div><fieldset class="field" style="border:0;padding:0;margin:0"><label>Repo hints <span class="subtle" style="font-weight:400">· optional</span></label>
-  <div class="row"><label class="check"><input type="checkbox" checked> api</label><label class="check"><input type="checkbox" checked> web</label><label class="check"><input type="checkbox" checked> mobile</label><label class="check"><input type="checkbox"> search</label></div>
-  <span class="help">The AI picks the affected repos during Design; hints only steer it.</span></fieldset></div>
-        <div class="card-ft"><button class="btn btn-ghost">Cancel</button><button class="btn btn-primary">Add intent</button></div>
-      </div></div></div></div></div><div class="state-grid"><div class="state"><div class="eyebrow">Mark Done confirm</div><div class="mini" style="height:460px"><div class="scrim">
-      <div class="modal" style="width:420px">
-        <div class="card-hd"><span class="h2">Mark T-12 Done?</span><div class="grow"></div><button class="btn btn-ghost btn-sm" aria-label="Close">✕</button></div>
-        <div class="card-bd" style="display:flex;flex-direction:column;gap:12px"><p class="muted" style="margin:0">Done is final. The task leaves the Active column and its intents can no longer be added to.</p></div>
-        <div class="card-ft"><button class="btn btn-ghost">Cancel</button><button class="btn btn-primary">Mark Done</button></div>
-      </div></div></div></div><div class="state"><div class="eyebrow">Usage · loading / unknown</div><div class="stack"><div class="card"><div class="card-hd"><span class="h2">Usage</span><div class="grow"></div><span class="subtle" style="font-size:12px">Loading usage… · * some turns unknown</span></div>
-      <div class="card-bd" style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px"><div class="card kpi"><div class="eyebrow">Input</div><div class="v" style="font-size:22px"><span class="subtle">—</span></div></div><div class="card kpi"><div class="eyebrow">Output</div><div class="v" style="font-size:22px">201,355</div></div><div class="card kpi"><div class="eyebrow">Cache read</div><div class="v" style="font-size:22px">4,812,002</div></div><div class="card kpi"><div class="eyebrow">Cache write</div><div class="v" style="font-size:22px">288,190 *</div></div></div></div></div></div></div>
+      <div class="state">
+        <div class="eyebrow">Row hover &amp; keyboard focus</div>
+        <p class="note">Hovering a row tints every cell surface-2. Keyboard focus shows a 2px accent ring offset by 2px, here on Pause.</p>
+        <div class="frame" style="width:1180px"><div class="pad">
+<section class="card p-4 flex flex-col gap-4 min-w-0"><h2 class="card-title m-0">Intents</h2><div class="overflow-x-auto"><table class="stacked w-full border-collapse"><thead><tr><th>Intent</th><th>Title</th><th>Stage</th><th>Status</th><th>Repos</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
+<tr class="is-hover"><td><a href="#">implement-again</a></td><td>implement again</td><td><div class="flex items-center gap-2"><div class="rail" role="img" aria-label="test 4/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="cur"></i><i></i><i></i></div><span class="text-xs text-muted">test</span></div></td><td><span class="badge info live">running</span></td><td>my-aidlc</td><td><button class="btn btn-sm is-focus" type="button">Pause</button></td></tr>
+<tr><td><a href="#">implement-it</a></td><td>implement it</td><td><div class="flex items-center gap-2"><div class="rail" role="img" aria-label="closed 6/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div><span class="text-xs text-muted">closed</span></div></td><td><span class="badge">closed</span></td><td>my-aidlc</td><td></td></tr>
+</tbody></table></div></section>
+        </div></div>
+      </div>
+
+      <div class="state-row">
+        <div class="state">
+          <div class="eyebrow">Below 1024px · phone (390px)</div>
+          <p class="note">The sidebar leaves the layout and ☰ opens it. The page bar wraps, with 44px tap targets and no ⌘K hint. The intents table stacks one cell per line with no header row, and the usage tiles drop to one column (two from 640px).</p>
+          <div class="frame"><div class="narrow">
+<div class="grid lg:grid-cols-[232px_1fr] min-h-screen">
+<aside aria-label="Sidebar" class="side lg:sticky top-0 h-screen overflow-y-auto"></aside>
+<div class="flex flex-col min-w-0"><main>
+<header class="pagebar"><button type="button" aria-expanded="false" class="btn btn-ghost nav-toggle lg:hidden"><span aria-hidden="true">☰</span><span class="sr-only">Navigation</span></button><nav aria-label="Breadcrumb" class="crumbs"><a href="#">Board</a><span aria-hidden="true">/</span><h1 class="m-0 text-base font-semibold tracking-tight text-text">t-0005 · [my-aidlc] app hub</h1></nav><span class="flex-1"></span><button type="button" class="btn btn-ghost">Jump to…<span class="kbd">⌘K</span></button><div class="flex gap-2 items-center"><span class="badge plain accent">Feature</span><button class="btn-primary" type="button">+ Add intent</button><button type="button">Mark Done</button><button type="button">Edit</button><button class="btn-danger" type="button">Delete</button></div></header>
+<div class="px-4 pt-2"><p role="status" class="m-0 text-sm text-muted"> </p></div>
+<div class="px-4 py-6 flex flex-col gap-6">
+<div class="card p-4 flex flex-col gap-1"><span>Status: Active</span><span class="label">Repo hints: my-aidlc</span><p class="m-0 task-content"># Requirements
+
+App Hub khi show thông tin description của task, hay là các file markdown của intent  nên show dưới dạng preview markdown hỗ trợ mermaid view lên UI.</p></div>
+<section class="card p-4 flex flex-col gap-4 min-w-0"><h2 class="card-title m-0">Intents</h2><div class="overflow-x-auto"><table class="stacked w-full border-collapse"><thead><tr><th>Intent</th><th>Title</th><th>Stage</th><th>Status</th><th>Repos</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
+<tr><td><a href="#">implement-again</a></td><td>implement again</td><td><div class="flex items-center gap-2"><div class="rail" role="img" aria-label="test 4/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="cur"></i><i></i><i></i></div><span class="text-xs text-muted">test</span></div></td><td><span class="badge info live">running</span></td><td>my-aidlc</td><td><button class="btn btn-sm" type="button">Pause</button></td></tr>
+<tr><td><a href="#">implement-it</a></td><td>implement it</td><td><div class="flex items-center gap-2"><div class="rail" role="img" aria-label="closed 6/6"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div><span class="text-xs text-muted">closed</span></div></td><td><span class="badge">closed</span></td><td>my-aidlc</td><td></td></tr>
+</tbody></table></div></section>
+<section class="card p-4 flex flex-col gap-4 min-w-0"><h2 class="card-title m-0">Usage</h2><div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"><div class="card p-4 tile"><span class="tile-label">Input tokens</span><strong class="tile-num">986</strong></div><div class="card p-4 tile"><span class="tile-label">Output tokens</span><strong class="tile-num">241,890</strong></div><div class="card p-4 tile"><span class="tile-label">Cache read tokens</span><strong class="tile-num">21,138,821</strong></div><div class="card p-4 tile"><span class="tile-label">Cache write tokens</span><strong class="tile-num">2,420,421</strong></div></div><p class="m-0 text-xs text-muted">14 sessions, 53 turns</p></section>
+</div></main></div>
+</div>
+          </div></div>
+        </div>
+
+        <div class="state">
+          <div class="eyebrow">Below 1024px · navigation drawer open</div>
+          <p class="note">☰ slides the sidebar in as a 280px drawer (at most 85% of the width) over a 60% black backdrop. ✕ in the drawer header closes it.</p>
+          <div class="frame"><div class="narrow clip">
+<div class="grid lg:grid-cols-[232px_1fr] min-h-screen">
+<div class="drawer-backdrop" aria-hidden="true"></div>
+<aside aria-label="Sidebar" class="side open lg:sticky top-0 h-screen overflow-y-auto">
+<div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3"><span aria-hidden="true" class="logo">ai</span><span class="font-semibold tracking-tight">hub</span><button type="button" class="btn btn-ghost ml-auto lg:hidden"><span aria-hidden="true">✕</span><span class="sr-only">Close navigation</span></button></div>
+<select aria-label="Repo"><option value="">All repos</option><option value="hub">hub</option><option value="mhub" disabled>mhub (missing)</option></select>
+<nav aria-label="Repos" class="flex flex-wrap gap-1 py-2"><button type="button" aria-pressed="true" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text">All repos</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" type="button" aria-pressed="false">hub</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" type="button" disabled aria-pressed="false">mhub</button></nav>
+<nav aria-label="Screens" class="nav"><a href="#" aria-current="true"><span aria-hidden="true" class="w-4 text-center">▦</span>Board</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">◔</span>Monitor</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⧉</span>Extensions</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⚙</span>Settings</a></nav>
+<div class="side-foot"><div class="flex flex-wrap gap-1.5"><span class="badge plain">Mode: hub</span><span class="badge">GitHub: signed in</span><span role="status" class="badge ok">connected</span></div><div role="group" aria-label="Theme" class="seg" data-theme-seg><button type="button" aria-pressed="true" data-t="dark">Dark</button><button type="button" aria-pressed="false" data-t="light">Light</button></div></div>
+</aside>
+<div class="flex flex-col min-w-0"><main>
+<header class="pagebar"><button type="button" aria-expanded="true" class="btn btn-ghost nav-toggle lg:hidden"><span aria-hidden="true">☰</span><span class="sr-only">Navigation</span></button><nav aria-label="Breadcrumb" class="crumbs"><a href="#">Board</a><span aria-hidden="true">/</span><h1 class="m-0 text-base font-semibold tracking-tight text-text">t-0005 · [my-aidlc] app hub</h1></nav><span class="flex-1"></span><button type="button" class="btn btn-ghost">Jump to…<span class="kbd">⌘K</span></button><div class="flex gap-2 items-center"><span class="badge plain accent">Feature</span><button class="btn-primary" type="button">+ Add intent</button><button type="button">Mark Done</button><button type="button">Edit</button><button class="btn-danger" type="button">Delete</button></div></header>
+<div class="px-4 pt-2"><p role="status" class="m-0 text-sm text-muted"> </p></div>
+<div class="px-4 py-6 flex flex-col gap-6">
+<div class="card p-4 flex flex-col gap-1"><span>Status: Active</span><span class="label">Repo hints: my-aidlc</span><p class="m-0 task-content"># Requirements
+
+App Hub khi show thông tin description của task, hay là các file markdown của intent  nên show dưới dạng preview markdown hỗ trợ mermaid view lên UI.</p></div>
+<section class="card p-4 flex flex-col gap-4 min-w-0"><h2 class="card-title m-0">Intents</h2></section>
+</div></main></div>
+</div>
+          </div></div>
+        </div>
+      </div>
+
     </div>
   </section>
 
+  <!-- ======================================================= 03 SPEC -->
   <section id="spec">
     <div class="eyebrow">03 · Spec</div>
     <h2>Regions &amp; behaviour</h2>
-    <div class="card table-wrap"><table class="spec"><thead><tr><th>Region</th><th>Contents</th><th>Behaviour</th></tr></thead><tbody><tr><td>Header</td><td>Id, status badge, title, repo hints (removed repos struck through); Edit, + Add intent, Mark Done, Delete</td><td class="muted">+ Add intent and Mark Done are hidden once the task is Done; Delete confirms, closes open intents and returns to the Board</td></tr><tr><td>Description</td><td>The task content as written: line breaks and indentation kept, long lines wrap, 80ch measure</td><td class="muted">Read-only here; Edit opens the wide modal with the document editor (⤢ Expand for long content)</td></tr><tr><td>Intents table</td><td>Intent | Title | Progress rail | Status badge | Repos</td><td class="muted">Repos says “waiting for Design” until Design chooses them; error rows get a red edge</td></tr><tr><td>Usage</td><td>Input, Output, Cache read, Cache write tiles</td><td class="muted">“unknown” when no data; “ *” when some turns are missing</td></tr></tbody></table></div>
+    <div class="card overflow-x-auto"><table class="spec w-full"><thead><tr><th>Region</th><th>Contents</th><th>Behaviour</th></tr></thead><tbody>
+      <tr><td>Sidebar · 232px</td><td>“ai” logo and the hub name. Repo select: All repos, hub, “mhub (missing)” (disabled). Repo chips: All repos, hub, mhub (disabled); the pressed chip has an accent border and tint. Screens nav: ▦ Board (current), ◔ Monitor, ⧉ Extensions, ⚙ Settings. Footer: Mode: hub, GitHub: signed in, connected (role=status) and a Dark / Light segmented control.</td><td>Sticky and full height from 1024px. The current nav item uses surface-3 with a 2px accent inset on the left. Below 1024px it becomes a 280px drawer with ✕ close and a backdrop. The theme is saved in this browser and applied before first paint.</td></tr>
+      <tr><td>Page bar · 52px</td><td>☰ (below 1024px only), then the breadcrumb “Board / t-0005 · [my-aidlc] app hub”, where the h1 is the task id and title. Then Jump to… ⌘K, the type badge (Feature / Story / Bug), and four buttons: + Add intent (primary), Mark Done, Edit, Delete (danger outline).</td><td>Sticky, with a translucent background and an 8px blur. Jump to… opens the command palette (⌘K or Ctrl+K). The h1 takes focus after navigation (tabindex −1). Below 1024px the bar wraps, every control is at least 44px tall and the ⌘K hint is hidden.</td></tr>
+      <tr><td>Status line</td><td>An empty paragraph under the page bar (role=status, text-sm, muted).</td><td>Announces the result of a page action. With no text it has zero height, so the first card sits 21px below the bar.</td></tr>
+      <tr><td>Description card</td><td>“Status: Active” (task status: New, Active or Done, matching the Board columns), “Repo hints: my-aidlc” (label, muted), then the task description.</td><td>The description is plain text: line breaks and spaces are kept, long words wrap, the measure is 80ch and line height is 1.6. Markdown is not rendered, so “# Requirements” shows literally; a rendered preview is the subject of intent implement-again and is not live yet.</td></tr>
+      <tr><td>Intents card</td><td>An uppercase card title, then a table with the columns Intent (link to the intent page), Title, Stage (rail plus stage name), Status, Repos and an unlabelled Actions column.</td><td>Running intents show an info badge with a pulsing dot and a small Pause button. Closed intents show a neutral badge and no action. Row hover tints the cells. The table scrolls sideways if it is too wide, and below 1024px it stacks.</td></tr>
+      <tr><td>Usage card</td><td>Four tiles: Input tokens, Output tokens, Cache read tokens, Cache write tokens. Values use tabular figures with thousands separators. The footnote reads “14 sessions, 53 turns”.</td><td>The grid has 1 column below 640px, 2 from 640px and 4 from 1280px. Totals cover every session of every intent in the task.</td></tr>
+      <tr><td>Theme</td><td>Graphite (dark, default) and Porcelain (light), set on &lt;html data-theme&gt;.</td><td>Cards use a faint top sheen in dark mode and layered soft shadows in light mode. Primary buttons use the indigo gradient in both.</td></tr>
+    </tbody></table></div>
+    <div class="gone card p-4">
+      <div class="eyebrow" style="margin-bottom:6px">Removed from the previous design doc (not in the live app)</div>
+      <ul>
+        <li>A page header with id, status badge and a large title: the title lives only in the breadcrumb h1, and status is plain text in the first card.</li>
+        <li>Repo-hint chips with struck-through removed repos, the “Description” eyebrow, and the intent count badge on the table.</li>
+        <li>A search field in the top bar (now the Jump to… ⌘K button), the “Acme Hub” brand subtitle, and the Board count in the nav.</li>
+        <li>The “Progress” column (now “Stage”), awaiting_approval and blocked example rows, red error-row edges, and “waiting for Design” in Repos.</li>
+        <li>Usage “unknown” and “ *” markers, plus the separate KPI tile styling.</li>
+        <li>The Edit task, Add intent and Mark Done dialogs. The buttons are live, but their dialogs were not captured from the live app, so they are not drawn.</li>
+      </ul>
+    </div>
   </section>
+
   <div class="pager"><a href="board.html"><div class="card"><div class="eyebrow">← Previous</div><b>Board</b></div></a><a href="intent.html" style="text-align:right"><div class="card"><div class="eyebrow">Next →</div><b>Intent</b></div></a></div>
 </div>
 <script>
-  // Theme switch: header button and sidebar segmented control both drive <html data-theme>.
+  // Theme only: ◐ Theme and the sidebar Dark/Light controls set <html data-theme>.
+  const root = document.documentElement;
   const sync = () => document.querySelectorAll('[data-theme-seg] button').forEach(b =>
-    b.setAttribute('aria-pressed', String((document.documentElement.dataset.theme || '') === b.dataset.t)));
+    b.setAttribute('aria-pressed', String(root.dataset.theme === b.dataset.t)));
   document.addEventListener('click', e => {
-    const b = e.target.closest('[data-theme-seg] button'); if (b) document.documentElement.dataset.theme = b.dataset.t;
-    setTimeout(sync);
+    if (e.target.closest('#theme-toggle')) root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
+    const b = e.target.closest('[data-theme-seg] button');
+    if (b) root.dataset.theme = b.dataset.t;
+    sync();
   });
+  sync();
 </script>
 </body>
 </html>
