@@ -3,7 +3,7 @@
   "title": "Hub UX: rebalance intent detail page (PR info up top), admin menu to install/update tools (gh, claude, Rust, Node SDKs), and clear error display for blocked intents",
   "parent": null,
   "created": "2026-12-20T14:43:03.232Z",
-  "stage": "deploy",
+  "stage": "closed",
   "stages": {
     "plan": {
       "status": "approved",
@@ -206,6 +206,22 @@
       "identity_authenticated": false,
       "independence_authenticated": false,
       "note": "Reviewer approve: report accurate and honest; manual gaps AC-A2, AC-C2, AC-C11, AC-G1 partial (needs Linux CI); npm.cmd on Windows host noted."
+    },
+    {
+      "at": "2026-12-21T00:26:16.122Z",
+      "action": "close",
+      "stage": "deploy",
+      "by": "Admin",
+      "via": "cli",
+      "origin": "claude-session",
+      "note": "Shipped in v2.29.0"
     }
-  ]
+  ],
+  "closed": {
+    "reason": "Shipped in v2.29.0",
+    "at_stage": "deploy",
+    "by": "Admin",
+    "origin": "claude-session",
+    "at": "2026-12-21T00:26:16.122Z"
+  }
 }
