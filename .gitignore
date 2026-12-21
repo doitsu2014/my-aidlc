@@ -17,3 +17,4 @@ coverage/
 # Default repos mount of deploy/compose.yaml
 deploy/repos/
 crates/web/editor/node_modules/
+crates/web/mermaid/node_modules/

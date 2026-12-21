@@ -1,0 +1,10 @@
+{
+  "name": "dtech-aidlc-mermaid-check",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Headless Chrome evidence for rendered Markdown and Mermaid in the real app. Run by hand: npm install && node check.mjs '<url>' <intent-id>",
+  "license": "MIT",
+  "devDependencies": {
+    "puppeteer-core": "26.3.0"
+  }
+}
