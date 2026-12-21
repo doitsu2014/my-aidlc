@@ -201,6 +201,24 @@
   .tl > [data-stage="test"]{--c:var(--color-st-test)} .tl > [data-stage="deploy"]{--c:var(--color-st-deploy)} .tl > [data-stage="maintain"]{--c:var(--color-st-maintain)}
   .tl > [data-action="reject"]{--c:var(--color-err)}
   .tl > [data-action="blocked"]{--c:var(--color-err)}
+  /* Runner (Operations band): stat tiles, and the live log as a terminal, dark in both themes. */
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 8px; margin: 0; }
+  .stats > div { padding: 10px 12px; border-radius: var(--radius-md); background: var(--color-surface-2); border: 1px solid var(--color-border); min-width: 0; }
+  .stats dt { font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--color-muted); }
+  .stats dd { margin: 2px 0 0; font-size: 18px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .term { display: flex; flex-direction: column; min-width: 0; border: 1px solid #26262c; border-radius: var(--radius-md); background: #0b0b0e; color: #d4d4d8; overflow: hidden; }
+  .term-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-bottom: 1px solid #26262c; color: #e4e4e7; }
+  .term-bar .btn { background: #18181b; border-color: #2e2e35; color: #e4e4e7; }
+  .term-bar .btn[aria-pressed="true"] { color: #34d399; border-color: rgba(52, 211, 153, .45); }
+  .term-dot { width: 7px; height: 7px; border-radius: 50%; background: #6b6b76; }
+  .term.on .term-dot { background: #34d399; animation: badge-pulse 1.6s infinite; }
+  .term-body { flex: 1 1 auto; height: 360px; min-height: 240px; margin: 0; padding: 10px 12px; overflow: auto; font: 12.5px/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* Affected repos: one card per repo; the deploy order in a disc. */
+  .repo { display: flex; gap: 12px; align-items: flex-start; padding: 12px; border-radius: var(--radius-md); background: var(--color-surface-2); border: 1px solid var(--color-border); }
+  .repo .ord { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--color-border-strong); font: 600 11.5px var(--font-mono); color: var(--color-muted); }
+  .badge.pr { height: 24px; padding: 0 10px; font-size: 12.5px; }
+  .chip.err { color: var(--color-err); border-color: color-mix(in srgb, var(--color-err) 35%, transparent); }
+  .chip.warn { color: var(--color-warn); border-color: color-mix(in srgb, var(--color-warn) 35%, transparent); }
   /* The decision card waiting on the reviewer. */
   .approve { box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-warn) 55%, transparent), 0 8px 30px -12px color-mix(in srgb, var(--color-warn) 40%, transparent); }
 
@@ -366,7 +384,7 @@
     .ext > *:last-child { border-bottom: 0; }
     .settings { grid-template-columns: minmax(0, 1fr); }
   }
-  @media (prefers-reduced-motion: reduce) { .side { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .side { transition: none; } .term.on .term-dot { animation: none; } }
 }
 
 @keyframes badge-pulse { 50% { opacity: .3; } }
