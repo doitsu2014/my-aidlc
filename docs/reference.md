@@ -6,7 +6,7 @@ Details that used to live in the README. For how to run the loop, read the [runb
 
 The web toolchain is pinned: Rust 1.100 with the `wasm32-unknown-unknown` target, cargo-leptos 0.3.13, and the standalone Tailwind CLI v4.3.5 (cargo-leptos downloads it, and the matching `wasm-bindgen-cli` and `wasm-opt`; no Node or npm). Run both web commands from the repo root (`.cargo/config.toml` sets `LEPTOS_OUTPUT_NAME`).
 
-`cargo install --path crates/web` without the site build still installs a working server and `/api`, but the pages are not interactive: the build prints `site not built: …` and the server prints `monitor: UI assets not embedded; …` at startup. The site build is tested on macOS (Linux best effort); on Windows it is best effort. Soft budgets, not gates: binary ≤ 25 MB, wasm ≤ 3 MB, a cold CI `site` job ≤ 15 min.
+`cargo install --path crates/web` without the site build still installs a working server and `/api`, but the pages are not interactive: the build prints `site not built: …` and the server prints `monitor: UI assets not embedded; …` at startup. The site build is tested on macOS in CI and on Linux by the Docker release build; on Windows it is best effort. Soft budgets, not gates: binary ≤ 25 MB, wasm ≤ 3 MB, a cold CI `site` job ≤ 15 min.
 
 To run the web app in a container instead, see [deploy/README.md](../deploy/README.md).
 

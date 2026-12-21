@@ -2,10 +2,13 @@ name: CI
 
 on:
   pull_request:
+  # Runs on main only to save the Rust cache: caches saved by a PR are not readable by other PRs.
+  push:
+    branches: [main]
 
-# A new push to the PR cancels the run it replaces.
+# A new push to the PR (or to main) cancels the run it replaces.
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -42,6 +45,11 @@ jobs:
           rustup toolchain install 1.100 --profile minimal --component clippy
           rustup default 1.100
 
+      # Compiled dependencies; saved by main runs only, so PRs share one cache within the 10 GB limit.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Prepare macOS environment
         if: runner.os == 'macOS'
         run: |
@@ -63,36 +71,26 @@ jobs:
       - name: Build core and CLI
         run: cargo build --locked -p dtech-aidlc-core -p dtech-aidlc
 
-      # tests/hub.rs starts `dtech-aidlc-web` from target/debug (no embedded site needed).
-      # Only the binary: on Windows the web crate's cdylib/rlib/bin outputs collide, and
-      # those tests are ignored there.
-      - name: Build the web server for the hub tests
-        if: runner.os != 'Windows'
-        run: cargo build --locked -p dtech-aidlc-web --bin dtech-aidlc-web
-
+      # The two hub tests that start `dtech-aidlc-web` run in the site job, which builds the
+      # web crate anyway: building it here too cost ~3 min per OS.
       - name: Test core and CLI
-        run: cargo test --locked -p dtech-aidlc-core -p dtech-aidlc --no-fail-fast
+        run: >-
+          cargo test --locked -p dtech-aidlc-core -p dtech-aidlc --no-fail-fast --
+          --skip cli_and_board_decisions_are_equivalent
+          --skip serve_stderr_and_audit_never_hold_token
 
       - name: Clippy core and CLI
         run: cargo clippy --locked -p dtech-aidlc-core -p dtech-aidlc --all-targets -- -D warnings
 
   # The web UI: the hydrate lib to wasm, Tailwind, and the ssr server with the site embedded.
+  # macOS only: the site output is the same on every OS, and the Linux build runs in the
+  # Docker release.
   site:
-    name: site (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.experimental }}
+    name: site (macos-latest)
+    runs-on: macos-latest
     env:
       CARGO_LEPTOS_VERSION: 0.3.13
       LEPTOS_TAILWIND_VERSION: v4.3.5
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            experimental: false
-          # Best effort only, not a release claim.
-          - os: ubuntu-latest
-            experimental: true
     steps:
       - uses: actions/checkout@v7
 
@@ -100,6 +98,10 @@ jobs:
         run: |
           rustup toolchain install 1.100 --profile minimal --component clippy --target wasm32-unknown-unknown
           rustup default 1.100
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache cargo-leptos
         id: cargo-leptos
@@ -146,8 +148,10 @@ jobs:
           echo "$d/bin" >> "$GITHUB_PATH"
           echo "$d/binaryen-$WASM_OPT_VERSION/bin" >> "$GITHUB_PATH"
 
+      # Frontend only: a release server built next to the wasm does not embed the site (its
+      # build.rs runs before target/site/pkg exists), and the tests below use a debug server.
       - name: Build the site
-        run: cargo leptos build --release
+        run: cargo leptos build --release --frontend-only
 
       - name: Clippy (wasm)
         run: cargo clippy -p dtech-aidlc-web --lib --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings
@@ -155,10 +159,13 @@ jobs:
       - name: Test with the site embedded
         run: cargo test -p dtech-aidlc-web --locked
 
-      - name: Install
-        run: cargo install --path crates/web --locked --root "$RUNNER_TEMP/inst"
+      # Uses target/debug/dtech-aidlc-web from the step above.
+      - name: Hub tests that start the web server
+        run: >-
+          cargo test --locked -p dtech-aidlc --test hub --
+          cli_and_board_decisions_are_equivalent serve_stderr_and_audit_never_hold_token
 
-      - name: Sizes (printed, not a gate)
+      - name: Wasm size (printed, not a gate)
         run: |
-          ls -l "$RUNNER_TEMP/inst/bin/dtech-aidlc-web" target/site/pkg/dtech-aidlc-web.wasm
-          echo "soft budgets: binary <= 25 MB, wasm <= 3 MB"
+          ls -l target/site/pkg/dtech-aidlc-web.wasm
+          echo "soft budget: wasm <= 3 MB"
