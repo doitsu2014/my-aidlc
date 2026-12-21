@@ -4,13 +4,13 @@
 |---|---|
 | Area | BRD |
 | Component | Web app `dtech-aidlc-web` (hub only) |
-| Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.15.0 (pages) → 2.19.0 (PR and CI); 2.21.0–2.22.0 (v4 intent page, Needs-you inbox); 2.24.0 (live log); 2.27.0 (questions, WIP); 2.29.0 (PR header, block reasons) |
+| Document version | 2.1 · 2026-12-21 · Final |
+| Delivered in | 2.15.0 (pages) → 2.19.0 (PR and CI); 2.21.0–2.22.0 (v4 intent page, Needs-you inbox); 2.24.0 (live log); 2.27.0 (questions, WIP); 2.29.0 (PR header, block reasons); 2.30.0 (Operations band) |
 | Related | [App-03 Hub and tasks](03-hub-tasks.md), [App-05 Gate approval](05-gate-approval.md), [App-06 Runner](06-runner.md), [App-11 Deploy and CI](11-deploy-ci.md) |
 
 ## 1. Summary
 
-Three hub screens: the task board with a "Needs you" inbox, a task page, and an intent page. The intent page shows the PR and CI in its header, the six stages, the artifacts, affected repos, the runner with its live log, work in progress, the audit trail, and the decision card for a waiting gate or the survey for a session's questions.
+Three hub screens: the task board with a "Needs you" inbox, a task page, and an intent page. The intent page shows the six stages; then what waits on a person (block notice, the survey for a session's questions, the decision card for a waiting gate); then an Operations band with the runner and its live log beside the affected repos (PR and CI per repo) and work in progress; then the artifacts beside past answers and the audit trail.
 
 ## 2. Problem
 
@@ -40,10 +40,10 @@ flowchart LR
     K["/board<br/>Needs you · New · Active · Done · type filter"] -->|"open task"| T["/board/task/id<br/>intents · usage · Edit · Delete · + Add intent"]
     K -->|"Review / Answer / Retry"| I
     T -->|"open intent"| I["/board/intent/id"]
-    I --> H["Header: stepper · PR number, state, link, CI"]
-    I --> D["Decision card (human gate) · Questions survey (needs_input)"]
-    I --> A["Artifact tabs"]
-    I --> S["Side column: Affected repos · Runner + Live log · WIP · Audit"]
+    I --> H["Header · stepper"]
+    I --> D["Block notice · Questions survey (needs_input) · Decision card (human gate)"]
+    I --> O["Operations band: Runner + Live log | Affected repos (PR, CI) · WIP"]
+    I --> A["Artifact tabs | Answers · Audit"]
 ```
 
 ## 7. Functional requirements
@@ -54,12 +54,12 @@ flowchart LR
 | BR-BRD-02 | "+ New task" dialog with title, type, Markdown description and multi-select repo hints; `N` opens it | M |
 | BR-BRD-03 | `/board/task/<id>`: intents table (id, title, repos, stage rail, runner state, last update) with Pause / Resume, usage summary, Edit, Delete, "+ Add intent", "Mark Done?" when suggested | M |
 | BR-BRD-04 | Intent page: stepper with six stages (done, current, awaiting you, blocked; state also in text); artifacts as tabs (raw text, Copy) scrolling in their own panel; per stage gate policy, status, revision and extension badge | M |
-| BR-BRD-05 | Affected repos panel: "chosen at Design" before approval; afterwards per repo why, deploy order, branch, PR, CI, vs-hints. PR and CI read with `gh pr list`, at most once a minute per repo | M |
-| BR-BRD-06 | Runner panel: state, pid, elapsed vs timeout, retries, live log (follows the end, Follow toggle, refresh 1.5 s), AI profile, concrete model, "Model for next run", Pause / Resume | M |
+| BR-BRD-05 | Affected repos panel, beside the runner under the stepper: "chosen at Design" before approval; afterwards one card per repo with deploy order, branch and base, PR pill, CI badge, failing and pending checks as links, and the why (two lines, full text under "Files & why"); the header counts repos and open PRs and shows the worst CI. PR and CI read with `gh pr list`, at most once a minute per repo | M |
+| BR-BRD-06 | Runner panel, first in the Operations band: state, stage and Pause / Resume / Retry in its header; stage, elapsed, retries, pid and concrete model as tiles; "Model for next run"; live log as a terminal (follows the end, Follow toggle, Copy, refresh 1.5 s) | M |
 | BR-BRD-07 | Decision card for a waiting `human` gate: artifact and revision, Markdown reason, Approve, Reject (reason required), Go back; bound to the revision shown, and if the artifact changed it records nothing and offers "Reload to review"; `A` approves and `R` focuses the reason | M |
 | BR-BRD-08 | Run and Retry buttons (bearer + Origin); the CLI has `dtech-aidlc intent run\|retry` | M |
 | BR-BRD-09 | Telemetry per stage: agent, model, time, tokens, retries, outcome | S |
-| BR-BRD-10 | Audit timeline of decisions, newest first | M |
+| BR-BRD-10 | Audit timeline of decisions, newest first; the newest six show, the rest behind "Show all" | M |
 | BR-BRD-11 | "Needs you" inbox: gates waiting, intents needing input, blocked intents and tasks ready to close, with Review, Answer, Retry and Mark Done; count on the sidebar Board entry | M |
 | BR-BRD-12 | Header shows the PR (number, state, link) and CI result, above the stage steps | S |
 | BR-BRD-13 | Blocked notice in plain language: stage, reason (e.g. `stage_timeout 30m exceeded`), times it happened, last time and a next step; the board card folds out the full reason | S |
