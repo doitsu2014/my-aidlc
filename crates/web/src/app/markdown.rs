@@ -881,7 +881,7 @@ mod tests {
             ui! { <DocBody text=big.clone() markdown=true/> }.into_any()
         });
         assert!(html.contains("Too large to preview"), "{}", &html[..300]);
-        assert!(html.contains("<pre class=\"m-0 overflow-auto"), "raw pre");
+        assert!(html.contains("<pre class=\"m-0 text-sm whitespace-pre-wrap"), "raw pre");
         assert!(!html.contains("<h2"), "not rendered");
 
         let handle = std::thread::spawn(|| render_md(&format!("{} deep", ">".repeat(100))));

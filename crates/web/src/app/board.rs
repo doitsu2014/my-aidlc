@@ -3421,7 +3421,7 @@ mod tests {
             provide_context(RwSignal::new(markdown::MdView::Source));
             ui! { <DocBody text="## Design <i>".to_owned() markdown=true/><ViewToggle/> }
         });
-        assert!(html.contains("<pre class=\"m-0 overflow-auto"), "{html}");
+        assert!(html.contains("<pre class=\"m-0 text-sm whitespace-pre-wrap"), "{html}");
         assert!(
             html.contains("## Design &lt;i&gt;") && !html.contains("<h3"),
             "{html}"

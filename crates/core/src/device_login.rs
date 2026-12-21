@@ -217,16 +217,19 @@ pub fn start(gh: &Path, env: &[(String, String)], detach: bool) -> Result<View, 
 }
 
 /// The flow state. After the first `Done`, the account change is audited once in `hub` (the
-/// `gh` call runs without the lock).
+/// `gh` call runs without the lock). The view and the audit choice come from one lock, so a
+/// `Done` seen here is always audited before it is returned.
 pub fn poll(hub: Option<&Path>, gh: &Path, env: &[(String, String)], via: Via) -> View {
-    let before = {
+    let (view, before) = {
         let mut g = lock();
-        g.as_mut()
+        let before = g
+            .as_mut()
             .filter(|f| matches!(f.done, Some(Ok(()))) && !f.audited)
             .map(|f| {
                 f.audited = true;
                 f.before.clone()
-            })
+            });
+        (view_of(g.as_ref()), before)
     };
     if let (Some(before), Some(h)) = (before, hub) {
         let after = github::status(gh, env);
@@ -241,7 +244,7 @@ pub fn poll(hub: Option<&Path>, gh: &Path, env: &[(String, String)], via: Via) -
             via,
         );
     }
-    view_of(lock().as_ref())
+    view
 }
 
 /// Cancels: a start in flight (new generation), or kills and reaps gh and clears the flow.
