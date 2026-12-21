@@ -59,6 +59,7 @@ stateDiagram-v2
 | Rules | `--append-system-prompt RUNNER_RULES`: report with the CLI, no MCP, push and open PRs at Deploy, never merge |
 | Settings | `--settings runs/settings.json`: permission deny rules (see [06](06-security.md)) and a telemetry Stop hook |
 | Agents | `--agents <json>` from the embedded assets with resolved extensions; `--model` when set. Every agent's model and `--model` come from the intent's `model` when set (below) |
+| Session agent | `--agent dtech-aidlc-loop-manager` for plan to test: the session is the loop manager itself, so the stage agent and reviewer are its direct subagents. `claude` streams no events from a nested subagent, so with the loop manager as a subagent the run log stood still while the builder worked. Deploy and maintain get no `--agent` |
 | MCP | `--strict-mcp-config`: no MCP servers load |
 | Dirs | `--add-dir` for the base clones (plan, design) or the intent folder (build and later) |
 | cwd | the intent folder before Build; `<hub>/.dtech-aidlc/worktrees/<id>` from Build on |
@@ -123,5 +124,5 @@ Device login (method A) runs one `gh auth login --web` flow per process, shared 
 - **Which model:** the intent's `model` (state.json, set with `dtech-aidlc intent model` or the Runner card) > the agent's `config model` > the agent's default (`intent::model_for`). The intent model is the top-level session's `--model` only (the loop manager, releaser or operator); every stage agent in `--agents` keeps its configured model (`spawn::agents_json`). It is read at spawn, so a change applies from the next stage or retry; a running session keeps its model. Sessions are denied `dtech-aidlc intent model`.
 - **Active profile:** `ai.active`.
 - **Per stage:** each spawn records `run.ai[stage] = {profile, model, model_source, at}`.
-- **Agent per stage:** the loop manager for plan to test, the releaser for deploy, the operator for maintain.
+- **Agent per stage:** the loop manager for plan to test (the session itself, `--agent`), the releaser for deploy, the operator for maintain.
 - **Test:** sends one probe per mapped model with all tools denied, and writes the results to the `ai_tests` table of `dtech-aidlc.db` (`ai::record_test`, one `INSERT OR REPLACE`). Failures are classified as `model_not_found`, `no_permission` or `error`.

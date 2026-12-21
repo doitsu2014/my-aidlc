@@ -586,6 +586,11 @@ fn spawn_streams_readable_log_with_intent_model() {
     assert_eq!(after("--output-format").as_deref(), Some("stream-json"));
     assert!(argv.contains(&"--verbose".to_owned()));
     assert_eq!(after("--model").as_deref(), Some("claude-fable-5-2"));
+    // The session is the loop manager itself, so stage agents are direct subagents (live log).
+    assert_eq!(
+        after("--agent").as_deref(),
+        Some("dtech-aidlc-loop-manager")
+    );
     let agents: Value = serde_json::from_str(&after("--agents").unwrap()).unwrap();
     // Stage agents keep their configured models; only the session's `--model` is the intent's.
     assert_eq!(
