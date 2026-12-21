@@ -33,6 +33,13 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
     let listener = TcpListener::bind((BIND, port)).map_err(|_| {
         format!("cannot bind 127.0.0.1:{port} (port in use or not permitted); start with --port <n> to pick another")
     })?;
+    // The stop handlers go in before the first line is printed: a SIGTERM right after start
+    // (a script, `docker stop`) then stops the app cleanly instead of killing it.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start the server runtime: {e}"))?;
+    let stop = stop_signal(&rt);
     let env = dtech_aidlc_core::spawn::utf8_env(std::env::vars_os());
     let tools = Tools::from_env(active.as_ref().map_or(&home, |h| &h.path), &env);
     let runner = match &active {
@@ -84,11 +91,7 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
         base_env: env,
         toolbox: Arc::new(Toolbox::new(Arc::new(SystemRunner))),
     };
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("cannot start the server runtime: {e}"))?;
-    rt.block_on(server::serve(listener, Arc::new(ctx), stop_signal()));
+    rt.block_on(server::serve(listener, Arc::new(ctx), stop));
     if let Some(r) = runner {
         r.stop.store(true, Ordering::SeqCst);
         let _ = r.thread.join();
@@ -99,29 +102,40 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
     Ok(0)
 }
 
-/// Resolves on Ctrl+C (SIGINT) or, on unix, SIGTERM. A handler that cannot be installed never
-/// resolves, so it cannot stop the server by mistake.
-async fn stop_signal() {
-    let ctrl_c = async {
+/// Resolves on Ctrl+C (SIGINT) or, on unix, SIGTERM. On unix both handlers are installed now,
+/// in `rt`, not when the future is first polled, so a signal that comes before the server runs
+/// still stops it. A handler that cannot be installed never resolves, so it cannot stop the
+/// server by mistake.
+#[cfg(unix)]
+fn stop_signal(rt: &tokio::runtime::Runtime) -> impl std::future::Future<Output = ()> {
+    use tokio::signal::unix::{signal, Signal, SignalKind};
+    async fn recv(s: Option<Signal>) {
+        match s {
+            Some(mut s) => {
+                s.recv().await;
+            }
+            None => std::future::pending().await,
+        }
+    }
+    let _in_rt = rt.enter();
+    let (int, term) = (
+        signal(SignalKind::interrupt()).ok(),
+        signal(SignalKind::terminate()).ok(),
+    );
+    async move {
+        tokio::select! {
+            () = recv(int) => {}
+            () = recv(term) => {}
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn stop_signal(_: &tokio::runtime::Runtime) -> impl std::future::Future<Output = ()> {
+    async {
         if tokio::signal::ctrl_c().await.is_err() {
             std::future::pending::<()>().await
         }
-    };
-    #[cfg(unix)]
-    let term = async {
-        use tokio::signal::unix::{signal, SignalKind};
-        match signal(SignalKind::terminate()) {
-            Ok(mut s) => {
-                s.recv().await;
-            }
-            Err(_) => std::future::pending::<()>().await,
-        }
-    };
-    #[cfg(not(unix))]
-    let term = std::future::pending::<()>();
-    tokio::select! {
-        () = ctrl_c => {}
-        () = term => {}
     }
 }
 

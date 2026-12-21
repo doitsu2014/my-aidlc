@@ -439,6 +439,22 @@ fn no_run_spawns_nothing() {
     assert_eq!(exit_within(&mut g, TIMEOUT), Some(0));
 }
 
+/// A SIGTERM sent as soon as the first line is out (before the server runs) still stops the
+/// app cleanly: the stop handlers are installed before anything is printed.
+#[cfg(unix)]
+#[test]
+fn sigterm_right_after_start_exits_zero() {
+    let t = tmp();
+    let (c, _, _) = queued_hub_with_fake(&t, "hang", &["--no-run"]);
+    let (mut g, rx) = spawn_lines(c);
+    assert!(next_line(&rx).starts_with("monitor: hub \"Hub pay\""));
+    Command::new("kill")
+        .args(["-TERM", &g.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert_eq!(exit_within(&mut g, TIMEOUT), Some(0));
+}
+
 /// P3b AC14: SIGTERM or SIGINT stops the app within 10 s, kills the session group and blocks
 /// the run.
 #[cfg(unix)]
