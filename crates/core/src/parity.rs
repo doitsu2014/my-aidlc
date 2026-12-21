@@ -158,6 +158,20 @@ pub const ROWS: &[Row] = &[
     ),
     row(
         "GET",
+        "/api/settings/tools",
+        "",
+        "none",
+        "toolbox::versions",
+    ),
+    row(
+        "POST",
+        "/api/settings/tools/install",
+        "",
+        "none",
+        "toolbox::Toolbox::start",
+    ),
+    row(
+        "GET",
         "/api/settings/agents",
         "",
         "config model",
@@ -296,6 +310,27 @@ pub const ROWS: &[Row] = &[
         "reject",
         "reject",
         "intent::gate",
+    ),
+    row(
+        "POST",
+        "/api/intents/*/gate",
+        "back",
+        "back",
+        "intent::gate_back",
+    ),
+    row(
+        "POST",
+        "/api/intents/*/followup",
+        "",
+        "start",
+        "task::add_followup",
+    ),
+    row(
+        "GET",
+        "/api/intents/*/ci-failure",
+        "",
+        "none",
+        "pr_status::ci_failure",
     ),
     row(
         "POST",

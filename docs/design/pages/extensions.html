@@ -3,495 +3,649 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dtech-aidlc — Extensions</title>
+<title>Extensions · dtech-aidlc hub pages</title>
 <style>
-/* inlined from ../tokens.css + pages.css so the page renders in any viewer */
-/* dtech-aidlc design system v4 — tokens + components.
-   Drop-in successor to crates/web/style/tailwind.css: same token names where they existed
-   (bg, surface*, border, text, muted, accent, ok/warn/err + -dim), new ones added below.
-   System fonts only (Inter/JetBrains Mono used when installed locally), no url(), no remote @import (CSP style-src 'self'). Dark is default. */
+/* ===== Tokens: verbatim from live app.css (dark = :root, light = [data-theme=light]) ===== */
+:root{--font-sans:"Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "Helvetica Neue", sans-serif;--font-mono:"JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;--color-black:#000;--spacing:.25rem;--container-3xl:48rem;--text-xs:.75rem;--text-xs--line-height:calc(1 / .75);--text-sm:.875rem;--text-sm--line-height:calc(1.25 / .875);--text-base:1rem;--text-base--line-height:calc(1.5 / 1);--font-weight-medium:500;--font-weight-semibold:600;--tracking-tight:-.025em;--tracking-normal:0em;--tracking-wide:.025em;--radius-sm:6px;--radius-md:8px;--radius-lg:12px;--radius-xl:16px;--default-font-family:var(--font-sans);--default-mono-font-family:var(--font-mono);
+--color-bg:#09090b;--color-surface:#111113;--color-surface-2:#18181b;--color-surface-3:#232328;--color-border:#1f1f24;--color-border-strong:#2e2e35;--color-text:#f4f4f5;--color-muted:#a1a1aa;--color-subtle:#6b6b76;--color-accent:#818cf8;--color-accent-2:#a78bfa;--color-accent-hover:#a5b4fc;--color-on-accent:#fff;--color-accent-dim:#818cf821;--color-accent-ring:#818cf866;--color-ok:#34d399;--color-ok-dim:#34d3991f;--color-warn:#fbbf24;--color-warn-dim:#fbbf241f;--color-err:#fb7185;--color-err-dim:#fb71851f;--color-info:#38bdf8;--color-info-dim:#38bdf81f;--color-st-plan:#c4b5fd;--color-st-design:#818cf8;--color-st-build:#38bdf8;--color-st-test:#fbbf24;--color-st-deploy:#fb923c;--color-st-maintain:#34d399;--shadow-1:0 0 0 1px var(--color-border), 0 1px 2px #00000080;--shadow-2:0 0 0 1px var(--color-border-strong), 0 24px 48px -12px #000000b3;
+color-scheme:dark;font-family:var(--font-sans);--accent-fill:linear-gradient(180deg, #7c83f7 0%, #6366f1 100%);--hi:inset 0 1px 0 #ffffff0d;--card-fill:linear-gradient(180deg, #ffffff06, #fff0 60%);--glow:radial-gradient(900px 480px at 12% -8%, #6366f129, transparent 60%), radial-gradient(700px 420px at 100% 0%, #a78bfa14, transparent 60%);font-size:14px;
+/* CodeMirror look (editor bundle is not in app.css; values sampled from the live screenshots) */
+--cm-active:color-mix(in srgb, var(--color-accent) 7%, transparent);--cm-placeholder:#888}
+:root[data-theme=light]{color-scheme:light;--color-bg:#f7f7f8;--color-surface:#fff;--color-surface-2:#f4f4f6;--color-surface-3:#ebebef;--color-border:#e6e6ea;--color-border-strong:#d4d4da;--color-text:#0a0a0f;--color-muted:#55555f;--color-subtle:#9a9aa5;--color-accent:#4f46e5;--color-accent-2:#7c3aed;--color-accent-hover:#4338ca;--color-on-accent:#fff;--color-accent-dim:#eef0ff;--color-accent-ring:#4f46e540;--accent-fill:linear-gradient(180deg, #5b54ee 0%, #4338ca 100%);--color-ok:#047857;--color-ok-dim:#e3f8ef;--color-warn:#b45309;--color-warn-dim:#fff4e0;--color-err:#e11d48;--color-err-dim:#ffe8ec;--color-info:#0369a1;--color-info-dim:#e4f3fc;--color-st-plan:#8b5cf6;--color-st-design:#4f46e5;--color-st-build:#0284c7;--color-st-test:#d97706;--color-st-deploy:#ea580c;--color-st-maintain:#059669;--shadow-1:0 0 0 1px #0a0a140f, 0 1px 2px #0a0a140a, 0 2px 6px -2px #0a0a140d;--shadow-2:0 0 0 1px #0a0a140f, 0 24px 48px -16px #0a0a1438;--hi:inset 0 1px 0 #fffc;--card-fill:none;--glow:radial-gradient(900px 480px at 12% -8%, #6366f114, transparent 60%)}
 
-/* Theme "Graphite" (dark, default) — neutral near-black, indigo→violet brand. */
-:root {
-  color-scheme: dark;
-  /* neutrals (zinc) */
-  --bg: #09090b;
-  --surface: #111113;
-  --surface-2: #18181b;
-  --surface-3: #232328;
-  --border: #1f1f24;
-  --border-strong: #2e2e35;
-  --text: #f4f4f5;
-  --muted: #a1a1aa;
-  --subtle: #6b6b76;
-  /* brand */
-  --accent: #818cf8;
-  --accent-2: #a78bfa;
-  --accent-hover: #a5b4fc;
-  --on-accent: #ffffff;
-  --accent-dim: rgba(129, 140, 248, .13);
-  --accent-ring: rgba(129, 140, 248, .40);
-  --accent-fill: linear-gradient(180deg, #7c83f7 0%, #6366f1 100%);
-  /* semantic */
-  --ok: #34d399;   --ok-dim: rgba(52, 211, 153, .12);
-  --warn: #fbbf24; --warn-dim: rgba(251, 191, 36, .12);
-  --err: #fb7185;  --err-dim: rgba(251, 113, 133, .12);
-  --info: #38bdf8; --info-dim: rgba(56, 189, 248, .12);
-  /* stages — one hue per stage, used for rails, chips, chart series */
-  --st-plan: #c4b5fd;
-  --st-design: #818cf8;
-  --st-build: #38bdf8;
-  --st-test: #fbbf24;
-  --st-deploy: #fb923c;
-  --st-maintain: #34d399;
-  /* shape + depth */
-  --r-sm: 6px; --r-md: 8px; --r-lg: 12px; --r-xl: 16px;
-  --shadow-1: 0 0 0 1px var(--border), 0 1px 2px rgba(0,0,0,.5);
-  --shadow-2: 0 0 0 1px var(--border-strong), 0 24px 48px -12px rgba(0,0,0,.7);
-  --hi: inset 0 1px 0 rgba(255,255,255,.05);
-  --card-fill: linear-gradient(180deg, rgba(255,255,255,.025), rgba(255,255,255,0) 60%);
-  --glow: radial-gradient(900px 480px at 12% -8%, rgba(99,102,241,.16), transparent 60%),
-          radial-gradient(700px 420px at 100% 0%, rgba(167,139,250,.08), transparent 60%);
-  /* type */
-  --font-sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "Helvetica Neue", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-}
+/* ===== Base (Tailwind preflight subset + app base layer) ===== */
+*,:after,:before{box-sizing:border-box;border:0 solid;margin:0;padding:0}
+html{-webkit-text-size-adjust:100%;tab-size:4;line-height:1.5;font-family:var(--default-font-family)}
+h1,h2,h3,h4{font-size:inherit;font-weight:inherit}
+a{color:inherit;text-decoration:inherit}
+b,strong{font-weight:bolder}
+code,kbd,pre{font-family:var(--default-mono-font-family);font-size:1em}
+ol,ul{list-style:none}
+table{text-indent:0;border-color:inherit;border-collapse:collapse}
+button,input,select,textarea{font:inherit;letter-spacing:inherit;color:inherit;opacity:1;background-color:#0000;border-radius:0}
+button{appearance:button}
+[hidden]:where(:not([hidden=until-found])){display:none!important}
+body{color:var(--color-text);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;background:var(--glow), var(--color-bg);background-attachment:fixed}
+th,td{border-bottom:1px solid var(--color-border);padding:calc(var(--spacing)*2) calc(var(--spacing)*3);text-align:left;white-space:nowrap;font-size:13px}
+th{background-color:var(--color-surface-2);font-size:var(--text-xs);line-height:var(--text-xs--line-height);font-weight:600;letter-spacing:var(--tracking-wide);color:var(--color-muted);text-transform:uppercase}
+tbody tr:last-child td{border-bottom-width:0}
+button,select,textarea{border-radius:var(--radius-md);border:1px solid var(--color-border);background-color:var(--color-surface);padding:var(--spacing) calc(var(--spacing)*2.5);color:var(--color-text);font-size:13px}
+button{cursor:pointer;font-weight:500}
+button:hover{background-color:var(--color-surface-2)}
+button[aria-pressed=true],button[aria-pressed=true]:hover{border-color:var(--color-accent);background-color:var(--color-accent-dim);color:var(--color-text)}
+button:disabled{cursor:not-allowed;opacity:.45}
+:focus-visible{outline:2px solid var(--color-accent);outline-offset:2px}
+pre,code{font-family:var(--font-mono)}
+a{color:var(--color-accent)}
+@media (hover:hover){a:hover{text-decoration-line:underline}}
 
-/* Theme "Porcelain" (light) — paper white, soft layered shadows instead of hard borders. */
-:root[data-theme="light"] {
-  color-scheme: light;
-  --bg: #f7f7f8;
-  --surface: #ffffff;
-  --surface-2: #f4f4f6;
-  --surface-3: #ebebef;
-  --border: #e6e6ea;
-  --border-strong: #d4d4da;
-  --text: #0a0a0f;
-  --muted: #55555f;
-  --subtle: #9a9aa5;
-  --accent: #4f46e5;
-  --accent-2: #7c3aed;
-  --accent-hover: #4338ca;
-  --on-accent: #ffffff;
-  --accent-dim: #eef0ff;
-  --accent-ring: rgba(79, 70, 229, .25);
-  --accent-fill: linear-gradient(180deg, #5b54ee 0%, #4338ca 100%);
-  --ok: #047857;   --ok-dim: #e3f8ef;
-  --warn: #b45309; --warn-dim: #fff4e0;
-  --err: #e11d48;  --err-dim: #ffe8ec;
-  --info: #0369a1; --info-dim: #e4f3fc;
-  --st-plan: #8b5cf6; --st-design: #4f46e5; --st-build: #0284c7;
-  --st-test: #d97706; --st-deploy: #ea580c; --st-maintain: #059669;
-  --shadow-1: 0 0 0 1px rgba(10,10,20,.06), 0 1px 2px rgba(10,10,20,.04), 0 2px 6px -2px rgba(10,10,20,.05);
-  --shadow-2: 0 0 0 1px rgba(10,10,20,.06), 0 24px 48px -16px rgba(10,10,20,.22);
-  --hi: inset 0 1px 0 rgba(255,255,255,.8);
-  --card-fill: none;
-  --glow: radial-gradient(900px 480px at 12% -8%, rgba(99,102,241,.08), transparent 60%);
-}
+/* ===== Components (verbatim from live app.css) ===== */
+.btn{height:30px;font:500 13px var(--font-sans);color:var(--color-text);background:var(--color-surface-2);border:1px solid var(--color-border-strong);border-radius:var(--radius-md);box-shadow:var(--hi);cursor:pointer;white-space:nowrap;align-items:center;gap:6px;padding:0 12px;display:inline-flex}
+.btn:hover{background:var(--color-surface-3)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn-primary{background:var(--accent-fill);color:var(--color-on-accent);box-shadow:inset 0 1px 0 #ffffff38, 0 0 0 1px color-mix(in srgb, var(--color-accent) 60%, black), 0 4px 14px -4px var(--color-accent-ring);border-color:#0000;font-weight:600}
+.btn-primary:hover{background:var(--accent-fill);filter:brightness(1.08)}
+.btn-ghost{box-shadow:none;color:var(--color-muted);background:0 0;border-color:#0000}
+.btn-ghost:hover{background:var(--color-surface-2);color:var(--color-text)}
+.kbd{font:500 11px var(--font-mono);border:1px solid var(--color-border-strong);color:var(--color-muted);border-bottom-width:2px;border-radius:4px;padding:1px 5px}
+.seg{background:var(--color-surface-2);border:1px solid var(--color-border);border-radius:var(--radius-md);gap:2px;padding:2px;display:inline-flex}
+.seg button{height:26px;font:500 12px var(--font-sans);color:var(--color-muted);cursor:pointer;background:0 0;border:0;border-radius:6px;padding:0 10px}
+.seg button[aria-pressed=true]{background:var(--color-surface);color:var(--color-text);box-shadow:var(--shadow-1)}
+.seg button:focus-visible{outline-offset:0;box-shadow:0 0 0 5px var(--color-accent-ring)}
+.switch{background:var(--color-surface-3);border:1px solid var(--color-border-strong);cursor:pointer;border-radius:99px;flex:none;width:30px;height:18px;padding:0;display:inline-block;position:relative}
+.switch:after{content:"";background:var(--color-muted);border-radius:50%;width:12px;height:12px;transition:all .15s;position:absolute;top:2px;left:2px}
+.switch.on{background:var(--color-accent);border-color:var(--color-accent)}
+.switch.on:after{background:var(--color-on-accent);left:14px}
+.card{background:var(--card-fill), var(--color-surface);border-radius:var(--radius-lg);box-shadow:var(--shadow-1), var(--hi)}
+.card-ft{border-top:1px solid var(--color-border);background:var(--color-surface-2);border-radius:0 0 var(--radius-lg) var(--radius-lg);justify-content:flex-end;gap:8px;padding:12px 16px;display:flex}
+.badge{background:var(--color-surface-3);height:20px;color:var(--color-muted);white-space:nowrap;border-radius:99px;align-items:center;gap:5px;padding:0 7px;font-size:11.5px;font-weight:600;display:inline-flex}
+.badge:before{content:"";background:currentColor;border-radius:50%;width:6px;height:6px}
+.badge.plain:before{display:none}
+.badge.ok{background:var(--color-ok-dim);color:var(--color-ok)}
+.badge.err{background:var(--color-err-dim);color:var(--color-err)}
+.chip{border-radius:var(--radius-sm);height:20px;font:500 11.5px var(--font-mono);background:var(--color-surface-2);border:1px solid var(--color-border);color:var(--color-muted);align-items:center;gap:4px;padding:0 7px;display:inline-flex}
+.side{background:color-mix(in srgb, var(--color-surface) 70%, transparent);border-right:1px solid var(--color-border);flex-direction:column;gap:4px;padding:12px 10px;display:flex}
+.logo{background:linear-gradient(135deg, var(--color-accent), var(--color-accent-2));color:#fff;width:28px;height:28px;box-shadow:0 4px 14px -4px var(--color-accent-ring);border-radius:8px;place-items:center;font-size:13px;font-weight:800;display:grid}
+.nav a{border-radius:var(--radius-md);height:32px;color:var(--color-muted);align-items:center;gap:10px;padding:0 10px;font-weight:500;text-decoration:none;display:flex}
+.nav a:hover{background:var(--color-surface-2);color:var(--color-text)}
+.nav a[aria-current=true]{background:var(--color-surface-3);color:var(--color-text);box-shadow:inset 2px 0 0 var(--color-accent)}
+.side-foot{border-top:1px solid var(--color-border);flex-direction:column;gap:6px;margin-top:auto;padding:10px 8px 2px;font-size:12px;display:flex}
+.pagebar{border-bottom:1px solid var(--color-border);background:color-mix(in srgb, var(--color-bg) 80%, transparent);backdrop-filter:blur(8px);z-index:2;position:sticky;top:0;align-items:center;gap:12px;height:52px;padding:0 24px;display:flex}
+.crumbs{color:var(--color-muted);align-items:center;gap:6px;font-size:13px;display:flex}
+.eyebrow{text-transform:uppercase;letter-spacing:.06em;color:var(--color-muted);font-size:11px;font-weight:600}
+.nav-toggle{justify-content:center;min-width:44px}
+.drawer-backdrop{z-index:24;background:#0009;position:fixed;inset:0}
+.ed{background:var(--color-surface);border:1px solid var(--color-border-strong);border-radius:var(--radius-md);flex-direction:column;display:flex;overflow:hidden}
+.ed:focus-within,.ed.is-focus{border-color:var(--color-accent);box-shadow:0 0 0 3px var(--color-accent-ring)}
+.ed-bar{background:var(--color-surface-2);border-bottom:1px solid var(--color-border);height:32px;color:var(--color-muted);align-items:center;gap:8px;padding:0 8px 0 10px;font-size:12px;display:flex}
+.ed-bar .vim{font:600 11px var(--font-mono);color:var(--color-muted);align-items:center;gap:6px;display:inline-flex}
+.ed-bar .vim .switch{width:26px;height:15px}
+.ed-bar .vim .switch:after{width:9px;height:9px}
+.ed-bar .vim .switch.on:after{left:12px}
+.ed-body{font:12.5px/1.7 var(--font-mono);flex-direction:column;flex:1;display:flex}
+.ed-body>[data-dtech-editor]{flex:1}
+.ed.ed-full{z-index:40;box-shadow:0 0 0 100vmax #0009, var(--shadow-1);position:fixed;inset:24px}
+.ed.ed-full .ed-body{resize:none;height:auto;min-height:0;overflow:hidden}
+.ed-expand{font:500 11.5px var(--font-sans,inherit);color:var(--color-muted);cursor:pointer;background:0 0;border:0;border-radius:6px;padding:2px 6px}
+.ed-expand:hover{background:var(--color-surface);color:var(--color-text)}
+.ed-status .ed-count{color:var(--color-subtle,var(--color-muted))}
+.ed-status{white-space:nowrap;border-top:1px solid var(--color-border);background:var(--color-surface-2);height:26px;font:500 11.5px var(--font-mono);color:var(--color-muted);align-items:center;gap:10px;padding:0 8px;display:flex;overflow:hidden}
+.ed-status .cmd{color:var(--color-text)}
+.ed-status .cmd:after{content:"";vertical-align:-2px;background:var(--color-text);width:7px;height:13px;margin-left:1px;animation:1s step-end infinite badge-pulse;display:inline-block}
+.mode{letter-spacing:.04em;color:#fff;border-radius:4px;padding:1px 7px;font-weight:700}
+.mode.normal{background:var(--accent-fill)}
+.mode.insert{background:var(--color-ok);color:#04130d}
+.mode.visual{background:var(--color-st-deploy);color:#1a0a00}
+@keyframes badge-pulse{50%{opacity:.3}}
+.ext{grid-template-columns:240px minmax(0,1fr) minmax(0,1fr);min-height:560px;display:grid}
+.ext>*{border-right:1px solid var(--color-border);min-width:0;overflow:auto}
+.ext>:last-child{border-right:0}
+.tree{flex-direction:column;gap:2px;padding:10px;display:flex}
+.tree button{width:100%;color:var(--color-text);text-align:left;background:0 0;border:0;border-radius:6px;align-items:center;gap:8px;padding:6px 10px;font-size:13px;font-weight:400;display:flex}
+.tree button:hover,.tree button.is-hover{background:var(--color-surface-2)}
+.tree button[aria-current=true]{background:var(--color-accent-dim);color:var(--color-accent)}
+.tree .hr{gap:3px;margin-left:auto;display:flex}
+.tree .hr span{width:16px;height:16px;font:600 10px var(--font-mono);background:var(--color-surface-3);color:var(--color-subtle);border-radius:4px;place-items:center;display:grid}
+.tree .hr span.on{background:var(--color-accent-dim);color:var(--color-accent)}
+.tabs{border-bottom:1px solid var(--color-border);gap:2px;padding:0 12px;display:flex}
+.tabs button{white-space:nowrap;height:38px;color:var(--color-muted);font:500 13px var(--font-sans);background:0 0;border:0;border-bottom:2px solid #0000;border-radius:0;padding:0 12px}
+.tabs button:hover{color:var(--color-text);background:0 0}
+.tabs button[aria-selected=true],.tabs button[aria-pressed=true]{color:var(--color-text);border-color:var(--color-accent);background:0 0}
+.tabs button:focus-visible{outline-offset:0;box-shadow:0 0 0 5px var(--color-accent-ring)}
+.res-std{color:var(--color-subtle)}
+.res-hub,.res-repo{margin:0 -16px;padding:0 16px;display:block}
+.res-hub{color:var(--color-accent);background:var(--color-accent-dim);box-shadow:inset 2px 0 0 var(--color-accent)}
+.res-repo{color:var(--color-st-deploy);background:color-mix(in srgb, var(--color-st-deploy) 12%, transparent);box-shadow:inset 2px 0 0 var(--color-st-deploy)}
 
-* { box-sizing: border-box; }
-html { font-family: var(--font-sans); font-size: 14px; }
-body { margin: 0; background: var(--glow), var(--bg); background-attachment: fixed; color: var(--text); -webkit-font-smoothing: antialiased; line-height: 1.45; }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-code, pre, .mono { font-family: var(--font-mono); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
-h1, h2, h3, h4 { margin: 0; letter-spacing: -.01em; }
-.h1 { font-size: 22px; font-weight: 650; }
-.h2 { font-size: 16px; font-weight: 600; }
-.eyebrow { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-.muted { color: var(--muted); } .subtle { color: var(--subtle); }
-.num { font-variant-numeric: tabular-nums; }
-.row { display: flex; align-items: center; gap: 8px; }
-.grow { flex: 1; }
+/* ===== CodeMirror surface inside .ed-body (drawn to match the live screenshots) ===== */
+.cm{display:flex;align-items:flex-start;font:12.5px/1.4 var(--font-mono);padding:4px 0}
+.cm-gutter{min-width:20px;padding:0 3px 0 5px;text-align:right;color:var(--color-muted);flex:none}
+.cm-content{flex:1;min-width:0}
+.cm-line{padding:0 2px 0 6px;white-space:pre-wrap;color:var(--color-text)}
+.cm-active{background:var(--cm-active)}
+.cm-ph{color:var(--cm-placeholder)}
+.cm-fat{background:var(--color-text);color:var(--color-surface)}
+.cm-sel{background:color-mix(in srgb, var(--color-accent) 30%, transparent)}
+.sr-only{clip-path:inset(50%);white-space:nowrap;border-width:0;width:1px;height:1px;margin:-1px;padding:0;position:absolute;overflow:hidden}
+.top-0{top:0}
+.m-0{margin:0}
+.mr-auto{margin-right:auto}
+.ml-auto{margin-left:auto}
+.flex{display:flex}
+.grid{display:grid}
+.h-\[26px\]{height:26px}
+.h-screen{height:100vh}
+.min-h-64{min-height:calc(var(--spacing) * 64)}
+.min-h-screen{min-height:100vh}
+.w-4{width:calc(var(--spacing) * 4)}
+.min-w-0{min-width:0}
+.flex-1{flex:1}
+.grow{flex-grow:1}
+.list-none{list-style-type:none}
+.flex-col{flex-direction:column}
+.flex-wrap{flex-wrap:wrap}
+.items-center{align-items:center}
+.gap-0\.5{gap:calc(var(--spacing) * .5)}
+.gap-1{gap:var(--spacing)}
+.gap-1\.5{gap:calc(var(--spacing) * 1.5)}
+.gap-2\.5{gap:calc(var(--spacing) * 2.5)}
+.gap-6{gap:calc(var(--spacing) * 6)}
+.gap-x-3{column-gap:calc(var(--spacing) * 3)}
+.gap-y-2{row-gap:calc(var(--spacing) * 2)}
+.self-center{align-self:center}
+.truncate{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.overflow-auto{overflow:auto}
+.overflow-y-auto{overflow-y:auto}
+.border-0{border-style:var(--tw-border-style);border-width:0}
+.bg-transparent{background-color:#0000}
+.p-0{padding:0}
+.p-3{padding:calc(var(--spacing) * 3)}
+.p-4{padding:calc(var(--spacing) * 4)}
+.px-2{padding-inline:calc(var(--spacing) * 2)}
+.px-2\.5{padding-inline:calc(var(--spacing) * 2.5)}
+.px-4{padding-inline:calc(var(--spacing) * 4)}
+.py-0{padding-block:0}
+.py-2{padding-block:calc(var(--spacing) * 2)}
+.py-6{padding-block:calc(var(--spacing) * 6)}
+.pt-1\.5{padding-top:calc(var(--spacing) * 1.5)}
+.pt-2{padding-top:calc(var(--spacing) * 2)}
+.pt-3{padding-top:calc(var(--spacing) * 3)}
+.pb-1{padding-bottom:var(--spacing)}
+.pb-3{padding-bottom:calc(var(--spacing) * 3)}
+.text-center{text-align:center}
+.text-base{font-size:var(--text-base);line-height:var(--tw-leading,var(--text-base--line-height))}
+.text-xs{font-size:var(--text-xs);line-height:var(--tw-leading,var(--text-xs--line-height))}
+.text-\[11px\]{font-size:11px}
+.font-semibold{--tw-font-weight:var(--font-weight-semibold);font-weight:var(--font-weight-semibold)}
+.tracking-tight{--tw-tracking:var(--tracking-tight);letter-spacing:var(--tracking-tight)}
+.whitespace-pre-wrap{white-space:pre-wrap}
+.text-muted{color:var(--color-muted)}
+.text-subtle{color:var(--color-subtle)}
+.text-text{color:var(--color-text)}
+.aria-pressed\:border-accent[aria-pressed=true]{border-color:var(--color-accent)}
+.aria-pressed\:bg-accent-dim[aria-pressed=true]{background-color:var(--color-accent-dim)}
+.aria-pressed\:text-text[aria-pressed=true]{color:var(--color-text)}
 
-/* ---------- buttons ---------- */
-.btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; font: 500 13px var(--font-sans);
-  color: var(--text); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md);
-  box-shadow: var(--hi); cursor: pointer; white-space: nowrap; }
-.btn:hover { background: var(--surface-3); }
-.btn:disabled { opacity: .45; cursor: not-allowed; }
-.btn-primary { background: var(--accent-fill); border-color: transparent; color: var(--on-accent); font-weight: 600;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 0 0 1px color-mix(in srgb, var(--accent) 60%, black), 0 4px 14px -4px var(--accent-ring); }
-.btn-primary:hover { background: var(--accent-fill); filter: brightness(1.08); }
-.btn-danger { background: transparent; border-color: color-mix(in srgb, var(--err) 45%, transparent); color: var(--err); }
-.btn-danger:hover { background: var(--err-dim); }
-.btn-ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--muted); }
-.btn-ghost:hover { background: var(--surface-2); color: var(--text); }
-.btn-sm { height: 26px; padding: 0 9px; font-size: 12px; }
-.btn-lg { height: 36px; padding: 0 16px; font-size: 14px; }
-.kbd { font: 500 11px var(--font-mono); padding: 1px 5px; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; color: var(--muted); }
+.app:not(.narrow) .lg\:sticky{position:sticky}
+.app:not(.narrow) .lg\:hidden{display:none}
+.app:not(.narrow).lg\:grid-cols-\[232px_1fr\]{grid-template-columns:232px 1fr}
+.app .h-screen{height:100%}
+.app .min-h-screen{min-height:100%}
 
-/* segmented control (replaces aria-pressed button rows) */
-.seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md); }
-.seg button { height: 26px; padding: 0 10px; font: 500 12px var(--font-sans); color: var(--muted); background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
-.seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }
+/* ===== Narrow window (< 64rem) — live responsive rules, scoped to .narrow previews ===== */
+.narrow .side{z-index:25;background:var(--color-surface);width:min(280px,85%);box-shadow:var(--shadow-2);visibility:hidden;position:absolute;inset:0 auto 0 0;transform:translate(-100%)}
+.narrow .side.open{visibility:visible;transform:none}
+.narrow .drawer-backdrop{position:absolute}
+.narrow .pagebar{flex-wrap:wrap;gap:8px;height:auto;min-height:52px;padding:4px 12px}
+.narrow .pagebar .kbd{display:none}
+.narrow .crumbs{overflow-wrap:anywhere;flex-wrap:wrap;flex:calc(100% - 120px);min-width:0}
+.narrow .btn,.narrow .pagebar button:not(.switch),.narrow .pagebar select{height:auto;min-height:44px}
+.narrow .ext{grid-template-columns:minmax(0,1fr);min-height:0}
+.narrow .ext>*{border-right:0;border-bottom:1px solid var(--color-border)}
+.narrow .ext>:last-child{border-bottom:0}
 
-/* ---------- inputs ---------- */
-.input, .select, .textarea { width: 100%; height: 32px; padding: 0 10px; font: 13px var(--font-sans); color: var(--text);
-  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md); }
-.textarea { height: auto; min-height: 84px; padding: 8px 10px; resize: vertical; }
-.input:focus, .select:focus, .textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-.field { display: flex; flex-direction: column; gap: 6px; }
-.field > label { font-size: 12px; font-weight: 600; color: var(--text); }
-.field .help { font-size: 12px; color: var(--muted); }
-.field.has-error .input { border-color: var(--err); }
-.field .error { font-size: 12px; color: var(--err); }
-.check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
-.check input { accent-color: var(--accent); width: 15px; height: 15px; }
-.switch { position: relative; width: 30px; height: 18px; border-radius: 99px; background: var(--surface-3); border: 1px solid var(--border-strong); }
-.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); transition: .15s; }
-.switch.on { background: var(--accent); border-color: var(--accent); }
-.switch.on::after { left: 14px; background: #fff; }
-
-/* ---------- surfaces ---------- */
-.card { background: var(--card-fill), var(--surface); border-radius: var(--r-lg); box-shadow: var(--shadow-1), var(--hi); }
-.card-hd { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
-.card-hd .h2 { font-size: 14px; }
-.card-bd { padding: 16px; }
-.card-ft { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 16px; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 var(--r-lg) var(--r-lg); }
-.callout { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r-md); font-size: 13px; border: 1px solid; }
-.callout.warn { background: var(--warn-dim); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
-.callout.err { background: var(--err-dim); border-color: color-mix(in srgb, var(--err) 30%, transparent); }
-.callout.info { background: var(--info-dim); border-color: color-mix(in srgb, var(--info) 30%, transparent); }
-.callout.accent { background: var(--accent-dim); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
-
-/* ---------- badges / chips ---------- */
-.badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 99px; font-size: 11.5px; font-weight: 600; background: var(--surface-3); color: var(--muted); white-space: nowrap; }
-.badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.badge.plain::before { display: none; }
-.badge.ok { background: var(--ok-dim); color: var(--ok); }
-.badge.warn { background: var(--warn-dim); color: var(--warn); }
-.badge.err { background: var(--err-dim); color: var(--err); }
-.badge.info { background: var(--info-dim); color: var(--info); }
-.badge.accent { background: var(--accent-dim); color: var(--accent); }
-.badge.live::before { animation: pulse 1.6s infinite; }
-@keyframes pulse { 50% { opacity: .3; } }
-.chip { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: var(--r-sm); font: 500 11.5px var(--font-mono); background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
-.id { font: 500 12px var(--font-mono); color: var(--subtle); }
-
-/* stage chip: <span class="stage" style="--c:var(--st-build)">build</span> */
-.stage { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: 99px; font-size: 11.5px; font-weight: 600;
-  color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
-.stage::before { content: ""; width: 6px; height: 6px; border-radius: 2px; background: var(--c); }
-
-/* stage rail: replaces 6 dots. <div class="rail" data-at="3"> + 6 <i> ; .done .cur .blocked */
-.rail { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; min-width: 84px; }
-.rail i { height: 5px; border-radius: 99px; background: var(--surface-3); }
-.rail i.done { background: var(--c, var(--accent)); opacity: .55; }
-.rail i.cur { background: var(--c, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c, var(--accent)) 25%, transparent); }
-.rail i.blocked { background: var(--err); }
-.rail i.wait { background: repeating-linear-gradient(135deg, var(--warn) 0 3px, transparent 3px 6px); }
-.rail i:nth-child(1){--c:var(--st-plan)} .rail i:nth-child(2){--c:var(--st-design)} .rail i:nth-child(3){--c:var(--st-build)}
-.rail i:nth-child(4){--c:var(--st-test)} .rail i:nth-child(5){--c:var(--st-deploy)} .rail i:nth-child(6){--c:var(--st-maintain)}
-
-/* stepper: large rail with labels, used on Intent page */
-.stepper { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
-.step { position: relative; padding: 10px 12px 10px; border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--border); }
-.step::before { content: ""; position: absolute; left: 10px; right: 10px; top: -1px; height: 3px; border-radius: 0 0 3px 3px; background: var(--surface-3); }
-.step.done::before { background: var(--c); opacity: .6; }
-.step.cur { border-color: color-mix(in srgb, var(--c) 55%, transparent); background: color-mix(in srgb, var(--c) 8%, var(--surface)); }
-.step.cur::before { background: var(--c); }
-.step .n { font: 600 11px var(--font-mono); color: var(--subtle); }
-.step .t { font-weight: 600; font-size: 13px; text-transform: capitalize; }
-.step .s { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
-.step:nth-child(1){--c:var(--st-plan)} .step:nth-child(2){--c:var(--st-design)} .step:nth-child(3){--c:var(--st-build)}
-.step:nth-child(4){--c:var(--st-test)} .step:nth-child(5){--c:var(--st-deploy)} .step:nth-child(6){--c:var(--st-maintain)}
-
-/* ---------- tables ---------- */
-.table-wrap { overflow: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th { position: sticky; top: 0; text-align: left; padding: 8px 12px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--subtle); background: var(--surface); border-bottom: 1px solid var(--border); white-space: nowrap; }
-td { padding: 9px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-tbody tr:last-child td { border-bottom: 0; }
-tbody tr:hover td { background: var(--surface-2); }
-tr.is-error td { background: var(--err-dim); }
-tr.is-error td:first-child { box-shadow: inset 2px 0 0 var(--err); }
-th.num, td.num { text-align: right; }
-
-/* ---------- KPI tile ---------- */
-.kpi { padding: 14px 16px 10px; }
-.kpi .v { font-size: 28px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-.kpi .d { font-size: 12px; font-weight: 600; }
-.up { color: var(--ok); } .down { color: var(--err); }
-.kpi svg { display: block; width: 100%; height: 36px; margin-top: 6px; }
-
-/* ---------- app shell ---------- */
-.app { display: grid; grid-template-columns: 232px 1fr; min-height: 760px; background: var(--glow), var(--bg); }
-.side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; background: color-mix(in srgb, var(--surface) 70%, transparent); border-right: 1px solid var(--border); }
-.brand { display: flex; align-items: center; gap: 10px; padding: 6px 8px 12px; }
-.logo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; box-shadow: 0 4px 14px -4px var(--accent-ring); font-weight: 800; font-size: 13px; }
-.switcher { display: flex; align-items: center; gap: 8px; padding: 7px 8px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); font-size: 13px; }
-.nav a { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--r-md); color: var(--muted); font-weight: 500; text-decoration: none; }
-.nav a:hover { background: var(--surface-2); color: var(--text); }
-.nav a[aria-current="page"] { background: var(--surface-3); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
-.nav a .count { margin-left: auto; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 99px; background: var(--warn-dim); color: var(--warn); }
-.nav svg { width: 16px; height: 16px; flex: none; }
-.side-sec { margin: 14px 10px 4px; }
-.side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px 8px 2px; border-top: 1px solid var(--border); font-size: 12px; }
-.main { display: flex; flex-direction: column; min-width: 0; }
-.topbar { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 24px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 80%, transparent); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 2; }
-.crumbs { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
-.crumbs b { color: var(--text); font-weight: 600; }
-.search { display: flex; align-items: center; gap: 8px; width: 280px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--subtle); font-size: 13px; }
-.page { padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 16px; }
-.page-hd { display: flex; align-items: flex-end; gap: 12px; }
-
-/* ---------- modal ---------- */
-.scrim { position: absolute; inset: 0; background: rgba(5,8,12,.62); backdrop-filter: blur(2px); display: grid; place-items: center; }
-.modal { width: 520px; background: var(--surface); border-radius: var(--r-xl); box-shadow: var(--shadow-2); }
-
-/* ---------- presentation chrome for these mockups ---------- */
-.frame { position: relative; border-radius: var(--r-xl); overflow: hidden; box-shadow: var(--shadow-2); border: 1px solid var(--border); }
-.doc { max-width: 1440px; margin: 0 auto; padding: 40px 32px 80px; }
-.doc-hd { display: flex; align-items: center; gap: 12px; margin-bottom: 28px; }
-.doc section { margin: 56px 0 0; }
-.doc section > .eyebrow { margin-bottom: 6px; }
-.doc section > h2 { font-size: 24px; font-weight: 650; margin-bottom: 6px; }
-.doc section > p.lead { color: var(--muted); max-width: 760px; margin: 0 0 20px; }
-.toc { display: flex; flex-wrap: wrap; gap: 6px; }
-.toc a { padding: 4px 10px; border-radius: 99px; border: 1px solid var(--border); color: var(--muted); font-size: 12.5px; }
-.toc a:hover { color: var(--text); text-decoration: none; background: var(--surface-2); }
-
-/* ---------- code editor with optional Vim mode ----------
-   Used only for multi-line Markdown: extension layers, task description, gate reason.
-   Real implementation: CodeMirror 6 + @replit/codemirror-vim, vendored locally (CSP 'self'). */
-.ed { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md); overflow: hidden; }
-.ed:focus-within, .ed.focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-.ed-bar { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 10px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); }
-.ed-bar .vim { display: inline-flex; align-items: center; gap: 6px; font: 600 11px var(--font-mono); color: var(--muted); }
-.ed-bar .vim .switch { width: 26px; height: 15px; } .ed-bar .vim .switch::after { width: 9px; height: 9px; } .ed-bar .vim .switch.on::after { left: 12px; }
-.ed-body { display: grid; grid-template-columns: auto 1fr; font: 12.5px/1.7 var(--font-mono); padding: 10px 0; flex: 1; overflow: auto; }
-.ed-gutter { padding: 0 12px 0 14px; text-align: right; color: var(--subtle); user-select: none; white-space: pre; }
-.ed-gutter b { color: var(--text); font-weight: 500; }
-.ed-text { padding-right: 16px; white-space: pre-wrap; color: var(--text); }
-.ed-text .cl { display: block; margin-left: -4px; padding-left: 4px; background: var(--surface-2); }  /* cursor line */
-.ed-text .md-h { color: var(--accent); font-weight: 600; } .ed-text .md-c { color: var(--st-build); } .ed-text .md-m { color: var(--subtle); }
-.cur-block { background: var(--accent); color: var(--on-accent); border-radius: 1px; }             /* NORMAL cursor */
-.cur-bar { box-shadow: -2px 0 0 var(--accent); }                                                    /* INSERT cursor */
-/* Sizes. Compact (gate reason, a few lines) · Document .ed-lg (task content: ~half the viewport,
-   resizable by the corner, in the wide modal) · Expanded .ed-full (any editor: fills the window over
-   a scrim; ⤢ Expand / ⤡ Collapse in the bar). The status line counts lines and characters. */
-.ed-lg .ed-body { min-height: 320px; resize: vertical; }
-.ed-full { position: fixed; inset: 24px; z-index: 40; box-shadow: 0 0 0 100vmax rgba(5,8,12,.62), var(--shadow-2); }
-.frame .ed-full, .mini .ed-full { position: relative; inset: auto; margin: 14px; height: calc(100% - 28px); min-height: 340px; }  /* previews only */
-.ed-full .ed-body { flex: 1; resize: none; }
-.ed-expand { border: 0; background: transparent; padding: 2px 6px; border-radius: 6px; font: 500 11.5px var(--font-sans, inherit); color: var(--muted); cursor: pointer; }
-.ed-expand:hover { background: var(--surface); color: var(--text); }
-.ed-status .ed-count { color: var(--subtle); }
-.modal.wide { width: 880px; max-width: 100%; }
-.task-content { white-space: pre-wrap; line-height: 1.6; max-width: 80ch; margin: 0; }
-.sel { background: color-mix(in srgb, var(--st-deploy) 28%, transparent); }                         /* VISUAL selection */
-.ed-status { white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 8px; border-top: 1px solid var(--border); background: var(--surface-2); font: 500 11.5px var(--font-mono); color: var(--muted); }
-.mode { padding: 1px 7px; border-radius: 4px; font-weight: 700; letter-spacing: .04em; color: #fff; }
-.mode.normal { background: var(--accent-fill); } .mode.insert { background: var(--ok); color: #04130d; } .mode.visual { background: var(--st-deploy); color: #1a0a00; }
-.ed-status .cmd { color: var(--text); }
-.ed-status .cmd::after { content: ""; display: inline-block; width: 7px; height: 13px; margin-left: 1px; vertical-align: -2px; background: var(--text); animation: pulse 1s steps(1) infinite; }
-
-/* Page-level layout shared by docs/design/pages/*.html (on top of ../tokens.css). */
-  .kanban { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; align-items: start; }
-.col { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: var(--r-lg); background: color-mix(in srgb, var(--surface) 55%, transparent); border: 1px solid var(--border); }
-.col-hd { display: flex; align-items: center; gap: 8px; padding: 4px 6px 6px; font-weight: 600; font-size: 13px; }
-.col-hd .n { font-size: 11px; color: var(--muted); background: var(--surface-3); padding: 0 6px; border-radius: 99px; }
-.tcard { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-.tcard:hover { box-shadow: var(--shadow-1), 0 0 0 1px var(--border-strong); }
-.tcard .desc { color: var(--muted); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.irow { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; font-size: 12px; }
-.inbox { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.inbox .card { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-.two { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
-.stack { display: flex; flex-direction: column; gap: 16px; }
-.kv { display: grid; grid-template-columns: 90px 1fr; gap: 6px 10px; font-size: 13px; }
-.kv dt { color: var(--muted); } .kv dd { margin: 0; }
-.log { font: 12px/1.6 var(--font-mono); background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 12px; color: var(--muted); max-height: 150px; overflow: auto; }
-.log b { color: var(--text); font-weight: 500; }
-.md { font-size: 13px; line-height: 1.6; } .md h4 { font-size: 15px; margin: 0 0 6px; } .md p { margin: 0 0 10px; color: var(--muted); }
-.md ul { margin: 0 0 10px; padding-left: 18px; color: var(--muted); }
-.tl { position: relative; display: flex; flex-direction: column; gap: 14px; padding-left: 18px; }
-.tl::before { content: ""; position: absolute; left: 4px; top: 4px; bottom: 4px; width: 2px; background: var(--border); }
-.tl > div { position: relative; font-size: 12.5px; }
-.tl > div::before { content: ""; position: absolute; left: -18px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--ok)); box-shadow: 0 0 0 3px var(--surface); }
-.approve { box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 55%, transparent), 0 8px 30px -12px color-mix(in srgb, var(--warn) 40%, transparent); }
-.filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.filters .select { width: auto; height: 30px; }
-.ext { display: grid; grid-template-columns: 240px minmax(0, 1fr) minmax(0, 1fr); gap: 0; height: 560px; }
-.ext > * { min-width: 0; border-right: 1px solid var(--border); overflow: auto; }
-.ext > *:last-child { border-right: 0; }
-.tree a { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; color: var(--text); font-size: 13px; text-decoration: none; }
-.tree a:hover { background: var(--surface-2); }
-.tree a[aria-current] { background: var(--accent-dim); color: var(--accent); }
-.tree .hr { margin-left: auto; display: flex; gap: 3px; }
-.tree .hr span { width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font: 600 10px var(--font-mono); background: var(--surface-3); color: var(--subtle); }
-.tree .hr span.on { background: var(--accent-dim); color: var(--accent); }
-.editor { font: 12.5px/1.7 var(--font-mono); padding: 14px 16px; white-space: pre-wrap; color: var(--text); }
-.editor .std { color: var(--subtle); } .editor .add { color: var(--accent); background: var(--accent-dim); display: block; margin: 0 -16px; padding: 0 16px; box-shadow: inset 2px 0 0 var(--accent); }
-.tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--border); }
-.tabs button { white-space: nowrap; height: 38px; padding: 0 12px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); font: 500 13px var(--font-sans); cursor: pointer; }
-.tabs button[aria-selected="true"] { color: var(--text); border-color: var(--accent); }
-.settings { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; }
-.vtabs a { display: flex; gap: 8px; align-items: center; height: 32px; padding: 0 10px; border-radius: var(--r-md); color: var(--muted); font-weight: 500; text-decoration: none; }
-.vtabs a[aria-current] { background: var(--surface-3); color: var(--text); }
-.vtabs .sep { margin: 12px 10px 4px; }
-.policy.stepper { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.policy .step .seg { margin-top: 8px; width: 100%; } .policy .step .seg button { flex: 1; padding: 0 4px; }
-.tight th, .tight td { padding: 8px 10px; } .tight th:first-child, .tight td:first-child { padding-right: 0; }
-.chart { width: 100%; height: 220px; display: block; }
-.legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); }
-.legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; background: var(--c); }
-
-.state-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.state > .eyebrow { margin-bottom: 8px; }
-.mini { position: relative; border-radius: var(--r-xl); border: 1px solid var(--border); background: var(--glow), var(--bg); overflow: hidden; }
-.mini .page { padding: 16px; }
-.spec td { white-space: normal; vertical-align: top; } .spec td:first-child { width: 170px; font-weight: 600; }
-.pager { display: flex; gap: 8px; margin-top: 48px; } .pager a { flex: 1; } .pager .card { padding: 14px 16px; }
-/* state previews: size to content instead of full-app height; modals never clip */
-.state .app { min-height: 0; }
-.state .side { padding-bottom: 12px; }
-.mini { height: auto !important; }
-.mini .scrim { position: relative; inset: auto; padding: 36px 24px; }
+/* ===== Design-doc chrome ===== */
+.doc{max-width:1504px;margin:0 auto;padding:40px 32px 80px}
+.doc-hd{display:flex;align-items:center;gap:12px;margin-bottom:28px}
+.doc-hd .logo{text-decoration:none}
+.h1{font-size:22px;font-weight:650;letter-spacing:-.01em}
+.toc{display:flex;flex-wrap:wrap;gap:6px}
+.toc a{padding:4px 10px;border-radius:99px;border:1px solid var(--color-border);color:var(--color-muted);font-size:12.5px}
+.toc a:hover{color:var(--color-text);text-decoration:none;background:var(--color-surface-2)}
+.toc a[aria-current=page]{color:var(--color-text);background:var(--color-surface-3)}
+.lead{color:var(--color-muted);max-width:820px;font-size:14px;line-height:1.6}
+.mono{font-family:var(--font-mono);font-size:.92em}
+.doc section{margin:56px 0 0}
+.doc section>.eyebrow{margin-bottom:6px}
+.doc section>h2{font-size:24px;font-weight:650;letter-spacing:-.01em;margin-bottom:6px}
+.doc section>p.lead{margin:0 0 20px}
+.frame{position:relative;border-radius:var(--radius-xl);overflow:hidden;box-shadow:var(--shadow-2);background:var(--glow), var(--color-bg);flex:none}
+.frame-full{width:1440px;height:900px}
+.frame-full>.app{height:100%}
+.frame.pad{padding:14px}
+.frame.scroll{overflow:auto}
+.state-grid{display:flex;flex-wrap:wrap;gap:32px 24px;align-items:flex-start}
+.state{display:flex;flex-direction:column;gap:8px;max-width:100%}
+.state>.eyebrow{color:var(--color-text)}
+.state>p{color:var(--color-muted);font-size:12.5px;line-height:1.55;max-width:470px;margin-bottom:4px}
+.state .frame{max-width:100%}
+.frame .ed.ed-full{position:absolute} /* preview only: live app uses position:fixed */
+.ext.one{grid-template-columns:minmax(0,1fr);min-height:0}
+.table-wrap{overflow:auto}
+.spec td{white-space:normal;vertical-align:top;line-height:1.55}
+.spec td:first-child{width:170px;font-weight:600}
+.spec td:nth-child(3){color:var(--color-muted)}
+.pager{display:flex;gap:8px;margin-top:48px}
+.pager a{flex:1;color:inherit;text-decoration:none}
+.pager .card{padding:14px 16px}
+@media (prefers-reduced-motion:reduce){.switch:after{transition:none}.ed-status .cmd:after{animation:none}}
 </style>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-board" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M2 2.75h3.5v10.5H2zM6.25 2.75h3.5v6.5h-3.5zM10.5 2.75H14v8.5h-3.5z"/></symbol>
-  <symbol id="i-inbox" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M2 9.5 3.6 3h8.8L14 9.5v3.75H2zM2 9.5h3.5l1 1.75h3l1-1.75H14"/></symbol>
-  <symbol id="i-monitor" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.5 13.5h13M3 11l3-4 3 2.5L13.5 4"/></symbol>
-  <symbol id="i-ext" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM11 9v4M9 11h4"/></symbol>
-  <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path fill="none" stroke="currentColor" stroke-width="1.5" d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></symbol>
-</svg>
 <div class="doc">
   <header class="doc-hd">
-    <a href="index.html" class="logo" style="text-decoration:none">ai</a>
+    <a href="index.html" class="logo" aria-label="Pages index">ai</a>
     <div><div class="eyebrow">dtech-aidlc · pages</div><h1 class="h1">Extensions</h1></div>
     <div class="grow"></div>
-    <nav class="toc"><a href="../design-system.html">← Design system</a><a href="board.html">Board</a><a href="task.html">Task</a><a href="intent.html">Intent</a><a href="monitor.html">Monitor</a><a href="extensions.html" style="color:var(--text);background:var(--surface-3)" aria-current="page">Extensions</a><a href="settings.html">Settings</a></nav>
-    <button class="btn" onclick="document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? '' : 'light'">◐ Theme</button>
+    <nav class="toc" aria-label="Pages"><a href="board.html">Board</a><a href="task.html">Task</a><a href="intent.html">Intent</a><a href="monitor.html">Monitor</a><a href="extensions.html" aria-current="page">Extensions</a><a href="settings.html">Settings</a></nav>
+    <button class="btn" type="button" id="theme-toggle">◐ Theme</button>
   </header>
-  <p class="lead muted" style="max-width:820px;margin:-12px 0 0"><span class="chip">/board/extensions</span> Markdown layered on top of the standard prompts, never replacing them. The left pane is the editor (Vim optional) with layer tabs; the right pane shows the resolved brief that <span class='mono'>claude -p</span> receives.</p>
+  <p class="lead" style="margin:-12px 0 0"><span class="chip">/board/extensions</span> Markdown layers added on top of the standard agent and template prompts, never replacing them. The tree picks a file, the middle pane edits the hub layer (CodeMirror, optional Vim), and the right pane shows the resolved brief that <span class="mono">claude -p</span> receives. Redrawn from the live app at 1440px.</p>
 
   <section id="default">
     <div class="eyebrow">01 · Default</div>
     <h2>Default state</h2>
-    <div class="frame"><div class="app">
-      <aside class="side">
-        <div class="brand"><div class="logo">ai</div><div><div style="font-weight:650">Acme Hub</div><div class="subtle" style="font-size:11.5px">dtech-aidlc · hub</div></div></div>
-        <div class="switcher"><span class="subtle">▤</span><span>All repos</span><div class="grow"></div><span class="subtle">⌄</span></div>
-        <nav class="nav">
-          <a href="#"><svg><use href="#i-board"/></svg>Board<span class="count">3</span></a>
-          <a href="#"><svg><use href="#i-monitor"/></svg>Monitor</a>
-          <a href="#" aria-current="page"><svg><use href="#i-ext"/></svg>Extensions</a>
-          <a href="#"><svg><use href="#i-gear"/></svg>Settings</a>
-        </nav>
-        <div class="side-foot"><div class="row"><span class="badge ok">connected</span></div></div>
-      </aside>
-      <main class="main">
-        <div class="topbar"><div class="crumbs"><b>Extensions</b><span class="subtle">· Markdown layered on top of the standard prompts — never replaces them</span></div><div class="grow"></div>
-          <div class="seg"><button aria-pressed="true">Hub layer</button><button>Repo: api ⌄</button></div><button class="btn">✦ Expand wizard</button></div>
-        <div class="page" style="padding:16px 24px">
-          <div class="card" style="overflow:hidden">
-            <div class="ext">
-              <div class="tree" style="padding:10px">
-                <div class="eyebrow" style="padding:6px 10px">Agents · 7</div>
-                <a href="#">planner<span class="hr"><span>H</span><span>R</span></span></a>
-                <a href="#" aria-current="true">designer<span class="hr"><span class="on">H</span><span class="on">R</span></span></a>
-                <a href="#">builder<span class="hr"><span class="on">H</span><span>R</span></span></a>
-                <a href="#">tester<span class="hr"><span>H</span><span>R</span></span></a>
-                <a href="#">releaser<span class="hr"><span class="on">H</span><span class="on">R</span></span><span class="badge warn plain" style="height:16px;font-size:10px">conflict</span></a>
-                <div class="eyebrow" style="padding:14px 10px 6px">Templates · 6</div>
-                <a href="#">intent<span class="hr"><span>H</span><span>R</span></span></a>
-                <a href="#">design<span class="hr"><span class="on">H</span><span>R</span></span></a>
-                <a href="#">test-report<span class="hr"><span>H</span><span>R</span></span></a>
-                <div class="subtle" style="font-size:11px;padding:14px 10px">H hub · R repo · highlighted = present</div>
-              </div>
-              <div style="display:flex;flex-direction:column">
-                <div class="tabs"><button>Standard</button><button aria-selected="true">Hub ✎</button><button>Repo 🔒</button><div class="grow"></div><span class="chip" style="align-self:center">rev 3f9e1a2</span></div>
-                <div class="ed focus" style="flex:1;border-radius:0;border:0;box-shadow:none">
-                  <div class="ed-bar"><span class="mono">hub/agents/dtech-aidlc-designer.md</span><div class="grow"></div><span class="vim"><span class="switch on"></span>VIM</span></div>
-                  <div class="ed-body"><div class="ed-gutter">3
-2
-1
-<b>4</b>
-1
-2
-3
-4
-5
-6
-7</div><div class="ed-text"><span class="md-h">## Accessibility considerations</span>
+    <p class="lead">Hub mode, all repos. Template <b>design</b> is selected and has no hub layer yet (“new”); it, dtech-aidlc-designer and dtech-aidlc-builder have repo layers.</p>
+    <div class="frame frame-full"><div class="app grid lg:grid-cols-[232px_1fr] min-h-screen">
+<aside id="sidebar" aria-label="Sidebar" class="side lg:sticky top-0 h-screen overflow-y-auto">
+<div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3"><span aria-hidden="true" class="logo">ai</span><span class="font-semibold tracking-tight">hub</span><button id="drawer-close" type="button" class="btn btn-ghost ml-auto lg:hidden"><span aria-hidden="true">✕</span><span class="sr-only">Close navigation</span></button></div>
+<select id="repo" aria-label="Repo"><option value="">All repos</option><option value="hub">hub</option><option value="mhub" disabled>mhub (missing)</option></select>
+<nav aria-label="Repos" class="flex flex-wrap gap-1 py-2"><button type="button" aria-pressed="true" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text">All repos</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" type="button" aria-pressed="false">hub</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" type="button" disabled aria-pressed="false">mhub</button></nav>
+<nav aria-label="Screens" class="nav">
+<a href="#default" aria-current="false"><span aria-hidden="true" class="w-4 text-center">▦</span>Board</a>
+<a href="#default" aria-current="false"><span aria-hidden="true" class="w-4 text-center">◔</span>Monitor</a>
+<a href="#default" aria-current="true"><span aria-hidden="true" class="w-4 text-center">⧉</span>Extensions</a>
+<a href="#default" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⚙</span>Settings</a>
+</nav>
+<div class="side-foot"><div class="flex flex-wrap gap-1.5"><span class="badge plain">Mode: hub</span><span class="badge">GitHub: signed in</span><span role="status" class="badge ok">connected</span></div>
+<div role="group" aria-label="Theme" class="seg" data-theme-seg><button type="button" data-t="dark" aria-pressed="true">Dark</button><button type="button" data-t="light" aria-pressed="false">Light</button></div></div>
+</aside>
+<div class="flex flex-col min-w-0">
+<main id="view-extensions">
+<header id="pagebar" class="pagebar">
+<button id="nav-open" type="button" aria-expanded="false" class="btn btn-ghost nav-toggle lg:hidden"><span aria-hidden="true">☰</span><span class="sr-only">Navigation</span></button>
+<nav aria-label="Breadcrumb" class="crumbs"><h1 id="page-title" class="m-0 text-base font-semibold tracking-tight text-text">Extensions</h1></nav>
+<span class="flex-1"></span>
+<button id="palette-open" type="button" aria-keyshortcuts="Meta+K Control+K" class="btn btn-ghost">Jump to…<span class="kbd">⌘K</span></button>
+</header>
+<div class="px-4 py-6 flex flex-col gap-6">
+<div class="flex flex-wrap gap-x-3 gap-y-2 items-center">
+<div class="seg items-center" role="group" aria-label="Layer context"><button type="button" aria-pressed="true">Hub layer</button><button type="button" aria-pressed="false">Repo:</button><select class="h-[26px] py-0 border-0 bg-transparent" aria-label="Repo for the repo layer"><option value="my-cms" selected>my-cms</option><option value="my-aidlc">my-aidlc</option></select></div>
+<p class="m-0 flex-1 text-xs text-muted">Hub layer · /repos/hub/.dtech-aidlc/ · editable here</p>
+<button class="btn" type="button">Expand wizard</button>
+</div>
+<div class="card ext p-0">
+<nav class="tree" aria-label="Extension files">
+<div class="eyebrow px-2.5 pt-2 pb-1">Agents · 7</div>
+<ul class="list-none m-0 p-0 flex flex-col gap-0.5"><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-planner</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-designer</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-builder</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-tester</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-releaser</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-operator</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-loop-manager</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li></ul>
+<div class="eyebrow px-2.5 pt-2 pb-1">Templates · 6</div>
+<ul class="list-none m-0 p-0 flex flex-col gap-0.5"><li><button type="button"><span class="min-w-0 truncate">plan</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button" aria-current="true"><span class="min-w-0 truncate">design</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">build</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">test</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">deploy</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">maintain</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li></ul>
+<p class="m-0 px-2.5 pt-3 text-[11px] text-subtle">H hub · R repo · highlighted = present</p>
+</nav>
+<div class="flex flex-col">
+<div class="tabs" role="tablist" aria-label="Layer"><button type="button" role="tab" id="ext-tab-standard" aria-controls="ext-layer-panel" aria-selected="false" tabindex="-1">Standard</button><button type="button" role="tab" id="ext-tab-hub" aria-controls="ext-layer-panel" aria-label="Hub layer, editable" aria-selected="true" tabindex="0">Hub ✎</button><button type="button" role="tab" id="ext-tab-repo" aria-controls="ext-layer-panel" aria-label="Repo layer, read-only" aria-selected="false" tabindex="-1">Repo 🔒</button><div class="grow"></div><span class="chip self-center">new</span></div>
+<div class="flex-1 flex flex-col" role="tabpanel" id="ext-layer-panel" aria-labelledby="ext-tab-hub"><div class="p-3 flex flex-col"><div class="ed" data-ex="w">
+<div class="ed-bar"><span>Hub layer · .dtech-aidlc/templates/design.md</span><div class="grow"></div><button class="ed-expand" type="button" aria-pressed="false" title="Expand to fill the window">⤢ Expand</button><span class="vim"><button class="switch" type="button" role="switch" aria-checked="false" aria-label="Vim mode"></button>VIM</span></div>
+<div class="ed-body"><div class="min-h-64" data-dtech-editor=""><div class="cm" aria-hidden="true"><div class="cm-gutter" style="white-space:pre">1</div><div class="cm-content"><div class="cm-line cm-active"><span class="cm-ph">## Section heading
+What the agent must add…</span></div></div></div></div></div>
+<div class="ed-status"><span>Plain</span><div class="grow"></div><span class="ed-count">1 line · 0 chars</span><span>1:1</span></div>
+</div></div></div>
+<div aria-live="polite"></div>
+<div class="card-ft items-center"><span class="badge ok mr-auto">No validation errors</span><span class="text-xs text-subtle" role="status"></span><button class="btn btn-primary" type="button">Save hub layer</button></div>
+</div>
+<div class="flex flex-col">
+<div class="tabs" role="group" aria-label="Resolved brief or audit"><button type="button" aria-pressed="true">Resolved brief</button><button type="button" aria-pressed="false">Audit</button><div class="grow"></div><span class="self-center text-xs text-subtle">what claude -p receives</span></div>
+<pre class="m-0 p-4 overflow-auto text-xs whitespace-pre-wrap"><span class="res-std"># Spec: {{title}}
 
-Every spec.md must include a section listing:
-<span class="cl">- keyboard paths for each new <span class="cur-block">i</span>nteractive element</span>- colour-contrast checks for new tokens (WCAG AA)
-- screen-reader names for icon-only buttons
+## Requirements
+&lt;!-- R1, R2, ... Each traces to the intent's Problem or Outcome. --&gt;
 
-<span class="md-h">## Payments</span>
+## Design
+&lt;!-- Modules, files, interfaces, data changes. Fit the existing code. --&gt;
 
-Never log PANs or wallet tokens; reference the
-<span class="md-c">`payments-redaction`</span> lint in the test plan.</div></div>
-                  <div class="ed-status"><span class="mode normal">NORMAL</span><span class="cmd">:w</span><div class="grow"></div><span>markdown</span><span>4:31</span></div>
-                </div>
-                <div class="card-ft" style="border-radius:0"><span class="badge ok" style="margin-right:auto">No validation errors</span><span class="subtle" style="font-size:12px;align-self:center">Saved · rev 3f9e1a2 · 2 min ago</span><button class="btn btn-primary">Save hub layer</button></div>
-              </div>
-              <div style="display:flex;flex-direction:column">
-                <div class="tabs"><button aria-selected="true">Resolved brief</button><button>Audit</button><div class="grow"></div><span class="subtle" style="align-self:center;font-size:12px">what claude -p receives</span></div>
-                <div class="editor"><span class="std">---
-name: dtech-aidlc-designer
-stage: design
----
-You turn an approved intent.md into spec.md
-(requirements plus design in one pass)…
+## Diagrams
+&lt;!-- Mermaid code blocks. A flowchart for actors and goals (Mermaid has no use case diagram);
+     sequence for each new or changed flow. Add class / ER / state only when the design changes them.
+     If none fit, write "none" and why. --&gt;
 
-## Output
-Write spec.md with sections: Context,
-Requirements, Design, Risks…</span>
-<span class="add">## Accessibility considerations
-Every spec.md must include a section listing:
-- keyboard paths for each new interactive element
-…</span><span class="add">## Payments
-Never log PANs or wallet tokens…</span><span class="add" style="--accent:var(--st-deploy);color:var(--st-deploy);background:color-mix(in srgb,var(--st-deploy) 10%,transparent);box-shadow:inset 2px 0 0 var(--st-deploy)">## Repo · api
-Use sqlx offline mode in plan steps.</span></div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </main>
-    </div></div>
+## Acceptance criteria
+&lt;!-- AC1 (R1): Given / When / Then, or command + expected result. --&gt;
+
+## Risks
+&lt;!-- Security, data, compatibility. Mark regulated / critical items. --&gt;
+
+## Skills applied
+&lt;!-- Skill names (and versions if known), or "none". --&gt;
+</span></pre><div hidden=""><p class="m-0 p-4 text-xs text-subtle">No hub layer changes yet.</p></div>
+</div>
+</div>
+</div>
+</main>
+</div>
+</div></div>
   </section>
 
   <section id="states">
     <div class="eyebrow">02 · States</div>
     <h2>States &amp; variants</h2>
-    <div class="stack">
-    <div class="state-grid"><div class="state"><div class="eyebrow">Validation error</div><div class="ed" style="border-color:var(--err)"><div class="ed-bar"><span class="mono">hub/agents/dtech-aidlc-designer.md</span><div class="grow"></div><span class="vim"><span class="switch on"></span>VIM</span></div><div class="ed-body" style="min-height:120px"><div class="ed-gutter">1
-<b>2</b>
-1</div><div class="ed-text">---
-<span class="cl" style="background:var(--err-dim)">model: gpt-<span class="cur-block">5</span></span>---</div></div><div class="ed-status"><span class="mode normal">NORMAL</span><span style="color:var(--err)">E: front matter key “model” is not allowed in a layer</span></div></div><div class="card-ft" style="border:1px solid var(--border);border-top:0"><span class="badge err" style="margin-right:auto">1 validation error</span><button class="btn btn-primary" disabled>Save hub layer</button></div></div><div class="state"><div class="eyebrow">Repo mode · read-only</div><div class="card"><div class="tabs"><button>Standard</button><button aria-selected="true">Repo 🔒</button><div class="grow"></div><span class="badge plain" style="align-self:center">read-only in Mode 1</span></div><div class="editor" style="min-height:150px"><span class="std">## Repo · api
-Use sqlx offline mode in plan steps.</span></div><div class="card-ft"><span class="subtle" style="font-size:12px;margin-right:auto;align-self:center">Edit <span class="mono">.dtech-aidlc/agents/…</span> in the repo and commit</span><button class="btn">Copy path</button></div></div></div></div><div class="state"><div class="eyebrow">Expand wizard</div><div class="mini" style="height:460px"><div class="scrim">
-      <div class="modal" style="width:640px">
-        <div class="card-hd"><span class="h2">Expand wizard</span><div class="grow"></div><button class="btn btn-ghost btn-sm" aria-label="Close">✕</button></div>
-        <div class="card-bd" style="display:flex;flex-direction:column;gap:12px"><div class="row" style="gap:16px"><div class="field"><label>Type</label><div class="seg"><button aria-pressed="true">Agent</button><button>Template</button><button>Both</button></div></div><div class="field"><label>Layer</label><div class="seg"><button aria-pressed="true">Hub</button><button>Repo: api</button></div></div><div class="field grow"><label>Agent</label><select class="select"><option>dtech-aidlc-designer</option></select></div></div><div class="callout info"><b>i</b><div><b>Example</b> · ## Accessibility considerations — list keyboard paths, contrast checks and screen-reader names.</div></div><div class="ed"><div class="ed-bar"><span>New section</span><div class="grow"></div><span class="vim"><span class="switch on"></span>VIM</span></div><div class="ed-body" style="min-height:90px"><div class="ed-gutter"><b>1</b>
-1</div><div class="ed-text"><span class="md-h">## Performance budget</span>
-<span class="cl">Every spec lists p95 latency targets<span class="cur-bar">&#8203;</span></span></div></div><div class="ed-status"><span class="mode insert">INSERT</span><div class="grow"></div><span>2:37</span></div></div></div>
-        <div class="card-ft"><button class="btn btn-ghost">Close</button><button class="btn btn-primary">Save hub layer</button></div>
-      </div></div></div></div>
-    </div>
+    <p class="lead">Only states the live app has, as shown by its DOM and stylesheet. Each frame shows the affected region at actual size.</p>
+    <div class="state-grid"><div class="state"><div class="eyebrow">Editor focused, typing</div><p>Focus inside the editor draws the accent border and 3px ring. The status bar counts lines and characters and shows the cursor position. The tab keeps its “new” chip until the layer exists. Text shown is illustrative.</p><div class="frame pad" style="width:498px;"><div class="card ext one p-0"><div class="flex flex-col">
+<div class="tabs" role="tablist" aria-label="Layer"><button type="button" role="tab" aria-selected="false" tabindex="-1">Standard</button><button type="button" role="tab" aria-label="Hub layer, editable" aria-selected="true" tabindex="0">Hub ✎</button><button type="button" role="tab" aria-label="Repo layer, read-only" aria-selected="false" tabindex="-1">Repo 🔒</button><div class="grow"></div><span class="chip self-center">new</span></div>
+<div class="flex-1 flex flex-col" role="tabpanel"><div class="p-3 flex flex-col"><div class="ed is-focus" data-ex="w">
+<div class="ed-bar"><span>Hub layer · .dtech-aidlc/templates/design.md</span><div class="grow"></div><button class="ed-expand" type="button" aria-pressed="false" title="Expand to fill the window">⤢ Expand</button><span class="vim"><button class="switch" type="button" role="switch" aria-checked="false" aria-label="Vim mode"></button>VIM</span></div>
+<div class="ed-body"><div class="min-h-64" data-dtech-editor=""><div class="cm" aria-hidden="true"><div class="cm-gutter" style="white-space:pre">1
+2</div><div class="cm-content"><div class="cm-line">## Performance budget</div><div class="cm-line cm-active">Every spec lists p95 latency targets.</div></div></div></div></div>
+<div class="ed-status"><span>Plain</span><div class="grow"></div><span class="ed-count">2 lines · 58 chars</span><span>2:38</span></div>
+</div></div></div>
+<div aria-live="polite"></div>
+<div class="card-ft items-center"><span class="badge ok mr-auto">No validation errors</span><span class="text-xs text-subtle" role="status"></span><button class="btn btn-primary" type="button">Save hub layer</button></div>
+</div></div></div></div><div class="state"><div class="eyebrow">Vim mode on</div><p>The VIM switch is on (per browser). The status bar shows the mode in place of “Plain”: NORMAL, INSERT or VISUAL. A <span class="mono">:</span> command echoes with a blinking cursor; <span class="mono">:w</span> saves.</p><div class="frame pad" style="width:498px;"><div class="card ext one p-0"><div class="flex flex-col">
+<div class="tabs" role="tablist" aria-label="Layer"><button type="button" role="tab" aria-selected="false" tabindex="-1">Standard</button><button type="button" role="tab" aria-label="Hub layer, editable" aria-selected="true" tabindex="0">Hub ✎</button><button type="button" role="tab" aria-label="Repo layer, read-only" aria-selected="false" tabindex="-1">Repo 🔒</button><div class="grow"></div><span class="chip self-center">new</span></div>
+<div class="flex-1 flex flex-col" role="tabpanel"><div class="p-3 flex flex-col"><div class="ed" data-ex="w">
+<div class="ed-bar"><span>Hub layer · .dtech-aidlc/templates/design.md</span><div class="grow"></div><button class="ed-expand" type="button" aria-pressed="false" title="Expand to fill the window">⤢ Expand</button><span class="vim"><button class="switch on" type="button" role="switch" aria-checked="true" aria-label="Vim mode"></button>VIM</span></div>
+<div class="ed-body"><div class="min-h-64" data-dtech-editor=""><div class="cm" aria-hidden="true"><div class="cm-gutter" style="white-space:pre">1
+2</div><div class="cm-content"><div class="cm-line">## Performance budget</div><div class="cm-line cm-active">Every spec lists p95 latency target<span class="cm-fat">s</span>.</div></div></div></div></div>
+<div class="ed-status"><span class="mode normal">NORMAL</span><div class="grow"></div><span class="ed-count">2 lines · 58 chars</span><span>2:36</span></div>
+</div></div></div>
+<div aria-live="polite"></div>
+<div class="card-ft items-center"><span class="badge ok mr-auto">No validation errors</span><span class="text-xs text-subtle" role="status"></span><button class="btn btn-primary" type="button">Save hub layer</button></div>
+</div></div><div class="flex flex-col gap-1.5" style="margin-top:12px"><div class="ed" style="border-radius:8px"><div class="ed-status" style="border-top:0"><span class="mode insert">INSERT</span><div class="grow"></div><span class="ed-count">2 lines · 58 chars</span><span>2:36</span></div></div><div class="ed" style="border-radius:8px"><div class="ed-status" style="border-top:0"><span class="mode visual">VISUAL</span><div class="grow"></div><span class="ed-count">2 lines · 58 chars</span><span>2:36</span></div></div><div class="ed" style="border-radius:8px"><div class="ed-status" style="border-top:0"><span class="cmd">:w</span><div class="grow"></div><span class="ed-count">2 lines · 58 chars</span><span>2:36</span></div></div></div></div></div><div class="state"><div class="eyebrow">Validation error</div><p>When the layer fails validation, the footer badge switches from “No validation errors” to the error style. The error count and wording shown here are illustrative.</p><div class="frame pad" style="width:498px;"><div class="card ext one p-0"><div class="flex flex-col">
+<div class="tabs" role="tablist" aria-label="Layer"><button type="button" role="tab" aria-selected="false" tabindex="-1">Standard</button><button type="button" role="tab" aria-label="Hub layer, editable" aria-selected="true" tabindex="0">Hub ✎</button><button type="button" role="tab" aria-label="Repo layer, read-only" aria-selected="false" tabindex="-1">Repo 🔒</button><div class="grow"></div><span class="chip self-center">new</span></div>
+<div class="flex-1 flex flex-col" role="tabpanel"><div class="p-3 flex flex-col"><div class="ed" data-ex="w">
+<div class="ed-bar"><span>Hub layer · .dtech-aidlc/templates/design.md</span><div class="grow"></div><button class="ed-expand" type="button" aria-pressed="false" title="Expand to fill the window">⤢ Expand</button><span class="vim"><button class="switch" type="button" role="switch" aria-checked="false" aria-label="Vim mode"></button>VIM</span></div>
+<div class="ed-body"><div class="min-h-64" data-dtech-editor=""><div class="cm" aria-hidden="true"><div class="cm-gutter" style="white-space:pre">1
+2
+3</div><div class="cm-content"><div class="cm-line">---</div><div class="cm-line cm-active">model: x</div><div class="cm-line">---</div></div></div></div></div>
+<div class="ed-status"><span>Plain</span><div class="grow"></div><span class="ed-count">3 lines · 16 chars</span><span>2:9</span></div>
+</div></div></div>
+<div aria-live="polite"></div>
+<div class="card-ft items-center"><span class="badge err mr-auto">1 validation error</span><span class="text-xs text-subtle" role="status"></span><button class="btn btn-primary" type="button">Save hub layer</button></div>
+</div></div></div></div><div class="state"><div class="eyebrow">Editor expanded</div><p>⤢ Expand is a pressed toggle. The editor fills the window 24px from each edge over a 60% black scrim. Pressing it again restores the inline editor.</p><div class="frame x" style="width:720px;height:460px;"><div style="padding:21px 14px;display:flex;flex-direction:column;gap:21px"><div class="flex flex-wrap gap-x-3 gap-y-2 items-center">
+<div class="seg items-center" role="group" aria-label="Layer context"><button type="button" aria-pressed="true">Hub layer</button><button type="button" aria-pressed="false">Repo:</button><select class="h-[26px] py-0 border-0 bg-transparent" aria-label="Repo for the repo layer"><option value="my-cms" selected>my-cms</option><option value="my-aidlc">my-aidlc</option></select></div>
+<p class="m-0 flex-1 text-xs text-muted">Hub layer · /repos/hub/.dtech-aidlc/ · editable here</p>
+<button class="btn" type="button">Expand wizard</button>
+</div><div class="card ext p-0" style="width:1180px"><nav class="tree" aria-label="Extension files">
+<div class="eyebrow px-2.5 pt-2 pb-1">Agents · 7</div>
+<ul class="list-none m-0 p-0 flex flex-col gap-0.5"><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-planner</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-designer</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-builder</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-tester</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-releaser</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-operator</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-loop-manager</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li></ul>
+<div class="eyebrow px-2.5 pt-2 pb-1">Templates · 6</div>
+<ul class="list-none m-0 p-0 flex flex-col gap-0.5"><li><button type="button"><span class="min-w-0 truncate">plan</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button" aria-current="true"><span class="min-w-0 truncate">design</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">build</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">test</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">deploy</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">maintain</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li></ul>
+<p class="m-0 px-2.5 pt-3 text-[11px] text-subtle">H hub · R repo · highlighted = present</p>
+</nav><div class="flex flex-col">
+<div class="tabs" role="tablist" aria-label="Layer"><button type="button" role="tab" aria-selected="false" tabindex="-1">Standard</button><button type="button" role="tab" aria-label="Hub layer, editable" aria-selected="true" tabindex="0">Hub ✎</button><button type="button" role="tab" aria-label="Repo layer, read-only" aria-selected="false" tabindex="-1">Repo 🔒</button><div class="grow"></div><span class="chip self-center">new</span></div>
+<div class="flex-1 flex flex-col" role="tabpanel"><div class="p-3 flex flex-col"><div class="ed" data-ex="w">
+<div class="ed-bar"><span>Hub layer · .dtech-aidlc/templates/design.md</span><div class="grow"></div><button class="ed-expand" type="button" aria-pressed="false" title="Expand to fill the window">⤢ Expand</button><span class="vim"><button class="switch" type="button" role="switch" aria-checked="false" aria-label="Vim mode"></button>VIM</span></div>
+<div class="ed-body"><div class="min-h-64" data-dtech-editor=""><div class="cm" aria-hidden="true"><div class="cm-gutter" style="white-space:pre">1</div><div class="cm-content"><div class="cm-line cm-active"><span class="cm-ph">## Section heading
+What the agent must add…</span></div></div></div></div></div>
+<div class="ed-status"><span>Plain</span><div class="grow"></div><span class="ed-count">1 line · 0 chars</span><span>1:1</span></div>
+</div></div></div>
+<div aria-live="polite"></div>
+<div class="card-ft items-center"><span class="badge ok mr-auto">No validation errors</span><span class="text-xs text-subtle" role="status"></span><button class="btn btn-primary" type="button">Save hub layer</button></div>
+</div><div class="flex flex-col">
+<div class="tabs" role="group" aria-label="Resolved brief or audit"><button type="button" aria-pressed="true">Resolved brief</button><button type="button" aria-pressed="false">Audit</button><div class="grow"></div><span class="self-center text-xs text-subtle">what claude -p receives</span></div>
+<pre class="m-0 p-4 overflow-auto text-xs whitespace-pre-wrap"><span class="res-std"># Spec: {{title}}
+
+## Requirements
+&lt;!-- R1, R2, ... Each traces to the intent's Problem or Outcome. --&gt;
+
+## Design
+&lt;!-- Modules, files, interfaces, data changes. Fit the existing code. --&gt;
+
+## Diagrams
+&lt;!-- Mermaid code blocks. A flowchart for actors and goals (Mermaid has no use case diagram);
+     sequence for each new or changed flow. Add class / ER / state only when the design changes them.
+     If none fit, write "none" and why. --&gt;
+
+## Acceptance criteria
+&lt;!-- AC1 (R1): Given / When / Then, or command + expected result. --&gt;
+
+## Risks
+&lt;!-- Security, data, compatibility. Mark regulated / critical items. --&gt;
+
+## Skills applied
+&lt;!-- Skill names (and versions if known), or "none". --&gt;
+</span></pre><div hidden=""><p class="m-0 p-4 text-xs text-subtle">No hub layer changes yet.</p></div>
+</div></div></div><div class="ed ed-full" data-ex="w">
+<div class="ed-bar"><span>Hub layer · .dtech-aidlc/templates/design.md</span><div class="grow"></div><button class="ed-expand" type="button" aria-pressed="true" title="Expand to fill the window">⤢ Expand</button><span class="vim"><button class="switch" type="button" role="switch" aria-checked="false" aria-label="Vim mode"></button>VIM</span></div>
+<div class="ed-body"><div class="min-h-64" data-dtech-editor=""><div class="cm" aria-hidden="true"><div class="cm-gutter" style="white-space:pre">1
+2</div><div class="cm-content"><div class="cm-line">## Performance budget</div><div class="cm-line cm-active">Every spec lists p95 latency targets.</div></div></div></div></div>
+<div class="ed-status"><span>Plain</span><div class="grow"></div><span class="ed-count">2 lines · 58 chars</span><span>2:38</span></div>
+</div></div></div><div class="state"><div class="eyebrow">Resolved brief with layer additions</div><p>Standard text stays dimmed. Hub-layer additions are tinted in the accent with a 2px bar; repo-layer additions use the deploy hue. Layer text shown is illustrative.</p><div class="frame pad" style="width:498px;"><div class="card ext one p-0"><div class="flex flex-col">
+<div class="tabs" role="group" aria-label="Resolved brief or audit"><button type="button" aria-pressed="true">Resolved brief</button><button type="button" aria-pressed="false">Audit</button><div class="grow"></div><span class="self-center text-xs text-subtle">what claude -p receives</span></div>
+<pre class="m-0 p-4 overflow-auto text-xs whitespace-pre-wrap"><span class="res-std"># Spec: {{title}}
+
+## Requirements
+&lt;!-- R1, R2, ... Each traces to the intent's Problem or Outcome. --&gt;
+
+## Design
+&lt;!-- Modules, files, interfaces, data changes. Fit the existing code. --&gt;
+
+## Diagrams
+&lt;!-- Mermaid code blocks. A flowchart for actors and goals (Mermaid has no use case diagram);
+     sequence for each new or changed flow. Add class / ER / state only when the design changes them.
+     If none fit, write "none" and why. --&gt;
+
+## Acceptance criteria
+&lt;!-- AC1 (R1): Given / When / Then, or command + expected result. --&gt;
+
+## Risks
+&lt;!-- Security, data, compatibility. Mark regulated / critical items. --&gt;
+
+## Skills applied
+&lt;!-- Skill names (and versions if known), or "none". --&gt;
+</span><span class="res-hub">
+## Performance budget
+Every spec lists p95 latency targets.
+</span><span class="res-repo">## my-cms
+Use the CMS staging API in examples.
+</span></pre><div hidden=""><p class="m-0 p-4 text-xs text-subtle">No hub layer changes yet.</p></div>
+</div></div></div></div><div class="state"><div class="eyebrow">Audit: empty</div><p>The Audit toggle swaps the brief for this layer’s change history. With no saved changes it shows this empty line.</p><div class="frame pad" style="width:498px;"><div class="card ext one p-0"><div class="flex flex-col">
+<div class="tabs" role="group" aria-label="Resolved brief or audit"><button type="button" aria-pressed="false">Resolved brief</button><button type="button" aria-pressed="true">Audit</button><div class="grow"></div><span class="self-center text-xs text-subtle">what claude -p receives</span></div>
+<pre class="m-0 p-4 overflow-auto text-xs whitespace-pre-wrap" hidden><span class="res-std"># Spec: {{title}}
+
+## Requirements
+&lt;!-- R1, R2, ... Each traces to the intent's Problem or Outcome. --&gt;
+
+## Design
+&lt;!-- Modules, files, interfaces, data changes. Fit the existing code. --&gt;
+
+## Diagrams
+&lt;!-- Mermaid code blocks. A flowchart for actors and goals (Mermaid has no use case diagram);
+     sequence for each new or changed flow. Add class / ER / state only when the design changes them.
+     If none fit, write "none" and why. --&gt;
+
+## Acceptance criteria
+&lt;!-- AC1 (R1): Given / When / Then, or command + expected result. --&gt;
+
+## Risks
+&lt;!-- Security, data, compatibility. Mark regulated / critical items. --&gt;
+
+## Skills applied
+&lt;!-- Skill names (and versions if known), or "none". --&gt;
+</span></pre><div><p class="m-0 p-4 text-xs text-subtle">No hub layer changes yet.</p></div>
+</div></div></div></div><div class="state"><div class="eyebrow">Layer tabs and context</div><p>Standard and Repo 🔒 are read-only; only Hub ✎ is editable. The layer-context control switches between the hub layer and a chosen repo’s layer.</p><div class="frame pad" style="width:498px;"><div class="card" style="overflow:hidden"><div class="tabs" role="tablist" aria-label="Layer"><button type="button" role="tab" aria-selected="true" tabindex="0">Standard</button><button type="button" role="tab" aria-label="Hub layer, editable" aria-selected="false" tabindex="-1">Hub ✎</button><button type="button" role="tab" aria-label="Repo layer, read-only" aria-selected="false" tabindex="-1">Repo 🔒</button><div class="grow"></div><span class="chip self-center">new</span></div><div class="tabs" role="tablist" aria-label="Layer"><button type="button" role="tab" aria-selected="false" tabindex="-1">Standard</button><button type="button" role="tab" aria-label="Hub layer, editable" aria-selected="true" tabindex="0">Hub ✎</button><button type="button" role="tab" aria-label="Repo layer, read-only" aria-selected="false" tabindex="-1">Repo 🔒</button><div class="grow"></div><span class="chip self-center">new</span></div><div class="tabs" role="tablist" aria-label="Layer"><button type="button" role="tab" aria-selected="false" tabindex="-1">Standard</button><button type="button" role="tab" aria-label="Hub layer, editable" aria-selected="false" tabindex="-1">Hub ✎</button><button type="button" role="tab" aria-label="Repo layer, read-only" aria-selected="true" tabindex="0">Repo 🔒</button><div class="grow"></div><span class="chip self-center">new</span></div></div><div style="display:flex;flex-direction:column;gap:10px;margin-top:14px"><div class="flex flex-wrap gap-x-3 gap-y-2 items-center">
+<div class="seg items-center" role="group" aria-label="Layer context"><button type="button" aria-pressed="true">Hub layer</button><button type="button" aria-pressed="false">Repo:</button><select class="h-[26px] py-0 border-0 bg-transparent" aria-label="Repo for the repo layer"><option value="my-cms" selected>my-cms</option><option value="my-aidlc">my-aidlc</option></select></div>
+<p class="m-0 flex-1 text-xs text-muted">Hub layer · /repos/hub/.dtech-aidlc/ · editable here</p>
+<button class="btn" type="button">Expand wizard</button>
+</div><div class="seg items-center" role="group" aria-label="Layer context" style="align-self:flex-start"><button type="button" aria-pressed="false">Hub layer</button><button type="button" aria-pressed="true">Repo:</button><select class="h-[26px] py-0 border-0 bg-transparent" aria-label="Repo for the repo layer"><option>my-cms</option><option>my-aidlc</option></select></div></div></div></div><div class="state"><div class="eyebrow">Tree rows</div><p>Hover uses surface-2 and the selected file uses accent-dim. An H/R tile is highlighted when that layer exists; each tile carries screen-reader text such as “, repo layer present”.</p><div class="frame pad" style="width:268px;"><div class="card ext one p-0" style="min-height:0"><nav class="tree" aria-label="Extension files (example)"><ul class="list-none m-0 p-0 flex flex-col gap-0.5"><li><button type="button" class="is-hover"><span class="min-w-0 truncate">plan</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button" aria-current="true"><span class="min-w-0 truncate">design</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-designer</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-loop-manager</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li></ul><p class="m-0 px-2.5 pt-3 text-[11px] text-subtle">H hub · R repo · highlighted = present</p></nav></div></div></div><div class="state"><div class="eyebrow">Narrow window (under 1024px)</div><p>The sidebar becomes an off-canvas drawer opened by ☰. The page bar wraps and hides the ⌘K hint, controls grow to 44px, and tree, editor and brief stack in one column. The frame scrolls.</p><div class="frame scroll" style="width:390px;height:844px;"><div class="app grid lg:grid-cols-[232px_1fr] min-h-screen narrow">
+<aside aria-label="Sidebar" class="side lg:sticky top-0 h-screen overflow-y-auto">
+<div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3"><span aria-hidden="true" class="logo">ai</span><span class="font-semibold tracking-tight">hub</span><button type="button" class="btn btn-ghost ml-auto lg:hidden"><span aria-hidden="true">✕</span><span class="sr-only">Close navigation</span></button></div>
+<select aria-label="Repo"><option value="">All repos</option><option value="hub">hub</option><option value="mhub" disabled>mhub (missing)</option></select>
+<nav aria-label="Repos" class="flex flex-wrap gap-1 py-2"><button type="button" aria-pressed="true" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text">All repos</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" type="button" aria-pressed="false">hub</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" type="button" disabled aria-pressed="false">mhub</button></nav>
+<nav aria-label="Screens" class="nav">
+<a href="#default" aria-current="false"><span aria-hidden="true" class="w-4 text-center">▦</span>Board</a>
+<a href="#default" aria-current="false"><span aria-hidden="true" class="w-4 text-center">◔</span>Monitor</a>
+<a href="#default" aria-current="true"><span aria-hidden="true" class="w-4 text-center">⧉</span>Extensions</a>
+<a href="#default" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⚙</span>Settings</a>
+</nav>
+<div class="side-foot"><div class="flex flex-wrap gap-1.5"><span class="badge plain">Mode: hub</span><span class="badge">GitHub: signed in</span><span role="status" class="badge ok">connected</span></div>
+<div role="group" aria-label="Theme" class="seg" data-theme-seg><button type="button" data-t="dark" aria-pressed="true">Dark</button><button type="button" data-t="light" aria-pressed="false">Light</button></div></div>
+</aside>
+<div class="flex flex-col min-w-0">
+<main>
+<header class="pagebar">
+<button type="button" aria-expanded="false" class="btn btn-ghost nav-toggle lg:hidden"><span aria-hidden="true">☰</span><span class="sr-only">Navigation</span></button>
+<nav aria-label="Breadcrumb" class="crumbs"><h1 class="m-0 text-base font-semibold tracking-tight text-text">Extensions</h1></nav>
+<span class="flex-1"></span>
+<button type="button" aria-keyshortcuts="Meta+K Control+K" class="btn btn-ghost">Jump to…<span class="kbd">⌘K</span></button>
+</header>
+<div class="px-4 py-6 flex flex-col gap-6">
+<div class="flex flex-wrap gap-x-3 gap-y-2 items-center">
+<div class="seg items-center" role="group" aria-label="Layer context"><button type="button" aria-pressed="true">Hub layer</button><button type="button" aria-pressed="false">Repo:</button><select class="h-[26px] py-0 border-0 bg-transparent" aria-label="Repo for the repo layer"><option value="my-cms" selected>my-cms</option><option value="my-aidlc">my-aidlc</option></select></div>
+<p class="m-0 flex-1 text-xs text-muted">Hub layer · /repos/hub/.dtech-aidlc/ · editable here</p>
+<button class="btn" type="button">Expand wizard</button>
+</div>
+<div class="card ext p-0">
+<nav class="tree" aria-label="Extension files">
+<div class="eyebrow px-2.5 pt-2 pb-1">Agents · 7</div>
+<ul class="list-none m-0 p-0 flex flex-col gap-0.5"><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-planner</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-designer</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-builder</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-tester</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-releaser</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-operator</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-loop-manager</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li></ul>
+<div class="eyebrow px-2.5 pt-2 pb-1">Templates · 6</div>
+<ul class="list-none m-0 p-0 flex flex-col gap-0.5"><li><button type="button"><span class="min-w-0 truncate">plan</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button" aria-current="true"><span class="min-w-0 truncate">design</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">build</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">test</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">deploy</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">maintain</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li></ul>
+<p class="m-0 px-2.5 pt-3 text-[11px] text-subtle">H hub · R repo · highlighted = present</p>
+</nav>
+<div class="flex flex-col">
+<div class="tabs" role="tablist" aria-label="Layer"><button type="button" role="tab" aria-selected="false" tabindex="-1">Standard</button><button type="button" role="tab" aria-label="Hub layer, editable" aria-selected="true" tabindex="0">Hub ✎</button><button type="button" role="tab" aria-label="Repo layer, read-only" aria-selected="false" tabindex="-1">Repo 🔒</button><div class="grow"></div><span class="chip self-center">new</span></div>
+<div class="flex-1 flex flex-col" role="tabpanel"><div class="p-3 flex flex-col"><div class="ed" data-ex="w">
+<div class="ed-bar"><span>Hub layer · .dtech-aidlc/templates/design.md</span><div class="grow"></div><button class="ed-expand" type="button" aria-pressed="false" title="Expand to fill the window">⤢ Expand</button><span class="vim"><button class="switch" type="button" role="switch" aria-checked="false" aria-label="Vim mode"></button>VIM</span></div>
+<div class="ed-body"><div class="min-h-64" data-dtech-editor=""><div class="cm" aria-hidden="true"><div class="cm-gutter" style="white-space:pre">1</div><div class="cm-content"><div class="cm-line cm-active"><span class="cm-ph">## Section heading
+What the agent must add…</span></div></div></div></div></div>
+<div class="ed-status"><span>Plain</span><div class="grow"></div><span class="ed-count">1 line · 0 chars</span><span>1:1</span></div>
+</div></div></div>
+<div aria-live="polite"></div>
+<div class="card-ft items-center"><span class="badge ok mr-auto">No validation errors</span><span class="text-xs text-subtle" role="status"></span><button class="btn btn-primary" type="button">Save hub layer</button></div>
+</div>
+<div class="flex flex-col">
+<div class="tabs" role="group" aria-label="Resolved brief or audit"><button type="button" aria-pressed="true">Resolved brief</button><button type="button" aria-pressed="false">Audit</button><div class="grow"></div><span class="self-center text-xs text-subtle">what claude -p receives</span></div>
+<pre class="m-0 p-4 overflow-auto text-xs whitespace-pre-wrap"><span class="res-std"># Spec: {{title}}
+
+## Requirements
+&lt;!-- R1, R2, ... Each traces to the intent's Problem or Outcome. --&gt;
+
+## Design
+&lt;!-- Modules, files, interfaces, data changes. Fit the existing code. --&gt;
+
+## Diagrams
+&lt;!-- Mermaid code blocks. A flowchart for actors and goals (Mermaid has no use case diagram);
+     sequence for each new or changed flow. Add class / ER / state only when the design changes them.
+     If none fit, write "none" and why. --&gt;
+
+## Acceptance criteria
+&lt;!-- AC1 (R1): Given / When / Then, or command + expected result. --&gt;
+
+## Risks
+&lt;!-- Security, data, compatibility. Mark regulated / critical items. --&gt;
+
+## Skills applied
+&lt;!-- Skill names (and versions if known), or "none". --&gt;
+</span></pre><div hidden=""><p class="m-0 p-4 text-xs text-subtle">No hub layer changes yet.</p></div>
+</div>
+</div>
+</div>
+</main>
+</div>
+</div></div></div><div class="state"><div class="eyebrow">Narrow window: drawer open</div><p>☰ slides the sidebar in (280px or 85% of the width) over a 60% black backdrop. ✕ closes it.</p><div class="frame x" style="width:390px;height:844px;"><div class="app grid lg:grid-cols-[232px_1fr] min-h-screen narrow">
+<aside aria-label="Sidebar" class="side open lg:sticky top-0 h-screen overflow-y-auto">
+<div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3"><span aria-hidden="true" class="logo">ai</span><span class="font-semibold tracking-tight">hub</span><button type="button" class="btn btn-ghost ml-auto lg:hidden"><span aria-hidden="true">✕</span><span class="sr-only">Close navigation</span></button></div>
+<select aria-label="Repo"><option value="">All repos</option><option value="hub">hub</option><option value="mhub" disabled>mhub (missing)</option></select>
+<nav aria-label="Repos" class="flex flex-wrap gap-1 py-2"><button type="button" aria-pressed="true" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text">All repos</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" type="button" aria-pressed="false">hub</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" type="button" disabled aria-pressed="false">mhub</button></nav>
+<nav aria-label="Screens" class="nav">
+<a href="#default" aria-current="false"><span aria-hidden="true" class="w-4 text-center">▦</span>Board</a>
+<a href="#default" aria-current="false"><span aria-hidden="true" class="w-4 text-center">◔</span>Monitor</a>
+<a href="#default" aria-current="true"><span aria-hidden="true" class="w-4 text-center">⧉</span>Extensions</a>
+<a href="#default" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⚙</span>Settings</a>
+</nav>
+<div class="side-foot"><div class="flex flex-wrap gap-1.5"><span class="badge plain">Mode: hub</span><span class="badge">GitHub: signed in</span><span role="status" class="badge ok">connected</span></div>
+<div role="group" aria-label="Theme" class="seg" data-theme-seg><button type="button" data-t="dark" aria-pressed="true">Dark</button><button type="button" data-t="light" aria-pressed="false">Light</button></div></div>
+</aside><div class="drawer-backdrop"></div>
+<div class="flex flex-col min-w-0">
+<main>
+<header class="pagebar">
+<button type="button" aria-expanded="false" class="btn btn-ghost nav-toggle lg:hidden"><span aria-hidden="true">☰</span><span class="sr-only">Navigation</span></button>
+<nav aria-label="Breadcrumb" class="crumbs"><h1 class="m-0 text-base font-semibold tracking-tight text-text">Extensions</h1></nav>
+<span class="flex-1"></span>
+<button type="button" aria-keyshortcuts="Meta+K Control+K" class="btn btn-ghost">Jump to…<span class="kbd">⌘K</span></button>
+</header>
+<div class="px-4 py-6 flex flex-col gap-6">
+<div class="flex flex-wrap gap-x-3 gap-y-2 items-center">
+<div class="seg items-center" role="group" aria-label="Layer context"><button type="button" aria-pressed="true">Hub layer</button><button type="button" aria-pressed="false">Repo:</button><select class="h-[26px] py-0 border-0 bg-transparent" aria-label="Repo for the repo layer"><option value="my-cms" selected>my-cms</option><option value="my-aidlc">my-aidlc</option></select></div>
+<p class="m-0 flex-1 text-xs text-muted">Hub layer · /repos/hub/.dtech-aidlc/ · editable here</p>
+<button class="btn" type="button">Expand wizard</button>
+</div>
+<div class="card ext p-0">
+<nav class="tree" aria-label="Extension files">
+<div class="eyebrow px-2.5 pt-2 pb-1">Agents · 7</div>
+<ul class="list-none m-0 p-0 flex flex-col gap-0.5"><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-planner</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-designer</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-builder</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-tester</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-releaser</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-operator</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">dtech-aidlc-loop-manager</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li></ul>
+<div class="eyebrow px-2.5 pt-2 pb-1">Templates · 6</div>
+<ul class="list-none m-0 p-0 flex flex-col gap-0.5"><li><button type="button"><span class="min-w-0 truncate">plan</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button" aria-current="true"><span class="min-w-0 truncate">design</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span class="on" title="repo layer present">R<span class="sr-only">, repo layer present</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">build</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">test</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">deploy</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li><li><button type="button"><span class="min-w-0 truncate">maintain</span><span class="hr"><span title="no hub layer">H<span class="sr-only">, no hub layer</span></span><span title="no repo layer">R<span class="sr-only">, no repo layer</span></span></span></button></li></ul>
+<p class="m-0 px-2.5 pt-3 text-[11px] text-subtle">H hub · R repo · highlighted = present</p>
+</nav>
+<div class="flex flex-col">
+<div class="tabs" role="tablist" aria-label="Layer"><button type="button" role="tab" aria-selected="false" tabindex="-1">Standard</button><button type="button" role="tab" aria-label="Hub layer, editable" aria-selected="true" tabindex="0">Hub ✎</button><button type="button" role="tab" aria-label="Repo layer, read-only" aria-selected="false" tabindex="-1">Repo 🔒</button><div class="grow"></div><span class="chip self-center">new</span></div>
+<div class="flex-1 flex flex-col" role="tabpanel"><div class="p-3 flex flex-col"><div class="ed" data-ex="w">
+<div class="ed-bar"><span>Hub layer · .dtech-aidlc/templates/design.md</span><div class="grow"></div><button class="ed-expand" type="button" aria-pressed="false" title="Expand to fill the window">⤢ Expand</button><span class="vim"><button class="switch" type="button" role="switch" aria-checked="false" aria-label="Vim mode"></button>VIM</span></div>
+<div class="ed-body"><div class="min-h-64" data-dtech-editor=""><div class="cm" aria-hidden="true"><div class="cm-gutter" style="white-space:pre">1</div><div class="cm-content"><div class="cm-line cm-active"><span class="cm-ph">## Section heading
+What the agent must add…</span></div></div></div></div></div>
+<div class="ed-status"><span>Plain</span><div class="grow"></div><span class="ed-count">1 line · 0 chars</span><span>1:1</span></div>
+</div></div></div>
+<div aria-live="polite"></div>
+<div class="card-ft items-center"><span class="badge ok mr-auto">No validation errors</span><span class="text-xs text-subtle" role="status"></span><button class="btn btn-primary" type="button">Save hub layer</button></div>
+</div>
+<div class="flex flex-col">
+<div class="tabs" role="group" aria-label="Resolved brief or audit"><button type="button" aria-pressed="true">Resolved brief</button><button type="button" aria-pressed="false">Audit</button><div class="grow"></div><span class="self-center text-xs text-subtle">what claude -p receives</span></div>
+<pre class="m-0 p-4 overflow-auto text-xs whitespace-pre-wrap"><span class="res-std"># Spec: {{title}}
+
+## Requirements
+&lt;!-- R1, R2, ... Each traces to the intent's Problem or Outcome. --&gt;
+
+## Design
+&lt;!-- Modules, files, interfaces, data changes. Fit the existing code. --&gt;
+
+## Diagrams
+&lt;!-- Mermaid code blocks. A flowchart for actors and goals (Mermaid has no use case diagram);
+     sequence for each new or changed flow. Add class / ER / state only when the design changes them.
+     If none fit, write "none" and why. --&gt;
+
+## Acceptance criteria
+&lt;!-- AC1 (R1): Given / When / Then, or command + expected result. --&gt;
+
+## Risks
+&lt;!-- Security, data, compatibility. Mark regulated / critical items. --&gt;
+
+## Skills applied
+&lt;!-- Skill names (and versions if known), or "none". --&gt;
+</span></pre><div hidden=""><p class="m-0 p-4 text-xs text-subtle">No hub layer changes yet.</p></div>
+</div>
+</div>
+</div>
+</main>
+</div>
+</div></div></div></div>
   </section>
 
   <section id="spec">
     <div class="eyebrow">03 · Spec</div>
     <h2>Regions &amp; behaviour</h2>
-    <div class="card table-wrap"><table class="spec"><thead><tr><th>Region</th><th>Contents</th><th>Behaviour</th></tr></thead><tbody><tr><td>Top bar</td><td>Layer segmented control (Hub | Repo: x ⌄), Expand wizard</td><td class="muted">Repo layer is read-only in the hub UI; Mode 1 is read-only throughout</td></tr><tr><td>Tree</td><td>Agents (n) and Templates (n); H/R presence badges; conflict badge</td><td class="muted">Selection drives both panes</td></tr><tr><td>Editor</td><td>Layer tabs (Standard, Hub ✎, Repo 🔒), path, revision, Vim editor</td><td class="muted">Validated 300 ms after typing stops; <span class='mono'>:w</span> = Save; Save is disabled while there are errors</td></tr><tr><td>Resolved brief</td><td>Standard text dimmed; hub additions in accent; repo additions in the deploy hue</td><td class="muted">Audit tab shows the last 10 changes</td></tr><tr><td>Expand wizard</td><td>Type, layer, agent/stage, example, editor per target</td><td class="muted">Repo layer offers Copy suggestion instead of Save</td></tr></tbody></table></div>
+    <div class="card table-wrap"><table class="spec"><thead><tr><th>Region</th><th>Contents</th><th>Behaviour</th></tr></thead><tbody><tr><td>Sidebar</td><td>Logo + “hub”; repo select (All repos, hub, mhub (missing) disabled); repo chips; nav Board · Monitor · Extensions (current) · Settings; footer badges Mode: hub, GitHub: signed in, connected; Dark/Light switch</td><td>Sticky at full height from 1024px up; off-canvas drawer below that (☰ opens, ✕ closes). Theme is stored per browser</td></tr><tr><td>Page bar</td><td>“Extensions” title; Jump to… with a ⌘K hint</td><td>Sticky with a blurred background. ⌘K / Ctrl+K opens the jump palette</td></tr><tr><td>Layer context bar</td><td>Segmented control: Hub layer | Repo: [my-cms ▾] (repos: my-cms, my-aidlc); path line “Hub layer · /repos/hub/.dtech-aidlc/ · editable here”; Expand wizard button</td><td>Chooses which layer the page targets. The path line names the folder and whether it can be edited here. Expand wizard opens the guided wizard (not drawn: its contents weren’t captured from the live app)</td></tr><tr><td>File tree</td><td>Agents · 7 (dtech-aidlc-planner … loop-manager) and Templates · 6 (plan, design, build, test, deploy, maintain); 16px H/R tiles per row; legend “H hub · R repo · highlighted = present”</td><td>Selecting a row loads it in the editor and the brief; the current row uses accent-dim. Long names truncate with an ellipsis. Tiles carry screen-reader text (“no hub layer”, “repo layer present”)</td></tr><tr><td>Layer tabs</td><td>Standard · Hub ✎ · Repo 🔒; “new” chip on the right</td><td>Real ARIA tabs (roving tabindex). Hub is “Hub layer, editable”; Repo is “Repo layer, read-only”. “new” marks a layer file that doesn’t exist yet</td></tr><tr><td>Editor</td><td>Bar: layer + path (“Hub layer · .dtech-aidlc/templates/design.md”), ⤢ Expand toggle, VIM switch. Body: lazily loaded CodeMirror (16rem minimum) with placeholder “## Section heading / What the agent must add…”. Status: mode (Plain / NORMAL / INSERT / VISUAL), line · char count, line:col</td><td>The accent ring shows focus. Expand fills the window 24px from each edge over a scrim. The VIM switch is a role=switch saved per browser; <span class="mono">:w</span> runs the same save</td></tr><tr><td>Footer</td><td>Validation badge (“No validation errors” or the error style), status text, Save hub layer (primary)</td><td>Validation result and save status are announced politely (aria-live / role=status)</td></tr><tr><td>Resolved brief / Audit</td><td>Toggle Resolved brief | Audit; caption “what claude -p receives”; monospace preview of the standard brief (# Spec, Requirements, Design, Diagrams, Acceptance criteria, Risks, Skills applied)</td><td>Standard text is dimmed; hub additions use the accent tint and bar; repo additions use the deploy hue. Audit lists layer changes, or shows “No hub layer changes yet.”</td></tr><tr><td>Responsive</td><td>Three-column card (240px · 1fr · 1fr, 560px minimum height) from 1024px up</td><td>Below 1024px: one column, drawer navigation, wrapping page bar, 44px controls</td></tr></tbody></table></div>
   </section>
   <div class="pager"><a href="monitor.html"><div class="card"><div class="eyebrow">← Previous</div><b>Monitor</b></div></a><a href="settings.html" style="text-align:right"><div class="card"><div class="eyebrow">Next →</div><b>Settings</b></div></a></div>
 </div>
 <script>
-  // Theme switch: header button and sidebar segmented control both drive <html data-theme>.
-  const sync = () => document.querySelectorAll('[data-theme-seg] button').forEach(b =>
-    b.setAttribute('aria-pressed', String((document.documentElement.dataset.theme || '') === b.dataset.t)));
-  document.addEventListener('click', e => {
-    const b = e.target.closest('[data-theme-seg] button'); if (b) document.documentElement.dataset.theme = b.dataset.t;
-    setTimeout(sync);
-  });
+  // ◐ Theme and every in-frame Dark/Light switch set <html data-theme>.
+  const root = document.documentElement;
+  const set = t => { root.dataset.theme = t;
+    document.querySelectorAll('[data-theme-seg] button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.t === t))); };
+  document.getElementById('theme-toggle').addEventListener('click', () => set(root.dataset.theme === 'light' ? 'dark' : 'light'));
+  document.addEventListener('click', e => { const b = e.target.closest('[data-theme-seg] button'); if (b) set(b.dataset.t); });
+  set(root.dataset.theme === 'light' ? 'light' : 'dark');
 </script>
 </body>
 </html>

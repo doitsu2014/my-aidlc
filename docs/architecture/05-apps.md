@@ -15,7 +15,7 @@ Three binaries sit on one core: `dtech-aidlc` (CLI), `dtech-aidlc-mcp` (MCP serv
 ## MCP server · `dtech-aidlc-mcp`
 
 - **Protocol:** a hand-written JSON-RPC 2.0 server over **stdio**, one line per message, 1 MiB cap per line. It was written by hand on purpose (ADR-001 in `mcp/protocol.rs`). Protocol versions: 2025-11-25 and 2025-06-18 via `initialize`; 2026-07-28 via per-request `_meta`.
-- **Tools:** exactly four, `start`, `status`, `next` and `report`, each mapped to `intent::*`. Gates and `decide` are **deliberately left out**.
+- **Tools:** exactly five, `start`, `status`, `next`, `report` (each mapped to `intent::*`) and `ask` (questions for a person, see `ask.rs`). Gates and `decide` are **deliberately left out**.
 - **Launch:** installed into a repo's `.mcp.json` as `dtech-aidlc-mcp --project .`. Hub runner sessions load **no** MCP (`--strict-mcp-config`).
 
 ## Web app · `dtech-aidlc-web`

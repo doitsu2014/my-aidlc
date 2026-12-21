@@ -44,5 +44,6 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Registry, not gha: a gha cache saved on one release tag is not readable from the next.
+          cache-from: type=registry,ref=doitsu2014/my-aidlc:buildcache
+          cache-to: type=registry,ref=doitsu2014/my-aidlc:buildcache,mode=max

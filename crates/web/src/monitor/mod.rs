@@ -6,6 +6,7 @@ pub mod http;
 mod server;
 
 use dtech_aidlc_core::spawn::Tools;
+use dtech_aidlc_core::toolbox::{SystemRunner, Toolbox};
 use dtech_aidlc_core::{home, hub};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
@@ -81,6 +82,7 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
         hub: active,
         tools,
         base_env: env,
+        toolbox: Arc::new(Toolbox::new(Arc::new(SystemRunner))),
     };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

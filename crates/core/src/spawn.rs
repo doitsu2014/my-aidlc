@@ -103,6 +103,11 @@ impl SessionEnv {
     }
 }
 
+/// `claude -p` stops background subagents 10 minutes after the main turn ends; a stage loop that
+/// launched its builder in the background lost its work that way. The session waits for them
+/// instead: `stage_timeout` still ends a runaway session.
+pub const BG_WAIT: (&str, &str) = ("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "0");
+
 /// The only session env builder (runner, AI Test, Check access): allowlisted base, then
 /// `DTECH_AIDLC_ROOT`, then the profile's vars, then the GitHub method B vars (later names win).
 /// `profile` `None` is the active one. Any profile, token or keychain problem is an `Err`.
@@ -122,8 +127,10 @@ pub fn session_env(
             .find(|p| p.name == name)
             .ok_or_else(|| format!("AI profile {name} does not exist"))?,
     };
-    let mut extra: Vec<(String, String)> =
-        vec![("DTECH_AIDLC_ROOT".into(), hub.display().to_string())];
+    let mut extra: Vec<(String, String)> = vec![
+        ("DTECH_AIDLC_ROOT".into(), hub.display().to_string()),
+        (BG_WAIT.0.into(), BG_WAIT.1.into()),
+    ];
     extra.extend(ai::spawn_vars(hub, kc, &p.name)?);
     let git = github::auth_env(hub, kc)?;
     extra.extend(git.iter().cloned());
@@ -239,14 +246,16 @@ If you need a human answer or decision (a missing tool or service, a choice only
 pipe JSON to `dtech-aidlc ask <id>` on stdin, `{\"context\": \"what you found and why you stopped\", \"questions\": [{\"text\": \"…\", \"options\": [\"…\", \"…\"]}]}` \
 (each question: `text`, optional `options`, `multi` for several choices, `other: false` to forbid a free answer), then stop without reporting. \
 The board shows the questions to a person and queues this intent again with the answers. \
+Run every subagent in the foreground and wait for its result; never end your turn while a subagent still works, or it is stopped before it finishes. \
 Work only on stage `<stage>`; stop as soon as it is approved, waits for a human, or cannot continue. \
 Never run approve, reject, back, skip, close or decide. \
 Hub: `<hub>`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. \
 dtech-aidlc commands run through the CLI; no MCP server is loaded. \
 Do not push before Deploy. Deploy pushes `aidlc/<id>` and opens one PR per repo in Deploy order, linking the PRs to each other; never merge. \
 If Build needs a different repo set, write `<intent>/repos-change.md` (repos to add or drop, and why) and stop without reporting. \
-If the loop manager cannot start its own subagents (nested subagents are unavailable), coordinate this stage directly in this main session: \
-dispatch the stage agent and then a separate reviewer agent yourself, with the same rules.";
+In Plan, Design, Build and Test this session is `dtech-aidlc-loop-manager`: where the command says to delegate to the loop manager, \
+do that work yourself and never dispatch a `dtech-aidlc-loop-manager` subagent; dispatch the stage agent and then a separate reviewer agent directly, \
+so their steps reach the run log.";
 
 /// `RUNNER_RULES` with the placeholders filled.
 pub fn rules(id: &str, stage: &str, hub: &Path, intent_dir: &Path) -> String {
@@ -289,6 +298,12 @@ pub fn argv(
     ];
     if let Some(m) = model {
         a.extend(["--model".into(), m.into()]);
+    }
+    // Plan..Test: the session itself is the loop manager, so the stage agent and reviewer it
+    // dispatches are direct subagents. A nested subagent's steps never reach stream-json, so
+    // the run log would stand still for as long as it works.
+    if !matches!(stage, "deploy" | "maintain") {
+        a.extend(["--agent".into(), "dtech-aidlc-loop-manager".into()]);
     }
     a.push("--strict-mcp-config".into());
     for d in dirs {
@@ -584,6 +599,8 @@ mod tests {
                 [
                     "--model",
                     "opus",
+                    "--agent",
+                    "dtech-aidlc-loop-manager",
                     "--strict-mcp-config",
                     "--add-dir",
                     hub.join("c").to_str().unwrap()
@@ -612,6 +629,7 @@ mod tests {
             );
             assert!(a[1] != prompt("test", "x"));
             assert!(!a.contains(&"--model".to_owned()));
+            assert!(!a.contains(&"--agent".to_owned()));
             assert_eq!(a.last().unwrap(), "--strict-mcp-config");
         }
         assert_ne!(prompt("deploy", "x"), prompt("maintain", "x"));
@@ -738,7 +756,7 @@ mod tests {
             for (k, v) in &se.vars {
                 assert!(
                     v != "parent"
-                        && !k.starts_with("CLAUDE_CODE_")
+                        && (!k.starts_with("CLAUDE_CODE_") || (k.as_str(), v.as_str()) == BG_WAIT)
                         && k != "GH_TOKEN"
                         && k != "GITHUB_TOKEN",
                     "{p}: {k}={v}"
@@ -747,6 +765,10 @@ mod tests {
             assert!(se
                 .vars
                 .contains(&("DTECH_AIDLC_ROOT".into(), hub.display().to_string())));
+            assert!(
+                se.vars.contains(&(BG_WAIT.0.into(), BG_WAIT.1.into())),
+                "{p}"
+            );
         }
         assert_eq!(
             session_env(&hub, &home, &base, &kc, None)
@@ -804,8 +826,8 @@ mod tests {
             "{r}"
         );
         assert!(
-            r.contains("nested subagents are unavailable")
-                && r.contains("coordinate this stage directly in this main session")
+            r.contains("this session is `dtech-aidlc-loop-manager`")
+                && r.contains("never dispatch a `dtech-aidlc-loop-manager` subagent")
         );
         assert!(!r.contains('<') && !r.contains('>'));
     }

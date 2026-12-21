@@ -1,0 +1,227 @@
+{
+  "id": "hub-ux-rebalance-intent-detail-page-pr-i",
+  "title": "Hub UX: rebalance intent detail page (PR info up top), admin menu to install/update tools (gh, claude, Rust, Node SDKs), and clear error display for blocked intents",
+  "parent": null,
+  "created": "2026-12-20T14:43:03.232Z",
+  "stage": "closed",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:23bc9b49a8a93c5d:9348",
+      "note": "Reviewer approve: all headings present, evidence verified against repo, signals checkable. Optional: name one check method for signal 1; note slice order; default in-scope tool for signal 4 (rustup user-writable).",
+      "at": "2026-12-20T14:48:08.372Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "design": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:8b01837107e380df:44348",
+      "note": "Reviewer approve. Non-blocking fixes for plan.md: (1) CommandRunner::run use program/args form, fix R14; (2) Toolbox::start arg order consistent; (3) run_action return type Job vs JobOutcome; (4) AC-A5 depends on slice B BlockedCallout, move or reword; (5) R9 vs AC-C1 timeout message, rustup missing => ReadOnly + 409 not_managed; (6) K2 disk use of pinned toolchain; (7) AC-B5 needs injectable clock, verify harness.",
+      "at": "2026-12-20T14:58:05.400Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "build": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "build:fnv1a64:baafa30ae6ed344d:130695:plan:fnv1a64:8df4b5eae6414623:23909",
+      "note": "Reviewer approve: web lib 287 pass, core toolbox 15 pass, fmt clean; toolbox repair verified.",
+      "at": "2026-12-20T15:58:42.181Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "test": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:ff659279f68e9c70:16836",
+      "note": "Reviewer approve: report accurate and honest; manual gaps AC-A2, AC-C2, AC-C11, AC-G1 partial (needs Linux CI); npm.cmd on Windows host noted.",
+      "at": "2026-12-20T16:11:37.673Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-20T14:43:03.232Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "Admin",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-20T14:47:15.332Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "Admin",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-20T14:47:19.625Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "Admin",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-20T14:48:08.372Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:23bc9b49a8a93c5d:9348",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Reviewer approve: all headings present, evidence verified against repo, signals checkable. Optional: name one check method for signal 1; note slice order; default in-scope tool for signal 4 (rustup user-writable)."
+    },
+    {
+      "at": "2026-12-20T14:56:30.641Z",
+      "action": "report",
+      "stage": "design",
+      "by": "Admin",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-20T14:58:05.400Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:8b01837107e380df:44348",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Reviewer approve. Non-blocking fixes for plan.md: (1) CommandRunner::run use program/args form, fix R14; (2) Toolbox::start arg order consistent; (3) run_action return type Job vs JobOutcome; (4) AC-A5 depends on slice B BlockedCallout, move or reword; (5) R9 vs AC-C1 timeout message, rustup missing => ReadOnly + 409 not_managed; (6) K2 disk use of pinned toolchain; (7) AC-B5 needs injectable clock, verify harness."
+    },
+    {
+      "at": "2026-12-20T15:01:33.745Z",
+      "action": "report",
+      "stage": "build",
+      "by": "Admin",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-20T15:02:55.955Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:cc80a9ecea7d70c8:23080",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    {
+      "at": "2026-12-20T15:48:24.117Z",
+      "action": "report",
+      "stage": "build",
+      "by": "Admin",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-20T15:54:03.561Z",
+      "action": "reject",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "build:fnv1a64:bca43fbf47175653:126102:plan:fnv1a64:cc80a9ecea7d70c8:23080",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Web lib tests fail: http.rs settings_has_one_tabpanel expects 8 role=tab (now 9); settings_v4_section_list expects 3 role=presentation groups (now 4 incl Admin); extend order check Integrations before Admin, Mode 1 has no Admin/Tools. Run full web lib tests unfiltered. Optional: toolbox.rs rustup_present outside job lock; guard against thread panic leaving job Running."
+    },
+    {
+      "at": "2026-12-20T15:57:11.657Z",
+      "action": "report",
+      "stage": "build",
+      "by": "Admin",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-20T15:57:45.389Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:8df4b5eae6414623:23909",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    {
+      "at": "2026-12-20T15:57:48.051Z",
+      "action": "report",
+      "stage": "build",
+      "by": "Admin",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-20T15:58:42.181Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "build:fnv1a64:baafa30ae6ed344d:130695:plan:fnv1a64:8df4b5eae6414623:23909",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Reviewer approve: web lib 287 pass, core toolbox 15 pass, fmt clean; toolbox repair verified."
+    },
+    {
+      "at": "2026-12-20T16:10:44.597Z",
+      "action": "report",
+      "stage": "test",
+      "by": "Admin",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-20T16:11:37.673Z",
+      "action": "approve",
+      "stage": "test",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:ff659279f68e9c70:16836",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Reviewer approve: report accurate and honest; manual gaps AC-A2, AC-C2, AC-C11, AC-G1 partial (needs Linux CI); npm.cmd on Windows host noted."
+    },
+    {
+      "at": "2026-12-21T00:26:16.122Z",
+      "action": "close",
+      "stage": "deploy",
+      "by": "Admin",
+      "via": "cli",
+      "origin": "claude-session",
+      "note": "Shipped in v2.29.0"
+    }
+  ],
+  "closed": {
+    "reason": "Shipped in v2.29.0",
+    "at_stage": "deploy",
+    "by": "Admin",
+    "origin": "claude-session",
+    "at": "2026-12-21T00:26:16.122Z"
+  }
+}

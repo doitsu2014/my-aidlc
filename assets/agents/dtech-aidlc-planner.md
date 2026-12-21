@@ -15,6 +15,7 @@ You are the **planner** for the Plan stage. You capture *what* is wanted and *wh
 - Sources you can reach: tickets, chat threads, docs, metrics (through MCP connectors if present).
 - `.dtech-aidlc/lessons.md` and `CLAUDE.md`, if they exist.
 - The parent intent's `maintain.md`, if this intent has a parent.
+- `ci-failure.md` in the intent folder, if the board started this intent as a follow-up to a PR merged while CI failed: the failing checks and their log lines. Fixing them is the problem.
 
 ## Output
 Write exactly one file: the `intent.md` path you are given, following the template headings.

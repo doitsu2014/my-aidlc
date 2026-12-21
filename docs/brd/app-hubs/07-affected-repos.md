@@ -1,14 +1,16 @@
-# BRD 09 — Affected repos
+# BRD App-07 — Affected repos
 
 | Field | Value |
 |---|---|
 | Area | REPO |
-| Delivered in | P2b · 2.16.0 (all hub intents from P2c) |
-| Related | [05 Hub and tasks](05-hub-tasks.md), [08 Runner](08-runner.md), [10 GitHub](10-github.md) |
+| Component | Hub (core, runner, Board) |
+| Document version | 2.0 · 2026-12-21 · Final |
+| Delivered in | 2.16.0 (all hub intents from 2.17.0) |
+| Related | [App-03 Hub and tasks](03-hub-tasks.md), [App-06 Runner](06-runner.md), [App-08 GitHub](08-github.md) |
 
 ## 1. Summary
 
-Intents do not carry a target repo. During Design the AI picks the affected repos from the hub's repo list and records them in `spec.md`. The Design gate reviews the choice; Build then creates one worktree and branch per repo.
+Hub intents do not carry a target repo. During Design the AI picks the affected repos from the hub's repo list and records them in `spec.md`. The Design gate reviews the choice; Build then creates one worktree and branch per repo.
 
 ## 2. Problem
 
@@ -18,13 +20,13 @@ People often know what to change but not which repos. A fixed repo per intent al
 
 | Goal | Metric | Target |
 |---|---|---|
-| Correct repo choice reviewed before code changes | Writes to any repo before Design approval | 0 |
+| Repo choice reviewed before code changes | Writes to any repo before Design approval | 0 |
 | Multi-repo support | Intents with ≥ 2 repos producing one PR each | Supported |
 
 ## 4. Scope
 
 **In:** `## Affected repos` section, validation, freezing, worktrees, back-to-Design on change, per-repo Test and PR.
-**Out:** repos outside the hub's list.
+**Out:** repos outside the hub's list; Mode 1 (the repo is the intent's only repo).
 
 ## 5. Users
 
@@ -42,7 +44,7 @@ flowchart TD
     F -->|"approve"| G["Freeze repos[] with spec revision"]
     G --> H["Build: worktree + branch aidlc/id per repo"]
     H --> I{"Different repo set needed?"}
-    I -->|"yes"| J["Back to Design (spec stale),<br/>remove dropped worktrees"]
+    I -->|"yes: repos-change.md"| J["Blocked → back to Design (spec stale),<br/>dropped worktrees removed"]
     I -->|"no"| K["Test per repo · Deploy one PR per repo"]
 ```
 
@@ -53,13 +55,13 @@ flowchart TD
 | BR-REPO-01 | Every hub intent (with or without a task) requires `## Affected repos` in `spec.md` | M |
 | BR-REPO-02 | Section columns: Repo, Why, Deploy order, and a note for each hint not followed or repo not hinted | M |
 | BR-REPO-03 | Validation on Design report: repo in `repos.json`, not read-only or not-found when checked, no duplicates, at least one | M |
-| BR-REPO-04 | Plan and Design never create worktrees or write to repos; they read `origin/<default_branch>` | M |
+| BR-REPO-04 | Plan and Design never create worktrees or write to repos; they read `origin/<default_branch>`; edits to base clones are denied | M |
 | BR-REPO-05 | The brief lists every hub repo with its description | M |
 | BR-REPO-06 | On Design approval, core freezes `repos[]` with the spec revision | M |
-| BR-REPO-07 | Build start: per repo `git fetch` + `git worktree add -b aidlc/<id> … origin/<default_branch>`; repos without a local path are cloned once into `<hub>/.dtech-aidlc/repos/<name>/` | M |
-| BR-REPO-08 | A different repo set during Build sends the intent back to Design; dropped worktrees are removed | M |
+| BR-REPO-07 | Build start: refuse when no repos are frozen, block repos with `read-only` or `not-found` access, pin each base commit; per repo (by deploy order, name) `git fetch` + `git worktree add -b aidlc/<id> … origin/<default_branch>`; repos without a local path are cloned once into `<hub>/.dtech-aidlc/repos/<name>/` | M |
+| BR-REPO-08 | A different repo set during Build sends the intent back to Design; dropped worktrees are removed; branches are never deleted | M |
 | BR-REPO-09 | Test reports per repo; Deploy opens one PR per repo in deploy order | M |
-| BR-REPO-10 | The intent is done when every PR is merged or closed by a person | M |
+| BR-REPO-10 | A person merges or closes every PR; the intent is done when its last stage (Maintain) is approved or skipped | M |
 
 ## 8. Non-functional requirements
 
@@ -76,7 +78,7 @@ flowchart TD
 | payments-api | Call the fee API when creating a payment | 2 |
 ```
 
-Frozen list stored in the intent state as `repos[]` with the spec revision.
+Frozen list stored in the intent state as `repos[]` with the spec revision. Worktrees: `<hub>/.dtech-aidlc/worktrees/<id>/<name>`.
 
 ## 10. Acceptance criteria
 
@@ -89,15 +91,15 @@ Frozen list stored in the intent state as `repos[]` with the spec revision.
 
 ## 11. Status and known gaps
 
-Done (P2b), extended to all hub intents (P2c).
+Done.
 
 | Gap | Impact |
 |---|---|
-| A hub with no repos cannot pass Design (accepted; warned early by BRD 05) | By design |
-| Back-to-Design is a human CLI action; no Board button | Minor |
+| A hub with no repos cannot pass Design (warned early, BR-HUB-08) | By design |
+| Going back to Design from a delegated Build has no Board button; use `dtech-aidlc back` | Minor |
 | End-to-end test of back-to-Design is split across three tests | Coverage note |
 
 ## 12. Risks, dependencies, open questions
 
 - **Risk:** AI picks too many repos. Mitigation: Design gate review and vs-hints notes.
-- **Dependency:** BRD 10 (repo list, Check access).
+- **Dependency:** [App-08](08-github.md) (repo list, Check access).

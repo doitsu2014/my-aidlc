@@ -6,7 +6,8 @@ use crate::keychain::Keychain;
 use crate::runner::{self, Ident, Next, Run};
 use crate::spawn::{self, Tools};
 use crate::{
-    ai, config, intent, live_log, repos, session_usage, stages, store, telemetry, util, worktree,
+    ai, config, github, intent, live_log, pr_status, repos, session_usage, stages, store,
+    telemetry, util, worktree,
 };
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
@@ -21,6 +22,9 @@ const MOVED_GRACE_MS: i64 = 10_000;
 /// How often a running session's token usage is read from its transcript.
 const USAGE_EVERY_MS: i64 = 15_000;
 
+/// How often the CI of a deploy that waits on a person is read.
+const CI_EVERY_MS: i64 = 60_000;
+
 pub struct Runner {
     hub: PathBuf,
     home: PathBuf,
@@ -31,6 +35,8 @@ pub struct Runner {
     moved: HashMap<String, i64>,
     /// When each running session's usage was last recorded.
     usage_at: HashMap<String, i64>,
+    /// When each waiting deploy's CI was last read.
+    ci_at: HashMap<String, i64>,
 }
 
 /// Sends TERM to the group, polls for up to 5 s, then KILL. `child` is reaped while polling, so
@@ -206,6 +212,61 @@ impl Runner {
             children: HashMap::new(),
             moved: HashMap::new(),
             usage_at: HashMap::new(),
+            ci_at: HashMap::new(),
+        }
+    }
+
+    /// A deploy that waits on a person: its CI, read at most once a minute, becomes the run's
+    /// reason. When CI failed and the hub's `ci_auto_back` allows it, the deploy goes back to
+    /// Build with the failure as its note, and the run is queued.
+    fn watch_ci(&mut self, id: &str, run: &Run, now_ms: i64) {
+        if self
+            .ci_at
+            .get(id)
+            .is_some_and(|at| now_ms - at < CI_EVERY_MS)
+        {
+            return;
+        }
+        self.ci_at.insert(id.to_owned(), now_ms);
+        let Ok(st) = intent::state(&self.hub, id) else {
+            return;
+        };
+        if intent::current(&st) != "deploy" || st["stages"]["deploy"]["status"] != "ready" {
+            return;
+        }
+        let Ok(mut detail) = intent::detail(&self.hub, id) else {
+            return;
+        };
+        let kc = Keychain::from_env(&self.base_env);
+        let Ok(env) = github::hub_env(&self.hub, &self.home, &self.base_env, &kc) else {
+            return;
+        };
+        let gh = self.tools.gh.clone();
+        pr_status::attach(
+            &mut detail,
+            &self.hub,
+            &gh,
+            Ok(&env),
+            Duration::from_secs(60),
+        );
+        if pr_status::rollup(&detail["repos"]) == pr_status::Ci::Fail
+            && runner::ci_back_due(&st, config::ci_auto_back(&self.hub))
+        {
+            let failure = pr_status::ci_failure(&detail, &self.hub, &gh, Some(&env));
+            if let Some(note) = failure["note"].as_str() {
+                match intent::back_via(&self.hub, "runner", id, "build", note) {
+                    Ok(_) => {
+                        self.ci_at.remove(id);
+                        return self.apply(id, Next::Queue, None, now_ms);
+                    }
+                    Err(e) => eprintln!("runner: CI back of {id}: {e}"),
+                }
+            }
+        }
+        if let Some(reason) = runner::ci_reason(&detail["repos"]) {
+            if run.reason.as_deref() != Some(reason.as_str()) {
+                self.set(id, |r| r.reason = Some(reason));
+            }
         }
     }
 
@@ -274,10 +335,10 @@ impl Runner {
         self.moved.remove(id);
     }
 
-    /// Changes the entry with `f`; a write error is printed, never fatal to the loop.
-    /// A paused entry keeps its state (a person paused it while this runner acted), except
-    /// when it is done.
-    fn set(&self, id: &str, f: impl FnOnce(&mut Run)) {
+    /// Changes the entry with `f` and returns the stored run; a write error is printed, never
+    /// fatal to the loop. A paused entry keeps its state (a person paused it while this runner
+    /// acted), except when it is done.
+    fn set(&self, id: &str, f: impl FnOnce(&mut Run)) -> Option<Run> {
         let r = runner::update(&self.hub, id, |cur| -> Result<Run, ()> {
             let mut r = cur.ok_or(())?;
             let paused = r.state == "paused";
@@ -289,8 +350,13 @@ impl Runner {
             }
             Ok(r)
         });
-        if let Err(e) = r {
-            eprintln!("runner: {e}");
+        match r {
+            Ok(Ok(run)) => Some(run),
+            Ok(Err(())) => None,
+            Err(e) => {
+                eprintln!("runner: {e}");
+                None
+            }
         }
     }
 
@@ -301,7 +367,7 @@ impl Runner {
     pub fn shutdown(&mut self) {
         for (id, mut child) in std::mem::take(&mut self.children) {
             kill_group(child.id(), Some(&mut child));
-            self.block(&id, "stopped: dtech-aidlc-web exited".into());
+            self.block(&id, runner::STOPPED_APP_EXITED.into());
             if let Ok(Some(run)) = runner::load(&self.hub, &id) {
                 self.record_usage(&id, &run, "session_end");
             }
@@ -311,10 +377,26 @@ impl Runner {
     }
 
     fn block(&self, id: &str, reason: String) {
-        self.set(id, |r| {
+        self.mark_blocked(id, reason, None);
+    }
+
+    /// Blocks the entry with `reason` (storing `exit` when the session ended) and, when the
+    /// stored state is `blocked` (not kept `paused`), appends the block to the intent's
+    /// history. A history write error is printed; it never changes the runner state.
+    fn mark_blocked(&self, id: &str, reason: String, exit: Option<i32>) {
+        let stored = self.set(id, |r| {
+            if exit.is_some() {
+                r.exit = exit;
+            }
             r.state = "blocked".into();
-            r.reason = Some(reason);
+            r.reason = Some(reason.clone());
         });
+        let Some(run) = stored.filter(|r| r.state == "blocked") else {
+            return;
+        };
+        if let Err(e) = intent::record_block(&self.hub, id, &run.stage, &reason) {
+            eprintln!("runner: {id}: cannot record the block: {e}");
+        }
     }
 
     /// Applies a decision that needs no spawn. `exit` is stored when the session ended.
@@ -325,17 +407,21 @@ impl Runner {
             }
         };
         match next {
-            Next::Done(reason) => self.set(id, |r| {
-                ended(r);
-                r.state = "done".into();
-                r.reason = reason;
-            }),
-            Next::Queue => self.set(id, |r| {
-                ended(r);
-                r.state = "queued".into();
-                r.queued_at = now_ms;
-                r.reason = None;
-            }),
+            Next::Done(reason) => {
+                self.set(id, |r| {
+                    ended(r);
+                    r.state = "done".into();
+                    r.reason = reason;
+                });
+            }
+            Next::Queue => {
+                self.set(id, |r| {
+                    ended(r);
+                    r.state = "queued".into();
+                    r.queued_at = now_ms;
+                    r.reason = None;
+                });
+            }
             Next::Await(reason) => {
                 // The stage it waits at, so the next tick does not see it as moved (P2c fix 1).
                 let cur = intent::state(&self.hub, id)
@@ -350,18 +436,16 @@ impl Runner {
                         r.spawns = 0;
                         r.retries = 0;
                     }
-                })
+                });
             }
-            Next::Block(reason) | Next::KillBlock(reason) => self.set(id, |r| {
-                ended(r);
-                r.state = "blocked".into();
-                r.reason = Some(reason);
-            }),
-            Next::Input(reason) => self.set(id, |r| {
-                ended(r);
-                r.state = "needs_input".into();
-                r.reason = Some(reason);
-            }),
+            Next::Block(reason) | Next::KillBlock(reason) => self.mark_blocked(id, reason, exit),
+            Next::Input(reason) => {
+                self.set(id, |r| {
+                    ended(r);
+                    r.state = "needs_input".into();
+                    r.reason = Some(reason);
+                });
+            }
             Next::Stay | Next::Spawn | Next::StageMoved => {}
         }
     }
@@ -428,6 +512,13 @@ impl Runner {
                     }
                     _ => {}
                 },
+            }
+        }
+        for (id, run) in runner::all(&self.hub) {
+            if run.state == "awaiting_approval" {
+                self.watch_ci(&id, &run, now_ms);
+            } else {
+                self.ci_at.remove(&id);
             }
         }
         let all = runner::all(&self.hub);
@@ -692,7 +783,10 @@ impl Runner {
             let stage = run.stage.clone();
             self.block(
                 &id,
-                format!("app serve restarted while {stage} was running; the session was stopped. Retry to run it again."),
+                format!(
+                    "{}{stage} was running; the session was stopped. Retry to run it again.",
+                    runner::RESTARTED_PREFIX
+                ),
             );
         }
     }

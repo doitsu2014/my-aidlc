@@ -427,7 +427,7 @@ pub fn DocBody(#[prop(into)] text: String, markdown: bool) -> impl IntoView {
             .then(|| ui! { <p class="m-0 mb-2 text-xs text-muted" role="status">"Too large to preview"</p> });
         ui! {
             {notice}
-            <pre class="m-0 overflow-auto max-h-[70vh] text-sm whitespace-pre-wrap">{text.clone()}</pre>
+            <pre class="m-0 text-sm whitespace-pre-wrap">{text.clone()}</pre>
         }
         .into_any()
     }

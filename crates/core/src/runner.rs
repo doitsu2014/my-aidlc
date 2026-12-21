@@ -108,6 +108,105 @@ pub const NO_DECISION: &str = "the delegated review made no decision; approve or
 
 const WRITE_FAILED: Error = (500, "runner_write_failed");
 
+/// Reason prefixes the runner writes when it blocks a run, read by [`BlockKind::classify`].
+/// `decide` writes the first three in its own `format!`s (left as they are); the classify test
+/// feeds it `decide`'s real output, so a changed text fails there. `runner_loop` writes the
+/// last two through the public constants.
+const STAGE_TIMEOUT_PREFIX: &str = "stage_timeout ";
+const SESSION_EXIT_PREFIX: &str = "session exited ";
+const REPOS_CHANGE_PREFIX: &str = "Build needs a different repo set";
+const STOPPED_PREFIX: &str = "stopped: ";
+/// The reason of a run stopped because the app exited (`runner_loop::Runner::shutdown`).
+pub const STOPPED_APP_EXITED: &str = "stopped: dtech-aidlc-web exited";
+/// The start of the reason of a run found running after a restart (`Runner::recover`).
+pub const RESTARTED_PREFIX: &str = "app serve restarted while ";
+
+/// Why a run is blocked, read from its reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlockKind {
+    /// The session ran past `stage_timeout`; holds the limit as written (`30m`).
+    StageTimeout(String),
+    SessionExit,
+    ReposChange,
+    Stopped,
+    Restarted,
+    Other,
+}
+
+impl BlockKind {
+    pub fn classify(reason: &str) -> BlockKind {
+        if let Some(rest) = reason.strip_prefix(STAGE_TIMEOUT_PREFIX) {
+            let limit = rest.split(' ').next().unwrap_or_default();
+            return BlockKind::StageTimeout(limit.to_owned());
+        }
+        if reason.starts_with(SESSION_EXIT_PREFIX) {
+            BlockKind::SessionExit
+        } else if reason.starts_with(REPOS_CHANGE_PREFIX) {
+            BlockKind::ReposChange
+        } else if reason.starts_with(STOPPED_PREFIX) {
+            BlockKind::Stopped
+        } else if reason.starts_with(RESTARTED_PREFIX) {
+            BlockKind::Restarted
+        } else {
+            BlockKind::Other
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            BlockKind::StageTimeout(_) => "stage_timeout",
+            BlockKind::SessionExit => "session_exit",
+            BlockKind::ReposChange => "repos_change",
+            BlockKind::Stopped => "stopped",
+            BlockKind::Restarted => "restarted",
+            BlockKind::Other => "other",
+        }
+    }
+}
+
+/// The facts behind a blocked run, for the board's explanation (spec R5); null unless `run` is
+/// blocked. `count`/`last_at` come from the `blocked` history entries of the run's stage; blocks
+/// from before those entries existed fall back to the timeout's end for a stage timeout.
+pub fn block_info(st: &Value, run: &Run) -> Value {
+    if run.state != "blocked" {
+        return Value::Null;
+    }
+    let kind = BlockKind::classify(run.reason.as_deref().unwrap_or_default());
+    let timeout = match &kind {
+        BlockKind::StageTimeout(t) => Some(t.clone()),
+        _ => None,
+    };
+    fn entries<'a>(
+        st: &'a Value,
+        action: &'a str,
+        stage: &'a str,
+    ) -> impl Iterator<Item = &'a Value> {
+        st["history"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(move |e| e["action"] == action && e["stage"] == stage)
+    }
+    let entries = |action, stage| entries(st, action, stage);
+    let count = entries("blocked", &run.stage).count();
+    let last_at = entries("blocked", &run.stage)
+        .filter_map(|e| e["at"].as_str())
+        .max()
+        .map(str::to_owned)
+        .or_else(|| match (&timeout, run.started_at, run.timeout_ms) {
+            (Some(_), Some(at), Some(t)) => Some(util::iso(at + t)),
+            _ => None,
+        });
+    let plan_accepts = if run.stage == "build" {
+        entries("plan-accept", "build").count()
+    } else {
+        0
+    };
+    json!({"kind": kind.as_str(), "stage": run.stage, "timeout": timeout, "count": count,
+        "last_at": last_at, "retries": run.retries, "spawns": run.spawns,
+        "plan_accepts": plan_accepts, "log": run.log})
+}
+
 fn exists(hub: &Path, id: &str) -> bool {
     util::valid_id(id) && intent::intent_dir(hub, id).join("state.json").is_file()
 }
@@ -460,7 +559,9 @@ pub fn decide(
         intent::DONE => return Next::Done(None),
         _ => {}
     }
-    let ready = st["stages"][cur]["status"] == "ready";
+    // Build ready on an accepted plan alone is not reviewable: pass 2 has yet to implement it.
+    let pass2 = build_pass2_due(st, cur);
+    let ready = st["stages"][cur]["status"] == "ready" && !pass2;
     let moved = cur != run.stage;
     let wait = || {
         let delegated = policy == Some("delegated") && matches!(cur, "deploy" | "maintain");
@@ -491,6 +592,11 @@ pub fn decide(
         ("running", Some(_)) if ready && human_needed(cur, policy) => wait(),
         // The loop's review made no decision: a person decides, there is nothing to retry.
         ("running", Some(_)) if ready => Next::Await(Some(NO_DECISION.into())),
+        // This session wrote and accepted the plan, then stopped: the next one implements it.
+        ("running", Some(_)) if pass2 && plan_accepted_since(st, run.started_at) => Next::Queue,
+        ("running", Some(code)) if pass2 => Next::Block(format!(
+            "session exited {code} after the Build plan was accepted without reporting the implementation; read its last message below, then reply or retry"
+        )),
         ("running", Some(code)) => Next::Block(format!(
             "session exited {code} without reporting or asking; read its last message below, then reply or retry"
         )),
@@ -500,6 +606,83 @@ pub fn decide(
         ("needs_input", _) if moved => Next::Queue,
         _ => Next::Stay,
     }
+}
+
+/// Build is `ready` on its plan alone: the current plan revision is accepted, but no
+/// implementation was reported after it (pass 2 reports a `build:` review revision).
+pub(crate) fn build_pass2_due(st: &Value, cur: &str) -> bool {
+    let b = &st["stages"]["build"];
+    cur == "build"
+        && b["status"] == "ready"
+        && b["plan_accepted_revision"].is_string()
+        && b["plan_accepted_revision"] == b["revision"]
+        && !b["review_revision"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("build:"))
+}
+
+/// The Build plan was accepted at or after `started_at` (both UTC ISO strings sort by time).
+fn plan_accepted_since(st: &Value, started_at: Option<i64>) -> bool {
+    let Some(ms) = started_at else {
+        return false;
+    };
+    let since = util::iso(ms);
+    st["history"].as_array().is_some_and(|h| {
+        h.iter().any(|e| {
+            e["action"] == "plan-accept"
+                && e["stage"] == "build"
+                && e["at"].as_str().is_some_and(|at| at >= since.as_str())
+        })
+    })
+}
+
+/// The runner's reason while a deploy waits on a person, from the repos' CI (`detail["repos"]`
+/// after `pr_status::attach`); `None` without CI to report.
+pub fn ci_reason(repos: &Value) -> Option<String> {
+    use crate::pr_status::{rollup, Ci};
+    let names = |k: &str| {
+        let list: Vec<String> = repos
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|r| {
+                let repo = r["name"].as_str().unwrap_or_default().to_owned();
+                r[k].as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(move |c| format!("{repo}: {}", c["name"].as_str().unwrap_or("check")))
+            })
+            .collect();
+        if list.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", list.join(", "))
+        }
+    };
+    match rollup(repos) {
+        Ci::Fail => Some(format!(
+            "CI failed{}; send the deploy back to Build with the CI failure, or approve anyway with a reason",
+            names("failed")
+        )),
+        Ci::Pending => Some(format!(
+            "waiting for CI{}; decide the deploy once it settles",
+            names("pending")
+        )),
+        Ci::Pass => Some("CI passed; approve or reject the deploy".into()),
+        Ci::None => None,
+    }
+}
+
+/// Whether the runner may send a deploy with failing CI back to Build on its own: fewer than
+/// `limit` such backs (`via` runner) are in the intent's history.
+pub fn ci_back_due(st: &Value, limit: u64) -> bool {
+    let done = st["history"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|h| h["action"] == "back" && h["via"] == "runner")
+        .count() as u64;
+    done < limit
 }
 
 /// The board's runner view of `id`, or null when the intent is not managed.
@@ -512,8 +695,13 @@ pub fn view(hub: &Path, id: &str) -> Value {
         .filter(|_| r.state == "running")
         .map(|t| util::now_ms() - t);
     let tail = log_tail(&intent::intent_dir(hub, id), &r);
+    let block = if r.state == "blocked" {
+        intent::state(hub, id).map_or(Value::Null, |st| block_info(&st, &r))
+    } else {
+        Value::Null
+    };
     json!({"state": r.state, "stage": r.stage, "pid": r.pid, "elapsed_ms": elapsed, "retries": r.retries,
-        "spawns": r.spawns, "reason": r.reason, "log_tail": tail, "ai": r.ai})
+        "spawns": r.spawns, "reason": r.reason, "log_tail": tail, "ai": r.ai, "block": block})
 }
 
 #[cfg(test)]
@@ -599,7 +787,7 @@ mod tests {
             Signal,
             Next,
         );
-        let cases: Vec<Case> = vec![
+        let mut cases: Vec<Case> = vec![
             // any state
             ("closed", closed.clone(), run_at("running", "design"), d, None, 2_000, Signal::None, Next::Done(Some("closed".into()))),
             ("closed queued", closed, run_at("queued", "design"), d, None, 2_000, Signal::None, Next::Done(Some("closed".into()))),
@@ -638,6 +826,31 @@ mod tests {
             ("needs input", st("test", "pending"), run_at("needs_input", "test"), d, None, 2_000, Signal::None, Next::Stay),
             ("needs input moved", st("deploy", "pending"), run_at("needs_input", "test"), d, None, 2_000, Signal::None, Next::Queue),
         ];
+        // Build ready on an accepted plan, implementation not reported (pass 2 due).
+        let plan_only = |accepted_at: &str| {
+            let mut s = st("build", "ready");
+            s["stages"]["build"]["revision"] = json!("plan:r1");
+            s["stages"]["build"]["review_revision"] = json!("plan:r1");
+            s["stages"]["build"]["plan_accepted_revision"] = json!("plan:r1");
+            s["history"] = json!([{"at": accepted_at, "action": "plan-accept", "stage": "build"}]);
+            s
+        };
+        let during = util::iso(1_500);
+        let before = util::iso(500);
+        let implemented = {
+            let mut s = plan_only(&during);
+            s["stages"]["build"]["review_revision"] = json!("build:x:plan:r1");
+            s
+        };
+        cases.extend([
+            ("pass2 exited after accept", plan_only(&during), run_at("running", "build"), d, Some(0), 2_000, Signal::None, Next::Queue),
+            ("pass2 exited again", plan_only(&before), run_at("running", "build"), d, Some(0), 2_000, Signal::None, Next::Block(
+                "session exited 0 after the Build plan was accepted without reporting the implementation; read its last message below, then reply or retry".into())),
+            ("pass2 awaiting", plan_only(&before), run_at("awaiting_approval", "build"), d, None, 2_000, Signal::None, Next::Queue),
+            ("pass2 queued", plan_only(&before), run_at("queued", "build"), h, None, 2_000, Signal::None, Next::Spawn),
+            ("pass2 blocked", plan_only(&before), run_at("blocked", "build"), d, None, 2_000, Signal::None, Next::Stay),
+            ("implemented exited", implemented, run_at("running", "build"), d, Some(0), 2_000, Signal::None, Next::Await(Some(NO_DECISION.into()))),
+        ]);
         for (name, s, r, p, exited, now, rc, want) in cases {
             assert_eq!(decide(&s, &r, p, exited, now, rc), want, "{name}");
         }
@@ -895,5 +1108,139 @@ mod tests {
             (&v["state"], &v["stage"], &v["elapsed_ms"]),
             (&json!("queued"), &json!("plan"), &Value::Null)
         );
+    }
+
+    /// The reason of a `Next::Block`/`Next::KillBlock`, as `decide` writes it.
+    fn blocked_reason(next: Next) -> String {
+        match next {
+            Next::Block(r) | Next::KillBlock(r) => r,
+            other => panic!("not a block: {other:?}"),
+        }
+    }
+
+    /// AC-B4 (R5): every reason the runner writes when it blocks maps to its kind. The
+    /// `decide` reasons come from `decide` itself, so a changed text fails here.
+    #[test]
+    fn classify_maps_every_produced_reason() {
+        let mut timed = run_at("running", "plan");
+        timed.timeout_ms = Some(7_200_000);
+        let timeout = decide(
+            &st("plan", "pending"),
+            &timed,
+            None,
+            None,
+            1_000 + 7_200_001,
+            Signal::None,
+        );
+        let exited = |signal| {
+            blocked_reason(decide(
+                &st("plan", "pending"),
+                &run_at("running", "plan"),
+                None,
+                Some(1),
+                2_000,
+                signal,
+            ))
+        };
+        let cases = [
+            (
+                blocked_reason(timeout),
+                BlockKind::StageTimeout("2h".into()),
+            ),
+            (exited(Signal::None), BlockKind::SessionExit),
+            (
+                "session exited 0 after the Build plan was accepted without reporting the implementation".into(),
+                BlockKind::SessionExit,
+            ),
+            (exited(Signal::ReposChange), BlockKind::ReposChange),
+            (STOPPED_APP_EXITED.into(), BlockKind::Stopped),
+            (
+                format!("{RESTARTED_PREFIX}build was running; the session was stopped. Retry to run it again."),
+                BlockKind::Restarted,
+            ),
+            ("cannot prepare worktree".into(), BlockKind::Other),
+        ];
+        for (reason, kind) in cases {
+            assert_eq!(BlockKind::classify(&reason), kind, "{reason}");
+            assert!(!kind.as_str().is_empty());
+        }
+    }
+
+    /// The `implement-again` run from AC-B1: blocked on a Build stage timeout, 7 spawns.
+    fn implement_again_run() -> Run {
+        Run::from_json(
+            &json!({"state": "blocked", "stage": "build", "queued_at": 1,
+            "started_at": 1766236020000_i64, "timeout_ms": 1800000, "spawns": 7, "retries": 1,
+            "reason": "stage_timeout 30m exceeded", "log": "runs/build-7.log"}),
+        )
+        .unwrap()
+    }
+
+    /// AC-B1 (R5; signal 6): a legacy block (no history entries) falls back to the timeout's
+    /// end; two entries count, with the newer `at`; a run that is not blocked has no info.
+    #[test]
+    fn block_info_implement_again_stage_timeout_legacy() {
+        let run = implement_again_run();
+        let accepts: Vec<Value> = (0..6)
+            .map(|i| json!({"action": "plan-accept", "stage": "build", "at": format!("2026-12-20T1{i}:00:00Z")}))
+            .collect();
+        let st = json!({"history": accepts.clone()});
+        assert_eq!(
+            block_info(&st, &run),
+            json!({"kind": "stage_timeout", "stage": "build", "timeout": "30m", "count": 0,
+                "last_at": util::iso(1766236020000 + 1800000), "retries": 1, "spawns": 7,
+                "plan_accepts": 6, "log": "runs/build-7.log"})
+        );
+
+        let mut history = accepts;
+        history.push(json!({"action": "blocked", "stage": "build", "at": "2026-12-20T14:07:00Z"}));
+        history.push(json!({"action": "blocked", "stage": "test", "at": "2026-12-20T15:00:00Z"}));
+        history.push(json!({"action": "blocked", "stage": "build", "at": "2026-12-20T14:37:00Z"}));
+        let info = block_info(&json!({"history": history}), &run);
+        assert_eq!(
+            (&info["count"], &info["last_at"]),
+            (&json!(2), &json!("2026-12-20T14:37:00Z"))
+        );
+
+        let mut running = run;
+        running.state = "running".into();
+        assert_eq!(block_info(&st, &running), Value::Null);
+    }
+
+    #[test]
+    fn ci_reason_names_checks() {
+        let repos = |ci: &str| {
+            json!([{"name": "my-cms", "ci": ci,
+                "failed": [{"name": "rust (apps/api)"}], "pending": [{"name": "js"}]},
+                {"name": "my-aidlc", "ci": null, "failed": [], "pending": []}])
+        };
+        let fail = ci_reason(&repos("fail")).unwrap();
+        assert!(
+            fail.starts_with("CI failed (my-cms: rust (apps/api));"),
+            "{fail}"
+        );
+        let pending = ci_reason(&repos("pending")).unwrap();
+        assert!(
+            pending.starts_with("waiting for CI (my-cms: js)"),
+            "{pending}"
+        );
+        assert_eq!(
+            ci_reason(&repos("pass")).as_deref(),
+            Some("CI passed; approve or reject the deploy")
+        );
+        assert_eq!(ci_reason(&json!([{"ci": null}])), None);
+    }
+
+    #[test]
+    fn ci_back_due_counts_runner_backs() {
+        let st = |n: usize| {
+            let mut h = vec![json!({"action": "back", "via": "board"})];
+            h.extend((0..n).map(|_| json!({"action": "back", "via": "runner"})));
+            json!({"history": h})
+        };
+        assert!(!ci_back_due(&st(0), 0), "0 turns it off");
+        assert!(ci_back_due(&st(0), 1));
+        assert!(!ci_back_due(&st(1), 1));
+        assert!(ci_back_due(&st(1), 2));
     }
 }

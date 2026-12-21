@@ -258,7 +258,39 @@ pub fn add_intent(
     title: &str,
     hints: Option<Vec<String>>,
 ) -> Result<Value, Error> {
-    add_intent_with(root, via, task_id, title, hints, runner::enqueue)
+    add_intent_with(root, via, task_id, title, hints, None, runner::enqueue)
+}
+
+/// A follow-up intent in the task of `parent` (its child), queued like [`add_intent`]. `seed`,
+/// when given, is written to the new intent's `ci-failure.md` before it is queued, so Plan reads
+/// it.
+pub fn add_followup(
+    root: &Path,
+    via: &str,
+    parent: &str,
+    title: &str,
+    seed: Option<&str>,
+) -> Result<Value, Error> {
+    let st = intent::state(root, parent).map_err(|e| (404, e))?;
+    let Some(task_id) = st["task"].as_str() else {
+        return Err((409, format!("{parent} is not in a task")));
+    };
+    let hints: Vec<String> = st["repos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["name"].as_str().map(str::to_owned))
+        .collect();
+    let hints = if hints.is_empty() { None } else { Some(hints) };
+    add_intent_with(
+        root,
+        via,
+        task_id,
+        title,
+        hints,
+        Some((parent, seed)),
+        runner::enqueue,
+    )
 }
 
 /// `add_intent` with the enqueue step injected. All or nothing (P2c fix 5): when the enqueue or
@@ -270,6 +302,7 @@ fn add_intent_with(
     task_id: &str,
     title: &str,
     hints: Option<Vec<String>>,
+    child: Option<(&str, Option<&str>)>,
     enqueue: fn(&Path, &str, i64) -> Result<runner::Run, String>,
 ) -> Result<Value, Error> {
     let mut t = load(root, task_id)?;
@@ -284,11 +317,17 @@ fn add_intent_with(
     if title.trim().is_empty() {
         return Err((400, "a title is required".into()));
     }
-    let out = intent::start_in_task(root, via, title, None, Some((task_id, hints)))
+    let parent = child.map(|(p, _)| p);
+    let out = intent::start_in_task(root, via, title, parent, Some((task_id, hints)))
         .map_err(|e| (500, e))?;
     let id = out["id"].as_str().unwrap_or_default().to_owned();
-    let linked = enqueue(root, &id, util::now_ms())
-        .map_err(|e| (500, e))
+    let seeded = match child.and_then(|(_, s)| s) {
+        Some(text) => std::fs::write(intent::intent_dir(root, &id).join("ci-failure.md"), text)
+            .map_err(|e| (500, format!("cannot write ci-failure.md: {e}"))),
+        None => Ok(()),
+    };
+    let linked = seeded
+        .and_then(|_| enqueue(root, &id, util::now_ms()).map_err(|e| (500, e)))
         .and_then(|_| {
             if !t["intents"].is_array() {
                 t["intents"] = json!([]);
@@ -334,7 +373,8 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, Error> {
     Ok(t)
 }
 
-/// One `{id, title, stage, status, repos, runner, runner_reason}` row per intent id in `ids`.
+/// One `{id, title, stage, status, repos, runner, runner_reason, runner_block}` row per intent
+/// id in `ids` (`runner_block`: [`runner::block_info`]).
 fn intent_rows(root: &Path, ids: &Value) -> Value {
     let rows: Vec<Value> = ids
         .as_array()
@@ -349,8 +389,9 @@ fn intent_rows(root: &Path, ids: &Value) -> Value {
                 let repos = s.get("repos").cloned().unwrap_or_else(|| json!([]));
                 let run = runner::load(root, i).ok().flatten();
                 let runner = run.as_ref().map_or(Value::Null, |r| json!(r.state));
+                let block = run.as_ref().map_or(Value::Null, |r| runner::block_info(&s, r));
                 let reason = run.and_then(|r| r.reason).map_or(Value::Null, Value::from);
-                json!({"id": i, "title": s["title"], "stage": cur, "status": status, "repos": repos, "runner": runner, "runner_reason": reason})
+                json!({"id": i, "title": s["title"], "stage": cur, "status": status, "repos": repos, "runner": runner, "runner_reason": reason, "runner_block": block})
             }
             Err(_) => json!({"id": i, "title": null, "stage": null, "status": "unreadable", "repos": [], "runner": null}),
         })
@@ -493,7 +534,7 @@ mod tests {
                 .unwrap_or(0)
         };
         let before = count();
-        let e = add_intent_with(&root, "cli", "t-0001", "one", None, |_, _, _| {
+        let e = add_intent_with(&root, "cli", "t-0001", "one", None, None, |_, _, _| {
             Err("boom".into())
         })
         .unwrap_err();
@@ -530,12 +571,69 @@ mod tests {
              BEGIN SELECT RAISE(ABORT, 'injected'); END"
         ))
         .unwrap();
-        let r = add_intent_with(&root, "cli", "t-0001", "one", None, runner::enqueue);
+        let r = add_intent_with(&root, "cli", "t-0001", "one", None, None, runner::enqueue);
         c.execute_batch(&format!("DROP TRIGGER {trigger}")).unwrap();
         let e = r.unwrap_err();
         assert!(e.0 == 500 && e.1.contains("injected"), "{e:?}");
         assert_eq!(count(), before, "the intent folder was left behind");
         assert_eq!(runner::load(&root, "one"), Ok(None));
+    }
+
+    /// A follow-up is a child in its parent's task, queued, with the seed as `ci-failure.md`,
+    /// which Plan lists as an input.
+    #[test]
+    fn add_followup_is_a_seeded_child_in_the_task() {
+        let root = tmp("followup");
+        new(&root, "a", "", TaskType::Feature, vec![]).unwrap();
+        let parent = add_intent(&root, "cli", "t-0001", "fix it", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let out = add_followup(
+            &root,
+            "board",
+            &parent,
+            "Fix CI",
+            Some("# CI failure\nrust failed\n"),
+        )
+        .unwrap();
+        let id = out["id"].as_str().unwrap().to_owned();
+        assert_eq!(out["parent"], parent.as_str());
+        assert_eq!(out["task"], "t-0001");
+        let dir = intent::intent_dir(&root, &id);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("ci-failure.md")).unwrap(),
+            "# CI failure\nrust failed\n"
+        );
+        assert_eq!(runner::load(&root, &id).unwrap().unwrap().state, "queued");
+        let t = load(&root, "t-0001").unwrap();
+        assert!(t["intents"].as_array().unwrap().contains(&json!(id)));
+        let brief = intent::next(&root, "cli", Some(&id)).unwrap();
+        assert!(
+            brief["inputs"].to_string().contains("ci-failure.md"),
+            "{brief}"
+        );
+        // No seed: no file. Not in a task: refused.
+        let plain = add_followup(&root, "board", &parent, "Again", None).unwrap();
+        assert!(!intent::intent_dir(&root, plain["id"].as_str().unwrap())
+            .join("ci-failure.md")
+            .exists());
+        let loose = intent::start(&root, "cli", "loose", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            add_followup(&root, "board", &loose, "x", None)
+                .unwrap_err()
+                .0,
+            409
+        );
+        assert_eq!(
+            add_followup(&root, "board", "nope", "x", None)
+                .unwrap_err()
+                .0,
+            404
+        );
     }
 
     /// P3b AC17: an intent row has stage, status, repos and runner; a broken state reads
@@ -571,6 +669,38 @@ mod tests {
             json!({"id": two, "title": null, "stage": null, "status": "unreadable", "repos": [], "runner": null})
         );
         assert_eq!(detail(&root, "t-0404").unwrap_err().0, 404);
+    }
+
+    /// R5: a blocked run's row carries its block info; any other row has a null `runner_block`.
+    #[test]
+    fn intent_rows_runner_block_only_when_blocked() {
+        let root = tmp("runner-block");
+        new(&root, "a", "", TaskType::Feature, vec![]).unwrap();
+        let id = |title: &str| {
+            add_intent(&root, "cli", "t-0001", title, None).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let (blocked, queued) = (id("blocked"), id("queued"));
+        for (i, state) in [(&blocked, "blocked"), (&queued, "queued")] {
+            runner::update(&root, i, |_| -> Result<runner::Run, ()> {
+                runner::Run::from_json(&json!({"state": state, "stage": "plan", "queued_at": 1,
+                    "reason": "stage_timeout 30m exceeded"}))
+                .map_err(|_| ())
+            })
+            .unwrap()
+            .unwrap();
+        }
+        let d = detail(&root, "t-0001").unwrap();
+        let rows = d["intents_detail"].as_array().unwrap();
+        let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap().clone();
+        let b = row(&blocked);
+        assert_eq!(
+            (&b["runner_block"]["kind"], &b["runner_block"]["timeout"]),
+            (&json!("stage_timeout"), &json!("30m"))
+        );
+        assert_eq!(row(&queued)["runner_block"], Value::Null);
     }
 
     /// P3 AC2: `list` carries the same per-intent rows as `detail`, unreadable ones included.

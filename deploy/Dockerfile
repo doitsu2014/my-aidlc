@@ -38,6 +38,9 @@ ENV PATH=/opt/binaryen-version_123/bin:$PATH
 WORKDIR /src
 COPY . .
 # The site (wasm + css) first, then the server, whose build.rs embeds target/site/pkg.
+# `cargo leptos build` also builds a server next to the wasm, before the site exists, so it
+# lacks the site; that build still warms the deps, and `cargo install` rebuilds only the web
+# crate, with the site. The target cache mount helps local builds only (CI runners are fresh).
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo leptos build --release \

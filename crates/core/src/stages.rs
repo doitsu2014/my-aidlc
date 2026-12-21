@@ -17,7 +17,12 @@ pub const STAGES: [Stage; 6] = [
         id: "plan",
         agent: "dtech-aidlc-planner",
         artifact: "intent.md",
-        inputs: &["@parent/maintain.md", "@lessons", "@CLAUDE.md"],
+        inputs: &[
+            "@parent/maintain.md",
+            "ci-failure.md",
+            "@lessons",
+            "@CLAUDE.md",
+        ],
         template: include_str!("../../../assets/templates/intent.md"),
     },
     Stage {
@@ -206,7 +211,7 @@ mod tests {
         assert!(frontmatter(text).unwrap().contains("description:"));
         for doc in [
             include_str!("../../../README.md"),
-            include_str!("../../../docs/cheatsheet.md"),
+            include_str!("../../../docs/cli-runbook.md"),
         ] {
             for phrase in [
                 "/dtech-aidlc-loop <id>",

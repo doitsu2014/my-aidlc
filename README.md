@@ -9,7 +9,7 @@
 [![Claude Code](.github/badges/claude-code.svg)](#-install)
 [![Local-first](.github/badges/local-first.svg)](docs/architecture/02-state.md)
 
-**[Quick start](#-quick-start)** · **[Apps](#-apps-at-a-glance)** · **[Runbook](docs/runbook.md)** · **[Cheatsheet](docs/cheatsheet.md)** · **[Architecture](docs/architecture/README.md)** · **[Changelog](CHANGELOG.md)**
+**[Quick start](#-quick-start)** · **[Apps](#-apps-at-a-glance)** · **[Install](docs/installation.md)** · **[CLI runbook](docs/cli-runbook.md)** · **[Architecture](docs/architecture/README.md)** · **[Changelog](CHANGELOG.md)**
 
 </div>
 
@@ -20,20 +20,20 @@
 ## 💡 What it is
 
 - 🧭 **One shape per stage.** One command, one subagent, one artifact, one gate. Nothing to configure before you start.
-- ✅ **You hold the gates.** Each stage ends with a question: Approve, Reject, Go back, Skip or close. Claude cannot decide a gate on its own; see [why](docs/runbook.md#why-claude-cannot-approve).
+- ✅ **You hold the gates.** Each stage ends with a question: Approve, Reject, Go back, Skip or close. Claude cannot decide a gate on its own; see [why](docs/cli-runbook.md#why-claude-cannot-approve).
 - 📜 **An audit trail for free.** The artifacts plus the history in `state.json` record who asked, what the agent made and who approved it.
 - 🗂️ **Repo mode or hub mode.** Drive one project from Claude Code, or group tasks across repos in a hub where a runner starts Claude sessions for you.
 - 🔒 **Local-first.** Everything listens on `127.0.0.1` only, behind a token. State is Markdown, JSON and one SQLite file. No CDN, no telemetry leaves the machine.
 
 > [!TIP]
-> New here? Read the [runbook](docs/runbook.md) once, then keep the [cheatsheet](docs/cheatsheet.md) open.
+> New here? [Install](docs/installation.md) it, then read the [CLI runbook](docs/cli-runbook.md) once.
 
 ## 🧩 Apps at a glance
 
 | App | Binary | Used by | What it does |
 |---|---|---|---|
 | **CLI** | `dtech-aidlc` | you in a terminal, and runner sessions | Install, start intents, report artifacts, decide gates, run a hub |
-| **MCP server** | `dtech-aidlc-mcp` | Claude Code (stdio) | Four tools: `start`, `status`, `next`, `report`. No gate tools |
+| **MCP server** | `dtech-aidlc-mcp` | Claude Code (stdio) | Five tools: `start`, `status`, `next`, `report`, `ask`. No gate tools |
 | **Web app** | `dtech-aidlc-web` | your browser on `127.0.0.1:7420` | Board, Intent review, Monitor, Extensions and Settings; in hub mode it also runs the queue |
 
 All three are thin layers over one Rust core, so the CLI and the web app always do the same thing.
@@ -84,11 +84,11 @@ All three are thin layers over one Rust core, so the CLI and the web app always 
 | 5 | **Deploy** | `/dtech-aidlc-deploy` | `dtech-aidlc-releaser` · sonnet | `review.md` + PR |
 | 6 | **Maintain** | `/dtech-aidlc-maintain` | `dtech-aidlc-operator` · sonnet | `maintain.md` → next intent |
 
-`/dtech-aidlc-status` shows open intents and the one next action. Models per agent are set with `dtech-aidlc config model` ([choosing models](docs/runbook.md#choosing-models)).
+`/dtech-aidlc-status` shows open intents and the one next action. Models per agent are set with `dtech-aidlc config model` ([models per agent](docs/cli-runbook.md#72-models-per-agent)).
 
 **Optional: let it run to Test.** `/dtech-aidlc-loop <id>` hands one intent to the `dtech-aidlc-loop-manager`, which reports its current stage and stopping reason. In this command only, delegated reviewers decide the Plan, Design, Build and Test gates and the separate Build plan acceptance, each tied to the exact artifact revision; reviewer identity and independence are not a security guarantee. It repairs a failing stage at most twice, stops on missing, stale or ambiguous evidence, and never starts Deploy or Maintain. It is not a recurring job. Do not run concurrent operations on the same intent: there is no per-intent lock.
 
-In a hub, each stage has a gate policy, `human` or `delegated`; Deploy and Maintain default to `human`. See [gates in a hub](docs/runbook.md#gates-in-a-hub).
+In a hub, each stage has a gate policy, `human` or `delegated`; Deploy and Maintain default to `human`. See [hub mode](docs/cli-runbook.md#74-hub-mode-from-the-terminal).
 
 ## 🏗️ Architecture
 
@@ -153,7 +153,7 @@ dtech-aidlc install                    # Claude Code (default harness); safe to 
 
 🐳 **Docker:** `docker compose -f deploy/compose.yaml up -d --build` runs the web app with a hub in a container; see [deploy/README.md](deploy/README.md).
 
-Toolchain pins, what `install` writes and `repos.json`: [reference](docs/reference.md#install-details).
+Toolchain pins, what `install` writes, `repos.json` and hub setup: [installation guide](docs/installation.md).
 
 ## 🚀 Quick start
 
@@ -190,16 +190,15 @@ dtech-aidlc start "Refund API" --task t-0001
 dtech-aidlc-web        # prints http://127.0.0.1:7420/board#token=…
 ```
 
-The runner picks up the intent and stops at each `human` gate for you to approve on the board. Every command: [cheatsheet](docs/cheatsheet.md) · [CLI at a glance](docs/reference.md#cli-at-a-glance).
+The runner picks up the intent and stops at each `human` gate for you to approve on the board. Every command: [CLI runbook](docs/cli-runbook.md#8-command-reference).
 
 ## 📚 Docs
 
 | Doc | For |
 |---|---|
-| [Runbook](docs/runbook.md) | How to run each stage and gate, hubs and the runner, telemetry, how to start small |
-| [Cheatsheet](docs/cheatsheet.md) | Every command, section, status and common error on one page |
-| [Reference](docs/reference.md) | Install details, CLI at a glance, hub runner notes |
-| [Project guidance](docs/project-guidance.md) | Optional agent and template extensions (`/dtech-aidlc-expand`) |
+| [Installation](docs/installation.md) | Install the binaries, add dtech-aidlc to a project, set up a hub, upgrade |
+| [CLI runbook](docs/cli-runbook.md) | The loop, each stage and gate, features (loop, models, extensions, hub, telemetry), every command |
+| [BRDs](docs/brd/README.md) | Requirements per component: CLI, app and hubs, MCP server |
 | [Architecture](docs/architecture/README.md) | Crates, state, lifecycle, runner, apps, security |
 | [Deploy](deploy/README.md) | Running the web app in Docker |
 | [Design system](docs/design/README.md) | The v4 UI tokens and screens |

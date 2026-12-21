@@ -6,7 +6,7 @@ mod common;
 use common::tmp;
 use dtech_aidlc_core::runner::{self, Run};
 use dtech_aidlc_core::runner_loop::{group_alive, Runner};
-use dtech_aidlc_core::spawn::{Tools, ALLOW_ENV};
+use dtech_aidlc_core::spawn::{Tools, ALLOW_ENV, BG_WAIT};
 use dtech_aidlc_core::{config, home, hub, intent, task, util};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -208,6 +208,91 @@ fn timeout_kills_group() {
     assert!(!group_alive(pid), "process group {pid} survived");
     let tail = runner::log_tail(&intent::intent_dir(&fx.hub, &id), &after).unwrap();
     assert!(tail.ends_with("fake: last line"), "{tail}");
+}
+
+/// Waits (at most 10 s) until the session's log `name` shows the fake's last line.
+fn wait_for_log(fx: &Fx, id: &str, name: &str) {
+    let log = intent::intent_dir(&fx.hub, id).join("runs").join(name);
+    let t = Instant::now();
+    while !std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("fake: last line")
+    {
+        assert!(t.elapsed() < Duration::from_secs(10), "{name} never filled");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The intent's `blocked` history entries.
+fn blocked_entries(fx: &Fx, id: &str) -> Vec<Value> {
+    intent::state(&fx.hub, id).unwrap()["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "blocked")
+        .cloned()
+        .collect()
+}
+
+/// AC-B5 (R4; signal 7): a session that times out, is retried and times out again leaves two
+/// `blocked` runner entries in the history; the runner state and the kill are unchanged.
+#[test]
+fn timeout_twice_records_two_blocks() {
+    let fx = hub_fixture(&[("stage_timeout", json!("1m"))]);
+    let id = add(&fx, "A", 1);
+    let mut r = runner_for(&fx, fake(&fx, "hang"), base_env(&fx));
+    r.tick(util::now_ms());
+    let first = run(&fx, &id);
+    wait_for_log(&fx, &id, "plan-1.log");
+    r.tick(first.started_at.unwrap() + 61_000);
+    assert_eq!(run(&fx, &id).state, "blocked");
+    assert!(!group_alive(first.pid.unwrap()));
+
+    runner::retry(&fx.hub, &id, util::now_ms()).unwrap();
+    r.tick(util::now_ms());
+    let second = run(&fx, &id);
+    assert_eq!(second.state, "running");
+    wait_for_log(&fx, &id, "plan-2.log");
+    r.tick(second.started_at.unwrap() + 61_000);
+
+    let after = run(&fx, &id);
+    assert_eq!(
+        (after.state.as_str(), after.reason.as_deref(), after.retries),
+        ("blocked", Some("stage_timeout 1m exceeded"), 1)
+    );
+    assert!(!group_alive(second.pid.unwrap()), "second group survived");
+    let blocks = blocked_entries(&fx, &id);
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    for e in &blocks {
+        assert_eq!(
+            (&e["via"], &e["stage"], &e["note"]),
+            (
+                &json!("runner"),
+                &json!(after.stage),
+                &json!("stage_timeout 1m exceeded")
+            ),
+            "{e}"
+        );
+        assert!(e["at"].is_string(), "{e}");
+    }
+}
+
+/// AC-B6 (R4): a block applied to a paused entry (shutdown after a person paused the running
+/// session) keeps it `paused` and writes no `blocked` entry.
+#[test]
+fn paused_entry_block_keeps_paused_and_writes_no_history() {
+    let fx = hub_fixture(&[]);
+    let id = add(&fx, "A", 1);
+    let mut r = runner_for(&fx, fake(&fx, "hang"), base_env(&fx));
+    r.tick(util::now_ms());
+    assert_eq!(run(&fx, &id).state, "running");
+    wait_for_log(&fx, &id, "plan-1.log");
+    runner::pause(&fx.hub, &id, util::now_ms()).unwrap();
+
+    r.shutdown();
+
+    assert_eq!(run(&fx, &id).state, "paused");
+    assert!(blocked_entries(&fx, &id).is_empty());
 }
 
 /// Pause stops the running session's whole group on the next tick and spawns nothing until
@@ -501,6 +586,11 @@ fn spawn_streams_readable_log_with_intent_model() {
     assert_eq!(after("--output-format").as_deref(), Some("stream-json"));
     assert!(argv.contains(&"--verbose".to_owned()));
     assert_eq!(after("--model").as_deref(), Some("claude-fable-5-2"));
+    // The session is the loop manager itself, so stage agents are direct subagents (live log).
+    assert_eq!(
+        after("--agent").as_deref(),
+        Some("dtech-aidlc-loop-manager")
+    );
     let agents: Value = serde_json::from_str(&after("--agents").unwrap()).unwrap();
     // Stage agents keep their configured models; only the session's `--model` is the intent's.
     assert_eq!(
@@ -562,7 +652,8 @@ fn spawn_records_argv_cwd_env() {
             || matches!(
                 k.as_str(),
                 "DTECH_AIDLC_ROOT" | "DTECH_AIDLC_INTENT" | "PWD" | "SHLVL" | "OLDPWD" | "_"
-            );
+            )
+            || (k.as_str(), v.as_str()) == BG_WAIT;
         assert!(ok, "{k} leaked into the session env");
         assert!(!v.contains(&token), "{k} holds the token");
     }
@@ -1260,7 +1351,7 @@ fn profile_env_per_kind() {
         for (k, v) in &env {
             assert!(
                 v != "parent"
-                    && !k.starts_with("CLAUDE_CODE_")
+                    && (!k.starts_with("CLAUDE_CODE_") || (k.as_str(), v.as_str()) == BG_WAIT)
                     && k != "GH_TOKEN"
                     && k != "GITHUB_TOKEN",
                 "{p}: {k}={v}"

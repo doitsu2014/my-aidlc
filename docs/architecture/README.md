@@ -1,6 +1,6 @@
 # dtech-aidlc architecture
 
-As built in **2.27.0**. The documents describe how the system is put together: crates, state on disk, the intent lifecycle, the runner, the apps and the security boundary. Requirements live in the [BRDs](../brd/README.md); planned changes live in [plans](../plans/); the UI design lives in [design](../design/README.md).
+As built in **2.30.0**. The documents describe how the system is put together: crates, state on disk, the intent lifecycle, the runner, the apps and the security boundary. Requirements live in the [BRDs](../brd/README.md); planned changes live in [plans](../plans/); the UI design lives in [design](../design/README.md).
 
 | Doc | What it covers |
 |---|---|
@@ -52,7 +52,7 @@ flowchart LR
 |---|---|---|---|
 | Core | library `dtech-aidlc-core` | files, SQLite, keychain, `git`, `gh`, `claude` | All workflow logic. Every app calls it in-process |
 | CLI | `dtech-aidlc` · `crates/cli` | core | People and `claude -p` sessions use it. Gate commands are for people |
-| MCP server | `dtech-aidlc-mcp` · `crates/cli` | core | Hand-written stdio JSON-RPC with 4 tools: `start`, `status`, `next`, `report` |
+| MCP server | `dtech-aidlc-mcp` · `crates/cli` | core | Hand-written stdio JSON-RPC with 5 tools: `start`, `status`, `next`, `report`, `ask` |
 | Web app | `dtech-aidlc-web` · `crates/web` | core, browser | axum/hyper HTTP/1.1 on `127.0.0.1`; Leptos SSR + WASM hydrate; hosts the runner thread |
 | Runner | `runner_loop` in core | core, `claude -p`, `git`, keychain | Unix only; one per hub, guarded by a file lock |
 

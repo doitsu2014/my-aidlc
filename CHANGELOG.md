@@ -11,6 +11,52 @@ Markdown in the board:
 - Raw HTML in Markdown is shown as text, images are not fetched (alt text and a link instead), and only `http`, `https` and `mailto` links are active.
 - The page CSP gains `frame-src 'self'` and `img-src blob:`; the frame has its own CSP.
 
+## 2.30.0
+
+- The hub's intent page puts the Runner and Affected repos on the first screen. Under the stage steps, an Operations band holds the Runner on the left: state, stage and Pause or Retry in its header, Stage, Elapsed, Retries, PID and Model as tiles, and the log in a taller terminal with Follow and Copy. On the right are Affected repos and Work in progress. Each repo is a card with the deploy order, branch and base, a PR pill, the CI badge, and the failing and pending checks as links. The why shows two lines, with the full text under "Files & why". The card's header counts the repos and open PRs and shows the worst CI result. The PR strip in the header is gone. The artifacts take the wide column below. Past answers fold in the rail, with their count, and the audit shows the newest six with "Show all". A blocked run or the session's questions still come first, above the band. Below 1100px every band is one column.
+
+## 2.29.1
+
+- Fix: the run log no longer stands still while the builder works. In Plan to Test the runner session is now the loop manager itself (`claude --agent dtech-aidlc-loop-manager`), so the stage agent and the reviewer are its direct subagents and their steps reach the Live log. Before, the loop manager was a subagent and the builder a subagent of it, and `claude` streams no events from a nested subagent. Deploy and Maintain are unchanged. The hub's `claude` needs the `--agent` flag.
+- Fix: a respawned Build session no longer reviews and plan-accepts the same plan again. When the plan is accepted and pass 2 is due, `dtech-aidlc next` now says so ("The plan is accepted for revision …: do not review it again. Run Build pass 2 …") instead of "plan.md is ready for review".
+
+## 2.29.0
+
+The hub's intent page, tools and block reasons:
+
+- The intent detail page shows the PR (number, state, link, CI result) in its header, above the stage steps, so it is visible without scrolling. The side column runs Affected repos, Runner, WIP, Audit, and the artifact text scrolls inside its own panel.
+- New Settings group **Admin** with a **Tools** tab (hub only, behind the hub token and the Origin check). It lists the installed versions of gh, claude, node, npm, rustc and cargo. One action, "Update Rust to stable", runs two fixed `rustup` commands into `/opt/rustup`. Only one job runs at a time, it is refused while a runner session runs, it answers 409 `not_managed` when `rustup` is missing, and each update writes an audit row. gh, claude, node and npm are read-only: change them in `deploy/Dockerfile` and rebuild.
+- A blocked intent now says why. Every block (for example `stage_timeout 30m exceeded`) is written to the intent's history with its reason, stage and time. The intent page shows a plain-language notice with the stage, the timeout, how many times it happened, the last time and a next step, and the board card folds out the full reason instead of cutting it at two lines.
+
+## 2.28.2
+
+- Fix: the CI failure note now holds only the failure on a real CI log. `gh` prints colors as the characters `^[`, which are now dropped too; a line counts as a failure only when it starts like one (`error:`, `error[`, `##[error]`, `left:`, `---- ` and the like) or carries a test runner's `FAILED` or panic, so crate names such as `thiserror` in `Downloaded` and `Compiling` lines and a step script's `::error::` no longer fill it.
+
+## 2.28.1
+
+- Fix: the CI failure note of the deploy gate and of a follow-up intent now shows the failing test, its panic and its values. Passing tests whose names contain "error" or "failed" (`… ok`), skipped tests and terminal colors are left out, and a long log is cut at its end instead of its start, so the first failure stays.
+- Fix: the runner integration tests allow `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`, which sessions get since 2.27.2 (Linux and macOS CI were red).
+
+## 2.28.0
+
+The deploy gate knows about CI:
+
+- The intent detail lists each PR's failing and still-running checks (`failed`, `pending`: name and link) and the review's `release_decision` (`ready`, `ready-with-risks` or `not-ready`, read from `## Release decision` in `review.md`).
+- The deploy decision card shows the CI and the release decision. When CI fails it lists the failing checks with links and offers "Back to Build with the CI failure": it loads the failing checks and the error lines of one failed job log per repo (`gh run view --log-failed`, now on the hub's `gh` allowlist) into the reason, ready to send. While CI runs, the card reloads every 30 s until you type a reason.
+- Approving a deploy whose CI fails or still runs, or whose release decision is `not-ready`, is "Approve anyway": the board and `POST /api/intents/<id>/gate` refuse it without a reason (`409 override_reason_required`), and record it as `Override (<what>): <reason>`. `dtech-aidlc approve` is unchanged.
+- Every decision card has "Go back" to an earlier stage, like `dtech-aidlc back`: `POST /api/intents/<id>/gate` with `"decision": "back"` and `"to"`, bound to the reviewed revision, a reason required.
+- The runner reads the CI of a deploy that waits on you once a minute and shows it as the run's reason. With `"ci_auto_back": <n>` (0 to 5, default 0) in the hub's `config.json`, it sends a deploy whose CI failed back to Build on its own, with the failure as the note, at most `n` times per intent.
+- After Deploy, an intent whose PR was merged while CI fails shows a callout with the failing checks and "Start follow-up intent": a child intent in the same task (`POST /api/intents/<id>/followup`), queued, whose `ci-failure.md` holds the failure. Plan reads `ci-failure.md` when it exists.
+- The releaser names the failing checks and error lines when CI fails; the operator checks the CI of merged PRs in Maintain.
+
+## 2.27.2
+
+- Fix: a runner session no longer loses the work of a subagent it started in the background. `claude -p` stopped background subagents 10 minutes after the main turn ended, so a Build loop that handed pass 2 to a background builder accepted the plan again and again without writing code. Sessions now get `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` (`stage_timeout` still ends a runaway session), and the runner rules tell them to run subagents in the foreground.
+
+## 2.27.1
+
+- Fix: a Build whose plan was accepted but whose implementation was never reported no longer waits for you with an Approve button that always failed with "The artifact changed since this page loaded". The runner queues Build pass 2 instead when the session that accepted the plan stops; if a later session stops again without reporting, the stage is blocked with a reason that says so. Intents already waiting this way are queued on the next runner tick.
+
 ## 2.27.0
 
 The runner asks instead of blocking:

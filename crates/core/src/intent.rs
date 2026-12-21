@@ -77,6 +77,14 @@ pub fn state(root: &Path, id: &str) -> Result<Value, String> {
     load(root, id)
 }
 
+/// Appends the runner's `blocked` entry (`via: runner`, the reason as its note) to the intent's
+/// history, so every block stays visible after a retry clears the runner's reason.
+pub fn record_block(root: &Path, id: &str, stage: &str, reason: &str) -> Result<(), String> {
+    let mut st = load(root, id)?;
+    log(&mut st, "runner", "blocked", stage, Some(reason));
+    save(root, &mut st)
+}
+
 /// The stage's snapshot policy, else the current config value (an intent from before the hub
 /// had `gates`), else none (Mode 1).
 pub fn effective_policy(root: &Path, st: &Value, stage: &str) -> Result<Option<String>, String> {
@@ -609,7 +617,14 @@ fn brief(root: &Path, st: &Value) -> Result<Value, String> {
         .filter(|x| st["stages"][x.id]["stale"] == true || (ext_changed && x.id == cur))
         .map(|x| util::rel(root, &dir.join(x.artifact)))
         .collect();
-    let mut action = if status == READY {
+    // Build ready on an accepted plan: pass 2 is due, not a review. Saying "ready for review"
+    // here made every respawned session review and plan-accept the same plan again.
+    let mut action = if crate::runner::build_pass2_due(st, cur) {
+        format!(
+            "The plan is accepted for revision {}: do not review it again. Run Build pass 2: the builder implements plan.md, then call report for {id} build.",
+            st["stages"]["build"]["plan_accepted_revision"].as_str().unwrap_or_default()
+        )
+    } else if status == READY {
         format!("{output} is ready for review. A human runs: dtech-aidlc approve {id} {cur}   or   dtech-aidlc reject {id} {cur} --note \"...\"")
     } else {
         format!(
@@ -1054,49 +1069,9 @@ fn gate_inner(
     let not_ready = || format!("{} is {status}; its artifact must be reported first", s.id);
     let expected = row_revision(&st, s).as_str().map(str::to_owned);
     if let Some(r) = revision {
-        if cur != s.id {
-            return Err(refuse(409, "not_current_stage", not_current()));
-        }
-        if status != READY {
-            return Err(refuse(409, "not_ready", not_ready()));
-        }
-        let actual =
-            review_revision(root, id, s, &st).map_err(|m| refuse(500, "gate_failed", m))?;
-        if expected.as_deref() != Some(r) || actual != r || ext_stale(root, &st, s) {
-            return Err(refuse(
-                409,
-                "stale_revision",
-                "the artifact changed since this revision; reload and review the current revision",
-            ));
-        }
+        check_bound(root, id, &st, s, r)?;
     }
-    // A delegated stage is the loop's to decide, unless the runner handed it to a person
-    // because the loop's review made no decision (`awaiting_approval`).
-    let escalated = || {
-        crate::runner::load(root, id)
-            .ok()
-            .flatten()
-            .is_some_and(|r| {
-                r.state == "awaiting_approval"
-                    && r.reason.as_deref() == Some(crate::runner::NO_DECISION)
-            })
-    };
-    if via == "board"
-        && effective_policy(root, &st, s.id)
-            .map_err(|m| refuse(500, "gate_failed", m))?
-            .as_deref()
-            == Some("delegated")
-        && !escalated()
-    {
-        return Err(refuse(
-            409,
-            "policy_delegated",
-            format!(
-                "stage {} is delegated to the loop's agent review; the board cannot decide it",
-                s.id
-            ),
-        ));
-    }
+    check_policy(root, via, id, &st, s)?;
     let idx = stages::index(s.id).expect("known stage");
     if revision.is_none() {
         if approving && cur != s.id {
@@ -1179,6 +1154,122 @@ fn gate_inner(
     }
 }
 
+/// The decision is bound to revision `r` of the open, ready stage `s`: refused when `s` is not the
+/// open stage, not ready, or its artifact (or extensions) changed since `r`.
+fn check_bound(root: &Path, id: &str, st: &Value, s: &Stage, r: &str) -> Result<(), GateError> {
+    let cur = current(st);
+    let status = status_of(st, s.id);
+    if cur != s.id {
+        return Err(refuse(
+            409,
+            "not_current_stage",
+            format!("{id} is at stage {cur}, not {}", s.id),
+        ));
+    }
+    if status != READY {
+        return Err(refuse(
+            409,
+            "not_ready",
+            format!("{} is {status}; its artifact must be reported first", s.id),
+        ));
+    }
+    let expected = row_revision(st, s).as_str();
+    let actual = review_revision(root, id, s, st).map_err(|m| refuse(500, "gate_failed", m))?;
+    if expected != Some(r) || actual != r || ext_stale(root, st, s) {
+        return Err(refuse(
+            409,
+            "stale_revision",
+            "the artifact changed since this revision; reload and review the current revision",
+        ));
+    }
+    Ok(())
+}
+
+/// A delegated stage is the loop's to decide, unless the runner handed it to a person because the
+/// loop's review made no decision (`awaiting_approval`). Only the board is refused.
+fn check_policy(root: &Path, via: &str, id: &str, st: &Value, s: &Stage) -> Result<(), GateError> {
+    let escalated = || {
+        crate::runner::load(root, id)
+            .ok()
+            .flatten()
+            .is_some_and(|r| {
+                r.state == "awaiting_approval"
+                    && r.reason.as_deref() == Some(crate::runner::NO_DECISION)
+            })
+    };
+    if via == "board"
+        && effective_policy(root, st, s.id)
+            .map_err(|m| refuse(500, "gate_failed", m))?
+            .as_deref()
+            == Some("delegated")
+        && !escalated()
+    {
+        return Err(refuse(
+            409,
+            "policy_delegated",
+            format!(
+                "stage {} is delegated to the loop's agent review; the board cannot decide it",
+                s.id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The board's "go back": from the open, ready stage `stage_id` (bound to `revision` like
+/// [`gate`]) back to the earlier stage `to`, with a required note. The same reset as `back`;
+/// the history entry also carries the gate's stage and revision.
+pub fn gate_back(
+    root: &Path,
+    via: &str,
+    id: &str,
+    stage_id: &str,
+    revision: &str,
+    to: &str,
+    reason: &str,
+) -> Result<Value, GateError> {
+    let note = reason.trim();
+    if note.is_empty() {
+        return Err(refuse(
+            400,
+            "reason_required",
+            "going back needs a note that says what to change",
+        ));
+    }
+    if note.chars().count() > 2000 {
+        return Err(refuse(
+            400,
+            "reason_too_long",
+            "the reason is longer than 2000 characters",
+        ));
+    }
+    let s = stage(stage_id).map_err(|m| refuse(400, "unknown_stage", m))?;
+    let target = stage(to).map_err(|m| refuse(400, "unknown_stage", m))?;
+    if stages::index(target.id) >= stages::index(s.id) {
+        return Err(refuse(
+            400,
+            "bad_back_stage",
+            format!("{} is not before {}; use reject", target.id, s.id),
+        ));
+    }
+    let st = load(root, id).map_err(|m| {
+        let missing = !util::valid_id(id) || !intent_dir(root, id).join("state.json").exists();
+        if missing {
+            refuse(404, "no_intent", m)
+        } else {
+            refuse(500, "gate_failed", m)
+        }
+    })?;
+    if current(&st) == CLOSED {
+        return Err(refuse(409, "intent_closed", format!("{id} is closed")));
+    }
+    check_bound(root, id, &st, s, revision)?;
+    check_policy(root, via, id, &st, s)?;
+    let extra = json!({"from": s.id, "revision": revision, "origin": if via == "board" { "app" } else { util::origin() }});
+    back_with(root, via, id, target.id, note, Some(extra))
+        .map_err(|m| refuse(409, "gate_refused", m))
+}
+
 /// Human gate: accept the current stage's reported artifact.
 pub fn approve(root: &Path, id: &str, stage_id: &str, note: Option<&str>) -> Result<Value, String> {
     gate(root, "cli", id, stage_id, "approve", None, note).map_err(String::from)
@@ -1195,7 +1286,25 @@ pub fn back(root: &Path, id: &str, stage_id: &str, note: &str) -> Result<Value, 
     back_via(root, "cli", id, stage_id, note)
 }
 
-fn back_via(root: &Path, via: &str, id: &str, stage_id: &str, note: &str) -> Result<Value, String> {
+pub(crate) fn back_via(
+    root: &Path,
+    via: &str,
+    id: &str,
+    stage_id: &str,
+    note: &str,
+) -> Result<Value, String> {
+    back_with(root, via, id, stage_id, note, None)
+}
+
+/// `back`, with `extra` fields merged into its history entry.
+fn back_with(
+    root: &Path,
+    via: &str,
+    id: &str,
+    stage_id: &str,
+    note: &str,
+    extra: Option<Value>,
+) -> Result<Value, String> {
     traced(root, via, "gate.back", Some(id), Some(stage_id), || {
         let note = note.trim();
         if note.is_empty() {
@@ -1222,6 +1331,14 @@ fn back_via(root: &Path, via: &str, id: &str, stage_id: &str, note: &str) -> Res
         }
         let reset = reset_from(root, &mut st, &intent_dir(root, id), idx, "back", note);
         log(&mut st, via, "back", s.id, Some(note));
+        if let (Some(Value::Object(x)), Some(h)) = (
+            extra,
+            st["history"].as_array_mut().and_then(|a| a.last_mut()),
+        ) {
+            for (k, v) in x {
+                h[k] = v;
+            }
+        }
         save(root, &mut st)?;
         Ok(json!({
             "id": id, "stage": s.id, "status": PENDING, "reset": reset,
@@ -1523,6 +1640,30 @@ fn plan_accept(root: &Path, id: &str) -> Result<Value, String> {
 /// recorded revisions) and `ext_stale` (null when absent); `repos` (`[]` until Design freezes it)
 /// carries `pr`, `ci` and `pr_error` as null (filled by `pr_status::attach`); plus `runner`, and
 /// `ask` (the newest questions and the answers file, `ask::view`).
+/// The release decision of a `review.md`: the first word of its `## Release decision` section,
+/// one of `ready`, `ready-with-risks` or `not-ready` (backticks, bold and case ignored).
+pub fn release_decision(review: &str) -> Option<&'static str> {
+    let mut lines = review.lines();
+    lines.find(|l| {
+        l.trim_start()
+            .strip_prefix("## ")
+            .is_some_and(|h| h.trim().eq_ignore_ascii_case("release decision"))
+    })?;
+    let body = lines
+        .take_while(|l| !l.trim_start().starts_with("## "))
+        .find(|l| !l.trim().is_empty())?;
+    let word: String = body
+        .trim()
+        .trim_start_matches(['-', '*', ' ', '`'])
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    ["ready-with-risks", "not-ready", "ready"]
+        .into_iter()
+        .find(|d| *d == word)
+}
+
 pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
     let mut v = status(root, Some(id))?;
     let st = state(root, id).unwrap_or_default();
@@ -1541,11 +1682,18 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
     }
     let mut repos = v.get("repos").cloned().unwrap_or_else(|| json!([]));
     for r in repos.as_array_mut().into_iter().flatten() {
-        for k in ["pr", "ci", "pr_error"] {
-            r[k] = Value::Null;
+        for k in crate::pr_status::FIELDS {
+            r[k] = match k {
+                "failed" | "pending" => json!([]),
+                _ => Value::Null,
+            };
         }
     }
     v["repos"] = repos;
+    let review = stages::get("deploy").map(|s| intent_dir(root, id).join(s.artifact));
+    v["release_decision"] = json!(review
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| release_decision(&t)));
     v["runner"] = crate::runner::view(root, id);
     v["ask"] = crate::ask::view(root, id);
     Ok(v)
@@ -1613,6 +1761,70 @@ mod tests {
             .unwrap()
             .to_owned();
         (id, rev)
+    }
+
+    #[test]
+    fn release_decision_reads_first_word_of_its_section() {
+        let r = |body: &str| {
+            release_decision(&format!("# Review\n\n## CI status\nnot-ready here\n\n## Release decision\n{body}\n\n## Next\nready\n"))
+        };
+        assert_eq!(r("not-ready — DB tests never ran."), Some("not-ready"));
+        assert_eq!(r("**Ready-with-risks**: x"), Some("ready-with-risks"));
+        assert_eq!(r("`ready`"), Some("ready"));
+        assert_eq!(r("- ready"), Some("ready"));
+        assert_eq!(r("readyish"), None);
+        assert_eq!(r(""), None);
+        assert_eq!(release_decision("## Other\nready"), None);
+    }
+
+    /// `gate_back` is bound like `gate` and goes back like `back`, recording where it came from.
+    #[test]
+    fn gate_back_binds_revision_and_resets() {
+        let root = tmp("gate-back");
+        let (id, rev) = at_design(&root, "go back");
+        let refused = |to: &str, r: &str, reason: &str| {
+            gate_back(&root, "board", &id, "design", r, to, reason)
+                .unwrap_err()
+                .code
+        };
+        let before = bytes(&root);
+        assert_eq!(refused("plan", &rev, " "), "reason_required");
+        assert_eq!(refused("design", &rev, "x"), "bad_back_stage");
+        assert_eq!(refused("build", &rev, "x"), "bad_back_stage");
+        assert_eq!(refused("nope", &rev, "x"), "unknown_stage");
+        assert_eq!(refused("plan", "fnv1a64:0:0", "x"), "stale_revision");
+        assert_eq!(
+            gate_back(&root, "board", &id, "plan", &rev, "plan", "x")
+                .unwrap_err()
+                .code,
+            "bad_back_stage"
+        );
+        assert_eq!(bytes(&root), before, "refusals change nothing");
+        let v = gate_back(&root, "board", &id, "design", &rev, "plan", " widen scope ").unwrap();
+        assert_eq!(
+            (&v["stage"], &v["status"]),
+            (&json!("plan"), &json!("pending"))
+        );
+        let st = load(&root, &id).unwrap();
+        assert_eq!(current(&st), "plan");
+        assert_eq!(st["stages"]["plan"]["note"], "back: widen scope");
+        let h = last_history(&root, &id);
+        assert_eq!(
+            (
+                &h["action"],
+                &h["stage"],
+                &h["from"],
+                &h["revision"],
+                &h["via"]
+            ),
+            (
+                &json!("back"),
+                &json!("plan"),
+                &json!("design"),
+                &json!(rev),
+                &json!("board")
+            )
+        );
     }
 
     fn bytes(root: &Path) -> Vec<Vec<u8>> {
@@ -2487,6 +2699,41 @@ mod tests {
         );
     }
 
+    /// AC-B6 (R4): one `blocked` entry with every history field, the reason as its note.
+    #[test]
+    fn record_block_appends_one_runner_entry() {
+        let root = tmp("record-block");
+        let id = new_intent(&root, "Blocked once");
+        let before = state(&root, &id).unwrap()["history"]
+            .as_array()
+            .map_or(0, Vec::len);
+        record_block(&root, &id, "plan", "stage_timeout 30m exceeded").unwrap();
+        let history = state(&root, &id).unwrap()["history"].clone();
+        let history = history.as_array().unwrap();
+        assert_eq!(history.len(), before + 1);
+        let e = history.last().unwrap();
+        assert_eq!(
+            (&e["action"], &e["stage"], &e["via"], &e["note"]),
+            (
+                &json!("blocked"),
+                &json!("plan"),
+                &json!("runner"),
+                &json!("stage_timeout 30m exceeded")
+            )
+        );
+        for k in ["at", "by", "origin"] {
+            assert!(e.get(k).is_some(), "{k} missing in {e}");
+        }
+    }
+
+    /// AC-B6 (R4): a missing intent is an error, not a panic, and writes nothing.
+    #[test]
+    fn record_block_missing_intent_returns_err() {
+        let root = tmp("record-block-missing");
+        assert!(record_block(&root, "nope", "plan", "x").is_err());
+        assert!(!intent_dir(&root, "nope").exists());
+    }
+
     /// P3b AC17: every stage row has the four board keys; frozen repos carry null PR fields.
     #[test]
     fn intent_detail_repos_have_null_pr() {
@@ -2509,7 +2756,7 @@ mod tests {
         let d = detail(&root, &id).unwrap();
         assert_eq!(
             d["repos"],
-            json!([{"name": "a", "branch": format!("aidlc/{id}"), "pr": null, "ci": null, "pr_error": null}])
+            json!([{"name": "a", "branch": format!("aidlc/{id}"), "pr": null, "ci": null, "pr_error": null, "failed": [], "pending": []}])
         );
         assert!(detail(&root, "nope").is_err());
     }

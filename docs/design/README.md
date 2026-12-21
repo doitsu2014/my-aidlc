@@ -3,6 +3,8 @@
 Modernised UI/UX for `dtech-aidlc-web` (Board, Intent, Monitor, Extensions, Settings).
 Open the HTML files in a browser; **◐ Theme** toggles light/dark.
 
+The six pages are redrawn from the live hub (2026-12-21) in Open Design project `dtech-aidlc-hub-pages`: each default frame matches a screenshot of the built app, and the states and spec describe what the app does today. Exception: `intent.html` is a redesign, not the live layout. Runner and Affected repos move out of the rail into an Operations band under the stepper; its spec lists what moved.
+
 Implementation plan: [docs/plans/v4-ui-redesign](../plans/v4-ui-redesign/v4-ui-redesign.md).
 
 ## Themes

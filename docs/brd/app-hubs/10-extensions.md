@@ -1,18 +1,20 @@
-# BRD 12 — Extensions
+# BRD App-10 — Hub extensions (two layers)
 
 | Field | Value |
 |---|---|
 | Area | EXT |
-| Delivered in | P2d · 2.18.0 (symlink fix and CLI in P3b) |
-| Related | [09 Affected repos](09-affected-repos.md), [06 Board](06-board.md) |
+| Component | Hub (web app and CLI) |
+| Document version | 2.0 · 2026-12-21 · Final |
+| Delivered in | 2.18.0 (symlink fix and CLI 2.19.0, v4 editor 2.22.0) |
+| Related | [CLI-05 Project extensions](../cli/05-project-extensions.md), [App-07 Affected repos](07-affected-repos.md), [App-04 Board](04-board.md) |
 
 ## 1. Summary
 
-Extensions are markdown files that add project rules to an agent prompt (`agents/<agent>.md`) or sections to a stage template (`templates/<stage>.md`). In a hub they stack in two layers — hub and repo — on top of the standard prompts. The Extensions screen edits the hub layer and previews the result.
+Extensions are Markdown files that add rules to an agent prompt (`agents/<agent>.md`) or sections to a stage template (`templates/<stage>.md`). In a hub they stack in two layers — hub and repo — on top of the standard prompts. The Extensions screen edits the hub layer and previews the result. Mode 1's single project layer is in [CLI-05](../cli/05-project-extensions.md).
 
 ## 2. Problem
 
-Mode 1 supports one layer (the repo). A hub needs team-wide rules plus each repo's own rules, without letting an agent quietly change the rules for later stages.
+A hub needs team-wide rules plus each repo's own rules, without letting an agent quietly change the rules for later stages.
 
 ## 3. Goals and success metrics
 
@@ -36,7 +38,7 @@ Hub owner (edits hub layer), repo maintainers (repo layer via PR), AI agents (co
 ```mermaid
 flowchart LR
     S["standard<br/>assets/"] --> H["hub layer<br/>hub/.dtech-aidlc/agents, templates"]
-    H --> R["repo layer<br/>each affected repo, read from base commit"]
+    H --> R["repo layer<br/>each frozen repo, read from base commit"]
     R --> X["core::extension::resolve()"]
     X --> B["stage brief"]
     X --> V{"Valid?"}
@@ -48,7 +50,7 @@ flowchart LR
 |---|---|
 | Plan, Design | standard + hub |
 | Build, Test, Deploy, Maintain | standard + hub + repo layer of every frozen repo |
-| Mode 1 (any stage) | standard + the repo itself |
+| Mode 1 (any stage) | standard + project ([CLI-05](../cli/05-project-extensions.md)) |
 
 ## 7. Functional requirements
 
@@ -56,21 +58,22 @@ flowchart LR
 |---|---|---|
 | BR-EXT-01 | One resolver `core::extension::resolve(stage, layers)` used by Mode 1 and hub | M |
 | BR-EXT-02 | Plan/Design use the hub layer only; from Build, add the repo layer of every frozen repo | M |
-| BR-EXT-03 | Repo layer read with `git show <base>:<path>` from the base commit (`origin/<default_branch>` at Build start), never the working copy | M |
+| BR-EXT-03 | Repo layer read with `git show <base>:<path>` from the base commit (`origin/<default_branch>` at Build start), never the working copy; blobs over 64 KiB, symlinks and bad base commits rejected | M |
 | BR-EXT-04 | Template validation: unique `## ` headings across layers and repos and vs standard (case-insensitive), no preamble, non-empty; errors block the stage, no automatic winner | M |
 | BR-EXT-05 | Brief lists the paths of every layer used | M |
 | BR-EXT-06 | Revisions used are recorded per stage; a changed extension marks a waiting stage stale | M |
-| BR-EXT-07 | `/board/extensions`: Hub / Repo tabs, 7 agents and 6 templates with presence and conflict badges, four columns Standard / Hub (editable) / Repo (read-only) / Resolved brief, live validation, Save disabled on errors | M |
+| BR-EXT-07 | `/board/extensions`: tree of 7 agents and 6 templates with hub and repo presence marks and conflict badges, an editor card with layer tabs (hub editable, repo read-only), a resolved pane marking hub and repo additions, live validation, Save disabled on errors, an Audit tab | M |
 | BR-EXT-08 | Expand wizard: type (agent / template / both / none), layer, target, existing content and example, Save only on click; repo layer offers "Copy suggestion" with the path | S |
-| BR-EXT-09 | `PUT /api/extensions/hub/<kind>/<name>` with bearer + Origin, and `dtech-aidlc extensions list\|show\|save`, with the same validation; repo-layer writes refused | M |
+| BR-EXT-09 | `PUT /api/extensions/hub/<kind>/<name>` with bearer + Origin, and `dtech-aidlc extensions list\|show\|save`, with the same validation and expected-revision check (409 on conflict); repo-layer writes refused (403) | M |
 | BR-EXT-10 | Writes go to the exact `agents/` or `templates/` folder; a symlinked `.dtech-aidlc`, `agents` or `templates` dir is refused before any write (409 `extension_unsafe`) | M |
-| BR-EXT-11 | Audit `{layer, kind, name, revision, actor, at}` | M |
+| BR-EXT-11 | Audit `{layer, kind, name, revision, actor, via, at}` | M |
 | BR-EXT-12 | Intent page shows per-stage badges `ext: hub · <rev>` / `ext: repo · <rev>` that open the resolved brief | S |
 
 ## 8. Non-functional requirements
 
 - Extensions are trusted guidance, below system instructions, mandatory agent rules, standard templates and human gates.
 - No secrets or personal data in extensions.
+- Body limit 64 KiB for extension writes.
 
 ## 9. Data
 
@@ -97,10 +100,10 @@ Done, with the accepted gaps below.
 
 | Gap | Impact |
 |---|---|
-| An agent with shell can overwrite hub extension files; detected via stale and missing audit, not prevented | Accepted risk; see runbook "Audit and tamper" |
+| An agent with shell can overwrite hub extension files; detected via stale and missing audit, not prevented | Accepted risk |
 | Repos whose existing extensions clash block Build start | Accepted, error shown |
 
 ## 12. Risks, dependencies, open questions
 
-- **Dependency:** BRD 09 (frozen repos and base commit).
+- **Dependency:** [App-07](07-affected-repos.md) (frozen repos and base commit).
 - **Open:** should the Board offer a one-click PR for repo-layer suggestions?
