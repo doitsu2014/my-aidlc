@@ -1039,7 +1039,12 @@ mod tests {
     use super::*;
 
     fn window(start: usize, end: usize, page: usize, pages: usize) -> PageWindow {
-        PageWindow { start, end, page, pages }
+        PageWindow {
+            start,
+            end,
+            page,
+            pages,
+        }
     }
 
     #[test]
