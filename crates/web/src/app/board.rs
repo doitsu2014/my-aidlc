@@ -11,6 +11,7 @@ use super::format::{
     pending_questions, rail_label, rail_state, short, type_chip, type_matches, Decision, LiveLog,
     Need, NeedItem, MODEL_CHOICES, STRIP_MAX, TASK_TYPES,
 };
+use super::markdown::{self, is_markdown, DocBody, ViewToggle};
 use super::settings::{rows_of, text};
 use super::sidebar::{HubInfo, Tasks};
 use super::{
@@ -427,7 +428,7 @@ fn TaskCard(t: Value) -> impl IntoView {
                 {kind}
                 <span class="id">{id.clone()}</span>
             </div>
-            {description.map(|d| ui! { <p class="desc m-0">{d}</p> })}
+            {description.map(|d| ui! { <p class="desc m-0">{markdown::plain_text(&d, 300)}</p> })}
             {rails}
             <div class="flex flex-wrap items-center gap-1 text-xs">
                 <HintChips hints=chips/>
@@ -766,7 +767,7 @@ pub fn TaskView() -> impl IntoView {
                     <div class="card p-4 flex flex-col gap-1">
                         <span>{format!("Status: {}", text(&t["status"]))}</span>
                         <span class="label">{format!("Repo hints: {}", if hints.is_empty() { "none".to_owned() } else { hints.join(", ") })}</span>
-                        {Some(text(&t["description"])).filter(|d| !d.is_empty()).map(|d| ui! { <p class="m-0 task-content">{d}</p> })}
+                        {Some(text(&t["description"])).filter(|d| !d.is_empty()).map(|d| ui! { <TaskDescription text=d/> })}
                     </div>
                     <Card title="Intents">
                         <div class="overflow-x-auto"><table class="stacked w-full border-collapse">
@@ -1083,6 +1084,17 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// The task description: Markdown in Preview, the raw text in Source.
+#[component]
+fn TaskDescription(text: String) -> impl IntoView {
+    ui! {
+        <div class="flex flex-col gap-2 min-w-0">
+            <div class="flex"><ViewToggle/></div>
+            <div class="task-content"><DocBody text markdown=true/></div>
+        </div>
+    }
+}
+
 /// One tab per stage artifact (the current stage's open); the panel shows the path, revision,
 /// extension chips, note and the raw text (escaped, never rendered as HTML).
 #[component]
@@ -1147,15 +1159,19 @@ fn ArtifactTabs(id: String, rows: Vec<Value>, current: String) -> impl IntoView 
                 <ExtBadges id=id.clone() r=r.clone()/>
                 {note}
                 <span class="flex-1"></span>
+                <ViewToggle/>
                 <button type="button" class="btn btn-ghost" on:click=copy>"Copy"</button>
             </div>
         }
     };
     let body = move || {
+        let path = tabs.with_value(|t| text(&t[selected.get()]["artifact"]));
         artifact.get().map(|r| {
             or_error(r, |a| {
-                let body = a["text"].as_str().map_or_else(|| "(no artifact yet)".to_owned(), str::to_owned);
-                ui! { <pre class="m-0 overflow-auto max-h-[70vh] text-sm whitespace-pre-wrap">{body}</pre> }
+                let body = a["text"]
+                    .as_str()
+                    .map_or_else(|| "(no artifact yet)".to_owned(), str::to_owned);
+                ui! { <DocBody text=body markdown=is_markdown(&path)/> }
             })
         })
     };
@@ -2524,6 +2540,66 @@ mod tests {
 
     fn row(id: &str, stage: &str, runner: &str, repos: Value) -> Value {
         json!({"id": id, "title": id, "stage": stage, "status": "pending", "repos": repos, "runner": runner})
+    }
+
+    #[test]
+    fn task_description_renders_markdown() {
+        let src = "# Requirements\n\n- a\n- **b**".to_owned();
+        let html = board_html(move || ui! { <TaskDescription text=src/> });
+        for el in ["<h2", "<li", "<strong"] {
+            assert!(html.contains(el), "{el}: {html}");
+        }
+        assert!(!html.contains("# ") && !html.contains("**"), "{html}");
+
+        let t = json!({"id": "t-0001", "title": "T", "description": "# Requirements\n\n- a\n- **b**",
+            "status": "Active", "repo_hints": [], "intents": []});
+        let html = board_html(move || ui! { <TaskCard t/> });
+        assert!(html.contains(">Requirements a b</p>"), "{html}");
+    }
+
+    #[test]
+    fn artifact_body_markdown_only_for_md() {
+        let doc = "## Design\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+        for (path, rendered) in [
+            (".dtech-aidlc/intents/x/spec.md", true),
+            (".dtech-aidlc/intents/x/notes.txt", false),
+        ] {
+            let md = is_markdown(path);
+            let html = board_html(move || ui! { <DocBody text=doc.to_owned() markdown=md/> });
+            assert_eq!(md, rendered, "{path}");
+            assert_eq!(html.contains("class=\"md "), rendered, "{path}: {html}");
+            assert_eq!(
+                html.contains("<h3") && html.contains("<table"),
+                rendered,
+                "{path}: {html}"
+            );
+            if !rendered {
+                assert!(html.contains("<pre class=\"m-0 overflow-auto max-h-[70vh] text-sm whitespace-pre-wrap ui\">## Design"), "{html}");
+            }
+        }
+    }
+
+    #[test]
+    fn view_toggle() {
+        let html = board_html(|| {
+            provide_context(RwSignal::new(markdown::MdView::Source));
+            ui! { <DocBody text="## Design <i>".to_owned() markdown=true/><ViewToggle/> }
+        });
+        assert!(html.contains("<pre class=\"m-0 overflow-auto"), "{html}");
+        assert!(
+            html.contains("## Design &lt;i&gt;") && !html.contains("<h3"),
+            "{html}"
+        );
+        assert!(
+            html.contains("role=\"group\"") && html.contains("aria-label=\"Markdown view\""),
+            "{html}"
+        );
+        assert_eq!(html.matches("<button").count(), 2, "{html}");
+        assert_eq!(html.matches("aria-pressed=\"true\"").count(), 1, "{html}");
+        let source = include_str!("board.rs");
+        assert!(source.contains(
+            "copy_text(text.as_ref().and_then(|a| a[\"text\"].as_str()).unwrap_or(\"\"));"
+        ));
     }
 
     #[test]
