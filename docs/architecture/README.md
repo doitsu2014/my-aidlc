@@ -52,7 +52,7 @@ flowchart LR
 |---|---|---|---|
 | Core | library `dtech-aidlc-core` | files, SQLite, keychain, `git`, `gh`, `claude` | All workflow logic. Every app calls it in-process |
 | CLI | `dtech-aidlc` · `crates/cli` | core | People and `claude -p` sessions use it. Gate commands are for people |
-| MCP server | `dtech-aidlc-mcp` · `crates/cli` | core | Hand-written stdio JSON-RPC with 4 tools: `start`, `status`, `next`, `report` |
+| MCP server | `dtech-aidlc-mcp` · `crates/cli` | core | Hand-written stdio JSON-RPC with 5 tools: `start`, `status`, `next`, `report`, `ask` |
 | Web app | `dtech-aidlc-web` · `crates/web` | core, browser | axum/hyper HTTP/1.1 on `127.0.0.1`; Leptos SSR + WASM hydrate; hosts the runner thread |
 | Runner | `runner_loop` in core | core, `claude -p`, `git`, keychain | Unix only; one per hub, guarded by a file lock |
 

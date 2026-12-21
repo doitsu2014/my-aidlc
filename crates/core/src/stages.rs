@@ -211,7 +211,7 @@ mod tests {
         assert!(frontmatter(text).unwrap().contains("description:"));
         for doc in [
             include_str!("../../../README.md"),
-            include_str!("../../../docs/cheatsheet.md"),
+            include_str!("../../../docs/cli-runbook.md"),
         ] {
             for phrase in [
                 "/dtech-aidlc-loop <id>",

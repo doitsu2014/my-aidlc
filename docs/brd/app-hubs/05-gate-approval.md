@@ -1,0 +1,104 @@
+# BRD App-05 — Gate policy and approval in a hub
+
+| Field | Value |
+|---|---|
+| Area | GATE |
+| Component | Hub (web app and CLI) |
+| Document version | 2.0 · 2026-12-21 · Final |
+| Delivered in | 2.15.0 (Go back and "Approve anyway" 2.28.0; ready-without-decision waits 2.27.0) |
+| Related | [CLI-01 Workflow](../cli/01-workflow.md), [App-04 Board](04-board.md), [App-06 Runner](06-runner.md), [App-11 Deploy and CI](11-deploy-ci.md) |
+
+## 1. Summary
+
+In a hub, each stage's gate has a policy: `delegated` (a separate reviewer agent decides) or `human` (a person decides). People decide on the Board or the CLI; both call one core function. Every decision is bound to an artifact revision and audited.
+
+## 2. Problem
+
+In v2 every gate needed the CLI, and the loop manager never went past Test. A hub that runs end to end needs a safe, policy-driven way to decide gates.
+
+## 3. Goals and success metrics
+
+| Goal | Metric | Target |
+|---|---|---|
+| Humans keep the critical gates | Agent decisions on `human` stages | 0 |
+| Traceable decisions | Decisions without an audit entry | 0 |
+
+## 4. Scope
+
+**In:** policy per stage, approve / reject / back on Board and CLI, revision binding, audit, policy snapshot.
+**Out:** multi-person approval, roles. Mode 1 gates are in [CLI-01](../cli/01-workflow.md).
+
+## 5. Users
+
+Hub owner, reviewer, loop manager agent (delegated stages only).
+
+## 6. Process
+
+```mermaid
+flowchart TD
+    S["Stage artifact reported<br/>(ready, revision)"] --> P{"Policy?"}
+    P -->|"delegated"| D["Separate reviewer agent<br/>dtech-aidlc review"]
+    D -->|"approve"| OK["Stage approved"]
+    D -->|"reject, repairs left"| F["Repair in stage (max 2)"]
+    F --> S
+    D -->|"no decision"| W
+    D -->|"reject, no repairs left"| B["Runner: blocked"]
+    P -->|"human"| W["Runner: awaiting_approval"]
+    W --> H{"Person on Board or CLI"}
+    H -->|"approve"| OK
+    H -->|"reject + reason"| F
+    H -->|"go back + reason"| BK["Earlier stage reopens"]
+    OK --> A["Audit entry"]
+```
+
+## 7. Functional requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| BR-GATE-01 | `config.json → gates`; default plan/design/build/test `delegated`, deploy/maintain `human` | M |
+| BR-GATE-02 | Edited in Settings → Workflow or with `dtech-aidlc settings workflow --gates`; the policy is snapshotted when a stage opens, so a change applies only to stages not yet started | M |
+| BR-GATE-03 | `POST /api/intents/<id>/gate` and `dtech-aidlc approve\|reject\|back` call the same core function | M |
+| BR-GATE-04 | A decision names the artifact revision; a stale or wrong-stage revision returns 409 `stale_revision` | M |
+| BR-GATE-05 | Agent review is refused on a `human` stage | M |
+| BR-GATE-06 | Reject and back require a reason | M |
+| BR-GATE-07 | Audit entry: `stage, decision, actor, via (cli/board/agent-review/ask), revision, reason, at` | M |
+| BR-GATE-08 | The CLI may decide a `delegated` stage (human override); the Board refuses it (409 `policy_delegated`) | S |
+| BR-GATE-09 | "Go back" on every decision card: `{"decision": "back", "to": <stage>}`, bound to the reviewed revision, reason required | S |
+| BR-GATE-10 | A stage that is `ready` but whose delegated review made no decision waits for a person (`awaiting_approval`) with Approve and Reject | M |
+| BR-GATE-11 | A deploy whose CI fails or still runs, or whose release decision is `not-ready`, can be approved on the Board only as "Approve anyway" with a reason (409 `override_reason_required` otherwise), recorded as `Override (<what>): <reason>` | M |
+| BR-GATE-12 | Approving Design freezes the affected repos (see [App-07](07-affected-repos.md)) | M |
+
+## 8. Non-functional requirements
+
+- Gate endpoint: 401 (token), 403 (Origin), 421 (Host), 405, 415, 413, 400, 404, 409; state unchanged on every refusal.
+- No telemetry event for a refused or unknown intent.
+- A broken `config.json` fails closed.
+
+## 9. Data
+
+Decisions stored in the intent's `state.json` history; policy snapshot in `stages.<stage>.policy`.
+
+## 10. Acceptance criteria
+
+| ID | Criterion |
+|---|---|
+| AC-GATE-01 | Board and CLI approvals produce the same state |
+| AC-GATE-02 | Stale revision returns 409 and changes nothing |
+| AC-GATE-03 | Agent review on a `human` stage is refused |
+| AC-GATE-04 | Every decision has an audit entry |
+| AC-GATE-05 | Board approve of a deploy with failing CI and no reason returns 409 `override_reason_required` |
+
+## 11. Status and known gaps
+
+Done.
+
+| Gap | Impact |
+|---|---|
+| A wrong Host returns 421 rather than 403 | Accepted by owner |
+| `dtech-aidlc approve` does not require the override reason (BR-GATE-11 is Board only) | By decision |
+| The repair limit (2 per stage) is prompt text, not code | Accepted |
+
+## 12. Risks, dependencies, open questions
+
+- **Risk:** an agent with shell access calls the CLI to approve. Mitigation: deny rules in spawned sessions ([App-06](06-runner.md)) and agent review refused on `human` stages.
+- **Open:** should the CLI `approve` also require an override reason on a failing deploy?
