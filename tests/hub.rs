@@ -365,8 +365,8 @@ fn cli_as_tester(dir: &Path, home: &Path, args: &[&str]) -> (bool, String, Strin
     )
 }
 
-/// A spawned `dtech-aidlc-web --hub <name>` (built next to the CLI: CI builds it before the
-/// tests, `cargo test -p dtech-aidlc-web` does too); killed on drop, so a failed assert leaves no process.
+/// A spawned `dtech-aidlc-web --hub <name>` (built next to the CLI by `cargo test -p dtech-aidlc-web`;
+/// CI runs these tests in the site job, after it); killed on drop, so a failed assert leaves no process.
 struct Server {
     child: std::process::Child,
     port: u16,
