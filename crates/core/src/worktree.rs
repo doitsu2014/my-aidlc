@@ -393,12 +393,15 @@ impl Places {
             )
         };
         child_dir(&self.root, &self.id).map_err(bad)?;
-        if child_dir(&self.root, ".trash").map_err(bad)?
-            && child_dir(&self.root.join(".trash"), &self.id).map_err(bad)?
-        {
+        if self.trash_is_real().map_err(bad)? {
             child_dir(&self.trash, "checking").map_err(bad)?;
         }
         Ok(())
+    }
+
+    /// Whether `.trash/<id>` exists; an error when it or `.trash` is not a real folder.
+    pub fn trash_is_real(&self) -> Result<bool, String> {
+        Ok(child_dir(&self.root, ".trash")? && child_dir(&self.root.join(".trash"), &self.id)?)
     }
 
     /// The `delete-<ms>` folders: checked and recorded, they may only be deleted.
@@ -425,7 +428,7 @@ pub(crate) fn is_delete_name(name: &str) -> bool {
 }
 
 /// The names in a folder; none when it cannot be read.
-fn names_in(dir: &Path) -> Vec<String> {
+pub(crate) fn names_in(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -659,6 +662,12 @@ pub fn trees(hub: &Path, id: &str) -> Result<Vec<Tree>, Refused> {
     }
     out.sort_by(|a, b| a.repo.cmp(&b.repo));
     Ok(out)
+}
+
+/// The worktrees git still lists for this intent, whatever is on disk.
+pub(crate) fn listed(hub: &Path, id: &str) -> Result<Vec<Tree>, Refused> {
+    let places = Places::of(hub, id).map_err(|m| refuse(404, "no_intent", m))?;
+    listed_trees(hub, &places, &places.live)
 }
 
 /// The worktrees git lists directly under `worktrees/<id>`; their files are looked for in `folder`.

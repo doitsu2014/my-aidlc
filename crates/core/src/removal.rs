@@ -7,11 +7,16 @@
 //! with it (`worktree::Places`): `checking` goes back, `delete-<ms>` may only be deleted.
 
 use crate::ask::{refuse, Refused};
+use crate::audit::{self, Scope, Via};
 use crate::worktree::{self, Places, Tree};
 use crate::{changes, intent, runner, util};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::path::Path;
 
+/// The audit log of removals: `{id, outcome, by, origin, via, started_at, at, repos}` per line,
+/// with `outcome` `started`, `removed` or `partial`.
+const LOG: &str = "removals";
 /// The most ignored folders named per worktree. Ignored files are always all named.
 const FOLDERS_MAX: usize = 20;
 /// Folders that only hold build output. They sort last, so they are cut first.
@@ -37,6 +42,282 @@ pub fn plan(hub: &Path, id: &str) -> Result<Value, Refused> {
         json!({"id": id, "title": st["title"], "stage": intent::current(&st),
         "worktrees": worktrees, "unfinished": unfinished, "refused": refused}),
     )
+}
+
+/// Deletes the worktrees of a finished intent and records it: `{id, removed, repos: [{name,
+/// removed, error?}]}`. `removed` is false when something could not be deleted; a later call goes
+/// on with it. A refusal has deleted nothing.
+pub fn remove(hub: &Path, id: &str, via: Via) -> Result<Value, Refused> {
+    let probes = Probes {
+        after_first_check: &|| {},
+        record: &|line| audit::append(Scope::Hub(hub), LOG, line),
+    };
+    remove_with(hub, id, via, &probes)
+}
+
+/// The two points a test acts on.
+struct Probes<'a> {
+    after_first_check: &'a dyn Fn(),
+    /// Appends one line to the log of removals.
+    record: &'a dyn Fn(&Value) -> Result<(), String>,
+}
+
+fn remove_with(hub: &Path, id: &str, via: Via, probes: &Probes) -> Result<Value, Refused> {
+    state(hub, id)?;
+    let _lock = worktree::lock(hub, id).map_err(|e| match e {
+        worktree::LockError::Busy => refuse(
+            409,
+            "busy",
+            format!("Another removal or a session start is running for `{id}`. Try again in a few seconds."),
+        ),
+        worktree::LockError::Io(m) => refuse(500, "lock_failed", m),
+    })?;
+    // Before the state is read: a return after this moment lists the intent again.
+    let started_at = util::now_iso();
+    let record = |outcome: &str, repos: Vec<Value>| {
+        (probes.record)(&json!({"id": id, "outcome": outcome, "by": util::who(),
+            "origin": util::origin(), "via": via.as_str(), "started_at": started_at,
+            "at": util::now_iso(), "repos": repos}))
+    };
+    finished(id, &state(hub, id)?)?;
+    no_session(hub, id)?;
+    worktree::put_back(hub, id)?;
+    let trees = check_files(hub, id)?;
+    (probes.after_first_check)();
+
+    let places = places(hub, id)?;
+    // Without a folder there is nothing to move: only git's entries and left-overs are cleared.
+    let has_folder = !worktree::is_absent(&places.live);
+    if has_folder {
+        worktree::move_aside(hub, id, &trees)?;
+    }
+    let started = || {
+        let repos = trees
+            .iter()
+            .map(|t| json!({"name": t.repo, "removed": false}));
+        record("started", repos.collect())
+    };
+    if let Err(refusal) = approve(hub, id, has_folder.then_some(trees.as_slice()), started) {
+        return Err(undo(hub, id, &places, refusal));
+    }
+
+    // From here the removal only goes forward.
+    let left = delete_all(hub, id, &places);
+    let removed = left.removed();
+    let repos: Vec<Value> = left
+        .repos
+        .iter()
+        .map(|(name, r)| json!({"name": name, "removed": r.is_ok()}))
+        .collect();
+    record(if removed { "removed" } else { "partial" }, repos).map_err(|m| {
+        refuse(
+            500,
+            "record_failed",
+            format!("The end of the removal of `{id}` could not be recorded: {m}. The intent stays listed. Remove it again."),
+        )
+    })?;
+    Ok(left.to_json(id, removed))
+}
+
+/// The second check, on the moved folder (`moved`: the worktrees of the first check), then the
+/// start record, then the rename that approves the folder for deletion. An error leaves the folder
+/// in `checking`.
+fn approve(
+    hub: &Path,
+    id: &str,
+    moved: Option<&[Tree]>,
+    record_start: impl FnOnce() -> Result<(), String>,
+) -> Result<(), Refused> {
+    finished(id, &state(hub, id)?)?;
+    no_session(hub, id)?;
+    if let Some(first) = moved {
+        let again = check_files(hub, id)?;
+        let names = |trees: &[Tree]| -> BTreeSet<String> {
+            let there = trees.iter().filter(|t| t.exists);
+            there.map(|t| t.repo.clone()).collect()
+        };
+        if names(first) != names(&again) {
+            return Err(refuse(
+                409,
+                "worktrees_changed",
+                format!(
+                    "The worktrees of `{id}` changed while their files were checked. Try again."
+                ),
+            ));
+        }
+    }
+    record_start().map_err(|m| {
+        refuse(
+            500,
+            "record_failed",
+            format!("The removal of `{id}` could not be recorded, so nothing was deleted: {m}"),
+        )
+    })?;
+    if moved.is_none() {
+        return Ok(());
+    }
+    let places = places(hub, id)?;
+    let ms = (util::now_ms()..)
+        .find(|ms| worktree::is_absent(&places.trash.join(format!("delete-{ms}"))))
+        .expect("a free name");
+    worktree::rename_new(&places.checking, &places.trash.join(format!("delete-{ms}"))).map_err(
+        |e| {
+            refuse(
+                409,
+                "move_failed",
+                format!(
+                    "`{}` could not be renamed: {e}. Nothing was deleted.",
+                    places.checking.display()
+                ),
+            )
+        },
+    )
+}
+
+/// Every refusal after the move ends here: the folder goes back and git's locks are released. When
+/// the folder cannot go back, that is the answer, because a person has to act on it.
+fn undo(hub: &Path, id: &str, places: &Places, refusal: Refused) -> Refused {
+    match worktree::put_back(hub, id) {
+        Err(e) if e.code == "put_back_failed" => return e,
+        // The next try releases the locks.
+        Err(e) => eprintln!("removal of {id}: {}", e.message),
+        Ok(()) => {}
+    }
+    // The files are in their place again, so name that place.
+    let (moved, live) = (places.checking.display(), places.live.display());
+    Refused {
+        message: refusal
+            .message
+            .replace(&moved.to_string(), &live.to_string()),
+        ..refusal
+    }
+}
+
+/// How the deletion ended.
+struct Left {
+    /// Per repo, with the message for a person when it failed.
+    repos: Vec<(String, Result<(), String>)>,
+    /// What still stands although no repo failed.
+    other: Option<String>,
+}
+
+impl Left {
+    fn removed(&self) -> bool {
+        self.other.is_none() && self.repos.iter().all(|(_, r)| r.is_ok())
+    }
+
+    fn to_json(&self, id: &str, removed: bool) -> Value {
+        let rows: Vec<Value> = self
+            .repos
+            .iter()
+            .map(|(name, r)| match r {
+                Ok(()) => json!({"name": name, "removed": true}),
+                Err(m) => json!({"name": name, "removed": false, "error": m}),
+            })
+            .collect();
+        let mut out = json!({"id": id, "removed": removed, "repos": rows});
+        if let Some(m) = &self.other {
+            out["error"] = json!(m);
+        }
+        out
+    }
+}
+
+/// Clears git's entries of the intent's worktrees and deletes every `delete-*` folder, repo by
+/// repo. One failure does not stop the other repos.
+fn delete_all(hub: &Path, id: &str, places: &Places) -> Left {
+    let deleting = places.deleting();
+    let in_folders = deleting.iter().flat_map(|d| worktree::names_in(d));
+    let entries = worktree::listed(hub, id);
+    let mut names: BTreeSet<String> = in_folders.collect();
+    names.extend(entries.iter().flatten().map(|t| t.repo.clone()));
+    let repos: Vec<(String, Result<(), String>)> = names
+        .into_iter()
+        .map(|name| {
+            let result = match &entries {
+                // Unknown whether git still lists it, so its folder stays for the next try.
+                Err(e) => Err(e.message.clone()),
+                Ok(all) => {
+                    let own: Vec<&Tree> = all.iter().filter(|t| t.repo == name).collect();
+                    delete_repo(places, &deleting, &name, &own)
+                }
+            };
+            (name, result)
+        })
+        .collect();
+    for d in &deleting {
+        // Only when it is empty.
+        let _ = std::fs::remove_dir(d);
+    }
+    places.tidy();
+    Left {
+        other: left_over(hub, id, places).filter(|_| repos.iter().all(|(_, r)| r.is_ok())),
+        repos,
+    }
+}
+
+/// What still stands of a removal whose repos all succeeded; `None` when nothing does.
+fn left_over(hub: &Path, id: &str, places: &Places) -> Option<String> {
+    let still_listed = !matches!(worktree::listed(hub, id), Ok(t) if t.is_empty());
+    if !worktree::is_absent(&places.trash) {
+        Some(format!(
+            "`{}` is not empty. Look at what is left there, then remove the intent again.",
+            places.trash.display()
+        ))
+    } else if still_listed {
+        Some(format!(
+            "git may still list a worktree of `{id}`. Remove the intent again."
+        ))
+    } else {
+        None
+    }
+}
+
+/// One repo: git's entry first, and its folder only when that entry is gone, so a later try still
+/// finds the clone in the folder's `.git` file.
+fn delete_repo(
+    places: &Places,
+    deleting: &[std::path::PathBuf],
+    repo: &str,
+    entries: &[&Tree],
+) -> Result<(), String> {
+    for t in entries {
+        worktree::clear_missing(&t.base, &t.path).map_err(|e| {
+            format!("`{repo}`: git could not drop its worktree entry: {e}. The intent stays listed. Remove it again.")
+        })?;
+    }
+    for folder in deleting {
+        delete_folder(places, folder, repo).map_err(|e| {
+            format!(
+                "`{repo}`: could not delete `{}`: {e}. The intent stays listed. Make the folder deletable, then remove the intent again.",
+                folder.join(repo).display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// The only code that deletes files: one entry of a `delete-<ms>` folder directly in the intent's
+/// trash. Both are checked here again. Links inside are removed, never followed.
+fn delete_folder(places: &Places, folder: &Path, entry: &str) -> Result<(), String> {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    let mut parts = Path::new(entry).components();
+    let plain = matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+    if !plain
+        || !worktree::is_delete_name(&name)
+        || folder.parent() != Some(places.trash.as_path())
+        || !places.trash_is_real()?
+        || !worktree::child_dir(&places.trash, &name)?
+    {
+        return Err("it is not a folder of this removal".into());
+    }
+    if !worktree::child_dir(folder, entry)? {
+        return Ok(());
+    }
+    std::fs::remove_dir_all(folder.join(entry)).map_err(|e| e.to_string())
 }
 
 /// The worktrees with their ignored files, and whether only left-overs of an earlier removal are
@@ -318,23 +599,98 @@ mod tests {
         out
     }
 
-    /// The code `plan` refuses with; checks that planning changed nothing.
+    /// What a refusal must not change: the files and git's lists.
+    fn standing(hub: &Path) -> (BTreeMap<String, Vec<u8>>, String, String) {
+        (
+            snapshot(&live(hub)),
+            worktree_list(hub, "a"),
+            worktree_list(hub, "b"),
+        )
+    }
+
+    /// The code and message that both `plan` and `remove` refuse with; checks that neither of them
+    /// changed anything and that the removal was not recorded.
     fn refused(hub: &Path) -> (String, String) {
-        let before = (
-            snapshot(&live(hub)),
-            worktree_list(hub, "a"),
-            worktree_list(hub, "b"),
-        );
+        let before = standing(hub);
         let p = plan(hub, "x").unwrap();
-        let after = (
-            snapshot(&live(hub)),
-            worktree_list(hub, "a"),
-            worktree_list(hub, "b"),
-        );
-        assert!(before == after, "planning changed something");
+        assert!(before == standing(hub), "planning changed something");
         assert_eq!(p["worktrees"], json!([]), "{p}");
-        let text = |k: &str| p["refused"][k].as_str().unwrap_or_default().to_owned();
-        (text("code"), text("message"))
+        let records = log(hub).len();
+        let e = remove(hub, "x", Via::Cli).unwrap_err();
+        assert!(
+            before == standing(hub),
+            "a refusal changed something: {e:?}"
+        );
+        assert!(!trash(hub).exists());
+        assert_eq!(log(hub).len(), records);
+        assert_eq!(p["refused"], json!({"code": e.code, "message": e.message}));
+        assert_eq!(e.status, 409);
+        (e.code.to_owned(), e.message)
+    }
+
+    fn log(hub: &Path) -> Vec<Value> {
+        audit::lines(Scope::Hub(hub), LOG).unwrap()
+    }
+
+    fn outcomes(hub: &Path) -> Vec<String> {
+        let text = |l: &Value| l["outcome"].as_str().unwrap().to_owned();
+        log(hub).iter().map(text).collect()
+    }
+
+    /// Every branch of the clones and of their remotes, with its commit.
+    fn branches(hub: &Path) -> Vec<String> {
+        let remotes = hub.parent().unwrap().join("remotes/acme");
+        ["a", "b"]
+            .iter()
+            .flat_map(|n| [base(hub, n), remotes.join(format!("{n}.git"))])
+            .map(|dir| sh(&dir, &["show-ref"]))
+            .collect()
+    }
+
+    /// Nothing is left of the worktrees of `x`, on disk or in git.
+    fn assert_gone(hub: &Path) {
+        assert!(!live(hub).exists() && !trash(hub).exists());
+        for name in ["a", "b"] {
+            let list = worktree_list(hub, name);
+            assert!(!list.contains("worktrees/x/"), "{list}");
+        }
+    }
+
+    fn assert_removed(hub: &Path) {
+        let r = remove(hub, "x", Via::Board).unwrap();
+        assert_eq!(r["removed"], true, "{r}");
+        assert_gone(hub);
+        assert_eq!(outcomes(hub).last().unwrap(), "removed");
+    }
+
+    /// `remove` with `act` between its two checks.
+    fn remove_while(hub: &Path, act: &dyn Fn()) -> Result<Value, Refused> {
+        let probes = Probes {
+            after_first_check: act,
+            record: &|line| audit::append(Scope::Hub(hub), LOG, line),
+        };
+        remove_with(hub, "x", Via::Cli, &probes)
+    }
+
+    /// Whether folder permissions stop this user; root ignores them.
+    #[cfg(unix)]
+    fn permissions_work(dir: &Path) -> bool {
+        let probe = dir.join("probe");
+        std::fs::create_dir_all(&probe).unwrap();
+        writable(&probe, false);
+        let works = std::fs::write(probe.join("f"), "x").is_err();
+        writable(&probe, true);
+        if !works {
+            eprintln!("skipped: this user may write to a read-only folder (root)");
+        }
+        works
+    }
+
+    #[cfg(unix)]
+    fn writable(dir: &Path, yes: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if yes { 0o755 } else { 0o555 };
+        std::fs::set_permissions(dir, PermissionsExt::from_mode(mode)).unwrap();
     }
 
     // ---- The plan ----
@@ -532,7 +888,7 @@ mod tests {
                 "{message}"
             );
             std::fs::remove_dir_all(&a).unwrap();
-            assert_eq!(plan(&hub, "x").unwrap()["refused"], Value::Null);
+            assert_removed(&hub);
         }
     }
 
@@ -626,6 +982,481 @@ mod tests {
             .push(json!({"name": never.name, "github": never.github}));
         std::fs::write(&path, v.to_string()).unwrap();
         assert_eq!(plan(&hub, "x").unwrap(), before);
+        assert_removed(&hub);
         assert!(!base(&hub, "never").exists());
+    }
+
+    /// P1, between the two checks: git still lists the normal path, not the one in the trash.
+    #[test]
+    fn nested_worktree_made_between_the_checks_is_refused() {
+        let hub = done("rm-nested-late");
+        ignore(&hub, "scratch/\n");
+        let inner = live(&hub).join("b/scratch/late");
+        let inner_text = util::git_path(&inner).to_string_lossy().into_owned();
+        let add = || {
+            sh(
+                &base(&hub, "a"),
+                &["worktree", "add", "-q", "--detach", &inner_text],
+            );
+            std::fs::write(inner.join("work.txt"), "not committed").unwrap();
+        };
+        let e = remove_while(&hub, &add).unwrap_err();
+        assert_eq!(
+            (e.status, e.code),
+            (409, "nested_worktree"),
+            "{}",
+            e.message
+        );
+        assert!(inner.join("work.txt").is_file() && !trash(&hub).exists());
+        assert_eq!(sh(&inner, &["status", "--porcelain"]), "?? work.txt");
+        assert!(!worktree_list(&hub, "b").contains("locked"));
+        sh(
+            &base(&hub, "a"),
+            &["worktree", "remove", "--force", &inner_text],
+        );
+        assert_removed(&hub);
+    }
+
+    // ---- A removal ----
+
+    /// AC5
+    #[test]
+    fn remove_deletes_worktrees_and_keeps_everything_else() {
+        let hub = done("rm-normal");
+        ignore(&hub, "target/\n.env\n");
+        write(live(&hub).join("a/target/debug/app"), "bin");
+        write(live(&hub).join("b/.env"), "KEY=1");
+        sh(
+            &live(&hub).join("a"),
+            &["commit", "-q", "--allow-empty", "-m", "never pushed"],
+        );
+        // Another intent of the same repos.
+        let other = hub.join(".dtech-aidlc/worktrees/y/a");
+        let other_text = util::git_path(&other).to_string_lossy().into_owned();
+        sh(
+            &base(&hub, "a"),
+            &["worktree", "add", "-q", "-b", "aidlc/y", &other_text],
+        );
+        crate::db::open_default()
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO events(root, trace_id, json) VALUES('{0}', 'x', '{{}}');
+                 INSERT INTO usage_turns(root, session_id, source, turn, owner, input_tokens, status)
+                 VALUES('{0}', 's', 'main', 1, 'x', 42, 'available');",
+                crate::db::key(&hub)
+            ))
+            .unwrap();
+        let usage = || crate::telemetry::usage_report(&hub, "x").unwrap();
+        let before = (
+            snapshot(&intent::intent_dir(&hub, "x")),
+            branches(&hub),
+            usage(),
+        );
+        assert_eq!(
+            (&before.2["events"], &before.2["input_tokens"]),
+            (&json!(1), &json!(42))
+        );
+
+        let r = remove(&hub, "x", Via::Board).unwrap();
+        assert_eq!(
+            r,
+            json!({"id": "x", "removed": true, "repos": [
+                {"name": "a", "removed": true}, {"name": "b", "removed": true}]})
+        );
+        assert_gone(&hub);
+        let after = (
+            snapshot(&intent::intent_dir(&hub, "x")),
+            branches(&hub),
+            usage(),
+        );
+        assert!(before == after, "{:?} {:?}", after.1, after.2);
+        assert!(other.join("README.md").is_file());
+        assert!(worktree_list(&hub, "a").contains("worktrees/y/a"));
+    }
+
+    /// AC11
+    #[test]
+    fn change_after_the_first_check_puts_the_worktrees_back() {
+        let hub = done("rm-late");
+        let work = live(&hub).join("b/late.txt");
+        let e = remove_while(&hub, &|| std::fs::write(&work, "late").unwrap()).unwrap_err();
+        assert_eq!((e.status, e.code), (409, "uncommitted_files"));
+        assert!(
+            e.message.contains("`b`") && e.message.contains("late.txt"),
+            "{}",
+            e.message
+        );
+        let back = || {
+            assert!(live(&hub).join("a/README.md").is_file() && !trash(&hub).exists());
+            assert!(!worktree_list(&hub, "a").contains("locked"));
+            assert!(!worktree_list(&hub, "b").contains("locked"));
+        };
+        back();
+        assert_eq!(std::fs::read_to_string(&work).unwrap(), "late");
+        sh(
+            &live(&hub).join("b"),
+            &["config", "status.showUntrackedFiles", "no"],
+        );
+        assert_eq!(refused(&hub).0, "uncommitted_files");
+        std::fs::remove_file(&work).unwrap();
+
+        // A stray folder next to the worktrees; its message names the normal place.
+        let stray = live(&hub).join("c");
+        let e = remove_while(&hub, &|| std::fs::create_dir(&stray).unwrap()).unwrap_err();
+        assert_eq!(e.code, "not_a_worktree");
+        assert!(
+            e.message.contains(&stray.display().to_string()),
+            "{}",
+            e.message
+        );
+        back();
+        std::fs::remove_dir(&stray).unwrap();
+
+        type Reopen = fn(&Path) -> Result<Value, String>;
+        let ways: [(&str, Reopen); 2] = [
+            ("back", |hub| intent::back(hub, "x", "build", "again")),
+            ("reject", |hub| {
+                intent::reject(hub, "x", "maintain", "again")
+            }),
+        ];
+        for (way, reopen) in ways {
+            let act = || {
+                reopen(&hub).unwrap();
+            };
+            let e = remove_while(&hub, &act).unwrap_err();
+            assert_eq!((e.status, e.code), (409, "intent_open"), "{way}");
+            back();
+            finish(&hub, "x");
+        }
+        assert!(log(&hub).is_empty(), "nothing was started");
+        assert_removed(&hub);
+    }
+
+    /// AC11: git's own caches may say that nothing changed.
+    #[cfg(unix)]
+    #[test]
+    fn git_caches_do_not_hide_changes() {
+        use std::os::unix::fs::PermissionsExt;
+        let hub = done("rm-caches");
+        let a = live(&hub).join("a");
+        let monitor = hub.parent().unwrap().join("fsmonitor.sh");
+        std::fs::write(&monitor, "#!/bin/sh\nprintf 'token\\0'\n").unwrap();
+        std::fs::set_permissions(&monitor, PermissionsExt::from_mode(0o755)).unwrap();
+        sh(&a, &["config", "core.fsmonitor", monitor.to_str().unwrap()]);
+        sh(&a, &["config", "core.untrackedCache", "true"]);
+        sh(&a, &["update-index", "--untracked-cache"]);
+        sh(&a, &["status"]);
+        sh(&a, &["status"]);
+        for (file, act) in [("README.md", "changed\n"), ("new.txt", "new\n")] {
+            let old = std::fs::read(a.join(file)).ok();
+            std::fs::write(a.join(file), act).unwrap();
+            if file == "README.md" {
+                assert_eq!(sh(&a, &["status", "--porcelain"]), "", "git is misled");
+            }
+            let (code, message) = refused(&hub);
+            assert_eq!(code, "uncommitted_files", "{file}");
+            assert!(message.contains(file), "{message}");
+            match old {
+                Some(text) => std::fs::write(a.join(file), text).unwrap(),
+                None => std::fs::remove_file(a.join(file)).unwrap(),
+            }
+            // Again, now between the two checks.
+            let e = remove_while(&hub, &|| std::fs::write(a.join(file), act).unwrap()).unwrap_err();
+            assert_eq!(e.code, "uncommitted_files", "{file}");
+            std::fs::remove_file(a.join(file)).unwrap();
+            if file == "README.md" {
+                sh(&a, &["checkout", "-q", "--", file]);
+            }
+        }
+    }
+
+    /// AC12
+    #[test]
+    fn held_lock_refuses_a_second_removal() {
+        let hub = done("rm-busy");
+        let held = worktree::lock(&hub, "x").ok().unwrap();
+        let before = standing(&hub);
+        let e = remove(&hub, "x", Via::Cli).unwrap_err();
+        assert_eq!((e.status, e.code), (409, "busy"));
+        assert!(before == standing(&hub) && log(&hub).is_empty());
+        drop(held);
+        // The second removal comes while the first one works.
+        let second = std::cell::RefCell::new(None);
+        let r = remove_while(&hub, &|| {
+            *second.borrow_mut() = Some(remove(&hub, "x", Via::Cli));
+        });
+        assert_eq!(second.take().unwrap().unwrap_err().code, "busy");
+        assert_eq!(r.unwrap()["removed"], true);
+        assert_gone(&hub);
+    }
+
+    /// AC12
+    #[test]
+    fn lock_and_trash_stay_out_of_hub_git_status() {
+        let hub = done("rm-hubgit");
+        sh(&hub, &["init", "-q"]);
+        let clean = || {
+            let s = sh(&hub, &["status", "--porcelain", "--untracked-files=all"]);
+            assert!(!s.contains(".trash"), "{s}");
+        };
+        let held = worktree::lock(&hub, "x").ok().unwrap();
+        clean();
+        drop(held);
+        assert_removed(&hub);
+        assert!(trash(&hub).parent().unwrap().join("x.lock").is_file());
+        clean();
+    }
+
+    /// AC14
+    #[test]
+    fn remove_never_leaves_the_intent_folder() {
+        let hub = done("rm-safe");
+        for id in ["../x", ".trash", "", "X", "x/a", "nope"] {
+            assert_eq!(remove(&hub, id, Via::Cli).unwrap_err().status, 404, "{id}");
+        }
+        // Another intent has the folder `y`, with an entry in the same clone.
+        let other = hub.join(".dtech-aidlc/worktrees/y/a");
+        let other_text = util::git_path(&other).to_string_lossy().into_owned();
+        sh(
+            &base(&hub, "a"),
+            &["worktree", "add", "-q", "-b", "aidlc/y", &other_text],
+        );
+        std::fs::write(live(&hub).join("notes.txt"), "mine").unwrap();
+        assert_eq!(refused(&hub).0, "not_a_worktree");
+        std::fs::remove_file(live(&hub).join("notes.txt")).unwrap();
+        write(live(&hub).join("c/file"), "mine");
+        assert_eq!(refused(&hub).0, "not_a_worktree");
+        std::fs::remove_dir_all(live(&hub).join("c")).unwrap();
+        // The intent's own folder may only hold linked worktrees, not a clone.
+        let source = util::git_path(&base(&hub, "a"))
+            .to_string_lossy()
+            .into_owned();
+        sh(&live(&hub), &["clone", "-q", &source, "c"]);
+        assert_eq!(refused(&hub).0, "not_a_worktree");
+        std::fs::remove_dir_all(live(&hub).join("c")).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = hub.parent().unwrap().join("outside");
+            write(outside.join("keep.txt"), "keep");
+            let kept =
+                || snapshot(&outside) == BTreeMap::from([("keep.txt".into(), b"keep".into())]);
+            // A link beside the worktrees, in place of one, and in place of the intent folder.
+            symlink(&outside, live(&hub).join("c")).unwrap();
+            assert_eq!(refused(&hub).0, "not_a_worktree");
+            std::fs::remove_file(live(&hub).join("c")).unwrap();
+            let aside = hub.parent().unwrap().join("aside");
+            for place in [live(&hub).join("a"), live(&hub)] {
+                std::fs::rename(&place, &aside).unwrap();
+                symlink(&aside, &place).unwrap();
+                assert_eq!(refused(&hub).0, "not_a_worktree", "{}", place.display());
+                std::fs::remove_file(&place).unwrap();
+                std::fs::rename(&aside, &place).unwrap();
+            }
+            // The trash folder, and the intent's folder in it.
+            let bin = trash(&hub).parent().unwrap().to_path_buf();
+            symlink(&outside, trash(&hub)).unwrap();
+            let e = remove(&hub, "x", Via::Cli).unwrap_err();
+            assert_eq!(e.code, "not_a_worktree", "{}", e.message);
+            std::fs::remove_file(trash(&hub)).unwrap();
+            std::fs::rename(&bin, &aside).unwrap();
+            symlink(&outside, &bin).unwrap();
+            let e = remove(&hub, "x", Via::Cli).unwrap_err();
+            assert_eq!((e.status, e.code), (500, "lock_failed"), "{}", e.message);
+            std::fs::remove_file(&bin).unwrap();
+            std::fs::rename(&aside, &bin).unwrap();
+            assert!(kept() && live(&hub).join("a/README.md").is_file());
+            // An ignored link goes, its target stays.
+            ignore(&hub, "link\n");
+            symlink(&outside, live(&hub).join("a/link")).unwrap();
+            assert_removed(&hub);
+            assert!(kept());
+        }
+        #[cfg(not(unix))]
+        assert_removed(&hub);
+        assert!(other.join("README.md").is_file());
+        assert!(worktree_list(&hub, "a").contains("worktrees/y/a"));
+    }
+
+    /// The function that deletes takes nothing but an entry of a `delete-<digits>` folder.
+    #[test]
+    fn delete_folder_takes_only_an_entry_of_a_delete_folder() {
+        let hub = done("rm-guard");
+        let p = places(&hub, "x").unwrap();
+        for dir in ["delete-1/a", "checking/a", "delete-x/a", "delete-/a"] {
+            write(p.trash.join(dir).join("f"), "x");
+        }
+        for (folder, entry) in [
+            (p.trash.join("checking"), "a"),
+            (p.trash.join("delete-x"), "a"),
+            (p.trash.join("delete-"), "a"),
+            (p.trash.join("delete-1"), ".."),
+            (p.trash.join("delete-1"), ""),
+            (p.trash.join("delete-1"), "a/f"),
+            (p.trash.join("delete-1/a"), "f"),
+            (p.live.clone(), "a"),
+            (p.live.join("delete-1"), "a"),
+        ] {
+            assert!(
+                delete_folder(&p, &folder, entry).is_err(),
+                "{} {entry}",
+                folder.display()
+            );
+        }
+        assert_eq!(snapshot(&p.trash).len(), 4 * 3);
+        assert!(live(&hub).join("a/README.md").is_file());
+        delete_folder(&p, &p.trash.join("delete-1"), "a").unwrap();
+        delete_folder(&p, &p.trash.join("delete-1"), "gone").unwrap();
+        assert_eq!(snapshot(&p.trash).len(), 4 * 3 - 2);
+    }
+
+    /// AC15
+    #[test]
+    fn remove_cleans_a_missing_worktree_entry() {
+        let hub = done("rm-missing");
+        let a = live(&hub).join("a");
+        // Entries of another intent, one of them with a missing folder.
+        for name in ["here", "gone"] {
+            let p = hub.join(".dtech-aidlc/worktrees/y").join(name);
+            let text = util::git_path(&p).to_string_lossy().into_owned();
+            sh(
+                &base(&hub, "a"),
+                &["worktree", "add", "-q", "--detach", &text],
+            );
+        }
+        std::fs::remove_dir_all(hub.join(".dtech-aidlc/worktrees/y/gone")).unwrap();
+        let others = |hub: &Path| {
+            let list = worktree_list(hub, "a");
+            assert!(list.contains("worktrees/y/here") && list.contains("worktrees/y/gone"));
+        };
+
+        // A commit that only the missing worktree has.
+        sh(&a, &["checkout", "-q", "--detach"]);
+        sh(&a, &["commit", "-q", "--allow-empty", "-m", "loose"]);
+        let head = sh(&a, &["rev-parse", "HEAD"]);
+        std::fs::remove_dir_all(&a).unwrap();
+        assert_eq!(refused(&hub).0, "unsaved_commits");
+        sh(&base(&hub, "a"), &["branch", "keep", &head]);
+
+        // One folder is missing, the other is moved and deleted as usual.
+        let p = plan(&hub, "x").unwrap();
+        assert_eq!(p["worktrees"].as_array().unwrap().len(), 1, "{p}");
+        assert_eq!(p["unfinished"], false);
+        assert_removed(&hub);
+        others(&hub);
+        assert_eq!(outcomes(&hub), ["started", "removed"]);
+        assert_eq!(
+            log(&hub)[1]["repos"],
+            json!([{"name": "a", "removed": true}, {"name": "b", "removed": true}])
+        );
+
+        // The whole folder is missing.
+        let hub = done("rm-missing-all");
+        std::fs::remove_dir_all(live(&hub)).unwrap();
+        let p = plan(&hub, "x").unwrap();
+        assert_eq!(
+            (&p["unfinished"], &p["worktrees"]),
+            (&json!(true), &json!([]))
+        );
+        assert_removed(&hub);
+        assert_eq!(outcomes(&hub), ["started", "removed"]);
+
+        // An intent that never had worktrees.
+        let id = intent::start(&hub, "cli", "No work", None).unwrap()["id"].clone();
+        let id = id.as_str().unwrap();
+        intent::close(&hub, id, "not needed").unwrap();
+        assert_eq!(plan(&hub, id).unwrap()["unfinished"], false);
+        assert_eq!(
+            remove(&hub, id, Via::Cli).unwrap(),
+            json!({"id": id, "removed": true, "repos": []})
+        );
+        assert_eq!(outcomes(&hub)[2..], ["started", "removed"]);
+    }
+
+    /// AC21: Unix, the folder is not writable; Windows, a program has a file in it open.
+    #[test]
+    fn failed_move_deletes_nothing() {
+        let hub = done("rm-nomove");
+        #[cfg(unix)]
+        {
+            if !permissions_work(hub.parent().unwrap()) {
+                return;
+            }
+            writable(&live(&hub), false);
+        }
+        #[cfg(windows)]
+        let open = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let path = live(&hub).join("a/README.md");
+            let mut o = std::fs::OpenOptions::new();
+            o.read(true).share_mode(1).open(path).unwrap()
+        };
+        let before = standing(&hub);
+        let r = remove(&hub, "x", Via::Cli);
+        #[cfg(unix)]
+        writable(&live(&hub), true);
+        #[cfg(windows)]
+        drop(open);
+        let e = r.unwrap_err();
+        assert_eq!((e.status, e.code), (409, "move_failed"), "{}", e.message);
+        assert!(before == standing(&hub), "something changed");
+        assert!(!before.1.contains("locked") && !trash(&hub).exists());
+        assert!(log(&hub).is_empty());
+        assert_removed(&hub);
+    }
+
+    /// AC26
+    #[test]
+    fn every_removal_records_who_and_when() {
+        let hub = done("rm-record");
+        let id = intent::start(&hub, "cli", "Second", None).unwrap()["id"].clone();
+        let id = id.as_str().unwrap();
+        intent::close(&hub, id, "not needed").unwrap();
+
+        // Without a record of the start nothing is deleted.
+        let before = standing(&hub);
+        let fails = Probes {
+            after_first_check: &|| {},
+            record: &|_| Err("disk full".into()),
+        };
+        let e = remove_with(&hub, "x", Via::Cli, &fails).unwrap_err();
+        assert_eq!((e.status, e.code), (500, "record_failed"));
+        assert!(before == standing(&hub) && !trash(&hub).exists());
+
+        remove(&hub, "x", Via::Board).unwrap();
+        remove(&hub, id, Via::Cli).unwrap();
+        let lines = log(&hub);
+        let found: Vec<_> = lines
+            .iter()
+            .map(|l| {
+                (
+                    l["id"].as_str().unwrap(),
+                    l["outcome"].as_str().unwrap(),
+                    l["via"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("x", "started", "board"),
+                ("x", "removed", "board"),
+                (id, "started", "cli"),
+                (id, "removed", "cli"),
+            ]
+        );
+        assert_eq!(
+            lines[1]["repos"],
+            json!([{"name": "a", "removed": true}, {"name": "b", "removed": true}])
+        );
+        for l in &lines {
+            assert_eq!(
+                (&l["by"], &l["origin"]),
+                (&json!(util::who()), &json!(util::origin()))
+            );
+            let time = |k: &str| l[k].as_str().unwrap().to_owned();
+            assert!(time("started_at") <= time("at") && time("at").ends_with('Z'));
+        }
     }
 }
