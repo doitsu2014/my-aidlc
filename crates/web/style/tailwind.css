@@ -327,7 +327,7 @@
   .md-renderer { position: fixed; left: -10000px; top: 0; width: 1024px; height: 768px; border: 0; pointer-events: none; }
 
   .side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; background: color-mix(in srgb, var(--color-surface) 70%, transparent); border-right: 1px solid var(--color-border); }
-  .logo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--color-accent), var(--color-accent-2)); color: #fff; box-shadow: 0 4px 14px -4px var(--color-accent-ring); font-weight: 800; font-size: 13px; }
+  .logo { display: block; flex: none; width: 32px; height: 32px; }
   .nav a { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--radius-md); color: var(--color-muted); font-weight: 500; text-decoration: none; }
   .nav a:hover { background: var(--color-surface-2); color: var(--color-text); }
   .nav a[aria-current="true"] { background: var(--color-surface-3); color: var(--color-text); box-shadow: inset 2px 0 0 var(--color-accent); }
