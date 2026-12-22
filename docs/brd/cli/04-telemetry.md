@@ -5,7 +5,7 @@
 | Area | TEL |
 | Component | CLI `dtech-aidlc` |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | v2 (events, hook), 2.19.0 (text monitor), 2.20.0 (machine database), 2.25.0 (runner session usage), 2.26.0 (one connection per process) |
+| Delivered in | v2 (events, hook), 2.19.0 (text monitor), 2.20.0 (machine database), 2.25.0 (runner session usage), 2.26.0 (one connection per process), 2.35.0 (removed intents) |
 | Related | [CLI-03 Registry](03-machine-registry.md), [App-02 Monitor](../app-hubs/02-monitor.md), [App-06 Runner](../app-hubs/06-runner.md) |
 
 ## 1. Summary
@@ -55,7 +55,7 @@ flowchart LR
 | BR-TEL-02 | `telemetry collect-session [--hook]` reads the hook JSON on stdin, accepts a `cwd` anywhere inside the project, parses the transcript and its subagent files, and attributes turns to the intent ids they touch; each snapshot replaces that session's rows. `--hook` is silent and always exits 0 | M |
 | BR-TEL-03 | A session started by the runner carries `DTECH_AIDLC_INTENT`, so all its turns and subagents count for that intent; the runner also records its usage from the transcript every 15 s and when it ends, is paused, times out or the app stops | M |
 | BR-TEL-04 | `usage <id> [--json]` prints token usage, sessions, events and errors of one intent | S |
-| BR-TEL-05 | `monitor [--repo <name>] [--limit <n>] [--json]` prints intents and the newest events of all registered roots (at most 5000 events); `monitor <id>` prints one intent's timeline; no server is started (was BR-MON-07) | S |
+| BR-TEL-05 | `monitor [--repo <name>] [--limit <n>] [--json]` prints intents and the newest events of all registered roots (at most 5000 events); `monitor <id>` prints one intent's timeline; no server is started (was BR-MON-07). Intents a person removed are left out of the intent list, with a line that counts them; their events still show. `--json` has them in `removed` ([BR-MON-12](../app-hubs/02-monitor.md)) | S |
 | BR-TEL-06 | `DTECH_AIDLC_TELEMETRY=off` writes no event and no usage row; reads still work | M |
 | BR-TEL-07 | A telemetry write failure never fails the operation | M |
 | BR-TEL-08 | No telemetry for refused requests (e.g. unknown intent ids) | S |

@@ -5,7 +5,7 @@
 | Area | AI |
 | Component | Hub (web app and CLI) |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.17.0 (masking fix 2.18.0, CLI parity 2.19.0, `oauth` / OpenAI format / Fetch models / secret dir 2.23.0, sign-in fixes 2.26.0) |
+| Delivered in | 2.17.0 (masking fix 2.18.0, CLI parity 2.19.0, `oauth` / OpenAI format / Fetch models / secret dir 2.23.0, sign-in fixes 2.26.0, Suggest title 2.35.0) |
 | Related | [App-06 Runner](06-runner.md), [App-01 App shell and settings](01-app-shell-settings.md) |
 
 ## 1. Summary
@@ -26,7 +26,7 @@ An unattended session has no one to log in, and teams often route models through
 
 ## 4. Scope
 
-**In:** profile kinds (machine, Claude account, Anthropic API key, custom endpoint in Anthropic or OpenAI format), keychain or secret-file storage, Sign in with Claude, Fetch models, alias → model mapping, default model, Test, active profile, per-stage record, CLI.
+**In:** profile kinds (machine, Claude account, Anthropic API key, custom endpoint in Anthropic or OpenAI format), keychain or secret-file storage, Sign in with Claude, Fetch models, alias → model mapping, default model, Test, active profile, per-stage record, the one call of Suggest title, CLI.
 **Out:** Amazon Bedrock, Google Vertex, cost budgets.
 
 ## 5. Users
@@ -62,7 +62,7 @@ flowchart LR
 | BR-AI-02 | Endpoint base URL must be `https://`, except `http://localhost` / `127.0.0.1` | M |
 | BR-AI-03 | Secrets go one way into the keychain; the API returns the last 4 characters only | M |
 | BR-AI-04 | Alias → model id mapping per profile (opus, sonnet, haiku, fable when supported) and a default model for `inherit` | M |
-| BR-AI-05 | Test sends one minimal request per mapped model using exactly the runner env, all tools denied; only Test, Fetch models, Sign in with Claude and the OpenAI proxy call the network | M |
+| BR-AI-05 | Test sends one minimal request per mapped model using exactly the runner env, all tools denied; only Test, Fetch models, Sign in with Claude, Suggest title (one request, only when a person clicks Suggest in the Add intent form) and the OpenAI proxy call the network | M |
 | BR-AI-06 | A stage keeps the profile it started with; profile, concrete model and model source recorded per stage | M |
 | BR-AI-07 | Profile errors (bad key, unreachable endpoint, unknown model) block the stage with a clear message | M |
 | BR-AI-08 | Masked spawn-env preview on the AI tab; Agents shows the resolved model | S |
@@ -74,6 +74,7 @@ flowchart LR
 | BR-AI-14 | Model precedence for a runner session: top-level session — intent model > the agent's configured model > the agent's default; stage agents — configured model > default; `inherit` = the profile's default; aliases map through the active profile | M |
 | BR-AI-15 | With `DTECH_AIDLC_SECRET_DIR` (Unix), secrets are 0600 files in that 0700 folder when there is no keychain (containers) | M |
 | BR-AI-16 | `format: openai` endpoints go through a local proxy (127.0.0.1, random per-route token) translating Anthropic Messages to Chat Completions, streaming and tools included; an unmapped `claude-*` id goes upstream as the default model (was a second BR-AI-14) | M |
+| BR-AI-17 | Suggest title: one click makes one `claude -p` call through the active profile (its `haiku` mapping, else `haiku`, or an endpoint's default model), with no tools, one turn, hooks off and at most 30 s. The task's title, type and first 4,000 description characters go on stdin as data, never in arguments. User settings are read only for a `machine` profile, whose login can be there. The answer is used only as one plain line of at most 200 characters; otherwise the title comes from the task text, with the reason (`profile`, `failed`, `timeout`, `unusable`, `unsupported`). Each click writes one `title.suggested` event without any text. The form is in [BR-BRD-20](04-board.md) | S |
 
 ## 8. Non-functional requirements
 
@@ -104,6 +105,7 @@ Secret: keychain item `dtech-aidlc-hub/<hub-id>/ai/<profile>`. Test results: `ai
 | AC-AI-02 | An endpoint profile Test reports per-model results |
 | AC-AI-03 | No key or token appears in any file, log, telemetry row or audit line after a run |
 | AC-AI-04 | The intent page shows the profile and concrete model used per stage |
+| AC-AI-05 | Opening the Add intent form and typing makes no AI call; one click on Suggest makes exactly one, and a failed one still offers a title |
 
 ## 11. Status and known gaps
 
@@ -113,6 +115,8 @@ Done, with the gaps below.
 |---|---|
 | Real keychain and real `claude -p` against a gateway not yet tried | Manual check |
 | Users relying on an inherited `ANTHROPIC_API_KEY` must log in or add a profile (variable is cleared) | Documented |
+| Suggest title with a `machine` profile still follows the user's `~/.claude/settings.json`, `env` block included; sessions and Test read it for every profile kind | By design: it is part of that login |
+| An older Claude Code may not know `--tools` or `--setting-sources`; Suggest title then uses the task text and shows the error | Update Claude Code |
 | Windows: no keychain; use the machine AI profile and GitHub method A | NFR-COM-01 |
 | OpenAI proxy lives in the process that spawned the session; sessions left running across a hub restart lose it | Restart the stage |
 | OpenAI proxy drops thinking blocks, images inside tool results and `reasoning_content`; `count_tokens` is an estimate | Documented |

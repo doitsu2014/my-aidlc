@@ -213,7 +213,7 @@ flowchart LR
     RN -->|"AI env + GH_TOKEN"| AG
     TK -.->|"never"| AG
     MC -.->|"no gate tool"| GT
-    AG -.->|"denied: approve, reject, back, skip, close, decide,<br/>token, gh pr merge, hub state writes"| GT
+    AG -.->|"denied: approve, reject, back, skip, close, decide,<br/>intent remove, token, gh pr merge, hub state writes"| GT
 ```
 
 ## 10. Out of scope

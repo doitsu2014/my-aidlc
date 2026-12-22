@@ -103,6 +103,8 @@ Keys are read from the OS keychain with `/usr/bin/security` on macOS or `secret-
 - **PR and CI status:** read on demand with `gh pr list --head` per repo, cached in memory, at most one call per repo per 60 s from the Board. CI is classified as none, pending, pass or fail. There is no background polling.
 - **Merging:** nobody in the system merges. The hub's own `gh` calls are limited to `pr list`, and sessions are denied `gh pr merge`.
 
+- **Removal:** a session start and `removal::remove` take the same lock, `worktrees/.trash/<id>.lock`. `Runner::start` holds it until the session's pid is recorded; if a removal holds it, the run stays `queued` with "its worktrees are being removed" until a later tick. Before `prepare`, `worktree::put_back` returns worktrees that a stopped removal left in `checking`, and blocks the run with both paths when it cannot. `prepare` also drops git's entry of a worktree whose folder is gone, then makes it again from the kept branch. See [02](02-state.md#removed-worktrees).
+
 ## GitHub auth
 
 | Method | Credential | Session gets |
@@ -126,3 +128,4 @@ Device login (method A) runs one `gh auth login --web` flow per process, shared 
 - **Per stage:** each spawn records `run.ai[stage] = {profile, model, model_source, at, agent, stage_agent}`: the main session's model and agent, and `{agent, model, model_source}` of the stage agent it runs. The board shows both. The live log also names the model each subagent really answers with (`· <agent> · model …`).
 - **Agent per stage:** the loop manager for plan to test (the session itself, `--agent`), the releaser for deploy, the operator for maintain.
 - **Test:** sends one probe per mapped model with all tools denied, and writes the results to the `ai_tests` table of `dtech-aidlc.db` (`ai::record_test`, one `INSERT OR REPLACE`). Failures are classified as `model_not_found`, `no_permission` or `error`.
+- **Suggest title:** `runner_loop::ask_once` asks the active profile one question, outside any session and only when a person clicks Suggest in the Add intent form. It is one `claude -p` with `--tools ""`, one turn, no MCP, no saved session and hooks off, in `.dtech-aidlc/ai-test`, killed with its process group after 30 s. The env comes from `spawn::ai_env`, which has no GitHub login; the task text goes on stdin. `--setting-sources` is `user` for a `machine` profile, else empty, because a user `env` block could send the text to another endpoint. `title_suggest` holds the prompt, the check of the answer and the title from the task text.

@@ -21,7 +21,7 @@ Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPR
 | `imported_roots(path, at)` | roots already imported | migration |
 | `roots(id, path UNIQUE, name UNIQUE, hub)` | the registry; order = `id` | `install` (repo), `init --hub` (hub), Settings → Registry |
 | `app(key, value)` | saved port (default 7420) | Settings → Access, `dtech-aidlc port` |
-| `audit(id, scope, log, json)` | `scope` `machine` or the hub's key; `log` `settings` or `extensions` | `audit::record`, extension saves |
+| `audit(id, scope, log, json)` | `scope` `machine` or the hub's key; `log` `settings`, `extensions` or `removals` (`{id, outcome, by, origin, via, started_at, at, repos}`, `outcome` `started`, `removed` or `partial`) | `audit::record`, extension saves, `removal::remove` |
 | `tasks(hub, id, n, json)` | hub tasks `{id, title, description, type, status, repo_hints, intents}` (`type` absent on older rows) | `task` |
 | `runner(hub, intent, json)` | runner state per intent | `runner::update` |
 | `ai_tests(hub, profile, json)` | last AI profile test results | `ai::record_test` |
@@ -43,7 +43,7 @@ Other environment variables read by core: `DTECH_AIDLC_ACTOR` (actor name in aud
 ├── .claude/
 │   ├── agents/<agent>.md          7 agents, model: line rewritten from config
 │   ├── commands/<cmd>.md          9 slash commands
-│   └── settings.json              + permissions.deny for gate commands
+│   └── settings.json              + permissions.deny for gate commands and intent remove
 │                                  + hooks Stop/SessionEnd → telemetry collect-session
 ├── .mcp.json                      mcpServers.dtech-aidlc = dtech-aidlc-mcp --project .
 └── .dtech-aidlc/
@@ -73,12 +73,22 @@ Telemetry rows live in the machine database, keyed by the repo's path; no per-ro
 │   └── runs/<stage>-<n>.log session output
 ├── repos/<name>/            base clones (unless the repo has its own path)
 ├── worktrees/<id>/<repo>/   one worktree per intent per repo, branch aidlc/<id>
+├── worktrees/.trash/        worktrees a removal moved aside, and the locks; ignored by git
+│   ├── <id>.lock            lock of a removal or a session start; empty, never deleted
+│   └── <id>/checking/       moved, not yet approved for deletion: complete, goes back
+│       <id>/delete-<ms>/    checked twice and recorded: may only be deleted
 └── runner.lock              exclusive lock held by the active runner
 ```
 
 Tasks, runner state, AI test results and the hub's settings and extensions audits are rows in the machine database, keyed by the hub's path (see [Machine database](#machine-database)).
 
 Secrets (AI keys, GitHub PAT) are **never** in these files. They live in the OS keychain under service `dtech-aidlc-hub/<hub_id>/…`; see [04](04-runner.md#secrets).
+
+### Removed worktrees
+
+`core::removal` never deletes a worktree in place. It renames `worktrees/<id>` to `checking`, checks everything again, records `started`, renames to `delete-<ms>` and only then deletes, repo by repo. So `worktrees/<id>` always holds complete worktrees or does not exist, and the folder name tells the next removal or session start what to do after a crash. An intent id has no dot, so `.trash` is never an intent's folder.
+
+An intent is hidden on Monitor when the `removals` log has a `removed` line for it, it is still done or closed, and its history has no `back` or `reject` at or after that line's `started_at`. `state.json` and the telemetry are not changed.
 
 ## Intent `state.json`
 
@@ -117,7 +127,8 @@ Revisions use the format `fnv1a64:<16 hex>:<length>` (`util::fingerprint`). For 
 | `create_dir` reservation | new intent ids | cross-process |
 | SQLite `BEGIN IMMEDIATE` transaction (WAL, busy timeout) | registry add/remove, task id allocation (`MAX(n)+1` + insert), runner `update`, AI test results, audit appends, telemetry | cross-process |
 | `runner.lock` (`try_lock`) | one runner per hub | cross-process |
+| `worktrees/.trash/<id>.lock` (`try_lock`) | a removal and a session start of one intent | cross-process |
 | `EXT_LOCK` + expected revision (409) | hub extension saves | in-process mutex + optimistic check |
 
 **Not locked:**
-- **One intent:** concurrent writers to the same intent can lose an update (no per-intent lock; out of scope per BRD 00 §9).
+- **One intent:** concurrent writers to the same intent can lose an update (the lock above covers only its worktrees; out of scope per BRD 00 §9).

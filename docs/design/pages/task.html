@@ -87,7 +87,7 @@ a{color:var(--color-accent)}
 .rail i:nth-child(6){--c:var(--color-st-maintain)}
 .task-content{white-space:pre-wrap;overflow-wrap:anywhere;max-width:80ch;line-height:1.6}
 .side{background:color-mix(in srgb, var(--color-surface) 70%, transparent);flex-direction:column;gap:4px;padding:12px 10px;display:flex;border-right:1px solid var(--color-border)}
-.logo{background:linear-gradient(135deg, var(--color-accent), var(--color-accent-2));color:#fff;width:28px;height:28px;box-shadow:0 4px 14px -4px var(--color-accent-ring);border-radius:8px;place-items:center;font-size:13px;font-weight:800;display:grid}
+.logo { display: block; flex: none; width: 32px; height: 32px; } .logo svg { display: block; width: 100%; height: 100%; }
 .nav a{border-radius:var(--radius-md);height:32px;color:var(--color-muted);align-items:center;gap:10px;padding:0 10px;font-weight:500;text-decoration:none;display:flex}
 .nav a:hover{background:var(--color-surface-2);color:var(--color-text)}
 .nav a[aria-current=true]{background:var(--color-surface-3);color:var(--color-text);box-shadow:inset 2px 0 0 var(--color-accent)}
@@ -220,9 +220,45 @@ a{color:var(--color-accent)}
 </style>
 </head>
 <body>
+<!-- The artwork of .github/logo.svg, drawn where a page uses #aidlc-logo. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="aidlc-logo" viewBox="0 0 128 128">
+<rect width="128" height="128" rx="28" fill="#111827"/>
+<path d="M109 110 C109 123 19 123 19 110" fill="none" stroke="#6b7280" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M15 113 L19 107 L23 113 Z" fill="#6b7280"/>
+<line x1="13" y1="100" x2="115" y2="100" stroke="#374151" stroke-width="2"/>
+<g fill="none" stroke="#f74c00" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+<path d="M40 64 L24 76 L19 92"/>
+<path d="M47 69 L38 80 L37 92"/>
+<path d="M56 72 L54 82 L55 92"/>
+<path d="M72 72 L74 82 L73 92"/>
+<path d="M81 69 L90 80 L91 92"/>
+<path d="M88 64 L104 76 L109 92"/>
+<path d="M36 52 L20 40"/>
+<path d="M92 52 L108 40"/>
+<path d="M57 44 L54 30"/>
+<path d="M71 44 L74 30"/>
+</g>
+<circle cx="18" cy="35" r="11" fill="#f74c00"/>
+<circle cx="110" cy="35" r="11" fill="#f74c00"/>
+<path d="M18 36 L5 27 L12 20 Z" fill="#111827"/>
+<path d="M110 36 L123 27 L116 20 Z" fill="#111827"/>
+<ellipse cx="64" cy="56" rx="32" ry="18" fill="#f74c00"/>
+<ellipse cx="53" cy="48" rx="9" ry="4" fill="#ffffff" fill-opacity="0.25"/>
+<circle cx="54" cy="27" r="6" fill="#ffffff"/>
+<circle cx="74" cy="27" r="6" fill="#ffffff"/>
+<circle cx="55.5" cy="29" r="3" fill="#111827"/>
+<circle cx="75.5" cy="29" r="3" fill="#111827"/>
+<path d="M57 60 Q64 66 71 60" fill="none" stroke="#111827" stroke-width="2.5" stroke-linecap="round"/>
+<rect x="13" y="93" width="12" height="13" rx="3" fill="#5fe08a"/>
+<rect x="31" y="93" width="12" height="13" rx="3" fill="#7c8cff"/>
+<rect x="49" y="93" width="12" height="13" rx="3" fill="#2fd4c0"/>
+<rect x="67" y="93" width="12" height="13" rx="3" fill="#ff8a3d"/>
+<rect x="85" y="93" width="12" height="13" rx="3" fill="#ff6fb5"/>
+<rect x="103" y="93" width="12" height="13" rx="3" fill="#ffd166"/>
+</symbol></svg>
 <div class="doc">
   <header class="doc-hd">
-    <a href="index.html" class="logo" aria-label="All pages">ai</a>
+    <a href="index.html" class="logo" aria-label="All pages"><svg viewBox="0 0 128 128" aria-hidden="true"><use href="#aidlc-logo"/></svg></a>
     <div><div class="eyebrow">dtech-aidlc · pages</div><h1 class="doc-title">Task</h1></div>
     <div class="grow"></div>
     <nav class="toc" aria-label="Pages"><a href="board.html">Board</a><a href="task.html" aria-current="page">Task</a><a href="intent.html">Intent</a><a href="monitor.html">Monitor</a><a href="extensions.html">Extensions</a><a href="settings.html">Settings</a></nav>
@@ -238,7 +274,7 @@ a{color:var(--color-accent)}
     <div class="shot"><div class="frame"><div class="wide">
 <div class="grid lg:grid-cols-[232px_1fr] min-h-screen ui">
 <aside id="sidebar" aria-label="Sidebar" class="side lg:sticky top-0 h-screen overflow-y-auto ui">
-<div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3 ui"><span aria-hidden="true" class="logo ui">ai</span><span class="font-semibold tracking-tight ui">hub</span><button id="drawer-close" type="button" class="btn btn-ghost ml-auto lg:hidden ui"><span aria-hidden="true" class="ui">✕</span><span class="sr-only ui">Close navigation</span></button></div>
+<div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3 ui"><span aria-hidden="true" class="logo ui"><svg viewBox="0 0 128 128" aria-hidden="true"><use href="#aidlc-logo"/></svg></span><span class="font-semibold tracking-tight ui">hub</span><button id="drawer-close" type="button" class="btn btn-ghost ml-auto lg:hidden ui"><span aria-hidden="true" class="ui">✕</span><span class="sr-only ui">Close navigation</span></button></div>
 <select id="repo" aria-label="Repo" class="ui"><option value="" class="ui">All repos</option><option value="hub" class="ui">hub</option><option value="mhub" disabled class="ui">mhub (missing)</option></select>
 <nav aria-label="Repos" id="repo-list" class="flex flex-wrap gap-1 py-2 ui"><button type="button" aria-pressed="true" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text ui">All repos</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text ui" type="button" aria-pressed="false">hub</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text ui" type="button" disabled aria-pressed="false">mhub</button></nav>
 <nav aria-label="Screens" class="nav ui"><a href="#" aria-current="true" class="ui"><span aria-hidden="true" class="w-4 text-center ui">▦</span>Board</a><a href="#" aria-current="false" class="ui"><span aria-hidden="true" class="w-4 text-center ui">◔</span>Monitor</a><a href="#" aria-current="false" class="ui"><span aria-hidden="true" class="w-4 text-center ui">⧉</span>Extensions</a><a href="#" aria-current="false" class="ui"><span aria-hidden="true" class="w-4 text-center ui">⚙</span>Settings</a></nav>
@@ -338,7 +374,7 @@ App Hub khi show thông tin description của task, hay là các file markdown c
 <div class="grid lg:grid-cols-[232px_1fr] min-h-screen">
 <div class="drawer-backdrop" aria-hidden="true"></div>
 <aside aria-label="Sidebar" class="side open lg:sticky top-0 h-screen overflow-y-auto">
-<div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3"><span aria-hidden="true" class="logo">ai</span><span class="font-semibold tracking-tight">hub</span><button type="button" class="btn btn-ghost ml-auto lg:hidden"><span aria-hidden="true">✕</span><span class="sr-only">Close navigation</span></button></div>
+<div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3"><span aria-hidden="true" class="logo"><svg viewBox="0 0 128 128" aria-hidden="true"><use href="#aidlc-logo"/></svg></span><span class="font-semibold tracking-tight">hub</span><button type="button" class="btn btn-ghost ml-auto lg:hidden"><span aria-hidden="true">✕</span><span class="sr-only">Close navigation</span></button></div>
 <select aria-label="Repo"><option value="">All repos</option><option value="hub">hub</option><option value="mhub" disabled>mhub (missing)</option></select>
 <nav aria-label="Repos" class="flex flex-wrap gap-1 py-2"><button type="button" aria-pressed="true" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text">All repos</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" type="button" aria-pressed="false">hub</button><button class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" type="button" disabled aria-pressed="false">mhub</button></nav>
 <nav aria-label="Screens" class="nav"><a href="#" aria-current="true"><span aria-hidden="true" class="w-4 text-center">▦</span>Board</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">◔</span>Monitor</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⧉</span>Extensions</a><a href="#" aria-current="false"><span aria-hidden="true" class="w-4 text-center">⚙</span>Settings</a></nav>
@@ -366,7 +402,7 @@ App Hub khi show thông tin description của task, hay là các file markdown c
     <div class="eyebrow">03 · Spec</div>
     <h2>Regions &amp; behaviour</h2>
     <div class="card overflow-x-auto"><table class="spec w-full"><thead><tr><th>Region</th><th>Contents</th><th>Behaviour</th></tr></thead><tbody>
-      <tr><td>Sidebar · 232px</td><td>“ai” logo and the hub name. Repo select: All repos, hub, “mhub (missing)” (disabled). Repo chips: All repos, hub, mhub (disabled); the pressed chip has an accent border and tint. Screens nav: ▦ Board (current), ◔ Monitor, ⧉ Extensions, ⚙ Settings. Footer: Mode: hub, GitHub: signed in, connected (role=status) and a Dark / Light segmented control.</td><td>Sticky and full height from 1024px. The current nav item uses surface-3 with a 2px accent inset on the left. Below 1024px it becomes a 280px drawer with ✕ close and a backdrop. The theme is saved in this browser and applied before first paint.</td></tr>
+      <tr><td>Sidebar · 232px</td><td>The logo and the hub name. Repo select: All repos, hub, “mhub (missing)” (disabled). Repo chips: All repos, hub, mhub (disabled); the pressed chip has an accent border and tint. Screens nav: ▦ Board (current), ◔ Monitor, ⧉ Extensions, ⚙ Settings. Footer: Mode: hub, GitHub: signed in, connected (role=status) and a Dark / Light segmented control.</td><td>Sticky and full height from 1024px. The current nav item uses surface-3 with a 2px accent inset on the left. Below 1024px it becomes a 280px drawer with ✕ close and a backdrop. The theme is saved in this browser and applied before first paint.</td></tr>
       <tr><td>Page bar · 52px</td><td>☰ (below 1024px only), then the breadcrumb “Board / t-0005 · [my-aidlc] app hub”, where the h1 is the task id and title. Then Jump to… ⌘K, the type badge (Feature / Story / Bug), and four buttons: + Add intent (primary), Mark Done, Edit, Delete (danger outline).</td><td>Sticky, with a translucent background and an 8px blur. Jump to… opens the command palette (⌘K or Ctrl+K). The h1 takes focus after navigation (tabindex −1). Below 1024px the bar wraps, every control is at least 44px tall and the ⌘K hint is hidden.</td></tr>
       <tr><td>Status line</td><td>An empty paragraph under the page bar (role=status, text-sm, muted).</td><td>Announces the result of a page action. With no text it has zero height, so the first card sits 21px below the bar.</td></tr>
       <tr><td>Description card</td><td>“Status: Active” (task status: New, Active or Done, matching the Board columns), “Repo hints: my-aidlc” (label, muted), then the task description.</td><td>The description is plain text: line breaks and spaces are kept, long words wrap, the measure is 80ch and line height is 1.6. Markdown is not rendered, so “# Requirements” shows literally; a rendered preview is the subject of intent implement-again and is not live yet.</td></tr>

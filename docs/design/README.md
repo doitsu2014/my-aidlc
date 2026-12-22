@@ -14,7 +14,7 @@ Implementation plan: [docs/plans/v4-ui-redesign](../plans/v4-ui-redesign/v4-ui-r
 | **Graphite** | Dark (default) | Zinc near-black `#09090b`, soft indigo glow, cards with a faint top sheen |
 | **Porcelain** | Light | Paper white `#f7f7f8`, layered soft shadows instead of hard borders |
 
-Brand: **indigo → violet** gradient (`#818cf8 → #a78bfa` dark, `#4f46e5 → #7c3aed` light) on primary buttons, logo, focus rings and links.
+Brand: **indigo → violet** gradient (`#818cf8 → #a78bfa` dark, `#4f46e5 → #7c3aed` light) on primary buttons, focus rings and links. The logo is the artwork of `.github/logo.svg`, without the gradient; each page draws it from one inline `<symbol>`.
 Status colours (emerald, amber, rose, sky) never reuse the brand hue, so "primary action" and "state" never compete.
 
 | File | What |

@@ -5,7 +5,7 @@
 | Area | BRD |
 | Component | Web app `dtech-aidlc-web` (hub only) |
 | Document version | 2.1 · 2026-12-21 · Final |
-| Delivered in | 2.15.0 (pages) → 2.19.0 (PR and CI); 2.21.0–2.22.0 (v4 intent page, Needs-you inbox); 2.24.0 (live log); 2.27.0 (questions, WIP); 2.29.0 (PR header, block reasons); 2.30.0 (Operations band); 2.31.0 (Markdown and Mermaid) |
+| Delivered in | 2.15.0 (pages) → 2.19.0 (PR and CI); 2.21.0–2.22.0 (v4 intent page, Needs-you inbox); 2.24.0 (live log); 2.27.0 (questions, WIP); 2.29.0 (PR header, block reasons); 2.30.0 (Operations band); 2.31.0 (Markdown and Mermaid); 2.35.0 (title suggestion, removal line) |
 | Related | [App-03 Hub and tasks](03-hub-tasks.md), [App-05 Gate approval](05-gate-approval.md), [App-06 Runner](06-runner.md), [App-11 Deploy and CI](11-deploy-ci.md) |
 
 ## 1. Summary
@@ -71,6 +71,8 @@ flowchart LR
 | BR-BRD-17 | Changes panel: the commits of the intent as a tree, repo · commit (stage, time) · file · diff, with uncommitted and unpushed counts. It still shows after the worktrees are removed. A commit outside the intent is 404; a diff is cut at 256 KiB | M |
 | BR-BRD-18 | Proof per stage: Build shows commits and files, Test the pass / fail / not checked counts, Deploy the release decision, PRs and CI. Screenshots an agent saves in `intents/<id>/proof/<stage>/` (PNG, JPEG, WebP; at most 5 MiB) show under the report. "UI tested: yes" without one says so | M |
 | BR-BRD-19 | Close and Delete ask with the work they leave: repos without a pull request, commits not pushed, PR state unknown | S |
+| BR-BRD-20 | Add intent has a Suggest button: one click asks the hub's AI for a title and shows it below the field with "Use this title". It never fills the field itself, blocks no other button, and says that the task's title and description go to the AI provider. Without a usable answer the title comes from the task text, with the reason ([BR-AI-17](09-ai-profiles.md)) | S |
+| BR-BRD-21 | The page of an intent removed on [Monitor](02-monitor.md) still opens and says "Removed from Monitor by `<name>` on `<date>`. Its worktrees were deleted." | S |
 
 ## 8. Non-functional requirements
 
@@ -80,7 +82,7 @@ flowchart LR
 
 ## 9. Data
 
-Reads tasks, intent state, runner state (`runner` table), telemetry, `questions.json`; writes only through the task, gate, run, retry, pause, resume, answer, model, commit, pr, ship, close and followup APIs.
+Reads tasks, intent state, runner state (`runner` table), telemetry, `questions.json`; writes only through the task, gate, run, retry, pause, resume, answer, model, commit, pr, ship, close, followup and suggest-title APIs.
 
 ## 10. Acceptance criteria
 
@@ -92,6 +94,7 @@ Reads tasks, intent state, runner state (`runner` table), telemetry, `questions.
 | AC-BRD-04 | Each Board route shows only its own screen |
 | AC-BRD-05 | A session's questions appear in Needs you; sending answers queues the stage and the answers are in `answers.md` |
 | AC-BRD-06 | Approving after the artifact changed records nothing and offers Reload |
+| AC-BRD-07 | A title typed while Suggest is still asking is the one the new intent gets |
 
 ## 11. Status and known gaps
 

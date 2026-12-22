@@ -152,7 +152,7 @@ Build runs in two passes:
 
 ### Why Claude cannot approve
 
-- `dtech-aidlc install` adds deny rules for the typed verbs `approve`, `reject`, `back`, `skip` and `close`. The MCP server offers none of them.
+- `dtech-aidlc install` adds deny rules for the typed verbs `approve`, `reject`, `back`, `skip` and `close`, and for `intent remove`, which deletes worktrees. The MCP server offers none of them. After an upgrade, run `dtech-aidlc install` again in each project to get new rules.
 - Claude runs a gate only with `dtech-aidlc decide`, after you answer. `install` adds no allow rule for it, so the Claude Code permission prompt stays on: your answer is the first human step, the prompt is the second.
 - Bash deny rules are a guard against mistakes, not a security boundary. Each gate records `by` (`$DTECH_AIDLC_ACTOR` or your OS user), `origin` (`claude-session` or `terminal`) and `via` (`ask` = `decide`, `cli` = typed verb, `board` = web app). Check `via` in `state.json` history.
 - A regulated team puts `Bash(dtech-aidlc decide:*)` in managed `ask` (always prompt) or `deny` (typed gates only), and keeps deny rules and hooks in managed settings.
@@ -231,7 +231,60 @@ dtech-aidlc status <id>                                               # stages, 
 - Control an intent: `intent run|pause|resume|retry <id>`; ship work in progress with `intent commit|pr|ship <id>`.
 - Build and later work in `<hub>/.dtech-aidlc/worktrees/<id>/<repo>` on branch `aidlc/<id>`. The hub never merges a PR.
 
-### 7.5 Telemetry and usage
+### 7.5 Remove finished intents
+
+A done or closed intent keeps its worktrees, often many gigabytes of build output. Remove it on **Monitor** (select, then Remove) or in a plain terminal:
+
+```sh
+dtech-aidlc intent remove <id>...          # shows what would be deleted; deletes nothing
+dtech-aidlc intent remove <id>... --yes    # deletes the worktrees and hides the rows
+```
+
+- **Deleted:** the intent's worktrees, with their git-ignored files. This includes a local `.env`; the plan names every such file. It cannot be undone.
+- **Kept:** the intent and its page, all branches (also commits never pushed), pull requests and telemetry. Totals still count the intent.
+- **People only.** The command refuses inside an agent session (`CLAUDECODE` or `DTECH_AIDLC_INTENT` is set), and `install` adds a deny rule for it.
+- The exit code is 1 if any intent was refused or not removed completely. The others are still removed.
+- A separate clone that you made inside an ignored folder is not in any git list the hub knows. It is deleted like other ignored files, and the plan names only the folder.
+
+**When it is refused.** Nothing was deleted, except where the table says so. The page and the terminal show the message; `--json` also shows the code.
+
+| Code | Means | What to do |
+|---|---|---|
+| `no_intent` | the id is unknown or not valid | check the id with `dtech-aidlc status` |
+| `intent_open` | the intent is not done or closed | finish it or close it first |
+| `session_running` | a session of the hub still runs for it | wait until it has stopped; the hub stops the session of a closed intent within seconds |
+| `busy` | another removal or a session start works on it | try again in a few seconds; a large deletion can take minutes |
+| `uncommitted_files` | a repo has changed or untracked files | commit or delete the named files |
+| `unsaved_commits` | the worktree is on a commit that no branch, remote branch or tag has | save it: `git branch <name> <commit>` |
+| `nested_worktree` | another git worktree is inside this one | save what you need, then run the `git worktree remove` command of the message |
+| `not_a_worktree` | a folder there is not a git worktree of its repo, so its files cannot be checked | save what you need, then delete or move the named folder yourself |
+| `worktree_locked` | a person locked the worktree in git | `git worktree unlock <path>` |
+| `has_submodules` | a submodule there can have commits of its own | push them, then remove the worktree yourself |
+| `worktrees_changed` | a worktree came or went during the check | try again |
+| `move_failed` | the folder could not be renamed, often because a program has a file open | close the program, then try again |
+| `put_back_failed` | worktrees that were moved aside cannot go back | see "A folder left in `checking`" below |
+| `git_failed` | git could not read a repo or worktree | fix what the message names |
+| `repos_invalid` | `repos.json` cannot be read | fix the file |
+| `lock_failed`, `state_unavailable`, `runner_unavailable` | the hub cannot read or write its own files | check the disk and the permissions of the hub folder and `~/.dtech-aidlc` |
+| `record_failed` | the removal could not be recorded | as above. If the message says that the **end** was not recorded, the worktrees are already deleted: remove the intent again |
+
+**When it is not removed completely.** The message names the repo and the folder in `.dtech-aidlc/worktrees/.trash/<id>/delete-<ms>/`, and the intent stays listed. Make that folder deletable, then remove the intent again: it goes on where it stopped. The same is true after a crash.
+
+**A folder left in `checking`.** `.trash/<id>/checking/` holds complete worktrees that a stopped removal moved aside. Do not delete it. The next removal or session start moves it back to `worktrees/<id>` by itself. If something new is at that path, you get `put_back_failed` with both paths: save what you need from the new folder, move it away, and try again.
+
+**Reopen a removed intent.** `dtech-aidlc back <id> <stage> --note "…"` (or `reject`) on a **done** intent lists it again. A closed intent cannot be reopened. All commits are on the kept branches; git-ignored files do not come back.
+
+- The next session from Build on makes the worktrees again. An intent added from a task whose run is `done` starts no session, so make them by hand, once per repo:
+
+  ```sh
+  git -C <base clone> worktree add <hub>/.dtech-aidlc/worktrees/<id>/<repo> aidlc/<id>
+  ```
+
+  The base clone is the repo's own `path`, else `<hub>/.dtech-aidlc/repos/<repo>`.
+- Until a repo has its worktree, Commit & push, Open draft PR and Ship WIP skip it with "no worktree yet".
+- If the machine's clock stepped back between the removal and the reopening, the intent is hidden again after it finishes. `dtech-aidlc intent remove <id>` still works on it.
+
+### 7.6 Telemetry and usage
 
 Every CLI and MCP operation writes one event (intent, stage, agent, model, via, origin, outcome, duration) to the machine database. It never stores titles, notes or artifact text. The `Stop` and `SessionEnd` hooks that `install` adds also record token usage per session and per intent.
 
@@ -242,7 +295,7 @@ dtech-aidlc usage <id>           # tokens, sessions, events and errors of one in
 dtech-aidlc-web                  # the same data in the browser: Monitor
 ```
 
-Use it to see where intents wait: a long gap before `gate.approved` is a review bottleneck, not a coding one. Set `DTECH_AIDLC_TELEMETRY=off` to turn it off. Usage numbers that are unknown show as `unknown`, never as a made-up zero.
+Use it to see where intents wait: a long gap before `gate.approved` is a review bottleneck, not a coding one. Set `DTECH_AIDLC_TELEMETRY=off` to turn it off. The intent list leaves out removed intents and says how many; their events still count, and `--json` lists them in `removed`. Usage numbers that are unknown show as `unknown`, never as a made-up zero.
 
 ## 8. Command reference
 
@@ -283,6 +336,7 @@ Add `--json` to any command. `dtech-aidlc help` prints the full list.
 | `dtech-aidlc task new\|list\|show\|edit\|done\|delete …` | manage tasks |
 | `dtech-aidlc hub run` | run the queue in this terminal (Unix) |
 | `dtech-aidlc intent run\|pause\|resume\|retry\|answer\|commit\|pr\|ship\|model <id> …` | control one intent's runner |
+| `dtech-aidlc intent remove <id>... [--yes]` | **you only**: show, then delete the worktrees of finished intents ([7.5](#75-remove-finished-intents)) |
 | `dtech-aidlc settings general\|workflow …` | hub name, gate policy, `max_parallel`, `stage_timeout` |
 | `dtech-aidlc repos add\|edit\|delete\|check <name> …` | hub repos and access check |
 | `dtech-aidlc extensions list\|show\|save …` | hub extension layer |

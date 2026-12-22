@@ -290,4 +290,22 @@ mod tests {
         let got = from_task(&json!({"title": many, "description": ""}));
         assert!(units(&got) <= TITLE_MAX && got.ends_with("word"), "{got}");
     }
+
+    /// AC39: the rule that lists every network call names Suggest, and that a person starts it.
+    #[test]
+    fn br_ai_05_names_suggest_as_on_click_call() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/brd/app-hubs/09-ai-profiles.md");
+        let doc = std::fs::read_to_string(file).unwrap();
+        let rows: Vec<&str> = doc
+            .lines()
+            .filter(|l| l.starts_with("| BR-AI-05 |"))
+            .collect();
+        let [row] = rows[..] else {
+            panic!("one BR-AI-05 row: {rows:?}");
+        };
+        for words in ["Suggest title", "only when a person clicks"] {
+            assert!(row.contains(words), "{words}: {row}");
+        }
+    }
 }
