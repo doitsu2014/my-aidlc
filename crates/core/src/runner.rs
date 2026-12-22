@@ -402,6 +402,95 @@ pub fn answer(
     Ok(json!({"answered": section, "runner": view(hub, id)}))
 }
 
+/// Board Go back, from any open stage whether or not its artifact is ready (`intent::gate_back`
+/// covers a ready human gate): `from` must still be the open stage, `to` an earlier one, and no
+/// session may run. Closes pending questions and queues an intent that waited; a paused one stays
+/// paused. Returns the runner view.
+pub fn go_back(
+    hub: &Path,
+    id: &str,
+    from: &str,
+    to: &str,
+    reason: &str,
+    now_ms: i64,
+) -> Result<Value, crate::ask::Refused> {
+    let refused = |status, code: &'static str, message: &str| crate::ask::Refused {
+        status,
+        code,
+        message: message.to_owned(),
+    };
+    let failed = || refused(500, "runner_write_failed", "cannot write the runner state");
+    if !exists(hub, id) {
+        return Err(refused(404, "no_intent", "no such intent"));
+    }
+    let cur = intent::current_of(hub, id).map_err(|_| failed())?;
+    if matches!(cur, intent::DONE | intent::CLOSED) {
+        return Err(refused(409, "intent_finished", "the intent is finished"));
+    }
+    if cur != from {
+        return Err(refused(
+            409,
+            "stage_moved",
+            &format!("the intent is now at stage {cur}; reload the page"),
+        ));
+    }
+    if crate::stages::get(to).is_none() {
+        return Err(refused(400, "unknown_stage", "unknown stage"));
+    }
+    if crate::stages::index(to) >= crate::stages::index(cur) {
+        return Err(refused(
+            400,
+            "bad_back_stage",
+            &format!("{to} is not before {cur}"),
+        ));
+    }
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err(refused(
+            400,
+            "reason_required",
+            "going back needs a note that says what to change",
+        ));
+    }
+    if reason.chars().count() > 2000 {
+        return Err(refused(
+            400,
+            "reason_too_long",
+            "the reason is longer than 2000 characters",
+        ));
+    }
+    let run = load(hub, id).map_err(|_| failed())?;
+    if run.is_some_and(|r| r.state == "running") {
+        return Err(refused(
+            409,
+            "session_running",
+            "a session is running; pause it first",
+        ));
+    }
+    intent::back_via(hub, "board", id, to, reason).map_err(|m| refused(409, "back_refused", &m))?;
+    crate::ask::dismiss(
+        hub,
+        "board",
+        id,
+        &format!("**Not answered: a person sent the intent back to {to}.** {reason}"),
+    )?;
+    update(hub, id, |cur| -> Result<Run, ()> {
+        let mut r = cur.ok_or(())?;
+        if matches!(
+            r.state.as_str(),
+            "needs_input" | "blocked" | "awaiting_approval"
+        ) {
+            r.state = "queued".into();
+            r.reason = None;
+            r.queued_at = now_ms;
+        }
+        Ok(r)
+    })
+    .map_err(|_| failed())?
+    .ok();
+    Ok(json!({"stage": to, "runner": view(hub, id)}))
+}
+
 /// Board Pause: holds a managed, open intent. A running session is stopped by the runner on its
 /// next tick; nothing is spawned for it until Resume.
 pub fn pause(hub: &Path, id: &str, now_ms: i64) -> Result<Run, Error> {

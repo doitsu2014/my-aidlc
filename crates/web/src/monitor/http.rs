@@ -337,7 +337,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
             (p, Ok(obj)) => match (&ctx.hub, &seg[..]) {
                 (
                     Some(h),
-                    ["api", "intents", id, verb @ ("answer" | "close" | "commit" | "pr" | "ship")],
+                    ["api", "intents", id, verb @ ("answer" | "back" | "close" | "commit" | "pr" | "ship")],
                 ) if hub_api(p) => post_intent_wip(ctx, h, id, verb, &obj),
                 (Some(h), ["api", "intents", id, "gate"]) if hub_api(p) => {
                     post_gate(ctx, h, id, &obj)
@@ -438,6 +438,7 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/intents/*/pause", "POST"),
     ("/api/intents/*/resume", "POST"),
     ("/api/intents/*/answer", "POST"),
+    ("/api/intents/*/back", "POST"),
     ("/api/intents/*/close", "POST"),
     ("/api/intents/*/commit", "POST"),
     ("/api/intents/*/pr", "POST"),
@@ -563,7 +564,7 @@ fn hub_api(path: &str) -> bool {
         | ["api", "tasks", id, "intents" | "done"]
         | ["api", "intents", id]
         | ["api", "intents", id, "gate" | "retry" | "run" | "pause" | "resume" | "model" | "log"]
-        | ["api", "intents", id, "answer" | "close" | "commit" | "pr" | "ship"]
+        | ["api", "intents", id, "answer" | "back" | "close" | "commit" | "pr" | "ship"]
         | ["api", "intents", id, "followup" | "ci-failure"] => util::valid_id(id),
         ["api", "intents", id, "artifacts", stage] => util::valid_id(id) && util::valid_id(stage),
         ["api", "intents", id, "extensions", stage] => {
@@ -1459,7 +1460,8 @@ fn delete_login() -> Response {
     Response::json(dtech_aidlc_core::device_login::cancel().to_json())
 }
 
-/// The work-in-progress actions of an intent: `answer` `{answers?, note?}`, `close` `{reason}`,
+/// The work-in-progress actions of an intent: `answer` `{answers?, note?}`, `back`
+/// `{from, to, reason}`, `close` `{reason}`,
 /// `commit` and `pr` `{message?}`, `ship` `{reason, message?}`. A refusal carries its message.
 fn post_intent_wip(ctx: &Ctx, h: &home::Root, id: &str, verb: &str, o: &Obj) -> Response {
     use dtech_aidlc_core::ship;
@@ -1474,6 +1476,18 @@ fn post_intent_wip(ctx: &Ctx, h: &home::Root, id: &str, verb: &str, o: &Obj) -> 
     if verb == "answer" {
         let body = serde_json::Value::Object(o.clone());
         return runner::answer(&h.path, id, &body, util::now_ms())
+            .map_or_else(refused, Response::json);
+    }
+    if verb == "back" {
+        let (true, Some(from), Some(to), Some(reason)) = (
+            shape(o, &["from", "to", "reason"], &[]),
+            s("from"),
+            s("to"),
+            s("reason"),
+        ) else {
+            return bad();
+        };
+        return runner::go_back(&h.path, id, from, to, reason, util::now_ms())
             .map_or_else(refused, Response::json);
     }
     if verb == "close" {
@@ -1617,7 +1631,7 @@ pub(crate) mod tests {
             ["api", "settings", "github" | "ai", "login"] => "GET, POST, DELETE",
             ["api", "tasks", _, "intents" | "done"]
             | ["api", "intents", _, "gate" | "retry" | "run" | "pause" | "resume"]
-            | ["api", "intents", _, "answer" | "close" | "commit" | "pr" | "ship"]
+            | ["api", "intents", _, "answer" | "back" | "close" | "commit" | "pr" | "ship"]
             | ["api", "intents", _, "followup"]
             | ["api", "settings", "repos", "check"] => "POST",
             ["api", "intents", _, "model"] => "PUT",
@@ -3648,6 +3662,71 @@ pub(crate) mod tests {
                 &"board".into()
             )
         );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// Go back while a session's questions wait on a stage with no report: no revision to bind to.
+    /// The questions close, the reason is kept, and the runner queues the intent.
+    #[test]
+    fn back_closes_questions_and_queues() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent_at(&ctx, "stuck build", "design");
+        intent::approve(&hub, &id, "design", None).unwrap();
+        let q = serde_json::json!({"questions": [{"text": "How?", "options": ["A"]}]});
+        dtech_aidlc_core::ask::ask(&hub, "cli", &id, &q).unwrap();
+        let set = |state: &str| {
+            runner::enqueue(&hub, &id, 1).unwrap();
+            runner::update(&hub, &id, |cur| -> Result<runner::Run, ()> {
+                let mut r = cur.unwrap();
+                r.state = state.into();
+                Ok(r)
+            })
+            .unwrap()
+            .unwrap();
+        };
+        let path = format!("/api/intents/{id}/back");
+        let body = |from: &str, to: &str, reason: &str| {
+            serde_json::json!({"from": from, "to": to, "reason": reason}).to_string()
+        };
+        let before = st_bytes(&ctx, &id);
+        set("running");
+        let r = post(&ctx, &path, &body("build", "design", "x"), &token);
+        assert_eq!(
+            (r.status, json(&r)["error"].clone()),
+            (409, "session_running".into())
+        );
+        set("needs_input");
+        for (b, status, code) in [
+            (body("build", "design", " "), 400, "reason_required"),
+            (body("build", "build", "x"), 400, "bad_back_stage"),
+            (body("build", "test", "x"), 400, "bad_back_stage"),
+            (body("build", "nope", "x"), 400, "unknown_stage"),
+            (body("test", "design", "x"), 409, "stage_moved"),
+        ] {
+            let r = post(&ctx, &path, &b, &token);
+            assert_eq!(
+                (r.status, json(&r)["error"].clone()),
+                (status, code.into()),
+                "{b}"
+            );
+        }
+        assert_eq!(st_bytes(&ctx, &id), before, "refusals change nothing");
+        assert!(dtech_aidlc_core::ask::pending(&hub, &id).is_some());
+
+        let r = post(&ctx, &path, &body("build", "design", "keep #84"), &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v = st(&ctx, &id);
+        assert_eq!(v["stage"], "design");
+        assert_eq!(v["stages"]["design"]["note"], "back: keep #84");
+        assert_eq!(
+            v["history"].as_array().unwrap().last().unwrap()["via"],
+            "board"
+        );
+        assert!(dtech_aidlc_core::ask::pending(&hub, &id).is_none());
+        let answers = dtech_aidlc_core::ask::view(&hub, &id)["answers"].to_string();
+        assert!(answers.contains("back to design") && answers.contains("keep #84"));
+        assert_eq!(runner::load(&hub, &id).unwrap().unwrap().state, "queued");
         std::fs::remove_dir_all(parent).unwrap();
     }
 
