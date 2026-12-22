@@ -38,6 +38,7 @@ pub mod stages;
 pub mod store;
 pub mod task;
 pub mod telemetry;
+pub mod title_suggest;
 pub mod toolbox;
 pub mod util;
 pub mod worktree;

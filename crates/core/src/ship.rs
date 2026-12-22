@@ -313,7 +313,6 @@ mod tests {
     /// `x` at Test with a change in repo `a`, and a fake `gh` in the same folder.
     #[cfg(unix)]
     fn work(name: &str) -> (PathBuf, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let hub = intent::tests::at_build(name);
         intent::tests::set_bases(&hub);
         let wt = changes::worktree_of(&hub, "x", "a");
@@ -321,8 +320,7 @@ mod tests {
         let dir = hub.parent().unwrap();
         let gh = dir.join("gh");
         let script = include_str!("../../../tests/fixtures/fake-gh.sh");
-        std::fs::write(&gh, script.replace("__DIR__", dir.to_str().unwrap())).unwrap();
-        std::fs::set_permissions(&gh, PermissionsExt::from_mode(0o755)).unwrap();
+        util::write_script(&gh, &script.replace("__DIR__", dir.to_str().unwrap()));
         (hub, gh)
     }
 

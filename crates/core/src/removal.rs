@@ -1216,12 +1216,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn git_caches_do_not_hide_changes() {
-        use std::os::unix::fs::PermissionsExt;
         let hub = done("rm-caches");
         let a = live(&hub).join("a");
         let monitor = hub.parent().unwrap().join("fsmonitor.sh");
-        std::fs::write(&monitor, "#!/bin/sh\nprintf 'token\\0'\n").unwrap();
-        std::fs::set_permissions(&monitor, PermissionsExt::from_mode(0o755)).unwrap();
+        util::write_script(&monitor, "#!/bin/sh\nprintf 'token\\0'\n");
         sh(&a, &["config", "core.fsmonitor", monitor.to_str().unwrap()]);
         sh(&a, &["config", "core.untrackedCache", "true"]);
         sh(&a, &["update-index", "--untracked-cache"]);
@@ -1903,20 +1901,14 @@ mod tests {
         use super::*;
         use crate::runner_loop::{group_alive, Runner};
         use crate::spawn::Tools;
-        use std::os::unix::fs::PermissionsExt;
         use std::time::{Duration, Instant};
-
-        fn script(path: &Path, text: &str) {
-            write(path.to_path_buf(), text);
-            std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
-        }
 
         /// A runner whose `claude` waits until [`stop`] and calls no other program.
         fn runner(hub: &Path) -> Runner {
             let dir = hub.parent().unwrap();
             let claude = dir.join("fake-claude");
             let text = include_str!("../../../tests/fixtures/fake-claude.sh");
-            script(&claude, &text.replace("__DIR__", dir.to_str().unwrap()));
+            util::write_script(&claude, &text.replace("__DIR__", dir.to_str().unwrap()));
             std::fs::write(dir.join("fake.mode"), "sleep").unwrap();
             let tools = Tools {
                 claude,
@@ -2049,7 +2041,7 @@ mod tests {
             let dir = hub.parent().unwrap().to_path_buf();
             let (asked, go) = (dir.join("fetch.asked"), dir.join("fetch.go"));
             let slow = dir.join("upload-pack.sh");
-            script(
+            util::write_script(
                 &slow,
                 &format!(
                     "#!/bin/sh\n: > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec git upload-pack \"$@\"\n",
