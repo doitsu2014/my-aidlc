@@ -32,7 +32,8 @@ pub struct Run {
     pub timeout_ms: Option<i64>,
     /// Recorded right after spawn; `None` for P2b entries.
     pub ident: Option<Ident>,
-    /// Per stage: `{profile, model, model_source, at}` (P2c D4).
+    /// Per stage: `{profile, model, model_source, at, agent, stage_agent}` (P2c D4): the main
+    /// session's model and agent, and `{agent, model, model_source}` of the stage agent it runs.
     pub ai: serde_json::Map<String, Value>,
     /// The Claude Code session id of the last spawn (`claude --session-id`), for its usage.
     pub session: Option<String>,

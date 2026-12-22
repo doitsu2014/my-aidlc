@@ -600,6 +600,16 @@ fn spawn_streams_readable_log_with_intent_model() {
             .0
     );
     assert_ne!(agents["dtech-aidlc-planner"]["model"], "claude-fable-5-2");
+    // The board shows both: the session's model and the stage agent's.
+    let ai = dtech_aidlc_core::runner::load(&fx.hub, &id)
+        .unwrap()
+        .unwrap()
+        .ai["plan"]
+        .clone();
+    assert_eq!(ai["agent"], "dtech-aidlc-loop-manager");
+    assert_eq!(ai["model"], "claude-fable-5-2");
+    assert_eq!(ai["stage_agent"]["agent"], "dtech-aidlc-planner");
+    assert_eq!(ai["stage_agent"]["model"], "opus");
     // The pump threads may still be writing the last lines when the exit is seen.
     let path = intent::intent_dir(&fx.hub, &id).join("runs/plan-1.log");
     let t = Instant::now();

@@ -706,6 +706,20 @@ impl Runner {
             .map_err(|e| format!("cannot open {log_rel}: {e}"))?;
         let secrets = se.secrets();
         let (model_arg, recorded, source) = ai::resolve_model(&se.profile, &model);
+        // The stage agent the session dispatches has its own model; `inherit` is the session's.
+        let stage_agent = match stages::STAGES.iter().find(|s| s.id == stage) {
+            Some(s) => {
+                let (m, src) = match config::model_for(&hub, s.agent)?.0.as_str() {
+                    "inherit" => (recorded.clone(), "inherit"),
+                    m => {
+                        let (_, id, src) = ai::resolve_model(&se.profile, m);
+                        (id, src)
+                    }
+                };
+                serde_json::json!({"agent": s.agent, "model": m, "model_source": src})
+            }
+            None => serde_json::Value::Null,
+        };
         // Our own session id: the runner reads the transcript's usage while the session runs.
         let session = util::uuid_v4().ok();
         let argv = spawn::argv(
@@ -765,7 +779,8 @@ impl Runner {
             r.exit = None;
             r.reason = None;
             r.session = session.clone();
-            let rec = serde_json::json!({"profile": se.profile.name, "model": recorded, "model_source": source, "at": util::iso(now_ms)});
+            let rec = serde_json::json!({"profile": se.profile.name, "model": recorded, "model_source": source, "at": util::iso(now_ms),
+                "agent": agent, "stage_agent": stage_agent});
             r.ai.insert(stage.to_owned(), rec);
             Ok(r)
         });

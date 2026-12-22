@@ -305,7 +305,7 @@ fn install_creates_missing_config_json_as_empty_object() {
         assert_eq!(read(&root, ".dtech-aidlc/config.json"), "{}\n");
         let rows = config::list(&root).unwrap();
         let rows = rows.as_array().unwrap();
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), 7);
         assert!(rows.iter().all(|row| row["source"] == "default"));
         assert!(!root.join(".dtech-aidlc/repos.json").exists());
     }

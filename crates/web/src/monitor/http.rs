@@ -6592,7 +6592,7 @@ pub(crate) mod tests {
         assert_eq!(v["warn_machine_unverified"], false);
         let g = json(&get(&ctx, "/api/settings/agents", &token));
         let rows = g["agents"].as_array().unwrap();
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), 7);
         assert!(
             rows.iter()
                 .all(|r| r["resolved"].is_string() && r["resolved_source"].is_string()),

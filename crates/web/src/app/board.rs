@@ -1146,7 +1146,13 @@ fn IntentHeader(s: Value) -> impl IntoView {
     let ai = &s["runner"]["ai"][text(&s["runner"]["stage"])];
     if let Some(model) = ai["model"].as_str() {
         let (profile, model) = (text(&ai["profile"]), model.to_owned());
-        meta.push(ui! { <span>"AI profile "<b>{profile}</b>" · "<span class="font-mono">{model}</span></span> }.into_any());
+        meta.push(ui! { <span>"AI profile "<b>{profile}</b>" · session "<span class="font-mono">{model}</span></span> }.into_any());
+        if let Some(sub) = ai["stage_agent"]["model"].as_str() {
+            let (name, sub) = (agent_name(&ai["stage_agent"]), sub.to_owned());
+            meta.push(
+                ui! { <span>{name}" "<span class="font-mono">{sub}</span></span> }.into_any(),
+            );
+        }
     }
     let meta = meta
         .into_iter()
@@ -1340,6 +1346,12 @@ pub fn ExtBadges(id: String, r: Value) -> impl IntoView {
     })
 }
 
+/// An agent's name without the common prefix: `loop-manager`, `designer`.
+fn agent_name(a: &Value) -> String {
+    let name = a["agent"].as_str().unwrap_or_default();
+    name.strip_prefix("dtech-aidlc-").unwrap_or(name).to_owned()
+}
+
 /// The runner: state badge, key/value facts, the next-run model and the live log. Why it stopped
 /// and what to do about it are in the status panel.
 #[component]
@@ -1380,10 +1392,19 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
         .map_or_else(|| "-".to_owned(), dur);
     let run_stage = text(&run["stage"]);
     let ai = &run["ai"][&run_stage];
-    let model = ai["model"].as_str().map(|m| {
-        let source = format!("{} · {}", text(&ai["profile"]), text(&ai["model_source"]));
-        ui! { <div><dt>"Model"</dt><dd class="font-mono" title=source>{m.to_owned()}</dd></div> }
+    // The main session and the stage agent it runs each have a model. Runs recorded before
+    // 2.34 have only the session's.
+    let model = [("Session", ai), ("Subagent", &ai["stage_agent"])].map(|(kind, a)| {
+        a["model"].as_str().map(|m| {
+            let label = match agent_name(a) {
+                n if n.is_empty() => format!("{kind} model"),
+                n => format!("{kind} model ({n})"),
+            };
+            let source = format!("{} · {}", text(&ai["profile"]), text(&a["model_source"]));
+            ui! { <div><dt>{label}</dt><dd class="font-mono" title=source>{m.to_owned()}</dd></div> }
+        })
     });
+    let model = model.into_iter().flatten().collect_view();
     let facts = ui! {
         <dl class="stats">
             <div><dt>"Stage"</dt><dd>{run_stage.clone()}</dd></div>
@@ -2961,7 +2982,7 @@ mod tests {
                        "build": {"profile": "default", "model": "old-model"}}}),
             "deploy",
         );
-        let at = html.find(">Model</dt>").expect("model row");
+        let at = html.find(">Session model</dt>").expect("model row");
         let dd = &html[at..];
         let dd = &dd[dd.find("<dd").unwrap()..];
         assert!(
@@ -2969,6 +2990,32 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("old-model"), "{html}");
+        assert!(
+            !html.contains("Subagent model"),
+            "an old run has none: {html}"
+        );
+    }
+
+    #[test]
+    fn runner_shows_session_and_subagent_models() {
+        let html = runner_html(
+            json!({"state": "running", "stage": "design",
+                "ai": {"design": {"profile": "machine", "model": "claude-sonnet-5-6", "model_source": "mapped",
+                    "agent": "dtech-aidlc-loop-manager",
+                    "stage_agent": {"agent": "dtech-aidlc-designer", "model": "claude-opus-5-6", "model_source": "mapped"}}}}),
+            "design",
+        );
+        for (label, model) in [
+            ("Session model (loop-manager)", "claude-sonnet-5-6"),
+            ("Subagent model (designer)", "claude-opus-5-6"),
+        ] {
+            let at = html.find(&format!(">{label}</dt>")).expect(label);
+            let dd = &html[at..];
+            assert!(
+                dd[..dd.find("</dd>").unwrap()].ends_with(&format!(">{model}")),
+                "{html}"
+            );
+        }
     }
 
     #[test]
@@ -3049,7 +3096,8 @@ mod tests {
         let s = json!({"id": "I-42", "title": "Add Apple Pay", "task": "T-12", "stage": "deploy",
             "repos": [{"name": "api"}, "web"], "repo_hints": ["ignored"],
             "runner": {"state": "awaiting_approval", "stage": "deploy",
-                "ai": {"deploy": {"profile": "default", "model": "opus"}}}});
+                "ai": {"deploy": {"profile": "default", "model": "opus",
+                    "stage_agent": {"agent": "dtech-aidlc-releaser", "model": "sonnet"}}}}});
         // NavLink needs a router, and the server router its request URL.
         let html = render(Mode::Hub, || {
             provide_context(leptos_router::location::RequestUrl::new(
@@ -3071,6 +3119,8 @@ mod tests {
             ">web<",
             ">default<",
             ">opus<",
+            "releaser",
+            ">sonnet<",
         ] {
             assert!(html.contains(part), "{part}: {html}");
         }

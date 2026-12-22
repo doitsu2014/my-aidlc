@@ -300,13 +300,16 @@ pub fn model_for(root: &Path, agent: &str) -> Result<(String, &'static str), Str
     Ok((m.to_owned(), "default"))
 }
 
-/// One row per agent: stage, agent, model, source.
+/// One row per agent: stage, agent, model, source. The loop manager comes last: it is no stage's
+/// own agent but runs the main session of Plan to Test.
 pub fn list(root: &Path) -> Result<Value, String> {
     let rows = STAGES
         .iter()
-        .map(|s| {
-            let (model, source) = model_for(root, s.agent)?;
-            Ok(json!({"stage": s.id, "agent": s.agent, "model": model, "source": source}))
+        .map(|s| (s.id, s.agent))
+        .chain([("plan to test (main session)", "dtech-aidlc-loop-manager")])
+        .map(|(stage, agent)| {
+            let (model, source) = model_for(root, agent)?;
+            Ok(json!({"stage": stage, "agent": agent, "model": model, "source": source}))
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(Value::Array(rows))

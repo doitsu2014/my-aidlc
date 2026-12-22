@@ -6,6 +6,7 @@
 
 use crate::util;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 
 /// The longest assistant text and thinking kept per event; the rest is cut with `…`.
@@ -22,6 +23,7 @@ const SUBAGENT: &str = "  │ ";
 pub fn pump(input: impl Read, mut out: impl Write, secrets: &[String]) {
     let mut r = BufReader::new(input);
     let mut buf = Vec::new();
+    let mut subagents = Subagents::default();
     loop {
         buf.clear();
         match r.read_until(b'\n', &mut buf) {
@@ -29,9 +31,47 @@ pub fn pump(input: impl Read, mut out: impl Write, secrets: &[String]) {
             Ok(_) => {}
         }
         let line = String::from_utf8_lossy(&buf);
+        if let Some(text) = subagents.model_line(&line) {
+            let _ = out.write_all((util::mask_secrets(&text, secrets) + "\n").as_bytes());
+        }
         if let Some(text) = render(line.trim_end_matches(['\n', '\r'])) {
             let _ = out.write_all((util::mask_secrets(&text, secrets) + "\n").as_bytes());
         }
+    }
+}
+
+/// The subagents seen so far, by the id of the tool call that started them.
+#[derive(Default)]
+struct Subagents {
+    names: HashMap<String, String>,
+    models: HashMap<String, String>,
+}
+
+impl Subagents {
+    /// `· <agent> · model <id>` at a subagent's first answer and whenever its model changes: the
+    /// model the API answered with, not the configured one.
+    fn model_line(&mut self, line: &str) -> Option<String> {
+        let v: Value = serde_json::from_str(line).ok()?;
+        if v["type"] != "assistant" {
+            return None;
+        }
+        for b in v["message"]["content"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(name)) = (b["id"].as_str(), b["input"]["subagent_type"].as_str())
+            {
+                self.names.insert(id.to_owned(), name.to_owned());
+            }
+        }
+        let parent = v["parent_tool_use_id"].as_str()?;
+        // `<synthetic>` marks a message the CLI wrote itself.
+        let model = v["message"]["model"]
+            .as_str()
+            .filter(|m| !m.starts_with('<'))?;
+        if self.models.get(parent).is_some_and(|m| m == model) {
+            return None;
+        }
+        self.models.insert(parent.to_owned(), model.to_owned());
+        let name = self.names.get(parent).map_or("subagent", String::as_str);
+        Some(format!("{SUBAGENT}· {name} · model {model}"))
     }
 }
 
@@ -222,6 +262,37 @@ mod tests {
         );
         let t = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"Permission denied"}],"is_error":true}]}}"#;
         assert_eq!(render(t).unwrap(), "← error: Permission denied");
+    }
+
+    #[test]
+    fn pump_names_each_subagents_model_once_and_on_change() {
+        let call = r#"{"type":"assistant","message":{"model":"s","content":[{"type":"tool_use","id":"t9","name":"Agent","input":{"description":"Write spec","subagent_type":"designer"}}]},"parent_tool_use_id":null}"#;
+        let say = |parent: &str, model: &str| {
+            format!(
+                r#"{{"type":"assistant","message":{{"model":"{model}","content":[{{"type":"text","text":"hi"}}]}},"parent_tool_use_id":"{parent}"}}"#
+            )
+        };
+        let input = [
+            call.to_owned(),
+            say("t9", "opus-x"),
+            say("t9", "opus-x"),
+            say("t9", "<synthetic>"),
+            say("t9", "sonnet-x"),
+            say("t8", "opus-x"),
+        ]
+        .join("\n");
+        let mut out = Vec::new();
+        pump(input.as_bytes(), &mut out, &[]);
+        let out = String::from_utf8(out).unwrap();
+        let models: Vec<&str> = out.lines().filter(|l| l.contains("· model")).collect();
+        assert_eq!(
+            models,
+            [
+                "  │ · designer · model opus-x",
+                "  │ · designer · model sonnet-x",
+                "  │ · subagent · model opus-x"
+            ]
+        );
     }
 
     #[test]

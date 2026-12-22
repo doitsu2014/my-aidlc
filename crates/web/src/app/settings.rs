@@ -1499,7 +1499,7 @@ fn AgentsPanel() -> impl IntoView {
                     .collect_view();
                 ui! {
                     <div class="flex items-center gap-2">
-                        <p class="m-0 text-sm text-muted grow">{format!("Active AI profile: {}. A model change applies to sessions started from now on; a running session keeps its model.", text(&v["profile"]))}</p>
+                        <p class="m-0 text-sm text-muted grow">{format!("Active AI profile: {}. A model change applies to sessions started from now on; a running session keeps its model. From Plan to Test the main session runs on the loop manager's model and starts the stage agent on its own.", text(&v["profile"]))}</p>
                         <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| { msg.set(String::new()); refresh() }>"Reload all"</button>
                     </div>
                     <div class="overflow-x-auto"><table class="w-full border-collapse">

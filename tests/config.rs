@@ -8,7 +8,8 @@ fn defaults_come_from_the_agent_prompts() {
     let root = tmp();
     let rows = config::list(&root).unwrap();
     let rows = rows.as_array().unwrap();
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 7);
+    assert_eq!(rows[6]["agent"], "dtech-aidlc-loop-manager");
     assert_eq!(rows[1]["agent"], "dtech-aidlc-designer");
     assert_eq!(rows[1]["model"], "opus");
     assert!(rows.iter().all(|r| r["source"] == "default"));

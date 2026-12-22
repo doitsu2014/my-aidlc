@@ -2,6 +2,14 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.34.0
+
+Update and restart the hub to get these changes. The version in the sidebar must be 2.34.0 or newer.
+
+- The intent page shows two models per run: the main session's (the loop manager from Plan to Test) and the stage agent's. Runs started before this version show only the session's.
+- The run log names the model each subagent answers with, and again when it changes: `· dtech-aidlc-designer · model …`.
+- Settings > Agents, `GET /api/settings/agents` and `dtech-aidlc config model` list `dtech-aidlc-loop-manager` too, so its model can be set on the board. Scripts that expect six rows now get seven.
+
 ## 2.33.0
 
 Update and restart the hub to get these changes. The version in the sidebar must be 2.33.0 or newer.
