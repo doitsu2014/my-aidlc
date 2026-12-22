@@ -4,10 +4,13 @@
 
 <br>
 
-[![Version](.github/badges/version.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/github/v/release/doitsu2014/my-aidlc?style=flat-square&label=version&color=2563eb)](CHANGELOG.md)
+[![CI](https://img.shields.io/github/actions/workflow/status/doitsu2014/my-aidlc/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/doitsu2014/my-aidlc/actions/workflows/ci.yml)
+[![Tested on macOS and Linux](.github/badges/platform.svg)](.github/workflows/ci.yml)
 [![Rust](.github/badges/rust.svg)](https://www.rust-lang.org/)
 [![Claude Code](.github/badges/claude-code.svg)](#-install)
 [![Local-first](.github/badges/local-first.svg)](docs/architecture/02-state.md)
+[![License: MIT](.github/badges/license.svg)](LICENSE)
 
 **[Quick start](#-quick-start)** · **[Apps](#-apps-at-a-glance)** · **[Install](docs/installation.md)** · **[CLI runbook](docs/cli-runbook.md)** · **[Architecture](docs/architecture/README.md)** · **[Changelog](CHANGELOG.md)**
 

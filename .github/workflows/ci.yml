@@ -27,9 +27,8 @@ jobs:
             experimental: false
           - os: macos-latest
             experimental: false
-          # Best effort only, not a release claim.
           - os: ubuntu-latest
-            experimental: true
+            experimental: false
     defaults:
       run:
         shell: bash
