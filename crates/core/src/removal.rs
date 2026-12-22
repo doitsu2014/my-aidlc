@@ -1459,4 +1459,197 @@ mod tests {
             assert!(time("started_at") <= time("at") && time("at").ends_with('Z'));
         }
     }
+
+    // ---- Partial, interrupted and repeated ----
+
+    /// AC13
+    #[cfg(unix)]
+    #[test]
+    fn partial_failure_names_repo_and_retry_completes() {
+        let hub = done("rm-partial");
+        if !permissions_work(hub.parent().unwrap()) {
+            return;
+        }
+        ignore(&hub, "target/\n");
+        let sealed = live(&hub).join("a/target/sealed");
+        write(sealed.join("file"), "x");
+        writable(&sealed, false);
+        let r = remove(&hub, "x", Via::Board).unwrap();
+        assert_eq!((&r["removed"], &r["error"]), (&json!(false), &Value::Null));
+        assert_eq!(r["repos"][1], json!({"name": "b", "removed": true}));
+        assert_eq!(r["repos"][0]["removed"], false);
+        let error = r["repos"][0]["error"].as_str().unwrap();
+        let left = places(&hub, "x").unwrap().deleting()[0].join("a");
+        assert!(
+            error.starts_with("`a`: could not delete")
+                && error.contains(&left.display().to_string())
+                && error.contains("The intent stays listed"),
+            "{error}"
+        );
+        assert!(!live(&hub).exists());
+        assert_eq!(outcomes(&hub), ["started", "partial"]);
+        assert_eq!(
+            log(&hub)[1]["repos"],
+            json!([{"name": "a", "removed": false}, {"name": "b", "removed": true}])
+        );
+        let p = plan(&hub, "x").unwrap();
+        assert_eq!(
+            (&p["unfinished"], &p["refused"]),
+            (&json!(true), &Value::Null)
+        );
+        writable(&left.join("target/sealed"), true);
+        assert_removed(&hub);
+    }
+
+    /// The points at which a removal can be stopped, in order.
+    const POINTS: [&str; 7] = [
+        "after git's lock",
+        "after the move",
+        "after the decision",
+        "after git's entries are cleared",
+        "between two repos",
+        "during the deletion",
+        "before the end record",
+    ];
+
+    /// Leaves what a removal of `x` that was stopped at `point` leaves.
+    fn stop_at(hub: &Path, point: &str) {
+        let trees = worktree::trees(hub, "x").unwrap();
+        worktree::move_aside(hub, "x", &trees).unwrap();
+        let checking = trash(hub).join("checking");
+        if point == "after git's lock" {
+            std::fs::rename(&checking, live(hub)).unwrap();
+            std::fs::remove_dir(trash(hub)).unwrap();
+            assert!(worktree_list(hub, "a").contains("locked dtech-aidlc removal"));
+            return;
+        }
+        if point == "after the move" {
+            return;
+        }
+        let deleting = trash(hub).join("delete-1700000000000");
+        std::fs::rename(&checking, &deleting).unwrap();
+        if point == "after the decision" {
+            return;
+        }
+        let clear = |t: &Tree| worktree::clear_missing(&t.base, &t.path).unwrap();
+        clear(&trees[0]);
+        if point == "between two repos" {
+            std::fs::remove_dir_all(deleting.join("a")).unwrap();
+            return;
+        }
+        clear(&trees[1]);
+        match point {
+            "after git's entries are cleared" => {}
+            "during the deletion" => {
+                std::fs::remove_dir_all(deleting.join("a")).unwrap();
+                std::fs::remove_file(deleting.join("b/.git")).unwrap();
+                let _ = std::fs::remove_file(deleting.join("b/.gitignore"));
+            }
+            "before the end record" => std::fs::remove_dir_all(trash(hub)).unwrap(),
+            _ => panic!("unknown point {point}"),
+        }
+    }
+
+    /// `done`, with ignored files and a commit that was never pushed.
+    fn done_with_work(name: &str) -> PathBuf {
+        let hub = done(name);
+        ignore(&hub, "target/\n.env\n");
+        for repo in ["a", "b"] {
+            let wt = live(&hub).join(repo);
+            write(wt.join(".gitignore"), "*.tmp\n");
+            write(wt.join("src/main.rs"), "fn main() {}\n");
+            sh(&wt, &["add", "-A"]);
+            sh(&wt, &["commit", "-q", "-m", "work"]);
+            write(wt.join("target/app"), "bin");
+            write(wt.join(".env"), "KEY=1");
+        }
+        hub
+    }
+
+    /// AC16
+    #[test]
+    fn interrupted_removal_is_finished_by_a_second_try() {
+        for (i, point) in POINTS.iter().enumerate() {
+            let hub = done_with_work(&format!("rm-stop{i}"));
+            let before = branches(&hub);
+            stop_at(&hub, point);
+            let p = plan(&hub, "x").unwrap();
+            assert_eq!(p["refused"], Value::Null, "{point}: {p}");
+            // Complete worktrees are checked and named again; left-overs were named before.
+            let complete = i < 2;
+            assert_eq!(
+                p["worktrees"].as_array().unwrap().len(),
+                if complete { 2 } else { 0 },
+                "{point}"
+            );
+            let nothing_left = *point == "before the end record";
+            assert_eq!(p["unfinished"], !complete && !nothing_left, "{point}");
+            assert_removed(&hub);
+            assert_eq!(branches(&hub), before, "{point}");
+        }
+
+        // A file that appeared while the folder stood in the trash.
+        let hub = done_with_work("rm-stopfile");
+        stop_at(&hub, "after the move");
+        std::fs::write(trash(&hub).join("checking/b/late.txt"), "late").unwrap();
+        let p = plan(&hub, "x").unwrap();
+        assert_eq!(p["refused"]["code"], "uncommitted_files", "{p}");
+        let e = remove(&hub, "x", Via::Cli).unwrap_err();
+        assert_eq!((e.status, e.code), (409, "uncommitted_files"));
+        assert_eq!(
+            std::fs::read_to_string(live(&hub).join("b/late.txt")).unwrap(),
+            "late"
+        );
+        assert!(!trash(&hub).exists());
+    }
+
+    /// AC16: git keeps the entry of a locked worktree while its folder is moved.
+    #[test]
+    fn git_gc_keeps_a_moved_worktree() {
+        let hub = done_with_work("rm-gc");
+        stop_at(&hub, "after the move");
+        for name in ["a", "b"] {
+            let clone = base(&hub, name);
+            sh(&clone, &["worktree", "prune", "--expire=now"]);
+            sh(&clone, &["-c", "gc.worktreePruneExpire=now", "gc", "-q"]);
+            assert!(worktree_list(&hub, name).contains(&format!("worktrees/x/{name}")));
+        }
+        assert_removed(&hub);
+    }
+
+    /// AC16
+    #[test]
+    fn failed_put_back_names_both_paths() {
+        let hub = done_with_work("rm-noback");
+        stop_at(&hub, "after the move");
+        write(live(&hub).join("mine.txt"), "mine");
+        let checking = trash(&hub).join("checking");
+        let before = (snapshot(&live(&hub)), snapshot(&checking));
+        let p = plan(&hub, "x").unwrap();
+        let e = remove(&hub, "x", Via::Cli).unwrap_err();
+        assert_eq!((e.status, e.code), (409, "put_back_failed"));
+        assert_eq!(p["refused"], json!({"code": e.code, "message": e.message}));
+        for path in [&live(&hub), &checking] {
+            assert!(e.message.contains(&path.display().to_string()), "{e:?}");
+        }
+        assert!(before == (snapshot(&live(&hub)), snapshot(&checking)));
+        std::fs::remove_dir_all(live(&hub)).unwrap();
+        assert_removed(&hub);
+    }
+
+    /// A person's file in the trash is not deleted, and the answer says where it is.
+    #[test]
+    fn something_else_in_the_trash_stays() {
+        let hub = done("rm-trashfile");
+        write(trash(&hub).join("note.txt"), "mine");
+        let r = remove(&hub, "x", Via::Cli).unwrap();
+        assert_eq!(r["removed"], false, "{r}");
+        assert!(r["error"]
+            .as_str()
+            .unwrap()
+            .contains(&trash(&hub).display().to_string()));
+        assert_eq!(outcomes(&hub), ["started", "partial"]);
+        std::fs::remove_file(trash(&hub).join("note.txt")).unwrap();
+        assert_removed(&hub);
+    }
 }
