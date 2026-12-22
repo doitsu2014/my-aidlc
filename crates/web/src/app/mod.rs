@@ -256,7 +256,7 @@ pub fn Status(msg: RwSignal<String>) -> impl IntoView {
 /// A modal dialog over the page while `open` is true; `narrow` for short forms (480px).
 #[component]
 pub fn Modal(
-    #[prop(into)] title: String,
+    #[prop(into)] title: Signal<String>,
     #[prop(into)] open: Signal<bool>,
     #[prop(optional)] narrow: bool,
     /// For a document form (task content): 880 px.
@@ -264,13 +264,17 @@ pub fn Modal(
     wide: bool,
     children: ChildrenFn,
 ) -> impl IntoView {
-    let title = StoredValue::new(title);
+    // The dialog's accessible name: its own heading.
+    let name = StoredValue::new(format!(
+        "dialog-{}",
+        title.get_untracked().to_lowercase().replace(' ', "-")
+    ));
     let children = StoredValue::new(children);
     ui! {
         <Show when=move || open.get()>
             <div class="fixed inset-0 z-20 flex items-start justify-center overflow-auto bg-black/60 p-6">
-                <div role="dialog" aria-modal="true" class="card p-4 flex flex-col gap-4 w-full" class:max-w-3xl=!narrow && !wide class:modal-narrow=narrow class:modal-wide=wide>
-                    <h2 class="card-title m-0">{title.get_value()}</h2>
+                <div role="dialog" aria-modal="true" aria-labelledby=name.get_value() class="card p-4 flex flex-col gap-4 w-full" class:max-w-3xl=!narrow && !wide class:modal-narrow=narrow class:modal-wide=wide>
+                    <h2 id=name.get_value() class="card-title m-0">{move || title.get()}</h2>
                     {children.with_value(|c| c())}
                 </div>
             </div>

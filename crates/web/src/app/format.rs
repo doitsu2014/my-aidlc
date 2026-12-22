@@ -254,6 +254,46 @@ pub fn intent_columns(repo_filter: &str) -> Vec<&'static str> {
     )
 }
 
+/// Whether an intents row can be picked for removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// Not an intent of the open hub.
+    None,
+    /// Not finished, so it cannot be removed.
+    Open,
+    Finished,
+}
+
+/// Only finished intents of the open hub can be removed. `hub_root` is the open hub's registry
+/// name (`None` outside a hub), `status` the intent's status there.
+pub fn pick(hub_root: Option<&str>, row_repo: &str, status: Option<&str>) -> Pick {
+    match status {
+        Some(s) if hub_root == Some(row_repo) => match s {
+            "done" | "closed" => Pick::Finished,
+            _ => Pick::Open,
+        },
+        _ => Pick::None,
+    }
+}
+
+/// `1 intent`, `2 intents`.
+pub fn intents_of(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "intent" } else { "intents" })
+}
+
+/// The line under the intents table while a person has removed some of them.
+pub fn removed_note(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1 => {
+            Some("1 removed intent is not listed. Tiles, charts and events still count it.".into())
+        }
+        n => Some(format!(
+            "{n} removed intents are not listed. Tiles, charts and events still count them."
+        )),
+    }
+}
+
 fn with_repo(repo_filter: &str, cols: &[&'static str]) -> Vec<&'static str> {
     repo_filter
         .is_empty()

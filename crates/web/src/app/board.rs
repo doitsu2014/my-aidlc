@@ -1159,6 +1159,11 @@ fn IntentHeader(s: Value) -> impl IntoView {
         .enumerate()
         .map(|(i, part)| ui! { {(i > 0).then_some(" · ")}{part} })
         .collect_view();
+    let removal = s["removal"]["at"].as_str().map(|at| {
+        let day = local(at).chars().take(10).collect::<String>();
+        let by = text(&s["removal"]["by"]);
+        ui! { <p id="removal" class="m-0 text-sm text-muted">{format!("Removed from Monitor by {by} on {day}. Its worktrees were deleted.")}</p> }
+    });
     ui! {
         <header class="flex flex-col gap-1">
             <div class="flex items-center gap-2">
@@ -1167,6 +1172,7 @@ fn IntentHeader(s: Value) -> impl IntoView {
             </div>
             <h2 class="m-0 text-[22px] font-[650] tracking-tight">{text(&s["title"])}</h2>
             <div class="flex flex-wrap items-center gap-x-1 gap-y-1 text-sm text-muted">{meta}</div>
+            {removal}
         </header>
     }
 }
@@ -3089,6 +3095,21 @@ mod tests {
             html.contains("badge ok") && html.contains(">pass</span>"),
             "{html}"
         );
+    }
+
+    /// AC6: a removed intent's page says who removed it from Monitor and when.
+    #[test]
+    fn intent_header_names_who_removed_it() {
+        let header = |removal: Value| {
+            let s = json!({"id": "a", "title": "A", "stage": "done", "removal": removal});
+            board_html(move || ui! { <IntentHeader s/> })
+        };
+        let html = header(json!({"by": "sam", "at": "2026-12-22T08:00:41.000Z"}));
+        assert!(
+            html.contains("Removed from Monitor by sam on 2026-12-22. Its worktrees were deleted."),
+            "{html}"
+        );
+        assert!(!header(Value::Null).contains("Removed from Monitor"));
     }
 
     #[test]
