@@ -13,6 +13,7 @@ pub mod format;
 pub mod intent_status;
 pub mod markdown;
 pub mod mermaid;
+pub mod mermaid_link;
 pub mod monitor;
 pub mod palette;
 pub mod settings;
