@@ -353,6 +353,7 @@ pub const ROWS: &[Row] = &[
         "intent answer",
         "runner::answer",
     ),
+    row("POST", "/api/intents/*/back", "", "back", "runner::go_back"),
     row("POST", "/api/intents/*/close", "", "close", "ship::close"),
     row(
         "POST",

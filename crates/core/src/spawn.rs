@@ -256,6 +256,7 @@ If you need a human answer or decision (a missing tool or service, a choice only
 pipe JSON to `dtech-aidlc ask <id>` on stdin, `{\"context\": \"what you found and why you stopped\", \"questions\": [{\"text\": \"…\", \"options\": [\"…\", \"…\"]}]}` \
 (each question: `text`, optional `options`, `multi` for several choices, `other: false` to forbid a free answer), then stop without reporting. \
 The board shows the questions to a person and queues this intent again with the answers. \
+If an earlier stage must change, say so in the context and ask the person to use \"Go back to an earlier stage\" on the intent page: it closes your questions and reruns that stage, so never ask them to confirm that they did it. \
 Run every subagent in the foreground and wait for its result; never end your turn while a subagent still works, or it is stopped before it finishes. \
 Work only on stage `<stage>`; stop as soon as it is approved, waits for a human, or cannot continue. \
 Never run approve, reject, back, skip, close or decide. \

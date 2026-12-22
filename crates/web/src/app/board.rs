@@ -11,7 +11,7 @@ use super::format::{
     decision_row, deploy_risks, dur, earlier_stages, full, gate_body, merged_failing, needs_you,
     next_tab, page_window, pending_questions, rail_label, rail_state, short, type_chip,
     type_matches, BlockNotice, Decision, LiveLog, Need, NeedItem, NextStep, PageWindow,
-    EVENTS_PAGE_SIZE, MODEL_CHOICES, STRIP_MAX, TASK_TYPES,
+    EVENTS_PAGE_SIZE, MODEL_CHOICES, REASON_REQUIRED_BACK, STRIP_MAX, TASK_TYPES,
 };
 use super::markdown::{self, is_markdown, DocBody, ViewToggle};
 use super::settings::{rows_of, text};
@@ -1109,11 +1109,16 @@ fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     // Questions or a blocked run need an answer now: the panel goes on top, not in the rail.
     let asking = pending_questions(&s).is_some() || s["runner"]["state"] == "blocked";
     let ask = || ui! { <AskPanel s=s.clone() reload/> };
+    // The decision card has its own "Go back".
+    let back = decision
+        .is_none()
+        .then(|| ui! { <BackPanel s=s.clone() reload open=asking/> });
     ui! {
         <div class="flex flex-col gap-4 min-w-0">
             <BlockedCallout s=s.clone()/>
             {asking.then(ask)}
             {decision}
+            {back}
             <div class="grid grid-cols-[minmax(0,1fr)] min-[1100px]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-4 items-stretch">
                 <RunnerPanel s=s.clone() reload/>
                 <div class="flex flex-col gap-4 min-w-0">
@@ -1667,6 +1672,74 @@ fn AskPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
         </section>
     }
     .into_any()
+}
+
+/// Send the intent back to an earlier stage when no decision card is there to do it: a delegated
+/// or unfinished stage, a session's questions, a blocked run. Unfolded when `open`; a running
+/// session must be paused first. Nothing at Plan or when the intent is finished.
+#[component]
+fn BackPanel(s: Value, reload: RwSignal<u32>, open: bool) -> impl IntoView {
+    let session = use_session();
+    let (id, stage) = (text(&s["id"]), text(&s["stage"]));
+    let earlier = earlier_stages(&stage);
+    let first = *earlier.first()?;
+    if matches!(stage.as_str(), "done" | "closed") {
+        return None;
+    }
+    let to = RwSignal::new(first.to_owned());
+    let reason = RwSignal::new(String::new());
+    let msg = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let running = s["runner"]["state"] == "running";
+    let hint = if running {
+        "A session is running. Pause it in the Runner card first."
+    } else if pending_questions(&s).is_some() {
+        "Use this instead of answering: the questions above are closed and the chosen stage runs again with your reason."
+    } else if s["runner"]["state"] == "paused" {
+        "The chosen stage and every stage after it run again with your reason, once you press Resume."
+    } else {
+        "The chosen stage and every stage after it run again with your reason."
+    };
+    let options = earlier
+        .into_iter()
+        .map(|v| ui! { <option value=v selected=move || to.get() == v>{v}</option> })
+        .collect_view();
+    let send = move |_| {
+        let why = reason.get_untracked().trim().to_owned();
+        if why.is_empty() {
+            msg.set(REASON_REQUIRED_BACK.to_owned());
+            return focus("back-reason");
+        }
+        msg.set(String::new());
+        busy.set(true);
+        let path = format!("/api/intents/{id}/back");
+        let body = json!({"from": stage, "to": to.get_untracked(), "reason": why});
+        spawn(async move {
+            match session.send("POST", &path, &body).await {
+                Ok(_) => reload.update(|n| *n += 1),
+                Err(e) => msg.set(e.to_string()),
+            }
+            busy.set(false);
+        });
+    };
+    Some(
+        ui! {
+        <details id="go-back" class="card p-0 min-w-0" open=open>
+            <summary class="px-4 py-3 font-semibold cursor-pointer">"Go back to an earlier stage"</summary>
+            <div class="px-4 pb-4 flex flex-col gap-3">
+                <p class="m-0 text-sm text-muted">{hint}</p>
+                <MarkdownEditor label="What should change" value=reason id="back-reason" rows=2 max_length=2000 placeholder="Required: the stage's agent reads this"/>
+                <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
+                <div class="flex flex-wrap items-center justify-end gap-2">
+                    <label class="text-sm text-muted" for="back-to">"Back to"</label>
+                    <select id="back-to" class="text-sm" disabled=running on:change=move |ev| to.set(event_target_value(&ev))>{options}</select>
+                    <button type="button" class="btn" disabled=move || running || busy.get() on:click=send>{move || format!("Go back to {}", to.get())}</button>
+                </div>
+            </div>
+        </details>
+    }
+    .into_any(),
+    )
 }
 
 /// Work in progress (Operations band, under the repos): commit and push the intent's worktrees, open draft PRs, close it, or
@@ -3485,6 +3558,42 @@ mod tests {
             html.contains("Answers given so far") && html.contains("# Answers from a person"),
             "{html}"
         );
+    }
+
+    /// A session's questions on a delegated, unfinished stage: no decision card, so "Go back" shows
+    /// unfolded between the questions and the runner. Locked while running, gone at Plan.
+    #[test]
+    fn go_back_shows_without_a_decision_card() {
+        let mut s = page_intent(
+            json!([]),
+            json!({"state": "needs_input", "stage": "build", "reason": "x"}),
+        );
+        s["stage"] = json!("build");
+        s["stages"] = json!([{"stage": "build", "status": "pending", "policy": "delegated"}]);
+        s["ask"] = json!({"questions": {"context": "", "answered_at": null, "questions": [
+            {"id": "q1", "text": "How?", "options": ["A"], "multi": false, "other": true}]}});
+        let html = intent_page_html(s.clone());
+        assert!(!html.contains("id=\"decision\""), "{html}");
+        let back = at(&html, "id=\"go-back\"");
+        assert!(
+            at(&html, "id=\"answer\"") < back && back < at(&html, ">Runner<"),
+            "{html}"
+        );
+        let tag = |h: &str| {
+            let t = &h[at(h, "id=\"go-back\"")..];
+            t[..t.find('>').unwrap()].to_owned()
+        };
+        assert!(tag(&html).contains(" open"), "{}", tag(&html));
+        assert!(html.contains("Go back to design"), "{html}");
+
+        s["ask"] = Value::Null;
+        s["runner"]["state"] = json!("running");
+        let html = intent_page_html(s.clone());
+        assert!(!tag(&html).contains(" open"), "{}", tag(&html));
+        assert!(html.contains("Pause it in the Runner card first"), "{html}");
+
+        s["stage"] = json!("plan");
+        assert!(!intent_page_html(s).contains("id=\"go-back\""));
     }
 
     #[test]

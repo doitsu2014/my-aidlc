@@ -318,16 +318,37 @@ pub fn answer(root: &Path, via: &str, id: &str, input: &Value) -> Result<String,
         lines.push(format!("**Note from a person:** {note}"));
         lines.push(String::new());
     }
-    let now = util::now_ms();
-    let who = util::who();
     let stage = pending
         .as_ref()
         .and_then(|q| q["stage"].as_str().map(str::to_owned))
         .unwrap_or_else(|| intent::current(&st).to_owned());
+    record(root, via, id, &stage, lines.join("\n").trim_end(), pending)
+}
+
+/// Closes the pending questions without answering them, with `note` in `answers.md` saying why:
+/// a person sent the intent back instead. Nothing without pending questions.
+pub(crate) fn dismiss(root: &Path, via: &str, id: &str, note: &str) -> Result<(), Refused> {
+    let Some(q) = pending(root, id) else {
+        return Ok(());
+    };
+    let stage = q["stage"].as_str().unwrap_or_default().to_owned();
+    record(root, via, id, &stage, note, Some(q)).map(drop)
+}
+
+/// Appends one section to `answers.md` and marks the `pending` questions answered.
+fn record(
+    root: &Path,
+    via: &str,
+    id: &str,
+    stage: &str,
+    body: &str,
+    pending: Option<Value>,
+) -> Result<String, Refused> {
+    let now = util::now_ms();
+    let who = util::who();
     let section = format!(
-        "## {stage} · {} · {who} ({via})\n\n{}\n",
-        util::iso(now),
-        lines.join("\n").trim_end()
+        "## {stage} · {} · {who} ({via})\n\n{body}\n",
+        util::iso(now)
     );
     let file = path(root, id, ANSWERS);
     let old = std::fs::read_to_string(&file).unwrap_or_else(|_| {

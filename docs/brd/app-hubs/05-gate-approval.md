@@ -64,6 +64,7 @@ flowchart TD
 | BR-GATE-07 | Audit entry: `stage, decision, actor, via (cli/board/agent-review/ask), revision, reason, at` | M |
 | BR-GATE-08 | The CLI may decide a `delegated` stage (human override); the Board refuses it (409 `policy_delegated`) | S |
 | BR-GATE-09 | "Go back" on every decision card: `{"decision": "back", "to": <stage>}`, bound to the reviewed revision, reason required | S |
+| BR-GATE-10 | "Go back to an earlier stage" on the intent page when no decision card shows (delegated or unfinished stage, questions, blocked run): `POST /api/intents/<id>/back` `{from, to, reason}`. Closes pending questions, queues a waiting intent; refused while a session runs or when the stage moved | S |
 | BR-GATE-10 | A stage that is `ready` but whose delegated review made no decision waits for a person (`awaiting_approval`) with Approve and Reject | M |
 | BR-GATE-11 | A deploy whose CI fails or still runs, or whose release decision is `not-ready`, can be approved on the Board only as "Approve anyway" with a reason (409 `override_reason_required` otherwise), recorded as `Override (<what>): <reason>` | M |
 | BR-GATE-12 | Approving Design freezes the affected repos (see [App-07](07-affected-repos.md)) | M |
