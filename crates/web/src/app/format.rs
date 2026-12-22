@@ -1,6 +1,8 @@
 //! Pure presentation helpers ported from the old app.js. They compile under both features and are
 //! tested natively. Times are shown in the browser's local time: the client passes its UTC offset.
 
+use serde_json::Value;
+
 /// The six workflow stages, in order.
 pub const STAGES: [&str; 6] = ["plan", "design", "build", "test", "deploy", "maintain"];
 
@@ -271,7 +273,7 @@ pub struct Delta {
 
 /// Token amounts per snapshot: each `session.usage` snapshot with known input and output counts
 /// adds its rise over the session's previous known total (never below zero).
-pub fn token_deltas(events: &[serde_json::Value]) -> Vec<Delta> {
+pub fn token_deltas(events: &[Value]) -> Vec<Delta> {
     let mut by: Vec<(String, Vec<(f64, f64)>)> = Vec::new();
     for e in events {
         let (Some(session), Some(i), Some(o)) = (
@@ -340,7 +342,7 @@ pub fn bucket_label(t: f64, hourly: bool, offset_min: i32) -> String {
 /// (`closed`, `done` once maintain is approved, the current stage, or `""` with no stage event),
 /// Done or Current (usage events carry no runner state, so never Waiting or Blocked) and the label
 /// (`design 2/6`, `done 6/6`, `, closed`).
-pub fn progress(list: &[&serde_json::Value]) -> (&'static str, RailState, String) {
+pub fn progress(list: &[&Value]) -> (&'static str, RailState, String) {
     let cur = list
         .iter()
         .filter_map(|e| STAGES.iter().position(|s| e["stage"] == *s))
@@ -490,6 +492,8 @@ pub struct NeedItem {
     pub reason: String,
     /// The plain-language explanation of a blocked run (`runner_block`); `None` otherwise.
     pub notice: Option<BlockNotice>,
+    /// The intent's situation; `None` for a task, or when the kind is unknown.
+    pub situation: Option<&'static Situation>,
 }
 
 /// Needs-you items the strip shows before "+n more".
@@ -504,7 +508,7 @@ pub const TASK_TYPES: [(&str, &str, &str); 3] = [
 ];
 
 /// The `(label, badge class)` of a task's type chip; `None` when it is untyped or unknown.
-pub fn type_chip(task: &serde_json::Value) -> Option<(&'static str, &'static str)> {
+pub fn type_chip(task: &Value) -> Option<(&'static str, &'static str)> {
     TASK_TYPES
         .iter()
         .find(|(value, ..)| task["type"] == *value)
@@ -513,15 +517,15 @@ pub fn type_chip(task: &serde_json::Value) -> Option<(&'static str, &'static str
 
 /// Whether the Board's type filter shows `task`: `""` (All) shows every task, untyped ones
 /// included; a type shows only the tasks of that type.
-pub fn type_matches(task: &serde_json::Value, filter: &str) -> bool {
+pub fn type_matches(task: &Value, filter: &str) -> bool {
     filter.is_empty() || task["type"] == filter
 }
 
 /// The Needs-you inbox of a `/api/tasks` list: intents with questions, then intents awaiting
 /// approval, then blocked intents, then tasks ready to close; each group in list order (task, then the task's intent order).
-pub fn needs_you(tasks: &serde_json::Value) -> Vec<NeedItem> {
+pub fn needs_you(tasks: &Value) -> Vec<NeedItem> {
     let tasks = tasks.as_array().map(Vec::as_slice).unwrap_or_default();
-    let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_owned();
+    let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
     let rows_with = |runner: &str, need: Need| {
         tasks
             .iter()
@@ -541,6 +545,7 @@ pub fn needs_you(tasks: &serde_json::Value) -> Vec<NeedItem> {
                         intents: 0,
                         reason: text(&r["runner_reason"]),
                         notice: block_notice(&r["runner_block"], &text(&r["runner_reason"])),
+                        situation: situation(r),
                     })
             })
             .collect::<Vec<_>>()
@@ -558,6 +563,7 @@ pub fn needs_you(tasks: &serde_json::Value) -> Vec<NeedItem> {
             intents: t["intents"].as_array().map_or(0, Vec::len),
             reason: String::new(),
             notice: None,
+            situation: None,
         });
     let mut items = rows_with("needs_input", Need::Input);
     items.extend(rows_with("awaiting_approval", Need::Awaiting));
@@ -588,7 +594,7 @@ fn counted(n: u64, one: &str, many: &str) -> String {
 }
 
 /// `build` → `Build`.
-fn capitalised(word: &str) -> String {
+pub fn capitalised(word: &str) -> String {
     let mut chars = word.chars();
     chars
         .next()
@@ -605,7 +611,7 @@ fn step(label: impl Into<String>, href: Option<&'static str>) -> NextStep {
 
 /// The plain-language notice for the runner's `block` info (`runner::block_info`) and its raw
 /// `reason`; `None` without block info.
-pub fn block_notice(block: &serde_json::Value, reason: &str) -> Option<BlockNotice> {
+pub fn block_notice(block: &Value, reason: &str) -> Option<BlockNotice> {
     let kind = block["kind"].as_str()?;
     let stage = block["stage"].as_str().unwrap_or("");
     let stage_name = capitalised(stage);
@@ -613,23 +619,61 @@ pub fn block_notice(block: &serde_json::Value, reason: &str) -> Option<BlockNoti
     let log = block["log"].as_str().filter(|l| !l.is_empty());
     let read_log = |what: &str| log.map(|l| step(format!("{what} ({l})"), None));
     let retry = || step("Retry runs the stage again", None);
-    let mut facts = Vec::new();
+    let mut facts = vec![match (num("count"), block["last_at"].as_str()) {
+        (n, Some(at)) if n > 0 => format!(
+            "Blocked {} at {stage}, last {}",
+            counted(n, "time", "times"),
+            super::client::local(at)
+        ),
+        _ => format!(
+            "Retried {}; {} started at this stage",
+            counted(num("retries"), "time", "times"),
+            counted(num("spawns"), "session", "sessions")
+        ),
+    }];
     let mut next_steps = Vec::new();
+    let repo = block["repo"].as_str().unwrap_or("a repo");
+    let message = block["message"].as_str().unwrap_or(reason);
+    let refused = |what: &str| {
+        format!("GitHub refused the push of {repo}: the {what} has no workflow permission. The intent is still open and nothing was lost.")
+    };
     let headline = match kind {
+        "push_workflow_login" => {
+            next_steps.push(step(
+                "Sign in again in Settings → GitHub, or run gh auth refresh -h github.com -s workflow",
+                Some("/settings#github"),
+            ));
+            next_steps.push(step(
+                "Still refused? Git may use another sign-in: run gh auth setup-git",
+                None,
+            ));
+            next_steps.push(step("Press Retry push", None));
+            refused("login")
+        }
+        "push_workflow_token" => {
+            next_steps.push(step(
+                "Fine-grained token: give it Workflows: Read and write, with Contents and Pull requests",
+                None,
+            ));
+            next_steps.push(step("Classic token: give it the workflow scope", None));
+            next_steps.push(step(
+                "Save a new token in Settings → GitHub",
+                Some("/settings#github"),
+            ));
+            next_steps.push(step("Press Retry push", None));
+            refused("saved token")
+        }
+        "push_failed" => {
+            next_steps.push(step("Fix what git says, then press Retry push", None));
+            format!("The push of {repo} failed: {message}. No PR was opened.")
+        }
+        "commit_failed" => {
+            next_steps.extend(read_log("Read the last session log below"));
+            next_steps.push(retry());
+            format!("{stage_name} is not complete: its changes could not be committed. Reason: {message}")
+        }
         "stage_timeout" => {
             let timeout = block["timeout"].as_str().unwrap_or("");
-            facts.push(match (num("count"), block["last_at"].as_str()) {
-                (n, Some(at)) if n > 0 => format!(
-                    "Blocked {} at {stage}, last {}",
-                    counted(n, "time", "times"),
-                    super::client::local(at)
-                ),
-                _ => format!(
-                    "Retried {}; {} started at this stage",
-                    counted(num("retries"), "time", "times"),
-                    counted(num("spawns"), "session", "sessions")
-                ),
-            });
             let accepts = num("plan_accepts");
             if accepts >= 2 {
                 facts.push(format!(
@@ -642,9 +686,7 @@ pub fn block_notice(block: &serde_json::Value, reason: &str) -> Option<BlockNoti
             ));
             next_steps.extend(read_log("Read the last session log below"));
             next_steps.push(retry());
-            format!(
-                "The {stage_name} session ran past the {timeout} stage timeout and was stopped."
-            )
+            format!("{stage_name} ran past the {timeout} limit and was stopped.")
         }
         "session_exit" => {
             next_steps.push(step(
@@ -652,26 +694,18 @@ pub fn block_notice(block: &serde_json::Value, reason: &str) -> Option<BlockNoti
                 None,
             ));
             next_steps.extend(read_log("The session log"));
-            format!(
-                "The {stage_name} session ended without reporting its stage or asking a question."
-            )
+            format!("The {stage_name} session ended without a report or a question.")
         }
         "repos_change" => {
             next_steps.push(step(
-                "Copy the back command in the Runner panel and run it in a terminal",
+                "Go back to Design: it reads your reason and chooses the repos again",
                 None,
             ));
-            "Build needs a different repo set than Design chose.".to_owned()
+            "Build needs other repos than Design chose.".to_owned()
         }
-        "stopped" => {
-            next_steps.push(step("Retry to run it again", None));
-            format!("The {stage_name} session was stopped because the app exited.")
-        }
-        "restarted" => {
-            next_steps.push(step("Retry to run it again", None));
-            format!(
-                "The app restarted while the {stage_name} session was running, so it was stopped."
-            )
+        "stopped" | "restarted" => {
+            next_steps.push(retry());
+            format!("The hub stopped while {stage_name} was running.")
         }
         _ => {
             next_steps.extend(read_log("Read the last session log below"));
@@ -690,10 +724,339 @@ pub fn block_notice(block: &serde_json::Value, reason: &str) -> Option<BlockNoti
     })
 }
 
+// ---- Situations (spec D5; the server decides the kind) ----
+
+fn rows(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+
+/// What the status panel's primary button does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// Brings the element with this id into view.
+    Show(&'static str),
+    /// Posts to this route of the intent.
+    Post(&'static str),
+    OpenExtensions,
+    ReloadCi,
+    OpenPr,
+    CopyCommand,
+    /// Follow-up, answers, go back and the decision: the form in the panel has the button.
+    Panel,
+}
+
+/// How one kind reads on the board and which action leads its page.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Situation {
+    pub kind: &'static str,
+    /// The board label; capitalised it is the panel's heading.
+    pub board: &'static str,
+    /// `err`, `warn`, `info`, `ok` or none: the badge and panel colour class.
+    pub tone: &'static str,
+    pub act: Act,
+    pub action: &'static str,
+}
+
+const fn sit(
+    kind: &'static str,
+    board: &'static str,
+    tone: &'static str,
+    act: Act,
+    action: &'static str,
+) -> Situation {
+    Situation {
+        kind,
+        board,
+        tone,
+        act,
+        action,
+    }
+}
+
+/// Every kind of `situation::Kind`, in its order.
+#[rustfmt::skip]
+pub const SITUATIONS: [Situation; 27] = [
+    sit("closed_no_pr", "closed · not shipped", "err", Act::Show("changes"), "Open Changes"),
+    sit("closed", "closed", "", Act::Show("report"), "Open last report"),
+    sit("ci_failed_after_merge", "CI failed after merge", "err", Act::Panel, "Start follow-up intent"),
+    sit("finished_no_pr", "done · no PR", "warn", Act::Show("changes"), "Open Changes"),
+    sit("finished", "done", "ok", Act::Show("report"), "Open last report"),
+    sit("extensions_invalid", "blocked · extensions", "err", Act::OpenExtensions, "Open Extensions"),
+    sit("running", "running", "info", Act::Show("live-log"), "Show live log"),
+    sit("waiting_answers", "needs answers", "warn", Act::Panel, "Send answers and continue"),
+    sit("push_refused_workflow", "push refused", "err", Act::Post("retry"), "Retry push"),
+    sit("push_failed", "push failed", "err", Act::Post("retry"), "Retry push"),
+    sit("commit_failed", "commit failed", "err", Act::Post("retry"), "Retry"),
+    sit("repos_change", "needs go back", "err", Act::Panel, "Go back to Design"),
+    sit("timed_out", "blocked · timeout", "err", Act::Post("retry"), "Retry"),
+    sit("interrupted", "blocked · stopped", "err", Act::Post("retry"), "Retry"),
+    sit("session_ended", "blocked", "err", Act::Post("retry"), "Retry"),
+    sit("blocked", "blocked", "err", Act::Post("retry"), "Retry"),
+    sit("paused", "paused", "warn", Act::Post("resume"), "Resume"),
+    sit("sent_back", "sent back", "warn", Act::Show("sent-back-note"), "Show note"),
+    sit("queued", "queued", "info", Act::Show("live-log"), "Show live log"),
+    sit("ci_failed", "CI failed", "err", Act::Panel, "Back to Build with the CI failure"),
+    sit("ci_pending", "CI running", "info", Act::ReloadCi, "Reload CI"),
+    sit("ci_unknown", "CI unknown", "warn", Act::ReloadCi, "Reload CI"),
+    sit("no_pr", "no PR", "warn", Act::OpenPr, "Open draft PR"),
+    sit("decide_in_terminal", "needs you", "warn", Act::CopyCommand, "Copy command"),
+    sit("waiting_approval", "needs approval", "warn", Act::Panel, "Approve"),
+    sit("in_review", "in review", "info", Act::Show("report"), "Open report"),
+    sit("not_started", "not started", "", Act::Post("run"), "Run"),
+];
+
+/// Run, for a stage sent back that no runner manages.
+pub const RUN: (Act, &str) = (Act::Post("run"), "Run");
+
+/// The situation the server put on an intent or a board row; `None` for a kind this page does not
+/// know, and for a server that sends none.
+pub fn situation(v: &Value) -> Option<&'static Situation> {
+    let kind = v["situation"]["kind"].as_str()?;
+    SITUATIONS.iter().find(|s| s.kind == kind)
+}
+
+/// Whether the intent is in `kind`. A page without a situation leaves every form in the lead.
+pub fn leads(intent: &Value, kind: &str) -> bool {
+    situation(intent).is_none_or(|s| s.kind == kind)
+}
+
+/// `deploy · CI failed` on a board row; a finished intent shows only the label.
+pub fn board_label(stage: &str, s: &Situation) -> String {
+    if matches!(stage, "done" | "closed") {
+        s.board.to_owned()
+    } else {
+        format!("{stage} · {}", s.board)
+    }
+}
+
+/// `api #12, web`: the names of `repos`, with the PR number when there is one.
+fn named<'a>(repos: impl Iterator<Item = &'a Value>) -> String {
+    let name = |r: &Value| {
+        let name = r["name"].as_str().unwrap_or_default();
+        match r["pr"]["number"].as_u64() {
+            Some(n) => format!("{name} #{n}"),
+            None => name.to_owned(),
+        }
+    };
+    repos.map(name).collect::<Vec<_>>().join(", ")
+}
+
+/// The branch has commits the default branch does not have; a repo git could not read may have.
+fn has_work(r: &Value) -> bool {
+    r["ahead"].as_u64().is_some_and(|n| n > 0) || r["git_error"].is_string()
+}
+
+fn pr_unknown(r: &Value) -> bool {
+    !r["pr_error"].is_null()
+}
+
+fn no_pr(r: &&Value) -> bool {
+    has_work(r) && !pr_unknown(r) && r["pr"].is_null()
+}
+
+/// `Pull request status unknown for api`, for a repo with commits GitHub could not be asked about.
+fn unknown_prs(repos: &Value) -> Option<String> {
+    let names = named(rows(repos).filter(|r| has_work(r) && pr_unknown(r)));
+    (!names.is_empty()).then(|| format!("Pull request status unknown for {names}."))
+}
+
+/// What closing now would leave behind, for the Close question; empty when everything is shipped.
+pub fn close_warning(repos: &Value) -> String {
+    let mut out = Vec::new();
+    let none = named(rows(repos).filter(no_pr));
+    if !none.is_empty() {
+        out.push(format!("No pull request exists for {none}."));
+    }
+    out.extend(unknown_prs(repos));
+    let unpushed: u64 = rows(repos).filter_map(|r| r["unpushed"].as_u64()).sum();
+    if unpushed > 0 {
+        out.push(match unpushed {
+            1 => "1 commit is not pushed.".to_owned(),
+            n => format!("{n} commits are not pushed."),
+        });
+    }
+    let unread = named(rows(repos).filter(|r| !r["git_error"].is_null()));
+    if !unread.is_empty() {
+        out.push(format!("Git could not read {unread}."));
+    }
+    out.join(" ")
+}
+
+/// `api: 2 uncommitted files`, for the warning on the decision card.
+pub fn uncommitted_repos(repos: &Value) -> Option<String> {
+    let list: Vec<String> = rows(repos)
+        .filter_map(|r| {
+            let n = r["uncommitted"].as_u64().filter(|n| *n > 0)?;
+            let files = counted(n, "uncommitted file", "uncommitted files");
+            Some(format!(
+                "{}: {files}",
+                r["name"].as_str().unwrap_or_default()
+            ))
+        })
+        .collect();
+    (!list.is_empty()).then(|| list.join(", "))
+}
+
+/// The newest return of the current stage: the entry whose note the next session reads.
+pub fn sent_back_entry(intent: &Value) -> Option<&Value> {
+    intent["history"].as_array()?.iter().rev().find(|e| {
+        e["stage"] == intent["stage"] && matches!(e["action"].as_str(), Some("back" | "reject"))
+    })
+}
+
+/// The oldest time the CI rows were read, in local time.
+pub fn checked_at(repos: &Value) -> Option<String> {
+    rows(repos)
+        .filter_map(|r| r["checked_at"].as_str())
+        .min()
+        .map(super::client::local)
+}
+
+/// What happened, in one or two sentences: the text of the status panel.
+pub fn happened(intent: &Value) -> String {
+    let repos = &intent["repos"];
+    let runner = &intent["runner"];
+    let str_of = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let stage = capitalised(intent["stage"].as_str().unwrap_or_default());
+    let kind = intent["situation"]["kind"].as_str().unwrap_or_default();
+    if let Some(n) = block_notice(&runner["block"], &str_of(&runner["reason"])) {
+        if situation(intent).is_none_or(|s| s.tone == "err") && kind != "extensions_invalid" {
+            return n.headline;
+        }
+    }
+    let checks = |key: &str| {
+        let names: Vec<String> = ci_checks(repos, key).into_iter().map(|c| c.1).collect();
+        names.join(", ")
+    };
+    let checked = checked_at(repos).map_or(String::new(), |t| format!(" Checked at {t}."));
+    let unknown = unknown_prs(repos).map_or(String::new(), |t| format!(" {t}"));
+    let free = if runner["state"] == "queued" {
+        " Waiting for a free slot."
+    } else {
+        ""
+    };
+    match kind {
+        "closed" | "closed_no_pr" => {
+            let closed = &intent["closed"];
+            let by = closed["by"].as_str().unwrap_or("a person");
+            let at = capitalised(closed["at_stage"].as_str().unwrap_or_default());
+            let how = if kind == "closed" {
+                format!("Closed at {at} by {by}.")
+            } else {
+                let left: Vec<&str> = rows(&closed["unpushed"])
+                    .filter_map(Value::as_str)
+                    .collect();
+                let none = named(rows(repos).filter(no_pr));
+                if left.is_empty() {
+                    format!("Closed without shipping {none}: no pull request.")
+                } else {
+                    format!(
+                        "Closed without shipping {}: commits not pushed.",
+                        left.join(", ")
+                    )
+                }
+            };
+            format!("{how}{unknown} Reason: {}", str_of(&closed["reason"]))
+        }
+        "ci_failed_after_merge" => format!(
+            "Merged while CI fails: {}. The default branch may be broken.",
+            named(merged_failing(repos).iter())
+        ),
+        "finished_no_pr" => format!(
+            "Finished, but {} has no pull request.{unknown}",
+            named(rows(repos).filter(no_pr))
+        ),
+        "finished" => format!("All stages are complete.{unknown}"),
+        "extensions_invalid" => format!(
+            "The extension files conflict, so no stage can start. {}",
+            str_of(&intent["extension_error"])
+        ),
+        "running" => {
+            let long = runner["elapsed_ms"]
+                .as_f64()
+                .map_or(String::new(), |ms| format!(" for {}", dur(ms)));
+            format!("{stage} has been running{long}. Nothing for you to do.")
+        }
+        "waiting_answers" => format!("The {stage} session needs your answers."),
+        "paused" => {
+            let reason = str_of(&runner["reason"]);
+            match reason.strip_prefix("paused by a person at ") {
+                Some(at) => format!("Paused by a person at {}.", super::client::local(at)),
+                None => "Paused by a person.".to_owned(),
+            }
+        }
+        "sent_back" => {
+            let by = match sent_back_entry(intent).map(|e| &e["via"]) {
+                Some(v) if v == "runner" => "the hub after failed CI",
+                Some(v) if v == "agent-review" => "the loop's reviewer",
+                _ => "a person",
+            };
+            format!("Sent back to {stage} by {by}.{free}")
+        }
+        "queued" => format!("{stage} waits for a free slot."),
+        "ci_failed" => {
+            let failing = named(rows(repos).filter(|r| r["ci"] == "fail"));
+            format!("CI failed on {failing}: {}.", checks("failed"))
+        }
+        "ci_pending" => format!("Waiting for CI: {}.{checked}", checks("pending")),
+        "ci_unknown" => {
+            let why = rows(repos).find_map(|r| r["pr_error"].as_str());
+            format!(
+                "GitHub could not be read: {}.{checked}",
+                why.unwrap_or("no answer")
+            )
+        }
+        "no_pr" => format!(
+            "{stage} is ready, but {} has no pull request.",
+            named(rows(repos).filter(no_pr))
+        ),
+        "decide_in_terminal" => {
+            format!("{stage} waits for a decision that this hub allows only in a terminal.")
+        }
+        "waiting_approval" => {
+            let ci = if ci_rollup(repos) == "pass" {
+                " CI passed on every PR."
+            } else {
+                ""
+            };
+            format!("{stage} is ready for your decision.{ci}")
+        }
+        "in_review" => format!("The loop's reviewer checks {stage}."),
+        "not_started" => format!("{stage} has not started."),
+        _ => {
+            let status = rows(&intent["stages"])
+                .find(|r| r["stage"] == intent["stage"])
+                .map(|r| str_of(&r["status"]))
+                .unwrap_or_default();
+            format!("Stage {}, status {status}.", str_of(&intent["stage"]))
+        }
+    }
+}
+
+// ---- Task description limit (`task::DESCRIPTION_MAX` on the server) ----
+
+pub const DESCRIPTION_MAX: usize = 65_536;
+
+/// The server's refusal of a longer description, shown before anything is sent.
+pub fn description_error(text: &str) -> Option<String> {
+    (text.len() > DESCRIPTION_MAX).then(|| {
+        format!(
+            "the description is {} bytes; the limit is 65,536 bytes (64 KiB)",
+            full(text.len() as f64)
+        )
+    })
+}
+
+/// `50,000 of 65,536 bytes`, from three quarters of the limit.
+pub fn description_count(text: &str) -> Option<String> {
+    (text.len() * 4 >= DESCRIPTION_MAX * 3)
+        .then(|| format!("{} of 65,536 bytes", full(text.len() as f64)))
+}
+
 /// The current stage row of an intent (`/api/intents/<id>`) when it waits on a human gate
 /// decision: the runner is not running it, its status is `ready`, and its policy is `human` or
 /// the runner handed it to a person because the loop's review made no decision.
-pub fn decision_row(intent: &serde_json::Value) -> Option<serde_json::Value> {
+pub fn decision_row(intent: &Value) -> Option<Value> {
     if intent["runner"]["state"] == "running" {
         return None;
     }
@@ -711,7 +1074,7 @@ pub fn decision_row(intent: &serde_json::Value) -> Option<serde_json::Value> {
 pub const NO_DECISION: &str = "the delegated review made no decision; approve or reject it here";
 
 /// The intent's questions still waiting for answers (`ask.questions` without `answered_at`).
-pub fn pending_questions(intent: &serde_json::Value) -> Option<serde_json::Value> {
+pub fn pending_questions(intent: &Value) -> Option<Value> {
     let q = &intent["ask"]["questions"];
     (q.is_object() && q["answered_at"].is_null()).then(|| q.clone())
 }
@@ -721,7 +1084,7 @@ pub fn pending_questions(intent: &serde_json::Value) -> Option<serde_json::Value
 pub fn answer_body(
     picks: &[(String, Vec<String>, String)],
     note: &str,
-) -> Result<serde_json::Value, &'static str> {
+) -> Result<Value, &'static str> {
     let mut answers = serde_json::Map::new();
     for (id, choices, text) in picks {
         let text = text.trim();
@@ -744,23 +1107,26 @@ pub fn answer_body(
     Ok(body)
 }
 
-/// The stage rows that have an artifact (a path, not empty and not `-`), in stage order, and the
-/// index of the tab to open: the `current` stage's, else the last, else 0.
-pub fn artifact_tabs(rows: &[serde_json::Value], current: &str) -> (Vec<serde_json::Value>, usize) {
-    let tabs: Vec<serde_json::Value> = rows
+/// The row of each stage in order (null when the server sent none), whether its card opens a
+/// report, and the index of the card to open: the current stage's, else the last with a report.
+/// A stage opens once it has a result, or an artifact from before a return.
+pub fn stage_cards(intent: &Value) -> (Vec<(Value, bool)>, Option<usize>) {
+    let cards: Vec<(Value, bool)> = STAGES
         .iter()
-        .filter(|r| {
-            r["artifact"]
-                .as_str()
-                .is_some_and(|a| !a.is_empty() && a != "-")
+        .map(|name| {
+            let row = rows(&intent["stages"]).find(|r| r["stage"] == *name);
+            let row = row.cloned().unwrap_or(Value::Null);
+            let status = row["status"].as_str().unwrap_or("pending");
+            let artifact = row["artifact"].as_str().unwrap_or_default();
+            let open = status != "pending" || !matches!(artifact, "" | "-");
+            (row, open)
         })
-        .cloned()
         .collect();
-    let at = tabs
+    let at = cards
         .iter()
-        .position(|r| r["stage"] == current)
-        .unwrap_or(tabs.len().saturating_sub(1));
-    (tabs, at)
+        .position(|(r, open)| *open && r["stage"] == intent["stage"])
+        .or_else(|| cards.iter().rposition(|(_, open)| *open));
+    (cards, at)
 }
 
 /// A human gate decision.
@@ -788,7 +1154,7 @@ pub fn gate_body(
     decision: Decision,
     revision: Option<&str>,
     reason: &str,
-) -> Result<serde_json::Value, &'static str> {
+) -> Result<Value, &'static str> {
     let reason = reason.trim();
     if decision == Decision::Reject && reason.is_empty() {
         return Err(REASON_REQUIRED);
@@ -812,7 +1178,7 @@ pub fn approve_body(
     revision: Option<&str>,
     reason: &str,
     risks: &[&str],
-) -> Result<serde_json::Value, &'static str> {
+) -> Result<Value, &'static str> {
     if !risks.is_empty() && reason.trim().is_empty() {
         return Err(REASON_REQUIRED_OVERRIDE);
     }
@@ -825,7 +1191,7 @@ pub fn back_body(
     revision: Option<&str>,
     to: &str,
     reason: &str,
-) -> Result<serde_json::Value, &'static str> {
+) -> Result<Value, &'static str> {
     let reason = reason.trim();
     if reason.is_empty() {
         return Err(REASON_REQUIRED_BACK);
@@ -843,7 +1209,7 @@ pub fn earlier_stages(stage: &str) -> Vec<&'static str> {
 
 /// The CI of an intent's repos: `fail` when any fails, else `pending`, else `pass`, else `none`
 /// (repos without a PR or CI do not count), as `pr_status::rollup` on the server.
-pub fn ci_rollup(repos: &serde_json::Value) -> &'static str {
+pub fn ci_rollup(repos: &Value) -> &'static str {
     let states: Vec<&str> = repos
         .as_array()
         .into_iter()
@@ -857,8 +1223,18 @@ pub fn ci_rollup(repos: &serde_json::Value) -> &'static str {
 }
 
 /// What approving a deploy overrides, as `pr_status::deploy_risks` on the server.
-pub fn deploy_risks(intent: &serde_json::Value) -> Vec<&'static str> {
+pub fn deploy_risks(intent: &Value) -> Vec<&'static str> {
     let mut risks = Vec::new();
+    let work: Vec<&Value> = rows(&intent["repos"]).filter(|r| has_work(r)).collect();
+    if work.iter().any(|r| r["unpushed"] != 0) {
+        risks.push("commits not pushed");
+    }
+    if work.iter().any(|r| pr_unknown(r)) {
+        risks.push("pull request status unknown");
+    }
+    if work.iter().any(no_pr) {
+        risks.push("no pull request");
+    }
     match ci_rollup(&intent["repos"]) {
         "fail" => risks.push("CI failing"),
         "pending" => risks.push("CI pending"),
@@ -872,7 +1248,7 @@ pub fn deploy_risks(intent: &serde_json::Value) -> Vec<&'static str> {
 
 /// `(repo, check name, url)` of each check listed under `key` (`failed` or `pending`). The server
 /// (`pr_status`) passes only https URLs.
-pub fn ci_checks(repos: &serde_json::Value, key: &str) -> Vec<(String, String, Option<String>)> {
+pub fn ci_checks(repos: &Value, key: &str) -> Vec<(String, String, Option<String>)> {
     repos
         .as_array()
         .into_iter()
@@ -891,7 +1267,7 @@ pub fn ci_checks(repos: &serde_json::Value, key: &str) -> Vec<(String, String, O
 }
 
 /// The repos whose PR was merged while its CI fails: after Deploy, a broken default branch.
-pub fn merged_failing(repos: &serde_json::Value) -> Vec<serde_json::Value> {
+pub fn merged_failing(repos: &Value) -> Vec<Value> {
     repos
         .as_array()
         .into_iter()
@@ -996,7 +1372,7 @@ impl LiveLog {
 
     /// After one `/log` answer: a tail replaces the text, a chunk that continues the same log at
     /// `next` is appended; anything else (a new run's log, a truncated file) asks for the tail again.
-    pub fn merge(&self, answer: &serde_json::Value) -> LiveLog {
+    pub fn merge(&self, answer: &Value) -> LiveLog {
         let log = answer["log"].as_str().unwrap_or_default().to_owned();
         let (from, next) = (answer["from"].as_u64(), answer["next"].as_u64());
         let chunk = answer["text"].as_str().unwrap_or_default();
@@ -1380,10 +1756,10 @@ mod tests {
         assert_eq!(badge_class("fail"), "badge err");
     }
 
-    fn intent(runner: &str, status: &str, policy: &str) -> serde_json::Value {
+    fn intent(runner: &str, status: &str, policy: &str) -> Value {
         serde_json::json!({
             "stage": "deploy",
-            "runner": if runner.is_empty() { serde_json::Value::Null } else { serde_json::json!({"state": runner}) },
+            "runner": if runner.is_empty() { Value::Null } else { serde_json::json!({"state": runner}) },
             "stages": [
                 {"stage": "test", "status": "approved", "policy": "human"},
                 {"stage": "deploy", "status": status, "policy": policy, "revision": "fnv1a64:abc"},
@@ -1450,32 +1826,22 @@ mod tests {
         );
     }
 
-    fn rows(artifacts: [&str; 4]) -> Vec<serde_json::Value> {
-        ["plan", "design", "build", "test"]
-            .iter()
-            .zip(artifacts)
-            .map(|(s, a)| serde_json::json!({"stage": s, "artifact": a}))
-            .collect()
-    }
-
     #[test]
-    fn artifact_tabs_current_with_artifact_selects_it() {
-        let (tabs, at) = artifact_tabs(&rows(["intent.md", "spec.md", "plan.md", "-"]), "build");
-        let stages: Vec<_> = tabs.iter().map(|r| r["stage"].clone()).collect();
-        assert_eq!(stages, ["plan", "design", "build"]);
-        assert_eq!(at, 2);
-    }
-
-    #[test]
-    fn artifact_tabs_current_without_artifact_selects_last() {
-        let (tabs, at) = artifact_tabs(&rows(["intent.md", "spec.md", "plan.md", "-"]), "test");
-        assert_eq!((tabs.len(), at), (3, 2));
-    }
-
-    #[test]
-    fn artifact_tabs_none_is_empty_and_zero() {
-        let (tabs, at) = artifact_tabs(&rows(["", "-", "-", "-"]), "plan");
-        assert_eq!((tabs.len(), at), (0, 0));
+    fn stage_cards_open_the_current_report_else_the_last() {
+        let intent = |stage: &str| {
+            serde_json::json!({"stage": stage, "stages": [
+                {"stage": "plan", "status": "approved", "artifact": "intent.md"},
+                {"stage": "design", "status": "skipped", "artifact": "-"},
+                {"stage": "build", "status": "pending", "artifact": "plan.md"},
+                {"stage": "test", "status": "pending", "artifact": "-"}]})
+        };
+        let (cards, at) = stage_cards(&intent("build"));
+        let open: Vec<bool> = cards.iter().map(|c| c.1).collect();
+        assert_eq!(open, [true, true, true, false, false, false]);
+        assert_eq!(at, Some(2));
+        assert_eq!(stage_cards(&intent("plan")).1, Some(0));
+        assert_eq!(stage_cards(&intent("test")).1, Some(2));
+        assert_eq!(stage_cards(&Value::Null).1, None);
     }
 
     #[test]
@@ -1486,7 +1852,7 @@ mod tests {
         assert_eq!(compact(-1500.0), "-1.5K");
     }
 
-    fn row(id: &str, runner: &str) -> serde_json::Value {
+    fn row(id: &str, runner: &str) -> Value {
         serde_json::json!({"id": id, "title": id.to_uppercase(), "stage": "build", "status": "pending", "repos": [], "runner": runner})
     }
 
@@ -1525,6 +1891,7 @@ mod tests {
                 intents: 0,
                 reason: String::new(),
                 notice: None,
+                situation: None,
             }
         );
         assert_eq!((items[3].title.as_str(), items[3].intents), ("Two", 2));
@@ -1534,7 +1901,7 @@ mod tests {
     fn needs_you_nothing_waiting_is_empty() {
         let quiet = serde_json::json!([{"id": "t-0001", "title": "One", "intents": [], "suggest_done": false}]);
         assert_eq!(needs_you(&quiet), []);
-        assert_eq!(needs_you(&serde_json::Value::Null), []);
+        assert_eq!(needs_you(&Value::Null), []);
         assert_eq!(needs_you(&serde_json::json!({})), []);
     }
 
@@ -1602,7 +1969,7 @@ mod tests {
     }
 
     /// The `runner_block` of AC-B1: a Build stage timeout before any block was recorded.
-    fn stage_timeout_block() -> serde_json::Value {
+    fn stage_timeout_block() -> Value {
         serde_json::json!({"kind": "stage_timeout", "stage": "build", "timeout": "30m", "count": 0,
             "last_at": "2026-12-20T14:07:00Z", "retries": 1, "spawns": 7, "plan_accepts": 6,
             "log": "runs/build-7.log"})
@@ -1617,6 +1984,10 @@ mod tests {
             "repos_change",
             "stopped",
             "restarted",
+            "push_workflow_login",
+            "push_workflow_token",
+            "push_failed",
+            "commit_failed",
             "other",
         ] {
             let block = serde_json::json!({"kind": kind, "stage": "test", "timeout": "1m", "count": 1,
@@ -1645,7 +2016,7 @@ mod tests {
     /// AC-B3 (R6): no block info, no notice.
     #[test]
     fn block_notice_null_block_is_none() {
-        assert_eq!(block_notice(&serde_json::Value::Null, "x"), None);
+        assert_eq!(block_notice(&Value::Null, "x"), None);
     }
 
     /// AC-B2 (R6): a legacy stage timeout states retries, spawns and the repeated plan
@@ -1653,10 +2024,7 @@ mod tests {
     #[test]
     fn block_notice_stage_timeout_legacy_and_counted_facts() {
         let n = block_notice(&stage_timeout_block(), "stage_timeout 30m exceeded").unwrap();
-        assert_eq!(
-            n.headline,
-            "The Build session ran past the 30m stage timeout and was stopped."
-        );
+        assert_eq!(n.headline, "Build ran past the 30m limit and was stopped.");
         assert_eq!(
             n.facts,
             [
@@ -1698,10 +2066,7 @@ mod tests {
         ]}]);
         let items = needs_you(&tasks);
         let notice = items[0].notice.as_ref().expect("notice");
-        assert!(
-            notice.headline.starts_with("The Build session ran past"),
-            "{notice:?}"
-        );
+        assert!(notice.headline.starts_with("Build ran past"), "{notice:?}");
         let plain = serde_json::json!([{"id": "t-1", "title": "T", "intents": ["a"], "intents_detail": [
             {"id": "a", "title": "A", "stage": "build", "runner": "blocked", "runner_reason": "x"}
         ]}]);
@@ -1731,14 +2096,14 @@ mod tests {
 
     #[test]
     fn decision_row_when_escalated_or_human() {
-        let intent = |policy: &str, runner: serde_json::Value| {
+        let intent = |policy: &str, runner: Value| {
             serde_json::json!({
                 "stage": "build", "runner": runner,
                 "stages": [{"stage": "build", "status": "ready", "policy": policy}]
             })
         };
-        assert!(decision_row(&intent("human", serde_json::Value::Null)).is_some());
-        assert!(decision_row(&intent("delegated", serde_json::Value::Null)).is_none());
+        assert!(decision_row(&intent("human", Value::Null)).is_some());
+        assert!(decision_row(&intent("delegated", Value::Null)).is_none());
         let escalated = serde_json::json!({"state": "awaiting_approval", "reason": NO_DECISION});
         assert!(decision_row(&intent("delegated", escalated)).is_some());
         assert!(decision_row(&intent(
@@ -1816,9 +2181,7 @@ mod tests {
     #[test]
     fn ci_rollup_and_risks() {
         use serde_json::json;
-        let repos = |cis: &[serde_json::Value]| {
-            json!(cis.iter().map(|c| json!({"ci": c})).collect::<Vec<_>>())
-        };
+        let repos = |cis: &[Value]| json!(cis.iter().map(|c| json!({"ci": c})).collect::<Vec<_>>());
         assert_eq!(ci_rollup(&repos(&[json!(null), json!("none")])), "none");
         assert_eq!(
             ci_rollup(&repos(&[json!("pass"), json!("pending")])),
@@ -1854,5 +2217,71 @@ mod tests {
         let m = merged_failing(&repos);
         assert_eq!(m.len(), 1);
         assert_eq!(m[0]["name"], "a");
+    }
+
+    /// The page knows every kind the server sends, and the limits and risks are the server's.
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn page_rules_mirror_the_server() {
+        use dtech_aidlc_core::{pr_status, situation::Kind, task};
+        use serde_json::json;
+        let kinds: Vec<&str> = Kind::ALL.iter().map(|k| k.as_str()).collect();
+        let known: Vec<&str> = SITUATIONS.iter().map(|s| s.kind).collect();
+        assert_eq!(known, kinds);
+        assert_eq!(DESCRIPTION_MAX, task::DESCRIPTION_MAX);
+        let pr = json!({"state": "open"});
+        for repo in [
+            json!({"ahead": 0, "unpushed": 0}),
+            json!({"ahead": 2, "unpushed": 1, "pr": pr, "ci": "fail"}),
+            json!({"ahead": 2, "unpushed": 0, "pr": null}),
+            json!({"ahead": 2, "unpushed": 0, "pr_error": "gh", "ci": "pending"}),
+            json!({"ahead": null, "unpushed": null, "git_error": "no clone"}),
+        ] {
+            let d = json!({"repos": [repo], "release_decision": "not-ready"});
+            assert_eq!(deploy_risks(&d), pr_status::deploy_risks(&d), "{d}");
+        }
+    }
+
+    #[test]
+    fn close_warning_names_what_is_left() {
+        use serde_json::json;
+        let repos = json!([
+            {"name": "api", "ahead": 2, "unpushed": 2, "pr": null, "pr_error": null},
+            {"name": "web", "ahead": 1, "unpushed": 1, "pr": null, "pr_error": null},
+            {"name": "ops", "ahead": 1, "unpushed": 0, "pr": {"number": 3}, "pr_error": null},
+        ]);
+        assert_eq!(
+            close_warning(&repos),
+            "No pull request exists for api, web. 3 commits are not pushed."
+        );
+        let unknown =
+            json!([{"name": "api", "ahead": 1, "unpushed": 0, "pr": null, "pr_error": "gh"}]);
+        assert_eq!(
+            close_warning(&unknown),
+            "Pull request status unknown for api."
+        );
+        assert_eq!(
+            close_warning(&json!([{"name": "a", "ahead": 0, "unpushed": 0}])),
+            ""
+        );
+    }
+
+    #[test]
+    fn description_limit_is_named_before_sending() {
+        let half = "\u{1ec7}".repeat(DESCRIPTION_MAX / 6);
+        assert_eq!(
+            (description_error(&half), description_count(&half)),
+            (None, None)
+        );
+        let near = "x".repeat(DESCRIPTION_MAX * 3 / 4);
+        assert_eq!(
+            description_count(&near).as_deref(),
+            Some("49,152 of 65,536 bytes")
+        );
+        assert_eq!(description_error(&"x".repeat(DESCRIPTION_MAX)), None);
+        assert_eq!(
+            description_error(&"x".repeat(DESCRIPTION_MAX + 1)).as_deref(),
+            Some("the description is 65,537 bytes; the limit is 65,536 bytes (64 KiB)")
+        );
     }
 }

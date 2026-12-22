@@ -3,18 +3,21 @@
 //! loading state and never reads the token.
 
 pub mod board;
+pub mod changes;
 #[cfg(feature = "hydrate")]
 pub mod chart;
 pub mod client;
 pub mod editor;
 pub mod extensions;
 pub mod format;
+pub mod intent_status;
 pub mod markdown;
 pub mod mermaid;
 pub mod monitor;
 pub mod palette;
 pub mod settings;
 pub mod sidebar;
+pub mod stage_cards;
 pub mod theme;
 
 use leptos::prelude::*;
@@ -287,60 +290,6 @@ pub fn StageRail(#[prop(into)] stage: String, state: format::RailState) -> impl 
     }
 }
 
-/// The six-step stepper of the intent header: number, stage name and the stage row's status
-/// (` · <policy>` and ` · rev <short>` when it has them); the row's note is the step's title.
-/// Step classes follow the rail of the same stage and state.
-#[component]
-pub fn Stepper(
-    #[prop(into)] stage: String,
-    state: format::RailState,
-    rows: Vec<serde_json::Value>,
-) -> impl IntoView {
-    fn non_empty(v: &serde_json::Value) -> Option<&str> {
-        v.as_str().filter(|s| !s.is_empty())
-    }
-    let (segs, _) = format::rail(&stage, state);
-    let steps = format::STAGES
-        .iter()
-        .zip(segs)
-        .enumerate()
-        .map(|(i, (name, seg))| {
-            let (class, current) = match seg {
-                "done" => ("step done", None),
-                "" => ("step", None),
-                _ => ("step cur", Some("step")),
-            };
-            let line_class = match seg {
-                "wait" => "s text-warn",
-                "blocked" => "s text-err",
-                _ => "s",
-            };
-            let row = rows.iter().find(|r| r["stage"] == *name);
-            let line = row
-                .map(|r| {
-                    let mut line = settings::text(&r["status"]);
-                    if let Some(p) = non_empty(&r["policy"]) {
-                        line += &format!(" · {p}");
-                    }
-                    if let Some(rev) = non_empty(&r["revision"]) {
-                        line += &format!(" · rev {}", format::short(Some(rev)));
-                    }
-                    line
-                })
-                .unwrap_or_default();
-            let note = row.and_then(|r| non_empty(&r["note"])).map(str::to_owned);
-            ui! {
-                <li class=class aria-current=current title=note>
-                    <div class="n">{format!("{:02}", i + 1)}</div>
-                    <div class="t">{*name}</div>
-                    <div class=line_class>{line}</div>
-                </li>
-            }
-        })
-        .collect_view();
-    ui! { <ol class="stepper list-none m-0 p-0">{steps}</ol> }
-}
-
 /// A runner, stage or outcome state as a v4 badge. No state is the not-run state, `pending`.
 #[component]
 pub fn Badge(#[prop(into)] state: String) -> impl IntoView {
@@ -390,7 +339,7 @@ pub(crate) fn render<V: IntoView + 'static>(mode: Mode, f: impl FnOnce() -> V) -
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
-    use super::format::{RailState, STAGES};
+    use super::format::RailState;
     use super::*;
 
     /// The class attribute values of every `<tag` in `html`, in order.
@@ -421,13 +370,6 @@ mod tests {
         assert_eq!(version, Some(APP_VERSION));
     }
 
-    fn stage_rows(status: &str) -> Vec<serde_json::Value> {
-        STAGES
-            .iter()
-            .map(|s| serde_json::json!({"stage": s, "status": status, "policy": "human"}))
-            .collect()
-    }
-
     #[test]
     fn stage_rail_deploy_waiting_renders_six_segments_and_label() {
         let html = render(
@@ -444,74 +386,6 @@ mod tests {
         let segs = classes_of(&html, "<i");
         assert_eq!(segs.len(), 6, "{html}");
         assert!(segs[4].split_whitespace().any(|c| c == "wait"), "{html}");
-    }
-
-    /// The step classes of a rendered stepper, each without the `ui` marker class.
-    fn steps(html: &str) -> Vec<Vec<String>> {
-        classes_of(html, "<li")
-            .iter()
-            .map(|c| {
-                c.split_whitespace()
-                    .filter(|w| *w != "ui")
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .collect()
-    }
-
-    #[test]
-    fn stepper_deploy_waiting_marks_four_done_and_current() {
-        let html = render(Mode::Hub, || {
-            ui! { <Stepper stage="deploy" state=RailState::Waiting rows=stage_rows("ready")/> }
-        });
-        let steps = steps(&html);
-        assert_eq!(steps.len(), 6, "{html}");
-        for step in &steps[..4] {
-            assert_eq!(step, &["step", "done"], "{html}");
-        }
-        assert_eq!(steps[4], ["step", "cur"], "{html}");
-        assert_eq!(steps[5], ["step"], "{html}");
-        assert_eq!(html.matches("aria-current=\"step\"").count(), 1, "{html}");
-        let fifth = html.split("<li").nth(5).unwrap();
-        assert!(fifth.contains("aria-current=\"step\""), "{html}");
-        assert!(
-            fifth.contains("text-warn") && fifth.contains("ready · human"),
-            "{html}"
-        );
-        assert_eq!(html.matches("text-warn").count(), 1, "{html}");
-    }
-
-    #[test]
-    fn stepper_build_current_marks_two_done() {
-        let html = render(Mode::Hub, || {
-            ui! { <Stepper stage="build" state=RailState::Current rows=stage_rows("pending")/> }
-        });
-        let steps = steps(&html);
-        assert_eq!(steps.len(), 6, "{html}");
-        assert_eq!(steps[..2], [["step", "done"], ["step", "done"]], "{html}");
-        assert_eq!(steps[2], ["step", "cur"], "{html}");
-        for step in &steps[3..] {
-            assert_eq!(step, &["step"], "{html}");
-        }
-        assert!(
-            !html.contains("text-warn") && !html.contains("text-err"),
-            "{html}"
-        );
-    }
-
-    #[test]
-    fn stepper_row_with_revision_and_note_shows_rev_and_title() {
-        let mut rows = stage_rows("approved");
-        rows[2] = serde_json::json!({"stage": "build", "status": "pending", "policy": "human",
-            "revision": "fnv1a64:1c0e9a8b7c6d", "note": "rejected: fix X"});
-        let html = render(Mode::Hub, || {
-            ui! { <Stepper stage="build" state=RailState::Current rows/> }
-        });
-        let third = html.split("<li").nth(3).unwrap();
-        assert!(third.contains("pending · human · rev 1c0e9a8b7c"), "{html}");
-        assert!(third.contains("title=\"rejected: fix X\""), "{html}");
-        assert_eq!(html.matches("title=").count(), 1, "{html}");
-        assert_eq!(html.matches(" · rev ").count(), 1, "{html}");
     }
 
     #[test]

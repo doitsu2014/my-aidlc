@@ -5,6 +5,7 @@
 use super::client::{confirm, copy_text, focus, spawn, use_session, ApiError, Session};
 use super::editor::MarkdownEditor;
 use super::format::{next_tab, short};
+use super::markdown::{DocBody, ViewToggle};
 use super::settings::{rows_of, text};
 use super::{ui, use_mode, Field, Modal, Mode, PageBar};
 use leptos::prelude::*;
@@ -14,6 +15,20 @@ use std::time::Duration;
 const STALE: &str = "The hub file changed since this page loaded. Reload before saving.";
 /// Live validation waits this long after the last keystroke.
 const DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// A read-only layer: where its text comes from, then the text (Markdown or its source).
+#[component]
+fn LayerText(place: String, body: String) -> impl IntoView {
+    ui! {
+        <div class="flex flex-wrap items-center gap-2 px-4 py-2 border-b border-border">
+            <span class="font-mono text-xs text-muted break-all">{place}</span>
+            <span class="flex-1"></span>
+            <ViewToggle/>
+        </div>
+        <div class="p-4 overflow-auto max-h-[70vh]"><DocBody text=body markdown=true/></div>
+    }
+    .into_any()
+}
 
 /// The single write path: the hub layer PUT (a dry run for live validation, then Save).
 async fn put_ext(
@@ -353,18 +368,15 @@ pub fn ExtensionsPage(
             .map(|c| ui! { <span class="chip self-center">{c}</span> })
         }
     };
-    let layer_text = |where_: String, body: String| {
-        ui! {
-            <div class="px-4 py-2 border-b border-border font-mono text-xs text-muted">{where_}</div>
-            <pre class="m-0 p-4 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{body}</pre>
-        }
-    };
     let standard_pane = {
         let (where_, body) = (
             format!("assets/{}", path.trim_start_matches(".dtech-aidlc/")),
             text(&detail["standard"]),
         );
-        move || (tab.get() == "standard").then(|| layer_text(where_.clone(), body.clone()))
+        move || {
+            (tab.get() == "standard")
+                .then(|| ui! { <LayerText place=where_.clone() body=body.clone()/> })
+        }
     };
     let repo_pane = {
         let (dr, path) = (detail_repos.clone(), path.clone());
@@ -379,7 +391,7 @@ pub fn ExtensionsPage(
                     .to_owned();
                 let r = if r.is_empty() { "-".to_owned() } else { r };
                 ui! {
-                    {layer_text(format!("{r}:{path}"), body)}
+                    <LayerText place=format!("{r}:{path}") body/>
                     {hub_mode.then(|| ui! { <p class="m-0 px-4 pb-3 text-xs text-subtle">"Edit through a commit or PR in the repo. Runs read it from the base commit."</p> })}
                 }
             })
@@ -865,5 +877,30 @@ pub fn Wizard(
                 <button type="button" class="btn btn-ghost" on:click=move |_| close()>"Close"</button>
             </div>
         </div>
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+    use crate::app::markdown::MdView;
+    use crate::app::render;
+
+    /// The Standard and Repo layers open as Markdown and switch to their source.
+    #[test]
+    fn layer_text_previews_markdown_and_switches_to_source() {
+        let layer =
+            || ui! { <LayerText place="api:x.md".to_owned() body="## Rule <b>".to_owned()/> };
+        let html = render(Mode::Hub, layer);
+        assert!(
+            html.contains("aria-label=\"Markdown view\"") && html.contains("api:x.md"),
+            "{html}"
+        );
+        assert!(html.contains("<h3") && !html.contains("## Rule"), "{html}");
+        let html = render(Mode::Hub, move || {
+            provide_context(RwSignal::new(MdView::Source));
+            layer()
+        });
+        assert!(html.contains("## Rule &lt;b&gt;"), "{html}");
     }
 }

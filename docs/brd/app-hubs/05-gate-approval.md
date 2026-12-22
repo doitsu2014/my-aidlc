@@ -66,8 +66,10 @@ flowchart TD
 | BR-GATE-09 | "Go back" on every decision card: `{"decision": "back", "to": <stage>}`, bound to the reviewed revision, reason required | S |
 | BR-GATE-10 | "Go back to an earlier stage" on the intent page when no decision card shows (delegated or unfinished stage, questions, blocked run): `POST /api/intents/<id>/back` `{from, to, reason}`. Closes pending questions, queues a waiting intent; refused while a session runs or when the stage moved | S |
 | BR-GATE-10 | A stage that is `ready` but whose delegated review made no decision waits for a person (`awaiting_approval`) with Approve and Reject | M |
-| BR-GATE-11 | A deploy whose CI fails or still runs, or whose release decision is `not-ready`, can be approved on the Board only as "Approve anyway" with a reason (409 `override_reason_required` otherwise), recorded as `Override (<what>): <reason>` | M |
+| BR-GATE-11 | A deploy whose CI fails or still runs, whose release decision is `not-ready`, or that has unpushed commits, no pull request or an unreadable PR state, can be approved on the Board only as "Approve anyway" with a reason (409 `override_reason_required` otherwise), recorded as `Override (<what>): <reason>` | M |
 | BR-GATE-12 | Approving Design freezes the affected repos (see [App-07](07-affected-repos.md)) | M |
+| BR-GATE-13 | In a hub, approving Build, Test or Deploy is refused with `changed_after_report` while a worktree has uncommitted files; the decision card says so before the click | M |
+| BR-GATE-14 | Approving Deploy with commits that are not pushed needs a note in every channel (Board, CLI, `decide`) | M |
 
 ## 8. Non-functional requirements
 
@@ -96,7 +98,7 @@ Done.
 | Gap | Impact |
 |---|---|
 | A wrong Host returns 421 rather than 403 | Accepted by owner |
-| `dtech-aidlc approve` does not require the override reason (BR-GATE-11 is Board only) | By decision |
+| `dtech-aidlc approve` does not require the override reason (BR-GATE-11 is Board only, except unpushed commits, BR-GATE-14) | By decision |
 | The repair limit (2 per stage) is prompt text, not code | Accepted |
 
 ## 12. Risks, dependencies, open questions

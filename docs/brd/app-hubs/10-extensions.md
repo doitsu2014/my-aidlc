@@ -68,12 +68,13 @@ flowchart LR
 | BR-EXT-10 | Writes go to the exact `agents/` or `templates/` folder; a symlinked `.dtech-aidlc`, `agents` or `templates` dir is refused before any write (409 `extension_unsafe`) | M |
 | BR-EXT-11 | Audit `{layer, kind, name, revision, actor, via, at}` | M |
 | BR-EXT-12 | Intent page shows per-stage badges `ext: hub · <rev>` / `ext: repo · <rev>` that open the resolved brief | S |
+| BR-EXT-13 | The Standard and Repo layers and the resolved brief show as Markdown with a Preview / Source switch | S |
 
 ## 8. Non-functional requirements
 
 - Extensions are trusted guidance, below system instructions, mandatory agent rules, standard templates and human gates.
 - No secrets or personal data in extensions.
-- Body limit 64 KiB for extension writes.
+- A hub extension text holds at most 32 KiB; a repo layer file is read up to 64 KiB.
 
 ## 9. Data
 

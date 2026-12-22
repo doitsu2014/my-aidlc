@@ -62,6 +62,7 @@ flowchart TD
 | BR-REPO-08 | A different repo set during Build sends the intent back to Design; dropped worktrees are removed; branches are never deleted | M |
 | BR-REPO-09 | Test reports per repo; Deploy opens one PR per repo in deploy order | M |
 | BR-REPO-10 | A person merges or closes every PR; the intent is done when its last stage (Maintain) is approved or skipped | M |
+| BR-REPO-11 | Every stage's work is committed on `aidlc/<id>` with the intent and stage in trailers; the intent page lists the commits per repo from the base commit ([BR-BRD-17](04-board.md)) | M |
 
 ## 8. Non-functional requirements
 

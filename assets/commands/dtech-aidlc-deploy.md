@@ -8,7 +8,7 @@ Get the stage brief: MCP tool `next` with the intent id (or `dtech-aidlc next <i
 If the current stage is not deploy, tell the user which stage is open and stop.
 
 ## Work
-Delegate to the `dtech-aidlc-releaser` subagent with the output path, composed template and input files. Pass `agent_extension` when present and require it to read that path. It opens or updates the PR and writes the review.
+Delegate to the `dtech-aidlc-releaser` subagent with the output path, composed template and input files. Pass `agent_extension` when present and require it to read that path. It opens or updates the PR and writes the review. In a hub, the branches are already pushed; it pushes again only after new commits.
 Approving this gate means the human accepts the release. Merging and deploying follow the team's normal pipeline.
 
 If the brief lists `stale` artifacts, tell the subagent they are out of date: rewrite them from the new inputs. Do not patch them.

@@ -7,12 +7,43 @@
 //! keeps its row with `deleted` set, so its id is never given to a new task (its intents still
 //! name it); every read treats it as missing. Errors are `(HTTP status, message)`.
 
-use crate::{db, intent, repos, runner, util};
+use crate::{db, intent, repos, runner, situation, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
 
 pub type Error = (u16, String);
+
+/// The most bytes of UTF-8 a description may hold. Not the request body cap, which is larger.
+pub const DESCRIPTION_MAX: usize = 65_536;
+
+/// Refuses a new description over the limit; a longer one already stored stays readable.
+fn check_description(text: &str) -> Result<(), Error> {
+    if text.len() <= DESCRIPTION_MAX {
+        return Ok(());
+    }
+    Err((
+        400,
+        format!(
+            "the description is {} bytes; the limit is {} bytes (64 KiB)",
+            thousands(text.len()),
+            thousands(DESCRIPTION_MAX)
+        ),
+    ))
+}
+
+/// `70112` → `70,112`.
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
 
 /// What a task is. A label for the board and its filter; it changes no workflow or template.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,6 +141,7 @@ pub fn new(
     if title.is_empty() {
         return Err((400, "a title is required".into()));
     }
+    check_description(description)?;
     check_hints(root, &hints)?;
     let fail = |e: rusqlite::Error| (500, format!("cannot create the task: {e}"));
     let key = db::key(root);
@@ -210,6 +242,7 @@ pub fn update(root: &Path, id: &str, edit: Edit) -> Result<Value, Error> {
         t["title"] = json!(title);
     }
     if let Some(d) = edit.description {
+        check_description(&d)?;
         t["description"] = json!(d);
     }
     if let Some(k) = edit.kind {
@@ -391,7 +424,10 @@ fn intent_rows(root: &Path, ids: &Value) -> Value {
                 let runner = run.as_ref().map_or(Value::Null, |r| json!(r.state));
                 let block = run.as_ref().map_or(Value::Null, |r| runner::block_info(&s, r));
                 let reason = run.and_then(|r| r.reason).map_or(Value::Null, Value::from);
-                json!({"id": i, "title": s["title"], "stage": cur, "status": status, "repos": repos, "runner": runner, "runner_reason": reason, "runner_block": block})
+                let mut facts = s.clone();
+                facts["runner"] = json!({"state": runner, "reason": reason, "block": block});
+                let situation = situation::of(&facts, situation::Prs::NotRead);
+                json!({"id": i, "title": s["title"], "stage": cur, "status": status, "repos": repos, "runner": runner, "runner_reason": reason, "runner_block": block, "situation": situation})
             }
             Err(_) => json!({"id": i, "title": null, "stage": null, "status": "unreadable", "repos": [], "runner": null}),
         })
@@ -775,5 +811,58 @@ mod tests {
             "{}",
             e.1
         );
+    }
+
+    #[test]
+    fn description_limit_counts_bytes_and_only_new_text() {
+        let root = tmp("limit");
+        let at = "\u{1ec7}".repeat(DESCRIPTION_MAX / 3) + "x";
+        assert_eq!(at.len(), DESCRIPTION_MAX);
+        let id = new(&root, "T", &at, TaskType::Bug, vec![]).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let over = at.clone() + "y";
+        let want = "the description is 65,537 bytes; the limit is 65,536 bytes (64 KiB)";
+        for e in [
+            new(&root, "T", &over, TaskType::Bug, vec![]).unwrap_err(),
+            update(
+                &root,
+                &id,
+                Edit {
+                    description: Some(over),
+                    ..Edit::default()
+                },
+            )
+            .unwrap_err(),
+        ] {
+            assert_eq!(e, (400, want.to_owned()));
+        }
+        assert_eq!(detail(&root, &id).unwrap()["description"], at.as_str());
+    }
+
+    /// A board row reads no PR, so it never says there is none.
+    #[test]
+    fn intent_rows_never_report_no_pr() {
+        let hub = intent::tests::at_build("rows");
+        intent::tests::set_bases(&hub);
+        let wt = crate::changes::worktree_of(&hub, "x", "a");
+        std::fs::write(wt.join("n.txt"), "x").unwrap();
+        crate::changes::commit_all(&wt, "work", true, &[]).unwrap();
+        for stage in ["deploy", "maintain"] {
+            let p = intent::intent_dir(&hub, "x").join("state.json");
+            let mut st = intent::state(&hub, "x").unwrap();
+            for s in &crate::stages::STAGES[..crate::stages::index(stage).unwrap()] {
+                st["stages"][s.id] = json!({"status": "approved"});
+            }
+            std::fs::write(&p, st.to_string()).unwrap();
+            intent::tests::write_artifact(&hub, "x", stage);
+            intent::report(&hub, "cli", Some("x"), stage).unwrap();
+            let row = intent_rows(&hub, &json!(["x"]))[0].clone();
+            assert_eq!(
+                row["situation"],
+                json!({"kind": "waiting_approval", "stage": stage})
+            );
+        }
     }
 }

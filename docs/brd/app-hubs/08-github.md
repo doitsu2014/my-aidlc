@@ -86,6 +86,7 @@ sequenceDiagram
 | BR-GH-10 | Audit records method changes, account switch, sign-out and token replace/remove, without token values | M |
 | BR-GH-11 | The intent page and `dtech-aidlc status <id>` show each frozen repo's PR and CI, read with `gh pr list` at most once a minute per repo; only `https://github.com/` URLs become links | S |
 | BR-GH-12 | The hub's own `gh` calls are limited to an allowlist: `pr list`, `pr create` (WIP draft PRs), `run view --log-failed` (CI failure); never merge, edit or close | M |
+| BR-GH-13 | A new method A sign-in asks for the `workflow` scope, needed to push changes under `.github/workflows/`. It lets agents change CI files. An older login keeps its scopes until it signs in again. A fine-grained token needs Contents, Pull requests and Workflows: Read and write | M |
 
 ## 8. Non-functional requirements
 

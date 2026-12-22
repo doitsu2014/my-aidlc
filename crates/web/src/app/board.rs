@@ -1,24 +1,26 @@
 //! The hub board: `/board` (New, Active and Done task columns), `/board/task/<id>` (intents and
-//! usage) and `/board/intent/<id>` (decision card, artifact tabs, runner, repos, audit, telemetry).
+//! usage) and `/board/intent/<id>` (status, stage cards, changes, runner, repos, audit, telemetry).
 //! Titles, notes and artifact text are untrusted: they are only ever text nodes.
 
+use super::changes::ChangesPanel;
 use super::client::{
     confirm, copy_text, focus, local, reveal, spawn, use_session, ApiError, NavLink, Session,
 };
 use super::editor::MarkdownEditor;
 use super::format::{
-    answer_body, approve_body, artifact_tabs, back_body, block_notice, ci_checks, ci_rollup,
-    decision_row, deploy_risks, dur, earlier_stages, full, gate_body, merged_failing, needs_you,
-    next_tab, page_window, pending_questions, rail_label, rail_state, short, type_chip,
-    type_matches, BlockNotice, Decision, LiveLog, Need, NeedItem, NextStep, PageWindow,
-    EVENTS_PAGE_SIZE, MODEL_CHOICES, REASON_REQUIRED_BACK, STRIP_MAX, TASK_TYPES,
+    answer_body, approve_body, back_body, board_label, capitalised, ci_checks, ci_rollup,
+    close_warning, deploy_risks, description_count, description_error, dur, earlier_stages, full,
+    gate_body, leads, merged_failing, needs_you, page_window, pending_questions, rail_label,
+    rail_state, short, situation, type_chip, type_matches, uncommitted_repos, Act, BlockNotice,
+    Decision, LiveLog, Need, NeedItem, NextStep, PageWindow, Situation, EVENTS_PAGE_SIZE,
+    MODEL_CHOICES, REASON_REQUIRED_BACK, STRIP_MAX, TASK_TYPES,
 };
-use super::markdown::{self, is_markdown, DocBody, ViewToggle};
+use super::intent_status::StatusPanel;
+use super::markdown::{self, DocBody, ViewToggle};
 use super::settings::{rows_of, text};
 use super::sidebar::{HubInfo, Tasks};
-use super::{
-    or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, StageChip, StageRail, Stepper,
-};
+use super::stage_cards::StageCards;
+use super::{or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, StageChip, StageRail};
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 use serde_json::{json, Value};
@@ -247,7 +249,9 @@ fn NeedCard(item: NeedItem, msg: RwSignal<String>) -> impl IntoView {
         intents,
         reason,
         notice,
+        situation,
     } = item;
+    let badge = |state: &str| status_badge(situation, state);
     let head = |badge: AnyView, id: String| {
         ui! { <div class="flex items-center gap-2">{badge}<span class="flex-1"></span><span class="id">{id}</span></div> }
     };
@@ -257,7 +261,7 @@ fn NeedCard(item: NeedItem, msg: RwSignal<String>) -> impl IntoView {
     match need {
         Need::Input => ui! {
             <article class="card approve p-3 px-3.5">
-                {head(ui! { <Badge state="needs_input"/> }.into_any(), id)}
+                {head(badge("needs_input"), id)}
                 <div class="font-semibold">{title}</div>
                 <div class="flex items-center gap-1.5 text-xs text-muted">{chip}" · the session asked you"</div>
                 <div class="flex items-center gap-2">
@@ -269,7 +273,7 @@ fn NeedCard(item: NeedItem, msg: RwSignal<String>) -> impl IntoView {
         .into_any(),
         Need::Awaiting => ui! {
             <article class="card approve p-3 px-3.5">
-                {head(ui! { <Badge state="awaiting_approval"/> }.into_any(), id)}
+                {head(badge("awaiting_approval"), id)}
                 <div class="font-semibold">{title}</div>
                 <div class="flex items-center gap-1.5 text-xs text-muted">{chip}" gate"</div>
                 <div class="flex items-center gap-2">
@@ -281,17 +285,35 @@ fn NeedCard(item: NeedItem, msg: RwSignal<String>) -> impl IntoView {
         .into_any(),
         Need::Blocked => {
             let retry = format!("/api/intents/{id}/retry");
-            let reply = session.link(&intent, "answer");
+            let label = situation
+                .filter(|s| s.act == Act::Post("retry"))
+                .map_or("Retry", |s| s.action);
+            // A failed push or commit, or a wrong repo set, is not something to tell the session.
+            let to_fix = situation.is_some_and(|s| {
+                matches!(
+                    s.kind,
+                    "push_refused_workflow" | "push_failed" | "commit_failed" | "repos_change"
+                )
+            });
+            let lead = if to_fix {
+                let status = session.link(&intent, "status");
+                ui! { <a class="btn btn-sm btn-primary" href=status>"Open"</a> }.into_any()
+            } else {
+                let reply = session.link(&intent, "answer");
+                ui! { <a class="btn btn-sm btn-primary" href=reply>"Reply"</a> }.into_any()
+            };
+            let open = (!to_fix)
+                .then(|| ui! { <NavLink class="btn btn-sm btn-ghost" href=intent>"Open"</NavLink> });
             ui! {
                 <article class="card p-3 px-3.5">
-                    {head(ui! { <Badge state="blocked"/> }.into_any(), id)}
+                    {head(badge("blocked"), id)}
                     <div class="font-semibold">{title}</div>
                     <div class="flex items-center gap-1.5 text-xs text-muted">{chip}</div>
                     {why}
                     <div class="flex items-center gap-2">
-                        <a class="btn btn-sm btn-primary" href=reply>"Reply"</a>
-                        <button type="button" class="btn btn-sm" on:click=move |_| act(retry.clone())>"Retry"</button>
-                        <NavLink class="btn btn-sm btn-ghost" href=intent>"Open"</NavLink>
+                        {lead}
+                        <button type="button" class="btn btn-sm" on:click=move |_| act(retry.clone())>{label}</button>
+                        {open}
                     </div>
                 </article>
             }
@@ -336,8 +358,16 @@ fn blocked_why(notice: Option<BlockNotice>, reason: String) -> Option<AnyView> {
     )
 }
 
+/// Where an intent stands, as every page says it; the raw state when the kind is unknown.
+fn status_badge(situation: Option<&Situation>, state: &str) -> AnyView {
+    match situation {
+        Some(s) => ui! { <span class=format!("badge {}", s.tone)>{s.board}</span> }.into_any(),
+        None => ui! { <Badge state=state.to_owned()/> }.into_any(),
+    }
+}
+
 /// One next step: a link when a page helps, else its text.
-fn next_step_view(step: NextStep) -> AnyView {
+pub fn next_step_view(step: NextStep) -> AnyView {
     match step.href {
         Some(href) => ui! { <a href=href>{step.label}</a> }.into_any(),
         None => ui! { <span>{step.label}</span> }.into_any(),
@@ -430,7 +460,10 @@ fn TaskCard(t: Value) -> impl IntoView {
         .map(|r| {
             let stage = text(&r["stage"]);
             let state = rail_state(&text(&r["status"]), &text(&r["runner"]));
-            let (label, class) = rail_label(&stage, state);
+            let (label, class) = match situation(r) {
+                Some(s) => (board_label(&stage, s), tone_text(s.tone)),
+                None => rail_label(&stage, state),
+            };
             ui! { <div class="irow"><span class="id" title=text(&r["id"])>{text(&r["id"])}</span><StageRail stage state/><span class=class>{label}</span></div> }
         })
         .collect_view();
@@ -468,6 +501,14 @@ fn TaskCard(t: Value) -> impl IntoView {
                 <span class="text-subtle">{count}</span>
             </div>
         </article>
+    }
+}
+
+fn tone_text(tone: &str) -> &'static str {
+    match tone {
+        "err" => "text-err",
+        "warn" => "text-warn",
+        _ => "text-muted",
     }
 }
 
@@ -529,6 +570,18 @@ fn TypePicker(kind: RwSignal<&'static str>) -> impl IntoView {
     ui! { <div class="field"><span>"Type"</span><div class="seg normal-case tracking-normal" role="group" aria-label="Type">{buttons}</div></div> }
 }
 
+/// How much of the description limit is used, once it matters.
+#[component]
+fn DescriptionCount(text: RwSignal<String>) -> impl IntoView {
+    let over = move || text.with(|t| description_error(t).is_some());
+    let count = move || text.with(|t| description_count(t));
+    move || {
+        count().map(|c| {
+            ui! { <p class="m-0 text-xs" class:text-err=over class:text-muted=move || !over()>{c}</p> }
+        })
+    }
+}
+
 #[component]
 fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
     let session = use_session();
@@ -548,6 +601,9 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
         let t = title.get_untracked().trim().to_owned();
         if t.is_empty() {
             return tried.set(true);
+        }
+        if let Some(e) = description.with_untracked(|d| description_error(d)) {
+            return msg.set(e);
         }
         let body = json!({"title": t, "description": description.get_untracked(), "type": kind.get_untracked(), "repo_hints": hints.get_untracked()});
         let go = go.get_value();
@@ -584,6 +640,7 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
             <TypePicker kind/>
             <MarkdownEditor label="Description" value=description large=true placeholder="What should change, and why?"
                 on_write=Callback::new(move |()| create()) on_quit=Callback::new(quit)/>
+            <DescriptionCount text=description/>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
             <div class="flex justify-end gap-2">
@@ -695,16 +752,7 @@ pub fn TaskView() -> impl IntoView {
     let go = StoredValue::new_local(super::client::use_navigate_keep_hash());
     let delete = move |t: Value| {
         let tid = text(&t["id"]);
-        let open = rows_of(&t["intents_detail"])
-            .iter()
-            .filter(|i| !matches!(i["stage"].as_str(), Some("done" | "closed")))
-            .count();
-        let ask = if open == 0 {
-            format!("Delete {tid}? This cannot be undone.")
-        } else {
-            format!("Delete {tid}? Its {open} open intent(s) will be closed and any running session stopped. This cannot be undone.")
-        };
-        if !confirm(&ask) {
+        if !confirm(&delete_question(&t)) {
             return;
         }
         let go = go.get_value();
@@ -776,22 +824,7 @@ pub fn TaskView() -> impl IntoView {
                 } else {
                     detail
                         .iter()
-                        .map(|i| {
-                            let iid = text(&i["id"]);
-                            let (stage, status, runner) = (text(&i["stage"]), text(&i["status"]), text(&i["runner"]));
-                            let state = rail_state(&status, &runner);
-                            let shown = if runner.is_empty() { status } else { runner };
-                            let pause_id = iid.clone();
-                            ui! {
-                                <tr>
-                                    <td><NavLink href=format!("/board/intent/{iid}")>{iid.clone()}</NavLink></td>
-                                    <td>{text(&i["title"])}</td>
-                                    <td><div class="flex items-center gap-2"><StageRail stage=stage.clone() state/><span class="text-xs text-muted">{stage}</span></div></td>
-                                    <td><Badge state=shown/></td><td>{repos_text(&i["repos"])}</td>
-                                    <td><PauseButton id=pause_id runner=text(&i["runner"]) reload msg/></td>
-                                </tr>
-                            }
-                        })
+                        .map(|i| ui! { <IntentRow i=i.clone() reload msg/> })
                         .collect_view()
                         .into_any()
                 };
@@ -831,9 +864,45 @@ pub fn TaskView() -> impl IntoView {
     }
 }
 
+/// What Delete asks: that it is final, and what happens to the task's open intents.
+fn delete_question(t: &Value) -> String {
+    let tid = text(&t["id"]);
+    let open = rows_of(&t["intents_detail"])
+        .iter()
+        .filter(|i| !matches!(i["stage"].as_str(), Some("done" | "closed")))
+        .count();
+    if open == 0 {
+        format!("Delete {tid}? This cannot be undone.")
+    } else {
+        format!("Delete {tid}? Its {open} open intent(s) will be closed without opening a pull request, and any running session stopped. This cannot be undone.")
+    }
+}
+
+/// One intent on the task's page.
+#[component]
+fn IntentRow(i: Value, reload: RwSignal<u32>, msg: RwSignal<String>) -> impl IntoView {
+    let (iid, stage) = (text(&i["id"]), text(&i["stage"]));
+    let (status, runner) = (text(&i["status"]), text(&i["runner"]));
+    let state = rail_state(&status, &runner);
+    let shown = status_badge(
+        situation(&i),
+        if runner.is_empty() { &status } else { &runner },
+    );
+    let pause_id = iid.clone();
+    ui! {
+        <tr>
+            <td><NavLink href=format!("/board/intent/{iid}")>{iid.clone()}</NavLink></td>
+            <td>{text(&i["title"])}</td>
+            <td><div class="flex items-center gap-2"><StageRail stage=stage.clone() state/><span class="text-xs text-muted">{stage}</span></div></td>
+            <td>{shown}</td><td>{repos_text(&i["repos"])}</td>
+            <td><PauseButton id=pause_id runner reload msg/></td>
+        </tr>
+    }
+}
+
 /// Pause for a run that waits or runs, Resume for a paused one; nothing otherwise.
 #[component]
-fn PauseButton(
+pub fn PauseButton(
     id: String,
     runner: String,
     reload: RwSignal<u32>,
@@ -900,6 +969,9 @@ fn EditTask(
             body.insert("title".into(), json!(new_title));
         }
         if description.get_untracked() != desc0 {
+            if let Some(e) = description.with_untracked(|d| description_error(d)) {
+                return msg.set(e);
+            }
             body.insert("description".into(), json!(description.get_untracked()));
         }
         if kind.get_untracked() != kind0 || t.get("type").is_none() {
@@ -936,6 +1008,7 @@ fn EditTask(
             <TypePicker kind/>
             <MarkdownEditor label="Description" value=description large=true placeholder="What should change, and why?"
                 on_write=Callback::new(move |()| write()) on_quit=Callback::new(move |_: bool| open.set(false))/>
+            <DescriptionCount text=description/>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-xs text-muted">"New repo hints apply to intents added from now on; started intents keep their repos."</p>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
@@ -1031,34 +1104,29 @@ pub fn IntentView() -> impl IntoView {
     }
 }
 
-/// One intent's page body, in DOM order: the header, the stepper, the
-/// extension error, then the Stages or Telemetry view.
+/// One intent's page body: the header, then the Stages or Telemetry view.
 #[component]
 fn IntentPage(s: Value, reload: RwSignal<u32>, telemetry: RwSignal<bool>) -> impl IntoView {
-    let rows = rows_of(&s["stages"]);
-    let cur_status = rows
-        .iter()
-        .find(|r| r["stage"] == s["stage"])
-        .map(|r| text(&r["status"]))
-        .unwrap_or_default();
-    let runner = text(&s["runner"]["state"]);
-    let state = rail_state(&cur_status, &runner);
     let id = text(&s["id"]);
     let stages = s.clone();
     ui! {
-        <IntentHeader s=s.clone() state=if s["runner"].is_null() { cur_status } else { runner }/>
-        <Stepper stage=text(&s["stage"]) state rows/>
-        {s["extension_error"].as_str().map(|e| ui! { <div role="alert" class="card callout err p-4">{format!("Extensions: {e}")}</div> })}
+        <IntentHeader s=s.clone()/>
         <Show when=move || !telemetry.get() fallback=move || ui! { <Telemetry id=id.clone()/> }>
             <StagesTab s=stages.clone() reload/>
         </Show>
     }
+    .into_any()
 }
 
 /// The intent header: id and state badge, the title (an `h2`: the page bar's `#page-title` is the
 /// page's one `h1`), and the task, repos (or repo hints) and AI profile of the running stage.
 #[component]
-fn IntentHeader(s: Value, #[prop(into)] state: String) -> impl IntoView {
+fn IntentHeader(s: Value) -> impl IntoView {
+    let state = [&s["runner"]["state"], &s["stage"]]
+        .into_iter()
+        .find_map(Value::as_str)
+        .unwrap_or_default();
+    let badge = status_badge(situation(&s), state);
     let chips = |list: Vec<Value>| {
         list.iter()
             .map(|r| ui! { <span class="chip">{repo_name(r)}</span> })
@@ -1089,7 +1157,7 @@ fn IntentHeader(s: Value, #[prop(into)] state: String) -> impl IntoView {
         <header class="flex flex-col gap-1">
             <div class="flex items-center gap-2">
                 <span class="font-mono text-xs font-medium text-subtle">{text(&s["id"])}</span>
-                <Badge state/>
+                {badge}
             </div>
             <h2 class="m-0 text-[22px] font-[650] tracking-tight">{text(&s["title"])}</h2>
             <div class="flex flex-wrap items-center gap-x-1 gap-y-1 text-sm text-muted">{meta}</div>
@@ -1097,76 +1165,49 @@ fn IntentHeader(s: Value, #[prop(into)] state: String) -> impl IntoView {
     }
 }
 
-/// The Stages view. What needs a person comes first (block notice, the session's questions, the
-/// decision card); then the Operations band: the runner beside the affected repos and the
-/// work-in-progress actions; then the artifact tabs beside a rail with past answers and the audit.
-/// Below 1100px each band is one column, in DOM order.
+/// The Stages view: the status with its actions, the stage cards with the open report, the
+/// changes, then the operations band (the runner beside the repos and the work in progress), the
+/// past answers and the audit. Below 1100px each band is one column, in DOM order.
 #[component]
 fn StagesTab(s: Value, reload: RwSignal<u32>) -> impl IntoView {
-    let id = text(&s["id"]);
-    let decision =
-        decision_row(&s).map(|row| ui! { <GatePanel id=id.clone() row reload intent=s.clone()/> });
-    // Questions or a blocked run need an answer now: the panel goes on top, not in the rail.
-    let asking = pending_questions(&s).is_some() || s["runner"]["state"] == "blocked";
-    let ask = || ui! { <AskPanel s=s.clone() reload/> };
-    // The decision card has its own "Go back".
-    let back = decision
-        .is_none()
-        .then(|| ui! { <BackPanel s=s.clone() reload open=asking/> });
+    let kind = situation(&s).map_or("", |k| k.kind);
+    // The status panel shows the extension error unless something more pressing leads it.
+    let extensions = (kind != "extensions_invalid" && !finished(&s))
+        .then(|| s["extension_error"].as_str())
+        .flatten()
+        .map(|e| ui! { <div role="alert" class="card callout err p-4">{format!("Extensions: {e}")}</div> });
+    // The status panel holds the follow-up and the reply form while they are what to do next.
+    let follow_up = (kind != "ci_failed_after_merge").then(|| ui! { <FollowUpPanel s=s.clone()/> });
+    let answers = (pending_questions(&s).is_none() && s["runner"]["state"] != "blocked")
+        .then(|| ui! { <AskPanel s=s.clone() reload/> });
     ui! {
         <div class="flex flex-col gap-4 min-w-0">
-            <BlockedCallout s=s.clone()/>
-            {asking.then(ask)}
-            {decision}
-            {back}
+            <StatusPanel s=s.clone() reload/>
+            {extensions}
+            <StageCards s=s.clone()/>
+            <ChangesPanel id=text(&s["id"])/>
             <div class="grid grid-cols-[minmax(0,1fr)] min-[1100px]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-4 items-stretch">
                 <RunnerPanel s=s.clone() reload/>
                 <div class="flex flex-col gap-4 min-w-0">
-                    <FollowUpPanel s=s.clone()/>
+                    {follow_up}
                     <AffectedRepos repos=rows_of(&s["repos"])/>
                     <WipPanel s=s.clone() reload/>
                 </div>
             </div>
-            <div class="grid grid-cols-[minmax(0,1fr)] min-[1100px]:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-4 items-start">
-                <ArtifactTabs id=id.clone() rows=rows_of(&s["stages"]) current=text(&s["stage"])/>
-                <div class="flex flex-col gap-4 min-w-0">
-                    {(!asking).then(ask)}
-                    <Audit history=rows_of(&s["history"])/>
-                </div>
-            </div>
+            {answers}
+            <Audit history=rows_of(&s["history"])/>
         </div>
     }
+    .into_any()
 }
 
-/// Why the runner blocked the intent, in plain language (headline, facts, next steps); nothing
-/// unless the runner reports block info.
-#[component]
-fn BlockedCallout(s: Value) -> impl IntoView {
-    let notice = block_notice(&s["runner"]["block"], &text(&s["runner"]["reason"]))?;
-    let facts = notice
-        .facts
-        .into_iter()
-        .map(|f| ui! { <li>{f}</li> })
-        .collect_view();
-    let steps = notice
-        .next_steps
-        .into_iter()
-        .map(|s| ui! { <li>{next_step_view(s)}</li> })
-        .collect_view();
-    Some(ui! {
-        <section class="card callout err p-4 flex-col" id="blocked" role="status">
-            <p class="m-0 font-semibold">{notice.headline}</p>
-            <ul class="m-0 pl-5">{facts}</ul>
-            <div>
-                <span class="text-xs text-muted">"Next steps"</span>
-                <ul class="m-0 pl-5">{steps}</ul>
-            </div>
-        </section>
-    })
+/// The intent ended: no stage runs any more.
+pub fn finished(s: &Value) -> bool {
+    matches!(s["stage"].as_str(), Some("done" | "closed"))
 }
 
 /// The last path segment: `spec.md` of `.dtech-aidlc/intents/x/spec.md`.
-fn file_name(path: &str) -> &str {
+pub fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
@@ -1179,101 +1220,6 @@ fn TaskDescription(text: String) -> impl IntoView {
             <div class="task-content"><DocBody text markdown=true/></div>
         </div>
     }
-}
-
-/// One tab per stage artifact (the current stage's open); the panel shows the path, revision,
-/// extension chips, note and the raw text (escaped, never rendered as HTML).
-#[component]
-fn ArtifactTabs(id: String, rows: Vec<Value>, current: String) -> impl IntoView {
-    let session = use_session();
-    let (tabs, initial) = artifact_tabs(&rows, &current);
-    if tabs.is_empty() {
-        return ui! { <section class="card p-4"><p class="m-0 label">"No artifacts yet."</p></section> }.into_any();
-    }
-    let count = tabs.len();
-    let tabs = StoredValue::new(tabs);
-    let selected = RwSignal::new(initial);
-    let stage_at = move |i: usize| tabs.with_value(|t| text(&t[i]["stage"]));
-    let on_key = move |ev: leptos::ev::KeyboardEvent| {
-        let next = next_tab(selected.get_untracked(), &ev.key(), count);
-        if next != selected.get_untracked() {
-            ev.prevent_default();
-            selected.set(next);
-            focus(&format!("art-tab-{}", stage_at(next)));
-        }
-    };
-    let buttons = tabs.with_value(|t| {
-        t.iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let on = move || selected.get() == i;
-                let label = file_name(r["artifact"].as_str().unwrap_or("")).to_owned();
-                ui! {
-                    <button type="button" role="tab" class="subtab" id=format!("art-tab-{}", text(&r["stage"])) aria-controls="artifact-panel"
-                        aria-selected=move || on().to_string() tabindex=move || if on() { "0" } else { "-1" }
-                        on:click=move |_| selected.set(i)>{label}</button>
-                }
-            })
-            .collect_view()
-    });
-    let artifact = {
-        let id = id.clone();
-        LocalResource::new(move || {
-            let path = format!("/api/intents/{id}/artifacts/{}", stage_at(selected.get()));
-            async move { session.get(&path).await }
-        })
-    };
-    // ponytail: refetched on every tab switch; cache per stage if switching feels slow.
-    let copy = move |_| {
-        let text = artifact.get_untracked().and_then(Result::ok);
-        copy_text(text.as_ref().and_then(|a| a["text"].as_str()).unwrap_or(""));
-    };
-    let header = move || {
-        let r = tabs.with_value(|t| t[selected.get()].clone());
-        let rev = r["revision"].as_str().filter(|v| !v.is_empty()).map(|v| {
-            let label = format!("rev {}", short(Some(v)));
-            ui! { <span class="chip" title=v.to_owned()>{label}</span> }
-        });
-        let note = r["note"]
-            .as_str()
-            .filter(|n| !n.is_empty())
-            .map(|n| ui! { <span class="text-muted">{n.to_owned()}</span> });
-        ui! {
-            <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
-                <span class="font-mono">{text(&r["artifact"])}</span>
-                {rev}
-                <ExtBadges id=id.clone() r=r.clone()/>
-                {note}
-                <span class="flex-1"></span>
-                <ViewToggle/>
-                <button type="button" class="btn btn-ghost" on:click=copy>"Copy"</button>
-            </div>
-        }
-    };
-    let body = move || {
-        let path = tabs.with_value(|t| text(&t[selected.get()]["artifact"]));
-        artifact.get().map(|r| {
-            or_error(r, |a| {
-                let body = a["text"]
-                    .as_str()
-                    .map_or_else(|| "(no artifact yet)".to_owned(), str::to_owned);
-                ui! { <DocBody text=body markdown=is_markdown(&path)/> }
-            })
-        })
-    };
-    ui! {
-        <section class="card p-0 flex flex-col min-w-0">
-            <div role="tablist" aria-label="Artifacts" class="strip flex flex-wrap gap-1 border-b border-border px-2" on:keydown=on_key>
-                {buttons}
-            </div>
-            <div role="tabpanel" id="artifact-panel" class="p-4 flex flex-col gap-3 min-w-0 max-h-[70vh] overflow-auto"
-                aria-labelledby=move || format!("art-tab-{}", stage_at(selected.get()))>
-                {header}
-                <Suspense>{body}</Suspense>
-            </div>
-        </section>
-    }
-    .into_any()
 }
 
 /// How many audit entries show before "Show all".
@@ -1333,10 +1279,26 @@ fn Audit(history: Vec<Value>) -> impl IntoView {
     ui! { <Card title="Audit"><div class="tl">{entries}</div>{older}</Card> }.into_any()
 }
 
+/// The brief a stage gets now: what changed or failed, then its text.
+#[component]
+fn ResolvedBrief(b: Value) -> impl IntoView {
+    let errors = rows_of(&b["errors"]);
+    let preview = b["current"]["preview"]
+        .as_str()
+        .unwrap_or("(no preview)")
+        .to_owned();
+    ui! {
+        {(b["changed"] == true).then(|| ui! { <p class="m-0 err">"changed since this stage ran"</p> })}
+        {(!errors.is_empty()).then(|| ui! { <ul class="m-0">{errors.iter().map(|e| ui! { <li class="err">{text(e)}</li> }).collect_view()}</ul> })}
+        <div class="flex"><ViewToggle/></div>
+        <div class="overflow-auto max-h-[70vh]"><DocBody text=preview markdown=true/></div>
+    }
+}
+
 /// P2d R21: per-stage `ext: hub · <rev>` / `ext: repo · <rev>` badges; a click opens the stage's
 /// resolved brief. `ext_stale` gets its own note.
 #[component]
-fn ExtBadges(id: String, r: Value) -> impl IntoView {
+pub fn ExtBadges(id: String, r: Value) -> impl IntoView {
     let session = use_session();
     let x = r["extensions"].clone();
     let stale = r["ext_stale"] == true;
@@ -1359,17 +1321,9 @@ fn ExtBadges(id: String, r: Value) -> impl IntoView {
     let any = x["hub"].is_string() || x["repo"].is_string() || stale;
     let title = format!("{stage} · resolved brief");
     let body = move || {
-        brief.get().map(|r| {
-            or_error(r, |b| {
-                let errors = rows_of(&b["errors"]);
-                let preview = b["current"]["preview"].as_str().unwrap_or("(no preview)").to_owned();
-                ui! {
-                    {(b["changed"] == true).then(|| ui! { <p class="m-0 err">"changed since this stage ran"</p> })}
-                    {(!errors.is_empty()).then(|| ui! { <ul class="m-0">{errors.iter().map(|e| ui! { <li class="err">{text(e)}</li> }).collect_view()}</ul> })}
-                    <pre class="m-0 overflow-auto max-h-[70vh] text-xs whitespace-pre-wrap">{preview}</pre>
-                }
-            })
-        })
+        brief
+            .get()
+            .map(|r| or_error(r, |b| ui! { <ResolvedBrief b/> }))
     };
     any.then(|| {
         ui! {
@@ -1386,25 +1340,15 @@ fn ExtBadges(id: String, r: Value) -> impl IntoView {
     })
 }
 
-/// The runner (rail): state badge, key/value facts, the next-run model, the reason or the `back`
-/// command to copy, the live log; Retry only when blocked, Run only when not managed and open.
+/// The runner: state badge, key/value facts, the next-run model and the live log. Why it stopped
+/// and what to do about it are in the status panel.
 #[component]
 fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
-    let session = use_session();
     let msg = RwSignal::new(String::new());
     let id = text(&s["id"]);
-    let runner_path = format!("/api/intents/{id}");
-    let post = move |verb: &'static str| {
-        let path = format!("{runner_path}/{verb}");
-        spawn(async move {
-            match session.send("POST", &path, &json!({})).await {
-                Ok(_) => reload.update(|n| *n += 1),
-                Err(e) => msg.set(e.to_string()),
-            }
-        });
-    };
     let run = s["runner"].clone();
     let stage = text(&s["stage"]);
+    let finished = finished(&s);
     let head = |state: String, run_stage: String, actions: AnyView| {
         ui! {
             <div class="flex flex-wrap items-center gap-2">
@@ -1415,14 +1359,13 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     };
     let status = move || ui! { <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p> };
     if run.is_null() {
-        if matches!(stage.as_str(), "done" | "closed") {
+        if finished {
             return ().into_any();
         }
         let note = format!("Not run by the runner. Run queues it at stage {stage}; sessions run claude -p and cost tokens.");
-        let run_button = ui! { <button type="button" class="btn btn-sm btn-primary" on:click=move |_| post("run")>"Run"</button> }.into_any();
         return ui! {
             <section class="card p-4 flex flex-col gap-3 min-w-0">
-                {head("not run".to_owned(), String::new(), run_button)}
+                {head("not run".to_owned(), String::new(), ().into_any())}
                 <p class="m-0 label">{note}</p>
                 <ModelPicker id=id.clone() current=text(&s["model"]) reload msg/>
                 {status()}
@@ -1430,9 +1373,6 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
         }
         .into_any();
     }
-    let reason = text(&run["reason"]);
-    let back = reason.contains("dtech-aidlc back");
-    let blocked = run["state"] == "blocked";
     let pause = ui! { <PauseButton id=id.clone() runner=text(&run["state"]) reload msg/> };
     let dash = |v: &Value| if v.is_null() { "-".to_owned() } else { text(v) };
     let elapsed = run["elapsed_ms"]
@@ -1454,49 +1394,13 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
         </dl>
     }
     .into_any();
-    let why = if back {
-        let command = reason.clone();
-        Some(ui! {
-            <div class="flex flex-col gap-1">
-                <span class="text-sm">"Reason (copy the command to a terminal):"</span>
-                <div class="flex items-start gap-2">
-                    <code class="text-sm select-all flex-1 min-w-0 break-words">{reason.clone()}</code>
-                    <button type="button" class="btn btn-ghost" on:click=move |_| copy_text(&command)>"Copy"</button>
-                </div>
-            </div>
-        }
-        .into_any())
-    } else if let Some(notice) = block_notice(&run["block"], &reason) {
-        Some(ui! {
-            <div class="flex flex-col gap-1">
-                <p class="m-0 text-sm">{notice.headline}</p>
-                <details class="text-sm">
-                    <summary>"Runner reason"</summary>
-                    <p class="m-0 text-muted whitespace-pre-wrap break-words">{reason.clone()}</p>
-                </details>
-            </div>
-        }
-        .into_any())
-    } else {
-        (!reason.is_empty())
-            .then(|| ui! { <p class="m-0 text-sm">{format!("Reason: {reason}")}</p> }.into_any())
-    };
-    let finished = matches!(stage.as_str(), "done" | "closed");
     let picker = (!finished)
         .then(|| ui! { <ModelPicker id=id.clone() current=text(&s["model"]) reload msg/> });
-    let actions = ui! {
-        <div class="flex gap-2">
-            {blocked.then(|| ui! { <button type="button" class="btn btn-sm btn-primary" on:click=move |_| post("retry")>"Retry"</button> })}
-            {pause}
-        </div>
-    }
-    .into_any();
     ui! {
         <section class="card p-4 flex flex-col gap-3 min-w-0">
-            {head(text(&run["state"]), run_stage.clone(), actions)}
+            {head(text(&run["state"]), run_stage.clone(), pause.into_any())}
             {facts}
             {picker}
-            {why}
             <LivePanel id=id.clone() state=text(&run["state"]) tail=text(&run["log_tail"]) reload/>
             {status()}
         </section>
@@ -1508,7 +1412,7 @@ fn RunnerPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
 /// blocked without questions; the answers so far in a fold. Sending records the answers in
 /// `answers.md` and queues the intent again.
 #[component]
-fn AskPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
+pub fn AskPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     let session = use_session();
     let id = text(&s["id"]);
     let pending = pending_questions(&s);
@@ -1630,6 +1534,11 @@ fn AskPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     } else {
         "Reply"
     };
+    let button_class = if asking && leads(&s, "waiting_answers") {
+        "btn btn-primary"
+    } else {
+        "btn"
+    };
     let form = open.then(|| {
         ui! {
             <div class="p-4 flex flex-col gap-4">
@@ -1640,7 +1549,7 @@ fn AskPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
             </div>
             <div class="card-ft">
                 <span class="text-xs text-muted mr-auto self-center">"Saved to answers.md; the next session reads it."</span>
-                <button type="button" class="btn btn-primary" disabled=move || busy.get() on:click=send>{button}</button>
+                <button type="button" class=button_class disabled=move || busy.get() on:click=send>{button}</button>
             </div>
         }
     });
@@ -1652,7 +1561,10 @@ fn AskPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
         ui! {
             <details class="px-4 pb-3">
                 <summary class="text-sm text-muted cursor-pointer py-2">"Answers given so far"</summary>
-                <pre class="m-0 text-xs whitespace-pre-wrap break-words">{h}</pre>
+                <div class="flex flex-col gap-2">
+                    <div class="flex"><ViewToggle/></div>
+                    <DocBody text=h markdown=true/>
+                </div>
             </details>
         }
     });
@@ -1676,23 +1588,32 @@ fn AskPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
 
 /// Send the intent back to an earlier stage when no decision card is there to do it: a delegated
 /// or unfinished stage, a session's questions, a blocked run. Unfolded when `open`; a running
-/// session must be paused first. Nothing at Plan or when the intent is finished.
+/// session must be paused first. Nothing at Plan or when the intent is finished. It has the
+/// status panel's primary action when Build needs other repos, and when CI failed.
 #[component]
-fn BackPanel(s: Value, reload: RwSignal<u32>, open: bool) -> impl IntoView {
+pub fn BackPanel(s: Value, reload: RwSignal<u32>, open: bool) -> impl IntoView {
     let session = use_session();
     let (id, stage) = (text(&s["id"]), text(&s["stage"]));
     let earlier = earlier_stages(&stage);
     let first = *earlier.first()?;
-    if matches!(stage.as_str(), "done" | "closed") {
+    if finished(&s) {
         return None;
     }
+    let kind = situation(&s).map_or("", |k| k.kind);
+    let (repos_change, ci_failed) = (kind == "repos_change", kind == "ci_failed");
+    let open = open || repos_change || ci_failed;
+    let class = if repos_change {
+        "btn btn-primary"
+    } else {
+        "btn"
+    };
     let to = RwSignal::new(first.to_owned());
     let reason = RwSignal::new(String::new());
     let msg = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let running = s["runner"]["state"] == "running";
     let hint = if running {
-        "A session is running. Pause it in the Runner card first."
+        "A session is running. Pause it first."
     } else if pending_questions(&s).is_some() {
         "Use this instead of answering: the questions above are closed and the chosen stage runs again with your reason."
     } else if s["runner"]["state"] == "paused" {
@@ -1704,6 +1625,13 @@ fn BackPanel(s: Value, reload: RwSignal<u32>, open: bool) -> impl IntoView {
         .into_iter()
         .map(|v| ui! { <option value=v selected=move || to.get() == v>{v}</option> })
         .collect_view();
+    let fill = ci_failed.then(|| {
+        let path = format!("/api/intents/{id}/ci-failure");
+        let fill = move |_| {
+            fill_ci_note(session, path.clone(), reason, to, msg, "back-reason");
+        };
+        ui! { <div><button type="button" class="btn btn-primary" on:click=fill>"Back to Build with the CI failure"</button></div> }
+    });
     let send = move |_| {
         let why = reason.get_untracked().trim().to_owned();
         if why.is_empty() {
@@ -1728,12 +1656,13 @@ fn BackPanel(s: Value, reload: RwSignal<u32>, open: bool) -> impl IntoView {
             <summary class="px-4 py-3 font-semibold cursor-pointer">"Go back to an earlier stage"</summary>
             <div class="px-4 pb-4 flex flex-col gap-3">
                 <p class="m-0 text-sm text-muted">{hint}</p>
+                {fill}
                 <MarkdownEditor label="What should change" value=reason id="back-reason" rows=2 max_length=2000 placeholder="Required: the stage's agent reads this"/>
                 <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
                 <div class="flex flex-wrap items-center justify-end gap-2">
                     <label class="text-sm text-muted" for="back-to">"Back to"</label>
                     <select id="back-to" class="text-sm" disabled=running on:change=move |ev| to.set(event_target_value(&ev))>{options}</select>
-                    <button type="button" class="btn" disabled=move || running || busy.get() on:click=send>{move || format!("Go back to {}", to.get())}</button>
+                    <button type="button" class=class disabled=move || running || busy.get() on:click=send>{move || format!("Go back to {}", capitalised(&to.get()))}</button>
                 </div>
             </div>
         </details>
@@ -1742,16 +1671,55 @@ fn BackPanel(s: Value, reload: RwSignal<u32>, open: bool) -> impl IntoView {
     )
 }
 
+/// Puts the CI failure into `reason` and points "Back to" at Build; the person reads it and sends it.
+fn fill_ci_note(
+    session: Session,
+    path: String,
+    reason: RwSignal<String>,
+    to: RwSignal<String>,
+    msg: RwSignal<String>,
+    field: &'static str,
+) {
+    spawn(async move {
+        match session.get(&path).await {
+            Ok(v) => match v["note"].as_str() {
+                Some(note) => {
+                    reason.set(note.to_owned());
+                    to.set("build".into());
+                    msg.set(
+                        "The CI failure is in the reason. Edit it if needed, then press Go back."
+                            .into(),
+                    );
+                    focus(field);
+                }
+                None => msg.set("CI is not failing any more; reload to see it.".into()),
+            },
+            Err(e) => msg.set(e.to_string()),
+        }
+    });
+}
+
+/// What Close asks: that it is final, and the work it would leave without a pull request.
+fn close_question(id: &str, repos: &Value) -> String {
+    let left = close_warning(repos);
+    let left = if left.is_empty() {
+        left
+    } else {
+        format!("{left} ")
+    };
+    format!("{left}Close {id}? Its session stops and no more stages run. This cannot be undone.")
+}
+
 /// Work in progress (Operations band, under the repos): commit and push the intent's worktrees, open draft PRs, close it, or
 /// all three at once. A running session is paused first. The result lists each repo.
 #[component]
 fn WipPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     let session = use_session();
     let id = text(&s["id"]);
-    let stage = text(&s["stage"]);
-    if matches!(stage.as_str(), "done" | "closed") {
+    if finished(&s) {
         return ().into_any();
     }
+    let close_ask = close_question(&id, &s["repos"]);
     let has_repos = !rows_of(&s["repos"]).is_empty();
     let message = RwSignal::new(String::new());
     let reason = RwSignal::new(String::new());
@@ -1768,7 +1736,7 @@ fn WipPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
             "commit" => format!("Commit and push aidlc/{id} in every repo? A running session is paused first."),
             "pr" => format!("Commit, push and open a draft PR per repo for {id}? A running session is paused first."),
             "ship" => format!("Commit, push, open draft PRs, then close {id}? This cannot be undone."),
-            _ => format!("Close {id}? Its session stops and no more stages run. This cannot be undone."),
+            _ => close_ask.clone(),
         };
         if !confirm(&ask) {
             return;
@@ -1805,17 +1773,17 @@ fn WipPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
             <Field label="Commit message · optional"><input type="text" maxlength="200" placeholder="WIP: <title> (<id>, stage <stage>)" bind:value=message/></Field>
             <div class="flex flex-wrap gap-2">
                 <button type="button" class="btn btn-sm" disabled=move || busy.get() on:click=move |_| a1("commit")>"Commit & push"</button>
-                <button type="button" class="btn btn-sm" disabled=move || busy.get() on:click=move |_| a2("pr")>"Open draft PR"</button>
+                <button type="button" id="open-pr" class="btn btn-sm" disabled=move || busy.get() on:click=move |_| a2("pr")>"Open draft PR"</button>
             </div>
         }
     });
     let note = (!has_repos)
         .then(|| ui! { <p class="m-0 label">"Commit and PRs need the repos Design freezes."</p> });
     let ship = has_repos.then(|| ui! {
-        <button type="button" class="btn btn-sm btn-primary" disabled=move || busy.get() on:click=move |_| a3("ship")>"Ship WIP & close"</button>
+        <button type="button" class="btn btn-sm" disabled=move || busy.get() on:click=move |_| a3("ship")>"Ship WIP & close"</button>
     });
     ui! {
-        <section class="card p-4 flex flex-col gap-3 min-w-0" aria-label="Work in progress">
+        <section id="wip" tabindex="-1" class="card p-4 flex flex-col gap-3 min-w-0" aria-label="Work in progress">
             <h2 class="card-title m-0">"Work in progress"</h2>
             {git}
             {note}
@@ -1989,7 +1957,7 @@ fn LivePanel(id: String, state: String, tail: String, reload: RwSignal<u32>) -> 
     let title = if active { "Live" } else { "Last run log" };
     let copy = move |_| live.with_untracked(|l| copy_text(&l.text));
     ui! {
-        <div class="term flex-1" class:on=active>
+        <div id="live-log" tabindex="-1" class="term flex-1" class:on=active>
             <div class="term-bar">
                 <i class="term-dot"></i>
                 <span class="text-sm font-medium">{title}</span>
@@ -2125,13 +2093,14 @@ fn AffectedRepos(repos: Vec<Value>) -> impl IntoView {
     .into_any()
 }
 
-/// After Deploy, a PR merged while its CI fails: the default branch may be broken. Offers a
-/// follow-up intent in the same task, seeded with the CI failure (`ci-failure.md`, read by Plan).
+/// A PR merged while its CI fails: the default branch may be broken. Offers a follow-up intent in
+/// the same task, seeded with the CI failure (`ci-failure.md`, read by Plan). `lead`: its button
+/// is the status panel's primary one.
 #[component]
-fn FollowUpPanel(s: Value) -> impl IntoView {
+pub fn FollowUpPanel(s: Value, #[prop(optional)] lead: bool) -> impl IntoView {
     let broken = merged_failing(&s["repos"]);
     let stage = text(&s["stage"]);
-    if broken.is_empty() || !matches!(stage.as_str(), "maintain" | "done" | "closed") {
+    if broken.is_empty() || !matches!(stage.as_str(), "deploy" | "maintain" | "done" | "closed") {
         return ().into_any();
     }
     let session = use_session();
@@ -2176,10 +2145,15 @@ fn FollowUpPanel(s: Value) -> impl IntoView {
             });
         }
     };
+    let class = if lead {
+        "btn btn-primary"
+    } else {
+        "btn btn-sm"
+    };
     let action = if in_task {
         ui! {
             <div class="flex flex-wrap items-center gap-2">
-                <button type="button" class="btn btn-sm btn-primary" disabled=move || busy.get() || created.get().is_some() on:click=start>"Start follow-up intent"</button>
+                <button type="button" class=class disabled=move || busy.get() || created.get().is_some() on:click=start>"Start follow-up intent"</button>
                 {move || created.get().map(|c| {
                     let href = format!("/board/intent/{c}");
                     ui! { <span class="text-sm">"Started "<NavLink href>{c}</NavLink></span> }
@@ -2190,7 +2164,12 @@ fn FollowUpPanel(s: Value) -> impl IntoView {
         .into_any()
     } else {
         let cmd = format!("dtech-aidlc start --parent {id} \"Fix CI failure after {id}\"");
-        ui! { <p class="m-0 text-sm">"Start a follow-up: "<code>{cmd}</code></p> }.into_any()
+        let copy = cmd.clone();
+        ui! {
+            <p class="m-0 text-sm">"Start a follow-up: "<code class="select-all break-words">{cmd}</code></p>
+            <div><button type="button" class=class on:click=move |_| copy_text(&copy)>"Copy command"</button></div>
+        }
+        .into_any()
     };
     ui! {
         <section role="alert" class="card callout err p-4 flex flex-col gap-2">
@@ -2231,13 +2210,25 @@ fn ci_callout(intent: &Value, fill: impl Fn() + Clone + Send + Sync + 'static) -
         };
         ui! { <span class="text-sm">"Release decision "<span class=class>{d.to_owned()}</span></span> }
     });
+    let class = if leads(intent, "ci_failed") {
+        "btn btn-sm btn-primary"
+    } else {
+        "btn btn-sm"
+    };
+    // A merged branch is finished: a follow-up intent fixes it, not a return to Build.
+    let back = merged_failing(repos).is_empty().then(|| {
+        ui! {
+            <span class="text-sm">"Send it back to Build with the failure as the note: the builder fixes it, and Test and Deploy run again."</span>
+            <div><button type="button" class=class on:click=move |_| fill()>"Back to Build with the CI failure"</button></div>
+        }
+    });
     let ci = match ci_rollup(repos) {
         "fail" => ui! {
             <div role="alert" class="callout err flex flex-col gap-2">
                 <b>"CI failed on the PR."</b>
                 <ul class="m-0 pl-5 text-sm">{list("failed")}</ul>
-                <span class="text-sm">"Approving now ships a failing build. Send it back to Build with the failure as the note: the builder fixes it, and Test and Deploy run again."</span>
-                <div><button type="button" class="btn btn-sm btn-primary" on:click=move |_| fill()>"Back to Build with the CI failure"</button></div>
+                <span class="text-sm">"Approving now ships a failing build."</span>
+                {back}
             </div>
         }
         .into_any(),
@@ -2261,7 +2252,7 @@ fn ci_callout(intent: &Value, fill: impl Fn() + Clone + Send + Sync + 'static) -
 /// the PRs' CI and the release decision: approving over a failing or running CI, or a `not-ready`
 /// decision, is "Approve anyway" and needs a reason. "Go back" sends the intent to an earlier stage.
 #[component]
-fn GatePanel(
+pub fn GatePanel(
     id: String,
     row: Value,
     reload: RwSignal<u32>,
@@ -2326,24 +2317,8 @@ fn GatePanel(
         }
     };
     let fill_ci = {
-        let id = id.clone();
-        move || {
-            let path = format!("/api/intents/{id}/ci-failure");
-            spawn(async move {
-                match session.get(&path).await {
-                    Ok(v) => match v["note"].as_str() {
-                        Some(note) => {
-                            reason.set(note.to_owned());
-                            back_to.set("build".into());
-                            msg.set("The CI failure is in the reason. Edit it if needed, then press Go back.".into());
-                            focus("gate-reason");
-                        }
-                        None => msg.set("CI is not failing any more; reload to see it.".into()),
-                    },
-                    Err(e) => msg.set(e.to_string()),
-                }
-            });
-        }
+        let path = format!("/api/intents/{id}/ci-failure");
+        move || fill_ci_note(session, path.clone(), reason, back_to, msg, "gate-reason")
     };
     let decide = {
         let (stage, revision, risks) = (stage.clone(), revision.clone(), risks.clone());
@@ -2418,14 +2393,7 @@ fn GatePanel(
     Effect::new(move |_| set_timeout(|| reveal("decision"), std::time::Duration::ZERO));
     let reject = decide.clone();
     let disabled = move || !ok || stale.get();
-    let title = {
-        let mut c = stage.chars();
-        let first: String = c
-            .next()
-            .map(|f| f.to_uppercase().collect())
-            .unwrap_or_default();
-        format!("{first}{} gate is waiting for you", c.as_str())
-    };
+    let title = format!("{} gate is waiting for you", capitalised(&stage));
     let file = file_name(row["artifact"].as_str().unwrap_or("")).to_owned();
     let policy = if row["policy"] == "delegated" {
         "delegated, handed to you: the loop's review made no decision"
@@ -2446,7 +2414,19 @@ fn GatePanel(
         (true, true) => format!("Approve {rev} anyway"),
         (false, _) => "Approve".to_owned(),
     };
-    let approve_class = if overriding { "btn" } else { "btn btn-primary" };
+    // One primary button per page: the approval only when nothing more pressing leads it.
+    let approve_leads = situation(&intent).map_or(!overriding, |s| s.kind == "waiting_approval");
+    let approve_class = if approve_leads {
+        "btn btn-primary"
+    } else {
+        "btn"
+    };
+    let uncommitted = matches!(stage.as_str(), "build" | "test" | "deploy")
+        .then(|| uncommitted_repos(&intent["repos"]))
+        .flatten()
+        .map(|list| {
+            ui! { <p class="m-0 text-sm warn">{format!("{list}. Approving is refused until they are committed or removed.")}</p> }
+        });
     let override_note = overriding.then(|| {
         let text = format!(
             "Approving overrides: {}. A reason is required and recorded with the decision.",
@@ -2495,6 +2475,7 @@ fn GatePanel(
             {bound}
             {ci}
             {override_note}
+            {uncommitted}
             <MarkdownEditor label="Reason" value=reason id="gate-reason" rows=3 max_length=2000 placeholder=placeholder/>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
             {stale_callout}
@@ -2632,6 +2613,7 @@ fn EventsPager(
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
+    use crate::app::markdown::is_markdown;
     use crate::app::{render, Mode};
 
     /// `n` events, newest first, named `e1..eN`.
@@ -2750,38 +2732,6 @@ mod tests {
             .zip(artifacts)
             .map(|(s, a)| json!({"stage": s, "status": "approved", "policy": "human", "artifact": a}))
             .collect()
-    }
-
-    #[test]
-    fn artifact_tabs_render_one_tab_per_artifact_and_select_current() {
-        let rows = stage_rows([
-            ".dtech-aidlc/intents/x/intent.md",
-            ".dtech-aidlc/intents/x/spec.md",
-            ".dtech-aidlc/intents/x/plan.md",
-            "-",
-        ]);
-        let html = render(Mode::Hub, || {
-            ui! { <ArtifactTabs id="I-1".to_owned() rows current="build".to_owned()/> }
-        });
-        let tabs: Vec<&str> = html.split("role=\"tab\"").skip(1).collect();
-        assert_eq!(tabs.len(), 3, "{html}");
-        for (tab, file) in tabs.iter().zip(["intent.md", "spec.md", "plan.md"]) {
-            assert!(tab.contains(&format!(">{file}</button>")), "{file}: {html}");
-        }
-        assert_eq!(html.matches("aria-selected=\"true\"").count(), 1, "{html}");
-        let selected = tabs
-            .iter()
-            .position(|t| t[..t.find('>').unwrap()].contains("aria-selected=\"true\""));
-        assert_eq!(selected, Some(2), "{html}");
-    }
-
-    #[test]
-    fn artifact_tabs_without_artifacts_say_none_yet() {
-        let html = render(Mode::Hub, || {
-            ui! { <ArtifactTabs id="I-1".to_owned() rows=stage_rows(["-", "", "-", "-"]) current="plan".to_owned()/> }
-        });
-        assert!(html.contains("No artifacts yet."), "{html}");
-        assert!(!html.contains("role=\"tab\""), "{html}");
     }
 
     #[test]
@@ -2928,7 +2878,7 @@ mod tests {
     }
 
     #[test]
-    fn follow_up_panel_only_after_merge_with_failing_ci() {
+    fn follow_up_panel_after_merge_with_failing_ci_from_deploy_on() {
         let repos = json!([{"name": "my-cms", "ci": "fail", "pr": {"number": 82, "state": "merged", "url": "/a/b/pull/82"},
             "failed": [{"name": "rust (apps/api)", "url": null}], "pending": []}]);
         let html = render(Mode::Hub, {
@@ -2958,7 +2908,7 @@ mod tests {
             let s = json!({"id": "fix-x", "stage": "deploy", "task": "t", "repos": repos.clone()});
             ui! { <FollowUpPanel s/> }
         });
-        assert!(!html.contains("Merged while CI fails"), "{html}");
+        assert!(html.contains("Merged while CI fails"), "{html}");
     }
 
     #[test]
@@ -2985,20 +2935,18 @@ mod tests {
     }
 
     #[test]
-    fn runner_not_run_shows_note_and_run() {
+    fn runner_not_run_shows_note() {
         let html = runner_html(Value::Null, "design");
         assert!(html.contains("Not run by the runner"), "{html}");
-        assert!(buttons(&html).iter().any(|b| b.ends_with(">Run")), "{html}");
         assert!(html.contains(">not run</span>"), "{html}");
     }
 
+    /// The status panel starts it, and keeps the runner's own words, with a command, to copy.
     #[test]
-    fn runner_blocked_back_reason_shows_retry_code_and_copy() {
+    fn status_blocked_back_reason_shows_retry_code_and_copy() {
         let reason = "test failed: run dtech-aidlc back I-44 build --note fix";
-        let html = runner_html(
-            json!({"state": "blocked", "stage": "test", "reason": reason, "log_tail": "x"}),
-            "test",
-        );
+        let run = json!({"state": "blocked", "stage": "test", "reason": reason, "log_tail": "x"});
+        let html = intent_page_html(page_intent(json!([]), run));
         let b = buttons(&html);
         assert!(b.iter().any(|b| b.ends_with(">Retry")), "{html}");
         assert!(b.iter().any(|b| b.ends_with(">Copy")), "{html}");
@@ -3107,7 +3055,7 @@ mod tests {
             provide_context(leptos_router::location::RequestUrl::new(
                 "/board/intent/I-42",
             ));
-            ui! { <leptos_router::components::Router><IntentHeader s state="awaiting_approval"/></leptos_router::components::Router> }
+            ui! { <leptos_router::components::Router><IntentHeader s/></leptos_router::components::Router> }
         });
         assert!(!html.contains("<h1"), "{html}");
         let h2 = &html[html.find("<h2").expect("h2")..];
@@ -3175,36 +3123,27 @@ mod tests {
             .unwrap_or_else(|| panic!("{needle} missing: {html}"))
     }
 
-    /// A1 (R2): the page renders the header, then the stepper, then the Stages view.
-    #[test]
-    fn intent_page_renders_header_stepper_then_stages() {
-        let html = intent_page_html(page_intent(json!([]), Value::Null));
-        assert!(at(&html, "<h2") < at(&html, "class=\"stepper"), "{html}");
-        assert!(
-            at(&html, "class=\"stepper") < at(&html, "role=\"tablist\""),
-            "{html}"
-        );
-    }
-
     /// The part of `html` from `start` to the end of its `</section>`.
     fn section<'a>(html: &'a str, start: &str) -> &'a str {
         let rest = &html[at(html, start)..];
         &rest[..rest.find("</section>").unwrap()]
     }
 
-    /// The Operations band (runner, repos, work in progress) comes right after the stepper and
-    /// before the artifact tabs, with the PR pill and CI badge in the repos card; the header has
-    /// no PR strip; the rail (answers, audit) follows the artifacts, whose panel scrolls on its own.
+    /// The page's order: header, status, stage cards with the report, changes, the operations band,
+    /// the audit. The PR pill and CI badge are in the repos card; the report scrolls on its own.
     #[test]
-    fn intent_page_operations_band_precedes_artifacts_and_rail() {
+    fn intent_page_order_is_status_cards_changes_operations_audit() {
         let runner = json!({"state": "running", "stage": "build", "log_tail": "x"});
         let html = intent_page_html(page_intent(open_pr_repo(), runner));
         let order = [
-            "class=\"stepper",
+            "<h2",
+            "id=\"status\"",
+            "role=\"tablist\"",
+            "id=\"report\"",
+            "id=\"changes\"",
             ">Runner<",
             ">Affected repos<",
             ">Work in progress<",
-            "role=\"tablist\"",
             ">Audit<",
         ]
         .map(|n| at(&html, n));
@@ -3224,7 +3163,7 @@ mod tests {
             "{repos}"
         );
         assert!(repos.contains("1 repo · 1 PR open"), "{repos}");
-        let panel = &html[at(&html, "id=\"artifact-panel\"")..];
+        let panel = &html[at(&html, "id=\"report\"")..];
         let tag = &panel[..panel.find('>').unwrap()];
         assert!(
             tag.contains("max-h-[70vh]") && tag.contains("overflow-auto"),
@@ -3250,9 +3189,9 @@ mod tests {
     }
 
     /// A blocked run needs a reply now: the reply panel comes before the runner. Otherwise past
-    /// answers sit in the rail after the artifacts, folded, with their count.
+    /// answers sit after the reports, folded, with their count.
     #[test]
-    fn intent_page_reply_on_top_when_blocked_answers_in_rail_otherwise() {
+    fn intent_page_reply_on_top_when_blocked_answers_below_otherwise() {
         let answers = "# Answers from a person\n\n## build · t1\n\nok\n\n## build · t2\n\ngo\n";
         let mut s = page_intent(
             json!([]),
@@ -3331,67 +3270,33 @@ mod tests {
             .contains(".tl > [data-action=\"blocked\"]{--c:var(--color-err)}"));
     }
 
-    /// AC-B2 (R6, R7a; signal 6): the callout names the stage, the timeout, the retries and
-    /// spawns, the repeated plan acceptance, the setting to raise and the log.
+    /// AC-B2 (R6, R7a; signal 6): the status names the stage, the timeout, the retries and
+    /// spawns, the repeated plan acceptance, the setting to raise and the log, and keeps the raw
+    /// reason in a fold. It leads the page.
     #[test]
-    fn blocked_callout_stage_timeout_names_stage_timeout_count_time_and_next_step() {
-        let s =
-            json!({"id": "implement-again", "stage": "build", "runner": implement_again_runner(0)});
-        let html = render(Mode::Hub, || ui! { <BlockedCallout s/> });
-        assert!(html.contains("id=\"blocked\""), "{html}");
+    fn status_stage_timeout_names_stage_timeout_count_time_and_next_step() {
+        let html = intent_page_html(page_intent(open_pr_repo(), implement_again_runner(0)));
         for part in [
-            "The Build session ran past the 30m stage timeout and was stopped.",
+            "Build ran past the 30m limit and was stopped.",
             "Retried 1 time; 7 sessions started at this stage",
             "accepted 6 times",
             "runs/build-7.log",
         ] {
             assert!(html.contains(part), "{part}: {html}");
         }
+        assert!(at(&html, "Build ran past") < at(&html, "role=\"tablist\""));
         let link = &html[at(&html, "href=\"/settings#workflow\"")..];
         assert!(
             link[..link.find("</a>").unwrap()].contains("stage_timeout"),
             "{html}"
         );
+        let fold = &html[at(&html, ">Technical detail</summary>")..];
+        let fold = &fold[..fold.find("</details>").unwrap()];
+        assert!(fold.contains("stage_timeout 30m exceeded"), "{fold}");
 
-        let s =
-            json!({"id": "implement-again", "stage": "build", "runner": implement_again_runner(2)});
-        let html = render(Mode::Hub, || ui! { <BlockedCallout s/> });
+        let html = intent_page_html(page_intent(open_pr_repo(), implement_again_runner(2)));
         assert!(html.contains("Blocked 2 times at build"), "{html}");
         assert!(html.contains(&local("2026-12-20T14:07:00Z")), "{html}");
-    }
-
-    /// AC-B2 (R7a): no block info, no callout.
-    #[test]
-    fn blocked_callout_without_block_renders_nothing() {
-        let s = json!({"id": "i", "stage": "build", "runner": {"state": "running", "stage": "build", "block": null}});
-        let html = render(Mode::Hub, || ui! { <BlockedCallout s/> });
-        assert!(!html.contains("id=\"blocked\""), "{html}");
-    }
-
-    /// AC-A5 (R3c, the part that needs the callout): the callout leads the main column, before
-    /// the artifact tabs.
-    #[test]
-    fn stages_tab_blocked_callout_precedes_artifact_tabs() {
-        let html = intent_page_html(page_intent(open_pr_repo(), implement_again_runner(0)));
-        assert!(
-            at(&html, "id=\"blocked\"") < at(&html, "role=\"tablist\""),
-            "{html}"
-        );
-    }
-
-    /// R7b: the runner panel shows the headline and keeps the raw reason in a fold.
-    #[test]
-    fn runner_panel_blocked_shows_headline_and_raw_reason_in_details() {
-        let html = runner_html(implement_again_runner(0), "build");
-        assert!(
-            html.contains("The Build session ran past the 30m stage timeout"),
-            "{html}"
-        );
-        let fold = &html[at(&html, "<details")..];
-        let fold = &fold[..fold.find("</details>").unwrap()];
-        assert!(fold.contains(">Runner reason</summary>"), "{fold}");
-        assert!(fold.contains("stage_timeout 30m exceeded"), "{fold}");
-        assert!(!html.contains("Reason: stage_timeout"), "{html}");
     }
 
     /// AC-B8 (R8; signal 8): a blocked card keeps the whole reason (not clamped) in a fold whose
@@ -3451,6 +3356,7 @@ mod tests {
             intents: 2,
             reason: "session exited 0 without reporting".into(),
             notice: None,
+            situation: None,
         }
     }
 
@@ -3555,7 +3461,7 @@ mod tests {
         let s = intent_with(json!({"state": "running"}), past, "test", json!([]));
         let html = board_html(move || ui! { <AskPanel s reload=RwSignal::new(0)/> });
         assert!(
-            html.contains("Answers given so far") && html.contains("# Answers from a person"),
+            html.contains("Answers given so far") && html.contains(">Answers from a person<"),
             "{html}"
         );
     }
@@ -3584,13 +3490,13 @@ mod tests {
             t[..t.find('>').unwrap()].to_owned()
         };
         assert!(tag(&html).contains(" open"), "{}", tag(&html));
-        assert!(html.contains("Go back to design"), "{html}");
+        assert!(html.contains("Go back to Design"), "{html}");
 
         s["ask"] = Value::Null;
         s["runner"]["state"] = json!("running");
         let html = intent_page_html(s.clone());
         assert!(!tag(&html).contains(" open"), "{}", tag(&html));
-        assert!(html.contains("Pause it in the Runner card first"), "{html}");
+        assert!(html.contains("Pause it first"), "{html}");
 
         s["stage"] = json!("plan");
         assert!(!intent_page_html(s).contains("id=\"go-back\""));
@@ -3717,7 +3623,7 @@ mod tests {
         );
         assert_eq!(html.matches("<button").count(), 2, "{html}");
         assert_eq!(html.matches("aria-pressed=\"true\"").count(), 1, "{html}");
-        let source = include_str!("board.rs");
+        let source = include_str!("stage_cards.rs");
         assert!(source.contains(
             "copy_text(text.as_ref().and_then(|a| a[\"text\"].as_str()).unwrap_or(\"\"));"
         ));
@@ -3837,5 +3743,177 @@ mod tests {
         }
         assert!(!html.contains(" required"), "{html}");
         assert!(!html.contains("Title is required."), "{html}");
+    }
+
+    /// AC20: the board card, the task card, the task's page and the intent's page say the same about one intent.
+    #[test]
+    fn every_page_shows_the_same_label() {
+        for s in &crate::app::format::SITUATIONS {
+            let mut r = row("a", "deploy", "blocked", json!([]));
+            r["situation"] = json!({"kind": s.kind});
+            let t = json!({"id": "t-1", "title": "T", "status": "Active", "intents": ["a"],
+                "intents_detail": [r.clone()]});
+            let label = format!(">{}<", s.board);
+            let needs = strip(needs_you(&json!([t.clone()])));
+            assert!(needs.contains(&label), "{}: {needs}", s.kind);
+            let card = board_html(move || ui! { <TaskCard t/> });
+            let on_card = format!(">deploy · {}<", s.board);
+            assert!(card.contains(&on_card), "{}: {card}", s.kind);
+            let i = r.clone();
+            let line = board_html(move || {
+                let (reload, msg) = (RwSignal::new(0), RwSignal::new(String::new()));
+                ui! { <IntentRow i reload msg/> }
+            });
+            assert!(line.contains(&label), "{}: {line}", s.kind);
+            let header = board_html(move || ui! { <IntentHeader s=r/> });
+            assert!(header.contains(&label), "{}: {header}", s.kind);
+        }
+    }
+
+    /// A failed push is not something to tell the session: the card opens the page or pushes again.
+    #[test]
+    fn needs_you_push_refused_offers_open_and_retry_push() {
+        let mut item = need(Need::Blocked, "a");
+        item.situation = situation(&json!({"situation": {"kind": "push_refused_workflow"}}));
+        let html = strip(vec![item]);
+        assert!(html.contains(">push refused<"), "{html}");
+        assert!(html.contains(">Retry push</button>"), "{html}");
+        assert!(html.contains("href=\"/board/intent/a#status\""), "{html}");
+        assert!(!html.contains(">Reply</a>"), "{html}");
+    }
+
+    /// AC23: each action the 2.32 page had is still on the page where it applies.
+    #[test]
+    fn every_2_32_action_is_still_offered() {
+        let page = |state: Value, status: &str, stage: &str| {
+            let mut s = page_intent(open_pr_repo(), state);
+            s["stage"] = json!(stage);
+            s["stages"] = json!([{"stage": stage, "status": status, "policy": "human",
+                "artifact": "x/a.md", "revision": "fnv1a64:a1b2c3d4e5f6"}]);
+            dtech_aidlc_core::situation::attach(&mut s);
+            intent_page_html(s)
+        };
+        let run = |state: &str| json!({"state": state, "stage": "test"});
+        let common = [
+            "Commit &amp; push",
+            "Open draft PR",
+            "Ship WIP &amp; close",
+            "Close",
+        ];
+        for (html, actions) in [
+            (
+                page(Value::Null, "pending", "test"),
+                vec!["Run", "Go back to "],
+            ),
+            (
+                page(Value::Null, "ready", "test"),
+                vec!["Run", "Reject", "Go back"],
+            ),
+            (
+                page(run("queued"), "pending", "test"),
+                vec!["Pause", "Follow", "Copy"],
+            ),
+            (
+                page(run("running"), "pending", "test"),
+                vec!["Pause", "Go back to "],
+            ),
+            (
+                page(run("paused"), "pending", "test"),
+                vec!["Resume", "Go back to "],
+            ),
+            (
+                page(run("blocked"), "pending", "test"),
+                vec!["Retry", "Pause", "Send reply and continue", "Go back to "],
+            ),
+            (
+                page(run("awaiting_approval"), "ready", "deploy"),
+                vec!["Approve a1b2c3d4e5", "Reject", "Go back", "Pause"],
+            ),
+        ] {
+            let b = buttons(&html);
+            for action in actions.iter().chain(&common) {
+                let has = b
+                    .iter()
+                    .any(|b| b.replace("<!>", "").contains(&format!(">{action}")));
+                assert!(has, "{action}: {html}");
+            }
+            assert!(html.contains("Model for next run"), "{html}");
+        }
+    }
+
+    /// AC8: closing says what it leaves without a pull request.
+    #[test]
+    fn close_question_names_unshipped_work() {
+        let repos =
+            json!([{"name": "api", "ahead": 2, "unpushed": 2, "pr": null, "pr_error": null}]);
+        let ask = close_question("x", &repos);
+        assert!(
+            ask.starts_with("No pull request exists for api. 2 commits are not pushed. Close x?"),
+            "{ask}"
+        );
+        assert!(close_question("x", &json!([])).starts_with("Close x?"));
+    }
+
+    #[test]
+    fn delete_question_counts_open_intents_and_says_no_pull_request() {
+        let ask = |stages: &[&str]| {
+            let rows: Vec<Value> = stages.iter().map(|s| json!({ "stage": s })).collect();
+            delete_question(&json!({"id": "t-1", "intents_detail": rows}))
+        };
+        assert_eq!(
+            ask(&["build", "done", "closed", "test"]),
+            "Delete t-1? Its 2 open intent(s) will be closed without opening a pull request, and any running session stopped. This cannot be undone."
+        );
+        assert_eq!(ask(&["done"]), "Delete t-1? This cannot be undone.");
+    }
+
+    /// The decision card says before the click that open files refuse the approval.
+    #[test]
+    fn gate_panel_warns_about_uncommitted_files() {
+        let html = render(Mode::Hub, || {
+            let intent = json!({"repos": [{"name": "api", "uncommitted": 2}]});
+            let row = gate_row(Some("fnv1a64:a1b2c3d4e5f6"));
+            ui! { <GatePanel id="I-1".to_owned() row reload=RwSignal::new(0) intent/> }
+        });
+        assert!(
+            html.contains("api: 2 uncommitted files. Approving is refused"),
+            "{html}"
+        );
+    }
+
+    /// AC29: task text, past answers and the resolved brief open in Preview, with the switch; Source
+    /// shows the raw text.
+    #[test]
+    fn markdown_texts_have_the_switch_and_raw_source() {
+        const RAW: &str = "## Goal\n\n- **one**";
+        let views: [fn() -> AnyView; 3] = [
+            || ui! { <TaskDescription text=RAW.to_owned()/> }.into_any(),
+            || {
+                let s = intent_with(
+                    Value::Null,
+                    json!({"questions": null, "answers": RAW}),
+                    "test",
+                    json!([]),
+                );
+                ui! { <AskPanel s reload=RwSignal::new(0)/> }.into_any()
+            },
+            || ui! { <ResolvedBrief b=json!({"current": {"preview": RAW}})/> }.into_any(),
+        ];
+        for view in views {
+            let html = board_html(view);
+            assert!(html.contains("aria-label=\"Markdown view\""), "{html}");
+            assert!(
+                html.contains("<strong") && !html.contains("## Goal"),
+                "{html}"
+            );
+            let html = board_html(move || {
+                provide_context(RwSignal::new(markdown::MdView::Source));
+                view()
+            });
+            assert!(
+                html.contains("## Goal") && !html.contains("<strong"),
+                "{html}"
+            );
+        }
     }
 }

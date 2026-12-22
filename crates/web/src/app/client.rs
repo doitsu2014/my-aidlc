@@ -28,7 +28,8 @@ pub enum ApiError {
 }
 
 impl fmt::Display for ApiError {
-    /// The field name, the error code in words, or the status (as `problem()` in the old hub.js).
+    /// The server's own message when it sent one, else the field name, the error code in words, or
+    /// the status.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ApiError::Unauthorized => f.write_str(SIGNIN),
@@ -40,6 +41,7 @@ impl fmt::Display for ApiError {
             ) {
                 (Some("stale_revision"), _, _) => f.write_str(STALE),
                 (Some("gh_failed"), Some(m), _) => write!(f, "gh: {m}"),
+                (_, Some(m), _) if !m.is_empty() => f.write_str(m),
                 (_, _, Some(field)) => write!(f, "Invalid {field}"),
                 (Some(code), _, _) => write!(f, "{} ({status})", code.replace('_', " ")),
                 _ => write!(f, "Error {status}"),
@@ -99,14 +101,22 @@ impl Session {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, ApiError> {
-        let bearer = format!("Bearer {}", self.token.get_untracked());
-        let result = browser::fetch(method, path, &bearer, body).await;
+        let result = browser::fetch(method, path, &self.bearer(), body).await;
         self.conn.set(match &result {
             Err(ApiError::Unauthorized) => Conn::Unauthorized,
             Err(ApiError::Network) => Conn::Offline,
             _ => Conn::Ok,
         });
         result
+    }
+
+    /// Fetches a file (`<img>` cannot send the token) as a Blob URL; free it with `revoke_blob`.
+    pub async fn blob(self, path: &str) -> Result<String, ApiError> {
+        browser::blob(path, &self.bearer()).await
+    }
+
+    fn bearer(self) -> String {
+        format!("Bearer {}", self.token.get_untracked())
     }
 
     /// The rotate response carries the new token: later calls use it.
@@ -214,11 +224,41 @@ pub fn reveal(id: &str) {
         .any(|p| p == id)
     {
         if let Some(el) = browser::element(id) {
+            // A folded reply form opens when the link asks for it.
+            if let Ok(Some(fold)) = el.closest("details") {
+                let _ = fold.set_attribute("open", "");
+            }
             el.scroll_into_view();
         }
     }
     #[cfg(not(feature = "hydrate"))]
     let _ = id;
+}
+
+/// Brings the element with this id into view, unfolded and focused (client only).
+pub fn show(id: &str) {
+    #[cfg(feature = "hydrate")]
+    if let Some(el) = browser::element(id) {
+        if el.tag_name() == "DETAILS" {
+            let _ = el.set_attribute("open", "");
+        }
+        el.scroll_into_view();
+        let _ = el.focus();
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = id;
+}
+
+/// Frees a `Session::blob` (client only).
+pub fn revoke_blob(url: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        // Called through a name: app sources may not hold a CSS load (`app_sources_are_csp_safe`).
+        let release = web_sys::Url::revoke_object_url;
+        let _ = release(url);
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = url;
 }
 
 /// Clicks the element with this id, as a user would (client only).
@@ -308,6 +348,28 @@ mod browser {
         }
     }
 
+    async fn request(
+        method: &str,
+        path: &str,
+        bearer: &str,
+        body: Option<&Value>,
+    ) -> Result<web_sys::Response, JsValue> {
+        let window = web_sys::window().ok_or(JsValue::NULL)?;
+        let headers = web_sys::Headers::new()?;
+        headers.set("Authorization", bearer)?;
+        let init = web_sys::RequestInit::new();
+        init.set_method(method);
+        if let Some(b) = body {
+            headers.set("Content-Type", "application/json")?;
+            init.set_body(&JsValue::from_str(&b.to_string()));
+        }
+        init.set_headers(&headers);
+        let request = web_sys::Request::new_with_str_and_init(path, &init)?;
+        JsFuture::from(window.fetch_with_request(&request))
+            .await?
+            .dyn_into()
+    }
+
     pub async fn fetch(
         method: &str,
         path: &str,
@@ -315,24 +377,7 @@ mod browser {
         body: Option<&Value>,
     ) -> Result<Value, ApiError> {
         let net = |_: JsValue| ApiError::Network;
-        let window = web_sys::window().ok_or(ApiError::Network)?;
-        let headers = web_sys::Headers::new().map_err(net)?;
-        headers.set("Authorization", bearer).map_err(net)?;
-        let init = web_sys::RequestInit::new();
-        init.set_method(method);
-        if let Some(b) = body {
-            headers
-                .set("Content-Type", "application/json")
-                .map_err(net)?;
-            init.set_body(&JsValue::from_str(&b.to_string()));
-        }
-        init.set_headers(&headers);
-        let request = web_sys::Request::new_with_str_and_init(path, &init).map_err(net)?;
-        let response: web_sys::Response = JsFuture::from(window.fetch_with_request(&request))
-            .await
-            .map_err(net)?
-            .dyn_into()
-            .map_err(net)?;
+        let response = request(method, path, bearer, body).await.map_err(net)?;
         let text = JsFuture::from(response.text().map_err(net)?)
             .await
             .map_err(net)?
@@ -342,6 +387,18 @@ mod browser {
             response.status(),
             serde_json::from_str(&text).unwrap_or(Value::Null),
         )
+    }
+
+    pub async fn blob(path: &str, bearer: &str) -> Result<String, ApiError> {
+        let net = |_: JsValue| ApiError::Network;
+        let response = request("GET", path, bearer, None).await.map_err(net)?;
+        classify_status(response.status(), Value::Null)?;
+        let blob: web_sys::Blob = JsFuture::from(response.blob().map_err(net)?)
+            .await
+            .map_err(net)?
+            .dyn_into()
+            .map_err(net)?;
+        web_sys::Url::create_object_url_with_blob(&blob).map_err(net)
     }
 }
 
@@ -356,6 +413,10 @@ mod browser {
     }
 
     pub async fn fetch(_: &str, _: &str, _: &str, _: Option<&Value>) -> Result<Value, ApiError> {
+        Err(ApiError::Network)
+    }
+
+    pub async fn blob(_: &str, _: &str) -> Result<String, ApiError> {
         Err(ApiError::Network)
     }
 }
@@ -388,6 +449,12 @@ mod tests {
         let code =
             classify_status(503, serde_json::json!({"error": "hub_unavailable"})).unwrap_err();
         assert_eq!(code.to_string(), "hub unavailable (503)");
+        let named = classify_status(
+            400,
+            serde_json::json!({"error": "invalid_field", "field": "description", "message": "the limit is 65,536 bytes"}),
+        )
+        .unwrap_err();
+        assert_eq!(named.to_string(), "the limit is 65,536 bytes");
     }
 
     #[test]

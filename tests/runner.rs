@@ -1757,6 +1757,77 @@ fn delegated_flow_under_b_leaks_nothing() {
     }
 }
 
+/// Deploy, reached through the delegated Test approval, with every push to `a` refused by the
+/// remote as GitHub does for a missing workflow permission.
+fn refused_at_deploy(fx: &Fx, who: &str) -> (String, Runner, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let hooks = fx.dir.join("remotes/acme/a.git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("pre-receive");
+    std::fs::write(&hook, format!("#!/bin/sh\necho \"refusing to allow {who} to create or update workflow \\`.github/workflows/ci.yml\\` without \\`workflow\\` scope {PAT}\"\nexit 1\n")).unwrap();
+    std::fs::set_permissions(&hook, PermissionsExt::from_mode(0o755)).unwrap();
+    let id = add(fx, "Flow", 1);
+    let mut r = runner_for(fx, flow_tools(fx, &id), flow_env(fx));
+    let x = drive(&mut r, fx, &id);
+    assert_eq!(
+        (x.state.as_str(), x.stage.as_str()),
+        ("blocked", "deploy"),
+        "{x:?}"
+    );
+    assert_eq!(call_stages(fx), ["plan", "design", "build", "test"]);
+    assert_eq!(common::state(&fx.hub, &id)["stage"], "deploy");
+    (id, r, hook)
+}
+
+#[test]
+fn deploy_push_refused_for_workflow_blocks_then_retry_continues() {
+    let fx = flow_fixture(&[]);
+    let (id, mut r, hook) = refused_at_deploy(&fx, "an OAuth App");
+    let view = runner::view(&fx.hub, &id);
+    assert_eq!(
+        (
+            &view["block"]["kind"],
+            &view["block"]["stage"],
+            &view["block"]["repo"]
+        ),
+        (&json!("push_workflow_login"), &json!("deploy"), &json!("a"))
+    );
+    assert!(common::state(&fx.hub, &id)["repos"][0]["pushed"].is_null());
+    std::fs::remove_file(hook).unwrap();
+    runner::retry(&fx.hub, &id, util::now_ms()).unwrap();
+    let x = drive(&mut r, &fx, &id);
+    assert_eq!(
+        (x.state.as_str(), x.stage.as_str()),
+        ("awaiting_approval", "deploy"),
+        "{x:?}"
+    );
+    assert_eq!(call_stages(&fx).last().unwrap(), "deploy");
+    let branch = format!("refs/heads/aidlc/{id}");
+    for (i, name) in ["a", "b"].into_iter().enumerate() {
+        let remote = fx.dir.join(format!("remotes/acme/{name}.git"));
+        let head = git(&remote, &["rev-parse", &branch]);
+        assert_eq!(
+            common::state(&fx.hub, &id)["repos"][i]["pushed"],
+            json!(head)
+        );
+    }
+}
+
+#[test]
+fn deploy_push_refused_under_token_leaks_nothing() {
+    let fx = flow_fixture(&[]);
+    method_b(&fx, true);
+    let (id, _r, _) = refused_at_deploy(&fx, "a Personal Access Token");
+    let view = runner::view(&fx.hub, &id);
+    assert_eq!(view["block"]["kind"], "push_workflow_token");
+    assert!(!view.to_string().contains("TEST_SECRET"), "{view}");
+    assert!(!intent::detail(&fx.hub, &id)
+        .unwrap()
+        .to_string()
+        .contains("TEST_SECRET"));
+    assert_eq!(holds(&fx.hub, b"TEST_SECRET"), None);
+}
+
 /// P2c: B without a token blocks before any git call or spawn, with the D6 text.
 #[test]
 fn method_b_without_token_blocks() {

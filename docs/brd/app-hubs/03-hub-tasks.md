@@ -70,6 +70,7 @@ flowchart LR
 | BR-HUB-11 | Edit a task's title, type, description and repo hints (Board or `task edit`) | S |
 | BR-HUB-12 | Delete a task (Board or `task delete`): its open intents are closed (a running session stops within a tick), the task answers 404 afterwards and its id is never reused; intent folders and worktrees stay | S |
 | BR-HUB-13 | "Start follow-up intent" on an intent whose PR merged with failing CI creates a child intent in the same task, queued, with the failure in `ci-failure.md` (see [App-11](11-deploy-ci.md)) | S |
+| BR-HUB-14 | A task description holds up to 65,536 bytes (64 KiB). A longer one is refused with that limit on the Board, over HTTP and in the CLI; the form keeps the text and counts the bytes from three quarters of the limit | M |
 
 ## 8. Non-functional requirements
 

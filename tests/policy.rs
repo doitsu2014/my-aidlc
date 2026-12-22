@@ -105,7 +105,7 @@ fn snapshot_survives_config_change() {
         row["revision"],
         state(&root, &id)["stages"]["deploy"]["revision"]
     );
-    intent::approve(&root, &id, "deploy", None).unwrap();
+    intent::approve(&root, &id, "deploy", Some("no remote")).unwrap();
     let e = &state(&root, &id)["stages"]["deploy"];
     assert_eq!(
         (e["status"].clone(), e["policy"].clone()),

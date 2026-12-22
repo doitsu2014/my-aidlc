@@ -383,6 +383,30 @@ pub const ROWS: &[Row] = &[
         "intent model",
         "intent::set_model",
     ),
+    row(
+        "POST",
+        "/api/intents/*/ci",
+        "",
+        "status",
+        "pr_status::attach",
+    ),
+    // The same commits are in the repo: `git log aidlc/<id>`.
+    row(
+        "GET",
+        "/api/intents/*/commits",
+        "",
+        "none",
+        "changes::commits",
+    ),
+    row(
+        "GET",
+        "/api/intents/*/commits/*/*",
+        "",
+        "none",
+        "changes::patch",
+    ),
+    // The screenshots are files in the intent's `proof` folder.
+    row("GET", "/api/intents/*/proof/*/*", "", "none", "proof::read"),
     // The CLI reads the same readable log file directly (`tail -f`).
     row("GET", "/api/intents/*/log", "", "none", "runner::live"),
     row("GET", "/api/intents/*", "", "status", "intent::detail"),

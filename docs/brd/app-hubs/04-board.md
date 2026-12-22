@@ -40,10 +40,12 @@ flowchart LR
     K["/board<br/>Needs you · New · Active · Done · type filter"] -->|"open task"| T["/board/task/id<br/>intents · usage · Edit · Delete · + Add intent"]
     K -->|"Review / Answer / Retry"| I
     T -->|"open intent"| I["/board/intent/id"]
-    I --> H["Header · stepper"]
-    I --> D["Block notice · Questions survey (needs_input) · Decision card (human gate)"]
+    I --> H["Header"]
+    I --> D["Status panel: what happened, one primary action (questions, decision card, go back, retry)"]
+    I --> A["Stage cards: result, time, proof + the open report and its screenshots"]
+    I --> C["Changes: repo · commit · file · diff"]
     I --> O["Operations band: Runner + Live log | Affected repos (PR, CI) · WIP"]
-    I --> A["Artifact tabs | Answers · Audit"]
+    I --> U["Answers · Audit"]
 ```
 
 ## 7. Functional requirements
@@ -53,23 +55,26 @@ flowchart LR
 | BR-BRD-01 | `/board`: New / Active / Done columns; task cards show type chip, hint chips, intent count and stage rail; a type filter (not applied to Needs you) | M |
 | BR-BRD-02 | "+ New task" dialog with title, type, Markdown description and multi-select repo hints; `N` opens it | M |
 | BR-BRD-03 | `/board/task/<id>`: intents table (id, title, repos, stage rail, runner state, last update) with Pause / Resume, usage summary, Edit, Delete, "+ Add intent", "Mark Done?" when suggested | M |
-| BR-BRD-04 | Intent page: stepper with six stages (done, current, awaiting you, blocked; state also in text); artifacts as tabs (raw text, Copy) scrolling in their own panel; per stage gate policy, status, revision and extension badge | M |
-| BR-BRD-05 | Affected repos panel, beside the runner under the stepper: "chosen at Design" before approval; afterwards one card per repo with deploy order, branch and base, PR pill, CI badge, failing and pending checks as links, and the why (two lines, full text under "Files & why"); the header counts repos and open PRs and shows the worst CI. PR and CI read with `gh pr list`, at most once a minute per repo | M |
-| BR-BRD-06 | Runner panel, first in the Operations band: state, stage and Pause / Resume / Retry in its header; stage, elapsed, retries, pid and concrete model as tiles; "Model for next run"; live log as a terminal (follows the end, Follow toggle, Copy, refresh 1.5 s) | M |
+| BR-BRD-04 | Intent page: one card per stage with its result (also in text), time and proof; a click or the arrow keys open its report below (Markdown Preview / Source, Copy, revision, extension badges, screenshots) in a panel that scrolls on its own; a stage not started is a disabled card | M |
+| BR-BRD-05 | Affected repos panel, beside the runner: "chosen at Design" before approval; afterwards one card per repo with deploy order, branch and base, PR pill, CI badge, failing and pending checks as links, and the why (two lines, full text under "Files & why"); the header counts repos and open PRs and shows the worst CI. PR and CI read with `gh pr list`, at most once a minute per repo | M |
+| BR-BRD-06 | Runner panel, first in the Operations band: state, stage and Pause / Resume in its header (Run and Retry are in the status panel); stage, elapsed, retries, pid and concrete model as tiles; "Model for next run"; live log as a terminal (follows the end, Follow toggle, Copy, refresh 1.5 s) | M |
 | BR-BRD-07 | Decision card for a waiting `human` gate: artifact and revision, Markdown reason, Approve, Reject (reason required), Go back; bound to the revision shown, and if the artifact changed it records nothing and offers "Reload to review"; `A` approves and `R` focuses the reason | M |
 | BR-BRD-08 | Run and Retry buttons (bearer + Origin); the CLI has `dtech-aidlc intent run\|retry` | M |
 | BR-BRD-09 | Telemetry per stage: agent, model, time, tokens, retries, outcome | S |
 | BR-BRD-10 | Audit timeline of decisions, newest first; the newest six show, the rest behind "Show all" | M |
 | BR-BRD-11 | "Needs you" inbox: gates waiting, intents needing input, blocked intents and tasks ready to close, with Review, Answer, Retry and Mark Done; count on the sidebar Board entry | M |
-| BR-BRD-12 | Header shows the PR (number, state, link) and CI result, above the stage steps | S |
-| BR-BRD-13 | Blocked notice in plain language: stage, reason (e.g. `stage_timeout 30m exceeded`), times it happened, last time and a next step; the board card folds out the full reason | S |
+| BR-BRD-12 | The status panel at Deploy says when CI was read and reloads it (`POST /api/intents/<id>/ci`); PR and CI are in the Affected repos cards and on the Deploy card | S |
+| BR-BRD-13 | One status panel leads the intent page: the server derives one of 27 situations (`situation.kind`) from the intent, its runner, PRs and commits; the panel says what happened in plain language, gives the fix steps and has exactly one primary action. The board cards, the task page and the page header show the same label. The git message, log file and retries fold under "Technical detail" | M |
 | BR-BRD-14 | Questions survey for `needs_input`: each question with its options (single or multiple), free answer and a note; Send writes `answers.md` and queues the stage again | M |
 | BR-BRD-15 | Reply on a blocked run: a note for the next session, written to `answers.md`, and the stage is queued again; Retry stays | S |
 | BR-BRD-16 | Work in progress card: Commit & push (`aidlc/<id>` in every frozen repo), Open draft PR (one per repo, `[WIP] <title>`, an open PR reused), Close (reason), Ship WIP & close; a running session is paused first; the intent stays open when a repo fails | S |
+| BR-BRD-17 | Changes panel: the commits of the intent as a tree, repo · commit (stage, time) · file · diff, with uncommitted and unpushed counts. It still shows after the worktrees are removed. A commit outside the intent is 404; a diff is cut at 256 KiB | M |
+| BR-BRD-18 | Proof per stage: Build shows commits and files, Test the pass / fail / not checked counts, Deploy the release decision, PRs and CI. Screenshots an agent saves in `intents/<id>/proof/<stage>/` (PNG, JPEG, WebP; at most 5 MiB) show under the report. "UI tested: yes" without one says so | M |
+| BR-BRD-19 | Close and Delete ask with the work they leave: repos without a pull request, commits not pushed, PR state unknown | S |
 
 ## 8. Non-functional requirements
 
-- Follows the v4 design (`docs/design/`), light and dark, usable at 375 px (stacked layout, stepper in two rows).
+- Follows the v4 design (`docs/design/`), light and dark, usable at 375 px (stacked layout, stage cards in two columns).
 - Board pages exist only in a hub; Mode 1 returns 404 for them.
 - The task list is fetched once per navigation.
 

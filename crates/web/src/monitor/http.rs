@@ -1,6 +1,6 @@
 //! The `/api` adapter: `check` (rows 3–7: bytes, methods, Host, Origin) and `route` (which paths
 //! exist, the token, the dispatch to the handlers). Each path has its methods (`allowed`); PUT and
-//! POST carry a JSON body capped at 4 KiB (`MAX_BODY`; 64 KiB on the extension routes, `max_body`).
+//! POST carry a JSON body capped at 512 KiB (`MAX_BODY`).
 //! The transport is `server`. The hub API exists only when serve opened a hub (`Ctx.hub`). Nothing
 //! here writes to stdout, and no request is logged.
 
@@ -14,7 +14,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(crate) const MAX_BODY: usize = 4096;
+/// The body cap of every PUT and POST: above the worst JSON form of every advertised text limit
+/// (a 64 KiB description of control characters is 384 KiB).
+pub(crate) const MAX_BODY: usize = 512 * 1024;
 
 pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
@@ -47,17 +49,17 @@ pub(crate) const EDITOR_JS: &str = include_str!("assets/editor.min.js");
 pub struct Response {
     pub(crate) status: u16,
     pub(crate) content_type: &'static str,
-    pub(crate) body: String,
+    pub(crate) body: Vec<u8>,
     pub(crate) allow: Option<&'static str>,
     pub(crate) www_authenticate: bool,
 }
 
 impl Response {
-    fn ok(content_type: &'static str, body: String) -> Response {
+    fn ok(content_type: &'static str, body: impl Into<Vec<u8>>) -> Response {
         Response {
             status: 200,
             content_type,
-            body,
+            body: body.into(),
             allow: None,
             www_authenticate: false,
         }
@@ -67,7 +69,7 @@ impl Response {
         Response {
             status,
             content_type: "application/json",
-            body: format!("{{\"error\":\"{code}\"}}"),
+            body: format!("{{\"error\":\"{code}\"}}").into_bytes(),
             allow: (status == 405).then_some("GET"),
             www_authenticate: status == 401,
         }
@@ -77,18 +79,23 @@ impl Response {
         Response::ok("application/json", v.to_string())
     }
 
+    /// An error whose body says more than its code.
+    fn err_json(status: u16, code: &str, body: serde_json::Value) -> Response {
+        let mut r = Response::err(status, code);
+        r.body = body.to_string().into_bytes();
+        r
+    }
+
     /// `{"error": code, "message": message}` (502 `gh_failed` carries gh's first stderr line).
     fn err_msg(status: u16, code: &str, message: &str) -> Response {
-        let mut r = Response::err(status, code);
-        r.body = serde_json::json!({"error": code, "message": message}).to_string();
-        r
+        let body = serde_json::json!({"error": code, "message": message});
+        Response::err_json(status, code, body)
     }
 
     /// `{"error":"invalid_field","field":"<f>"}`.
     fn field_err(status: u16, field: &str) -> Response {
-        let mut r = Response::err(status, "invalid_field");
-        r.body = serde_json::json!({"error": "invalid_field", "field": field}).to_string();
-        r
+        let body = serde_json::json!({"error": "invalid_field", "field": field});
+        Response::err_json(status, "invalid_field", body)
     }
 }
 
@@ -152,18 +159,6 @@ fn bad() -> Response {
     Response::err(400, "bad_request")
 }
 
-/// The extension routes take 64 KiB bodies (P2d D7); every other PUT or POST 4 KiB.
-pub(crate) const EXT_MAX_BODY: usize = 64 * 1024;
-
-/// The body cap of a request path.
-pub(crate) fn max_body(path: &str) -> usize {
-    if path.starts_with("/api/extensions/") {
-        EXT_MAX_BODY
-    } else {
-        MAX_BODY
-    }
-}
-
 /// One parsed request: header names lowercased, values OWS-trimmed (RFC 9110 space/tab), the
 /// body empty unless `body_len` allowed reading it.
 #[derive(Clone)]
@@ -187,8 +182,8 @@ impl Request {
 }
 
 /// `Some(n)` when the request is a PUT or POST with exactly one `Content-Length` in
-/// `1..=max_body(path)`. Everything else is left to `route`, the single place for the rules.
-pub(crate) fn body_len(method: &str, path: &str, headers: &[(String, String)]) -> Option<usize> {
+/// `1..=MAX_BODY`. Everything else is left to `route`, the single place for the rules.
+pub(crate) fn body_len(method: &str, headers: &[(String, String)]) -> Option<usize> {
     if method != "PUT" && method != "POST" {
         return None;
     }
@@ -198,7 +193,7 @@ pub(crate) fn body_len(method: &str, path: &str, headers: &[(String, String)]) -
         .map(|(_, v)| v.as_str())
         .collect();
     match lens[..] {
-        [v] => v.parse().ok().filter(|n| (1..=max_body(path)).contains(n)),
+        [v] => v.parse().ok().filter(|n| (1..=MAX_BODY).contains(n)),
         _ => None,
     }
 }
@@ -345,6 +340,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
                 (Some(h), ["api", "intents", id, "followup"]) if hub_api(p) => {
                     post_followup(ctx, h, id, &obj)
                 }
+                (Some(h), ["api", "intents", id, "ci"]) if hub_api(p) => post_ci(ctx, h, id, &obj),
                 (Some(h), _) if hub_api(p) => post_hub(h, p, &obj),
                 _ => Response::err(404, "not_found"),
             },
@@ -433,6 +429,10 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/tasks/*/done", "POST"),
     ("/api/intents/*/gate", "POST"),
     ("/api/intents/*/followup", "POST"),
+    ("/api/intents/*/ci", "POST"),
+    ("/api/intents/*/commits", "GET"),
+    ("/api/intents/*/commits/*/*", "GET"),
+    ("/api/intents/*/proof/*/*", "GET"),
     ("/api/intents/*/retry", "POST"),
     ("/api/intents/*/run", "POST"),
     ("/api/intents/*/pause", "POST"),
@@ -511,9 +511,8 @@ fn put_extension(h: &home::Root, kind: &str, name: &str, o: &Obj) -> Response {
     match extension::save_hub(&h.path, kind, name, content, revision, dry_run, Via::Board) {
         Ok(v) => Response::json(v),
         Err((status, code, errors)) => {
-            let mut r = Response::err(status, code);
-            r.body = serde_json::json!({"error": code, "errors": errors}).to_string();
-            r
+            let body = serde_json::json!({"error": code, "errors": errors});
+            Response::err_json(status, code, body)
         }
     }
 }
@@ -565,7 +564,13 @@ fn hub_api(path: &str) -> bool {
         | ["api", "intents", id]
         | ["api", "intents", id, "gate" | "retry" | "run" | "pause" | "resume" | "model" | "log"]
         | ["api", "intents", id, "answer" | "back" | "close" | "commit" | "pr" | "ship"]
-        | ["api", "intents", id, "followup" | "ci-failure"] => util::valid_id(id),
+        | ["api", "intents", id, "followup" | "ci-failure" | "ci" | "commits"]
+        | ["api", "intents", id, "commits", _, _] => util::valid_id(id),
+        ["api", "intents", id, "proof", stage, name] => {
+            util::valid_id(id)
+                && dtech_aidlc_core::stages::get(stage).is_some()
+                && dtech_aidlc_core::proof::valid_name(name)
+        }
         ["api", "intents", id, "artifacts", stage] => util::valid_id(id) && util::valid_id(stage),
         ["api", "intents", id, "extensions", stage] => {
             util::valid_id(id) && dtech_aidlc_core::stages::get(stage).is_some()
@@ -592,7 +597,7 @@ fn get_app(ctx: &Ctx) -> Response {
 
 /// PUT body rules, in order: Content-Type 415, Content-Length 400/413, length match 400, JSON object 400.
 fn json_body(r: &Request) -> Result<Obj, Response> {
-    let (path, body) = (r.path.as_str(), r.body.as_slice());
+    let body = r.body.as_slice();
     if !matches!(
         r.all("content-type")[..],
         ["application/json" | "application/json; charset=utf-8"]
@@ -603,8 +608,12 @@ fn json_body(r: &Request) -> Result<Obj, Response> {
         [v] => v.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(bad)?,
         _ => return Err(bad()),
     };
-    if n > max_body(path) {
-        return Err(Response::err(413, "body_too_large"));
+    if n > MAX_BODY {
+        return Err(Response::err_msg(
+            413,
+            "body_too_large",
+            "The text is too long for one request (limit 512 KiB).",
+        ));
     }
     if body.len() != n {
         return Err(bad());
@@ -796,6 +805,11 @@ fn task_err((status, message): dtech_aidlc_core::task::Error) -> Response {
     match status {
         404 => Response::err(404, "no_task"),
         409 => Response::err(409, "task_done"),
+        400 if message.starts_with("the description") => {
+            let body = serde_json::json!({"error": "invalid_field", "field": "description",
+                "message": message});
+            Response::err_json(400, "invalid_field", body)
+        }
         400 => Response::field_err(
             400,
             if message.contains("repo hint") {
@@ -842,19 +856,38 @@ fn opt_strings(o: &Obj, k: &str) -> Option<Option<Vec<String>>> {
 /// GET of a task or intent route. Only reached in hub mode with valid ids (row 8); `query` only
 /// on the log route.
 fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Response {
-    use dtech_aidlc_core::{intent, stages, task};
+    use dtech_aidlc_core::{changes, intent, proof, stages, task};
     match segments(path)[..] {
         ["api", "tasks"] => task::list(&h.path).map_or_else(task_err, Response::json),
         ["api", "tasks", id] => task::detail(&h.path, id).map_or_else(task_err, Response::json),
         ["api", "intents", id] => detail_with_ci(ctx, h, id)
-            .map(|(v, _)| v)
+            .map(|live| live.detail)
             .map_or_else(intent_err, Response::json),
+        ["api", "intents", id, "commits"] => intent::state(&h.path, id)
+            .map(|st| changes::commits(&h.path, &st))
+            .map_or_else(intent_err, Response::json),
+        ["api", "intents", id, "commits", repo, sha] => {
+            let st = match intent::state(&h.path, id) {
+                Ok(st) => st,
+                Err(e) => return intent_err(e),
+            };
+            match changes::patch(&h.path, &st, repo, sha) {
+                Ok(v) => Response::json(v),
+                Err(changes::PatchError::NotFound) => Response::err(404, "not_found"),
+                Err(changes::PatchError::Git(e)) => Response::err_msg(500, "git_failed", &e),
+            }
+        }
+        ["api", "intents", id, "proof", stage, name] => proof::read(&h.path, id, stage, name)
+            .map_or_else(
+                || Response::err(404, "not_found"),
+                |(kind, bytes)| Response::ok(kind, bytes),
+            ),
         ["api", "intents", id, "ci-failure"] => match detail_with_ci(ctx, h, id) {
-            Ok((v, env)) => Response::json(dtech_aidlc_core::pr_status::ci_failure(
-                &v,
+            Ok(live) => Response::json(dtech_aidlc_core::pr_status::ci_failure(
+                &live.detail,
                 &h.path,
                 &ctx.tools.gh,
-                env.as_deref(),
+                live.env.as_deref(),
             )),
             Err(e) => intent_err(e),
         },
@@ -875,12 +908,28 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
     }
 }
 
-/// An intent's detail and the hub's gh env, when it has one.
-type DetailEnv = (serde_json::Value, Option<Vec<(String, String)>>);
+/// An intent as the page shows it, after the PR read.
+struct Live {
+    detail: serde_json::Value,
+    /// The hub's gh env, when it has one.
+    env: Option<Vec<(String, String)>>,
+    /// Merged heads an older intent did not record yet; a write records them first.
+    merged: Vec<(String, String)>,
+}
+
+impl Live {
+    /// Records the merged heads, so core does not count shipped work as unpushed.
+    fn record_merged(&self, h: &home::Root, id: &str) -> Result<(), String> {
+        if self.merged.is_empty() {
+            return Ok(());
+        }
+        dtech_aidlc_core::intent::record_pushed(&h.path, id, &self.merged)
+    }
+}
 
 /// `intent::detail` with each repo's PR and CI (at most one `gh pr list` per repo per minute from
-/// the board), and the hub's gh env when there is one.
-fn detail_with_ci(ctx: &Ctx, h: &home::Root, id: &str) -> Result<DetailEnv, String> {
+/// the board) and the situation they give.
+fn detail_with_ci(ctx: &Ctx, h: &home::Root, id: &str) -> Result<Live, String> {
     let mut v = dtech_aidlc_core::intent::detail(&h.path, id)?;
     let env = github::hub_env(&h.path, &ctx.home, &ctx.base_env, &kc(ctx));
     dtech_aidlc_core::pr_status::attach(
@@ -890,7 +939,24 @@ fn detail_with_ci(ctx: &Ctx, h: &home::Root, id: &str) -> Result<DetailEnv, Stri
         env.as_deref().map_err(String::as_str),
         Duration::from_secs(60),
     );
-    Ok((v, env.ok()))
+    let merged = dtech_aidlc_core::changes::merged_heads(&h.path, id, &mut v);
+    dtech_aidlc_core::situation::attach(&mut v);
+    Ok(Live {
+        detail: v,
+        env: env.ok(),
+        merged,
+    })
+}
+
+/// `{}` → reads the CI from GitHub again and answers the intent.
+fn post_ci(ctx: &Ctx, h: &home::Root, id: &str, o: &Obj) -> Response {
+    if !o.is_empty() {
+        return bad();
+    }
+    dtech_aidlc_core::pr_status::forget(&h.path);
+    detail_with_ci(ctx, h, id)
+        .map(|live| live.detail)
+        .map_or_else(intent_err, Response::json)
 }
 
 /// `{"title"?: string}` → `task::add_followup`: a child intent in the same task, seeded with the
@@ -904,12 +970,16 @@ fn post_followup(ctx: &Ctx, h: &home::Root, id: &str, o: &Obj) -> Response {
     if !shape(o, &[], &["title"]) {
         return bad();
     }
-    let (v, env) = match detail_with_ci(ctx, h, id) {
+    let live = match detail_with_ci(ctx, h, id) {
         Ok(x) => x,
         Err(e) => return intent_err(e),
     };
-    let failure =
-        dtech_aidlc_core::pr_status::ci_failure(&v, &h.path, &ctx.tools.gh, env.as_deref());
+    let failure = dtech_aidlc_core::pr_status::ci_failure(
+        &live.detail,
+        &h.path,
+        &ctx.tools.gh,
+        live.env.as_deref(),
+    );
     let seed = failure["note"]
         .as_str()
         .map(|n| format!("# CI failure after {id}\n\n{n}\n"));
@@ -1429,10 +1499,8 @@ fn post_login(ctx: &Ctx, _token: &str) -> Response {
     match device_login::start(&ctx.tools.gh, &machine_env(ctx), true) {
         Ok(v) => Response::json(v.to_json()),
         Err(StartError::Running { code, url }) => {
-            let mut r = Response::err(409, "sign_in_running");
-            r.body = serde_json::json!({"error": "sign_in_running", "code": code, "url": url})
-                .to_string();
-            r
+            let body = serde_json::json!({"error": "sign_in_running", "code": code, "url": url});
+            Response::err_json(409, "sign_in_running", body)
         }
         Err(StartError::Cancelled) => Response::err(409, "sign_in_cancelled"),
         Err(StartError::Gh(e)) => Response::err_msg(502, "gh_failed", &e),
@@ -1494,6 +1562,10 @@ fn post_intent_wip(ctx: &Ctx, h: &home::Root, id: &str, verb: &str, o: &Obj) -> 
         let (true, Some(reason)) = (shape(o, &["reason"], &[]), s("reason")) else {
             return bad();
         };
+        // A failed read or write only makes `closed.unpushed` name more; it never stops a close.
+        if let Ok(live) = detail_with_ci(ctx, h, id) {
+            let _ = live.record_merged(h, id);
+        }
         return ship::close(&h.path, id, reason).map_or_else(refused, Response::json);
     }
     let allowed: &[&str] = if verb == "ship" {
@@ -1523,7 +1595,7 @@ fn post_intent_wip(ctx: &Ctx, h: &home::Root, id: &str, verb: &str, o: &Obj) -> 
 /// Exactly `stage`, `decision`, a non-empty `revision`, and an optional `reason` (string or null).
 /// The same `intent::gate` as `dtech-aidlc approve|reject`, with `via "board"`. Decision `back`
 /// also needs `to` (an earlier stage) and a reason: `intent::gate_back`. Approving a deploy whose
-/// CI fails or still runs, or whose release decision is `not-ready`, is an override: it needs a
+/// CI fails or still runs, whose release decision is `not-ready`, or whose commits have no known PR, is an override: it needs a
 /// reason, recorded with what it overrode.
 fn post_gate(ctx: &Ctx, h: &home::Root, id: &str, o: &Obj) -> Response {
     let s = |k: &str| o.get(k).and_then(|v| v.as_str());
@@ -1554,11 +1626,32 @@ fn post_gate(ctx: &Ctx, h: &home::Root, id: &str, o: &Obj) -> Response {
             Err(e) => Response::err_msg(e.status, e.code, &e.message),
         };
     }
+    let (true, Some(stage), Some(decision), Some(revision)) = (
+        shape(o, &["stage", "decision", "revision"], &["reason"]),
+        s("stage"),
+        s("decision"),
+        s("revision").filter(|r| !r.is_empty()),
+    ) else {
+        return bad();
+    };
     let mut overridden = None;
-    if s("decision") == Some("approve") && s("stage") == Some("deploy") {
-        let risks = detail_with_ci(ctx, h, id)
-            .map(|(v, _)| dtech_aidlc_core::pr_status::deploy_risks(&v))
-            .unwrap_or_default();
+    if (stage, decision) == ("deploy", "approve") {
+        let risks = match detail_with_ci(ctx, h, id) {
+            Ok(live)
+                if live.detail["stages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|s| s["stage"] == stage && s["status"] == "ready") =>
+            {
+                if let Err(e) = live.record_merged(h, id) {
+                    return Response::err_msg(500, "intent_unavailable", &e);
+                }
+                dtech_aidlc_core::pr_status::deploy_risks(&live.detail)
+            }
+            // The gate says why it cannot be approved.
+            _ => Vec::new(),
+        };
         if !risks.is_empty() {
             let why = reason.map(str::trim).unwrap_or("");
             if why.is_empty() {
@@ -1575,14 +1668,6 @@ fn post_gate(ctx: &Ctx, h: &home::Root, id: &str, o: &Obj) -> Response {
         }
     }
     let reason = overridden.as_deref().or(reason);
-    let (true, Some(stage), Some(decision), Some(revision)) = (
-        shape(o, &["stage", "decision", "revision"], &["reason"]),
-        s("stage"),
-        s("decision"),
-        s("revision").filter(|r| !r.is_empty()),
-    ) else {
-        return bad();
-    };
     match dtech_aidlc_core::intent::gate(
         &h.path,
         "board",
@@ -1593,7 +1678,7 @@ fn post_gate(ctx: &Ctx, h: &home::Root, id: &str, o: &Obj) -> Response {
         reason,
     ) {
         Ok(v) => Response::json(v),
-        Err(e) => Response::err(e.status, e.code),
+        Err(e) => Response::err_msg(e.status, e.code, &e.message),
     }
 }
 
@@ -1632,7 +1717,7 @@ pub(crate) mod tests {
             ["api", "tasks", _, "intents" | "done"]
             | ["api", "intents", _, "gate" | "retry" | "run" | "pause" | "resume"]
             | ["api", "intents", _, "answer" | "back" | "close" | "commit" | "pr" | "ship"]
-            | ["api", "intents", _, "followup"]
+            | ["api", "intents", _, "followup" | "ci"]
             | ["api", "settings", "repos", "check"] => "POST",
             ["api", "intents", _, "model"] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
@@ -1784,6 +1869,7 @@ pub(crate) mod tests {
     }
 
     /// What a test reads from a reply.
+    #[derive(Debug)]
     struct Reply {
         status: u16,
         content_type: String,
@@ -1838,7 +1924,7 @@ pub(crate) mod tests {
             Reply {
                 status,
                 content_type,
-                body: String::from_utf8(bytes.to_vec()).unwrap(),
+                body: String::from_utf8_lossy(&bytes).into_owned(),
                 allow,
             }
         })
@@ -2082,7 +2168,7 @@ pub(crate) mod tests {
                 "PUT",
                 access,
                 "127.0.0.1:12345",
-                h(&[auth, ORIGIN, CT, "Content-Length: 5000\r\n"]),
+                h(&[auth, ORIGIN, CT, "Content-Length: 524289\r\n"]),
                 "",
                 413,
                 None,
@@ -2749,7 +2835,7 @@ pub(crate) mod tests {
                 415,
             ),
             (
-                [&auth, ORIGIN, CT, "Content-Length: 5000\r\n"].concat(),
+                [&auth, ORIGIN, CT, "Content-Length: 524289\r\n"].concat(),
                 "",
                 413,
             ),
@@ -3590,7 +3676,7 @@ pub(crate) mod tests {
         assert_eq!(v["stages"]["deploy"]["status"], "approved");
         assert_eq!(
             v["history"].as_array().unwrap().last().unwrap()["reason"],
-            "Override (release decision not-ready): known gap, tracked"
+            "Override (commits not pushed, pull request status unknown, release decision not-ready): known gap, tracked"
         );
         std::fs::remove_dir_all(parent).unwrap();
     }
@@ -3878,12 +3964,12 @@ pub(crate) mod tests {
                 None,
             ),
             (
-                "5000",
+                "over the cap",
                 raw(
                     "POST",
                     &gate,
                     h,
-                    [&auth, ORIGIN, CT, "Content-Length: 5000\r\n"].concat(),
+                    [&auth, ORIGIN, CT, "Content-Length: 524289\r\n"].concat(),
                     "",
                 ),
                 413,
@@ -4014,7 +4100,7 @@ pub(crate) mod tests {
                 post(
                     &ctx,
                     &gate,
-                    &gate_body("deploy", "approve", "fnv1a64:0:0", None),
+                    &gate_body("deploy", "approve", "fnv1a64:0:0", Some("ok")),
                     &token,
                 ),
                 409,
@@ -4027,7 +4113,7 @@ pub(crate) mod tests {
                 assert_eq!(allow(&r), Some("POST"), "{name}");
             }
             if let Some(c) = code {
-                assert_eq!(json(&r), serde_json::json!({ "error": c }), "{name}");
+                assert_eq!(json(&r)["error"], c, "{name}");
             }
             assert!(!r.body.contains(&token), "{name}");
             assert_eq!(snapshot(), before, "{name} changed state");
@@ -4042,6 +4128,8 @@ pub(crate) mod tests {
         assert_eq!(st(&ctx, &id)["stages"]["deploy"]["status"], "approved");
         std::fs::remove_dir_all(parent).unwrap();
     }
+
+    const OVERRIDE_OK: &str = "Override (commits not pushed, pull request status unknown): ok";
 
     /// AC16: the board history entry, and a blank reject reason is refused without a change.
     #[test]
@@ -4061,8 +4149,8 @@ pub(crate) mod tests {
             &token,
         );
         assert_eq!(
-            (r.status, json(&r)),
-            (400, serde_json::json!({"error": "reason_required"}))
+            (r.status, json(&r)["error"].clone()),
+            (400, "reason_required".into())
         );
         let r = post(
             &ctx,
@@ -4071,8 +4159,8 @@ pub(crate) mod tests {
             &token,
         );
         assert_eq!(
-            (r.status, json(&r)),
-            (400, serde_json::json!({"error": "reason_required"}))
+            (r.status, json(&r)["error"].clone()),
+            (400, "reason_required".into())
         );
         assert_eq!(st_bytes(&ctx, &id), before);
         assert_eq!(
@@ -4092,8 +4180,9 @@ pub(crate) mod tests {
             ("actor", "local"),
             ("via", "board"),
             ("origin", "app"),
-            ("reason", "ok"),
-            ("note", "ok"),
+            // The fixture has no clone: git cannot tell, so the approval is an override.
+            ("reason", OVERRIDE_OK),
+            ("note", OVERRIDE_OK),
         ] {
             assert_eq!(last[k], v, "{k}");
         }
@@ -4132,8 +4221,8 @@ pub(crate) mod tests {
             &token,
         );
         assert_eq!(
-            (r.status, json(&r)),
-            (409, serde_json::json!({"error": "stale_revision"}))
+            (r.status, json(&r)["error"].clone()),
+            (409, "stale_revision".into())
         );
         assert_eq!(st_bytes(&ctx, &id), before);
         std::fs::remove_dir_all(parent).unwrap();
@@ -4160,8 +4249,8 @@ pub(crate) mod tests {
             &token,
         );
         assert_eq!(
-            (r.status, json(&r)),
-            (409, serde_json::json!({"error": "stale_revision"}))
+            (r.status, json(&r)["error"].clone()),
+            (409, "stale_revision".into())
         );
         assert_eq!(st_bytes(&ctx, &id), before);
         std::fs::remove_dir_all(parent).unwrap();
@@ -4189,18 +4278,18 @@ pub(crate) mod tests {
         let r = post(
             &ctx,
             &format!("/api/intents/{y}/gate"),
-            &gate_body("deploy", "approve", &yrev, None),
+            &gate_body("deploy", "approve", &yrev, Some("ok")),
             &token,
         );
         assert_eq!(
-            (r.status, json(&r)),
-            (409, serde_json::json!({"error": "policy_delegated"}))
+            (r.status, json(&r)["error"].clone()),
+            (409, "policy_delegated".into())
         );
         let xrev = rows[4]["revision"].as_str().unwrap().to_owned();
         let r = post(
             &ctx,
             &format!("/api/intents/{x}/gate"),
-            &gate_body("deploy", "approve", &xrev, None),
+            &gate_body("deploy", "approve", &xrev, Some("ok")),
             &token,
         );
         assert_eq!(r.status, 200, "{}", r.body);
@@ -4634,7 +4723,8 @@ pub(crate) mod tests {
         assert_eq!(
             detail[0],
             serde_json::json!({"id": a, "title": "One", "stage": "done", "status": "done",
-            "repos": [{"name": "payments-api", "why": "test", "deploy_order": 1, "branch": format!("aidlc/{a}")}], "runner": "queued", "runner_reason": null, "runner_block": null})
+            "repos": [{"name": "payments-api", "why": "test", "deploy_order": 1, "branch": format!("aidlc/{a}")}], "runner": "queued", "runner_reason": null, "runner_block": null,
+                "situation": {"kind": "finished", "stage": "done"}})
         );
         assert_eq!(
             (&detail[1]["stage"], &detail[1]["status"]),
@@ -5527,7 +5617,7 @@ pub(crate) mod tests {
         assert_eq!(
             reads,
             [
-                "let bearer = format!(\"Bearer {}\", self.token.get_untracked());",
+                "format!(\"Bearer {}\", self.token.get_untracked())",
                 "copy_text(&self.token.get_untracked());",
                 "token_link(path, &self.token.get_untracked(), anchor)",
             ]
@@ -5567,6 +5657,7 @@ pub(crate) mod tests {
     const STALE_TEXT: &str =
         "The artifact changed since this page loaded. Reload to review the new revision.";
     const BOARD_RS: &str = include_str!("../app/board.rs");
+    const STATUS_RS: &str = include_str!("../app/intent_status.rs");
     const CLIENT_RS: &str = include_str!("../app/client.rs");
     const SIDEBAR_RS: &str = include_str!("../app/sidebar.rs");
     const APP_MOD_RS: &str = include_str!("../app/mod.rs");
@@ -5593,19 +5684,25 @@ pub(crate) mod tests {
                 "/gate",
                 "revision",
                 "stale_revision",
-                "post(\"retry\")",
-                "post(\"run\")",
                 "Affected repos: chosen at Design",
                 "\"AI profile \"",
                 "\"ext: hub · \"",
                 "\"ext: repo · \"",
                 "/extensions/",
-                "<ExtBadges id=",
+                "fn ExtBadges",
                 "<Modal title=title open>",
                 "Add a repo in Settings → Repos",
                 "session.link(\"/settings\", \"hub-repos\")",
                 "fn RepoBanner",
                 "card callout warn",
+            ],
+        );
+        has(
+            STATUS_RS,
+            &[
+                "/api/intents/{id}/{verb}",
+                "again(\"retry\"",
+                "again(\"run\"",
             ],
         );
         has(
@@ -5649,6 +5746,10 @@ pub(crate) mod tests {
         assert!(APP_MOD_RS.contains("&format!(\"/board{hash}\")"));
         assert!(APP_MOD_RS.contains("role=\"dialog\" aria-modal=\"true\""));
         assert!(!BOARD_RS.contains("inner_html") && !SETTINGS_RS.contains("inner_html"));
+        assert!(!STATUS_RS.contains("inner_html"));
+        assert!(!include_str!("../app/changes.rs").contains("inner_html"));
+        let cards = include_str!("../app/stage_cards.rs");
+        assert!(cards.contains("<ExtBadges id") && !cards.contains("inner_html"));
     }
 
     /// AC12: the Board link is rendered only in a hub: none in Mode 1, exactly one in hub mode.
@@ -6055,7 +6156,7 @@ pub(crate) mod tests {
         assert_eq!(
             rows,
             [
-                serde_json::json!({"name": "a", "branch": branch, "pr": {"number": 12, "url": "https://github.com/acme/a/pull/12", "state": "open"}, "ci": "pass", "pr_error": null}),
+                serde_json::json!({"name": "a", "branch": branch, "pr": {"number": 12, "url": "https://github.com/acme/a/pull/12", "state": "open", "head": null}, "ci": "pass", "pr_error": null}),
                 serde_json::json!({"name": "b", "branch": branch, "pr": null, "ci": null, "pr_error": null}),
             ]
         );
@@ -7937,22 +8038,12 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// P2d AC19f: the 64 KiB body cap (over a socket), the 32 KiB content cap, a stale revision,
+    /// P2d AC19f: the 32 KiB content cap, a stale revision,
     /// and an empty content that deletes and audits `revision: null`.
     #[test]
     fn ext_put_caps_and_revision() {
         let (ctx, parent, token) = fixture_hub(&[]);
         let before = hub_tree(&ctx);
-        let huge = ext_body(
-            &format!("## Extra\n{}\n", "x".repeat(65 * 1024)),
-            None,
-            None,
-        );
-        let out = over_socket(&ctx, &parent, DESIGN_PUT, &huge, &token);
-        assert!(
-            out.starts_with("HTTP/1.1 413 ") && out.contains("body_too_large"),
-            "{out}"
-        );
         let big = ext_body(
             &format!("## Extra\n{}\n", "x".repeat(33 * 1024)),
             None,
@@ -8461,5 +8552,497 @@ pub(crate) mod tests {
         assert!(repo.contains("Copy suggestion") && !repo.contains("Save hub layer"));
         let wiz = &EXTENSIONS_RS[EXTENSIONS_RS.find("pub fn Wizard(").unwrap()..];
         assert_eq!(wiz.matches("put_ext(").count(), 1);
+    }
+
+    // ---- Changes, situation, proof and the Deploy gate over real worktrees ----
+
+    #[cfg(unix)]
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    /// `intent_at` over repos a (with a worktree, one commit of Build on its branch) and b (no
+    /// clone); returns the id and the worktree.
+    #[cfg(unix)]
+    fn worked(ctx: &Ctx, upto: &str) -> (String, PathBuf) {
+        let hub = hub_path(ctx);
+        std::fs::write(dtech_aidlc_core::repos::path(&hub), r#"{"repos":[{"name":"a","github":"acme/a","description":"A"},{"name":"b","github":"acme/b","description":"B"}]}"#).unwrap();
+        let id = intent_at(ctx, "Work", upto);
+        let clone = hub.join(".dtech-aidlc/repos/a");
+        std::fs::create_dir_all(&clone).unwrap();
+        git(&clone, &["init", "-q", "-b", "main"]);
+        std::fs::write(clone.join("a.txt"), "one\n").unwrap();
+        git(&clone, &["add", "-A"]);
+        git(&clone, &["commit", "-q", "-m", "base"]);
+        let base = git(&clone, &["rev-parse", "HEAD"]);
+        git(&clone, &["remote", "add", "origin", "/nowhere"]);
+        git(&clone, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(
+            &clone,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        let wt = hub.join(".dtech-aidlc/worktrees").join(&id).join("a");
+        let branch = format!("aidlc/{id}");
+        git(
+            &clone,
+            &["worktree", "add", "-q", "-b", &branch, wt.to_str().unwrap()],
+        );
+        std::fs::write(wt.join("a.txt"), "two\n").unwrap();
+        std::fs::write(wt.join("new.txt"), "new\n").unwrap();
+        git(&wt, &["add", "-A"]);
+        let message = dtech_aidlc_core::changes::with_trailers("add new", &id, "build");
+        git(&wt, &["commit", "-q", "-m", &message]);
+        edit_state(ctx, &id, |st| st["repos"][0]["base"] = base.into());
+        intent::report(&hub, "cli", Some(&id), upto).unwrap();
+        (id, wt)
+    }
+
+    #[cfg(unix)]
+    fn edit_state(ctx: &Ctx, id: &str, f: impl FnOnce(&mut serde_json::Value)) {
+        let mut v = st(ctx, id);
+        f(&mut v);
+        let p = intent::intent_dir(&hub_path(ctx), id).join("state.json");
+        std::fs::write(p, v.to_string()).unwrap();
+    }
+
+    /// The PR of acme/a the fake gh reports.
+    #[cfg(unix)]
+    fn set_pr(parent: &std::path::Path, state: &str, head: &str, conclusion: &str) {
+        let pr = serde_json::json!([{"number": 12, "url": "https://github.com/acme/a/pull/12",
+            "state": state, "headRefOid": head,
+            "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": conclusion}]}]);
+        std::fs::write(parent.join("gh.pr.acme-a"), pr.to_string()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commits_are_grouped_and_survive_worktree_removal() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = worked(&ctx, "test");
+        std::fs::write(wt.join("late.txt"), "x").unwrap();
+        let p = format!("/api/intents/{id}/commits");
+        let v = json(&get(&ctx, &p, &token));
+        let a = &v["repos"][0];
+        assert_eq!(
+            (&a["name"], &a["branch"], &a["uncommitted"], &a["unpushed"]),
+            (
+                &"a".into(),
+                &format!("aidlc/{id}").into(),
+                &1.into(),
+                &1.into()
+            )
+        );
+        let c = &a["commits"][0];
+        assert_eq!(
+            (&c["subject"], &c["stage"]),
+            (&"add new".into(), &"build".into())
+        );
+        assert_eq!(
+            c["files"],
+            serde_json::json!([{"path": "a.txt", "added": 1, "deleted": 1}, {"path": "new.txt", "added": 1, "deleted": 0}])
+        );
+        std::fs::remove_dir_all(&wt).unwrap();
+        let after = json(&get(&ctx, &p, &token));
+        assert_eq!(after["repos"][0]["commits"], a["commits"]);
+        assert_eq!(get(&ctx, "/api/intents/nope/commits", &token).status, 404);
+        assert_eq!(get(&ctx, &p, "wrong").status, 401);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commits_error_in_one_repo_keeps_the_others() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, _) = worked(&ctx, "test");
+        let v = json(&get(&ctx, &format!("/api/intents/{id}/commits"), &token));
+        assert_eq!(v["repos"][0]["commits"].as_array().unwrap().len(), 1);
+        assert_eq!(v["repos"][1]["commits"], serde_json::json!([]));
+        assert!(
+            v["repos"][1]["error"].as_str().unwrap().contains("missing"),
+            "{v}"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn patch_returns_changed_lines_of_this_intent_only() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = worked(&ctx, "test");
+        let sha = git(&wt, &["rev-parse", "HEAD"]);
+        let p = |repo: &str, sha: &str| {
+            get(
+                &ctx,
+                &format!("/api/intents/{id}/commits/{repo}/{sha}"),
+                &token,
+            )
+        };
+        let v = json(&p("a", &sha));
+        assert_eq!(v["files"].as_array().unwrap().len(), 2, "{v}");
+        let text = v["files"][0]["patch"].as_str().unwrap();
+        assert!(text.contains("-one\n+two"), "{text}");
+        let base = git(&wt, &["rev-parse", "HEAD^"]);
+        for (repo, sha) in [
+            ("a", base.as_str()),
+            ("a", "HEAD"),
+            ("a", "--all"),
+            ("c", &sha),
+            ("..", &sha),
+        ] {
+            assert_eq!(p(repo, sha).status, 404, "{repo} {sha}");
+        }
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn situation_follows_pr_state() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = worked(&ctx, "deploy");
+        let head = git(&wt, &["rev-parse", "HEAD"]);
+        let kind = || {
+            dtech_aidlc_core::pr_status::forget(&hub_path(&ctx));
+            json(&get(&ctx, &format!("/api/intents/{id}"), &token))["situation"]["kind"].clone()
+        };
+        assert_eq!(kind(), "no_pr");
+        for (state, conclusion, want) in [
+            ("OPEN", "FAILURE", "ci_failed"),
+            ("OPEN", "SUCCESS", "waiting_approval"),
+            ("MERGED", "FAILURE", "ci_failed_after_merge"),
+        ] {
+            set_pr(&parent, state, &head, conclusion);
+            assert_eq!(kind(), want, "{state} {conclusion}");
+        }
+        std::fs::write(parent.join("gh.pr.fail"), "").unwrap();
+        assert_eq!(kind(), "ci_unknown");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ci_reload_returns_new_result_and_time() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = worked(&ctx, "deploy");
+        let head = git(&wt, &["rev-parse", "HEAD"]);
+        set_pr(&parent, "OPEN", &head, "FAILURE");
+        let p = format!("/api/intents/{id}");
+        let row = |r: &Response| json(r)["repos"][0].clone();
+        let first = row(&get(&ctx, &p, &token));
+        assert_eq!(first["ci"], "fail");
+        set_pr(&parent, "OPEN", &head, "SUCCESS");
+        assert_eq!(row(&get(&ctx, &p, &token))["ci"], "fail", "cached");
+        std::thread::sleep(Duration::from_millis(5));
+        let r = post(&ctx, &format!("{p}/ci"), "{}", &token);
+        assert_eq!((r.status, &row(&r)["ci"]), (200, &"pass".into()));
+        assert!(
+            row(&r)["checked_at"].as_str() > first["checked_at"].as_str(),
+            "{r:?}"
+        );
+        assert_eq!(json(&r)["situation"]["kind"], "waiting_approval");
+        assert_eq!(
+            post(&ctx, &format!("{p}/ci"), r#"{"x":1}"#, &token).status,
+            400
+        );
+        assert_eq!(post(&ctx, "/api/intents/nope/ci", "{}", &token).status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// The Deploy approval with `reason`, on the current revision.
+    #[cfg(unix)]
+    fn approve_deploy(ctx: &Ctx, id: &str, token: &str, reason: Option<&str>) -> Response {
+        let rev = st(ctx, id)["stages"]["deploy"]["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let body = gate_body("deploy", "approve", &rev, reason);
+        post(ctx, &format!("/api/intents/{id}/gate"), &body, token)
+    }
+
+    /// Repo b has no clone, so the tests of one risk take it out of the intent.
+    #[cfg(unix)]
+    fn only_a(ctx: &Ctx, id: &str) {
+        edit_state(ctx, id, |st| {
+            st["repos"].as_array_mut().unwrap().truncate(1);
+        });
+        intent::report(&hub_path(ctx), "cli", Some(id), "deploy").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gate_deploy_without_pr_needs_reason() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = worked(&ctx, "deploy");
+        only_a(&ctx, &id);
+        // Pushed, and still nothing to review: no pull request.
+        let head = git(&wt, &["rev-parse", "HEAD"]);
+        edit_state(&ctx, &id, |st| st["repos"][0]["pushed"] = head.into());
+        let r = approve_deploy(&ctx, &id, &token, None);
+        assert_eq!(
+            (r.status, json(&r)["message"].clone()),
+            (
+                409,
+                "approving this deploy overrides: no pull request; give a reason".into()
+            ),
+            "{r:?}"
+        );
+        let r = approve_deploy(&ctx, &id, &token, Some("shipped by hand"));
+        assert_eq!(r.status, 200, "{r:?}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gate_deploy_with_unreadable_pr_needs_reason() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, _) = worked(&ctx, "deploy");
+        only_a(&ctx, &id);
+        std::fs::write(parent.join("gh.pr.fail"), "").unwrap();
+        let r = approve_deploy(&ctx, &id, &token, None);
+        assert_eq!(
+            (r.status, json(&r)["message"].clone()), (409, "approving this deploy overrides: commits not pushed, pull request status unknown; give a reason".into()),
+            "{r:?}"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// An intent from before `pushed`: the merged PR's head proves the work is shipped.
+    #[cfg(unix)]
+    #[test]
+    fn gate_deploy_merged_pr_without_pushed_field_asks_nothing() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = worked(&ctx, "deploy");
+        only_a(&ctx, &id);
+        let head = git(&wt, &["rev-parse", "HEAD"]);
+        set_pr(&parent, "MERGED", &head, "SUCCESS");
+        let r = approve_deploy(&ctx, &id, &token, None);
+        assert_eq!(r.status, 200, "{r:?}");
+        assert_eq!(st(&ctx, &id)["repos"][0]["pushed"], head);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gate_after_a_file_change_names_the_file() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = worked(&ctx, "deploy");
+        std::fs::write(wt.join("late.txt"), "x").unwrap();
+        let r = approve_deploy(&ctx, &id, &token, Some("ok"));
+        let v = json(&r);
+        assert_eq!(
+            (r.status, &v["error"]),
+            (409, &"changed_after_report".into())
+        );
+        assert!(
+            v["message"].as_str().unwrap().contains("a: late.txt"),
+            "{v}"
+        );
+        assert_eq!(st(&ctx, &id)["stages"]["deploy"]["status"], "ready");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+
+    #[cfg(unix)]
+    #[test]
+    fn proof_route_serves_png_after_worktree_removal() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = worked(&ctx, "test");
+        let hub = hub_path(&ctx);
+        dtech_aidlc_core::proof::prepare(&hub, &id, "test").unwrap();
+        std::fs::write(
+            dtech_aidlc_core::proof::dir(&hub, &id, "test").join("page.png"),
+            PNG,
+        )
+        .unwrap();
+        std::fs::remove_dir_all(wt).unwrap();
+        let v = json(&get(&ctx, &format!("/api/intents/{id}"), &token));
+        assert_eq!(
+            v["stages"][3]["proof"]["screenshots"],
+            serde_json::json!(["page.png"])
+        );
+        let r = get(
+            &ctx,
+            &format!("/api/intents/{id}/proof/test/page.png"),
+            &token,
+        );
+        assert_eq!(
+            (r.status, r.content_type, r.body),
+            (
+                200,
+                "image/png".into(),
+                String::from_utf8_lossy(PNG).into_owned()
+            )
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn proof_route_refuses_all_but_real_images() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, _) = worked(&ctx, "test");
+        let hub = hub_path(&ctx);
+        dtech_aidlc_core::proof::prepare(&hub, &id, "test").unwrap();
+        let dir = dtech_aidlc_core::proof::dir(&hub, &id, "test");
+        std::fs::write(dir.join("ok.png"), PNG).unwrap();
+        std::fs::write(dir.join("x.svg"), "<svg/>").unwrap();
+        std::fs::write(dir.join("text.png"), "hello").unwrap();
+        std::fs::write(
+            dir.join("big.png"),
+            [PNG, &vec![0; 5 * 1024 * 1024]].concat(),
+        )
+        .unwrap();
+        std::fs::write(hub.join("secret.png"), PNG).unwrap();
+        std::os::unix::fs::symlink(hub.join("secret.png"), dir.join("link.png")).unwrap();
+        let at = |stage: &str, name: &str| {
+            get(
+                &ctx,
+                &format!("/api/intents/{id}/proof/{stage}/{name}"),
+                &token,
+            )
+            .status
+        };
+        assert_eq!(at("test", "ok.png"), 200);
+        for name in [
+            "x.svg",
+            "text.png",
+            "big.png",
+            "link.png",
+            "none.png",
+            "..",
+            "%2e%2e",
+            ".gitignore",
+            "a%2fb.png",
+        ] {
+            assert_eq!(at("test", name), 404, "{name}");
+        }
+        assert_eq!(at("nope", "ok.png"), 404);
+        assert_eq!(at("build", "ok.png"), 404);
+        let path = format!("/api/intents/{id}/proof/test/ok.png");
+        assert_eq!(get(&ctx, &path, "wrong").status, 401);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn proof_screenshots_stay_out_of_hub_git() {
+        let (ctx, parent, _) = fixture_gh();
+        let (id, _) = worked(&ctx, "test");
+        let hub = hub_path(&ctx);
+        git(&hub, &["init", "-q"]);
+        dtech_aidlc_core::proof::prepare(&hub, &id, "test").unwrap();
+        std::fs::write(
+            dtech_aidlc_core::proof::dir(&hub, &id, "test").join("page.png"),
+            PNG,
+        )
+        .unwrap();
+        assert!(!git(&hub, &["status", "--porcelain", "-uall"]).contains("proof"));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    // ---- Limits (S5) ----
+
+    #[test]
+    fn task_description_limits_round_trip_and_name_themselves() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let max = dtech_aidlc_core::task::DESCRIPTION_MAX;
+        // Three bytes each in UTF-8, and the worst case for JSON: a control character is 6.
+        for text in ["\u{1ec7}".repeat(max / 3), "\u{1}".repeat(max)] {
+            let body = serde_json::json!({"title": "T", "description": text}).to_string();
+            let r = post(&ctx, "/api/tasks", &body, &token);
+            assert_eq!(r.status, 200, "{}", json(&r)["message"]);
+            let id = json(&r)["id"].as_str().unwrap().to_owned();
+            let back = json(&get(&ctx, &format!("/api/tasks/{id}"), &token));
+            assert_eq!(back["description"], text.as_str());
+            // An edit at the limit, of the characters JSON and a form could change.
+            let edited = "\"q\"\r\n\\n\n".repeat(max / 8);
+            assert_eq!(edited.len(), max);
+            let body = serde_json::json!({ "description": edited }).to_string();
+            let r = put(&ctx, &format!("/api/tasks/{id}"), &body, &token);
+            assert_eq!(r.status, 200, "{}", json(&r)["message"]);
+            let back = json(&get(&ctx, &format!("/api/tasks/{id}"), &token));
+            assert_eq!(back["description"], edited.as_str());
+        }
+        let over =
+            serde_json::json!({"title": "T", "description": "x".repeat(max + 1)}).to_string();
+        let edit = serde_json::json!({"description": "x".repeat(max + 1)}).to_string();
+        let new = post(&ctx, "/api/tasks", &over, &token);
+        for r in [new, put(&ctx, "/api/tasks/t-0001", &edit, &token)] {
+            let v = json(&r);
+            assert_eq!((r.status, &v["field"]), (400, &"description".into()), "{v}");
+            assert_eq!(
+                v["message"],
+                "the description is 65,537 bytes; the limit is 65,536 bytes (64 KiB)"
+            );
+        }
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn body_over_cap_is_413_and_names_the_limit() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let r = post(&ctx, "/api/tasks", &"x".repeat(MAX_BODY + 1), &token);
+        assert_eq!(r.status, 413);
+        assert_eq!(
+            json(&r)["message"],
+            "The text is too long for one request (limit 512 KiB)."
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// The longest text each form allows, in the widest JSON form, is judged by its own rule.
+    #[test]
+    fn advertised_limits_never_413() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let id = intent_at(&ctx, "Limits", "deploy");
+        let wide = |n: usize| "\u{1}".repeat(n);
+        let answers: serde_json::Map<String, serde_json::Value> = (0..8)
+            .map(|i| (format!("q{i}"), serde_json::json!({"text": wide(2000)})))
+            .collect();
+        let posts = [
+            (
+                "answer",
+                serde_json::json!({"turn": 1, "answers": answers, "note": wide(8000)}),
+            ),
+            (
+                "gate",
+                serde_json::json!({"stage": "deploy", "decision": "reject", "revision": "r", "reason": wide(2000)}),
+            ),
+            (
+                "back",
+                serde_json::json!({"to": "plan", "reason": wide(2000)}),
+            ),
+            ("close", serde_json::json!({"reason": wide(2000)})),
+        ];
+        for (route, body) in posts {
+            let r = post(
+                &ctx,
+                &format!("/api/intents/{id}/{route}"),
+                &body.to_string(),
+                &token,
+            );
+            assert!(![404, 413].contains(&r.status), "{route}: {}", r.status);
+        }
+        let r = put(
+            &ctx,
+            DESIGN_PUT,
+            &ext_body(&wide(32 * 1024), None, None),
+            &token,
+        );
+        assert!(![404, 413].contains(&r.status), "extension: {}", r.status);
+        std::fs::remove_dir_all(parent).unwrap();
     }
 }
