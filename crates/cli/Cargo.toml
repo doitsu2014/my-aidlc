@@ -83,5 +83,9 @@ name = "parity"
 path = "../../tests/parity.rs"
 
 [[test]]
+name = "removal"
+path = "../../tests/removal.rs"
+
+[[test]]
 name = "central_db"
 path = "../../tests/central_db.rs"

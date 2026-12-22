@@ -1,13 +1,13 @@
 //! `dtech-aidlc monitor`: the web Monitor's data (`core::telemetry`) as plain text, for every
 //! registered repo. No server and no UI; the charts live in `dtech-aidlc-web` only.
 
-use dtech_aidlc_core::{home, stages::STAGES, telemetry};
+use dtech_aidlc_core::{home, removal, stages::STAGES, telemetry};
 use serde_json::Value;
 
 /// Events read per call, as the web Monitor reads them.
 const MAX_EVENTS: usize = 5000;
 
-/// `{events, usage, skipped}` over the registered repos, or one with `repo`; only intent `id`
+/// `{events, removed, usage, skipped}` over the registered repos, or one with `repo`; only intent `id`
 /// when given.
 pub fn data(id: Option<&str>, repo: Option<&str>) -> Result<Value, String> {
     let roots = home::roots(&home::dir()?)?;
@@ -25,7 +25,7 @@ pub fn data(id: Option<&str>, repo: Option<&str>) -> Result<Value, String> {
     };
     let mut usage = telemetry::usage(&roots, &q.join("&")).map_err(fail)?;
     q.push(format!("limit={MAX_EVENTS}"));
-    let mut v = telemetry::query(&roots, &q.join("&")).map_err(fail)?;
+    let mut v = removal::events(&roots, &q.join("&")).map_err(fail)?;
     v["usage"] = usage["usage"].take();
     Ok(v)
 }
@@ -37,8 +37,12 @@ pub fn render(v: &Value, id: Option<&str>, last: usize) -> String {
     let mut out = String::new();
     match id {
         None => {
+            let removed: &[Value] = v["removed"].as_array().map_or(&[], Vec::as_slice);
             out += "Intents\n";
-            out += &intents(events, usage);
+            out += &intents(events, usage, removed);
+            if let Some(line) = not_listed(removed.len()) {
+                out += &format!("{line}\n");
+            }
             let n = events.len().min(last);
             out += &format!("\nEvents (newest {n} of {}; times UTC)\n", events.len());
             let mut rows = vec![head(&[
@@ -60,7 +64,7 @@ pub fn render(v: &Value, id: Option<&str>, last: usize) -> String {
             out += &table(&rows);
         }
         Some(id) => {
-            out += &intents(events, usage);
+            out += &intents(events, usage, &[]);
             out += "\nTimeline (times UTC)\n";
             let mut span = None;
             for e in events {
@@ -101,12 +105,26 @@ pub fn render(v: &Value, id: Option<&str>, last: usize) -> String {
     out.trim_end().to_owned()
 }
 
-/// One row per (repo, intent) in first-seen order, then the turns that name no single intent.
-fn intents(events: &[Value], usage: &[Value]) -> String {
+/// How many intents a person removed; the web Monitor says the same under its table.
+fn not_listed(removed: usize) -> Option<String> {
+    match removed {
+        0 => None,
+        1 => Some("1 removed intent is not listed. The events still count it.".into()),
+        n => Some(format!(
+            "{n} removed intents are not listed. The events still count them."
+        )),
+    }
+}
+
+/// One row per (repo, intent) in first-seen order without the `removed` ones, then the turns that
+/// name no single intent.
+fn intents(events: &[Value], usage: &[Value], removed: &[Value]) -> String {
+    let is_removed =
+        |repo: &str, id: &str| removed.iter().any(|r| r["repo"] == repo && r["id"] == id);
     let mut order: Vec<(String, String)> = vec![];
     for e in events {
         let k = (s(&e["repo"]), s(&e["trace_id"]));
-        if !k.1.is_empty() && !order.contains(&k) {
+        if !k.1.is_empty() && !order.contains(&k) && !is_removed(&k.0, &k.1) {
             order.push(k);
         }
     }

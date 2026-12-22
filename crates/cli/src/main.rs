@@ -85,7 +85,7 @@ impl Args {
         while let Some(x) = it.next() {
             match x.as_str() {
                 "--json" => a.json = true,
-                "--hook" | "--dry-run" => a.flags.push((x, String::new())),
+                "--hook" | "--dry-run" | "--yes" => a.flags.push((x, String::new())),
                 "--parent" | "--note" | "--reason" | "--harness" | "--hub" | "--name"
                 | "--task" | "--hints" | "--description" | "--revision" | "--repo" | "--limit"
                 | "--github" | "--path" | "--default-branch" | "--gates" | "--max-parallel"
@@ -497,6 +497,9 @@ fn render(v: &Value) -> String {
                     );
                 }
             }
+            ("removal", r) => {
+                out += &format!("removed: by {} at {}\n", cell(&r["by"]), cell(&r["at"]));
+            }
             (_, Value::Array(items)) => {
                 let items: Vec<String> = items.iter().map(cell).collect();
                 out += &format!(
@@ -720,9 +723,24 @@ fn monitor_report(a: &Args) -> ExitCode {
 /// A `settings::run` command: pretty JSON with `--json`, else the text view; exit 1 on a
 /// refusal, 2 on bad usage.
 fn settings_cmd(a: &Args) -> ExitCode {
+    let print = |v: &Value| {
+        if a.json {
+            println!("{}", serde_json::to_string_pretty(v).expect("json"));
+        } else if v["removals"].is_array() {
+            println!(
+                "{}",
+                settings::render_removals(v, a.flag("--yes").is_some())
+            );
+        } else {
+            println!("{}", render(v));
+        }
+    };
     match settings::run(a) {
-        Ok(v) if a.json => println!("{}", serde_json::to_string_pretty(&v).expect("json")),
-        Ok(v) => println!("{}", render(&v)),
+        Ok(v) => print(&v),
+        Err(settings::Fail::Incomplete(v)) => {
+            print(&v);
+            return ExitCode::FAILURE;
+        }
         Err(settings::Fail::Usage(e)) => {
             eprintln!("dtech-aidlc: {e}");
             return ExitCode::from(2);

@@ -4,6 +4,18 @@ use common::*;
 use dtech_aidlc_core::{config, install, stages};
 use serde_json::{json, Value};
 
+/// AC23
+#[test]
+fn install_denies_intent_remove() {
+    let root = tmp();
+    install::install(&root, "claude").unwrap();
+    let settings: Value = serde_json::from_str(&read(&root, ".claude/settings.json")).unwrap();
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    for rule in ["close", "intent remove"] {
+        assert!(deny.contains(&json!(format!("Bash(dtech-aidlc {rule}:*)"))));
+    }
+}
+
 #[test]
 fn install_writes_every_file_with_the_configured_model() {
     let root = tmp();
@@ -238,7 +250,7 @@ fn rerun_keeps_user_settings_and_writes_nothing_new() {
     assert_eq!(read(&root, ".mcp.json"), saved_mcp);
     assert_eq!(s["permissions"]["allow"], json!(["Bash(make:*)"]));
     let deny = s["permissions"]["deny"].as_array().unwrap();
-    assert_eq!(deny.len(), 6);
+    assert_eq!(deny.len(), 7);
     assert!(deny.contains(&json!("Bash(dtech-aidlc back:*)")));
     assert!(!deny.iter().any(|r| r.as_str().unwrap().contains("decide")));
     let m: Value = serde_json::from_str(&read(&root, ".mcp.json")).unwrap();
