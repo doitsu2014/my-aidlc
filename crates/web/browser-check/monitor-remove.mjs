@@ -1,5 +1,5 @@
-// Browser check: removing finished intents on Monitor (AC2, AC3, AC4, AC6, AC9, AC13), at 1440 and 375 px, each on
-// its own throwaway hub. Usage: node monitor-remove.mjs <screenshot-dir>. See README.md.
+// Browser check: removing finished intents on Monitor (AC1, AC2, AC3, AC4, AC6, AC9, AC13, AC16, AC27, AC45), at 1440
+// and 375 px, each on its own throwaway hub. Usage: node monitor-remove.mjs <screenshot-dir>. See README.md.
 import fs from "node:fs";
 import path from "node:path";
 import { check, focused, Hub, main, outDir, scrollsSideways, textOf, until, VIEWPORTS } from "./fixture.mjs";
@@ -22,6 +22,7 @@ async function checks(name, width, height) {
     const dirty = hub.intent("Try the new parser", "done", { repos: ["api", "web"] });
     fs.writeFileSync(path.join(hub.worktree(dirty, "web"), "notes.txt"), "not saved\n");
     const stuck = hub.intent("Speed up the build", "done", { repos: ["api", "web"], files: { web: ["target/deep/app"] } });
+    const unanswered = ["Sort the invoices by date", "Tidy the settings page"].map((title) => hub.intent(title, "done", { repos: ["api"] }));
     await hub.serve();
     const page = await hub.page(width, height);
     await hub.open(page, "/monitor");
@@ -140,6 +141,39 @@ async function checks(name, width, height) {
     await page.click("#remove-confirm");
     await closed();
     check("AC13", (await until(() => gone(stuck))) && !fs.existsSync(trash), `${name}: a second try finishes it`);
+
+    // ---- No answer to the first of two requests ----
+    await pick(...unanswered);
+    await openDialog();
+    const sentBefore = removals();
+    let lost = null;
+    const loseFirstRemoval = (request) => {
+      const id = new URL(request.url()).pathname.match(/^\/api\/intents\/([^/]+)\/remove$/)?.[1];
+      if (lost || !id || request.method() !== "POST") return request.continue();
+      lost = id;
+      return request.abort();
+    };
+    page.on("request", loseFirstRemoval);
+    await page.setRequestInterception(true);
+    await page.click("#remove-confirm");
+    await until(() => page.$("#remove-result"));
+    await page.setRequestInterception(false);
+    page.off("request", loseFirstRemoval);
+    const answered = unanswered.find((id) => id !== lost);
+    const onDisk = (id) => fs.existsSync(path.dirname(hub.worktree(id, "api")));
+    check("AC45", removals() === sentBefore + 2, `${name}: the next intent is still sent after a lost answer`);
+    const noAnswer = await textOf(page, "#remove-result");
+    check("AC45", unanswered.includes(lost) && noAnswer.includes(lost) && noAnswer.includes("No answer from the hub. It may still be deleting."), `${name}: the result says the hub may still be deleting`);
+    check("AC45", !(await page.$(`${DIALOG} .callout.err, ${DIALOG} [role="alert"]`)), `${name}: it is not shown as an error`);
+    check("AC45", (await until(() => gone(answered))) && !onDisk(answered), `${name}: the other intent is removed`);
+    check("AC45", (await inTable(lost)) && (await inSidebar(lost)) && onDisk(lost), `${name}: the one without an answer stays listed`);
+    await shot("9-no-answer");
+    await page.click("#remove-cancel");
+    await closed();
+    await openDialog();
+    await page.click("#remove-confirm");
+    await closed();
+    check("AC45", (await until(() => gone(lost))) && !onDisk(lost), `${name}: a second try removes it`);
 
     // ---- The page of a removed intent ----
     await hub.open(page, `/board/intent/${login}`);

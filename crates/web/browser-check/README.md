@@ -58,8 +58,9 @@ stays on, because Monitor's rows come from events.
 
 - `monitor-remove.mjs`: picking, the confirmation (worktrees, ignored files, what is kept, focus),
   Cancel and Escape, two intents and one, Live refresh and reload, a refusal, a folder that cannot be
-  deleted and the second try, and the page of a removed intent. It must not run as root: root can delete
-  from a read-only folder.
+  deleted and the second try, a request without an answer (the script aborts it, so it never reaches the
+  hub) and the next intent after it, and the page of a removed intent. It must not run as root: root can
+  delete from a read-only folder.
 - `logo.mjs`: every hub page in dark and light, on desktop and in the open drawer.
 - `suggest.mjs`: no call without a click, one call per click, the four reasons to use the task text
   instead, and a late answer. One case waits the real 30 s limit.
