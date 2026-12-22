@@ -5,7 +5,7 @@
 | Area | GATE |
 | Component | Hub (web app and CLI) |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.15.0 (Go back and "Approve anyway" 2.28.0; ready-without-decision waits 2.27.0) |
+| Delivered in | 2.15.0 (Go back and "Approve anyway" 2.28.0; Go back without a decision card 2.32.0; ready-without-decision waits 2.27.0) |
 | Related | [CLI-01 Workflow](../cli/01-workflow.md), [App-04 Board](04-board.md), [App-06 Runner](06-runner.md), [App-11 Deploy and CI](11-deploy-ci.md) |
 
 ## 1. Summary

@@ -2,10 +2,11 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
-## Unreleased
+## 2.32.0
 
 - The intent page always offers "Go back to an earlier stage" when no decision card does: under a session's questions or a blocked run it is open, otherwise folded. It needs a reason, closes the pending questions and queues the chosen stage. Pause a running session first. Before, a delegated or unfinished stage could only go back with `dtech-aidlc back` in a terminal. New route: `POST /api/intents/<id>/back` `{from, to, reason}`.
 - Runner sessions point the person to that card instead of asking them to confirm they moved the intent.
+- The sidebar shows the hub's version, and the Events table on an intent's Telemetry tab is paged, 50 rows a page.
 
 ## 2.31.0
 
