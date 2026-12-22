@@ -2,6 +2,36 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.33.0
+
+Update and restart the hub to get these changes. The version in the sidebar must be 2.33.0 or newer.
+
+GitHub push and closing:
+
+- A new GitHub sign-in (Settings or `dtech-aidlc github login`) asks for the `workflow` scope, so an intent that changes `.github/workflows/` can be pushed. The scope lets agents change CI files. A login made earlier keeps its old scopes: sign in again, or run `gh auth refresh -h github.com -s workflow`. A fine-grained token needs `Workflows: Read and write`.
+- The hub pushes the intent's branches itself before the Deploy session starts, so a repo's `pre-push` hook now runs in the hub process, for at most 3 minutes. A refused push blocks the intent with the reason and the fix, and "Retry push" goes on with the same intent.
+- An intent no longer closes when a push or a pull request failed. Closing asks with the repos that have no pull request, and records the ones left unpushed.
+- Approving Deploy without a note is refused while commits are not pushed, in every channel; scripts must pass `--note`. On the board a missing or unreadable pull request also needs a reason.
+
+Commits:
+
+- In a hub, `dtech-aidlc report` commits what is left in each worktree with the trailers `Dtech-Aidlc-Intent` and `Dtech-Aidlc-Stage`. It is refused when a commit hook fails, or when an unignored file lies under `target/` or `.dtech-aidlc/`: remove or ignore it. A file already committed there is not part of the reviewed revision.
+- A commit of the current stage without these trailers refuses the report. This includes an intent that was already in Build when you update. To go on, reword the commits, or run `git reset --soft <commit>` to the commit before them and report again.
+- Build, Test and Deploy cannot be approved while a worktree has uncommitted files (`changed_after_report`).
+- The intent page has a Changes panel: repos, commits, files and diffs as a tree.
+
+Task description:
+
+- A description can hold 64 KiB (65,536 bytes) instead of 4 KiB. A longer one is refused with a message that names the limit, and the form keeps the text.
+
+Intent page:
+
+- One status panel leads the page. It says what happened, how to fix it, and has one main action. The board, the task page and the intent page use the same words. Run and Retry moved there from the Runner card.
+- "Reload CI" reads GitHub again at once, and the page shows when CI was read.
+- A follow-up intent for a pull request merged with failing CI can start from Deploy too.
+- Each stage is a card with its result, time and proof; it opens the stage's report. Agents save UI screenshots in the intent's `proof/<stage>/` folder (kept out of git), and the page shows them under the report.
+- Past answers, the resolved brief and the Standard and Repo extension layers show as Markdown with the Preview / Source switch, as reports and descriptions already do.
+
 ## 2.32.0
 
 - The intent page always offers "Go back to an earlier stage" when no decision card does: under a session's questions or a blocked run it is open, otherwise folded. It needs a reason, closes the pending questions and queues the chosen stage. Pause a running session first. Before, a delegated or unfinished stage could only go back with `dtech-aidlc back` in a terminal. New route: `POST /api/intents/<id>/back` `{from, to, reason}`.

@@ -221,6 +221,16 @@ fn task_new_list_show() {
     );
     let (ok, _, err) = cli(&root, &["task", "new", ""]);
     assert!(!ok && err.contains("a title is required"), "{err}");
+    // Windows caps a whole command line at 32,767 characters; the core test covers the limit there.
+    #[cfg(unix)]
+    {
+        let long = "x".repeat(65_537);
+        let (ok, _, err) = cli(&root, &["task", "new", "X", "--description", &long]);
+        assert!(
+            !ok && err.contains("the limit is 65,536 bytes (64 KiB)"),
+            "{err}"
+        );
+    }
     let (ok, _, err) = cli(&root, &["task", "new", "X", "--hints", "nope"]);
     assert!(
         !ok && err.contains("nope") && err.contains("repos.json"),
@@ -515,7 +525,9 @@ fn cli_and_board_decisions_are_equivalent() {
         for k in ["at", "via", "origin"] {
             deploy.remove(k);
         }
-        st
+        // The board records what the approval overrides before the same reason.
+        let prefix = "Override (commits not pushed, pull request status unknown): ";
+        serde_json::from_str::<serde_json::Value>(&st.to_string().replace(prefix, "")).unwrap()
     };
     for (decision, reason) in [("approve", "ok"), ("reject", "redo")] {
         for h in [&a, &b] {
@@ -706,7 +718,7 @@ fn task_json_unchanged() {
         .to_owned();
     let (ok, out, err) = cli(&root, &["task", "list", "--json"]);
     assert!(ok, "{err}");
-    let want = "[\n  {\n    \"id\": \"t-0001\",\n    \"title\": \"X\",\n    \"description\": \"\",\n    \"type\": \"feature\",\n    \"status\": \"Active\",\n    \"repo_hints\": [],\n    \"intents\": [\n      \"ID\"\n    ],\n    \"suggest_done\": false,\n    \"intents_detail\": [\n      {\n        \"id\": \"ID\",\n        \"title\": \"I\",\n        \"stage\": \"plan\",\n        \"status\": \"pending\",\n        \"repos\": [],\n        \"runner\": \"queued\",\n        \"runner_reason\": null,\n        \"runner_block\": null\n      }\n    ]\n  }\n]\n";
+    let want = "[\n  {\n    \"id\": \"t-0001\",\n    \"title\": \"X\",\n    \"description\": \"\",\n    \"type\": \"feature\",\n    \"status\": \"Active\",\n    \"repo_hints\": [],\n    \"intents\": [\n      \"ID\"\n    ],\n    \"suggest_done\": false,\n    \"intents_detail\": [\n      {\n        \"id\": \"ID\",\n        \"title\": \"I\",\n        \"stage\": \"plan\",\n        \"status\": \"pending\",\n        \"repos\": [],\n        \"runner\": \"queued\",\n        \"runner_reason\": null,\n        \"runner_block\": null,\n        \"situation\": {\n          \"kind\": \"queued\",\n          \"stage\": \"plan\"\n        }\n      }\n    ]\n  }\n]\n";
     assert_eq!(out, want.replace("ID", &id));
     let (ok, out, err) = cli(&root, &["task", "show", "t-0001", "--json"]);
     assert!(ok, "{err}");

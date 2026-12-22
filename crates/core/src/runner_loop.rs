@@ -6,8 +6,8 @@ use crate::keychain::Keychain;
 use crate::runner::{self, Ident, Next, Run};
 use crate::spawn::{self, Tools};
 use crate::{
-    ai, config, github, intent, live_log, pr_status, repos, session_usage, stages, store,
-    telemetry, util, worktree,
+    ai, changes, config, github, intent, live_log, pr_status, proof, repos, session_usage, stages,
+    store, telemetry, util, worktree,
 };
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
@@ -599,6 +599,16 @@ impl Runner {
         match self.try_start(id, run, now_ms, timeout_ms) {
             Ok(()) => true,
             Err(reason) => {
+                // The run is blocked at the stage it was about to start, not at its last one.
+                if let Ok(stage) = intent::current_of(&self.hub, id) {
+                    self.set(id, |r| {
+                        if r.stage != stage {
+                            r.stage = stage.into();
+                            r.spawns = 0;
+                            r.retries = 0;
+                        }
+                    });
+                }
                 self.block(id, reason);
                 false
             }
@@ -644,10 +654,19 @@ impl Runner {
             worktree::prepare(&hub, id, &frozen, &self.tools.github_url, &se.git)?;
             // Pin each repo's base commit once; the repo extension layer reads only that (D5).
             intent::record_bases(&hub, id)?;
+            // The hub pushes before Deploy, so it can name a refusal and retry only the push.
+            if stage == "deploy" {
+                let (pushed, refused) = changes::push_all(&hub, &intent::state(&hub, id)?, &se.git);
+                intent::record_pushed(&hub, id, &pushed)?;
+                refused?;
+            }
             hub.join(".dtech-aidlc").join("worktrees").join(id)
         } else {
             dir.clone()
         };
+        if intent::takes_screenshots(stage) {
+            proof::prepare(&hub, id, stage)?;
+        }
         // Invalid extensions block every stage before any session (P2d D9).
         intent::check_brief(&hub, id)?;
         let clones: Vec<PathBuf> = repos::load_hub(&hub)

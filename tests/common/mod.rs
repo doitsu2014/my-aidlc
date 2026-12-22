@@ -59,7 +59,9 @@ pub fn state(root: &Path, id: &str) -> Value {
 pub fn pass_stage(root: &Path, id: &str, stage: &str) {
     write_artifact(root, id, stage);
     intent::report(root, "cli", Some(id), stage).unwrap();
-    intent::approve(root, id, stage, None).unwrap();
+    // A deploy without a remote is approved with a note.
+    let note = (stage == "deploy").then_some("no remote");
+    intent::approve(root, id, stage, note).unwrap();
 }
 
 pub fn read(root: &Path, rel: &str) -> String {

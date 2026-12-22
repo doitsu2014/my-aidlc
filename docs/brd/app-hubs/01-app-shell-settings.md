@@ -89,7 +89,7 @@ BR-ACC-11 (CLI equivalents) moved to [BR-PAR-01](../cli/06-hub-commands-parity.m
 ## 8. Non-functional requirements
 
 - Token only in the `Authorization` header after first open; kept in memory, never in browser storage, links (except the same-origin fragment), titles or logs.
-- Body size limit on every write (4 KiB; 64 KiB for extensions); 401/403/405/413/415/421 for bad requests.
+- Body size limit on every write (512 KiB, 413 `body_too_large`); long fields have their own limits, named in the refusal; 401/403/405/413/415/421 for bad requests.
 - CSP with a per-response nonce; only `theme.rs` may use browser storage, for two fixed keys (enforced by a test).
 
 ## 9. Data
@@ -120,7 +120,7 @@ Done.
 | Gap | Impact |
 |---|---|
 | Token stays in the URL fragment for in-app navigation; reloading after rotate gives 401 | Minor |
-| A PUT body (≤ 4 KiB) is read before the auth check | Minor |
+| A PUT body (≤ 512 KiB) is read before the auth check | Minor |
 | Vim mode checked in Chrome only | Minor |
 | Admin Tools has no CLI command | By decision |
 

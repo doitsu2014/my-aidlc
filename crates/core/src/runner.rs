@@ -3,7 +3,7 @@
 //! here; the runner loop (`runner_loop`) acts on [`decide`]. An intent with no runner state is
 //! not managed. Run logs (`runs/`) stay files.
 
-use crate::{db, intent, util};
+use crate::{db, github, intent, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -130,6 +130,13 @@ pub enum BlockKind {
     ReposChange,
     Stopped,
     Restarted,
+    /// GitHub refused the push for the missing `workflow` permission (method A, method B).
+    PushWorkflowLogin,
+    PushWorkflowToken,
+    /// Any other push failure before Deploy.
+    PushFailed,
+    /// The stage's report could not commit its changes (see [`block_info`]).
+    CommitFailed,
     Other,
 }
 
@@ -147,6 +154,12 @@ impl BlockKind {
             BlockKind::Stopped
         } else if reason.starts_with(RESTARTED_PREFIX) {
             BlockKind::Restarted
+        } else if reason.starts_with(github::PUSH_WORKFLOW_LOGIN) {
+            BlockKind::PushWorkflowLogin
+        } else if reason.starts_with(github::PUSH_WORKFLOW_TOKEN) {
+            BlockKind::PushWorkflowToken
+        } else if reason.starts_with(github::PUSH_FAILED) {
+            BlockKind::PushFailed
         } else {
             BlockKind::Other
         }
@@ -159,6 +172,10 @@ impl BlockKind {
             BlockKind::ReposChange => "repos_change",
             BlockKind::Stopped => "stopped",
             BlockKind::Restarted => "restarted",
+            BlockKind::PushWorkflowLogin => "push_workflow_login",
+            BlockKind::PushWorkflowToken => "push_workflow_token",
+            BlockKind::PushFailed => "push_failed",
+            BlockKind::CommitFailed => "commit_failed",
             BlockKind::Other => "other",
         }
     }
@@ -171,7 +188,26 @@ pub fn block_info(st: &Value, run: &Run) -> Value {
     if run.state != "blocked" {
         return Value::Null;
     }
-    let kind = BlockKind::classify(run.reason.as_deref().unwrap_or_default());
+    let reason = run.reason.as_deref().unwrap_or_default();
+    let mut kind = BlockKind::classify(reason);
+    let mut detail = match kind {
+        BlockKind::PushWorkflowLogin | BlockKind::PushWorkflowToken | BlockKind::PushFailed => {
+            reason
+                .split_once(": ")
+                .and_then(|(_, rest)| rest.split_once(": "))
+        }
+        _ => None,
+    };
+    // A session that ended without a report because the report could not commit: say that.
+    if matches!(
+        kind,
+        BlockKind::SessionExit | BlockKind::StageTimeout(_) | BlockKind::Stopped
+    ) {
+        if let Some(note) = commit_failure(st, run) {
+            kind = BlockKind::CommitFailed;
+            detail = Some(("", note));
+        }
+    }
     let timeout = match &kind {
         BlockKind::StageTimeout(t) => Some(t.clone()),
         _ => None,
@@ -204,8 +240,24 @@ pub fn block_info(st: &Value, run: &Run) -> Value {
     };
     json!({"kind": kind.as_str(), "stage": run.stage, "timeout": timeout, "count": count,
         "last_at": last_at, "retries": run.retries, "spawns": run.spawns,
-        "plan_accepts": plan_accepts, "log": run.log})
+        "plan_accepts": plan_accepts, "log": run.log,
+        "repo": detail.map(|(r, _)| r).filter(|r| !r.is_empty()), "message": detail.map(|(_, m)| m)})
 }
+
+/// The reason of the `commit-failed` entry when that is how this run's last report ended. An
+/// entry from an earlier session never explains a later block.
+fn commit_failure<'a>(st: &'a Value, run: &Run) -> Option<&'a str> {
+    let since = util::iso(run.started_at?);
+    let last = st["history"].as_array()?.iter().rev().find(|e| {
+        e["stage"] == run.stage.as_str()
+            && (e["action"] == "report" || e["action"] == COMMIT_FAILED)
+    })?;
+    (last["action"] == COMMIT_FAILED && last["at"].as_str()? >= since.as_str())
+        .then(|| last["note"].as_str().unwrap_or_default())
+}
+
+/// The history action of a report whose commit failed.
+pub const COMMIT_FAILED: &str = "commit-failed";
 
 fn exists(hub: &Path, id: &str) -> bool {
     util::valid_id(id) && intent::intent_dir(hub, id).join("state.json").is_file()
@@ -725,6 +777,10 @@ fn plan_accepted_since(st: &Value, started_at: Option<i64>) -> bool {
     })
 }
 
+/// The starts of [`ci_reason`], read back by `situation` for a board row.
+pub const CI_FAILED_PREFIX: &str = "CI failed";
+pub const CI_PENDING_PREFIX: &str = "waiting for CI";
+
 /// The runner's reason while a deploy waits on a person, from the repos' CI (`detail["repos"]`
 /// after `pr_status::attach`); `None` without CI to report.
 pub fn ci_reason(repos: &Value) -> Option<String> {
@@ -750,11 +806,11 @@ pub fn ci_reason(repos: &Value) -> Option<String> {
     };
     match rollup(repos) {
         Ci::Fail => Some(format!(
-            "CI failed{}; send the deploy back to Build with the CI failure, or approve anyway with a reason",
+            "{CI_FAILED_PREFIX}{}; send the deploy back to Build with the CI failure, or approve anyway with a reason",
             names("failed")
         )),
         Ci::Pending => Some(format!(
-            "waiting for CI{}; decide the deploy once it settles",
+            "{CI_PENDING_PREFIX}{}; decide the deploy once it settles",
             names("pending")
         )),
         Ci::Pass => Some("CI passed; approve or reject the deploy".into()),
@@ -790,7 +846,8 @@ pub fn view(hub: &Path, id: &str) -> Value {
         Value::Null
     };
     json!({"state": r.state, "stage": r.stage, "pid": r.pid, "elapsed_ms": elapsed, "retries": r.retries,
-        "spawns": r.spawns, "reason": r.reason, "log_tail": tail, "ai": r.ai, "block": block})
+        "spawns": r.spawns, "reason": r.reason, "log_tail": tail, "ai": r.ai, "block": block,
+        "started_at": r.started_at.map(util::iso), "timeout_ms": r.timeout_ms})
 }
 
 #[cfg(test)]
@@ -1207,6 +1264,38 @@ mod tests {
         }
     }
 
+    const OAUTH_REFUSAL: &str = "! [remote rejected] HEAD -> aidlc/x (refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope)";
+
+    /// A failed commit explains only the block of the session that tried it, and never hides a
+    /// refused push.
+    #[test]
+    fn block_info_commit_failed_only_for_this_run() {
+        let mut run = Run::from_json(
+            &json!({"state": "blocked", "stage": "build", "queued_at": 1,
+            "started_at": 1766236020000_i64, "spawns": 1, "retries": 0,
+            "reason": "session exited 0 without reporting or asking"}),
+        )
+        .unwrap();
+        let entry = |action: &str, ms: i64| json!({"action": action, "stage": "build", "note": "a: lint", "at": util::iso(1766236020000 + ms)});
+        let kind = |history: Value, run: &Run| {
+            block_info(&json!({ "history": history }), run)["kind"].clone()
+        };
+        let failed = json!([entry("commit-failed", 1_000)]);
+        assert_eq!(kind(failed.clone(), &run), "commit_failed");
+        assert_eq!(
+            block_info(&json!({ "history": failed.clone() }), &run)["message"],
+            "a: lint"
+        );
+        assert_eq!(
+            kind(json!([entry("commit-failed", -1_000)]), &run),
+            "session_exit"
+        );
+        let reported = json!([entry("commit-failed", 1_000), entry("report", 2_000)]);
+        assert_eq!(kind(reported, &run), "session_exit");
+        run.reason = Some(github::push_refusal("a", OAUTH_REFUSAL, "A"));
+        assert_eq!(kind(failed, &run), "push_workflow_login");
+    }
+
     /// AC-B4 (R5): every reason the runner writes when it blocks maps to its kind. The
     /// `decide` reasons come from `decide` itself, so a changed text fails here.
     #[test]
@@ -1248,6 +1337,18 @@ mod tests {
                 BlockKind::Restarted,
             ),
             ("cannot prepare worktree".into(), BlockKind::Other),
+            (
+                github::push_refusal("a", OAUTH_REFUSAL, "A"),
+                BlockKind::PushWorkflowLogin,
+            ),
+            (
+                github::push_refusal("a", OAUTH_REFUSAL, "B"),
+                BlockKind::PushWorkflowToken,
+            ),
+            (
+                github::push_refusal("a", "fatal: no route", "A"),
+                BlockKind::PushFailed,
+            ),
         ];
         for (reason, kind) in cases {
             assert_eq!(BlockKind::classify(&reason), kind, "{reason}");
@@ -1278,7 +1379,7 @@ mod tests {
             block_info(&st, &run),
             json!({"kind": "stage_timeout", "stage": "build", "timeout": "30m", "count": 0,
                 "last_at": util::iso(1766236020000 + 1800000), "retries": 1, "spawns": 7,
-                "plan_accepts": 6, "log": "runs/build-7.log"})
+                "plan_accepts": 6, "log": "runs/build-7.log", "repo": null, "message": null})
         );
 
         let mut history = accepts;

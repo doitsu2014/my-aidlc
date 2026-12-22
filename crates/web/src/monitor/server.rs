@@ -2,7 +2,7 @@
 //! `http::check` rules and the security headers to every response; `api` hands `/api` requests
 //! to `http::route` on the blocking pool. Limits: 16 connections (then 503 `busy`, from at most
 //! 16 busy writers), an 8 KiB head, 5 s for the head and the body, 1 s for a blocked write, the
-//! `http::max_body` caps.
+//! `http::MAX_BODY` caps.
 
 use super::http::{self, Ctx, Request};
 use crate::app::{shell, App, Mode};
@@ -244,7 +244,7 @@ async fn api(State(ctx): State<Arc<Ctx>>, req: axum::extract::Request) -> axum::
     let Some(mut r) = parts.extensions.get::<Request>().cloned() else {
         return to_axum(http::Response::err(500, "internal_error"));
     };
-    if let Some(n) = http::body_len(&r.method, &r.path, &r.headers) {
+    if let Some(n) = http::body_len(&r.method, &r.headers) {
         let accepted = parts
             .extensions
             .get::<Accepted>()
@@ -296,7 +296,7 @@ fn busy_bytes() -> Vec<u8> {
         r.content_type,
         r.body.len(),
         http::CSP,
-        r.body
+        String::from_utf8_lossy(&r.body)
     )
     .into_bytes()
 }
@@ -1006,9 +1006,10 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// AC4: over a socket, a body over its route's cap is 413 (401 first without a bearer).
+    /// AC4: over a socket, a body over the cap is 413 (401 first without a bearer).
     #[test]
     fn oversized_bodies_are_413() {
+        use super::super::http::MAX_BODY;
         let (ctx, parent, token) = fixture_hub(&[]);
         let port = spawn_server(&ctx);
         let put = |path: &str, len: usize, auth: bool| {
@@ -1018,20 +1019,28 @@ mod tests {
                 String::new()
             };
             let mut raw = format!("PUT {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{bearer}Content-Type: application/json\r\nContent-Length: {len}\r\n\r\n").into_bytes();
-            raw.resize(raw.len() + len, b'x');
+            // Over the cap the answer comes before the body, so none is sent.
+            if len <= MAX_BODY {
+                raw.resize(raw.len() + len, b'x');
+            }
             exchange(port, &raw)
         };
-        let out = put("/api/settings/access", 5000, true);
-        assert!(
-            out.starts_with("HTTP/1.1 413 ") && out.ends_with(r#"{"error":"body_too_large"}"#),
-            "{out}"
-        );
-        assert!(put("/api/settings/access", 5000, false).starts_with("HTTP/1.1 401 "));
-        let out = put("/api/extensions/hub/template/design", 65537, true);
-        assert!(
-            out.starts_with("HTTP/1.1 413 ") && out.ends_with(r#"{"error":"body_too_large"}"#),
-            "{out}"
-        );
+        let over = MAX_BODY + 1;
+        for path in [
+            "/api/settings/access",
+            "/api/extensions/hub/template/design",
+        ] {
+            let out = put(path, over, true);
+            assert!(
+                out.starts_with("HTTP/1.1 413 ")
+                    && out.contains(r#""error":"body_too_large""#)
+                    && out.contains("limit 512 KiB"),
+                "{out}"
+            );
+        }
+        assert!(put("/api/settings/access", over, false).starts_with("HTTP/1.1 401 "));
+        // At the cap the body is read: not JSON, so 400.
+        assert!(put("/api/settings/access", MAX_BODY, true).starts_with("HTTP/1.1 400 "));
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -1296,7 +1305,7 @@ mod tests {
     }
 
     /// AC3 (R2): the v4 component classes exist, and every `var(--x)` is a default-theme token or a
-    /// custom property the file declares (the rail and stepper hue `--c`).
+    /// custom property the file declares (the rail and stage card hue `--c`).
     #[test]
     fn tailwind_classes_match_design() {
         let raw = crate_file("style/tailwind.css");
@@ -1332,7 +1341,7 @@ mod tests {
             ".rail i.cur",
             ".rail i.wait",
             ".rail i.blocked",
-            ".stepper",
+            ".scards",
             ".step",
             ".step.done",
             ".step.cur",
@@ -1384,7 +1393,7 @@ mod tests {
             ".pagebar",
             ".kanban",
             ".inbox",
-            ".stepper",
+            ".scards",
             ".strip",
             ".approve .card-ft",
             ".approve .card-ft .btn-primary",

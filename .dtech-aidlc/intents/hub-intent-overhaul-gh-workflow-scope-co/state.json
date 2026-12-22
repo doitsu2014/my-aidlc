@@ -1,0 +1,243 @@
+{
+  "id": "hub-intent-overhaul-gh-workflow-scope-co",
+  "title": "Hub intent overhaul: gh workflow scope, commit tree per intent, larger task body, clearer intent states, stage proof and Markdown preview",
+  "parent": null,
+  "created": "2026-12-22T03:38:42.657Z",
+  "stage": "deploy",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:4ccb2a0a5bf51d9c:8391",
+      "note": "Independent reviewer approve. All points traceable to S1-S16; code claims spot-checked. Stated defaults Q1 (only Build/Test/Deploy commit) and Q4 (user hub is old binary) to surface to user. Design notes: two plain-pre views, body cap vs text limit, saved token, hub-enforced commit, other close paths.",
+      "at": "2026-12-22T03:43:54.170Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "design": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:70ea0f4d3f82016a:44210",
+      "note": "Independent reviewer: 7 reject items resolved, S1-S16 covered, no human decision needed. Build notes: refusal message for target/.dtech-aidlc files; set repos[].pushed on every hub push; board merged-PR fallback records PR head and only when pr_error unset; test report lists all 36 ACs.",
+      "at": "2026-12-22T03:56:01.371Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "build": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "build:fnv1a64:4494b78bd72d9015:448127:plan:fnv1a64:791d57d3fac939ff:27145",
+      "note": "Independent reviewer approve after repair 1: B1-B3 reproductions fixed, 872 tests pass. Non-blocking for Test: save screenshots in intent proof/ (check git-ignored), light theme, record --name-status deviation.",
+      "at": "2026-12-22T05:24:21.604Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "test": {
+      "status": "approved",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "revision": "fnv1a64:5006d27d636d3b7d:11899",
+      "note": "Independent reviewer approve after repair 1 (AC23 render test run in a scratch copy, disclosed). Follow-up: add that test to stage_cards.rs. Surface at next human gate: D9 P1/P3 split not met; real GitHub sign-in/push unverified.",
+      "at": "2026-12-22T05:38:29.475Z",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-22T03:38:42.657Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-22T03:42:35.035Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-22T03:43:54.170Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:4ccb2a0a5bf51d9c:8391",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent reviewer approve. All points traceable to S1-S16; code claims spot-checked. Stated defaults Q1 (only Build/Test/Deploy commit) and Q4 (user hub is old binary) to surface to user. Design notes: two plain-pre views, body cap vs text limit, saved token, hub-enforced commit, other close paths."
+    },
+    {
+      "at": "2026-12-22T03:51:10.686Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-22T03:53:24.696Z",
+      "action": "reject",
+      "stage": "design",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:8eebf7c2176f76bd:38703",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "1) situation computed before pr_status::attach, so CI/PR rows never match: compute after attach and after CI reload, add HTTP AC, unreadable PR is unknown not absent. 2) do not commit on approval: refuse 409 on dirty worktree (Build/Test/Deploy, gate_inner and agent_review), update AC15. Also 3) R4 vs AC6 PR cases, 4) stale commit_failed, 5) unpushed false positive after merge, 6) screenshot push claim, 7) git add exclusions match evidence."
+    },
+    {
+      "at": "2026-12-22T03:54:49.462Z",
+      "action": "report",
+      "stage": "design",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-22T03:56:01.371Z",
+      "action": "approve",
+      "stage": "design",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:70ea0f4d3f82016a:44210",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent reviewer: 7 reject items resolved, S1-S16 covered, no human decision needed. Build notes: refusal message for target/.dtech-aidlc files; set repos[].pushed on every hub push; board merged-PR fallback records PR head and only when pr_error unset; test report lists all 36 ACs."
+    },
+    {
+      "at": "2026-12-22T04:03:12.828Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-22T04:06:04.241Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:791d57d3fac939ff:27145",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    {
+      "at": "2026-12-22T05:05:23.150Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-22T05:09:44.626Z",
+      "action": "reject",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "build:fnv1a64:014b118d4c390451:436916:plan:fnv1a64:791d57d3fac939ff:27145",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Repair 1. B1 report saves stale state after slow commit hooks (undoes close): reload and recheck after commit_stage, add test. B2 changes::push time limit does not hold when a background child keeps stderr open: kill group / bounded join, add test. B3 changes::patch pairs names with diff sections by index, type change shifts patches: fix, add test. Also: mask before truncating; AC9 edit-at-limit with quotes/newlines; task page row label test."
+    },
+    {
+      "at": "2026-12-22T05:09:48.343Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-22T05:11:01.259Z",
+      "action": "plan-accept",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "plan:fnv1a64:791d57d3fac939ff:27145",
+      "identity_authenticated": false,
+      "independence_authenticated": false
+    },
+    {
+      "at": "2026-12-22T05:20:56.975Z",
+      "action": "report",
+      "stage": "build",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-22T05:24:21.605Z",
+      "action": "approve",
+      "stage": "build",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "build:fnv1a64:4494b78bd72d9015:448127:plan:fnv1a64:791d57d3fac939ff:27145",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent reviewer approve after repair 1: B1-B3 reproductions fixed, 872 tests pass. Non-blocking for Test: save screenshots in intent proof/ (check git-ignored), light theme, record --name-status deviation."
+    },
+    {
+      "at": "2026-12-22T05:30:15.150Z",
+      "action": "report",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-22T05:34:47.038Z",
+      "action": "reject",
+      "stage": "test",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:cc5aa2bdfc1b49f0:9579",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "AC23 marked pass but no render test covers the 'open the extension brief' row (ExtBadges, board.rs:1301), and the existing tests covering other rows are not cited. Add the render evidence without changing the reviewed diff, or mark not checked. Everything else holds."
+    },
+    {
+      "at": "2026-12-22T05:37:14.964Z",
+      "action": "report",
+      "stage": "test",
+      "by": "ductranhuu",
+      "via": "mcp",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-22T05:38:29.475Z",
+      "action": "approve",
+      "stage": "test",
+      "by": "delegated-agent-reviewer",
+      "via": "agent-review",
+      "origin": "workflow",
+      "revision": "fnv1a64:5006d27d636d3b7d:11899",
+      "identity_authenticated": false,
+      "independence_authenticated": false,
+      "note": "Independent reviewer approve after repair 1 (AC23 render test run in a scratch copy, disclosed). Follow-up: add that test to stage_cards.rs. Surface at next human gate: D9 P1/P3 split not met; real GitHub sign-in/push unverified."
+    }
+  ]
+}

@@ -262,7 +262,8 @@ Work only on stage `<stage>`; stop as soon as it is approved, waits for a human,
 Never run approve, reject, back, skip, close or decide. \
 Hub: `<hub>`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. \
 dtech-aidlc commands run through the CLI; no MCP server is loaded. \
-Do not push before Deploy. Deploy pushes `aidlc/<id>` and opens one PR per repo in Deploy order, linking the PRs to each other; never merge. \
+Commit your work on `aidlc/<id>` with the trailers `Dtech-Aidlc-Intent: <id>` and `Dtech-Aidlc-Stage: <stage>` in every commit message; `dtech-aidlc report` commits what is left in each worktree and refuses commits without them. \
+Do not push before Deploy. At Deploy the hub has already pushed `aidlc/<id>`: push again only after new commits, never forced. Deploy opens one PR per repo in Deploy order, linking the PRs to each other; never merge. \
 If Build needs a different repo set, write `<intent>/repos-change.md` (repos to add or drop, and why) and stop without reporting. \
 In Plan, Design, Build and Test this session is `dtech-aidlc-loop-manager`: where the command says to delegate to the loop manager, \
 do that work yourself and never dispatch a `dtech-aidlc-loop-manager` subagent; dispatch the stage agent and then a separate reviewer agent directly, \
@@ -832,7 +833,7 @@ mod tests {
         );
         assert!(
             r.contains("Hub: `/w/hub`")
-                && r.contains("pushes `aidlc/x`")
+                && r.contains("already pushed `aidlc/x`")
                 && r.contains("`/w/hub/.dtech-aidlc/intents/x/repos-change.md`")
         );
         assert!(r.contains("never merge") && r.contains("no MCP server is loaded"));

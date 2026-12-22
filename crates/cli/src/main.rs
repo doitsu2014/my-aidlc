@@ -390,7 +390,7 @@ fn run(a: &Args) -> Result<Value, String> {
 
 /// `status <id>` in a hub: the board's intent view with live PR and CI per frozen repo.
 fn hub_status(home: &Path, hub: &Path, id: &str) -> Result<Value, String> {
-    use dtech_aidlc_core::{github, keychain::Keychain, pr_status, spawn};
+    use dtech_aidlc_core::{github, keychain::Keychain, pr_status, situation, spawn};
     let mut v = intent::detail(hub, id)?;
     let env = spawn::utf8_env(std::env::vars_os());
     let tools = spawn::Tools::from_env(hub, &env);
@@ -402,6 +402,7 @@ fn hub_status(home: &Path, hub: &Path, id: &str) -> Result<Value, String> {
         gh_env.as_deref().map_err(String::as_str),
         std::time::Duration::ZERO,
     );
+    situation::attach(&mut v);
     Ok(v)
 }
 

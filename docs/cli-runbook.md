@@ -146,6 +146,10 @@ Build runs in two passes:
 
 **Revision check.** `report` and `next` print the artifact's revision. `approve` and `reject` accept `--revision <r>` and refuse if the artifact changed since you read it.
 
+**Hub: pushed and committed work.** In a hub, `report` commits what is left in each worktree with the trailers `Dtech-Aidlc-Intent: <id>` and `Dtech-Aidlc-Stage: <stage>`, and refuses commits of this stage without them. Add them with `git commit --amend` or `git rebase`, or run `git reset --soft <the commit before>` and report again. Build, Test and Deploy cannot be approved while a worktree has uncommitted files: report again. Approving Deploy with commits that are not pushed needs `--note`.
+
+**Hub: GitHub refuses a push that changes `.github/workflows/`.** The sign-in has no `workflow` permission. Run `gh auth refresh -h github.com -s workflow` (then `gh auth setup-git` if it is refused again), or give the saved token `Workflows: Read and write` (classic token: the `workflow` scope). Then press Retry push. The permission lets agents change CI files.
+
 ### Why Claude cannot approve
 
 - `dtech-aidlc install` adds deny rules for the typed verbs `approve`, `reject`, `back`, `skip` and `close`. The MCP server offers none of them.

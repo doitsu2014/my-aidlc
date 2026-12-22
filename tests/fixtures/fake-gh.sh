@@ -35,6 +35,8 @@ case "$1 $2 $3" in
     if [ -f "__DIR__/gh.pr.fail" ]; then echo "fake: pr list failed" >&2; exit 1; fi
     f="__DIR__/gh.pr.$(echo "$4" | tr / -)"
     if [ -f "$f" ]; then cat "$f"; else echo '[]'; fi ;;
+  "pr create --repo")
+    if [ -f "__DIR__/gh.create.fail" ]; then echo "fake: pr create failed" >&2; exit 1; fi ;;
   "run view "*)
     # A failed job's log (CI at the deploy gate): __DIR__/gh.runlog when it exists, else a failure.
     if [ -f "__DIR__/gh.runlog" ]; then cat "__DIR__/gh.runlog"; else echo "fake: no run" >&2; exit 1; fi ;;

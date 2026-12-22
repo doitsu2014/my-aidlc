@@ -19,6 +19,7 @@ You are the **releaser** for the Deploy stage. You are the agentic review layer 
 - Exactly one file: the `review.md` path you are given, following the template headings.
 
 ## Rules
+- In a hub, the hub has already pushed the branch `aidlc/<id>` of each repo. Push again only after new commits, and never force.
 - Review the diff against the spec and plan: correctness, security, data handling, missing tests, scope creep.
 - Rank each finding: blocker, major, minor. Give file and line.
 - Fix nothing yourself. Report findings; the build stage fixes them.

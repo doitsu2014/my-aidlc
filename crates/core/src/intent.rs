@@ -8,7 +8,7 @@
 
 use crate::extension::{self, Layer, Source};
 use crate::stages::{self, Stage, STAGES};
-use crate::{artifact, config, repos, task, telemetry, util};
+use crate::{artifact, ask, changes, config, github, proof, repos, runner, task, telemetry, util};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -348,7 +348,10 @@ pub fn status(root: &Path, id: Option<&str>) -> Result<Value, String> {
     if let Some(e) = ext_err {
         out["extension_error"] = json!(e);
     }
-    for k in ["task", "repo_hints", "repos", "model"] {
+    if ask::pending(root, id).is_some() {
+        out["pending_questions"] = json!(true);
+    }
+    for k in ["task", "repo_hints", "repos", "model", "closed"] {
         if let Some(v) = st.get(k) {
             out[k] = v.clone();
         }
@@ -434,8 +437,17 @@ pub fn in_task(root: &Path, task: &str) -> Vec<String> {
 pub fn next(root: &Path, via: &str, id: Option<&str>) -> Result<Value, String> {
     traced(root, via, "stage.next", id, None, || {
         let id = resolve(root, id)?;
-        brief(root, &load(root, &id)?)
+        let st = load(root, &id)?;
+        if hub_rules(root, &st) && takes_screenshots(current(&st)) {
+            proof::prepare(root, &id, current(&st))?;
+        }
+        brief(root, &st)
     })
+}
+
+/// The stages whose agents may run the UI and save screenshots in `proof_dir`.
+pub(crate) fn takes_screenshots(stage: &str) -> bool {
+    matches!(stage, "build" | "test")
 }
 
 /// Records each frozen repo's base commit (D5) where it is missing; never overwrites one. An
@@ -463,6 +475,25 @@ pub fn record_bases(root: &Path, id: &str) -> Result<(), String> {
         save(root, &mut st)?;
     }
     Ok(())
+}
+
+/// Stores each repo's last commit known to be on its remote branch (`repos[].pushed`), so work
+/// still counts as pushed after a squash merge deletes the remote branch.
+pub fn record_pushed(root: &Path, id: &str, pushed: &[(String, String)]) -> Result<(), String> {
+    if pushed.is_empty() {
+        return Ok(());
+    }
+    let mut st = load(root, id)?;
+    set_pushed(&mut st, pushed);
+    save(root, &mut st)
+}
+
+fn set_pushed(st: &mut Value, pushed: &[(String, String)]) {
+    for row in st["repos"].as_array_mut().into_iter().flatten() {
+        if let Some((_, sha)) = pushed.iter().find(|(n, _)| row["name"] == n.as_str()) {
+            row["pushed"] = json!(sha);
+        }
+    }
 }
 
 /// True when the current `ready` hub stage `s` was reported under other extensions than the ones
@@ -704,6 +735,9 @@ fn hub_brief(root: &Path, st: &Value, s: &Stage, out: &mut Value) -> Result<(), 
         })
         .collect();
     out["repos"] = Value::Array(rows);
+    if takes_screenshots(s.id) {
+        out["proof_dir"] = json!(proof::dir(root, &id, s.id).to_string_lossy());
+    }
     if s.id == "design" {
         let template = out["template"].as_str().unwrap_or_default().to_owned();
         out["template"] = json!(format!("{template}\n{}", stages::HUB_SPEC_SECTION));
@@ -733,10 +767,17 @@ fn freeze_repos(root: &Path, st: &mut Value, revision: &str) -> Result<(), Strin
         .map_err(|e| format!("spec.md: {AFFECTED}: {e}. {}", repos::REPOS_HINT))?;
     rows.sort_by(|a, b| (a.deploy_order, &a.name).cmp(&(b.deploy_order, &b.name)));
     let branch = format!("aidlc/{id}");
+    let pushed: Vec<(String, String)> = st["repos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| Some((r["name"].as_str()?.into(), r["pushed"].as_str()?.into())))
+        .collect();
     st["repos"] = rows
         .iter()
         .map(|a| json!({"name": a.name, "why": a.why, "deploy_order": a.deploy_order, "branch": branch}))
         .collect();
+    set_pushed(st, &pushed);
     st["repos_revision"] = json!(revision);
     Ok(())
 }
@@ -919,6 +960,29 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
             repos::affected(&text, &repos::load_hub(root)?)
                 .map_err(|e| format!("spec.md: {AFFECTED}: {e}. {}", repos::REPOS_HINT))?;
         }
+        // Before any revision is computed: the evidence of a file changes when it is committed.
+        if commits_work(s) {
+            let committed = changes::commit_stage(root, &st, s.id);
+            let heads = (s.id == "deploy").then(|| changes::remote_heads(root, &st));
+            // The repos' hooks can take minutes, and a person may close the intent or go back
+            // meanwhile: go on from the state as it is now, never from the one read before.
+            st = load(root, &id)?;
+            let cur = current(&st);
+            if cur != s.id {
+                let e = committed.err().map(|e| masked(&e));
+                return Err(format!(
+                    "{id} changed while the report committed its work: it is at stage {cur} now, not {}. The report changed nothing{}",
+                    s.id,
+                    e.map(|e| format!("; the commit failed too: {e}")).unwrap_or_default()
+                ));
+            }
+            if let Err(e) = committed {
+                return Err(commit_failed(root, via, &mut st, s, &e)?);
+            }
+            if let Some(heads) = heads {
+                set_pushed(&mut st, &heads);
+            }
+        }
         st["stages"][s.id]["status"] = json!(READY);
         if let Some(r) = revisions {
             st["stages"][s.id]["extensions"] = r;
@@ -951,6 +1015,85 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
             "action": format!("A reviewer checks {rel} at this revision; use agent-review evidence for loop decisions, or the existing human CLI gate."),
         }))
     })
+}
+
+/// The stages that change the worktrees, so their report commits.
+fn commits_work(s: &Stage) -> bool {
+    matches!(s.id, "build" | "test" | "deploy")
+}
+
+/// `text` without the tokens of this process's environment.
+fn masked(text: &str) -> String {
+    let secrets = github::secrets(&std::env::vars().collect::<Vec<_>>());
+    util::mask_secrets(text, &secrets)
+}
+
+/// Records why a report could not commit; the masked reason, for the caller to return. The stage
+/// is not ready then, also when an earlier report had made it so. (Build that is `ready` on its
+/// accepted plan alone stays so: the runner does not count that as ready.)
+fn commit_failed(
+    root: &Path,
+    via: &str,
+    st: &mut Value,
+    s: &Stage,
+    error: &str,
+) -> Result<String, String> {
+    let reason = masked(error);
+    if status_of(st, s.id) == READY && !runner::build_pass2_due(st, s.id) {
+        st["stages"][s.id]["status"] = json!(PENDING);
+    }
+    log(st, via, runner::COMMIT_FAILED, s.id, Some(&reason));
+    save(root, st)?;
+    Ok(reason)
+}
+
+/// Refuses to approve a stage whose worktrees changed after its report. It commits nothing and
+/// runs no hook: the reviewer would otherwise accept something else than what they read.
+fn refuse_changed(root: &Path, st: &Value, s: &Stage) -> Result<(), GateError> {
+    if !commits_work(s) {
+        return Ok(());
+    }
+    let dirty = changes::dirty(root, st).map_err(|m| refuse(500, "gate_failed", m))?;
+    if dirty.is_empty() {
+        return Ok(());
+    }
+    let keep = if s.id == "build" {
+        ""
+    } else {
+        ", or use Commit and push in Work in progress when you looked at the changes and want to keep them"
+    };
+    Err(refuse(
+        409,
+        "changed_after_report",
+        format!(
+            "files changed after the report: {}. Report {} again to commit them and give the reviewer a new revision, reject it or go back{keep}",
+            dirty.join("; "),
+            s.id
+        ),
+    ))
+}
+
+/// Refuses to approve Deploy without a reason while commits may exist only on this machine.
+fn refuse_unpushed(root: &Path, st: &Value) -> Result<(), GateError> {
+    let left: Vec<String> = changes::summary(root, st)
+        .iter()
+        .filter(|r| r.may_be_unpushed())
+        .map(|r| match r.unpushed {
+            Some(n) => format!("{} ({n} not pushed)", r.name),
+            None => format!("{} (git could not tell)", r.name),
+        })
+        .collect();
+    if left.is_empty() {
+        return Ok(());
+    }
+    Err(refuse(
+        409,
+        "not_pushed",
+        format!(
+            "commits are not pushed: {}. Push them, or approve with a note that says why",
+            left.join(", ")
+        ),
+    ))
 }
 
 /// Why a gate decision was refused: an HTTP status, a stable code and the human message.
@@ -1068,6 +1211,9 @@ fn gate_inner(
     let not_current = || format!("{id} is at stage {cur}, not {}", s.id);
     let not_ready = || format!("{} is {status}; its artifact must be reported first", s.id);
     let expected = row_revision(&st, s).as_str().map(str::to_owned);
+    if approving && cur == s.id && status == READY {
+        refuse_changed(root, &st, s)?;
+    }
     if let Some(r) = revision {
         check_bound(root, id, &st, s, r)?;
     }
@@ -1094,6 +1240,16 @@ fn gate_inner(
                 format!("{} has nothing to reject yet", s.id),
             ));
         }
+        // A commit made after the Build report changes its revision, also for a caller that
+        // names none.
+        if approving && s.id == "build" && !frozen_names(&st).is_empty() {
+            if let Some(r) = expected.as_deref() {
+                check_bound(root, id, &st, s, r)?;
+            }
+        }
+    }
+    if approving && s.id == "deploy" && note.unwrap_or("").trim().is_empty() {
+        refuse_unpushed(root, &st)?;
     }
     let rev = revision.map(str::to_owned).or(expected);
     let origin = if via == "board" {
@@ -1427,10 +1583,24 @@ pub(crate) fn close_via(root: &Path, via: &str, id: &str, reason: &str) -> Resul
             return Err(format!("{id} is already closed"));
         }
         st["closed"] = json!({"reason": reason, "at_stage": cur, "by": util::who(), "origin": util::origin(), "at": util::now_iso()});
+        // Never a reason to refuse: abandoning work is a valid choice, but it stays visible. A
+        // repo git cannot read counts once its worktree had been made.
+        let unpushed: Vec<String> = changes::summary(root, &st)
+            .into_iter()
+            .filter(changes::Summary::leaves_work)
+            .map(|r| r.name)
+            .collect();
+        if !unpushed.is_empty() {
+            st["closed"]["unpushed"] = json!(unpushed);
+        }
         log(&mut st, via, "close", cur, Some(reason));
         save(root, &mut st)?;
         let next = brief(root, &st)?;
-        Ok(json!({"id": id, "stage": CLOSED, "at_stage": cur, "action": next["action"]}))
+        let mut out = json!({"id": id, "stage": CLOSED, "at_stage": cur, "action": next["action"]});
+        if !unpushed.is_empty() {
+            out["unpushed"] = json!(unpushed);
+        }
+        Ok(out)
     })
 }
 
@@ -1500,6 +1670,9 @@ pub fn agent_review(
                     "{} must be the current ready stage before agent review",
                     s.id
                 ));
+            }
+            if decision == "approve" {
+                refuse_changed(root, &st, s)?;
             }
             let actual = review_revision(root, id, s, &st)?;
             let expected = if s.id == "build" {
@@ -1664,6 +1837,19 @@ pub fn release_decision(review: &str) -> Option<&'static str> {
         .find(|d| *d == word)
 }
 
+/// When a stage was approved or skipped, else last reported; `None` while it is pending.
+fn completed_at<'a>(st: &'a Value, stage: &str) -> Option<&'a str> {
+    if status_of(st, stage) == PENDING {
+        return None;
+    }
+    st["stages"][stage]["at"].as_str().or_else(|| {
+        let reports = st["history"].as_array()?.iter().rev();
+        reports
+            .filter(|e| e["action"] == "report" && e["stage"] == stage)
+            .find_map(|e| e["at"].as_str())
+    })
+}
+
 pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
     let mut v = status(root, Some(id))?;
     let st = state(root, id).unwrap_or_default();
@@ -1679,6 +1865,13 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
                 row[k] = Value::Null;
             }
         }
+        if let Some(s) = row["stage"].as_str().and_then(stages::get) {
+            row["at"] = json!(completed_at(&st, s.id));
+            row["proof"] = proof::of(root, id, &st, s);
+            if s.id == "build" && row["status"] != PENDING {
+                row["proof"]["work"] = changes::stage_work(root, &st, s.id);
+            }
+        }
     }
     let mut repos = v.get("repos").cloned().unwrap_or_else(|| json!([]));
     for r in repos.as_array_mut().into_iter().flatten() {
@@ -1689,6 +1882,8 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
             };
         }
     }
+    // Local git only, so the page can say what is not pushed even when GitHub cannot be read.
+    changes::attach(root, &st, &mut repos);
     v["repos"] = repos;
     let review = stages::get("deploy").map(|s| intent_dir(root, id).join(s.artifact));
     v["release_decision"] = json!(review
@@ -1700,7 +1895,7 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
@@ -1730,7 +1925,7 @@ mod tests {
         .unwrap();
     }
 
-    fn write_artifact(root: &Path, id: &str, stage: &str) {
+    pub(crate) fn write_artifact(root: &Path, id: &str, stage: &str) {
         let s = stages::get(stage).unwrap();
         let mut text = format!("# {stage}\n");
         for h in s.headings() {
@@ -2265,7 +2460,7 @@ mod tests {
     }
 
     /// `frozen_build` as a hub (`gates: {}`) with `x` at Build saved on disk (no bases yet).
-    fn at_build(name: &str) -> PathBuf {
+    pub(crate) fn at_build(name: &str) -> PathBuf {
         let (hub, mut st) = frozen_build(name);
         hub_config(&hub);
         st["title"] = json!("X");
@@ -2275,7 +2470,7 @@ mod tests {
     }
 
     /// Sets each frozen row's `base` to its base clone's `origin/main`; returns the saved state.
-    fn set_bases(hub: &Path) -> Value {
+    pub(crate) fn set_bases(hub: &Path) -> Value {
         let mut st = load(hub, "x").unwrap();
         for r in st["repos"].as_array_mut().unwrap() {
             let n = r["name"].as_str().unwrap().to_owned();
@@ -2756,7 +2951,8 @@ mod tests {
         let d = detail(&root, &id).unwrap();
         assert_eq!(
             d["repos"],
-            json!([{"name": "a", "branch": format!("aidlc/{id}"), "pr": null, "ci": null, "pr_error": null, "failed": [], "pending": []}])
+            json!([{"name": "a", "branch": format!("aidlc/{id}"), "pr": null, "ci": null, "pr_error": null, "failed": [], "pending": [], "checked_at": null,
+                "commits": null, "uncommitted": 0, "unpushed": null, "ahead": null, "git_error": "a is not in repos.json"}])
         );
         assert!(detail(&root, "nope").is_err());
     }

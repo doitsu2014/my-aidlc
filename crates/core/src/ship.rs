@@ -4,10 +4,9 @@
 
 use crate::ask::Refused;
 use crate::repos::HubRepo;
-use crate::{github, intent, pr_status, runner, util, worktree};
+use crate::{changes, github, intent, pr_status, runner, util, worktree};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// How long to wait for a paused session to stop before giving up.
@@ -39,11 +38,7 @@ fn targets(hub: &Path, id: &str) -> Result<(Value, Vec<(HubRepo, PathBuf)>), Ref
     let mut out: Vec<(HubRepo, PathBuf)> = frozen
         .into_iter()
         .map(|(r, _)| {
-            let wt = hub
-                .join(".dtech-aidlc")
-                .join("worktrees")
-                .join(id)
-                .join(&r.name);
+            let wt = changes::worktree_of(hub, id, &r.name);
             (r, wt)
         })
         .collect();
@@ -79,65 +74,24 @@ fn stop_session(hub: &Path, id: &str) -> Result<bool, Refused> {
     ))
 }
 
-fn git(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(util::git_path(dir))
-        .args(args)
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .output()
-        .map_err(|e| format!("cannot run git: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let line = err
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("git failed");
-        return Err(line.trim().to_owned());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
-}
-
-fn secrets(env: &[(String, String)]) -> Vec<String> {
-    env.iter()
-        .filter(|(k, _)| k == "GH_TOKEN" || k == "GITHUB_TOKEN")
-        .map(|(_, v)| v.clone())
-        .collect()
-}
-
-/// Commits every change in one worktree (when there is any) and pushes its branch.
+/// Commits every change in one worktree (when there is any) and pushes its branch. `Err` is
+/// git's own text, or for a refused push its named reason.
 fn commit_one(
+    repo: &str,
     wt: &Path,
     branch: &str,
     message: &str,
+    method: &str,
     env: &[(String, String)],
 ) -> Result<Value, String> {
     if !wt.is_dir() {
         return Ok(json!({"committed": null, "pushed": false, "skipped": "no worktree yet"}));
     }
-    git(wt, &["add", "-A"], env)?;
-    let dirty = !git(wt, &["status", "--porcelain"], env)?.is_empty();
-    let committed = if dirty {
-        // A machine without a git identity still commits, as the hub.
-        let mut args: Vec<&str> = Vec::new();
-        let named = git(wt, &["config", "user.email"], env).is_ok_and(|e| !e.is_empty());
-        if !named {
-            args.extend([
-                "-c",
-                "user.name=dtech-aidlc",
-                "-c",
-                "user.email=dtech-aidlc@users.noreply.github.com",
-            ]);
-        }
-        args.extend(["commit", "--no-verify", "-m", message]);
-        git(wt, &args, env)?;
-        Some(git(wt, &["rev-parse", "HEAD"], env)?)
-    } else {
-        None
-    };
-    let spec = format!("HEAD:refs/heads/{branch}");
-    git(wt, &["push", "-u", "origin", &spec], env)?;
-    Ok(json!({"committed": committed, "pushed": true}))
+    // The person asked for this commit, so the repo's hooks do not stop it.
+    let committed = changes::commit_all(wt, message, true, env)?;
+    let head =
+        changes::push(wt, branch, env).map_err(|e| github::push_refusal(repo, &e, method))?;
+    Ok(json!({"committed": committed, "pushed": true, "head": head}))
 }
 
 /// The commit message: the person's, else a WIP line naming the intent and its stage.
@@ -162,19 +116,29 @@ pub fn commit_push(
 ) -> Result<Value, Refused> {
     let (st, repos) = targets(hub, id)?;
     let paused = stop_session(hub, id)?;
-    let message = message_or_default(message, id, &st);
-    let branch = format!("aidlc/{id}");
-    let hide = secrets(env);
+    let message = changes::with_trailers(
+        &message_or_default(message, id, &st),
+        id,
+        intent::current(&st),
+    );
+    let branch = changes::branch_of(id);
+    let hide = github::secrets(env);
+    let method = github::method(hub);
+    let mut pushed = Vec::new();
     let rows: Vec<Value> = repos
         .iter()
         .map(|(r, wt)| {
-            let mut row = commit_one(wt, &branch, &message, env)
+            let mut row = commit_one(&r.name, wt, &branch, &message, &method, env)
                 .unwrap_or_else(|e| json!({"committed": null, "pushed": false, "error": util::mask_secrets(&e, &hide)}));
+            if let Some(Value::String(head)) = row.as_object_mut().and_then(|o| o.remove("head")) {
+                pushed.push((r.name.clone(), head));
+            }
             row["name"] = json!(r.name);
             row["branch"] = json!(branch);
             row
         })
         .collect();
+    intent::record_pushed(hub, id, &pushed).map_err(|m| refuse(500, "state_failed", m))?;
     Ok(json!({"id": id, "paused": paused, "repos": rows}))
 }
 
@@ -202,7 +166,7 @@ pub fn open_pr(
 ) -> Result<Value, Refused> {
     let (st, repos) = targets(hub, id)?;
     let mut out = commit_push(hub, id, message, env)?;
-    let hide = secrets(env);
+    let hide = github::secrets(env);
     let title = format!("[WIP] {}", st["title"].as_str().unwrap_or(id));
     let body = format!(
         "Work in progress from dtech-aidlc intent `{id}`, opened from the hub board at stage `{}`, before Deploy. Not reviewed or tested by the loop yet.",
@@ -284,6 +248,18 @@ pub fn ship_close(
         return Err(refuse(400, "reason_required", "closing needs a reason"));
     }
     let mut out = open_pr(hub, id, message, gh, env)?;
+    // Without a worktree nothing was pushed: closing would leave the branch's commits here only.
+    let (st, _) = targets(hub, id)?;
+    let left = changes::summary(hub, &st);
+    for row in out["repos"].as_array_mut().into_iter().flatten() {
+        let unpushed = left
+            .iter()
+            .any(|s| row["name"] == s.name.as_str() && s.leaves_work());
+        if row["skipped"].is_string() && unpushed {
+            row["error"] =
+                json!("the worktree is gone and its branch has commits that are not pushed");
+        }
+    }
     let failed: Vec<String> = out["repos"]
         .as_array()
         .into_iter()
@@ -337,6 +313,71 @@ mod tests {
         (hub, id)
     }
 
+    /// `x` at Test with a change in repo `a`, and a fake `gh` in the same folder.
+    #[cfg(unix)]
+    fn work(name: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let hub = intent::tests::at_build(name);
+        intent::tests::set_bases(&hub);
+        let wt = changes::worktree_of(&hub, "x", "a");
+        std::fs::write(wt.join("new.txt"), "x").unwrap();
+        let dir = hub.parent().unwrap();
+        let gh = dir.join("gh");
+        let script = include_str!("../../../tests/fixtures/fake-gh.sh");
+        std::fs::write(&gh, script.replace("__DIR__", dir.to_str().unwrap())).unwrap();
+        std::fs::set_permissions(&gh, PermissionsExt::from_mode(0o755)).unwrap();
+        (hub, gh)
+    }
+
+    #[cfg(unix)]
+    fn assert_open_and_named(hub: &Path, out: &Value, repo: &str) {
+        assert_eq!(out["closed"], false, "{out}");
+        assert!(out["error"].as_str().unwrap().contains(repo), "{out}");
+        assert_ne!(intent::current_of(hub, "x").unwrap(), intent::CLOSED);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ship_with_failing_push_keeps_intent_open() {
+        let (hub, gh) = work("ship-push");
+        let remote = hub.parent().unwrap().join("remotes/acme/a.git");
+        std::fs::rename(&remote, remote.with_extension("gone")).unwrap();
+        let out = ship_close(&hub, "x", "stop", None, &gh, &[]).unwrap();
+        assert_open_and_named(&hub, &out, "a failed");
+        std::fs::rename(remote.with_extension("gone"), &remote).unwrap();
+        let out = ship_close(&hub, "x", "stop", None, &gh, &[]).unwrap();
+        assert_eq!(out["closed"], true, "{out}");
+        let st = intent::state(&hub, "x").unwrap();
+        assert!(st["closed"].get("unpushed").is_none(), "{st}");
+        let wt = changes::worktree_of(&hub, "x", "a");
+        let body = changes::git(&wt, &["log", "-1", "--format=%B"], &[]).unwrap();
+        assert!(
+            body.contains("Dtech-Aidlc-Intent: x\nDtech-Aidlc-Stage: build"),
+            "{body}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ship_with_failing_pr_create_keeps_intent_open() {
+        let (hub, gh) = work("ship-pr");
+        std::fs::write(hub.parent().unwrap().join("gh.create.fail"), "").unwrap();
+        let out = ship_close(&hub, "x", "stop", None, &gh, &[]).unwrap();
+        assert_open_and_named(&hub, &out, "a");
+        assert!(out.to_string().contains("fake: pr create failed"), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ship_with_missing_worktree_and_local_commits_keeps_intent_open() {
+        let (hub, gh) = work("ship-gone");
+        let wt = changes::worktree_of(&hub, "x", "a");
+        changes::commit_all(&wt, "work", true, &[]).unwrap();
+        std::fs::remove_dir_all(&wt).unwrap();
+        let out = ship_close(&hub, "x", "stop", None, &gh, &[]).unwrap();
+        assert_open_and_named(&hub, &out, "a failed");
+    }
+
     #[test]
     fn refuses_before_design_freezes_repos() {
         let (h, id) = hub("norepos");
@@ -372,22 +413,22 @@ mod tests {
         let d = std::env::temp_dir().join(format!("dtech-aidlc-ship-git-{}", util::uniq()));
         let (remote, wt) = (d.join("remote.git"), d.join("wt"));
         std::fs::create_dir_all(&wt).unwrap();
-        let sh = |dir: &Path, args: &[&str]| git(dir, args, &[]).unwrap();
+        let sh = |dir: &Path, args: &[&str]| changes::git(dir, args, &[]).unwrap();
         sh(&d, &["init", "--bare", "-q", remote.to_str().unwrap()]);
         sh(&wt, &["init", "-q"]);
         sh(&wt, &["remote", "add", "origin", remote.to_str().unwrap()]);
         std::fs::write(wt.join("a.txt"), "one").unwrap();
-        let r = commit_one(&wt, "aidlc/x", "WIP one", &[]).unwrap();
+        let r = commit_one("a", &wt, "aidlc/x", "WIP one", "A", &[]).unwrap();
         assert_eq!(r["pushed"], true);
         let sha = r["committed"].as_str().unwrap().to_owned();
         assert_eq!(sh(&remote, &["rev-parse", "refs/heads/aidlc/x"]), sha);
         // Nothing changed: no commit, still pushed.
-        let r = commit_one(&wt, "aidlc/x", "WIP two", &[]).unwrap();
+        let r = commit_one("a", &wt, "aidlc/x", "WIP two", "A", &[]).unwrap();
         assert_eq!(
             (r["committed"].clone(), r["pushed"].clone()),
             (Value::Null, json!(true))
         );
-        let r = commit_one(&d.join("missing"), "aidlc/x", "m", &[]).unwrap();
+        let r = commit_one("a", &d.join("missing"), "aidlc/x", "m", "A", &[]).unwrap();
         assert_eq!(r["skipped"], "no worktree yet");
     }
 }

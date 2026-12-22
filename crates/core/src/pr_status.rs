@@ -114,10 +114,29 @@ pub fn rollup(repos: &Value) -> Ci {
 }
 
 /// Why approving a deploy is an override (`detail` after [`attach`], with `release_decision`):
-/// CI failing or still running, or a `not-ready` release decision. Empty when nothing stands in
-/// the way.
+/// commits that are not pushed or have no pull request, CI failing or still running, or a
+/// `not-ready` release decision. Empty when nothing stands in the way.
 pub fn deploy_risks(detail: &Value) -> Vec<&'static str> {
     let mut risks = Vec::new();
+    // A repo git could not read may have work: it counts like one with commits.
+    let rows: Vec<&Value> = detail["repos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["ahead"].as_u64().is_some_and(|n| n > 0) || r["git_error"].is_string())
+        .collect();
+    if rows.iter().any(|r| r["unpushed"] != 0) {
+        risks.push("commits not pushed");
+    }
+    if rows.iter().any(|r| !r["pr_error"].is_null()) {
+        risks.push("pull request status unknown");
+    }
+    if rows
+        .iter()
+        .any(|r| r["pr_error"].is_null() && r["pr"].is_null())
+    {
+        risks.push("no pull request");
+    }
     match rollup(&detail["repos"]) {
         Ci::Fail => risks.push("CI failing"),
         Ci::Pending => risks.push("CI pending"),
@@ -166,7 +185,10 @@ fn row_of(out: &str) -> Value {
         .map(Vec::as_slice)
         .unwrap_or_default();
     let (failed, pending) = checks(rollup);
-    json!({"pr": {"number": pr["number"], "url": url, "state": state}, "ci": classify(rollup).as_str(), "pr_error": null,
+    let head = pr["headRefOid"]
+        .as_str()
+        .filter(|h| crate::extension::valid_base(h));
+    json!({"pr": {"number": pr["number"], "url": url, "state": state, "head": head}, "ci": classify(rollup).as_str(), "pr_error": null,
            "failed": failed, "pending": pending})
 }
 
@@ -198,7 +220,7 @@ fn read(
         "--limit",
         "1",
         "--json",
-        "number,url,state,statusCheckRollup",
+        "number,url,state,headRefOid,statusCheckRollup",
     ];
     let secrets: Vec<String> = env
         .iter()
@@ -206,7 +228,7 @@ fn read(
         .map(|(_, v)| v.clone())
         .collect();
     let failed = |e: &str| json!({"pr": null, "ci": null, "pr_error": util::mask_secrets(e.lines().next().unwrap_or("gh failed"), &secrets), "failed": [], "pending": []});
-    let v = match github::gh_limited(gh, env, &args, GH_LIMIT) {
+    let mut v = match github::gh_limited(gh, env, &args, GH_LIMIT) {
         Ok(o) if o.status.success() => row_of(&String::from_utf8_lossy(&o.stdout)),
         Ok(o) => failed(
             String::from_utf8_lossy(&o.stderr)
@@ -217,6 +239,8 @@ fn read(
         ),
         Err(e) => failed(&e),
     };
+    // Stored with the cached value, so a cached answer keeps its real time.
+    v["checked_at"] = json!(util::now_iso());
     if !max_age.is_zero() {
         CACHE
             .lock()
@@ -227,7 +251,7 @@ fn read(
 }
 
 /// The fields [`attach`] fills on each repo row.
-pub const FIELDS: [&str; 5] = ["pr", "ci", "pr_error", "failed", "pending"];
+pub const FIELDS: [&str; 6] = ["pr", "ci", "pr_error", "failed", "pending", "checked_at"];
 
 /// The most characters of a failed job's log a note carries.
 const LOG_MAX: usize = 1200;
@@ -436,8 +460,12 @@ pub fn attach(
         let name = row["name"].as_str().unwrap_or_default();
         let branch = row["branch"].as_str().unwrap_or_default().to_owned();
         let v = match (hub_repos.iter().find(|r| r.name == name), env) {
-            (None, _) => json!({"pr": null, "ci": null, "pr_error": "repo not in hub"}),
-            (Some(_), Err(_)) => json!({"pr": null, "ci": null, "pr_error": "no token"}),
+            (None, _) => {
+                json!({"pr": null, "ci": null, "pr_error": "repo not in hub", "checked_at": util::now_iso()})
+            }
+            (Some(_), Err(_)) => {
+                json!({"pr": null, "ci": null, "pr_error": "no token", "checked_at": util::now_iso()})
+            }
             (Some(r), Ok(env)) => read(hub, gh, env, &r.github, &branch, max_age),
         };
         for k in FIELDS {
@@ -517,7 +545,7 @@ mod tests {
         let v = row_of(&pr("https://github.com/acme/a/pull/1"));
         assert_eq!(
             v,
-            json!({"pr": {"number": 1, "url": "https://github.com/acme/a/pull/1", "state": "open"}, "ci": "none", "pr_error": null,
+            json!({"pr": {"number": 1, "url": "https://github.com/acme/a/pull/1", "state": "open", "head": null}, "ci": "none", "pr_error": null,
                    "failed": [], "pending": []})
         );
         assert!(row_of("not json")["pr_error"].is_string());
@@ -565,6 +593,21 @@ mod tests {
             ["CI pending"]
         );
         assert!(deploy_risks(&json!({"repos": [], "release_decision": null})).is_empty());
+        let row = |unpushed: Value, pr: Value, error: Value| json!({"repos": [{"ahead": 2, "unpushed": unpushed, "pr": pr, "pr_error": error}]});
+        let pr = json!({"state": "open"});
+        assert!(deploy_risks(&row(json!(0), pr.clone(), Value::Null)).is_empty());
+        assert_eq!(
+            deploy_risks(&row(json!(1), Value::Null, Value::Null)),
+            ["commits not pushed", "no pull request"]
+        );
+        assert_eq!(
+            deploy_risks(&row(json!(0), Value::Null, json!("gh failed"))),
+            ["pull request status unknown"]
+        );
+        // Nothing of its own: no PR is expected.
+        let mut empty = row(json!(0), Value::Null, Value::Null);
+        empty["repos"][0]["ahead"] = json!(0);
+        assert!(deploy_risks(&empty).is_empty());
     }
 
     #[test]
@@ -736,7 +779,7 @@ mod tests {
             );
             assert_eq!(rows[2]["pr_error"], "repo not in hub");
             let log = std::fs::read_to_string(d.join("gh.log")).unwrap();
-            assert!(log.contains("pr list --repo acme/a --head aidlc/x --state all --limit 1 --json number,url,state,statusCheckRollup"), "{log}");
+            assert!(log.contains("pr list --repo acme/a --head aidlc/x --state all --limit 1 --json number,url,state,headRefOid,statusCheckRollup"), "{log}");
         }
 
         #[test]

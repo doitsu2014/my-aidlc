@@ -230,6 +230,40 @@ pub fn method(root: &Path) -> String {
         .unwrap_or_else(|| "A".into())
 }
 
+/// The values in `env` that must never reach a stored text.
+pub(crate) fn secrets(env: &[(String, String)]) -> Vec<String> {
+    env.iter()
+        .filter(|(k, _)| k == "GH_TOKEN" || k == "GITHUB_TOKEN")
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+/// The starts of a push failure's reason, read by `runner::BlockKind::classify`; the repo's name
+/// and `: ` follow.
+pub const PUSH_WORKFLOW_LOGIN: &str = "push refused, the GitHub login has no workflow permission: ";
+pub const PUSH_WORKFLOW_TOKEN: &str =
+    "push refused, the saved GitHub token has no workflow permission: ";
+pub const PUSH_FAILED: &str = "push failed: ";
+
+/// GitHub's OAuth and token texts for a push that changes a workflow file without permission.
+pub fn is_workflow_refusal(stderr: &str) -> bool {
+    stderr.contains("refusing to allow") && stderr.contains("workflow")
+}
+
+/// Why `repo`'s push failed under GitHub method `method`, from all of git's stderr. Not masked.
+pub fn push_refusal(repo: &str, stderr: &str, method: &str) -> String {
+    let stderr = stderr.trim();
+    if !is_workflow_refusal(stderr) {
+        return format!("{PUSH_FAILED}{repo}: {stderr}");
+    }
+    let (prefix, fix) = if method == "B" {
+        (PUSH_WORKFLOW_TOKEN, "on GitHub, give a fine-grained token Workflows: Read and write (it also needs Contents and Pull requests), or a classic token the workflow scope")
+    } else {
+        (PUSH_WORKFLOW_LOGIN, "sign in again in Settings, GitHub, or run `gh auth refresh -h github.com -s workflow`; if it is refused again, run `gh auth setup-git`")
+    };
+    format!("{prefix}{repo}: {stderr}\nFix: {fix}.")
+}
+
 const NO_TOKEN: &str =
     "GitHub method B: no token set; set it in Settings -> GitHub or dtech-aidlc github set-token";
 
@@ -469,9 +503,12 @@ pub fn logout(bin: &Path, env: &[(String, String)], login: &str) -> Result<(), S
     )?)
 }
 
-/// `gh auth login --web --hostname github.com` on the caller's terminal (stdio inherited).
+/// `gh auth login --web --hostname github.com --scopes workflow` on the caller's terminal (stdio
+/// inherited). Without the `workflow` scope GitHub refuses a push that changes a workflow file.
 pub fn login_interactive(bin: &Path, env: &[(String, String)]) -> Result<(), String> {
-    let args = ["auth", "login", "--web", HOST[0], HOST[1]];
+    let args = [
+        "auth", "login", "--web", HOST[0], HOST[1], "--scopes", "workflow",
+    ];
     allowed(&args)?;
     let s = command(bin, env, &args)
         .status()
@@ -490,7 +527,7 @@ pub fn login_interactive(bin: &Path, env: &[(String, String)]) -> Result<(), Str
 
 /// How long `login_device` waits for gh to print the code.
 const DEVICE_WAIT: Duration = if cfg!(test) {
-    Duration::from_millis(300)
+    Duration::from_secs(3)
 } else {
     Duration::from_secs(15)
 };
@@ -539,6 +576,8 @@ pub fn login_device(
         "--git-protocol",
         "https",
         "--skip-ssh-key",
+        "--scopes",
+        "workflow",
     ];
     allowed(&args)?;
     let mut c = command(bin, env, &args);
@@ -1031,8 +1070,50 @@ mod tests {
             "bob"
         );
         assert!(std::fs::read_to_string(d.join("gh.log")).unwrap().contains(
-            "auth login --web --hostname github.com --git-protocol https --skip-ssh-key"
+            "auth login --web --hostname github.com --git-protocol https --skip-ssh-key --scopes workflow"
         ));
+    }
+
+    #[test]
+    fn login_interactive_asks_for_workflow_scope() {
+        let (d, gh) = fake_gh("interactive");
+        std::fs::write(d.join("gh.login.delay"), "0").unwrap();
+        login_interactive(&gh, &env()).unwrap();
+        let log = std::fs::read_to_string(d.join("gh.log")).unwrap();
+        assert!(
+            log.contains("auth login --web --hostname github.com --scopes workflow"),
+            "{log}"
+        );
+    }
+
+    const OAUTH: &str = "To https://github.com/acme/a.git\n ! [remote rejected] HEAD -> aidlc/x (refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope)\nerror: failed to push some refs";
+
+    #[test]
+    fn push_refusal_oauth_names_the_login_fix() {
+        let r = push_refusal("api", OAUTH, "A");
+        assert!(r.starts_with(PUSH_WORKFLOW_LOGIN), "{r}");
+        assert!(r.contains("api: ") && r.contains("gh auth refresh"), "{r}");
+        assert!(!r.contains("Read and write"), "{r}");
+    }
+
+    #[test]
+    fn push_refusal_token_names_the_token_fix() {
+        let pat = "remote: refusing to allow a Personal Access Token to create or update workflow `.github/workflows/ci.yml` without `workflow` scope";
+        let r = push_refusal("api", pat, "B");
+        assert!(r.starts_with(PUSH_WORKFLOW_TOKEN), "{r}");
+        assert!(r.contains("Workflows: Read and write"), "{r}");
+        assert!(!r.contains("gh auth refresh"), "{r}");
+    }
+
+    #[test]
+    fn push_refusal_other_is_push_failed_with_every_line() {
+        let r = push_refusal("api", "remote: first\nfatal: repository not found", "A");
+        assert_eq!(
+            r,
+            format!("{PUSH_FAILED}api: remote: first\nfatal: repository not found")
+        );
+        // One of the two words alone is no workflow refusal.
+        assert!(!is_workflow_refusal("the workflow hook failed"));
     }
 
     #[test]

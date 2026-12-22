@@ -58,9 +58,11 @@ flowchart TD
 | BR-CI-04 | Approving a deploy with failing or running CI, or `not-ready`, is "Approve anyway": reason required (BR-GATE-11) | M |
 | BR-CI-05 | The runner reads the CI of a deploy that waits on a person once a minute and shows it as the run's reason | S |
 | BR-CI-06 | `ci_auto_back` (0–5, default 0) in the hub's `config.json`: a deploy whose CI failed goes back to Build on its own with the failure as the note, at most `n` times per intent | S |
-| BR-CI-07 | After Deploy, an intent whose PR merged while CI fails shows a callout with the failing checks and "Start follow-up intent": a queued child intent in the same task whose `ci-failure.md` holds the failure (`POST /api/intents/<id>/followup`); Plan reads `ci-failure.md` | S |
+| BR-CI-07 | From Deploy on, an intent whose PR merged while CI fails shows a callout with the failing checks and "Start follow-up intent": a queued child intent in the same task whose `ci-failure.md` holds the failure (`POST /api/intents/<id>/followup`); Plan reads `ci-failure.md` | S |
 | BR-CI-08 | The failure note keeps only real failures: ANSI and `^[` colour codes dropped; a line counts when it starts like a failure (`error:`, `error[`, `##[error]`, `left:`, `---- `) or carries a test runner's `FAILED` or a panic; a long log is cut at its start so the first failure stays | M |
 | BR-CI-09 | The releaser names failing checks and error lines in `review.md`; the operator checks the CI of merged PRs in Maintain | S |
+| BR-CI-10 | "Reload CI" on the intent page drops the cached result and reads GitHub again; the page shows when it was read | S |
+| BR-CI-11 | An intent does not close as shipped when a push or a pull request failed; a close records the repos left unpushed (`closed.unpushed`) and the page says "Closed without shipping" | M |
 
 ## 8. Non-functional requirements
 

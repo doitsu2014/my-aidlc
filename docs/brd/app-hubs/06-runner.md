@@ -95,6 +95,8 @@ sequenceDiagram
 | BR-RUN-20 | When a Build session accepted the plan and stopped without reporting the implementation, the runner queues Build pass 2; a second such stop blocks with a reason that says so | M |
 | BR-RUN-21 | Each session gets its own `--session-id`; its usage is recorded from the transcript every 15 s and when it ends, pauses, times out or the app stops | S |
 | BR-RUN-22 | Before spawning, the brief and extensions are validated; an invalid brief blocks the run instead of spawning | M |
+| BR-RUN-23 | Before a Deploy session starts, the hub pushes `aidlc/<id>` of every repo itself, at most 3 minutes per push, so a repo's `pre-push` hook runs in the hub. A failed push blocks the run and keeps the intent open: `push_workflow_login`, `push_workflow_token` (no `workflow` permission) or `push_failed`. Retry pushes again. A branch the remote has moved on is not a failure and is never forced | M |
+| BR-RUN-24 | A report in a hub commits what is left in each worktree, with the trailers `Dtech-Aidlc-Intent` and `Dtech-Aidlc-Stage`. It is refused, and the stage stays open, when a commit hook fails (`commit_failed`), when a commit of this stage has no trailers, or when an unignored file lies under `target/` or `.dtech-aidlc/` | M |
 
 ## 8. Non-functional requirements
 

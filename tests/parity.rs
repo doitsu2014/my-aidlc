@@ -771,7 +771,7 @@ fn status_hub_shows_pr_rows() {
     assert_eq!(
         rows,
         [
-            json!({"name": "a", "branch": branch, "pr": {"number": 12, "url": "https://github.com/acme/a/pull/12", "state": "open"}, "ci": "pass", "pr_error": null}),
+            json!({"name": "a", "branch": branch, "pr": {"number": 12, "url": "https://github.com/acme/a/pull/12", "state": "open", "head": null}, "ci": "pass", "pr_error": null}),
             json!({"name": "b", "branch": branch, "pr": null, "ci": null, "pr_error": null}),
         ]
     );

@@ -21,7 +21,8 @@ Write exactly one file: the `test-report.md` path you are given, following the t
 - Run the full test suite and the build. Record each command and its exit code.
 - For each acceptance criterion: run or write the check, record pass or fail with the evidence (output excerpt, screenshot path, log line).
 - For UI or API changes, exercise the real app if you can (start it, call it, look at it).
-- You may add missing tests. Do not change product code; report the defect instead.
+- For a UI change, run the UI with test data only (no real names, accounts or keys) and save a PNG, JPEG or WebP screenshot of each changed screen in the brief's `proof_dir`. Say `UI tested: yes` or `UI tested: no` on a line of its own in `test-report.md`.
+- You may add missing tests. Commit them with the trailers `Dtech-Aidlc-Intent: <id>` and `Dtech-Aidlc-Stage: test`; in a hub, `dtech-aidlc report` commits what is left. Do not change product code; report the defect instead.
 - Never mark a criterion as pass without a check you ran.
 - List gaps: criteria you could not check, flaky tests, missing coverage.
 
