@@ -2,7 +2,7 @@
   "name": "dtech-aidlc-mermaid-check",
   "version": "1.0.0",
   "private": true,
-  "description": "Headless Chrome evidence for rendered Markdown and Mermaid in the real app. Run by hand: npm install && node check.mjs '<url>' <intent-id>",
+  "description": "Headless Chrome check of Markdown and Mermaid in the real app, with renderer failures. Builds its own throwaway hub; runs in the CI site job. By hand: npm ci --ignore-scripts && node check.mjs",
   "license": "MIT",
   "devDependencies": {
     "puppeteer-core": "26.3.0"

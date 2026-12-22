@@ -166,6 +166,17 @@ jobs:
           cli_and_board_decisions_are_equivalent serve_stderr_and_audit_never_hold_token
           app_version_badge_matches_cli_version
 
+      # Uses both debug binaries and the runner's Chrome; puppeteer-core needs Node 22.12 or newer.
+      - name: Browser check of the Mermaid diagrams
+        timeout-minutes: 10
+        working-directory: crates/web/mermaid
+        env:
+          CHROME: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+        run: |
+          node --version
+          npm ci --ignore-scripts
+          node check.mjs
+
       - name: Wasm size (printed, not a gate)
         run: |
           ls -l target/site/pkg/dtech-aidlc-web.wasm

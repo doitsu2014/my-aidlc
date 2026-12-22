@@ -321,6 +321,9 @@
   .md .md-img { color: var(--color-muted); }
   .md .md-mermaid { overflow-x: auto; }
   .md .md-mermaid img { max-width: 100%; height: auto; }
+  /* The message takes the free width; "Try again" moves below it when there is no room beside it. */
+  .md .md-mermaid .callout.warn { flex-wrap: wrap; }
+  .md .md-mermaid .callout > [role="status"] { flex: 1 1 240px; min-width: 0; }
   .md .md-mermaid details { margin-top: .5em; }
   .md .md-mermaid summary { cursor: pointer; color: var(--color-muted); font-size: 12.5px; }
   .md .md-mermaid summary:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
