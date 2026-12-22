@@ -2,7 +2,9 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
-## Unreleased
+## 2.36.0
+
+Update and restart the hub to get these changes. The version in the sidebar must be 2.36.0 or newer. If you update from 2.34.0 or older, follow the 2.35.0 notes below too.
 
 Mermaid diagrams:
 
