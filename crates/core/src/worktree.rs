@@ -30,7 +30,7 @@ fn intent_worktrees(hub: &Path, id: &str) -> PathBuf {
 }
 
 /// Runs `git -C <dir> <args>`; stdout, or the first stderr line as the error.
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     git_env(dir, args, &[])
 }
 
@@ -563,7 +563,6 @@ pub struct Tree {
 
 impl Tree {
     /// How to look at its files before a deletion.
-    #[allow(dead_code)]
     pub(crate) fn look(&self) -> crate::changes::Look<'_> {
         crate::changes::Look {
             folder: &self.folder,
@@ -791,39 +790,57 @@ fn lock_trees(trees: &[Tree]) -> Result<(), Refused> {
     Ok(())
 }
 
+fn not_taken(path: &Path) -> std::io::Result<()> {
+    if is_absent(path) {
+        return Ok(());
+    }
+    Err(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        format!("there is already something at {}", path.display()),
+    ))
+}
+
 /// Renames a folder to a path that does not exist, and never over something that does: a plain
 /// rename replaces an empty folder.
 pub(crate) fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    if !is_absent(to) {
-        return Err(std::io::Error::new(
-            ErrorKind::AlreadyExists,
-            format!("there is already something at {}", to.display()),
-        ));
-    }
+    not_taken(to)?;
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::rename(from, to)
 }
 
+fn put_back_failed(places: &Places, error: &str) -> Refused {
+    refuse(
+        409,
+        "put_back_failed",
+        format!(
+            "The worktrees of `{}` are in `{}` and could not be moved back to `{}`: {error}. If there is something at the second path, save what you need and move it away. Then try again.",
+            places.id,
+            places.checking.display(),
+            places.live.display()
+        ),
+    )
+}
+
+/// Refuses when [`put_back`] could not work, without trying it.
+pub(crate) fn can_put_back(places: &Places) -> Result<(), Refused> {
+    if is_absent(&places.checking) {
+        return Ok(());
+    }
+    not_taken(&places.live).map_err(|e| put_back_failed(places, &e.to_string()))
+}
+
 /// Undoes [`move_aside`], also one that an earlier process did not finish: a `checking` folder goes
 /// back to its place, and the hub's git locks are released.
 pub fn put_back(hub: &Path, id: &str) -> Result<(), Refused> {
     let places = Places::of(hub, id).map_err(|m| refuse(404, "no_intent", m))?;
-    let failed = |e: String| {
-        refuse(
-            409,
-            "put_back_failed",
-            format!(
-                "The worktrees of `{id}` are in `{}` and could not be moved back to `{}`: {e}. If there is something at the second path, save what you need and move it away. Then try again.",
-                places.checking.display(),
-                places.live.display()
-            ),
-        )
-    };
     if !is_absent(&places.checking) {
-        places.verify().map_err(|e| failed(e.message))?;
-        rename_new(&places.checking, &places.live).map_err(|e| failed(e.to_string()))?;
+        places
+            .verify()
+            .map_err(|e| put_back_failed(&places, &e.message))?;
+        rename_new(&places.checking, &places.live)
+            .map_err(|e| put_back_failed(&places, &e.to_string()))?;
         places.tidy();
     }
     release_locks(hub, &places)

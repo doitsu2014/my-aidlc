@@ -25,6 +25,7 @@ mod migrate;
 pub mod parity;
 pub mod pr_status;
 pub mod proof;
+pub mod removal;
 pub mod repos;
 pub mod runner;
 #[cfg(unix)]
