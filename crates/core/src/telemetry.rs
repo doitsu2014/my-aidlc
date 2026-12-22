@@ -36,7 +36,7 @@ pub fn record(root: &Path, fields: Map<String, Value>) {
 
 type Fail = (u16, &'static str);
 
-const UNAVAILABLE: Fail = (503, "store_unavailable");
+pub(crate) const UNAVAILABLE: Fail = (503, "store_unavailable");
 
 fn open() -> Result<Connection, Fail> {
     db::open_default().map_err(|_| UNAVAILABLE)

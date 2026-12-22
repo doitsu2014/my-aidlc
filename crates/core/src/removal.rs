@@ -9,9 +9,10 @@
 use crate::ask::{refuse, Refused};
 use crate::audit::{self, Scope, Via};
 use crate::worktree::{self, Places, Tree};
-use crate::{changes, intent, runner, util};
+use crate::{changes, db, home, intent, runner, telemetry, util};
+use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The audit log of removals: `{id, outcome, by, origin, via, started_at, at, repos}` per line,
@@ -318,6 +319,84 @@ fn delete_folder(places: &Places, folder: &Path, entry: &str) -> Result<(), Stri
         return Ok(());
     }
     std::fs::remove_dir_all(folder.join(entry)).map_err(|e| e.to_string())
+}
+
+// ---- Which intents are hidden ----
+
+/// The removed intents of `hub` that Monitor does not list, by id. An error means that nobody can
+/// tell, never that there are none.
+pub fn hidden(hub: &Path) -> Result<Vec<String>, String> {
+    hidden_with(&db::open_default()?, hub)
+}
+
+fn hidden_with(c: &Connection, hub: &Path) -> Result<Vec<String>, String> {
+    let mut started: BTreeMap<String, String> = BTreeMap::new();
+    for line in audit::lines_with(c, &db::key(hub), LOG)? {
+        if let (Some(id), Some(at), true) = (
+            line["id"].as_str(),
+            line["started_at"].as_str(),
+            line["outcome"] == "removed",
+        ) {
+            started.insert(id.to_owned(), at.to_owned());
+        }
+    }
+    started.retain(|id, at| !is_listed_again(hub, id, at));
+    Ok(started.into_keys().collect())
+}
+
+/// Whether a person reopened the intent since the removal that began at `started_at`: it is open,
+/// or its history says so. After it finished again it may have new worktrees, so it stays listed.
+/// An intent whose state cannot be read stays hidden.
+fn is_listed_again(hub: &Path, id: &str, started_at: &str) -> bool {
+    let Ok(st) = intent::state(hub, id) else {
+        return false;
+    };
+    let mut history = st["history"].as_array().into_iter().flatten();
+    finished(id, &st).is_err()
+        || history.any(|e| {
+            (e["action"] == "back" || e["action"] == "reject")
+                && e["at"].as_str().is_some_and(|at| at >= started_at)
+        })
+}
+
+/// The newest finished removal of the intent, for its page.
+pub fn last(hub: &Path, id: &str) -> Result<Option<Value>, String> {
+    let lines = audit::lines(Scope::Hub(hub), LOG)?;
+    Ok(lines
+        .into_iter()
+        .rev()
+        .find(|l| l["id"] == id && l["outcome"] == "removed"))
+}
+
+/// `telemetry::query`, plus `removed: [{repo, id}]`: the hidden intents of the selected roots that
+/// were read. When the log of removals cannot be read the answer is 503, as for the events
+/// themselves: without the key, removed intents would look as if they were back.
+pub fn events(roots: &[home::Root], q: &str) -> Result<Value, (u16, &'static str)> {
+    let c = db::open_default().map_err(|_| telemetry::UNAVAILABLE)?;
+    events_with(&c, roots, q)
+}
+
+/// [`events`] on the given connection.
+pub fn events_with(
+    c: &Connection,
+    roots: &[home::Root],
+    q: &str,
+) -> Result<Value, (u16, &'static str)> {
+    let mut out = telemetry::query_with(c, roots, q)?;
+    let selected = q.split('&').find_map(|p| p.strip_prefix("root="));
+    let mut removed = Vec::new();
+    for r in roots {
+        let skipped = out["skipped"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|n| *n == r.name.as_str()));
+        if skipped || selected.is_some_and(|s| s != r.name) {
+            continue;
+        }
+        let ids = hidden_with(c, &r.path).map_err(|_| telemetry::UNAVAILABLE)?;
+        removed.extend(ids.into_iter().map(|id| json!({"repo": r.name, "id": id})));
+    }
+    out["removed"] = json!(removed);
+    Ok(out)
 }
 
 /// The worktrees with their ignored files, and whether only left-overs of an earlier removal are
@@ -661,6 +740,7 @@ mod tests {
         assert_eq!(r["removed"], true, "{r}");
         assert_gone(hub);
         assert_eq!(outcomes(hub).last().unwrap(), "removed");
+        assert_eq!(hidden(hub).unwrap(), ["x"]);
     }
 
     /// `remove` with `act` between its two checks.
@@ -1488,6 +1568,7 @@ mod tests {
         );
         assert!(!live(&hub).exists());
         assert_eq!(outcomes(&hub), ["started", "partial"]);
+        assert!(hidden(&hub).unwrap().is_empty(), "the intent stays listed");
         assert_eq!(
             log(&hub)[1]["repos"],
             json!([{"name": "a", "removed": false}, {"name": "b", "removed": true}])
@@ -1651,5 +1732,83 @@ mod tests {
         assert_eq!(outcomes(&hub), ["started", "partial"]);
         std::fs::remove_file(trash(&hub).join("note.txt")).unwrap();
         assert_removed(&hub);
+    }
+
+    // ---- Hidden rows ----
+
+    /// The events and `removed` of the hub as Monitor reads them.
+    fn monitor(hub: &Path) -> (usize, Value) {
+        let root: home::Root = home::Root {
+            name: "hub".into(),
+            path: hub.to_path_buf(),
+            hub: true,
+        };
+        let v = events(&[root], "root=hub").unwrap();
+        (v["events"].as_array().unwrap().len(), v["removed"].clone())
+    }
+
+    /// AC27
+    #[test]
+    fn hidden_until_reopened() {
+        type Reopen = fn(&Path) -> Result<Value, String>;
+        let ways: [(&str, Reopen); 4] = [
+            ("back", |h| intent::back(h, "x", "build", "more")),
+            ("reject", |h| intent::reject(h, "x", "maintain", "more")),
+            ("decide back", |h| {
+                intent::decide(h, "x", "back", Some("build"), Some("more"))
+            }),
+            ("decide reject", |h| {
+                intent::decide(h, "x", "reject", Some("maintain"), Some("more"))
+            }),
+        ];
+        let is_hidden = json!([{"repo": "hub", "id": "x"}]);
+        for (i, (way, reopen)) in ways.into_iter().enumerate() {
+            let hub = done(&format!("rm-hidden{i}"));
+            // Sent back and finished again before the removal: that does not list it.
+            reopen(&hub).unwrap();
+            finish(&hub, "x");
+            assert_eq!(monitor(&hub).1, json!([]), "{way}");
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            assert_removed(&hub);
+            assert_eq!(monitor(&hub).1, is_hidden, "{way}");
+
+            let before = monitor(&hub).0;
+            let fields = json!({"event": "brief.read", "trace_id": "x"});
+            telemetry::record(&hub, fields.as_object().unwrap().clone());
+            assert_eq!(monitor(&hub), (before + 1, is_hidden.clone()), "{way}");
+
+            reopen(&hub).unwrap();
+            assert_eq!(monitor(&hub).1, json!([]), "{way}: open");
+            finish(&hub, "x");
+            assert_eq!(monitor(&hub).1, json!([]), "{way}: finished again");
+            // The new worktree can be removed too.
+            let a = util::git_path(&live(&hub).join("a"))
+                .to_string_lossy()
+                .into_owned();
+            sh(&base(&hub, "a"), &["worktree", "add", "-q", &a, "aidlc/x"]);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            assert_removed(&hub);
+            assert_eq!(monitor(&hub).1, is_hidden, "{way}: removed again");
+        }
+
+        // An unreadable state gives no reason to list it again.
+        let hub = done("rm-hidden-bad");
+        assert_removed(&hub);
+        std::fs::write(state_path(&hub, "x"), "{").unwrap();
+        assert_eq!(hidden(&hub).unwrap(), ["x"]);
+    }
+
+    #[test]
+    fn detail_shows_the_last_removal() {
+        let hub = done("rm-detail");
+        assert_eq!(intent::detail(&hub, "x").unwrap()["removal"], Value::Null);
+        assert_removed(&hub);
+        let shown = intent::detail(&hub, "x").unwrap()["removal"].clone();
+        assert_eq!(
+            (&shown["outcome"], &shown["by"], &shown["via"]),
+            (&json!("removed"), &json!(util::who()), &json!("board"))
+        );
+        intent::back(&hub, "x", "build", "more").unwrap();
+        assert_eq!(intent::detail(&hub, "x").unwrap()["removal"], shown);
     }
 }
