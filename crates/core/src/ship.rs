@@ -49,10 +49,7 @@ fn targets(hub: &Path, id: &str) -> Result<(Value, Vec<(HubRepo, PathBuf)>), Ref
 /// Pauses a running session and waits until the runner has stopped it. Returns whether it
 /// paused one.
 fn stop_session(hub: &Path, id: &str) -> Result<bool, Refused> {
-    let running = |r: &Option<runner::Run>| {
-        r.as_ref()
-            .is_some_and(|r| r.state == "running" || (r.state == "paused" && r.pid.is_some()))
-    };
+    let running = |r: &Option<runner::Run>| r.as_ref().is_some_and(runner::Run::is_live);
     let now = runner::load(hub, id).map_err(|m| refuse(500, "runner_unavailable", m))?;
     if !running(&now) {
         return Ok(false);

@@ -115,6 +115,15 @@ pub(crate) fn ident(pid: u32) -> Option<Ident> {
     Some(Ident { start, argv0 })
 }
 
+/// Whether the recorded session process still runs: its pid has the recorded identity. A pid that
+/// another program got since then does not count.
+pub(crate) fn session_alive(run: &Run) -> bool {
+    match (run.pid, run.ident.as_ref()) {
+        (Some(pid), Some(recorded)) => ident(pid).as_ref() == Some(recorded),
+        _ => false,
+    }
+}
+
 /// Runs `f`, catching a panic so the runner thread survives it (P2c fix 3).
 pub fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
@@ -797,22 +806,15 @@ impl Runner {
     /// has the recorded identity (P2c fix 2) is stopped; every such entry is `blocked`.
     pub fn recover(&mut self) {
         for (id, run) in runner::all(&self.hub) {
-            // Paused before the old process could stop its session: stop it now.
+            // `paused`: paused before the old process could stop its session, so stop it now.
+            if !matches!(run.state.as_str(), "running" | "paused") {
+                continue;
+            }
+            if let Some(pid) = run.pid.filter(|_| session_alive(&run)) {
+                kill_group(pid, None);
+            }
             if run.state == "paused" {
-                if let (Some(pid), Some(rec)) = (run.pid, run.ident.as_ref()) {
-                    if ident(pid).as_ref() == Some(rec) {
-                        kill_group(pid, None);
-                    }
-                }
                 continue;
-            }
-            if run.state != "running" {
-                continue;
-            }
-            if let (Some(pid), Some(rec)) = (run.pid, run.ident.as_ref()) {
-                if ident(pid).as_ref() == Some(rec) {
-                    kill_group(pid, None);
-                }
             }
             let stage = run.stage.clone();
             self.block(
