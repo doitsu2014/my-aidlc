@@ -1811,8 +1811,9 @@ fn plan_accept(root: &Path, id: &str) -> Result<Value, String> {
 
 /// `status` for the board: every stage row carries `policy`, `revision`, `extensions` (the
 /// recorded revisions) and `ext_stale` (null when absent); `repos` (`[]` until Design freezes it)
-/// carries `pr`, `ci` and `pr_error` as null (filled by `pr_status::attach`); plus `runner`, and
-/// `ask` (the newest questions and the answers file, `ask::view`).
+/// carries `pr`, `ci` and `pr_error` as null (filled by `pr_status::attach`); plus `runner`,
+/// `ask` (the newest questions and the answers file, `ask::view`), and `removal` (the newest
+/// finished removal of its worktrees, or null).
 /// The release decision of a `review.md`: the first word of its `## Release decision` section,
 /// one of `ready`, `ready-with-risks` or `not-ready` (backticks, bold and case ignored).
 pub fn release_decision(review: &str) -> Option<&'static str> {
@@ -1891,6 +1892,7 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
         .and_then(|t| release_decision(&t)));
     v["runner"] = crate::runner::view(root, id);
     v["ask"] = crate::ask::view(root, id);
+    v["removal"] = json!(crate::removal::last(root, id).unwrap_or_default());
     Ok(v)
 }
 

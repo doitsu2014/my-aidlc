@@ -75,6 +75,12 @@ impl Run {
             session: s("session"),
         })
     }
+
+    /// Whether a session of this run may still work: it runs, or a person paused it and the
+    /// runner has not stopped it yet.
+    pub fn is_live(&self) -> bool {
+        self.state == "running" || (self.state == "paused" && self.pid.is_some())
+    }
 }
 
 /// HTTP status and error code, as the board routes return them.
@@ -1207,6 +1213,24 @@ mod tests {
         );
         enqueue(&h, &id, 1).unwrap();
         assert_eq!(live(&h, &id, Some(5)).unwrap()["state"], "queued");
+    }
+
+    #[test]
+    fn is_live_table() {
+        for (state, with_pid, without_pid) in [
+            ("queued", false, false),
+            ("running", true, true),
+            ("paused", true, false),
+            ("awaiting_approval", false, false),
+            ("needs_input", false, false),
+            ("blocked", false, false),
+            ("done", false, false),
+        ] {
+            let mut r = run_at(state, "build");
+            assert_eq!(r.is_live(), with_pid, "{state} with a pid");
+            r.pid = None;
+            assert_eq!(r.is_live(), without_pid, "{state} without a pid");
+        }
     }
 
     #[test]

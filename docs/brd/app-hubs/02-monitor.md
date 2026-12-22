@@ -5,7 +5,7 @@
 | Area | MON |
 | Component | Web app `dtech-aidlc-web` |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.14.0 (Board links 2.15.0, Leptos 2.19.0, machine database 2.20.0, v4 layout 2.22.0) |
+| Delivered in | 2.14.0 (Board links 2.15.0, Leptos 2.19.0, machine database 2.20.0, v4 layout 2.22.0, removing finished intents 2.35.0) |
 | Related | [CLI-03 Registry](../cli/03-machine-registry.md), [CLI-04 Telemetry](../cli/04-telemetry.md), [App-04 Board](04-board.md) |
 
 ## 1. Summary
@@ -25,7 +25,7 @@ The v2 monitor showed one repo at a time and started with a new random token on 
 
 ## 4. Scope
 
-**In:** tiles, charts, agents and models, sessions, intents, events, timeline, range and Live switches, Repo filter and column, `root=` API parameter, links to the Board.
+**In:** tiles, charts, agents and models, sessions, intents, events, timeline, range and Live switches, Repo filter and column, `root=` API parameter, links to the Board, removing finished intents of the open hub.
 **Out:** recording telemetry ([CLI-04](../cli/04-telemetry.md)); alerting.
 
 ## 5. Users
@@ -51,6 +51,12 @@ flowchart LR
 | BR-MON-04 | `/api/events` and `/api/usage` accept a validated `root=` parameter; unknown parameters and path traversal are rejected | M |
 | BR-MON-05 | In a hub, clicking an intent row opens its Board page | S |
 | BR-MON-06 | Intent rows show a six-segment stage rail, runner state and concrete model ids | S |
+| BR-MON-08 | In a hub, a person can select done and closed intents of the open hub in the Intents table and remove them. The checkbox of an open intent is disabled with the reason; other roots and Mode 1 have none. The selection survives a Live refresh | M |
+| BR-MON-09 | A dialog asks first: it names each intent, its worktrees and git-ignored files (single files always, folders up to 20 per worktree) and what is kept (the intent and its page, branches, pull requests, telemetry). Focus starts on Cancel; Cancel and Escape change nothing | M |
+| BR-MON-10 | Removal deletes only the intent's worktrees, on disk and in git's list. It is refused, with nothing deleted, when the intent is open, a session runs, or work would be lost in any repo. The codes are in the [runbook](../../cli-runbook.md#75-remove-finished-intents) | M |
+| BR-MON-11 | Intents are removed one after another; one failure does not stop the next. A repo that could not be deleted is named and the intent stays listed; a second try finishes it, also after a crash. No answer from the hub is shown as "may still be deleting", not as a failure | M |
+| BR-MON-12 | A removed intent leaves the table and the sidebar list and stays hidden when new events arrive. `back` or `reject` lists it again, also after it finishes again. Tiles, charts, sessions and events still count it, and a line under the table says how many are not listed | M |
+| BR-MON-13 | Only a person can remove: the routes need the token and our `Origin`, sessions are denied the command, and there is no MCP tool. Each removal records who, when, how and which repos | M |
 
 BR-MON-07 (text monitor) moved to [BR-TEL-05](../cli/04-telemetry.md).
 
@@ -61,7 +67,9 @@ BR-MON-07 (text monitor) moved to [BR-TEL-05](../cli/04-telemetry.md).
 
 ## 9. Data
 
-Read-only over `events` and `usage_turns`, keyed by `root`. If the database cannot be opened, the whole request returns 503 `store_unavailable`.
+Read-only over `events` and `usage_turns`, keyed by `root`. `GET /api/events` also answers `removed: [{repo, id}]`, the hidden intents. If the database cannot be opened or the removal log cannot be read, the whole request returns 503 `store_unavailable`: without `removed`, removed intents would look as if they were back.
+
+A removal is a line in the `audit` table, log `removals`: `{id, outcome, by, origin, via, started_at, at, repos}`, with `outcome` `started`, `removed` or `partial`. It is not in `state.json` and not a telemetry event.
 
 ## 10. Acceptance criteria
 
@@ -71,6 +79,8 @@ Read-only over `events` and `usage_turns`, keyed by `root`. If the database cann
 | AC-MON-02 | A missing root does not break the page |
 | AC-MON-03 | `root=../x` and unknown parameters return 400 |
 | AC-MON-04 | `/monitor` shows only the Monitor view |
+| AC-MON-05 | After removing two finished intents, their rows stay gone after a Live refresh and a reload, their worktrees are gone from disk and git, and their branches and token totals are the same |
+| AC-MON-06 | An intent with an uncommitted file in one of its repos cannot be removed; the dialog names the repo and the file |
 
 ## 11. Status and known gaps
 
@@ -78,8 +88,12 @@ Done.
 
 | Gap | Impact |
 |---|---|
+| After a lost connection the page cannot say why a removal was incomplete; a second try shows it | Minor |
+| When the machine clock steps back between a removal and a reopening, the intent is hidden again once it finishes; `dtech-aidlc intent remove <id>` still works on it | Rare |
 | README screenshots may lag the v4 layout | Docs only |
 
 ## 12. Risks, dependencies, open questions
 
+- **Risk (critical):** a removal cannot be undone, and git-ignored files such as a local `.env` go with the worktree. Mitigation: the dialog names every such file, everything is checked twice, and nothing is deleted while work would be lost.
+- **Risk:** a separate clone inside an ignored folder is in no git list the hub knows, so it is deleted like other ignored files. The dialog names only the ignored folder.
 - **Risk:** one file holds every root's telemetry, so a damaged or locked file breaks Monitor for every root. Mitigation: WAL, a 2 s busy timeout, backup by copying the file while no dtech-aidlc process runs.

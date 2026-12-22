@@ -5,7 +5,7 @@
 | Area | RUN |
 | Component | Hub runner (in `dtech-aidlc-web` or `dtech-aidlc hub run`) |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.16.0; 2.19.0 (`hub run`, `--no-run`, clean stop); 2.24.0 (live log, intent model); 2.25.0 (pause); 2.27.0 (`needs_input`); 2.29.0 (block reasons); 2.29.1 (session is the loop manager) |
+| Delivered in | 2.16.0; 2.19.0 (`hub run`, `--no-run`, clean stop); 2.24.0 (live log, intent model); 2.25.0 (pause); 2.27.0 (`needs_input`); 2.29.0 (block reasons); 2.29.1 (session is the loop manager); 2.35.0 (waits for a removal) |
 | Related | [App-05 Gate approval](05-gate-approval.md), [App-07 Affected repos](07-affected-repos.md), [App-09 AI profiles](09-ai-profiles.md), [App-11 Deploy and CI](11-deploy-ci.md) |
 
 ## 1. Summary
@@ -78,7 +78,7 @@ sequenceDiagram
 | BR-RUN-03 | Repairs use the loop limit (2 per stage); no automatic respawn beyond Retry, Reply, answers and Build pass 2 | M |
 | BR-RUN-04 | Plan/Design run in the hub intent folder with read-only clones; Build onward run in the intent's worktrees | M |
 | BR-RUN-05 | Env built from scratch: an allowlist (PATH, HOME, …), the hub root, `DTECH_AIDLC_INTENT`, AI profile, GitHub credential, `CARGO_HOME`/`RUSTUP_HOME`, `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`; inherited `ANTHROPIC_*`, `CLAUDE_CODE_*`, `GH_TOKEN`, `GITHUB_TOKEN` removed; non-UTF-8 variables skipped | M |
-| BR-RUN-06 | Session settings deny: gate commands and `decide`, reading the board token, token commands, `intent model`, `gh pr merge`, edits to hub state, config and `dtech-aidlc.db*` (file denies are `Edit(path)` rules) | M |
+| BR-RUN-06 | Session settings deny: gate commands and `decide`, reading the board token, token commands, `intent model`, `intent remove`, `gh pr merge`, edits to hub state, config and `dtech-aidlc.db*` (file denies are `Edit(path)` rules) | M |
 | BR-RUN-07 | Board token never passed to the session; sessions load no MCP server (`--strict-mcp-config`) and report with the CLI | M |
 | BR-RUN-08 | Run and Retry from the Board or `dtech-aidlc intent run\|retry`; Retry spawns exactly one session | M |
 | BR-RUN-09 | On restart, `running` intents become `blocked` with a note; recovery signals only processes whose recorded identity (pgid, start time, argv0) matches | M |
@@ -97,6 +97,7 @@ sequenceDiagram
 | BR-RUN-22 | Before spawning, the brief and extensions are validated; an invalid brief blocks the run instead of spawning | M |
 | BR-RUN-23 | Before a Deploy session starts, the hub pushes `aidlc/<id>` of every repo itself, at most 3 minutes per push, so a repo's `pre-push` hook runs in the hub. A failed push blocks the run and keeps the intent open: `push_workflow_login`, `push_workflow_token` (no `workflow` permission) or `push_failed`. Retry pushes again. A branch the remote has moved on is not a failure and is never forced | M |
 | BR-RUN-24 | A report in a hub commits what is left in each worktree, with the trailers `Dtech-Aidlc-Intent` and `Dtech-Aidlc-Stage`. It is refused, and the stage stays open, when a commit hook fails (`commit_failed`), when a commit of this stage has no trailers, or when an unignored file lies under `target/` or `.dtech-aidlc/` | M |
+| BR-RUN-25 | A session start and a removal of the same intent ([BR-MON-10](02-monitor.md)) take the same lock. While a removal holds it, the run stays `queued` with "its worktrees are being removed" and tries again on the next tick. The start holds it until the session's pid is recorded. Worktrees that a stopped removal moved aside go back first; if they cannot, the run is `blocked` with both paths | M |
 
 ## 8. Non-functional requirements
 

@@ -108,10 +108,25 @@ impl SessionEnv {
 /// instead: `stage_timeout` still ends a runaway session.
 pub const BG_WAIT: (&str, &str) = ("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "0");
 
-/// The only session env builder (runner, AI Test, Check access): allowlisted base, then
-/// `DTECH_AIDLC_ROOT`, then the profile's vars, then the GitHub method B vars (later names win).
-/// `profile` `None` is the active one. Any profile, token or keychain problem is an `Err`.
+/// The only session env builder (runner, AI Test, Check access): [`ai_env`], then the GitHub
+/// method B vars (later names win). Any profile, token or keychain problem is an `Err`.
 pub fn session_env(
+    hub: &Path,
+    home: &Path,
+    base: &[(String, String)],
+    kc: &Keychain,
+    profile: Option<&str>,
+) -> Result<SessionEnv, String> {
+    let mut se = ai_env(hub, home, base, kc, profile)?;
+    se.git = github::auth_env(hub, kc)?;
+    se.vars.retain(|(k, _)| !se.git.iter().any(|(g, _)| g == k));
+    se.vars.extend(se.git.iter().cloned());
+    Ok(se)
+}
+
+/// The env of an AI call that needs no GitHub login: allowlisted base, then `DTECH_AIDLC_ROOT`,
+/// then the profile's vars. `profile` `None` is the active one.
+pub fn ai_env(
     hub: &Path,
     home: &Path,
     base: &[(String, String)],
@@ -132,15 +147,13 @@ pub fn session_env(
         (BG_WAIT.0.into(), BG_WAIT.1.into()),
     ];
     extra.extend(ai::spawn_vars(hub, kc, &p.name)?);
-    let git = github::auth_env(hub, kc)?;
-    extra.extend(git.iter().cloned());
     // An unreadable token leaves nothing to filter (serve creates it before the runner starts).
     let token = home::token(home).unwrap_or_default();
     let refs: Vec<(&str, String)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
     Ok(SessionEnv {
         vars: child_env(base, &token, &refs),
         profile: p,
-        git,
+        git: Vec::new(),
     })
 }
 
@@ -155,6 +168,8 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
     deny.push("Bash(dtech-aidlc token:*)".into());
     // The intent's model is a person's choice; a session must not pick its own next model.
     deny.push("Bash(dtech-aidlc intent model:*)".into());
+    // Removing an intent deletes its worktrees, which cannot be undone.
+    deny.push("Bash(dtech-aidlc intent remove:*)".into());
     deny.push("Bash(gh pr merge:*)".into());
     deny.push("Read(~/.dtech-aidlc/token)".into());
     // `//` is Claude's absolute-path form.
@@ -259,7 +274,7 @@ The board shows the questions to a person and queues this intent again with the 
 If an earlier stage must change, say so in the context and ask the person to use \"Go back to an earlier stage\" on the intent page: it closes your questions and reruns that stage, so never ask them to confirm that they did it. \
 Run every subagent in the foreground and wait for its result; never end your turn while a subagent still works, or it is stopped before it finishes. \
 Work only on stage `<stage>`; stop as soon as it is approved, waits for a human, or cannot continue. \
-Never run approve, reject, back, skip, close or decide. \
+Never run approve, reject, back, skip, close, decide or `dtech-aidlc intent remove`. \
 Hub: `<hub>`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. \
 dtech-aidlc commands run through the CLI; no MCP server is loaded. \
 Commit your work on `aidlc/<id>` with the trailers `Dtech-Aidlc-Intent: <id>` and `Dtech-Aidlc-Stage: <stage>` in every commit message; `dtech-aidlc report` commits what is left in each worktree and refuses commits without them. \
@@ -345,6 +360,52 @@ pub fn probe_argv(model: Option<&str>, settings: &Path) -> Vec<OsString> {
     }
     a.push(settings.into());
     a
+}
+
+/// One question without tools, MCP servers, hooks or a saved session. The question itself goes
+/// on stdin, because every user of the machine can read arguments. A `machine` profile may have
+/// its login in the user settings. For every other kind those stay out: their `env` could send
+/// the question to another endpoint.
+pub fn ask_argv(p: &ai::Profile, system: &str, settings: &Path) -> Vec<OsString> {
+    let sources = if p.kind == "machine" { "user" } else { "" };
+    let mut a: Vec<OsString> = [
+        "-p",
+        "--output-format",
+        "json",
+        "--max-turns",
+        "1",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--setting-sources",
+        sources,
+        "--no-session-persistence",
+        "--system-prompt",
+        system,
+        "--settings",
+    ]
+    .map(OsString::from)
+    .into();
+    a.push(settings.into());
+    if let Some(m) = small_model(p) {
+        a.extend(["--model".into(), m.into()]);
+    }
+    a
+}
+
+/// The small model of `p`: what its `haiku` maps to, else `haiku`, which a custom endpoint may not
+/// know, so there it is the profile's default model.
+pub fn small_model(p: &ai::Profile) -> Option<String> {
+    let default = || {
+        let d = p.default_model.as_deref()?;
+        Some(p.mapped(d).unwrap_or(d))
+    };
+    match p.mapped("haiku") {
+        Some(id) => Some(id),
+        None if p.kind != "endpoint" => Some("haiku"),
+        None => default(),
+    }
+    .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -485,7 +546,7 @@ mod tests {
             "agents/**",
             "templates/**",
         ];
-        for stage in ["plan", "design", "build", "deploy"] {
+        for stage in stages::STAGES.iter().map(|s| s.id) {
             let d = deny(stage);
             for r in &d {
                 assert!(!r.starts_with("Write("), "{stage} {r}");
@@ -527,6 +588,7 @@ mod tests {
             for r in [
                 "Bash(dtech-aidlc token:*)",
                 "Bash(dtech-aidlc intent model:*)",
+                "Bash(dtech-aidlc intent remove:*)",
                 "Bash(gh pr merge:*)",
                 "Read(~/.dtech-aidlc/token)",
                 "Read(//h/.dtech-aidlc/token)",
@@ -836,6 +898,7 @@ mod tests {
                 && r.contains("already pushed `aidlc/x`")
                 && r.contains("`/w/hub/.dtech-aidlc/intents/x/repos-change.md`")
         );
+        assert!(r.contains("close, decide or `dtech-aidlc intent remove`"));
         assert!(r.contains("never merge") && r.contains("no MCP server is loaded"));
         assert!(
             r.contains("read `/w/hub/.dtech-aidlc/intents/x/answers.md`")

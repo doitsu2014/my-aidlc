@@ -208,7 +208,7 @@ pub fn Sidebar() -> impl IntoView {
         <aside id="sidebar" class="side lg:sticky top-0 h-screen overflow-y-auto" class:open=drawer aria-label="Sidebar"
             role=move || drawer().then_some("dialog") aria-modal=move || drawer().then_some("true")>
             <div class="flex items-center gap-2.5 px-2 pt-1.5 pb-3">
-                <span class="logo" aria-hidden="true">"ai"</span>
+                <super::logo::Logo/>
                 <span class="font-semibold tracking-tight" title=brand_title>{brand}</span>
                 <button id="drawer-close" type="button" class="btn btn-ghost ml-auto lg:hidden" on:click=move |_| palette::close(overlays)>
                     <span aria-hidden="true">"✕"</span><span class="sr-only">"Close navigation"</span>

@@ -68,7 +68,7 @@ flowchart LR
 | BR-HUB-09 | If adding an intent to its task fails, nothing is left half-written | M |
 | BR-HUB-10 | Task type `feature` (default), `story` or `bug`: a label on cards and the task page and a Board filter; it changes no workflow or template; any other value is 400 `invalid_field` | S |
 | BR-HUB-11 | Edit a task's title, type, description and repo hints (Board or `task edit`) | S |
-| BR-HUB-12 | Delete a task (Board or `task delete`): its open intents are closed (a running session stops within a tick), the task answers 404 afterwards and its id is never reused; intent folders and worktrees stay | S |
+| BR-HUB-12 | Delete a task (Board or `task delete`): its open intents are closed (a running session stops within a tick), the task answers 404 afterwards and its id is never reused; intent folders stay, and worktrees stay until a person removes the finished intent ([BR-MON-08](02-monitor.md)) | S |
 | BR-HUB-13 | "Start follow-up intent" on an intent whose PR merged with failing CI creates a child intent in the same task, queued, with the failure in `ci-failure.md` (see [App-11](11-deploy-ci.md)) | S |
 | BR-HUB-14 | A task description holds up to 65,536 bytes (64 KiB). A longer one is refused with that limit on the Board, over HTTP and in the CLI; the form keeps the text and counts the bytes from three quarters of the limit | M |
 

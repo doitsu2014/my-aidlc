@@ -5,7 +5,7 @@
 use crate::Args;
 use dtech_aidlc_core::audit::Via;
 use dtech_aidlc_core::keychain::Keychain;
-use dtech_aidlc_core::{extension, home, hub, intent, repos, runner, spawn, util};
+use dtech_aidlc_core::{extension, home, hub, intent, removal, repos, runner, spawn, util};
 use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::path::PathBuf;
@@ -36,6 +36,10 @@ dtech-aidlc intent pr <id> [--message <m>]
                                          commit, push and open a draft PR per repo (work in progress)
 dtech-aidlc intent ship <id> --reason <r> [--message <m>]
                                          commit, push, draft PRs, then close the intent
+dtech-aidlc intent remove <id>... [--yes]
+                                         show what removing finished intents deletes (their worktrees);
+                                         --yes deletes it. The intent, its branches and telemetry stay.
+                                         People only: refused inside an agent session
 dtech-aidlc intent model <id> <model|default>
                                          the model for the intent's next sessions (opus, sonnet,
                                          haiku, fable, inherit or an id); a running session keeps its own
@@ -44,11 +48,13 @@ dtech-aidlc registry remove <name>       drop a registered folder that no longer
 dtech-aidlc port                         the saved dtech-aidlc-web port
 dtech-aidlc port <n> | port default      save the port (or go back to 7420) for the next start";
 
-/// Why a command failed: bad usage (exit 2) or a refusal from core (exit 1).
+/// Why a command failed: bad usage (exit 2), a refusal from core (exit 1), or a result that is not
+/// complete, to print before exit 1.
 #[derive(Debug)]
 pub enum Fail {
     Usage(String),
     Refused(String),
+    Incomplete(Value),
 }
 
 impl From<String> for Fail {
@@ -124,6 +130,7 @@ pub fn run(a: &Args) -> Result<Value, Fail> {
             runner::answer(&h, id, &input, util::now_ms()).map_err(|e| Fail::Refused(e.message))
         }
         ["intent", verb @ ("commit" | "pr" | "ship"), id] => ship(a, verb, id),
+        ["intent", "remove", ids @ ..] if !ids.is_empty() => intent_remove(a, ids),
         ["intent", "model", id, model] => {
             only(a, &["--hub"])?;
             let h = hub_root(a)?;
@@ -189,6 +196,109 @@ fn ship(a: &Args, verb: &str, id: &str) -> Result<Value, Fail> {
         }
     };
     r.map_err(|e| Fail::Refused(e.message))
+}
+
+/// `intent remove`: the plans, or with `--yes` the removals, one entry per intent. One that is
+/// refused does not stop the others.
+fn intent_remove(a: &Args, ids: &[&str]) -> Result<Value, Fail> {
+    // Before anything is read. It cannot be undone, and a project installed by an older version
+    // has no deny rule for it.
+    if ["CLAUDECODE", "DTECH_AIDLC_INTENT"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some())
+    {
+        return Err(Fail::Refused(
+            "only a person can remove intents, and this is an agent session. Run it in a plain terminal, or use Remove on the Monitor page.".into(),
+        ));
+    }
+    only(a, &["--yes", "--hub"])?;
+    let h = hub_root(a)?;
+    let yes = a.flag("--yes").is_some();
+    let mut complete = true;
+    let rows: Vec<Value> = ids
+        .iter()
+        .map(|id| {
+            let result = if yes {
+                removal::remove(&h, id, Via::Cli)
+            } else {
+                removal::plan(&h, id)
+            };
+            complete &= matches!(&result, Ok(v) if !yes || v["removed"] == true);
+            result.unwrap_or_else(|e| {
+                json!({"id": id, "removed": false, "refused": {"code": e.code, "message": e.message}})
+            })
+        })
+        .collect();
+    let out = json!({ "removals": rows });
+    if complete {
+        Ok(out)
+    } else {
+        Err(Fail::Incomplete(out))
+    }
+}
+
+/// The text view of [`intent_remove`].
+pub fn render_removals(v: &Value, yes: bool) -> String {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let mut out: Vec<String> = Vec::new();
+    for r in v["removals"].as_array().into_iter().flatten() {
+        let id = text(&r["id"]);
+        if let Some(why) = r["refused"]["message"].as_str() {
+            out.push(format!("{id}: not removed. {why}"));
+            continue;
+        }
+        if yes {
+            let done = r["removed"] == true;
+            out.push(format!(
+                "{id}: {}",
+                if done {
+                    "removed"
+                } else {
+                    "not removed completely"
+                }
+            ));
+            let rows = r["repos"].as_array().into_iter().flatten();
+            for line in rows.chain([r]).filter_map(|row| row["error"].as_str()) {
+                out.push(format!("  {line}"));
+            }
+            continue;
+        }
+        out.push(format!(
+            "{id}: {} ({})",
+            text(&r["title"]),
+            text(&r["stage"])
+        ));
+        if r["unfinished"] == true {
+            out.push(
+                "  An earlier removal did not finish. What is left of its worktrees will be deleted.".into(),
+            );
+        }
+        let trees = r["worktrees"].as_array().map_or(&[][..], Vec::as_slice);
+        if trees.is_empty() && r["unfinished"] == false {
+            out.push("  no worktrees".into());
+        }
+        for t in trees {
+            out.push(format!(
+                "  deletes the worktree of {}: {}",
+                text(&t["repo"]),
+                text(&t["path"])
+            ));
+            let ignored = t["ignored"].as_array().into_iter().flatten();
+            out.extend(ignored.map(|p| format!("    git-ignored: {}", text(p))));
+            match t["ignored_more"].as_u64() {
+                None | Some(0) => {}
+                Some(1) => out.push("    and 1 more folder".into()),
+                Some(n) => out.push(format!("    and {n} more folders")),
+            }
+        }
+    }
+    if !yes {
+        out.push(
+            "Kept: the intent and its files, its branches and pull requests, its telemetry.".into(),
+        );
+        out.push("Nothing was deleted. Add --yes to remove.".into());
+    }
+    out.join("\n")
 }
 
 fn only(a: &Args, allowed: &[&str]) -> Result<(), Fail> {

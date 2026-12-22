@@ -5,7 +5,7 @@
 | Area | PAR |
 | Component | CLI `dtech-aidlc` |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.19.0 (parity), 2.24.0 (`intent model`), 2.25.0 (task edit/delete, pause/resume), 2.27.0 (answer, WIP) |
+| Delivered in | 2.19.0 (parity), 2.24.0 (`intent model`), 2.25.0 (task edit/delete, pause/resume), 2.27.0 (answer, WIP), 2.35.0 (`intent remove`) |
 | Related | [App-01 App shell and settings](../app-hubs/01-app-shell-settings.md), [App-03 Hub and tasks](../app-hubs/03-hub-tasks.md), [App-06 Runner](../app-hubs/06-runner.md), [CLI runbook § Hub mode](../../cli-runbook.md#74-hub-mode-from-the-terminal) |
 
 ## 1. Summary
@@ -52,11 +52,12 @@ flowchart LR
 | BR-PAR-03 | Runner control: `intent run\|retry\|pause\|resume <id>`, `intent model <id> <model\|default>`, `intent answer <id>` (JSON on stdin), `hub run [--hub <name>]` | M |
 | BR-PAR-04 | Work in progress: `intent commit <id> [--message]`, `intent pr <id> [--message]`, `intent ship <id> --reason [--message]` | S |
 | BR-PAR-05 | Gates: `approve`, `reject`, `back` call the same core function as `POST /api/intents/<id>/gate` (BR-GATE-03) | M |
-| BR-PAR-06 | `core::parity::ROWS` maps each web route to its CLI command and core function; `tests/parity.rs` fails on any gap. Exemptions are marked `none`: Admin Tools (`/api/settings/tools*`), the CI failure read (`/api/intents/<id>/ci-failure`) | M |
+| BR-PAR-06 | `core::parity::ROWS` maps each web route to its CLI command and core function; `tests/parity.rs` fails on any gap. Exemptions are marked `none`: Admin Tools (`/api/settings/tools*`), the CI failure read (`/api/intents/<id>/ci-failure`), Suggest title (`/api/tasks/<id>/suggest-title`) | M |
 | BR-PAR-07 | Hub commands find the hub from the working folder, or `--hub <name>` where offered; outside a hub they fail with "not a hub: run dtech-aidlc init --hub <dir>, then run this inside it" | M |
 | BR-PAR-08 | Secrets come from stdin, never arguments (`github set-token`, `github test --stdin`, `ai set-key`, `ai profile set`) | M |
 | BR-PAR-09 | Every setter audits itself, so CLI and Board record the same line with `via: cli` or `via: board`; a failed audit append prints `audit: append failed for <group>` and does not fail the command | M |
 | BR-PAR-10 | Exit codes: 0 done, 1 refused by core, 2 bad usage; `--json` prints the raw core result | M |
+| BR-PAR-11 | `intent remove <id>... [--yes] [--hub <name>]`: without `--yes` it prints what would be deleted and deletes nothing; with it, it removes the finished intents as Monitor does. One refusal does not stop the others, and the exit code is 1 if any was refused or incomplete. It is for people only: with `CLAUDECODE` or `DTECH_AIDLC_INTENT` set it refuses before it reads anything | M |
 
 ## 8. Non-functional requirements
 
@@ -82,6 +83,7 @@ Done.
 | Gap | Impact |
 |---|---|
 | Admin Tools ("Update Rust to stable") and the CI-failure read have no CLI command | By decision; run `rustup` or `gh run view --log-failed` directly |
+| Suggest title has no CLI command | By decision; in a terminal a person has `claude` itself |
 | `ci_auto_back` has no `settings workflow` flag and no Settings control; edit the hub's `config.json` | Minor |
 | `approve` on the CLI does not enforce the deploy "Approve anyway" reason that the Board requires | By decision (2.28.0) |
 

@@ -390,6 +390,21 @@ pub const ROWS: &[Row] = &[
         "status",
         "pr_status::attach",
     ),
+    row("GET", "/api/intents", "", "status", "intent::status"),
+    row(
+        "GET",
+        "/api/intents/*/removal",
+        "",
+        "intent remove",
+        "removal::plan",
+    ),
+    row(
+        "POST",
+        "/api/intents/*/remove",
+        "",
+        "intent remove",
+        "removal::remove",
+    ),
     // The same commits are in the repo: `git log aidlc/<id>`.
     row(
         "GET",
@@ -421,6 +436,14 @@ pub const ROWS: &[Row] = &[
         "task::add_intent",
     ),
     row("POST", "/api/tasks/*/done", "", "task done", "task::done"),
+    // A help for the form. In a terminal a person has `claude` itself.
+    row(
+        "POST",
+        "/api/tasks/*/suggest-title",
+        "",
+        "none",
+        "runner_loop::ask_once",
+    ),
     row("PUT", "/api/tasks/*", "", "task edit", "task::update"),
     row("DELETE", "/api/tasks/*", "", "task delete", "task::delete"),
     row(

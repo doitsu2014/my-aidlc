@@ -7,7 +7,7 @@ use crate::runner::{self, Ident, Next, Run};
 use crate::spawn::{self, Tools};
 use crate::{
     ai, changes, config, github, intent, live_log, pr_status, proof, repos, session_usage, stages,
-    store, telemetry, util, worktree,
+    store, telemetry, title_suggest, util, worktree,
 };
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
@@ -24,6 +24,9 @@ const USAGE_EVERY_MS: i64 = 15_000;
 
 /// How often the CI of a deploy that waits on a person is read.
 const CI_EVERY_MS: i64 = 60_000;
+
+/// Why a queued run does not start yet.
+const BEING_REMOVED: &str = "its worktrees are being removed";
 
 pub struct Runner {
     hub: PathBuf,
@@ -113,6 +116,15 @@ pub(crate) fn ident(pid: u32) -> Option<Ident> {
         .next()?
         .to_owned();
     Some(Ident { start, argv0 })
+}
+
+/// Whether the recorded session process still runs: its pid has the recorded identity. A pid that
+/// another program got since then does not count.
+pub(crate) fn session_alive(run: &Run) -> bool {
+    match (run.pid, run.ident.as_ref()) {
+        (Some(pid), Some(recorded)) => ident(pid).as_ref() == Some(recorded),
+        _ => false,
+    }
 }
 
 /// Runs `f`, catching a panic so the runner thread survives it (P2c fix 3).
@@ -594,8 +606,28 @@ impl Runner {
         }
     }
 
-    /// Spawns the session for the intent's current stage; true when it is running.
+    /// Spawns the session for the intent's current stage; true when it is running. Holds the
+    /// intent's lock until the session's pid is recorded: until then a removal of its worktrees
+    /// could not see that a session starts.
     fn start(&mut self, id: &str, run: &Run, now_ms: i64, timeout_ms: i64) -> bool {
+        let _lock = match worktree::lock(&self.hub, id) {
+            Ok(l) => l,
+            Err(worktree::LockError::Busy) => {
+                // It stays queued: the next tick tries again.
+                self.set(id, |r| r.reason = Some(BEING_REMOVED.into()));
+                return false;
+            }
+            Err(worktree::LockError::Io(m)) => {
+                self.block(id, format!("cannot lock the intent's worktrees: {m}"));
+                return false;
+            }
+        };
+        // It may have finished since the caller read its state.
+        let finished = intent::current_of(&self.hub, id)
+            .is_ok_and(|cur| matches!(cur, intent::DONE | intent::CLOSED));
+        if finished {
+            return false;
+        }
         match self.try_start(id, run, now_ms, timeout_ms) {
             Ok(()) => true,
             Err(reason) => {
@@ -651,6 +683,8 @@ impl Runner {
                     ));
                 }
             }
+            // A removal that was stopped may have left the worktrees in the trash.
+            worktree::put_back(&hub, id).map_err(|e| e.message)?;
             worktree::prepare(&hub, id, &frozen, &self.tools.github_url, &se.git)?;
             // Pin each repo's base commit once; the repo extension layer reads only that (D5).
             intent::record_bases(&hub, id)?;
@@ -797,22 +831,15 @@ impl Runner {
     /// has the recorded identity (P2c fix 2) is stopped; every such entry is `blocked`.
     pub fn recover(&mut self) {
         for (id, run) in runner::all(&self.hub) {
-            // Paused before the old process could stop its session: stop it now.
+            // `paused`: paused before the old process could stop its session, so stop it now.
+            if !matches!(run.state.as_str(), "running" | "paused") {
+                continue;
+            }
+            if let Some(pid) = run.pid.filter(|_| session_alive(&run)) {
+                kill_group(pid, None);
+            }
             if run.state == "paused" {
-                if let (Some(pid), Some(rec)) = (run.pid, run.ident.as_ref()) {
-                    if ident(pid).as_ref() == Some(rec) {
-                        kill_group(pid, None);
-                    }
-                }
                 continue;
-            }
-            if run.state != "running" {
-                continue;
-            }
-            if let (Some(pid), Some(rec)) = (run.pid, run.ident.as_ref()) {
-                if ident(pid).as_ref() == Some(rec) {
-                    kill_group(pid, None);
-                }
             }
             let stage = run.stage.clone();
             self.block(
@@ -937,7 +964,6 @@ fn ai_test_inner(
     se: spawn::SessionEnv,
     secrets: &[String],
 ) -> Result<Vec<Probe>, String> {
-    use std::io::Read;
     let env: Vec<(String, String)> = se
         .vars
         .into_iter()
@@ -963,50 +989,21 @@ fn ai_test_inner(
     if targets.is_empty() {
         targets.push(None);
     }
-    let dir = hub.join(".dtech-aidlc").join("ai-test");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let settings = dir.join("settings.json");
-    let deny = serde_json::json!({"permissions": {"deny": ["Bash", "Edit", "Write", "Read", "WebFetch", "WebSearch", "Agent"]}});
-    std::fs::write(&settings, deny.to_string())
-        .map_err(|e| format!("cannot write {}: {e}", settings.display()))?;
+    let deny = serde_json::json!({"permissions": {"deny": NO_TOOLS}});
+    let settings = call_settings(hub, "settings.json", &deny)?;
     let mut out = Vec::new();
     for t in targets {
         let start = Instant::now();
-        let mut child = Command::new(&tools.claude)
-            .args(spawn::probe_argv(t.as_deref(), &settings))
-            .current_dir(&dir)
-            .env_clear()
-            .envs(env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .map_err(|e| format!("cannot start {}: {e}", tools.claude.display()))?;
-        let reader = |mut r: Box<dyn Read + Send>| {
-            std::thread::spawn(move || {
-                let mut b = String::new();
-                let _ = r.read_to_string(&mut b);
-                b
-            })
+        let call = Call {
+            claude: &tools.claude,
+            args: spawn::probe_argv(t.as_deref(), &settings),
+            env: &env,
+            stdin: None,
+            limit: Duration::from_secs(90),
         };
-        let so = reader(Box::new(child.stdout.take().expect("piped")));
-        let se_ = reader(Box::new(child.stderr.take().expect("piped")));
-        let code = match wait_probe(&mut child, Duration::from_secs(90), Child::try_wait) {
-            Ok(c) => c,
-            Err(e) => {
-                // The group is dead, so the pipes are closed and both readers end.
-                let _ = (so.join(), se_.join());
-                return Err(e);
-            }
-        };
-        let mask = |s: String| util::mask_secrets(&s, secrets);
-        let (stdout, stderr) = (
-            mask(so.join().unwrap_or_default()),
-            mask(se_.join().unwrap_or_default()),
-        );
-        let (status, detail) = match code {
-            Some(c) => classify(c, &stdout, &stderr),
+        let ended = call.run(&settings, secrets)?;
+        let (status, detail) = match ended.code {
+            Some(c) => classify(c, &ended.stdout, &ended.stderr),
             None => ("error", "timed out after 90 s".to_owned()),
         };
         out.push(Probe {
@@ -1023,6 +1020,172 @@ fn ai_test_inner(
         &serde_json::json!({"at": util::now_iso(), "results": results}),
     )?;
     Ok(out)
+}
+
+/// The tools an AI Test and a question may not use.
+const NO_TOOLS: [&str; 7] = [
+    "Bash",
+    "Edit",
+    "Write",
+    "Read",
+    "WebFetch",
+    "WebSearch",
+    "Agent",
+];
+
+/// Writes a `--settings` file in the hub's `ai-test` folder, where the short calls run.
+fn call_settings(hub: &Path, name: &str, settings: &serde_json::Value) -> Result<PathBuf, String> {
+    let dir = hub.join(".dtech-aidlc").join("ai-test");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let path = dir.join(name);
+    std::fs::write(&path, settings.to_string())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// One short `claude` call, in its own process group.
+struct Call<'a> {
+    claude: &'a Path,
+    args: Vec<std::ffi::OsString>,
+    env: &'a [(String, String)],
+    stdin: Option<String>,
+    limit: Duration,
+}
+
+/// How a [`Call`] ended: its exit code, `None` when it was killed at the limit, and its output
+/// with the secrets masked.
+struct Ended {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Call<'_> {
+    /// Runs it in the folder of `settings` and waits for its end or the limit.
+    fn run(self, settings: &Path, secrets: &[String]) -> Result<Ended, String> {
+        use std::io::{Read, Write};
+        let mut child = Command::new(self.claude)
+            .args(self.args)
+            .current_dir(settings.parent().unwrap_or(settings))
+            .env_clear()
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .stdin(if self.stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", self.claude.display()))?;
+        if let (Some(mut pipe), Some(text)) = (child.stdin.take(), self.stdin) {
+            // On its own thread: a child that does not read must not outlast the limit. The write
+            // fails, and the thread ends, when the child is gone.
+            std::thread::spawn(move || {
+                let _ = pipe.write_all(text.as_bytes());
+            });
+        }
+        let reader = |mut r: Box<dyn Read + Send>| {
+            std::thread::spawn(move || {
+                let mut b = String::new();
+                let _ = r.read_to_string(&mut b);
+                b
+            })
+        };
+        let so = reader(Box::new(child.stdout.take().expect("piped")));
+        let se = reader(Box::new(child.stderr.take().expect("piped")));
+        let code = wait_probe(&mut child, self.limit, Child::try_wait);
+        // After an error too the group is dead, so the pipes are closed and both readers end.
+        let text = |t: std::thread::JoinHandle<String>| {
+            util::mask_secrets(&t.join().unwrap_or_default(), secrets)
+        };
+        let (stdout, stderr) = (text(so), text(se));
+        Ok(Ended {
+            code: code?,
+            stdout,
+            stderr,
+        })
+    }
+}
+
+/// What [`ask_once`] asks: `system` holds the instructions, `input` the untrusted data.
+pub struct Question<'a> {
+    pub system: &'a str,
+    pub input: String,
+    pub limit: Duration,
+}
+
+/// The end of [`ask_once`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asked {
+    /// The profile and the model asked for, once they are known.
+    pub profile: Option<String>,
+    pub model: Option<String>,
+    pub answer: Result<String, title_suggest::Reason>,
+}
+
+/// Asks the hub's active AI profile one question: one `claude -p` call without tools, with the
+/// input on stdin. The GitHub login is not read, so a problem there
+/// cannot stop it.
+pub fn ask_once(
+    hub: &Path,
+    home: &Path,
+    base: &[(String, String)],
+    kc: &Keychain,
+    tools: &Tools,
+    question: Question,
+) -> Asked {
+    use title_suggest::Reason;
+    // An `ai_env` error carries no secret value.
+    let se = match spawn::ai_env(hub, home, base, kc, None) {
+        Ok(se) => se,
+        Err(e) => {
+            return Asked {
+                profile: None,
+                model: None,
+                answer: Err(Reason::Profile(e)),
+            }
+        }
+    };
+    let secrets = se.secrets();
+    let env: Vec<(String, String)> = se
+        .vars
+        .into_iter()
+        .filter(|(k, _)| k != "DTECH_AIDLC_ROOT")
+        .collect();
+    // Its own file, so a running AI Test does not change it.
+    let settings = serde_json::json!({"permissions": {"deny": NO_TOOLS}, "disableAllHooks": true});
+    let ended = call_settings(hub, "suggest-settings.json", &settings).and_then(|settings| {
+        let call = Call {
+            claude: &tools.claude,
+            args: spawn::ask_argv(&se.profile, question.system, &settings),
+            env: &env,
+            stdin: Some(question.input),
+            limit: question.limit,
+        };
+        call.run(&settings, &secrets)
+    });
+    let answer = match ended {
+        Err(e) => Err(Reason::Failed(util::mask_secrets(&e, &secrets))),
+        Ok(Ended { code: None, .. }) => Err(Reason::Timeout(question.limit.as_secs())),
+        Ok(Ended {
+            code: Some(code),
+            stdout,
+            stderr,
+        }) => match classify(code, &stdout, &stderr) {
+            ("ok", _) => {
+                let v: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap_or_default();
+                Ok(v["result"].as_str().unwrap_or_default().to_owned())
+            }
+            (_, detail) => Err(Reason::Failed(detail)),
+        },
+    };
+    Asked {
+        model: spawn::small_model(&se.profile),
+        profile: Some(se.profile.name),
+        answer,
+    }
 }
 
 #[cfg(test)]
@@ -1113,5 +1276,209 @@ mod tests {
         c.kill().unwrap();
         c.wait().unwrap();
         assert_eq!(ident(c.id()), None);
+    }
+
+    // ---- One question ----
+
+    use crate::title_suggest::Reason;
+    use serde_json::json;
+
+    const KEY: &str = "sk-test-SECRET-1234";
+    const TASK_TEXT: &str = "Hide cancelled orders";
+
+    /// A temp hub with a `machine`, an `apikey` (`direct`) and an endpoint (`gw`) profile, and a
+    /// `claude` that logs its arguments, env and stdin to files and then runs `body`.
+    struct Ask {
+        hub: PathBuf,
+        tools: Tools,
+    }
+
+    impl Ask {
+        fn new(active: &str, body: &str) -> Ask {
+            let hub = std::env::temp_dir().join(format!("dtech-aidlc-ask-{}", util::uniq()));
+            std::fs::create_dir_all(hub.join(".dtech-aidlc")).unwrap();
+            let hub = hub.canonicalize().unwrap();
+            let config = json!({"hub_id": "0123456789abcdef", "ai": {"active": active, "profiles": {
+                "machine": {"kind": "machine"},
+                "direct": {"kind": "apikey"},
+                "gw": {"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer",
+                    "models": {"haiku": "gw-small", "opus": "gw-big"}, "default_model": "opus"}}}});
+            std::fs::write(hub.join(".dtech-aidlc/config.json"), config.to_string()).unwrap();
+            let claude = hub.join("claude");
+            let dir = hub.display();
+            let script = format!(
+                "#!/bin/sh\necho x >> '{dir}/calls'\nprintf '%s\\0' \"$@\" > '{dir}/argv'\nenv > '{dir}/env'\n{body}\n"
+            );
+            util::write_script(&claude, &script);
+            let tools = Tools {
+                claude,
+                gh: hub.join("missing-gh"),
+                github_url: String::new(),
+            };
+            let ask = Ask { hub, tools };
+            for p in ["direct", "gw"] {
+                ask.keychain()
+                    .set(&ai::service("0123456789abcdef", p), ai::ACCOUNT, KEY)
+                    .unwrap();
+            }
+            ask
+        }
+
+        /// Answers `Hide orders`, after reading its stdin.
+        fn answering(active: &str) -> Ask {
+            Ask::new(
+                active,
+                r#"cat > "$(dirname "$0")/stdin"; echo '{"is_error":false,"result":"Hide orders"}'"#,
+            )
+        }
+
+        fn keychain(&self) -> Keychain {
+            Keychain::Fake(self.hub.join("kc"))
+        }
+
+        fn ask(&self, limit: Duration) -> Asked {
+            let base = [
+                ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+                ("GH_TOKEN".to_owned(), "gh-parent".to_owned()),
+                ("ANTHROPIC_API_KEY".to_owned(), "parent".to_owned()),
+            ];
+            let question = Question {
+                system: "Write a title.",
+                input: TASK_TEXT.to_owned(),
+                limit,
+            };
+            let home = self.hub.join("home");
+            ask_once(
+                &self.hub,
+                &home,
+                &base,
+                &self.keychain(),
+                &self.tools,
+                question,
+            )
+        }
+
+        fn log(&self, name: &str) -> String {
+            std::fs::read_to_string(self.hub.join(name)).unwrap_or_default()
+        }
+
+        fn argv(&self) -> Vec<String> {
+            let text = self.log("argv");
+            let args = text.split_terminator('\0');
+            args.map(str::to_owned).collect()
+        }
+
+        /// The argument after `flag`.
+        fn arg(&self, flag: &str) -> Option<String> {
+            let argv = self.argv();
+            let at = argv.iter().position(|a| a == flag)?;
+            argv.get(at + 1).cloned()
+        }
+    }
+
+    impl Drop for Ask {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.hub);
+        }
+    }
+
+    /// AC34: the active profile's env and model, no tools, no GitHub token, and the task text on
+    /// stdin only.
+    #[test]
+    fn ask_once_uses_active_profile_without_tools_or_task_text_in_args() {
+        for (profile, model, secret) in [
+            ("gw", "gw-small", "ANTHROPIC_AUTH_TOKEN=sk-test-SECRET-1234"),
+            ("direct", "haiku", "ANTHROPIC_API_KEY=sk-test-SECRET-1234"),
+        ] {
+            let ask = Ask::answering(profile);
+            let asked = ask.ask(Duration::from_secs(20));
+            assert_eq!(asked.answer.as_deref(), Ok("Hide orders"), "{profile}");
+            assert_eq!(asked.profile.as_deref(), Some(profile));
+            assert_eq!(asked.model.as_deref(), Some(model));
+            assert_eq!(ask.log("calls").lines().count(), 1, "one call");
+            assert_eq!(ask.log("stdin"), TASK_TEXT);
+            assert_eq!(ask.arg("--model").as_deref(), Some(model));
+            assert_eq!(ask.arg("--tools").as_deref(), Some(""));
+            assert_eq!(ask.arg("--max-turns").as_deref(), Some("1"));
+            assert_eq!(
+                ask.arg("--system-prompt").as_deref(),
+                Some("Write a title.")
+            );
+            let argv = ask.argv();
+            for flag in ["-p", "--strict-mcp-config", "--no-session-persistence"] {
+                assert!(argv.iter().any(|a| a == flag), "{flag}: {argv:?}");
+            }
+            assert!(!argv.iter().any(|a| a.contains(TASK_TEXT)), "{argv:?}");
+            let env = ask.log("env");
+            assert!(env.lines().any(|l| l == secret), "{env}");
+            for absent in ["GH_TOKEN", "DTECH_AIDLC_ROOT", "parent"] {
+                assert!(!env.contains(absent), "{absent}: {env}");
+            }
+        }
+    }
+
+    /// P2: the user settings could send the question to another endpoint, so only a `machine`
+    /// profile, whose login can be there, reads them. No hook runs for any kind.
+    #[test]
+    fn ask_once_ignores_user_settings_for_a_keyed_profile() {
+        for (profile, sources) in [("machine", "user"), ("direct", ""), ("gw", "")] {
+            let ask = Ask::answering(profile);
+            ask.ask(Duration::from_secs(20)).answer.unwrap();
+            assert_eq!(ask.arg("--setting-sources").as_deref(), Some(sources));
+            let path = ask.arg("--settings").unwrap();
+            assert!(path.ends_with("/ai-test/suggest-settings.json"), "{path}");
+            let v: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            assert_eq!(v["disableAllHooks"], true);
+            let deny = v["permissions"]["deny"].as_array().unwrap();
+            assert!(deny.contains(&json!("Bash")) && deny.contains(&json!("Read")));
+        }
+    }
+
+    /// AC36: at the limit the whole process group ends.
+    #[test]
+    fn ask_once_kills_the_group_at_the_limit() {
+        let ask = Ask::new("direct", r#"echo $$ > "$(dirname "$0")/pid"; sleep 60"#);
+        let start = Instant::now();
+        let asked = ask.ask(Duration::from_secs(1));
+        assert_eq!(asked.answer, Err(Reason::Timeout(1)));
+        assert!(start.elapsed() < Duration::from_secs(10));
+        let pid: u32 = ask.log("pid").trim().parse().unwrap();
+        assert!(!group_alive(pid), "group {pid} still alive");
+    }
+
+    /// AC36: a hub that cannot use GitHub still gets an answer; its sessions would not start.
+    #[test]
+    fn ask_once_ignores_a_github_login_problem() {
+        let ask = Ask::answering("direct");
+        github::set_method(&ask.hub, "B", crate::audit::Via::Cli).unwrap();
+        let (home, kc) = (ask.hub.join("home"), ask.keychain());
+        assert!(spawn::session_env(&ask.hub, &home, &[], &kc, None).is_err());
+        let asked = ask.ask(Duration::from_secs(20));
+        assert_eq!(asked.answer.as_deref(), Ok("Hide orders"));
+    }
+
+    /// AC36: a failed call and a profile without a key say why, and no secret is shown.
+    #[test]
+    fn ask_once_says_why_it_failed() {
+        let ask = Ask::new(
+            "direct",
+            r#"echo "API Error: 401 for $ANTHROPIC_API_KEY" >&2; exit 1"#,
+        );
+        let Err(Reason::Failed(why)) = ask.ask(Duration::from_secs(20)).answer else {
+            panic!("a failed call");
+        };
+        assert!(
+            why.contains("API Error: 401") && !why.contains(KEY),
+            "{why}"
+        );
+        ask.keychain()
+            .delete(&ai::service("0123456789abcdef", "direct"), ai::ACCOUNT)
+            .unwrap();
+        let Err(Reason::Profile(why)) = ask.ask(Duration::from_secs(20)).answer else {
+            panic!("a profile problem");
+        };
+        assert!(why.contains("no key set"), "{why}");
+        assert_eq!(ask.log("calls").lines().count(), 1);
     }
 }

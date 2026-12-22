@@ -8,7 +8,7 @@ Three binaries sit on one core: `dtech-aidlc` (CLI), `dtech-aidlc-mcp` (MCP serv
 - **Command groups:** Setup, Loop, Tasks (hubs), Gates (people only), Gates for Claude (`decide`), Hub runner, Monitor (text), Telemetry, Hub settings, and machine and hub Settings.
 - **Routing:**
   - `admin.rs` handles `token`, `github` and `ai`.
-  - `settings.rs` handles settings, repos, extensions, `intent retry|run`, the registry and the port, through the same core functions the Board calls (with `Via::Cli`).
+  - `settings.rs` handles settings, repos, extensions, `intent retry|run|remove`, the registry and the port, through the same core functions the Board calls (with `Via::Cli`).
   - `monitor.rs` prints the Monitor's data as plain text (at most 5000 events).
 - `claude -p` sessions use the CLI to report (`report`, `review`). The gate commands are denied to them.
 
@@ -48,12 +48,12 @@ flowchart LR
 | Area | Routes | Mode |
 |---|---|---|
 | App | `GET /api/app` | both |
-| Telemetry | `GET /api/events`, `GET /api/usage` (the only routes that take a query string) | both |
+| Telemetry | `GET /api/events` (with `removed`, the intents Monitor hides), `GET /api/usage` (the only routes that take a query string) | both |
 | Machine settings | `GET/PUT /api/settings/access`, `/api/settings/registry` | both |
 | Extensions | `GET /api/extensions[/<kind>/<name>]`; `PUT /api/extensions/hub/<kind>/<name>` (repo layer: 403) | both / hub |
 | Hub settings | `GET/PUT general · repos · workflow · github · ai`; `GET agents`; `POST repos/check · ai/test · github/test`; `GET/POST/DELETE github/login` | hub |
-| Tasks | `GET/POST /api/tasks`; `GET /api/tasks/{id}`; `POST /api/tasks/{id}/intents`, `/api/tasks/{id}/done` | hub |
-| Intents | `GET /api/intents/{id}`, `…/artifacts/{stage}`, `…/extensions/{stage}`; `POST …/gate`, `…/retry`, `…/run` | hub |
+| Tasks | `GET/POST /api/tasks`; `GET /api/tasks/{id}`; `POST /api/tasks/{id}/intents`, `/api/tasks/{id}/done`, `/api/tasks/{id}/suggest-title` | hub |
+| Intents | `GET /api/intents`, `/api/intents/{id}`, `…/artifacts/{stage}`, `…/extensions/{stage}`, `…/removal` (what a removal would delete, or why not); `POST …/gate`, `…/retry`, `…/run`, `…/remove` (one intent; runs on its own thread and goes on without the browser) | hub |
 
 ### Front end (`crates/web/src/app`)
 
@@ -64,11 +64,12 @@ Leptos with SSR plus WASM hydrate. The server render never reads the token, so a
 | `mod.rs` | `App` (sidebar + page column + overlays), routes, shell (the nonce theme script, css, deferred `chart.umd.min.js`, the nonce'd `dtechEditorLoad` loader, hydration scripts); shared `PageBar`, `Card`, `Field`, `Status`, `Modal` |
 | `client.rs` | Session: takes the token from `#token=` once, keeps it **in memory only**, and sends it only as the Bearer header. In-app navigation keeps the hash so a reload still signs in |
 | `sidebar.rs` | Sidebar: brand, the nav list of the mode (`pages`), the repo switcher (select and chips), mode / GitHub / connection badges, the theme switch |
+| `logo.rs` | The artwork of `.github/logo.svg` as inline SVG, because the CSP allows no image from a URL |
 | `theme.rs` | Theme switch, the Vim switch and the pre-hydrate theme script; the only file that uses browser storage, for two keys (`dtech-aidlc.theme`, `dtech-aidlc.vim`) |
 | `editor.rs` | `MarkdownEditor`: a plain `<textarea>` first, then the vendored CodeMirror 6 + Vim bundle (`/editor.min.js`, built by hand from `crates/web/editor/`) mounted in a shadow root so `style-src 'self'` holds; loaded only on pages that mount an editor |
 | `palette.rs` | `⌘K` / `Ctrl+K` command palette, `?` keyboard shortcuts dialog, the global keys (never inside editable elements) |
 | `board.rs` | Board, task and intent pages: runner panel, gate panel, affected repos, telemetry tab |
-| `monitor.rs` | Tiles, charts and tables; refreshes every 5 s; charts redraw when the theme changes |
+| `monitor.rs` | Tiles, charts and tables; refreshes every 5 s; charts redraw when the theme changes; selecting and removing finished intents |
 | `extensions.rs` · `settings.rs` | Extension layers and wizard · settings panels in an ARIA tablist |
 | `chart.rs` | Chart.js through a `wasm_bindgen` extern; configs go through `JSON.parse` (no eval); callbacks are Rust closures |
 | `format.rs` | Presentation helpers |

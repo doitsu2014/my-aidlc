@@ -272,6 +272,17 @@
   .stage[data-stage="plan"], .scard[data-stage="plan"]{--c:var(--color-st-plan)} .stage[data-stage="design"], .scard[data-stage="design"]{--c:var(--color-st-design)} .stage[data-stage="build"], .scard[data-stage="build"]{--c:var(--color-st-build)}
   .stage[data-stage="test"], .scard[data-stage="test"]{--c:var(--color-st-test)} .stage[data-stage="deploy"], .scard[data-stage="deploy"]{--c:var(--color-st-deploy)} .stage[data-stage="maintain"], .scard[data-stage="maintain"]{--c:var(--color-st-maintain)}
   .modal-narrow { max-width: 480px; }
+  .offer { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); }
+  .offer strong { overflow-wrap: anywhere; }
+  /* Removing finished intents: the pick column of the Intents table, and the dialog's list. */
+  .pick { width: 44px; padding: 0; text-align: center; }
+  .pick label { display: grid; place-items: center; min-height: 36px; cursor: pointer; }
+  .pick label:has(:disabled) { cursor: not-allowed; }
+  .pick input { width: 16px; height: 16px; margin: 0; }
+  .rm-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+  .rm-list li { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); }
+  .rm-list, .rm-text { overflow-wrap: anywhere; }
+  .rm-list code, .rm-text code { font-size: 12px; }
   .modal-wide { max-width: min(880px, 100%); }
   /* A task's content as written: line breaks and indentation kept, long lines wrap. */
   .task-content { overflow-wrap: anywhere; line-height: 1.6; max-width: 80ch; }
@@ -318,7 +329,7 @@
   .md-renderer { position: fixed; left: -10000px; top: 0; width: 1024px; height: 768px; border: 0; pointer-events: none; }
 
   .side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; background: color-mix(in srgb, var(--color-surface) 70%, transparent); border-right: 1px solid var(--color-border); }
-  .logo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--color-accent), var(--color-accent-2)); color: #fff; box-shadow: 0 4px 14px -4px var(--color-accent-ring); font-weight: 800; font-size: 13px; }
+  .logo { display: block; flex: none; width: 32px; height: 32px; }
   .nav a { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--radius-md); color: var(--color-muted); font-weight: 500; text-decoration: none; }
   .nav a:hover { background: var(--color-surface-2); color: var(--color-text); }
   .nav a[aria-current="true"] { background: var(--color-surface-3); color: var(--color-text); box-shadow: inset 2px 0 0 var(--color-accent); }
@@ -432,6 +443,7 @@
     /* The breadcrumb fills the first row beside the menu button; the page's actions wrap below. */
     .crumbs { flex: 1 1 calc(100% - 120px); min-width: 0; flex-wrap: wrap; overflow-wrap: anywhere; }
     .btn, .btn-sm, .pagebar button:not(.switch), .pagebar select { height: auto; min-height: 44px; }
+    .pick label { min-height: 44px; }
     .irow { grid-template-columns: minmax(0, 1fr) auto; }
     .irow .id { grid-column: 1 / -1; overflow-wrap: anywhere; white-space: normal; }
     /* A table whose rows read as stacked cards (the task's intents). */

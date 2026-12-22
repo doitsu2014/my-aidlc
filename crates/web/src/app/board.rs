@@ -1035,6 +1035,7 @@ fn AddIntent(
         RwSignal::new(picked),
         RwSignal::new(String::new()),
     );
+    let task = tid.clone();
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let t = title.get_untracked().trim().to_owned();
@@ -1058,7 +1059,8 @@ fn AddIntent(
     ui! {
         <form class="flex flex-col gap-4" on:submit=submit>
             <RepoBanner repos=repos.clone()/>
-            <Field label="Intent title"><input required maxlength="200" bind:value=title/></Field>
+            <Field label="Intent title"><input id="intent-title" required maxlength="200" bind:value=title/></Field>
+            <SuggestTitle task title/>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
             <div class="flex gap-2">
@@ -1066,6 +1068,68 @@ fn AddIntent(
                 <button type="submit" class="btn-primary">"Add intent"</button>
             </div>
         </form>
+    }
+}
+
+/// Offers a title for a new intent: one AI call per click, and never into the field by itself. The
+/// form stays usable meanwhile, and an answer after it closed is dropped.
+#[component]
+fn SuggestTitle(task: String, title: RwSignal<String>) -> impl IntoView {
+    let session = use_session();
+    let asking = RwSignal::new(false);
+    let offer = RwSignal::new(None::<Result<Value, ApiError>>);
+    let ask = move |_| {
+        let path = format!("/api/tasks/{task}/suggest-title");
+        asking.set(true);
+        offer.set(None);
+        spawn(async move {
+            let answer = session.send("POST", &path, &json!({})).await;
+            // The form and its signals may be gone by now.
+            offer.try_set(Some(answer));
+            asking.try_set(false);
+        });
+    };
+    let label = move || match offer.with(Option::is_some) {
+        true => "Suggest again",
+        false => "Suggest a title",
+    };
+    ui! {
+        <div class="flex flex-col gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+                <button id="suggest-title" type="button" class="btn" aria-describedby="suggest-privacy" disabled=move || asking.get() on:click=ask>{label}</button>
+                <span id="suggest-privacy" class="text-xs text-muted">"Sends this task's title and description to the hub's AI provider."</span>
+            </div>
+            <div id="suggest-offer" aria-live="polite">
+                {move || asking.get().then(|| ui! { <p class="m-0 text-sm text-muted">"Asking the AI for a title. You can keep typing or add the intent now."</p> })}
+                {move || offer.get().map(|r| or_error(r, |v| ui! { <TitleOffer v title/> }))}
+            </div>
+        </div>
+    }
+}
+
+/// One suggested title, where it comes from, and the button that puts it in the field.
+#[component]
+fn TitleOffer(v: Value, title: RwSignal<String>) -> impl IntoView {
+    let suggested = text(&v["title"]);
+    let from = if v["source"] == "ai" {
+        format!("Suggested by AI (profile {}).", text(&v["profile"]))
+    } else {
+        format!(
+            "Taken from the task text: {}.",
+            text(&v["reason"]["message"])
+        )
+    };
+    let shown = suggested.clone();
+    let take = move |_| {
+        title.set(suggested.clone());
+        super::client::focus("intent-title");
+    };
+    ui! {
+        <div class="offer">
+            <strong>{shown}</strong>
+            <span class="text-xs text-muted">{from}</span>
+            <div><button id="use-title" type="button" class="btn btn-sm" on:click=take>"Use this title"</button></div>
+        </div>
     }
 }
 
@@ -1159,6 +1223,11 @@ fn IntentHeader(s: Value) -> impl IntoView {
         .enumerate()
         .map(|(i, part)| ui! { {(i > 0).then_some(" · ")}{part} })
         .collect_view();
+    let removal = s["removal"]["at"].as_str().map(|at| {
+        let day = local(at).chars().take(10).collect::<String>();
+        let by = text(&s["removal"]["by"]);
+        ui! { <p id="removal" class="m-0 text-sm text-muted">{format!("Removed from Monitor by {by} on {day}. Its worktrees were deleted.")}</p> }
+    });
     ui! {
         <header class="flex flex-col gap-1">
             <div class="flex items-center gap-2">
@@ -1167,6 +1236,7 @@ fn IntentHeader(s: Value) -> impl IntoView {
             </div>
             <h2 class="m-0 text-[22px] font-[650] tracking-tight">{text(&s["title"])}</h2>
             <div class="flex flex-wrap items-center gap-x-1 gap-y-1 text-sm text-muted">{meta}</div>
+            {removal}
         </header>
     }
 }
@@ -3089,6 +3159,48 @@ mod tests {
             html.contains("badge ok") && html.contains(">pass</span>"),
             "{html}"
         );
+    }
+
+    /// R10, R11: the offer says where the title comes from, and the form what is sent.
+    #[test]
+    fn title_offer_names_its_source() {
+        let offer = |v: Value| {
+            board_html(move || ui! { <TitleOffer v title=RwSignal::new(String::new())/> })
+        };
+        let ai = offer(json!({"title": "Hide <b>orders</b>", "source": "ai", "profile": "corp"}));
+        assert!(ai.contains("Suggested by AI (profile corp)."), "{ai}");
+        assert!(
+            ai.contains("Hide &lt;b&gt;orders&lt;/b&gt;"),
+            "as text: {ai}"
+        );
+        let task = offer(json!({"title": "Orders", "source": "task",
+            "reason": {"code": "timeout", "message": "the AI did not answer within 30 seconds"}}));
+        assert!(
+            task.contains("Taken from the task text: the AI did not answer within 30 seconds."),
+            "{task}"
+        );
+        let form = board_html(
+            || ui! { <SuggestTitle task="t-0001".to_owned() title=RwSignal::new(String::new())/> },
+        );
+        let privacy = "title and description to the hub&#x27;s AI provider";
+        let plain = "title and description to the hub's AI provider";
+        assert!(form.contains(privacy) || form.contains(plain), "{form}");
+        assert!(!form.contains("Use this title"), "{form}");
+    }
+
+    /// AC6: a removed intent's page says who removed it from Monitor and when.
+    #[test]
+    fn intent_header_names_who_removed_it() {
+        let header = |removal: Value| {
+            let s = json!({"id": "a", "title": "A", "stage": "done", "removal": removal});
+            board_html(move || ui! { <IntentHeader s/> })
+        };
+        let html = header(json!({"by": "sam", "at": "2026-12-22T08:00:41.000Z"}));
+        assert!(
+            html.contains("Removed from Monitor by sam on 2026-12-22. Its worktrees were deleted."),
+            "{html}"
+        );
+        assert!(!header(Value::Null).contains("Removed from Monitor"));
     }
 
     #[test]

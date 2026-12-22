@@ -49,10 +49,7 @@ fn targets(hub: &Path, id: &str) -> Result<(Value, Vec<(HubRepo, PathBuf)>), Ref
 /// Pauses a running session and waits until the runner has stopped it. Returns whether it
 /// paused one.
 fn stop_session(hub: &Path, id: &str) -> Result<bool, Refused> {
-    let running = |r: &Option<runner::Run>| {
-        r.as_ref()
-            .is_some_and(|r| r.state == "running" || (r.state == "paused" && r.pid.is_some()))
-    };
+    let running = |r: &Option<runner::Run>| r.as_ref().is_some_and(runner::Run::is_live);
     let now = runner::load(hub, id).map_err(|m| refuse(500, "runner_unavailable", m))?;
     if !running(&now) {
         return Ok(false);
@@ -316,7 +313,6 @@ mod tests {
     /// `x` at Test with a change in repo `a`, and a fake `gh` in the same folder.
     #[cfg(unix)]
     fn work(name: &str) -> (PathBuf, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let hub = intent::tests::at_build(name);
         intent::tests::set_bases(&hub);
         let wt = changes::worktree_of(&hub, "x", "a");
@@ -324,8 +320,7 @@ mod tests {
         let dir = hub.parent().unwrap();
         let gh = dir.join("gh");
         let script = include_str!("../../../tests/fixtures/fake-gh.sh");
-        std::fs::write(&gh, script.replace("__DIR__", dir.to_str().unwrap())).unwrap();
-        std::fs::set_permissions(&gh, PermissionsExt::from_mode(0o755)).unwrap();
+        util::write_script(&gh, &script.replace("__DIR__", dir.to_str().unwrap()));
         (hub, gh)
     }
 

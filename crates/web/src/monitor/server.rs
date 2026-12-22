@@ -659,6 +659,30 @@ mod tests {
         }
     }
 
+    /// AC29: the logo is in the sidebar of every page in both modes, and the text mark is gone.
+    #[test]
+    fn every_page_has_the_logo_and_no_ai_mark() {
+        for (_, path, body, _) in every_page() {
+            let bar = super::super::http::tests::sidebar(&body);
+            let logo = &bar[bar.find("<svg").expect("logo")..];
+            let logo = &logo[..logo.find("</svg>").unwrap()];
+            assert!(logo.contains("<ellipse"), "{path}: {logo}");
+            assert_eq!(body.matches("<svg").count(), 1, "{path}");
+            assert!(!body.contains(">ai<"), "{path}");
+        }
+    }
+
+    /// AC31: both policies are those of 2.33.0, written out here, so the logo loosened neither.
+    #[test]
+    fn csp_is_unchanged() {
+        const PAGE: &str = "default-src 'none'; script-src 'self' 'nonce-N' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src blob:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
+        const DEFAULT: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
+        for (_, path, _, csp) in every_page() {
+            assert_eq!(csp.replace(nonce(&csp), "N"), PAGE, "{path}");
+        }
+        assert_eq!(super::http::CSP, DEFAULT);
+    }
+
     /// AC8 (R5): the stored theme is applied before the stylesheet by an inline script that
     /// carries this response's nonce.
     #[test]

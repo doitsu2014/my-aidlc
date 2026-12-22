@@ -1,8 +1,9 @@
 //! The settings audit (P3b R6): every settings write records its own changes here, so the CLI
 //! and the board audit the same way. Rows live in the machine database (`db`), table `audit`:
-//! `scope` is `machine` (registry, port, token) or the hub's `db::key`, `log` is `settings` or
-//! `extensions`, `json` is one line. Values are never secrets: setters pass `"set"`,
-//! `"replaced"` or `"removed"` for keys and tokens.
+//! `scope` is `machine` (registry, port, token) or the hub's `db::key`, `log` is `settings`,
+//! `extensions` or `removals` (who removed an intent's worktrees, see `removal`), `json` is one
+//! line. Values are never secrets: setters pass `"set"`, `"replaced"` or `"removed"` for keys
+//! and tokens.
 
 use crate::{db, util};
 use rusqlite::{params, Connection};
@@ -59,7 +60,7 @@ pub fn record(scope: Scope, group: &str, changes: &[Change], via: Via) {
     }
 }
 
-/// Appends one line to `log` (`settings` or `extensions`).
+/// Appends one line to `log` (`settings`, `extensions` or `removals`).
 pub fn append(scope: Scope, log: &str, line: &Value) -> Result<(), String> {
     append_all(scope, log, std::slice::from_ref(line))
 }
@@ -95,6 +96,25 @@ pub fn tail(scope: Scope, log: &str, n: usize) -> Vec<Value> {
         .collect()
 }
 
+/// All lines of `log`, oldest first. Unlike [`tail`], a database error is returned: a caller that
+/// decides by these lines must not take an unreadable log for an empty one.
+pub fn lines(scope: Scope, log: &str) -> Result<Vec<Value>, String> {
+    let (c, key) = open(scope)?;
+    lines_with(&c, &key, log)
+}
+
+/// [`lines`] on the given connection, for the scope column `key`.
+pub(crate) fn lines_with(c: &Connection, key: &str, log: &str) -> Result<Vec<Value>, String> {
+    let mut st = c
+        .prepare("SELECT json FROM audit WHERE scope = ?1 AND log = ?2 ORDER BY id")
+        .map_err(db::s)?;
+    let rows = st
+        .query_map(params![key, log], |r| r.get::<_, String>(0))
+        .map_err(db::s)?;
+    rows.map(|r| serde_json::from_str(&r.map_err(db::s)?).map_err(db::s))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,15 +133,9 @@ mod tests {
         d.canonicalize().unwrap()
     }
 
-    /// Every line of `log`, oldest first.
-    fn lines(scope: Scope, log: &str) -> Vec<Value> {
-        let mut v = tail(scope, log, 10_000);
-        v.reverse();
-        v
-    }
-
     fn keys(scope: Scope) -> Vec<(String, String)> {
         lines(scope, "settings")
+            .unwrap()
             .iter()
             .map(|l| {
                 (
@@ -246,13 +260,16 @@ mod tests {
                 ("access", "token")
             ])
         );
-        let ext = lines(hub_scope(&fx), "extensions");
+        let ext = lines(hub_scope(&fx), "extensions").unwrap();
         assert_eq!(
             (ext.len(), &ext[0]["via"], &ext[0]["actor"]),
             (1, &json!("cli"), &json!("local"))
         );
-        let hub_lines = lines(hub_scope(&fx), "settings");
-        for l in hub_lines.iter().chain(lines(machine, "settings").iter()) {
+        let hub_lines = lines(hub_scope(&fx), "settings").unwrap();
+        for l in hub_lines
+            .iter()
+            .chain(lines(machine, "settings").unwrap().iter())
+        {
             assert_eq!(
                 (&l["actor"], &l["via"]),
                 (&json!("local"), &json!("cli")),
@@ -324,6 +341,26 @@ mod tests {
             [json!({"n": 3}), json!({"n": 2})]
         );
         assert!(tail(scope, "settings", 10).is_empty());
+    }
+
+    /// Oldest first; a database that cannot be read is an error, not an empty log.
+    #[test]
+    fn lines_returns_a_database_error() {
+        let home = tmp("lines");
+        let scope = Scope::Machine(&home);
+        for i in 1..=2 {
+            append(scope, "removals", &json!({"n": i})).unwrap();
+        }
+        assert_eq!(
+            lines(scope, "removals").unwrap(),
+            [json!({"n": 1}), json!({"n": 2})]
+        );
+        db::open(&home)
+            .unwrap()
+            .execute_batch("DROP TABLE audit")
+            .unwrap();
+        assert!(lines(scope, "removals").unwrap_err().contains("audit"));
+        assert!(tail(scope, "removals", 5).is_empty());
     }
 
     /// An append that cannot happen is logged and returns normally.

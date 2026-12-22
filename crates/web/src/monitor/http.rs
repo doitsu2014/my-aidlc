@@ -341,6 +341,12 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
                     post_followup(ctx, h, id, &obj)
                 }
                 (Some(h), ["api", "intents", id, "ci"]) if hub_api(p) => post_ci(ctx, h, id, &obj),
+                (Some(h), ["api", "tasks", id, "suggest-title"]) if hub_api(p) => {
+                    post_suggest_title(ctx, h, id, &obj)
+                }
+                (Some(h), ["api", "intents", id, "remove"]) if hub_api(p) => {
+                    post_remove(h, id, &obj)
+                }
                 (Some(h), _) if hub_api(p) => post_hub(h, p, &obj),
                 _ => Response::err(404, "not_found"),
             },
@@ -392,7 +398,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
     let result = if path == "/api/usage" {
         dtech_aidlc_core::telemetry::usage(&roots, q)
     } else {
-        dtech_aidlc_core::telemetry::query(&roots, q)
+        dtech_aidlc_core::removal::events(&roots, q)
     };
     match result {
         Ok(v) => Response::json(v),
@@ -427,9 +433,13 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/settings/github/login", "GET, POST, DELETE"),
     ("/api/tasks/*/intents", "POST"),
     ("/api/tasks/*/done", "POST"),
+    ("/api/tasks/*/suggest-title", "POST"),
     ("/api/intents/*/gate", "POST"),
     ("/api/intents/*/followup", "POST"),
     ("/api/intents/*/ci", "POST"),
+    ("/api/intents", "GET"),
+    ("/api/intents/*/removal", "GET"),
+    ("/api/intents/*/remove", "POST"),
     ("/api/intents/*/commits", "GET"),
     ("/api/intents/*/commits/*/*", "GET"),
     ("/api/intents/*/proof/*/*", "GET"),
@@ -558,13 +568,14 @@ fn hub_api(path: &str) -> bool {
         | ["api", "settings", "github", "login"]
         | ["api", "settings", "tools"]
         | ["api", "settings", "tools", "install"]
-        | ["api", "tasks"] => true,
+        | ["api", "tasks" | "intents"] => true,
         ["api", "tasks", id]
-        | ["api", "tasks", id, "intents" | "done"]
+        | ["api", "tasks", id, "intents" | "done" | "suggest-title"]
         | ["api", "intents", id]
         | ["api", "intents", id, "gate" | "retry" | "run" | "pause" | "resume" | "model" | "log"]
         | ["api", "intents", id, "answer" | "back" | "close" | "commit" | "pr" | "ship"]
         | ["api", "intents", id, "followup" | "ci-failure" | "ci" | "commits"]
+        | ["api", "intents", id, "removal" | "remove"]
         | ["api", "intents", id, "commits", _, _] => util::valid_id(id),
         ["api", "intents", id, "proof", stage, name] => {
             util::valid_id(id)
@@ -856,8 +867,12 @@ fn opt_strings(o: &Obj, k: &str) -> Option<Option<Vec<String>>> {
 /// GET of a task or intent route. Only reached in hub mode with valid ids (row 8); `query` only
 /// on the log route.
 fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Response {
-    use dtech_aidlc_core::{changes, intent, proof, stages, task};
+    use dtech_aidlc_core::{changes, intent, proof, removal, stages, task};
     match segments(path)[..] {
+        ["api", "intents"] => intent::status(&h.path, None).map_or_else(intent_err, Response::json),
+        ["api", "intents", id, "removal"] => {
+            removal::plan(&h.path, id).map_or_else(refused, Response::json)
+        }
         ["api", "tasks"] => task::list(&h.path).map_or_else(task_err, Response::json),
         ["api", "tasks", id] => task::detail(&h.path, id).map_or_else(task_err, Response::json),
         ["api", "intents", id] => detail_with_ci(ctx, h, id)
@@ -957,6 +972,92 @@ fn post_ci(ctx: &Ctx, h: &home::Root, id: &str, o: &Obj) -> Response {
     detail_with_ci(ctx, h, id)
         .map(|live| live.detail)
         .map_or_else(intent_err, Response::json)
+}
+
+/// How long a person waits for a title from the AI.
+#[cfg(unix)]
+const SUGGEST_LIMIT: Duration = Duration::from_secs(30);
+
+/// `{}` → `{title, source: "ai"|"task", profile?, reason?: {code, message}}`: one AI call for an
+/// intent title. Without a usable answer the title comes from the task text, with the reason.
+fn post_suggest_title(ctx: &Ctx, h: &home::Root, id: &str, o: &Obj) -> Response {
+    use dtech_aidlc_core::{task, telemetry, title_suggest};
+    if !o.is_empty() {
+        return bad();
+    }
+    let task = match task::show(&h.path, id) {
+        Ok(t) => t,
+        Err(e) => return task_err(e),
+    };
+    let start = util::now_ms();
+    let (answer, profile, model) = ask_for_title(ctx, h, &task);
+    let title =
+        answer.and_then(|text| title_suggest::clean(&text).ok_or(title_suggest::Reason::Unusable));
+    let source = if title.is_ok() { "ai" } else { "task" };
+    let mut event = serde_json::json!({"event": "title.suggested", "via": "board", "source": source,
+        "ms": util::now_ms() - start, "outcome": "ok"});
+    if let Some(m) = model {
+        event["model"] = m.into();
+    }
+    let out = match title {
+        Ok(title) => serde_json::json!({"title": title, "source": source, "profile": profile}),
+        Err(reason) => {
+            event["reason"] = reason.code().into();
+            serde_json::json!({"title": title_suggest::from_task(&task), "source": source,
+                "reason": {"code": reason.code(), "message": reason.message()}})
+        }
+    };
+    if let serde_json::Value::Object(fields) = event {
+        telemetry::record(&h.path, fields);
+    }
+    Response::json(out)
+}
+
+/// The model's raw answer or why there is none, then the profile and the model that were asked.
+type TitleAnswer = (
+    Result<String, dtech_aidlc_core::title_suggest::Reason>,
+    Option<String>,
+    Option<String>,
+);
+
+#[cfg(unix)]
+fn ask_for_title(ctx: &Ctx, h: &home::Root, task: &serde_json::Value) -> TitleAnswer {
+    use dtech_aidlc_core::{runner_loop, title_suggest};
+    let question = runner_loop::Question {
+        system: title_suggest::SYSTEM,
+        input: title_suggest::prompt(task),
+        limit: SUGGEST_LIMIT,
+    };
+    let asked = runner_loop::ask_once(
+        &h.path,
+        &ctx.home,
+        &ctx.base_env,
+        &kc(ctx),
+        &ctx.tools,
+        question,
+    );
+    (asked.answer, asked.profile, asked.model)
+}
+
+/// Windows has no runner, so no AI call either.
+#[cfg(not(unix))]
+fn ask_for_title(_: &Ctx, _: &home::Root, _: &serde_json::Value) -> TitleAnswer {
+    let reason = dtech_aidlc_core::title_suggest::Reason::Unsupported;
+    (Err(reason), None, None)
+}
+
+/// `{}` → `removal::remove`: deletes the worktrees of this one intent. A partial failure is a 200
+/// with `removed: false`.
+fn post_remove(h: &home::Root, id: &str, o: &Obj) -> Response {
+    if !o.is_empty() {
+        return bad();
+    }
+    dtech_aidlc_core::removal::remove(&h.path, id, Via::Board).map_or_else(refused, Response::json)
+}
+
+/// A core refusal with its own status, code and message.
+fn refused(e: dtech_aidlc_core::ask::Refused) -> Response {
+    Response::err_msg(e.status, e.code, &e.message)
 }
 
 /// `{"title"?: string}` → `task::add_followup`: a child intent in the same task, seeded with the
@@ -1539,8 +1640,6 @@ fn post_intent_wip(ctx: &Ctx, h: &home::Root, id: &str, verb: &str, o: &Obj) -> 
         Some(serde_json::Value::String(v)) => Some(Some(v.as_str())),
         Some(_) => None,
     };
-    let refused =
-        |e: dtech_aidlc_core::ask::Refused| Response::err_msg(e.status, e.code, &e.message);
     if verb == "answer" {
         let body = serde_json::Value::Object(o.clone());
         return runner::answer(&h.path, id, &body, util::now_ms())
@@ -1714,10 +1813,13 @@ pub(crate) mod tests {
             ["api", "tasks", _] => "GET, PUT, DELETE",
             ["api", "settings", "agents"] => "GET, PUT",
             ["api", "settings", "github" | "ai", "login"] => "GET, POST, DELETE",
-            ["api", "tasks", _, "intents" | "done"]
+            // `suggest-title` was added with the title suggestion.
+            ["api", "tasks", _, "intents" | "done" | "suggest-title"]
             | ["api", "intents", _, "gate" | "retry" | "run" | "pause" | "resume"]
             | ["api", "intents", _, "answer" | "back" | "close" | "commit" | "pr" | "ship"]
             | ["api", "intents", _, "followup" | "ci"]
+            // Added with the removal of finished intents.
+            | ["api", "intents", _, "remove"]
             | ["api", "settings", "repos", "check"] => "POST",
             ["api", "intents", _, "model"] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
@@ -3552,7 +3654,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    use dtech_aidlc_core::{intent, stages};
+    use dtech_aidlc_core::{intent, ship, stages};
 
     fn hub_path(ctx: &Ctx) -> PathBuf {
         ctx.hub.as_ref().unwrap().path.clone()
@@ -8659,6 +8761,289 @@ pub(crate) mod tests {
         assert_eq!(after["repos"][0]["commits"], a["commits"]);
         assert_eq!(get(&ctx, "/api/intents/nope/commits", &token).status, 404);
         assert_eq!(get(&ctx, &p, "wrong").status, 401);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    // ---- Suggesting an intent title ----
+
+    /// A hub with one task and a `claude` that logs each call and then runs `body`.
+    #[cfg(unix)]
+    fn suggesting(body: &str) -> (Ctx, PathBuf, String, String) {
+        use dtech_aidlc_core::task;
+        let (mut ctx, parent, token) = fixture_hub(&[]);
+        let claude = parent.join("fake-claude");
+        // Another process writes it: see `write_script` in core.
+        let written = std::process::Command::new("sh")
+            .args(["-c", r#"printf %s "$1" > "$0" && chmod 755 "$0""#])
+            .arg(&claude)
+            .arg(format!(
+                "#!/bin/sh\necho x >> '{}'\n{body}\n",
+                parent.join("claude.calls").display()
+            ))
+            .status()
+            .unwrap();
+        assert!(written.success());
+        ctx.tools.claude = claude;
+        ctx.base_env.push(("PATH".into(), "/usr/bin:/bin".into()));
+        let t = task::new(
+            &hub_path(&ctx),
+            "Clean up the orders page",
+            "Hide cancelled orders.",
+            task::TaskType::Feature,
+            vec![],
+        )
+        .unwrap();
+        let id = t["id"].as_str().unwrap().to_owned();
+        (ctx, parent, token, id)
+    }
+
+    #[cfg(unix)]
+    fn claude_calls(parent: &std::path::Path) -> usize {
+        std::fs::read_to_string(parent.join("claude.calls")).map_or(0, |t| t.lines().count())
+    }
+
+    /// The hub's `title.suggested` events, oldest first.
+    #[cfg(unix)]
+    fn suggested_events(ctx: &Ctx, token: &str) -> Vec<serde_json::Value> {
+        let events = json(&get(ctx, "/api/events", token));
+        let events = events["events"].as_array().unwrap().iter();
+        events
+            .filter(|e| e["event"] == "title.suggested")
+            .cloned()
+            .collect()
+    }
+
+    /// AC33: one click is one call, and its answer is a title that fits the form.
+    #[cfg(unix)]
+    #[test]
+    fn suggest_route_makes_one_call_and_returns_a_title() {
+        let (ctx, parent, token, id) =
+            suggesting(r#"echo '{"is_error":false,"result":"Title: \"Hide cancelled orders\""}'"#);
+        let route = format!("/api/tasks/{id}/suggest-title");
+        let r = post(&ctx, &route, "{}", &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(
+            json(&r),
+            serde_json::json!({"title": "Hide cancelled orders", "source": "ai", "profile": "machine"})
+        );
+        assert_eq!(claude_calls(&parent), 1);
+        let events = suggested_events(&ctx, &token);
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!(
+            (&e["source"], &e["outcome"], &e["model"], &e["via"]),
+            (&"ai".into(), &"ok".into(), &"haiku".into(), &"board".into())
+        );
+        assert!(e["ms"].is_u64() && e.get("trace_id").is_none(), "{e}");
+        assert!(!e.to_string().contains("orders"), "no text: {e}");
+
+        // Nothing else calls the model.
+        assert_eq!(post(&ctx, &route, r#"{"a":1}"#, &token).status, 400);
+        assert_eq!(post(&ctx, &route, "{}", "wrong").status, 401);
+        let r = post(&ctx, "/api/tasks/t-9999/suggest-title", "{}", &token);
+        assert_eq!(r.status, 404);
+        assert_eq!(get(&ctx, &format!("/api/tasks/{id}"), &token).status, 200);
+        assert_eq!(claude_calls(&parent), 1);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC36: without a usable answer the title comes from the task, with the reason, and the event
+    /// has the reason but is no error.
+    #[cfg(unix)]
+    #[test]
+    fn suggest_route_falls_back_and_says_why() {
+        let cases = [
+            (
+                "echo 'API Error: 500 overloaded' >&2; exit 1",
+                "failed",
+                "API Error: 500 overloaded",
+            ),
+            (
+                r#"printf '%s' '{"is_error":false,"result":"One\nTwo"}'"#,
+                "unusable",
+                "not a usable title",
+            ),
+        ];
+        for (body, code, message) in cases {
+            let (ctx, parent, token, id) = suggesting(body);
+            let r = post(
+                &ctx,
+                &format!("/api/tasks/{id}/suggest-title"),
+                "{}",
+                &token,
+            );
+            let v = json(&r);
+            assert_eq!(r.status, 200, "{v}");
+            assert_eq!(v["title"], "Clean up the orders page");
+            assert_eq!(
+                (&v["source"], &v["reason"]["code"]),
+                (&"task".into(), &code.into())
+            );
+            assert!(
+                v["reason"]["message"].as_str().unwrap().contains(message),
+                "{v}"
+            );
+            let events = suggested_events(&ctx, &token);
+            assert_eq!(
+                (&events[0]["reason"], &events[0]["outcome"]),
+                (&code.into(), &"ok".into())
+            );
+            std::fs::remove_dir_all(parent).unwrap();
+        }
+
+        let (ctx, parent, token, id) = suggesting("exit 0");
+        let hub = hub_path(&ctx);
+        let keyed = serde_json::json!({"kind": "apikey"});
+        ai::upsert_profile(&hub, "keyed", &keyed, Via::Cli).unwrap();
+        ai::set_active(&hub, "keyed", Via::Cli).unwrap();
+        let v = json(&post(
+            &ctx,
+            &format!("/api/tasks/{id}/suggest-title"),
+            "{}",
+            &token,
+        ));
+        assert_eq!(v["reason"]["code"], "profile", "{v}");
+        assert!(v["reason"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no key set"));
+        assert_eq!(claude_calls(&parent), 0, "nothing was asked");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    // ---- Removing a finished intent ----
+
+    /// `worked`, closed, with a clean worktree and an ignored folder in it.
+    #[cfg(unix)]
+    fn closed_with_worktree(ctx: &Ctx) -> (String, PathBuf) {
+        let (id, wt) = worked(ctx, "test");
+        std::fs::write(
+            hub_path(ctx).join(".dtech-aidlc/repos/a/.git/info/exclude"),
+            "target/\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(wt.join("target")).unwrap();
+        std::fs::write(wt.join("target/out.bin"), "x").unwrap();
+        ship::close(&hub_path(ctx), &id, "not needed").unwrap();
+        (id, wt)
+    }
+
+    /// AC6: after a removal the intent page still has its commits and artifacts, and says who
+    /// removed it and when.
+    #[cfg(unix)]
+    #[test]
+    fn intent_page_opens_after_removal() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = closed_with_worktree(&ctx);
+        let list = json(&get(&ctx, "/api/intents", &token));
+        assert_eq!(list["intents"][0]["id"], id.as_str(), "{list}");
+        assert_eq!(list["intents"][0]["status"], "closed");
+        let plan = json(&get(&ctx, &format!("/api/intents/{id}/removal"), &token));
+        assert_eq!(plan["refused"], serde_json::Value::Null, "{plan}");
+        assert_eq!(plan["worktrees"][0]["repo"], "a");
+        assert_eq!(
+            plan["worktrees"][0]["ignored"],
+            serde_json::json!(["target/"])
+        );
+        assert!(wt.is_dir(), "the plan deletes nothing");
+        let commits = format!("/api/intents/{id}/commits");
+        let before = json(&get(&ctx, &commits, &token));
+
+        let r = post(&ctx, &format!("/api/intents/{id}/remove"), "{}", &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(
+            json(&r),
+            serde_json::json!({"id": id, "removed": true, "repos": [{"name": "a", "removed": true}]})
+        );
+        assert!(!wt.exists());
+
+        let page = get(&ctx, &format!("/api/intents/{id}"), &token);
+        assert_eq!(page.status, 200, "{}", page.body);
+        let removal = &json(&page)["removal"];
+        assert_eq!(removal["by"], dtech_aidlc_core::util::who());
+        assert!(removal["at"].as_str().is_some_and(|t| t.ends_with('Z')));
+        assert_eq!(
+            json(&get(&ctx, &commits, &token))["repos"][0]["commits"],
+            before["repos"][0]["commits"]
+        );
+        let art = get(&ctx, &format!("/api/intents/{id}/artifacts/plan"), &token);
+        assert!(art.body.contains("Content for"), "{}", art.body);
+        let v = json(&get(&ctx, "/api/events", &token));
+        assert!(
+            v["removed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["id"] == id.as_str()),
+            "{}",
+            v["removed"]
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC7: an open intent, an unknown one, and changed files each answer their reason.
+    #[cfg(unix)]
+    #[test]
+    fn remove_route_refuses_with_reason() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = worked(&ctx, "test");
+        let route = format!("/api/intents/{id}/remove");
+        let r = post(&ctx, &route, "{}", &token);
+        let v = json(&r);
+        assert_eq!((r.status, &v["error"]), (409, &"intent_open".into()), "{v}");
+        assert!(v["message"].as_str().unwrap().contains("test"), "{v}");
+        let plan = get(&ctx, &format!("/api/intents/{id}/removal"), &token);
+        assert_eq!(
+            (plan.status, &json(&plan)["refused"]["code"]),
+            (200, &"intent_open".into())
+        );
+
+        ship::close(&hub_path(&ctx), &id, "not needed").unwrap();
+        std::fs::write(wt.join("late.txt"), "x").unwrap();
+        let v = json(&post(&ctx, &route, "{}", &token));
+        assert_eq!(v["error"], "uncommitted_files", "{v}");
+        assert!(v["message"].as_str().unwrap().contains("late.txt"), "{v}");
+
+        let r = post(&ctx, "/api/intents/nope/remove", "{}", &token);
+        assert_eq!((r.status, &json(&r)["error"]), (404, &"no_intent".into()));
+        assert_eq!(post(&ctx, &route, r#"{"force":true}"#, &token).status, 400);
+        assert!(wt.join("late.txt").is_file());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC24: the same guards as every write, and no such route outside a hub.
+    #[cfg(unix)]
+    #[test]
+    fn removal_routes_need_token_origin_and_hub() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = closed_with_worktree(&ctx);
+        let route = format!("/api/intents/{id}/remove");
+        let gets = [
+            "/api/intents".to_owned(),
+            format!("/api/intents/{id}/removal"),
+        ];
+        for p in &gets {
+            assert_eq!(get(&ctx, p, "wrong").status, 401, "{p}");
+        }
+        assert_eq!(post(&ctx, &route, "{}", "wrong").status, 401);
+        for origin in ["", "Origin: http://evil.example\r\n"] {
+            let h = format!("Authorization: Bearer {token}\r\n{origin}{CT}Content-Length: 2\r\n");
+            let r = request(&ctx, "POST", &route, "127.0.0.1:12345", &h, b"{}");
+            assert_eq!(r.status, 403, "{origin:?}");
+        }
+        let r = get(&ctx, &route, &token);
+        assert_eq!((r.status, allow(&r)), (405, Some("POST")));
+        assert!(wt.join("target/out.bin").is_file(), "nothing was deleted");
+
+        let mode1 = Ctx {
+            hub: None,
+            ..ctx.clone()
+        };
+        for p in &gets {
+            assert_eq!(get(&mode1, p, &token).status, 404, "{p}");
+        }
+        assert_eq!(post(&mode1, &route, "{}", &token).status, 404);
+        assert!(wt.is_dir());
         std::fs::remove_dir_all(parent).unwrap();
     }
 

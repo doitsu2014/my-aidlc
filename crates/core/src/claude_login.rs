@@ -435,7 +435,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn start_replaces_a_waiting_flow() {
-        use std::os::unix::fs::PermissionsExt;
         let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         if Command::new("script").arg("-V").output().is_err() {
             return; // no `script` on this machine
@@ -449,8 +448,7 @@ mod tests {
         .unwrap();
         let claude = root.join("claude");
         let script = "#!/bin/sh\necho \"Use the URL below: https://claude.ai/oauth/authorize?n=$$\"\nexec cat >/dev/null\n";
-        std::fs::write(&claude, script).unwrap();
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_script(&claude, script);
         let kc = Keychain::Fake(root.join("kc"));
         let env = [("PATH".to_owned(), std::env::var("PATH").unwrap_or_default())];
         let first = start(&root, &kc, &claude, &env, "me").unwrap();

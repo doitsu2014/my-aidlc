@@ -2,17 +2,17 @@
 //! tables, filters and the intent timeline, over `/api/events` and `/api/usage`. Data loads on the
 //! client, then every 5 s while Live is on.
 
-use super::client::{local, spawn, tz_offset_min, use_session, NavLink};
+use super::client::{focus, local, spawn, tz_offset_min, use_session, ApiError, NavLink, Session};
 use super::format::RailState;
 use super::format::{
     self, bucket_label, buckets, change, compact, dur, event_columns, full, intent_columns,
-    parse_ts, progress, slot, token_deltas, STAGES,
+    intents_of, parse_ts, progress, removed_note, slot, token_deltas, Pick, STAGES,
 };
 use super::settings::{rows_of, text};
 use super::sidebar::{HubInfo, MonitorIntents, RepoFilter, SideIntent};
-use super::{ui, use_mode, Badge, Mode, PageBar, StageChip, StageRail};
+use super::{ui, use_mode, Badge, Modal, Mode, PageBar, StageChip, StageRail};
 use leptos::prelude::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const LIMIT: usize = 5000;
@@ -140,6 +140,8 @@ fn agent_order(events: &[Value]) -> Vec<String> {
 
 struct Inputs<'a> {
     events: &'a [Value],
+    /// `repo/id` of the intents a person removed. They leave the list, never the totals.
+    removed: &'a HashSet<String>,
     usage: &'a HashMap<String, Value>,
     repo: &'a str,
     f: &'a Filters,
@@ -156,6 +158,7 @@ struct Inputs<'a> {
 fn compute(i: Inputs) -> Model {
     let Inputs {
         events,
+        removed,
         usage,
         repo,
         f,
@@ -441,6 +444,7 @@ fn compute(i: Inputs) -> Model {
     }
     let intents = by_trace
         .iter()
+        .filter(|(_, list)| !removed.contains(&key(list[0], true)))
         .filter_map(|(k, list)| {
             let r = pick(list.iter().copied(), cur_p);
             let last = r.last()?;
@@ -684,13 +688,24 @@ pub fn MonitorView() -> impl IntoView {
         trace.set(String::new());
     });
     let sessions_q = RwSignal::new(String::new());
+    let removed = RwSignal::new(HashSet::<String>::new());
+    // The status of each intent of the open hub, by id.
+    let statuses = RwSignal::new(HashMap::<String, String>::new());
+    let hub_root = Memo::new(move |_| {
+        hub.and_then(|h| h.get())
+            .filter(|_| hub_mode)
+            .map(|h| text(&h["root"]))
+    });
+    // Whether the rows of the open hub, the only ones a person can remove, are in view.
+    let hub_in_view =
+        Memo::new(move |_| hub_root.with(|h| h.as_ref().is_some_and(|h| in_view(&repo.get(), h))));
 
     let load = move || {
         let repo = repo.get_untracked();
         spawn(async move {
             let registry = match session.get("/api/settings/registry").await {
                 Ok(v) => rows_of(&v["roots"]),
-                Err(super::client::ApiError::Unauthorized) => return,
+                Err(ApiError::Unauthorized) => return,
                 Err(e) => return msg.set(e.to_string()),
             };
             let root = if repo.is_empty() {
@@ -703,10 +718,8 @@ pub fn MonitorView() -> impl IntoView {
                 .await
             {
                 Ok(v) => v,
-                Err(super::client::ApiError::Unauthorized) => return,
-                Err(super::client::ApiError::Status(status, _)) => {
-                    return msg.set(format!("Error {status}"))
-                }
+                Err(ApiError::Unauthorized) => return,
+                Err(ApiError::Status(status, _)) => return msg.set(format!("Error {status}")),
                 Err(e) => return msg.set(e.to_string()),
             };
             let list = rows_of(&data["events"]);
@@ -727,6 +740,16 @@ pub fn MonitorView() -> impl IntoView {
                     map.insert(k, row);
                 }
             }
+            // Before the hub's name is known the rows may be in view, so ask then too.
+            let ask = hub_mode
+                && hub_root.with_untracked(|h| h.as_ref().is_none_or(|h| in_view(&repo, h)));
+            if ask {
+                if let Ok(v) = session.get("/api/intents").await {
+                    let rows = rows_of(&v["intents"]);
+                    let by_id = rows.iter().map(|i| (text(&i["id"]), text(&i["status"])));
+                    statuses.set(by_id.collect());
+                }
+            }
             msg.set(String::new());
             no_repos.set(registry.is_empty());
             updated.set(format::updated_label(
@@ -734,6 +757,12 @@ pub fn MonitorView() -> impl IntoView {
                 tz_offset_min(),
             ));
             usage.set(map);
+            let gone = rows_of(&data["removed"]);
+            removed.set(
+                gone.iter()
+                    .map(|r| format!("{}/{}", text(&r["repo"]), text(&r["id"])))
+                    .collect(),
+            );
             events.set(list);
         });
     };
@@ -770,6 +799,7 @@ pub fn MonitorView() -> impl IntoView {
             usage.with(|u| {
                 compute(Inputs {
                     events: ev,
+                    removed: &removed.read(),
                     usage: u,
                     repo: &repo,
                     f: &f,
@@ -850,13 +880,38 @@ pub fn MonitorView() -> impl IntoView {
         }
     };
 
+    let picked = RwSignal::new(HashSet::<String>::new());
+    // The intents that can be removed, in table order.
+    let finished = Memo::new(move |_| {
+        if !hub_in_view.get() {
+            return Vec::new();
+        }
+        let (repo, root) = (repo.get(), hub_root.get());
+        let can = |r: &&IntentRow| {
+            let row_repo = if repo.is_empty() { &r.repo } else { &repo };
+            let status = statuses.with(|s| s.get(&r.id).cloned());
+            format::pick(root.as_deref(), row_repo, status.as_deref()) == Pick::Finished
+        };
+        model.with(|m| {
+            let rows = m.intents.iter().filter(can);
+            rows.map(|r| r.id.clone()).collect::<Vec<_>>()
+        })
+    });
+    let removal = Removal::new(session, picked, finished, StoredValue::new(Box::new(load)));
+
     let intents_rows = move || {
         let all = repo.get().is_empty();
-        let hub_root = hub.and_then(|h| h.get()).map(|h| text(&h["root"]));
+        let hub_root = hub_root.get();
+        let pick_column = hub_in_view.get();
         model.with(|m| {
             let mut rows: Vec<AnyView> = m.intents.iter().map(|IntentRow { key: k, repo: r, id, last, count, errors: n, usage: u, stage, state, label }| {
                 let k2 = k.clone();
                 let row_repo = if all { r.clone() } else { repo.get_untracked() };
+                let pick_cell = pick_column.then(|| {
+                    let status = statuses.with(|s| s.get(id).cloned());
+                    let pick = format::pick(hub_root.as_deref(), &row_repo, status.as_deref());
+                    ui! { <PickCell id=id.clone() pick picked/> }
+                });
                 let id_cell = if hub_mode && hub_root.as_deref() == Some(row_repo.as_str()) {
                     let text = id.clone();
                     ui! { <td><NavLink href=format!("/board/intent/{id}")>{text}</NavLink></td> }.into_any()
@@ -865,6 +920,7 @@ pub fn MonitorView() -> impl IntoView {
                 };
                 ui! {
                     <tr class:has-error={*n > 0} on:click=move |_| trace.set(k2.clone())>
+                        {pick_cell}
                         {all.then(|| ui! { <td>{r.clone()}</td> })}
                         {id_cell}
                         <td><div class="flex items-center gap-2"><StageRail stage=*stage state=*state/><span class="label">{label.clone()}</span></div></td>
@@ -877,6 +933,7 @@ pub fn MonitorView() -> impl IntoView {
             }).collect();
             rows.extend(m.owner_rows.iter().map(|u| ui! {
                 <tr>
+                    {pick_column.then(|| ui! { <td></td> })}
                     {all.then(|| ui! { <td>{text(&u["repo"])}</td> })}
                     <td>{text(&u["owner"])}</td><td></td><td></td><td></td><td></td>
                     {TOKENS.map(|t| tok_cell(Some(u), t))}
@@ -963,18 +1020,21 @@ pub fn MonitorView() -> impl IntoView {
     .into_any();
     let intents_card = ui! {
         <section class="card p-0 min-w-0">
-            <div class="card-hd">
+            <div class="card-hd flex-wrap">
                 <h2 class="card-title m-0">"Intents"</h2>
                 <span class="flex-1"></span>
                 <span class="text-xs text-subtle">"Click a row to filter events · progress and tokens are all-time"</span>
+                <Show when=move || hub_in_view.get()><RemoveButton removal/></Show>
             </div>
             <div class="p-4 overflow-x-auto"><table id="intents" class="w-full border-collapse">
-                <thead><tr>{move || intent_columns(&repo.get()).into_iter().map(|h| header("intents", h)).collect_view()}</tr></thead>
+                <thead><tr><Show when=move || hub_in_view.get()><PickAll removal/></Show>{move || intent_columns(&repo.get()).into_iter().map(|h| header("intents", h)).collect_view()}</tr></thead>
                 <tbody>{intents_rows}</tbody>
             </table></div>
+            {move || removed.with(|r| removed_note(r.len())).map(|t| ui! { <p id="removed-note" class="m-0 px-4 pb-4 text-xs text-muted">{t}</p> })}
         </section>
     }
     .into_any();
+    let remove_dialog = ui! { <RemoveDialog removal/> }.into_any();
     let events_card = ui! {
         <section id="events" class="card p-0 min-w-0">
             <div class="card-hd flex-wrap">
@@ -1066,8 +1126,473 @@ pub fn MonitorView() -> impl IntoView {
                     <code class="chip">"dtech-aidlc install"</code>
                 </section>
             </div>
+            {remove_dialog}
         </main>
     }
+}
+
+/// Whether the Repo filter (`""` for all repos) shows the rows of `root`.
+fn in_view(filter: &str, root: &str) -> bool {
+    filter.is_empty() || filter == root
+}
+
+// ---- Removing finished intents ----
+
+/// How the removal of one intent ended.
+#[derive(Clone, Debug, PartialEq)]
+enum Outcome {
+    Removed,
+    /// Something could not be deleted: one message per repo.
+    Partial(Vec<String>),
+    /// Nothing was deleted.
+    Refused(String),
+    /// The browser got no answer. A large deletion goes on in the hub, so this is no failure.
+    NoAnswer,
+}
+
+fn outcome_of_removal(answer: Result<Value, ApiError>) -> Outcome {
+    match answer {
+        Ok(v) if v["removed"] == true => Outcome::Removed,
+        Ok(v) => {
+            let repos = rows_of(&v["repos"]);
+            let errors = repos.iter().chain([&v]).filter_map(|r| r["error"].as_str());
+            Outcome::Partial(errors.map(str::to_owned).collect())
+        }
+        Err(ApiError::Network) => Outcome::NoAnswer,
+        Err(e) => Outcome::Refused(e.to_string()),
+    }
+}
+
+/// What the remove dialog shows.
+#[derive(Clone, PartialEq)]
+enum Step {
+    /// The plans of the picked intents are being read.
+    Checking,
+    /// The plan of each picked intent; one that cannot be removed has `refused`.
+    Confirm(Vec<Value>),
+    Removing {
+        at: usize,
+        of: usize,
+        id: String,
+    },
+    /// How many were removed, and every intent that was not.
+    Result(usize, Vec<(String, Outcome)>),
+}
+
+/// The removal of the picked intents: what is picked, and the dialog.
+#[derive(Clone, Copy)]
+struct Removal {
+    session: Session,
+    picked: RwSignal<HashSet<String>>,
+    /// The intents that can be removed, in table order.
+    finished: Memo<Vec<String>>,
+    /// The picked intents that can be removed, in table order.
+    chosen: Memo<Vec<String>>,
+    /// The open dialog's step.
+    step: RwSignal<Option<Step>>,
+    /// Counts the opened and closed dialogs, so a late answer never reaches another one.
+    run: StoredValue<u32>,
+    /// "Removed 2 intents", beside the button.
+    status: RwSignal<String>,
+    reload: StoredValue<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl Removal {
+    fn new(
+        session: Session,
+        picked: RwSignal<HashSet<String>>,
+        finished: Memo<Vec<String>>,
+        reload: StoredValue<Box<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        let chosen = Memo::new(move |_| {
+            let mut ids = finished.get();
+            picked.with(|p| ids.retain(|id| p.contains(id)));
+            ids
+        });
+        Removal {
+            session,
+            picked,
+            finished,
+            chosen,
+            step: RwSignal::new(None),
+            run: StoredValue::new(0),
+            status: RwSignal::new(String::new()),
+            reload,
+        }
+    }
+
+    fn next_run(self) -> u32 {
+        self.run.update_value(|r| *r += 1);
+        self.run.get_value()
+    }
+
+    /// Whether `run` still is the open dialog: false once it closed or the page is gone.
+    fn is_current(self, run: u32) -> bool {
+        self.run.try_get_value() == Some(run)
+    }
+
+    /// Opens the dialog and reads the plan of each picked intent. Deletes nothing.
+    fn open(self) {
+        let ids = self.chosen.get_untracked();
+        if ids.is_empty() {
+            return;
+        }
+        let run = self.next_run();
+        self.status.set(String::new());
+        self.step.set(Some(Step::Checking));
+        let session = self.session;
+        spawn(async move {
+            let mut plans = Vec::new();
+            for id in ids {
+                let answer = session.get(&format!("/api/intents/{id}/removal")).await;
+                if !self.is_current(run) {
+                    return;
+                }
+                plans.push(
+                    answer.unwrap_or_else(
+                        |e| json!({"id": id, "refused": {"message": e.to_string()}}),
+                    ),
+                );
+            }
+            self.step.set(Some(Step::Confirm(plans)));
+        });
+    }
+
+    /// Removes the intents one after another. One failure does not stop the next, and leaving the
+    /// page stops after the current one.
+    fn confirm(self, ids: Vec<String>) {
+        let run = self.run.get_value();
+        let session = self.session;
+        spawn(async move {
+            let (mut removed, mut rest) = (0, Vec::new());
+            for (i, id) in ids.iter().enumerate() {
+                if !self.is_current(run) {
+                    return;
+                }
+                self.step.set(Some(Step::Removing {
+                    at: i + 1,
+                    of: ids.len(),
+                    id: id.clone(),
+                }));
+                let path = format!("/api/intents/{id}/remove");
+                match outcome_of_removal(session.send("POST", &path, &json!({})).await) {
+                    Outcome::Removed => {
+                        removed += 1;
+                        self.picked.try_update(|p| p.remove(id));
+                    }
+                    other => rest.push((id.clone(), other)),
+                }
+            }
+            if !self.is_current(run) {
+                return;
+            }
+            if removed > 0 {
+                self.status.set(format!("Removed {}", intents_of(removed)));
+            }
+            self.reload.with_value(|load| load());
+            if rest.is_empty() {
+                self.close();
+            } else {
+                self.step.set(Some(Step::Result(removed, rest)));
+            }
+        });
+    }
+
+    /// Closes the dialog; the focus goes back to the table's controls.
+    fn close(self) {
+        self.next_run();
+        self.step.set(None);
+        let back = if self.chosen.with_untracked(Vec::is_empty) {
+            "pick-all"
+        } else {
+            "remove-intents"
+        };
+        super::palette::next_tick(move || focus(back));
+    }
+}
+
+/// The checkbox cell of one row; empty for a row of another repo. Its clicks do not pick the row.
+#[component]
+fn PickCell(id: String, pick: Pick, picked: RwSignal<HashSet<String>>) -> impl IntoView {
+    const OPEN: &str = "still open; close it first";
+    let input = match pick {
+        Pick::None => return ui! { <td class="pick"></td> }.into_any(),
+        Pick::Open => {
+            let name = format!("{id}: {OPEN}");
+            ui! { <label title=OPEN><input type="checkbox" disabled aria-label=name/></label> }
+                .into_any()
+        }
+        Pick::Finished => {
+            let (name, shown) = (format!("Select {id}"), id.clone());
+            let toggle = move |ev| {
+                let on = event_target_checked(&ev);
+                picked.update(|p| {
+                    if on {
+                        p.insert(id.clone());
+                    } else {
+                        p.remove(&id);
+                    }
+                });
+            };
+            ui! { <label><input type="checkbox" aria-label=name prop:checked=move || picked.with(|p| p.contains(&shown)) on:change=toggle/></label> }
+                .into_any()
+        }
+    };
+    ui! { <td class="pick" on:click=|ev| ev.stop_propagation()>{input}</td> }.into_any()
+}
+
+/// The checkbox over the column: every intent that can be removed.
+#[component]
+fn PickAll(removal: Removal) -> impl IntoView {
+    let Removal {
+        picked,
+        finished,
+        chosen,
+        ..
+    } = removal;
+    let none = move || finished.with(Vec::is_empty);
+    let all = move || !none() && chosen.with(Vec::len) == finished.with(Vec::len);
+    let some = move || !all() && !chosen.with(Vec::is_empty);
+    let toggle = move |ev| {
+        let on = event_target_checked(&ev);
+        let ids = if on { finished.get_untracked() } else { vec![] };
+        picked.set(ids.into_iter().collect());
+    };
+    ui! {
+        <th class="pick"><label>
+            <input id="pick-all" type="checkbox" aria-label="Select all finished intents" disabled=none prop:checked=all prop:indeterminate=some on:change=toggle/>
+        </label></th>
+    }
+}
+
+/// The button of the Intents card, with what the last removal did.
+#[component]
+fn RemoveButton(removal: Removal) -> impl IntoView {
+    let label = move || match removal.chosen.with(Vec::len) {
+        0 => "Remove…".to_owned(),
+        n => format!("Remove {}…", intents_of(n)),
+    };
+    ui! {
+        <span id="remove-status" class="text-xs text-ok" role="status">{move || removal.status.get()}</span>
+        <button id="remove-intents" type="button" class="btn btn-danger" title="Select done or closed intents to remove them"
+            disabled=move || removal.chosen.with(Vec::is_empty) on:click=move |_| removal.open()>{label}</button>
+    }
+}
+
+/// `text` with its `` `quoted` `` parts as code.
+fn quoted(text: &str) -> AnyView {
+    text.split('`')
+        .enumerate()
+        .filter(|(_, part)| !part.is_empty())
+        .map(|(i, part)| {
+            let part = part.to_owned();
+            if i % 2 == 1 {
+                ui! { <code>{part}</code> }.into_any()
+            } else {
+                part.into_any()
+            }
+        })
+        .collect_view()
+        .into_any()
+}
+
+/// The dialog of a removal: the plans, the confirmation, the progress and what went wrong. The
+/// focus stays inside, Escape is Cancel, and neither works while intents are being removed.
+#[component]
+fn RemoveDialog(removal: Removal) -> impl IntoView {
+    let step = removal.step;
+    Effect::new(move |_| {
+        let target = step.with(|s| match s {
+            None => None,
+            Some(Step::Removing { .. }) => Some("remove-progress"),
+            Some(_) => Some("remove-cancel"),
+        });
+        if let Some(id) = target {
+            super::palette::next_tick(move || focus(id));
+        }
+    });
+    #[cfg(feature = "hydrate")]
+    dialog_keys(removal);
+    let title = Signal::derive(move || {
+        let rows = step.with(|s| match s {
+            Some(Step::Result(_, rows)) => rows.clone(),
+            _ => Vec::new(),
+        });
+        let any = |f: fn(&Outcome) -> bool| rows.iter().any(|(_, o)| f(o));
+        if any(|o| matches!(o, Outcome::Partial(_))) {
+            "Some worktrees could not be deleted".to_owned()
+        } else if any(|o| matches!(o, Outcome::Refused(_))) {
+            "Some intents were not removed".to_owned()
+        } else {
+            "Remove finished intents".to_owned()
+        }
+    });
+    let body = move || {
+        match step.get() {
+        None => ().into_any(),
+        Some(Step::Checking) => ui! {
+            <p class="m-0 text-sm" role="status">"Checking worktrees…"</p>
+            <div class="flex justify-end gap-2"><CancelButton removal label="Cancel"/></div>
+        }
+        .into_any(),
+        Some(Step::Confirm(plans)) => ui! { <ConfirmStep removal plans/> }.into_any(),
+        Some(Step::Removing { at, of, id }) => ui! {
+            <p id="remove-progress" tabindex="-1" class="m-0 text-sm" role="status">{format!("Removing {at} of {of}: {id}")}</p>
+            <p class="m-0 text-xs text-muted">"Large build folders can take a minute. Leaving the page stops after the current intent."</p>
+        }
+        .into_any(),
+        Some(Step::Result(removed, rows)) => ui! { <ResultStep removal removed rows/> }.into_any(),
+    }
+    };
+    ui! { <Modal title open=Signal::derive(move || step.with(Option::is_some))>{body}</Modal> }
+}
+
+#[component]
+fn CancelButton(removal: Removal, label: &'static str) -> impl IntoView {
+    ui! { <button id="remove-cancel" type="button" class="btn" on:click=move |_| removal.close()>{label}</button> }
+}
+
+/// What will be deleted and what is kept, per intent. An intent that cannot be removed is named
+/// with its reason and left out.
+#[component]
+fn ConfirmStep(removal: Removal, plans: Vec<Value>) -> impl IntoView {
+    let (refused, plans): (Vec<Value>, Vec<Value>) =
+        plans.into_iter().partition(|p| p["refused"].is_object());
+    let refused = (!refused.is_empty()).then(|| {
+        let rows = refused.iter().map(|p| {
+            let id = text(&p["id"]);
+            ui! { <p class="m-0"><strong>{id}</strong>": "{quoted(&text(&p["refused"]["message"]))}</p> }
+        });
+        ui! {
+            <div id="remove-refused" class="callout err"><div class="rm-text flex flex-col gap-1">
+                <strong>"Cannot be removed, nothing of it will be deleted:"</strong>
+                {rows.collect_view()}
+            </div></div>
+        }
+    });
+    let n = plans.len();
+    let will = (n > 0).then(|| {
+        let these = if n == 1 { "this intent" } else { "these intents" };
+        ui! {
+            <p class="m-0 text-sm">{format!("This hides {these} from Monitor and deletes the worktrees below. It cannot be undone.")}</p>
+            <ul id="remove-will" class="rm-list text-sm">{plans.iter().map(planned).collect_view()}</ul>
+        }
+    });
+    let kept = (n > 0).then(|| ui! {
+        <div class="callout info"><div><strong>"Kept: "</strong>"the intent record and its page, local and remote branches (also commits never pushed), pull requests and telemetry."</div></div>
+    });
+    let ids: Vec<String> = plans.iter().map(|p| text(&p["id"])).collect();
+    let cancel = if n > 0 { "Cancel" } else { "Close" };
+    let confirm = (n > 0).then(|| {
+        ui! { <button id="remove-confirm" type="button" class="btn btn-danger" on:click=move |_| removal.confirm(ids.clone())>{format!("Remove {}", intents_of(n))}</button> }
+    });
+    ui! {
+        {will}
+        {refused}
+        {kept}
+        <div class="flex justify-end gap-2">
+            <CancelButton removal label=cancel/>
+            {confirm}
+        </div>
+    }
+    .into_any()
+}
+
+/// One intent of the confirmation, with its worktrees and their git-ignored files.
+fn planned(p: &Value) -> impl IntoView {
+    let trees = rows_of(&p["worktrees"]);
+    let unfinished = p["unfinished"] == true;
+    let nothing = trees.is_empty() && !unfinished;
+    let trees = trees.iter().map(|t| {
+        let ignored: Vec<String> = rows_of(&t["ignored"]).iter().map(text).collect();
+        let more = t["ignored_more"].as_u64().unwrap_or(0);
+        let files = (!ignored.is_empty()).then(|| {
+            ui! { ", with git-ignored files: "<code>{ignored.join(", ")}</code> }
+        });
+        let more = (more > 0).then(|| {
+            format!(
+                " and {more} more {}",
+                if more == 1 { "folder" } else { "folders" }
+            )
+        });
+        ui! { <div class="text-muted">"Deletes "<code>{text(&t["path"])}</code>{files}{more}</div> }
+    });
+    ui! {
+        <li>
+            <div><strong>{text(&p["id"])}</strong>" · "{text(&p["title"])}</div>
+            {trees.collect_view()}
+            {unfinished.then(|| ui! { <div class="callout warn">"An earlier removal did not finish. What is left of its worktrees will be deleted."</div> })}
+            {nothing.then(|| ui! { <div class="text-muted">"No worktree on disk: only hides the row"</div> })}
+        </li>
+    }
+}
+
+/// The intents that are not removed, with the reason. No answer is not a failure.
+#[component]
+fn ResultStep(removal: Removal, removed: usize, rows: Vec<(String, Outcome)>) -> impl IntoView {
+    const NO_ANSWER: &str = "No answer from the hub. It may still be deleting. The row leaves the list when it is done; if it stays, remove the intent again.";
+    let rows = rows
+        .into_iter()
+        .map(|(id, outcome)| {
+            let (class, lines) = match outcome {
+                Outcome::Partial(errors) => ("callout err", errors),
+                Outcome::Refused(message) => ("callout err", vec![message]),
+                Outcome::NoAnswer => ("callout info", vec![NO_ANSWER.to_owned()]),
+                Outcome::Removed => return ().into_any(),
+            };
+            let role = if class == "callout err" { "alert" } else { "status" };
+            let lines = lines.iter().map(|l| ui! { <p class="m-0">{quoted(l)}</p> });
+            ui! {
+                <div class=class role=role><div class="rm-text flex flex-col gap-1"><strong>{id}</strong>{lines.collect_view()}</div></div>
+            }
+            .into_any()
+        })
+        .collect_view();
+    let done = (removed > 0)
+        .then(|| ui! { <p class="m-0 text-sm">{format!("Removed {}.", intents_of(removed))}</p> });
+    ui! {
+        <div id="remove-result" class="flex flex-col gap-2">{rows}</div>
+        {done}
+        <div class="flex justify-end gap-2"><CancelButton removal label="Close"/></div>
+    }
+    .into_any()
+}
+
+/// Escape and Tab of the open remove dialog, wherever the focus is.
+#[cfg(feature = "hydrate")]
+fn dialog_keys(removal: Removal) {
+    use super::palette::OverlaySignal;
+    let overlays = use_context::<OverlaySignal>();
+    let focused = || {
+        let document = web_sys::window().and_then(|w| w.document());
+        let active = document.and_then(|d| d.active_element());
+        active.map(|el| el.id()).unwrap_or_default()
+    };
+    let keys = window_event_listener(leptos::ev::keydown, move |ev| {
+        let covered = overlays.is_some_and(|OverlaySignal(o)| o.get_untracked().is_some());
+        let step = removal.step.get_untracked();
+        if covered || step.is_none() {
+            return;
+        }
+        match ev.key().as_str() {
+            // The dialog has at most these two controls.
+            "Tab" => {
+                ev.prevent_default();
+                let next = if focused() == "remove-cancel" {
+                    "remove-confirm"
+                } else {
+                    "remove-cancel"
+                };
+                focus(next);
+            }
+            "Escape" if !matches!(step, Some(Step::Removing { .. })) => {
+                ev.prevent_default();
+                removal.close();
+            }
+            _ => {}
+        }
+    });
+    on_cleanup(move || keys.remove());
 }
 
 /// A table header; the Repo column carries its old id (`intents-repo`, `events-repo`).
@@ -1148,7 +1673,7 @@ fn draw_charts(model: Memo<Model>, theme: super::theme::ThemeSignal, metric: RwS
 mod tests {
     use super::*;
     use crate::app::format::RailState;
-    use serde_json::json;
+    use crate::app::render;
 
     const NOW: f64 = 1_767_225_600_000.0; // 2026-01-01T00:00:00Z
 
@@ -1162,10 +1687,22 @@ mod tests {
 
     /// `compute` under All repos and the All range, with no usage rows.
     fn run(events: &[Value], metric: &str, group: &str, trace: &str) -> Model {
+        run_without(&[], events, metric, group, trace)
+    }
+
+    /// `run` after the intents `removed` (`repo/id`) were removed.
+    fn run_without(
+        removed: &[&str],
+        events: &[Value],
+        metric: &str,
+        group: &str,
+        trace: &str,
+    ) -> Model {
         let usage = HashMap::new();
         let f = Filters::default();
         compute(Inputs {
             events,
+            removed: &removed.iter().map(|k| (*k).to_owned()).collect(),
             usage: &usage,
             repo: "",
             f: &f,
@@ -1315,5 +1852,205 @@ mod tests {
             assert_eq!((s.stage, s.state), (r.stage, r.state), "{}", s.key);
             assert_eq!((&s.id, &s.repo, s.count), (&r.id, &r.repo, r.count));
         }
+    }
+
+    // ---- Removing finished intents ----
+
+    /// AC1: only finished rows of the open hub get a usable checkbox; an open one says why not.
+    #[test]
+    fn removable_only_finished_rows_of_the_open_hub() {
+        for (hub, repo, status, want) in [
+            (Some("pay"), "pay", Some("done"), Pick::Finished),
+            (Some("pay"), "pay", Some("closed"), Pick::Finished),
+            (Some("pay"), "pay", Some("ready"), Pick::Open),
+            (Some("pay"), "pay", None, Pick::None),
+            (Some("pay"), "other", Some("done"), Pick::None),
+            (None, "pay", Some("done"), Pick::None),
+        ] {
+            let got = format::pick(hub, repo, status);
+            assert_eq!(got, want, "{hub:?} {repo} {status:?}");
+        }
+        let cell = |pick| {
+            render(Mode::Hub, move || {
+                ui! { <PickCell id="fix-login".to_owned() pick picked=RwSignal::new(HashSet::new())/> }
+            })
+        };
+        let finished = cell(Pick::Finished);
+        assert!(
+            finished.contains("aria-label=\"Select fix-login\"") && !finished.contains("disabled"),
+            "{finished}"
+        );
+        let open = cell(Pick::Open);
+        for want in [
+            "disabled",
+            "aria-label=\"fix-login: still open; close it first\"",
+            "title=\"still open; close it first\"",
+        ] {
+            assert!(open.contains(want), "{want}: {open}");
+        }
+        assert!(!cell(Pick::None).contains("<input"));
+        // No open hub: no column and no button.
+        let mode1 = render(Mode::Repo, || {
+            provide_context(RepoFilter(RwSignal::new(String::new())));
+            provide_context(MonitorIntents {
+                rows: RwSignal::new(Vec::new()),
+                trace: RwSignal::new(String::new()),
+            });
+            ui! { <MonitorView/> }
+        });
+        assert!(mode1.contains("id=\"intents\""), "{mode1}");
+        assert!(
+            !mode1.contains("pick-all") && !mode1.contains("remove-intents"),
+            "{mode1}"
+        );
+    }
+
+    fn two_intents() -> [Value; 3] {
+        [
+            ev(
+                json!({"event": "agent.run", "repo": "r", "trace_id": "gone", "stage": "build", "agent": "a", "ms": 5, "outcome": "error"}),
+            ),
+            ev(json!({"event": "s", "repo": "r", "trace_id": "kept", "stage": "plan"})),
+            // The same id in another repo is another intent.
+            ev(json!({"event": "s", "repo": "q", "trace_id": "gone", "stage": "plan"})),
+        ]
+    }
+
+    /// AC2: a removed intent has no row in the table or the sidebar.
+    #[test]
+    fn compute_hides_removed_rows_from_table_and_sidebar() {
+        let m = run_without(&["r/gone"], &two_intents(), "ms", "agent", "");
+        let keys: Vec<&str> = m.intents.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(keys, ["r/kept", "q/gone"]);
+        let side = side_intents(&m.intents);
+        assert!(side.iter().all(|s| s.key != "r/gone"));
+        assert_eq!(side.len(), 2);
+        assert_eq!(
+            removed_note(1).unwrap(),
+            "1 removed intent is not listed. Tiles, charts and events still count it."
+        );
+        assert_eq!(
+            removed_note(3).unwrap(),
+            "3 removed intents are not listed. Tiles, charts and events still count them."
+        );
+        assert_eq!(removed_note(0), None);
+    }
+
+    /// AC27: everything but the rows is the same with and without the removal.
+    #[test]
+    fn tiles_and_events_still_count_removed_intents() {
+        let events = two_intents();
+        let before = run(&events, "ms", "agent", "r/gone");
+        let after = run_without(&["r/gone"], &events, "ms", "agent", "r/gone");
+        assert_eq!(after.tiles[3].0, "1", "its error still counts");
+        assert_eq!(after.events.len(), 1);
+        assert!(after.trace_options.contains(&"r/gone".to_owned()));
+        let but_rows = |m: Model| Model {
+            intents: Vec::new(),
+            ..m
+        };
+        assert!(but_rows(before) == but_rows(after));
+    }
+
+    /// The remove dialog at `step`, as text without tags.
+    fn dialog(step: Step) -> (String, String) {
+        let html = render(Mode::Hub, move || {
+            let none = Memo::new(|_| Vec::new());
+            let reload: Box<dyn Fn() + Send + Sync> = Box::new(|| {});
+            let picked = RwSignal::new(HashSet::new());
+            let removal = Removal::new(use_session(), picked, none, StoredValue::new(reload));
+            removal.step.set(Some(step));
+            ui! { <RemoveDialog removal/> }
+        });
+        let parts = html
+            .split('<')
+            .map(|p| p.split_once('>').map_or(p, |x| x.1));
+        let text = parts.collect::<String>();
+        (html, text)
+    }
+
+    /// AC3: the confirmation names each intent, worktree and ignored file, and what stays.
+    #[test]
+    fn remove_dialog_names_deleted_and_kept() {
+        let plans = vec![
+            json!({"id": "fix-login", "title": "Fix the login", "unfinished": false, "refused": null,
+                "worktrees": [
+                    {"repo": "api", "path": "/h/worktrees/fix-login/api", "ignored": ["target/"], "ignored_more": 0},
+                    {"repo": "web", "path": "/h/worktrees/fix-login/web", "ignored": [".env", "conf/.env", "a/"], "ignored_more": 5}]}),
+            json!({"id": "readme", "title": "Update", "unfinished": false, "refused": null, "worktrees": []}),
+            json!({"id": "busy", "title": "Busy", "unfinished": false, "worktrees": [],
+                "refused": {"code": "uncommitted_files", "message": "`api` has 1 uncommitted file: a.txt."}}),
+        ];
+        let (html, text) = dialog(Step::Confirm(plans));
+        for want in [
+            "This hides these intents from Monitor",
+            "It cannot be undone.",
+            "fix-login · Fix the login",
+            "Deletes /h/worktrees/fix-login/api, with git-ignored files: target/",
+            "/h/worktrees/fix-login/web, with git-ignored files: .env, conf/.env, a/ and 5 more folders",
+            "No worktree on disk: only hides the row",
+            "Cannot be removed, nothing of it will be deleted:busy: api has 1 uncommitted file: a.txt.",
+            "Kept: the intent record and its page, local and remote branches",
+            "Remove 2 intents",
+        ] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        assert!(html.contains("aria-labelledby=\"dialog-remove-finished-intents\""));
+        assert!(html.contains("id=\"dialog-remove-finished-intents\""));
+
+        // Nothing left to remove: no Remove button.
+        let refused = json!({"id": "busy", "refused": {"message": "no"}});
+        let (html, text) = dialog(Step::Confirm(vec![refused]));
+        assert!(!html.contains("remove-confirm") && !text.contains("Kept"));
+        assert!(text.contains("Close"), "{text}");
+    }
+
+    /// AC16: what an interrupted removal left is named as such.
+    #[test]
+    fn remove_dialog_says_an_earlier_removal_did_not_finish() {
+        let plan =
+            json!({"id": "a", "title": "A", "worktrees": [], "unfinished": true, "refused": null});
+        let (_, text) = dialog(Step::Confirm(vec![plan]));
+        assert!(
+            text.contains(
+                "An earlier removal did not finish. What is left of its worktrees will be deleted."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("only hides the row"), "{text}");
+        assert!(text.contains("Remove 1 intent"), "{text}");
+    }
+
+    /// P3: a browser that gave up waiting says nothing about the deletion, so it is no failure.
+    /// A partial removal and a refusal are.
+    #[test]
+    fn remove_without_an_answer_is_not_a_failure() {
+        assert_eq!(
+            outcome_of_removal(Err(ApiError::Network)),
+            Outcome::NoAnswer
+        );
+        let (html, text) = dialog(Step::Result(1, vec![("a".into(), Outcome::NoAnswer)]));
+        assert!(
+            text.contains("No answer from the hub. It may still be deleting."),
+            "{text}"
+        );
+        assert!(!html.contains("callout err") && !html.contains("role=\"alert\""));
+        assert!(!text.contains("could not be deleted"), "{text}");
+
+        let partial = outcome_of_removal(Ok(json!({"id": "a", "removed": false, "repos": [
+            {"name": "api", "removed": true},
+            {"name": "web", "removed": false, "error": "`web`: could not delete `/t/web`: denied"}]})));
+        let (html, text) = dialog(Step::Result(0, vec![("a".into(), partial)]));
+        assert!(html.contains("callout err"), "{html}");
+        assert!(
+            text.contains("Some worktrees could not be deleted")
+                && text.contains("web: could not delete /t/web: denied"),
+            "{text}"
+        );
+        let refusal = json!({"error": "busy", "message": "Another removal is running."});
+        assert_eq!(
+            outcome_of_removal(Err(ApiError::Status(409, refusal))),
+            Outcome::Refused("Another removal is running.".into())
+        );
     }
 }

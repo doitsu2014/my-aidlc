@@ -5,7 +5,7 @@
 | Area | ACC |
 | Component | Web app `dtech-aidlc-web` |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.14.0 (token, port), 2.15.0–2.17.0 (Settings), 2.19.0 (Leptos), 2.20.0–2.24.0 (v4 shell, mobile), 2.25.0 (Agents editable), 2.29.0 (Admin → Tools) |
+| Delivered in | 2.14.0 (token, port), 2.15.0–2.17.0 (Settings), 2.19.0 (Leptos), 2.20.0–2.24.0 (v4 shell, mobile), 2.25.0 (Agents editable), 2.29.0 (Admin → Tools), 2.35.0 (logo) |
 | Related | [App-08 GitHub](08-github.md), [App-09 AI profiles](09-ai-profiles.md), [App-05 Gate approval](05-gate-approval.md), [CLI-06 Parity](../cli/06-hub-commands-parity.md) |
 
 ## 1. Summary
@@ -83,6 +83,7 @@ sequenceDiagram
 | BR-ACC-15 | `⌘K` / `Ctrl+K` command palette and `?` shortcuts dialog; page shortcuts never fire inside an editor or dialog | C |
 | BR-ACC-16 | Below 1024 px the sidebar becomes a modal drawer (focus trapped, Esc closes); panes stack; buttons ≥ 44 px; no page scrolls sideways at 375 px | S |
 | BR-ACC-17 | Markdown editors (task description, gate reason, extensions) with Expand and an optional Vim mode (`dtech-aidlc.vim`); the gate reason editor has no ex commands, so no Vim command approves or rejects | C |
+| BR-ACC-18 | The sidebar shows the logo of `.github/logo.svg` beside the hub name on every page, in both themes and in the mobile drawer. It is drawn as inline SVG, so the CSP does not change; a test keeps the two the same | S |
 
 BR-ACC-11 (CLI equivalents) moved to [BR-PAR-01](../cli/06-hub-commands-parity.md).
 

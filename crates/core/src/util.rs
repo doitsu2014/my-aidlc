@@ -37,6 +37,19 @@ pub(crate) fn uniq() -> String {
     format!("{}-{}-{n}", std::process::id(), now_ms())
 }
 
+/// Writes an executable script for a test. Another process writes it: a child that a parallel test
+/// starts meanwhile would inherit an open file of this one, and Linux does not run a file that is
+/// open for writing ("Text file busy").
+#[cfg(all(test, unix))]
+pub(crate) fn write_script(path: &std::path::Path, text: &str) {
+    let written = std::process::Command::new("sh")
+        .args(["-c", r#"printf %s "$1" > "$0" && chmod 755 "$0""#])
+        .args([path.as_os_str(), text.as_ref()])
+        .status()
+        .unwrap();
+    assert!(written.success(), "{}", path.display());
+}
+
 /// Howard Hinnant's days-to-civil algorithm.
 fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;

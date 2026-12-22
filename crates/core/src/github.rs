@@ -787,7 +787,6 @@ pub fn test(
 /// by the core tests that need `gh`.
 #[cfg(all(test, unix))]
 pub(crate) fn fake_gh(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let d = std::env::temp_dir().join(format!("dtech-aidlc-github-{name}-{}", crate::util::uniq()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -795,15 +794,13 @@ pub(crate) fn fake_gh(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let gh = d.join("gh");
     let text = include_str!("../../../tests/fixtures/fake-gh.sh")
         .replace("__DIR__", &d.display().to_string());
-    std::fs::write(&gh, text).unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::util::write_script(&gh, &text);
     (d, gh)
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn env() -> Vec<(String, String)> {
         vec![("PATH".into(), "/usr/bin:/bin".into())]
@@ -890,8 +887,7 @@ mod tests {
     fn timeout_kills() {
         let (d, _) = fake_gh("timeout");
         let slow = d.join("slow");
-        std::fs::write(&slow, "#!/bin/sh\nexec sleep 5\n").unwrap();
-        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_script(&slow, "#!/bin/sh\nexec sleep 5\n");
         let start = Instant::now();
         let e = run(
             &slow,
@@ -1120,8 +1116,7 @@ mod tests {
     fn login_device_no_code_kills() {
         let (d, _) = fake_gh("device-none");
         let silent = d.join("silent");
-        std::fs::write(&silent, "#!/bin/sh\nsleep 30\n").unwrap();
-        std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_script(&silent, "#!/bin/sh\nsleep 30\n");
         let start = Instant::now();
         let e = login_device(&silent, &env(), true).err().unwrap();
         assert_eq!(e, "gh did not print a device code");
