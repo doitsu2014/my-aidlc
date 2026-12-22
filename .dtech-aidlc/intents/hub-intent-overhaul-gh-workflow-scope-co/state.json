@@ -3,7 +3,7 @@
   "title": "Hub intent overhaul: gh workflow scope, commit tree per intent, larger task body, clearer intent states, stage proof and Markdown preview",
   "parent": null,
   "created": "2026-12-22T03:38:42.657Z",
-  "stage": "deploy",
+  "stage": "closed",
   "stages": {
     "plan": {
       "status": "approved",
@@ -46,7 +46,11 @@
       "independence_authenticated": false
     },
     "deploy": {
-      "status": "pending"
+      "status": "approved",
+      "by": "ductranhuu",
+      "origin": "claude-session",
+      "at": "2026-12-22T06:48:44.972Z",
+      "revision": "fnv1a64:f465daefab7d2308:7235"
     },
     "maintain": {
       "status": "pending"
@@ -238,6 +242,43 @@
       "identity_authenticated": false,
       "independence_authenticated": false,
       "note": "Independent reviewer approve after repair 1 (AC23 render test run in a scratch copy, disclosed). Follow-up: add that test to stage_cards.rs. Surface at next human gate: D9 P1/P3 split not met; real GitHub sign-in/push unverified."
+    },
+    {
+      "at": "2026-12-22T06:43:25.408Z",
+      "action": "report",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "cli",
+      "origin": "claude-session"
+    },
+    {
+      "at": "2026-12-22T06:48:44.972Z",
+      "action": "approve",
+      "stage": "deploy",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "decision": "approve",
+      "actor": "local",
+      "revision": "fnv1a64:f465daefab7d2308:7235",
+      "reason": null
+    },
+    {
+      "at": "2026-12-22T06:51:02.145Z",
+      "action": "close",
+      "stage": "maintain",
+      "by": "ductranhuu",
+      "via": "ask",
+      "origin": "claude-session",
+      "note": "Shipped in v2.33.0"
     }
-  ]
+  ],
+  "repos": null,
+  "closed": {
+    "reason": "Shipped in v2.33.0",
+    "at_stage": "maintain",
+    "by": "ductranhuu",
+    "origin": "claude-session",
+    "at": "2026-12-22T06:51:02.144Z"
+  }
 }
