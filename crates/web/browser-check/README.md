@@ -1,9 +1,18 @@
 # Browser checks
 
-`check.mjs` covers the paged Events table and the version badge; `intent.mjs` covers the intent page
-(last section). Both build and start the same way.
+| Script | Covers | Runs in CI |
+|---|---|---|
+| `check.mjs` | paged Events table, version badge | no, by hand |
+| `intent.mjs` | the intent page | no, by hand |
+| `monitor-remove.mjs` | removing finished intents on Monitor | yes, job `site` |
+| `logo.mjs` | the logo on every hub page | yes, job `site` |
+| `suggest.mjs` | the title suggestion in Add intent | yes, job `site` |
 
-Run by hand (not part of CI). It builds a throwaway hub, seeds 120 and 12 events for two intents,
+All build and start the same way.
+
+## check.mjs: the Events table and the badge
+
+It builds a throwaway hub, seeds 120 and 12 events for two intents,
 serves it with the real web binary and drives headless Chrome at 1280x900 and 390x844.
 
 ```sh
@@ -35,3 +44,22 @@ first. At 1440x900 it also opens the commit tree by mouse and keyboard, the stag
 arrow keys, a screenshot before and after a hub restart without the worktrees, the Preview / Source
 switch in a report and in past answers, Reload CI, and a task description over the limit. It stops
 only the server it started.
+
+## monitor-remove.mjs, logo.mjs, suggest.mjs
+
+`node <script> <screenshot-dir>`. Each prints `ok <AC> <what>` or `FAIL <AC> <what>` per check, ends with
+`<n> ok, <m> failed`, and exits 1 if a check fails. They run at 1440x900 and 375x812.
+
+They share `fixture.mjs`: a throwaway hub with two git repos, a fake keychain, a fake `gh` and a fake
+`claude`, served with `--no-run`. The fake `claude` logs each call and ends as `claude.mode` says
+(`title`, `slow`, `junk`, `hang`, `fail`), so no real model, account or key is used. The fixture unsets
+`CLAUDECODE`, `DTECH_AIDLC_INTENT` and `DTECH_AIDLC_ROOT`, so an agent can run the scripts too. Telemetry
+stays on, because Monitor's rows come from events.
+
+- `monitor-remove.mjs`: picking, the confirmation (worktrees, ignored files, what is kept, focus),
+  Cancel and Escape, two intents and one, Live refresh and reload, a refusal, a folder that cannot be
+  deleted and the second try, and the page of a removed intent. It must not run as root: root can delete
+  from a read-only folder.
+- `logo.mjs`: every hub page in dark and light, on desktop and in the open drawer.
+- `suggest.mjs`: no call without a click, one call per click, the four reasons to use the task text
+  instead, and a late answer. One case waits the real 30 s limit.

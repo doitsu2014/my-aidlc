@@ -171,3 +171,26 @@ jobs:
         run: |
           ls -l target/site/pkg/dtech-aidlc-web.wasm
           echo "soft budget: wasm <= 3 MB"
+
+      # The debug binaries are there from the two test steps above. They embed the site.
+      - name: Browser checks
+        env:
+          CHROME: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/browser-check"
+          cd crates/web/browser-check
+          npm ci
+          failed=0
+          for script in monitor-remove logo suggest; do
+            node "$script.mjs" "$out" || failed=1
+          done
+          exit "$failed"
+
+      - name: Keep the browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-check
+          path: ${{ runner.temp }}/browser-check
+          if-no-files-found: ignore

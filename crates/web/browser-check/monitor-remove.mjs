@@ -1,0 +1,154 @@
+// Browser check: removing finished intents on Monitor (AC2, AC3, AC4, AC6, AC9, AC13), at 1440 and 375 px, each on
+// its own throwaway hub. Usage: node monitor-remove.mjs <screenshot-dir>. See README.md.
+import fs from "node:fs";
+import path from "node:path";
+import { check, focused, Hub, main, outDir, scrollsSideways, textOf, until, VIEWPORTS } from "./fixture.mjs";
+
+const out = outDir();
+const DIALOG = '[role="dialog"][aria-labelledby^="dialog-"]';
+
+await main(async () => {
+  for (const [name, width, height] of VIEWPORTS) await checks(name, width, height);
+});
+
+async function checks(name, width, height) {
+  const hub = new Hub();
+  try {
+    const open = hub.intent("Add CSV export", "build", { repos: ["web"] });
+    const caches = Array.from({ length: 25 }, (_, i) => `cache-${String(i).padStart(2, "0")}/x`);
+    const login = hub.intent("Fix the login loop", "done", { repos: ["api", "web"], files: { api: ["target/app"], web: [".env", "conf/.env", ...caches] } });
+    const rename = hub.intent("Rename orders to purchases", "closed", { repos: ["api"], files: { api: ["target/app"] } });
+    const readme = hub.intent("Update the README", "done");
+    const dirty = hub.intent("Try the new parser", "done", { repos: ["api", "web"] });
+    fs.writeFileSync(path.join(hub.worktree(dirty, "web"), "notes.txt"), "not saved\n");
+    const stuck = hub.intent("Speed up the build", "done", { repos: ["api", "web"], files: { web: ["target/deep/app"] } });
+    await hub.serve();
+    const page = await hub.page(width, height);
+    await hub.open(page, "/monitor");
+
+    const box = (id) => `#intents input[aria-label="Select ${id}"]`;
+    const inTable = (id) => page.$$eval("#intents tbody tr", (rows, i) => rows.some((r) => r.textContent.includes(i)), id);
+    const inSidebar = (id) => page.$eval("#sidebar", (s, i) => s.textContent.includes(i), id);
+    const gone = async (id) => !(await inTable(id)) && !(await inSidebar(id));
+    const removals = () => page.sent.filter((s) => s.startsWith("POST ") && s.endsWith("/remove")).length;
+    const shot = (what) => page.screenshot({ path: path.join(out, `monitor-remove-${name}-${what}.png`) });
+    const pick = async (...ids) => {
+      for (const id of ids) await page.click(box(id));
+    };
+    const openDialog = async () => {
+      await page.click("#remove-intents");
+      if (!(await until(() => page.$(`${DIALOG} #remove-confirm, ${DIALOG} #remove-refused`)))) throw new Error("no plan in the dialog");
+      await until(async () => (await focused(page)) === "remove-cancel");
+    };
+    const closed = () => until(async () => !(await page.$(DIALOG)));
+    const label = () => textOf(page, "#remove-intents");
+
+    await until(() => page.$(box(login)));
+    check("AC1", (await page.$eval(`#intents input[aria-label^="${open}: still open"]`, (e) => e.disabled)) && !(await page.$(box(open))), `${name}: the open intent cannot be picked`);
+    check("AC1", (await label()) === "Remove…" && (await page.$eval("#remove-intents", (b) => b.disabled)), `${name}: nothing is picked at first`);
+    // Below the bar that stays at the top.
+    await page.$eval("#intents", (t) => scrollTo(0, scrollY + t.closest("section").getBoundingClientRect().top - 180));
+    await shot("1-nothing-selected");
+
+    // ---- The confirmation, and leaving it ----
+    await pick(login, rename);
+    check("AC2", (await label()) === "Remove 2 intents…", `${name}: two are picked`);
+    check("AC2", (await page.$eval("#trace", (s) => s.value)) === "", `${name}: picking does not filter the events`);
+    await shot("2-two-selected");
+    const before = hub.worktreeState();
+    await openDialog();
+    const text = await textOf(page, DIALOG);
+    const named = [login, rename, hub.worktree(login, "api"), hub.worktree(login, "web"), hub.worktree(rename, "api"), "target/", ".env", "conf/.env", "and 5 more folders"];
+    check("AC3", named.every((t) => text.includes(t)), `${name}: names each intent, worktree and ignored file (missing: ${named.filter((t) => !text.includes(t))})`);
+    check("AC3", /Kept: .*branches.*pull requests and telemetry/.test(text), `${name}: says what is kept`);
+    check("AC3", (await focused(page)) === "remove-cancel", `${name}: the focus is on Cancel`);
+    check("AC3", !(await scrollsSideways(page)), `${name}: the page does not scroll sideways`);
+    await shot("3-confirm");
+    const stops = [];
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press("Tab");
+      stops.push(await focused(page));
+    }
+    check("AC3", stops.join() === "remove-confirm,remove-cancel,remove-confirm", `${name}: Tab stays in the dialog`);
+
+    await page.click("#remove-cancel");
+    await closed();
+    check("AC4", await until(async () => (await focused(page)) === "remove-intents"), `${name}: after Cancel the focus is on the button again`);
+    await openDialog();
+    await page.keyboard.press("Escape");
+    await closed();
+    check("AC4", !(await page.$(DIALOG)) && removals() === 0, `${name}: Cancel and Escape send no remove request`);
+    check("AC4", hub.worktreeState() === before, `${name}: files on disk and git worktree list are the same`);
+    check("AC4", (await inTable(login)) && (await inTable(rename)) && (await label()) === "Remove 2 intents…", `${name}: the rows and the selection are the same`);
+
+    // ---- Two at once ----
+    await openDialog();
+    await page.click("#remove-confirm");
+    await closed();
+    check("AC2", await until(async () => (await gone(login)) && (await gone(rename))), `${name}: both rows leave the table and the sidebar`);
+    check("AC2", !fs.existsSync(path.dirname(hub.worktree(login, "api"))) && !hub.worktreeList("api").includes(`worktrees/${login}/`), `${name}: the worktrees are gone from disk and git`);
+    check("AC2", (await textOf(page, "#remove-status")) === "Removed 2 intents" && removals() === 2, `${name}: says so, after one request per intent`);
+    check("AC27", (await textOf(page, "#removed-note")).startsWith("2 removed intents are not listed."), `${name}: the line under the table counts them`);
+    await shot("4-removed");
+    const polls = () => page.sent.filter((s) => s === "GET /api/events").length;
+    const polled = polls();
+    // Live asks every 5 s, so two more answers are more than 5 s.
+    check("AC2", (await until(() => polls() >= polled + 2, 20000)) && (await gone(login)) && (await gone(rename)), `${name}: they stay gone after a Live refresh`);
+    await page.reload({ waitUntil: "networkidle0" });
+    await until(() => page.$(box(readme)));
+    check("AC2", (await gone(login)) && (await gone(rename)), `${name}: they stay gone after a reload`);
+    check("AC27", (await page.$$eval("#trace option", (o, i) => o.some((x) => x.value.endsWith(`/${i}`)), login)), `${name}: Events still knows a removed intent`);
+
+    // ---- One ----
+    await pick(readme);
+    await openDialog();
+    check("AC2", (await textOf(page, DIALOG)).includes("No worktree on disk: only hides the row"), `${name}: an intent without worktrees only hides`);
+    await page.click("#remove-confirm");
+    await closed();
+    check("AC2", await until(() => gone(readme)), `${name}: one intent leaves too`);
+
+    // ---- Refused ----
+    await pick(dirty);
+    await openDialog();
+    const refused = await textOf(page, "#remove-refused");
+    check("AC9", refused.includes("web") && refused.includes("notes.txt"), `${name}: the reason names the repo and the file`);
+    check("AC9", !(await page.$("#remove-confirm")) && fs.existsSync(hub.worktree(dirty, "api")) && fs.existsSync(hub.worktree(dirty, "web")), `${name}: no Remove button, and both worktrees remain`);
+    await shot("5-refused");
+    await page.click("#remove-cancel");
+    await closed();
+    await pick(dirty);
+
+    // ---- One repo fails, then a second try ----
+    const locked = path.join("target", "deep");
+    fs.chmodSync(path.join(hub.worktree(stuck, "web"), locked), 0o555);
+    await pick(stuck);
+    await openDialog();
+    await page.click("#remove-confirm");
+    await until(() => page.$("#remove-result"));
+    const trash = path.join(hub.aidlc, "worktrees/.trash", stuck);
+    const failure = await textOf(page, DIALOG);
+    check("AC13", failure.includes("Some worktrees could not be deleted") && failure.includes("web: could not delete") && failure.includes(trash), `${name}: the message names the repo and the folder`);
+    check("AC13", !(await gone(stuck)), `${name}: the row stays`);
+    await shot("6-one-repo-failed");
+    await page.click("#remove-cancel");
+    await closed();
+    await openDialog();
+    check("AC16", (await textOf(page, DIALOG)).includes("An earlier removal did not finish."), `${name}: the next try says the last one did not finish`);
+    await shot("7-unfinished");
+    const deleting = fs.readdirSync(trash).find((f) => f.startsWith("delete-"));
+    fs.chmodSync(path.join(trash, deleting, "web", locked), 0o755);
+    await page.click("#remove-confirm");
+    await closed();
+    check("AC13", (await until(() => gone(stuck))) && !fs.existsSync(trash), `${name}: a second try finishes it`);
+
+    // ---- The page of a removed intent ----
+    await hub.open(page, `/board/intent/${login}`);
+    await until(() => page.$("#removal"));
+    check("AC6", /^Removed from Monitor by sam on \d{4}-\d\d-\d\d\. Its worktrees were deleted\.$/.test(await textOf(page, "#removal")), `${name}: the page says who removed it and when`);
+    check("AC6", await until(async () => (await textOf(page, "#view-intent")).includes("Fix the login loop") && (await page.$eval("#view-intent", (m) => /1 commit/.test(m.textContent)))), `${name}: the page still has its commits`);
+    await shot("8-intent-page");
+    check("AC2", page.problems.length === 0, `${name}: no script error or policy message ${page.problems.join("; ")}`);
+  } finally {
+    await hub.close();
+  }
+}
