@@ -890,13 +890,13 @@ mod tests {
         intent::state(hub, X).unwrap()["stages"][stage]["status"].clone()
     }
 
+    #[cfg(unix)]
     fn hook(hub: &Path, repo: &str, name: &str, body: &str) -> PathBuf {
         let dir = sh(&wt(hub, repo), &["rev-parse", "--git-common-dir"]);
         let hooks = wt(hub, repo).join(dir).join("hooks");
         std::fs::create_dir_all(&hooks).unwrap();
         let p = hooks.join(name);
         std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        #[cfg(unix)]
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         p
     }
