@@ -19,7 +19,7 @@ const MAX_OPTIONS: usize = 8;
 const MAX_TEXT: usize = 2000;
 const MAX_CONTEXT: usize = 8000;
 
-/// Why an ask or an answer was refused: HTTP status, code, and a message for the CLI.
+/// Why an action was refused: HTTP status, code, and a message for the CLI.
 #[derive(Debug, PartialEq)]
 pub struct Refused {
     pub status: u16,
@@ -27,7 +27,7 @@ pub struct Refused {
     pub message: String,
 }
 
-fn refuse(status: u16, code: &'static str, message: impl Into<String>) -> Refused {
+pub(crate) fn refuse(status: u16, code: &'static str, message: impl Into<String>) -> Refused {
     Refused {
         status,
         code,

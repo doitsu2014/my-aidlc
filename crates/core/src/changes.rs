@@ -79,7 +79,7 @@ fn read(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// NUL-separated output as text, without the empty last part.
-fn nul_parts(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn nul_parts(text: &str) -> impl Iterator<Item = &str> {
     text.split('\0').filter(|p| !p.is_empty())
 }
 
@@ -119,25 +119,72 @@ fn worktrees(hub: &Path, st: &Value) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+/// How to look at the files of a worktree.
+pub(crate) struct Look<'a> {
+    /// Where the files are now.
+    pub folder: &'a Path,
+    /// The worktree's git folder. Set for a worktree that was moved: its `.git` file may hold a
+    /// relative path, which no longer works there.
+    pub git_dir: Option<&'a Path>,
+    /// Look at every file and trust none of git's caches, for a check before a deletion.
+    pub fresh: bool,
+}
+
+impl<'a> Look<'a> {
+    fn at(folder: &'a Path) -> Look<'a> {
+        Look {
+            folder,
+            git_dir: None,
+            fresh: false,
+        }
+    }
+
+    /// `git <args>` for this worktree; it never takes a lock.
+    pub(crate) fn read(&self, args: &[&str]) -> Result<String, String> {
+        let mut all: Vec<String> = Vec::new();
+        if let Some(dir) = self.git_dir {
+            let text = |p: &Path| util::git_path(p).to_string_lossy().into_owned();
+            all.extend(["--git-dir".into(), text(dir)]);
+            all.extend(["--work-tree".into(), text(self.folder)]);
+        }
+        if self.fresh {
+            all.extend(
+                [
+                    "--no-optional-locks",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "core.untrackedCache=false",
+                ]
+                .map(str::to_owned),
+            );
+        }
+        let all: Vec<&str> = all
+            .iter()
+            .map(String::as_str)
+            .chain(args.iter().copied())
+            .collect();
+        read(self.folder, &all)
+    }
+}
+
 /// The changed and untracked files of a worktree.
-fn changed_files(wt: &Path) -> Result<Vec<String>, String> {
-    let out = read(
-        wt,
-        &[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-        ],
-    )?;
+pub(crate) fn changed_files(look: &Look) -> Result<Vec<String>, String> {
+    let out = look.read(&[
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+    ])?;
     // `XY path`
     Ok(nul_parts(&out)
         .filter_map(|l| l.get(3..).map(str::to_owned))
         .collect())
 }
 
-fn listed(files: &[String]) -> String {
+/// The first [`FILES_MAX`] files and how many more there are.
+pub(crate) fn listed(files: &[String]) -> String {
     let more = match files.len().saturating_sub(FILES_MAX) {
         0 => String::new(),
         n => format!(" and {n} more"),
@@ -191,7 +238,7 @@ pub fn commit_all(
 pub fn commit_stage(hub: &Path, st: &Value, stage: &str) -> Result<(), String> {
     let trees = worktrees(hub, st);
     for (name, wt) in &trees {
-        let files: Vec<String> = changed_files(wt)
+        let files: Vec<String> = changed_files(&Look::at(wt))
             .map_err(|e| format!("{name}: {e}"))?
             .into_iter()
             .filter(|f| f.starts_with(".dtech-aidlc/") || f.starts_with("target/"))
@@ -207,7 +254,7 @@ pub fn commit_stage(hub: &Path, st: &Value, stage: &str) -> Result<(), String> {
     let message = with_trailers(&format!("{stage}: {title}"), id_of(st), stage);
     for (name, wt) in &trees {
         commit_all(wt, &message, false, &[]).map_err(|e| format!("{name}: commit failed: {e}"))?;
-        let left = changed_files(wt).map_err(|e| format!("{name}: {e}"))?;
+        let left = changed_files(&Look::at(wt)).map_err(|e| format!("{name}: {e}"))?;
         if !left.is_empty() {
             return Err(format!(
                 "{name}: the worktree is not clean after the commit: {}",
@@ -286,7 +333,7 @@ fn refuse_untagged(st: &Value, stage: &str, name: &str, wt: &Path) -> Result<(),
 pub fn dirty(hub: &Path, st: &Value) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for (name, wt) in worktrees(hub, st) {
-        let files = changed_files(&wt).map_err(|e| format!("{name}: {e}"))?;
+        let files = changed_files(&Look::at(&wt)).map_err(|e| format!("{name}: {e}"))?;
         if !files.is_empty() {
             out.push(format!("{name}: {}", listed(&files)));
         }
@@ -519,7 +566,7 @@ fn summary_of(
 ) -> Result<(), String> {
     let wt = worktree_of(hub, id, &s.name);
     s.uncommitted = Some(if wt.is_dir() {
-        changed_files(&wt)?.len() as u64
+        changed_files(&Look::at(&wt))?.len() as u64
     } else {
         0
     });
