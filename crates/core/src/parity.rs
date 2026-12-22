@@ -436,6 +436,14 @@ pub const ROWS: &[Row] = &[
         "task::add_intent",
     ),
     row("POST", "/api/tasks/*/done", "", "task done", "task::done"),
+    // A help for the form. In a terminal a person has `claude` itself.
+    row(
+        "POST",
+        "/api/tasks/*/suggest-title",
+        "",
+        "none",
+        "runner_loop::ask_once",
+    ),
     row("PUT", "/api/tasks/*", "", "task edit", "task::update"),
     row("DELETE", "/api/tasks/*", "", "task delete", "task::delete"),
     row(
