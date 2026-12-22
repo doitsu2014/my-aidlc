@@ -735,7 +735,25 @@ mod tests {
         }
     }
 
+    /// Waits until the clock is past every time that the intent and its removals have. Which came
+    /// first decides whether it is listed, and a virtual machine's clock can step back.
+    fn wait_for_clock(hub: &Path) {
+        let st = intent::state(hub, "x").unwrap();
+        let history = st["history"].as_array().into_iter().flatten();
+        let newest = history
+            .chain(&log(hub))
+            .flat_map(|e| [e["at"].as_str(), e["started_at"].as_str()])
+            .flatten()
+            .max()
+            .unwrap_or_default()
+            .to_owned();
+        while util::now_iso() <= newest {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     fn assert_removed(hub: &Path) {
+        wait_for_clock(hub);
         let r = remove(hub, "x", Via::Board).unwrap();
         assert_eq!(r["removed"], true, "{r}");
         assert_gone(hub);
@@ -1766,7 +1784,6 @@ mod tests {
             reopen(&hub).unwrap();
             finish(&hub, "x");
             assert_eq!(monitor(&hub).1, json!([]), "{way}");
-            std::thread::sleep(std::time::Duration::from_millis(3));
             assert_removed(&hub);
             assert_eq!(monitor(&hub).1, is_hidden, "{way}");
 
@@ -1775,6 +1792,7 @@ mod tests {
             telemetry::record(&hub, fields.as_object().unwrap().clone());
             assert_eq!(monitor(&hub), (before + 1, is_hidden.clone()), "{way}");
 
+            wait_for_clock(&hub);
             reopen(&hub).unwrap();
             assert_eq!(monitor(&hub).1, json!([]), "{way}: open");
             finish(&hub, "x");
@@ -1784,7 +1802,6 @@ mod tests {
                 .to_string_lossy()
                 .into_owned();
             sh(&base(&hub, "a"), &["worktree", "add", "-q", &a, "aidlc/x"]);
-            std::thread::sleep(std::time::Duration::from_millis(3));
             assert_removed(&hub);
             assert_eq!(monitor(&hub).1, is_hidden, "{way}: removed again");
         }
