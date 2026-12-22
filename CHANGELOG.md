@@ -2,6 +2,17 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## Unreleased
+
+Mermaid diagrams:
+
+- When the diagram renderer fails to load, the page loads it again by itself (3 tries in all). A document opened after a failure starts a new attempt, so no page reload is needed.
+- A slow renderer no longer makes diagrams fail: they draw when it is ready, and waiting behind other diagrams does not count as drawing time. If one diagram gets no answer in 10 seconds, only that one fails.
+- A diagram that is not drawn says why: more than 20 diagrams on the page, a source longer than 50,000 characters, a picture larger than 2 MiB, a renderer that did not load, or a drawing that took longer than 10 seconds. The source stays visible. A picture that is too large no longer shows as "Diagram error".
+- "Try again" on the last two messages: after a renderer failure it restarts all waiting diagrams, after a slow drawing only that one.
+- When the renderer neither loads nor fails, the message now shows after 30 seconds instead of 10.
+- Leaving a page or switching reports no longer causes an uncaught browser error from a removed diagram.
+
 ## 2.35.0
 
 Update and restart the hub to get these changes. The version in the sidebar must be 2.35.0 or newer. Run `dtech-aidlc install` again in each project: it adds a deny rule, so an agent cannot remove intents.
