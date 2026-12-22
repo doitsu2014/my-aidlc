@@ -3,24 +3,82 @@
 //! network), which answers with an SVG string. The page shows that SVG as a Blob URL in an `<img>`,
 //! so it never becomes DOM markup and its scripts cannot run.
 //!
-//! The pure part (`DiagramState`, `next_state`, `DiagramBudget`, `diagram_type`) is native-tested.
+//! The pure part (`DiagramState`, `Reason`, `next_state`, `reply_event`, `DiagramBudget`,
+//! `diagram_type`) is native-tested.
 //! The browser bridge (`bridge`) exists only in the `hydrate` build.
 
+use super::format;
+use super::mermaid_link::DRAW_LIMIT;
 use super::ui;
 use leptos::html;
 use leptos::prelude::*;
-use std::time::Duration;
 
 /// A diagram source longer than this (in characters) is not rendered.
 pub const MAX_SOURCE_CHARS: usize = 50_000;
 /// An SVG reply larger than this is refused.
 pub const MAX_SVG_BYTES: usize = 2 * 1024 * 1024;
-/// How long a request may wait for the frame.
-pub const RENDER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Diagrams rendered at once on one page; the rest show their source.
 pub const MAX_DIAGRAMS: usize = 20;
 /// Error text shown for a failed diagram.
 pub const MAX_ERROR_CHARS: usize = 300;
+
+/// Why a diagram is not drawn although its source may be fine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    TooManyDiagrams,
+    SourceTooLong,
+    PictureTooLarge,
+    RendererNotLoaded,
+    DrawTimedOut,
+}
+
+impl Reason {
+    /// The `data-reason` value.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Reason::TooManyDiagrams => "too-many",
+            Reason::SourceTooLong => "source-too-long",
+            Reason::PictureTooLarge => "picture-too-large",
+            Reason::RendererNotLoaded => "renderer",
+            Reason::DrawTimedOut => "timeout",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        if self.can_retry() {
+            "Diagram preview unavailable"
+        } else {
+            "Diagram not drawn"
+        }
+    }
+
+    pub fn text(self) -> String {
+        match self {
+            Reason::TooManyDiagrams => format!(
+                "A page draws at most {MAX_DIAGRAMS} diagrams. This one is over that limit."
+            ),
+            Reason::SourceTooLong => format!(
+                "The diagram source is longer than {} characters.",
+                format::full(MAX_SOURCE_CHARS as f64)
+            ),
+            Reason::PictureTooLarge => format!(
+                "The finished picture is larger than {} MiB.",
+                MAX_SVG_BYTES / (1024 * 1024)
+            ),
+            Reason::RendererNotLoaded => {
+                "The diagram renderer did not load. The diagram itself may be fine.".to_owned()
+            }
+            Reason::DrawTimedOut => {
+                format!("Drawing took longer than {} seconds.", DRAW_LIMIT.as_secs())
+            }
+        }
+    }
+
+    /// True for a failure of the renderer; a limit stays exceeded however often it is tried.
+    pub fn can_retry(self) -> bool {
+        matches!(self, Reason::RendererNotLoaded | Reason::DrawTimedOut)
+    }
+}
 
 /// Where one diagram is in its life.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,7 +86,7 @@ pub enum DiagramState {
     Pending,
     Rendered,
     Error(String),
-    Unavailable,
+    Unavailable(Reason),
 }
 
 impl DiagramState {
@@ -37,7 +95,14 @@ impl DiagramState {
             DiagramState::Pending => "pending",
             DiagramState::Rendered => "rendered",
             DiagramState::Error(_) => "error",
-            DiagramState::Unavailable => "unavailable",
+            DiagramState::Unavailable(_) => "unavailable",
+        }
+    }
+
+    fn reason(&self) -> Option<Reason> {
+        match self {
+            DiagramState::Unavailable(reason) => Some(*reason),
+            _ => None,
         }
     }
 }
@@ -45,27 +110,59 @@ impl DiagramState {
 /// What can happen to a diagram. `id` is the request the reply answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrameEvent {
-    Svg { id: u32 },
-    ErrorReply { id: u32, message: String },
-    Timeout,
-    ThemeChanged,
-    LimitExceeded,
+    Svg {
+        id: u32,
+    },
+    ErrorReply {
+        id: u32,
+        message: String,
+    },
+    PictureTooLarge {
+        id: u32,
+    },
+    DrawTimedOut,
+    /// The diagram is requested again: a new theme, "Try again", or the renderer is back.
+    Restarted,
+    LimitExceeded(Reason),
 }
 
 /// The next state of a diagram whose latest request is `current`. A reply for another request
-/// changes nothing; a timeout only matters while the diagram waits.
+/// changes nothing, a failure only matters while the diagram waits, and a limit is final.
 pub fn next_state(state: &DiagramState, current: u32, event: FrameEvent) -> DiagramState {
     match (state, event) {
-        (_, FrameEvent::LimitExceeded) => DiagramState::Unavailable,
+        (DiagramState::Unavailable(reason), _) if !reason.can_retry() => state.clone(),
+        (_, FrameEvent::LimitExceeded(reason)) => DiagramState::Unavailable(reason),
+        (_, FrameEvent::Restarted) => DiagramState::Pending,
         (DiagramState::Pending, FrameEvent::Svg { id }) if id == current => DiagramState::Rendered,
         (DiagramState::Pending, FrameEvent::ErrorReply { id, message }) if id == current => {
             DiagramState::Error(message.chars().take(MAX_ERROR_CHARS).collect())
         }
-        (DiagramState::Pending, FrameEvent::Timeout) => DiagramState::Unavailable,
-        (DiagramState::Rendered | DiagramState::Error(_), FrameEvent::ThemeChanged) => {
-            DiagramState::Pending
+        (DiagramState::Pending, FrameEvent::PictureTooLarge { id }) if id == current => {
+            DiagramState::Unavailable(Reason::PictureTooLarge)
+        }
+        (DiagramState::Pending, FrameEvent::DrawTimedOut) => {
+            DiagramState::Unavailable(Reason::DrawTimedOut)
         }
         (state, _) => state.clone(),
+    }
+}
+
+/// What the frame answered for one request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Svg(String),
+    Error(String),
+}
+
+/// What the reply to request `id` means for its diagram. Only an accepted picture gives `Svg`.
+pub fn reply_event(id: u32, reply: &Reply) -> FrameEvent {
+    match reply {
+        Reply::Svg(svg) if svg.len() > MAX_SVG_BYTES => FrameEvent::PictureTooLarge { id },
+        Reply::Svg(_) => FrameEvent::Svg { id },
+        Reply::Error(message) => FrameEvent::ErrorReply {
+            id,
+            message: message.clone(),
+        },
     }
 }
 
@@ -142,15 +239,38 @@ pub fn MermaidHost() -> impl IntoView {
     ui! { <div>{frame}</div> }
 }
 
-/// One diagram: its source until the frame answers, then the picture (source in a disclosure), or
-/// the reason it could not be drawn.
+/// One diagram, drawn by the renderer frame.
 #[component]
 pub fn MermaidBlock(#[prop(into)] source: String) -> impl IntoView {
     let state = RwSignal::new(DiagramState::Pending);
     let image = RwSignal::new(None::<String>);
+    // Raised by "Try again": each new value requests this diagram once more.
+    let attempt = RwSignal::new(0u32);
     #[cfg(feature = "hydrate")]
-    bridge::drive(source.clone(), state, image);
-    let alt = format!("Mermaid diagram ({})", diagram_type(&source));
+    bridge::drive(source.clone(), state, image, attempt);
+    let retry = Callback::new(move |()| attempt.update(|n| *n += 1));
+    ui! { <DiagramFigure source state image retry/> }
+}
+
+/// How one diagram looks: its source until the frame answers, then the picture (source in a
+/// disclosure), or the reason it is not drawn.
+#[component]
+fn DiagramFigure(
+    source: String,
+    #[prop(into)] state: Signal<DiagramState>,
+    #[prop(into)] image: Signal<Option<String>>,
+    retry: Callback<()>,
+) -> impl IntoView {
+    let figure = NodeRef::<html::Figure>::new();
+    let label = format!("Mermaid diagram ({})", diagram_type(&source));
+    let alt = label.clone();
+    // The button goes away with its message, so the focus moves to the figure first.
+    let try_again = move |_| {
+        if let Some(figure) = figure.get_untracked() {
+            let _ = figure.focus();
+        }
+        retry.run(());
+    };
     let body = move || {
         let listing = {
             let source = source.clone();
@@ -175,14 +295,26 @@ pub fn MermaidBlock(#[prop(into)] source: String) -> impl IntoView {
                 {listing()}
             }
             .into_any(),
-            DiagramState::Unavailable => ui! {
-                <div class="callout warn" role="status">"Diagram preview unavailable"</div>
-                {listing()}
+            DiagramState::Unavailable(reason) => {
+                let button = reason.can_retry().then(|| {
+                    ui! { <button type="button" class="btn btn-sm" on:click=try_again>"Try again"</button> }
+                });
+                ui! {
+                    <div class="callout warn">
+                        <div role="status"><b>{reason.title()}</b><div>{reason.text()}</div></div>
+                        {button}
+                    </div>
+                    {listing()}
+                }
+                .into_any()
             }
-            .into_any(),
         }
     };
-    ui! { <figure class="md-mermaid" data-state=move || state.get().as_str()>{body}</figure> }
+    ui! {
+        <figure class="md-mermaid" tabindex="-1" role="group" aria-label=label node_ref=figure
+            data-state=move || state.with(DiagramState::as_str)
+            data-reason=move || state.with(|s| s.reason().map(Reason::slug))>{body}</figure>
+    }
 }
 
 #[cfg(feature = "hydrate")]
@@ -193,12 +325,6 @@ mod bridge {
     use crate::app::theme::{Theme, ThemeSignal};
     use std::collections::HashMap;
     use wasm_bindgen::JsValue;
-
-    /// What the frame answered for one request.
-    pub enum Reply {
-        Svg(String),
-        Error(String),
-    }
 
     #[derive(Default)]
     pub struct Host {
@@ -328,20 +454,30 @@ mod bridge {
         web_sys::Url::create_object_url_with_blob(&blob).ok()
     }
 
-    /// Starts rendering `source` now and again whenever the theme changes; frees the Blob URL and
-    /// the render slot when the block leaves the page.
-    pub fn drive(source: String, state: RwSignal<DiagramState>, image: RwSignal<Option<String>>) {
+    /// Starts rendering `source` now and again whenever the theme changes or `attempt` rises;
+    /// frees the Blob URL and the render slot when the block leaves the page.
+    pub fn drive(
+        source: String,
+        state: RwSignal<DiagramState>,
+        image: RwSignal<Option<String>>,
+        attempt: RwSignal<u32>,
+    ) {
         let Some(client) = use_context::<MermaidClient>() else {
             return;
         };
-        let oversized = source.chars().count() > MAX_SOURCE_CHARS;
-        let slot = !oversized && client.take_slot();
         let advance = move |current: u32, event: FrameEvent| {
             let next = next_state(&state.get_untracked(), current, event);
             state.set(next);
         };
-        if !slot {
-            advance(0, FrameEvent::LimitExceeded);
+        let exceeded = if source.chars().count() > MAX_SOURCE_CHARS {
+            Some(Reason::SourceTooLong)
+        } else if !client.take_slot() {
+            Some(Reason::TooManyDiagrams)
+        } else {
+            None
+        };
+        if let Some(reason) = exceeded {
+            advance(0, FrameEvent::LimitExceeded(reason));
             return;
         }
         let latest = StoredValue::new(0u32);
@@ -355,28 +491,27 @@ mod bridge {
         let theme = use_context::<ThemeSignal>();
         Effect::new(move |_| {
             let theme = theme.map_or(Theme::Dark, |t| t.0.get());
+            attempt.track();
             client.forget(latest.get_value());
+            advance(0, FrameEvent::Restarted);
+            if state.get_untracked() != DiagramState::Pending {
+                return;
+            }
             revoke();
-            advance(0, FrameEvent::ThemeChanged);
             let waiter = Box::new(move |reply: Reply| {
                 let id = latest.get_value();
-                let event = match reply {
-                    Reply::Svg(svg) if svg.len() > MAX_SVG_BYTES => FrameEvent::ErrorReply {
-                        id,
-                        message: "The diagram is too large to display.".to_owned(),
-                    },
-                    Reply::Svg(svg) => match blob_address(&svg) {
-                        Some(url) => {
-                            image.set(Some(url));
-                            FrameEvent::Svg { id }
+                let mut event = reply_event(id, &reply);
+                if let (FrameEvent::Svg { .. }, Reply::Svg(svg)) = (&event, &reply) {
+                    match blob_address(svg) {
+                        Some(url) => image.set(Some(url)),
+                        None => {
+                            event = FrameEvent::ErrorReply {
+                                id,
+                                message: "The diagram could not be displayed.".to_owned(),
+                            }
                         }
-                        None => FrameEvent::ErrorReply {
-                            id,
-                            message: "The diagram could not be displayed.".to_owned(),
-                        },
-                    },
-                    Reply::Error(message) => FrameEvent::ErrorReply { id, message },
-                };
+                    }
+                }
                 advance(id, event);
             });
             let id = client.render(&source, mermaid_theme(theme), waiter);
@@ -384,10 +519,10 @@ mod bridge {
             set_timeout(
                 move || {
                     if latest.get_value() == id {
-                        advance(id, FrameEvent::Timeout);
+                        advance(id, FrameEvent::DrawTimedOut);
                     }
                 },
-                RENDER_TIMEOUT,
+                DRAW_LIMIT,
             );
         });
         on_cleanup(move || {
@@ -409,36 +544,173 @@ mod tests {
         }
     }
 
+    const REASONS: [Reason; 5] = [
+        Reason::TooManyDiagrams,
+        Reason::SourceTooLong,
+        Reason::PictureTooLarge,
+        Reason::RendererNotLoaded,
+        Reason::DrawTimedOut,
+    ];
+
     #[test]
-    fn state_machine() {
-        let pending = DiagramState::Pending;
+    fn next_state_waiting_takes_the_answer_to_its_request() {
+        use DiagramState::*;
+        let cases = [
+            (FrameEvent::Svg { id: 4 }, Rendered),
+            (
+                error(4, &"x".repeat(500)),
+                Error("x".repeat(MAX_ERROR_CHARS)),
+            ),
+            (
+                FrameEvent::PictureTooLarge { id: 4 },
+                Unavailable(Reason::PictureTooLarge),
+            ),
+            (FrameEvent::DrawTimedOut, Unavailable(Reason::DrawTimedOut)),
+            (
+                FrameEvent::LimitExceeded(Reason::TooManyDiagrams),
+                Unavailable(Reason::TooManyDiagrams),
+            ),
+        ];
+
+        for (event, expected) in cases {
+            assert_eq!(next_state(&Pending, 4, event), expected);
+        }
+    }
+
+    #[test]
+    fn next_state_waiting_ignores_the_answer_to_another_request() {
+        for event in [
+            FrameEvent::Svg { id: 3 },
+            error(9, "late"),
+            FrameEvent::PictureTooLarge { id: 3 },
+        ] {
+            assert_eq!(
+                next_state(&DiagramState::Pending, 4, event),
+                DiagramState::Pending
+            );
+        }
+    }
+
+    #[test]
+    fn next_state_drawn_ignores_a_timeout() {
+        assert_eq!(
+            next_state(&DiagramState::Rendered, 4, FrameEvent::DrawTimedOut),
+            DiagramState::Rendered
+        );
+    }
+
+    #[test]
+    fn next_state_restarted_waits_again_unless_over_a_limit() {
+        use DiagramState::*;
+        let restart = |state: &DiagramState| next_state(state, 4, FrameEvent::Restarted);
+
+        for state in [
+            Pending,
+            Rendered,
+            Error("bad".to_owned()),
+            Unavailable(Reason::RendererNotLoaded),
+            Unavailable(Reason::DrawTimedOut),
+        ] {
+            assert_eq!(restart(&state), Pending, "{state:?}");
+        }
+        for limit in [
+            Unavailable(Reason::TooManyDiagrams),
+            Unavailable(Reason::SourceTooLong),
+            Unavailable(Reason::PictureTooLarge),
+        ] {
+            assert_eq!(restart(&limit), limit);
+        }
+    }
+
+    #[test]
+    fn reply_of_exactly_the_limit_is_accepted_and_one_byte_more_is_not() {
+        let picture = |bytes| Reply::Svg("x".repeat(bytes));
 
         assert_eq!(
-            next_state(&pending, 4, FrameEvent::Timeout),
-            DiagramState::Unavailable
+            reply_event(4, &picture(2 * 1024 * 1024)),
+            FrameEvent::Svg { id: 4 }
         );
         assert_eq!(
-            next_state(&pending, 4, error(4, &"x".repeat(500))),
-            DiagramState::Error("x".repeat(MAX_ERROR_CHARS))
+            reply_event(4, &picture(2 * 1024 * 1024 + 1)),
+            FrameEvent::PictureTooLarge { id: 4 }
         );
+    }
+
+    fn render_unavailable(reason: Reason) -> String {
+        crate::app::render(crate::app::Mode::Hub, move || {
+            let state = Signal::stored(DiagramState::Unavailable(reason));
+            let image = Signal::stored(None::<String>);
+            ui! { <DiagramFigure source="graph TD".to_owned() state image retry=Callback::new(|()| ())/> }
+        })
+    }
+
+    #[test]
+    fn every_reason_shows_its_title_text_and_source() {
+        const NOT_DRAWN: &str = "Diagram not drawn";
+        const NO_PREVIEW: &str = "Diagram preview unavailable";
+        let expected = [
+            (
+                "too-many",
+                NOT_DRAWN,
+                "A page draws at most 20 diagrams. This one is over that limit.",
+            ),
+            (
+                "source-too-long",
+                NOT_DRAWN,
+                "The diagram source is longer than 50,000 characters.",
+            ),
+            (
+                "picture-too-large",
+                NOT_DRAWN,
+                "The finished picture is larger than 2 MiB.",
+            ),
+            (
+                "renderer",
+                NO_PREVIEW,
+                "The diagram renderer did not load. The diagram itself may be fine.",
+            ),
+            (
+                "timeout",
+                NO_PREVIEW,
+                "Drawing took longer than 10 seconds.",
+            ),
+        ];
+
+        for (reason, (slug, title, text)) in REASONS.into_iter().zip(expected) {
+            let html = render_unavailable(reason);
+
+            assert!(html.contains("data-state=\"unavailable\""), "{html}");
+            assert!(html.contains(&format!("data-reason=\"{slug}\"")), "{html}");
+            assert!(html.contains(title), "{html}");
+            assert!(html.contains(text), "{html}");
+            assert!(html.contains("graph TD"), "{html}");
+        }
+    }
+
+    #[test]
+    fn only_a_renderer_failure_offers_try_again() {
+        let with_button = REASONS
+            .into_iter()
+            .filter(|reason| render_unavailable(*reason).contains("Try again"))
+            .collect::<Vec<_>>();
+
         assert_eq!(
-            next_state(&pending, 4, FrameEvent::Svg { id: 4 }),
-            DiagramState::Rendered
+            with_button,
+            [Reason::RendererNotLoaded, Reason::DrawTimedOut]
         );
-        assert_eq!(next_state(&pending, 4, FrameEvent::Svg { id: 3 }), pending);
-        assert_eq!(next_state(&pending, 4, error(9, "late")), pending);
-        assert_eq!(
-            next_state(&DiagramState::Rendered, 4, FrameEvent::ThemeChanged),
-            DiagramState::Pending
-        );
-        assert_eq!(
-            next_state(&DiagramState::Rendered, 4, FrameEvent::Timeout),
-            DiagramState::Rendered
-        );
-        assert_eq!(
-            next_state(&pending, 4, FrameEvent::LimitExceeded),
-            DiagramState::Unavailable
-        );
+    }
+
+    #[test]
+    fn figure_is_a_named_group_that_can_take_the_focus() {
+        let html = render_unavailable(Reason::RendererNotLoaded);
+
+        for attribute in [
+            "tabindex=\"-1\"",
+            "role=\"group\"",
+            "aria-label=\"Mermaid diagram (graph)\"",
+        ] {
+            assert!(html.contains(attribute), "{attribute}: {html}");
+        }
     }
 
     #[test]
