@@ -1811,4 +1811,278 @@ mod tests {
         intent::back(&hub, "x", "build", "more").unwrap();
         assert_eq!(intent::detail(&hub, "x").unwrap()["removal"], shown);
     }
+
+    // ---- Reopened after a removal ----
+
+    /// Puts `x` at `stage`, open, as `back` leaves it.
+    fn open_at(hub: &Path, stage: &str) {
+        let mut st = intent::state(hub, "x").unwrap();
+        let mut status = "approved";
+        for s in crate::stages::STAGES {
+            if s.id == stage {
+                status = "pending";
+            }
+            st["stages"][s.id] = json!({ "status": status });
+        }
+        std::fs::write(state_path(hub, "x"), st.to_string()).unwrap();
+    }
+
+    /// The points after which `worktrees/x` does not exist, and `None` for a complete removal.
+    fn without_worktrees() -> Vec<Option<&'static str>> {
+        let stopped = POINTS.iter().skip(1).map(|p| Some(*p));
+        std::iter::once(None).chain(stopped).collect()
+    }
+
+    /// AC18
+    #[test]
+    fn commit_after_reopen_never_uses_a_damaged_worktree() {
+        use crate::ship;
+        let gh = Path::new("no-gh-in-this-test");
+        for (i, point) in without_worktrees().into_iter().enumerate() {
+            let hub = done_with_work(&format!("rm-reopen{i}"));
+            intent::tests::set_bases(&hub);
+            finish(&hub, "x");
+            // git actions in a missing or damaged worktree could fall back to this repo.
+            write(hub.join("notes.md"), "hub\n");
+            sh(&hub, &["init", "-q"]);
+            sh(&hub, &["add", "notes.md"]);
+            sh(&hub, &["commit", "-q", "-m", "hub"]);
+            let kept = || {
+                (
+                    branches(&hub),
+                    sh(&hub, &["rev-parse", "HEAD"]),
+                    sh(&hub, &["ls-files", "--stage"]),
+                )
+            };
+            let before = kept();
+            match point {
+                Some(p) => stop_at(&hub, p),
+                None => assert_removed(&hub),
+            }
+            if i % 2 == 0 {
+                intent::back(&hub, "x", "build", "more").unwrap();
+            } else {
+                intent::reject(&hub, "x", "maintain", "more").unwrap();
+            }
+
+            let skipped = |out: &Value| {
+                for row in out["repos"].as_array().unwrap() {
+                    assert_eq!(row["skipped"], "no worktree yet", "{point:?}: {out}");
+                    assert_eq!(row["pushed"], false, "{point:?}: {out}");
+                }
+            };
+            skipped(&ship::commit_push(&hub, "x", None, &[]).unwrap());
+            skipped(&ship::open_pr(&hub, "x", None, gh, &[]).unwrap());
+            let out = ship::ship_close(&hub, "x", "stop", None, gh, &[]).unwrap();
+            skipped(&out);
+            assert_eq!(out["closed"], false, "{point:?}: {out}");
+            for stage in ["build", "test", "deploy"] {
+                open_at(&hub, stage);
+                intent::tests::write_artifact(&hub, "x", stage);
+                let reported = intent::report(&hub, "cli", Some("x"), stage);
+                if stage == "build" {
+                    // The plan is reported and accepted, so the next report is of the work.
+                    reported.unwrap();
+                    let mut st = intent::state(&hub, "x").unwrap();
+                    st["stages"]["build"]["plan_accepted_revision"] =
+                        st["stages"]["build"]["revision"].clone();
+                    std::fs::write(state_path(&hub, "x"), st.to_string()).unwrap();
+                    let e = intent::report(&hub, "cli", Some("x"), stage).unwrap_err();
+                    assert!(e.contains("is missing"), "{point:?}: {e}");
+                }
+            }
+            assert!(before == kept(), "{point:?}: something was committed");
+            assert!(!live(&hub).exists(), "{point:?}");
+        }
+    }
+
+    // ---- With a runner (Unix) ----
+
+    #[cfg(unix)]
+    mod with_runner {
+        use super::*;
+        use crate::runner_loop::{group_alive, Runner};
+        use crate::spawn::Tools;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        fn script(path: &Path, text: &str) {
+            write(path.to_path_buf(), text);
+            std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+
+        /// A runner whose `claude` waits until [`stop`] and calls no other program.
+        fn runner(hub: &Path) -> Runner {
+            let dir = hub.parent().unwrap();
+            let claude = dir.join("fake-claude");
+            let text = include_str!("../../../tests/fixtures/fake-claude.sh");
+            script(&claude, &text.replace("__DIR__", dir.to_str().unwrap()));
+            std::fs::write(dir.join("fake.mode"), "sleep").unwrap();
+            let tools = Tools {
+                claude,
+                gh: dir.join("missing-gh"),
+                github_url: crate::worktree::tests::github_url(dir),
+            };
+            let env = [
+                ("PATH", "/usr/bin:/bin".to_owned()),
+                ("HOME", dir.join("userhome").display().to_string()),
+                (
+                    "DTECH_AIDLC_FAKE_KEYCHAIN",
+                    dir.join("keychain").display().to_string(),
+                ),
+            ];
+            let env = env.map(|(k, v)| (k.to_owned(), v)).to_vec();
+            Runner::new(hub.to_path_buf(), dir.join("home"), tools, env)
+        }
+
+        fn run(hub: &Path) -> runner::Run {
+            runner::load(hub, "x").unwrap().unwrap()
+        }
+
+        fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+            let t = Instant::now();
+            while !done() {
+                assert!(t.elapsed() < Duration::from_secs(20), "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// The intent finishes, so the next tick ends its session.
+        fn finish_run(hub: &Path, r: &mut Runner) {
+            let pid = run(hub).pid.unwrap();
+            finish(hub, "x");
+            r.tick(util::now_ms());
+            assert_eq!(run(hub).state, "done");
+            assert!(!group_alive(pid));
+        }
+
+        /// AC12
+        #[test]
+        fn queued_run_waits_for_a_removal() {
+            let hub = intent::tests::at_build("rm-queued");
+            let mut r = runner(&hub);
+            runner::enqueue(&hub, "x", 1).unwrap();
+            let held = worktree::lock(&hub, "x").ok().unwrap();
+            for _ in 0..2 {
+                r.tick(util::now_ms());
+                let waiting = run(&hub);
+                assert_eq!(
+                    (waiting.state.as_str(), waiting.reason.as_deref()),
+                    ("queued", Some("its worktrees are being removed"))
+                );
+            }
+            drop(held);
+            r.tick(util::now_ms());
+            let started = run(&hub);
+            assert_eq!((started.state.as_str(), started.reason), ("running", None));
+            r.shutdown();
+        }
+
+        /// AC19
+        #[test]
+        fn start_after_reopen_has_complete_worktrees() {
+            let first = POINTS.iter().map(|p| Some(*p));
+            for (i, point) in first.chain([None]).enumerate() {
+                let hub = done_with_work(&format!("rm-restart{i}"));
+                match point {
+                    Some(p) => stop_at(&hub, p),
+                    None => assert_removed(&hub),
+                }
+                intent::back(&hub, "x", "build", "more").unwrap();
+                runner::run(&hub, "x", util::now_ms()).unwrap();
+                let mut r = runner(&hub);
+                r.tick(util::now_ms());
+                let started = run(&hub);
+                assert_eq!(started.state, "running", "{point:?}: {:?}", started.reason);
+                for repo in ["a", "b"] {
+                    let wt = live(&hub).join(repo);
+                    assert_eq!(sh(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]), "aidlc/x");
+                    assert_eq!(sh(&wt, &["status", "--porcelain"]), "", "{point:?}");
+                    assert!(wt.join("src/main.rs").is_file(), "{point:?}");
+                    // The same folder again, when it was still complete.
+                    assert_eq!(wt.join(".env").is_file(), i < 2, "{point:?}");
+                    assert!(!worktree_list(&hub, repo).contains("locked"), "{point:?}");
+                }
+                finish_run(&hub, &mut r);
+                assert_removed(&hub);
+            }
+        }
+
+        /// AC19: something stands where the worktrees have to go.
+        #[test]
+        fn start_is_blocked_when_the_worktrees_cannot_go_back() {
+            let hub = done_with_work("rm-restartblocked");
+            stop_at(&hub, "after the move");
+            write(live(&hub).join("mine.txt"), "mine");
+            intent::back(&hub, "x", "build", "more").unwrap();
+            runner::run(&hub, "x", util::now_ms()).unwrap();
+            runner(&hub).tick(util::now_ms());
+            let blocked = run(&hub);
+            assert_eq!(blocked.state, "blocked");
+            let reason = blocked.reason.unwrap();
+            for path in [live(&hub), trash(&hub).join("checking")] {
+                assert!(reason.contains(&path.display().to_string()), "{reason}");
+            }
+            assert!(trash(&hub).join("checking/a/.env").is_file());
+        }
+
+        /// AC19: the hub starts no session for a task intent whose runner state is `done`.
+        #[test]
+        fn reopened_task_intent_is_not_started() {
+            let hub = done_with_work("rm-taskdone");
+            set_run(&hub, |r| r.state = "done".into());
+            assert_removed(&hub);
+            intent::back(&hub, "x", "build", "more").unwrap();
+            assert_eq!(
+                runner::run(&hub, "x", util::now_ms()),
+                Err((409, "already_managed"))
+            );
+            runner(&hub).tick(util::now_ms());
+            assert_eq!(run(&hub).state, "done");
+            assert!(!live(&hub).exists() && !hub.parent().unwrap().join("calls").exists());
+        }
+
+        /// AC20
+        #[test]
+        fn start_holds_the_lock_until_the_pid_is_recorded() {
+            let hub = intent::tests::at_build("rm-slowstart");
+            let dir = hub.parent().unwrap().to_path_buf();
+            let (asked, go) = (dir.join("fetch.asked"), dir.join("fetch.go"));
+            let slow = dir.join("upload-pack.sh");
+            script(
+                &slow,
+                &format!(
+                    "#!/bin/sh\n: > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec git upload-pack \"$@\"\n",
+                    asked.display(),
+                    go.display()
+                ),
+            );
+            sh(
+                &base(&hub, "a"),
+                &["config", "remote.origin.uploadpack", slow.to_str().unwrap()],
+            );
+            runner::enqueue(&hub, "x", 1).unwrap();
+            let mut r = runner(&hub);
+            let before = standing(&hub);
+            let starting = std::thread::spawn(move || {
+                r.tick(util::now_ms());
+                r
+            });
+            wait_until("the fetch never started", || asked.exists());
+            intent::close(&hub, "x", "not needed").unwrap();
+            let busy = remove(&hub, "x", Via::Board).unwrap_err();
+            std::fs::write(&go, "").unwrap();
+            let mut r = starting.join().unwrap();
+            assert_eq!((busy.status, busy.code), (409, "busy"));
+
+            assert!(run(&hub).pid.is_some());
+            let e = remove(&hub, "x", Via::Board).unwrap_err();
+            assert_eq!((e.status, e.code), (409, "session_running"));
+            assert!(before == standing(&hub) && log(&hub).is_empty());
+            // The next tick ends the session of the closed intent; then it can be removed.
+            r.tick(util::now_ms());
+            assert_eq!(run(&hub).state, "done");
+            assert_removed(&hub);
+        }
+    }
 }

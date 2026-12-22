@@ -25,6 +25,9 @@ const USAGE_EVERY_MS: i64 = 15_000;
 /// How often the CI of a deploy that waits on a person is read.
 const CI_EVERY_MS: i64 = 60_000;
 
+/// Why a queued run does not start yet.
+const BEING_REMOVED: &str = "its worktrees are being removed";
+
 pub struct Runner {
     hub: PathBuf,
     home: PathBuf,
@@ -603,8 +606,28 @@ impl Runner {
         }
     }
 
-    /// Spawns the session for the intent's current stage; true when it is running.
+    /// Spawns the session for the intent's current stage; true when it is running. Holds the
+    /// intent's lock until the session's pid is recorded: until then a removal of its worktrees
+    /// could not see that a session starts.
     fn start(&mut self, id: &str, run: &Run, now_ms: i64, timeout_ms: i64) -> bool {
+        let _lock = match worktree::lock(&self.hub, id) {
+            Ok(l) => l,
+            Err(worktree::LockError::Busy) => {
+                // It stays queued: the next tick tries again.
+                self.set(id, |r| r.reason = Some(BEING_REMOVED.into()));
+                return false;
+            }
+            Err(worktree::LockError::Io(m)) => {
+                self.block(id, format!("cannot lock the intent's worktrees: {m}"));
+                return false;
+            }
+        };
+        // It may have finished since the caller read its state.
+        let finished = intent::current_of(&self.hub, id)
+            .is_ok_and(|cur| matches!(cur, intent::DONE | intent::CLOSED));
+        if finished {
+            return false;
+        }
         match self.try_start(id, run, now_ms, timeout_ms) {
             Ok(()) => true,
             Err(reason) => {
@@ -660,6 +683,8 @@ impl Runner {
                     ));
                 }
             }
+            // A removal that was stopped may have left the worktrees in the trash.
+            worktree::put_back(&hub, id).map_err(|e| e.message)?;
             worktree::prepare(&hub, id, &frozen, &self.tools.github_url, &se.git)?;
             // Pin each repo's base commit once; the repo extension layer reads only that (D5).
             intent::record_bases(&hub, id)?;
