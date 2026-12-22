@@ -2,6 +2,25 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.35.0
+
+Update and restart the hub to get these changes. The version in the sidebar must be 2.35.0 or newer. Run `dtech-aidlc install` again in each project: it adds a deny rule, so an agent cannot remove intents.
+
+Removing finished intents:
+
+- On Monitor, a person can select done and closed intents of the open hub and remove them. A dialog first names the worktrees and git-ignored files that will be deleted, which can include a local `.env`. This cannot be undone. The intent and its page, the branches, pull requests and telemetry stay.
+- The rows leave the Intents table and the sidebar. Tiles, charts and events still count removed intents. Reopening one with `back` or `reject` lists it again.
+- A removal is refused, with nothing deleted, while the intent is open, a session runs, or a repo holds uncommitted files, commits on no branch, another worktree or a submodule. The runbook lists every reason and what to do.
+- `dtech-aidlc intent remove <id>...` shows the same plan in a terminal, and `--yes` deletes. It refuses inside an agent session.
+- `GET /api/events` and `dtech-aidlc monitor --json` have a new key `removed` with the hidden intents. The text monitor leaves them out and says how many. `/api/events` answers 503 when the log of removals cannot be read.
+- A session start waits while the intent's worktrees are being removed; the run stays `queued`.
+- New routes: `GET /api/intents`, `GET /api/intents/<id>/removal`, `POST /api/intents/<id>/remove`.
+
+Board:
+
+- Suggest in the Add intent form offers a title. Each click makes one AI call through the hub's active profile and sends the task's title, type and description to that provider. Nothing is sent without a click. When the AI gives no usable title within 30 seconds, the title comes from the task text, with the reason. New route: `POST /api/tasks/<id>/suggest-title`.
+- The sidebar shows the dtech-aidlc logo instead of "ai".
+
 ## 2.34.0
 
 Update and restart the hub to get these changes. The version in the sidebar must be 2.34.0 or newer.
