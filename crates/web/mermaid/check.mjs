@@ -313,6 +313,8 @@ async function run(pages) {
       await click(page, "#theme-light");
       await until(page, "new pictures", (now) => valid(now).length === before.length && valid(now).every((d) => isDrawn(d) && !before.includes(d.src)));
     });
+    // The choice is stored for the whole browser: without this, every later page would be light too.
+    await page.evaluate(() => localStorage.removeItem("dtech-aidlc.theme"));
   }));
   await check("all_intent_diagrams", () => kept(pages.intent, (page) => allDrawn(page, 3)));
   await check("all_spec_diagrams", () => kept(pages.spec, (page) => allDrawn(page, VALID.length)));
