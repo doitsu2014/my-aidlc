@@ -502,3 +502,44 @@ fn stop_kills_sessions_term() {
 fn stop_kills_sessions_int() {
     stop_kills_sessions("-INT");
 }
+
+/// AC27: without the log of removals the events answer 503. An answer without `removed` would
+/// show removed intents as if they were back.
+#[test]
+fn events_answer_503_without_the_removal_log() {
+    let t = tmp();
+    let home = hubs(&t, &["pay"]);
+    let p = free_port();
+    let mut c = app(&home, &["--port", &p.to_string(), "--no-run"]);
+    c.current_dir(&t);
+    let (_g, rx) = spawn_lines(c);
+    let first = next_line(&rx);
+    let token = first.split("#token=").nth(1).unwrap();
+    let token = token.split(' ').next().unwrap();
+    let events = || {
+        let mut s = TcpStream::connect(("127.0.0.1", p)).unwrap();
+        s.set_read_timeout(Some(TIMEOUT)).unwrap();
+        write!(
+            s,
+            "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+    let good = events();
+    assert!(
+        good.starts_with("HTTP/1.1 200") && good.contains(r#""removed":[]"#),
+        "{good}"
+    );
+    dtech_aidlc_core::db::open(&home)
+        .unwrap()
+        .execute_batch("DROP TABLE audit")
+        .unwrap();
+    let bad = events();
+    assert!(
+        bad.starts_with("HTTP/1.1 503") && bad.contains("store_unavailable"),
+        "{bad}"
+    );
+}

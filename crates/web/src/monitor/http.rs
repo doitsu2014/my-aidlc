@@ -341,6 +341,9 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
                     post_followup(ctx, h, id, &obj)
                 }
                 (Some(h), ["api", "intents", id, "ci"]) if hub_api(p) => post_ci(ctx, h, id, &obj),
+                (Some(h), ["api", "intents", id, "remove"]) if hub_api(p) => {
+                    post_remove(h, id, &obj)
+                }
                 (Some(h), _) if hub_api(p) => post_hub(h, p, &obj),
                 _ => Response::err(404, "not_found"),
             },
@@ -392,7 +395,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
     let result = if path == "/api/usage" {
         dtech_aidlc_core::telemetry::usage(&roots, q)
     } else {
-        dtech_aidlc_core::telemetry::query(&roots, q)
+        dtech_aidlc_core::removal::events(&roots, q)
     };
     match result {
         Ok(v) => Response::json(v),
@@ -430,6 +433,9 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/intents/*/gate", "POST"),
     ("/api/intents/*/followup", "POST"),
     ("/api/intents/*/ci", "POST"),
+    ("/api/intents", "GET"),
+    ("/api/intents/*/removal", "GET"),
+    ("/api/intents/*/remove", "POST"),
     ("/api/intents/*/commits", "GET"),
     ("/api/intents/*/commits/*/*", "GET"),
     ("/api/intents/*/proof/*/*", "GET"),
@@ -558,13 +564,14 @@ fn hub_api(path: &str) -> bool {
         | ["api", "settings", "github", "login"]
         | ["api", "settings", "tools"]
         | ["api", "settings", "tools", "install"]
-        | ["api", "tasks"] => true,
+        | ["api", "tasks" | "intents"] => true,
         ["api", "tasks", id]
         | ["api", "tasks", id, "intents" | "done"]
         | ["api", "intents", id]
         | ["api", "intents", id, "gate" | "retry" | "run" | "pause" | "resume" | "model" | "log"]
         | ["api", "intents", id, "answer" | "back" | "close" | "commit" | "pr" | "ship"]
         | ["api", "intents", id, "followup" | "ci-failure" | "ci" | "commits"]
+        | ["api", "intents", id, "removal" | "remove"]
         | ["api", "intents", id, "commits", _, _] => util::valid_id(id),
         ["api", "intents", id, "proof", stage, name] => {
             util::valid_id(id)
@@ -856,8 +863,12 @@ fn opt_strings(o: &Obj, k: &str) -> Option<Option<Vec<String>>> {
 /// GET of a task or intent route. Only reached in hub mode with valid ids (row 8); `query` only
 /// on the log route.
 fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Response {
-    use dtech_aidlc_core::{changes, intent, proof, stages, task};
+    use dtech_aidlc_core::{changes, intent, proof, removal, stages, task};
     match segments(path)[..] {
+        ["api", "intents"] => intent::status(&h.path, None).map_or_else(intent_err, Response::json),
+        ["api", "intents", id, "removal"] => {
+            removal::plan(&h.path, id).map_or_else(refused, Response::json)
+        }
         ["api", "tasks"] => task::list(&h.path).map_or_else(task_err, Response::json),
         ["api", "tasks", id] => task::detail(&h.path, id).map_or_else(task_err, Response::json),
         ["api", "intents", id] => detail_with_ci(ctx, h, id)
@@ -957,6 +968,20 @@ fn post_ci(ctx: &Ctx, h: &home::Root, id: &str, o: &Obj) -> Response {
     detail_with_ci(ctx, h, id)
         .map(|live| live.detail)
         .map_or_else(intent_err, Response::json)
+}
+
+/// `{}` → `removal::remove`: deletes the worktrees of this one intent. A partial failure is a 200
+/// with `removed: false`.
+fn post_remove(h: &home::Root, id: &str, o: &Obj) -> Response {
+    if !o.is_empty() {
+        return bad();
+    }
+    dtech_aidlc_core::removal::remove(&h.path, id, Via::Board).map_or_else(refused, Response::json)
+}
+
+/// A core refusal with its own status, code and message.
+fn refused(e: dtech_aidlc_core::ask::Refused) -> Response {
+    Response::err_msg(e.status, e.code, &e.message)
 }
 
 /// `{"title"?: string}` → `task::add_followup`: a child intent in the same task, seeded with the
@@ -1539,8 +1564,6 @@ fn post_intent_wip(ctx: &Ctx, h: &home::Root, id: &str, verb: &str, o: &Obj) -> 
         Some(serde_json::Value::String(v)) => Some(Some(v.as_str())),
         Some(_) => None,
     };
-    let refused =
-        |e: dtech_aidlc_core::ask::Refused| Response::err_msg(e.status, e.code, &e.message);
     if verb == "answer" {
         let body = serde_json::Value::Object(o.clone());
         return runner::answer(&h.path, id, &body, util::now_ms())
@@ -1718,6 +1741,8 @@ pub(crate) mod tests {
             | ["api", "intents", _, "gate" | "retry" | "run" | "pause" | "resume"]
             | ["api", "intents", _, "answer" | "back" | "close" | "commit" | "pr" | "ship"]
             | ["api", "intents", _, "followup" | "ci"]
+            // Added with the removal of finished intents.
+            | ["api", "intents", _, "remove"]
             | ["api", "settings", "repos", "check"] => "POST",
             ["api", "intents", _, "model"] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
@@ -3552,7 +3577,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    use dtech_aidlc_core::{intent, stages};
+    use dtech_aidlc_core::{intent, ship, stages};
 
     fn hub_path(ctx: &Ctx) -> PathBuf {
         ctx.hub.as_ref().unwrap().path.clone()
@@ -8659,6 +8684,142 @@ pub(crate) mod tests {
         assert_eq!(after["repos"][0]["commits"], a["commits"]);
         assert_eq!(get(&ctx, "/api/intents/nope/commits", &token).status, 404);
         assert_eq!(get(&ctx, &p, "wrong").status, 401);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    // ---- Removing a finished intent ----
+
+    /// `worked`, closed, with a clean worktree and an ignored folder in it.
+    #[cfg(unix)]
+    fn closed_with_worktree(ctx: &Ctx) -> (String, PathBuf) {
+        let (id, wt) = worked(ctx, "test");
+        std::fs::write(
+            hub_path(ctx).join(".dtech-aidlc/repos/a/.git/info/exclude"),
+            "target/\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(wt.join("target")).unwrap();
+        std::fs::write(wt.join("target/out.bin"), "x").unwrap();
+        ship::close(&hub_path(ctx), &id, "not needed").unwrap();
+        (id, wt)
+    }
+
+    /// AC6: after a removal the intent page still has its commits and artifacts, and says who
+    /// removed it and when.
+    #[cfg(unix)]
+    #[test]
+    fn intent_page_opens_after_removal() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = closed_with_worktree(&ctx);
+        let list = json(&get(&ctx, "/api/intents", &token));
+        assert_eq!(list["intents"][0]["id"], id.as_str(), "{list}");
+        assert_eq!(list["intents"][0]["status"], "closed");
+        let plan = json(&get(&ctx, &format!("/api/intents/{id}/removal"), &token));
+        assert_eq!(plan["refused"], serde_json::Value::Null, "{plan}");
+        assert_eq!(plan["worktrees"][0]["repo"], "a");
+        assert_eq!(
+            plan["worktrees"][0]["ignored"],
+            serde_json::json!(["target/"])
+        );
+        assert!(wt.is_dir(), "the plan deletes nothing");
+        let commits = format!("/api/intents/{id}/commits");
+        let before = json(&get(&ctx, &commits, &token));
+
+        let r = post(&ctx, &format!("/api/intents/{id}/remove"), "{}", &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(
+            json(&r),
+            serde_json::json!({"id": id, "removed": true, "repos": [{"name": "a", "removed": true}]})
+        );
+        assert!(!wt.exists());
+
+        let page = get(&ctx, &format!("/api/intents/{id}"), &token);
+        assert_eq!(page.status, 200, "{}", page.body);
+        let removal = &json(&page)["removal"];
+        assert_eq!(removal["by"], dtech_aidlc_core::util::who());
+        assert!(removal["at"].as_str().is_some_and(|t| t.ends_with('Z')));
+        assert_eq!(
+            json(&get(&ctx, &commits, &token))["repos"][0]["commits"],
+            before["repos"][0]["commits"]
+        );
+        let art = get(&ctx, &format!("/api/intents/{id}/artifacts/plan"), &token);
+        assert!(art.body.contains("Content for"), "{}", art.body);
+        let v = json(&get(&ctx, "/api/events", &token));
+        assert!(
+            v["removed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["id"] == id.as_str()),
+            "{}",
+            v["removed"]
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC7: an open intent, an unknown one, and changed files each answer their reason.
+    #[cfg(unix)]
+    #[test]
+    fn remove_route_refuses_with_reason() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = worked(&ctx, "test");
+        let route = format!("/api/intents/{id}/remove");
+        let r = post(&ctx, &route, "{}", &token);
+        let v = json(&r);
+        assert_eq!((r.status, &v["error"]), (409, &"intent_open".into()), "{v}");
+        assert!(v["message"].as_str().unwrap().contains("test"), "{v}");
+        let plan = get(&ctx, &format!("/api/intents/{id}/removal"), &token);
+        assert_eq!(
+            (plan.status, &json(&plan)["refused"]["code"]),
+            (200, &"intent_open".into())
+        );
+
+        ship::close(&hub_path(&ctx), &id, "not needed").unwrap();
+        std::fs::write(wt.join("late.txt"), "x").unwrap();
+        let v = json(&post(&ctx, &route, "{}", &token));
+        assert_eq!(v["error"], "uncommitted_files", "{v}");
+        assert!(v["message"].as_str().unwrap().contains("late.txt"), "{v}");
+
+        let r = post(&ctx, "/api/intents/nope/remove", "{}", &token);
+        assert_eq!((r.status, &json(&r)["error"]), (404, &"no_intent".into()));
+        assert_eq!(post(&ctx, &route, r#"{"force":true}"#, &token).status, 400);
+        assert!(wt.join("late.txt").is_file());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC24: the same guards as every write, and no such route outside a hub.
+    #[cfg(unix)]
+    #[test]
+    fn removal_routes_need_token_origin_and_hub() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt) = closed_with_worktree(&ctx);
+        let route = format!("/api/intents/{id}/remove");
+        let gets = [
+            "/api/intents".to_owned(),
+            format!("/api/intents/{id}/removal"),
+        ];
+        for p in &gets {
+            assert_eq!(get(&ctx, p, "wrong").status, 401, "{p}");
+        }
+        assert_eq!(post(&ctx, &route, "{}", "wrong").status, 401);
+        for origin in ["", "Origin: http://evil.example\r\n"] {
+            let h = format!("Authorization: Bearer {token}\r\n{origin}{CT}Content-Length: 2\r\n");
+            let r = request(&ctx, "POST", &route, "127.0.0.1:12345", &h, b"{}");
+            assert_eq!(r.status, 403, "{origin:?}");
+        }
+        let r = get(&ctx, &route, &token);
+        assert_eq!((r.status, allow(&r)), (405, Some("POST")));
+        assert!(wt.join("target/out.bin").is_file(), "nothing was deleted");
+
+        let mode1 = Ctx {
+            hub: None,
+            ..ctx.clone()
+        };
+        for p in &gets {
+            assert_eq!(get(&mode1, p, &token).status, 404, "{p}");
+        }
+        assert_eq!(post(&mode1, &route, "{}", &token).status, 404);
+        assert!(wt.is_dir());
         std::fs::remove_dir_all(parent).unwrap();
     }
 

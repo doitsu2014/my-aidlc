@@ -390,6 +390,21 @@ pub const ROWS: &[Row] = &[
         "status",
         "pr_status::attach",
     ),
+    row("GET", "/api/intents", "", "status", "intent::status"),
+    row(
+        "GET",
+        "/api/intents/*/removal",
+        "",
+        "intent remove",
+        "removal::plan",
+    ),
+    row(
+        "POST",
+        "/api/intents/*/remove",
+        "",
+        "intent remove",
+        "removal::remove",
+    ),
     // The same commits are in the repo: `git log aidlc/<id>`.
     row(
         "GET",
