@@ -221,12 +221,16 @@ fn task_new_list_show() {
     );
     let (ok, _, err) = cli(&root, &["task", "new", ""]);
     assert!(!ok && err.contains("a title is required"), "{err}");
-    let long = "x".repeat(65_537);
-    let (ok, _, err) = cli(&root, &["task", "new", "X", "--description", &long]);
-    assert!(
-        !ok && err.contains("the limit is 65,536 bytes (64 KiB)"),
-        "{err}"
-    );
+    // Windows caps a whole command line at 32,767 characters; the core test covers the limit there.
+    #[cfg(unix)]
+    {
+        let long = "x".repeat(65_537);
+        let (ok, _, err) = cli(&root, &["task", "new", "X", "--description", &long]);
+        assert!(
+            !ok && err.contains("the limit is 65,536 bytes (64 KiB)"),
+            "{err}"
+        );
+    }
     let (ok, _, err) = cli(&root, &["task", "new", "X", "--hints", "nope"]);
     assert!(
         !ok && err.contains("nope") && err.contains("repos.json"),
