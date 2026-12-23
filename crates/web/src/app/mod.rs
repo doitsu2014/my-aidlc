@@ -20,6 +20,7 @@ pub mod palette;
 pub mod settings;
 pub mod sidebar;
 pub mod stage_cards;
+pub mod task_table;
 pub mod theme;
 
 use leptos::prelude::*;
@@ -105,6 +106,7 @@ pub fn App() -> impl IntoView {
         list: RwSignal::new(None),
         reload: RwSignal::new(0),
     });
+    provide_context(task_table::BoardState::new());
     provide_context(sidebar::MonitorIntents {
         rows: RwSignal::new(Vec::new()),
         trace: RwSignal::new(String::new()),
@@ -281,6 +283,46 @@ pub fn Modal(
                 </div>
             </div>
         </Show>
+    }
+}
+
+/// Previous / Next of a paged table, with its status text. The buttons stay in the page while the
+/// table changes, so the keyboard keeps its place.
+#[component]
+pub fn Pager(
+    /// The accessible name.
+    label: &'static str,
+    window: Memo<format::PageWindow>,
+    page: RwSignal<usize>,
+    #[prop(into)] status: Signal<String>,
+    /// The ids of the status text and the two buttons.
+    ids: [&'static str; 3],
+    /// Runs after a page change.
+    #[prop(optional, into)]
+    moved: Option<Callback<()>>,
+) -> impl IntoView {
+    let [status_id, prev_id, next_id] = ids;
+    let first = move || window.get().page == 0;
+    let last = move || window.get().page + 1 >= window.get().pages;
+    let go = move |to: usize| {
+        page.set(to);
+        if let Some(moved) = moved {
+            moved.run(());
+        }
+        // A button that is now disabled gives the focus to the other one.
+        let w = window.get_untracked();
+        if w.page == 0 {
+            palette::next_tick(move || client::focus(next_id));
+        } else if w.page + 1 >= w.pages {
+            palette::next_tick(move || client::focus(prev_id));
+        }
+    };
+    ui! {
+        <nav aria-label=label class="flex items-center gap-3 flex-wrap">
+            <span id=status_id aria-live="polite">{move || status.get()}</span>
+            <button id=prev_id type="button" class="btn" disabled=first on:click=move |_| go(window.get_untracked().page.saturating_sub(1))>"Previous"</button>
+            <button id=next_id type="button" class="btn" disabled=last on:click=move |_| go(window.get_untracked().page + 1)>"Next"</button>
+        </nav>
     }
 }
 

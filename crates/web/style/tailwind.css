@@ -283,6 +283,11 @@
   .rm-list li { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); }
   .rm-list, .rm-text { overflow-wrap: anywhere; }
   .rm-list code, .rm-text code { font-size: 12px; }
+  /* The filters of the Board's task table: one row, or two columns under the text on a phone. */
+  .filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+  .filters .field { flex: 1 1 130px; min-width: 0; }
+  .filters .field.grow { flex: 4 1 220px; }
+  .filters :is(input, select) { width: 100%; }
   .modal-wide { max-width: min(880px, 100%); }
   /* A task's content as written: line breaks and indentation kept, long lines wrap. */
   .task-content { overflow-wrap: anywhere; line-height: 1.6; max-width: 80ch; }
@@ -456,6 +461,8 @@
     .stacked tbody tr:last-child { border-bottom: 0; }
     .stacked td { padding: 2px 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
     .stacked tbody tr:hover td { background: none; }
+    .labelled td::before { content: attr(data-label) ": "; color: var(--color-muted); font-size: 12px; }
+    .filters :is(input, select) { min-height: 44px; }
     .kanban, .inbox { grid-template-columns: minmax(0, 1fr); }
     .scards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .strip { flex-wrap: nowrap; overflow-x: auto; }

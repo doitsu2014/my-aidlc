@@ -142,8 +142,11 @@ pub fn updated_label(ms: f64, offset_min: i32) -> String {
 /// Rows per page of the Events table.
 pub const EVENTS_PAGE_SIZE: usize = 50;
 
+/// Rows per page of the Board's task table.
+pub const TASKS_PAGE_SIZE: usize = 25;
+
 /// The rows one page shows: `start..end` of the list, and where the page sits.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageWindow {
     pub start: usize,
     pub end: usize,
@@ -559,6 +562,62 @@ pub fn type_chip(task: &Value) -> Option<(&'static str, &'static str)> {
 /// included; a type shows only the tasks of that type.
 pub fn type_matches(task: &Value, filter: &str) -> bool {
     filter.is_empty() || task["type"] == filter
+}
+
+/// The Board's task filters. An empty value shows every task.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TaskFilter {
+    pub text: String,
+    pub status: String,
+    /// A `TASK_TYPES` value; the columns use it too.
+    pub kind: String,
+    /// A repo name.
+    pub hint: String,
+}
+
+impl TaskFilter {
+    pub fn is_empty(&self) -> bool {
+        let TaskFilter {
+            text,
+            status,
+            kind,
+            hint,
+        } = self;
+        [text.trim(), status, kind, hint]
+            .iter()
+            .all(|v| v.is_empty())
+    }
+}
+
+/// Whether `task` passes every filter. The text is looked for in its id, title and description.
+pub fn task_matches(task: &Value, filter: &TaskFilter) -> bool {
+    let wanted = filter.text.trim().to_lowercase();
+    let has_text = ["id", "title", "description"]
+        .iter()
+        .filter_map(|k| task[*k].as_str())
+        .any(|v| v.to_lowercase().contains(&wanted));
+    let has_hint = || rows(&task["repo_hints"]).any(|h| *h == *filter.hint);
+    (wanted.is_empty() || has_text)
+        && (filter.status.is_empty() || task["status"] == *filter.status)
+        && type_matches(task, &filter.kind)
+        && (filter.hint.is_empty() || has_hint())
+}
+
+/// The tasks of a `/api/tasks` list that pass `filter`, newest first.
+pub fn newest_first(tasks: &Value, filter: &TaskFilter) -> Vec<Value> {
+    let mut out: Vec<Value> = rows(tasks)
+        .filter(|t| task_matches(t, filter))
+        .cloned()
+        .collect();
+    out.reverse();
+    out
+}
+
+/// The repo hints of all tasks, each once, by name.
+pub fn hint_options(tasks: &Value) -> Vec<String> {
+    let names = rows(tasks).flat_map(|t| rows(&t["repo_hints"]));
+    let names: std::collections::BTreeSet<&str> = names.filter_map(Value::as_str).collect();
+    names.into_iter().map(str::to_owned).collect()
 }
 
 /// The Needs-you inbox of a `/api/tasks` list: intents with questions, then intents awaiting
@@ -1453,6 +1512,92 @@ fn keep_last(text: String, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 57 tasks, oldest first as the hub lists them; every seventh has no type.
+    fn many_tasks() -> Value {
+        use serde_json::json;
+        let status = ["Done", "Active", "New"];
+        let hints = [json!(["web"]), json!(["api", "web"]), json!([])];
+        (1..=57)
+            .map(|n| {
+                let mut t = json!({"id": format!("t-{n:04}"), "title": format!("Task {n}"),
+                    "description": if n == 3 { "About the Login" } else { "" },
+                    "status": status[n % 3], "repo_hints": hints[n % 3]});
+                if n % 7 != 0 {
+                    t["type"] = json!(if n % 2 == 0 { "bug" } else { "story" });
+                }
+                t
+            })
+            .collect()
+    }
+
+    fn found(filter: TaskFilter) -> Vec<String> {
+        let ids = newest_first(&many_tasks(), &filter);
+        ids.iter()
+            .map(|t| t["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// AC30
+    #[test]
+    fn task_pages_show_every_match_once_newest_first() {
+        let typed = TaskFilter {
+            kind: "story".into(),
+            ..TaskFilter::default()
+        };
+        for (filter, count) in [(TaskFilter::default(), 57), (typed, 25)] {
+            let all = found(filter);
+            let pages = page_window(all.len(), 0, TASKS_PAGE_SIZE).pages;
+            let read: Vec<String> = (0..pages)
+                .flat_map(|p| {
+                    let w = page_window(all.len(), p, TASKS_PAGE_SIZE);
+                    assert!(w.end - w.start <= 25);
+                    all[w.start..w.end].to_vec()
+                })
+                .collect();
+            let mut newest_first = read.clone();
+            newest_first.sort_by(|a, b| b.cmp(a));
+            newest_first.dedup();
+            assert_eq!((read.len(), &read), (count, &newest_first));
+        }
+        let past_the_end = page_window(57, 9, TASKS_PAGE_SIZE);
+        assert_eq!((past_the_end.start, past_the_end.page), (50, 2));
+    }
+
+    /// AC31
+    #[test]
+    fn task_filters_combine_over_all_tasks() {
+        let filter = |text: &str, status: &str, kind: &str, hint: &str| {
+            let [text, status, kind, hint] = [text, status, kind, hint].map(str::to_owned);
+            TaskFilter {
+                text,
+                status,
+                kind,
+                hint,
+            }
+        };
+        // Only n % 3 == 1 is Active and has `api`; story is odd and not a multiple of 7.
+        let expected: Vec<String> = (1..=57)
+            .rev()
+            .filter(|n| n % 3 == 1 && n % 2 == 1 && n % 7 != 0)
+            .map(|n| format!("t-{n:04}"))
+            .collect();
+        assert_eq!(found(filter("task", "Active", "story", "api")), expected);
+        assert!(found(filter("", "Done", "", "api")).is_empty());
+        for text in ["T-0003", " task 3 ", "ABOUT the login"] {
+            let ids = found(filter(text, "", "", ""));
+            assert!(ids.contains(&"t-0003".to_owned()), "{text}: {ids:?}");
+        }
+        assert_eq!(found(filter("about the login", "", "", "")), ["t-0003"]);
+        // An untyped task shows only under All.
+        assert!(found(TaskFilter::default()).contains(&"t-0007".to_owned()));
+        for kind in ["feature", "story", "bug"] {
+            assert!(!found(filter("", "", kind, "")).contains(&"t-0007".to_owned()));
+        }
+        assert!(filter("  ", "", "", "").is_empty());
+        assert!(!filter("", "", "", "api").is_empty());
+        assert_eq!(hint_options(&many_tasks()), ["api", "web"]);
+    }
 
     fn window(start: usize, end: usize, page: usize, pages: usize) -> PageWindow {
         PageWindow {

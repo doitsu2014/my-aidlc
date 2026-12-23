@@ -12,15 +12,16 @@ use super::format::{
     close_warning, deploy_risks, description_count, description_error, dur, earlier_stages, full,
     gate_body, leads, merged_failing, needs_you, page_window, pending_questions, rail_label,
     rail_state, short, situation, type_chip, type_matches, uncommitted_repos, Act, BlockNotice,
-    Decision, LiveLog, Need, NeedItem, NextStep, PageWindow, Situation, EVENTS_PAGE_SIZE,
-    MODEL_CHOICES, REASON_REQUIRED_BACK, STRIP_MAX, TASK_TYPES,
+    Decision, LiveLog, Need, NeedItem, NextStep, Situation, EVENTS_PAGE_SIZE, MODEL_CHOICES,
+    REASON_REQUIRED_BACK, STRIP_MAX, TASK_TYPES,
 };
 use super::intent_status::StatusPanel;
 use super::markdown::{self, DocBody, ViewToggle};
 use super::settings::{rows_of, text};
 use super::sidebar::{HubInfo, Tasks};
 use super::stage_cards::StageCards;
-use super::{or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, StageChip, StageRail};
+use super::task_table::{type_options, BoardState, Shown, TaskTable, ViewSwitch};
+use super::{or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, Pager, StageChip, StageRail};
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 use serde_json::{json, Value};
@@ -112,10 +113,9 @@ pub fn BoardView() -> impl IntoView {
     let session = use_session();
     let tasks = expect_context::<Tasks>();
     let repos = load(session, "/api/settings/repos".into(), tasks.reload);
-    let msg = RwSignal::new(String::new());
+    let board = expect_context::<BoardState>();
+    let msg = RwSignal::new(board.take_notice());
     let new_open = RwSignal::new(false);
-    // `""` is All; otherwise a `TASK_TYPES` value.
-    let type_filter = RwSignal::new(String::new());
     let name = hub_name();
     let repo_list = move || {
         repos
@@ -150,36 +150,51 @@ pub fn BoardView() -> impl IntoView {
         });
         on_cleanup(move || handle.remove());
     }
-    // The sidebar owns the one `/api/tasks` fetch; the Board only reads it. The type filter
-    // narrows the columns only: Needs-you keeps every decision in view.
-    let body = move || {
-        let filter = type_filter.get();
+    // The sidebar owns the one `/api/tasks` fetch; the Board only reads it. The filters narrow
+    // the columns and the table only: Needs-you keeps every decision in view.
+    let needs = move || {
         tasks.list.with(|l| match l {
             None => None,
             Some(Err(e)) => Some(ui! { <p class="m-0 err">{e.to_string()}</p> }.into_any()),
-            Some(Ok(v)) => Some(
-                ui! {
-                    <NeedsYou items=needs_you(v) msg/>
-                    <TaskColumns tasks=rows_of(v).into_iter().filter(|t| type_matches(t, &filter)).collect() new_open/>
-                }
-                .into_any(),
-            ),
+            Some(Ok(v)) => Some(ui! { <NeedsYou items=needs_you(v) msg/> }.into_any()),
         })
     };
-    let type_options = TASK_TYPES
-        .map(|(value, label, _)| ui! { <option value=value>{format!("Type: {label}")}</option> })
-        .collect_view();
+    let columns = move || {
+        let filter = board.filter.get().kind;
+        tasks.list.with(|l| {
+            let list = l.as_ref()?.as_ref().ok()?;
+            let shown = rows_of(list)
+                .into_iter()
+                .filter(|t| type_matches(t, &filter))
+                .collect();
+            Some(ui! { <TaskColumns tasks=shown new_open/> })
+        })
+    };
+    let is_loaded = Memo::new(move |_| tasks.list.with(|l| matches!(l, Some(Ok(_)))));
+    let in_columns = move || board.view.get() == Shown::Columns;
+    let type_filter = move || {
+        in_columns().then(|| {
+            ui! {
+                <select aria-label="Filter tasks by type" on:change=move |ev| board.edit(|f| f.kind = event_target_value(&ev))>
+                    {type_options(board, "Type: all", "Type: ")}
+                </select>
+            }
+        })
+    };
     ui! {
         <main id="view-board">
             <PageBar title=Signal::derive(move || format!("Board · {}", name.get())) msg>
-                <select aria-label="Filter tasks by type" on:change=move |ev| type_filter.set(event_target_value(&ev))>
-                    <option value="">"Type: all"</option>{type_options}
-                </select>
+                <ViewSwitch board/>
+                {type_filter}
                 <button type="button" class="btn btn-primary" aria-keyshortcuts="N" on:click=move |_| new_open.set(true)>"+ New task"</button>
             </PageBar>
             <div class="px-4 py-6 flex flex-col gap-6">
                 <Suspense>{move || repo_list().map(|repos| ui! { <RepoBanner repos/> })}</Suspense>
-                {body}
+                {needs}
+                {move || match board.view.get() {
+                    Shown::Columns => columns.into_any(),
+                    Shown::Table => ui! { <Show when=move || is_loaded.get()><TaskTable board/></Show> }.into_any(),
+                }}
                 <Modal title="New task" open=new_open wide=true>
                     {move || ui! { <NewTask repos=repo_list().unwrap_or_default() open=new_open/> }}
                 </Modal>
@@ -513,7 +528,7 @@ fn tone_text(tone: &str) -> &'static str {
 }
 
 /// The task's type as a badge; nothing for an untyped task.
-fn type_badge(t: &Value) -> Option<impl IntoView> {
+pub(super) fn type_badge(t: &Value) -> Option<impl IntoView> {
     type_chip(t).map(|(label, class)| ui! { <span class=class>{label}</span> })
 }
 
@@ -2635,9 +2650,9 @@ fn Telemetry(id: String) -> impl IntoView {
 fn EventsTable(events: Vec<Value>, page: RwSignal<usize>) -> impl IntoView {
     let wrap = NodeRef::<leptos::html::Div>::new();
     let total = events.len();
-    let window = move || page_window(total, page.get(), EVENTS_PAGE_SIZE);
+    let window = Memo::new(move |_| page_window(total, page.get(), EVENTS_PAGE_SIZE));
     let rows = move || {
-        let w = window();
+        let w = window.get();
         events[w.start..w.end]
             .iter()
             .map(|e| {
@@ -2647,10 +2662,26 @@ fn EventsTable(events: Vec<Value>, page: RwSignal<usize>) -> impl IntoView {
             })
             .collect_view()
     };
-    let pager = move || {
-        let w = window();
-        (w.pages > 1).then(|| ui! { <EventsPager window=w total page wrap/> })
-    };
+    let status = Signal::derive(move || {
+        let w = window.get();
+        format!(
+            "Showing {}–{} of {} · Page {} of {}",
+            w.start + 1,
+            w.end,
+            total,
+            w.page + 1,
+            w.pages
+        )
+    });
+    let scroll_top = Callback::new(move |()| {
+        if let Some(el) = wrap.get_untracked() {
+            el.set_scroll_top(0);
+        }
+    });
+    let pager = (window.get_untracked().pages > 1).then(|| {
+        let ids = ["events-status", "events-prev", "events-next"];
+        ui! { <Pager label="Events pages" window page status ids moved=scroll_top/> }
+    });
     ui! {
         <div class="flex flex-col gap-3">
             <div class="overflow-auto max-h-[70vh]" node_ref=wrap><table class="w-full border-collapse">
@@ -2659,45 +2690,6 @@ fn EventsTable(events: Vec<Value>, page: RwSignal<usize>) -> impl IntoView {
             </table></div>
             {pager}
         </div>
-    }
-}
-
-/// Previous / Next and where the page sits; a page change scrolls the table back to the top.
-#[component]
-fn EventsPager(
-    window: PageWindow,
-    total: usize,
-    page: RwSignal<usize>,
-    wrap: NodeRef<leptos::html::Div>,
-) -> impl IntoView {
-    let scroll_top = move || {
-        if let Some(el) = wrap.get_untracked() {
-            el.set_scroll_top(0);
-        }
-    };
-    let previous = move |_: leptos::ev::MouseEvent| {
-        page.update(|p| *p = p.saturating_sub(1));
-        scroll_top();
-    };
-    let next = move |_: leptos::ev::MouseEvent| {
-        page.update(|p| *p += 1);
-        scroll_top();
-    };
-    let status = format!(
-        "Showing {}–{} of {} · Page {} of {}",
-        window.start + 1,
-        window.end,
-        total,
-        window.page + 1,
-        window.pages
-    );
-    let (first, last) = (window.page == 0, window.page + 1 >= window.pages);
-    ui! {
-        <nav aria-label="Events pages" class="flex items-center gap-3 flex-wrap">
-            <span aria-live="polite">{status}</span>
-            <button type="button" class="btn" disabled=first on:click=previous>"Previous"</button>
-            <button type="button" class="btn" disabled=last on:click=next>"Next"</button>
-        </nav>
     }
 }
 
