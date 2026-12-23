@@ -628,11 +628,7 @@ fn finished(id: &str, st: &Value) -> Result<(), Refused> {
 fn no_session(hub: &Path, id: &str) -> Result<(), Refused> {
     let run = runner::load(hub, id).map_err(|m| refuse(500, "runner_unavailable", m))?;
     let Some(run) = run else { return Ok(()) };
-    #[cfg(unix)]
-    let alive = crate::runner_loop::session_alive(&run);
-    #[cfg(not(unix))]
-    let alive = false;
-    if run.is_live() || alive {
+    if run.may_work() {
         return Err(refuse(
             409,
             "session_running",
@@ -1055,7 +1051,7 @@ fn unsaved_commits(t: &Tree) -> Result<Vec<(String, String)>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::worktree::tests::{repo, sh};
     use std::collections::BTreeMap;
@@ -2893,11 +2889,66 @@ mod tests {
     // ---- With a runner (Unix) ----
 
     #[cfg(unix)]
-    mod with_runner {
+    pub(crate) mod with_runner {
         use super::*;
         use crate::runner_loop::{group_alive, Runner};
         use crate::spawn::Tools;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
         use std::time::{Duration, Instant};
+
+        /// A runner that ticks in its own thread, as in a running hub, until this is dropped.
+        pub(crate) struct Ticking(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
+
+        impl Ticking {
+            pub(crate) fn start(mut r: Runner) -> Ticking {
+                let stop = Arc::new(AtomicBool::new(false));
+                let seen = stop.clone();
+                let thread = std::thread::spawn(move || {
+                    while !seen.load(Ordering::SeqCst) {
+                        r.tick(util::now_ms());
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    r.shutdown();
+                });
+                Ticking(stop, Some(thread))
+            }
+        }
+
+        impl Drop for Ticking {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+                let _ = self.1.take().map(|t| t.join());
+            }
+        }
+
+        /// Starts a session of every intent in `ids`; its `claude` acts in `mode`.
+        pub(crate) fn sessions(hub: &Path, ids: &[&str], mode: &str) -> Runner {
+            let mut r = runner(hub);
+            std::fs::write(hub.parent().unwrap().join("fake.mode"), mode).unwrap();
+            let config = hub.join(".dtech-aidlc/config.json");
+            let mut v: Value =
+                serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+            v["max_parallel"] = json!(4);
+            std::fs::write(&config, v.to_string()).unwrap();
+            for id in ids {
+                runner::enqueue(hub, id, 1).unwrap();
+            }
+            r.tick(util::now_ms());
+            for id in ids {
+                let run = runner::load(hub, id).unwrap().unwrap();
+                assert_eq!(run.state, "running", "{id}: {:?}", run.reason);
+            }
+            // The fake has set its traps when it says so.
+            wait_until("the session never started", || {
+                ids.iter().all(|id| {
+                    let run = runner::load(hub, id).unwrap().unwrap();
+                    let log = runner::log_tail(&intent::intent_dir(hub, id), &run);
+                    log.is_some_and(|l| l.contains("fake: started"))
+                })
+            });
+            r
+        }
 
         /// A runner whose `claude` waits until [`stop`] and calls no other program.
         fn runner(hub: &Path) -> Runner {
@@ -2927,7 +2978,7 @@ mod tests {
             runner::load(hub, "x").unwrap().unwrap()
         }
 
-        fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        pub(crate) fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
             let t = Instant::now();
             while !done() {
                 assert!(t.elapsed() < Duration::from_secs(20), "{what}");

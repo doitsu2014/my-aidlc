@@ -83,6 +83,21 @@ impl Run {
     }
 }
 
+impl Run {
+    /// Whether the recorded process of the session still runs, whatever the state says.
+    pub(crate) fn has_process(&self) -> bool {
+        #[cfg(unix)]
+        return crate::runner_loop::session_alive(self);
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// Whether a session may still work in the intent's worktrees.
+    pub(crate) fn may_work(&self) -> bool {
+        self.is_live() || self.has_process()
+    }
+}
+
 /// HTTP status and error code, as the board routes return them.
 pub type Error = (u16, &'static str);
 

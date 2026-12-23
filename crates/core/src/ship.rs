@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long to wait for a paused session to stop before giving up.
-const STOP_WAIT: Duration = Duration::from_secs(15);
+pub(crate) const STOP_WAIT: Duration = Duration::from_secs(15);
 
 fn refuse(status: u16, code: &'static str, message: impl Into<String>) -> Refused {
     Refused {
@@ -69,6 +69,70 @@ fn stop_session(hub: &Path, id: &str) -> Result<bool, Refused> {
         "session_running",
         "the session is still stopping; try again in a few seconds",
     ))
+}
+
+/// What [`ask_to_stop`] found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Asked {
+    /// No session works on the intent.
+    Idle,
+    /// This call paused it: the runner stops it now, and Resume continues it.
+    Paused,
+    /// It ends without this call, because its intent is finished or a person paused it before.
+    Ending,
+}
+
+/// Asks the runner to stop the intent's session, and does not wait for it: see [`wait_stopped`].
+pub(crate) fn ask_to_stop(hub: &Path, id: &str) -> Result<Asked, Refused> {
+    // The state can change between the two reads; it cannot do so forever.
+    for _ in 0..10 {
+        let run = runner::load(hub, id).map_err(|m| refuse(500, "runner_unavailable", m))?;
+        let Some(run) = run.filter(runner::Run::may_work) else {
+            return Ok(Asked::Idle);
+        };
+        if run.state != "running" {
+            return Ok(Asked::Ending);
+        }
+        match runner::pause(hub, id, util::now_ms()) {
+            Ok(_) => return Ok(Asked::Paused),
+            // The runner ends the session of a finished intent on its next tick.
+            Err((_, "intent_finished")) => return Ok(Asked::Ending),
+            Err((_, "already_paused" | "not_pausable" | "not_managed")) => {}
+            Err((status, code)) => {
+                return Err(refuse(
+                    status,
+                    code,
+                    format!(
+                        "The running session of `{id}` could not be stopped, because its state could not be read or written. Repair `{}`, or wait until the session has ended, then try again.",
+                        intent::intent_dir(hub, id).join("state.json").display()
+                    ),
+                ))
+            }
+        }
+    }
+    Ok(Asked::Ending)
+}
+
+/// Waits until no session of `ids` works any more, at most `limit` in all. The intent whose
+/// session still runs then is the error. Without a running hub nobody clears the state of a
+/// stopped session, so at the limit only the process counts.
+pub(crate) fn wait_stopped(hub: &Path, ids: &[String], limit: Duration) -> Result<(), String> {
+    let load = |id: &str| runner::load(hub, id).ok().flatten();
+    let start = Instant::now();
+    loop {
+        let working = |id: &&String| load(id).is_some_and(|r| r.may_work());
+        if !ids.iter().any(|id| working(&id)) {
+            return Ok(());
+        }
+        if start.elapsed() >= limit {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100).min(limit));
+    }
+    let left = ids
+        .iter()
+        .find(|id| load(id).is_some_and(|r| r.has_process()));
+    left.map_or(Ok(()), |id| Err(id.clone()))
 }
 
 /// Commits every change in one worktree (when there is any) and pushes its branch. `Err` is
@@ -371,6 +435,120 @@ mod tests {
         std::fs::remove_dir_all(&wt).unwrap();
         let out = ship_close(&hub, "x", "stop", None, &gh, &[]).unwrap();
         assert_open_and_named(&hub, &out, "a failed");
+    }
+
+    // ---- Stopping several sessions ----
+
+    #[cfg(unix)]
+    mod stopping {
+        use super::*;
+        use crate::removal::tests::with_runner::{sessions, wait_until, Ticking};
+
+        /// A second intent `y` with the repos of `x`.
+        fn with_second(name: &str) -> PathBuf {
+            let hub = intent::tests::at_build(name);
+            let mut st = intent::state(&hub, "x").unwrap();
+            st["id"] = json!("y");
+            let dir = intent::intent_dir(&hub, "y");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("state.json"), st.to_string()).unwrap();
+            hub
+        }
+
+        fn state_file(hub: &Path, id: &str) -> PathBuf {
+            intent::intent_dir(hub, id).join("state.json")
+        }
+
+        fn alive(hub: &Path, id: &str) -> bool {
+            runner::load(hub, id).unwrap().unwrap().has_process()
+        }
+
+        const IDS: [&str; 2] = ["x", "y"];
+        const LONG: Duration = Duration::from_secs(20);
+
+        fn owned(ids: &[&str]) -> Vec<String> {
+            ids.iter().map(|i| (*i).to_owned()).collect()
+        }
+
+        /// AC14
+        #[test]
+        fn two_sessions_stop_within_one_wait() {
+            let hub = with_second("stop-two");
+            let r = Ticking::start(sessions(&hub, &IDS, "sleep"));
+            for id in IDS {
+                assert_eq!(ask_to_stop(&hub, id), Ok(Asked::Paused));
+            }
+            wait_stopped(&hub, &owned(&IDS), LONG).unwrap();
+            for id in IDS {
+                assert!(!alive(&hub, id));
+                assert_eq!(ask_to_stop(&hub, id), Ok(Asked::Idle));
+            }
+            drop(r);
+        }
+
+        /// AC42
+        #[test]
+        fn session_of_a_finished_intent_is_only_waited_for() {
+            let hub = with_second("stop-finished");
+            let r = sessions(&hub, &["x"], "sleep");
+            intent::close(&hub, "x", "not needed").unwrap();
+            assert_eq!(ask_to_stop(&hub, "x"), Ok(Asked::Ending));
+            // Nobody ends it before the runner's next tick.
+            let e = wait_stopped(&hub, &owned(&["x"]), Duration::from_millis(200));
+            assert_eq!(e, Err("x".to_owned()));
+            let r = Ticking::start(r);
+            wait_stopped(&hub, &owned(&["x"]), LONG).unwrap();
+            assert!(!alive(&hub, "x"));
+            drop(r);
+        }
+
+        /// AC14
+        #[test]
+        fn process_that_ignores_the_stop_is_named() {
+            let hub = with_second("stop-stubborn");
+            let r = Ticking::start(sessions(&hub, &["x"], "stubborn"));
+            assert_eq!(ask_to_stop(&hub, "x"), Ok(Asked::Paused));
+            let e = wait_stopped(&hub, &owned(&["y", "x"]), Duration::from_secs(1));
+            assert_eq!(e, Err("x".to_owned()));
+            drop(r);
+        }
+
+        /// AC42
+        #[test]
+        fn unreadable_state_refuses_only_with_a_live_run() {
+            let hub = with_second("stop-unreadable");
+            let mut r = sessions(&hub, &["x"], "sleep");
+            for id in IDS {
+                std::fs::write(state_file(&hub, id), "{").unwrap();
+            }
+            let e = ask_to_stop(&hub, "x").unwrap_err();
+            assert_eq!((e.status, e.code), (500, "runner_write_failed"));
+            assert!(
+                e.message.contains("`x`") && e.message.contains("state.json"),
+                "{}",
+                e.message
+            );
+            assert_eq!(ask_to_stop(&hub, "y"), Ok(Asked::Idle));
+            r.shutdown();
+            wait_until("the session did not end", || !alive(&hub, "x"));
+        }
+
+        /// Without a hub nobody clears the recorded process of a session that is gone.
+        #[test]
+        fn dead_process_of_a_live_run_counts_as_stopped() {
+            let hub = with_second("stop-nohub");
+            runner::enqueue(&hub, "x", 1).unwrap();
+            runner::update(&hub, "x", |r| -> Result<runner::Run, ()> {
+                let mut r = r.unwrap();
+                r.state = "running".into();
+                r.pid = Some(1);
+                Ok(r)
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(ask_to_stop(&hub, "x"), Ok(Asked::Paused));
+            wait_stopped(&hub, &owned(&["x"]), Duration::from_millis(300)).unwrap();
+        }
     }
 
     #[test]
