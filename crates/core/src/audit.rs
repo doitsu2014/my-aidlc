@@ -1,8 +1,8 @@
 //! The settings audit (P3b R6): every settings write records its own changes here, so the CLI
 //! and the board audit the same way. Rows live in the machine database (`db`), table `audit`:
 //! `scope` is `machine` (registry, port, token) or the hub's `db::key`, `log` is `settings`,
-//! `extensions` or `removals` (who removed an intent's worktrees, see `removal`), `json` is one
-//! line. Values are never secrets: setters pass `"set"`, `"replaced"` or `"removed"` for keys
+//! `extensions` or `removals` (who deleted an intent's worktrees, alone or with its task, see
+//! `removal` and `task_deletion`), `json` is one line. Values are never secrets: setters pass `"set"`, `"replaced"` or `"removed"` for keys
 //! and tokens.
 
 use crate::{db, util};
@@ -65,8 +65,8 @@ pub fn append(scope: Scope, log: &str, line: &Value) -> Result<(), String> {
     append_all(scope, log, std::slice::from_ref(line))
 }
 
-/// All lines in one IMMEDIATE transaction.
-fn append_all(scope: Scope, log: &str, lines: &[Value]) -> Result<(), String> {
+/// All lines in one IMMEDIATE transaction: either all of them are there or none.
+pub(crate) fn append_all(scope: Scope, log: &str, lines: &[Value]) -> Result<(), String> {
     let (mut c, key) = open(scope)?;
     let tx = db::immediate(&mut c).map_err(db::s)?;
     for l in lines {

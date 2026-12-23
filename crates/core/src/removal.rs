@@ -15,15 +15,70 @@ use crate::{changes, db, home, intent, runner, telemetry, util};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The audit log of removals: `{id, outcome, by, origin, via, started_at, at, repos}` per line,
-/// with `outcome` `started`, `removed` or `partial`.
-const LOG: &str = "removals";
+/// with `outcome` `started`, `removed` or `partial`, and more for a task (see [`OfTask`]).
+pub(crate) const LOG: &str = "removals";
 /// The most ignored folders named per worktree. Ignored files are always all named.
 const FOLDERS_MAX: usize = 20;
 /// Folders that only hold build output. They sort last, so they are cut first.
 const BUILD_FOLDERS: [&str; 5] = ["target", "node_modules", "dist", ".next", "__pycache__"];
+
+/// Which deletion runs, as they treat what git cannot check differently.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Mode {
+    /// One finished intent: every clone must be readable.
+    Finished,
+    /// All intents of a task, whose loss a person confirmed: a clone that git cannot read is a
+    /// warning.
+    Task,
+}
+
+impl Mode {
+    /// What a person has to do after a failure.
+    fn again(self) -> &'static str {
+        match self {
+            Mode::Finished => "remove the intent again",
+            Mode::Task => "delete the task again",
+        }
+    }
+
+    fn stays(self) -> &'static str {
+        match self {
+            Mode::Finished => "The intent stays listed.",
+            Mode::Task => "The task stays.",
+        }
+    }
+}
+
+/// What the record of a deletion says when it is part of a task's.
+pub(crate) struct OfTask<'a> {
+    pub task: &'a str,
+    pub discarded_unsaved: bool,
+    /// Per repo what was lost, in numbers.
+    pub discarded: &'a [Value],
+}
+
+/// One line of the log of removals. It names no file.
+pub(crate) fn record_line(
+    id: &str,
+    outcome: &str,
+    via: Via,
+    started_at: &str,
+    repos: Vec<Value>,
+    of_task: Option<&OfTask>,
+) -> Value {
+    let mut line = json!({"id": id, "outcome": outcome, "by": util::who(),
+        "origin": util::origin(), "via": via.as_str(), "started_at": started_at,
+        "at": util::now_iso(), "repos": repos});
+    if let Some(t) = of_task {
+        line["task"] = json!(t.task);
+        line["discarded_unsaved"] = json!(t.discarded_unsaved);
+        line["discarded"] = json!(t.discarded);
+    }
+    line
+}
 
 /// What [`remove`] would delete, or why it would refuse: `{id, title, stage, worktrees: [{repo,
 /// path, ignored, ignored_more}], unfinished, refused}`. Changes nothing.
@@ -78,9 +133,7 @@ fn remove_with(hub: &Path, id: &str, via: Via, probes: &Probes) -> Result<Value,
     // Before the state is read: a return after this moment lists the intent again.
     let started_at = util::now_iso();
     let record = |outcome: &str, repos: Vec<Value>| {
-        (probes.record)(&json!({"id": id, "outcome": outcome, "by": util::who(),
-            "origin": util::origin(), "via": via.as_str(), "started_at": started_at,
-            "at": util::now_iso(), "repos": repos}))
+        (probes.record)(&record_line(id, outcome, via, &started_at, repos, None))
     };
     finished(id, &state(hub, id)?)?;
     no_session(hub, id)?;
@@ -105,14 +158,9 @@ fn remove_with(hub: &Path, id: &str, via: Via, probes: &Probes) -> Result<Value,
     }
 
     // From here the removal only goes forward.
-    let left = delete_all(hub, id, &places);
+    let left = delete_all(hub, id, &places, Mode::Finished);
     let removed = left.removed();
-    let repos: Vec<Value> = left
-        .repos
-        .iter()
-        .map(|(name, r)| json!({"name": name, "removed": r.is_ok()}))
-        .collect();
-    record(if removed { "removed" } else { "partial" }, repos).map_err(|m| {
+    record(left.outcome(), left.record_rows()).map_err(|m| {
         refuse(
             500,
             "record_failed",
@@ -159,7 +207,11 @@ fn approve(
     if moved.is_none() {
         return Ok(());
     }
-    let places = places(hub, id)?;
+    approve_folder(&places(hub, id)?)
+}
+
+/// The rename from `checking` to `delete-<ms>`, after which the folder may only be deleted.
+pub(crate) fn approve_folder(places: &Places) -> Result<(), Refused> {
     let ms = (util::now_ms()..)
         .find(|ms| worktree::is_absent(&places.trash.join(format!("delete-{ms}"))))
         .expect("a free name");
@@ -179,7 +231,7 @@ fn approve(
 
 /// Every refusal after the move ends here: the folder goes back and git's locks are released. When
 /// the folder cannot go back, that is the answer, because a person has to act on it.
-fn undo(hub: &Path, id: &str, places: &Places, refusal: Refused) -> Refused {
+pub(crate) fn undo(hub: &Path, id: &str, places: &Places, refusal: Refused) -> Refused {
     match worktree::put_back(hub, id) {
         Err(e) if e.code == "put_back_failed" => return e,
         // The next try releases the locks.
@@ -197,19 +249,35 @@ fn undo(hub: &Path, id: &str, places: &Places, refusal: Refused) -> Refused {
 }
 
 /// How the deletion ended.
-struct Left {
+pub(crate) struct Left {
     /// Per repo, with the message for a person when it failed.
     repos: Vec<(String, Result<(), String>)>,
     /// What still stands although no repo failed.
     other: Option<String>,
+    /// What a person should do although everything that can be deleted is.
+    pub warnings: Vec<String>,
 }
 
 impl Left {
-    fn removed(&self) -> bool {
+    pub fn removed(&self) -> bool {
         self.other.is_none() && self.repos.iter().all(|(_, r)| r.is_ok())
     }
 
-    fn to_json(&self, id: &str, removed: bool) -> Value {
+    pub fn outcome(&self) -> &'static str {
+        if self.removed() {
+            "removed"
+        } else {
+            "partial"
+        }
+    }
+
+    pub fn record_rows(&self) -> Vec<Value> {
+        let rows = self.repos.iter();
+        rows.map(|(name, r)| json!({"name": name, "removed": r.is_ok()}))
+            .collect()
+    }
+
+    pub fn to_json(&self, id: &str, removed: bool) -> Value {
         let rows: Vec<Value> = self
             .repos
             .iter()
@@ -228,12 +296,12 @@ impl Left {
 
 /// Clears git's entries of the intent's worktrees and deletes every `delete-*` folder, repo by
 /// repo. One failure does not stop the other repos.
-fn delete_all(hub: &Path, id: &str, places: &Places) -> Left {
+pub(crate) fn delete_all(hub: &Path, id: &str, places: &Places, mode: Mode) -> Left {
     let deleting = places.deleting();
     let in_folders = deleting.iter().flat_map(|d| worktree::names_in(d));
-    let entries = worktree::listed(hub, id);
     let mut names: BTreeSet<String> = in_folders.collect();
-    names.extend(entries.iter().flatten().map(|t| t.repo.clone()));
+    let (entries, warnings) = entries_of(hub, id, places, mode);
+    names.extend(entries.iter().flatten().map(|e| e.repo.clone()));
     let repos: Vec<(String, Result<(), String>)> = names
         .into_iter()
         .map(|name| {
@@ -241,8 +309,8 @@ fn delete_all(hub: &Path, id: &str, places: &Places) -> Left {
                 // Unknown whether git still lists it, so its folder stays for the next try.
                 Err(e) => Err(e.message.clone()),
                 Ok(all) => {
-                    let own: Vec<&Tree> = all.iter().filter(|t| t.repo == name).collect();
-                    delete_repo(places, &deleting, &name, &own)
+                    let own: Vec<&GitEntry> = all.iter().filter(|e| e.repo == name).collect();
+                    delete_repo(places, &deleting, &name, &own, mode)
                 }
             };
             (name, result)
@@ -254,45 +322,118 @@ fn delete_all(hub: &Path, id: &str, places: &Places) -> Left {
     }
     places.tidy();
     Left {
-        other: left_over(hub, id, places).filter(|_| repos.iter().all(|(_, r)| r.is_ok())),
+        other: left_over(hub, id, places, mode).filter(|_| repos.iter().all(|(_, r)| r.is_ok())),
         repos,
+        warnings,
     }
 }
 
-/// What still stands of a removal whose repos all succeeded; `None` when nothing does.
-fn left_over(hub: &Path, id: &str, places: &Places) -> Option<String> {
-    let still_listed = !matches!(worktree::listed(hub, id), Ok(t) if t.is_empty());
+/// An entry of git's worktree list that a deletion has to drop.
+struct GitEntry {
+    /// The repo folder of the intent it belongs to.
+    repo: String,
+    how: DropBy,
+}
+
+/// How an entry goes.
+enum DropBy {
+    /// `worktree::clear_missing`, which refuses a person's lock: the clone and the path.
+    Strict(PathBuf, PathBuf),
+    /// `worktree::drop_approved`
+    Approved(worktree::Nested),
+}
+
+/// The entries that git still lists, in the order in which they go, and the warnings.
+fn entries_of(
+    hub: &Path,
+    id: &str,
+    places: &Places,
+    mode: Mode,
+) -> (Result<Vec<GitEntry>, Refused>, Vec<String>) {
+    if mode == Mode::Finished {
+        let entries = worktree::listed(hub, id).map(|all| {
+            let strict = all.into_iter().map(|t| GitEntry {
+                repo: t.repo,
+                how: DropBy::Strict(t.base, t.path),
+            });
+            strict.collect()
+        });
+        return (entries, Vec::new());
+    }
+    let survey = match worktree::survey(hub, id) {
+        Ok(survey) => survey,
+        Err(e) => return (Err(e), Vec::new()),
+    };
+    let approved = survey.entries.into_iter().filter_map(|n| {
+        Some(GitEntry {
+            repo: worktree::repo_of(places, &n.place)?,
+            how: DropBy::Approved(n),
+        })
+    });
+    let warnings = survey.unreadable.iter().map(|(repo, clone)| {
+        format!(
+            "git cannot read the clone `{}` of `{repo}`, so it may still list worktrees that are gone. After you repaired it, run `git worktree prune` there.",
+            clone.display()
+        )
+    });
+    (Ok(approved.collect()), warnings.collect())
+}
+
+/// What still stands of a removal whose repos all succeeded; `None` when nothing does. For a task,
+/// a clone that git cannot read is only a warning.
+fn left_over(hub: &Path, id: &str, places: &Places, mode: Mode) -> Option<String> {
+    let still_listed = match mode {
+        Mode::Finished => !matches!(worktree::listed(hub, id), Ok(t) if t.is_empty()),
+        Mode::Task => !matches!(worktree::survey(hub, id), Ok(s) if s.entries.is_empty()),
+    };
+    let again = mode.again();
     if !worktree::is_absent(&places.trash) {
         Some(format!(
-            "`{}` is not empty. Look at what is left there, then remove the intent again.",
+            "`{}` is not empty. Look at what is left there, then {again}.",
             places.trash.display()
         ))
     } else if still_listed {
         Some(format!(
-            "git may still list a worktree of `{id}`. Remove the intent again."
+            "git may still list a worktree of `{id}`. {}.",
+            capital(again)
         ))
     } else {
         None
     }
 }
 
-/// One repo: git's entry first, and its folder only when that entry is gone, so a later try still
+/// `text` as the start of a sentence.
+fn capital(text: &str) -> String {
+    let (first, rest) = text.split_at(1);
+    first.to_uppercase() + rest
+}
+
+/// One repo: git's entries first, and its folder only when they are gone, so a later try still
 /// finds the clone in the folder's `.git` file.
 fn delete_repo(
     places: &Places,
-    deleting: &[std::path::PathBuf],
+    deleting: &[PathBuf],
     repo: &str,
-    entries: &[&Tree],
+    entries: &[&GitEntry],
+    mode: Mode,
 ) -> Result<(), String> {
-    for t in entries {
-        worktree::clear_missing(&t.base, &t.path).map_err(|e| {
-            format!("`{repo}`: git could not drop its worktree entry: {e}. The intent stays listed. Remove it again.")
+    let (stays, again) = (mode.stays(), mode.again());
+    for e in entries {
+        let dropped = match &e.how {
+            DropBy::Strict(base, path) => worktree::clear_missing(base, path),
+            DropBy::Approved(entry) => worktree::drop_approved(entry),
+        };
+        dropped.map_err(|e| {
+            format!(
+                "`{repo}`: git could not drop its worktree entry: {e}. {stays} {}.",
+                capital(again)
+            )
         })?;
     }
     for folder in deleting {
         delete_folder(places, folder, repo).map_err(|e| {
             format!(
-                "`{repo}`: could not delete `{}`: {e}. The intent stays listed. Make the folder deletable, then remove the intent again.",
+                "`{repo}`: could not delete `{}`: {e}. {stays} Make the folder deletable, then {again}.",
                 folder.join(repo).display()
             )
         })?;
@@ -301,7 +442,8 @@ fn delete_repo(
 }
 
 /// The only code that deletes files: one entry of a `delete-<ms>` folder directly in the intent's
-/// trash. Both are checked here again. Links inside are removed, never followed.
+/// trash. Both are checked here again. Links are removed, never followed, inside the entry and in
+/// place of it.
 fn delete_folder(places: &Places, folder: &Path, entry: &str) -> Result<(), String> {
     let name = folder.file_name().unwrap_or_default().to_string_lossy();
     let mut parts = Path::new(entry).components();
@@ -317,10 +459,20 @@ fn delete_folder(places: &Places, folder: &Path, entry: &str) -> Result<(), Stri
     {
         return Err("it is not a folder of this removal".into());
     }
-    if !worktree::child_dir(folder, entry)? {
+    let path = folder.join(entry);
+    let is_link_or_file = std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir());
+    let deleted = if is_link_or_file {
+        // Windows removes a link to a folder as a folder.
+        std::fs::remove_file(&path).or_else(|e| match cfg!(windows) {
+            true => std::fs::remove_dir(&path),
+            false => Err(e),
+        })
+    } else if worktree::child_dir(folder, entry)? {
+        std::fs::remove_dir_all(&path)
+    } else {
         return Ok(());
-    }
-    std::fs::remove_dir_all(folder.join(entry)).map_err(|e| e.to_string())
+    };
+    deleted.map_err(|e| e.to_string())
 }
 
 // ---- Which intents are hidden ----
@@ -422,7 +574,7 @@ fn planned(hub: &Path, id: &str) -> Result<(Vec<Value>, bool), Refused> {
 
 /// The git-ignored files and folders of a worktree, and how many folders were left out. Files come
 /// first and are never cut: one can be a local `.env`.
-fn ignored(t: &Tree) -> Result<(Vec<String>, usize), String> {
+pub(crate) fn ignored(t: &Tree) -> Result<(Vec<String>, usize), String> {
     let out = t.look().read(&[
         "ls-files",
         "--others",
@@ -450,7 +602,7 @@ fn ignored(t: &Tree) -> Result<(Vec<String>, usize), String> {
     Ok((shown.collect(), more))
 }
 
-fn places(hub: &Path, id: &str) -> Result<Places, Refused> {
+pub(crate) fn places(hub: &Path, id: &str) -> Result<Places, Refused> {
     Places::of(hub, id).map_err(|m| refuse(404, "no_intent", m))
 }
 
@@ -907,7 +1059,6 @@ mod tests {
     use super::*;
     use crate::worktree::tests::{repo, sh};
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
 
     /// A hub with a finished intent `x` that has clean worktrees of `a` and `b`.
     fn done(name: &str) -> PathBuf {
@@ -1507,6 +1658,73 @@ mod tests {
             writable(&left, true);
             assert_removed(&hub);
         }
+    }
+
+    // ---- Deleting in the two modes ----
+
+    /// Moves the worktrees of `x` to a `delete-<ms>` folder, as a confirmed deletion does.
+    fn approved(hub: &Path) -> Places {
+        let trees: Vec<Tree> = worktree::survey(hub, "x").unwrap().all().cloned().collect();
+        worktree::move_aside(hub, "x", &trees).unwrap();
+        let p = places(hub, "x").unwrap();
+        approve_folder(&p).unwrap();
+        p
+    }
+
+    /// AC38
+    #[test]
+    fn delete_all_of_a_task_goes_on_with_a_broken_clone() {
+        for hub_is_a_repo in [false, true] {
+            let hub = done("rm-mode-task");
+            if hub_is_a_repo {
+                sh(&hub, &["init", "-q"]);
+                sh(&hub, &["commit", "-q", "--allow-empty", "-m", "hub"]);
+            }
+            let p = approved(&hub);
+            crate::worktree::tests::break_clone(&base(&hub, "b"), "HEAD");
+            let left = delete_all(&hub, "x", &p, Mode::Task);
+            assert!(left.removed(), "{}", left.to_json("x", false));
+            assert!(!live(&hub).exists() && !trash(&hub).exists());
+            assert!(!worktree_list(&hub, "a").contains("worktrees/x/"));
+            assert_eq!(left.warnings.len(), 1);
+            for part in ["git worktree prune", &base(&hub, "b").display().to_string()] {
+                assert!(left.warnings[0].contains(part), "{}", left.warnings[0]);
+            }
+        }
+    }
+
+    /// AC25: `intent remove` stops when it cannot read every clone.
+    #[test]
+    fn delete_all_of_a_finished_intent_stops_at_a_broken_clone() {
+        let hub = done("rm-mode-finished");
+        let p = approved(&hub);
+        crate::worktree::tests::break_clone(&base(&hub, "b"), "HEAD");
+        let left = delete_all(&hub, "x", &p, Mode::Finished);
+        assert!(!left.removed() && left.warnings.is_empty());
+        let kept = p.deleting()[0].clone();
+        assert!(kept.join("a/README.md").is_file() && kept.join("b/README.md").is_file());
+        assert!(worktree_list(&hub, "a").contains("worktrees/x/"));
+    }
+
+    /// AC12
+    #[cfg(unix)]
+    #[test]
+    fn delete_folder_removes_a_link_and_never_its_target() {
+        use std::os::unix::fs::symlink;
+        let hub = done("rm-link-entry");
+        let p = places(&hub, "x").unwrap();
+        let outside = hub.parent().unwrap().join("outside");
+        write(outside.join("keep.txt"), "keep");
+        let folder = p.trash.join("delete-1");
+        write(folder.join("file"), "loose");
+        symlink(&outside, folder.join("folder-link")).unwrap();
+        symlink(outside.join("keep.txt"), folder.join("file-link")).unwrap();
+        symlink("nowhere", folder.join("broken-link")).unwrap();
+        for entry in ["file", "folder-link", "file-link", "broken-link"] {
+            delete_folder(&p, &folder, entry).unwrap();
+        }
+        assert!(snapshot(&folder).is_empty());
+        assert_eq!(snapshot(&outside).len(), 1);
     }
 
     // ---- What a task deletion would lose ----
