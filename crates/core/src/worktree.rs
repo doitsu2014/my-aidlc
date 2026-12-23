@@ -629,6 +629,14 @@ impl Tree {
         }
     }
 
+    /// Where a nested worktree is inside this one, with `/` separators.
+    pub(crate) fn path_of_nested(&self, n: &Nested) -> String {
+        let here = [canonical(&self.path), canonical(&self.folder)];
+        let inside = here.iter().find_map(|top| n.place.strip_prefix(top).ok());
+        let inside = inside.unwrap_or(&n.place).to_string_lossy();
+        inside.replace('\\', "/")
+    }
+
     fn is_moved(&self) -> bool {
         self.folder != self.path
     }

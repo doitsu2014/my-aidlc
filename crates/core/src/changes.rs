@@ -3,7 +3,7 @@
 //! Reads run in the base clone, which shares its branches with the worktree, so they still work
 //! after the worktree is gone. Everything read from git is untrusted text.
 
-use crate::{github, repos, stages, util, worktree};
+use crate::{github, losses, repos, stages, util, worktree};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -233,6 +233,70 @@ pub(crate) fn changed_files(look: &Look) -> Result<Vec<String>, String> {
     Ok(nul_parts(&out)
         .filter_map(|l| l.get(3..).map(str::to_owned))
         .collect())
+}
+
+/// The changed and untracked files of a worktree for a task deletion, and what is staged.
+#[derive(Debug, Default)]
+pub(crate) struct TaskChanges {
+    /// Sorted, as bytes: a path need not be UTF-8.
+    pub files: Vec<Vec<u8>>,
+    /// The staged changes as git prints them, with the ids of their contents.
+    pub staged: Vec<u8>,
+}
+
+/// Like [`changed_files`], but it gives the same answer wherever the worktree stands: git never
+/// goes into a repo inside it, whose links back may be broken there. `inner` are those repos;
+/// files at or below one are left out, because the repo itself is named instead.
+pub(crate) fn task_changes(look: &Look, inner: &[Vec<u8>]) -> Result<TaskChanges, String> {
+    let out = look.read_strict(
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ],
+        None,
+        &[],
+    )?;
+    // `XY path`; the path of a folder ends with `/`.
+    let mut files: Vec<Vec<u8>> = nul_bytes(&out)
+        .filter_map(|l| Some((l.get(..2)?, l.get(3..)?)))
+        .filter(|(status, path)| {
+            let path = path.strip_suffix(b"/").unwrap_or(path);
+            *status != b"??" || !inner.iter().any(|r| losses::is_at_or_below(path, r))
+        })
+        .map(|(_, path)| path.to_vec())
+        .collect();
+    let has_commit = look
+        .read_strict(&["rev-parse", "-q", "--verify", "HEAD^{commit}"], None, &[])
+        .is_ok();
+    let head = if has_commit {
+        "HEAD".to_owned()
+    } else {
+        // The empty tree.
+        let id = look.read_strict(&["hash-object", "-t", "tree", "--stdin"], None, &[])?;
+        String::from_utf8_lossy(&id).trim().to_owned()
+    };
+    // The status above ignores a submodule, so a staged commit of one is only found here.
+    let staged = look.read_strict(
+        &[
+            "diff-index",
+            "--cached",
+            "--no-renames",
+            "--ignore-submodules=dirty",
+            "-z",
+            &head,
+        ],
+        None,
+        &[],
+    )?;
+    // `:<modes and ids>`, then the path.
+    files.extend(nul_bytes(&staged).skip(1).step_by(2).map(<[u8]>::to_vec));
+    files.sort();
+    files.dedup();
+    Ok(TaskChanges { files, staged })
 }
 
 /// An edited file that `git status` leaves out, because its index entry is marked.

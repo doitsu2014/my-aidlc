@@ -77,6 +77,19 @@ fn special(_: &std::fs::Metadata) -> &'static str {
 /// Looks at everything below `folder`. An entry that cannot be read is a finding, not an error.
 pub(crate) fn walk(folder: &Path) -> Walk {
     let mut out = Walk::default();
+    // A link or a file in place of the folder is all there is.
+    match kind_of(folder) {
+        Ok(Kind::Folder) => {}
+        Ok(kind) => {
+            out.entries.insert(Vec::new(), kind);
+            return out;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return out,
+        Err(_) => {
+            out.unreadable.push(Vec::new());
+            return out;
+        }
+    }
     let mut folders = vec![(folder.to_path_buf(), Vec::new())];
     while let Some((dir, at)) = folders.pop() {
         let entries = std::fs::read_dir(&dir).and_then(|d| d.collect::<Result<Vec<_>, _>>());
@@ -325,6 +338,11 @@ mod tests {
         assert_ne!(before.0, digest(&inside.join("file-link")));
         assert_ne!(before.1, walk_digest(&inside));
         digest(&inside.join("pipe"));
+        // A link in place of the folder is not followed either.
+        symlink(&outside, dir.join("top")).unwrap();
+        let top = walk(&dir.join("top")).entries;
+        assert_eq!(top.len(), 1);
+        assert!(matches!(top[&b""[..]], Kind::Link(_)));
     }
 
     #[cfg(unix)]

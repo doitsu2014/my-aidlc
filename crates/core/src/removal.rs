@@ -8,7 +8,9 @@
 
 use crate::ask::{refuse, Refused};
 use crate::audit::{self, Scope, Via};
-use crate::worktree::{self, Places, Tree};
+use crate::losses::{self, Walk};
+use crate::util::Fingerprint;
+use crate::worktree::{self, Places, StrayKind, Tree};
 use crate::{changes, db, home, intent, runner, telemetry, util};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -515,7 +517,7 @@ fn check_tree(id: &str, t: &Tree) -> Result<(), Refused> {
         if !worktree::is_own_tree(t) {
             return Err(worktree::not_a_worktree(repo, &t.folder));
         }
-        submodules = initialised_submodules(t).map_err(git_failed)?;
+        submodules = initialised_submodules(t, &t.look()).map_err(git_failed)?;
         let changed = changes::changed_files(&t.look()).map_err(git_failed)?;
         // A submodule with commits of its own shows as a change: name the submodule instead.
         if !changed.is_empty() && !changed.iter().any(|f| submodules.contains(f)) {
@@ -593,8 +595,8 @@ fn hidden_edits(id: &str, repo: &str, hidden: &[changes::HiddenEdit]) -> Refused
 }
 
 /// The submodules of the worktree that hold files.
-fn initialised_submodules(t: &Tree) -> Result<Vec<String>, String> {
-    let out = t.look().read(&["ls-files", "--stage", "-z"])?;
+fn initialised_submodules(t: &Tree, look: &changes::Look) -> Result<Vec<String>, String> {
+    let out = look.read(&["ls-files", "--stage", "-z"])?;
     // `<mode> <object> <stage>\t<path>`; a submodule has mode 160000.
     Ok(changes::nul_parts(&out)
         .filter(|l| l.starts_with("160000 "))
@@ -621,6 +623,283 @@ fn is_saved(t: &Tree) -> Result<bool, String> {
         ],
     )?;
     Ok(!refs.is_empty())
+}
+
+// ---- What a task deletion would lose ----
+
+/// The most files, hidden edits and commits that are named per worktree.
+const SHOWN_MAX: usize = 200;
+
+/// Why a worktree can hold more work than can be listed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Reason {
+    /// `locked`, `nested_worktree`, `submodule`, `git_repository`, `not_a_worktree`,
+    /// `clone_unreadable`, `git_failed`, `link_or_file` or `unreadable_entry`.
+    pub reason: &'static str,
+    /// Inside the worktree; empty for the worktree itself.
+    pub path: String,
+    /// The text of a person's lock, or git's error.
+    pub note: String,
+}
+
+/// All unsaved work of one worktree.
+#[derive(Debug, Clone)]
+pub(crate) struct Found {
+    pub repo: String,
+    path: String,
+    pub changed: Vec<String>,
+    pub hidden: Vec<changes::HiddenEdit>,
+    /// `<12 characters of the id> <subject>`
+    pub commits: Vec<String>,
+    /// Not empty: the lists above may be incomplete.
+    pub unlistable: Vec<Reason>,
+    /// Changes when any of the loss does, and only then.
+    pub code: String,
+}
+
+impl Found {
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty()
+            && self.hidden.is_empty()
+            && self.commits.is_empty()
+            && self.unlistable.is_empty()
+    }
+
+    /// For a person: `{repo, path, files, hidden_files, commits, more, unlistable}`.
+    pub fn to_json(&self) -> Value {
+        let all = [self.changed.len(), self.hidden.len(), self.commits.len()];
+        let more: usize = all.iter().map(|n| n.saturating_sub(SHOWN_MAX)).sum();
+        let hidden = self.hidden.iter().take(SHOWN_MAX);
+        let hidden: Vec<Value> = hidden
+            .map(|h| json!({"path": h.shown(), "mark": h.mark}))
+            .collect();
+        json!({"repo": self.repo, "path": self.path,
+            "files": &self.changed[..all[0].min(SHOWN_MAX)], "hidden_files": hidden,
+            "commits": &self.commits[..all[2].min(SHOWN_MAX)], "more": more,
+            "unlistable": self.reasons_json()})
+    }
+
+    fn reasons_json(&self) -> Value {
+        if self.unlistable.is_empty() {
+            return Value::Null;
+        }
+        let rows = self.unlistable.iter();
+        rows.map(|r| {
+            let mut row = json!({"reason": r.reason, "path": r.path});
+            if !r.note.is_empty() {
+                row["note"] = json!(r.note);
+            }
+            row
+        })
+        .collect()
+    }
+
+    /// For the record of a deletion, without any file name.
+    pub fn counts(&self) -> Value {
+        let mut reasons: Vec<&str> = self.unlistable.iter().map(|r| r.reason).collect();
+        reasons.dedup();
+        json!({"name": self.repo, "files": self.changed.len(), "hidden_files": self.hidden.len(),
+            "commits": self.commits.len(), "unlistable": reasons})
+    }
+}
+
+/// Finds all that deleting this worktree would lose, and stops at nothing: what git or the disk
+/// refuses to tell becomes a reason. `stray` is set for a folder that git cannot check at all. The
+/// answer is the same in place, moved aside and put back. `check_tree` is the strict check of
+/// [`remove`] with an order and messages of its own.
+pub(crate) fn inspect(t: &Tree, stray: Option<StrayKind>) -> Found {
+    let mut reasons: Vec<Reason> = Vec::new();
+    let mut add = |reason, path: String, note: String| {
+        reasons.push(Reason { reason, path, note });
+    };
+    if let Some(kind) = stray {
+        let reason = match kind {
+            StrayKind::NotAWorktree => "not_a_worktree",
+            StrayKind::CloneUnreadable => "clone_unreadable",
+            StrayKind::LinkOrFile => "link_or_file",
+        };
+        add(reason, String::new(), String::new());
+    }
+    if let Some(text) = &t.locked {
+        add("locked", String::new(), text.clone());
+    }
+    let mut known: Vec<Vec<u8>> = Vec::new();
+    for n in &t.nested {
+        let path = t.path_of_nested(n);
+        known.push(path.clone().into_bytes());
+        add("nested_worktree", path, n.lock.clone().unwrap_or_default());
+    }
+
+    let look = t.look_by_git_dir();
+    // Without a git folder of its own, git would look for a repo above the worktree.
+    let git_dir = t.git_dir.as_ref().filter(|_| t.exists && stray.is_none());
+    if git_dir.is_some() {
+        match initialised_submodules(t, &look) {
+            Ok(found) => {
+                for path in found {
+                    known.push(path.clone().into_bytes());
+                    add("submodule", path, String::new());
+                }
+            }
+            Err(m) => add("git_failed", String::new(), m),
+        }
+    }
+    let modules = git_dir.map(|d| losses::walk(&d.join("modules")));
+    let modules = modules.filter(|w| !w.entries.is_empty() || !w.unreadable.is_empty());
+    if modules.is_some() && !reasons.iter().any(|r| r.reason == "submodule") {
+        reasons.push(Reason {
+            reason: "submodule",
+            path: String::new(),
+            note: String::new(),
+        });
+    }
+
+    let walk = losses::walk(&t.folder);
+    let shown = |path: &[u8]| String::from_utf8_lossy(path).into_owned();
+    let inner = walk.inner_repos(&known);
+    let mut add = |reason, path: String, note: String| {
+        reasons.push(Reason { reason, path, note });
+    };
+    for path in &inner {
+        add("git_repository", shown(path), String::new());
+    }
+    for path in &walk.unreadable {
+        add("unreadable_entry", shown(path), String::new());
+    }
+
+    let mut listed = Listed::default();
+    if let Some(git_dir) = git_dir {
+        known.extend(inner);
+        match changes::task_changes(&look, &known) {
+            Ok(found) => listed.changes = found,
+            Err(m) => add("git_failed", String::new(), m),
+        }
+        match changes::hidden_edits(&look, git_dir) {
+            Ok(found) => listed.hidden = found,
+            Err(m) => add("git_failed", String::new(), m),
+        }
+    }
+    if t.detached && !t.listed.is_empty() {
+        match unsaved_commits(t) {
+            Ok(found) => listed.commits = found,
+            Err(m) => add("git_failed", String::new(), m),
+        }
+    }
+    let code = match listed.code(t) {
+        Ok(code) if reasons.is_empty() => code,
+        Ok(_) => unlistable_code(t, &reasons, &walk, modules.as_ref()),
+        Err(path) => {
+            reasons.push(Reason {
+                reason: "unreadable_entry",
+                path: shown(&path),
+                note: String::new(),
+            });
+            unlistable_code(t, &reasons, &walk, modules.as_ref())
+        }
+    };
+    Found {
+        repo: t.repo.clone(),
+        path: t.path.display().to_string(),
+        changed: listed.changes.files.iter().map(|p| shown(p)).collect(),
+        hidden: listed.hidden,
+        commits: listed
+            .commits
+            .iter()
+            .map(|(id, subject)| format!("{} {subject}", id.get(..12).unwrap_or(id)))
+            .collect(),
+        unlistable: reasons,
+        code,
+    }
+}
+
+/// The unsaved work that git names.
+#[derive(Default)]
+struct Listed {
+    changes: changes::TaskChanges,
+    hidden: Vec<changes::HiddenEdit>,
+    /// `(id, subject)`
+    commits: Vec<(String, String)>,
+}
+
+impl Listed {
+    /// Covers the content of every file, not only its name. The path of a file that cannot be read
+    /// is the error.
+    fn code(&self, t: &Tree) -> Result<String, Vec<u8>> {
+        let mut f = Fingerprint::default();
+        let mut file = |path: &[u8], mark: &str| {
+            f.part(path);
+            f.part(mark.as_bytes());
+            losses::digest_file(&t.folder.join(changes::path_of(path)), &mut f)
+                .map_err(|_| path.to_vec())
+        };
+        for path in &self.changes.files {
+            file(path, "")?;
+        }
+        for h in &self.hidden {
+            file(&h.path, h.mark)?;
+        }
+        f.part(&self.changes.staged);
+        for (id, _) in &self.commits {
+            f.part(id.as_bytes());
+        }
+        Ok(f.finish())
+    }
+}
+
+/// Covers the reasons and everything on disk, and nothing that git prints about the files: its
+/// texts can differ after the move.
+fn unlistable_code(t: &Tree, reasons: &[Reason], walk: &Walk, modules: Option<&Walk>) -> String {
+    let mut f = Fingerprint::default();
+    let mut kinds: Vec<(&str, &str)> = reasons.iter().map(|r| (r.reason, &*r.path)).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    for (reason, path) in kinds {
+        f.part(reason.as_bytes());
+        f.part(path.as_bytes());
+    }
+    // A lock without a reason is not the same as no lock.
+    let lock = |f: &mut Fingerprint, reason: &Option<String>| {
+        f.part(if reason.is_some() { b"locked" } else { b"" });
+        f.part(reason.as_deref().unwrap_or_default().as_bytes());
+    };
+    f.part(t.head.as_bytes());
+    lock(&mut f, &t.locked);
+    for n in &t.nested {
+        f.part(t.path_of_nested(n).as_bytes());
+        f.part(n.head.as_bytes());
+        lock(&mut f, &n.lock);
+    }
+    for w in [Some(walk), modules].into_iter().flatten() {
+        f.part(b"walk");
+        w.digest(&mut f);
+    }
+    f.finish()
+}
+
+/// The commits of a detached HEAD that are on no branch, remote branch or tag, newest first.
+fn unsaved_commits(t: &Tree) -> Result<Vec<(String, String)>, String> {
+    if is_saved(t)? {
+        return Ok(Vec::new());
+    }
+    let out = worktree::clone_git(
+        &t.base,
+        &[
+            "log",
+            "--no-color",
+            "--no-show-signature",
+            "--format=%H %s",
+            &t.head,
+            "--not",
+            "--branches",
+            "--remotes",
+            "--tags",
+        ],
+    )?;
+    let split = |l: &str| {
+        let (id, subject) = l.split_once(' ').unwrap_or((l, ""));
+        (id.to_owned(), subject.to_owned())
+    };
+    Ok(out.lines().map(split).collect())
 }
 
 #[cfg(test)]
@@ -1228,6 +1507,373 @@ mod tests {
             writable(&left, true);
             assert_removed(&hub);
         }
+    }
+
+    // ---- What a task deletion would lose ----
+
+    /// `inspect` of worktree `a`, wherever it is now.
+    fn inspected(hub: &Path) -> Found {
+        let found = worktree::survey(hub, "x").unwrap();
+        let stray = found.strays.iter().find(|s| s.tree.repo == "a");
+        let tree = found.trees.iter().find(|t| t.repo == "a");
+        match (stray, tree) {
+            (Some(s), _) => inspect(&s.tree, Some(s.kind)),
+            (None, Some(t)) => inspect(t, None),
+            _ => panic!("no worktree a"),
+        }
+    }
+
+    fn reasons(f: &Found) -> Vec<(&str, &str)> {
+        let all = f.unlistable.iter();
+        all.map(|r| (r.reason, r.path.as_str())).collect()
+    }
+
+    fn text(p: &Path) -> String {
+        util::git_path(p).to_string_lossy().into_owned()
+    }
+
+    /// `a` with a changed file, an untracked one and an edit under each mark.
+    fn with_unsaved_work(name: &str) -> PathBuf {
+        let hub = done(name);
+        ignore(&hub, "scratch/\n");
+        let a = live(&hub).join("a");
+        for file in ["changed", "skipped", "assumed", "src/tracked"] {
+            write(a.join(file), "one\n");
+        }
+        sh(&a, &["add", "."]);
+        sh(&a, &["commit", "-q", "-m", "files"]);
+        sh(&a, &["update-index", "--skip-worktree", "skipped"]);
+        sh(&a, &["update-index", "--assume-unchanged", "assumed"]);
+        for file in ["changed", "skipped", "assumed", "new/untracked"] {
+            write(a.join(file), "two two\n");
+        }
+        hub
+    }
+
+    /// A submodule `sub` of `a` made with `git submodule update --init`, whose `.git` file then
+    /// has a relative path.
+    fn add_submodule(hub: &Path) -> PathBuf {
+        let a = live(hub).join("a");
+        let source = text(&hub.parent().unwrap().join("work/acme/a"));
+        let allow = ["-c", "protocol.file.allow=always", "submodule"];
+        sh(&a, &[&allow[..], &["add", "-q", &source, "sub"]].concat());
+        sh(
+            &a,
+            &["commit", "-q", "-m", "sub", "--", ".gitmodules", "sub"],
+        );
+        sh(&a, &["submodule", "deinit", "-q", "-f", "sub"]);
+        let git_dir = PathBuf::from(sh(&a, &["rev-parse", "--absolute-git-dir"]));
+        std::fs::remove_dir_all(git_dir.join("modules")).unwrap();
+        sh(&a, &[&allow[..], &["update", "-q", "--init"]].concat());
+        let link = std::fs::read_to_string(a.join("sub/.git")).unwrap();
+        assert!(link.starts_with("gitdir: ../"), "{link}");
+        write(a.join("sub/README.md"), "changed inside\n");
+        git_dir
+    }
+
+    /// A worktree of `b` in the folder `at` of `a`, with a relative path in its `.git` file, as
+    /// `worktree.useRelativePaths` of a newer git writes it.
+    fn add_nested(hub: &Path, at: &str) {
+        let inner = live(hub).join("a").join(at).join("inner");
+        let args = ["worktree", "add", "-q", "--detach", &text(&inner)];
+        sh(&base(hub, "b"), &args);
+        let up = "../".repeat(5);
+        write(
+            inner.join(".git"),
+            &format!("gitdir: {up}repos/b/.git/worktrees/inner\n"),
+        );
+        assert_eq!(sh(&inner, &["status", "--porcelain"]), "");
+        write(inner.join("work.txt"), "mine");
+    }
+
+    fn init_repo(at: &Path) {
+        std::fs::create_dir_all(at).unwrap();
+        sh(at, &["init", "-q"]);
+        write(at.join("only.txt"), "here");
+        sh(at, &["add", "."]);
+        sh(at, &["commit", "-q", "-m", "only here"]);
+    }
+
+    /// AC44: the first and the second check of a deletion see the same, and so does the next one
+    /// after the folder was put back.
+    #[test]
+    fn inspect_is_equal_in_place_moved_and_put_back() {
+        type Case = (
+            &'static str,
+            fn(&Path),
+            &'static [(&'static str, &'static str)],
+        );
+        let cases: [Case; 16] = [
+            ("plain", |_| {}, &[]),
+            (
+                "submodule",
+                |h| {
+                    add_submodule(h);
+                },
+                &[("submodule", "sub")],
+            ),
+            (
+                "submodule with a new commit",
+                |h| {
+                    add_submodule(h);
+                    let sub = live(h).join("a/sub");
+                    sh(&sub, &["commit", "-q", "--allow-empty", "-m", "own"]);
+                },
+                &[("submodule", "sub")],
+            ),
+            (
+                "submodule with a staged commit",
+                |h| {
+                    add_submodule(h);
+                    let sub = live(h).join("a/sub");
+                    sh(&sub, &["commit", "-q", "--allow-empty", "-m", "own"]);
+                    sh(&live(h).join("a"), &["add", "sub"]);
+                },
+                &[("submodule", "sub")],
+            ),
+            (
+                "marked submodule",
+                |h| {
+                    add_submodule(h);
+                    let args = ["update-index", "--skip-worktree", "sub"];
+                    sh(&live(h).join("a"), &args);
+                },
+                &[("submodule", "sub")],
+            ),
+            (
+                "submodule that was removed",
+                |h| {
+                    add_submodule(h);
+                    let a = live(h).join("a");
+                    sh(&a, &["submodule", "deinit", "-q", "-f", "sub"]);
+                },
+                &[("submodule", "")],
+            ),
+            (
+                "nested worktree, untracked",
+                |h| add_nested(h, "other"),
+                &[("nested_worktree", "other/inner")],
+            ),
+            (
+                "nested worktree, tracked",
+                |h| add_nested(h, "src"),
+                &[("nested_worktree", "src/inner")],
+            ),
+            (
+                "nested worktree, ignored",
+                |h| add_nested(h, "scratch"),
+                &[("nested_worktree", "scratch/inner")],
+            ),
+            (
+                "locked nested worktree",
+                |h| {
+                    add_nested(h, "src");
+                    let inner = text(&live(h).join("a/src/inner"));
+                    let args = ["worktree", "lock", "--reason", "mine", &inner];
+                    sh(&base(h, "b"), &args);
+                },
+                &[("nested_worktree", "src/inner")],
+            ),
+            (
+                "own repo",
+                |h| init_repo(&live(h).join("a/new/repo")),
+                &[("git_repository", "new/repo")],
+            ),
+            (
+                "own repo around tracked files",
+                |h| init_repo(&live(h).join("a/src")),
+                &[("git_repository", "src")],
+            ),
+            (
+                "bare clone",
+                |h| {
+                    let source = text(&base(h, "a"));
+                    let to = text(&live(h).join("a/scratch/bare"));
+                    sh(h, &["clone", "-q", "--bare", &source, &to]);
+                },
+                &[("git_repository", "scratch/bare")],
+            ),
+            (
+                "locked",
+                |h| {
+                    let at = text(&live(h).join("a"));
+                    let args = ["worktree", "lock", "--reason", "usb", &at];
+                    sh(&base(h, "a"), &args);
+                },
+                &[("locked", "")],
+            ),
+            (
+                "damaged index",
+                |h| write(base(h, "a").join(".git/worktrees/a/index"), "broken"),
+                &[("git_failed", ""), ("git_failed", ""), ("git_failed", "")],
+            ),
+            (
+                "clone that git cannot read",
+                |h| crate::worktree::tests::break_clone(&base(h, "a"), "HEAD"),
+                &[("clone_unreadable", "")],
+            ),
+        ];
+        for (i, (name, make, expected)) in cases.into_iter().enumerate() {
+            let hub = with_unsaved_work(&format!("rm-same{i}"));
+            make(&hub);
+            let files = snapshot(&live(&hub));
+            let first = inspected(&hub);
+            assert_eq!(reasons(&first), expected, "{name}");
+            if !matches!(name, "damaged index" | "clone that git cannot read") {
+                for file in ["changed", "new/untracked"] {
+                    assert!(first.changed.iter().any(|f| f == file), "{name}: {file}");
+                }
+                assert!(first.changed.iter().all(|f| !f.contains("inner")), "{name}");
+                let marked: Vec<String> = first.hidden.iter().map(|h| h.shown()).collect();
+                assert_eq!(marked, ["assumed", "skipped"], "{name}");
+            }
+            if name == "submodule with a staged commit" {
+                assert!(first.changed.iter().any(|f| f == "sub"));
+            }
+            let trees: Vec<Tree> = worktree::survey(&hub, "x")
+                .unwrap()
+                .all()
+                .cloned()
+                .collect();
+            worktree::move_aside(&hub, "x", &trees).unwrap();
+            assert!(!live(&hub).exists());
+            let moved = inspected(&hub);
+            worktree::put_back(&hub, "x").unwrap();
+            let back = inspected(&hub);
+            for other in [&moved, &back] {
+                assert_eq!(reasons(other), reasons(&first), "{name}");
+                assert_eq!(other.changed, first.changed, "{name}");
+                assert_eq!(other.hidden, first.hidden, "{name}");
+                assert_eq!(other.commits, first.commits, "{name}");
+                assert_eq!(other.code, first.code, "{name}");
+            }
+            assert!(files == snapshot(&live(&hub)), "{name}: a check wrote");
+        }
+    }
+
+    /// AC16, AC40: whatever changes in the unsaved work changes the code, also when git's own list
+    /// stays the same.
+    #[test]
+    fn loss_code_changes_with_the_content() {
+        let hub = with_unsaved_work("rm-code");
+        let a = live(&hub).join("a");
+        let mut codes = vec![inspected(&hub).code];
+        let mut changed = |what: &str| {
+            let code = inspected(&hub).code;
+            assert!(!codes.contains(&code), "{what}");
+            codes.push(code);
+        };
+        write(a.join("changed"), "TWO TWO\n");
+        changed("a changed file of the same size");
+        write(a.join("skipped"), "TWO TWO\n");
+        changed("a hidden edit of the same size");
+        write(a.join("another"), "x");
+        changed("another file");
+        write(a.join("another"), "y");
+        sh(&a, &["add", "another"]);
+        changed("a staged file");
+        let staged = std::fs::read(a.join("another")).unwrap();
+        write(a.join("another"), "z");
+        sh(&a, &["add", "another"]);
+        std::fs::write(a.join("another"), staged).unwrap();
+        changed("only the staged content");
+        sh(&a, &["checkout", "-q", "--detach"]);
+        sh(&a, &["commit", "-q", "-m", "loose"]);
+        changed("a commit on no branch");
+
+        let inner = a.join("scratch/repo");
+        init_repo(&inner);
+        changed("another repo");
+        sh(&inner, &["commit", "-q", "--allow-empty", "-m", "next"]);
+        changed("a commit in it");
+        sh(&inner, &["branch", "later"]);
+        changed("a branch in it");
+        write(inner.join("only.txt"), "longer text");
+        changed("a file in it");
+    }
+
+    /// AC7
+    #[test]
+    fn inspect_names_commits_on_no_branch() {
+        let hub = done("rm-loose");
+        let a = live(&hub).join("a");
+        assert!(inspected(&hub).is_empty());
+        sh(&a, &["checkout", "-q", "--detach"]);
+        assert!(inspected(&hub).is_empty());
+        for subject in ["First try", "Second try"] {
+            sh(&a, &["commit", "-q", "--allow-empty", "-m", subject]);
+        }
+        let head = sh(&a, &["rev-parse", "HEAD"]);
+        let found = inspected(&hub);
+        assert_eq!(found.commits.len(), 2);
+        assert_eq!(found.commits[0], format!("{} Second try", &head[..12]));
+        // The folder is gone: the commits still are a loss.
+        std::fs::remove_dir_all(&a).unwrap();
+        let gone = inspected(&hub);
+        assert_eq!(gone.commits, found.commits);
+        assert!(gone.unlistable.is_empty());
+    }
+
+    /// The commit of a submodule stays in the worktree's git folder after `git submodule deinit`.
+    #[test]
+    fn inspect_covers_the_data_of_a_removed_submodule() {
+        let hub = done("rm-deinit");
+        let git_dir = add_submodule(&hub);
+        let a = live(&hub).join("a");
+        let sub = a.join("sub");
+        sh(&sub, &["commit", "-q", "-am", "only here"]);
+        sh(&a, &["submodule", "deinit", "-q", "-f", "sub"]);
+        assert_eq!(sh(&a, &["status", "--porcelain"]), "");
+        let found = inspected(&hub);
+        assert_eq!(reasons(&found), [("submodule", "")]);
+        write(git_dir.join("modules/sub/refs/heads/more"), "x");
+        assert_ne!(inspected(&hub).code, found.code);
+    }
+
+    #[test]
+    fn inspect_shows_at_most_200_files_and_counts_the_rest() {
+        let hub = done("rm-many");
+        let a = live(&hub).join("a");
+        for i in 0..203 {
+            write(a.join(format!("{i:03}")), "x");
+        }
+        let found = inspected(&hub);
+        let shown = found.to_json();
+        assert_eq!(shown["files"].as_array().unwrap().len(), 200);
+        assert_eq!(
+            (&shown["more"], &shown["unlistable"]),
+            (&json!(3), &Value::Null)
+        );
+        write(a.join("202"), "y");
+        assert_ne!(inspected(&hub).code, found.code, "the code covers all");
+        assert_eq!(found.counts()["files"], 203);
+    }
+
+    /// AC41
+    #[cfg(unix)]
+    #[test]
+    fn inspect_follows_no_link_and_opens_no_fifo() {
+        use std::os::unix::fs::symlink;
+        let hub = done("rm-links");
+        let a = live(&hub).join("a");
+        let outside = hub.parent().unwrap().join("outside.txt");
+        write(outside.clone(), "secret");
+        symlink(&outside, a.join("link")).unwrap();
+        symlink("..", a.join("parent")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(a.join("pipe"))
+            .status();
+        assert!(made.unwrap().success());
+        let found = inspected(&hub);
+        assert!(["link", "parent"]
+            .iter()
+            .all(|f| found.changed.iter().any(|c| c == f)));
+        write(outside.clone(), "changed");
+        assert_eq!(inspected(&hub).code, found.code);
+        std::fs::remove_file(a.join("link")).unwrap();
+        symlink("elsewhere", a.join("link")).unwrap();
+        assert_ne!(inspected(&hub).code, found.code);
+        assert_eq!(std::fs::read_to_string(outside).unwrap(), "changed");
     }
 
     // ---- A removal ----
