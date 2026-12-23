@@ -3144,7 +3144,7 @@ pub(crate) mod tests {
         }
 
         /// A runner whose `claude` waits until [`stop`] and calls no other program.
-        fn runner(hub: &Path) -> Runner {
+        pub(crate) fn runner(hub: &Path) -> Runner {
             let dir = hub.parent().unwrap();
             let claude = dir.join("fake-claude");
             let text = include_str!("../../../tests/fixtures/fake-claude.sh");

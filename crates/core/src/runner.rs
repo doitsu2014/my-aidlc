@@ -119,7 +119,7 @@ impl Run {
     pub(crate) fn unsure_process(&self) -> Option<String> {
         #[cfg(unix)]
         if crate::runner_loop::session(self) == crate::runner_loop::Session::Unknown {
-            return self.pid.map(|pid| format!("Process {pid} has the number of that session, but the hub cannot tell whether it is the session. Look at it with `ps -fp {pid}`. If it is the session, wait or stop it. If it is another program, restart that program so that it gets another number. Then try again."));
+            return self.pid.map(way_out);
         }
         None
     }
@@ -128,6 +128,11 @@ impl Run {
     pub(crate) fn may_work(&self) -> bool {
         self.is_live() || self.has_process()
     }
+}
+
+/// What a person can do about process `pid` when nobody can tell whether it is a session.
+pub(crate) fn way_out(pid: u32) -> String {
+    format!("Process {pid} has the number of that session, but the hub cannot tell whether it is the session. Look at it with `ps -fp {pid}`. If it is the session, wait or stop it. If it is another program, restart that program so that it gets another number. Then try again.")
 }
 
 /// HTTP status and error code, as the board routes return them.

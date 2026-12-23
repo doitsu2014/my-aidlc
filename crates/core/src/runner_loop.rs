@@ -28,6 +28,7 @@ const CI_EVERY_MS: i64 = 60_000;
 
 /// Why a queued run does not start yet.
 const BEING_REMOVED: &str = "its worktrees are being removed";
+const STILL_STOPPING: &str = "its earlier session is still stopping";
 
 pub struct Runner {
     hub: PathBuf,
@@ -35,6 +36,8 @@ pub struct Runner {
     tools: Tools,
     base_env: Vec<(String, String)>,
     children: HashMap<String, Child>,
+    /// Earlier sessions that outlived KILL, by their process: see [`Runner::end_earlier`].
+    killed: HashMap<String, u32>,
     /// When a running session's stage was first seen moved on.
     moved: HashMap<String, i64>,
     /// When each running session's usage was last recorded.
@@ -275,6 +278,7 @@ impl Runner {
             tools,
             base_env,
             children: HashMap::new(),
+            killed: HashMap::new(),
             moved: HashMap::new(),
             usage_at: HashMap::new(),
             ci_at: HashMap::new(),
@@ -384,8 +388,9 @@ impl Runner {
         }
     }
 
-    /// A paused run: its session (if this runner started one) is stopped, its usage recorded.
-    fn stop_paused(&mut self, id: &str, run: &Run) {
+    /// A run that is not `running`: its session (if this runner started one) is stopped, its usage
+    /// recorded. A person paused the run, and may have resumed it since.
+    fn stop_own(&mut self, id: &str, run: &Run) {
         if let Some(mut child) = self.children.remove(id) {
             kill_group(child.id(), Some(&mut child));
             let exit = child.try_wait().ok().flatten().map(exit_code);
@@ -551,11 +556,13 @@ impl Runner {
     pub fn tick(&mut self, now_ms: i64) {
         let (max_parallel, timeout_ms) = config::runner_limits(&self.hub);
         for (id, run) in runner::all(&self.hub) {
+            if run.state != "running" {
+                self.stop_own(&id, &run);
+            }
             match run.state.as_str() {
                 "running" => self.check_running(&id, &run, now_ms),
                 "done" => {}
                 "paused" => {
-                    self.stop_paused(&id, &run);
                     // A closed intent is done even while paused.
                     if let Some(n @ Next::Done(_)) = self.decide(&id, &run, None, now_ms) {
                         self.apply(&id, n, None, now_ms);
@@ -597,7 +604,7 @@ impl Runner {
             };
             match self.decide(&id, &run, None, now_ms) {
                 Some(Next::Spawn) => {
-                    if self.start(&id, &run, now_ms, timeout_ms) {
+                    if self.start(&id, now_ms, timeout_ms) {
                         running += 1;
                     }
                 }
@@ -661,8 +668,9 @@ impl Runner {
 
     /// Spawns the session for the intent's current stage; true when it is running. Holds the
     /// intent's lock until the session's pid is recorded: until then a removal of its worktrees
-    /// could not see that a session starts.
-    fn start(&mut self, id: &str, run: &Run, now_ms: i64, timeout_ms: i64) -> bool {
+    /// could not see that a session starts. The run records one process, so none is spawned before
+    /// the earlier one has surely ended: it would be forgotten, and its worktrees deleted.
+    fn start(&mut self, id: &str, now_ms: i64, timeout_ms: i64) -> bool {
         let _lock = match worktree::lock(&self.hub, id) {
             Ok(l) => l,
             Err(worktree::LockError::Busy) => {
@@ -681,7 +689,27 @@ impl Runner {
         if finished {
             return false;
         }
-        match self.try_start(id, run, now_ms, timeout_ms) {
+        let run = match runner::load(&self.hub, id) {
+            Ok(Some(run)) if run.state == "queued" => run,
+            // A person paused it since the caller read it.
+            Ok(_) => return false,
+            Err(e) => {
+                eprintln!("runner: {e}");
+                return false;
+            }
+        };
+        let started = match (self.end_earlier(id, &run), run.pid) {
+            (Session::Runs, _) => {
+                self.set(id, |r| r.reason = Some(STILL_STOPPING.into()));
+                return false;
+            }
+            (Session::Unknown, Some(pid)) => Err(format!(
+                "No new session was started, because an earlier session of this intent may still run. {}",
+                runner::way_out(pid)
+            )),
+            _ => self.try_start(id, &run, now_ms, timeout_ms),
+        };
+        match started {
             Ok(()) => true,
             Err(reason) => {
                 // The run is blocked at the stage it was about to start, not at its last one.
@@ -698,6 +726,29 @@ impl Runner {
                 false
             }
         }
+    }
+
+    /// Ends the earlier session of a run that is about to start, and says whether it has ended. A
+    /// process that may be another program is not signalled.
+    fn end_earlier(&mut self, id: &str, run: &Run) -> Session {
+        if self.children.contains_key(id) {
+            // It waits for its own child, so the end is certain whatever the system says.
+            self.stop_own(id, run);
+            return Session::Gone;
+        }
+        let mut now = session(run);
+        if let (Session::Runs, Some(pid)) = (now, run.pid) {
+            // Once is enough: a process that outlives KILL ends as soon as the system lets it, and
+            // each try would hold up every other run for seconds.
+            if self.killed.insert(id.to_owned(), pid) != Some(pid) {
+                kill_group(pid, None);
+                now = session(run);
+            }
+        }
+        if now != Session::Runs {
+            self.killed.remove(id);
+        }
+        now
     }
 
     fn try_start(
@@ -1444,6 +1495,102 @@ mod tests {
             run.pid = pid;
             assert_eq!(session(&run), Session::Gone, "{pid:?}");
         }
+    }
+
+    // ---- Starting a session ----
+
+    use crate::removal::tests::with_runner::runner as test_runner;
+
+    /// How often the `claude` of this hub was called.
+    fn calls(hub: &Path) -> usize {
+        std::fs::read_dir(hub.parent().unwrap().join("calls")).map_or(0, |dir| dir.count())
+    }
+
+    /// BR-RUN-18: a tick reads all runs first, and a person can pause one of them before its turn.
+    #[test]
+    fn run_paused_after_the_tick_read_it_is_not_started() {
+        let hub = intent::tests::at_build("start-paused");
+        let mut r = test_runner(&hub);
+        runner::enqueue(&hub, "x", 1).unwrap();
+        let paused = runner::pause(&hub, "x", 2).unwrap();
+
+        let started = r.start("x", util::now_ms(), 60_000);
+
+        assert!(!started);
+        assert_eq!(runner::load(&hub, "x").unwrap(), Some(paused));
+        assert_eq!(calls(&hub), 0, "a session was started and killed again");
+    }
+
+    fn born(pid: u32) -> String {
+        match process::look(pid) {
+            Found::Process { born, .. } => born,
+            other => panic!("{pid}: {other:?}"),
+        }
+    }
+
+    /// A queued run whose earlier session is surely `pid`.
+    fn queued_beside(hub: &Path, pid: u32, born: String) {
+        runner::enqueue(hub, "x", 1).unwrap();
+        let stored = runner::update(hub, "x", |cur| -> Result<Run, ()> {
+            Ok(Run {
+                pid: Some(pid),
+                ident: Some(Ident {
+                    born: Some(born),
+                    shown: None,
+                }),
+                ..cur.unwrap()
+            })
+        });
+        stored.unwrap().unwrap();
+    }
+
+    fn assert_still_stopping(hub: &Path, pid: u32) {
+        let run = runner::load(hub, "x").unwrap().unwrap();
+        assert_eq!(
+            (&*run.state, run.reason.as_deref(), run.pid),
+            ("queued", Some(STILL_STOPPING), Some(pid))
+        );
+        assert_eq!(calls(hub), 0, "a second session was started");
+    }
+
+    /// R6: a session that cannot be ended keeps the next one waiting, until it has ended.
+    #[test]
+    fn start_waits_for_a_session_that_cannot_be_ended() {
+        let hub = intent::tests::at_build("start-stuck");
+        let mut r = test_runner(&hub);
+        // Signals go to its group, and it leads none: like KILL in a disk wait, they do not end it.
+        let mut stuck = Command::new("sleep").arg("60").spawn().unwrap();
+        queued_beside(&hub, stuck.id(), born(stuck.id()));
+
+        for _ in 0..2 {
+            assert!(!r.start("x", util::now_ms(), 60_000));
+            assert_still_stopping(&hub, stuck.id());
+        }
+        assert_eq!(r.killed.get("x"), Some(&stuck.id()));
+
+        stuck.kill().unwrap();
+        stuck.wait().unwrap();
+        assert!(r.start("x", util::now_ms(), 60_000));
+        assert!(r.killed.is_empty());
+        r.shutdown();
+    }
+
+    /// Signalling takes up to 7 seconds and holds up all runs, so a later tick only asks again.
+    #[test]
+    fn session_that_outlived_kill_is_not_signalled_again() {
+        let hub = intent::tests::at_build("start-killed");
+        let mut r = test_runner(&hub);
+        let mut stuck = crate::removal::tests::group_leader();
+        queued_beside(&hub, stuck.id(), born(stuck.id()));
+        r.killed.insert("x".into(), stuck.id());
+
+        let started = r.start("x", util::now_ms(), 60_000);
+
+        let still_runs = stuck.try_wait().unwrap().is_none();
+        stuck.kill().unwrap();
+        stuck.wait().unwrap();
+        assert!(!started && still_runs, "it was signalled again");
+        assert_still_stopping(&hub, stuck.id());
     }
 
     // ---- One question ----
