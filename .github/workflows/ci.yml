@@ -192,7 +192,7 @@ jobs:
           cd crates/web/browser-check
           npm ci
           failed=0
-          for script in monitor-remove logo suggest; do
+          for script in monitor-remove logo suggest task-delete board-table; do
             node "$script.mjs" "$out" || failed=1
           done
           exit "$failed"

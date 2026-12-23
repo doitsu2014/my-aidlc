@@ -5,7 +5,7 @@
 | Area | PAR |
 | Component | CLI `dtech-aidlc` |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.19.0 (parity), 2.24.0 (`intent model`), 2.25.0 (task edit/delete, pause/resume), 2.27.0 (answer, WIP), 2.35.0 (`intent remove`) |
+| Delivered in | 2.19.0 (parity), 2.24.0 (`intent model`), 2.25.0 (task edit/delete, pause/resume), 2.27.0 (answer, WIP), 2.35.0 (`intent remove`), 2.37.0 (`task delete` with a plan) |
 | Related | [App-01 App shell and settings](../app-hubs/01-app-shell-settings.md), [App-03 Hub and tasks](../app-hubs/03-hub-tasks.md), [App-06 Runner](../app-hubs/06-runner.md), [CLI runbook § Hub mode](../../cli-runbook.md#74-hub-mode-from-the-terminal) |
 
 ## 1. Summary
@@ -48,7 +48,7 @@ flowchart LR
 | ID | Requirement | Priority |
 |---|---|---|
 | BR-PAR-01 | Every Settings section has a CLI equivalent calling the same core function: `settings general\|workflow`, `repos add\|edit\|delete\|check`, `registry [remove]`, `port [<n>\|default]`, `token show\|rotate`, `github …`, `ai …`, `extensions list\|show\|save` (was BR-ACC-11) | M |
-| BR-PAR-02 | Tasks: `task new "<title>" [--type] [--description] [--hints]`, `task list`, `task show`, `task done`, `task edit`, `task delete`; `start "<idea>" --task <id> [--hints]` | M |
+| BR-PAR-02 | Tasks: `task new "<title>" [--type] [--description] [--hints]`, `task list`, `task show`, `task done`, `task edit`; `start "<idea>" --task <id> [--hints]`. `task delete <id>` shows the plan, deletes nothing and prints the next command; `--confirm <code>` deletes, and unsaved work needs `--discard-unsaved <code>` too. It is for people only, like `intent remove`. Exit code 1 if it was refused, needs the second code or is incomplete | M |
 | BR-PAR-03 | Runner control: `intent run\|retry\|pause\|resume <id>`, `intent model <id> <model\|default>`, `intent answer <id>` (JSON on stdin), `hub run [--hub <name>]` | M |
 | BR-PAR-04 | Work in progress: `intent commit <id> [--message]`, `intent pr <id> [--message]`, `intent ship <id> --reason [--message]` | S |
 | BR-PAR-05 | Gates: `approve`, `reject`, `back` call the same core function as `POST /api/intents/<id>/gate` (BR-GATE-03) | M |

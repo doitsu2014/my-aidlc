@@ -2,6 +2,45 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.37.0
+
+Restart the hub when no intent session is running. The version in the sidebar must be 2.37.0 or newer. Run `dtech-aidlc install` again in each project: it adds a deny rule, so an agent cannot delete tasks.
+
+Deleting a task:
+
+- **It now deletes the worktrees of all its intents**, from disk and from git's list, with their git-ignored files. Up to 2.36 they stayed. Intent folders and pages, local and remote branches, pull requests, telemetry and the worktrees of other tasks stay. This cannot be undone.
+- On the Board, a dialog first names the intents that will be closed, the sessions that will be stopped, and the worktrees and git-ignored files that will be deleted. Cancel changes nothing.
+- **Unsaved work can be deleted, but only after a second confirmation** that lists it: changed and untracked files, edits that `git status` hides, and commits on no branch. When a worktree is locked, holds another worktree, a submodule or another git repository, or cannot be checked, the second confirmation says that the loss cannot be listed completely.
+- Files, intents or sessions that appear after a confirmation stop the deletion, and the new state is shown. Nothing is deleted then.
+- When a folder cannot be deleted, the task stays, and the message names the repo and the folder. Delete the task again to finish.
+- An intent whose worktrees are deleted leaves the Monitor list. Tiles, charts and events still count it.
+- `dtech-aidlc task delete <id>` **deletes nothing by itself any more.** It shows the plan and prints the command that deletes, with `--confirm <code>`; unsaved work needs `--discard-unsaved <code>` too. It refuses inside an agent session. Change scripts that used it.
+- New routes: `GET /api/tasks/<id>/deletion` and `POST /api/tasks/<id>/delete`. `DELETE /api/tasks/<id>` is gone and answers 405, so a page that is still open from 2.36 cannot delete worktrees behind the old question. Reload it.
+- The `removals` log also names the task and says whether unsaved work was discarded and how much. It never holds file names.
+
+Known gaps. Read [runbook 7.6](docs/cli-runbook.md#76-delete-a-task) before you delete:
+
+- The edit set aside by a stopped `git rebase --autostash`, and commits on no branch that are not at `HEAD`, are not listed. Deleting the task or removing the intent loses them.
+- The edit set aside by a stopped `git merge --autostash` is not listed either. Deleting the task or removing the intent can lose it.
+- A link in place of a worktree whose target holds another git worktree cannot be deleted until you move that worktree out.
+
+Removing finished intents:
+
+- `dtech-aidlc intent remove` and Remove on Monitor refuse with `hidden_edits` when a file is edited but marked `skip-worktree` or `assume-unchanged`, because `git status` does not show such an edit. The message names the file and says how to clear the mark.
+
+Sessions:
+
+- **A change of the clock no longer makes a running session look ended.** In 2.35.0 to 2.36.1, after the clock of a Linux machine was set (WSL2 does this by itself), or after the time zone changed on macOS, `intent remove` and Remove on Monitor could delete the worktrees of a session that was still running. The hub now recognises a session on Linux by its start since the system started, and on macOS by its stored start time.
+- **Update and restart every hub and CLI on the machine.** An older one that still runs keeps the defect.
+- `intent remove`, Remove on Monitor and Delete of a task refuse with `session_running` when a process has the number of the session and the hub cannot tell whether it is the session. This can happen for sessions that an older version started. The message names the process and says what to do.
+- A hub that starts again now also finds and stops sessions that it missed before because the clock had changed. When it is not sure that a process is the session, it stops nothing, and the reason of the blocked run names the process. Look at it before you retry.
+- **Resume and Retry no longer start a second session beside one that still runs.** This could happen when a session was paused and resumed within a second, or after the hub had been killed. The first session was then forgotten, and its worktrees could be deleted while it worked. The hub now stops the earlier session first. When it cannot tell whether a process is that session, Resume and Retry still queue the intent, but instead of starting, the run is blocked, and the reason names the process. Retry works once the process has ended.
+- At its start, the hub clears the process number of ended sessions that an older version recorded. The Board then shows no PID for them.
+
+Board:
+
+- "Table" in the page bar shows the tasks as a table: 25 rows per page, newest first, with filters for text, status, type and repo hint. The view, filters and page stay when you open a task and come back. A reload shows the columns again.
+
 ## 2.36.1
 
 Update and restart the hub to get this change.

@@ -50,7 +50,7 @@ Then restart Claude Code and approve the `dtech-aidlc` MCP server.
 |---|---|
 | `.claude/agents/` | 7 subagents: planner, designer, builder, tester, releaser, operator, loop-manager |
 | `.claude/commands/` | 9 slash commands: one per stage, plus `status`, `loop` and `expand` |
-| `.claude/settings.json` | deny rules for the typed gates (`approve`, `reject`, `back`, `skip`, `close`) and for `intent remove`, and `Stop`/`SessionEnd` hooks for usage telemetry |
+| `.claude/settings.json` | deny rules for the typed gates (`approve`, `reject`, `back`, `skip`, `close`) and for `intent remove` and `task delete`, and `Stop`/`SessionEnd` hooks for usage telemetry |
 | `.mcp.json` | the `dtech-aidlc` MCP server (`dtech-aidlc-mcp`) |
 | `.dtech-aidlc/config.json` | created as `{}` if missing; an existing file is left alone |
 | `~/.dtech-aidlc/dtech-aidlc.db` | registers the project for the Monitor |

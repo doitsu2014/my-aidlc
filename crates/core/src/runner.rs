@@ -8,12 +8,39 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
 
-/// A spawned session's identity as `ps` shows it: start time (`lstart`) and the first command
-/// token. `recover` signals only when both still match (P2c fix 2).
+/// How a spawned session is recognised later. A part that could not be read is `None`, and that
+/// never matches anything.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ident {
+    /// What `process::look` calls the birth of the process. Not recorded up to 2.36.1.
+    pub born: Option<String>,
+    pub shown: Option<Shown>,
+}
+
+/// What `ps` showed: start time (`lstart`) and the first command token. Versions up to 2.36.1 know
+/// only this. On Linux the start time changes when the clock is set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
     pub start: String,
     pub argv0: String,
+}
+
+impl Ident {
+    /// `start` and `argv0` stay beside `born`, where older versions read them.
+    fn to_json(&self) -> Value {
+        let shown = self.shown.as_ref();
+        json!({"born": self.born, "start": shown.map(|s| &s.start), "argv0": shown.map(|s| &s.argv0)})
+    }
+
+    /// `None` when nothing is recorded. Half of what `ps` showed counts as nothing.
+    fn from_json(v: &Value) -> Option<Ident> {
+        let text = |k: &str| v[k].as_str().map(str::to_owned);
+        let shown = text("start")
+            .zip(text("argv0"))
+            .map(|(start, argv0)| Shown { start, argv0 });
+        let born = text("born");
+        (born.is_some() || shown.is_some()).then_some(Ident { born, shown })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,7 +71,7 @@ impl Run {
         json!({"state": self.state, "stage": self.stage, "queued_at": self.queued_at, "started_at": self.started_at,
                "pid": self.pid, "spawns": self.spawns, "retries": self.retries, "reason": self.reason,
                "log": self.log, "exit": self.exit, "timeout_ms": self.timeout_ms,
-               "ident": self.ident.as_ref().map(|i| json!({"start": i.start, "argv0": i.argv0})), "ai": self.ai,
+               "ident": self.ident.as_ref().map(Ident::to_json), "ai": self.ai,
                "session": self.session})
     }
 
@@ -64,13 +91,7 @@ impl Run {
             log: s("log"),
             exit: v["exit"].as_i64().and_then(|n| i32::try_from(n).ok()),
             timeout_ms: v["timeout_ms"].as_i64(),
-            ident: match (v["ident"]["start"].as_str(), v["ident"]["argv0"].as_str()) {
-                (Some(start), Some(argv0)) => Some(Ident {
-                    start: start.into(),
-                    argv0: argv0.into(),
-                }),
-                _ => None,
-            },
+            ident: Ident::from_json(&v["ident"]),
             ai: v["ai"].as_object().cloned().unwrap_or_default(),
             session: s("session"),
         })
@@ -80,6 +101,45 @@ impl Run {
     /// runner has not stopped it yet.
     pub fn is_live(&self) -> bool {
         self.state == "running" || (self.state == "paused" && self.pid.is_some())
+    }
+}
+
+/// What is known about the recorded process of a session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+// Without a runner there is no session, so only `Gone` is made.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) enum Session {
+    Runs,
+    /// A process has its number, and nothing says whether it is the session.
+    Unknown,
+    Gone,
+}
+
+impl Run {
+    /// Asks the system about the recorded process, whatever the state says. The answer can change
+    /// from one call to the next.
+    pub(crate) fn session(&self) -> Session {
+        #[cfg(unix)]
+        return crate::runner_loop::session(self);
+        #[cfg(not(unix))]
+        Session::Gone
+    }
+
+    /// Whether the recorded process of the session may still run. Only a sure end is an end,
+    /// because worktrees are deleted after it.
+    pub(crate) fn has_process(&self) -> bool {
+        self.session() != Session::Gone
+    }
+
+    /// What a person can do when [`Run::session`] answered `now`; `None` when that is known.
+    pub(crate) fn way_out(&self, now: Session) -> Option<String> {
+        let pid = self.pid.filter(|_| now == Session::Unknown)?;
+        Some(format!("Process {pid} has the number of that session, but the hub cannot tell whether it is the session. Look at it with `ps -fp {pid}`. If it is the session, wait or stop it. If it is another program, restart that program so that it gets another number. Then try again."))
+    }
+
+    /// Whether a session may still work in the intent's worktrees.
+    pub(crate) fn may_work(&self) -> bool {
+        self.is_live() || self.has_process()
     }
 }
 
@@ -1256,12 +1316,32 @@ mod tests {
         // A P2b file has neither `ident` nor `ai`.
         assert_eq!((r.ident.clone(), r.ai.is_empty()), (None, true));
         let mut r = run_at("running", "design");
-        r.ident = Some(Ident {
+        r.ai.insert("design".into(), json!({"profile": "corp", "model": "gw-sonnet", "model_source": "default_model", "at": "x"}));
+        let shown = Shown {
             start: "Mon Jan  1 00:00:00 2001".into(),
             argv0: "/bin/sh".into(),
-        });
-        r.ai.insert("design".into(), json!({"profile": "corp", "model": "gw-sonnet", "model_source": "default_model", "at": "x"}));
-        assert_eq!(Run::from_json(&r.to_json()), Ok(r));
+        };
+        for (born, shown) in [
+            (None, Some(shown.clone())),
+            (Some("boot/1"), None),
+            (Some("boot/1"), Some(shown)),
+        ] {
+            r.ident = Some(Ident {
+                born: born.map(str::to_owned),
+                shown,
+            });
+            assert_eq!(Run::from_json(&r.to_json()), Ok(r.clone()));
+        }
+        // Older versions read these two keys.
+        let v = r.to_json();
+        assert_eq!(
+            (&v["ident"]["start"], &v["ident"]["argv0"]),
+            (&json!("Mon Jan  1 00:00:00 2001"), &json!("/bin/sh"))
+        );
+        // Half an identity is none, so it cannot match a process.
+        let mut half = r.to_json();
+        half["ident"] = json!({"start": "Mon Jan  1 00:00:00 2001", "argv0": null});
+        assert_eq!(Run::from_json(&half).unwrap().ident, None);
     }
 
     /// P3b AC17: an intent the runner does not manage has a null view; a managed one shows state.

@@ -211,12 +211,44 @@ pub fn os_random(_buf: &mut [u8]) -> io::Result<()> {
 /// Stable content fingerprint used to bind review evidence to the exact artifact bytes.
 /// This is a revision identifier, not a cryptographic integrity or identity guarantee.
 pub fn fingerprint(bytes: &[u8]) -> String {
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
+    let mut f = Fingerprint::default();
+    f.update(bytes);
+    f.finish()
+}
+
+/// [`fingerprint`] of content that comes in pieces, so that a large file need not be in memory.
+pub(crate) struct Fingerprint {
+    hash: u64,
+    len: u64,
+}
+
+impl Default for Fingerprint {
+    fn default() -> Self {
+        Fingerprint {
+            hash: 0xcbf29ce484222325,
+            len: 0,
+        }
     }
-    format!("fnv1a64:{:016x}:{}", hash, bytes.len())
+}
+
+impl Fingerprint {
+    pub fn update(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.hash ^= u64::from(*byte);
+            self.hash = self.hash.wrapping_mul(0x100000001b3);
+        }
+        self.len += bytes.len() as u64;
+    }
+
+    /// Adds `bytes` with their length first, so that `ab`, `c` and `a`, `bc` differ.
+    pub fn part(&mut self, bytes: &[u8]) {
+        self.update(&(bytes.len() as u64).to_le_bytes());
+        self.update(bytes);
+    }
+
+    pub fn finish(&self) -> String {
+        format!("fnv1a64:{:016x}:{}", self.hash, self.len)
+    }
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -335,5 +367,21 @@ mod tests {
         for bad in ["", "../x", "a/b", "-a", "A", "a b", &"a".repeat(65)] {
             assert!(!valid_id(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn fingerprint_in_pieces_is_the_same_text() {
+        let mut f = Fingerprint::default();
+        for piece in [&b"one "[..], b"", b"two"] {
+            f.update(piece);
+        }
+        assert_eq!(f.finish(), fingerprint(b"one two"));
+        assert_eq!(fingerprint(b""), "fnv1a64:cbf29ce484222325:0");
+        let parts = |parts: [&[u8]; 2]| {
+            let mut f = Fingerprint::default();
+            parts.iter().for_each(|p| f.part(p));
+            f.finish()
+        };
+        assert_ne!(parts([b"ab", b"c"]), parts([b"a", b"bc"]));
     }
 }

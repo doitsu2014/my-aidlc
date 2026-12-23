@@ -4,14 +4,14 @@ use common::*;
 use dtech_aidlc_core::{config, install, stages};
 use serde_json::{json, Value};
 
-/// AC23
+/// AC27: an agent may delete neither an intent's worktrees nor a task's.
 #[test]
-fn install_denies_intent_remove() {
+fn install_denies_the_commands_that_delete_worktrees() {
     let root = tmp();
     install::install(&root, "claude").unwrap();
     let settings: Value = serde_json::from_str(&read(&root, ".claude/settings.json")).unwrap();
     let deny = settings["permissions"]["deny"].as_array().unwrap();
-    for rule in ["close", "intent remove"] {
+    for rule in ["close", "intent remove", "task delete"] {
         assert!(deny.contains(&json!(format!("Bash(dtech-aidlc {rule}:*)"))));
     }
 }
@@ -250,7 +250,7 @@ fn rerun_keeps_user_settings_and_writes_nothing_new() {
     assert_eq!(read(&root, ".mcp.json"), saved_mcp);
     assert_eq!(s["permissions"]["allow"], json!(["Bash(make:*)"]));
     let deny = s["permissions"]["deny"].as_array().unwrap();
-    assert_eq!(deny.len(), 7);
+    assert_eq!(deny.len(), 8);
     assert!(deny.contains(&json!("Bash(dtech-aidlc back:*)")));
     assert!(!deny.iter().any(|r| r.as_str().unwrap().contains("decide")));
     let m: Value = serde_json::from_str(&read(&root, ".mcp.json")).unwrap();

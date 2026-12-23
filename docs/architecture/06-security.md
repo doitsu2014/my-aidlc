@@ -28,7 +28,7 @@ flowchart LR
     KG --> RN
     RN -->|"AI env + GH_TOKEN"| AG
     TK -.->|"never"| AG
-    AG -.->|"denied: approve, reject, back, skip, close, decide,<br/>intent remove, token, gh pr merge, hub state writes"| GT
+    AG -.->|"denied: approve, reject, back, skip, close, decide,<br/>intent remove, task delete, token, gh pr merge, hub state writes"| GT
 ```
 
 ## Controls by layer
@@ -47,11 +47,12 @@ flowchart LR
 | An agent merges code | sessions are denied `gh pr merge`; the hub's own `gh` use is limited to `pr list` | `spawn.rs`, `github.rs` |
 | Secret leakage | keychain only; secrets passed over stdin to the keychain tool, never in argv; the session env is built from scratch with an allowlist; parent `ANTHROPIC_*`, `GH_TOKEN` and `GITHUB_TOKEN` are dropped; `mask_secrets` for display; telemetry holds no content | `keychain.rs`, `spawn.rs`, `util.rs`, `telemetry.rs` |
 | Path escape via extensions | canonicalized reads under the root; symlinks refused; repo blobs ≤ 64 KiB; base must be a 40-hex commit | `extension.rs` |
-| An agent removes worktrees | web: bearer token and our `Origin`, which sessions never get; terminal: `intent remove` refuses when `CLAUDECODE` or `DTECH_AIDLC_INTENT` is set, before it reads anything, and is denied in runner sessions and installed projects; no MCP tool | `settings.rs`, `spawn.rs`, `install.rs`, `http.rs` |
+| An agent removes worktrees or deletes a task | web: bearer token and our `Origin`, which sessions never get; terminal: `intent remove` and `task delete` refuse when `CLAUDECODE` or `DTECH_AIDLC_INTENT` is set, before they read anything, and are denied in runner sessions and installed projects; no MCP tool | `settings.rs`, `task_delete.rs`, `spawn.rs`, `install.rs`, `http.rs` |
 | A removal deletes work or another folder | two full checks in all repos, rename before deletion, one function that may delete (`delete_folder`: one entry of a `delete-<ms>` folder); links are removed, never followed; a failed check always refuses | `removal.rs`, `worktree.rs` |
+| A deleted task loses work that nobody saw | the loss code covers the content of every unsaved file, hidden edits, commits and what makes a loss unlistable; it is computed again after the move, and any difference puts the worktrees back and asks again; links are never followed, only regular files are read. Not covered: the autostash of a stopped rebase or merge, and commits on no branch that are not at `HEAD` ([runbook 7.6](../cli-runbook.md#76-delete-a-task)) | `task_deletion.rs`, `losses.rs`, `changes.rs` |
 | Task text steers the model of Suggest title (prompt injection) | the text is one JSON object the fixed prompt calls data; no tools, one turn, no MCP, no hooks; the answer must be one plain line of at most 200 characters, is shown as text and is used only when a person clicks | `title_suggest.rs`, `runner_loop.rs` |
 | Half-written state | atomic writes (tmp + rename) | `util::write_atomic` |
-| Mode 1 interactive sessions run gates | `install` adds `permissions.deny` for approve, reject, back, skip, close and `intent remove` to `.claude/settings.json`; the MCP server exposes no gate tool | `install.rs`, `mcp/mod.rs` |
+| Mode 1 interactive sessions run gates | `install` adds `permissions.deny` for approve, reject, back, skip, close, `intent remove` and `task delete` to `.claude/settings.json`; the MCP server exposes no gate tool | `install.rs`, `mcp/mod.rs` |
 
 ## What enforces what
 
@@ -74,7 +75,7 @@ Some boundaries are **code checks** that hold no matter what the agent does. Oth
 - **`git push` and `gh pr create` are allowed** for sessions, because Deploy needs them. Only merging is denied. Branch protection on GitHub is the real guard against an unreviewed change landing.
 - **Reviewer identity is not authenticated** (`identity_authenticated: false`). "Separate reviewer" is a process convention.
 - **No lock on an intent's state.** Concurrent writers to one intent can lose an update; only its worktrees have a lock.
-- **The terminal check of `intent remove` stops mistakes,** not an agent that clears its environment. This is the same limit as for `close`.
+- **The terminal check of `intent remove` and `task delete` stops mistakes,** not an agent that clears its environment. This is the same limit as for `close`.
 - **Suggest title sends task text to the AI provider,** with any secret or personal data in it. The form says so.
 - **The token sits in the URL fragment** of the first-open link, of in-app navigation and of the Board "Review" and "Open Settings" links (`Session::link`, same-origin paths only; visible on hover and in copied link addresses, revoked with `token rotate`), so it can end up in browser history on the local machine (BRD 04 accepts this as minor).
 - **Real-machine paths are untested by CI:** real `claude -p`, `gh` device login, the keychain and LLM gateways all use fakes in tests (NFR-TST-01).

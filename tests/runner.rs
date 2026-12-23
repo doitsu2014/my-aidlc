@@ -464,13 +464,93 @@ fn ps(pid: u32, field: &str) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_owned()
 }
 
+/// R6: an ended session of an older version gives its process number back, so no later program with
+/// that number can block a deletion. What may still run, and what has the new identity, stays.
+#[test]
+fn recover_forgets_ended_sessions_of_old_versions() {
+    use std::os::unix::process::CommandExt;
+    let fx = hub_fixture(&[]);
+    let mut dead = Command::new("true").process_group(0).spawn().unwrap();
+    dead.wait().unwrap();
+    let mut alive = Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let old = runner::Ident {
+        born: None,
+        shown: Some(runner::Shown {
+            start: "Mon Jan  1 00:00:00 2001".into(),
+            argv0: "sleep".into(),
+        }),
+    };
+    let new = runner::Ident {
+        born: Some("another start of the system/1".into()),
+        ..old.clone()
+    };
+    let cases = [
+        ("done", dead.id(), Some(&old), false),
+        ("done", dead.id(), None, false),
+        ("paused", dead.id(), Some(&old), false),
+        ("running", dead.id(), Some(&old), false),
+        ("done", alive.id(), Some(&old), true),
+        ("paused", alive.id(), Some(&old), true),
+        ("done", dead.id(), Some(&new), true),
+    ];
+    let ids: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .map(|(n, (state, pid, ident, _))| {
+            let id = add(&fx, &format!("S{n}"), n as i64);
+            set(&fx, &id, |r| {
+                r.state = (*state).into();
+                r.pid = Some(*pid);
+                r.ident = ident.cloned();
+            });
+            id
+        })
+        .collect();
+
+    runner_for(&fx, fake(&fx, "sleep"), base_env(&fx)).recover();
+
+    let still_runs = alive.try_wait().unwrap().is_none();
+    alive.kill().unwrap();
+    alive.wait().unwrap();
+    assert!(still_runs, "recover signalled a process it is not sure of");
+    for (id, (state, pid, ident, stays)) in ids.iter().zip(cases) {
+        let r = run(&fx, id);
+        let expected = match stays {
+            true => (Some(pid), ident.cloned()),
+            false => (None, None),
+        };
+        assert_eq!((r.pid, r.ident), expected, "{state} {ident:?}");
+        let state = if state == "running" { "blocked" } else { state };
+        assert_eq!(r.state, state, "{ident:?}");
+    }
+}
+
 /// P2c AC2: `recover` signals only a group whose recorded identity matches exactly.
 #[test]
 fn recover_needs_exact_ident() {
     use std::os::unix::process::CommandExt;
     let fx = hub_fixture(&[]);
     let tools = fake(&fx, "sleep");
-    // 1. A foreign process whose command line holds the claude path, with a wrong start time.
+    // 1. A real spawn through tick records the identity. First, because a tick ends a `running` entry
+    // without a handle, and `recover` would not see it.
+    let b = add(&fx, "B", 0);
+    let mut r1 = runner_for(&fx, tools.clone(), base_env(&fx));
+    r1.tick(util::now_ms());
+    let rb = run(&fx, &b);
+    assert_eq!(rb.state, "running", "{rb:?}");
+    assert!(rb.ident.is_some(), "{rb:?}");
+    let bpid = rb.pid.unwrap();
+    drop(r1);
+    // The clock was set since then: `ps` shows another start time for the same process.
+    set(&fx, &b, |r| {
+        let shown = r.ident.as_mut().unwrap().shown.as_mut().unwrap();
+        shown.start = "Mon Jan  1 00:00:00 2001".into();
+    });
+    // 2. A foreign process whose command line holds the claude path, with a wrong start time.
     let a = add(&fx, "A", 1);
     let script = format!("sleep 30; : {}", tools.claude.display());
     let mut foreign = Command::new("sh")
@@ -494,8 +574,11 @@ fn recover_needs_exact_ident() {
         r.pid = Some(fpid);
         r.started_at = Some(util::now_ms());
         r.ident = Some(runner::Ident {
-            start: "Mon Jan  1 00:00:00 2001".into(),
-            argv0,
+            born: None,
+            shown: Some(runner::Shown {
+                start: "Mon Jan  1 00:00:00 2001".into(),
+                argv0,
+            }),
         });
     });
     // 3. A P2b entry (no ident) on a live process group.
@@ -510,21 +593,18 @@ fn recover_needs_exact_ident() {
         r.pid = Some(p2b.id());
         r.started_at = Some(util::now_ms());
     });
-    // 2. A real spawn through tick records the identity.
-    let b = add(&fx, "B", 0);
-    let mut r1 = runner_for(&fx, tools.clone(), base_env(&fx));
-    r1.tick(util::now_ms());
-    let rb = run(&fx, &b);
-    assert_eq!(rb.state, "running", "{rb:?}");
-    assert!(rb.ident.is_some(), "{rb:?}");
-    let bpid = rb.pid.unwrap();
-    drop(r1);
 
     let mut r2 = runner_for(&fx, tools, base_env(&fx));
     r2.recover();
     for id in [&a, &b, &c] {
         assert_eq!(run(&fx, id).state, "blocked", "{id}");
     }
+    let reason = |id: &str| run(&fx, id).reason.unwrap();
+    for (id, pid) in [(&a, fpid), (&c, p2b.id())] {
+        let expected = format!("app serve restarted while plan was running; process {pid} may still be its session. Look at it with ps -fp {pid} before you retry.");
+        assert_eq!(reason(id), expected);
+    }
+    assert!(reason(&b).contains("the session was stopped"));
     assert!(group_alive(fpid), "recover signalled a foreign group");
     assert!(foreign.try_wait().unwrap().is_none());
     assert!(
@@ -547,6 +627,212 @@ fn recover_needs_exact_ident() {
             .unwrap();
         ch.wait().unwrap();
     }
+}
+
+// ---- No second session beside one that still runs ----
+
+/// The sessions a test started. Dropping it kills their process groups, also when an assertion
+/// failed: `Fx` only knows the recorded process of a `running` run.
+struct Sessions<'a> {
+    fx: &'a Fx,
+    pids: Vec<u32>,
+}
+
+impl Drop for Sessions<'_> {
+    fn drop(&mut self) {
+        let recorded = runner::all(&self.fx.hub);
+        self.pids.extend(recorded.iter().filter_map(|(_, r)| r.pid));
+        for pid in self.pids.iter().filter(|pid| group_alive(**pid)) {
+            util::signal_group(*pid, util::SIGKILL);
+        }
+    }
+}
+
+impl Sessions<'_> {
+    fn of(fx: &Fx) -> Sessions<'_> {
+        Sessions { fx, pids: vec![] }
+    }
+
+    /// Ticks until the first session of `id` runs and has written its log. Returns its process.
+    fn first(&mut self, r: &mut Runner, id: &str) -> u32 {
+        r.tick(util::now_ms());
+        let started = run(self.fx, id);
+        let pid = started.pid.unwrap();
+        self.pids.push(pid);
+        assert_eq!((&*started.state, started.spawns), ("running", 1));
+        wait_for_log(self.fx, id, "plan-1.log");
+        pid
+    }
+}
+
+/// Makes the record of `id` one of an older version whose start time does not fit any more.
+fn make_unsure(fx: &Fx, id: &str) {
+    set(fx, id, |r| {
+        let ident = r.ident.as_mut().unwrap();
+        ident.born = None;
+        ident.shown.as_mut().unwrap().start = "Mon Jan  1 00:00:00 2001".into();
+    });
+}
+
+fn kill_and_wait(pid: u32) {
+    util::signal_group(pid, util::SIGKILL);
+    let t = Instant::now();
+    while group_alive(pid) {
+        assert!(t.elapsed() < Duration::from_secs(10), "{pid} still alive");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Ticks, and checks that `id` got no session beside the one in `before`, and why.
+fn assert_not_started(r: &mut Runner, fx: &Fx, id: &str, before: &Run) {
+    r.tick(util::now_ms());
+    let after = run(fx, id);
+    let pid = before.pid.unwrap();
+    assert_eq!(after.state, "blocked", "{after:?}");
+    assert_eq!(
+        (after.pid, &after.ident, after.spawns),
+        (before.pid, &before.ident, before.spawns)
+    );
+    assert_eq!(calls(fx), 1, "a second session was started");
+    assert!(group_alive(pid), "the unsure process was signalled");
+    let reason = after.reason.unwrap();
+    for part in [
+        "No new session was started".to_owned(),
+        format!("Process {pid} has the number of that session"),
+        format!("`ps -fp {pid}`"),
+    ] {
+        assert!(reason.contains(&part), "{part:?} not in {reason}");
+    }
+}
+
+fn pause_and_resume(fx: &Fx, id: &str) {
+    runner::pause(&fx.hub, id, util::now_ms()).unwrap();
+    runner::resume(&fx.hub, id, util::now_ms()).unwrap();
+}
+
+/// R6, AC14: while nobody can tell whether the earlier session still runs, neither Resume nor Retry
+/// starts another one, and its worktrees cannot be removed. This ends with the process.
+#[test]
+fn unsure_session_lets_no_other_start() {
+    use dtech_aidlc_core::{audit::Via, removal};
+    // Paused before the hub started again, then resumed.
+    let fx = hub_fixture(&[]);
+    let id = add(&fx, "A", 1);
+    let tools = fake(&fx, "hang");
+    let mut sessions = Sessions::of(&fx);
+    let mut old = runner_for(&fx, tools.clone(), base_env(&fx));
+    let pid = sessions.first(&mut old, &id);
+    drop(old);
+    make_unsure(&fx, &id);
+    let before = run(&fx, &id);
+    runner::pause(&fx.hub, &id, util::now_ms()).unwrap();
+    let mut r = runner_for(&fx, tools, base_env(&fx));
+    r.recover();
+    runner::resume(&fx.hub, &id, util::now_ms()).unwrap();
+    assert_not_started(&mut r, &fx, &id, &before);
+    pause_and_resume(&fx, &id);
+    assert_not_started(&mut r, &fx, &id, &before);
+
+    intent::close(&fx.hub, &id, "not needed").unwrap();
+    let refused = removal::remove(&fx.hub, &id, Via::Cli).unwrap_err();
+    assert_eq!(refused.code, "session_running");
+    kill_and_wait(pid);
+    removal::remove(&fx.hub, &id, Via::Cli).unwrap();
+
+    // Blocked by the start of the hub, then retried.
+    let fx = hub_fixture(&[]);
+    let id = add(&fx, "A", 1);
+    let tools = fake(&fx, "hang");
+    let mut sessions = Sessions::of(&fx);
+    let mut old = runner_for(&fx, tools.clone(), base_env(&fx));
+    let pid = sessions.first(&mut old, &id);
+    drop(old);
+    make_unsure(&fx, &id);
+    let before = run(&fx, &id);
+    let mut r = runner_for(&fx, tools, base_env(&fx));
+    r.recover();
+    assert_eq!(run(&fx, &id).state, "blocked");
+    runner::retry(&fx.hub, &id, util::now_ms()).unwrap();
+    assert_not_started(&mut r, &fx, &id, &before);
+
+    kill_and_wait(pid);
+    runner::retry(&fx.hub, &id, util::now_ms()).unwrap();
+    r.tick(util::now_ms());
+    let again = run(&fx, &id);
+    assert_eq!((&*again.state, again.spawns), ("running", 2));
+    r.shutdown();
+}
+
+/// R6, AC14, BR-RUN-18: Pause and Resume between two ticks also end the earlier session.
+#[test]
+fn resume_before_the_next_tick_leaves_one_session() {
+    let fx = hub_fixture(&[]);
+    let id = add(&fx, "A", 1);
+    let mut sessions = Sessions::of(&fx);
+    let mut r = runner_for(&fx, fake(&fx, "hang"), base_env(&fx));
+    let first = sessions.first(&mut r, &id);
+    pause_and_resume(&fx, &id);
+
+    r.tick(util::now_ms());
+
+    let again = run(&fx, &id);
+    assert!(!group_alive(first), "two sessions: {first} and {again:?}");
+    assert_eq!((&*again.state, again.spawns), ("running", 2));
+    assert_ne!(again.pid, Some(first));
+    r.shutdown();
+}
+
+/// R6, AC14, BR-RUN-09: the session of a hub that was killed ends before the next one starts,
+/// whether its run was resumed before or after the hub started again.
+#[test]
+fn left_over_session_is_stopped_before_the_next_starts() {
+    for resumed_before in [false, true] {
+        let fx = hub_fixture(&[]);
+        let id = add(&fx, "A", 1);
+        let tools = fake(&fx, "hang");
+        let mut sessions = Sessions::of(&fx);
+        let mut old = runner_for(&fx, tools.clone(), base_env(&fx));
+        let first = sessions.first(&mut old, &id);
+        drop(old);
+        runner::pause(&fx.hub, &id, util::now_ms()).unwrap();
+        let mut r = runner_for(&fx, tools, base_env(&fx));
+        if resumed_before {
+            runner::resume(&fx.hub, &id, util::now_ms()).unwrap();
+            r.recover();
+        } else {
+            r.recover();
+            runner::resume(&fx.hub, &id, util::now_ms()).unwrap();
+        }
+
+        r.tick(util::now_ms());
+
+        let again = run(&fx, &id);
+        let case = format!("resumed before: {resumed_before}, {again:?}");
+        assert!(!group_alive(first), "{first} still runs, {case}");
+        assert_eq!((&*again.state, again.spawns), ("running", 2), "{case}");
+        assert_ne!(again.pid, Some(first), "{case}");
+        r.shutdown();
+    }
+}
+
+/// BR-RUN-08, BR-RUN-18: a resumed run that waits for a slot does not keep its earlier session.
+#[test]
+fn resumed_session_does_not_run_on_in_the_queue() {
+    let fx = hub_fixture(&[("max_parallel", json!(1))]);
+    let x = add(&fx, "X", 1);
+    let mut sessions = Sessions::of(&fx);
+    let mut r = runner_for(&fx, fake(&fx, "hang"), base_env(&fx));
+    let first = sessions.first(&mut r, &x);
+    let y = add(&fx, "Y", 2);
+    pause_and_resume(&fx, &x);
+
+    r.tick(util::now_ms());
+
+    let waiting = run(&fx, &x);
+    assert!(!group_alive(first), "{first} still runs: {waiting:?}");
+    assert_eq!((&*waiting.state, waiting.pid), ("queued", None));
+    assert_eq!(run(&fx, &y).state, "running");
+    r.shutdown();
 }
 
 /// The recorded call `n`: argv (NUL-separated), cwd, env lines.

@@ -87,6 +87,16 @@ case "$mode" in
     while [ ! -e "__DIR__/stop" ]; do sleep 0.1; done
     kill "$bg"
     exit 0 ;;
+  late)
+    # Writes one more file when it is told to stop: its path is in __DIR__/late.path.
+    trap 'echo late > "$(cat "__DIR__/late.path")"; exit 0' TERM
+    echo "fake: started"
+    while :; do sleep 0.1; done ;;
+  stubborn)
+    # Does not stop when it is told to.
+    trap '' TERM
+    echo "fake: started"
+    while :; do sleep 0.1; done ;;
   hang)
     echo "fake: last line"
     sleep 3600 &

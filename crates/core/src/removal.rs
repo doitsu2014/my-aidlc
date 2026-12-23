@@ -8,20 +8,85 @@
 
 use crate::ask::{refuse, Refused};
 use crate::audit::{self, Scope, Via};
-use crate::worktree::{self, Places, Tree};
+use crate::losses::{self, Walk};
+use crate::util::Fingerprint;
+use crate::worktree::{self, Places, StrayKind, Tree};
 use crate::{changes, db, home, intent, runner, telemetry, util};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The audit log of removals: `{id, outcome, by, origin, via, started_at, at, repos}` per line,
-/// with `outcome` `started`, `removed` or `partial`.
-const LOG: &str = "removals";
+/// with `outcome` `started`, `removed` or `partial`, and more for a task (see [`OfTask`]).
+pub(crate) const LOG: &str = "removals";
 /// The most ignored folders named per worktree. Ignored files are always all named.
 const FOLDERS_MAX: usize = 20;
 /// Folders that only hold build output. They sort last, so they are cut first.
 const BUILD_FOLDERS: [&str; 5] = ["target", "node_modules", "dist", ".next", "__pycache__"];
+
+/// Which deletion runs, as they treat what git cannot check differently.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Mode {
+    /// One finished intent: every clone must be readable.
+    Finished,
+    /// All intents of a task, whose loss a person confirmed: a clone that git cannot read is a
+    /// warning.
+    Task,
+}
+
+impl Mode {
+    /// What a person has to do after a failure.
+    fn again(self) -> &'static str {
+        match self {
+            Mode::Finished => "remove the intent again",
+            Mode::Task => "delete the task again",
+        }
+    }
+
+    /// The whole next step, where nothing else has to be done before it.
+    fn retry(self) -> &'static str {
+        match self {
+            Mode::Finished => "Remove it again.",
+            Mode::Task => "Delete the task again.",
+        }
+    }
+
+    fn stays(self) -> &'static str {
+        match self {
+            Mode::Finished => "The intent stays listed.",
+            Mode::Task => "The task stays.",
+        }
+    }
+}
+
+/// What the record of a deletion says when it is part of a task's.
+pub(crate) struct OfTask<'a> {
+    pub task: &'a str,
+    pub discarded_unsaved: bool,
+    /// Per repo what was lost, in numbers.
+    pub discarded: &'a [Value],
+}
+
+/// One line of the log of removals. It names no file.
+pub(crate) fn record_line(
+    id: &str,
+    outcome: &str,
+    via: Via,
+    started_at: &str,
+    repos: Vec<Value>,
+    of_task: Option<&OfTask>,
+) -> Value {
+    let mut line = json!({"id": id, "outcome": outcome, "by": util::who(),
+        "origin": util::origin(), "via": via.as_str(), "started_at": started_at,
+        "at": util::now_iso(), "repos": repos});
+    if let Some(t) = of_task {
+        line["task"] = json!(t.task);
+        line["discarded_unsaved"] = json!(t.discarded_unsaved);
+        line["discarded"] = json!(t.discarded);
+    }
+    line
+}
 
 /// What [`remove`] would delete, or why it would refuse: `{id, title, stage, worktrees: [{repo,
 /// path, ignored, ignored_more}], unfinished, refused}`. Changes nothing.
@@ -76,9 +141,7 @@ fn remove_with(hub: &Path, id: &str, via: Via, probes: &Probes) -> Result<Value,
     // Before the state is read: a return after this moment lists the intent again.
     let started_at = util::now_iso();
     let record = |outcome: &str, repos: Vec<Value>| {
-        (probes.record)(&json!({"id": id, "outcome": outcome, "by": util::who(),
-            "origin": util::origin(), "via": via.as_str(), "started_at": started_at,
-            "at": util::now_iso(), "repos": repos}))
+        (probes.record)(&record_line(id, outcome, via, &started_at, repos, None))
     };
     finished(id, &state(hub, id)?)?;
     no_session(hub, id)?;
@@ -103,14 +166,9 @@ fn remove_with(hub: &Path, id: &str, via: Via, probes: &Probes) -> Result<Value,
     }
 
     // From here the removal only goes forward.
-    let left = delete_all(hub, id, &places);
+    let left = delete_all(hub, id, &places, Mode::Finished);
     let removed = left.removed();
-    let repos: Vec<Value> = left
-        .repos
-        .iter()
-        .map(|(name, r)| json!({"name": name, "removed": r.is_ok()}))
-        .collect();
-    record(if removed { "removed" } else { "partial" }, repos).map_err(|m| {
+    record(left.outcome(), left.record_rows()).map_err(|m| {
         refuse(
             500,
             "record_failed",
@@ -157,7 +215,11 @@ fn approve(
     if moved.is_none() {
         return Ok(());
     }
-    let places = places(hub, id)?;
+    approve_folder(&places(hub, id)?)
+}
+
+/// The rename from `checking` to `delete-<ms>`, after which the folder may only be deleted.
+pub(crate) fn approve_folder(places: &Places) -> Result<(), Refused> {
     let ms = (util::now_ms()..)
         .find(|ms| worktree::is_absent(&places.trash.join(format!("delete-{ms}"))))
         .expect("a free name");
@@ -177,7 +239,7 @@ fn approve(
 
 /// Every refusal after the move ends here: the folder goes back and git's locks are released. When
 /// the folder cannot go back, that is the answer, because a person has to act on it.
-fn undo(hub: &Path, id: &str, places: &Places, refusal: Refused) -> Refused {
+pub(crate) fn undo(hub: &Path, id: &str, places: &Places, refusal: Refused) -> Refused {
     match worktree::put_back(hub, id) {
         Err(e) if e.code == "put_back_failed" => return e,
         // The next try releases the locks.
@@ -195,19 +257,35 @@ fn undo(hub: &Path, id: &str, places: &Places, refusal: Refused) -> Refused {
 }
 
 /// How the deletion ended.
-struct Left {
+pub(crate) struct Left {
     /// Per repo, with the message for a person when it failed.
     repos: Vec<(String, Result<(), String>)>,
     /// What still stands although no repo failed.
     other: Option<String>,
+    /// What a person should do although everything that can be deleted is.
+    pub warnings: Vec<String>,
 }
 
 impl Left {
-    fn removed(&self) -> bool {
+    pub fn removed(&self) -> bool {
         self.other.is_none() && self.repos.iter().all(|(_, r)| r.is_ok())
     }
 
-    fn to_json(&self, id: &str, removed: bool) -> Value {
+    pub fn outcome(&self) -> &'static str {
+        if self.removed() {
+            "removed"
+        } else {
+            "partial"
+        }
+    }
+
+    pub fn record_rows(&self) -> Vec<Value> {
+        let rows = self.repos.iter();
+        rows.map(|(name, r)| json!({"name": name, "removed": r.is_ok()}))
+            .collect()
+    }
+
+    pub fn to_json(&self, id: &str, removed: bool) -> Value {
         let rows: Vec<Value> = self
             .repos
             .iter()
@@ -226,12 +304,12 @@ impl Left {
 
 /// Clears git's entries of the intent's worktrees and deletes every `delete-*` folder, repo by
 /// repo. One failure does not stop the other repos.
-fn delete_all(hub: &Path, id: &str, places: &Places) -> Left {
+pub(crate) fn delete_all(hub: &Path, id: &str, places: &Places, mode: Mode) -> Left {
     let deleting = places.deleting();
     let in_folders = deleting.iter().flat_map(|d| worktree::names_in(d));
-    let entries = worktree::listed(hub, id);
     let mut names: BTreeSet<String> = in_folders.collect();
-    names.extend(entries.iter().flatten().map(|t| t.repo.clone()));
+    let (entries, warnings) = entries_of(hub, id, places, mode);
+    names.extend(entries.iter().flatten().map(|e| e.repo.clone()));
     let repos: Vec<(String, Result<(), String>)> = names
         .into_iter()
         .map(|name| {
@@ -239,8 +317,8 @@ fn delete_all(hub: &Path, id: &str, places: &Places) -> Left {
                 // Unknown whether git still lists it, so its folder stays for the next try.
                 Err(e) => Err(e.message.clone()),
                 Ok(all) => {
-                    let own: Vec<&Tree> = all.iter().filter(|t| t.repo == name).collect();
-                    delete_repo(places, &deleting, &name, &own)
+                    let own: Vec<&GitEntry> = all.iter().filter(|e| e.repo == name).collect();
+                    delete_repo(places, &deleting, &name, &own, mode)
                 }
             };
             (name, result)
@@ -252,45 +330,118 @@ fn delete_all(hub: &Path, id: &str, places: &Places) -> Left {
     }
     places.tidy();
     Left {
-        other: left_over(hub, id, places).filter(|_| repos.iter().all(|(_, r)| r.is_ok())),
+        other: left_over(hub, id, places, mode).filter(|_| repos.iter().all(|(_, r)| r.is_ok())),
         repos,
+        warnings,
     }
 }
 
-/// What still stands of a removal whose repos all succeeded; `None` when nothing does.
-fn left_over(hub: &Path, id: &str, places: &Places) -> Option<String> {
-    let still_listed = !matches!(worktree::listed(hub, id), Ok(t) if t.is_empty());
+/// An entry of git's worktree list that a deletion has to drop.
+struct GitEntry {
+    /// The repo folder of the intent it belongs to.
+    repo: String,
+    how: DropBy,
+}
+
+/// How an entry goes.
+enum DropBy {
+    /// `worktree::clear_missing`, which refuses a person's lock: the clone and the path.
+    Strict(PathBuf, PathBuf),
+    /// `worktree::drop_approved`
+    Approved(worktree::Nested),
+}
+
+/// The entries that git still lists, in the order in which they go, and the warnings.
+fn entries_of(
+    hub: &Path,
+    id: &str,
+    places: &Places,
+    mode: Mode,
+) -> (Result<Vec<GitEntry>, Refused>, Vec<String>) {
+    if mode == Mode::Finished {
+        let entries = worktree::listed(hub, id).map(|all| {
+            let strict = all.into_iter().map(|t| GitEntry {
+                repo: t.repo,
+                how: DropBy::Strict(t.base, t.path),
+            });
+            strict.collect()
+        });
+        return (entries, Vec::new());
+    }
+    let survey = match worktree::survey(hub, id) {
+        Ok(survey) => survey,
+        Err(e) => return (Err(e), Vec::new()),
+    };
+    let approved = survey.entries.into_iter().filter_map(|n| {
+        Some(GitEntry {
+            repo: worktree::repo_of(places, &n.place)?,
+            how: DropBy::Approved(n),
+        })
+    });
+    let warnings = survey.unreadable.iter().map(|(repo, clone)| {
+        format!(
+            "git cannot read the clone `{}` of `{repo}`, so it may still list worktrees that are gone. After you repaired it, run `git worktree prune` there.",
+            clone.display()
+        )
+    });
+    (Ok(approved.collect()), warnings.collect())
+}
+
+/// What still stands of a removal whose repos all succeeded; `None` when nothing does. For a task,
+/// a clone that git cannot read is only a warning.
+fn left_over(hub: &Path, id: &str, places: &Places, mode: Mode) -> Option<String> {
+    let still_listed = match mode {
+        Mode::Finished => !matches!(worktree::listed(hub, id), Ok(t) if t.is_empty()),
+        Mode::Task => !matches!(worktree::survey(hub, id), Ok(s) if s.entries.is_empty()),
+    };
+    let again = mode.again();
     if !worktree::is_absent(&places.trash) {
         Some(format!(
-            "`{}` is not empty. Look at what is left there, then remove the intent again.",
+            "`{}` is not empty. Look at what is left there, then {again}.",
             places.trash.display()
         ))
     } else if still_listed {
         Some(format!(
-            "git may still list a worktree of `{id}`. Remove the intent again."
+            "git may still list a worktree of `{id}`. {}.",
+            capital(again)
         ))
     } else {
         None
     }
 }
 
-/// One repo: git's entry first, and its folder only when that entry is gone, so a later try still
+/// `text` as the start of a sentence.
+fn capital(text: &str) -> String {
+    let (first, rest) = text.split_at(1);
+    first.to_uppercase() + rest
+}
+
+/// One repo: git's entries first, and its folder only when they are gone, so a later try still
 /// finds the clone in the folder's `.git` file.
 fn delete_repo(
     places: &Places,
-    deleting: &[std::path::PathBuf],
+    deleting: &[PathBuf],
     repo: &str,
-    entries: &[&Tree],
+    entries: &[&GitEntry],
+    mode: Mode,
 ) -> Result<(), String> {
-    for t in entries {
-        worktree::clear_missing(&t.base, &t.path).map_err(|e| {
-            format!("`{repo}`: git could not drop its worktree entry: {e}. The intent stays listed. Remove it again.")
+    let (stays, again) = (mode.stays(), mode.again());
+    for e in entries {
+        let dropped = match &e.how {
+            DropBy::Strict(base, path) => worktree::clear_missing(base, path),
+            DropBy::Approved(entry) => worktree::drop_approved(entry),
+        };
+        dropped.map_err(|e| {
+            format!(
+                "`{repo}`: git could not drop its worktree entry: {e}. {stays} {}",
+                mode.retry()
+            )
         })?;
     }
     for folder in deleting {
         delete_folder(places, folder, repo).map_err(|e| {
             format!(
-                "`{repo}`: could not delete `{}`: {e}. The intent stays listed. Make the folder deletable, then remove the intent again.",
+                "`{repo}`: could not delete `{}`: {e}. {stays} Make the folder deletable, then {again}.",
                 folder.join(repo).display()
             )
         })?;
@@ -299,7 +450,8 @@ fn delete_repo(
 }
 
 /// The only code that deletes files: one entry of a `delete-<ms>` folder directly in the intent's
-/// trash. Both are checked here again. Links inside are removed, never followed.
+/// trash. Both are checked here again. Links are removed, never followed, inside the entry and in
+/// place of it.
 fn delete_folder(places: &Places, folder: &Path, entry: &str) -> Result<(), String> {
     let name = folder.file_name().unwrap_or_default().to_string_lossy();
     let mut parts = Path::new(entry).components();
@@ -315,10 +467,20 @@ fn delete_folder(places: &Places, folder: &Path, entry: &str) -> Result<(), Stri
     {
         return Err("it is not a folder of this removal".into());
     }
-    if !worktree::child_dir(folder, entry)? {
+    let path = folder.join(entry);
+    let is_link_or_file = std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir());
+    let deleted = if is_link_or_file {
+        // Windows removes a link to a folder as a folder.
+        std::fs::remove_file(&path).or_else(|e| match cfg!(windows) {
+            true => std::fs::remove_dir(&path),
+            false => Err(e),
+        })
+    } else if worktree::child_dir(folder, entry)? {
+        std::fs::remove_dir_all(&path)
+    } else {
         return Ok(());
-    }
-    std::fs::remove_dir_all(folder.join(entry)).map_err(|e| e.to_string())
+    };
+    deleted.map_err(|e| e.to_string())
 }
 
 // ---- Which intents are hidden ----
@@ -420,7 +582,7 @@ fn planned(hub: &Path, id: &str) -> Result<(Vec<Value>, bool), Refused> {
 
 /// The git-ignored files and folders of a worktree, and how many folders were left out. Files come
 /// first and are never cut: one can be a local `.env`.
-fn ignored(t: &Tree) -> Result<(Vec<String>, usize), String> {
+pub(crate) fn ignored(t: &Tree) -> Result<(Vec<String>, usize), String> {
     let out = t.look().read(&[
         "ls-files",
         "--others",
@@ -448,7 +610,7 @@ fn ignored(t: &Tree) -> Result<(Vec<String>, usize), String> {
     Ok((shown.collect(), more))
 }
 
-fn places(hub: &Path, id: &str) -> Result<Places, Refused> {
+pub(crate) fn places(hub: &Path, id: &str) -> Result<Places, Refused> {
     Places::of(hub, id).map_err(|m| refuse(404, "no_intent", m))
 }
 
@@ -474,18 +636,15 @@ fn finished(id: &str, st: &Value) -> Result<(), Refused> {
 fn no_session(hub: &Path, id: &str) -> Result<(), Refused> {
     let run = runner::load(hub, id).map_err(|m| refuse(500, "runner_unavailable", m))?;
     let Some(run) = run else { return Ok(()) };
-    #[cfg(unix)]
-    let alive = crate::runner_loop::session_alive(&run);
-    #[cfg(not(unix))]
-    let alive = false;
-    if run.is_live() || alive {
-        return Err(refuse(
-            409,
-            "session_running",
-            format!(
-                "A session of `{id}` is still running. Wait until it has stopped, then try again."
-            ),
-        ));
+    let now = run.session();
+    if run.is_live() || now != runner::Session::Gone {
+        let mut message = format!(
+            "A session of `{id}` is still running. Wait until it has stopped, then try again."
+        );
+        if let Some(way_out) = run.way_out(now) {
+            message = format!("{message} {way_out}");
+        }
+        return Err(refuse(409, "session_running", message));
     }
     Ok(())
 }
@@ -495,15 +654,15 @@ fn no_session(hub: &Path, id: &str) -> Result<(), Refused> {
 fn check_files(hub: &Path, id: &str) -> Result<Vec<Tree>, Refused> {
     let trees = worktree::trees(hub, id)?;
     for t in &trees {
-        check_tree(t)?;
+        check_tree(id, t)?;
     }
     Ok(trees)
 }
 
-fn check_tree(t: &Tree) -> Result<(), Refused> {
+fn check_tree(id: &str, t: &Tree) -> Result<(), Refused> {
     let repo = &t.repo;
     let git_failed = |m: String| worktree::git_failed(repo, &m);
-    if let Some(inner) = t.nested.first() {
+    if let Some(inner) = t.nested.first().map(|n| &n.listed) {
         return Err(refuse(
             409,
             "nested_worktree",
@@ -515,7 +674,7 @@ fn check_tree(t: &Tree) -> Result<(), Refused> {
         if !worktree::is_own_tree(t) {
             return Err(worktree::not_a_worktree(repo, &t.folder));
         }
-        submodules = initialised_submodules(t).map_err(git_failed)?;
+        submodules = initialised_submodules(t, &t.look()).map_err(git_failed)?;
         let changed = changes::changed_files(&t.look()).map_err(git_failed)?;
         // A submodule with commits of its own shows as a change: name the submodule instead.
         if !changed.is_empty() && !changed.iter().any(|f| submodules.contains(f)) {
@@ -527,6 +686,12 @@ fn check_tree(t: &Tree) -> Result<(), Refused> {
                     changes::listed(&changed)
                 ),
             ));
+        }
+        if let Some(git_dir) = &t.git_dir {
+            let hidden = changes::hidden_edits(&t.look(), git_dir).map_err(git_failed)?;
+            if !hidden.is_empty() {
+                return Err(hidden_edits(id, repo, &hidden));
+            }
         }
     }
     if t.detached && !is_saved(t).map_err(git_failed)? {
@@ -571,9 +736,24 @@ fn check_tree(t: &Tree) -> Result<(), Refused> {
     Ok(())
 }
 
+fn hidden_edits(id: &str, repo: &str, hidden: &[changes::HiddenEdit]) -> Refused {
+    let files: Vec<String> = hidden
+        .iter()
+        .map(|h| format!("{} ({})", h.shown(), h.mark))
+        .collect();
+    refuse(
+        409,
+        "hidden_edits",
+        format!(
+            "`{repo}` of `{id}` has edited files that `git status` does not show, because they are marked: {}. Clear a mark with `git update-index --no-skip-worktree <file>` or `git update-index --no-assume-unchanged <file>`, commit or undo the edit, then remove the intent again.",
+            changes::listed(&files)
+        ),
+    )
+}
+
 /// The submodules of the worktree that hold files.
-fn initialised_submodules(t: &Tree) -> Result<Vec<String>, String> {
-    let out = t.look().read(&["ls-files", "--stage", "-z"])?;
+fn initialised_submodules(t: &Tree, look: &changes::Look) -> Result<Vec<String>, String> {
+    let out = look.read(&["ls-files", "--stage", "-z"])?;
     // `<mode> <object> <stage>\t<path>`; a submodule has mode 160000.
     Ok(changes::nul_parts(&out)
         .filter(|l| l.starts_with("160000 "))
@@ -602,12 +782,288 @@ fn is_saved(t: &Tree) -> Result<bool, String> {
     Ok(!refs.is_empty())
 }
 
+// ---- What a task deletion would lose ----
+
+/// The most files, hidden edits and commits that are named per worktree.
+const SHOWN_MAX: usize = 200;
+
+/// Why a worktree can hold more work than can be listed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Reason {
+    /// `locked`, `nested_worktree`, `submodule`, `git_repository`, `not_a_worktree`,
+    /// `clone_unreadable`, `git_failed`, `link_or_file` or `unreadable_entry`.
+    pub reason: &'static str,
+    /// Inside the worktree; empty for the worktree itself.
+    pub path: String,
+    /// The text of a person's lock, or git's error.
+    pub note: String,
+}
+
+/// All unsaved work of one worktree.
+#[derive(Debug, Clone)]
+pub(crate) struct Found {
+    pub repo: String,
+    path: String,
+    pub changed: Vec<String>,
+    pub hidden: Vec<changes::HiddenEdit>,
+    /// `<12 characters of the id> <subject>`
+    pub commits: Vec<String>,
+    /// Not empty: the lists above may be incomplete.
+    pub unlistable: Vec<Reason>,
+    /// Changes when any of the loss does, and only then.
+    pub code: String,
+}
+
+impl Found {
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty()
+            && self.hidden.is_empty()
+            && self.commits.is_empty()
+            && self.unlistable.is_empty()
+    }
+
+    /// For a person: `{repo, path, files, hidden_files, commits, more, unlistable}`.
+    pub fn to_json(&self) -> Value {
+        let all = [self.changed.len(), self.hidden.len(), self.commits.len()];
+        let more: usize = all.iter().map(|n| n.saturating_sub(SHOWN_MAX)).sum();
+        let hidden = self.hidden.iter().take(SHOWN_MAX);
+        let hidden: Vec<Value> = hidden
+            .map(|h| json!({"path": h.shown(), "mark": h.mark}))
+            .collect();
+        json!({"repo": self.repo, "path": self.path,
+            "files": &self.changed[..all[0].min(SHOWN_MAX)], "hidden_files": hidden,
+            "commits": &self.commits[..all[2].min(SHOWN_MAX)], "more": more,
+            "unlistable": self.reasons_json()})
+    }
+
+    fn reasons_json(&self) -> Value {
+        if self.unlistable.is_empty() {
+            return Value::Null;
+        }
+        let rows = self.unlistable.iter();
+        rows.map(|r| {
+            let mut row = json!({"reason": r.reason, "path": r.path});
+            if !r.note.is_empty() {
+                row["note"] = json!(r.note);
+            }
+            row
+        })
+        .collect()
+    }
+
+    /// For the record of a deletion, without any file name.
+    pub fn counts(&self) -> Value {
+        let mut reasons: Vec<&str> = self.unlistable.iter().map(|r| r.reason).collect();
+        reasons.dedup();
+        json!({"name": self.repo, "files": self.changed.len(), "hidden_files": self.hidden.len(),
+            "commits": self.commits.len(), "unlistable": reasons})
+    }
+}
+
+/// Finds all that deleting this worktree would lose, and stops at nothing: what git or the disk
+/// refuses to tell becomes a reason. `stray` is set for a folder that git cannot check at all. The
+/// answer is the same in place, moved aside and put back. `check_tree` is the strict check of
+/// [`remove`] with an order and messages of its own.
+pub(crate) fn inspect(t: &Tree, stray: Option<StrayKind>) -> Found {
+    let mut reasons: Vec<Reason> = Vec::new();
+    let mut add = |reason, path: String, note: String| {
+        reasons.push(Reason { reason, path, note });
+    };
+    if let Some(kind) = stray {
+        let reason = match kind {
+            StrayKind::NotAWorktree => "not_a_worktree",
+            StrayKind::CloneUnreadable => "clone_unreadable",
+            StrayKind::LinkOrFile => "link_or_file",
+        };
+        add(reason, String::new(), String::new());
+    }
+    if let Some(text) = &t.locked {
+        add("locked", String::new(), text.clone());
+    }
+    let mut known: Vec<Vec<u8>> = Vec::new();
+    for n in &t.nested {
+        let path = t.path_of_nested(n);
+        known.push(path.clone().into_bytes());
+        add("nested_worktree", path, n.lock.clone().unwrap_or_default());
+    }
+
+    let look = t.look_by_git_dir();
+    // Without a git folder of its own, git would look for a repo above the worktree.
+    let git_dir = t.git_dir.as_ref().filter(|_| t.exists && stray.is_none());
+    if git_dir.is_some() {
+        match initialised_submodules(t, &look) {
+            Ok(found) => {
+                for path in found {
+                    known.push(path.clone().into_bytes());
+                    add("submodule", path, String::new());
+                }
+            }
+            Err(m) => add("git_failed", String::new(), m),
+        }
+    }
+    let modules = git_dir.map(|d| losses::walk(&d.join("modules")));
+    let modules = modules.filter(|w| !w.entries.is_empty() || !w.unreadable.is_empty());
+    if modules.is_some() && !reasons.iter().any(|r| r.reason == "submodule") {
+        reasons.push(Reason {
+            reason: "submodule",
+            path: String::new(),
+            note: String::new(),
+        });
+    }
+
+    let walk = losses::walk(&t.folder);
+    let shown = |path: &[u8]| String::from_utf8_lossy(path).into_owned();
+    let inner = walk.inner_repos(&known);
+    let mut add = |reason, path: String, note: String| {
+        reasons.push(Reason { reason, path, note });
+    };
+    for path in &inner {
+        add("git_repository", shown(path), String::new());
+    }
+    for path in &walk.unreadable {
+        add("unreadable_entry", shown(path), String::new());
+    }
+
+    let mut listed = Listed::default();
+    if let Some(git_dir) = git_dir {
+        known.extend(inner);
+        match changes::task_changes(&look, &known) {
+            Ok(found) => listed.changes = found,
+            Err(m) => add("git_failed", String::new(), m),
+        }
+        match changes::hidden_edits(&look, git_dir) {
+            Ok(found) => listed.hidden = found,
+            Err(m) => add("git_failed", String::new(), m),
+        }
+    }
+    if t.detached && !t.listed.is_empty() {
+        match unsaved_commits(t) {
+            Ok(found) => listed.commits = found,
+            Err(m) => add("git_failed", String::new(), m),
+        }
+    }
+    let code = match listed.code(t) {
+        Ok(code) if reasons.is_empty() => code,
+        Ok(_) => unlistable_code(t, &reasons, &walk, modules.as_ref()),
+        Err(path) => {
+            reasons.push(Reason {
+                reason: "unreadable_entry",
+                path: shown(&path),
+                note: String::new(),
+            });
+            unlistable_code(t, &reasons, &walk, modules.as_ref())
+        }
+    };
+    Found {
+        repo: t.repo.clone(),
+        path: t.path.display().to_string(),
+        changed: listed.changes.files.iter().map(|p| shown(p)).collect(),
+        hidden: listed.hidden,
+        commits: listed
+            .commits
+            .iter()
+            .map(|(id, subject)| format!("{} {subject}", id.get(..12).unwrap_or(id)))
+            .collect(),
+        unlistable: reasons,
+        code,
+    }
+}
+
+/// The unsaved work that git names.
+#[derive(Default)]
+struct Listed {
+    changes: changes::TaskChanges,
+    hidden: Vec<changes::HiddenEdit>,
+    /// `(id, subject)`
+    commits: Vec<(String, String)>,
+}
+
+impl Listed {
+    /// Covers the content of every file, not only its name. The path of a file that cannot be read
+    /// is the error.
+    fn code(&self, t: &Tree) -> Result<String, Vec<u8>> {
+        let mut f = Fingerprint::default();
+        let mut file = |path: &[u8], mark: &str| {
+            f.part(path);
+            f.part(mark.as_bytes());
+            losses::digest_file(&t.folder.join(changes::path_of(path)), &mut f)
+                .map_err(|_| path.to_vec())
+        };
+        for path in &self.changes.files {
+            file(path, "")?;
+        }
+        for h in &self.hidden {
+            file(&h.path, h.mark)?;
+        }
+        f.part(&self.changes.staged);
+        for (id, _) in &self.commits {
+            f.part(id.as_bytes());
+        }
+        Ok(f.finish())
+    }
+}
+
+/// Covers the reasons and everything on disk, and nothing that git prints about the files: its
+/// texts can differ after the move.
+fn unlistable_code(t: &Tree, reasons: &[Reason], walk: &Walk, modules: Option<&Walk>) -> String {
+    let mut f = Fingerprint::default();
+    let mut kinds: Vec<(&str, &str)> = reasons.iter().map(|r| (r.reason, &*r.path)).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    for (reason, path) in kinds {
+        f.part(reason.as_bytes());
+        f.part(path.as_bytes());
+    }
+    // A lock without a reason is not the same as no lock.
+    let lock = |f: &mut Fingerprint, reason: &Option<String>| {
+        f.part(if reason.is_some() { b"locked" } else { b"" });
+        f.part(reason.as_deref().unwrap_or_default().as_bytes());
+    };
+    f.part(t.head.as_bytes());
+    lock(&mut f, &t.locked);
+    for n in &t.nested {
+        f.part(t.path_of_nested(n).as_bytes());
+        f.part(n.head.as_bytes());
+        lock(&mut f, &n.lock);
+    }
+    for w in [Some(walk), modules].into_iter().flatten() {
+        f.part(b"walk");
+        w.digest(&mut f);
+    }
+    f.finish()
+}
+
+/// The commits of a detached HEAD that are on no branch, remote branch or tag, newest first.
+fn unsaved_commits(t: &Tree) -> Result<Vec<(String, String)>, String> {
+    if is_saved(t)? {
+        return Ok(Vec::new());
+    }
+    let out = worktree::clone_git(
+        &t.base,
+        &[
+            "log",
+            "--no-color",
+            "--no-show-signature",
+            "--format=%H %s",
+            &t.head,
+            "--not",
+            "--branches",
+            "--remotes",
+            "--tags",
+        ],
+    )?;
+    let split = |l: &str| {
+        let (id, subject) = l.split_once(' ').unwrap_or((l, ""));
+        (id.to_owned(), subject.to_owned())
+    };
+    Ok(out.lines().map(split).collect())
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::worktree::tests::{repo, sh};
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
 
     /// A hub with a finished intent `x` that has clean worktrees of `a` and `b`.
     fn done(name: &str) -> PathBuf {
@@ -638,16 +1094,16 @@ mod tests {
         hub.join(".dtech-aidlc/worktrees/.trash/x")
     }
 
-    fn base(hub: &Path, name: &str) -> PathBuf {
+    pub(crate) fn base(hub: &Path, name: &str) -> PathBuf {
         hub.join(".dtech-aidlc/repos").join(name)
     }
 
-    fn worktree_list(hub: &Path, name: &str) -> String {
+    pub(crate) fn worktree_list(hub: &Path, name: &str) -> String {
         sh(&base(hub, name), &["worktree", "list", "--porcelain"])
     }
 
     /// Makes `patterns` ignored in both clones and their worktrees.
-    fn ignore(hub: &Path, patterns: &str) {
+    pub(crate) fn ignore(hub: &Path, patterns: &str) {
         for name in ["a", "b"] {
             let file = base(hub, name).join(".git/info/exclude");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -655,13 +1111,13 @@ mod tests {
         }
     }
 
-    fn write(path: PathBuf, text: &str) {
+    pub(crate) fn write(path: PathBuf, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
 
     /// Every path under `dir` with its bytes; a link is not followed.
-    fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    pub(crate) fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
         fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
             for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 let rel = util::rel(root, &e.path());
@@ -676,6 +1132,21 @@ mod tests {
         let mut out = BTreeMap::new();
         walk(dir, dir, &mut out);
         out
+    }
+
+    /// The paths that were added, removed or changed between two looks at a folder.
+    fn differences<T: PartialEq>(
+        before: &BTreeMap<String, T>,
+        after: &BTreeMap<String, T>,
+    ) -> Vec<String> {
+        let gone = before.keys().filter(|p| !after.contains_key(*p));
+        let gone = gone.map(|p| format!("removed {p}"));
+        let new = after.iter().filter_map(|(p, now)| match before.get(p) {
+            None => Some(format!("added {p}")),
+            Some(then) if then != now => Some(format!("changed {p}")),
+            Some(_) => None,
+        });
+        gone.chain(new).collect()
     }
 
     /// What a refusal must not change: the files and git's lists.
@@ -772,7 +1243,7 @@ mod tests {
 
     /// Whether folder permissions stop this user; root ignores them.
     #[cfg(unix)]
-    fn permissions_work(dir: &Path) -> bool {
+    pub(crate) fn permissions_work(dir: &Path) -> bool {
         let probe = dir.join("probe");
         std::fs::create_dir_all(&probe).unwrap();
         writable(&probe, false);
@@ -785,7 +1256,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn writable(dir: &Path, yes: bool) {
+    pub(crate) fn writable(dir: &Path, yes: bool) {
         use std::os::unix::fs::PermissionsExt;
         let mode = if yes { 0o755 } else { 0o555 };
         std::fs::set_permissions(dir, PermissionsExt::from_mode(mode)).unwrap();
@@ -910,6 +1381,89 @@ mod tests {
             assert_eq!(found, "session_running");
             assert_eq!(plan(&hub, "x").unwrap()["refused"], Value::Null);
         }
+    }
+
+    /// A process that leads its own group, as the runner starts a session.
+    #[cfg(unix)]
+    pub(crate) fn group_leader() -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let mut sleep = std::process::Command::new("sleep");
+        sleep.arg("60").process_group(0).spawn().unwrap()
+    }
+
+    /// What the runner recorded for `pid`, as it looks after the clock was set: `ps` shows another
+    /// start time now. The clock of the machine is not touched.
+    #[cfg(unix)]
+    pub(crate) fn ident_before_a_clock_step(pid: u32) -> Option<runner::Ident> {
+        let mut ident = crate::runner_loop::ident(pid).unwrap();
+        ident.shown.as_mut().unwrap().start = "Mon Jan  1 00:00:00 2001".into();
+        Some(ident)
+    }
+
+    /// A record of an older version whose start time does not fit the process any more.
+    #[cfg(unix)]
+    pub(crate) fn unsure_ident(pid: u32) -> Option<runner::Ident> {
+        ident_before_a_clock_step(pid).map(|ident| runner::Ident {
+            born: None,
+            ..ident
+        })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn assert_way_out(message: &str, pid: u32) {
+        for part in [
+            format!("Process {pid} has the number of that session"),
+            format!("`ps -fp {pid}`"),
+            "wait or stop it".to_owned(),
+            "restart that program so that it gets another number".to_owned(),
+        ] {
+            assert!(message.contains(&part), "{part:?} not in {message}");
+        }
+    }
+
+    /// R6, AC42: nothing says whether the process is the session.
+    #[cfg(unix)]
+    #[test]
+    fn unsure_session_is_refused_with_a_way_out() {
+        let hub = done("rm-unsure");
+        let mut session = group_leader();
+        let pid = session.id();
+        set_run(&hub, |r| {
+            r.pid = Some(pid);
+            r.ident = unsure_ident(pid);
+        });
+        // The hub does not end an unsure session, so a live state needs a person too.
+        let refusals = ["done", "running", "paused"].map(|state| {
+            set_run(&hub, |r| r.state = state.into());
+            refused(&hub)
+        });
+        session.kill().unwrap();
+        session.wait().unwrap();
+        for (code, message) in refusals {
+            assert_eq!(code, "session_running");
+            assert_way_out(&message, pid);
+        }
+        set_run(&hub, |r| r.state = "done".into());
+        assert_removed(&hub);
+    }
+
+    /// R6, AC14
+    #[cfg(unix)]
+    #[test]
+    fn remove_after_a_clock_step_still_sees_the_session() {
+        let hub = done("rm-clock");
+        let mut session = group_leader();
+        set_run(&hub, |r| {
+            r.state = "done".into();
+            r.pid = Some(session.id());
+            r.ident = ident_before_a_clock_step(session.id());
+        });
+        let answer = remove(&hub, "x", Via::Cli);
+        session.kill().unwrap();
+        session.wait().unwrap();
+        assert_eq!(answer.unwrap_err().code, "session_running");
+        assert!(live(&hub).join("a").is_dir() && live(&hub).join("b").is_dir());
+        assert_removed(&hub);
     }
 
     /// AC9
@@ -1113,6 +1667,618 @@ mod tests {
             &["worktree", "remove", "--force", &inner_text],
         );
         assert_removed(&hub);
+    }
+
+    /// The marks that keep an edit out of `git status`.
+    const MARKS: [&str; 2] = ["skip-worktree", "assume-unchanged"];
+
+    /// Marks `README.md` of `b`.
+    fn mark_readme(hub: &Path, mark: &str) {
+        sh(
+            &live(hub).join("b"),
+            &["update-index", &format!("--{mark}"), "README.md"],
+        );
+    }
+
+    /// AC22
+    #[test]
+    fn remove_with_hidden_edits_is_refused() {
+        for mark in MARKS {
+            let hub = done(&format!("rm-{mark}"));
+            let file = live(&hub).join("b/README.md");
+            mark_readme(&hub, mark);
+            let clean = std::fs::read(&file).unwrap();
+            let edit = || std::fs::write(&file, "edited\n").unwrap();
+            // Between the two checks.
+            let e = remove_while(&hub, &edit).unwrap_err();
+            assert_eq!((e.status, e.code), (409, "hidden_edits"), "{}", e.message);
+            assert!(!trash(&hub).exists() && log(&hub).is_empty());
+            // Before both.
+            let (code, message) = refused(&hub);
+            assert_eq!(code, "hidden_edits");
+            let clear = format!("git update-index --no-{mark} <file>");
+            for part in ["`b` of `x`", &format!("README.md ({mark})"), &clear] {
+                assert!(message.contains(part), "{part}: {message}");
+            }
+            std::fs::write(&file, clean).unwrap();
+            assert_removed(&hub);
+        }
+    }
+
+    /// AC24
+    #[test]
+    fn mark_without_an_edit_does_not_refuse() {
+        for mark in MARKS {
+            let hub = done(&format!("rm-only-{mark}"));
+            mark_readme(&hub, mark);
+            assert_eq!(plan(&hub, "x").unwrap()["refused"], Value::Null);
+            assert_removed(&hub);
+            // A sparse checkout leaves marked files out.
+            let hub = done(&format!("rm-sparse-{mark}"));
+            mark_readme(&hub, mark);
+            std::fs::remove_file(live(&hub).join("b/README.md")).unwrap();
+            assert_removed(&hub);
+        }
+    }
+
+    /// AC25: what stands in a git-ignored folder is deleted with it, as in 2.36.0: a repo made with
+    /// `git init`, a bare clone, and an entry that cannot be read.
+    #[test]
+    fn ignored_inner_repos_get_the_same_answer() {
+        let hub = done("rm-inner");
+        ignore(&hub, "scratch/\n");
+        let scratch = live(&hub).join("a/scratch");
+        let own = scratch.join("own");
+        std::fs::create_dir_all(&own).unwrap();
+        sh(&own, &["init", "-q"]);
+        sh(&own, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+        let source = util::git_path(&base(&hub, "a"))
+            .to_string_lossy()
+            .into_owned();
+        sh(&scratch, &["clone", "-q", "--bare", &source, "bare"]);
+        let p = plan(&hub, "x").unwrap();
+        assert_eq!(p["refused"], Value::Null, "{p}");
+        assert_eq!(p["worktrees"][0]["ignored"], json!(["scratch/"]));
+        assert_removed(&hub);
+
+        #[cfg(unix)]
+        {
+            let hub = done("rm-inner-sealed");
+            if !permissions_work(hub.parent().unwrap()) {
+                return;
+            }
+            ignore(&hub, "scratch/\n");
+            let sealed = live(&hub).join("a/scratch/sealed");
+            write(sealed.join("file"), "x");
+            std::fs::set_permissions(&sealed, std::os::unix::fs::PermissionsExt::from_mode(0o000))
+                .unwrap();
+            assert_eq!(plan(&hub, "x").unwrap()["refused"], Value::Null);
+            let r = remove(&hub, "x", Via::Cli).unwrap();
+            assert_eq!(r["removed"], false, "{r}");
+            let error = r["repos"][0]["error"].as_str().unwrap();
+            assert!(error.starts_with("`a`: could not delete"), "{error}");
+            let left = places(&hub, "x").unwrap().deleting()[0].join("a/scratch/sealed");
+            writable(&left, true);
+            assert_removed(&hub);
+        }
+    }
+
+    // ---- Deleting in the two modes ----
+
+    /// Moves the worktrees of `x` to a `delete-<ms>` folder, as a confirmed deletion does.
+    fn approved(hub: &Path) -> Places {
+        let trees: Vec<Tree> = worktree::survey(hub, "x").unwrap().all().cloned().collect();
+        worktree::move_aside(hub, "x", &trees).unwrap();
+        let p = places(hub, "x").unwrap();
+        approve_folder(&p).unwrap();
+        p
+    }
+
+    /// AC38
+    #[test]
+    fn delete_all_of_a_task_goes_on_with_a_broken_clone() {
+        for hub_is_a_repo in [false, true] {
+            let hub = done("rm-mode-task");
+            if hub_is_a_repo {
+                sh(&hub, &["init", "-q"]);
+                sh(&hub, &["commit", "-q", "--allow-empty", "-m", "hub"]);
+            }
+            let p = approved(&hub);
+            crate::worktree::tests::break_clone(&base(&hub, "b"), "HEAD");
+            let left = delete_all(&hub, "x", &p, Mode::Task);
+            assert!(left.removed(), "{}", left.to_json("x", false));
+            assert!(!live(&hub).exists() && !trash(&hub).exists());
+            assert!(!worktree_list(&hub, "a").contains("worktrees/x/"));
+            assert_eq!(left.warnings.len(), 1);
+            for part in ["git worktree prune", &base(&hub, "b").display().to_string()] {
+                assert!(left.warnings[0].contains(part), "{}", left.warnings[0]);
+            }
+        }
+    }
+
+    /// AC25: `intent remove` stops when it cannot read every clone.
+    #[test]
+    fn delete_all_of_a_finished_intent_stops_at_a_broken_clone() {
+        let hub = done("rm-mode-finished");
+        let p = approved(&hub);
+        crate::worktree::tests::break_clone(&base(&hub, "b"), "HEAD");
+        let left = delete_all(&hub, "x", &p, Mode::Finished);
+        assert!(!left.removed() && left.warnings.is_empty());
+        let kept = p.deleting()[0].clone();
+        assert!(kept.join("a/README.md").is_file() && kept.join("b/README.md").is_file());
+        assert!(worktree_list(&hub, "a").contains("worktrees/x/"));
+    }
+
+    /// AC25: the text of `intent remove` when git does not drop an entry is the one of 2.36.0.
+    #[test]
+    fn entry_that_git_keeps_asks_to_remove_a_finished_intent_again() {
+        let hub = done("rm-kept-entry");
+        let p = approved(&hub);
+        let at = text(&live(&hub).join("a"));
+        sh(&base(&hub, "a"), &["worktree", "unlock", &at]);
+        let by_hand = ["worktree", "lock", "--reason", "mine", &at];
+        sh(&base(&hub, "a"), &by_hand);
+        let left = delete_all(&hub, "x", &p, Mode::Finished).to_json("x", false);
+        let error = left["repos"][0]["error"].as_str().unwrap();
+        assert!(
+            error.starts_with("`a`: git could not drop its worktree entry: ")
+                && error.ends_with(". The intent stays listed. Remove it again."),
+            "{error}"
+        );
+    }
+
+    /// AC12
+    #[cfg(unix)]
+    #[test]
+    fn delete_folder_removes_a_link_and_never_its_target() {
+        use std::os::unix::fs::symlink;
+        let hub = done("rm-link-entry");
+        let p = places(&hub, "x").unwrap();
+        let outside = hub.parent().unwrap().join("outside");
+        write(outside.join("keep.txt"), "keep");
+        let folder = p.trash.join("delete-1");
+        write(folder.join("file"), "loose");
+        symlink(&outside, folder.join("folder-link")).unwrap();
+        symlink(outside.join("keep.txt"), folder.join("file-link")).unwrap();
+        symlink("nowhere", folder.join("broken-link")).unwrap();
+        for entry in ["file", "folder-link", "file-link", "broken-link"] {
+            delete_folder(&p, &folder, entry).unwrap();
+        }
+        assert!(snapshot(&folder).is_empty());
+        assert_eq!(snapshot(&outside).len(), 1);
+    }
+
+    // ---- What a task deletion would lose ----
+
+    /// `inspect` of worktree `a`, wherever it is now.
+    fn inspected(hub: &Path) -> Found {
+        let found = worktree::survey(hub, "x").unwrap();
+        let stray = found.strays.iter().find(|s| s.tree.repo == "a");
+        let tree = found.trees.iter().find(|t| t.repo == "a");
+        match (stray, tree) {
+            (Some(s), _) => inspect(&s.tree, Some(s.kind)),
+            (None, Some(t)) => inspect(t, None),
+            _ => panic!("no worktree a"),
+        }
+    }
+
+    fn reasons(f: &Found) -> Vec<(&str, &str)> {
+        let all = f.unlistable.iter();
+        all.map(|r| (r.reason, r.path.as_str())).collect()
+    }
+
+    pub(crate) fn text(p: &Path) -> String {
+        util::git_path(p).to_string_lossy().into_owned()
+    }
+
+    /// `a` with a changed file, an untracked one and an edit under each mark.
+    fn with_unsaved_work(name: &str) -> PathBuf {
+        let hub = done(name);
+        ignore(&hub, "scratch/\n");
+        let a = live(&hub).join("a");
+        for file in ["changed", "skipped", "assumed", "src/tracked"] {
+            write(a.join(file), "one\n");
+        }
+        sh(&a, &["add", "."]);
+        sh(&a, &["commit", "-q", "-m", "files"]);
+        sh(&a, &["update-index", "--skip-worktree", "skipped"]);
+        sh(&a, &["update-index", "--assume-unchanged", "assumed"]);
+        for file in ["changed", "skipped", "assumed", "new/untracked"] {
+            write(a.join(file), "two two\n");
+        }
+        hub
+    }
+
+    /// A submodule `sub` of `a` made with `git submodule update --init`, whose `.git` file then
+    /// has a relative path.
+    fn add_submodule(hub: &Path) -> PathBuf {
+        add_submodule_to(hub, &live(hub).join("a"))
+    }
+
+    pub(crate) fn add_submodule_to(hub: &Path, a: &Path) -> PathBuf {
+        let source = text(&hub.parent().unwrap().join("work/acme/a"));
+        let allow = ["-c", "protocol.file.allow=always", "submodule"];
+        sh(a, &[&allow[..], &["add", "-q", &source, "sub"]].concat());
+        sh(
+            a,
+            &["commit", "-q", "-m", "sub", "--", ".gitmodules", "sub"],
+        );
+        sh(a, &["submodule", "deinit", "-q", "-f", "sub"]);
+        let git_dir = PathBuf::from(sh(a, &["rev-parse", "--absolute-git-dir"]));
+        std::fs::remove_dir_all(git_dir.join("modules")).unwrap();
+        sh(a, &[&allow[..], &["update", "-q", "--init"]].concat());
+        let link = std::fs::read_to_string(a.join("sub/.git")).unwrap();
+        assert!(link.starts_with("gitdir: ../"), "{link}");
+        write(a.join("sub/README.md"), "changed inside\n");
+        git_dir
+    }
+
+    /// A worktree of `b` in the folder `at` of `a`, with a relative path in its `.git` file, as
+    /// `worktree.useRelativePaths` of a newer git writes it.
+    fn add_nested(hub: &Path, at: &str) {
+        let inner = live(hub).join("a").join(at).join("inner");
+        let args = ["worktree", "add", "-q", "--detach", &text(&inner)];
+        sh(&base(hub, "b"), &args);
+        let up = "../".repeat(5);
+        write(
+            inner.join(".git"),
+            &format!("gitdir: {up}repos/b/.git/worktrees/inner\n"),
+        );
+        assert_eq!(sh(&inner, &["status", "--porcelain"]), "");
+        write(inner.join("work.txt"), "mine");
+    }
+
+    pub(crate) fn init_repo(at: &Path) {
+        std::fs::create_dir_all(at).unwrap();
+        sh(at, &["init", "-q"]);
+        write(at.join("only.txt"), "here");
+        sh(at, &["add", "."]);
+        sh(at, &["commit", "-q", "-m", "only here"]);
+    }
+
+    /// A name, what it does to a hub of [`with_unsaved_work`], and the reasons that `inspect` gives.
+    type Case = (
+        &'static str,
+        fn(&Path),
+        &'static [(&'static str, &'static str)],
+    );
+
+    fn inspect_cases() -> [Case; 16] {
+        [
+            ("plain", |_| {}, &[]),
+            (
+                "submodule",
+                |h| {
+                    add_submodule(h);
+                },
+                &[("submodule", "sub")],
+            ),
+            (
+                "submodule with a new commit",
+                |h| {
+                    add_submodule(h);
+                    let sub = live(h).join("a/sub");
+                    sh(&sub, &["commit", "-q", "--allow-empty", "-m", "own"]);
+                },
+                &[("submodule", "sub")],
+            ),
+            (
+                "submodule with a staged commit",
+                |h| {
+                    add_submodule(h);
+                    let sub = live(h).join("a/sub");
+                    sh(&sub, &["commit", "-q", "--allow-empty", "-m", "own"]);
+                    sh(&live(h).join("a"), &["add", "sub"]);
+                },
+                &[("submodule", "sub")],
+            ),
+            (
+                "marked submodule",
+                |h| {
+                    add_submodule(h);
+                    let args = ["update-index", "--skip-worktree", "sub"];
+                    sh(&live(h).join("a"), &args);
+                },
+                &[("submodule", "sub")],
+            ),
+            (
+                "submodule that was removed",
+                |h| {
+                    add_submodule(h);
+                    let a = live(h).join("a");
+                    sh(&a, &["submodule", "deinit", "-q", "-f", "sub"]);
+                },
+                &[("submodule", "")],
+            ),
+            (
+                "nested worktree, untracked",
+                |h| add_nested(h, "other"),
+                &[("nested_worktree", "other/inner")],
+            ),
+            (
+                "nested worktree, tracked",
+                |h| add_nested(h, "src"),
+                &[("nested_worktree", "src/inner")],
+            ),
+            (
+                "nested worktree, ignored",
+                |h| add_nested(h, "scratch"),
+                &[("nested_worktree", "scratch/inner")],
+            ),
+            (
+                "locked nested worktree",
+                |h| {
+                    add_nested(h, "src");
+                    let inner = text(&live(h).join("a/src/inner"));
+                    let args = ["worktree", "lock", "--reason", "mine", &inner];
+                    sh(&base(h, "b"), &args);
+                },
+                &[("nested_worktree", "src/inner")],
+            ),
+            (
+                "own repo",
+                |h| init_repo(&live(h).join("a/new/repo")),
+                &[("git_repository", "new/repo")],
+            ),
+            (
+                "own repo around tracked files",
+                |h| init_repo(&live(h).join("a/src")),
+                &[("git_repository", "src")],
+            ),
+            (
+                "bare clone",
+                |h| {
+                    let source = text(&base(h, "a"));
+                    let to = text(&live(h).join("a/scratch/bare"));
+                    sh(h, &["clone", "-q", "--bare", &source, &to]);
+                },
+                &[("git_repository", "scratch/bare")],
+            ),
+            (
+                "locked",
+                |h| {
+                    let at = text(&live(h).join("a"));
+                    let args = ["worktree", "lock", "--reason", "usb", &at];
+                    sh(&base(h, "a"), &args);
+                },
+                &[("locked", "")],
+            ),
+            (
+                "damaged index",
+                |h| write(base(h, "a").join(".git/worktrees/a/index"), "broken"),
+                &[("git_failed", ""), ("git_failed", ""), ("git_failed", "")],
+            ),
+            (
+                "clone that git cannot read",
+                |h| crate::worktree::tests::break_clone(&base(h, "a"), "HEAD"),
+                &[("clone_unreadable", "")],
+            ),
+        ]
+    }
+
+    /// AC44: the first and the second check of a deletion see the same, and so does the next one
+    /// after the folder was put back.
+    #[test]
+    fn inspect_is_equal_in_place_moved_and_put_back() {
+        for (i, (name, make, expected)) in inspect_cases().into_iter().enumerate() {
+            let hub = with_unsaved_work(&format!("rm-same{i}"));
+            make(&hub);
+            let files = snapshot(&live(&hub));
+            let first = inspected(&hub);
+            assert_eq!(reasons(&first), expected, "{name}");
+            if !matches!(name, "damaged index" | "clone that git cannot read") {
+                for file in ["changed", "new/untracked"] {
+                    assert!(first.changed.iter().any(|f| f == file), "{name}: {file}");
+                }
+                assert!(first.changed.iter().all(|f| !f.contains("inner")), "{name}");
+                let marked: Vec<String> = first.hidden.iter().map(|h| h.shown()).collect();
+                assert_eq!(marked, ["assumed", "skipped"], "{name}");
+            }
+            if name == "submodule with a staged commit" {
+                assert!(first.changed.iter().any(|f| f == "sub"));
+            }
+            let trees: Vec<Tree> = worktree::survey(&hub, "x")
+                .unwrap()
+                .all()
+                .cloned()
+                .collect();
+            worktree::move_aside(&hub, "x", &trees).unwrap();
+            assert!(!live(&hub).exists());
+            let moved = inspected(&hub);
+            worktree::put_back(&hub, "x").unwrap();
+            let back = inspected(&hub);
+            for other in [&moved, &back] {
+                assert_eq!(reasons(other), reasons(&first), "{name}");
+                assert_eq!(other.changed, first.changed, "{name}");
+                assert_eq!(other.hidden, first.hidden, "{name}");
+                assert_eq!(other.commits, first.commits, "{name}");
+                assert_eq!(other.code, first.code, "{name}");
+            }
+            let changed = differences(&files, &snapshot(&live(&hub)));
+            assert!(changed.is_empty(), "{name}: a check wrote: {changed:?}");
+        }
+    }
+
+    /// Inode, size, modification and change time of `dir` and of everything in it. Unlike
+    /// [`snapshot`] it also shows a file that was written and deleted: the times of its folder
+    /// change.
+    #[cfg(unix)]
+    fn stamps(dir: &Path) -> BTreeMap<String, [i64; 6]> {
+        use std::os::unix::fs::MetadataExt;
+        fn walk(path: &Path, out: &mut BTreeMap<String, [i64; 6]>) {
+            let m = std::fs::symlink_metadata(path).unwrap();
+            let stamp = [
+                m.ino() as i64,
+                m.size() as i64,
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            ];
+            out.insert(path.display().to_string(), stamp);
+            if m.is_dir() {
+                for e in std::fs::read_dir(path).unwrap() {
+                    walk(&e.unwrap().path(), out);
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(dir, &mut out);
+        out
+    }
+
+    /// AC4, AC44: a check only reads, in the worktrees and in the clones.
+    #[cfg(unix)]
+    #[test]
+    fn inspect_writes_nothing_in_place_or_moved() {
+        for (i, (name, make, _)) in inspect_cases().into_iter().enumerate() {
+            let hub = with_unsaved_work(&format!("rm-reads{i}"));
+            make(&hub);
+            let looked_at = || {
+                let mut all = stamps(&hub.join(".dtech-aidlc/repos"));
+                all.extend(stamps(&hub.join(".dtech-aidlc/worktrees")));
+                all
+            };
+            let check_only_reads = |place: &str| {
+                let before = looked_at();
+                inspected(&hub);
+                let changed = differences(&before, &looked_at());
+                assert!(changed.is_empty(), "{name}, {place}: {changed:?}");
+            };
+            check_only_reads("in place");
+            let trees: Vec<Tree> = worktree::survey(&hub, "x")
+                .unwrap()
+                .all()
+                .cloned()
+                .collect();
+            worktree::move_aside(&hub, "x", &trees).unwrap();
+            check_only_reads("moved");
+        }
+    }
+
+    /// AC16, AC40: whatever changes in the unsaved work changes the code, also when git's own list
+    /// stays the same.
+    #[test]
+    fn loss_code_changes_with_the_content() {
+        let hub = with_unsaved_work("rm-code");
+        let a = live(&hub).join("a");
+        let mut codes = vec![inspected(&hub).code];
+        let mut changed = |what: &str| {
+            let code = inspected(&hub).code;
+            assert!(!codes.contains(&code), "{what}");
+            codes.push(code);
+        };
+        write(a.join("changed"), "TWO TWO\n");
+        changed("a changed file of the same size");
+        write(a.join("skipped"), "TWO TWO\n");
+        changed("a hidden edit of the same size");
+        write(a.join("another"), "x");
+        changed("another file");
+        write(a.join("another"), "y");
+        sh(&a, &["add", "another"]);
+        changed("a staged file");
+        let staged = std::fs::read(a.join("another")).unwrap();
+        write(a.join("another"), "z");
+        sh(&a, &["add", "another"]);
+        std::fs::write(a.join("another"), staged).unwrap();
+        changed("only the staged content");
+        sh(&a, &["checkout", "-q", "--detach"]);
+        sh(&a, &["commit", "-q", "-m", "loose"]);
+        changed("a commit on no branch");
+
+        let inner = a.join("scratch/repo");
+        init_repo(&inner);
+        changed("another repo");
+        sh(&inner, &["commit", "-q", "--allow-empty", "-m", "next"]);
+        changed("a commit in it");
+        sh(&inner, &["branch", "later"]);
+        changed("a branch in it");
+        write(inner.join("only.txt"), "longer text");
+        changed("a file in it");
+    }
+
+    /// AC7
+    #[test]
+    fn inspect_names_commits_on_no_branch() {
+        let hub = done("rm-loose");
+        let a = live(&hub).join("a");
+        assert!(inspected(&hub).is_empty());
+        sh(&a, &["checkout", "-q", "--detach"]);
+        assert!(inspected(&hub).is_empty());
+        for subject in ["First try", "Second try"] {
+            sh(&a, &["commit", "-q", "--allow-empty", "-m", subject]);
+        }
+        let head = sh(&a, &["rev-parse", "HEAD"]);
+        let found = inspected(&hub);
+        assert_eq!(found.commits.len(), 2);
+        assert_eq!(found.commits[0], format!("{} Second try", &head[..12]));
+        // The folder is gone: the commits still are a loss.
+        std::fs::remove_dir_all(&a).unwrap();
+        let gone = inspected(&hub);
+        assert_eq!(gone.commits, found.commits);
+        assert!(gone.unlistable.is_empty());
+    }
+
+    /// The commit of a submodule stays in the worktree's git folder after `git submodule deinit`.
+    #[test]
+    fn inspect_covers_the_data_of_a_removed_submodule() {
+        let hub = done("rm-deinit");
+        let git_dir = add_submodule(&hub);
+        let a = live(&hub).join("a");
+        let sub = a.join("sub");
+        sh(&sub, &["commit", "-q", "-am", "only here"]);
+        sh(&a, &["submodule", "deinit", "-q", "-f", "sub"]);
+        assert_eq!(sh(&a, &["status", "--porcelain"]), "");
+        let found = inspected(&hub);
+        assert_eq!(reasons(&found), [("submodule", "")]);
+        write(git_dir.join("modules/sub/refs/heads/more"), "x");
+        assert_ne!(inspected(&hub).code, found.code);
+    }
+
+    #[test]
+    fn inspect_shows_at_most_200_files_and_counts_the_rest() {
+        let hub = done("rm-many");
+        let a = live(&hub).join("a");
+        for i in 0..203 {
+            write(a.join(format!("{i:03}")), "x");
+        }
+        let found = inspected(&hub);
+        let shown = found.to_json();
+        assert_eq!(shown["files"].as_array().unwrap().len(), 200);
+        assert_eq!(
+            (&shown["more"], &shown["unlistable"]),
+            (&json!(3), &Value::Null)
+        );
+        write(a.join("202"), "y");
+        assert_ne!(inspected(&hub).code, found.code, "the code covers all");
+        assert_eq!(found.counts()["files"], 203);
+    }
+
+    /// AC41
+    #[cfg(unix)]
+    #[test]
+    fn inspect_follows_no_link_and_opens_no_fifo() {
+        use std::os::unix::fs::symlink;
+        let hub = done("rm-links");
+        let a = live(&hub).join("a");
+        let outside = hub.parent().unwrap().join("outside.txt");
+        write(outside.clone(), "secret");
+        symlink(&outside, a.join("link")).unwrap();
+        symlink("..", a.join("parent")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(a.join("pipe"))
+            .status();
+        assert!(made.unwrap().success());
+        let found = inspected(&hub);
+        assert!(["link", "parent"]
+            .iter()
+            .all(|f| found.changed.iter().any(|c| c == f)));
+        write(outside.clone(), "changed");
+        assert_eq!(inspected(&hub).code, found.code);
+        std::fs::remove_file(a.join("link")).unwrap();
+        symlink("elsewhere", a.join("link")).unwrap();
+        assert_ne!(inspected(&hub).code, found.code);
+        assert_eq!(std::fs::read_to_string(outside).unwrap(), "changed");
     }
 
     // ---- A removal ----
@@ -1914,14 +3080,69 @@ mod tests {
     // ---- With a runner (Unix) ----
 
     #[cfg(unix)]
-    mod with_runner {
+    pub(crate) mod with_runner {
         use super::*;
         use crate::runner_loop::{group_alive, Runner};
         use crate::spawn::Tools;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
         use std::time::{Duration, Instant};
 
+        /// A runner that ticks in its own thread, as in a running hub, until this is dropped.
+        pub(crate) struct Ticking(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
+
+        impl Ticking {
+            pub(crate) fn start(mut r: Runner) -> Ticking {
+                let stop = Arc::new(AtomicBool::new(false));
+                let seen = stop.clone();
+                let thread = std::thread::spawn(move || {
+                    while !seen.load(Ordering::SeqCst) {
+                        r.tick(util::now_ms());
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    r.shutdown();
+                });
+                Ticking(stop, Some(thread))
+            }
+        }
+
+        impl Drop for Ticking {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+                let _ = self.1.take().map(|t| t.join());
+            }
+        }
+
+        /// Starts a session of every intent in `ids`; its `claude` acts in `mode`.
+        pub(crate) fn sessions(hub: &Path, ids: &[&str], mode: &str) -> Runner {
+            let mut r = runner(hub);
+            std::fs::write(hub.parent().unwrap().join("fake.mode"), mode).unwrap();
+            let config = hub.join(".dtech-aidlc/config.json");
+            let mut v: Value =
+                serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+            v["max_parallel"] = json!(4);
+            std::fs::write(&config, v.to_string()).unwrap();
+            for id in ids {
+                runner::enqueue(hub, id, 1).unwrap();
+            }
+            r.tick(util::now_ms());
+            for id in ids {
+                let run = runner::load(hub, id).unwrap().unwrap();
+                assert_eq!(run.state, "running", "{id}: {:?}", run.reason);
+            }
+            // The fake has set its traps when it says so.
+            wait_until("the session never started", || {
+                ids.iter().all(|id| {
+                    let run = runner::load(hub, id).unwrap().unwrap();
+                    let log = runner::log_tail(&intent::intent_dir(hub, id), &run);
+                    log.is_some_and(|l| l.contains("fake: started"))
+                })
+            });
+            r
+        }
+
         /// A runner whose `claude` waits until [`stop`] and calls no other program.
-        fn runner(hub: &Path) -> Runner {
+        pub(crate) fn runner(hub: &Path) -> Runner {
             let dir = hub.parent().unwrap();
             let claude = dir.join("fake-claude");
             let text = include_str!("../../../tests/fixtures/fake-claude.sh");
@@ -1948,7 +3169,19 @@ mod tests {
             runner::load(hub, "x").unwrap().unwrap()
         }
 
-        fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        /// Replaces the stored run of an intent, also by text that cannot be read, and returns what
+        /// was stored.
+        pub(crate) fn store_run(hub: &Path, id: &str, text: &str) -> String {
+            let c = crate::db::open_default().unwrap();
+            let key = crate::db::key(hub);
+            let old = "SELECT json FROM runner WHERE hub = ?1 AND intent = ?2";
+            let old: String = c.query_row(old, [&*key, id], |r| r.get(0)).unwrap();
+            let update = "UPDATE runner SET json = ?3 WHERE hub = ?1 AND intent = ?2";
+            assert_eq!(c.execute(update, [&*key, id, text]).unwrap(), 1);
+            old
+        }
+
+        pub(crate) fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
             let t = Instant::now();
             while !done() {
                 assert!(t.elapsed() < Duration::from_secs(20), "{what}");

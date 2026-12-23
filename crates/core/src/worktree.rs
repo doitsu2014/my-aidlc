@@ -43,6 +43,14 @@ fn git_env(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String
         .envs(env.iter().map(|(k, v)| (k, v))))
 }
 
+/// [`git`] in the clone `base` and in no repo above it. A broken clone in a hub that is a git repo
+/// itself would else answer with the hub's worktrees.
+pub(crate) fn clone_git(base: &Path, args: &[&str]) -> Result<String, String> {
+    let above = canonical(base).parent().map(util::git_path);
+    let above = above.unwrap_or_default().to_string_lossy().into_owned();
+    git_env(base, args, &[("GIT_CEILING_DIRECTORIES".into(), above)])
+}
+
 fn run(cmd: &mut Command) -> Result<String, String> {
     run_bytes(cmd).map(|b| String::from_utf8_lossy(&b).trim_end().to_owned())
 }
@@ -497,6 +505,7 @@ pub fn lock(hub: &Path, id: &str) -> Result<IntentLock, LockError> {
 }
 
 /// One worktree as `git worktree list` shows it.
+#[derive(Clone)]
 struct Entry {
     /// The path exactly as git prints it, for the git commands that take it back.
     listed: String,
@@ -511,11 +520,29 @@ impl Entry {
     fn place(&self) -> PathBuf {
         canonical(Path::new(&self.listed))
     }
+
+    /// [`Entry::place`], but a link that stands there now is not followed: the entry belongs to the
+    /// place, also after the link was moved aside.
+    fn own_place(&self) -> PathBuf {
+        let listed = Path::new(&self.listed);
+        match (listed.parent(), listed.file_name()) {
+            (Some(parent), Some(name)) => canonical(parent).join(name),
+            _ => self.place(),
+        }
+    }
 }
+
+/// Runs git in a clone: [`git`], or [`clone_git`] where a broken clone must not be taken for a
+/// healthy one.
+type RunGit = fn(&Path, &[&str]) -> Result<String, String>;
 
 /// The clone and its linked worktrees.
 fn entries(base: &Path) -> Result<Vec<Entry>, String> {
-    let text = git(base, &["worktree", "list", "--porcelain"])?;
+    entries_by(git, base)
+}
+
+fn entries_by(run_git: RunGit, base: &Path) -> Result<Vec<Entry>, String> {
+    let text = run_git(base, &["worktree", "list", "--porcelain"])?;
     let mut out: Vec<Entry> = Vec::new();
     for line in text.lines() {
         let (key, value) = line.split_once(' ').unwrap_or((line, ""));
@@ -540,6 +567,35 @@ fn entries(base: &Path) -> Result<Vec<Entry>, String> {
     Ok(out)
 }
 
+/// A git worktree at or below an intent's folder, or a base clone there.
+#[derive(Debug, Clone)]
+pub struct Nested {
+    /// The clone that lists it.
+    pub base: PathBuf,
+    /// The path exactly as git lists it.
+    pub listed: String,
+    /// The same path in canonical form.
+    pub(crate) place: PathBuf,
+    pub(crate) head: String,
+    /// The reason of a `git worktree lock` that is not the hub's own.
+    pub(crate) lock: Option<String>,
+    /// The clone itself, not a linked worktree.
+    pub(crate) main: bool,
+}
+
+impl Nested {
+    fn of(base: &Path, place: PathBuf, e: Entry) -> Nested {
+        Nested {
+            base: base.to_path_buf(),
+            place,
+            listed: e.listed,
+            head: e.head,
+            lock: e.lock.filter(|reason| reason != HUB_LOCK),
+            main: e.main,
+        }
+    }
+}
+
 /// One worktree of an intent.
 #[derive(Debug, Clone)]
 pub struct Tree {
@@ -561,7 +617,7 @@ pub struct Tree {
     /// The folder is there; a person may have deleted it by hand.
     pub exists: bool,
     /// Other git worktrees, or a base clone, inside this one.
-    pub nested: Vec<String>,
+    pub nested: Vec<Nested>,
 }
 
 impl Tree {
@@ -572,6 +628,23 @@ impl Tree {
             git_dir: self.git_dir.as_deref().filter(|_| self.is_moved()),
             fresh: true,
         }
+    }
+
+    /// [`Tree::look`] that names the git folder also in place, so that it says the same before and
+    /// after the folder is moved.
+    pub(crate) fn look_by_git_dir(&self) -> crate::changes::Look<'_> {
+        crate::changes::Look {
+            git_dir: self.git_dir.as_deref(),
+            ..self.look()
+        }
+    }
+
+    /// Where a nested worktree is inside this one, with `/` separators.
+    pub(crate) fn path_of_nested(&self, n: &Nested) -> String {
+        let here = [canonical(&self.path), canonical(&self.folder)];
+        let inside = here.iter().find_map(|top| n.place.strip_prefix(top).ok());
+        let inside = inside.unwrap_or(&n.place).to_string_lossy();
+        inside.replace('\\', "/")
     }
 
     fn is_moved(&self) -> bool {
@@ -603,18 +676,7 @@ fn bases(hub: &Path, places: &Places) -> Result<Vec<(String, PathBuf)>, Refused>
         .iter()
         .map(|r| (r.name.clone(), base(hub, r)))
         .collect();
-    let mut folders = vec![places.live.clone(), places.checking.clone()];
-    folders.extend(places.deleting());
-    for folder in folders {
-        for name in names_in(&folder) {
-            let git_dir = git_dir_of(places, &folder.join(&name), &name);
-            if let Some(b) =
-                git_dir.and_then(|d| base_of_git_dir(&d.to_string_lossy().replace('\\', "/")))
-            {
-                all.push((name, b));
-            }
-        }
-    }
+    all.extend(named_clones(places));
     let mut seen = BTreeSet::new();
     all.retain(|(_, b)| b.is_dir() && seen.insert(canonical(b)));
     Ok(all)
@@ -672,61 +734,348 @@ pub(crate) fn listed(hub: &Path, id: &str) -> Result<Vec<Tree>, Refused> {
 
 /// The worktrees git lists directly under `worktrees/<id>`; their files are looked for in `folder`.
 fn listed_trees(hub: &Path, places: &Places, folder: &Path) -> Result<Vec<Tree>, Refused> {
+    let mut all = Vec::new();
+    for (repo, base) in bases(hub, places)? {
+        let found = entries(&base).map_err(|m| git_failed(&repo, &m))?;
+        all.push((base, found));
+    }
+    Ok(trees_of(places, folder, all, Entry::place))
+}
+
+/// The trees of an intent among all that its clones list, with what is nested in each.
+fn trees_of(
+    places: &Places,
+    folder: &Path,
+    all: Vec<(PathBuf, Vec<Entry>)>,
+    place_of: fn(&Entry) -> PathBuf,
+) -> Vec<Tree> {
     let (live, checking) = (canonical(&places.live), canonical(&places.checking));
     let mut out: Vec<Tree> = Vec::new();
-    let mut inside: Vec<(PathBuf, String)> = Vec::new();
-    for (repo, base) in bases(hub, places)? {
-        for e in entries(&base).map_err(|m| git_failed(&repo, &m))? {
-            let place = e.place();
+    let mut inside: Vec<Nested> = Vec::new();
+    for (base, entries) in all {
+        for e in entries {
+            let place = place_of(&e);
             let name = place.file_name().map(|n| n.to_string_lossy().into_owned());
             match name.filter(|_| !e.main && place.parent() == Some(&live)) {
                 Some(name) => out.push(Tree {
-                    path: places.live.join(&name),
-                    folder: folder.join(&name),
-                    exists: !is_absent(&folder.join(&name)),
-                    git_dir: git_dir_of(places, &folder.join(&name), &name),
                     base: base.clone(),
                     listed: e.listed,
                     head: e.head,
                     detached: e.detached,
                     locked: e.lock.filter(|reason| reason != HUB_LOCK),
-                    nested: Vec::new(),
-                    repo: name,
+                    ..unlisted_tree(places, folder, &name)
                 }),
-                None => inside.push((place, e.listed)),
+                None => inside.push(Nested::of(&base, place, e)),
             }
         }
     }
     for t in &mut out {
-        // git lists the normal place, also while the folder is moved aside.
-        let (at, moved) = (live.join(&t.repo), checking.join(&t.repo));
-        t.nested = inside
+        t.nested = nested_in(&inside, &live, &checking, &t.repo);
+    }
+    out
+}
+
+/// What git lists inside the folder of `repo`. It lists the normal place, also while the folder is
+/// moved aside.
+fn nested_in(inside: &[Nested], live: &Path, checking: &Path, repo: &str) -> Vec<Nested> {
+    let (at, moved) = (live.join(repo), checking.join(repo));
+    inside
+        .iter()
+        .filter(|n| n.place.starts_with(&at) || n.place.starts_with(&moved))
+        .cloned()
+        .collect()
+}
+
+/// The folder `name` of an intent, without what a clone says about it.
+fn unlisted_tree(places: &Places, folder: &Path, name: &str) -> Tree {
+    Tree {
+        path: places.live.join(name),
+        folder: folder.join(name),
+        exists: !is_absent(&folder.join(name)),
+        git_dir: git_dir_of(places, &folder.join(name), name),
+        base: PathBuf::new(),
+        listed: String::new(),
+        head: String::new(),
+        detached: false,
+        locked: None,
+        nested: Vec::new(),
+        repo: name.to_owned(),
+    }
+}
+
+// ---- What a task deletion needs: everything that is there, also what cannot be checked ----
+
+/// Why the files in an intent's folder are not a worktree that git can check.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum StrayKind {
+    NotAWorktree,
+    /// The clone that its `.git` file or `repos.json` names cannot be read.
+    CloneUnreadable,
+    LinkOrFile,
+}
+
+/// Something in an intent's folder that git cannot check.
+#[derive(Debug, Clone)]
+pub(crate) struct Stray {
+    /// As far as it is known: a clone may list the place all the same.
+    pub tree: Tree,
+    pub kind: StrayKind,
+}
+
+/// All that stands in an intent's folder and all that git lists there.
+#[derive(Debug, Default)]
+pub(crate) struct Survey {
+    /// The worktrees of readable clones, also one whose folder is gone.
+    pub trees: Vec<Tree>,
+    pub strays: Vec<Stray>,
+    /// git's entries at or below `worktrees/<id>`, nested ones first.
+    pub entries: Vec<Nested>,
+    /// The clones that git cannot read, as `(repo, clone)`.
+    pub unreadable: Vec<(String, PathBuf)>,
+}
+
+impl Survey {
+    /// The trees and the strays.
+    pub fn all(&self) -> impl Iterator<Item = &Tree> {
+        self.trees.iter().chain(self.strays.iter().map(|s| &s.tree))
+    }
+}
+
+/// The repo folder of `worktrees/<id>` in which `place` is.
+pub(crate) fn repo_of(places: &Places, place: &Path) -> Option<String> {
+    let inside = place.strip_prefix(canonical(&places.live)).ok()?;
+    let first = inside.components().next()?;
+    Some(first.as_os_str().to_string_lossy().into_owned())
+}
+
+fn unreadable_name(path: &Path) -> Refused {
+    refuse(
+        409,
+        "not_a_worktree",
+        format!(
+            "The name of `{}` is not valid UTF-8, so it cannot be shown correctly or deleted with the task. Save what you need, rename or delete it yourself, then delete the task again.",
+            path.display()
+        ),
+    )
+}
+
+/// Like [`trees`], but returns what it cannot check instead of stopping, and reads every clone on
+/// its own. Only a link in place of the intent's own folders is refused, and an entry whose name
+/// cannot be shown: a person could not confirm its loss.
+pub(crate) fn survey(hub: &Path, id: &str) -> Result<Survey, Refused> {
+    let places = Places::of(hub, id).map_err(|m| refuse(404, "no_intent", m))?;
+    places.verify()?;
+    let folder = if is_absent(&places.live) && !is_absent(&places.checking) {
+        &places.checking
+    } else {
+        &places.live
+    };
+    let names = if is_absent(folder) {
+        Vec::new()
+    } else {
+        std::fs::read_dir(folder)
+            .and_then(|d| {
+                d.map(|e| Ok(e?.file_name()))
+                    .collect::<std::io::Result<Vec<_>>>()
+            })
+            .map_err(|e| {
+                refuse(
+                    409,
+                    "git_failed",
+                    format!("cannot read {}: {e}", folder.display()),
+                )
+            })?
+    };
+    let names: Vec<String> = names
+        .into_iter()
+        .map(|name| {
+            name.into_string()
+                .map_err(|odd| unreadable_name(&folder.join(odd)))
+        })
+        .collect::<Result<_, _>>()?;
+
+    let mut readable = Vec::new();
+    let mut out = Survey::default();
+    for (repo, clone) in clones(hub, &places) {
+        match entries_by(clone_git, &clone) {
+            Ok(found) => readable.push((clone, found)),
+            Err(_) => out.unreadable.push((repo, clone)),
+        }
+    }
+    let live = canonical(&places.live);
+    for (base, found) in &readable {
+        let below = found
             .iter()
-            .filter(|(p, _)| p.starts_with(&at) || p.starts_with(&moved))
-            .map(|(_, listed)| listed.clone())
-            .collect();
+            .map(|e| Nested::of(base, e.own_place(), e.clone()));
+        out.entries
+            .extend(below.filter(|n| !n.main && n.place.starts_with(&live)));
+    }
+    out.entries.sort_by(|a, b| {
+        let depth = |n: &Nested| std::cmp::Reverse(n.place.components().count());
+        (depth(a), &a.place).cmp(&(depth(b), &b.place))
+    });
+
+    let mut found = trees_of(&places, folder, readable, Entry::own_place);
+    let mut others: BTreeSet<String> = names.into_iter().collect();
+    // Also one of which only a nested worktree is left in git's list.
+    others.extend(
+        out.entries
+            .iter()
+            .filter_map(|n| repo_of(&places, &n.place)),
+    );
+    for name in others {
+        if !found.iter().any(|t| t.repo == name) {
+            let checking = canonical(&places.checking);
+            found.push(Tree {
+                nested: nested_in(&out.entries, &live, &checking, &name),
+                ..unlisted_tree(&places, folder, &name)
+            });
+        }
+    }
+    found.sort_by(|a, b| a.repo.cmp(&b.repo));
+    for tree in found {
+        match stray_kind(&places, folder, &tree, &out.unreadable) {
+            Some(kind) => out.strays.push(Stray { tree, kind }),
+            None => out.trees.push(tree),
+        }
     }
     Ok(out)
+}
+
+/// `None` for a worktree that its clone knows, and for one whose folder is gone.
+fn stray_kind(
+    places: &Places,
+    folder: &Path,
+    t: &Tree,
+    unreadable: &[(String, PathBuf)],
+) -> Option<StrayKind> {
+    if !t.exists {
+        return None;
+    }
+    if !child_dir(folder, &t.repo).unwrap_or(false) {
+        return Some(StrayKind::LinkOrFile);
+    }
+    if !t.listed.is_empty() && names_own_entry(clone_git, t) {
+        return None;
+    }
+    let named = clone_of(places, &t.folder, &t.repo).map(|c| canonical(&c));
+    let broken = unreadable.iter().any(|(repo, clone)| match &named {
+        Some(named) => canonical(clone) == *named,
+        None => *repo == t.repo,
+    });
+    Some(if broken {
+        StrayKind::CloneUnreadable
+    } else {
+        StrayKind::NotAWorktree
+    })
+}
+
+/// The clone that the `.git` file of a worktree names.
+fn clone_of(places: &Places, folder: &Path, repo: &str) -> Option<PathBuf> {
+    let git_dir = git_dir_of(places, folder, repo)?;
+    base_of_git_dir(&git_dir.to_string_lossy().replace('\\', "/"))
+}
+
+/// The clones that the `.git` files in the intent's folders name, wherever the folders are now.
+fn named_clones(places: &Places) -> Vec<(String, PathBuf)> {
+    let mut folders = vec![places.live.clone(), places.checking.clone()];
+    folders.extend(places.deleting());
+    let mut out = Vec::new();
+    for folder in folders {
+        for name in names_in(&folder) {
+            if let Some(clone) = clone_of(places, &folder.join(&name), &name) {
+                out.push((name, clone));
+            }
+        }
+    }
+    out
+}
+
+/// Every clone that may list a worktree of this intent. Unlike [`bases`] it has the clones that
+/// are gone but that a worktree still names. A repo that was never cloned is left out.
+fn clones(hub: &Path, places: &Places) -> Vec<(String, PathBuf)> {
+    // An unreadable `repos.json` is refused by `base_inside` when there is something to delete.
+    let repos = crate::repos::load_hub(hub).unwrap_or_default();
+    let mut all: Vec<(String, PathBuf)> = repos
+        .iter()
+        .map(|r| (r.name.clone(), base(hub, r)))
+        .filter(|(_, b)| b.is_dir())
+        .collect();
+    all.extend(named_clones(places));
+    let mut seen = BTreeSet::new();
+    all.retain(|(_, b)| seen.insert(canonical(b)));
+    all
+}
+
+/// `p` with every link in it resolved, also one whose target is not there at the moment.
+fn follow_links(p: &Path) -> PathBuf {
+    let mut at = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    // As many as Linux follows.
+    for _ in 0..40 {
+        let mut done = PathBuf::new();
+        let mut parts = at.components();
+        let link = loop {
+            let Some(c) = parts.next() else { break None };
+            done.push(c);
+            if let Ok(target) = std::fs::read_link(&done) {
+                break Some(target);
+            }
+        };
+        let Some(target) = link else { break };
+        done.pop();
+        at = resolve(&done.join(target).join(parts.as_path()), "");
+    }
+    canonical(&at)
+}
+
+/// Refuses when a base clone is at or below the intent's worktrees or its trash: deleting them
+/// would delete the clone with its branches. It compares paths and never asks git, so it also sees
+/// a clone that git cannot read.
+pub(crate) fn base_inside(hub: &Path, id: &str) -> Result<(), Refused> {
+    let places = Places::of(hub, id).map_err(|m| refuse(404, "no_intent", m))?;
+    let deleting = places.deleting();
+    let has_folder =
+        !is_absent(&places.live) || !is_absent(&places.checking) || !deleting.is_empty();
+    let repos = match crate::repos::load_hub(hub) {
+        Ok(repos) => repos,
+        Err(_) if !has_folder => return Ok(()),
+        Err(m) => return Err(refuse(409, "repos_invalid", m)),
+    };
+    let (live, trash) = (canonical(&places.live), canonical(&places.trash));
+    // Where the same path is while the folder is moved.
+    let elsewhere: Vec<&PathBuf> = std::iter::once(&places.checking).chain(&deleting).collect();
+    let mut all: Vec<(String, PathBuf)> = repos
+        .iter()
+        .map(|r| (r.name.clone(), base(hub, r)))
+        .collect();
+    all.extend(named_clones(&places));
+    for (repo, clone) in all {
+        let at = follow_links(&clone);
+        let is_there = !is_absent(&at) && (at.starts_with(&live) || at.starts_with(&trash));
+        let is_moved = at.strip_prefix(&live).is_ok_and(|inside| {
+            elsewhere
+                .iter()
+                .any(|folder| !is_absent(&folder.join(inside)))
+        });
+        if is_there || is_moved {
+            return Err(refuse(
+                409,
+                "base_clone_inside",
+                format!(
+                    "`{repo}`: its clone `{}` is inside the worktrees of `{id}`, so deleting them would also delete the clone and its branches. Move the clone somewhere else, change its path in Settings, then delete the task again.",
+                    clone.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether the files in the folder are this worktree's own: its `.git` file names an entry of its
 /// base clone, and that entry names this worktree. Else git may read a parent repo, such as the
 /// hub, and its status would say nothing about these files.
 pub fn is_own_tree(t: &Tree) -> bool {
-    let common_of = |dir: &Path, printed: &str| canonical(&resolve(&canonical(dir), printed));
-    let Ok(common) = git(&t.base, &["rev-parse", "--git-common-dir"]) else {
-        return false;
-    };
-    let common = common_of(&t.base, &common);
-    let Some(git_dir) = t.git_dir.as_deref().map(canonical) else {
-        return false;
-    };
-    let entry = std::fs::read_to_string(git_dir.join("gitdir"))
-        .map(|f| resolve(&git_dir, f.trim()))
-        .unwrap_or_default();
-    if git_dir.parent() != Some(&common.join("worktrees"))
-        || entry.parent().map(canonical) != Some(canonical(&t.path))
-    {
+    if !names_own_entry(git, t) {
         return false;
     }
     // A moved worktree is only read through its git folder, never from inside.
@@ -739,21 +1088,48 @@ pub fn is_own_tree(t: &Tree) -> bool {
     );
     printed.is_ok_and(|text| match text.split_once('\n') {
         Some((top, dir)) => {
-            canonical(Path::new(top)) == canonical(&t.folder) && common_of(&t.folder, dir) == common
+            canonical(Path::new(top)) == canonical(&t.folder)
+                && common_dir(git, &t.base).as_ref() == Some(&printed_path(&t.folder, dir))
         }
         None => false,
     })
 }
 
-/// Releases the hub's own git locks on the intent's worktrees, and no other lock. A clone that git
+/// A path that git printed in `dir`, in canonical form.
+fn printed_path(dir: &Path, printed: &str) -> PathBuf {
+    canonical(&resolve(&canonical(dir), printed))
+}
+
+fn common_dir(run_git: RunGit, base: &Path) -> Option<PathBuf> {
+    let printed = run_git(base, &["rev-parse", "--git-common-dir"]).ok()?;
+    Some(printed_path(base, &printed))
+}
+
+/// The first half of [`is_own_tree`], without running git in the worktree's folder.
+fn names_own_entry(run_git: RunGit, t: &Tree) -> bool {
+    let (Some(common), Some(git_dir)) = (
+        common_dir(run_git, &t.base),
+        t.git_dir.as_deref().map(canonical),
+    ) else {
+        return false;
+    };
+    let entry = std::fs::read_to_string(git_dir.join("gitdir"))
+        .map(|f| resolve(&git_dir, f.trim()))
+        .unwrap_or_default();
+    git_dir.parent() == Some(&common.join("worktrees"))
+        && entry.parent().map(canonical) == Some(canonical(&t.path))
+}
+
+/// Releases the hub's own git locks on the intent's worktrees and on those nested in them, and no
+/// other lock. An entry belongs to its place also when a link stands there now. A clone that git
 /// cannot read is left out: another repo's broken clone must not stop a session start, and a
 /// removal reads every clone again before it touches anything.
 fn release_locks(hub: &Path, places: &Places) -> Result<(), Refused> {
     let live = canonical(&places.live);
     for (repo, base) in bases(hub, places)? {
-        for e in entries(&base).unwrap_or_default() {
-            if e.lock.as_deref() == Some(HUB_LOCK) && e.place().parent() == Some(&live) {
-                git(&base, &["worktree", "unlock", &e.listed])
+        for e in entries_by(clone_git, &base).unwrap_or_default() {
+            if e.lock.as_deref() == Some(HUB_LOCK) && e.own_place().starts_with(&live) {
+                clone_git(&base, &["worktree", "unlock", &e.listed])
                     .map_err(|m| git_failed(&repo, &m))?;
             }
         }
@@ -788,13 +1164,20 @@ pub fn move_aside(hub: &Path, id: &str, trees: &[Tree]) -> Result<(), Refused> {
     moved
 }
 
+/// Locks every existing worktree, and those nested in it, so that git keeps their entries while
+/// the files are moved. One that a person had locked at the first check needs no other lock. A
+/// lock that came after that check makes git refuse here.
 fn lock_trees(trees: &[Tree]) -> Result<(), Refused> {
     for t in trees.iter().filter(|t| t.exists) {
-        git(
-            &t.base,
-            &["worktree", "lock", "--reason", HUB_LOCK, &t.listed],
-        )
-        .map_err(|e| git_failed(&t.repo, &e))?;
+        let own = (!t.listed.is_empty()).then_some((&t.base, &t.listed, &t.locked));
+        let nested = t.nested.iter().filter(|n| !n.main);
+        let nested = nested.map(|n| (&n.base, &n.listed, &n.lock));
+        for (base, listed, person) in own.into_iter().chain(nested) {
+            if person.is_none() {
+                git(base, &["worktree", "lock", "--reason", HUB_LOCK, listed])
+                    .map_err(|e| git_failed(&t.repo, &e))?;
+            }
+        }
     }
     Ok(())
 }
@@ -879,6 +1262,28 @@ pub fn clear_missing(base: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
+/// [`clear_missing`] for an entry whose loss a person confirmed: it also takes a lock that a person
+/// set. The files are in a `delete-<ms>` folder or were gone before; the caller makes sure of it.
+pub(crate) fn drop_approved(entry: &Nested) -> Result<(), String> {
+    let place = &entry.place;
+    if !is_absent(place) {
+        return Err(format!("{} exists again", place.display()));
+    }
+    let find = || -> Result<Option<Entry>, String> {
+        let all = entries_by(clone_git, &entry.base)?;
+        Ok(all.into_iter().find(|e| !e.main && e.own_place() == *place))
+    };
+    let Some(e) = find()? else { return Ok(()) };
+    if e.lock.is_some() {
+        clone_git(&entry.base, &["worktree", "unlock", &e.listed])?;
+    }
+    match clone_git(&entry.base, &["worktree", "remove", &e.listed]) {
+        // git may have dropped the entry itself at this moment.
+        Err(m) if find()?.is_some() => Err(m),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -890,7 +1295,20 @@ pub(crate) mod tests {
         d.canonicalize().unwrap()
     }
 
-    /// `git <args>` in `dir` with a fixed identity; panics on failure.
+    /// For the git commands that the product runs in a fixture: no maintenance in the background.
+    /// `git fetch` starts it like the commands of [`sh`] do.
+    pub(crate) fn no_maintenance() -> [(String, String); 3] {
+        [
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "maintenance.auto"),
+            ("GIT_CONFIG_VALUE_0", "false"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    }
+
+    /// `git <args>` in `dir` with a fixed identity; panics on failure. Without the maintenance that
+    /// git starts in the background: it can still hold `objects/maintenance.lock` after the command
+    /// has ended, and a test that compares files would see the lock come or go.
     pub(crate) fn sh(dir: &Path, args: &[&str]) -> String {
         let args: Vec<String> = args
             .iter()
@@ -905,6 +1323,8 @@ pub(crate) mod tests {
             "user.email=t@t",
             "-c",
             "commit.gpgsign=false",
+            "-c",
+            "maintenance.auto=false",
         ]);
         run(cmd.args(&args)).unwrap_or_else(|e| panic!("git {args:?} in {}: {e}", dir.display()))
     }
@@ -1107,7 +1527,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let set = [(a, 1), (b, 2)];
-        prepare(&hub, "x", &set, &github_url(&t), &[]).unwrap();
+        prepare(&hub, "x", &set, &github_url(&t), &no_maintenance()).unwrap();
         (t, hub, set)
     }
 
@@ -1251,5 +1671,310 @@ pub(crate) mod tests {
             e.contains("c: default branch unknown; run Check access"),
             "{e}"
         );
+    }
+
+    // ---- Survey ----
+
+    fn wt(hub: &Path, name: &str) -> PathBuf {
+        hub.join(".dtech-aidlc/worktrees/x").join(name)
+    }
+
+    fn text(p: &Path) -> String {
+        util::git_path(p).to_string_lossy().into_owned()
+    }
+
+    /// Breaks the clone `base` in one of the ways git cannot read it.
+    pub(crate) const BREAKS: [&str; 3] = ["HEAD", "objects", ""];
+
+    pub(crate) fn break_clone(base: &Path, what: &str) {
+        let at = match what {
+            "" => base.to_path_buf(),
+            what => base.join(".git").join(what),
+        };
+        std::fs::rename(&at, base.with_extension("broken")).unwrap();
+    }
+
+    fn names(trees: &[Tree]) -> Vec<&str> {
+        trees.iter().map(|t| t.repo.as_str()).collect()
+    }
+
+    /// AC38: `b` cannot be read, `a` is found all the same. In a hub that is a git repo, git would
+    /// answer for `b` with the hub's own list.
+    #[test]
+    fn survey_with_a_broken_clone_still_finds_the_others() {
+        for hub_is_a_repo in [false, true] {
+            for what in BREAKS {
+                let (_, hub, set) = prepared("survey-broken");
+                if hub_is_a_repo {
+                    sh(&hub, &["init", "-q"]);
+                    sh(&hub, &["commit", "-q", "--allow-empty", "-m", "hub"]);
+                }
+                let b = base(&hub, &set[1].0);
+                break_clone(&b, what);
+                let found = survey(&hub, "x").unwrap();
+                assert_eq!(names(&found.trees), ["a"], "{what} {hub_is_a_repo}");
+                assert_eq!(found.strays.len(), 1);
+                assert_eq!(found.strays[0].tree.repo, "b");
+                assert_eq!(found.strays[0].kind, StrayKind::CloneUnreadable);
+                // The path can come from the worktree's `.git` file, which Windows spells otherwise.
+                let [(repo, clone)] = &found.unreadable[..] else {
+                    panic!("{:?}", found.unreadable);
+                };
+                assert_eq!((repo.as_str(), canonical(clone)), ("b", canonical(&b)));
+                assert_eq!(found.entries.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn survey_names_what_is_not_a_worktree() {
+        let (_, hub, _) = prepared("survey-strays");
+        std::fs::remove_file(wt(&hub, "a").join(".git")).unwrap();
+        std::fs::create_dir(wt(&hub, "plain")).unwrap();
+        std::fs::write(wt(&hub, "file"), "x").unwrap();
+        let found = survey(&hub, "x").unwrap();
+        assert_eq!(names(&found.trees), ["b"]);
+        let strays: Vec<(&str, StrayKind)> = found
+            .strays
+            .iter()
+            .map(|s| (s.tree.repo.as_str(), s.kind))
+            .collect();
+        assert_eq!(
+            strays,
+            [
+                ("a", StrayKind::NotAWorktree),
+                ("file", StrayKind::LinkOrFile),
+                ("plain", StrayKind::NotAWorktree)
+            ]
+        );
+        // git still lists `a`, and its commit is known.
+        assert!(!found.strays[0].tree.head.is_empty());
+        assert_eq!(found.entries.len(), 2);
+        assert!(survey(&hub, "y").unwrap().entries.is_empty());
+        #[cfg(unix)]
+        {
+            let live = hub.join(".dtech-aidlc/worktrees/x");
+            std::fs::rename(&live, hub.join("aside")).unwrap();
+            std::os::unix::fs::symlink(hub.join("aside"), &live).unwrap();
+            assert_eq!(survey(&hub, "x").unwrap_err().code, "not_a_worktree");
+        }
+    }
+
+    #[test]
+    fn survey_lists_nested_entries_first() {
+        let (_, hub, set) = prepared("survey-nested");
+        let inner = wt(&hub, "a").join("deep/inner");
+        let b = base(&hub, &set[1].0);
+        sh(&b, &["worktree", "add", "-q", "--detach", &text(&inner)]);
+        let found = survey(&hub, "x").unwrap();
+        let places: Vec<&PathBuf> = found.entries.iter().map(|n| &n.place).collect();
+        assert_eq!(places, [&inner, &wt(&hub, "a"), &wt(&hub, "b")]);
+        assert_eq!(found.trees[0].nested.len(), 1);
+        assert!(found.trees[1].nested.is_empty());
+        // Both folders and the entry of `a` are gone: only the nested entry is left.
+        std::fs::remove_dir_all(wt(&hub, "a")).unwrap();
+        clear_missing(&base(&hub, &set[0].0), &wt(&hub, "a")).unwrap();
+        let found = survey(&hub, "x").unwrap();
+        assert_eq!(names(&found.trees), ["a", "b"]);
+        assert!(!found.trees[0].exists && found.trees[0].nested.len() == 1);
+    }
+
+    /// AC13: the five placements of a clone inside the intent's worktrees.
+    #[test]
+    fn base_inside_the_worktrees_is_refused() {
+        let place = |hub: &Path, name: &str, path: &Path| {
+            let file = crate::repos::path(hub);
+            let mut v: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            v["repos"].as_array_mut().unwrap().push(
+                serde_json::json!({"name": name, "github": format!("acme/{name}"), "path": text(path)}),
+            );
+            std::fs::write(&file, v.to_string()).unwrap();
+        };
+        let clone_to = |hub: &Path, set: &[(HubRepo, u32); 2], to: &Path| {
+            sh(
+                hub,
+                &["clone", "-q", &text(&base(hub, &set[0].0)), &text(to)],
+            );
+        };
+        let refused = |hub: &Path| {
+            let e = base_inside(hub, "x").unwrap_err();
+            assert_eq!((e.status, e.code), (409, "base_clone_inside"));
+            assert!(e.message.contains("`c`"), "{}", e.message);
+        };
+        // (a) deep inside a worktree
+        let (_, hub, set) = prepared("inside-a");
+        assert!(base_inside(&hub, "x").is_ok());
+        let deep = wt(&hub, "a").join("vendor/c");
+        place(&hub, "c", &deep);
+        assert!(base_inside(&hub, "x").is_ok(), "nothing is there");
+        clone_to(&hub, &set, &deep);
+        refused(&hub);
+        assert!(base_inside(&hub, "y").is_ok(), "another intent");
+        // (b) at `worktrees/<id>/<repo>`
+        let (_, hub, set) = prepared("inside-b");
+        let at = wt(&hub, "c");
+        place(&hub, "c", &at);
+        clone_to(&hub, &set, &at);
+        refused(&hub);
+        // (c) and git cannot read it
+        std::fs::remove_file(at.join(".git/HEAD")).unwrap();
+        refused(&hub);
+        // (d) and a crash left it in the trash
+        let trash = hub.join(".dtech-aidlc/worktrees/.trash/x");
+        std::fs::create_dir_all(&trash).unwrap();
+        std::fs::rename(wt(&hub, "c").parent().unwrap(), trash.join("checking")).unwrap();
+        refused(&hub);
+        std::fs::rename(trash.join("checking"), trash.join("delete-17")).unwrap();
+        refused(&hub);
+        // (e) spelled through a link, in place and moved
+        #[cfg(unix)]
+        {
+            let (t, hub, set) = prepared("inside-e");
+            std::os::unix::fs::symlink(wt(&hub, "c"), t.join("link")).unwrap();
+            place(&hub, "c", &t.join("link"));
+            clone_to(&hub, &set, &wt(&hub, "c"));
+            refused(&hub);
+            let trash = hub.join(".dtech-aidlc/worktrees/.trash/x");
+            std::fs::create_dir_all(&trash).unwrap();
+            std::fs::rename(wt(&hub, "c").parent().unwrap(), trash.join("checking")).unwrap();
+            refused(&hub);
+        }
+    }
+
+    #[test]
+    fn base_inside_with_an_unreadable_repo_list_is_refused_when_a_folder_exists() {
+        let (_, hub, _) = prepared("inside-repos");
+        std::fs::write(crate::repos::path(&hub), "{").unwrap();
+        assert_eq!(base_inside(&hub, "x").unwrap_err().code, "repos_invalid");
+        assert!(base_inside(&hub, "y").is_ok());
+    }
+
+    // ---- Locks ----
+
+    fn lock_reasons(base: &Path) -> Vec<String> {
+        worktree_list(base)
+            .lines()
+            .filter(|l| l.starts_with("locked"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// `prepared`, with a worktree of `b` inside the one of `a`; `(hub, clone of a, clone of b,
+    /// the nested folder)`.
+    fn with_nested(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let (_, hub, set) = prepared(name);
+        let (a, b) = (base(&hub, &set[0].0), base(&hub, &set[1].0));
+        let inner = wt(&hub, "a").join("inner");
+        sh(&b, &["worktree", "add", "-q", "-b", "inner", &text(&inner)]);
+        (hub, a, b, inner)
+    }
+
+    fn all_trees(hub: &Path) -> Vec<Tree> {
+        survey(hub, "x").unwrap().all().cloned().collect()
+    }
+
+    /// AC39
+    #[test]
+    fn put_back_keeps_the_locks_of_a_person() {
+        let (hub, a, b, inner) = with_nested("person-lock");
+        let mine = ["worktree", "lock", "--reason", "mine"];
+        sh(&a, &[&mine[..], &[&text(&wt(&hub, "a"))]].concat());
+        sh(&b, &[&mine[..], &[&text(&inner)]].concat());
+        move_aside(&hub, "x", &all_trees(&hub)).unwrap();
+        // While the folder is moved, git keeps every entry.
+        for clone in [&a, &b] {
+            sh(clone, &["worktree", "prune", "--expire=now"]);
+        }
+        assert_eq!(lock_reasons(&a), ["locked mine"]);
+        let mut in_b = lock_reasons(&b);
+        in_b.sort();
+        assert_eq!(in_b, [format!("locked {HUB_LOCK}"), "locked mine".into()]);
+        put_back(&hub, "x").unwrap();
+        assert_eq!(lock_reasons(&a), ["locked mine"]);
+        assert_eq!(lock_reasons(&b), ["locked mine"]);
+        assert!(inner.join("README.md").is_file());
+    }
+
+    #[test]
+    fn put_back_releases_the_hub_lock_of_a_nested_worktree() {
+        let (hub, a, b, inner) = with_nested("hub-lock");
+        move_aside(&hub, "x", &all_trees(&hub)).unwrap();
+        assert_eq!((lock_reasons(&a).len(), lock_reasons(&b).len()), (1, 2));
+        sh(&b, &["worktree", "prune", "--expire=now"]);
+        assert!(worktree_list(&b).contains("/a/inner"));
+        put_back(&hub, "x").unwrap();
+        assert_eq!((lock_reasons(&a).len(), lock_reasons(&b).len()), (0, 0));
+        assert!(inner.join("README.md").is_file());
+    }
+
+    /// AC39: also when the move fails.
+    #[cfg(unix)]
+    #[test]
+    fn failed_move_keeps_the_locks_of_a_person() {
+        let (hub, a, b, _) = with_nested("lock-nomove");
+        let at = text(&wt(&hub, "a"));
+        sh(&a, &["worktree", "lock", "--reason", "mine", &at]);
+        let found = all_trees(&hub);
+        // Something already stands at the target.
+        let checking = hub.join(".dtech-aidlc/worktrees/.trash/x/checking");
+        std::fs::create_dir_all(&checking).unwrap();
+        assert_eq!(
+            move_aside(&hub, "x", &found).unwrap_err().code,
+            "move_failed"
+        );
+        assert_eq!(lock_reasons(&a), ["locked mine"]);
+        assert!(lock_reasons(&b).is_empty());
+    }
+
+    /// A lock that a person sets after the first check refuses the move.
+    #[test]
+    fn lock_set_after_the_check_refuses_the_move() {
+        let (hub, a, b, _) = with_nested("late-lock");
+        let found = all_trees(&hub);
+        let at = text(&wt(&hub, "a"));
+        sh(&a, &["worktree", "lock", "--reason", "mine", &at]);
+        assert_eq!(
+            move_aside(&hub, "x", &found).unwrap_err().code,
+            "git_failed"
+        );
+        assert!(wt(&hub, "a").is_dir());
+        assert_eq!(lock_reasons(&a), ["locked mine"]);
+        assert!(lock_reasons(&b).is_empty());
+    }
+
+    /// A clone that cannot be read keeps nobody from releasing the locks of the others.
+    #[test]
+    fn put_back_with_a_broken_clone_releases_the_other_locks() {
+        let (hub, a, b, _) = with_nested("lock-broken");
+        sh(&hub, &["init", "-q"]);
+        sh(&hub, &["commit", "-q", "--allow-empty", "-m", "hub"]);
+        move_aside(&hub, "x", &all_trees(&hub)).unwrap();
+        break_clone(&b, "HEAD");
+        put_back(&hub, "x").unwrap();
+        assert!(lock_reasons(&a).is_empty() && wt(&hub, "a").is_dir());
+    }
+
+    /// AC11, AC39
+    #[test]
+    fn drop_approved_takes_a_lock_and_keeps_the_branch() {
+        let (hub, a, b, inner) = with_nested("drop");
+        let at = text(&inner);
+        sh(&b, &["worktree", "lock", "--reason", "mine", &at]);
+        let entries = survey(&hub, "x").unwrap().entries;
+        assert!(drop_approved(&entries[0])
+            .unwrap_err()
+            .contains("exists again"));
+        assert!(worktree_list(&b).contains("locked mine"));
+        std::fs::remove_dir_all(wt(&hub, "a")).unwrap();
+        clear_missing(&b, &inner).unwrap_err();
+        for e in &entries[..2] {
+            drop_approved(e).unwrap();
+            // Again, as a retry does.
+            drop_approved(e).unwrap();
+        }
+        assert!(!worktree_list(&b).contains("inner\n") && !worktree_list(&a).contains("x/a"));
+        sh(&b, &["rev-parse", "--verify", "refs/heads/inner"]);
+        sh(&a, &["rev-parse", "--verify", "refs/heads/aidlc/x"]);
     }
 }

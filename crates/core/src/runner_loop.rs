@@ -3,7 +3,8 @@
 //! kill takes its subprocesses too. Unix only.
 
 use crate::keychain::Keychain;
-use crate::runner::{self, Ident, Next, Run};
+use crate::process::{self, Found};
+use crate::runner::{self, Ident, Next, Run, Session, Shown};
 use crate::spawn::{self, Tools};
 use crate::{
     ai, changes, config, github, intent, live_log, pr_status, proof, repos, session_usage, stages,
@@ -27,6 +28,7 @@ const CI_EVERY_MS: i64 = 60_000;
 
 /// Why a queued run does not start yet.
 const BEING_REMOVED: &str = "its worktrees are being removed";
+const STILL_STOPPING: &str = "its earlier session is still stopping";
 
 pub struct Runner {
     hub: PathBuf,
@@ -34,6 +36,8 @@ pub struct Runner {
     tools: Tools,
     base_env: Vec<(String, String)>,
     children: HashMap<String, Child>,
+    /// Earlier sessions that outlived KILL, by their process: see [`Runner::end_earlier`].
+    killed: HashMap<String, u32>,
     /// When a running session's stage was first seen moved on.
     moved: HashMap<String, i64>,
     /// When each running session's usage was last recorded.
@@ -105,8 +109,22 @@ fn ps_field(pid: u32, field: &str) -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
-/// The identity of a group leader (pgid = pid): start time and first command token.
+/// The identity of a group leader (pgid = pid); `None` when there is none, or nothing can be read.
 pub(crate) fn ident(pid: u32) -> Option<Ident> {
+    let born = match process::look(pid) {
+        Found::Process {
+            born,
+            leads_group: true,
+        } => Some(born),
+        Found::Unknown => None,
+        Found::Process { .. } | Found::Nothing => return None,
+    };
+    let shown = shown(pid);
+    (born.is_some() || shown.is_some()).then_some(Ident { born, shown })
+}
+
+/// What `ps` shows of a group leader: start time and first command token.
+fn shown(pid: u32) -> Option<Shown> {
     if ps_field(pid, "pgid")? != pid.to_string() {
         return None;
     }
@@ -115,15 +133,44 @@ pub(crate) fn ident(pid: u32) -> Option<Ident> {
         .split_whitespace()
         .next()?
         .to_owned();
-    Some(Ident { start, argv0 })
+    Some(Shown { start, argv0 })
 }
 
-/// Whether the recorded session process still runs: its pid has the recorded identity. A pid that
-/// another program got since then does not count.
-pub(crate) fn session_alive(run: &Run) -> bool {
-    match (run.pid, run.ident.as_ref()) {
-        (Some(pid), Some(recorded)) => ident(pid).as_ref() == Some(recorded),
-        _ => false,
+/// Whether the recorded session process still runs. A pid that another program got since then
+/// does not count.
+pub(crate) fn session(run: &Run) -> Session {
+    match run.pid {
+        // Never a session.
+        None | Some(0 | 1) => Session::Gone,
+        Some(pid) => judge(run, process::look(pid), || shown(pid)),
+    }
+}
+
+/// Decides [`session`] from what the system says about the number now: `found`, and `shown` by
+/// `ps`. The first rule that fits counts. A session is `Gone` only when that is certain, because
+/// its worktrees may be deleted then.
+fn judge(run: &Run, found: Found, shown: impl FnOnce() -> Option<Shown>) -> Session {
+    let recorded = run.ident.as_ref();
+    match (recorded.and_then(|i| i.born.as_ref()), &found) {
+        (_, Found::Nothing) => return Session::Gone,
+        (Some(then), Found::Process { born, .. }) if then == born => return Session::Runs,
+        (Some(_), Found::Process { .. }) => return Session::Gone,
+        // The runner starts every session as the leader of its group.
+        (
+            None,
+            Found::Process {
+                leads_group: false, ..
+            },
+        ) => return Session::Gone,
+        (None, Found::Process { .. }) | (_, Found::Unknown) => {}
+    }
+    // The runner has seen the end of that process; -1 can also mean that it had no handle.
+    if run.exit.is_some_and(|code| code != -1) {
+        return Session::Gone;
+    }
+    match recorded.and_then(|i| i.shown.as_ref()) {
+        Some(then) if shown().as_ref() == Some(then) => Session::Runs,
+        _ => Session::Unknown,
     }
 }
 
@@ -222,6 +269,7 @@ impl Runner {
             tools,
             base_env,
             children: HashMap::new(),
+            killed: HashMap::new(),
             moved: HashMap::new(),
             usage_at: HashMap::new(),
             ci_at: HashMap::new(),
@@ -331,8 +379,9 @@ impl Runner {
         }
     }
 
-    /// A paused run: its session (if this runner started one) is stopped, its usage recorded.
-    fn stop_paused(&mut self, id: &str, run: &Run) {
+    /// A run that is not `running`: its session (if this runner started one) is stopped, its usage
+    /// recorded. A person paused the run, and may have resumed it since.
+    fn stop_own(&mut self, id: &str, run: &Run) {
         if let Some(mut child) = self.children.remove(id) {
             kill_group(child.id(), Some(&mut child));
             let exit = child.try_wait().ok().flatten().map(exit_code);
@@ -498,11 +547,13 @@ impl Runner {
     pub fn tick(&mut self, now_ms: i64) {
         let (max_parallel, timeout_ms) = config::runner_limits(&self.hub);
         for (id, run) in runner::all(&self.hub) {
+            if run.state != "running" {
+                self.stop_own(&id, &run);
+            }
             match run.state.as_str() {
                 "running" => self.check_running(&id, &run, now_ms),
                 "done" => {}
                 "paused" => {
-                    self.stop_paused(&id, &run);
                     // A closed intent is done even while paused.
                     if let Some(n @ Next::Done(_)) = self.decide(&id, &run, None, now_ms) {
                         self.apply(&id, n, None, now_ms);
@@ -544,7 +595,7 @@ impl Runner {
             };
             match self.decide(&id, &run, None, now_ms) {
                 Some(Next::Spawn) => {
-                    if self.start(&id, &run, now_ms, timeout_ms) {
+                    if self.start(&id, now_ms, timeout_ms) {
                         running += 1;
                     }
                 }
@@ -608,8 +659,9 @@ impl Runner {
 
     /// Spawns the session for the intent's current stage; true when it is running. Holds the
     /// intent's lock until the session's pid is recorded: until then a removal of its worktrees
-    /// could not see that a session starts.
-    fn start(&mut self, id: &str, run: &Run, now_ms: i64, timeout_ms: i64) -> bool {
+    /// could not see that a session starts. The run records one process, so none is spawned before
+    /// the earlier one has surely ended: it would be forgotten, and its worktrees deleted.
+    fn start(&mut self, id: &str, now_ms: i64, timeout_ms: i64) -> bool {
         let _lock = match worktree::lock(&self.hub, id) {
             Ok(l) => l,
             Err(worktree::LockError::Busy) => {
@@ -628,7 +680,27 @@ impl Runner {
         if finished {
             return false;
         }
-        match self.try_start(id, run, now_ms, timeout_ms) {
+        let run = match runner::load(&self.hub, id) {
+            Ok(Some(run)) if run.state == "queued" => run,
+            // A person paused it since the caller read it.
+            Ok(_) => return false,
+            Err(e) => {
+                eprintln!("runner: {e}");
+                return false;
+            }
+        };
+        let now = self.end_earlier(id, &run);
+        if now == Session::Runs {
+            self.set(id, |r| r.reason = Some(STILL_STOPPING.into()));
+            return false;
+        }
+        let started = match run.way_out(now) {
+            Some(way_out) => Err(format!(
+                "No new session was started, because an earlier session of this intent may still run. {way_out}"
+            )),
+            None => self.try_start(id, &run, now_ms, timeout_ms),
+        };
+        match started {
             Ok(()) => true,
             Err(reason) => {
                 // The run is blocked at the stage it was about to start, not at its last one.
@@ -645,6 +717,29 @@ impl Runner {
                 false
             }
         }
+    }
+
+    /// Ends the earlier session of a run that is about to start, and says whether it has ended. A
+    /// process that may be another program is not signalled.
+    fn end_earlier(&mut self, id: &str, run: &Run) -> Session {
+        if self.children.contains_key(id) {
+            // It waits for its own child, so the end is certain whatever the system says.
+            self.stop_own(id, run);
+            return Session::Gone;
+        }
+        let mut now = run.session();
+        if let (Session::Runs, Some(pid)) = (now, run.pid) {
+            // Once is enough: a process that outlives KILL ends as soon as the system lets it, and
+            // each try would hold up every other run for seconds.
+            if self.killed.insert(id.to_owned(), pid) != Some(pid) {
+                kill_group(pid, None);
+                now = run.session();
+            }
+        }
+        if now != Session::Runs {
+            self.killed.remove(id);
+        }
+        now
     }
 
     fn try_start(
@@ -827,29 +922,49 @@ impl Runner {
         Ok(())
     }
 
-    /// After a restart (spec D5): each `running` entry has no handle. A group whose leader still
-    /// has the recorded identity (P2c fix 2) is stopped; every such entry is `blocked`.
+    /// After a restart (spec D5): each `running` entry has no handle. A group whose leader is
+    /// surely the session (P2c fix 2) is stopped; every such entry is `blocked`.
     pub fn recover(&mut self) {
         for (id, run) in runner::all(&self.hub) {
             // `paused`: paused before the old process could stop its session, so stop it now.
-            if !matches!(run.state.as_str(), "running" | "paused") {
-                continue;
+            if matches!(run.state.as_str(), "running" | "paused") {
+                self.stop_left_over(&id, &run);
             }
-            if let Some(pid) = run.pid.filter(|_| session_alive(&run)) {
-                kill_group(pid, None);
-            }
-            if run.state == "paused" {
-                continue;
-            }
-            let stage = run.stage.clone();
-            self.block(
-                &id,
-                format!(
-                    "{}{stage} was running; the session was stopped. Retry to run it again.",
-                    runner::RESTARTED_PREFIX
-                ),
-            );
+            self.forget_ended(&id, &run);
         }
+    }
+
+    fn stop_left_over(&self, id: &str, run: &Run) {
+        let now = match (session(run), run.pid) {
+            (Session::Unknown, Some(pid)) => format!(
+                "process {pid} may still be its session. Look at it with ps -fp {pid} before you retry."
+            ),
+            (found, pid) => {
+                if let Some(pid) = pid.filter(|_| found == Session::Runs) {
+                    kill_group(pid, None);
+                }
+                "the session was stopped. Retry to run it again.".to_owned()
+            }
+        };
+        if run.state == "running" {
+            let (prefix, stage) = (runner::RESTARTED_PREFIX, &run.stage);
+            self.block(id, format!("{prefix}{stage} was running; {now}"));
+        }
+    }
+
+    /// Clears the process of an ended session that has no `born` (up to 2.36.1). Else a later
+    /// program with that number could be taken for the session.
+    fn forget_ended(&self, id: &str, run: &Run) {
+        let is_old = |r: &Run| r.ident.as_ref().is_none_or(|i| i.born.is_none());
+        if run.pid.is_none() || !is_old(run) || session(run) != Session::Gone {
+            return;
+        }
+        self.set(id, |r| {
+            if r.pid == run.pid && is_old(r) {
+                r.pid = None;
+                r.ident = None;
+            }
+        });
     }
 }
 
@@ -1271,11 +1386,216 @@ mod tests {
             .spawn()
             .unwrap();
         let a = ident(c.id()).unwrap();
-        assert!(a.argv0.ends_with("sleep"), "{a:?}");
-        assert_eq!(ident(c.id()), Some(a));
+        let argv0 = |i: &Ident| i.shown.as_ref().unwrap().argv0.clone();
+        assert!(argv0(&a).ends_with("sleep"), "{a:?}");
+        // `ps` can show another start time in between, when the clock is set.
+        let again = ident(c.id()).unwrap();
+        assert!(a.born.is_some(), "{a:?}");
+        assert_eq!((&again.born, argv0(&again)), (&a.born, argv0(&a)));
         c.kill().unwrap();
         c.wait().unwrap();
         assert_eq!(ident(c.id()), None);
+    }
+
+    /// A run with the process number 77 and this record of it.
+    fn recorded(born: Option<&str>, shown: Option<Shown>, exit: Option<i32>) -> Run {
+        let v = json!({"state": "done", "stage": "build", "queued_at": 1, "pid": 77, "exit": exit});
+        let born = born.map(str::to_owned);
+        Run {
+            ident: (born.is_some() || shown.is_some()).then_some(Ident { born, shown }),
+            ..Run::from_json(&v).unwrap()
+        }
+    }
+
+    fn shown_at(start: &str) -> Option<Shown> {
+        Some(Shown {
+            start: start.into(),
+            argv0: "claude".into(),
+        })
+    }
+
+    /// R6, AC14: every rule, with given answers of the system, so no clock takes part.
+    #[test]
+    fn session_table() {
+        use Session::{Gone, Runs, Unknown};
+        let process = |born: &str, leads_group| Found::Process {
+            born: born.into(),
+            leads_group,
+        };
+        let same = process("boot/1", true);
+        let member = process("boot/1", false);
+        let silent = Found::Unknown;
+        let old = || shown_at("10:00");
+        // `ps` shows 10:00 now.
+        for (born, shown, exit, found, expected) in [
+            (Some("boot/1"), old(), None, &same, Runs),
+            // The clock was set, or `ps` could not run when the session started.
+            (Some("boot/1"), shown_at("09:59"), None, &same, Runs),
+            (Some("boot/1"), None, None, &same, Runs),
+            // A process can leave its group.
+            (Some("boot/1"), None, None, &member, Runs),
+            (Some("boot/1"), old(), Some(0), &same, Runs),
+            // Another process got the number, also when `ps` shows the same second.
+            (Some("boot/0"), old(), None, &same, Gone),
+            // Records of older versions.
+            (None, old(), None, &same, Runs),
+            (None, old(), Some(-1), &same, Runs),
+            (None, old(), None, &member, Gone),
+            (None, old(), Some(0), &same, Gone),
+            (None, shown_at("09:59"), None, &same, Unknown),
+            (None, shown_at("09:59"), Some(-1), &same, Unknown),
+            (None, shown_at("09:59"), Some(1), &same, Gone),
+            (None, None, None, &same, Unknown),
+            // The system does not say.
+            (Some("boot/1"), old(), None, &silent, Runs),
+            (Some("boot/1"), shown_at("09:59"), None, &silent, Unknown),
+            (Some("boot/1"), None, None, &silent, Unknown),
+            (Some("boot/1"), None, Some(0), &silent, Gone),
+            (None, None, None, &silent, Unknown),
+        ] {
+            let run = recorded(born, shown, exit);
+            let case = format!("{run:?} {found:?}");
+            assert_eq!(
+                judge(&run, found.clone(), || shown_at("10:00")),
+                expected,
+                "{case}"
+            );
+            // What was not recorded is not equal to what cannot be read.
+            if run.ident.as_ref().is_none_or(|i| i.shown.is_none()) {
+                assert_eq!(judge(&run, found.clone(), || None), expected, "{case}");
+            }
+            // However it was recorded, a process that is gone is gone.
+            let ended = judge(&run, Found::Nothing, || shown_at("10:00"));
+            assert_eq!(ended, Gone, "{case}");
+        }
+    }
+
+    /// The process can end after the question; the answer still names it.
+    #[test]
+    fn way_out_names_the_process_that_was_asked_about() {
+        let mut ended = Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let mut run = recorded(None, None, None);
+        run.pid = Some(ended.id());
+        let way_out = run.way_out(Session::Unknown).unwrap();
+        crate::removal::tests::assert_way_out(&way_out, ended.id());
+        for known in [Session::Runs, Session::Gone] {
+            assert_eq!(run.way_out(known), None, "{known:?}");
+        }
+    }
+
+    /// The same with a real process, from its start until after its end.
+    #[test]
+    fn session_runs_until_its_process_ends() {
+        let mut child = crate::removal::tests::group_leader();
+        let mut run = recorded(None, None, None);
+        run.pid = Some(child.id());
+        assert_eq!(session(&run), Session::Unknown);
+        run.ident = ident(child.id());
+        assert_eq!(session(&run), Session::Runs);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(session(&run), Session::Gone);
+        for pid in [None, Some(0), Some(1)] {
+            run.pid = pid;
+            assert_eq!(session(&run), Session::Gone, "{pid:?}");
+        }
+    }
+
+    // ---- Starting a session ----
+
+    use crate::removal::tests::with_runner::runner as test_runner;
+
+    /// How often the `claude` of this hub was called.
+    fn calls(hub: &Path) -> usize {
+        std::fs::read_dir(hub.parent().unwrap().join("calls")).map_or(0, |dir| dir.count())
+    }
+
+    /// BR-RUN-18: a tick reads all runs first, and a person can pause one of them before its turn.
+    #[test]
+    fn run_paused_after_the_tick_read_it_is_not_started() {
+        let hub = intent::tests::at_build("start-paused");
+        let mut r = test_runner(&hub);
+        runner::enqueue(&hub, "x", 1).unwrap();
+        let paused = runner::pause(&hub, "x", 2).unwrap();
+
+        let started = r.start("x", util::now_ms(), 60_000);
+
+        assert!(!started);
+        assert_eq!(runner::load(&hub, "x").unwrap(), Some(paused));
+        assert_eq!(calls(&hub), 0, "a session was started and killed again");
+    }
+
+    fn born(pid: u32) -> String {
+        match process::look(pid) {
+            Found::Process { born, .. } => born,
+            other => panic!("{pid}: {other:?}"),
+        }
+    }
+
+    /// A queued run whose earlier session is surely `pid`.
+    fn queued_beside(hub: &Path, pid: u32, born: String) {
+        runner::enqueue(hub, "x", 1).unwrap();
+        let stored = runner::update(hub, "x", |cur| -> Result<Run, ()> {
+            Ok(Run {
+                pid: Some(pid),
+                ident: Some(Ident {
+                    born: Some(born),
+                    shown: None,
+                }),
+                ..cur.unwrap()
+            })
+        });
+        stored.unwrap().unwrap();
+    }
+
+    fn assert_still_stopping(hub: &Path, pid: u32) {
+        let run = runner::load(hub, "x").unwrap().unwrap();
+        assert_eq!(
+            (&*run.state, run.reason.as_deref(), run.pid),
+            ("queued", Some(STILL_STOPPING), Some(pid))
+        );
+        assert_eq!(calls(hub), 0, "a second session was started");
+    }
+
+    /// R6: a session that cannot be ended keeps the next one waiting, until it has ended.
+    #[test]
+    fn start_waits_for_a_session_that_cannot_be_ended() {
+        let hub = intent::tests::at_build("start-stuck");
+        let mut r = test_runner(&hub);
+        // Signals go to its group, and it leads none: like KILL in a disk wait, they do not end it.
+        let mut stuck = Command::new("sleep").arg("60").spawn().unwrap();
+        queued_beside(&hub, stuck.id(), born(stuck.id()));
+
+        for _ in 0..2 {
+            assert!(!r.start("x", util::now_ms(), 60_000));
+            assert_still_stopping(&hub, stuck.id());
+        }
+        assert_eq!(r.killed.get("x"), Some(&stuck.id()));
+
+        stuck.kill().unwrap();
+        stuck.wait().unwrap();
+        assert!(r.start("x", util::now_ms(), 60_000));
+        assert!(r.killed.is_empty());
+        r.shutdown();
+    }
+
+    /// Signalling takes up to 7 seconds and holds up all runs, so a later tick only asks again.
+    #[test]
+    fn session_that_outlived_kill_is_not_signalled_again() {
+        let hub = intent::tests::at_build("start-killed");
+        let mut r = test_runner(&hub);
+        let mut stuck = crate::removal::tests::group_leader();
+        queued_beside(&hub, stuck.id(), born(stuck.id()));
+        r.killed.insert("x".into(), stuck.id());
+
+        let started = r.start("x", util::now_ms(), 60_000);
+
+        let still_runs = stuck.try_wait().unwrap().is_none();
+        stuck.kill().unwrap();
+        stuck.wait().unwrap();
+        assert!(!started && still_runs, "it was signalled again");
+        assert_still_stopping(&hub, stuck.id());
     }
 
     // ---- One question ----

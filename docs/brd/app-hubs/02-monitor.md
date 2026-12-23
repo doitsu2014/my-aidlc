@@ -53,7 +53,7 @@ flowchart LR
 | BR-MON-06 | Intent rows show a six-segment stage rail, runner state and concrete model ids | S |
 | BR-MON-08 | In a hub, a person can select done and closed intents of the open hub in the Intents table and remove them. The checkbox of an open intent is disabled with the reason; other roots and Mode 1 have none. The selection survives a Live refresh | M |
 | BR-MON-09 | A dialog asks first: it names each intent, its worktrees and git-ignored files (single files always, folders up to 20 per worktree) and what is kept (the intent and its page, branches, pull requests, telemetry). Focus starts on Cancel; Cancel and Escape change nothing | M |
-| BR-MON-10 | Removal deletes only the intent's worktrees, on disk and in git's list. It is refused, with nothing deleted, when the intent is open, a session runs, or work would be lost in any repo. The codes are in the [runbook](../../cli-runbook.md#75-remove-finished-intents) | M |
+| BR-MON-10 | Removal deletes only the intent's worktrees, on disk and in git's list. It is refused, with nothing deleted, when the intent is open, a session runs, or work would be lost in any repo, also an edit that `git status` hides (`hidden_edits`). The codes are in the [runbook](../../cli-runbook.md#75-remove-finished-intents) | M |
 | BR-MON-11 | Intents are removed one after another; one failure does not stop the next. A repo that could not be deleted is named and the intent stays listed; a second try finishes it, also after a crash. No answer from the hub is shown as "may still be deleting", not as a failure | M |
 | BR-MON-12 | A removed intent leaves the table and the sidebar list and stays hidden when new events arrive. `back` or `reject` lists it again, also after it finishes again. Tiles, charts, sessions and events still count it, and a line under the table says how many are not listed | M |
 | BR-MON-13 | Only a person can remove: the routes need the token and our `Origin`, sessions are denied the command, and there is no MCP tool. Each removal records who, when, how and which repos | M |
@@ -69,7 +69,7 @@ BR-MON-07 (text monitor) moved to [BR-TEL-05](../cli/04-telemetry.md).
 
 Read-only over `events` and `usage_turns`, keyed by `root`. `GET /api/events` also answers `removed: [{repo, id}]`, the hidden intents. If the database cannot be opened or the removal log cannot be read, the whole request returns 503 `store_unavailable`: without `removed`, removed intents would look as if they were back.
 
-A removal is a line in the `audit` table, log `removals`: `{id, outcome, by, origin, via, started_at, at, repos}`, with `outcome` `started`, `removed` or `partial`. It is not in `state.json` and not a telemetry event.
+A removal is a line in the `audit` table, log `removals`: `{id, outcome, by, origin, via, started_at, at, repos}`, with `outcome` `started`, `removed` or `partial`. Deleting a task writes the same lines with `task`, `discarded_unsaved` and `discarded` ([BR-HUB-18](03-hub-tasks.md)), so those intents leave the list too. It is not in `state.json` and not a telemetry event.
 
 ## 10. Acceptance criteria
 
@@ -91,6 +91,7 @@ Done.
 | After a lost connection the page cannot say why a removal was incomplete; a second try shows it | Minor |
 | When the machine clock steps back between a removal and a reopening, the intent is hidden again once it finishes; `dtech-aidlc intent remove <id>` still works on it | Rare |
 | README screenshots may lag the v4 layout | Docs only |
+| Removal does not see the edit of a stopped `git rebase --autostash` or `git merge --autostash`, or commits on no branch that are not at `HEAD`, and deletes them ([runbook 7.6](../../cli-runbook.md#76-delete-a-task)) | Work can be lost |
 
 ## 12. Risks, dependencies, open questions
 

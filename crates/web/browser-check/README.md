@@ -7,6 +7,8 @@
 | `monitor-remove.mjs` | removing finished intents on Monitor | yes, job `site` |
 | `logo.mjs` | the logo on every hub page | yes, job `site` |
 | `suggest.mjs` | the title suggestion in Add intent | yes, job `site` |
+| `task-delete.mjs` | deleting a task with its worktrees | yes, job `site` |
+| `board-table.mjs` | the Board's task table | yes, job `site` |
 
 All build and start the same way.
 
@@ -45,7 +47,7 @@ arrow keys, a screenshot before and after a hub restart without the worktrees, t
 switch in a report and in past answers, Reload CI, and a task description over the limit. It stops
 only the server it started.
 
-## monitor-remove.mjs, logo.mjs, suggest.mjs
+## monitor-remove.mjs, logo.mjs, suggest.mjs, task-delete.mjs, board-table.mjs
 
 `node <script> <screenshot-dir>`. Each prints `ok <AC> <what>` or `FAIL <AC> <what>` per check, ends with
 `<n> ok, <m> failed`, and exits 1 if a check fails. They run at 1440x900 and 375x812.
@@ -57,10 +59,18 @@ They share `fixture.mjs`: a throwaway hub with two git repos, a fake keychain, a
 stays on, because Monitor's rows come from events.
 
 - `monitor-remove.mjs`: picking, the confirmation (worktrees, ignored files, what is kept, focus),
-  Cancel and Escape, two intents and one, Live refresh and reload, a refusal, a folder that cannot be
+  Cancel and Escape, two intents and one, Live refresh and reload, a refusal, an edit that `git status`
+  hides (`skip-worktree`, `assume-unchanged`), a folder that cannot be
   deleted and the second try, a request without an answer (the script aborts it, so it never reaches the
   hub) and the next intent after it, and the page of a removed intent. It must not run as root: root can
   delete from a read-only folder.
 - `logo.mjs`: every hub page in dark and light, on desktop and in the open drawer.
 - `suggest.mjs`: no call without a click, one call per click, the four reasons to use the task text
   instead, and a late answer. One case waits the real 30 s limit.
+- `task-delete.mjs`: both confirmations and what they name, Cancel, Escape and "Keep the task", work and
+  intents that appear between the steps, a folder that cannot be deleted and the second try, losses that
+  cannot be listed, a base clone inside a worktree, no answer, and the whole deletion by keyboard. No
+  session runs under `--no-run`, so the "session was stopped" note comes from a canned answer, and its
+  lines say `(canned answer)`; the real stop is tested in `crates/core`. It must not run as root.
+- `board-table.mjs`: 57 tasks in the table: the switch, rows and links, back to the same filters and page,
+  every page, combined filters, no match, Clear filters, and labels, widths and the keyboard.

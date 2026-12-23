@@ -1,4 +1,4 @@
-// Shared by monitor-remove.mjs, logo.mjs and suggest.mjs: a throwaway hub with two git repos, a fake `claude` and
+// Shared by every script that ci.yml runs: a throwaway hub with two git repos, a fake `claude` and
 // a fake `gh`, the real web binary on it, and headless Chrome. All names, accounts and keys are synthetic, and no
 // real `claude`, `gh` or keychain is reached. Env: CHROME (default /usr/bin/google-chrome), BIN_DIR (default
 // ../../../target/debug).
@@ -147,10 +147,10 @@ export class Hub {
 
   /**
    * An intent at `end` (a stage, "done" or "closed") with one commit in a worktree of each of `repos`. `files` are
-   * written there afterwards, as `{repo: [paths]}`. Returns its id.
+   * written there afterwards, as `{repo: [paths]}`. `task` is the id of its task. Returns its id.
    */
-  intent(title, end, { repos = [], files = {} } = {}) {
-    const { id } = JSON.parse(this.cli(["start", title, "--json"]));
+  intent(title, end, { repos = [], files = {}, task } = {}) {
+    const { id } = JSON.parse(this.cli(["start", title, "--json", ...(task ? ["--task", task] : [])]));
     const dir = path.join(this.aidlc, "intents", id);
     const file = path.join(dir, "state.json");
     const st = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -178,7 +178,23 @@ export class Hub {
     return id;
   }
 
-  /** Every file under the worktrees folder with its size and time, and git's own list. */
+  /** A task without intents. Returns its id. */
+  task(title, { type, hints = [], description } = {}) {
+    const args = ["task", "new", title, "--json"];
+    if (type) args.push("--type", type);
+    if (hints.length) args.push("--hints", hints.join());
+    if (description) args.push("--description", description);
+    return JSON.parse(this.cli(args)).id;
+  }
+
+  /** What a refused or cancelled deletion may not change: worktrees, git's lists, intents and tasks. */
+  everything() {
+    const intents = path.join(this.aidlc, "intents");
+    const states = fs.readdirSync(intents).sort().map((id) => fs.readFileSync(path.join(intents, id, "state.json"), "utf8"));
+    return JSON.stringify([this.worktreeState(), states, this.cli(["task", "list", "--json"])]);
+  }
+
+  /** Every file under the worktrees folder with its size and time, but not the hub's own lock files, and git's own list. */
   worktreeState() {
     const root = path.join(this.aidlc, "worktrees");
     const files = [];
@@ -186,7 +202,7 @@ export class Hub {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         const p = path.join(dir, e.name);
         if (e.isDirectory()) walk(p);
-        else files.push(`${path.relative(root, p)} ${fs.lstatSync(p).size} ${fs.lstatSync(p).mtimeMs}`);
+        else if (dir !== path.join(root, ".trash")) files.push(`${path.relative(root, p)} ${fs.lstatSync(p).size} ${fs.lstatSync(p).mtimeMs}`);
       }
     };
     walk(root);

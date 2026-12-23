@@ -3,6 +3,7 @@
 mod admin;
 mod monitor;
 mod settings;
+mod task_delete;
 
 use dtech_aidlc_core::{
     config, home, hub, install, intent, repos, session_usage, task, telemetry, util,
@@ -36,7 +37,11 @@ Tasks (hubs)
   dtech-aidlc task show <id>
   dtech-aidlc task done <id>                     mark the task Done (final)
   dtech-aidlc task edit <id> [--title \"...\"] [--type feature|story|bug] [--description \"...\"] [--hints a,b]
-  dtech-aidlc task delete <id>                   delete the task; its open intents are closed
+  dtech-aidlc task delete <id>                   show what deleting the task does: its open intents are closed and the
+                                                 worktrees of all its intents deleted. Deletes nothing itself
+  dtech-aidlc task delete <id> --confirm <code> [--discard-unsaved <code>]
+                                                 delete it, with the code that was shown; unsaved work needs the
+                                                 second code. People only: refused inside an agent session
   dtech-aidlc start \"<idea>\" --task <id> [--hints a,b]   start an intent under a task
 
 Gates (people only)
@@ -89,7 +94,7 @@ impl Args {
                 "--parent" | "--note" | "--reason" | "--harness" | "--hub" | "--name"
                 | "--task" | "--hints" | "--description" | "--revision" | "--repo" | "--limit"
                 | "--github" | "--path" | "--default-branch" | "--gates" | "--max-parallel"
-                | "--stage-timeout" | "--type" | "--title" => {
+                | "--stage-timeout" | "--type" | "--title" | "--confirm" | "--discard-unsaved" => {
                     let v = it.next().ok_or(format!("{x} needs a value"))?;
                     a.flags.push((x, v));
                 }
@@ -298,10 +303,6 @@ fn run(a: &Args) -> Result<Value, String> {
                 return usage("task edit needs --title, --description, --type or --hints");
             }
             task::update(&need_hub(&root)?, id, edit).map_err(|(_, m)| m)
-        }
-        ["task", "delete", id] => {
-            a.only(&[])?;
-            task::delete(&need_hub(&root)?, id).map_err(|(_, m)| m)
         }
         ["status"] => intent::status(&root, None),
         ["status", id] => match home::dir()
@@ -805,6 +806,9 @@ fn main() -> ExitCode {
         Some("usage") => return usage_report(&args),
         Some("monitor") => return monitor_report(&args),
         _ if settings::owns(&args.pos) => return settings_cmd(&args),
+        Some("task") if args.pos.get(1).is_some_and(|p| p == "delete") => {
+            return task_delete::command(&args, || need_hub(&cli_root()?));
+        }
         _ => {}
     }
     match run(&args) {

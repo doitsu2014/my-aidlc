@@ -152,7 +152,7 @@ Build runs in two passes:
 
 ### Why Claude cannot approve
 
-- `dtech-aidlc install` adds deny rules for the typed verbs `approve`, `reject`, `back`, `skip` and `close`, and for `intent remove`, which deletes worktrees. The MCP server offers none of them. After an upgrade, run `dtech-aidlc install` again in each project to get new rules.
+- `dtech-aidlc install` adds deny rules for the typed verbs `approve`, `reject`, `back`, `skip` and `close`, and for `intent remove` and `task delete`, which delete worktrees. The MCP server offers none of them. After an upgrade, run `dtech-aidlc install` again in each project to get new rules.
 - Claude runs a gate only with `dtech-aidlc decide`, after you answer. `install` adds no allow rule for it, so the Claude Code permission prompt stays on: your answer is the first human step, the prompt is the second.
 - Bash deny rules are a guard against mistakes, not a security boundary. Each gate records `by` (`$DTECH_AIDLC_ACTOR` or your OS user), `origin` (`claude-session` or `terminal`) and `via` (`ask` = `decide`, `cli` = typed verb, `board` = web app). Check `via` in `state.json` history.
 - A regulated team puts `Bash(dtech-aidlc decide:*)` in managed `ask` (always prompt) or `deny` (typed gates only), and keeps deny rules and hooks in managed settings.
@@ -245,6 +245,7 @@ dtech-aidlc intent remove <id>... --yes    # deletes the worktrees and hides the
 - **People only.** The command refuses inside an agent session (`CLAUDECODE` or `DTECH_AIDLC_INTENT` is set), and `install` adds a deny rule for it.
 - The exit code is 1 if any intent was refused or not removed completely. The others are still removed.
 - A separate clone that you made inside an ignored folder is not in any git list the hub knows. It is deleted like other ignored files, and the plan names only the folder.
+- The check does not see the edit set aside by a stopped `git rebase --autostash` or `git merge --autostash`, or commits on no branch that are not at `HEAD`. They are lost. Look for them before you remove: see the known gaps in [7.6](#76-delete-a-task).
 
 **When it is refused.** Nothing was deleted, except where the table says so. The page and the terminal show the message; `--json` also shows the code.
 
@@ -252,9 +253,10 @@ dtech-aidlc intent remove <id>... --yes    # deletes the worktrees and hides the
 |---|---|---|
 | `no_intent` | the id is unknown or not valid | check the id with `dtech-aidlc status` |
 | `intent_open` | the intent is not done or closed | finish it or close it first |
-| `session_running` | a session of the hub still runs for it | wait until it has stopped; the hub stops the session of a closed intent within seconds |
+| `session_running` | a session of the hub still runs for it | wait until it has stopped; the hub stops the session of a closed intent within seconds. If the message names a process number, the hub cannot tell whether that process is the session: look at it with `ps -fp <pid>`. If it is the session, wait until it ends, or stop it. If it is another program, restart that program so that it gets another number. Then try again. Retry and Resume of such an intent are accepted and queue it, but the hub starts no session beside that process: the run is blocked again with the same text until the process has ended |
 | `busy` | another removal or a session start works on it | try again in a few seconds; a large deletion can take minutes |
 | `uncommitted_files` | a repo has changed or untracked files | commit or delete the named files |
+| `hidden_edits` | a file is edited but marked `skip-worktree` or `assume-unchanged`, so `git status` does not show it | save the edit elsewhere, or clear the mark with `git update-index --no-skip-worktree <file>` or `--no-assume-unchanged <file>`, then commit or undo it |
 | `unsaved_commits` | the worktree is on a commit that no branch, remote branch or tag has | save it: `git branch <name> <commit>` |
 | `nested_worktree` | another git worktree is inside this one | save what you need, then run the `git worktree remove` command of the message |
 | `not_a_worktree` | a folder there is not a git worktree of its repo, so its files cannot be checked | save what you need, then delete or move the named folder yourself |
@@ -284,7 +286,81 @@ dtech-aidlc intent remove <id>... --yes    # deletes the worktrees and hides the
 - Until a repo has its worktree, Commit & push, Open draft PR and Ship WIP skip it with "no worktree yet".
 - If the machine's clock stepped back between the removal and the reopening, the intent is hidden again after it finishes. `dtech-aidlc intent remove <id>` still works on it.
 
-### 7.6 Telemetry and usage
+### 7.6 Delete a task
+
+Deleting a task also deletes the worktrees of **all its intents**, open ones too. Use Delete on the task's page, or a plain terminal:
+
+```sh
+dtech-aidlc task delete <id>                                             # shows the plan; deletes nothing
+dtech-aidlc task delete <id> --confirm <code>                            # deletes, if there is no unsaved work
+dtech-aidlc task delete <id> --confirm <code> --discard-unsaved <code>   # deletes the unsaved work too
+```
+
+Each step prints the next command with its codes. A code stands for exactly what was shown, so copy the command as it is.
+
+- **Deleted:** the task, and the worktrees of its intents with their git-ignored files, such as a local `.env`. It cannot be undone.
+- **Closed and stopped:** open intents are closed without a pull request, and running sessions are stopped first. Without a running hub this can take 15 seconds.
+- **Kept:** intent folders and pages, all branches (also commits never pushed), pull requests, telemetry, and the worktrees of other tasks. Intents whose worktrees are deleted leave the Monitor list.
+- **People only.** The command refuses inside an agent session, as `intent remove` does.
+- **Exit code:** 0 for the plan and for a complete deletion; 1 when it was refused, needs the second code or is incomplete; 2 for a wrong command. `--json` prints the hub's answer.
+
+**Unsaved work.** The second step lists changed and untracked files, edits that `git status` hides (`skip-worktree`, `assume-unchanged`), and commits on no branch, remote branch or tag that `HEAD` of the worktree holds. It does not find all unsaved work: see the known gaps below. It also comes when the loss cannot be listed completely, and says why:
+
+| Reason | Means |
+|---|---|
+| `locked` | a person locked the worktree in git |
+| `nested_worktree` | another git worktree is inside; it is deleted too |
+| `submodule` | a submodule can have commits of its own; an empty path means that it was removed or deinitialised but its commits are still in the worktree's git folder |
+| `git_repository` | another git repository is inside; its commits, branches and files are not listed |
+| `not_a_worktree`, `clone_unreadable`, `git_failed` | git cannot say what is there: look at the folder yourself |
+| `link_or_file` | it is a link or a file; only that is deleted, never the target of a link |
+| `unreadable_entry` | a file or folder there cannot be read |
+
+**When nothing was deleted.** The worktrees are where they were. A session that was stopped stays paused; Resume continues it.
+
+| Code | Means | What to do |
+|---|---|---|
+| `plan_changed` | the task has other intents, sessions or worktrees than the plan said | look at the new plan and confirm it |
+| `unsaved_work` | the second confirmation is needed, or the work changed since | look at the list and confirm it, or save the work first |
+| `base_clone_inside` | the clone of a repo is inside one of the worktrees, and deleting it would delete branches | move the clone, then change its path in Settings → Repos |
+| `not_a_worktree` | the folder of the worktrees is itself a link or a file, or the name of something in it is not valid UTF-8, so it cannot be shown for confirmation | save what you need, then move, rename or delete what the message names |
+| `runner_unavailable` | it cannot be read whether a session still runs | try again; restart the hub if it stays |
+| `busy`, `move_failed`, `put_back_failed`, `repos_invalid`, `record_failed` and others | as in [7.5](#75-remove-finished-intents) | as there; then delete the task again |
+
+**When it is not complete.** The task stays, and the message names the repo and the folder in `.dtech-aidlc/worktrees/.trash/<id>/delete-<ms>/`. Make that folder deletable, then delete the task again. The same is true after a crash. What was confirmed and moved there is deleted without a new question.
+
+**Known gaps (2.37.0): look before you delete.** In the first three cases, Delete removes work that the plan does not name, and it cannot be undone. Check each worktree in `<hub>/.dtech-aidlc/worktrees/<id>/` of every intent of the task. The same three cases apply to `intent remove` and to Remove on Monitor.
+
+1. **A stopped `git rebase --autostash` loses the uncommitted edit.** Git keeps the edit only in the worktree's git folder, and `git status --porcelain` shows nothing. In each worktree, run `git -C <worktree> status`. If it says that a rebase is in progress, run `git -C <worktree> rebase --continue` or `git -C <worktree> rebase --abort`, and check that it says `Applied autostash`. The edit is then an uncommitted file, which the plan lists.
+2. **A stopped `git merge --autostash` loses the uncommitted edit.** This also happens with `git pull` when it merges, with `merge.autostash` set in git's config, and with `--squash`. Git keeps the edit only in the file `MERGE_AUTOSTASH` in the worktree's git folder. `git status` does not show it, and after `--squash` it does not even say that a merge is in progress. When `git status --porcelain` shows nothing, one confirmation deletes the edit. When it shows conflicts or merged files, Delete asks for the second confirmation, but the list does not name the edit, and `intent remove` refuses only for the listed files. In each worktree, look for the file:
+
+   ```sh
+   ls "$(git -C <worktree> rev-parse --git-path MERGE_AUTOSTASH)"   # "No such file" means nothing is set aside
+   ```
+
+   If it is there, run `git -C <worktree> merge --quit` and check that it says `Your changes are safe in the stash`. This gives up the merge and leaves the merged and conflicted files as they are. The edit is now in `git stash list`, which deletion keeps. To get it back after the deletion, run `git -C <base clone> worktree add <new folder> <branch>` with the branch that the worktree was on, then `git -C <new folder> stash apply`. Name the entry, such as `stash@{1}`, if it is not the newest.
+3. **Commits on no branch that are not at `HEAD` are lost.** Examples: a commit made on a detached `HEAD` before you checked a branch out again, or a commit that only a `refs/worktree/…` ref holds. In each worktree, run:
+
+   ```sh
+   git -C <worktree> log --oneline --reflog --not --branches --remotes --tags
+   git -C <worktree> for-each-ref refs/worktree
+   ```
+
+   For each commit that you want to keep, run `git -C <worktree> branch <name> <commit>`. Deletion keeps branches. The first command can also list old versions of commits that you amended or rebased.
+4. **A link in place of a worktree can make Delete fail every time.** This happens when the worktree's folder was moved away and replaced by a link to it, and it holds another git worktree. Each try, also with the second confirmation, says that the unsaved work changed, and nothing is deleted. Move the other worktree out first. Find its path, under `<hub>/.dtech-aidlc/worktrees/<id>/<repo>/`, with `git -C <base clone> worktree list` on the repo it belongs to. Then run:
+
+   ```sh
+   git -C <base clone> worktree unlock <path>               # only if it is locked
+   git -C <base clone> worktree move <path> <new folder outside the hub's worktrees>
+   ```
+
+   Then delete the task as usual: the link is deleted and its target stays. Do not only delete the link by hand: the task can then be deleted, but the other worktree's files are left without their git record, and git no longer works in that folder.
+
+**Limits**
+
+- A git filter whose command points outside the worktree with a relative path (`../tool`) can give another result after the move. Then the second step comes back each time and nothing is deleted. Use an absolute path in the filter.
+
+### 7.7 Telemetry and usage
 
 Every CLI and MCP operation writes one event (intent, stage, agent, model, via, origin, outcome, duration) to the machine database. It never stores titles, notes or artifact text. The `Stop` and `SessionEnd` hooks that `install` adds also record token usage per session and per intent.
 
@@ -333,7 +409,8 @@ Add `--json` to any command. `dtech-aidlc help` prints the full list.
 
 | Command | Does |
 |---|---|
-| `dtech-aidlc task new\|list\|show\|edit\|done\|delete …` | manage tasks |
+| `dtech-aidlc task new\|list\|show\|edit\|done …` | manage tasks |
+| `dtech-aidlc task delete <id> [--confirm <code> [--discard-unsaved <code>]]` | **you only**: show, then delete a task with the worktrees of its intents ([7.6](#76-delete-a-task)) |
 | `dtech-aidlc hub run` | run the queue in this terminal (Unix) |
 | `dtech-aidlc intent run\|pause\|resume\|retry\|answer\|commit\|pr\|ship\|model <id> …` | control one intent's runner |
 | `dtech-aidlc intent remove <id>... [--yes]` | **you only**: show, then delete the worktrees of finished intents ([7.5](#75-remove-finished-intents)) |
