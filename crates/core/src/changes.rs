@@ -416,9 +416,14 @@ impl IndexCopy {
             "dtech-aidlc-index-{}",
             util::uuid_v4().map_err(fail)?
         ));
-        let mut make = std::fs::DirBuilder::new();
+        let make = std::fs::DirBuilder::new();
+        // Only this user may read the copy.
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+        let make = {
+            let mut private = make;
+            std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+            private
+        };
         make.create(&folder).map_err(fail)?;
         let copy = IndexCopy {
             index: folder.join("index"),
@@ -1863,6 +1868,20 @@ mod tests {
             assert_eq!(hidden(&repo, &temp), []);
             std::fs::write(repo.join("Makefile"), "one\n").unwrap();
         }
+    }
+
+    /// The folder is made in the shared temp folder, and an index names every file of a repo.
+    #[cfg(unix)]
+    #[test]
+    fn index_copy_can_only_be_read_by_its_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let (repo, temp) = marked_repo("private");
+        let copy = IndexCopy::of(&repo.join(".git"), &temp).unwrap();
+        let mode = std::fs::metadata(&copy.folder)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     /// Whole seconds of a file's modification time.

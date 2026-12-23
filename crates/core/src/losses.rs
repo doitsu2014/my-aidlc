@@ -273,6 +273,7 @@ mod tests {
         f.finish()
     }
 
+    #[cfg(unix)]
     fn walk_digest(path: &Path) -> String {
         let mut f = Fingerprint::default();
         walk(path).digest(&mut f);

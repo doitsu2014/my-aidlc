@@ -1212,12 +1212,15 @@ mod tests {
         for (name, place) in cases {
             let hub = hub(&format!("inside-{name}"));
             let at = place(&hub);
-            let mut named = at.clone();
+            let named = at.clone();
             #[cfg(unix)]
-            if name == "link" {
-                named = hub.parent().unwrap().join("link");
-                std::os::unix::fs::symlink(&at, &named).unwrap();
-            }
+            let named = if name == "link" {
+                let link = hub.parent().unwrap().join("link");
+                std::os::unix::fs::symlink(&at, &link).unwrap();
+                link
+            } else {
+                named
+            };
             let plan_before = code(&hub);
             let file = crate::repos::path(&hub);
             let mut v: Value =
