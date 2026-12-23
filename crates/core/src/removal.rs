@@ -495,12 +495,12 @@ fn no_session(hub: &Path, id: &str) -> Result<(), Refused> {
 fn check_files(hub: &Path, id: &str) -> Result<Vec<Tree>, Refused> {
     let trees = worktree::trees(hub, id)?;
     for t in &trees {
-        check_tree(t)?;
+        check_tree(id, t)?;
     }
     Ok(trees)
 }
 
-fn check_tree(t: &Tree) -> Result<(), Refused> {
+fn check_tree(id: &str, t: &Tree) -> Result<(), Refused> {
     let repo = &t.repo;
     let git_failed = |m: String| worktree::git_failed(repo, &m);
     if let Some(inner) = t.nested.first() {
@@ -527,6 +527,12 @@ fn check_tree(t: &Tree) -> Result<(), Refused> {
                     changes::listed(&changed)
                 ),
             ));
+        }
+        if let Some(git_dir) = &t.git_dir {
+            let hidden = changes::hidden_edits(&t.look(), git_dir).map_err(git_failed)?;
+            if !hidden.is_empty() {
+                return Err(hidden_edits(id, repo, &hidden));
+            }
         }
     }
     if t.detached && !is_saved(t).map_err(git_failed)? {
@@ -569,6 +575,21 @@ fn check_tree(t: &Tree) -> Result<(), Refused> {
         ));
     }
     Ok(())
+}
+
+fn hidden_edits(id: &str, repo: &str, hidden: &[changes::HiddenEdit]) -> Refused {
+    let files: Vec<String> = hidden
+        .iter()
+        .map(|h| format!("{} ({})", h.shown(), h.mark))
+        .collect();
+    refuse(
+        409,
+        "hidden_edits",
+        format!(
+            "`{repo}` of `{id}` has edited files that `git status` does not show, because they are marked: {}. Clear a mark with `git update-index --no-skip-worktree <file>` or `git update-index --no-assume-unchanged <file>`, commit or undo the edit, then remove the intent again.",
+            changes::listed(&files)
+        ),
+    )
 }
 
 /// The submodules of the worktree that hold files.
@@ -1113,6 +1134,100 @@ mod tests {
             &["worktree", "remove", "--force", &inner_text],
         );
         assert_removed(&hub);
+    }
+
+    /// The marks that keep an edit out of `git status`.
+    const MARKS: [&str; 2] = ["skip-worktree", "assume-unchanged"];
+
+    /// Marks `README.md` of `b`.
+    fn mark_readme(hub: &Path, mark: &str) {
+        sh(
+            &live(hub).join("b"),
+            &["update-index", &format!("--{mark}"), "README.md"],
+        );
+    }
+
+    /// AC22
+    #[test]
+    fn remove_with_hidden_edits_is_refused() {
+        for mark in MARKS {
+            let hub = done(&format!("rm-{mark}"));
+            let file = live(&hub).join("b/README.md");
+            mark_readme(&hub, mark);
+            let clean = std::fs::read(&file).unwrap();
+            let edit = || std::fs::write(&file, "edited\n").unwrap();
+            // Between the two checks.
+            let e = remove_while(&hub, &edit).unwrap_err();
+            assert_eq!((e.status, e.code), (409, "hidden_edits"), "{}", e.message);
+            assert!(!trash(&hub).exists() && log(&hub).is_empty());
+            // Before both.
+            let (code, message) = refused(&hub);
+            assert_eq!(code, "hidden_edits");
+            let clear = format!("git update-index --no-{mark} <file>");
+            for part in ["`b` of `x`", &format!("README.md ({mark})"), &clear] {
+                assert!(message.contains(part), "{part}: {message}");
+            }
+            std::fs::write(&file, clean).unwrap();
+            assert_removed(&hub);
+        }
+    }
+
+    /// AC24
+    #[test]
+    fn mark_without_an_edit_does_not_refuse() {
+        for mark in MARKS {
+            let hub = done(&format!("rm-only-{mark}"));
+            mark_readme(&hub, mark);
+            assert_eq!(plan(&hub, "x").unwrap()["refused"], Value::Null);
+            assert_removed(&hub);
+            // A sparse checkout leaves marked files out.
+            let hub = done(&format!("rm-sparse-{mark}"));
+            mark_readme(&hub, mark);
+            std::fs::remove_file(live(&hub).join("b/README.md")).unwrap();
+            assert_removed(&hub);
+        }
+    }
+
+    /// AC25: what stands in a git-ignored folder is deleted with it, as in 2.36.0: a repo made with
+    /// `git init`, a bare clone, and an entry that cannot be read.
+    #[test]
+    fn ignored_inner_repos_get_the_same_answer() {
+        let hub = done("rm-inner");
+        ignore(&hub, "scratch/\n");
+        let scratch = live(&hub).join("a/scratch");
+        let own = scratch.join("own");
+        std::fs::create_dir_all(&own).unwrap();
+        sh(&own, &["init", "-q"]);
+        sh(&own, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+        let source = util::git_path(&base(&hub, "a"))
+            .to_string_lossy()
+            .into_owned();
+        sh(&scratch, &["clone", "-q", "--bare", &source, "bare"]);
+        let p = plan(&hub, "x").unwrap();
+        assert_eq!(p["refused"], Value::Null, "{p}");
+        assert_eq!(p["worktrees"][0]["ignored"], json!(["scratch/"]));
+        assert_removed(&hub);
+
+        #[cfg(unix)]
+        {
+            let hub = done("rm-inner-sealed");
+            if !permissions_work(hub.parent().unwrap()) {
+                return;
+            }
+            ignore(&hub, "scratch/\n");
+            let sealed = live(&hub).join("a/scratch/sealed");
+            write(sealed.join("file"), "x");
+            std::fs::set_permissions(&sealed, std::os::unix::fs::PermissionsExt::from_mode(0o000))
+                .unwrap();
+            assert_eq!(plan(&hub, "x").unwrap()["refused"], Value::Null);
+            let r = remove(&hub, "x", Via::Cli).unwrap();
+            assert_eq!(r["removed"], false, "{r}");
+            let error = r["repos"][0]["error"].as_str().unwrap();
+            assert!(error.starts_with("`a`: could not delete"), "{error}");
+            let left = places(&hub, "x").unwrap().deleting()[0].join("a/scratch/sealed");
+            writable(&left, true);
+            assert_removed(&hub);
+        }
     }
 
     // ---- A removal ----

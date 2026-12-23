@@ -5,7 +5,7 @@
 
 use crate::{github, repos, stages, util, worktree};
 use serde_json::{json, Value};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -141,6 +141,13 @@ impl<'a> Look<'a> {
 
     /// `git <args>` for this worktree; it never takes a lock.
     pub(crate) fn read(&self, args: &[&str]) -> Result<String, String> {
+        let all = self.args(args);
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        read(self.folder, &all)
+    }
+
+    /// The arguments of `git` with those that say how to look first.
+    fn args(&self, args: &[&str]) -> Vec<String> {
         let mut all: Vec<String> = Vec::new();
         if let Some(dir) = self.git_dir {
             let text = |p: &Path| util::git_path(p).to_string_lossy().into_owned();
@@ -148,25 +155,70 @@ impl<'a> Look<'a> {
             all.extend(["--work-tree".into(), text(self.folder)]);
         }
         if self.fresh {
-            all.extend(
-                [
-                    "--no-optional-locks",
-                    "-c",
-                    "core.fsmonitor=false",
-                    "-c",
-                    "core.untrackedCache=false",
-                ]
-                .map(str::to_owned),
-            );
+            all.extend(FRESH.map(str::to_owned));
         }
-        let all: Vec<&str> = all
-            .iter()
-            .map(String::as_str)
-            .chain(args.iter().copied())
-            .collect();
-        read(self.folder, &all)
+        all.extend(args.iter().map(|a| (*a).to_owned()));
+        all
+    }
+
+    /// [`Look::read`] with [`STRICT`], the index file `index` instead of the worktree's own, and
+    /// `stdin`. The output is bytes: a path need not be UTF-8.
+    fn read_strict(
+        &self,
+        args: &[&str],
+        index: Option<&Path>,
+        stdin: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let args: Vec<&str> = STRICT.iter().chain(args).copied().collect();
+        let args = self.args(&args);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut cmd = command(
+            self.folder,
+            &args,
+            &[("GIT_OPTIONAL_LOCKS".into(), "0".into())],
+        );
+        if let Some(index) = index {
+            cmd.env("GIT_INDEX_FILE", util::git_path(index));
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot run git: {e}"))?;
+        // A git that stops early closes the pipe; its exit code tells why. The commands that get
+        // input print nothing, so this cannot wait for a full output pipe.
+        let _ = child.stdin.take().map(|mut pipe| pipe.write_all(stdin));
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("cannot run git: {e}"))?;
+        if out.status.success() {
+            Ok(out.stdout)
+        } else {
+            Err(message(&out.stderr, &[]))
+        }
     }
 }
+
+/// Look at every file and trust none of git's caches.
+const FRESH: [&str; 5] = [
+    "--no-optional-locks",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.untrackedCache=false",
+];
+/// Compare all that a file's index entry records, whatever the repo's config says: with
+/// `core.checkStat=minimal` or without the change time, git misses an edit of the same size whose
+/// modification time was set back.
+const STRICT: [&str; 6] = [
+    "-c",
+    "core.checkStat=default",
+    "-c",
+    "core.trustctime=true",
+    "-c",
+    "core.splitIndex=false",
+];
 
 /// The changed and untracked files of a worktree.
 pub(crate) fn changed_files(look: &Look) -> Result<Vec<String>, String> {
@@ -181,6 +233,154 @@ pub(crate) fn changed_files(look: &Look) -> Result<Vec<String>, String> {
     Ok(nul_parts(&out)
         .filter_map(|l| l.get(3..).map(str::to_owned))
         .collect())
+}
+
+/// An edited file that `git status` leaves out, because its index entry is marked.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HiddenEdit {
+    /// As git prints it: bytes on Unix, not always UTF-8.
+    pub path: Vec<u8>,
+    pub mark: &'static str,
+}
+
+impl HiddenEdit {
+    pub fn shown(&self) -> String {
+        String::from_utf8_lossy(&self.path).into_owned()
+    }
+}
+
+/// NUL-separated output without the empty last part.
+fn nul_bytes(out: &[u8]) -> impl Iterator<Item = &[u8]> {
+    out.split(|b| *b == 0).filter(|p| !p.is_empty())
+}
+
+/// A path that git printed.
+pub(crate) fn path_of(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// The edited files that carry a `skip-worktree` or `assume-unchanged` mark. `git_dir` is the
+/// worktree's git folder. The real index is only read. A marked file that is not on disk is no
+/// edit: a sparse checkout leaves it out, and nothing would be lost.
+pub(crate) fn hidden_edits(look: &Look, git_dir: &Path) -> Result<Vec<HiddenEdit>, String> {
+    hidden_edits_in(look, git_dir, &std::env::temp_dir())
+}
+
+fn hidden_edits_in(look: &Look, git_dir: &Path, temp: &Path) -> Result<Vec<HiddenEdit>, String> {
+    let marked = marked_files(look)?;
+    if marked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let copy = IndexCopy::of(git_dir, temp)?;
+    let mut paths = Vec::new();
+    for m in &marked {
+        paths.extend_from_slice(&m.path);
+        paths.push(0);
+    }
+    // Two calls: with both options in one call git clears only `assume-unchanged`.
+    for clear in ["--no-skip-worktree", "--no-assume-unchanged"] {
+        let args = ["update-index", "-z", clear, "--stdin"];
+        look.read_strict(&args, Some(&copy.index), &paths)?;
+    }
+    copy.keep_time()?;
+    let out = look.read_strict(
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=no",
+            "--ignore-submodules=all",
+        ],
+        Some(&copy.index),
+        &[],
+    )?;
+    // `XY path`; `Y` is the difference between the index and the file.
+    let edited: std::collections::BTreeSet<&[u8]> = nul_bytes(&out)
+        .filter(|l| l.get(1).is_some_and(|y| *y != b' '))
+        .filter_map(|l| l.get(3..))
+        .collect();
+    Ok(marked
+        .into_iter()
+        .filter(|m| {
+            edited.contains(m.path.as_slice())
+                && !worktree::is_absent(&look.folder.join(path_of(&m.path)))
+        })
+        .collect())
+}
+
+/// Every marked file, edited or not.
+fn marked_files(look: &Look) -> Result<Vec<HiddenEdit>, String> {
+    let out = look.read_strict(&["ls-files", "-v", "-z"], None, &[])?;
+    // `<tag> path`: `S` is skip-worktree, and any lowercase tag is assume-unchanged.
+    Ok(nul_bytes(&out)
+        .filter_map(|l| {
+            let mark = match l[0] {
+                b'S' => "skip-worktree",
+                b's' => "skip-worktree and assume-unchanged",
+                tag if tag.is_ascii_lowercase() => "assume-unchanged",
+                _ => return None,
+            };
+            let path = l.get(2..)?.to_vec();
+            Some(HiddenEdit { path, mark })
+        })
+        .collect())
+}
+
+/// A copy of a worktree's index in a folder of its own, which is deleted with this value.
+struct IndexCopy {
+    folder: PathBuf,
+    index: PathBuf,
+    /// The modification time of the real index.
+    time: std::time::SystemTime,
+}
+
+impl IndexCopy {
+    fn of(git_dir: &Path, temp: &Path) -> Result<IndexCopy, String> {
+        let real = git_dir.join("index");
+        let fail = |e: std::io::Error| format!("cannot copy {}: {e}", real.display());
+        let time = std::fs::metadata(&real)
+            .and_then(|m| m.modified())
+            .map_err(fail)?;
+        let folder = temp.join(format!(
+            "dtech-aidlc-index-{}",
+            util::uuid_v4().map_err(fail)?
+        ));
+        let mut make = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+        make.create(&folder).map_err(fail)?;
+        let copy = IndexCopy {
+            index: folder.join("index"),
+            folder,
+            time,
+        };
+        std::fs::copy(&real, &copy.index).map_err(fail)?;
+        copy.keep_time()?;
+        Ok(copy)
+    }
+
+    /// Gives the copy the time of the real index. git reads a file whose own time is not older
+    /// than the index again, and a newer copy would hide an edit made in the same second.
+    fn keep_time(&self) -> Result<(), String> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&self.index)
+            .and_then(|f| f.set_modified(self.time))
+            .map_err(|e| format!("cannot set the time of {}: {e}", self.index.display()))
+    }
+}
+
+impl Drop for IndexCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
 }
 
 /// The first [`FILES_MAX`] files and how many more there are.
@@ -1509,5 +1709,206 @@ mod tests {
         }
         assert_eq!(sh(&root, &["rev-list", "--count", "HEAD"]), "1");
         assert!(sh(&root, &["status", "--porcelain"]).contains("a.txt"));
+    }
+
+    // ---- Hidden edits ----
+
+    const MARKS: [(&str, &[&str]); 3] = [
+        ("skip-worktree", &["--skip-worktree"]),
+        ("assume-unchanged", &["--assume-unchanged"]),
+        (
+            "skip-worktree and assume-unchanged",
+            &["--skip-worktree", "--assume-unchanged"],
+        ),
+    ];
+
+    /// A repo with the committed files `Makefile` and `other`; `(repo, an empty temp folder)`.
+    fn marked_repo(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dtech-aidlc-hidden-{name}-{}", util::uniq()));
+        let (repo, temp) = (dir.join("repo"), dir.join("temp"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("Makefile"), "one\n").unwrap();
+        std::fs::write(repo.join("other"), "one\n").unwrap();
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-q", "-m", "one"]);
+        (repo, temp)
+    }
+
+    fn mark(repo: &Path, options: &[&str], file: &str) {
+        for o in options {
+            sh(repo, &["update-index", o, file]);
+        }
+    }
+
+    /// `(path, mark)` of every hidden edit; checks that the real index and its folder are
+    /// untouched and that no temporary index is left.
+    fn hidden(repo: &Path, temp: &Path) -> Vec<(String, &'static str)> {
+        let git_dir = repo.join(".git");
+        let names = || {
+            let mut n = worktree::names_in(&git_dir);
+            n.sort();
+            n
+        };
+        let index = || std::fs::read(git_dir.join("index")).unwrap();
+        let before = (names(), index());
+        let look = Look {
+            folder: repo,
+            git_dir: None,
+            fresh: true,
+        };
+        let found = hidden_edits_in(&look, &git_dir, temp).unwrap();
+        assert!(before == (names(), index()), "the git folder changed");
+        assert!(worktree::names_in(temp).is_empty(), "a copy was left");
+        found.into_iter().map(|h| (h.shown(), h.mark)).collect()
+    }
+
+    /// AC7, AC22
+    #[test]
+    fn hidden_edits_under_each_mark_are_found() {
+        for (name, options) in MARKS {
+            let (repo, temp) = marked_repo("marks");
+            mark(&repo, options, "Makefile");
+            std::fs::write(repo.join("Makefile"), "two two\n").unwrap();
+            // An edit without a mark is for `changed_files`.
+            std::fs::write(repo.join("other"), "two two\n").unwrap();
+            assert_eq!(hidden(&repo, &temp), [("Makefile".to_owned(), name)]);
+        }
+    }
+
+    /// AC8, AC24
+    #[test]
+    fn hidden_edits_without_an_edit_are_none() {
+        let (repo, temp) = marked_repo("noedit");
+        assert_eq!(hidden(&repo, &temp), []);
+        for (_, options) in MARKS {
+            mark(&repo, options, "Makefile");
+            assert_eq!(hidden(&repo, &temp), []);
+            // Only touched.
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(repo.join("Makefile"))
+                .unwrap();
+            f.set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+                .unwrap();
+            drop(f);
+            assert_eq!(hidden(&repo, &temp), []);
+            // Not on disk.
+            std::fs::remove_file(repo.join("Makefile")).unwrap();
+            assert_eq!(hidden(&repo, &temp), []);
+            std::fs::write(repo.join("Makefile"), "one\n").unwrap();
+        }
+    }
+
+    /// Whole seconds of a file's modification time.
+    fn second(p: &Path) -> u64 {
+        let time = std::fs::metadata(p).unwrap().modified().unwrap();
+        time.duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    /// AC22: an edit of the same size in the second in which git wrote the index is only found
+    /// because the copy keeps the time of the real index.
+    #[test]
+    fn hidden_edits_of_the_same_size_in_the_same_second_are_found() {
+        let (repo, temp) = marked_repo("racy");
+        for round in 0..20 {
+            let (name, options) = MARKS[round % MARKS.len()];
+            let text = format!("{round:03}\n");
+            loop {
+                // The start of a second, so that all of it fits into that second.
+                std::thread::sleep(Duration::from_millis(
+                    1000 - util::now_ms().rem_euclid(1000) as u64,
+                ));
+                sh(&repo, &["update-index", "--no-skip-worktree", "Makefile"]);
+                sh(
+                    &repo,
+                    &["update-index", "--no-assume-unchanged", "Makefile"],
+                );
+                std::fs::write(repo.join("Makefile"), "abc\n").unwrap();
+                sh(&repo, &["add", "Makefile"]);
+                mark(&repo, options, "Makefile");
+                std::fs::write(repo.join("Makefile"), &text).unwrap();
+                if second(&repo.join("Makefile")) == second(&repo.join(".git/index")) {
+                    break;
+                }
+            }
+            assert_eq!(
+                hidden(&repo, &temp),
+                [("Makefile".to_owned(), name)],
+                "round {round}"
+            );
+        }
+    }
+
+    /// With this setting git compares only the size and the modification time.
+    #[cfg(unix)]
+    #[test]
+    fn hidden_edits_with_minimal_stat_checks_are_found() {
+        for (name, options) in MARKS {
+            let (repo, temp) = marked_repo("minimal");
+            let file = repo.join("Makefile");
+            let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+            let set_back = || {
+                let f = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+                f.set_modified(old).unwrap();
+            };
+            set_back();
+            sh(&repo, &["add", "."]);
+            sh(&repo, &["status"]);
+            sh(&repo, &["config", "core.checkStat", "minimal"]);
+            sh(&repo, &["config", "core.trustctime", "false"]);
+            mark(&repo, options, "Makefile");
+            // git compares the change time in whole seconds.
+            let added = util::now_ms() / 1000;
+            while util::now_ms() / 1000 <= added + 1 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::fs::write(&file, "two\n").unwrap();
+            set_back();
+            assert_eq!(hidden(&repo, &temp), [("Makefile".to_owned(), name)]);
+        }
+    }
+
+    #[test]
+    fn hidden_edits_with_a_split_index_are_found() {
+        let (repo, temp) = marked_repo("split");
+        sh(&repo, &["update-index", "--split-index"]);
+        sh(&repo, &["config", "core.splitIndex", "true"]);
+        mark(&repo, &["--skip-worktree"], "Makefile");
+        std::fs::write(repo.join("Makefile"), "two two\n").unwrap();
+        let shared = |n: &String| n.starts_with("sharedindex.");
+        assert!(worktree::names_in(&repo.join(".git")).iter().any(shared));
+        assert_eq!(
+            hidden(&repo, &temp),
+            [("Makefile".to_owned(), "skip-worktree")]
+        );
+    }
+
+    /// A path need not be UTF-8.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hidden_edits_of_any_file_name_are_found() {
+        let (repo, temp) = marked_repo("bytes");
+        let file = repo.join(path_of(b"caf\xe9 \n.txt"));
+        std::fs::write(&file, "one\n").unwrap();
+        sh(&repo, &["add", "."]);
+        let look = Look {
+            folder: &repo,
+            git_dir: None,
+            fresh: true,
+        };
+        look.read_strict(
+            &["update-index", "-z", "--skip-worktree", "--stdin"],
+            None,
+            b"caf\xe9 \n.txt\0",
+        )
+        .unwrap();
+        std::fs::write(&file, "two two\n").unwrap();
+        let found = hidden_edits_in(&look, &repo.join(".git"), &temp).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, b"caf\xe9 \n.txt");
     }
 }

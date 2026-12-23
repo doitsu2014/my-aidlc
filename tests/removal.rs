@@ -202,3 +202,28 @@ fn text_monitor_hides_removed_intents() {
         json!([{"repo": v["events"][0]["repo"], "id": gone}])
     );
 }
+
+/// AC22: an edit that `git status` does not show is work too.
+#[test]
+fn hidden_edit_is_refused_in_the_terminal() {
+    let hub = hub();
+    for mark in ["skip-worktree", "assume-unchanged"] {
+        let (id, wt) = intent(&hub, &format!("Mark {mark}"), false);
+        git(&wt, &["update-index", &format!("--{mark}"), "README.md"]);
+        std::fs::write(wt.join("README.md"), "edited\n").unwrap();
+        let (ok, out, err) = person(&hub, &["intent", "remove", &id, "--yes"]);
+        assert!(!ok, "{out}");
+        let text = out + &err;
+        for part in [id.as_str(), "`web`", &format!("README.md ({mark})")] {
+            assert!(text.contains(part), "{part} is missing: {text}");
+        }
+        let (ok, out, _) = person(&hub, &["intent", "remove", &id, "--yes", "--json"]);
+        assert!(!ok);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["removals"][0]["refused"]["code"], "hidden_edits", "{v}");
+        assert_eq!(
+            std::fs::read_to_string(wt.join("README.md")).unwrap(),
+            "edited\n"
+        );
+    }
+}
