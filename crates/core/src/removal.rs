@@ -637,13 +637,14 @@ fn no_session(hub: &Path, id: &str) -> Result<(), Refused> {
     let run = runner::load(hub, id).map_err(|m| refuse(500, "runner_unavailable", m))?;
     let Some(run) = run else { return Ok(()) };
     if run.may_work() {
-        return Err(refuse(
-            409,
-            "session_running",
-            format!(
-                "A session of `{id}` is still running. Wait until it has stopped, then try again."
-            ),
-        ));
+        let mut message = format!(
+            "A session of `{id}` is still running. Wait until it has stopped, then try again."
+        );
+        // The hub itself ends a live run.
+        if let Some(way_out) = run.unsure_process().filter(|_| !run.is_live()) {
+            message = format!("{message} {way_out}");
+        }
+        return Err(refuse(409, "session_running", message));
     }
     Ok(())
 }
@@ -1397,6 +1398,55 @@ pub(crate) mod tests {
         let mut ident = crate::runner_loop::ident(pid).unwrap();
         ident.shown.as_mut().unwrap().start = "Mon Jan  1 00:00:00 2001".into();
         Some(ident)
+    }
+
+    /// A record of an older version whose start time does not fit the process any more.
+    #[cfg(unix)]
+    pub(crate) fn unsure_ident(pid: u32) -> Option<runner::Ident> {
+        ident_before_a_clock_step(pid).map(|ident| runner::Ident {
+            born: None,
+            ..ident
+        })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn assert_way_out(message: &str, pid: u32) {
+        for part in [
+            format!("Process {pid} has the number of that session"),
+            format!("`ps -fp {pid}`"),
+            "wait or stop it".to_owned(),
+            "restart that program so that it gets another number".to_owned(),
+        ] {
+            assert!(message.contains(&part), "{part:?} not in {message}");
+        }
+    }
+
+    /// R6, AC42: nothing says whether the process is the session.
+    #[cfg(unix)]
+    #[test]
+    fn unsure_session_is_refused_with_a_way_out() {
+        let hub = done("rm-unsure");
+        let mut session = group_leader();
+        let pid = session.id();
+        set_run(&hub, |r| {
+            r.state = "done".into();
+            r.pid = Some(pid);
+            r.ident = unsure_ident(pid);
+        });
+        let unsure = refused(&hub);
+        // The hub ends a live run, so there is nothing for a person to do.
+        set_run(&hub, |r| r.state = "running".into());
+        let live = refused(&hub);
+        session.kill().unwrap();
+        session.wait().unwrap();
+        assert_eq!(
+            (&*unsure.0, &*live.0),
+            ("session_running", "session_running")
+        );
+        assert_way_out(&unsure.1, pid);
+        assert!(!live.1.contains("ps -fp"), "{}", live.1);
+        set_run(&hub, |r| r.state = "done".into());
+        assert_removed(&hub);
     }
 
     /// R6, AC14

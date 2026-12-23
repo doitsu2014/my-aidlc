@@ -114,6 +114,16 @@ impl Run {
         false
     }
 
+    /// What a person can do when nobody can tell whether the recorded process is the session.
+    /// `None` when that is known.
+    pub(crate) fn unsure_process(&self) -> Option<String> {
+        #[cfg(unix)]
+        if crate::runner_loop::session(self) == crate::runner_loop::Session::Unknown {
+            return self.pid.map(|pid| format!("Process {pid} has the number of that session, but the hub cannot tell whether it is the session. Look at it with `ps -fp {pid}`. If it is the session, wait or stop it. If it is another program, restart that program so that it gets another number. Then try again."));
+        }
+        None
+    }
+
     /// Whether a session may still work in the intent's worktrees.
     pub(crate) fn may_work(&self) -> bool {
         self.is_live() || self.has_process()

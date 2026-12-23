@@ -464,13 +464,93 @@ fn ps(pid: u32, field: &str) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_owned()
 }
 
+/// R6: an ended session of an older version gives its process number back, so no later program with
+/// that number can block a deletion. What may still run, and what has the new identity, stays.
+#[test]
+fn recover_forgets_ended_sessions_of_old_versions() {
+    use std::os::unix::process::CommandExt;
+    let fx = hub_fixture(&[]);
+    let mut dead = Command::new("true").process_group(0).spawn().unwrap();
+    dead.wait().unwrap();
+    let mut alive = Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let old = runner::Ident {
+        born: None,
+        shown: Some(runner::Shown {
+            start: "Mon Jan  1 00:00:00 2001".into(),
+            argv0: "sleep".into(),
+        }),
+    };
+    let new = runner::Ident {
+        born: Some("another start of the system/1".into()),
+        ..old.clone()
+    };
+    let cases = [
+        ("done", dead.id(), Some(&old), false),
+        ("done", dead.id(), None, false),
+        ("paused", dead.id(), Some(&old), false),
+        ("running", dead.id(), Some(&old), false),
+        ("done", alive.id(), Some(&old), true),
+        ("paused", alive.id(), Some(&old), true),
+        ("done", dead.id(), Some(&new), true),
+    ];
+    let ids: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .map(|(n, (state, pid, ident, _))| {
+            let id = add(&fx, &format!("S{n}"), n as i64);
+            set(&fx, &id, |r| {
+                r.state = (*state).into();
+                r.pid = Some(*pid);
+                r.ident = ident.cloned();
+            });
+            id
+        })
+        .collect();
+
+    runner_for(&fx, fake(&fx, "sleep"), base_env(&fx)).recover();
+
+    let still_runs = alive.try_wait().unwrap().is_none();
+    alive.kill().unwrap();
+    alive.wait().unwrap();
+    assert!(still_runs, "recover signalled a process it is not sure of");
+    for (id, (state, pid, ident, stays)) in ids.iter().zip(cases) {
+        let r = run(&fx, id);
+        let expected = match stays {
+            true => (Some(pid), ident.cloned()),
+            false => (None, None),
+        };
+        assert_eq!((r.pid, r.ident), expected, "{state} {ident:?}");
+        let state = if state == "running" { "blocked" } else { state };
+        assert_eq!(r.state, state, "{ident:?}");
+    }
+}
+
 /// P2c AC2: `recover` signals only a group whose recorded identity matches exactly.
 #[test]
 fn recover_needs_exact_ident() {
     use std::os::unix::process::CommandExt;
     let fx = hub_fixture(&[]);
     let tools = fake(&fx, "sleep");
-    // 1. A foreign process whose command line holds the claude path, with a wrong start time.
+    // 1. A real spawn through tick records the identity. First, because a tick ends a `running` entry
+    // without a handle, and `recover` would not see it.
+    let b = add(&fx, "B", 0);
+    let mut r1 = runner_for(&fx, tools.clone(), base_env(&fx));
+    r1.tick(util::now_ms());
+    let rb = run(&fx, &b);
+    assert_eq!(rb.state, "running", "{rb:?}");
+    assert!(rb.ident.is_some(), "{rb:?}");
+    let bpid = rb.pid.unwrap();
+    drop(r1);
+    // The clock was set since then: `ps` shows another start time for the same process.
+    set(&fx, &b, |r| {
+        let shown = r.ident.as_mut().unwrap().shown.as_mut().unwrap();
+        shown.start = "Mon Jan  1 00:00:00 2001".into();
+    });
+    // 2. A foreign process whose command line holds the claude path, with a wrong start time.
     let a = add(&fx, "A", 1);
     let script = format!("sleep 30; : {}", tools.claude.display());
     let mut foreign = Command::new("sh")
@@ -513,21 +593,18 @@ fn recover_needs_exact_ident() {
         r.pid = Some(p2b.id());
         r.started_at = Some(util::now_ms());
     });
-    // 2. A real spawn through tick records the identity.
-    let b = add(&fx, "B", 0);
-    let mut r1 = runner_for(&fx, tools.clone(), base_env(&fx));
-    r1.tick(util::now_ms());
-    let rb = run(&fx, &b);
-    assert_eq!(rb.state, "running", "{rb:?}");
-    assert!(rb.ident.is_some(), "{rb:?}");
-    let bpid = rb.pid.unwrap();
-    drop(r1);
 
     let mut r2 = runner_for(&fx, tools, base_env(&fx));
     r2.recover();
     for id in [&a, &b, &c] {
         assert_eq!(run(&fx, id).state, "blocked", "{id}");
     }
+    let reason = |id: &str| run(&fx, id).reason.unwrap();
+    for (id, pid) in [(&a, fpid), (&c, p2b.id())] {
+        let expected = format!("app serve restarted while plan was running; process {pid} may still be its session. Look at it with ps -fp {pid} before you retry.");
+        assert_eq!(reason(id), expected);
+    }
+    assert!(reason(&b).contains("the session was stopped"));
     assert!(group_alive(fpid), "recover signalled a foreign group");
     assert!(foreign.try_wait().unwrap().is_none());
     assert!(

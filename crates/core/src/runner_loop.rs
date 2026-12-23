@@ -880,29 +880,49 @@ impl Runner {
         Ok(())
     }
 
-    /// After a restart (spec D5): each `running` entry has no handle. A group whose leader still
-    /// has the recorded identity (P2c fix 2) is stopped; every such entry is `blocked`.
+    /// After a restart (spec D5): each `running` entry has no handle. A group whose leader is
+    /// surely the session (P2c fix 2) is stopped; every such entry is `blocked`.
     pub fn recover(&mut self) {
         for (id, run) in runner::all(&self.hub) {
             // `paused`: paused before the old process could stop its session, so stop it now.
-            if !matches!(run.state.as_str(), "running" | "paused") {
-                continue;
+            if matches!(run.state.as_str(), "running" | "paused") {
+                self.stop_left_over(&id, &run);
             }
-            if let Some(pid) = run.pid.filter(|_| session(&run) == Session::Runs) {
-                kill_group(pid, None);
-            }
-            if run.state == "paused" {
-                continue;
-            }
-            let stage = run.stage.clone();
-            self.block(
-                &id,
-                format!(
-                    "{}{stage} was running; the session was stopped. Retry to run it again.",
-                    runner::RESTARTED_PREFIX
-                ),
-            );
+            self.forget_ended(&id, &run);
         }
+    }
+
+    fn stop_left_over(&self, id: &str, run: &Run) {
+        let now = match (session(run), run.pid) {
+            (Session::Unknown, Some(pid)) => format!(
+                "process {pid} may still be its session. Look at it with ps -fp {pid} before you retry."
+            ),
+            (found, pid) => {
+                if let Some(pid) = pid.filter(|_| found == Session::Runs) {
+                    kill_group(pid, None);
+                }
+                "the session was stopped. Retry to run it again.".to_owned()
+            }
+        };
+        if run.state == "running" {
+            let (prefix, stage) = (runner::RESTARTED_PREFIX, &run.stage);
+            self.block(id, format!("{prefix}{stage} was running; {now}"));
+        }
+    }
+
+    /// Clears the process of an ended session that has no `born` (up to 2.36.1). Else a later
+    /// program with that number could be taken for the session.
+    fn forget_ended(&self, id: &str, run: &Run) {
+        let is_old = |r: &Run| r.ident.as_ref().is_none_or(|i| i.born.is_none());
+        if run.pid.is_none() || !is_old(run) || session(run) != Session::Gone {
+            return;
+        }
+        self.set(id, |r| {
+            if r.pid == run.pid && is_old(r) {
+                r.pid = None;
+                r.ident = None;
+            }
+        });
     }
 }
 

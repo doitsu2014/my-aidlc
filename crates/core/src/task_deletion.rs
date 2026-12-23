@@ -2123,7 +2123,9 @@ mod tests {
     mod with_sessions {
         use super::*;
         use crate::removal::tests::with_runner::{sessions, store_run, Ticking};
-        use crate::removal::tests::{group_leader, ident_before_a_clock_step};
+        use crate::removal::tests::{
+            assert_way_out, group_leader, ident_before_a_clock_step, unsure_ident,
+        };
         use std::os::unix::process::CommandExt;
 
         fn has_process(hub: &Path, id: &str) -> bool {
@@ -2305,6 +2307,30 @@ mod tests {
             assert_eq!((e.status, e.code), (409, "session_running"));
             assert!(paused.is_empty() && closed.is_empty());
             assert!(before == standing(&hub));
+        }
+
+        /// R6, AC42: nothing says whether the process is the session.
+        #[test]
+        fn unsure_session_refuses_with_a_way_out() {
+            let hub = hub("late-unsure");
+            let before = standing(&hub);
+            let mut session = group_leader();
+            let pid = session.id();
+            let answer = delete_while(&hub, &code(&hub), None, &|step, _| {
+                if step == Step::FirstCheck {
+                    record_session(&hub, pid);
+                    set_ident(&hub, unsure_ident(pid));
+                }
+            });
+            session.kill().unwrap();
+            session.wait().unwrap();
+            let (e, _, closed) = other(answer);
+            assert_eq!((e.status, e.code), (409, "session_running"));
+            assert!(e.message.contains("Nothing was deleted"), "{}", e.message);
+            assert_way_out(&e.message, pid);
+            assert!(closed.is_empty() && before == standing(&hub));
+            // The refusal lasts only as long as the process.
+            assert_deleted(&hub, &first(&hub).unwrap());
         }
 
         /// R6: the answer of the second check names the session that this call stopped before.
