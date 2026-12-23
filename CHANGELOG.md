@@ -2,6 +2,12 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.36.1
+
+Update and restart the hub to get this change.
+
+- Mermaid diagrams now draw when the hub is opened through a reverse proxy or tunnel. The browser blocked the diagram renderer at any address other than `http://127.0.0.1:<port>`. Only the hub's own page can embed it, as before.
+
 ## 2.36.0
 
 Update and restart the hub to get these changes. The version in the sidebar must be 2.36.0 or newer. If you update from 2.34.0 or older, follow the 2.35.0 notes below too.

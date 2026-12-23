@@ -55,14 +55,15 @@ pub(crate) fn page_csp(nonce: &str) -> String {
 
 /// The CSP of `/mermaid-frame`, which runs the vendored Mermaid inside a sandboxed iframe: scripts only
 /// with this response's nonce, no network (`default-src 'none'`, so no `connect-src`), SVG `<style>`
-/// allowed, and only the hub's own page may embed it.
-pub(crate) fn frame_csp(nonce: &str, port: u16) -> String {
-    format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors http://127.0.0.1:{port}")
+/// allowed, and only the hub's own page may embed it (`'self'`, the origin the browser loaded it
+/// from, so it also holds behind a reverse proxy or tunnel).
+pub(crate) fn frame_csp(nonce: &str) -> String {
+    format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
 }
 
 /// The frame document: an empty `#out` and the two scripts (the bundle, then the first-party glue)
 /// under one fresh nonce.
-fn frame_response(port: u16) -> axum::response::Response {
+fn frame_response() -> axum::response::Response {
     let nonce = leptos::nonce::Nonce::new();
     let html = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>Diagram renderer</title></head><body><div id=\"out\"></div><script nonce=\"{nonce}\">{}</script><script nonce=\"{nonce}\">{}</script></body></html>",
@@ -74,7 +75,7 @@ fn frame_response(port: u16) -> axum::response::Response {
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
-    if let Ok(csp) = HeaderValue::from_str(&frame_csp(&nonce, port)) {
+    if let Ok(csp) = HeaderValue::from_str(&frame_csp(&nonce)) {
         resp.headers_mut()
             .insert(header::CONTENT_SECURITY_POLICY, csp);
     }
@@ -119,10 +120,7 @@ pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
             "/editor.min.js",
             get(|| async { asset("text/javascript; charset=utf-8", http::EDITOR_JS.as_bytes()) }),
         )
-        .route(
-            "/mermaid-frame",
-            get(|State(ctx): State<Arc<Ctx>>| async move { frame_response(ctx.port) }),
-        )
+        .route("/mermaid-frame", get(|| async { frame_response() }))
         .route("/pkg/{file}", get(site_file))
         .fallback(api)
         .with_state(ctx.clone())
@@ -881,12 +879,9 @@ mod tests {
             assert_eq!(h["content-type"], "text/html; charset=utf-8");
             let csp = h["content-security-policy"].to_str().unwrap();
             let n = nonce(csp).to_owned();
-            assert_eq!(csp, super::frame_csp(&n, 12345));
+            assert_eq!(csp, super::frame_csp(&n));
             assert!(csp.contains("script-src 'nonce-"), "{csp}");
-            assert!(
-                csp.contains("frame-ancestors http://127.0.0.1:12345"),
-                "{csp}"
-            );
+            assert!(csp.ends_with("frame-ancestors 'self'"), "{csp}");
             assert!(!csp.contains("connect-src"), "{csp}");
             assert_eq!(body.matches("<script").count(), 2);
             assert_eq!(body.matches(&format!("<script nonce=\"{n}\">")).count(), 2);
