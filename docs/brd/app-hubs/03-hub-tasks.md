@@ -68,7 +68,7 @@ flowchart LR
 | BR-HUB-09 | If adding an intent to its task fails, nothing is left half-written | M |
 | BR-HUB-10 | Task type `feature` (default), `story` or `bug`: a label on cards and the task page and a Board filter; it changes no workflow or template; any other value is 400 `invalid_field` | S |
 | BR-HUB-11 | Edit a task's title, type, description and repo hints (Board or `task edit`) | S |
-| BR-HUB-12 | Delete a task (Board or `task delete`): running sessions of its intents are stopped, its open intents are closed, and the worktrees of all its intents are deleted from disk and from git's list. Intent folders, branches, pull requests, telemetry and other tasks' worktrees stay. The task answers 404 afterwards and its id is never reused | S |
+| BR-HUB-12 | Delete a task (Board or `task delete`): running sessions of its intents are stopped, its open intents are closed, and the worktrees of all its intents are deleted from disk and from git's list. Intent folders, branches, pull requests, telemetry and other tasks' worktrees stay. The task answers 404 afterwards and its id is never reused. Unsaved work needs a second confirmation first ([BR-HUB-16](#7-functional-requirements)) | S |
 | BR-HUB-15 | Before a deletion changes anything, the plan names the intents that will be closed, the sessions that will be stopped, the worktrees and git-ignored files that will be deleted, and what is kept. A deletion carries the code of that plan; if the task changed since, nothing is deleted and the new plan is shown | M |
 | BR-HUB-16 | Unsaved work (changed or untracked files, edits hidden by `skip-worktree` or `assume-unchanged`, commits on no branch) needs a second confirmation that names intent, repo, files and commits. A worktree whose loss cannot be listed completely (locked, another worktree, submodule or git repository inside, not readable) needs it too, with the reason. If the work changed after it, nothing is deleted and it is asked again | M |
 | BR-HUB-17 | Everything is checked a second time after the worktrees were moved aside. When a folder cannot be deleted, the task stays, the answer names the repo and the folder, and a new try finishes it, also after a crash. A base clone inside one of the worktrees refuses the deletion, because its branches must stay | M |
@@ -110,6 +110,8 @@ Done.
 | Gap | Impact |
 |---|---|
 | A moved hub loses its tasks and runner state in the view (rows keyed by path, no relink) | Follow-up |
+| BR-HUB-16: the edit of a stopped `git rebase --autostash`, and commits on no branch that are not at `HEAD`, are deleted without the second confirmation ([runbook 7.6](../../cli-runbook.md#76-delete-a-task)) | Work can be lost; accepted for 2.37.0 |
+| A link in place of a worktree whose target holds another git worktree cannot be deleted until that worktree is moved out | Rare; accepted for 2.37.0 |
 
 ## 12. Risks, dependencies, open questions
 

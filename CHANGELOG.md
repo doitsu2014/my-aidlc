@@ -18,6 +18,11 @@ Deleting a task:
 - New routes: `GET /api/tasks/<id>/deletion` and `POST /api/tasks/<id>/delete`. `DELETE /api/tasks/<id>` is gone and answers 405, so a page that is still open from 2.36 cannot delete worktrees behind the old question. Reload it.
 - The `removals` log also names the task and says whether unsaved work was discarded and how much. It never holds file names.
 
+Known gaps. Read [runbook 7.6](docs/cli-runbook.md#76-delete-a-task) before you delete:
+
+- The edit set aside by a stopped `git rebase --autostash`, and commits on no branch that are not at `HEAD`, are not listed. Deleting the task or removing the intent loses them.
+- A link in place of a worktree whose target holds another git worktree cannot be deleted until you move that worktree out.
+
 Removing finished intents:
 
 - `dtech-aidlc intent remove` and Remove on Monitor refuse with `hidden_edits` when a file is edited but marked `skip-worktree` or `assume-unchanged`, because `git status` does not show such an edit. The message names the file and says how to clear the mark.

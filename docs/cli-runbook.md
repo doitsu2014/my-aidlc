@@ -245,6 +245,7 @@ dtech-aidlc intent remove <id>... --yes    # deletes the worktrees and hides the
 - **People only.** The command refuses inside an agent session (`CLAUDECODE` or `DTECH_AIDLC_INTENT` is set), and `install` adds a deny rule for it.
 - The exit code is 1 if any intent was refused or not removed completely. The others are still removed.
 - A separate clone that you made inside an ignored folder is not in any git list the hub knows. It is deleted like other ignored files, and the plan names only the folder.
+- The check does not see the edit set aside by a stopped `git rebase --autostash`, or commits on no branch that are not at `HEAD`. Both are lost. Look for them before you remove: see the known gaps in [7.6](#76-delete-a-task).
 
 **When it is refused.** Nothing was deleted, except where the table says so. The page and the terminal show the message; `--json` also shows the code.
 
@@ -303,7 +304,7 @@ Each step prints the next command with its codes. A code stands for exactly what
 - **People only.** The command refuses inside an agent session, as `intent remove` does.
 - **Exit code:** 0 for the plan and for a complete deletion; 1 when it was refused, needs the second code or is incomplete; 2 for a wrong command. `--json` prints the hub's answer.
 
-**Unsaved work.** The second step lists changed and untracked files, edits that `git status` hides (`skip-worktree`, `assume-unchanged`), and commits on no branch, remote branch or tag. It also comes when the loss cannot be listed completely, and says why:
+**Unsaved work.** The second step lists changed and untracked files, edits that `git status` hides (`skip-worktree`, `assume-unchanged`), and commits on no branch, remote branch or tag that `HEAD` of the worktree holds. It does not find all unsaved work: see the known gaps below. It also comes when the loss cannot be listed completely, and says why:
 
 | Reason | Means |
 |---|---|
@@ -328,9 +329,28 @@ Each step prints the next command with its codes. A code stands for exactly what
 
 **When it is not complete.** The task stays, and the message names the repo and the folder in `.dtech-aidlc/worktrees/.trash/<id>/delete-<ms>/`. Make that folder deletable, then delete the task again. The same is true after a crash. What was confirmed and moved there is deleted without a new question.
 
+**Known gaps (2.37.0): look before you delete.** In the first two cases, one confirmation deletes work that the plan does not name, and it cannot be undone. Check each worktree in `<hub>/.dtech-aidlc/worktrees/<id>/` of every intent of the task. The same two cases apply to `intent remove` and to Remove on Monitor.
+
+1. **A stopped `git rebase --autostash` loses the uncommitted edit.** Git keeps the edit only in the worktree's git folder, and `git status --porcelain` shows nothing. In each worktree, run `git -C <worktree> status`. If it says that a rebase is in progress, run `git -C <worktree> rebase --continue` or `git -C <worktree> rebase --abort`, and check that it says `Applied autostash`. The edit is then an uncommitted file, which the plan lists.
+2. **Commits on no branch that are not at `HEAD` are lost.** Examples: a commit made on a detached `HEAD` before you checked a branch out again, or a commit that only a `refs/worktree/…` ref holds. In each worktree, run:
+
+   ```sh
+   git -C <worktree> log --oneline --reflog --not --branches --remotes --tags
+   git -C <worktree> for-each-ref refs/worktree
+   ```
+
+   For each commit that you want to keep, run `git -C <worktree> branch <name> <commit>`. Deletion keeps branches. The first command can also list old versions of commits that you amended or rebased.
+3. **A link in place of a worktree can make Delete fail every time.** This happens when the worktree's folder was moved away and replaced by a link to it, and it holds another git worktree. Each try, also with the second confirmation, says that the unsaved work changed, and nothing is deleted. Move the other worktree out first. Find its path, under `<hub>/.dtech-aidlc/worktrees/<id>/<repo>/`, with `git -C <base clone> worktree list` on the repo it belongs to. Then run:
+
+   ```sh
+   git -C <base clone> worktree unlock <path>               # only if it is locked
+   git -C <base clone> worktree move <path> <new folder outside the hub's worktrees>
+   ```
+
+   Then delete the task as usual: the link is deleted and its target stays. Do not only delete the link by hand: the task can then be deleted, but the other worktree's files are left without their git record, and git no longer works in that folder.
+
 **Limits**
 
-- `git rebase --autostash` keeps the stashed edits of a rebase that stopped only in the worktree's git folder. Neither `task delete` nor `intent remove` lists them, and they are lost. Finish or abort the rebase first.
 - A git filter whose command points outside the worktree with a relative path (`../tool`) can give another result after the move. Then the second step comes back each time and nothing is deleted. Use an absolute path in the filter.
 
 ### 7.7 Telemetry and usage
