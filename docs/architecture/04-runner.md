@@ -15,13 +15,21 @@ Only one runner per hub can be active. It holds an exclusive OS file lock on `<h
 
 ```mermaid
 flowchart LR
-    S([start]) --> REC["recover<br/>kill leftover sessions whose ps identity matches → blocked"]
+    S([start]) --> REC["recover<br/>stop leftover sessions that are surely ours → blocked"]
     REC --> T["tick (every 1 s)"]
     T --> D["for each run: decide(state, intent) → move"]
     D --> A["apply: spawn / kill / requeue / await / done"]
     A --> T
     T -->|stop| SH["shutdown: kill all sessions → blocked"]
 ```
+
+**How a session is recognised** (`process.rs`, `runner_loop::session`). Beside the pid, the run records when the process was born: on Linux its start in clock ticks since the system started, with the boot id; on macOS the start time that the system stored, read in UTC. Neither moves when the clock is set. What `ps` shows on Linux does move, so it is only used for runs of versions up to 2.36.1, which recorded nothing else.
+
+| Answer | `recover` | Deleting worktrees (`intent remove`, task Delete) |
+|---|---|---|
+| surely the session | stops its group | refused |
+| not known | signals nothing; the block reason names the process | refused; the message names the process and what to do |
+| surely gone | nothing to stop; clears the pid of a run without a birth | not refused for this reason |
 
 Each step is wrapped so that a panic doesn't kill the thread. Runs are first come, first served, ordered by `(queued_at, id)`. A new session is spawned only while fewer than `max_parallel` are running; moves that spawn nothing don't use a slot.
 

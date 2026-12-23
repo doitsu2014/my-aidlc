@@ -28,6 +28,14 @@ Removing finished intents:
 
 - `dtech-aidlc intent remove` and Remove on Monitor refuse with `hidden_edits` when a file is edited but marked `skip-worktree` or `assume-unchanged`, because `git status` does not show such an edit. The message names the file and says how to clear the mark.
 
+Sessions:
+
+- **A change of the clock no longer makes a running session look ended.** In 2.35.0 to 2.36.1, after the clock of a Linux machine was set (WSL2 does this by itself), or after the time zone changed on macOS, `intent remove` and Remove on Monitor could delete the worktrees of a session that was still running. The hub now recognises a session on Linux by its start since the system started, and on macOS by its stored start time.
+- **Update and restart every hub and CLI on the machine.** An older one that still runs keeps the defect.
+- `intent remove`, Remove on Monitor and Delete of a task refuse with `session_running` when a process has the number of the session and the hub cannot tell whether it is the session. This can happen for sessions that an older version started. The message names the process and says what to do.
+- A hub that starts again now also finds and stops sessions that it missed before because the clock had changed. When it is not sure that a process is the session, it stops nothing, and the reason of the blocked run names the process. Look at it before you retry.
+- At its start, the hub clears the process number of ended sessions that an older version recorded. The Board then shows no PID for them.
+
 Board:
 
 - "Table" in the page bar shows the tasks as a table: 25 rows per page, newest first, with filters for text, status, type and repo hint. The view, filters and page stay when you open a task and come back. A reload shows the columns again.

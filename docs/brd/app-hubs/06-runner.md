@@ -81,7 +81,7 @@ sequenceDiagram
 | BR-RUN-06 | Session settings deny: gate commands and `decide`, reading the board token, token commands, `intent model`, `intent remove`, `task delete`, `gh pr merge`, edits to hub state, config and `dtech-aidlc.db*` (file denies are `Edit(path)` rules) | M |
 | BR-RUN-07 | Board token never passed to the session; sessions load no MCP server (`--strict-mcp-config`) and report with the CLI | M |
 | BR-RUN-08 | Run and Retry from the Board or `dtech-aidlc intent run\|retry`; Retry spawns exactly one session | M |
-| BR-RUN-09 | On restart, `running` intents become `blocked` with a note; recovery signals only processes whose recorded identity (pgid, start time, argv0) matches | M |
+| BR-RUN-09 | On restart, `running` intents become `blocked` with a note; recovery signals only a process that is surely the recorded session. The identity is the start of the process since the system started (Linux) or its stored start time (macOS), so setting the clock does not change it; runs of versions up to 2.36.1 are compared by group, start time and argv0. When it is not known whether a process is the session, nothing is signalled, the note names the process, and deleting the worktrees is refused | M |
 | BR-RUN-10 | `dtech-aidlc-web --no-run` serves the board without spawning; SIGINT or SIGTERM stops every session group (kill(2) on the process group, TERM then KILL after 5 s) and marks the run `blocked` | M |
 | BR-RUN-11 | Runner thread survives panics; state written only on real change | M |
 | BR-RUN-12 | The `claude` binary is configurable (`DTECH_AIDLC_CLAUDE`) for tests and custom installs | M |
