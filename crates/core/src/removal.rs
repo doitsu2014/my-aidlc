@@ -1382,6 +1382,42 @@ pub(crate) mod tests {
         }
     }
 
+    /// A process that leads its own group, as the runner starts a session.
+    #[cfg(unix)]
+    pub(crate) fn group_leader() -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let mut sleep = std::process::Command::new("sleep");
+        sleep.arg("60").process_group(0).spawn().unwrap()
+    }
+
+    /// What the runner recorded for `pid`, as it looks after the clock was set: `ps` shows another
+    /// start time now. The clock of the machine is not touched.
+    #[cfg(unix)]
+    pub(crate) fn ident_before_a_clock_step(pid: u32) -> Option<runner::Ident> {
+        let mut ident = crate::runner_loop::ident(pid).unwrap();
+        ident.shown.as_mut().unwrap().start = "Mon Jan  1 00:00:00 2001".into();
+        Some(ident)
+    }
+
+    /// R6, AC14
+    #[cfg(unix)]
+    #[test]
+    fn remove_after_a_clock_step_still_sees_the_session() {
+        let hub = done("rm-clock");
+        let mut session = group_leader();
+        set_run(&hub, |r| {
+            r.state = "done".into();
+            r.pid = Some(session.id());
+            r.ident = ident_before_a_clock_step(session.id());
+        });
+        let answer = remove(&hub, "x", Via::Cli);
+        session.kill().unwrap();
+        session.wait().unwrap();
+        assert_eq!(answer.unwrap_err().code, "session_running");
+        assert!(live(&hub).join("a").is_dir() && live(&hub).join("b").is_dir());
+        assert_removed(&hub);
+    }
+
     /// AC9
     #[test]
     fn remove_with_uncommitted_files_in_any_repo_is_refused() {

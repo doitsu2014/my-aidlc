@@ -2123,6 +2123,7 @@ mod tests {
     mod with_sessions {
         use super::*;
         use crate::removal::tests::with_runner::{sessions, store_run, Ticking};
+        use crate::removal::tests::{group_leader, ident_before_a_clock_step};
         use std::os::unix::process::CommandExt;
 
         fn has_process(hub: &Path, id: &str) -> bool {
@@ -2235,6 +2236,17 @@ mod tests {
             stored.unwrap().unwrap();
         }
 
+        fn set_ident(hub: &Path, ident: Option<runner::Ident>) {
+            runner::update(hub, "x", |r| -> Result<runner::Run, ()> {
+                Ok(runner::Run {
+                    ident,
+                    ..r.unwrap()
+                })
+            })
+            .unwrap()
+            .unwrap();
+        }
+
         /// R6, AC14: the second check looks for sessions too, and for runs it cannot read.
         #[test]
         fn session_found_by_a_later_check_puts_everything_back() {
@@ -2275,6 +2287,26 @@ mod tests {
             }
         }
 
+        /// R6, AC14
+        #[test]
+        fn session_is_seen_after_a_clock_step() {
+            let hub = hub("late-clock");
+            let before = standing(&hub);
+            let mut session = group_leader();
+            let answer = delete_while(&hub, &code(&hub), None, &|step, _| {
+                if step == Step::FirstCheck {
+                    record_session(&hub, session.id());
+                    set_ident(&hub, ident_before_a_clock_step(session.id()));
+                }
+            });
+            session.kill().unwrap();
+            session.wait().unwrap();
+            let (e, paused, closed) = other(answer);
+            assert_eq!((e.status, e.code), (409, "session_running"));
+            assert!(paused.is_empty() && closed.is_empty());
+            assert!(before == standing(&hub));
+        }
+
         /// R6: the answer of the second check names the session that this call stopped before.
         #[test]
         fn session_that_lives_again_is_named_with_the_paused_one() {
@@ -2311,14 +2343,7 @@ mod tests {
             let done = delete_while(&hub, &code(&hub), None, &|step, id| {
                 if (step, id) == (Step::Moved, "x") {
                     record_session(&hub, 1);
-                    runner::update(&hub, "x", |r| -> Result<runner::Run, ()> {
-                        Ok(runner::Run {
-                            ident: None,
-                            ..r.unwrap()
-                        })
-                    })
-                    .unwrap()
-                    .unwrap();
+                    set_ident(&hub, None);
                 }
             });
             assert_deleted(&hub, &done.unwrap());

@@ -494,8 +494,11 @@ fn recover_needs_exact_ident() {
         r.pid = Some(fpid);
         r.started_at = Some(util::now_ms());
         r.ident = Some(runner::Ident {
-            start: "Mon Jan  1 00:00:00 2001".into(),
-            argv0,
+            born: None,
+            shown: Some(runner::Shown {
+                start: "Mon Jan  1 00:00:00 2001".into(),
+                argv0,
+            }),
         });
     });
     // 3. A P2b entry (no ident) on a live process group.

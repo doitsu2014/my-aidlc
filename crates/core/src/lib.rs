@@ -25,6 +25,8 @@ mod losses;
 mod migrate;
 pub mod parity;
 pub mod pr_status;
+#[cfg(unix)]
+mod process;
 pub mod proof;
 pub mod removal;
 pub mod repos;

@@ -3,7 +3,8 @@
 //! kill takes its subprocesses too. Unix only.
 
 use crate::keychain::Keychain;
-use crate::runner::{self, Ident, Next, Run};
+use crate::process::{self, Found};
+use crate::runner::{self, Ident, Next, Run, Shown};
 use crate::spawn::{self, Tools};
 use crate::{
     ai, changes, config, github, intent, live_log, pr_status, proof, repos, session_usage, stages,
@@ -105,8 +106,22 @@ fn ps_field(pid: u32, field: &str) -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
-/// The identity of a group leader (pgid = pid): start time and first command token.
+/// The identity of a group leader (pgid = pid); `None` when there is none, or nothing can be read.
 pub(crate) fn ident(pid: u32) -> Option<Ident> {
+    let born = match process::look(pid) {
+        Found::Process {
+            born,
+            leads_group: true,
+        } => Some(born),
+        Found::Unknown => None,
+        Found::Process { .. } | Found::Nothing => return None,
+    };
+    let shown = shown(pid);
+    (born.is_some() || shown.is_some()).then_some(Ident { born, shown })
+}
+
+/// What `ps` shows of a group leader: start time and first command token.
+fn shown(pid: u32) -> Option<Shown> {
     if ps_field(pid, "pgid")? != pid.to_string() {
         return None;
     }
@@ -115,15 +130,53 @@ pub(crate) fn ident(pid: u32) -> Option<Ident> {
         .split_whitespace()
         .next()?
         .to_owned();
-    Some(Ident { start, argv0 })
+    Some(Shown { start, argv0 })
 }
 
-/// Whether the recorded session process still runs: its pid has the recorded identity. A pid that
-/// another program got since then does not count.
-pub(crate) fn session_alive(run: &Run) -> bool {
-    match (run.pid, run.ident.as_ref()) {
-        (Some(pid), Some(recorded)) => ident(pid).as_ref() == Some(recorded),
-        _ => false,
+/// What is known about the recorded process of a session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Session {
+    Runs,
+    /// A process has its number, and nothing says whether it is the session.
+    Unknown,
+    Gone,
+}
+
+/// Whether the recorded session process still runs. A pid that another program got since then
+/// does not count.
+pub(crate) fn session(run: &Run) -> Session {
+    match run.pid {
+        // Never a session.
+        None | Some(0 | 1) => Session::Gone,
+        Some(pid) => judge(run, process::look(pid), || shown(pid)),
+    }
+}
+
+/// Decides [`session`] from what the system says about the number now: `found`, and `shown` by
+/// `ps`. The first rule that fits counts. A session is `Gone` only when that is certain, because
+/// its worktrees may be deleted then.
+fn judge(run: &Run, found: Found, shown: impl FnOnce() -> Option<Shown>) -> Session {
+    let recorded = run.ident.as_ref();
+    match (recorded.and_then(|i| i.born.as_ref()), &found) {
+        (_, Found::Nothing) => return Session::Gone,
+        (Some(then), Found::Process { born, .. }) if then == born => return Session::Runs,
+        (Some(_), Found::Process { .. }) => return Session::Gone,
+        // The runner starts every session as the leader of its group.
+        (
+            None,
+            Found::Process {
+                leads_group: false, ..
+            },
+        ) => return Session::Gone,
+        (None, Found::Process { .. }) | (_, Found::Unknown) => {}
+    }
+    // The runner has seen the end of that process; -1 can also mean that it had no handle.
+    if run.exit.is_some_and(|code| code != -1) {
+        return Session::Gone;
+    }
+    match recorded.and_then(|i| i.shown.as_ref()) {
+        Some(then) if shown().as_ref() == Some(then) => Session::Runs,
+        _ => Session::Unknown,
     }
 }
 
@@ -835,7 +888,7 @@ impl Runner {
             if !matches!(run.state.as_str(), "running" | "paused") {
                 continue;
             }
-            if let Some(pid) = run.pid.filter(|_| session_alive(&run)) {
+            if let Some(pid) = run.pid.filter(|_| session(&run) == Session::Runs) {
                 kill_group(pid, None);
             }
             if run.state == "paused" {
@@ -1271,11 +1324,106 @@ mod tests {
             .spawn()
             .unwrap();
         let a = ident(c.id()).unwrap();
-        assert!(a.argv0.ends_with("sleep"), "{a:?}");
-        assert_eq!(ident(c.id()), Some(a));
+        let argv0 = |i: &Ident| i.shown.as_ref().unwrap().argv0.clone();
+        assert!(argv0(&a).ends_with("sleep"), "{a:?}");
+        // `ps` can show another start time in between, when the clock is set.
+        let again = ident(c.id()).unwrap();
+        assert!(a.born.is_some(), "{a:?}");
+        assert_eq!((&again.born, argv0(&again)), (&a.born, argv0(&a)));
         c.kill().unwrap();
         c.wait().unwrap();
         assert_eq!(ident(c.id()), None);
+    }
+
+    /// A run with the process number 77 and this record of it.
+    fn recorded(born: Option<&str>, shown: Option<Shown>, exit: Option<i32>) -> Run {
+        let v = json!({"state": "done", "stage": "build", "queued_at": 1, "pid": 77, "exit": exit});
+        let born = born.map(str::to_owned);
+        Run {
+            ident: (born.is_some() || shown.is_some()).then_some(Ident { born, shown }),
+            ..Run::from_json(&v).unwrap()
+        }
+    }
+
+    fn shown_at(start: &str) -> Option<Shown> {
+        Some(Shown {
+            start: start.into(),
+            argv0: "claude".into(),
+        })
+    }
+
+    /// R6, AC14: every rule, with given answers of the system, so no clock takes part.
+    #[test]
+    fn session_table() {
+        use Session::{Gone, Runs, Unknown};
+        let process = |born: &str, leads_group| Found::Process {
+            born: born.into(),
+            leads_group,
+        };
+        let same = process("boot/1", true);
+        let member = process("boot/1", false);
+        let silent = Found::Unknown;
+        let old = || shown_at("10:00");
+        // `ps` shows 10:00 now.
+        for (born, shown, exit, found, expected) in [
+            (Some("boot/1"), old(), None, &same, Runs),
+            // The clock was set, or `ps` could not run when the session started.
+            (Some("boot/1"), shown_at("09:59"), None, &same, Runs),
+            (Some("boot/1"), None, None, &same, Runs),
+            // A process can leave its group.
+            (Some("boot/1"), None, None, &member, Runs),
+            (Some("boot/1"), old(), Some(0), &same, Runs),
+            // Another process got the number, also when `ps` shows the same second.
+            (Some("boot/0"), old(), None, &same, Gone),
+            // Records of older versions.
+            (None, old(), None, &same, Runs),
+            (None, old(), Some(-1), &same, Runs),
+            (None, old(), None, &member, Gone),
+            (None, old(), Some(0), &same, Gone),
+            (None, shown_at("09:59"), None, &same, Unknown),
+            (None, shown_at("09:59"), Some(-1), &same, Unknown),
+            (None, shown_at("09:59"), Some(1), &same, Gone),
+            (None, None, None, &same, Unknown),
+            // The system does not say.
+            (Some("boot/1"), old(), None, &silent, Runs),
+            (Some("boot/1"), shown_at("09:59"), None, &silent, Unknown),
+            (Some("boot/1"), None, None, &silent, Unknown),
+            (Some("boot/1"), None, Some(0), &silent, Gone),
+            (None, None, None, &silent, Unknown),
+        ] {
+            let run = recorded(born, shown, exit);
+            let case = format!("{run:?} {found:?}");
+            assert_eq!(
+                judge(&run, found.clone(), || shown_at("10:00")),
+                expected,
+                "{case}"
+            );
+            // What was not recorded is not equal to what cannot be read.
+            if run.ident.as_ref().is_none_or(|i| i.shown.is_none()) {
+                assert_eq!(judge(&run, found.clone(), || None), expected, "{case}");
+            }
+            // However it was recorded, a process that is gone is gone.
+            let ended = judge(&run, Found::Nothing, || shown_at("10:00"));
+            assert_eq!(ended, Gone, "{case}");
+        }
+    }
+
+    /// The same with a real process, from its start until after its end.
+    #[test]
+    fn session_runs_until_its_process_ends() {
+        let mut child = crate::removal::tests::group_leader();
+        let mut run = recorded(None, None, None);
+        run.pid = Some(child.id());
+        assert_eq!(session(&run), Session::Unknown);
+        run.ident = ident(child.id());
+        assert_eq!(session(&run), Session::Runs);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(session(&run), Session::Gone);
+        for pid in [None, Some(0), Some(1)] {
+            run.pid = pid;
+            assert_eq!(session(&run), Session::Gone, "{pid:?}");
+        }
     }
 
     // ---- One question ----
