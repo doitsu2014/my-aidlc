@@ -136,6 +136,9 @@ async function checks(name, width, height) {
     check("AC33", switched, `${name}: the keyboard switches the view`);
     check("AC33", (await tabTo("filter-text")) && (await page.keyboard.type("the"), await until(async () => (await status()).includes("match"))), `${name}: the keyboard filters`);
     check("AC33", (await tabTo("page-next")) && (await page.keyboard.press("Enter"), await until(async () => (await status()).includes("Page 2 of"))), `${name}: the keyboard changes the page`);
+    // Page 2 is the last page here, so Next is disabled and the page moves the focus a moment later.
+    // Without this wait the page could take back the focus that is set below.
+    check("AC33", await until(async () => (await focused(page)) === "page-prev"), `${name}: on the last filtered page the focus moves to Previous`);
     const id = (await ids())[0];
     await page.focus("#filter-clear");
     await page.keyboard.press("Tab");
