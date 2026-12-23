@@ -91,7 +91,7 @@ Done.
 | After a lost connection the page cannot say why a removal was incomplete; a second try shows it | Minor |
 | When the machine clock steps back between a removal and a reopening, the intent is hidden again once it finishes; `dtech-aidlc intent remove <id>` still works on it | Rare |
 | README screenshots may lag the v4 layout | Docs only |
-| Removal does not see the edit of a stopped `git rebase --autostash`, or commits on no branch that are not at `HEAD`, and deletes them ([runbook 7.6](../../cli-runbook.md#76-delete-a-task)) | Work can be lost |
+| Removal does not see the edit of a stopped `git rebase --autostash` or `git merge --autostash`, or commits on no branch that are not at `HEAD`, and deletes them ([runbook 7.6](../../cli-runbook.md#76-delete-a-task)) | Work can be lost |
 
 ## 12. Risks, dependencies, open questions
 

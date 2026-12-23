@@ -21,6 +21,7 @@ Deleting a task:
 Known gaps. Read [runbook 7.6](docs/cli-runbook.md#76-delete-a-task) before you delete:
 
 - The edit set aside by a stopped `git rebase --autostash`, and commits on no branch that are not at `HEAD`, are not listed. Deleting the task or removing the intent loses them.
+- The edit set aside by a stopped `git merge --autostash` is not listed either. Deleting the task or removing the intent can lose it.
 - A link in place of a worktree whose target holds another git worktree cannot be deleted until you move that worktree out.
 
 Removing finished intents:
