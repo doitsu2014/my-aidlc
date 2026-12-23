@@ -2329,7 +2329,15 @@ mod tests {
             assert!(e.message.contains("Nothing was deleted"), "{}", e.message);
             assert_way_out(&e.message, pid);
             assert!(closed.is_empty() && before == standing(&hub));
-            // The refusal lasts only as long as the process.
+            // The refusal lasts only as long as the process. Blocked, as the hub leaves such a run:
+            // nobody ends a `running` one here, and the deletion would wait for that.
+            runner::update(&hub, "x", |r| -> Result<runner::Run, ()> {
+                let mut r = r.unwrap();
+                r.state = "blocked".into();
+                Ok(r)
+            })
+            .unwrap()
+            .unwrap();
             assert_deleted(&hub, &first(&hub).unwrap());
         }
 
