@@ -2131,7 +2131,10 @@ mod tests {
         fn no_worktree_is_moved_while_a_session_runs() {
             let hub = hub("session");
             let r = Ticking::start(sessions(&hub, &["x"], "sleep"));
-            assert_eq!(plan(&hub, TASK).unwrap()["intents"][1]["session"], true);
+            let shown = plan(&hub, TASK).unwrap();
+            let all = shown["intents"].as_array().unwrap();
+            let x = all.iter().find(|i| i["id"] == "x").unwrap();
+            assert_eq!(x["session"], true);
             let done = delete_while(&hub, &code(&hub), None, &|step, _| {
                 assert!(!has_process(&hub, "x"), "{step:?}");
             });
