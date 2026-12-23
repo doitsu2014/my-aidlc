@@ -520,6 +520,16 @@ impl Entry {
     fn place(&self) -> PathBuf {
         canonical(Path::new(&self.listed))
     }
+
+    /// [`Entry::place`], but a link that stands there now is not followed: the entry belongs to the
+    /// place, also after the link was moved aside.
+    fn own_place(&self) -> PathBuf {
+        let listed = Path::new(&self.listed);
+        match (listed.parent(), listed.file_name()) {
+            (Some(parent), Some(name)) => canonical(parent).join(name),
+            _ => self.place(),
+        }
+    }
 }
 
 /// Runs git in a clone: [`git`], or [`clone_git`] where a broken clone must not be taken for a
@@ -574,10 +584,10 @@ pub struct Nested {
 }
 
 impl Nested {
-    fn of(base: &Path, e: Entry) -> Nested {
+    fn of(base: &Path, place: PathBuf, e: Entry) -> Nested {
         Nested {
             base: base.to_path_buf(),
-            place: e.place(),
+            place,
             listed: e.listed,
             head: e.head,
             lock: e.lock.filter(|reason| reason != HUB_LOCK),
@@ -729,17 +739,22 @@ fn listed_trees(hub: &Path, places: &Places, folder: &Path) -> Result<Vec<Tree>,
         let found = entries(&base).map_err(|m| git_failed(&repo, &m))?;
         all.push((base, found));
     }
-    Ok(trees_of(places, folder, all))
+    Ok(trees_of(places, folder, all, Entry::place))
 }
 
 /// The trees of an intent among all that its clones list, with what is nested in each.
-fn trees_of(places: &Places, folder: &Path, all: Vec<(PathBuf, Vec<Entry>)>) -> Vec<Tree> {
+fn trees_of(
+    places: &Places,
+    folder: &Path,
+    all: Vec<(PathBuf, Vec<Entry>)>,
+    place_of: fn(&Entry) -> PathBuf,
+) -> Vec<Tree> {
     let (live, checking) = (canonical(&places.live), canonical(&places.checking));
     let mut out: Vec<Tree> = Vec::new();
     let mut inside: Vec<Nested> = Vec::new();
     for (base, entries) in all {
         for e in entries {
-            let place = e.place();
+            let place = place_of(&e);
             let name = place.file_name().map(|n| n.to_string_lossy().into_owned());
             match name.filter(|_| !e.main && place.parent() == Some(&live)) {
                 Some(name) => out.push(Tree {
@@ -750,7 +765,7 @@ fn trees_of(places: &Places, folder: &Path, all: Vec<(PathBuf, Vec<Entry>)>) -> 
                     locked: e.lock.filter(|reason| reason != HUB_LOCK),
                     ..unlisted_tree(places, folder, &name)
                 }),
-                None => inside.push(Nested::of(&base, e)),
+                None => inside.push(Nested::of(&base, place, e)),
             }
         }
     }
@@ -870,7 +885,9 @@ pub(crate) fn survey(hub: &Path, id: &str) -> Result<Survey, Refused> {
     }
     let live = canonical(&places.live);
     for (base, found) in &readable {
-        let below = found.iter().map(|e| Nested::of(base, e.clone()));
+        let below = found
+            .iter()
+            .map(|e| Nested::of(base, e.own_place(), e.clone()));
         out.entries
             .extend(below.filter(|n| !n.main && n.place.starts_with(&live)));
     }
@@ -879,7 +896,7 @@ pub(crate) fn survey(hub: &Path, id: &str) -> Result<Survey, Refused> {
         (depth(a), &a.place).cmp(&(depth(b), &b.place))
     });
 
-    let mut found = trees_of(&places, folder, readable);
+    let mut found = trees_of(&places, folder, readable, Entry::own_place);
     let mut others: BTreeSet<String> = names.into_iter().collect();
     // Also one of which only a nested worktree is left in git's list.
     others.extend(
@@ -1235,7 +1252,7 @@ pub(crate) fn drop_approved(entry: &Nested) -> Result<(), String> {
     }
     let find = || -> Result<Option<Entry>, String> {
         let all = entries_by(clone_git, &entry.base)?;
-        Ok(all.into_iter().find(|e| !e.main && e.place() == *place))
+        Ok(all.into_iter().find(|e| !e.main && e.own_place() == *place))
     };
     let Some(e) = find()? else { return Ok(()) };
     if e.lock.is_some() {

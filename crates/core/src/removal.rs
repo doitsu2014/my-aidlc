@@ -1085,16 +1085,16 @@ pub(crate) mod tests {
         hub.join(".dtech-aidlc/worktrees/.trash/x")
     }
 
-    fn base(hub: &Path, name: &str) -> PathBuf {
+    pub(crate) fn base(hub: &Path, name: &str) -> PathBuf {
         hub.join(".dtech-aidlc/repos").join(name)
     }
 
-    fn worktree_list(hub: &Path, name: &str) -> String {
+    pub(crate) fn worktree_list(hub: &Path, name: &str) -> String {
         sh(&base(hub, name), &["worktree", "list", "--porcelain"])
     }
 
     /// Makes `patterns` ignored in both clones and their worktrees.
-    fn ignore(hub: &Path, patterns: &str) {
+    pub(crate) fn ignore(hub: &Path, patterns: &str) {
         for name in ["a", "b"] {
             let file = base(hub, name).join(".git/info/exclude");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1102,13 +1102,13 @@ pub(crate) mod tests {
         }
     }
 
-    fn write(path: PathBuf, text: &str) {
+    pub(crate) fn write(path: PathBuf, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
 
     /// Every path under `dir` with its bytes; a link is not followed.
-    fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    pub(crate) fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
         fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
             for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 let rel = util::rel(root, &e.path());
@@ -1219,7 +1219,7 @@ pub(crate) mod tests {
 
     /// Whether folder permissions stop this user; root ignores them.
     #[cfg(unix)]
-    fn permissions_work(dir: &Path) -> bool {
+    pub(crate) fn permissions_work(dir: &Path) -> bool {
         let probe = dir.join("probe");
         std::fs::create_dir_all(&probe).unwrap();
         writable(&probe, false);
@@ -1232,7 +1232,7 @@ pub(crate) mod tests {
     }
 
     #[cfg(unix)]
-    fn writable(dir: &Path, yes: bool) {
+    pub(crate) fn writable(dir: &Path, yes: bool) {
         use std::os::unix::fs::PermissionsExt;
         let mode = if yes { 0o755 } else { 0o555 };
         std::fs::set_permissions(dir, PermissionsExt::from_mode(mode)).unwrap();
@@ -1742,7 +1742,7 @@ pub(crate) mod tests {
         all.map(|r| (r.reason, r.path.as_str())).collect()
     }
 
-    fn text(p: &Path) -> String {
+    pub(crate) fn text(p: &Path) -> String {
         util::git_path(p).to_string_lossy().into_owned()
     }
 
@@ -1767,18 +1767,21 @@ pub(crate) mod tests {
     /// A submodule `sub` of `a` made with `git submodule update --init`, whose `.git` file then
     /// has a relative path.
     fn add_submodule(hub: &Path) -> PathBuf {
-        let a = live(hub).join("a");
+        add_submodule_to(hub, &live(hub).join("a"))
+    }
+
+    pub(crate) fn add_submodule_to(hub: &Path, a: &Path) -> PathBuf {
         let source = text(&hub.parent().unwrap().join("work/acme/a"));
         let allow = ["-c", "protocol.file.allow=always", "submodule"];
-        sh(&a, &[&allow[..], &["add", "-q", &source, "sub"]].concat());
+        sh(a, &[&allow[..], &["add", "-q", &source, "sub"]].concat());
         sh(
-            &a,
+            a,
             &["commit", "-q", "-m", "sub", "--", ".gitmodules", "sub"],
         );
-        sh(&a, &["submodule", "deinit", "-q", "-f", "sub"]);
-        let git_dir = PathBuf::from(sh(&a, &["rev-parse", "--absolute-git-dir"]));
+        sh(a, &["submodule", "deinit", "-q", "-f", "sub"]);
+        let git_dir = PathBuf::from(sh(a, &["rev-parse", "--absolute-git-dir"]));
         std::fs::remove_dir_all(git_dir.join("modules")).unwrap();
-        sh(&a, &[&allow[..], &["update", "-q", "--init"]].concat());
+        sh(a, &[&allow[..], &["update", "-q", "--init"]].concat());
         let link = std::fs::read_to_string(a.join("sub/.git")).unwrap();
         assert!(link.starts_with("gitdir: ../"), "{link}");
         write(a.join("sub/README.md"), "changed inside\n");
@@ -1800,7 +1803,7 @@ pub(crate) mod tests {
         write(inner.join("work.txt"), "mine");
     }
 
-    fn init_repo(at: &Path) {
+    pub(crate) fn init_repo(at: &Path) {
         std::fs::create_dir_all(at).unwrap();
         sh(at, &["init", "-q"]);
         write(at.join("only.txt"), "here");
