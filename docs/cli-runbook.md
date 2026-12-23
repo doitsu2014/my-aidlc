@@ -322,6 +322,8 @@ Each step prints the next command with its codes. A code stands for exactly what
 | `plan_changed` | the task has other intents, sessions or worktrees than the plan said | look at the new plan and confirm it |
 | `unsaved_work` | the second confirmation is needed, or the work changed since | look at the list and confirm it, or save the work first |
 | `base_clone_inside` | the clone of a repo is inside one of the worktrees, and deleting it would delete branches | move the clone, then change its path in Settings → Repos |
+| `not_a_worktree` | the folder of the worktrees is itself a link or a file, or the name of something in it is not valid UTF-8, so it cannot be shown for confirmation | save what you need, then move, rename or delete what the message names |
+| `runner_unavailable` | it cannot be read whether a session still runs | try again; restart the hub if it stays |
 | `busy`, `move_failed`, `put_back_failed`, `repos_invalid`, `record_failed` and others | as in [7.5](#75-remove-finished-intents) | as there; then delete the task again |
 
 **When it is not complete.** The task stays, and the message names the repo and the folder in `.dtech-aidlc/worktrees/.trash/<id>/delete-<ms>/`. Make that folder deletable, then delete the task again. The same is true after a crash. What was confirmed and moved there is deleted without a new question.

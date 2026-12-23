@@ -113,15 +113,17 @@ pub(crate) fn ask_to_stop(hub: &Path, id: &str) -> Result<Asked, Refused> {
     Ok(Asked::Ending)
 }
 
-/// Waits until no session of `ids` works any more, at most `limit` in all. The intent whose
-/// session still runs then is the error. Without a running hub nobody clears the state of a
-/// stopped session, so at the limit only the process counts.
-pub(crate) fn wait_stopped(hub: &Path, ids: &[String], limit: Duration) -> Result<(), String> {
-    let load = |id: &str| runner::load(hub, id).ok().flatten();
+/// Waits until no session of `ids` works any more, at most `limit` in all; a run that cannot be
+/// read may still work. Without a running hub nobody clears the state of a stopped session, so at
+/// the limit only the process counts: see [`no_process`].
+pub(crate) fn wait_stopped(hub: &Path, ids: &[String], limit: Duration) -> Result<(), Refused> {
+    let may_work = |id: &String| match runner::load(hub, id) {
+        Ok(run) => run.is_some_and(|r| r.may_work()),
+        Err(_) => true,
+    };
     let start = Instant::now();
     loop {
-        let working = |id: &&String| load(id).is_some_and(|r| r.may_work());
-        if !ids.iter().any(|id| working(&id)) {
+        if !ids.iter().any(may_work) {
             return Ok(());
         }
         if start.elapsed() >= limit {
@@ -129,10 +131,27 @@ pub(crate) fn wait_stopped(hub: &Path, ids: &[String], limit: Duration) -> Resul
         }
         std::thread::sleep(Duration::from_millis(100).min(limit));
     }
-    let left = ids
-        .iter()
-        .find(|id| load(id).is_some_and(|r| r.has_process()));
-    left.map_or(Ok(()), |id| Err(id.clone()))
+    ids.iter().try_for_each(|id| no_process(hub, id))
+}
+
+/// Refuses while the process of the intent's session lives, and when that cannot be read. A run
+/// that is only marked as live counts as stopped.
+pub(crate) fn no_process(hub: &Path, id: &str) -> Result<(), Refused> {
+    let run = runner::load(hub, id).map_err(|m| {
+        refuse(
+            500,
+            "runner_unavailable",
+            format!("It is not known whether a session of `{id}` still runs: {m}. Nothing was deleted. Try again."),
+        )
+    })?;
+    if run.is_some_and(|r| r.has_process()) {
+        return Err(refuse(
+            409,
+            "session_running",
+            format!("A session of `{id}` is still running. Nothing was deleted. Wait until it has stopped, then try again."),
+        ));
+    }
+    Ok(())
 }
 
 /// Commits every change in one worktree (when there is any) and pushes its branch. `Err` is
@@ -442,7 +461,7 @@ mod tests {
     #[cfg(unix)]
     mod stopping {
         use super::*;
-        use crate::removal::tests::with_runner::{sessions, wait_until, Ticking};
+        use crate::removal::tests::with_runner::{sessions, store_run, wait_until, Ticking};
 
         /// A second intent `y` with the repos of `x`.
         fn with_second(name: &str) -> PathBuf {
@@ -470,6 +489,12 @@ mod tests {
             ids.iter().map(|i| (*i).to_owned()).collect()
         }
 
+        fn assert_names_x(answer: Result<(), Refused>, code: &str) {
+            let e = answer.unwrap_err();
+            assert_eq!(e.code, code);
+            assert!(e.message.contains("`x`"), "{}", e.message);
+        }
+
         /// AC14
         #[test]
         fn two_sessions_stop_within_one_wait() {
@@ -495,7 +520,7 @@ mod tests {
             assert_eq!(ask_to_stop(&hub, "x"), Ok(Asked::Ending));
             // Nobody ends it before the runner's next tick.
             let e = wait_stopped(&hub, &owned(&["x"]), Duration::from_millis(200));
-            assert_eq!(e, Err("x".to_owned()));
+            assert_names_x(e, "session_running");
             let r = Ticking::start(r);
             wait_stopped(&hub, &owned(&["x"]), LONG).unwrap();
             assert!(!alive(&hub, "x"));
@@ -509,7 +534,7 @@ mod tests {
             let r = Ticking::start(sessions(&hub, &["x"], "stubborn"));
             assert_eq!(ask_to_stop(&hub, "x"), Ok(Asked::Paused));
             let e = wait_stopped(&hub, &owned(&["y", "x"]), Duration::from_secs(1));
-            assert_eq!(e, Err("x".to_owned()));
+            assert_names_x(e, "session_running");
             drop(r);
         }
 
@@ -531,6 +556,39 @@ mod tests {
             assert_eq!(ask_to_stop(&hub, "y"), Ok(Asked::Idle));
             r.shutdown();
             wait_until("the session did not end", || !alive(&hub, "x"));
+        }
+
+        /// R6: what cannot be read may be a session at work.
+        #[test]
+        fn run_that_cannot_be_read_does_not_count_as_stopped() {
+            let hub = with_second("stop-unknown");
+            let mut r = sessions(&hub, &["x"], "sleep");
+            let good = store_run(&hub, "x", "{");
+            let e = wait_stopped(&hub, &owned(&["y", "x"]), Duration::from_millis(300));
+            assert_names_x(e, "runner_unavailable");
+            store_run(&hub, "x", &good);
+            assert!(alive(&hub, "x"));
+            r.shutdown();
+        }
+
+        /// R6: one failed read is not the end of the wait.
+        #[test]
+        fn run_that_can_be_read_again_is_waited_for() {
+            let hub = with_second("stop-unknown-once");
+            let r = sessions(&hub, &["x"], "sleep");
+            assert_eq!(ask_to_stop(&hub, "x"), Ok(Asked::Paused));
+            let good = store_run(&hub, "x", "{");
+            std::thread::scope(|s| {
+                let ticking = s.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    store_run(&hub, "x", &good);
+                    Ticking::start(r)
+                });
+                wait_stopped(&hub, &owned(&["x"]), LONG).unwrap();
+                let ticking = ticking.join().unwrap();
+                assert!(!alive(&hub, "x"));
+                drop(ticking);
+            });
         }
 
         /// Without a hub nobody clears the recorded process of a session that is gone.

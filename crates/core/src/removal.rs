@@ -44,6 +44,14 @@ impl Mode {
         }
     }
 
+    /// The whole next step, where nothing else has to be done before it.
+    fn retry(self) -> &'static str {
+        match self {
+            Mode::Finished => "Remove it again.",
+            Mode::Task => "Delete the task again.",
+        }
+    }
+
     fn stays(self) -> &'static str {
         match self {
             Mode::Finished => "The intent stays listed.",
@@ -425,8 +433,8 @@ fn delete_repo(
         };
         dropped.map_err(|e| {
             format!(
-                "`{repo}`: git could not drop its worktree entry: {e}. {stays} {}.",
-                capital(again)
+                "`{repo}`: git could not drop its worktree entry: {e}. {stays} {}",
+                mode.retry()
             )
         })?;
     }
@@ -1700,6 +1708,24 @@ pub(crate) mod tests {
         let kept = p.deleting()[0].clone();
         assert!(kept.join("a/README.md").is_file() && kept.join("b/README.md").is_file());
         assert!(worktree_list(&hub, "a").contains("worktrees/x/"));
+    }
+
+    /// AC25: the text of `intent remove` when git does not drop an entry is the one of 2.36.0.
+    #[test]
+    fn entry_that_git_keeps_asks_to_remove_a_finished_intent_again() {
+        let hub = done("rm-kept-entry");
+        let p = approved(&hub);
+        let at = text(&live(&hub).join("a"));
+        sh(&base(&hub, "a"), &["worktree", "unlock", &at]);
+        let by_hand = ["worktree", "lock", "--reason", "mine", &at];
+        sh(&base(&hub, "a"), &by_hand);
+        let left = delete_all(&hub, "x", &p, Mode::Finished).to_json("x", false);
+        let error = left["repos"][0]["error"].as_str().unwrap();
+        assert!(
+            error.starts_with("`a`: git could not drop its worktree entry: ")
+                && error.ends_with(". The intent stays listed. Remove it again."),
+            "{error}"
+        );
     }
 
     /// AC12
@@ -2979,6 +3005,18 @@ pub(crate) mod tests {
 
         fn run(hub: &Path) -> runner::Run {
             runner::load(hub, "x").unwrap().unwrap()
+        }
+
+        /// Replaces the stored run of an intent, also by text that cannot be read, and returns what
+        /// was stored.
+        pub(crate) fn store_run(hub: &Path, id: &str, text: &str) -> String {
+            let c = crate::db::open_default().unwrap();
+            let key = crate::db::key(hub);
+            let old = "SELECT json FROM runner WHERE hub = ?1 AND intent = ?2";
+            let old: String = c.query_row(old, [&*key, id], |r| r.get(0)).unwrap();
+            let update = "UPDATE runner SET json = ?3 WHERE hub = ?1 AND intent = ?2";
+            assert_eq!(c.execute(update, [&*key, id, text]).unwrap(), 1);
+            old
         }
 
         pub(crate) fn wait_until(what: &str, mut done: impl FnMut() -> bool) {

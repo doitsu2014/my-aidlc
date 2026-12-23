@@ -169,7 +169,7 @@ struct Seen {
     /// It is open. One whose state cannot be read is not closed.
     will_close: bool,
     session: bool,
-    /// Only what an earlier deletion left is there.
+    /// An earlier deletion left something, maybe next to new worktrees.
     unfinished: bool,
     survey: Survey,
     /// The worktrees with unsaved work.
@@ -244,7 +244,7 @@ fn look_at(hub: &Path, id: &str) -> Result<(Seen, Option<Refused>), Refused> {
             stage: json!(stage),
             will_close: stage.is_some_and(|s| !matches!(s, intent::DONE | intent::CLOSED)),
             session: run.is_some_and(|r| r.may_work()),
-            unfinished: !has_folder && (has_left_over || !survey.entries.is_empty()),
+            unfinished: has_left_over || (!has_folder && !survey.entries.is_empty()),
             losses: losses_of(&places, &survey),
             survey,
             has_folder,
@@ -485,8 +485,14 @@ impl Deletion<'_> {
         }
     }
 
-    /// Looks again: the worktrees must be those of `before`, and all unsaved work confirmed.
+    /// Looks again: no session may live, the worktrees must be those of `before`, and all unsaved
+    /// work confirmed.
     fn check(&self, before: &Look) -> Result<Look, Stop> {
+        // Before the files are read, so none changes behind the check. The locks keep the hub from
+        // starting a new session.
+        for s in &before.intents {
+            ship::no_process(self.hub, &s.id)?;
+        }
         let now = self.look()?;
         if now.worktrees() != before.worktrees() {
             return Err(Stop::PlanChanged);
@@ -510,13 +516,11 @@ impl Deletion<'_> {
         if working.is_empty() {
             return Ok(());
         }
-        ship::wait_stopped(self.hub, &working, self.probes.stop_wait).map_err(|id| {
-            Stop::Refused(refuse(
-                409,
-                "session_running",
-                format!("A session of `{id}` is still running. Nothing was deleted. Wait until it has stopped, then try again."),
-            ))
-        })
+        Ok(ship::wait_stopped(
+            self.hub,
+            &working,
+            self.probes.stop_wait,
+        )?)
     }
 
     /// Moves every folder aside, checks all of them again, closes the open intents, records the
@@ -1568,6 +1572,69 @@ mod tests {
         assert!(kept == snapshot(&outside));
     }
 
+    /// AC12, AC19: the hub's own lock on the entry of a link goes with every put-back, so a new try
+    /// is not refused by it.
+    #[cfg(unix)]
+    #[test]
+    fn link_in_place_of_a_worktree_is_deleted_by_a_retry() {
+        for at in [Step::Moved, Step::SecondCheck] {
+            let hub = hub("link-retry");
+            let outside = hub.parent().unwrap().join("outside");
+            std::fs::rename(wt(&hub, "x", "a"), &outside).unwrap();
+            std::os::unix::fs::symlink(&outside, wt(&hub, "x", "a")).unwrap();
+            let kept = snapshot(&outside);
+            if at == Step::Moved {
+                stop_at(&hub, true, (at, "x"));
+            } else {
+                // The second check differs.
+                let (plan, losses, _, _) = unsaved(first(&hub));
+                let r = delete_while(&hub, &plan, Some(&losses), &|step, _| {
+                    if step == Step::FirstCheck {
+                        write(wt(&hub, "x", "b").join("late.txt"), "late");
+                    }
+                });
+                assert!(unsaved(r).2);
+            }
+            let (plan, losses, _, _) = unsaved(first(&hub));
+            let list = sh(&base(&hub, "a"), &["worktree", "list", "--porcelain"]);
+            assert!(!list.contains("locked"), "{at:?}: {list}");
+            let done = delete_while(&hub, &plan, Some(&losses), &|_, _| {}).unwrap();
+            assert_deleted(&hub, &done);
+            assert!(kept == snapshot(&outside), "{at:?}");
+        }
+    }
+
+    /// R3: a name that cannot be shown cannot be confirmed either, so nothing moves.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn entry_with_an_unreadable_name_refuses_before_the_move() {
+        use std::os::unix::ffi::OsStrExt;
+        let hub = hub("odd-name");
+        let name = std::ffi::OsStr::from_bytes(b"notes-\xff");
+        let odd = wt(&hub, "x", "").join(name);
+        let shown = code(&hub);
+        std::fs::write(&odd, "mine").unwrap();
+        let p = plan(&hub, TASK).unwrap();
+        assert_eq!(p["refused"]["code"], "not_a_worktree", "{p}");
+        let moved = |step: Step, _: &str| panic!("{step:?}");
+        let (e, _, closed) = other(delete_while(&hub, &shown, None, &moved));
+        assert_eq!((e.status, e.code), (409, "not_a_worktree"));
+        assert!(e.message.contains("notes-"), "{}", e.message);
+        assert!(closed.is_empty() && odd.is_file());
+        // It appears between the two checks.
+        std::fs::remove_file(&odd).unwrap();
+        let late = |step: Step, _: &str| {
+            if step == Step::FirstCheck {
+                std::fs::write(&odd, "mine").unwrap();
+            }
+        };
+        let (e, _, _) = other(delete_while(&hub, &code(&hub), None, &late));
+        assert_eq!(e.code, "not_a_worktree");
+        assert!(odd.is_file() && !trash(&hub, "x").exists());
+        std::fs::remove_file(&odd).unwrap();
+        assert_deleted(&hub, &first(&hub).unwrap());
+    }
+
     /// AC16
     #[test]
     fn work_that_appears_after_the_confirmation_needs_a_new_one() {
@@ -1762,6 +1829,21 @@ mod tests {
             (&last["id"], &last["outcome"], &last["discarded_unsaved"]),
             (&json!("x"), &json!("removed"), &json!(true))
         );
+    }
+
+    /// R2: the first confirmation names what an earlier deletion left, also next to a new worktree.
+    #[test]
+    fn plan_names_a_left_over_next_to_a_live_folder() {
+        let hub = hub("left-and-live");
+        let left = trash(&hub, "x").join("delete-1700000000000/old");
+        write(left.join("file"), "x");
+        let p = plan(&hub, TASK).unwrap();
+        let all = p["intents"].as_array().unwrap();
+        let of = |id: &str| all.iter().find(|i| i["id"] == id).unwrap();
+        assert_eq!(of("x")["unfinished"], true);
+        assert_eq!(of("x")["worktrees"].as_array().unwrap().len(), 2);
+        assert_eq!(of("y")["unfinished"], false);
+        assert_deleted(&hub, &first(&hub).unwrap());
     }
 
     /// What a process that is stopped at `at` leaves: nothing cleans up while a panic unwinds.
@@ -2037,7 +2119,8 @@ mod tests {
     #[cfg(unix)]
     mod with_sessions {
         use super::*;
-        use crate::removal::tests::with_runner::{sessions, Ticking};
+        use crate::removal::tests::with_runner::{sessions, store_run, Ticking};
+        use std::os::unix::process::CommandExt;
 
         fn has_process(hub: &Path, id: &str) -> bool {
             runner::load(hub, id).unwrap().unwrap().has_process()
@@ -2084,6 +2167,155 @@ mod tests {
             );
             assert!(before == standing(&hub));
             drop(r);
+        }
+
+        /// AC14: a run that cannot be read may still work.
+        #[test]
+        fn unreadable_run_refuses_while_its_session_lives() {
+            let hub = hub("unknown-session");
+            let mut r = sessions(&hub, &["x"], "sleep");
+            let before = standing(&hub);
+            let shown = code(&hub);
+            let confirmed = Confirmed {
+                plan: &shown,
+                losses: None,
+            };
+            let good = std::sync::Mutex::new(None);
+            // Without the runner's tick the process goes on.
+            let on = |step: Step, _: &str| {
+                if step == Step::SessionsStopped {
+                    let text: String = good.lock().unwrap().take().unwrap();
+                    store_run(&hub, "x", &text);
+                }
+                assert!(!has_process(&hub, "x"), "{step:?} with a live session");
+            };
+            let record = |_: &[Value]| panic!("nothing may be recorded");
+            let short = Probes {
+                stop_wait: Duration::from_secs(2),
+                ..probes(&on, &record)
+            };
+            let refusal = std::thread::scope(|s| {
+                s.spawn(|| {
+                    while runner::load(&hub, "x").unwrap().unwrap().state != "paused" {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    let mut good = good.lock().unwrap();
+                    *good = Some(store_run(&hub, "x", "{"));
+                });
+                delete_with(&hub, TASK, Via::Cli, confirmed, &short).unwrap_err()
+            });
+            assert_eq!(
+                (refusal.status(), refusal.code()),
+                (500, "runner_unavailable")
+            );
+            let v = refusal.to_json();
+            assert_eq!((&v["paused"], &v["closed"]), (&json!(["x"]), &json!([])));
+            assert!(before == standing(&hub));
+            store_run(&hub, "x", &good.lock().unwrap().take().unwrap());
+            assert!(has_process(&hub, "x"));
+            r.shutdown();
+        }
+
+        /// Records a run of `x` with this process.
+        fn record_session(hub: &Path, pid: u32) {
+            let _ = runner::enqueue(hub, "x", 1);
+            let stored = runner::update(hub, "x", |r| -> Result<runner::Run, ()> {
+                let mut r = r.unwrap();
+                r.state = "running".into();
+                r.pid = Some(pid);
+                r.ident = crate::runner_loop::ident(pid);
+                Ok(r)
+            });
+            stored.unwrap().unwrap();
+        }
+
+        /// R6, AC14: the second check looks for sessions too, and for runs it cannot read.
+        #[test]
+        fn session_found_by_a_later_check_puts_everything_back() {
+            for at in [Step::SessionsStopped, Step::FirstCheck, Step::Moved] {
+                for readable in [true, false] {
+                    let hub = hub("late-live");
+                    let before = standing(&hub);
+                    let mut session = std::process::Command::new("sleep")
+                        .arg("60")
+                        .process_group(0)
+                        .spawn()
+                        .unwrap();
+                    let act = |step: Step, id: &str| {
+                        if step == at && id != "y" {
+                            record_session(&hub, session.id());
+                            if !readable {
+                                store_run(&hub, "x", "{");
+                            }
+                        }
+                        assert!(
+                            !matches!(step, Step::SecondCheck | Step::Closed),
+                            "{at:?}: {step:?} with a live session"
+                        );
+                    };
+                    let answer = delete_while(&hub, &code(&hub), None, &act);
+                    session.kill().unwrap();
+                    session.wait().unwrap();
+                    let (e, paused, closed) = other(answer);
+                    let expected = match readable {
+                        true => (409, "session_running"),
+                        false => (500, "runner_unavailable"),
+                    };
+                    assert_eq!((e.status, e.code), expected, "{at:?}");
+                    assert!(paused.is_empty() && closed.is_empty());
+                    assert!(before == standing(&hub), "{at:?}");
+                    assert!(!trash(&hub, "x").exists() && !trash(&hub, "y").exists());
+                }
+            }
+        }
+
+        /// R6: the answer of the second check names the session that this call stopped before.
+        #[test]
+        fn session_that_lives_again_is_named_with_the_paused_one() {
+            let hub = hub("late-paused");
+            let r = Ticking::start(sessions(&hub, &["x"], "sleep"));
+            let ticking = std::cell::RefCell::new(Some(r));
+            let session = std::cell::RefCell::new(None);
+            let answer = delete_while(&hub, &code(&hub), None, &|step, id| {
+                if (step, id) == (Step::Moved, "y") {
+                    // Else the runner would end this run.
+                    drop(ticking.borrow_mut().take());
+                    let mut sleep = std::process::Command::new("sleep");
+                    let child = sleep.arg("60").process_group(0).spawn().unwrap();
+                    record_session(&hub, child.id());
+                    *session.borrow_mut() = Some(child);
+                }
+            });
+            let mut child = session.borrow_mut().take().unwrap();
+            child.kill().unwrap();
+            child.wait().unwrap();
+            let v = answer.unwrap_err().to_json();
+            assert_eq!(
+                (&v["error"], &v["paused"], &v["closed"]),
+                (&json!("session_running"), &json!(["x"]), &json!([]))
+            );
+            assert!(v["message"].as_str().unwrap().contains("stays paused"));
+            assert!(wt(&hub, "x", "a").is_dir() && wt(&hub, "y", "a").is_dir());
+        }
+
+        /// A live run whose process is gone counts as stopped in the checks too.
+        #[test]
+        fn dead_process_of_a_live_run_does_not_refuse() {
+            let hub = hub("late-dead");
+            let done = delete_while(&hub, &code(&hub), None, &|step, id| {
+                if (step, id) == (Step::Moved, "x") {
+                    record_session(&hub, 1);
+                    runner::update(&hub, "x", |r| -> Result<runner::Run, ()> {
+                        Ok(runner::Run {
+                            ident: None,
+                            ..r.unwrap()
+                        })
+                    })
+                    .unwrap()
+                    .unwrap();
+                }
+            });
+            assert_deleted(&hub, &done.unwrap());
         }
 
         /// AC15

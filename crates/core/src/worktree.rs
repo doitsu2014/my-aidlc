@@ -848,8 +848,20 @@ pub(crate) fn repo_of(places: &Places, place: &Path) -> Option<String> {
     Some(first.as_os_str().to_string_lossy().into_owned())
 }
 
+fn unreadable_name(path: &Path) -> Refused {
+    refuse(
+        409,
+        "not_a_worktree",
+        format!(
+            "The name of `{}` is not valid UTF-8, so it cannot be shown correctly or deleted with the task. Save what you need, rename or delete it yourself, then delete the task again.",
+            path.display()
+        ),
+    )
+}
+
 /// Like [`trees`], but returns what it cannot check instead of stopping, and reads every clone on
-/// its own. Only a link in place of the intent's own folders is refused.
+/// its own. Only a link in place of the intent's own folders is refused, and an entry whose name
+/// cannot be shown: a person could not confirm its loss.
 pub(crate) fn survey(hub: &Path, id: &str) -> Result<Survey, Refused> {
     let places = Places::of(hub, id).map_err(|m| refuse(404, "no_intent", m))?;
     places.verify()?;
@@ -863,8 +875,8 @@ pub(crate) fn survey(hub: &Path, id: &str) -> Result<Survey, Refused> {
     } else {
         std::fs::read_dir(folder)
             .and_then(|d| {
-                d.map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
-                    .collect::<std::io::Result<Vec<String>>>()
+                d.map(|e| Ok(e?.file_name()))
+                    .collect::<std::io::Result<Vec<_>>>()
             })
             .map_err(|e| {
                 refuse(
@@ -874,6 +886,13 @@ pub(crate) fn survey(hub: &Path, id: &str) -> Result<Survey, Refused> {
                 )
             })?
     };
+    let names: Vec<String> = names
+        .into_iter()
+        .map(|name| {
+            name.into_string()
+                .map_err(|odd| unreadable_name(&folder.join(odd)))
+        })
+        .collect::<Result<_, _>>()?;
 
     let mut readable = Vec::new();
     let mut out = Survey::default();
@@ -1102,14 +1121,14 @@ fn names_own_entry(run_git: RunGit, t: &Tree) -> bool {
 }
 
 /// Releases the hub's own git locks on the intent's worktrees and on those nested in them, and no
-/// other lock. A clone that git
+/// other lock. An entry belongs to its place also when a link stands there now. A clone that git
 /// cannot read is left out: another repo's broken clone must not stop a session start, and a
 /// removal reads every clone again before it touches anything.
 fn release_locks(hub: &Path, places: &Places) -> Result<(), Refused> {
     let live = canonical(&places.live);
     for (repo, base) in bases(hub, places)? {
         for e in entries_by(clone_git, &base).unwrap_or_default() {
-            if e.lock.as_deref() == Some(HUB_LOCK) && e.place().starts_with(&live) {
+            if e.lock.as_deref() == Some(HUB_LOCK) && e.own_place().starts_with(&live) {
                 clone_git(&base, &["worktree", "unlock", &e.listed])
                     .map_err(|m| git_failed(&repo, &m))?;
             }
