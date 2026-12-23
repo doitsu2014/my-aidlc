@@ -25,11 +25,13 @@ flowchart LR
 
 **How a session is recognised** (`process.rs`, `runner_loop::session`). Beside the pid, the run records when the process was born: on Linux its start in clock ticks since the system started, with the boot id; on macOS the start time that the system stored, read in UTC. Neither moves when the clock is set. What `ps` shows on Linux does move, so it is only used for runs of versions up to 2.36.1, which recorded nothing else.
 
-| Answer | `recover` | Deleting worktrees (`intent remove`, task Delete) |
-|---|---|---|
-| surely the session | stops its group | refused |
-| not known | signals nothing; the block reason names the process | refused; the message names the process and what to do |
-| surely gone | nothing to stop; clears the pid of a run without a birth | not refused for this reason |
+| Answer | `recover` (runs in `running` or `paused`) | Deleting worktrees (`intent remove`, task Delete) | Starting the next session |
+|---|---|---|---|
+| surely the session | stops its group | refused | it is stopped first |
+| not known | signals nothing; the block reason names the process | refused; the message names the process and what to do | signals nothing and **starts no session**: the run is blocked, keeps the process, and the reason names it |
+| surely gone | nothing to stop; clears the pid of a run without a birth | not refused for this reason | starts |
+
+**One session per run.** The run records one process, so a second session would make the hub forget the first. `Runner::start` is the only place that spawns a stage session. With the intent's lock held it reads the run again, starts nothing when the run is no longer `queued`, and asks about the earlier session (`end_earlier`). Resume, Retry, Answer and Go back do not ask: they succeed and queue the run, and the next start decides. A session that outlives KILL (for example in a disk wait) keeps the run `queued` with "its earlier session is still stopping"; it is signalled once, and later ticks only ask whether it has ended. A session that this runner started and whose run is no longer `running` is stopped on the next tick, also when the run was resumed in between and waits for a slot.
 
 Each step is wrapped so that a panic doesn't kill the thread. Runs are first come, first served, ordered by `(queued_at, id)`. A new session is spawned only while fewer than `max_parallel` are running; moves that spawn nothing don't use a slot.
 
@@ -40,6 +42,7 @@ stateDiagram-v2
     [*] --> queued: Run (Board / CLI)
     queued --> running: spawn claude -p
     queued --> awaiting_approval: stage ready and policy human
+    queued --> blocked: an earlier session may still run
     running --> queued: stage moved on
     running --> blocked: timeout · session exited without report · ready but no delegated decision · repos-change.md written
     awaiting_approval --> queued: no longer ready, or stage moved

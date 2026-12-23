@@ -34,6 +34,7 @@ Sessions:
 - **Update and restart every hub and CLI on the machine.** An older one that still runs keeps the defect.
 - `intent remove`, Remove on Monitor and Delete of a task refuse with `session_running` when a process has the number of the session and the hub cannot tell whether it is the session. This can happen for sessions that an older version started. The message names the process and says what to do.
 - A hub that starts again now also finds and stops sessions that it missed before because the clock had changed. When it is not sure that a process is the session, it stops nothing, and the reason of the blocked run names the process. Look at it before you retry.
+- **Resume and Retry no longer start a second session beside one that still runs.** This could happen when a session was paused and resumed within a second, or after the hub had been killed. The first session was then forgotten, and its worktrees could be deleted while it worked. The hub now stops the earlier session first. When it cannot tell whether a process is that session, Resume and Retry still queue the intent, but instead of starting, the run is blocked, and the reason names the process. Retry works once the process has ended.
 - At its start, the hub clears the process number of ended sessions that an older version recorded. The Board then shows no PID for them.
 
 Board:
