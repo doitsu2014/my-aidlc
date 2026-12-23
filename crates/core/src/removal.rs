@@ -503,7 +503,7 @@ fn check_files(hub: &Path, id: &str) -> Result<Vec<Tree>, Refused> {
 fn check_tree(id: &str, t: &Tree) -> Result<(), Refused> {
     let repo = &t.repo;
     let git_failed = |m: String| worktree::git_failed(repo, &m);
-    if let Some(inner) = t.nested.first() {
+    if let Some(inner) = t.nested.first().map(|n| &n.listed) {
         return Err(refuse(
             409,
             "nested_worktree",
