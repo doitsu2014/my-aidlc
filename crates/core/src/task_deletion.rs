@@ -793,7 +793,7 @@ impl ToDelete {
 mod tests {
     use super::*;
     use crate::removal::tests::{base, ignore, init_repo, snapshot, text, worktree_list, write};
-    use crate::worktree::tests::{break_clone, github_url, sh};
+    use crate::worktree::tests::{break_clone, github_url, no_maintenance, sh};
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -837,7 +837,7 @@ mod tests {
         let st = intent::state(hub, id).unwrap();
         let frozen = worktree::frozen(hub, &st).unwrap();
         let url = github_url(hub.parent().unwrap());
-        worktree::prepare(hub, id, &frozen, &url, &[]).unwrap();
+        worktree::prepare(hub, id, &frozen, &url, &no_maintenance()).unwrap();
     }
 
     fn without_worktrees(hub: &Path, id: &str, task: &str, finished: bool) {

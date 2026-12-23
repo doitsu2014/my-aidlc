@@ -1295,7 +1295,20 @@ pub(crate) mod tests {
         d.canonicalize().unwrap()
     }
 
-    /// `git <args>` in `dir` with a fixed identity; panics on failure.
+    /// For the git commands that the product runs in a fixture: no maintenance in the background.
+    /// `git fetch` starts it like the commands of [`sh`] do.
+    pub(crate) fn no_maintenance() -> [(String, String); 3] {
+        [
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "maintenance.auto"),
+            ("GIT_CONFIG_VALUE_0", "false"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    }
+
+    /// `git <args>` in `dir` with a fixed identity; panics on failure. Without the maintenance that
+    /// git starts in the background: it can still hold `objects/maintenance.lock` after the command
+    /// has ended, and a test that compares files would see the lock come or go.
     pub(crate) fn sh(dir: &Path, args: &[&str]) -> String {
         let args: Vec<String> = args
             .iter()
@@ -1310,6 +1323,8 @@ pub(crate) mod tests {
             "user.email=t@t",
             "-c",
             "commit.gpgsign=false",
+            "-c",
+            "maintenance.auto=false",
         ]);
         run(cmd.args(&args)).unwrap_or_else(|e| panic!("git {args:?} in {}: {e}", dir.display()))
     }
@@ -1512,7 +1527,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let set = [(a, 1), (b, 2)];
-        prepare(&hub, "x", &set, &github_url(&t), &[]).unwrap();
+        prepare(&hub, "x", &set, &github_url(&t), &no_maintenance()).unwrap();
         (t, hub, set)
     }
 

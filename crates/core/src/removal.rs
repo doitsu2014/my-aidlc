@@ -1133,6 +1133,21 @@ pub(crate) mod tests {
         out
     }
 
+    /// The paths that were added, removed or changed between two looks at a folder.
+    fn differences<T: PartialEq>(
+        before: &BTreeMap<String, T>,
+        after: &BTreeMap<String, T>,
+    ) -> Vec<String> {
+        let gone = before.keys().filter(|p| !after.contains_key(*p));
+        let gone = gone.map(|p| format!("removed {p}"));
+        let new = after.iter().filter_map(|(p, now)| match before.get(p) {
+            None => Some(format!("added {p}")),
+            Some(then) if then != now => Some(format!("changed {p}")),
+            Some(_) => None,
+        });
+        gone.chain(new).collect()
+    }
+
     /// What a refusal must not change: the files and git's lists.
     fn standing(hub: &Path) -> (BTreeMap<String, Vec<u8>>, String, String) {
         (
@@ -1837,16 +1852,15 @@ pub(crate) mod tests {
         sh(at, &["commit", "-q", "-m", "only here"]);
     }
 
-    /// AC44: the first and the second check of a deletion see the same, and so does the next one
-    /// after the folder was put back.
-    #[test]
-    fn inspect_is_equal_in_place_moved_and_put_back() {
-        type Case = (
-            &'static str,
-            fn(&Path),
-            &'static [(&'static str, &'static str)],
-        );
-        let cases: [Case; 16] = [
+    /// A name, what it does to a hub of [`with_unsaved_work`], and the reasons that `inspect` gives.
+    type Case = (
+        &'static str,
+        fn(&Path),
+        &'static [(&'static str, &'static str)],
+    );
+
+    fn inspect_cases() -> [Case; 16] {
+        [
             ("plain", |_| {}, &[]),
             (
                 "submodule",
@@ -1955,8 +1969,14 @@ pub(crate) mod tests {
                 |h| crate::worktree::tests::break_clone(&base(h, "a"), "HEAD"),
                 &[("clone_unreadable", "")],
             ),
-        ];
-        for (i, (name, make, expected)) in cases.into_iter().enumerate() {
+        ]
+    }
+
+    /// AC44: the first and the second check of a deletion see the same, and so does the next one
+    /// after the folder was put back.
+    #[test]
+    fn inspect_is_equal_in_place_moved_and_put_back() {
+        for (i, (name, make, expected)) in inspect_cases().into_iter().enumerate() {
             let hub = with_unsaved_work(&format!("rm-same{i}"));
             make(&hub);
             let files = snapshot(&live(&hub));
@@ -1990,7 +2010,65 @@ pub(crate) mod tests {
                 assert_eq!(other.commits, first.commits, "{name}");
                 assert_eq!(other.code, first.code, "{name}");
             }
-            assert!(files == snapshot(&live(&hub)), "{name}: a check wrote");
+            let changed = differences(&files, &snapshot(&live(&hub)));
+            assert!(changed.is_empty(), "{name}: a check wrote: {changed:?}");
+        }
+    }
+
+    /// Inode, size, modification and change time of `dir` and of everything in it. Unlike
+    /// [`snapshot`] it also shows a file that was written and deleted: the times of its folder
+    /// change.
+    #[cfg(unix)]
+    fn stamps(dir: &Path) -> BTreeMap<String, [i64; 6]> {
+        use std::os::unix::fs::MetadataExt;
+        fn walk(path: &Path, out: &mut BTreeMap<String, [i64; 6]>) {
+            let m = std::fs::symlink_metadata(path).unwrap();
+            let stamp = [
+                m.ino() as i64,
+                m.size() as i64,
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            ];
+            out.insert(path.display().to_string(), stamp);
+            if m.is_dir() {
+                for e in std::fs::read_dir(path).unwrap() {
+                    walk(&e.unwrap().path(), out);
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(dir, &mut out);
+        out
+    }
+
+    /// AC4, AC44: a check only reads, in the worktrees and in the clones.
+    #[cfg(unix)]
+    #[test]
+    fn inspect_writes_nothing_in_place_or_moved() {
+        for (i, (name, make, _)) in inspect_cases().into_iter().enumerate() {
+            let hub = with_unsaved_work(&format!("rm-reads{i}"));
+            make(&hub);
+            let looked_at = || {
+                let mut all = stamps(&hub.join(".dtech-aidlc/repos"));
+                all.extend(stamps(&hub.join(".dtech-aidlc/worktrees")));
+                all
+            };
+            let check_only_reads = |place: &str| {
+                let before = looked_at();
+                inspected(&hub);
+                let changed = differences(&before, &looked_at());
+                assert!(changed.is_empty(), "{name}, {place}: {changed:?}");
+            };
+            check_only_reads("in place");
+            let trees: Vec<Tree> = worktree::survey(&hub, "x")
+                .unwrap()
+                .all()
+                .cloned()
+                .collect();
+            worktree::move_aside(&hub, "x", &trees).unwrap();
+            check_only_reads("moved");
         }
     }
 
