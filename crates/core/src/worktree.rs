@@ -1716,7 +1716,11 @@ pub(crate) mod tests {
                 assert_eq!(found.strays.len(), 1);
                 assert_eq!(found.strays[0].tree.repo, "b");
                 assert_eq!(found.strays[0].kind, StrayKind::CloneUnreadable);
-                assert_eq!(found.unreadable, [("b".to_owned(), b)]);
+                // The path can come from the worktree's `.git` file, which Windows spells otherwise.
+                let [(repo, clone)] = &found.unreadable[..] else {
+                    panic!("{:?}", found.unreadable);
+                };
+                assert_eq!((repo.as_str(), canonical(clone)), ("b", canonical(&b)));
                 assert_eq!(found.entries.len(), 1);
             }
         }
