@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Product | dtech-aidlc |
-| Release | as built in 2.36.0 (v3 platform from 2.13.0) |
+| Release | as built in 2.36.1 (v3 platform from 2.13.0) |
 | Document version | 2.0 · 2026-12-21 · Final |
 | Owner | Hub owner / maintainer |
 
@@ -115,7 +115,7 @@ flowchart LR
     P2c --> P2d["P2d Extensions<br/>2.18.0"]
     P2d --> P3["P3 Leptos app, CLI parity<br/>2.19.0"]
     P3 --> V4["v4 UI, machine database<br/>2.20.0 – 2.24.0"]
-    V4 --> X["Questions, WIP, pause, CI at deploy, Admin Tools<br/>2.25.0 – 2.36.0"]
+    V4 --> X["Questions, WIP, pause, CI at deploy, Admin Tools<br/>2.25.0 – 2.36.1"]
 ```
 
 Everything above is on `main`. Each BRD's "Status and known gaps" lists only what is still open. Open items that cut across components:
