@@ -344,6 +344,9 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
                 (Some(h), ["api", "tasks", id, "suggest-title"]) if hub_api(p) => {
                     post_suggest_title(ctx, h, id, &obj)
                 }
+                (Some(h), ["api", "tasks", id, "delete"]) if hub_api(p) => {
+                    post_delete_task(h, id, &obj)
+                }
                 (Some(h), ["api", "intents", id, "remove"]) if hub_api(p) => {
                     post_remove(h, id, &obj)
                 }
@@ -358,13 +361,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
             "/api/settings/ai/login" => {
                 Response::json(dtech_aidlc_core::claude_login::cancel().to_json())
             }
-            p => match (&ctx.hub, &segments(p)[..]) {
-                (Some(h), ["api", "tasks", id]) if hub_api(p) => {
-                    dtech_aidlc_core::task::delete(&h.path, id)
-                        .map_or_else(task_err, Response::json)
-                }
-                _ => Response::err(404, "not_found"),
-            },
+            _ => Response::err(404, "not_found"),
         };
     }
     if !matches!(path, "/api/events" | "/api/usage") {
@@ -428,7 +425,9 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/settings/ai/login", "GET, POST, DELETE"),
     ("/api/settings/github/test", "POST"),
     ("/api/tasks", "GET, POST"),
-    ("/api/tasks/*", "GET, PUT, DELETE"),
+    ("/api/tasks/*", "GET, PUT"),
+    ("/api/tasks/*/deletion", "GET"),
+    ("/api/tasks/*/delete", "POST"),
     ("/api/settings/agents", "GET, PUT"),
     ("/api/settings/github/login", "GET, POST, DELETE"),
     ("/api/tasks/*/intents", "POST"),
@@ -570,7 +569,7 @@ fn hub_api(path: &str) -> bool {
         | ["api", "settings", "tools", "install"]
         | ["api", "tasks" | "intents"] => true,
         ["api", "tasks", id]
-        | ["api", "tasks", id, "intents" | "done" | "suggest-title"]
+        | ["api", "tasks", id, "intents" | "done" | "suggest-title" | "deletion" | "delete"]
         | ["api", "intents", id]
         | ["api", "intents", id, "gate" | "retry" | "run" | "pause" | "resume" | "model" | "log"]
         | ["api", "intents", id, "answer" | "back" | "close" | "commit" | "pr" | "ship"]
@@ -867,11 +866,14 @@ fn opt_strings(o: &Obj, k: &str) -> Option<Option<Vec<String>>> {
 /// GET of a task or intent route. Only reached in hub mode with valid ids (row 8); `query` only
 /// on the log route.
 fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Response {
-    use dtech_aidlc_core::{changes, intent, proof, removal, stages, task};
+    use dtech_aidlc_core::{changes, intent, proof, removal, stages, task, task_deletion};
     match segments(path)[..] {
         ["api", "intents"] => intent::status(&h.path, None).map_or_else(intent_err, Response::json),
         ["api", "intents", id, "removal"] => {
             removal::plan(&h.path, id).map_or_else(refused, Response::json)
+        }
+        ["api", "tasks", id, "deletion"] => {
+            task_deletion::plan(&h.path, id).map_or_else(refused, Response::json)
         }
         ["api", "tasks"] => task::list(&h.path).map_or_else(task_err, Response::json),
         ["api", "tasks", id] => task::detail(&h.path, id).map_or_else(task_err, Response::json),
@@ -1053,6 +1055,23 @@ fn post_remove(h: &home::Root, id: &str, o: &Obj) -> Response {
         return bad();
     }
     dtech_aidlc_core::removal::remove(&h.path, id, Via::Board).map_or_else(refused, Response::json)
+}
+
+/// `{"plan": code, "losses"?: code}` → `task_deletion::delete`. A partial failure is a 200 with
+/// `deleted: false`; a refusal carries what the page needs for its next step.
+fn post_delete_task(h: &home::Root, id: &str, o: &Obj) -> Response {
+    use dtech_aidlc_core::task_deletion::{self, Confirmed};
+    if !shape(o, &["plan"], &["losses"]) || !o.values().all(serde_json::Value::is_string) {
+        return bad();
+    }
+    let confirmed = Confirmed {
+        plan: o["plan"].as_str().unwrap_or_default(),
+        losses: o.get("losses").and_then(serde_json::Value::as_str),
+    };
+    match task_deletion::delete(&h.path, id, Via::Board, confirmed) {
+        Ok(done) => Response::json(done),
+        Err(e) => Response::err_json(e.status(), e.code(), e.to_json()),
+    }
 }
 
 /// A core refusal with its own status, code and message.
@@ -1810,7 +1829,9 @@ pub(crate) mod tests {
                 "POST"
             }
             ["api", "tasks"] => "GET, POST",
-            ["api", "tasks", _] => "GET, PUT, DELETE",
+            // Deleting moved to its own route, with a confirmed plan.
+            ["api", "tasks", _] => "GET, PUT",
+            ["api", "tasks", _, "delete"] => "POST",
             ["api", "settings", "agents"] => "GET, PUT",
             ["api", "settings", "github" | "ai", "login"] => "GET, POST, DELETE",
             // `suggest-title` was added with the title suggestion.
@@ -2978,7 +2999,10 @@ pub(crate) mod tests {
             ("GET", gate, "POST"),
             ("PUT", gate, "POST"),
             ("DELETE", "/api/tasks", "GET, POST"),
-            ("POST", "/api/tasks/t-0001", "GET, PUT, DELETE"),
+            ("POST", "/api/tasks/t-0001", "GET, PUT"),
+            ("DELETE", "/api/tasks/t-0001", "GET, PUT"),
+            ("POST", "/api/tasks/t-0001/deletion", "GET"),
+            ("GET", "/api/tasks/t-0001/delete", "POST"),
             ("POST", "/api/settings/general", "GET, PUT"),
             ("GET", "/api/tasks/t-0001/done", "POST"),
             ("GET", "/api/intents/x/retry", "POST"),
@@ -4602,8 +4626,8 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// `PUT /api/tasks/<id>` edits, `DELETE` removes (closing open intents), pause and resume
-    /// hold and queue a managed intent.
+    /// `PUT /api/tasks/<id>` edits, `POST .../delete` removes (closing open intents), pause and
+    /// resume hold and queue a managed intent.
     #[test]
     fn task_edit_delete_and_pause_api() {
         let (ctx, parent, token) = fixture_hub(&[]);
@@ -4668,14 +4692,15 @@ pub(crate) mod tests {
             (r.status, &json(&r)["runner"]["state"]),
             (200, &serde_json::json!("queued"))
         );
-        let r = get_or(&ctx, "DELETE", "/api/tasks/t-0001", &token);
+        let r = delete_task(&ctx, "t-0001", None, &token);
         assert_eq!(r.status, 200, "{}", r.body);
         assert_eq!(json(&r)["closed"], serde_json::json!([id.clone()]));
         assert_eq!(intent::current_of(&hub, &id), Ok(intent::CLOSED));
         assert_eq!(get(&ctx, "/api/tasks/t-0001", &token).status, 404);
+        let gone = post(&ctx, "/api/tasks/t-0001/delete", r#"{"plan":"x"}"#, &token);
         assert_eq!(
-            get_or(&ctx, "DELETE", "/api/tasks/t-0001", &token).status,
-            404
+            (gone.status, &json(&gone)["error"]),
+            (404, &"no_task".into())
         );
         assert_eq!(
             json(&get(&ctx, "/api/tasks", &token)),
@@ -9008,6 +9033,156 @@ pub(crate) mod tests {
         assert_eq!((r.status, &json(&r)["error"]), (404, &"no_intent".into()));
         assert_eq!(post(&ctx, &route, r#"{"force":true}"#, &token).status, 400);
         assert!(wt.join("late.txt").is_file());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// Confirms the plan of the task as the hub shows it now, with the code of the losses.
+    fn delete_task(ctx: &Ctx, id: &str, losses: Option<&str>, token: &str) -> Response {
+        let plan = json(&get(ctx, &format!("/api/tasks/{id}/deletion"), token));
+        let mut body = serde_json::json!({"plan": plan["plan"]});
+        if let Some(code) = losses {
+            body["losses"] = code.into();
+        }
+        let route = format!("/api/tasks/{id}/delete");
+        post(ctx, &route, &body.to_string(), token)
+    }
+
+    /// Task t-0001 with one open intent and its worktree, next to a finished intent of no task.
+    /// Returns the open intent, its worktree and the other worktree.
+    #[cfg(unix)]
+    fn task_with_worktree(ctx: &Ctx, token: &str) -> (String, PathBuf, PathBuf) {
+        let (_, other) = closed_with_worktree(ctx);
+        assert_eq!(
+            post(ctx, "/api/tasks", r#"{"title":"A"}"#, token).status,
+            200
+        );
+        let made = post(
+            ctx,
+            "/api/tasks/t-0001/intents",
+            r#"{"title":"One"}"#,
+            token,
+        );
+        let id = json(&made)["id"].as_str().unwrap().to_owned();
+        let hub = hub_path(ctx);
+        let wt = hub.join(".dtech-aidlc/worktrees").join(&id).join("a");
+        let branch = format!("aidlc/{id}");
+        git(
+            &hub.join(".dtech-aidlc/repos/a"),
+            &["worktree", "add", "-q", "-b", &branch, wt.to_str().unwrap()],
+        );
+        std::fs::create_dir_all(wt.join("target")).unwrap();
+        std::fs::write(wt.join("target/out.bin"), "x").unwrap();
+        (id, wt, other)
+    }
+
+    /// AC1: the task and its worktree go; its intent, the branch and another worktree stay.
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_task_deletes_its_worktrees_and_keeps_its_intents() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt, other) = task_with_worktree(&ctx, &token);
+        let plan = json(&get(&ctx, "/api/tasks/t-0001/deletion", &token));
+        assert_eq!(plan["intents"][0]["id"], id.as_str(), "{plan}");
+        assert_eq!(
+            plan["intents"][0]["worktrees"][0]["ignored"],
+            serde_json::json!(["target/"])
+        );
+        assert!(
+            wt.join("target/out.bin").is_file(),
+            "the plan deletes nothing"
+        );
+
+        let r = delete_task(&ctx, "t-0001", None, &token);
+        assert_eq!((r.status, &json(&r)["deleted"]), (200, &true.into()));
+        assert!(!wt.exists() && other.is_dir());
+        assert_eq!(get(&ctx, "/api/tasks/t-0001", &token).status, 404);
+        assert_eq!(get(&ctx, &format!("/api/intents/{id}"), &token).status, 200);
+        let clone = hub_path(&ctx).join(".dtech-aidlc/repos/a");
+        assert!(!git(&clone, &["worktree", "list"]).contains(&id));
+        assert!(git(&clone, &["branch", "--list"]).contains(&id));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC6: unsaved work answers 409 with everything the page needs, and deletes nothing.
+    #[cfg(unix)]
+    #[test]
+    fn unsaved_work_in_a_task_needs_its_code() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, wt, _) = task_with_worktree(&ctx, &token);
+        std::fs::write(wt.join("late.txt"), "x").unwrap();
+        for losses in [None, Some("wrong")] {
+            let r = delete_task(&ctx, "t-0001", losses, &token);
+            let v = json(&r);
+            assert_eq!(
+                (r.status, &v["error"]),
+                (409, &"unsaved_work".into()),
+                "{v}"
+            );
+            assert_eq!(v["changed"], losses.is_some(), "{v}");
+            let lost = &v["plan"]["intents"][0]["losses"][0];
+            assert_eq!(
+                (&lost["repo"], &lost["files"]),
+                (&"a".into(), &serde_json::json!(["late.txt"]))
+            );
+            assert!(wt.join("late.txt").is_file());
+            assert_eq!(get(&ctx, "/api/tasks/t-0001", &token).status, 200);
+        }
+        let r = post(
+            &ctx,
+            "/api/tasks/t-0001/delete",
+            r#"{"plan":"wrong"}"#,
+            &token,
+        );
+        let v = json(&r);
+        assert_eq!((r.status, &v["error"]), (409, &"plan_changed".into()));
+        assert_eq!(v["plan"]["intents"][0]["id"], id.as_str());
+
+        let asked = json(&delete_task(&ctx, "t-0001", None, &token));
+        let code = asked["losses_code"].as_str().unwrap();
+        let r = delete_task(&ctx, "t-0001", Some(code), &token);
+        assert_eq!((r.status, &json(&r)["deleted"]), (200, &true.into()));
+        assert!(!wt.exists());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC26: only a caller with the token and the board's origin, and only the exact body.
+    #[cfg(unix)]
+    #[test]
+    fn task_deletion_routes_need_token_origin_hub_and_the_exact_body() {
+        let (ctx, parent, token) = fixture_gh();
+        let (_, wt, _) = task_with_worktree(&ctx, &token);
+        let (plan, route) = ("/api/tasks/t-0001/deletion", "/api/tasks/t-0001/delete");
+        let code = json(&get(&ctx, plan, &token))["plan"].clone();
+        let body = serde_json::json!({ "plan": code }).to_string();
+        assert_eq!(get(&ctx, plan, "wrong").status, 401);
+        assert_eq!(post(&ctx, route, &body, "wrong").status, 401);
+        for origin in ["", "Origin: http://evil.example\r\n"] {
+            let length = body.len();
+            let h = format!(
+                "Authorization: Bearer {token}\r\n{origin}{CT}Content-Length: {length}\r\n"
+            );
+            let r = request(&ctx, "POST", route, "127.0.0.1:12345", &h, body.as_bytes());
+            assert_eq!(r.status, 403, "{origin:?}");
+        }
+        for wrong in [
+            "{}",
+            r#"{"losses":"x"}"#,
+            r#"{"plan":1}"#,
+            r#"{"plan":null}"#,
+            r#"{"plan":"x","losses":1}"#,
+            r#"{"plan":"x","losses":null}"#,
+            r#"{"plan":"x","force":"yes"}"#,
+        ] {
+            assert_eq!(post(&ctx, route, wrong, &token).status, 400, "{wrong}");
+        }
+        assert_eq!(get(&ctx, "/api/tasks/t-0009/deletion", &token).status, 404);
+        let mode1 = Ctx {
+            hub: None,
+            ..ctx.clone()
+        };
+        assert_eq!(get(&mode1, plan, &token).status, 404);
+        assert_eq!(post(&mode1, route, &body, &token).status, 404);
+        assert!(wt.is_dir());
         std::fs::remove_dir_all(parent).unwrap();
     }
 

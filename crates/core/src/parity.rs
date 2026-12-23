@@ -445,7 +445,20 @@ pub const ROWS: &[Row] = &[
         "runner_loop::ask_once",
     ),
     row("PUT", "/api/tasks/*", "", "task edit", "task::update"),
-    row("DELETE", "/api/tasks/*", "", "task delete", "task::delete"),
+    row(
+        "GET",
+        "/api/tasks/*/deletion",
+        "",
+        "task delete",
+        "task_deletion::plan",
+    ),
+    row(
+        "POST",
+        "/api/tasks/*/delete",
+        "",
+        "task delete",
+        "task_deletion::delete",
+    ),
     row(
         "GET",
         "/api/settings/registry",

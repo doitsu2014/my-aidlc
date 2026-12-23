@@ -265,33 +265,6 @@ pub fn update(root: &Path, id: &str, edit: Edit) -> Result<Value, Error> {
     Ok(t)
 }
 
-/// Deletes the task: each of its intents that is not done or closed is closed (the runner stops
-/// a running session on its next tick), then the task is marked deleted. Intent folders and
-/// worktrees stay. Returns `{id, deleted, closed}`.
-pub fn delete(root: &Path, id: &str) -> Result<Value, Error> {
-    let mut t = show(root, id)?;
-    let reason = format!("task {id} was deleted");
-    let mut closed = Vec::new();
-    for i in t["intents"].as_array().cloned().unwrap_or_default() {
-        let Some(i) = i.as_str() else { continue };
-        match intent::current_of(root, i) {
-            Ok(intent::DONE | intent::CLOSED) | Err(_) => {}
-            Ok(_) => {
-                intent::close_via(root, "board", i, &reason)
-                    .map_err(|e| (500, format!("cannot close intent {i}: {e}")))?;
-                closed.push(i.to_owned());
-            }
-        }
-    }
-    if let Some(o) = t.as_object_mut() {
-        o.remove("suggest_done");
-    }
-    t["deleted"] = json!(true);
-    t["deleted_at"] = json!(util::iso(util::now_ms()));
-    write(root, &t)?;
-    Ok(json!({"id": id, "deleted": true, "closed": closed}))
-}
-
 /// Marks the task deleted, unless it has an intent that is not in `seen`: those are returned, and
 /// nothing is written. The row is read again in the same transaction, so an intent that is added
 /// at this moment is either seen here or its own write fails.
@@ -543,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn update_and_delete() {
+    fn update_edits_and_a_deleted_id_is_not_given_again() {
         let root = tmp("edit");
         new(&root, "a", "old", TaskType::Feature, vec![]).unwrap();
         let t = update(
@@ -580,11 +553,8 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
-        let gone = delete(&root, "t-0001").unwrap();
-        assert_eq!(gone["closed"], json!([one.clone()]));
-        assert_eq!(intent::current_of(&root, &one), Ok(intent::CLOSED));
+        assert_eq!(mark_deleted(&root, "t-0001", &[one]), Ok(vec![]));
         assert_eq!(load(&root, "t-0001").unwrap_err().0, 404);
-        assert_eq!(delete(&root, "t-0001").unwrap_err().0, 404);
         assert!(list(&root).unwrap().as_array().unwrap().is_empty());
         // The deleted id is never given again.
         assert_eq!(
