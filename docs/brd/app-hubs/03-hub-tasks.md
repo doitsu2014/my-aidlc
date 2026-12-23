@@ -111,7 +111,7 @@ Done.
 |---|---|
 | A moved hub loses its tasks and runner state in the view (rows keyed by path, no relink) | Follow-up |
 | BR-HUB-16: the edit of a stopped `git rebase --autostash`, and commits on no branch that are not at `HEAD`, are deleted without the second confirmation ([runbook 7.6](../../cli-runbook.md#76-delete-a-task)) | Work can be lost; accepted for 2.37.0 |
-| BR-HUB-16: the edit of a stopped `git merge --autostash` is not named, and is deleted, without the second confirmation when `git status` shows nothing ([runbook 7.6](../../cli-runbook.md#76-delete-a-task)) | Work can be lost; found in Test, not accepted yet |
+| BR-HUB-16: the edit of a stopped `git merge --autostash` is not named, and is deleted, without the second confirmation when `git status` shows nothing ([runbook 7.6](../../cli-runbook.md#76-delete-a-task)) | Work can be lost; found in Test, accepted by owner `doitsu2014` for 2.37.0, also for `intent remove` |
 | A link in place of a worktree whose target holds another git worktree cannot be deleted until that worktree is moved out | Rare; accepted for 2.37.0 |
 
 ## 12. Risks, dependencies, open questions
