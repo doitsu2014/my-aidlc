@@ -9,6 +9,7 @@ Three binaries sit on one core: `dtech-aidlc` (CLI), `dtech-aidlc-mcp` (MCP serv
 - **Routing:**
   - `admin.rs` handles `token`, `github` and `ai`.
   - `settings.rs` handles settings, repos, extensions, `intent retry|run|remove`, the registry and the port, through the same core functions the Board calls (with `Via::Cli`).
+  - `task_delete.rs` is `task delete`: the plan, the confirmed deletion and their text. `main` sends it there before it looks for the hub, so an agent session is refused first.
   - `monitor.rs` prints the Monitor's data as plain text (at most 5000 events).
 - `claude -p` sessions use the CLI to report (`report`, `review`). The gate commands are denied to them.
 
@@ -52,7 +53,7 @@ flowchart LR
 | Machine settings | `GET/PUT /api/settings/access`, `/api/settings/registry` | both |
 | Extensions | `GET /api/extensions[/<kind>/<name>]`; `PUT /api/extensions/hub/<kind>/<name>` (repo layer: 403) | both / hub |
 | Hub settings | `GET/PUT general · repos · workflow · github · ai`; `GET agents`; `POST repos/check · ai/test · github/test`; `GET/POST/DELETE github/login` | hub |
-| Tasks | `GET/POST /api/tasks`; `GET /api/tasks/{id}`; `POST /api/tasks/{id}/intents`, `/api/tasks/{id}/done`, `/api/tasks/{id}/suggest-title` | hub |
+| Tasks | `GET/POST /api/tasks`; `GET/PUT /api/tasks/{id}`; `GET /api/tasks/{id}/deletion` (the plan of a deletion); `POST /api/tasks/{id}/delete` (`{plan, losses?}`, the codes of what was shown; 409 `plan_changed` and `unsaved_work` carry the new plan), `/api/tasks/{id}/intents`, `/api/tasks/{id}/done`, `/api/tasks/{id}/suggest-title` | hub |
 | Intents | `GET /api/intents`, `/api/intents/{id}`, `…/artifacts/{stage}`, `…/extensions/{stage}`, `…/removal` (what a removal would delete, or why not); `POST …/gate`, `…/retry`, `…/run`, `…/remove` (one intent; runs on its own thread and goes on without the browser) | hub |
 
 ### Front end (`crates/web/src/app`)
@@ -68,6 +69,7 @@ Leptos with SSR plus WASM hydrate. The server render never reads the token, so a
 | `theme.rs` | Theme switch, the Vim switch and the pre-hydrate theme script; the only file that uses browser storage, for two keys (`dtech-aidlc.theme`, `dtech-aidlc.vim`) |
 | `editor.rs` | `MarkdownEditor`: a plain `<textarea>` first, then the vendored CodeMirror 6 + Vim bundle (`/editor.min.js`, built by hand from `crates/web/editor/`) mounted in a shadow root so `style-src 'self'` holds; loaded only on pages that mount an editor |
 | `palette.rs` | `⌘K` / `Ctrl+K` command palette, `?` keyboard shortcuts dialog, the global keys (never inside editable elements) |
+| `task_table.rs` · `task_delete.rs` | The Board's table view with filters and pages, and the state that outlives the page · the delete dialog of a task |
 | `board.rs` | Board, task and intent pages: runner panel, gate panel, affected repos, telemetry tab |
 | `monitor.rs` | Tiles, charts and tables; refreshes every 5 s; charts redraw when the theme changes; selecting and removing finished intents |
 | `extensions.rs` · `settings.rs` | Extension layers and wizard · settings panels in an ARIA tablist |

@@ -2,12 +2,12 @@
 
 ## Workspace
 
-A Cargo workspace (`Cargo.toml`) with three members. Workspace version is 2.36.1, edition 2021, `rust-version` 1.100.
+A Cargo workspace (`Cargo.toml`) with three members. Workspace version is 2.37.0, edition 2021, `rust-version` 1.100.
 
 ```mermaid
 flowchart TB
     subgraph cli["crates/cli"]
-        bin1["dtech-aidlc<br/>src/main.rs · admin.rs · settings.rs · monitor.rs"]
+        bin1["dtech-aidlc<br/>src/main.rs · admin.rs · settings.rs · task_delete.rs · monitor.rs"]
         bin2["dtech-aidlc-mcp<br/>src/bin/dtech-aidlc-mcp.rs → src/mcp/"]
     end
     subgraph web["crates/web"]
@@ -47,6 +47,8 @@ flowchart TB
 | `parity` | Table of web route ↔ CLI command ↔ core function | `ROWS`, `missing` |
 | `runner` · `runner_loop` | Runner state and the hub runner loop (`runner_loop` is `#[cfg(unix)]`) | see [04](04-runner.md) |
 | `removal` | Removing a finished intent's worktrees; which intents Monitor hides | `plan`, `remove`, `hidden`, `last`, `events` |
+| `task_deletion` | Deleting a task with the worktrees of its intents | `plan`, `delete`, `Confirmed`, `Refusal` |
+| `losses` | What a worktree holds besides git's own lists: its folders and the git repositories inside, read without following links | `walk`, `digest_file` |
 | `title_suggest` | Prompt, answer check and fallback of an intent title; no I/O | `prompt`, `clean`, `from_task` |
 | `spawn` · `worktree` · `github` · `pr_status` · `ai` · `keychain` · `device_login` | Session spawn, git worktrees, GitHub access, AI profiles, secrets | see [04](04-runner.md) |
 | `util` | Time, ids, `write_atomic`, `fingerprint`, `os_random`, `mask_secrets` | — |

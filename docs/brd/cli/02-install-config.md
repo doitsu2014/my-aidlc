@@ -5,7 +5,7 @@
 | Area | INST |
 | Component | CLI `dtech-aidlc` |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | v2 (install), 2.13.0 (`.mcp.json` → `dtech-aidlc-mcp`), 2.14.0 (registry), 2.25.0 (`config reload`), 2.35.0 (deny rule for `intent remove`) |
+| Delivered in | v2 (install), 2.13.0 (`.mcp.json` → `dtech-aidlc-mcp`), 2.14.0 (registry), 2.25.0 (`config reload`), 2.35.0 (deny rule for `intent remove`), 2.37.0 (deny rule for `task delete`) |
 | Related | [CLI-01 Workflow](01-workflow.md), [CLI-03 Registry](03-machine-registry.md), [MCP-01](../mcp/01-mcp-server.md), [Installation](../../installation.md) |
 
 ## 1. Summary
@@ -39,7 +39,7 @@ Developer (Mode 1), maintainer.
 flowchart LR
     I["dtech-aidlc install"] --> A[".claude/agents/*.md<br/>7 agents, model line from config"]
     I --> C[".claude/commands/*.md<br/>9 slash commands"]
-    I --> S[".claude/settings.json<br/>+ deny gate commands and intent remove<br/>+ Stop/SessionEnd telemetry hook"]
+    I --> S[".claude/settings.json<br/>+ deny gate commands, intent remove and task delete<br/>+ Stop/SessionEnd telemetry hook"]
     I --> M[".mcp.json<br/>dtech-aidlc-mcp --project ."]
     I --> K[".dtech-aidlc/config.json<br/>created as {} if missing"]
     I --> R[("~/.dtech-aidlc/dtech-aidlc.db<br/>roots")]
@@ -50,7 +50,7 @@ flowchart LR
 | ID | Requirement | Priority |
 |---|---|---|
 | BR-INST-01 | `install [--harness claude]` writes 7 agents to `.claude/agents/`, 9 slash commands to `.claude/commands/`, and merges `.claude/settings.json` and `.mcp.json`; `claude` is the only harness | M |
-| BR-INST-02 | Settings merge adds the deny rules `Bash(dtech-aidlc approve\|reject\|back\|skip\|close:*)` and `Bash(dtech-aidlc intent remove:*)` without duplicates and keeps every other entry | M |
+| BR-INST-02 | Settings merge adds the deny rules `Bash(dtech-aidlc approve\|reject\|back\|skip\|close:*)`, `Bash(dtech-aidlc intent remove:*)` and `Bash(dtech-aidlc task delete:*)` without duplicates and keeps every other entry | M |
 | BR-INST-03 | Settings merge adds `dtech-aidlc telemetry collect-session --hook \|\| true` to the `Stop` and `SessionEnd` hooks (timeout 5 s) once; a malformed `hooks` value is an error, never overwritten | M |
 | BR-INST-04 | `.mcp.json` gets `mcpServers.dtech-aidlc = {"command": "dtech-aidlc-mcp", "args": ["--project", "."]}`; other servers are kept | M |
 | BR-INST-05 | `install` creates `.dtech-aidlc/config.json` as `{}` when missing and registers the repo in the machine registry; running it again changes nothing | M |

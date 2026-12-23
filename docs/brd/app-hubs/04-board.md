@@ -5,7 +5,7 @@
 | Area | BRD |
 | Component | Web app `dtech-aidlc-web` (hub only) |
 | Document version | 2.1 · 2026-12-21 · Final |
-| Delivered in | 2.15.0 (pages) → 2.19.0 (PR and CI); 2.21.0–2.22.0 (v4 intent page, Needs-you inbox); 2.24.0 (live log); 2.27.0 (questions, WIP); 2.29.0 (PR header, block reasons); 2.30.0 (Operations band); 2.31.0 (Markdown and Mermaid); 2.35.0 (title suggestion, removal line) |
+| Delivered in | 2.15.0 (pages) → 2.19.0 (PR and CI); 2.21.0–2.22.0 (v4 intent page, Needs-you inbox); 2.24.0 (live log); 2.27.0 (questions, WIP); 2.29.0 (PR header, block reasons); 2.30.0 (Operations band); 2.31.0 (Markdown and Mermaid); 2.35.0 (title suggestion, removal line); 2.37.0 (table view, delete dialog) |
 | Related | [App-03 Hub and tasks](03-hub-tasks.md), [App-05 Gate approval](05-gate-approval.md), [App-06 Runner](06-runner.md), [App-11 Deploy and CI](11-deploy-ci.md) |
 
 ## 1. Summary
@@ -37,7 +37,7 @@ Hub owner, reviewer.
 
 ```mermaid
 flowchart LR
-    K["/board<br/>Needs you · New · Active · Done · type filter"] -->|"open task"| T["/board/task/id<br/>intents · usage · Edit · Delete · + Add intent"]
+    K["/board<br/>Needs you · New · Active · Done · type filter<br/>or a table with filters and pages"] -->|"open task"| T["/board/task/id<br/>intents · usage · Edit · Delete · + Add intent"]
     K -->|"Review / Answer / Retry"| I
     T -->|"open intent"| I["/board/intent/id"]
     I --> H["Header"]
@@ -52,7 +52,7 @@ flowchart LR
 
 | ID | Requirement | Priority |
 |---|---|---|
-| BR-BRD-01 | `/board`: New / Active / Done columns; task cards show type chip, hint chips, intent count and stage rail; a type filter (not applied to Needs you) | M |
+| BR-BRD-01 | `/board`: New / Active / Done columns; task cards show type chip, hint chips, intent count and stage rail; a type filter (not applied to Needs you). "Columns" and "Table" in the page bar switch the view; Needs you shows in both ([BR-BRD-22](#7-functional-requirements)) | M |
 | BR-BRD-02 | "+ New task" dialog with title, type, Markdown description and multi-select repo hints; `N` opens it | M |
 | BR-BRD-03 | `/board/task/<id>`: intents table (id, title, repos, stage rail, runner state, last update) with Pause / Resume, usage summary, Edit, Delete, "+ Add intent", "Mark Done?" when suggested | M |
 | BR-BRD-04 | Intent page: one card per stage with its result (also in text), time and proof; a click or the arrow keys open its report below (Markdown Preview / Source, Copy, revision, extension badges, screenshots) in a panel that scrolls on its own; a stage not started is a disabled card | M |
@@ -70,9 +70,10 @@ flowchart LR
 | BR-BRD-16 | Work in progress card: Commit & push (`aidlc/<id>` in every frozen repo), Open draft PR (one per repo, `[WIP] <title>`, an open PR reused), Close (reason), Ship WIP & close; a running session is paused first; the intent stays open when a repo fails | S |
 | BR-BRD-17 | Changes panel: the commits of the intent as a tree, repo · commit (stage, time) · file · diff, with uncommitted and unpushed counts. It still shows after the worktrees are removed. A commit outside the intent is 404; a diff is cut at 256 KiB | M |
 | BR-BRD-18 | Proof per stage: Build shows commits and files, Test the pass / fail / not checked counts, Deploy the release decision, PRs and CI. Screenshots an agent saves in `intents/<id>/proof/<stage>/` (PNG, JPEG, WebP; at most 5 MiB) show under the report. "UI tested: yes" without one says so | M |
-| BR-BRD-19 | Close and Delete ask with the work they leave: repos without a pull request, commits not pushed, PR state unknown | S |
+| BR-BRD-19 | Close asks with the work it leaves: repos without a pull request, commits not pushed, PR state unknown. Delete on the task page opens a dialog with the plan, and a second step for unsaved work with a checkbox that enables its button ([BR-HUB-15, BR-HUB-16](03-hub-tasks.md)). The focus starts on the button that deletes nothing, Tab stays inside, Escape cancels. No answer from the hub is shown as "may still be running", not as a failure | S |
 | BR-BRD-20 | Add intent has a Suggest button: one click asks the hub's AI for a title and shows it below the field with "Use this title". It never fills the field itself, blocks no other button, and says that the task's title and description go to the AI provider. Without a usable answer the title comes from the task text, with the reason ([BR-AI-17](09-ai-profiles.md)) | S |
 | BR-BRD-21 | The page of an intent removed on [Monitor](02-monitor.md) still opens and says "Removed from Monitor by `<name>` on `<date>`. Its worktrees were deleted." | S |
+| BR-BRD-22 | Table view: one row per task with id, title (link), type, status, all repo hints and intent count; 25 per page, newest first; filters for text (id, title, description), status, type and repo hint combine over all tasks; the number of matches and the page show; a filter change shows page 1. View, filters and page stay when a person opens a task and comes back, and reset on a reload. Below 1024 px each row is a block with a label for every value | S |
 
 ## 8. Non-functional requirements
 
@@ -82,7 +83,7 @@ flowchart LR
 
 ## 9. Data
 
-Reads tasks, intent state, runner state (`runner` table), telemetry, `questions.json`; writes only through the task, gate, run, retry, pause, resume, answer, model, commit, pr, ship, close, followup and suggest-title APIs.
+Reads tasks, intent state, runner state (`runner` table), telemetry, `questions.json`; writes only through the task, gate, run, retry, pause, resume, answer, model, commit, pr, ship, close, followup, suggest-title and task delete APIs.
 
 ## 10. Acceptance criteria
 

@@ -103,7 +103,7 @@ Keys are read from the OS keychain with `/usr/bin/security` on macOS or `secret-
 - **PR and CI status:** read on demand with `gh pr list --head` per repo, cached in memory, at most one call per repo per 60 s from the Board. CI is classified as none, pending, pass or fail. There is no background polling.
 - **Merging:** nobody in the system merges. The hub's own `gh` calls are limited to `pr list`, and sessions are denied `gh pr merge`.
 
-- **Removal:** a session start and `removal::remove` take the same lock, `worktrees/.trash/<id>.lock`. `Runner::start` holds it until the session's pid is recorded; if a removal holds it, the run stays `queued` with "its worktrees are being removed" until a later tick. Before `prepare`, `worktree::put_back` returns worktrees that a stopped removal left in `checking`, and blocks the run with both paths when it cannot. `prepare` also drops git's entry of a worktree whose folder is gone, then makes it again from the kept branch. See [02](02-state.md#removed-worktrees).
+- **Removal:** a session start, `removal::remove` and `task_deletion::delete` take the same lock, `worktrees/.trash/<id>.lock`. `Runner::start` holds it until the session's pid is recorded; if a removal holds it, the run stays `queued` with "its worktrees are being removed" until a later tick. Before `prepare`, `worktree::put_back` returns worktrees that a stopped removal left in `checking`, and blocks the run with both paths when it cannot. `prepare` also drops git's entry of a worktree whose folder is gone, then makes it again from the kept branch. A task deletion first pauses the running sessions of its intents and waits until their processes are gone, 15 seconds at most for all together. See [02](02-state.md#removed-worktrees).
 
 ## GitHub auth
 

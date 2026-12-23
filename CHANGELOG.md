@@ -2,6 +2,30 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.37.0
+
+Restart the hub when no intent session is running. The version in the sidebar must be 2.37.0 or newer. Run `dtech-aidlc install` again in each project: it adds a deny rule, so an agent cannot delete tasks.
+
+Deleting a task:
+
+- **It now deletes the worktrees of all its intents**, from disk and from git's list, with their git-ignored files. Up to 2.36 they stayed. Intent folders and pages, local and remote branches, pull requests, telemetry and the worktrees of other tasks stay. This cannot be undone.
+- On the Board, a dialog first names the intents that will be closed, the sessions that will be stopped, and the worktrees and git-ignored files that will be deleted. Cancel changes nothing.
+- **Unsaved work can be deleted, but only after a second confirmation** that lists it: changed and untracked files, edits that `git status` hides, and commits on no branch. When a worktree is locked, holds another worktree, a submodule or another git repository, or cannot be checked, the second confirmation says that the loss cannot be listed completely.
+- Files, intents or sessions that appear after a confirmation stop the deletion, and the new state is shown. Nothing is deleted then.
+- When a folder cannot be deleted, the task stays, and the message names the repo and the folder. Delete the task again to finish.
+- An intent whose worktrees are deleted leaves the Monitor list. Tiles, charts and events still count it.
+- `dtech-aidlc task delete <id>` **deletes nothing by itself any more.** It shows the plan and prints the command that deletes, with `--confirm <code>`; unsaved work needs `--discard-unsaved <code>` too. It refuses inside an agent session. Change scripts that used it.
+- New routes: `GET /api/tasks/<id>/deletion` and `POST /api/tasks/<id>/delete`. `DELETE /api/tasks/<id>` is gone and answers 405, so a page that is still open from 2.36 cannot delete worktrees behind the old question. Reload it.
+- The `removals` log also names the task and says whether unsaved work was discarded and how much. It never holds file names.
+
+Removing finished intents:
+
+- `dtech-aidlc intent remove` and Remove on Monitor refuse with `hidden_edits` when a file is edited but marked `skip-worktree` or `assume-unchanged`, because `git status` does not show such an edit. The message names the file and says how to clear the mark.
+
+Board:
+
+- "Table" in the page bar shows the tasks as a table: 25 rows per page, newest first, with filters for text, status, type and repo hint. The view, filters and page stay when you open a task and come back. A reload shows the columns again.
+
 ## 2.36.1
 
 Update and restart the hub to get this change.

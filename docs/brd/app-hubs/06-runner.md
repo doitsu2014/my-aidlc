@@ -78,7 +78,7 @@ sequenceDiagram
 | BR-RUN-03 | Repairs use the loop limit (2 per stage); no automatic respawn beyond Retry, Reply, answers and Build pass 2 | M |
 | BR-RUN-04 | Plan/Design run in the hub intent folder with read-only clones; Build onward run in the intent's worktrees | M |
 | BR-RUN-05 | Env built from scratch: an allowlist (PATH, HOME, …), the hub root, `DTECH_AIDLC_INTENT`, AI profile, GitHub credential, `CARGO_HOME`/`RUSTUP_HOME`, `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`; inherited `ANTHROPIC_*`, `CLAUDE_CODE_*`, `GH_TOKEN`, `GITHUB_TOKEN` removed; non-UTF-8 variables skipped | M |
-| BR-RUN-06 | Session settings deny: gate commands and `decide`, reading the board token, token commands, `intent model`, `intent remove`, `gh pr merge`, edits to hub state, config and `dtech-aidlc.db*` (file denies are `Edit(path)` rules) | M |
+| BR-RUN-06 | Session settings deny: gate commands and `decide`, reading the board token, token commands, `intent model`, `intent remove`, `task delete`, `gh pr merge`, edits to hub state, config and `dtech-aidlc.db*` (file denies are `Edit(path)` rules) | M |
 | BR-RUN-07 | Board token never passed to the session; sessions load no MCP server (`--strict-mcp-config`) and report with the CLI | M |
 | BR-RUN-08 | Run and Retry from the Board or `dtech-aidlc intent run\|retry`; Retry spawns exactly one session | M |
 | BR-RUN-09 | On restart, `running` intents become `blocked` with a note; recovery signals only processes whose recorded identity (pgid, start time, argv0) matches | M |
