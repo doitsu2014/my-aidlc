@@ -170,6 +170,7 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
     deny.push("Bash(dtech-aidlc intent model:*)".into());
     // Removing an intent deletes its worktrees, which cannot be undone.
     deny.push("Bash(dtech-aidlc intent remove:*)".into());
+    deny.push("Bash(dtech-aidlc task delete:*)".into());
     deny.push("Bash(gh pr merge:*)".into());
     deny.push("Read(~/.dtech-aidlc/token)".into());
     // `//` is Claude's absolute-path form.
@@ -274,7 +275,7 @@ The board shows the questions to a person and queues this intent again with the 
 If an earlier stage must change, say so in the context and ask the person to use \"Go back to an earlier stage\" on the intent page: it closes your questions and reruns that stage, so never ask them to confirm that they did it. \
 Run every subagent in the foreground and wait for its result; never end your turn while a subagent still works, or it is stopped before it finishes. \
 Work only on stage `<stage>`; stop as soon as it is approved, waits for a human, or cannot continue. \
-Never run approve, reject, back, skip, close, decide or `dtech-aidlc intent remove`. \
+Never run approve, reject, back, skip, close, decide, `dtech-aidlc intent remove` or `dtech-aidlc task delete`. \
 Hub: `<hub>`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. \
 dtech-aidlc commands run through the CLI; no MCP server is loaded. \
 Commit your work on `aidlc/<id>` with the trailers `Dtech-Aidlc-Intent: <id>` and `Dtech-Aidlc-Stage: <stage>` in every commit message; `dtech-aidlc report` commits what is left in each worktree and refuses commits without them. \
@@ -589,6 +590,7 @@ mod tests {
                 "Bash(dtech-aidlc token:*)",
                 "Bash(dtech-aidlc intent model:*)",
                 "Bash(dtech-aidlc intent remove:*)",
+                "Bash(dtech-aidlc task delete:*)",
                 "Bash(gh pr merge:*)",
                 "Read(~/.dtech-aidlc/token)",
                 "Read(//h/.dtech-aidlc/token)",
@@ -898,7 +900,9 @@ mod tests {
                 && r.contains("already pushed `aidlc/x`")
                 && r.contains("`/w/hub/.dtech-aidlc/intents/x/repos-change.md`")
         );
-        assert!(r.contains("close, decide or `dtech-aidlc intent remove`"));
+        assert!(
+            r.contains("close, decide, `dtech-aidlc intent remove` or `dtech-aidlc task delete`")
+        );
         assert!(r.contains("never merge") && r.contains("no MCP server is loaded"));
         assert!(
             r.contains("read `/w/hub/.dtech-aidlc/intents/x/answers.md`")

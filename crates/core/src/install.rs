@@ -26,13 +26,14 @@ pub const HARNESSES: [Harness; 1] = [Harness {
 /// the entry Claude runs after the user answers a question, behind the harness permission
 /// prompt (install adds no allow rule). The rules stop mistakes, not a determined agent
 /// (`sh -c` is not matched); gate entries also record their origin and `via`.
-pub const DENY: [&str; 6] = [
+pub const DENY: [&str; 7] = [
     "Bash(dtech-aidlc approve:*)",
     "Bash(dtech-aidlc reject:*)",
     "Bash(dtech-aidlc back:*)",
     "Bash(dtech-aidlc skip:*)",
     "Bash(dtech-aidlc close:*)",
     "Bash(dtech-aidlc intent remove:*)",
+    "Bash(dtech-aidlc task delete:*)",
 ];
 
 /// Session token usage collector, run by Claude Code on `Stop` and `SessionEnd`. Silent, exit 0.
