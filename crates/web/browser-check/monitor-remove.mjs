@@ -1,4 +1,5 @@
-// Browser check: removing finished intents on Monitor (AC1, AC2, AC3, AC4, AC6, AC9, AC13, AC16, AC27, AC45), at 1440
+// Browser check: removing finished intents on Monitor (AC1, AC2, AC3, AC4, AC6, AC9, AC13, AC16, AC27, AC45, and AC23
+// of the task deletion), at 1440
 // and 375 px, each on its own throwaway hub. Usage: node monitor-remove.mjs <screenshot-dir>. See README.md.
 import fs from "node:fs";
 import path from "node:path";
@@ -23,6 +24,15 @@ async function checks(name, width, height) {
     fs.writeFileSync(path.join(hub.worktree(dirty, "web"), "notes.txt"), "not saved\n");
     const stuck = hub.intent("Speed up the build", "done", { repos: ["api", "web"], files: { web: ["target/deep/app"] } });
     const unanswered = ["Sort the invoices by date", "Tidy the settings page"].map((title) => hub.intent(title, "done", { repos: ["api"] }));
+    // An edit that `git status` does not show.
+    const hidden = [["Pin the build image", "--skip-worktree"], ["Shorten the timeout", "--assume-unchanged"]].map(([title, flag]) => {
+      const id = hub.intent(title, "done", { repos: ["api"] });
+      const wt = hub.worktree(id, "api");
+      hub.git(wt, "update-index", flag, "src/main.rs");
+      fs.writeFileSync(path.join(wt, "src/main.rs"), "// Only here\n");
+      if (hub.git(wt, "status", "--porcelain")) throw new Error("git status shows the hidden edit");
+      return { id, wt, mark: flag.slice(2) };
+    });
     await hub.serve();
     const page = await hub.page(width, height);
     await hub.open(page, "/monitor");
@@ -119,6 +129,19 @@ async function checks(name, width, height) {
     await closed();
     await pick(dirty);
 
+    // ---- Refused: an edit that git status hides ----
+    for (const { id, wt, mark } of hidden) {
+      await pick(id);
+      await openDialog();
+      const why = await textOf(page, "#remove-refused");
+      check("AC23", [id, "api", "src/main.rs", mark].every((t) => why.includes(t)), `${name}: ${mark}: the reason names the intent, repo, file and mark`);
+      check("AC23", !(await page.$("#remove-confirm")) && fs.readFileSync(path.join(wt, "src/main.rs"), "utf8") === "// Only here\n", `${name}: ${mark}: no Remove button, and the worktree remains`);
+      await page.screenshot({ path: path.join(out, `remove-hidden-${name}.png`) });
+      await page.click("#remove-cancel");
+      await closed();
+      await pick(id);
+    }
+
     // ---- One repo fails, then a second try ----
     const locked = path.join("target", "deep");
     fs.chmodSync(path.join(hub.worktree(stuck, "web"), locked), 0o555);
@@ -157,8 +180,9 @@ async function checks(name, width, height) {
     await page.setRequestInterception(true);
     await page.click("#remove-confirm");
     await until(() => page.$("#remove-result"));
-    await page.setRequestInterception(false);
+    // The listener first: it may not answer a request once interception is off.
     page.off("request", loseFirstRemoval);
+    await page.setRequestInterception(false);
     const answered = unanswered.find((id) => id !== lost);
     const onDisk = (id) => fs.existsSync(path.dirname(hub.worktree(id, "api")));
     check("AC45", removals() === sentBefore + 2, `${name}: the next intent is still sent after a lost answer`);
