@@ -82,7 +82,7 @@ fn open() -> Result<Connection, Error> {
 }
 
 pub(crate) fn load(root: &Path, id: &str) -> Result<Value, Error> {
-    let missing = || (404, format!("no task {id}; run dtech-aidlc task list"));
+    let missing = || missing(id);
     if !util::valid_id(id) {
         return Err(missing());
     }
@@ -101,16 +101,25 @@ pub(crate) fn load(root: &Path, id: &str) -> Result<Value, Error> {
     }
 }
 
-/// Inserts or updates the task's row. An update, not a replace: `UPDATE` triggers see it.
+fn missing(id: &str) -> Error {
+    (404, format!("no task {id}; run dtech-aidlc task list"))
+}
+
+/// Inserts or updates the task's row. An update, not a replace: `UPDATE` triggers see it. A task
+/// that was deleted since the caller read it stays deleted: that is a 404, as for every read.
 fn write(root: &Path, task: &Value) -> Result<(), Error> {
     let id = task["id"].as_str().unwrap_or_default();
-    open()?
+    let written = open()?
         .execute(
             "INSERT INTO tasks(hub, id, n, json) VALUES(?1, ?2, ?3, ?4)
-             ON CONFLICT(hub, id) DO UPDATE SET n = excluded.n, json = excluded.json",
+             ON CONFLICT(hub, id) DO UPDATE SET n = excluded.n, json = excluded.json
+             WHERE NOT json_valid(tasks.json) OR json_extract(tasks.json, '$.deleted') IS NOT 1",
             params![db::key(root), id, number(id), task.to_string()],
         )
         .map_err(|e| (500, format!("cannot write task {id}: {e}")))?;
+    if written == 0 {
+        return Err(missing(id));
+    }
     Ok(())
 }
 
@@ -281,6 +290,49 @@ pub fn delete(root: &Path, id: &str) -> Result<Value, Error> {
     t["deleted_at"] = json!(util::iso(util::now_ms()));
     write(root, &t)?;
     Ok(json!({"id": id, "deleted": true, "closed": closed}))
+}
+
+/// Marks the task deleted, unless it has an intent that is not in `seen`: those are returned, and
+/// nothing is written. The row is read again in the same transaction, so an intent that is added
+/// at this moment is either seen here or its own write fails.
+pub(crate) fn mark_deleted(root: &Path, id: &str, seen: &[String]) -> Result<Vec<String>, Error> {
+    let fail = |e: rusqlite::Error| (500, format!("cannot delete task {id}: {e}"));
+    let key = db::key(root);
+    let mut c = open()?;
+    let tx = db::immediate(&mut c).map_err(fail)?;
+    let text: Option<String> = tx
+        .query_row(
+            "SELECT json FROM tasks WHERE hub = ?1 AND id = ?2",
+            params![key, id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(fail)?;
+    let mut t: Value = text
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .filter(|t: &Value| t.is_object() && t["deleted"] != true)
+        .ok_or_else(|| missing(id))?;
+    let linked = t["intents"].as_array().into_iter().flatten();
+    let mut added: Vec<String> = linked
+        .filter_map(|i| i.as_str().map(str::to_owned))
+        .chain(intent::in_task(root, id))
+        .filter(|i| !seen.contains(i))
+        .collect();
+    added.sort();
+    added.dedup();
+    if !added.is_empty() {
+        return Ok(added);
+    }
+    t["intents"] = json!(seen);
+    t["deleted"] = json!(true);
+    t["deleted_at"] = json!(util::now_iso());
+    tx.execute(
+        "UPDATE tasks SET json = ?3 WHERE hub = ?1 AND id = ?2",
+        params![key, id, t.to_string()],
+    )
+    .map_err(fail)?;
+    tx.commit().map_err(fail)?;
+    Ok(Vec::new())
 }
 
 /// Starts an intent under the task (hints default to the task's) and links it.
@@ -539,6 +591,59 @@ mod tests {
             new(&root, "c", "", TaskType::Feature, vec![]).unwrap()["id"],
             "t-0002"
         );
+    }
+
+    /// AC21: a write by someone who read the task before it was deleted.
+    #[test]
+    fn write_after_the_deletion_does_not_bring_the_task_back() {
+        let root = tmp("late");
+        new(&root, "a", "", TaskType::Feature, vec![]).unwrap();
+        let stale = load(&root, "t-0001").unwrap();
+        assert_eq!(mark_deleted(&root, "t-0001", &[]), Ok(vec![]));
+        assert_eq!(write(&root, &stale).unwrap_err().0, 404);
+        assert_eq!(load(&root, "t-0001").unwrap_err().0, 404);
+        assert_eq!(mark_deleted(&root, "t-0001", &[]).unwrap_err().0, 404);
+
+        // `add_intent` read the task, then it is deleted, then the new intent is linked.
+        new(&root, "b", "", TaskType::Feature, vec![]).unwrap();
+        let e = add_intent_with(
+            &root,
+            "cli",
+            "t-0002",
+            "late",
+            None,
+            None,
+            |root, id, now| {
+                let run = runner::enqueue(root, id, now);
+                assert_eq!(mark_deleted(root, "t-0002", &[id.to_owned()]), Ok(vec![]));
+                run
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.0, 404);
+        assert!(!intent::intent_dir(&root, "late").exists());
+        assert_eq!(runner::load(&root, "late"), Ok(None));
+        assert_eq!(load(&root, "t-0002").unwrap_err().0, 404);
+    }
+
+    /// AC21
+    #[test]
+    fn mark_deleted_with_a_new_intent_keeps_the_task() {
+        let root = tmp("late-intent");
+        new(&root, "a", "", TaskType::Feature, vec![]).unwrap();
+        let id = add_intent(&root, "cli", "t-0001", "one", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(mark_deleted(&root, "t-0001", &[]), Ok(vec![id.clone()]));
+        // Also when only its own state names the task yet.
+        let mut t = load(&root, "t-0001").unwrap();
+        t["intents"] = json!([]);
+        write(&root, &t).unwrap();
+        assert_eq!(mark_deleted(&root, "t-0001", &[]), Ok(vec![id.clone()]));
+        assert!(load(&root, "t-0001").is_ok());
+        assert_eq!(mark_deleted(&root, "t-0001", &[id]), Ok(vec![]));
+        assert_eq!(load(&root, "t-0001").unwrap_err().0, 404);
     }
 
     #[test]
