@@ -104,35 +104,43 @@ impl Run {
     }
 }
 
+/// What is known about the recorded process of a session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+// Without a runner there is no session, so only `Gone` is made.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) enum Session {
+    Runs,
+    /// A process has its number, and nothing says whether it is the session.
+    Unknown,
+    Gone,
+}
+
 impl Run {
-    /// Whether the recorded process of the session may still run, whatever the state says. Only a
-    /// sure end is an end, because worktrees are deleted after it.
-    pub(crate) fn has_process(&self) -> bool {
+    /// Asks the system about the recorded process, whatever the state says. The answer can change
+    /// from one call to the next.
+    pub(crate) fn session(&self) -> Session {
         #[cfg(unix)]
-        return crate::runner_loop::session(self) != crate::runner_loop::Session::Gone;
+        return crate::runner_loop::session(self);
         #[cfg(not(unix))]
-        false
+        Session::Gone
     }
 
-    /// What a person can do when nobody can tell whether the recorded process is the session.
-    /// `None` when that is known.
-    pub(crate) fn unsure_process(&self) -> Option<String> {
-        #[cfg(unix)]
-        if crate::runner_loop::session(self) == crate::runner_loop::Session::Unknown {
-            return self.pid.map(way_out);
-        }
-        None
+    /// Whether the recorded process of the session may still run. Only a sure end is an end,
+    /// because worktrees are deleted after it.
+    pub(crate) fn has_process(&self) -> bool {
+        self.session() != Session::Gone
+    }
+
+    /// What a person can do when [`Run::session`] answered `now`; `None` when that is known.
+    pub(crate) fn way_out(&self, now: Session) -> Option<String> {
+        let pid = self.pid.filter(|_| now == Session::Unknown)?;
+        Some(format!("Process {pid} has the number of that session, but the hub cannot tell whether it is the session. Look at it with `ps -fp {pid}`. If it is the session, wait or stop it. If it is another program, restart that program so that it gets another number. Then try again."))
     }
 
     /// Whether a session may still work in the intent's worktrees.
     pub(crate) fn may_work(&self) -> bool {
         self.is_live() || self.has_process()
     }
-}
-
-/// What a person can do about process `pid` when nobody can tell whether it is a session.
-pub(crate) fn way_out(pid: u32) -> String {
-    format!("Process {pid} has the number of that session, but the hub cannot tell whether it is the session. Look at it with `ps -fp {pid}`. If it is the session, wait or stop it. If it is another program, restart that program so that it gets another number. Then try again.")
 }
 
 /// HTTP status and error code, as the board routes return them.

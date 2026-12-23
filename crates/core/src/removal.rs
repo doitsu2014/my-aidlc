@@ -636,12 +636,12 @@ fn finished(id: &str, st: &Value) -> Result<(), Refused> {
 fn no_session(hub: &Path, id: &str) -> Result<(), Refused> {
     let run = runner::load(hub, id).map_err(|m| refuse(500, "runner_unavailable", m))?;
     let Some(run) = run else { return Ok(()) };
-    if run.may_work() {
+    let now = run.session();
+    if run.is_live() || now != runner::Session::Gone {
         let mut message = format!(
             "A session of `{id}` is still running. Wait until it has stopped, then try again."
         );
-        // The hub itself ends a live run.
-        if let Some(way_out) = run.unsure_process().filter(|_| !run.is_live()) {
+        if let Some(way_out) = run.way_out(now) {
             message = format!("{message} {way_out}");
         }
         return Err(refuse(409, "session_running", message));
@@ -1429,22 +1429,20 @@ pub(crate) mod tests {
         let mut session = group_leader();
         let pid = session.id();
         set_run(&hub, |r| {
-            r.state = "done".into();
             r.pid = Some(pid);
             r.ident = unsure_ident(pid);
         });
-        let unsure = refused(&hub);
-        // The hub ends a live run, so there is nothing for a person to do.
-        set_run(&hub, |r| r.state = "running".into());
-        let live = refused(&hub);
+        // The hub does not end an unsure session, so a live state needs a person too.
+        let refusals = ["done", "running", "paused"].map(|state| {
+            set_run(&hub, |r| r.state = state.into());
+            refused(&hub)
+        });
         session.kill().unwrap();
         session.wait().unwrap();
-        assert_eq!(
-            (&*unsure.0, &*live.0),
-            ("session_running", "session_running")
-        );
-        assert_way_out(&unsure.1, pid);
-        assert!(!live.1.contains("ps -fp"), "{}", live.1);
+        for (code, message) in refusals {
+            assert_eq!(code, "session_running");
+            assert_way_out(&message, pid);
+        }
         set_run(&hub, |r| r.state = "done".into());
         assert_removed(&hub);
     }

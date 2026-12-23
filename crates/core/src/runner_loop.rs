@@ -4,7 +4,7 @@
 
 use crate::keychain::Keychain;
 use crate::process::{self, Found};
-use crate::runner::{self, Ident, Next, Run, Shown};
+use crate::runner::{self, Ident, Next, Run, Session, Shown};
 use crate::spawn::{self, Tools};
 use crate::{
     ai, changes, config, github, intent, live_log, pr_status, proof, repos, session_usage, stages,
@@ -134,15 +134,6 @@ fn shown(pid: u32) -> Option<Shown> {
         .next()?
         .to_owned();
     Some(Shown { start, argv0 })
-}
-
-/// What is known about the recorded process of a session.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Session {
-    Runs,
-    /// A process has its number, and nothing says whether it is the session.
-    Unknown,
-    Gone,
 }
 
 /// Whether the recorded session process still runs. A pid that another program got since then
@@ -698,16 +689,16 @@ impl Runner {
                 return false;
             }
         };
-        let started = match (self.end_earlier(id, &run), run.pid) {
-            (Session::Runs, _) => {
-                self.set(id, |r| r.reason = Some(STILL_STOPPING.into()));
-                return false;
-            }
-            (Session::Unknown, Some(pid)) => Err(format!(
-                "No new session was started, because an earlier session of this intent may still run. {}",
-                runner::way_out(pid)
+        let now = self.end_earlier(id, &run);
+        if now == Session::Runs {
+            self.set(id, |r| r.reason = Some(STILL_STOPPING.into()));
+            return false;
+        }
+        let started = match run.way_out(now) {
+            Some(way_out) => Err(format!(
+                "No new session was started, because an earlier session of this intent may still run. {way_out}"
             )),
-            _ => self.try_start(id, &run, now_ms, timeout_ms),
+            None => self.try_start(id, &run, now_ms, timeout_ms),
         };
         match started {
             Ok(()) => true,
@@ -736,13 +727,13 @@ impl Runner {
             self.stop_own(id, run);
             return Session::Gone;
         }
-        let mut now = session(run);
+        let mut now = run.session();
         if let (Session::Runs, Some(pid)) = (now, run.pid) {
             // Once is enough: a process that outlives KILL ends as soon as the system lets it, and
             // each try would hold up every other run for seconds.
             if self.killed.insert(id.to_owned(), pid) != Some(pid) {
                 kill_group(pid, None);
-                now = session(run);
+                now = run.session();
             }
         }
         if now != Session::Runs {
@@ -1476,6 +1467,20 @@ mod tests {
             // However it was recorded, a process that is gone is gone.
             let ended = judge(&run, Found::Nothing, || shown_at("10:00"));
             assert_eq!(ended, Gone, "{case}");
+        }
+    }
+
+    /// The process can end after the question; the answer still names it.
+    #[test]
+    fn way_out_names_the_process_that_was_asked_about() {
+        let mut ended = Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let mut run = recorded(None, None, None);
+        run.pid = Some(ended.id());
+        let way_out = run.way_out(Session::Unknown).unwrap();
+        crate::removal::tests::assert_way_out(&way_out, ended.id());
+        for known in [Session::Runs, Session::Gone] {
+            assert_eq!(run.way_out(known), None, "{known:?}");
         }
     }
 

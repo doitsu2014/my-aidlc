@@ -144,9 +144,11 @@ pub(crate) fn no_process(hub: &Path, id: &str) -> Result<(), Refused> {
             format!("It is not known whether a session of `{id}` still runs: {m}. Nothing was deleted. Try again."),
         )
     })?;
-    if let Some(run) = run.filter(runner::Run::has_process) {
+    let Some(run) = run else { return Ok(()) };
+    let now = run.session();
+    if now != runner::Session::Gone {
         let mut message = format!("A session of `{id}` is still running. Nothing was deleted. Wait until it has stopped, then try again.");
-        if let Some(way_out) = run.unsure_process() {
+        if let Some(way_out) = run.way_out(now) {
             message = format!("{message} {way_out}");
         }
         return Err(refuse(409, "session_running", message));
