@@ -288,6 +288,11 @@
   .filters .field { flex: 1 1 130px; min-width: 0; }
   .filters .field.grow { flex: 4 1 220px; }
   .filters :is(input, select) { width: 100%; }
+  /* Deleting a task: the lists of unsaved work, and the checkbox that accepts the loss. */
+  .rm-list .files { display: block; margin: 0; padding-left: 18px; list-style: disc; font: 12px/1.6 var(--font-mono); }
+  .rm-list .files li { display: list-item; padding: 0; border: 0; }
+  .ack { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+  .ack input { flex: none; width: 18px; height: 18px; margin: 0; }
   .modal-wide { max-width: min(880px, 100%); }
   /* A task's content as written: line breaks and indentation kept, long lines wrap. */
   .task-content { overflow-wrap: anywhere; line-height: 1.6; max-width: 80ch; }

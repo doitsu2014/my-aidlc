@@ -10,7 +10,9 @@ use super::format::{
 };
 use super::settings::{rows_of, text};
 use super::sidebar::{HubInfo, MonitorIntents, RepoFilter, SideIntent};
-use super::{ui, use_mode, Badge, Modal, Mode, PageBar, StageChip, StageRail};
+use super::{
+    dialog_keys, quoted, ui, use_mode, Badge, Keys, Modal, Mode, PageBar, StageChip, StageRail,
+};
 use leptos::prelude::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1379,23 +1381,6 @@ fn RemoveButton(removal: Removal) -> impl IntoView {
     }
 }
 
-/// `text` with its `` `quoted` `` parts as code.
-fn quoted(text: &str) -> AnyView {
-    text.split('`')
-        .enumerate()
-        .filter(|(_, part)| !part.is_empty())
-        .map(|(i, part)| {
-            let part = part.to_owned();
-            if i % 2 == 1 {
-                ui! { <code>{part}</code> }.into_any()
-            } else {
-                part.into_any()
-            }
-        })
-        .collect_view()
-        .into_any()
-}
-
 /// The dialog of a removal: the plans, the confirmation, the progress and what went wrong. The
 /// focus stays inside, Escape is Cancel, and neither works while intents are being removed.
 #[component]
@@ -1411,8 +1396,17 @@ fn RemoveDialog(removal: Removal) -> impl IntoView {
             super::palette::next_tick(move || focus(id));
         }
     });
-    #[cfg(feature = "hydrate")]
-    dialog_keys(removal);
+    dialog_keys(
+        &["remove-cancel", "remove-confirm"],
+        move || {
+            step.with_untracked(|s| match s {
+                None => Keys::Off,
+                Some(Step::Removing { .. }) => Keys::Busy,
+                Some(_) => Keys::On,
+            })
+        },
+        move || removal.close(),
+    );
     let title = Signal::derive(move || {
         let rows = step.with(|s| match s {
             Some(Step::Result(_, rows)) => rows.clone(),
@@ -1503,20 +1497,7 @@ fn planned(p: &Value) -> impl IntoView {
     let trees = rows_of(&p["worktrees"]);
     let unfinished = p["unfinished"] == true;
     let nothing = trees.is_empty() && !unfinished;
-    let trees = trees.iter().map(|t| {
-        let ignored: Vec<String> = rows_of(&t["ignored"]).iter().map(text).collect();
-        let more = t["ignored_more"].as_u64().unwrap_or(0);
-        let files = (!ignored.is_empty()).then(|| {
-            ui! { ", with git-ignored files: "<code>{ignored.join(", ")}</code> }
-        });
-        let more = (more > 0).then(|| {
-            format!(
-                " and {more} more {}",
-                if more == 1 { "folder" } else { "folders" }
-            )
-        });
-        ui! { <div class="text-muted">"Deletes "<code>{text(&t["path"])}</code>{files}{more}</div> }
-    });
+    let trees = trees.iter().map(worktree_line);
     ui! {
         <li>
             <div><strong>{text(&p["id"])}</strong>" · "{text(&p["title"])}</div>
@@ -1525,6 +1506,25 @@ fn planned(p: &Value) -> impl IntoView {
             {nothing.then(|| ui! { <div class="text-muted">"No worktree on disk: only hides the row"</div> })}
         </li>
     }
+}
+
+/// A worktree that will be deleted, with its git-ignored files.
+pub(super) fn worktree_line(t: &Value) -> impl IntoView {
+    let ignored: Vec<String> = rows_of(&t["ignored"]).iter().map(text).collect();
+    let more = t["ignored_more"].as_u64().unwrap_or(0);
+    let files = (!ignored.is_empty()).then(|| {
+        ui! { ", with git-ignored files: "<code>{ignored.join(", ")}</code> }
+    });
+    let more = (more > 0).then(|| {
+        format!(
+            " and {more} more {}",
+            if more == 1 { "folder" } else { "folders" }
+        )
+    });
+    let unknown = t["ignored"]
+        .is_null()
+        .then_some(". Its git-ignored files cannot be listed.");
+    ui! { <div class="text-muted">"Deletes "<code>{text(&t["path"])}</code>{files}{more}{unknown}</div> }
 }
 
 /// The intents that are not removed, with the reason. No answer is not a failure.
@@ -1556,43 +1556,6 @@ fn ResultStep(removal: Removal, removed: usize, rows: Vec<(String, Outcome)>) ->
         <div class="flex justify-end gap-2"><CancelButton removal label="Close"/></div>
     }
     .into_any()
-}
-
-/// Escape and Tab of the open remove dialog, wherever the focus is.
-#[cfg(feature = "hydrate")]
-fn dialog_keys(removal: Removal) {
-    use super::palette::OverlaySignal;
-    let overlays = use_context::<OverlaySignal>();
-    let focused = || {
-        let document = web_sys::window().and_then(|w| w.document());
-        let active = document.and_then(|d| d.active_element());
-        active.map(|el| el.id()).unwrap_or_default()
-    };
-    let keys = window_event_listener(leptos::ev::keydown, move |ev| {
-        let covered = overlays.is_some_and(|OverlaySignal(o)| o.get_untracked().is_some());
-        let step = removal.step.get_untracked();
-        if covered || step.is_none() {
-            return;
-        }
-        match ev.key().as_str() {
-            // The dialog has at most these two controls.
-            "Tab" => {
-                ev.prevent_default();
-                let next = if focused() == "remove-cancel" {
-                    "remove-confirm"
-                } else {
-                    "remove-cancel"
-                };
-                focus(next);
-            }
-            "Escape" if !matches!(step, Some(Step::Removing { .. })) => {
-                ev.prevent_default();
-                removal.close();
-            }
-            _ => {}
-        }
-    });
-    on_cleanup(move || keys.remove());
 }
 
 /// A table header; the Repo column carries its old id (`intents-repo`, `events-repo`).

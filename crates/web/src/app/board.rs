@@ -20,6 +20,7 @@ use super::markdown::{self, DocBody, ViewToggle};
 use super::settings::{rows_of, text};
 use super::sidebar::{HubInfo, Tasks};
 use super::stage_cards::StageCards;
+use super::task_delete::{DeleteDialog, Deletion};
 use super::task_table::{type_options, BoardState, Shown, TaskTable, ViewSwitch};
 use super::{or_error, ui, Badge, Card, Crumb, Field, Modal, PageBar, Pager, StageChip, StageRail};
 use leptos::prelude::*;
@@ -764,23 +765,8 @@ pub fn TaskView() -> impl IntoView {
     let msg = RwSignal::new(String::new());
     let add_open = RwSignal::new(false);
     let edit_open = RwSignal::new(false);
-    let go = StoredValue::new_local(super::client::use_navigate_keep_hash());
-    let delete = move |t: Value| {
-        let tid = text(&t["id"]);
-        if !confirm(&delete_question(&t)) {
-            return;
-        }
-        let go = go.get_value();
-        spawn(async move {
-            match session
-                .send("DELETE", &format!("/api/tasks/{tid}"), &json!({}))
-                .await
-            {
-                Ok(_) => go("/board"),
-                Err(e) => msg.set(e.to_string()),
-            }
-        });
-    };
+    let deletion = Deletion::new(Signal::derive(id), msg, reload);
+    let is_loaded = Memo::new(move |_| task.get().is_some_and(|r| r.is_ok()));
     let title = Signal::derive(move || {
         task.get()
             .and_then(Result::ok)
@@ -823,7 +809,6 @@ pub fn TaskView() -> impl IntoView {
             ui! {
                 {open}
                 <button type="button" on:click=move |_| edit_open.set(true)>"Edit"</button>
-                <button type="button" class="btn-danger" on:click=move |_| delete(t.clone())>"Delete"</button>
             }
         })
     };
@@ -863,9 +848,16 @@ pub fn TaskView() -> impl IntoView {
     ui! {
         <main id="view-task">
             <PageBar title msg parent=BOARD_CRUMB>
-                <div class="flex gap-2 items-center"><Suspense>{kind}{actions}</Suspense></div>
+                <div class="flex flex-wrap gap-2 items-center">
+                    <Suspense>{kind}{actions}</Suspense>
+                    // Outside the task's own view, so it keeps the focus when the task loads again.
+                    <Show when=move || is_loaded.get()>
+                        <button id="delete-task" type="button" class="btn-danger" on:click=move |_| deletion.open()>"Delete"</button>
+                    </Show>
+                </div>
             </PageBar>
             <div class="px-4 py-6 flex flex-col gap-6">
+                <DeleteDialog deletion/>
                 <Suspense>{move || repos.get().and_then(Result::ok).map(|v| ui! { <RepoBanner repos=rows_of(&v["repos"])/> })}</Suspense>
                 <Suspense>{body}</Suspense>
                 <Modal title="Add intent" open=add_open>
@@ -876,20 +868,6 @@ pub fn TaskView() -> impl IntoView {
                 </Modal>
             </div>
         </main>
-    }
-}
-
-/// What Delete asks: that it is final, and what happens to the task's open intents.
-fn delete_question(t: &Value) -> String {
-    let tid = text(&t["id"]);
-    let open = rows_of(&t["intents_detail"])
-        .iter()
-        .filter(|i| !matches!(i["stage"].as_str(), Some("done" | "closed")))
-        .count();
-    if open == 0 {
-        format!("Delete {tid}? This cannot be undone.")
-    } else {
-        format!("Delete {tid}? Its {open} open intent(s) will be closed without opening a pull request, and any running session stopped. This cannot be undone.")
     }
 }
 
@@ -4006,19 +3984,6 @@ mod tests {
             "{ask}"
         );
         assert!(close_question("x", &json!([])).starts_with("Close x?"));
-    }
-
-    #[test]
-    fn delete_question_counts_open_intents_and_says_no_pull_request() {
-        let ask = |stages: &[&str]| {
-            let rows: Vec<Value> = stages.iter().map(|s| json!({ "stage": s })).collect();
-            delete_question(&json!({"id": "t-1", "intents_detail": rows}))
-        };
-        assert_eq!(
-            ask(&["build", "done", "closed", "test"]),
-            "Delete t-1? Its 2 open intent(s) will be closed without opening a pull request, and any running session stopped. This cannot be undone."
-        );
-        assert_eq!(ask(&["done"]), "Delete t-1? This cannot be undone.");
     }
 
     /// The decision card says before the click that open files refuse the approval.

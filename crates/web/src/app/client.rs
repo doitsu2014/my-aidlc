@@ -213,6 +213,20 @@ pub fn focus(id: &str) {
     let _ = id;
 }
 
+/// The id of the element that has the keyboard focus.
+#[cfg(feature = "hydrate")]
+pub fn focused() -> String {
+    let document = web_sys::window().and_then(|w| w.document());
+    let active = document.and_then(|d| d.active_element());
+    active.map(|el| el.id()).unwrap_or_default()
+}
+
+/// Whether the control with this id is in the page and enabled.
+#[cfg(feature = "hydrate")]
+pub fn is_usable(id: &str) -> bool {
+    browser::element(id).is_some_and(|el| !el.has_attribute("disabled"))
+}
+
 /// Scrolls the element `id` into view when the location hash names it: `#<id>`, or one
 /// `&`-separated part of it, since the first-open link puts the token in the same fragment
 /// (`#token=<t>&<id>`). Client only.

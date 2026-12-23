@@ -20,6 +20,7 @@ pub mod palette;
 pub mod settings;
 pub mod sidebar;
 pub mod stage_cards;
+pub mod task_delete;
 pub mod task_table;
 pub mod theme;
 
@@ -286,6 +287,88 @@ pub fn Modal(
     }
 }
 
+/// `text` with its `` `quoted` `` parts as code.
+pub(crate) fn quoted(text: &str) -> AnyView {
+    text.split('`')
+        .enumerate()
+        .filter(|(_, part)| !part.is_empty())
+        .map(|(i, part)| {
+            let part = part.to_owned();
+            if i % 2 == 1 {
+                ui! { <code>{part}</code> }.into_any()
+            } else {
+                part.into_any()
+            }
+        })
+        .collect_view()
+        .into_any()
+}
+
+/// What the keyboard may do in a dialog.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Keys {
+    /// The dialog is closed.
+    Off,
+    /// Work runs that cannot be cancelled: the focus stays, Escape does nothing.
+    Busy,
+    On,
+}
+
+/// Keeps Tab among `controls` (ids, in page order) while the dialog is open, and runs `cancel` on
+/// Escape, wherever the focus is.
+pub(crate) fn dialog_keys(
+    controls: &'static [&'static str],
+    keys: impl Fn() -> Keys + 'static,
+    cancel: impl Fn() + 'static,
+) {
+    #[cfg(feature = "hydrate")]
+    {
+        let overlays = use_context::<palette::OverlaySignal>();
+        let handle = window_event_listener(leptos::ev::keydown, move |ev| {
+            let covered = overlays.is_some_and(|o| o.0.get_untracked().is_some());
+            let keys = keys();
+            if covered || keys == Keys::Off {
+                return;
+            }
+            match ev.key().as_str() {
+                "Tab" => {
+                    ev.prevent_default();
+                    let usable: Vec<&str> = controls
+                        .iter()
+                        .copied()
+                        .filter(|id| client::is_usable(id))
+                        .collect();
+                    if let Some(id) = next_control(&usable, &client::focused(), ev.shift_key()) {
+                        client::focus(id);
+                    }
+                }
+                "Escape" if keys == Keys::On => {
+                    ev.prevent_default();
+                    cancel();
+                }
+                _ => {}
+            }
+        });
+        on_cleanup(move || handle.remove());
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = (controls, keys, cancel);
+}
+
+/// The control after `focused`, or before it with `back`; past an end it starts at the other one.
+#[cfg_attr(not(any(test, feature = "hydrate")), expect(dead_code))]
+fn next_control<'a>(controls: &[&'a str], focused: &str, back: bool) -> Option<&'a str> {
+    let at = controls.iter().position(|id| *id == focused);
+    let n = controls.len();
+    let next = match (at, back) {
+        (None, false) => 0,
+        (None, true) => n.checked_sub(1)?,
+        (Some(i), false) => (i + 1) % n,
+        (Some(i), true) => (i + n - 1) % n,
+    };
+    controls.get(next).copied()
+}
+
 /// Previous / Next of a paged table, with its status text. The buttons stay in the page while the
 /// table changes, so the keyboard keeps its place.
 #[component]
@@ -400,6 +483,24 @@ mod tests {
                 el[at..].split('"').next().unwrap_or("").to_owned()
             })
             .collect()
+    }
+
+    #[test]
+    fn next_control_goes_around_in_both_directions() {
+        let ids = ["ack", "cancel", "discard"];
+        for (focused, back, next) in [
+            ("ack", false, "cancel"),
+            ("discard", false, "ack"),
+            ("ack", true, "discard"),
+            ("elsewhere", false, "ack"),
+            ("elsewhere", true, "discard"),
+        ] {
+            assert_eq!(next_control(&ids, focused, back), Some(next), "{focused}");
+        }
+        for back in [false, true] {
+            assert_eq!(next_control(&["one"], "one", back), Some("one"));
+            assert_eq!(next_control(&[], "", back), None);
+        }
     }
 
     #[test]
