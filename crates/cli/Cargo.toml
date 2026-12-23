@@ -87,5 +87,9 @@ name = "removal"
 path = "../../tests/removal.rs"
 
 [[test]]
+name = "task_deletion"
+path = "../../tests/task_deletion.rs"
+
+[[test]]
 name = "central_db"
 path = "../../tests/central_db.rs"

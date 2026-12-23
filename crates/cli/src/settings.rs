@@ -198,15 +198,19 @@ fn ship(a: &Args, verb: &str, id: &str) -> Result<Value, Fail> {
     r.map_err(|e| Fail::Refused(e.message))
 }
 
+/// Whether an agent runs this command: a Claude Code session, or one that the hub started.
+pub fn agent_session() -> bool {
+    ["CLAUDECODE", "DTECH_AIDLC_INTENT"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some())
+}
+
 /// `intent remove`: the plans, or with `--yes` the removals, one entry per intent. One that is
 /// refused does not stop the others.
 fn intent_remove(a: &Args, ids: &[&str]) -> Result<Value, Fail> {
     // Before anything is read. It cannot be undone, and a project installed by an older version
     // has no deny rule for it.
-    if ["CLAUDECODE", "DTECH_AIDLC_INTENT"]
-        .iter()
-        .any(|k| std::env::var_os(k).is_some())
-    {
+    if agent_session() {
         return Err(Fail::Refused(
             "only a person can remove intents, and this is an agent session. Run it in a plain terminal, or use Remove on the Monitor page.".into(),
         ));
