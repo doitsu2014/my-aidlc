@@ -5591,7 +5591,7 @@ pub(crate) mod tests {
 
     /// AC7 (R6): hub Settings is one tablist of 9 tabs with exactly one panel and one selected tab.
     /// AC12 (R12), AC-C10 (R13): the section list is one vertical tablist grouped Machine, Hub,
-    /// Integrations, Admin; Mode 1 shows only Machine (no Admin, no Tools).
+    /// Integrations, with Tools under Machine; Mode 1 shows only Machine without Tools.
     #[test]
     fn settings_v4_section_list() {
         let (hub, parent, _) = fixture_hub(&[]);
@@ -5599,9 +5599,10 @@ pub(crate) mod tests {
         assert!(page.contains("aria-orientation=\"vertical\""), "{page}");
         let at = |s: &str| page.find(s).unwrap_or_else(|| panic!("{s} in {page}"));
         assert!(at(">Machine<") < at(">Hub<") && at(">Hub<") < at(">Integrations<"));
-        assert!(at(">Integrations<") < at(">Admin<"), "{page}");
+        assert!(at("id=\"tab-tools\"") < at(">Hub<"), "{page}");
+        assert!(!page.contains(">Admin<"), "{page}");
         assert!(page.contains(">AI profiles<"), "{page}");
-        assert_eq!(page.matches("role=\"presentation\"").count(), 4, "{page}");
+        assert_eq!(page.matches("role=\"presentation\"").count(), 3, "{page}");
         std::fs::remove_dir_all(parent).unwrap();
         let (m1, parent, _) = fixture(&[]);
         let page = request(&m1, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
@@ -5610,10 +5611,7 @@ pub(crate) mod tests {
             !page.contains("Integrations") && !page.contains("Workflow"),
             "{page}"
         );
-        assert!(
-            !page.contains(">Admin<") && !page.contains(">Tools<"),
-            "{page}"
-        );
+        assert!(!page.contains(">Tools<"), "{page}");
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -5626,7 +5624,7 @@ pub(crate) mod tests {
         assert_eq!(stages, crate::app::format::STAGES);
     }
 
-    /// AC13 (R13, AC-P6-08): the default policy renders six stage groups, the AC-P6-08 sentence
+    /// AC13 (R13, AC-P6-08): the default policy renders six stage switches, the AC-P6-08 sentence
     /// in its own element, and no save bar while nothing changed.
     #[test]
     fn workflow_form_ssr() {
@@ -5638,8 +5636,13 @@ pub(crate) mod tests {
             "max_parallel": 4, "stage_timeout": "45m"
         });
         let html = render(Mode::Hub, move || view! { <WorkflowForm w/> });
-        assert_eq!(html.matches(" gate\"").count(), 6, "{html}");
-        assert_eq!(html.matches("role=\"group\"").count(), 6, "{html}");
+        assert_eq!(html.matches("role=\"switch\"").count(), 6, "{html}");
+        assert_eq!(html.matches("aria-checked=\"true\"").count(), 2, "{html}");
+        for stage in ["deploy", "maintain"] {
+            let name = format!("aria-label=\"{stage}: a person approves\"");
+            let switch = html.split("<button").find(|b| b.contains(&name)).unwrap();
+            assert!(switch.contains("aria-checked=\"true\""), "{switch}");
+        }
         let at = html.find("id=\"policy-preview\"").expect("policy-preview");
         let text = &html[at..];
         let text = &text[text.find('>').unwrap() + 1..];
@@ -5655,6 +5658,24 @@ pub(crate) mod tests {
         );
         assert!(!html.contains("Unsaved changes"), "{html}");
         assert!(!html.contains("role=\"tab"), "{html}");
+    }
+
+    /// AC32 (R5): a changed form offers Discard and Save; an unchanged one says nothing.
+    #[test]
+    fn workflow_change_shows_discard_and_save() {
+        use crate::app::{render, settings::SaveBar, Mode};
+        use leptos::prelude::*;
+        let bar = |dirty: bool| {
+            render(Mode::Hub, move || {
+                let nothing = Callback::new(|()| ());
+                view! { <SaveBar dirty=Signal::stored(dirty) discard=nothing save=nothing/> }
+            })
+        };
+        let html = bar(true);
+        for s in ["Unsaved changes", ">Discard<", ">Save<"] {
+            assert!(html.contains(s), "{s} in {html}");
+        }
+        assert!(!bar(false).contains("Unsaved changes"));
     }
 
     #[test]

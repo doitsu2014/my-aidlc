@@ -19,6 +19,7 @@ const LIMITS = {
   table: { desktop: 1.3, narrow: 2.5, controls: 13 },
   task: { desktop: 1, narrow: 1.4, controls: 10 },
   extensions: { desktop: 1, narrow: 1.5, controls: 20 },
+  settings: { desktop: 1, narrow: 1.1, controls: 20 },
   dialog: { controls: 13 },
 };
 
@@ -32,7 +33,7 @@ const DIALOG = '[aria-modal="true"]:not(#sidebar)';
 
 /**
  * What each hub holds and its screens, with the checks that follow on the same hub. A screen is
- * `{ name, route, open, limit, ... }`; see `look`.
+ * `{ name, route, anchor, open, limit, ... }`; see `look`.
  */
 const HUBS = [
   { screens: (hub) => [...intentScreens(hub), ...monitorScreens()], after: [repoFilter, sidebar, dialogKeys] },
@@ -40,6 +41,7 @@ const HUBS = [
   { screens: busyBoard },
   { screens: sampleBoard },
   { screens: extensionScreens, after: [layersKept] },
+  { screens: settingsScreens },
 ];
 
 /** Every state of the intent page this hub can make, its tabs, its open forms and its two dialogs. */
@@ -442,6 +444,62 @@ async function layersKept(hub) {
   await page.close();
 }
 
+/** The nine sections of Settings, each opened by its link, and the forms that open on demand. */
+function settingsScreens() {
+  const add = (key, ready, more = {}) => ({
+    name: `settings-${key}`, route: "/settings", anchor: key, limit: "settings", ready,
+    more: async (page, what) => {
+      const open = await page.$$eval("[role=tab][aria-selected=true]", (all) => all.map((t) => t.id).join());
+      const inRow = await page.$eval("[role=tab][aria-selected=true]", (t) => {
+        const r = t.getBoundingClientRect();
+        return r.left >= 0 && r.right <= innerWidth;
+      });
+      check("AC14", open === `tab-${key}` && inRow, `${what}: the link opens the section`);
+    },
+    ...more,
+  });
+  const form = (key, name, ready, more) => ({ ...add(key, ready, { limit: undefined, more: undefined, ...more }), name: `settings-${name}` });
+  const dirty = async (page, what) => {
+    const bar = () => page.$eval("#settings-panel", (p) => ["Unsaved changes", "Discard", "Save"].every((t) => p.textContent.includes(t)));
+    check("AC32", await bar(), `${what}: Unsaved changes, Discard and Save`);
+    await press(page, "#settings-panel", "Discard");
+    check("AC32", await until(async () => !(await bar())), `${what}: Discard takes the change back`);
+  };
+  return [
+    add("access", "#token-masked"),
+    add("registry", "#registry tbody tr"),
+    add("tools", "#hub-tools tbody tr"),
+    add("general", "#settings-panel input"),
+    add("repos", "#hub-repos tbody tr td"),
+    add("workflow", "#policy-preview"),
+    add("agents", "#hub-agents tbody tr"),
+    add("github", "#hub-github select"),
+    add("ai", "#hub-ai tbody tr"),
+    form("workflow", "workflow-edited", "#settings-panel .btn-primary", { limit: "settings", more: dirty, open: async (page) => {
+      await page.waitForSelector("#policy-preview");
+      await page.click('[aria-label="build: a person approves"]');
+    } }),
+    form("repos", "repos-add", "#repo-name", { open: async (page) => {
+      await page.waitForSelector("#repo-add");
+      await page.click("#repo-add");
+    } }),
+    form("repos", "repos-menu", "#hub-repos [role=menu]:not([hidden])", { open: async (page) => {
+      await page.waitForSelector('[aria-label="More for web"]');
+      await page.click('[aria-label="More for web"]');
+    } }),
+    form("agents", "agents-menu", "#hub-agents [role=menu]:not([hidden])", { open: async (page) => {
+      await page.waitForSelector("#hub-agents .more");
+      await page.click("#hub-agents .more");
+    } }),
+    form("ai", "ai-dialog", `${DIALOG} select`, { dialog: true, open: async (page) => {
+      await page.waitForSelector("#hub-ai tbody tr");
+      await press(page, "#hub-ai", "Add profile…");
+      await page.waitForSelector(`${DIALOG} select`);
+      await page.select(`${DIALOG} select`, "endpoint");
+    } }),
+  ];
+}
+
 /** The Board's other dialogs. */
 function boardDialogs() {
   return [
@@ -489,7 +547,7 @@ await main(async () => {
 /** Opens a screen, saves its picture and runs every check that applies to it. */
 async function look(hub, page, screen, size, theme) {
   const what = `${size} ${theme} ${screen.name}`;
-  await hub.open(page, screen.route);
+  await hub.open(page, screen.route, screen.anchor);
   if (screen.open) await screen.open(page, size);
   if (screen.ready && !(await until(() => page.$(screen.ready), 10000))) throw new Error(`${what}: ${screen.ready} is not there`);
   if (screen.dialog && !(await until(() => page.$(DIALOG)))) throw new Error(`${what}: no dialog`);

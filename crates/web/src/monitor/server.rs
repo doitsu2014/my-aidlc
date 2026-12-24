@@ -1389,7 +1389,7 @@ mod tests {
             ".res-repo",
             ".settings",
             ".vtabs",
-            ".policy",
+            ".gates",
         ] {
             assert!(has_rule(&css, sel), "no rule for {sel}");
         }

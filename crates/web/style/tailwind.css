@@ -460,16 +460,18 @@
   .res-hub { color: var(--color-accent); background: var(--color-accent-dim); box-shadow: inset 2px 0 0 var(--color-accent); }
   .res-repo { color: var(--color-st-deploy); background: color-mix(in srgb, var(--color-st-deploy) 12%, transparent); box-shadow: inset 2px 0 0 var(--color-st-deploy); }
 
-  /* Settings: a vertical section list beside the panel; the Workflow gate policy as stage tiles. */
+  /* Settings: a vertical section list beside the panel; the Workflow gate policy as one switch per stage. */
   .settings { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; align-items: start; }
   .vtabs { display: flex; flex-direction: column; gap: 2px; }
   .vtabs button { display: flex; gap: 8px; align-items: center; width: 100%; height: 32px; padding: 0 10px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--color-muted); font-weight: 500; text-align: left; }
   .vtabs button:hover { background: var(--color-surface-2); color: var(--color-text); }
   .vtabs button[aria-selected="true"] { background: var(--color-surface-3); color: var(--color-text); }
   .vtabs .eyebrow { margin: 12px 10px 4px; }
-  .policy { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-  .policy .step .seg { display: flex; margin-top: 8px; width: 100%; }
-  .policy .step .seg button { flex: 1; padding: 0 4px; }
+  .settings td { white-space: normal; overflow-wrap: anywhere; }
+  .row-acts { display: flex; align-items: center; gap: 4px; }
+  .row-acts .btn { white-space: nowrap; }
+  .gates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .gates label { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-2); cursor: pointer; }
 
   /* v3 classes, until the page phases replace them. */
   .card-title { @apply mt-0 mb-3 text-xs font-semibold uppercase tracking-wide text-muted; }
@@ -545,7 +547,16 @@
     .ext { grid-template-columns: minmax(0, 1fr); min-height: 0; }
     .ext > * { border-right: 0; border-bottom: 1px solid var(--color-border); }
     .ext > *:last-child { border-bottom: 0; }
-    .settings { grid-template-columns: minmax(0, 1fr); }
+    .settings { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .vtabs { position: relative; flex-direction: row; gap: 4px; overflow-x: auto; }
+    .vtabs button { flex: none; width: auto; height: 44px; }
+    .vtabs .eyebrow { display: none; }
+    .gates { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .gates label { min-height: 44px; margin-top: -1px; padding: 11px 12px; border-radius: 0; }
+    .row-acts .menu > [role="menu"] { right: auto; left: 0; }
+    .settings .stacked tbody tr { padding: 6px 0; }
+    .settings .stacked td { padding: 0; }
+    .tool-path { display: inline; margin-left: 8px; }
   }
   @media (prefers-reduced-motion: reduce) { .side { transition: none; } .term.on .term-dot { animation: none; } }
 }

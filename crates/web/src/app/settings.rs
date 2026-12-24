@@ -1,13 +1,15 @@
 //! Settings: a vertical WAI-ARIA tablist with one panel, in groups. Mode 1: Access and Registry
-//! (Machine). A hub adds General, Repos, Workflow and Agents (Hub), then GitHub and AI profiles
-//! (Integrations), and Tools (Admin). Each save calls the same route and body as before.
+//! (Machine). A hub adds Tools to Machine, then General, Repos, Workflow and Agents (Hub), and
+//! GitHub and AI profiles (Integrations). Rare forms open on demand.
 
 use super::client::{confirm, copy_text, local, spawn, use_session, ApiError, Session};
 use super::format::{next_tab, policy_preview, STAGES};
 use super::sidebar::HubInfo;
-use super::{or_error, ui, use_mode, Field, Modal, Mode, PageBar, Status};
+use super::{or_error, ui, use_mode, Field, Menu, MenuItem, Modal, Mode, PageBar, Status};
 use leptos::prelude::*;
 use serde_json::{json, Value};
+#[cfg(feature = "hydrate")]
+use wasm_bindgen::JsCast;
 
 /// The default gate policy in `STAGES` order; it mirrors `core::config::DEFAULT_GATES`.
 pub const DEFAULT_GATES: [&str; 6] = [
@@ -24,26 +26,26 @@ pub fn tabs(mode: Mode) -> &'static [(&'static str, &'static str)] {
     const ALL: [(&str, &str); 9] = [
         ("access", "Access"),
         ("registry", "Registry"),
+        ("tools", "Tools"),
         ("general", "General"),
         ("repos", "Repos"),
         ("workflow", "Workflow"),
         ("agents", "Agents"),
         ("github", "GitHub"),
         ("ai", "AI profiles"),
-        ("tools", "Tools"),
     ];
     match mode {
-        Mode::Repo => &ALL[..2],
+        // Tools needs a hub.
+        Mode::Repo => ALL.split_at(2).0,
         Mode::Hub => &ALL,
     }
 }
 
-/// The group label shown before the tab at this index of `tabs`.
-const GROUPS: [(usize, &str); 4] = [
-    (0, "Machine"),
-    (2, "Hub"),
-    (6, "Integrations"),
-    (8, "Admin"),
+/// The group label shown before the tab with this key.
+const GROUPS: [(&str, &str); 3] = [
+    ("access", "Machine"),
+    ("general", "Hub"),
+    ("github", "Integrations"),
 ];
 
 /// The section a deep link names (`#repos`, `#hub-repos`, `#token=…&hub-repos`), as an index
@@ -98,6 +100,24 @@ pub fn SettingsView(#[prop(optional)] initial: usize) -> impl IntoView {
     let hub = mode == Mode::Hub;
     let repos = hub.then(|| load(session, "/api/settings/repos", RwSignal::new(0)));
     let github = hub.then(|| load(session, "/api/settings/github", RwSignal::new(0)));
+    // On a phone the sections are one scrolling row: the open one stays in view, also when a badge
+    // comes in before it.
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        let open = format!("tab-{}", tabs[selected.get()].0);
+        if let Some((repos, github)) = repos.zip(github) {
+            repos.track();
+            github.track();
+        }
+        super::palette::next_tick(move || {
+            let tab = document().get_element_by_id(&open);
+            let tab = tab.and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok());
+            if let Some((tab, row)) = tab.and_then(|t| Some((t.clone(), t.parent_element()?))) {
+                // 60 px keep a part of the section before it in view.
+                row.set_scroll_left(tab.offset_left() - 60);
+            }
+        });
+    });
     let badge = move |key: &str| {
         match key {
         "repos" => repos.map(|r| {
@@ -125,7 +145,7 @@ pub fn SettingsView(#[prop(optional)] initial: usize) -> impl IntoView {
         .enumerate()
         .map(|(i, (key, label))| {
             let on = move || selected.get() == i;
-            let group = GROUPS.iter().find(|(at, _)| *at == i).map(|(_, g)| *g);
+            let group = GROUPS.iter().find(|(at, _)| at == key).map(|(_, g)| *g);
             ui! {
                 {group.map(|g| ui! { <div class="eyebrow" role="presentation">{g}</div> })}
                 <button type="button" role="tab" id=format!("tab-{key}") aria-controls="settings-panel"
@@ -148,7 +168,7 @@ pub fn SettingsView(#[prop(optional)] initial: usize) -> impl IntoView {
     ui! {
         <main id="view-settings">
             <PageBar title="Settings"/>
-            <div class="px-4 py-6 settings">
+            <div class="page settings">
                 <div role="tablist" aria-label="Settings" aria-orientation="vertical" class="vtabs" on:keydown=on_key>
                     {tab_buttons}
                 </div>
@@ -191,7 +211,18 @@ fn write(
 }
 
 fn heading(text: &'static str) -> impl IntoView {
-    ui! { <div class="card-hd -mx-4 -mt-4"><h2 class="m-0 text-sm font-semibold">{text}</h2></div> }
+    heading_with(text, ())
+}
+
+/// A section's title with its action at the end.
+fn heading_with(text: &'static str, action: impl IntoView) -> impl IntoView {
+    ui! { <div class="card-hd -mx-4 -mt-4"><h2 class="m-0 text-sm font-semibold">{text}</h2><span class="flex-1"></span>{action}</div> }
+}
+
+/// A closed part of a section: what is rarely needed.
+#[component]
+fn Fold(title: &'static str, children: Children) -> impl IntoView {
+    ui! { <details class="fold"><summary>{title}</summary><div class="flex flex-col gap-2">{children()}</div></details> }
 }
 
 // --- Mode 1 and hub: Access and Registry ---
@@ -279,10 +310,13 @@ fn AccessPanel() -> impl IntoView {
             <button id="port-save" type="button" class="btn" on:click=save_port>"Save"</button>
             <span class="text-sm text-muted">"Port changes apply after a restart (restart required)."</span>
         </div>
-        <div class="flex flex-wrap gap-x-4 gap-y-3 items-end">
-            <Field label="Current token"><input id="rotate-current" type="password" autocomplete="off" bind:value=current/></Field>
-            <button id="rotate" type="button" class="btn btn-danger" on:click=rotate>"Rotate"</button>
-        </div>
+        <Fold title="Rotate the token">
+            <div class="flex flex-wrap gap-x-4 gap-y-3 items-end">
+                <Field label="Current token"><input id="rotate-current" type="password" autocomplete="off" bind:value=current/></Field>
+                <button id="rotate" type="button" class="btn btn-danger" on:click=rotate>"Rotate"</button>
+                <span class="text-sm text-muted">"The new token is shown once. Other open tabs must sign in again."</span>
+            </div>
+        </Fold>
         <div id="rotate-out" class="flex flex-wrap gap-x-4 gap-y-3 items-end" hidden=move || rotated.get().is_none()>
             <Field label="New token, shown once" grow=true><input id="rotate-new" readonly prop:value=move || rotated.get().unwrap_or_default()/></Field>
             <button id="copy-new" type="button" class="btn" on:click=move |_| copy_text(&rotated.get_untracked().unwrap_or_default())>"Copy"</button>
@@ -320,7 +354,7 @@ fn RegistryPanel() -> impl IntoView {
                         let missing = r["status"] == "missing";
                         ui! {
                             <tr>
-                                <td>{name.clone()}</td><td>{text(&r["path"])}</td><td>{text(&r["status"])}</td>
+                                <td data-label="Name"><b>{name.clone()}</b></td><td data-label="Path" class="whitespace-normal break-all">{text(&r["path"])}</td><td data-label="Status">{text(&r["status"])}</td>
                                 <td>{missing.then(|| ui! { <button type="button" class="btn btn-sm btn-danger" on:click=move |_| remove(name.clone())>"Remove"</button> })}</td>
                             </tr>
                         }
@@ -332,8 +366,8 @@ fn RegistryPanel() -> impl IntoView {
     ui! {
         {heading("Registry")}
         <Status msg/>
-        <div class="overflow-x-auto">
-            <table id="registry" class="w-full border-collapse">
+        <div>
+            <table id="registry" class="stacked tight w-full border-collapse">
                 <thead><tr><th>"Name"</th><th>"Path"</th><th>"Status"</th><th>"Action"</th></tr></thead>
                 <tbody><Suspense>{rows}</Suspense></tbody>
             </table>
@@ -417,7 +451,7 @@ fn ReposPanel() -> impl IntoView {
             .get()
             .map(|r| or_error(r, |v| ui! { <ReposTable repos=rows_of(&v["repos"])/> }))
     };
-    ui! { <div id="hub-repos" class="flex flex-col gap-4">{heading("Repos")}<Suspense>{body}</Suspense></div> }
+    ui! { <div id="hub-repos" class="flex flex-col gap-4"><Suspense>{body}</Suspense></div> }
 }
 
 /// The badge class of a repo's access: push, read-only, not-found or not-checked.
@@ -430,13 +464,15 @@ fn access_badge(access: &str) -> &'static str {
     }
 }
 
-/// The repos.json rows with Edit, Check access and Delete, and the add/edit form.
+/// The repos.json rows with Check access, and Edit and Delete in their menu; "Add repo…" and Edit
+/// open the form.
 #[component]
 fn ReposTable(repos: Vec<Value>) -> impl IntoView {
     let session = use_session();
     let msg = RwSignal::new(String::new());
     let list = RwSignal::new(repos);
     let editing = RwSignal::new(None::<String>);
+    let form_open = RwSignal::new(false);
     let fields = ["name", "github", "path", "default_branch", "description"]
         .map(|_| RwSignal::new(String::new()));
     let edit = move |cur: Option<Value>| {
@@ -447,11 +483,13 @@ fn ReposTable(repos: Vec<Value>) -> impl IntoView {
         {
             f.set(cur.as_ref().map(|c| text(&c[k])).unwrap_or_default());
         }
+        form_open.set(true);
+        super::palette::next_tick(|| super::client::focus("repo-name"));
     };
     let put = move |body: Value| {
         write(session, "PUT", "/api/settings/repos", body, msg, move |v| {
             list.set(rows_of(&v["repos"]));
-            edit(None);
+            form_open.set(false);
             msg.set(String::new());
         })
     };
@@ -495,39 +533,69 @@ fn ReposTable(repos: Vec<Value>) -> impl IntoView {
                 let description = Some(text(&r["description"])).filter(|d| !d.is_empty()).unwrap_or_else(|| "add a description".into());
                 let access = Some(text(&r["access"])).filter(|a| !a.is_empty()).unwrap_or_else(|| "not-checked".into());
                 let row = r.clone();
+                let actions = vec![
+                    MenuItem::new("Edit…", move || edit(Some(row.clone()))),
+                    MenuItem::new("Delete…", move || {
+                        if confirm(&format!("Delete repo {n2}?")) {
+                            put(json!({"delete": n2.clone()}))
+                        }
+                    })
+                    .danger(),
+                ];
                 ui! {
                     <tr>
-                        <td>{name}</td><td>{text(&r["github"])}</td><td>{text(&r["path"])}</td><td>{text(&r["default_branch"])}</td>
-                        <td>{description}</td><td><span class=access_badge(&access)>{access.clone()}</span></td>
-                        <td class="flex gap-1">
-                            <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| edit(Some(row.clone()))>"Edit"</button>
-                            <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| check(n1.clone())>"Check access"</button>
-                            <button type="button" class="btn btn-sm btn-danger" on:click=move |_| if confirm(&format!("Delete repo {n2}?")) { put(json!({"delete": n2.clone()})) }>"Delete"</button>
-                        </td>
+                        <td data-label="Name"><b>{name.clone()}</b></td><td data-label="GitHub">{text(&r["github"])}</td><td data-label="Path">{text(&r["path"])}</td><td data-label="Default branch">{text(&r["default_branch"])}</td>
+                        <td data-label="Description">{description}</td><td data-label="Access"><span class=access_badge(&access)>{access.clone()}</span></td>
+                        <td><div class="row-acts">
+                            <button type="button" class="btn btn-sm" on:click=move |_| check(n1.clone())>"Check access"</button>
+                            <Menu label=format!("More for {name}") items=Signal::stored(actions)/>
+                        </div></td>
                     </tr>
                 }
             })
             .collect_view()
             .into_any()
     };
-    let input = |label: &'static str, i: usize, placeholder: &'static str| {
-        ui! { <Field label=label grow={i == 4}><input bind:value=fields[i] placeholder=placeholder/></Field> }
+    let cancel = move |_| {
+        form_open.set(false);
+        super::palette::next_tick(|| super::client::focus("repo-add"));
     };
+    let input = move |label: &'static str, i: usize, placeholder: &'static str| {
+        ui! { <Field label=label grow={i == 4}><input id=(i == 0).then_some("repo-name") bind:value=fields[i] placeholder=placeholder/></Field> }
+    };
+    let add = ui! { <button type="button" id="repo-add" class="btn" disabled=move || form_open.get() on:click=move |_| edit(None)>"Add repo…"</button> };
     ui! {
-        <div class="overflow-x-auto">
-            <table class="w-full border-collapse">
-                <thead><tr><th>"Name"</th><th>"GitHub"</th><th>"Path"</th><th>"Default branch"</th><th>"Description"</th><th>"Access"</th><th>"Action"</th></tr></thead>
+        {heading_with("Repos", add)}
+        <div>
+            <table class="stacked tight w-full border-collapse">
+                <thead><tr><th>"Name"</th><th>"GitHub"</th><th>"Path"</th><th>"Default branch"</th><th>"Description"</th><th>"Access"</th><th><span class="sr-only">"Actions"</span></th></tr></thead>
                 <tbody>{rows}</tbody>
             </table>
         </div>
-        <p class="m-0 text-xs text-muted">"Access is not-checked until you press Check access, which asks gh for your permission on the repo (push, read-only or not-found). Saving a path checks it locally: the folder must be a clone whose origin is this GitHub repo."</p>
-        <div class="flex flex-wrap gap-x-4 gap-y-3 items-end">
-            {input("Name", 0, "")}{input("GitHub", 1, "owner/repo")}{input("Path", 2, "optional, absolute")}
-            {input("Default branch", 3, "optional")}{input("Description", 4, "")}
-            <button type="button" class="btn btn-primary" on:click=submit>{move || if editing.get().is_some() { "Save repo" } else { "Add repo" }}</button>
-            <Show when=move || editing.get().is_some()><button type="button" class="btn btn-ghost" on:click=move |_| edit(None)>"Cancel"</button></Show>
-        </div>
+        <p class="m-0 text-xs text-muted">"Access is not-checked until you press Check access, which asks gh for your permission on the repo (push, read-only or not-found)."</p>
+        <Show when=move || form_open.get()>
+            <div class="flex flex-wrap gap-x-4 gap-y-3 items-end">
+                {input("Name", 0, "")}{input("GitHub", 1, "owner/repo")}{input("Path", 2, "optional, absolute")}
+                {input("Default branch", 3, "optional")}{input("Description", 4, "")}
+                <button type="button" class="btn btn-ghost" on:click=cancel>"Cancel"</button>
+                <button type="button" class="btn btn-primary" on:click=submit>{move || if editing.get().is_some() { "Save repo" } else { "Add repo" }}</button>
+            </div>
+            <p class="m-0 text-xs text-muted">"Saving a path checks it locally: the folder must be a clone whose origin is this GitHub repo."</p>
+        </Show>
         <Status msg/>
+    }
+}
+
+/// The gate values of a stage: a person decides, or the loop's agent review does.
+const HUMAN: &str = "human";
+const DELEGATED: &str = "delegated";
+
+/// The gate value after its switch is pressed.
+fn toggled(gate: &str) -> &'static str {
+    if gate == HUMAN {
+        DELEGATED
+    } else {
+        HUMAN
     }
 }
 
@@ -543,15 +611,15 @@ fn WorkflowPanel() -> impl IntoView {
     ui! {
         {heading("Gate policy")}
         <p class="m-0 text-sm text-muted">
-            <b>"delegated"</b>" = the loop's agent review decides (board approval is refused). "
-            <b>"human"</b>" = the loop stops at this stage and a person approves on the board or CLI (agent review is refused). "
+            <b>"On"</b>" = "<b>"human"</b>": the loop stops at this stage and a person approves on the board or CLI (agent review is refused). "
+            <b>"Off"</b>" = "<b>"delegated"</b>": the loop's agent review decides (board approval is refused). "
             "Changes apply only to stages that have not started."
         </p>
         <Suspense>{form}</Suspense>
     }
 }
 
-/// The gate policy as six stage tiles with a live preview, the runner limits, and a save bar that
+/// The gate policy as one switch per stage with a live preview, the runner limits, and a save bar that
 /// appears only while the form differs from what was loaded.
 #[component]
 pub(crate) fn WorkflowForm(w: Value) -> impl IntoView {
@@ -563,7 +631,7 @@ pub(crate) fn WorkflowForm(w: Value) -> impl IntoView {
     let values = move || (gates.map(|g| g.get()), max_parallel.get(), timeout.get());
     let loaded = RwSignal::new(untrack(values));
     let dirty = Memo::new(move |_| loaded.with(|l| *l != values()));
-    let discard = move |_| {
+    let discard = move |()| {
         let (g, m, t) = loaded.get_untracked();
         for (sig, v) in gates.iter().zip(g) {
             sig.set(v);
@@ -571,7 +639,7 @@ pub(crate) fn WorkflowForm(w: Value) -> impl IntoView {
         max_parallel.set(m);
         timeout.set(t);
     };
-    let save = move |_| {
+    let save = move |()| {
         let g: serde_json::Map<String, Value> = STAGES
             .iter()
             .zip(gates)
@@ -597,27 +665,26 @@ pub(crate) fn WorkflowForm(w: Value) -> impl IntoView {
             },
         );
     };
-    let tiles = STAGES
+    let switches = STAGES
         .iter()
         .zip(gates)
-        .enumerate()
-        .map(|(i, (stage, sig))| {
-            let seg = ["delegated", "human"].map(|p| {
-                ui! { <button type="button" aria-pressed=move || (sig.get() == p).to_string() on:click=move |_| sig.set(p.to_owned())>{p}</button> }
-            });
+        .map(|(stage, sig)| {
+            let on = move || sig.get() == HUMAN;
+            let toggle = move |_| sig.set(toggled(&sig.get_untracked()).to_owned());
             ui! {
-                <div class="step" class:cur=move || sig.get() == "human">
-                    <div class="n">{format!("{:02}", i + 1)}</div>
-                    <div class="t">{*stage}</div>
-                    <div class="seg" role="group" aria-label=format!("{stage} gate")>{seg}</div>
-                </div>
+                <label>
+                    <button type="button" role="switch" class="switch" class:on=on aria-checked=move || on().to_string()
+                        aria-label=format!("{stage}: a person approves") on:click=toggle></button>
+                    <b class="capitalize">{*stage}</b>
+                    <span class="ml-auto text-xs text-muted">{move || sig.get()}</span>
+                </label>
             }
         })
         .collect_view();
     let preview =
         Memo::new(move |_| policy_preview(&gates.map(|g| g.get()).each_ref().map(String::as_str)));
     ui! {
-        <div class="policy">{tiles}</div>
+        <div class="gates">{switches}</div>
         <div class="callout accent">
             <b aria-hidden="true">"→"</b>
             <div><span id="policy-preview">{move || preview.get().0}</span>". "{move || preview.get().1}</div>
@@ -627,14 +694,26 @@ pub(crate) fn WorkflowForm(w: Value) -> impl IntoView {
             <Field label="Stage timeout"><input bind:value=timeout/></Field>
         </div>
         <p class="m-0 text-xs text-muted">"Max parallel and stage timeout are stored now and used by the runner later."</p>
+        <SaveBar dirty discard=Callback::new(discard) save=Callback::new(save)/>
+        <Status msg/>
+    }
+}
+
+/// The bar of a form that differs from what was loaded; nothing otherwise.
+#[component]
+pub(crate) fn SaveBar(
+    #[prop(into)] dirty: Signal<bool>,
+    discard: Callback<()>,
+    save: Callback<()>,
+) -> impl IntoView {
+    ui! {
         <Show when=move || dirty.get()>
             <div class="flex gap-2 items-center justify-end">
                 <span class="mr-auto text-xs text-muted">"Unsaved changes"</span>
-                <button type="button" class="btn btn-ghost" on:click=discard>"Discard"</button>
-                <button type="button" class="btn btn-primary" on:click=save>"Save"</button>
+                <button type="button" class="btn btn-ghost" on:click=move |_| discard.run(())>"Discard"</button>
+                <button type="button" class="btn btn-primary" on:click=move |_| save.run(())>"Save"</button>
             </div>
         </Show>
-        <Status msg/>
     }
 }
 
@@ -747,17 +826,17 @@ fn GitHubA(
                 </table></div>
             })}
             <SignIn state/>
-            <p class="m-0 text-xs text-muted">"Sign in: run dtech-aidlc github login in a terminal"</p>
+            <p class="m-0 text-xs text-muted">"Or run dtech-aidlc github login in a terminal."</p>
         </div>
     }
 }
 
-// --- Hub: Admin → Tools ---
+// --- Hub: Machine → Tools ---
 
 const TOOLS: &str = "/api/settings/tools";
 /// What "Update to stable" does, asked before it runs (spec R13, plan fix 6, risk K3).
 const UPDATE_CONFIRM: &str = "Installs the latest stable Rust for every runner session. A container recreate returns to the image toolchain. Until then it uses up to about 1 GB more disk, and a session that starts during the update may fail its build.";
-const TOOLS_NOTE: &str = "The versions runner sessions use. Rust updates stay until the container is recreated, which returns to the image toolchain; each update is recorded in the settings audit.";
+const TOOLS_NOTE: &str = "The versions runner sessions use. Rust updates stay until the container is recreated; each update is recorded in the settings audit.";
 
 /// The tool versions and the Rust update. Polls every 2 s while the update runs.
 #[component]
@@ -822,15 +901,15 @@ fn ToolsTable(data: Value, install: Callback<String>) -> impl IntoView {
             };
             ui! {
                 <tr>
-                    <td><b>{text(&t["label"])}</b><div class="text-xs text-muted font-mono">{text(&t["path"])}</div></td>
-                    <td class="whitespace-normal">{version}</td>
+                    <td class="whitespace-normal"><b>{text(&t["label"])}</b><div class="tool-path text-xs text-muted font-mono">{text(&t["path"])}</div></td>
+                    <td data-label="Version" class="whitespace-normal">{version}</td>
                     <td class="whitespace-normal">{action}</td>
                 </tr>
             }
         })
         .collect_view();
     ui! {
-        <div class="overflow-x-auto"><table class="w-full border-collapse">
+        <div><table class="stacked tight w-full border-collapse">
             <thead><tr><th>"Tool"</th><th>"Version"</th><th>"Action"</th></tr></thead>
             <tbody>{rows}</tbody>
         </table></div>
@@ -1045,7 +1124,7 @@ fn AiPanel() -> impl IntoView {
             .get()
             .map(|r| or_error(r, |st| ui! { <AiProfiles st state/> }))
     };
-    ui! { <div id="hub-ai" class="flex flex-col gap-4">{heading("AI profiles")}{body}</div> }
+    ui! { <div id="hub-ai" class="flex flex-col gap-4">{body}</div> }
 }
 
 #[component]
@@ -1123,16 +1202,26 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
             };
             let (n1, n2, n3) = (name.clone(), name.clone(), name.clone());
             let profile = p.clone();
+            let mut actions = vec![MenuItem::new("Edit…", move || open(Some(profile.clone())))];
+            if !is_active {
+                actions.insert(0, MenuItem::new("Set active", move || put(json!({"active": n1.clone()}))));
+                actions.push(
+                    MenuItem::new("Delete…", move || {
+                        if confirm(&format!("Delete AI profile {n3}?")) {
+                            put(json!({"delete": n3.clone()}))
+                        }
+                    })
+                    .danger(),
+                );
+            }
             ui! {
                 <tr>
-                    <td>{format!("{name}{}", if is_active { " (active)" } else { "" })}</td>
-                    <td>{text(&p["kind"])}</td><td>{endpoint}</td><td>{key}</td><td>{last_test(&p["last_test"])}</td>
-                    <td class="flex gap-1">
-                        {(!is_active).then(|| ui! { <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| put(json!({"active": n1.clone()}))>"Set active"</button> })}
-                        <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| open(Some(profile.clone()))>"Edit"</button>
-                        <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| test(n2.clone())>"Test"</button>
-                        {(!is_active).then(|| ui! { <button type="button" class="btn btn-sm btn-danger" on:click=move |_| if confirm(&format!("Delete AI profile {n3}?")) { put(json!({"delete": n3.clone()})) }>"Delete"</button> })}
-                    </td>
+                    <td data-label="Profile"><b>{name.clone()}</b>{is_active.then_some(" (active)")}</td>
+                    <td data-label="Kind">{text(&p["kind"])}</td><td data-label="Endpoint">{endpoint}</td><td data-label="Key">{key}</td><td data-label="Last test" data-vague="">{last_test(&p["last_test"])}</td>
+                    <td><div class="row-acts">
+                        <button type="button" class="btn btn-sm" on:click=move |_| test(n2.clone())>"Test"</button>
+                        <Menu label=format!("More for {name}") items=Signal::stored(actions)/>
+                    </div></td>
                 </tr>
             }
         })
@@ -1154,16 +1243,16 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
             ui! { <p class="m-0 text-sm text-err-text">{text(&st["env_error"])}</p> }.into_any()
         }
     };
+    let add = ui! { <button type="button" class="btn" on:click=move |_| open(None)>"Add profile…"</button> };
     ui! {
+        {heading_with("AI profiles", add)}
         {keychain_line(&st)}
         {(st["warn_machine_unverified"] == true).then(|| ui! { <p class="m-0 callout warn">"Claude Code login on this machine is not verified; run Test"</p> })}
-        <div class="overflow-x-auto"><table class="w-full border-collapse">
-            <thead><tr><th>"Profile"</th><th>"Kind"</th><th>"Endpoint"</th><th>"Key"</th><th>"Last Test"</th><th>"Action"</th></tr></thead>
+        <div><table class="stacked tight w-full border-collapse">
+            <thead><tr><th>"Profile"</th><th>"Kind"</th><th>"Endpoint"</th><th>"Key"</th><th>"Last test"</th><th><span class="sr-only">"Actions"</span></th></tr></thead>
             <tbody>{rows}</tbody>
         </table></div>
-        <div class="flex gap-2"><button type="button" class="btn" on:click=move |_| open(None)>"Add profile"</button></div>
-        <h3 class="m-0 text-sm font-semibold">"Session env of the active profile (secrets masked)"</h3>
-        {preview}
+        <Fold title="Session env of the active profile (secrets masked)">{preview}</Fold>
         <Status msg/>
         <Modal title="AI profile" open=dialog_open cancel=move |()| close_profile()>
             {move || ui! { <ProfileForm cur=editing.get() open=dialog_open state cancel=move |()| close_profile()/> }}
@@ -1222,6 +1311,9 @@ fn ProfileForm(
     let auth = RwSignal::new(c["auth"].as_str().unwrap_or("bearer").to_owned());
     let models = ALIASES.map(|a| RwSignal::new(text(&c["models"][a])));
     let default_model = RwSignal::new(text(&c["default_model"]));
+    // A profile that names models opens with them in view; Fetch models opens them too.
+    let has_models = c["models"].as_object().is_some_and(|m| !m.is_empty())
+        || c["default_model"].as_str().is_some_and(|m| !m.is_empty());
     let key = RwSignal::new(String::new());
     let available = RwSignal::new(Vec::<String>::new());
     let key_placeholder = StoredValue::new(c["key"].as_str().map_or_else(
@@ -1375,11 +1467,14 @@ fn ProfileForm(
             <datalist id="ai-models">
                 {move || available.get().into_iter().map(|m| ui! { <option value=m.clone()></option> }).collect_view()}
             </datalist>
-            <table class="w-full border-collapse">
-                <thead><tr><th>"Alias"</th><th>"Model id"</th></tr></thead>
-                <tbody>{alias_rows}</tbody>
-            </table>
-            <Field label="Default model"><input bind:value=default_model list="ai-models" placeholder="alias or model id (optional)"/></Field>
+            <details class="fold" prop:open=move || has_models || !available.with(Vec::is_empty)>
+                <summary>"Models · optional (default model and one id per alias)"</summary>
+                <table class="w-full border-collapse">
+                    <thead><tr><th>"Alias"</th><th>"Model id"</th></tr></thead>
+                    <tbody>{alias_rows}</tbody>
+                </table>
+                <Field label="Default model"><input bind:value=default_model list="ai-models" placeholder="alias or model id (optional)"/></Field>
+            </details>
             <p class="m-0 text-sm text-err-text" role="alert">{move || msg.get()}</p>
             </div>
             <div class="modal-ft">
@@ -1487,7 +1582,7 @@ const AGENT_MODELS: [(&str, &str); 6] = [
 const AGENTS: &str = "/api/settings/agents";
 
 /// The model of each stage agent, editable, and the model it resolves to under the active
-/// profile. Reload writes a row's model to the installed agent files again.
+/// profile, and one menu to reload all of them or one.
 #[component]
 fn AgentsPanel() -> impl IntoView {
     let session = use_session();
@@ -1495,6 +1590,33 @@ fn AgentsPanel() -> impl IntoView {
     let msg = RwSignal::new(String::new());
     let refresh = move || spawn(async move { state.set(Some(session.get(AGENTS).await)) });
     Effect::new(move |_| refresh());
+    // "All agents" reads the models again; one agent's entry writes its model to its files again.
+    let reload = move |agent: String| {
+        spawn(async move {
+            match session.send("PUT", AGENTS, &json!({"reload": agent})).await {
+                Ok(v) => {
+                    state.set(Some(Ok(v)));
+                    msg.set(format!("{agent}: reloaded."));
+                }
+                Err(e) => msg.set(e.to_string()),
+            }
+        })
+    };
+    let reload_items = Signal::derive(move || {
+        let Some(Ok(v)) = state.get() else {
+            return vec![];
+        };
+        let all = MenuItem::new("All agents", move || {
+            msg.set(String::new());
+            refresh()
+        })
+        .hint("Read the models again");
+        let one = rows_of(&v["agents"]).into_iter().map(|a| {
+            let agent = text(&a["agent"]);
+            MenuItem::new(agent.clone(), move || reload(agent.clone()))
+        });
+        std::iter::once(all).chain(one).collect()
+    });
     let body = move || {
         state.get().map(|r| {
             or_error(r, |v| {
@@ -1503,21 +1625,21 @@ fn AgentsPanel() -> impl IntoView {
                     .map(|a| ui! { <AgentRow a state msg/> })
                     .collect_view();
                 ui! {
-                    <div class="flex items-center gap-2">
-                        <p class="m-0 text-sm text-muted grow">{format!("Active AI profile: {}. A model change applies to sessions started from now on; a running session keeps its model. From Plan to Test the main session runs on the loop manager's model and starts the stage agent on its own.", text(&v["profile"]))}</p>
-                        <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| { msg.set(String::new()); refresh() }>"Reload all"</button>
-                    </div>
-                    <div class="overflow-x-auto"><table class="w-full border-collapse">
-                        <thead><tr><th>"Agent"</th><th>"Stage"</th><th>"Model"</th><th>"Resolved model"</th><th><span class="sr-only">"Actions"</span></th></tr></thead>
+                    <p class="m-0 text-sm text-muted">{format!("Active AI profile: {}. A model change applies to sessions started from now on.", text(&v["profile"]))}</p>
+                    <div><table class="stacked tight w-full border-collapse">
+                        <thead><tr><th>"Agent"</th><th>"Stage"</th><th>"Model"</th><th>"Resolved model"</th></tr></thead>
                         <tbody>{rows}</tbody>
                     </table></div>
+                    <Fold title="How the models are used">
+                        <p class="m-0 text-sm text-muted">"A running session keeps its model. From Plan to Test the main session runs on the loop manager's model and starts the stage agent on its own. Reload of one agent writes its model to its installed agent files again."</p>
+                    </Fold>
                 }
             })
         })
     };
     ui! {
         <div id="hub-agents" class="flex flex-col gap-4">
-            {heading("Agents")}
+            {heading_with("Agents", ui! { <Menu label="Reload model files" text="Reload…" items=reload_items/> })}
             {move || state.get().is_none().then(|| ui! { <p class="m-0 label">"Loading…"</p> })}
             {body}
             <Status msg/>
@@ -1525,7 +1647,7 @@ fn AgentsPanel() -> impl IntoView {
     }
 }
 
-/// One agent: its model picker (a preset or a `claude-…` id), the resolved model and Reload.
+/// One agent: its model picker (a preset or a `claude-…` id) and the resolved model.
 #[component]
 fn AgentRow(
     a: Value,
@@ -1558,7 +1680,7 @@ fn AgentRow(
             }
         });
     };
-    let (a1, a2, a3) = (agent.clone(), agent.clone(), agent.clone());
+    let (a1, a3) = (agent.clone(), agent.clone());
     let set = move |model: String| {
         let done = format!("{a1}: model set to {model}.");
         send(json!({"agent": a1.clone(), "model": model}), done);
@@ -1579,10 +1701,6 @@ fn AgentRow(
             set2(m);
         }
     };
-    let reload = move |_| {
-        let done = format!("{a2}: reloaded.");
-        send(json!({"reload": a2.clone()}), done);
-    };
     let default_model = if a["source"] == "default" {
         format!("Default ({})", text(&a["model"]))
     } else {
@@ -1602,9 +1720,9 @@ fn AgentRow(
     let resolved = format!("{} ({})", text(&a["resolved"]), text(&a["resolved_source"]));
     ui! {
         <tr>
-            <td>{agent.clone()}</td>
-            <td>{stage}</td>
-            <td>
+            <td data-label="Agent"><b>{agent.clone()}</b></td>
+            <td data-label="Stage">{stage}</td>
+            <td data-label="Model">
                 <div class="flex flex-col gap-1">
                     <select aria-label=format!("Model of {a3}") on:change=on_change>
                         {options}
@@ -1616,15 +1734,14 @@ fn AgentRow(
                     </div>
                 </div>
             </td>
-            <td class="font-mono text-sm">{resolved}</td>
-            <td><button type="button" class="btn btn-sm btn-ghost" title="Write this agent's model to its installed agent files again" on:click=reload>"Reload"</button></td>
+            <td data-label="Resolved model" class="font-mono text-xs">{resolved}</td>
         </tr>
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{section_from_hash, tabs, Mode};
+    use super::{section_from_hash, tabs, toggled, Mode};
 
     fn at(mode: Mode, key: &str) -> Option<usize> {
         tabs(mode).iter().position(|(k, _)| *k == key)
@@ -1652,11 +1769,18 @@ mod tests {
         assert_eq!(section_from_hash("#token=abc&decision", Mode::Hub), None);
     }
 
-    /// AC-C10 (R13): the hub ends with Admin → Tools, which a deep link selects; a repo has none.
+    /// R5: Tools is a section of the machine that only a hub has.
     #[test]
-    fn tabs_hub_ends_with_tools_and_repo_has_none() {
-        assert_eq!(tabs(Mode::Hub).last(), Some(&("tools", "Tools")));
+    fn tabs_hub_has_tools_under_machine_and_repo_has_none() {
+        assert_eq!(tabs(Mode::Hub)[2], ("tools", "Tools"));
         assert!(at(Mode::Repo, "tools").is_none());
+    }
+
+    /// AC32 (R6): the switch writes the same two values as before.
+    #[test]
+    fn gate_switch_on_is_human_off_is_delegated() {
+        assert_eq!(toggled("delegated"), "human");
+        assert_eq!(toggled("human"), "delegated");
     }
 
     /// AC-C10 (R13): `#tools` selects the Tools section of a hub.
@@ -1676,12 +1800,13 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "access", "registry", "general", "repos", "workflow", "agents", "github", "ai",
-                "tools"
+                "access", "registry", "tools", "general", "repos", "workflow", "agents", "github",
+                "ai"
             ]
         );
-        assert_eq!(tabs(Mode::Hub)[7].1, "AI profiles");
-        assert_eq!(tabs(Mode::Repo), &tabs(Mode::Hub)[..2]);
+        assert_eq!(tabs(Mode::Hub)[8].1, "AI profiles");
+        let repo: Vec<&str> = tabs(Mode::Repo).iter().map(|t| t.0).collect();
+        assert_eq!(repo, ["access", "registry"]);
     }
 }
 
