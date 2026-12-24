@@ -1553,6 +1553,15 @@ pub struct Draft {
     pub answers: Vec<(String, Vec<String>, String)>,
 }
 
+/// The text that goes out with `form`: a draft kept in a closed form is not sent.
+pub fn sent_text(form: Form, open: Option<Form>, draft: String) -> String {
+    if open == Some(form) {
+        draft
+    } else {
+        String::new()
+    }
+}
+
 /// The final send of a form: its route and body, or why it is refused. It checks everything again
 /// on the state at that moment: a risk that appeared after the form opened needs a reason too.
 pub fn submit(
@@ -3229,6 +3238,18 @@ mod decision_tests {
         let body =
             json!({"stage": "deploy", "decision": "approve", "revision": REV, "reason": null});
         assert_eq!(sent, Press::Send("gate", body));
+    }
+
+    #[test]
+    fn sent_text_leaves_out_the_draft_of_a_closed_form() {
+        for form in Form::ALL {
+            let sent = |open| sent_text(form, open, "hidden".to_owned());
+            assert_eq!(sent(Some(form)), "hidden", "{form:?}");
+            assert_eq!(sent(None), "", "{form:?}");
+            for other in Form::ALL.into_iter().filter(|f| *f != form) {
+                assert_eq!(sent(Some(other)), "", "{form:?} while {other:?} is open");
+            }
+        }
     }
 
     /// AC10

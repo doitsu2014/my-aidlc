@@ -26,7 +26,7 @@ await main(async () => {
       };
     }, REAL_WAIT);
     const t = new Tester(hub, page);
-    for (const part of [approve, override, reject, goBack, staleRevision, reloadToReview, refresh, changedWithDraft, stageChange, noRevision, pausedGate, runEnds, warnings, header, links, keys, answers, extensionsAndFollowUp, reading, dialogs]) {
+    for (const part of [approve, override, reject, goBack, staleRevision, reloadToReview, refresh, changedWithDraft, stageChange, noRevision, pausedGate, runEnds, warnings, header, links, keys, answers, extensionsAndFollowUp, reading, wipRequest, dialogs]) {
       await part(t);
     }
     check("AC16", page.problems.length === 0, `no script error or policy message ${page.problems.join("; ")}`);
@@ -554,11 +554,17 @@ async function keys(t) {
   await t.page.keyboard.press("Escape");
 }
 
-async function answers(t) {
-  const id = t.hub.intent("Pick the database", "build", { repos: ["api"], reports: true });
+/** An intent whose session asks one question, opened. */
+async function ask(t, title = "Pick the database") {
+  const id = t.hub.intent(title, "build", { repos: ["api"], reports: true });
   t.hub.ask(id, "The list can be stored in one of two databases.", [{ id: "db", text: "Which database?", options: ["PostgreSQL", "SQLite"], multi: false, other: true }]);
   t.hub.runner(id, { state: "needs_input", reason: "questions" });
   await t.open(id);
+  return id;
+}
+
+async function answers(t) {
+  const id = await ask(t);
   await press(t.page, "#status", "Send answers and continue");
   check("AC8", (await t.alert("Answer every question first.")) && (await t.nothingSent(id)), "an unanswered question sends nothing");
   await t.page.click("#answer input[type=radio]");
@@ -566,8 +572,76 @@ async function answers(t) {
   await write(t.page, "answer-note", "Only for now");
   check("AC8", await t.page.$eval("#answer input[type=radio]", (r) => r.checked), "the answer is kept when the note opens");
   await t.shot("answers");
+  const answers = { db: { choices: ["PostgreSQL"], text: "" } };
   await press(t.page, "#answer", "Send answers and continue");
-  check("AC8", ...(await t.sent(id, "/answer", { answers: { db: { choices: ["PostgreSQL"], text: "" } }, note: "Only for now" })));
+  check("AC8", ...(await t.sent(id, "/answer", { answers, note: "Only for now" })));
+
+  for (const reopened of [false, true]) {
+    const id = await ask(t, reopened ? "Pick with a reopened note" : "Pick with a cancelled note");
+    await t.page.click("#answer input[type=radio]");
+    await t.draft("Add a note…", "answer-note", "Kept in the form");
+    await press(t.page, "#status", "Cancel");
+    await until(async () => !(await t.page.$("#answer-note")));
+    if (reopened) {
+      await press(t.page, "#status", "Add a note…");
+      check("AC8", await until(async () => (await written(t.page, "answer-note"))?.trim() === "Kept in the form"), "a cancelled note is there again when the form reopens");
+    }
+    await press(t.page, "#answer", "Send answers and continue");
+    const [ok, text] = await t.sent(id, "/answer", reopened ? { answers, note: "Kept in the form" } : { answers });
+    check("AC8", ok, `${reopened ? "a reopened note is sent" : "a cancelled note is not sent"}: ${text}`);
+  }
+}
+
+/** Closing the Commit, PR or close dialog does not stop its request, nor lose what it brings. */
+async function wipRequest(t) {
+  const { page } = t;
+  const id = t.gate("test");
+  const accept = (d) => d.accept();
+  page.on("dialog", accept);
+  await t.open(id);
+  const show = async () => {
+    await page.click("#intent-more");
+    await press(page, "[role=menu]", "Commit, PR or close…");
+    await until(() => page.$("#wip"));
+  };
+  const hide = async () => {
+    await press(page, DIALOG, "Cancel");
+    await until(async () => !(await page.$("#wip")));
+  };
+  const disabled = () => page.$$eval("#wip button", (all) => all.length === 4 && all.every((b) => b.disabled));
+  const outcome = () => page.$eval("#wip", (w) => ["alert", "status"].map((r) => w.querySelector(`[role=${r}]`).textContent).join(""));
+  const answered = (n) => until(() => page.answered === n);
+
+  const commit = await page.hold("/commit", "POST");
+  await show();
+  await press(page, DIALOG, "Commit & push");
+  await until(() => commit.held.length === 1);
+  await hide();
+  await show();
+  check("AC8", await disabled(), "the dialog reopened during its request has its four actions disabled");
+  await page.$$eval("#wip button", (all) => all.forEach((b) => b.click()));
+  await new Promise((r) => setTimeout(r, 200));
+  check("AC8", t.posts(id).length === 1, "the reopened dialog sends no second request");
+  await hide();
+  await commit.fail();
+  await answered(1);
+  await show();
+  check("AC8", (await until(async () => (await outcome()) !== "")) && !(await disabled()), `the error that came while the dialog was closed is there: ${await outcome()}`);
+  await t.shot("commit-failed-while-closed");
+  await hide();
+  await show();
+  check("AC8", (await outcome()) === "", "an error that was seen is gone the next time");
+  commit.stop();
+
+  const second = await page.hold("/commit", "POST");
+  await press(page, DIALOG, "Commit & push");
+  await until(() => second.held.length === 1);
+  await hide();
+  await second.release();
+  await answered(2);
+  await show();
+  check("AC8", await until(async () => (await outcome()).startsWith("api")), `the result that came while the dialog was closed is there: ${await outcome()}`);
+  page.off("dialog", accept);
 }
 
 async function extensionsAndFollowUp(t) {

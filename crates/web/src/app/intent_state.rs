@@ -5,8 +5,8 @@
 use super::client::{self, confirm, copy_text, focus, spawn, use_session, ApiError, Session};
 use super::format::{
     after_load, back_default, bound_revision, decision_stage, holder, may_send, pending_questions,
-    press, situation, submit, Act, Decision, Draft, Form, Holder, IntentTab, Load, Press, Review,
-    STAGES,
+    press, sent_text, situation, submit, Act, Decision, Draft, Form, Holder, IntentTab, Load,
+    Press, Review, STAGES,
 };
 use super::palette::next_tick;
 use leptos::prelude::*;
@@ -123,9 +123,34 @@ pub struct IntentUi {
     pub busy: RwSignal<bool>,
     /// The Commit, PR or close dialog is open.
     pub wip: RwSignal<bool>,
+    pub wip_run: WipRun,
     pub msg: RwSignal<String>,
     /// The follow-up intent started from this page.
     pub followed: RwSignal<Option<String>>,
+}
+
+/// The request of the Commit, PR or close dialog and what came of it. It outlives the dialog's
+/// content: closing the dialog does not stop the request, and its answer reloads the page.
+#[derive(Clone, Copy)]
+pub struct WipRun {
+    pub busy: RwSignal<bool>,
+    pub msg: RwSignal<String>,
+    pub result: RwSignal<Vec<String>>,
+}
+
+impl WipRun {
+    fn new() -> Self {
+        WipRun {
+            busy: RwSignal::new(false),
+            msg: RwSignal::new(String::new()),
+            result: RwSignal::new(Vec::new()),
+        }
+    }
+
+    pub fn clear(self) {
+        self.msg.set(String::new());
+        self.result.set(Vec::new());
+    }
 }
 
 impl IntentUi {
@@ -151,6 +176,7 @@ impl IntentUi {
             review: RwSignal::new(Review::Current),
             busy: RwSignal::new(false),
             wip: RwSignal::new(false),
+            wip_run: WipRun::new(),
             msg: RwSignal::new(String::new()),
             followed: RwSignal::new(None),
         }
@@ -395,11 +421,12 @@ impl IntentUi {
         }
     }
 
-    /// The send button of the open form.
+    /// The send button of `form`. `SendAnswers` also sends with the form closed: then without its
+    /// text, which the person cannot see.
     pub fn send(self, form: Form) {
         let ready = untrack(|| {
             let draft = Draft {
-                text: self.draft(form).get(),
+                text: sent_text(form, self.form.get(), self.draft(form).get()),
                 to: self.back_to.get(),
                 answers: self.picked(),
             };

@@ -12,7 +12,7 @@ use super::format::{
     situation, type_chip, type_matches, Act, IntentTab, LiveLog, Need, NeedItem, Situation,
     EVENTS_PAGE_SIZE, MODEL_CHOICES, STRIP_MAX, TASK_TYPES,
 };
-use super::intent_state::IntentUi;
+use super::intent_state::{IntentUi, WipRun};
 use super::intent_status::{refreshes, StatusPanel};
 use super::markdown::{self, DocBody, ViewToggle};
 use super::settings::{rows_of, text};
@@ -1562,7 +1562,11 @@ fn close_question(id: &str, repos: &Value) -> String {
 /// draft PRs, close it, or all three at once.
 #[component]
 fn WipDialog(cx: IntentUi) -> impl IntoView {
-    let close = move || cx.wip.set(false);
+    // What is shown now has been seen; what a running request brings later has not.
+    let close = move || {
+        cx.wip.set(false);
+        cx.wip_run.clear();
+    };
     ui! {
         <Modal title="Commit, PR or close" open=cx.wip cancel=move |()| close()>
             <WipPanel cx/>
@@ -1572,8 +1576,8 @@ fn WipDialog(cx: IntentUi) -> impl IntoView {
     .into_any()
 }
 
-/// A running session is paused first. The result lists each repo and stays until the dialog is
-/// closed, also when the intent is closed by then.
+/// A running session is paused first. The result lists each repo and stays until the dialog that
+/// shows it is closed, also when the intent is closed by then.
 #[component]
 fn WipPanel(cx: IntentUi) -> impl IntoView {
     let id = cx.id();
@@ -1582,9 +1586,8 @@ fn WipPanel(cx: IntentUi) -> impl IntoView {
         .with_untracked(|s| !rows_of(&s["repos"]).is_empty());
     let message = RwSignal::new(String::new());
     let reason = RwSignal::new(String::new());
-    let msg = RwSignal::new(String::new());
-    let busy = RwSignal::new(false);
-    let result = RwSignal::new(Vec::<String>::new());
+    let run = cx.wip_run;
+    let WipRun { busy, msg, result } = run;
     let off = move || busy.get() || cx.intent.with(finished);
     let branch = format!("aidlc/{id}");
     let act = move |verb: &'static str| {
@@ -1610,12 +1613,11 @@ fn WipPanel(cx: IntentUi) -> impl IntoView {
         if matches!(verb, "close" | "ship") {
             body["reason"] = json!(reason_text);
         }
-        msg.set(String::new());
-        result.set(Vec::new());
+        run.clear();
         busy.set(true);
         let path = cx.path(verb);
         spawn(async move {
-            // The dialog may be closed by then; the page still has to show what happened.
+            // The person may have left the page by then.
             match cx.session().send("POST", &path, &body).await {
                 Ok(v) => {
                     result.try_set(wip_lines(&v));
