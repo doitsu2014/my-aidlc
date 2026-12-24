@@ -556,7 +556,12 @@
     .row-acts .menu > [role="menu"] { right: auto; left: 0; }
     .settings .stacked tbody tr { padding: 6px 0; }
     .settings .stacked td { padding: 0; }
-    .tool-path { display: inline; margin-left: 8px; }
+    /* A tool's name and its path share one line. The path scrolls inside itself: cut with an ellipsis,
+       the hidden part stays blank when it is scrolled. As a table the row would grow with the path. */
+    .tools, .tools tbody { display: block; }
+    .tools td:first-child { display: inline-flex; max-width: 100%; align-items: baseline; }
+    .tools td:first-child > b { flex: none; white-space: nowrap; }
+    .tool-path { min-width: 0; margin-left: 8px; overflow-x: auto; white-space: nowrap; }
   }
   @media (prefers-reduced-motion: reduce) { .side { transition: none; } .term.on .term-dot { animation: none; } }
 }

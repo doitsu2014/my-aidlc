@@ -448,13 +448,14 @@ async function layersKept(hub) {
 function settingsScreens() {
   const add = (key, ready, more = {}) => ({
     name: `settings-${key}`, route: "/settings", anchor: key, limit: "settings", ready,
-    more: async (page, what) => {
+    more: async (page, what, size) => {
       const open = await page.$$eval("[role=tab][aria-selected=true]", (all) => all.map((t) => t.id).join());
       const inRow = await page.$eval("[role=tab][aria-selected=true]", (t) => {
         const r = t.getBoundingClientRect();
         return r.left >= 0 && r.right <= innerWidth;
       });
       check("AC14", open === `tab-${key}` && inRow, `${what}: the link opens the section`);
+      await more.also?.(page, what, size);
     },
     ...more,
   });
@@ -468,7 +469,7 @@ function settingsScreens() {
   return [
     add("access", "#token-masked"),
     add("registry", "#registry tbody tr"),
-    add("tools", "#hub-tools tbody tr"),
+    add("tools", "#hub-tools tbody tr", { also: longPaths }),
     add("general", "#settings-panel input"),
     add("repos", "#hub-repos tbody tr td"),
     add("workflow", "#policy-preview"),
@@ -498,6 +499,40 @@ function settingsScreens() {
       await page.select(`${DIALOG} select`, "endpoint");
     } }),
   ];
+}
+
+/** On a phone a tool's name keeps to one line, and all of its path can be read: by touch and with the keyboard. */
+async function longPaths(page, what, size) {
+  if (size === "desktop") return;
+  const wrapped = await page.$$eval("#hub-tools td:first-child > b", (all) => all.filter((b) => {
+    const text = document.createRange();
+    text.selectNodeContents(b);
+    return text.getClientRects().length !== 1;
+  }).map((b) => b.textContent));
+  check("AC2", wrapped.length === 0, `${what}: each tool's name is on one line ${wrapped}`);
+
+  const onPath = () => page.evaluate(() => {
+    const e = document.activeElement;
+    return e.matches("#hub-tools .tool-path") && e.scrollWidth > e.clientWidth;
+  });
+  await page.focus("#tab-tools");
+  for (let i = 0; i < 15 && !(await onPath()); i++) await page.keyboard.press("Tab");
+  const reached = await onPath();
+  check("AC19", reached && (await page.evaluate(focusShows)), `${what}: Tab reaches a long path and shows it`);
+  if (!reached) return;
+  await page.keyboard.press("ArrowRight");
+  check("AC19", await until(() => page.evaluate(() => document.activeElement.scrollLeft > 0), 3000), `${what}: ArrowRight scrolls the path`);
+
+  // The position alone does not prove that a person sees the end.
+  const box = await page.evaluateHandle(() => document.activeElement);
+  await until(() => box.evaluate((e) => {
+    e.scrollLeft = e.scrollWidth;
+    return e.scrollLeft + e.clientWidth >= e.scrollWidth - 1;
+  }));
+  await page.screenshot({ path: path.join(out, `settings-tools-path-end-${what.split(" ").slice(0, 2).join("-")}.png`) });
+  const painted = await box.screenshot();
+  await box.evaluate((e) => (e.style.color = "transparent"));
+  check("R5", !Buffer.from(painted).equals(Buffer.from(await box.screenshot())), `${what}: the end of the path is painted`);
 }
 
 /** The Board's other dialogs. */

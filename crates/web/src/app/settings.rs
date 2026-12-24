@@ -909,7 +909,7 @@ fn ToolsTable(data: Value, install: Callback<String>) -> impl IntoView {
         })
         .collect_view();
     ui! {
-        <div><table class="stacked tight w-full border-collapse">
+        <div><table class="tools stacked tight w-full border-collapse">
             <thead><tr><th>"Tool"</th><th>"Version"</th><th>"Action"</th></tr></thead>
             <tbody>{rows}</tbody>
         </table></div>
@@ -1840,6 +1840,17 @@ mod ssr_tests {
         let html = tools_html(json!({"tools": [tool("rustc", true)], "job": {"state": "idle"}}));
         assert!(html.contains(">Update to stable</button>"), "{html}");
         assert!(html.contains("btn-primary"), "{html}");
+    }
+
+    /// R5: the whole path is on the page, however long it is; a phone scrolls it.
+    #[test]
+    fn tools_table_long_path_is_whole() {
+        let path = format!("/{}/gh", "a-long-folder-name/".repeat(9));
+        let mut gh = tool("gh", false);
+        gh["path"] = json!(path);
+        let html = tools_html(json!({"tools": [gh], "job": {"state": "idle"}}));
+        assert!(html.contains("class=\"tools "), "{html}");
+        assert!(html.contains(&path), "{html}");
     }
 
     /// R13: while the update runs, its button is disabled and the step shows.

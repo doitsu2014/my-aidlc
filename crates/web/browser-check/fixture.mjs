@@ -17,6 +17,12 @@ const STAGES = ["plan", "design", "build", "test", "deploy", "maintain"];
 
 export const VIEWPORTS = [["desktop", 1440, 900], ["narrow", 375, 812]];
 
+// The length of the path to the fake `gh`, the same on every OS: Settings has to hold a long one.
+const TOOL_PATH = 150;
+
+/** Answers `--version`, before the script reads stdin or logs a call. */
+const versioned = (script, version) => script.replace("#!/bin/sh\n", `#!/bin/sh\nif [ "$1" = --version ]; then echo "${version}"; exit 0; fi\n`);
+
 // Each call is one line of claude.calls; claude.mode says how it ends. The question on stdin is read first.
 const FAKE_CLAUDE = `#!/bin/sh
 cat > /dev/null
@@ -93,17 +99,20 @@ export class Hub {
     this.dir = path.join(this.tmp, "sample-hub");
     this.aidlc = path.join(this.dir, ".dtech-aidlc");
     fs.mkdirSync(this.dir, { recursive: true });
-    this.script("claude", FAKE_CLAUDE);
+    // The length is in this folder and not in TMPDIR: Chrome does not start with a long one.
+    this.tools = path.join(this.tmp, "a-long-folder-name-".repeat(8).slice(0, TOOL_PATH - this.tmp.length - "//gh".length));
+    fs.mkdirSync(this.tools);
+    this.script("claude", versioned(FAKE_CLAUDE, "2.1.45 (Claude Code)"));
     // One answer per branch: `pr list --repo <slug> --head <branch>`.
     const gh = fs.readFileSync(path.join(here, "../../../tests/fixtures/fake-gh.sh"), "utf8");
-    this.script("gh", gh.replace('$(echo "$4" | tr / -)"', '$(echo "$4-$6" | tr / -)"').replace('"__DIR__/gh.pr.fail"', '"__DIR__/gh.pr.fail-$(echo "$6" | tr / -)"'));
+    this.script("gh", versioned(gh, "gh version 2.83.0 (2026-11-04)").replace('$(echo "$4" | tr / -)"', '$(echo "$4-$6" | tr / -)"').replace('"__DIR__/gh.pr.fail"', '"__DIR__/gh.pr.fail-$(echo "$6" | tr / -)"'));
     this.claude("title");
     this.env = {
       ...process.env,
       DTECH_AIDLC_HOME: this.home,
       DTECH_AIDLC_ACTOR: "sam",
-      DTECH_AIDLC_CLAUDE: path.join(this.tmp, "claude"),
-      DTECH_AIDLC_GH: path.join(this.tmp, "gh"),
+      DTECH_AIDLC_CLAUDE: path.join(this.tools, "claude"),
+      DTECH_AIDLC_GH: path.join(this.tools, "gh"),
       DTECH_AIDLC_FAKE_KEYCHAIN: path.join(this.tmp, "keychain"),
     };
     // An agent may run these scripts: its session must not look like the hub's. Monitor needs telemetry.
@@ -113,8 +122,9 @@ export class Hub {
     for (const name of REPOS) this.clone(name);
   }
 
+  /** A fake tool in the tools folder; the files it reads and writes are in the temp folder. */
   script(name, text) {
-    fs.writeFileSync(path.join(this.tmp, name), text.replaceAll("__DIR__", this.tmp), { mode: 0o755 });
+    fs.writeFileSync(path.join(this.tools, name), text.replaceAll("__DIR__", this.tmp), { mode: 0o755 });
   }
 
   /** How the next `claude` calls end: title, slow, junk, hang or fail. */
