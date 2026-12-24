@@ -452,21 +452,43 @@ export async function press(page, root, label) {
   await el.click();
 }
 
-/** Types into the Markdown editor with this id, once it is there. */
-export async function write(page, id, text) {
+/** Puts the focus into the Markdown editor with this id, once it is there. */
+async function focusEditor(page, id) {
   const ready = await until(() => page.evaluate((id) => {
     const content = document.getElementById(id)?.shadowRoot?.querySelector(".cm-content");
     content?.focus();
     return !!content;
   }, id));
   if (!ready) throw new Error(`no editor #${id}`);
+}
+
+/** Types into the Markdown editor with this id, once it is there. */
+export async function write(page, id, text) {
+  await focusEditor(page, id);
   await page.keyboard.type(text);
 }
 
-/** What the Markdown editor with this id holds. */
+/** Empties the Markdown editor with this id, as a person does: select all, then Backspace. */
+export async function clear(page, id) {
+  await focusEditor(page, id);
+  // CodeMirror's own rule: on a Mac Ctrl+A only goes to the start of the line.
+  const all = (await page.evaluate(() => /Mac/.test(navigator.platform))) ? "Meta" : "Control";
+  await page.keyboard.down(all);
+  await page.keyboard.press("a");
+  await page.keyboard.up(all);
+  await page.keyboard.press("Backspace");
+  const left = await written(page, id);
+  if (left !== "") throw new Error(`#${id} is not empty: ${left}`);
+}
+
+/** What the Markdown editor with this id holds: "" when it is empty, not its placeholder; null when it is not there. */
 export const written = (page, id) => page.evaluate((id) => {
   const e = document.getElementById(id);
-  return e?.shadowRoot?.querySelector(".cm-content")?.innerText ?? e?.value ?? null;
+  const content = e?.shadowRoot?.querySelector(".cm-content");
+  if (!content) return e?.value ?? null;
+  const lines = [...content.querySelectorAll(".cm-line")];
+  const empty = lines.length === 1 && (!lines[0].textContent || lines[0].querySelector(".cm-placeholder"));
+  return empty ? "" : content.innerText;
 }, id);
 
 /** The text of the first element, or "" when there is none. */

@@ -4,7 +4,7 @@
 // Usage: node intent.mjs <screenshot-dir>. See README.md. REAL_WAIT=1 waits the real 30 s between two refreshes.
 import fs from "node:fs";
 import path from "node:path";
-import { check, focused, Hub, main, outDir, press, reportText, scrollsSideways, textOf, until, VIEWPORTS, write, written } from "./fixture.mjs";
+import { check, clear, focused, Hub, main, outDir, press, reportText, scrollsSideways, textOf, until, VIEWPORTS, write, written } from "./fixture.mjs";
 
 const out = outDir();
 const REAL_WAIT = process.env.REAL_WAIT === "1";
@@ -35,6 +35,12 @@ await main(async () => {
   }
 });
 
+/** JSON with the keys sorted at every level, so two bodies with the same content are the same text. */
+function canonical(body) {
+  const sorted = (_, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
+  return JSON.stringify(body, sorted);
+}
+
 /** The page under test and the synthetic intents on it. */
 function Tester(hub, page) {
   let n = 0;
@@ -63,12 +69,12 @@ function Tester(hub, page) {
     },
     /** The revision on the page: the whole one, as it is sent. */
     revision: () => page.$eval("#binding .font-mono", (e) => e.title),
-    posts: (id) => page.posts.map((p) => `${p.path.replace(`/api/intents/${id}`, "")} ${JSON.stringify(p.body, Object.keys(p.body ?? {}).sort())}`),
+    posts: (id) => page.posts.map((p) => `${p.path.replace(`/api/intents/${id}`, "")} ${canonical(p.body)}`),
     async sent(id, route, body) {
       await until(() => page.posts.length && page.answered === page.posts.length);
       // A second request would follow at once.
       await new Promise((r) => setTimeout(r, 200));
-      const want = `${route} ${JSON.stringify(body, Object.keys(body).sort())}`;
+      const want = `${route} ${canonical(body)}`;
       const got = t.posts(id);
       return [got.length === 1 && got[0] === want, `exactly one POST ${want}${got.length === 1 && got[0] === want ? "" : `, but ${got.join(", ") || "none"}`}`];
     },
@@ -136,7 +142,7 @@ async function reject(t) {
   await t.open(id);
   await t.page.keyboard.press("r");
   check("AC11", await until(async () => (await focused(t.page)) === "gate-reason"), "R opens the reject form with the focus in it");
-  check("AC11", (await written(t.page, "gate-reason")).trim() === "" || (await written(t.page, "gate-reason")) === null || !(await written(t.page, "gate-reason")).startsWith("r"), "the key is not in the text");
+  check("AC11", (await written(t.page, "gate-reason")) === "", "the key is not in the text");
   await press(t.page, "#status", "Reject");
   check("AC11", (await t.alert("A reason is required to reject")) && (await t.nothingSent(id)), "Reject without a reason sends nothing");
   const revision = await t.revision();
@@ -305,11 +311,7 @@ async function refresh(t) {
   check("AC27", (await quiet()) && (await textOf(t.page, "#refresh")).includes("Refresh paused"), "after Cancel it is still paused, and the page says so");
   await press(t.page, "#status", "Reject…");
   await until(() => t.page.$("#gate-reason"));
-  await write(t.page, "gate-reason", "");
-  await t.page.keyboard.down("Control");
-  await t.page.keyboard.press("a");
-  await t.page.keyboard.up("Control");
-  await t.page.keyboard.press("Backspace");
+  await clear(t.page, "gate-reason");
   await press(t.page, "#status", "Cancel");
   await t.blur();
   t.hub.pr("api", id);
