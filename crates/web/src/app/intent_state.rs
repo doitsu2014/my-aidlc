@@ -314,7 +314,7 @@ impl IntentUi {
         }
         let decides = decision_stage(&new.intent);
         if before.as_ref() != Some(&new) {
-            client::keep_place(&["report", "changes", "live-log"]);
+            client::keep_place(&["report", "changes"]);
             self.page.set(Some(new));
         }
         if asked {

@@ -26,7 +26,7 @@ await main(async () => {
       };
     }, REAL_WAIT);
     const t = new Tester(hub, page);
-    for (const part of [approve, override, reject, goBack, staleRevision, reloadToReview, refresh, changedWithDraft, stageChange, noRevision, pausedGate, runEnds, warnings, header, links, keys, answers, extensionsAndFollowUp, reading, wipRequest, dialogs]) {
+    for (const part of [approve, override, reject, goBack, staleRevision, reloadToReview, refresh, changedWithDraft, stageChange, noRevision, pausedGate, runEnds, logPlace, warnings, header, links, keys, answers, extensionsAndFollowUp, reading, wipRequest, dialogs]) {
       await part(t);
     }
     check("AC16", page.problems.length === 0, `no script error or policy message ${page.problems.join("; ")}`);
@@ -446,6 +446,66 @@ async function runEnds(t) {
   check("AC28", await until(async () => (await textOf(t.page, "#status h2")) === "Blocked", 5000), "the run stops while Report is open: the status says so within 5 s");
   check("AC28", (await t.page.$eval("#tab-report", (b) => b.ariaSelected)) === "true", "the tab stays");
   check("AC28", (await t.page.$eval('main [aria-haspopup="menu"]', (b) => b.ariaExpanded)) === "true", "an open menu stays open: the page is not built again");
+}
+
+/** The log stays where its reader is while its run stops; only another run starts at the end again. */
+async function logPlace(t) {
+  const { hub, page } = t;
+  const lines = (word) => Array.from({ length: 400 }, (_, i) => `${word} line ${i + 1}\n`).join("");
+  const run = { started_at: Date.now() - 60000, spawns: 1 };
+  const stopped = { ...run, state: "blocked", reason: "session exited 0 without reporting or asking", log: `${lines("First")}The last line.\n` };
+  const pane = () => page.evaluate(() => {
+    const [log, text] = [document.querySelector("#live-log"), document.querySelector("#live-log pre")];
+    return {
+      top: Math.round(text.scrollTop),
+      atEnd: text.scrollHeight - text.scrollTop - text.clientHeight < 8,
+      long: text.scrollHeight > 4 * text.clientHeight,
+      follow: [...log.querySelectorAll("button")].find((b) => b.textContent === "Follow").ariaPressed === "true",
+      title: log.querySelector(".term-bar span").textContent,
+      text: text.textContent,
+    };
+  });
+  const shows = (part) => until(async () => (await pane()).text.includes(part), 5000);
+  const reads = (id) => page.sent.filter((s) => s === `GET /api/intents/${id}/log`).length;
+  const running = async (title) => {
+    const id = hub.intent(title, "build", { repos: ["api"], reports: true });
+    hub.runner(id, { ...run, state: "running", log: lines("First") });
+    await t.open(id);
+    if (!(await shows("First line 1\n")) || !(await until(async () => (await pane()).atEnd))) throw new Error("the running log is not there");
+    return id;
+  };
+
+  const id = await running("Read the log while it runs");
+  await page.$eval("#live-log pre", (e) => (e.scrollTop = 600));
+  await until(async () => !(await pane()).follow);
+  hub.runner(id, stopped);
+  const last = await shows("The last line.");
+  await until(async () => (await textOf(page, "#status h2")) === "Blocked", 5000);
+  let now = await pane();
+  check("AC28", now.top === 600 && !now.follow, `the run stops while its log is read: the place stays and Follow stays off (${now.top} px, Follow ${now.follow})`);
+  check("AC28", last && now.title === "Last run log", `the last line is there, and the title says that the run is over (${now.title})`);
+  await t.shot("log-place-kept");
+  // The last read may still be on its way.
+  await new Promise((r) => setTimeout(r, 500));
+  const before = reads(id);
+  await new Promise((r) => setTimeout(r, 3500));
+  check("AC28", reads(id) === before, `a stopped run's log is not read any more (${reads(id) - before} more)`);
+
+  await press(page, "#status", "Retry");
+  await until(async () => (await textOf(page, "#status h2")) !== "Blocked");
+  hub.runner(id, { state: "running", started_at: Date.now(), spawns: 2, log: lines("Second") });
+  await shows("Second line 1\n");
+  await until(async () => (await pane()).atEnd, 3000);
+  now = await pane();
+  check("AC28", now.long && now.atEnd && now.follow && now.title === "Live" && !now.text.includes("First"), `another run opens at its end and follows (${now.top} px, Follow ${now.follow}, ${now.title})`);
+
+  const followed = await running("Follow the log to its end");
+  hub.runner(followed, stopped);
+  await shows("The last line.");
+  await until(async () => (await pane()).title === "Last run log", 5000);
+  await until(async () => (await pane()).atEnd, 3000);
+  now = await pane();
+  check("AC28", now.text.endsWith("The last line.\n") && now.atEnd && now.follow, "the run stops while its end is followed: the end stays in view");
 }
 
 // ---- What must be in view ----

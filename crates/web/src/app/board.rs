@@ -1453,18 +1453,18 @@ fn RunnerPanel(cx: IntentUi) -> impl IntoView {
             runner_facts(&s["runner"])
         })
     };
-    // The log is read on its own, so only another run or state starts it again.
+    // The log is read on its own, so only another run builds it again: its reader keeps the place
+    // when the run stops.
     let run = Memo::new(move |_| {
         cx.intent.with(|s| {
             let r = &s["runner"];
-            r.is_object().then(|| {
-                let run = [&r["stage"], &r["started_at"], &r["spawns"]].map(text);
-                (text(&r["state"]), run)
-            })
+            r.is_object()
+                .then(|| [&r["stage"], &r["started_at"], &r["spawns"]].map(text))
         })
     });
+    let state = Memo::new(move |_| cx.intent.with(|s| text(&s["runner"]["state"])));
     let log = move || {
-        run.get().map(|(state, _)| {
+        run.get().map(|_| {
             let tail = cx.intent.with_untracked(|s| text(&s["runner"]["log_tail"]));
             ui! { <LivePanel cx state tail/> }
         })
@@ -1768,47 +1768,66 @@ const LIVE_POLL: std::time::Duration = std::time::Duration::from_millis(1500);
 /// The run log, live: polled while the run is queued or running (the last run's log otherwise),
 /// following the end until the reader scrolls up. `tail` (the intent view's `log_tail`) shows
 /// until the first poll answers. A state change reloads the page, also while another tab is open.
+/// The panel lives as long as its run: `state` changes in it, and the place in the log stays.
 #[component]
-fn LivePanel(cx: IntentUi, state: String, tail: String) -> impl IntoView {
+fn LivePanel(cx: IntentUi, state: Memo<String>, tail: String) -> impl IntoView {
     let live = RwSignal::new(LiveLog {
         text: tail,
         ..LiveLog::default()
     });
     let follow = RwSignal::new(true);
     let busy = StoredValue::new(false);
+    let again = StoredValue::new(false);
     let pre = NodeRef::<leptos::html::Pre>::new();
-    let active = matches!(state.as_str(), "queued" | "running");
+    let active = Memo::new(move |_| state.with(|s| matches!(s.as_str(), "queued" | "running")));
     let poll = move || {
         if busy.get_value() {
             return;
         }
         busy.set_value(true);
-        let state = state.clone();
         spawn(async move {
-            let query = live.with_untracked(LiveLog::query);
-            let path = cx.path(&format!("log{query}"));
-            if let Ok(a) = cx.session().get(&path).await {
-                // The run changed meanwhile, and another panel reads its log.
-                if live.try_update(|l| *l = l.merge(&a)).is_none() {
+            loop {
+                again.set_value(false);
+                let query = live.with_untracked(LiveLog::query);
+                let path = cx.path(&format!("log{query}"));
+                let got = cx.session().get(&path).await;
+                // Another run started meanwhile, and another panel reads its log.
+                if live.is_disposed() {
                     return;
                 }
-                if active && a["state"].as_str() != Some(state.as_str()) && !cx.is_loading() {
-                    cx.reload();
+                let mut more = false;
+                if let Ok(a) = got {
+                    let merged = live.with_untracked(|l| l.merge(&a));
+                    let active = active.get_untracked();
+                    // No timer brings the rest of a run that is over.
+                    more = !active && live.with_untracked(|l| *l != merged);
+                    live.set(merged);
+                    let current = state.with_untracked(|s| a["state"].as_str() == Some(s.as_str()));
+                    if active && !current && !cx.is_loading() {
+                        cx.reload();
+                    }
+                }
+                if !more && !again.get_value() {
+                    break;
                 }
             }
-            busy.try_set_value(false);
+            busy.set_value(false);
         });
     };
-    let first = poll.clone();
-    Effect::new(move |_| first());
-    if active {
-        Effect::new(move |_| {
-            let poll = poll.clone();
+    // At first and at each change of the state, so the last lines of a run that stops are read. A
+    // read that is on its way may be too old: another one follows it.
+    Effect::new(move |_| {
+        state.track();
+        again.set_value(true);
+        poll();
+    });
+    Effect::new(move |_| {
+        if active.get() {
             if let Ok(h) = set_interval_with_handle(poll, LIVE_POLL) {
                 on_cleanup(move || h.clear());
             }
-        });
-    }
+        }
+    });
     // After each update, and when the tab opens (a hidden panel has no height): back to the end
     // while following.
     Effect::new(move |_| {
@@ -1831,10 +1850,16 @@ fn LivePanel(cx: IntentUi, state: String, tail: String) -> impl IntoView {
             el.set_scroll_top(el.scroll_height());
         }
     };
-    let title = if active { "Live" } else { "Last run log" };
+    let title = move || {
+        if active.get() {
+            "Live"
+        } else {
+            "Last run log"
+        }
+    };
     let copy = move |_| live.with_untracked(|l| copy_text(&l.text));
     ui! {
-        <div id="live-log" tabindex="-1" class="term flex-1" class:on=active>
+        <div id="live-log" tabindex="-1" class="term flex-1" class:on=move || active.get()>
             <div class="term-bar">
                 <i class="term-dot"></i>
                 <span class="text-sm font-medium">{title}</span>
