@@ -7,6 +7,8 @@ import { check, focused, Hub, main, outDir, scrollsSideways, textOf, until, VIEW
 const out = outDir();
 const DIALOG = '[role="dialog"][aria-labelledby^="dialog-"]';
 const CANCEL = "#task-delete-cancel";
+// The menu that holds Delete. A closed dialog gives the focus back to it.
+const MENU = "#task-more";
 
 await main(async () => {
   for (const [name, width, height] of VIEWPORTS) await checks(name, width, height);
@@ -61,10 +63,14 @@ async function checks(name, width, height) {
     };
     const visit = async (task) => {
       await hub.open(page, `/board/task/${task}`);
-      if (!(await until(() => page.$("#delete-task")))) throw new Error(`no Delete button for ${task}`);
+      if (!(await until(() => page.$(MENU)))) throw new Error(`no menu for ${task}`);
+    };
+    const openDialog = async () => {
+      await page.click(MENU);
+      await page.click("#delete-task");
     };
     const first = async () => {
-      await page.click("#delete-task");
+      await openDialog();
       await step("#task-delete-confirm", "first step");
       await until(async () => `#${await focused(page)}` === CANCEL);
     };
@@ -94,7 +100,7 @@ async function checks(name, width, height) {
     await fits("the first step");
     await page.click(CANCEL);
     await closed();
-    check("AC4", await until(async () => (await focused(page)) === "delete-task"), `${name}: after Cancel the focus is on Delete again`);
+    check("AC4", await until(async () => (await focused(page)) === "task-more"), `${name}: after Cancel the focus is on the menu again`);
     await first();
     await page.keyboard.press("Escape");
     await closed();
@@ -126,7 +132,7 @@ async function checks(name, width, height) {
     await page.click(CANCEL);
     await closed();
     check("AC9", (await until(async () => (await textOf(page, "#view-task")).includes("Nothing was deleted."))) && hub.everything() === kept, `${name}: "Keep the task" changes nothing and says so`);
-    check("AC9", await until(async () => (await focused(page)) === "delete-task"), `${name}: the focus is on Delete again`);
+    check("AC9", await until(async () => (await focused(page)) === "task-more"), `${name}: the focus is on the menu again`);
 
     // ---- Work that appears after the list was shown ----
     await first();
@@ -213,14 +219,19 @@ async function checks(name, width, height) {
     // ---- The keyboard alone ----
     await visit(keyboard.task);
     const at = (id) => until(async () => (await focused(page)) === id);
-    await page.focus("#delete-task");
-    await page.keyboard.press("Enter");
-    await step("#task-delete-confirm", "first step");
+    const openByKeys = async () => {
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("End");
+      await at("delete-task");
+      await page.keyboard.press("Enter");
+      await step("#task-delete-confirm", "first step");
+    };
+    await page.focus(MENU);
+    await openByKeys();
     await at("task-delete-cancel");
     await page.keyboard.press("Enter");
-    check("AC33", (await closed()) && (await at("delete-task")) && onDisk(keyboard.id), `${name}: Enter on Cancel cancels`);
-    await page.keyboard.press("Enter");
-    await step("#task-delete-confirm", "first step");
+    check("AC33", (await closed()) && (await at("task-more")) && onDisk(keyboard.id), `${name}: Enter on Cancel cancels`);
+    await openByKeys();
     await at("task-delete-cancel");
     const stops = [];
     for (let i = 0; i < 3; i++) {
@@ -250,7 +261,7 @@ async function checks(name, width, height) {
     const { repos } = JSON.parse(fs.readFileSync(registry, "utf8"));
     fs.writeFileSync(registry, JSON.stringify({ repos: [...repos, { name: "docs", github: "acme/docs", description: "docs", path: inside }] }));
     await visit(blocked.task);
-    await page.click("#delete-task");
+    await openDialog();
     await step("#task-delete-refused", "refusal");
     const why = await text();
     check("AC20", why.includes("clones/docs") && why.includes("Nothing was deleted.") && !(await page.$("#task-delete-confirm")) && onDisk(blocked.id), `${name}: a base clone inside a worktree is refused`);

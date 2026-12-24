@@ -259,22 +259,21 @@
   .badge.pr { height: 24px; padding: 0 10px; font-size: 12.5px; }
   .chip.err { color: var(--color-err-text); border-color: color-mix(in srgb, var(--color-err) 35%, transparent); }
   .chip.warn { color: var(--color-warn); border-color: color-mix(in srgb, var(--color-warn) 35%, transparent); }
-  /* The decision card waiting on the reviewer. */
-  .approve { box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-warn) 55%, transparent), 0 8px 30px -12px color-mix(in srgb, var(--color-warn) 40%, transparent); }
-
   /* Board: Kanban columns, task cards and the Needs-you strip. Card padding comes from p-* utilities. */
   .kanban { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; align-items: start; }
   .col { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: var(--radius-lg); background: color-mix(in srgb, var(--color-surface) 55%, transparent); border: 1px solid var(--color-border); }
   .col-hd { display: flex; align-items: center; gap: 8px; padding: 4px 6px 6px; font-weight: 600; font-size: 13px; }
   .col-hd .n { font-size: 11px; color: var(--color-muted); background: var(--color-surface-3); padding: 0 6px; border-radius: 99px; }
-  .tcard { display: flex; flex-direction: column; gap: 10px; }
+  .tcard { display: flex; flex-direction: column; gap: 8px; }
   .tcard:hover { box-shadow: var(--shadow-1), 0 0 0 1px var(--color-border-strong); }
-  .tcard .desc { color: var(--color-muted); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .tcard .desc { color: var(--color-muted); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
   /* Intent ids are slugs, not the mock's short I-42: cap the id column and cut with an ellipsis (full id in title). */
   .irow { display: grid; grid-template-columns: minmax(0, 9rem) minmax(84px, 1fr) auto; gap: 8px; align-items: center; font-size: 12px; }
   .irow .id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .inbox { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-  .inbox .card { display: flex; flex-direction: column; gap: 8px; }
+  /* One Needs-you row: state, title and why (each cut to its line), actions. */
+  .need { display: grid; grid-template-columns: 128px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--color-border); }
+  .need .why { min-width: 0; }
+  .need .line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .id { font: 500 12px var(--font-mono); color: var(--color-muted); }
   /* Stage chip: the hue --c comes from data-stage, never from Rust. */
   .stage { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: 99px; font-size: 11.5px; font-weight: 600;
@@ -306,8 +305,9 @@
   .rm-list li { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); }
   .rm-list, .rm-text { overflow-wrap: anywhere; }
   .rm-list code, .rm-text code { font-size: 12px; }
-  /* The filters of the Board's task table: one row, or two columns under the text on a phone. */
+  /* The filters of the Board's task table: one row; a phone folds the picks behind a button. */
   .filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+  .filters .picks { display: contents; }
   .filters .field { flex: 1 1 130px; min-width: 0; }
   .filters .field.grow { flex: 4 1 220px; }
   .filters :is(input, select) { width: 100%; height: 32px; }
@@ -484,6 +484,7 @@
   .chg-up { @apply text-ok; }
   .chg-down { @apply text-err-text; }
 
+  .phone-only { display: none; }
   /* Below 1024 px (Tailwind's lg): the sidebar is a drawer behind the page bar's menu button
      (.side.open while Overlay::Drawer), panes stack in one column, and rows too wide for the
      screen scroll inside their own box, never the page. Desktop never reaches these rules. */
@@ -500,6 +501,7 @@
     .crumbs { flex: 1 1 calc(100% - 120px); min-width: 0; flex-wrap: wrap; overflow-wrap: anywhere; }
     .btn, .btn-sm, .pagebar button:not(.switch), .pagebar select { height: auto; min-height: 44px; }
     .pick label { min-height: 44px; }
+    .phone-only { display: inline-flex; }
     .irow { grid-template-columns: minmax(0, 1fr) auto; }
     .irow .id { grid-column: 1 / -1; overflow-wrap: anywhere; white-space: normal; }
     /* A table whose rows read as stacked cards (the task's intents). */
@@ -509,9 +511,19 @@
     .stacked tbody tr:last-child { border-bottom: 0; }
     .stacked td { padding: 2px 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
     .stacked tbody tr:hover td { background: none; }
-    .labelled td::before { content: attr(data-label) ": "; color: var(--color-muted); font: 12px var(--font-sans); }
+    /* A compact row: the title on its own line, the other values beside each other. The labels are
+       for screen readers, and in view only where the value does not say what it is. */
+    .tight td { display: inline-block; position: relative; margin-right: 10px; vertical-align: middle; }
+    .tight td.full { display: block; margin: 0; }
+    .tight td::before { content: attr(data-label) ": "; color: var(--color-muted); font: 12px var(--font-sans); }
+    .tight td:not([data-vague])::before { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .filters .picks { display: none; }
+    .filters .picks[data-open] { display: flex; flex-wrap: wrap; gap: 10px; width: 100%; }
+    .filters > .btn { flex: 1 1 auto; justify-content: center; }
     .filters :is(input, select) { height: 44px; }
-    .kanban, .inbox { grid-template-columns: minmax(0, 1fr); }
+    .kanban { grid-template-columns: minmax(0, 1fr); }
+    .kanban > [data-off] { display: none; }
+    .need { grid-template-columns: minmax(0, 1fr); }
     .modal-back { padding: 10px; }
     .modal { max-height: calc(100dvh - 20px); }
     .menu [role="menuitem"], .seg button, .tabs button { min-height: 44px; }
@@ -524,10 +536,6 @@
     .acts .menu > [role="menu"] { right: 0; }
     .strip { flex-wrap: nowrap; overflow-x: auto; }
     .strip > * { flex: none; }
-    .approve .card-ft { flex-direction: column; align-items: stretch; }
-    .approve .card-ft .btn { justify-content: center; }
-    .approve .card-ft .btn-primary { order: -1; }
-    .approve .card-ft > span { order: 1; }
     .ext { grid-template-columns: minmax(0, 1fr); min-height: 0; }
     .ext > * { border-right: 0; border-bottom: 1px solid var(--color-border); }
     .ext > *:last-child { border-bottom: 0; }

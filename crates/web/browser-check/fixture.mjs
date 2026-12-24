@@ -414,12 +414,12 @@ function intercept(page) {
     rules.push(it);
     return () => rules.splice(rules.indexOf(it), 1);
   };
-  /** Holds back each `GET` whose path ends in `end`, until `release()` lets them go or `fail()` answers with a 500. */
-  page.hold = async (end) => {
+  /** Holds back each request (`GET` without a `method`) whose path ends in `end`, until `release()` lets them go or `fail()` answers with a 500. */
+  page.hold = async (end, method = "GET") => {
     const held = [];
     let failing = false;
     const answer = (r) => r.respond({ status: 500, contentType: "application/json", body: '{"error":"hub_unavailable"}' });
-    const stop = await rule("GET", end, (r) => (failing ? answer(r) : held.push(r)));
+    const stop = await rule(method, end, (r) => (failing ? answer(r) : held.push(r)));
     return {
       held,
       release: async () => {
@@ -433,6 +433,8 @@ function intercept(page) {
       stop,
     };
   };
+  /** Answers each request whose path ends in `end` here, so it never reaches the hub: a canned answer. */
+  page.reply = (method, end, status, body) => rule(method, end, (r) => r.respond({ status, contentType: "application/json", body: JSON.stringify(body) }));
   /** Changes the hub's JSON answer to each `GET` whose path ends in `end`. A check that uses it says "(canned answer)". */
   page.change = (end, edit) =>
     rule("GET", end, async (r) => {

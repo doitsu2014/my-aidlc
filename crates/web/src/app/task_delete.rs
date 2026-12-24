@@ -176,7 +176,8 @@ impl Deletion {
         });
     }
 
-    /// Closes the dialog, says that unsaved work was kept, and gives the focus back to Delete.
+    /// Closes the dialog, says that unsaved work was kept, and gives the focus back to the menu it was
+    /// opened from.
     fn close(self) {
         self.next_run();
         if let Some(Step::Losses { paused, .. }) = self.step.get_untracked() {
@@ -184,9 +185,12 @@ impl Deletion {
             self.msg.set(note.replace('`', "").trim().to_owned());
         }
         self.step.set(None);
-        next_tick(|| focus("delete-task"));
+        next_tick(|| focus(TASK_MENU));
     }
 }
+
+/// The `⋯` button of the task's page, which holds Delete.
+pub const TASK_MENU: &str = "task-more";
 
 const CANCEL: &str = "task-delete-cancel";
 

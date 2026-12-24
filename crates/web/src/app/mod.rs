@@ -575,7 +575,7 @@ pub fn Menu(
         open.update(|o| *o = !*o);
         #[cfg(feature = "hydrate")]
         if open.get_untracked() {
-            palette::next_tick(move || menu_keys::focus_item(root, |_, _| 0));
+            palette::next_tick(move || menu_keys::enter(root));
         }
     };
     let rows = move || {
@@ -628,6 +628,20 @@ mod menu_keys {
         let at = at.unwrap_or(items.len().saturating_sub(1));
         if let Some(item) = items.get(pick(at, items.len())) {
             let _ = item.focus();
+        }
+    }
+
+    /// Focuses the first item of a list that just opened, unless a key was faster and chose another.
+    pub(super) fn enter(root: Root) {
+        let chosen = client::active_element().is_some_and(|a| {
+            a.get_attribute("role").as_deref() == Some("menuitem")
+                && root
+                    .try_get_untracked()
+                    .flatten()
+                    .is_some_and(|r| r.contains(Some(&a)))
+        });
+        if !chosen {
+            focus_item(root, |_, _| 0);
         }
     }
 

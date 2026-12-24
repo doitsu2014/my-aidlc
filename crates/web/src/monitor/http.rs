@@ -5812,7 +5812,7 @@ pub(crate) mod tests {
                 "\"New\"",
                 "\"Active\"",
                 "\"Done\"",
-                "Mark Done?",
+                "Done is final.",
                 "waiting for Design",
                 "/api/usage",
                 "Affected repos: chosen at Design",

@@ -27,6 +27,10 @@ pub struct BoardState {
     pub filter: RwSignal<TaskFilter>,
     /// Zero-based.
     pub page: RwSignal<usize>,
+    /// The column a phone shows, by status.
+    pub column: RwSignal<&'static str>,
+    /// Which columns show all their cards.
+    pub unfolded: RwSignal<[bool; 3]>,
     /// A message for the next time the Board opens.
     pub notice: RwSignal<String>,
 }
@@ -37,6 +41,8 @@ impl BoardState {
             view: RwSignal::new(Shown::Columns),
             filter: RwSignal::new(TaskFilter::default()),
             page: RwSignal::new(0),
+            column: RwSignal::new("Active"),
+            unfolded: RwSignal::new([false; 3]),
             notice: RwSignal::new(String::new()),
         }
     }
@@ -123,7 +129,7 @@ pub fn TaskTable(board: BoardState) -> impl IntoView {
         let rows = found.with(|f| f[w.start..w.end].iter().map(task_row).collect_view());
         if w.end > 0 {
             return ui! {
-                <table class="stacked labelled w-full border-collapse">
+                <table class="stacked tight w-full border-collapse">
                     <thead><tr>{COLUMNS.map(|c| ui! { <th scope="col">{c}</th> })}</tr></thead>
                     <tbody>{rows}</tbody>
                 </table>
@@ -177,6 +183,19 @@ fn Filters(board: BoardState, is_filtered: Memo<bool>) -> impl IntoView {
     let statuses = ["New", "Active", "Done"].map(|s| {
         ui! { <option value=s prop:selected=move || status_is(s)>{s}</option> }
     });
+    let unfolded = RwSignal::new(false);
+    let unfold = move || {
+        let set = board.filter.with(|f| {
+            [&f.status, &f.kind, &f.hint]
+                .iter()
+                .filter(|v| !v.is_empty())
+                .count()
+        });
+        match set {
+            0 => "Status, type and repo hint".to_owned(),
+            n => format!("Status, type and repo hint ({n} set)"),
+        }
+    };
     let clear = move |_| {
         board.edit(|f| *f = TaskFilter::default());
         focus("filter-text");
@@ -187,6 +206,9 @@ fn Filters(board: BoardState, is_filtered: Memo<bool>) -> impl IntoView {
                 <input id="filter-text" type="search" prop:value=move || board.filter.with(|f| f.text.clone())
                     on:input=move |ev| board.edit(|f| f.text = event_target_value(&ev))/>
             </Field>
+            <button id="filter-more" type="button" class="btn phone-only" aria-controls="filter-picks" aria-expanded=move || unfolded.get().to_string()
+                on:click=move |_| unfolded.update(|u| *u = !*u)>{unfold}</button>
+            <div id="filter-picks" class="picks" data-open=move || unfolded.get().then_some("")>
             <Field label="Status">
                 <select id="filter-status" on:change=move |ev| board.edit(|f| f.status = event_target_value(&ev))>
                     <option value="" prop:selected=move || status_is("")>"All"</option>{statuses.collect_view()}
@@ -202,22 +224,32 @@ fn Filters(board: BoardState, is_filtered: Memo<bool>) -> impl IntoView {
                     <option value="" prop:selected=move || hint_is("")>"All"</option>{repos}
                 </select>
             </Field>
+            </div>
             <button id="filter-clear" type="button" class="btn" disabled=move || !is_filtered.get() on:click=clear>"Clear filters"</button>
         </div>
+    }
+}
+
+/// The badge of a task's status.
+pub fn task_tone(status: &str) -> &'static str {
+    match status {
+        "Active" => "badge accent",
+        "Done" => "badge ok",
+        _ => "badge",
     }
 }
 
 fn task_row(t: &Value) -> impl IntoView {
     let none = || ui! { <span class="text-muted">"none"</span> };
     let (id, title, status) = (text(&t["id"]), text(&t["title"]), text(&t["status"]));
-    let tone = match status.as_str() {
-        "Active" => "badge accent",
-        "Done" => "badge ok",
-        _ => "badge",
-    };
+    let tone = task_tone(&status);
     let kind = type_badge(t);
+    // On a phone only a cell whose value says nothing by itself shows its label.
+    let is_vague = |empty: bool| empty.then_some("");
+    let vague_kind = is_vague(kind.is_none());
     let no_kind = kind.is_none().then(none);
     let hints = rows_of(&t["repo_hints"]);
+    let vague_hints = is_vague(hints.is_empty());
     let no_hints = hints.is_empty().then(none);
     let hints = hints
         .iter()
@@ -227,11 +259,11 @@ fn task_row(t: &Value) -> impl IntoView {
     ui! {
         <tr>
             <td data-label=c_id class="font-mono text-xs">{id.clone()}</td>
-            <td data-label=c_title><NavLink href=format!("/board/task/{id}")>{title}</NavLink></td>
-            <td data-label=c_type>{kind}{no_kind}</td>
+            <td data-label=c_title class="full"><NavLink href=format!("/board/task/{id}")>{title}</NavLink></td>
+            <td data-label=c_type data-vague=vague_kind>{kind}{no_kind}</td>
             <td data-label=c_status><span class=tone>{status}</span></td>
-            <td data-label=c_hints>{hints}{no_hints}</td>
-            <td data-label=c_intents>{rows_of(&t["intents"]).len()}</td>
+            <td data-label=c_hints data-vague=vague_hints>{hints}{no_hints}</td>
+            <td data-label=c_intents data-vague="">{rows_of(&t["intents"]).len()}</td>
         </tr>
     }
 }

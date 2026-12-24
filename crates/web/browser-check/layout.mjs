@@ -1,9 +1,9 @@
 // Browser check: how much each page shows, and whether a person can read and use it: size limits, what is in view,
 // repeated actions, sideways scroll, contrast, dialog frames and the keyboard, at 1440x900 and 375x812, dark and light.
-// Usage: node layout.mjs <screenshot-dir>. See README.md.
+// Usage: node layout.mjs <screenshot-dir> [part of a screen name]. See README.md.
 import fs from "node:fs";
 import path from "node:path";
-import { check, Hub, main, outDir, press, reportText, scrollsSideways, until, VIEWPORTS } from "./fixture.mjs";
+import { check, Hub, main, outDir, press, reportText, scrollsSideways, textOf, until, VIEWPORTS } from "./fixture.mjs";
 
 // The limits. `screens` is the document's height in windows, `controls` counts what can be pressed or filled in the
 // page area on desktop. A new feature that breaks one is regrouped; a higher limit needs the hub operator's approval.
@@ -13,6 +13,11 @@ const LIMITS = {
   monitor: { desktop: 1.5, narrow: 2.5, controls: 30 },
   // One checkbox per row.
   picking: { desktop: 1.5, narrow: 2.5 },
+  board: { desktop: 1, narrow: 1.5, controls: 12 },
+  busy: { desktop: 1.5, narrow: 2.5, controls: 25 },
+  // Plus one link per row.
+  table: { desktop: 1.3, narrow: 2.5, controls: 13 },
+  task: { desktop: 1, narrow: 1.4, controls: 10 },
   dialog: { controls: 13 },
 };
 
@@ -24,10 +29,16 @@ const out = outDir();
 const THEMES = ["dark", "light"];
 const DIALOG = '[aria-modal="true"]:not(#sidebar)';
 
-/** The hub's data and the screens on it. A screen is `{ name, route, open, limit, ... }`; see `look`. */
-function screens(hub) {
-  return [...intentScreens(hub), ...monitorScreens(), ...boardScreens(hub)];
-}
+/**
+ * What each hub holds and its screens, with the checks that follow on the same hub. A screen is
+ * `{ name, route, open, limit, ... }`; see `look`.
+ */
+const HUBS = [
+  { screens: (hub) => [...intentScreens(hub), ...monitorScreens()], after: [repoFilter, sidebar, dialogKeys] },
+  { screens: (hub) => [...taskScreens(hub), ...boardDialogs()] },
+  { screens: busyBoard },
+  { screens: sampleBoard },
+];
 
 /** Every state of the intent page this hub can make, its tabs, its open forms and its two dialogs. */
 function intentScreens(hub) {
@@ -218,12 +229,15 @@ async function sidebar(hub) {
   }
 }
 
-/** Monitor on a hub without events and on a machine without repos. */
-async function emptyMonitor() {
+/** The Board without tasks, Monitor without events and on a machine without repos. */
+async function emptyHub() {
   const hub = new Hub();
   try {
     await hub.serve();
     const page = await hub.page(1440, 900);
+    await hub.open(page, "/board");
+    check("AC2", (await textOf(page, "main")).includes("No tasks. Create the first one with + New task.") && !(await page.$("#needs")), "no tasks: the Board says how to start");
+    await page.screenshot({ path: path.join(out, "board-empty.png") });
     const stop = await page.change("/api/events", (v) => ({ ...v, events: v.events.map((e) => ({ ...e, ts: "2020-01-01T00:00:00Z" })).concat({ event: "seed", ts: "2020-01-01T00:00:00Z", trace_id: "", outcome: "ok" }) }));
     await hub.open(page, "/monitor");
     check("AC8", await until(() => page.$eval("#range-empty", (e) => e.checkVisibility())), "no events in the range: Overview says so (canned answer)");
@@ -241,8 +255,129 @@ async function emptyMonitor() {
   }
 }
 
-function boardScreens(hub) {
-  hub.task("Clean up the orders page", { type: "bug", hints: ["web"], description: "Buyers cannot see which orders were cancelled.\n\n- Show the status in the list" });
+const DESCRIPTION = "Buyers cannot see which orders were cancelled. Show the status and page the list.";
+const KINDS = ["bug", "story", "feature"];
+
+/** `n` tasks without intents. */
+const plainTasks = (hub, n) => Array.from({ length: n }, (_, i) => hub.task(`Sample task ${i + 1}`, { type: KINDS[i % 3], hints: ["web"], description: DESCRIPTION }));
+
+/** A task of the Board with one intent at `stage`, whose runner row is `runner`. Returns the intent's id. */
+function activeTask(hub, i, title, intent, stage, runner, more = {}) {
+  const task = hub.task(title, { type: KINDS[i % 3], hints: ["api", "web"], description: DESCRIPTION });
+  const id = hub.intent(intent, stage, { task, repos: ["api", "web"], reports: true, ...more });
+  if (runner) hub.runner(id, runner);
+  return id;
+}
+
+/** 11 New and 5 Active tasks, 4 intents that need a person. */
+function busyBoard(hub) {
+  const gate = { ready: true, policy: "human", pushed: true };
+  const waits = { state: "awaiting_approval" };
+  const refused = "push refused, the GitHub login has no workflow permission: api: refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope";
+  activeTask(hub, 0, "Orders list shows cancelled orders", "Session ended early", "build", { state: "blocked", reason: "session exited 0 without reporting or asking" });
+  activeTask(hub, 1, "Fix the login loop", "Push refused", "deploy", { state: "blocked", reason: refused });
+  const failed = activeTask(hub, 2, "Speed up the build", "CI fails on the PR", "deploy", waits, gate);
+  hub.pr("api", failed, { conclusion: "FAILURE" });
+  activeTask(hub, 3, "Page the invoices", "Approve the test report", "test", waits, gate);
+  activeTask(hub, 4, "Rename orders to purchases", "Build is running", "build", { state: "running" });
+  plainTasks(hub, 11);
+  const needs = { inView: [["#needs", "AC4"], ["main .btn-primary", "AC4"]], ready: "#needs" };
+  return [
+    { name: "board-busy", route: "/board", limit: "busy", tall: ["#needs", { desktop: 220, narrow: 460 }], ...needs, more: phoneColumns },
+    { name: "board-needs-all", route: "/board", open: (page) => press(page, "#needs", "+1 more"), ...needs },
+  ];
+}
+
+/** On a phone the Board shows one column, which its switch picks. */
+async function phoneColumns(page, what, size) {
+  const shown = () => page.$$eval(".kanban > .col", (all) => all.filter((c) => c.checkVisibility()).map((c) => c.ariaLabel).join());
+  if (size === "desktop") return check("AC2", (await shown()) === "New,Active,Done", `${what}: three columns`);
+  check("AC2", (await shown()) === "Active", `${what}: only the Active column`);
+  await press(page, "main [role=group]", "New");
+  check("AC2", await until(async () => (await shown()) === "New"), `${what}: the switch shows New`);
+}
+
+/** The Board of the intent's sample: 2 New, 3 Active, 11 Done, nothing to decide; as columns and as a table. */
+function sampleBoard(hub) {
+  for (const id of plainTasks(hub, 11)) hub.cli(["task", "done", id]);
+  activeTask(hub, 0, "Page the invoices", "Show ten invoices", "test", { state: "running" });
+  activeTask(hub, 1, "Speed up the build", "Cache the crates", "build", { state: "queued" });
+  activeTask(hub, 2, "Rename orders to purchases", "Rename the page", "design", { state: "paused" });
+  plainTasks(hub, 2);
+  // 16 rows.
+  const table = { route: "/board", limit: "table", extra: 16, open: (page) => page.click("#view-table"), ready: "#task-table tbody tr" };
+  return [
+    { name: "board-sample", route: "/board", limit: "board", ready: ".tcard", inView: [["main .btn-primary", "AC4"]] },
+    { name: "board-table", ...table },
+    { name: "board-table-filters", ...table, limit: undefined, open: async (page, size) => {
+      await page.click("#view-table");
+      if (size === "narrow") await page.click("#filter-more");
+      await page.type("#filter-text", "zebra");
+    }, ready: "#table-empty" },
+  ];
+}
+
+/** A task in each of its states, its two forms, and each step of Delete. */
+function taskScreens(hub) {
+  const task = (title) => hub.task(title, { type: "bug", hints: ["api", "web"], description: DESCRIPTION });
+  const open = task("Orders list shows cancelled orders");
+  const id = hub.intent("Session ended early", "build", { task: open, repos: ["api", "web"], reports: true, files: { api: ["notes.txt", "target/app"] } });
+  hub.runner(id, { state: "blocked", reason: "session exited 0 without reporting or asking" });
+  hub.usage([{ session_id: "6f1c02aa", owner: id, input: 1204551, output: 88102 }]);
+  const empty = task("Clean up the orders page");
+  const [ready, finished] = ["Ship the export", "Ship the filter"].map((title) => {
+    const t = task(title);
+    for (const n of [1, 2]) {
+      const id = hub.intent(`${title} ${n}`, "done", { task: t, repos: ["api"] });
+      // The hub queued it when it was new; no run of a finished intent waits.
+      hub.sql("c.execute('DELETE FROM runner WHERE hub=? AND intent=?', (args[0], args[1]))", hub.dir, id);
+    }
+    return t;
+  });
+  hub.cli(["task", "done", finished]);
+  const add = (name, id, more = {}) => ({ name: `task-${name}`, route: `/board/task/${id}`, limit: "task", ready: "main .facts", inView: [["main .btn-primary", "AC4"]], primaries: 1, ...more });
+  const menu = async (page, label) => {
+    await page.click("#task-more");
+    await press(page, "[role=menu]", label);
+  };
+  const form = (name, more) => add(name, open, { limit: undefined, dialog: true, ...more });
+  const remove = (name, ready, more) => form(`delete-${name}`, { ready, ...more });
+  const confirm = async (page) => {
+    await menu(page, "Delete");
+    await until(() => page.$("#task-delete-confirm"));
+    await page.click("#task-delete-confirm");
+  };
+  /** A step that this hub cannot repeat: the answer to `method` on `end` is canned. */
+  const canned = (name, ready, method, end, answer, act, more = {}) => {
+    let stop;
+    const open = async (page) => {
+      stop = await answer(page, method, end);
+      await act(page);
+    };
+    return remove(name, ready, { open, after: () => stop(), ...more });
+  };
+  const kept = { intents: [{ id, repos: [{ name: "api", removed: true }, { name: "web", error: "web: could not delete `/srv/sample-hub/.dtech-aidlc/worktrees/.trash/x/web`: Permission denied" }] }], closed: [id], warnings: [] };
+  const refused = { refused: { message: "`web` is used as a base clone inside a worktree." } };
+  const reply = (body) => (page, method, end) => page.reply(method, end, 200, body);
+  return [
+    add("open", open),
+    add("empty", empty),
+    add("ready", ready),
+    add("finished", finished, { primaries: 0, inView: [["#task-more", "AC4"]] }),
+    add("menu", open, { limit: undefined, open: (page) => page.click("#task-more"), ready: "[role=menu]" }),
+    form("add-intent", { open: (page) => press(page, "main", "+ Add intent") }),
+    form("edit", { open: (page) => menu(page, "Edit"), ready: `${DIALOG} .cm-content, ${DIALOG} .ed` }),
+    remove("plan", "#task-delete-confirm", { open: (page) => menu(page, "Delete") }),
+    remove("losses", "#task-delete-ack", { open: confirm }),
+    // It has no buttons while files are deleted.
+    canned("progress", "#task-delete-progress", "POST", "/delete", async (page, method, end) => (await page.hold(end, method)).stop, confirm, { dialog: "no buttons" }),
+    canned("partial", "#task-delete-result", "POST", "/delete", reply(kept), confirm),
+    canned("refused", "#task-delete-refused", "GET", "/deletion", reply(refused), (page) => menu(page, "Delete")),
+  ];
+}
+
+/** The Board's other dialogs. */
+function boardDialogs() {
   return [
     {
       name: "new-task",
@@ -257,29 +392,32 @@ function boardScreens(hub) {
 }
 
 await main(async () => {
-  const hub = new Hub();
-  try {
-    const all = screens(hub);
-    await hub.serve();
-    for (const route of new Set(all.map((s) => s.route.split("#")[0]))) {
-      const policy = (await fetch(hub.origin + route)).headers.get("content-security-policy");
-      check("AC16", policy?.replace(/'nonce-[^']+'/, "'nonce-'") === POLICY, `${route}: the security policy did not change`);
-    }
-    for (const [size, width, height] of VIEWPORTS) {
-      for (const theme of THEMES) {
-        const page = await hub.page(width, height, theme);
-        for (const screen of all) await look(hub, page, screen, size, theme);
-        check("AC16", page.problems.length === 0, `${size} ${theme}: no script error or policy message ${page.problems.join("; ")}`);
-        await page.close();
+  // A part of a name picks the screens to look at, for work on one page.
+  const [only] = process.argv.slice(3);
+  for (const { screens, after = [] } of HUBS) {
+    const hub = new Hub();
+    try {
+      const all = screens(hub).filter((s) => !only || s.name.includes(only));
+      if (!all.length) continue;
+      await hub.serve();
+      for (const route of new Set(all.map((s) => s.route.split("#")[0]))) {
+        const policy = (await fetch(hub.origin + route)).headers.get("content-security-policy");
+        check("AC16", policy?.replace(/'nonce-[^']+'/, "'nonce-'") === POLICY, `${route}: the security policy did not change`);
       }
+      for (const [size, width, height] of VIEWPORTS) {
+        for (const theme of THEMES) {
+          const page = await hub.page(width, height, theme);
+          for (const screen of all) await look(hub, page, screen, size, theme);
+          check("AC16", page.problems.length === 0, `${size} ${theme}: no script error or policy message ${page.problems.join("; ")}`);
+          await page.close();
+        }
+      }
+      if (!only) for (const run of after) await run(hub);
+    } finally {
+      await hub.close();
     }
-    await repoFilter(hub);
-    await sidebar(hub);
-    await dialogKeys(hub);
-  } finally {
-    await hub.close();
   }
-  await emptyMonitor();
+  if (!only) await emptyHub();
 });
 
 /** Opens a screen, saves its picture and runs every check that applies to it. */
@@ -295,14 +433,17 @@ async function look(hub, page, screen, size, theme) {
   const dim = await page.evaluate(contrast, root);
   check("AC18", dim.length === 0, `${what}: all text can be read ${dim.slice(0, 4).join("; ")}`);
   check("AC17", !(await scrollsSideways(page)), `${what}: no sideways scroll`);
-  if (screen.dialog) return dialog(page, screen, what);
+  if (screen.dialog) {
+    await dialog(page, screen, what);
+    return screen.after?.();
+  }
   const n = await page.evaluate(controls, "main");
   const limit = LIMITS[screen.limit];
   if (limit) {
     const tall = await page.evaluate(() => document.documentElement.scrollHeight / innerHeight);
     check("AC2", tall <= limit[size] + 0.005, `${what}: ${tall.toFixed(2)} screens, limit ${limit[size]}`);
     const most = (limit.controls ?? Infinity) + (screen.extra ?? 0);
-    if (size === "desktop" && most < Infinity) check("AC2", n.length <= most, `${what}: ${n.length} controls, limit ${most}`);
+    if (size === "desktop" && most < Infinity) check("AC2", n.length <= most, `${what}: ${n.length} controls, limit ${most}${n.length > most ? `: ${n.join(", ")}` : ""}`);
   }
   const twice = await page.evaluate(repeats, "main");
   check("AC6", twice.length === 0, `${what}: no action is offered twice ${twice.slice(0, 4).join("; ")}`);
@@ -312,6 +453,11 @@ async function look(hub, page, screen, size, theme) {
   }
   for (const [selector, ac = "AC3"] of size === "desktop" ? (screen.inView ?? []) : []) {
     check(ac, await page.evaluate(inView, selector), `${what}: ${selector} is in view`);
+  }
+  if (screen.tall) {
+    const [selector, most] = screen.tall;
+    const px = await page.$eval(selector, (e) => Math.round(e.getBoundingClientRect().height));
+    check("AC2", px <= most[size], `${what}: ${selector} is ${px} px high, limit ${most[size]}`);
   }
   if (screen.more) await screen.more(page, what, size);
 }
@@ -395,7 +541,7 @@ function controls(root) {
     .map((e) => (e.ariaLabel || e.textContent || e.placeholder || e.type).trim());
 }
 
-/** AC6: actions with the same name, or links to the same place, twice on the same item. */
+/** AC6: actions with the same name, or links to the same place of a page, twice on the same item. */
 function repeats(root) {
   const seen = new Map();
   const found = [];
@@ -403,7 +549,7 @@ function repeats(root) {
     if (!e.checkVisibility({ visibilityProperty: true }) || e.closest(".sr-only")) continue;
     const item = e.closest("tr, li, article") ?? document;
     const keys = [`"${(e.ariaLabel || e.textContent).trim()}"`];
-    if (e.href) keys.push(`link to ${new URL(e.href).pathname}${new URL(e.href).host === location.host ? "" : e.href}`);
+    if (e.href) keys.push(`link to ${e.href}`);
     for (const key of keys) {
       const items = seen.get(key) ?? new Set();
       if (items.has(item)) found.push(key);
