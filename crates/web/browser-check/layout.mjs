@@ -18,6 +18,7 @@ const LIMITS = {
   // Plus one link per row.
   table: { desktop: 1.3, narrow: 2.5, controls: 13 },
   task: { desktop: 1, narrow: 1.4, controls: 10 },
+  extensions: { desktop: 1, narrow: 1.5, controls: 20 },
   dialog: { controls: 13 },
 };
 
@@ -38,6 +39,7 @@ const HUBS = [
   { screens: (hub) => [...taskScreens(hub), ...boardDialogs()] },
   { screens: busyBoard },
   { screens: sampleBoard },
+  { screens: extensionScreens, after: [layersKept] },
 ];
 
 /** Every state of the intent page this hub can make, its tabs, its open forms and its two dialogs. */
@@ -374,6 +376,70 @@ function taskScreens(hub) {
     canned("partial", "#task-delete-result", "POST", "/delete", reply(kept), confirm),
     canned("refused", "#task-delete-refused", "GET", "/deletion", reply(refused), (page) => menu(page, "Delete")),
   ];
+}
+
+/** The three layers of a file, a file whose layers conflict, a hub without the open file, and the wizard. */
+function extensionScreens(hub) {
+  const design = "## Accessibility considerations\nHow the design meets WCAG AA.\n";
+  hub.extension("templates", "design", design);
+  hub.extension("templates", "design", "## Data\nWhich tables change.\n", "web");
+  // The same heading in two layers.
+  hub.extension("templates", "deploy", "## Rollout\nWho publishes.\n");
+  hub.extension("templates", "deploy", "## Rollout\nHow to undo it.\n", "api");
+  const add = (name, more = {}) => ({ name: `extensions-${name}`, route: "/board/extensions", limit: "extensions", ready: "#ext-tab-hub", ...more });
+  const tab = (key) => async (page) => {
+    await page.waitForSelector(`#ext-tab-${key}`);
+    await page.click(`#ext-tab-${key}`);
+  };
+  const conflict = async (page, what, size) => {
+    const marked = await page.$$eval(size === "desktop" ? ".tree li button" : ".tree option", (all) => all.filter((e) => e.textContent.includes("conflict")).map((e) => e.textContent.trim().split(/[ ·]|conflict/)[0]));
+    check("AC32", marked.join() === "deploy", `${what}: deploy is marked as a conflict (${marked})`);
+    const lists = await page.$$eval(".tree ul, .tree select", (all) => all.filter((e) => e.checkVisibility()).length);
+    check("AC2", lists === 1, `${what}: the files are listed once`);
+  };
+  return [
+    add("hub", { ready: ".ed [data-dtech-editor]:not([hidden])", inView: [["main .btn-primary", "AC4"]], primaries: 1, more: conflict }),
+    add("standard", { open: tab("standard"), primaries: 0 }),
+    add("repo", { open: tab("repo"), primaries: 0 }),
+    add("agents", { open: async (page) => {
+      await page.waitForSelector("#ext-tab-hub");
+      await press(page, ".tree", "Agents 7");
+    } }),
+    add("conflict", { open: async (page, size) => {
+      await page.waitForSelector("#ext-tab-hub");
+      if (size === "desktop") await page.evaluate(() => [...document.querySelectorAll(".tree li button")].find((b) => b.textContent.startsWith("deploy")).click());
+      else await page.evaluate(() => {
+        const s = [...document.querySelectorAll(".tree select")].find((x) => x.checkVisibility());
+        s.value = "deploy";
+        s.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    }, ready: "main .callout.err li", limit: undefined }),
+    add("wizard", { open: (page) => press(page, "main", "Expand wizard"), dialog: true, ready: `${DIALOG} .ed`, limit: undefined }),
+  ];
+}
+
+/** The chosen repo stays while the layer and the file change, and an unsaved hub draft stays while the layer changes. */
+async function layersKept(hub) {
+  const page = await hub.page(1440, 900);
+  await hub.open(page, "/board/extensions");
+  await page.waitForSelector(".ed [data-dtech-editor]:not([hidden])");
+  await page.evaluate(() => document.querySelector(".ed [data-dtech-editor]").shadowRoot.querySelector(".cm-content").focus());
+  await page.keyboard.type("Draft one. ");
+  const brief = () => textOf(page, ".brief");
+  check("AC8", await until(async () => (await brief()).includes("Draft one.")), "Hub tab: the resolved brief follows the unsaved draft");
+  await page.click("#ext-tab-repo");
+  await page.select("#ext-repo", "web");
+  check("AC8", await until(async () => (await brief()).includes("Which tables change.") && (await brief()).includes("Draft one.")), "Repo tab: the brief of the chosen repo, with the unsaved draft");
+  await page.click("#ext-tab-standard");
+  check("AC8", await until(async () => !(await brief()).includes("Which tables change.")), "Standard tab: the hub's brief");
+  await page.click("#ext-tab-hub");
+  check("AC8", await page.evaluate(() => document.querySelector(".ed [data-dtech-editor]").shadowRoot.querySelector(".cm-content").textContent.includes("Draft one.")), "the draft is still in the editor");
+  await page.evaluate(() => [...document.querySelectorAll(".tree li button")].find((b) => b.textContent.startsWith("deploy")).click());
+  await until(() => page.$eval("main .callout.err", (e) => e.checkVisibility()).catch(() => false));
+  await page.click("#ext-tab-repo");
+  check("AC8", (await page.$eval("#ext-repo", (s) => s.value)) === "web", "another file: the chosen repo stays");
+  check("AC16", page.problems.length === 0, `extensions: no script error ${page.problems.join("; ")}`);
+  await page.close();
 }
 
 /** The Board's other dialogs. */

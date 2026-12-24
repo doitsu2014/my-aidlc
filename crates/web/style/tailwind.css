@@ -422,16 +422,19 @@
 
   /* Extensions: tree | editor card | resolved pane. The tree items are buttons (the selection is
      page state, not a URL). */
-  .ext { display: grid; grid-template-columns: 240px minmax(0, 1fr) minmax(0, 1fr); min-height: 560px; }
+  .ext { display: grid; grid-template-columns: 240px minmax(0, 1.1fr) minmax(0, 1fr); min-height: 560px; }
   .ext > * { min-width: 0; border-right: 1px solid var(--color-border); overflow: auto; }
   .ext > *:last-child { border-right: 0; }
-  .tree { display: flex; flex-direction: column; gap: 2px; padding: 10px; }
-  .tree button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--color-text); font-size: 13px; font-weight: 400; text-align: left; }
-  .tree button:hover { background: var(--color-surface-2); }
-  .tree button[aria-current="true"] { background: var(--color-accent-dim); color: var(--color-accent); }
+  .tree { display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+  .tree .seg { display: flex; }
+  .tree li button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--color-text); font-size: 13px; font-weight: 400; text-align: left; }
+  .tree li button:hover { background: var(--color-surface-2); }
+  .tree li button[aria-current="true"] { background: var(--color-accent-dim); color: var(--color-accent); }
   .tree .hr { margin-left: auto; display: flex; gap: 3px; }
   .tree .hr span { width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font: 600 10px var(--font-mono); background: var(--color-surface-3); color: var(--color-muted); }
-  .tree .hr span.on { background: var(--color-accent-dim); color: var(--color-accent); }
+  .tree .hr span.on { background: #4f46e5; color: #fff; }
+  .brief { margin: 0; padding: 14px 16px; max-height: 620px; overflow: auto; font: 12px/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .brief[hidden] { display: none; }
   .tabs { display: flex; flex: none; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--color-border); overflow-x: auto; overflow-y: hidden; }
   .tabs .n { margin-left: 6px; font-size: 11px; color: var(--color-muted); }
   .pane { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
@@ -502,6 +505,9 @@
     .btn, .btn-sm, .pagebar button:not(.switch), .pagebar select { height: auto; min-height: 44px; }
     .pick label { min-height: 44px; }
     .phone-only { display: inline-flex; }
+    .desk-only { display: none; }
+    .brief { max-height: 240px; }
+    .tree .select { width: 100%; min-height: 44px; }
     .irow { grid-template-columns: minmax(0, 1fr) auto; }
     .irow .id { grid-column: 1 / -1; overflow-wrap: anywhere; white-space: normal; }
     /* A table whose rows read as stacked cards (the task's intents). */

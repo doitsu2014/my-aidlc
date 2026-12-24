@@ -8315,9 +8315,8 @@ pub(crate) mod tests {
         };
         let hub = page(Mode::Hub, true);
         for s in [
-            "Agents · 1",
-            "Templates · 1",
-            "Expand wizard",
+            ">Agents 1<",
+            ">Templates 1<",
             "Hub layer",
             "class=\"tree",
             "badge warn plain",
@@ -8325,20 +8324,82 @@ pub(crate) mod tests {
         ] {
             assert!(hub.contains(s), "{s} in {hub}");
         }
-        assert!(hub.find("Agents · 1") < hub.find("Templates · 1"));
+        assert!(hub.find(">Agents 1<") < hub.find(">Templates 1<"));
         assert_eq!(hub.matches("aria-current=\"true\"").count(), 1, "{hub}");
         let current = &hub[hub.find("aria-current=\"true\"").unwrap()..];
         let current = &current[..current.find("</button>").unwrap()];
         assert!(current.contains(">design<"), "{current}");
         let m1 = page(Mode::Repo, false);
         assert!(
-            m1.contains("Agents · 1") && m1.contains("Templates · 1"),
+            m1.contains(">Agents 1<") && m1.contains(">Templates 1<"),
             "{m1}"
         );
         assert!(
-            !m1.contains("conflict") && !m1.contains(">Hub layer</button>"),
+            !m1.contains("conflict") && !m1.contains("id=\"ext-tab-hub\""),
             "{m1}"
         );
+    }
+
+    /// AC32 (R5): a file whose layers conflict is marked in the list and in the phone's select.
+    #[test]
+    fn ext_conflict_is_marked_in_list_and_select() {
+        use crate::app::{extensions::ExtensionsPage, render, Mode};
+        use leptos::prelude::*;
+        let html = render(Mode::Hub, || {
+            let (mut list, detail) = ext_fixture();
+            list["items"][0]["conflict"] = serde_json::json!(true);
+            let (selected, saved, reload) = (
+                RwSignal::new(("template".to_owned(), "design".to_owned())),
+                RwSignal::new(String::new()),
+                RwSignal::new(0),
+            );
+            view! { <ExtensionsPage list detail selected saved reload/> }
+        });
+        assert_eq!(html.matches(">conflict</span>").count(), 1, "{html}");
+        assert!(html.contains(">design · H · conflict</option>"), "{html}");
+        assert!(html.contains(">dtech-aidlc-designer</option>"), "{html}");
+    }
+
+    /// AC32, R5: the Standard and Hub tabs show the hub's resolved brief, the Repo tab the chosen
+    /// repo's; the chosen repo stays while the tab changes, and only the Repo tab offers it.
+    #[test]
+    fn ext_brief_follows_the_tab_and_keeps_the_repo() {
+        use crate::app::{
+            extensions::{ExtensionsPage, Place},
+            render, Mode,
+        };
+        use leptos::prelude::*;
+        let page = |layer: &'static str| {
+            render(Mode::Hub, move || {
+                let (mut list, mut detail) = ext_fixture();
+                list["repos"] = serde_json::json!([{"name": "a"}, {"name": "b"}]);
+                detail["preview"] =
+                    serde_json::json!({"-": "hub brief", "a": "brief of a", "b": "brief of b"});
+                let (selected, saved, reload) = (
+                    RwSignal::new(("template".to_owned(), "design".to_owned())),
+                    RwSignal::new(String::new()),
+                    RwSignal::new(0),
+                );
+                let place = Place::new(Mode::Hub);
+                place.repo.set("b".to_owned());
+                place.layer.set(layer);
+                view! { <ExtensionsPage list detail selected saved reload place/> }
+            })
+        };
+        for (layer, brief, hides_repo) in [
+            ("standard", ">hub brief</span>", true),
+            ("hub", ">hub brief</span>", true),
+            ("repo", ">brief of b</span>", false),
+        ] {
+            let html = page(layer);
+            assert!(html.contains(brief), "{layer}: {html}");
+            assert!(html.contains("R repo (b)"), "{layer}: {html}");
+            let select = html.find("id=\"ext-repo\"").expect("the repo select");
+            // The tag around the select's own row.
+            let pane = html[..select].rsplit("<div").nth(1).unwrap();
+            let pane = &pane[..pane.find('>').unwrap()];
+            assert_eq!(pane.contains("hidden"), hides_repo, "{layer}: {pane}");
+        }
     }
 
     /// AC11/AC16 (R11): the editor card shows the layer tabs, path, rev chip and validation footer
@@ -8362,8 +8423,8 @@ pub(crate) mod tests {
         for s in [
             "role=\"tablist\"",
             ">Standard<",
-            ">Hub ✎<",
-            ">Repo 🔒<",
+            ">Hub<",
+            ">Repo<",
             "aria-label=\"Hub layer, editable\"",
             "aria-label=\"Repo layer, read-only\"",
             ".dtech-aidlc/templates/design.md",
@@ -8387,12 +8448,12 @@ pub(crate) mod tests {
             ">Copy path<",
             "aria-label=\"Copy path .dtech-aidlc/templates/design.md\"",
             "in the repo and commit",
-            ">Repo 🔒<",
+            ">Repo<",
         ] {
             assert!(m1.contains(s), "{s} in {m1}");
         }
         assert!(
-            !m1.contains("Hub ✎") && !m1.contains("Save hub layer"),
+            !m1.contains("id=\"ext-tab-hub\"") && !m1.contains("Save hub layer"),
             "{m1}"
         );
     }
@@ -8636,17 +8697,26 @@ pub(crate) mod tests {
         };
         let m1 = page(Mode::Repo);
         assert!(
-            m1.contains("read-only in Mode 1")
-                && !m1.contains("Save hub layer")
-                && !m1.contains("Expand wizard"),
+            m1.contains("read-only in Mode 1") && !m1.contains("Save hub layer"),
             "{m1}"
         );
         let hub = page(Mode::Hub);
         assert!(
-            hub.contains("Save hub layer")
-                && hub.contains("Expand wizard")
-                && !hub.contains("read-only in Mode 1")
+            hub.contains("Save hub layer") && !hub.contains("read-only in Mode 1"),
+            "{hub}"
         );
+        // The page bar offers the wizard in a hub only.
+        let (ctx, parent, _) = fixture_hub(&[]);
+        let page = request(&ctx, "GET", "/board/extensions", "127.0.0.1:12345", "", b"").body;
+        assert!(page.contains("Expand wizard"), "{page}");
+        std::fs::remove_dir_all(parent).unwrap();
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/extensions", "127.0.0.1:12345", "", b"").body;
+        assert!(
+            page.contains("view-extensions") && !page.contains("Expand wizard"),
+            "{page}"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
         // One write path: the only "PUT" is in `put_ext`, called by the dry run, Save and the wizard.
         assert_eq!(EXTENSIONS_RS.matches("\"PUT\"").count(), 1);
         let put_fn = EXTENSIONS_RS.find("async fn put_ext(").unwrap();
