@@ -281,6 +281,67 @@ pub fn show(id: &str) {
     let _ = id;
 }
 
+/// Focuses the first of these elements that is in the page (client only).
+pub fn focus_first_of(ids: &[&str]) {
+    #[cfg(feature = "hydrate")]
+    if let Some(el) = ids.iter().find_map(|id| browser::element(id)) {
+        let _ = el.focus();
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = ids;
+}
+
+/// Scrolls the element with this id to its top, once what changes in it is drawn (client only).
+pub fn scroll_to_top(id: &'static str) {
+    #[cfg(feature = "hydrate")]
+    super::palette::next_tick(move || {
+        if let Some(el) = browser::element(id) {
+            el.set_scroll_top(0);
+        }
+    });
+    #[cfg(not(feature = "hydrate"))]
+    let _ = id;
+}
+
+/// Before a redraw: puts the focus, and the scroll positions of these elements, back after it
+/// when it lost them (client only).
+pub fn keep_place(scrolled: &[&'static str]) {
+    #[cfg(feature = "hydrate")]
+    {
+        let id = focused();
+        let tops: Vec<(&'static str, i32)> = scrolled
+            .iter()
+            .filter_map(|id| Some((*id, browser::element(id)?.scroll_top())))
+            .collect();
+        super::palette::next_tick(move || {
+            for (id, top) in tops {
+                if let Some(el) = browser::element(id).filter(|el| el.scroll_top() < top) {
+                    el.set_scroll_top(top);
+                }
+            }
+            if !id.is_empty() && active_element().is_none() {
+                focus(&id);
+            }
+        });
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = scrolled;
+}
+
+/// Whether a dialog or a menu is open over the page (client only).
+pub fn overlay_open() -> bool {
+    #[cfg(feature = "hydrate")]
+    return web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| {
+            let open = "[aria-modal=\"true\"], [aria-haspopup=\"menu\"][aria-expanded=\"true\"]";
+            d.query_selector(open).ok().flatten()
+        })
+        .is_some();
+    #[cfg(not(feature = "hydrate"))]
+    false
+}
+
 /// Frees a `Session::blob` (client only).
 pub fn revoke_blob(url: &str) {
     #[cfg(feature = "hydrate")]

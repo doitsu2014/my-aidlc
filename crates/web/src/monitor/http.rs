@@ -40,7 +40,7 @@ pub(crate) const FRAME_JS: &str = include_str!("assets/mermaid-frame.js");
 /// The Markdown editor: CodeMirror 6 + @replit/codemirror-vim, built from `crates/web/editor/entry.js`.
 /// Pinned: @codemirror/state 6.7.6, view 6.44.3, commands 6.11.2, language 6.13.1, search 6.7.3,
 /// lang-markdown 6.5.3, @replit/codemirror-vim 6.4.0; built with esbuild 0.28.2.
-/// sha256 9f5dc8db5bcf8cacf70a02492743f929f0334e834267426285063474331a0d6c.
+/// sha256 595d84aef0e45b87edc201934eed5e9f82555c77c91a726d8893dde8cdc0177b.
 /// Rebuild by hand: `cd crates/web/editor && npm ci && ./build.sh`, then update this comment. The
 /// licence of every bundled package is in `crates/web/editor/THIRD_PARTY_NOTICES.txt`, appended to
 /// the bundle as its last comment. The bundle has no `innerHTML`. Loaded only by `MarkdownEditor`.
@@ -5274,11 +5274,11 @@ pub(crate) mod tests {
     /// or reject.
     #[test]
     fn gate_reason_call_has_no_callbacks() {
-        let src = include_str!("../app/board.rs");
-        let panel = &src[src.find("fn GatePanel(").unwrap()..];
+        let src = include_str!("../app/intent_status.rs");
+        let panel = &src[src.find("fn FormPanel(").unwrap()..];
         let call = &panel[panel.find("<MarkdownEditor").unwrap()..];
         let call = &call[..call.find("/>").unwrap()];
-        assert!(call.contains("id=\"gate-reason\""), "{call}");
+        assert!(call.contains("id=editor_id(form)"), "{call}");
         assert!(
             !call.contains("on_write") && !call.contains("on_quit"),
             "{call}"
@@ -5785,6 +5785,7 @@ pub(crate) mod tests {
         "The artifact changed since this page loaded. Reload to review the new revision.";
     const BOARD_RS: &str = include_str!("../app/board.rs");
     const STATUS_RS: &str = include_str!("../app/intent_status.rs");
+    const STATE_RS: &str = include_str!("../app/intent_state.rs");
     const CLIENT_RS: &str = include_str!("../app/client.rs");
     const SIDEBAR_RS: &str = include_str!("../app/sidebar.rs");
     const APP_MOD_RS: &str = include_str!("../app/mod.rs");
@@ -5807,16 +5808,12 @@ pub(crate) mod tests {
                 "Mark Done?",
                 "waiting for Design",
                 "/api/usage",
-                "gate is waiting for you",
-                "/gate",
-                "revision",
-                "stale_revision",
                 "Affected repos: chosen at Design",
-                "\"AI profile \"",
+                "\"AI profile\"",
                 "\"ext: hub · \"",
                 "\"ext: repo · \"",
                 "/extensions/",
-                "fn ExtBadges",
+                "fn Brief",
                 "<Modal title=title open",
                 "Add a repo in Settings → Repos",
                 "session.link(\"/settings\", \"hub-repos\")",
@@ -5827,11 +5824,26 @@ pub(crate) mod tests {
         has(
             STATUS_RS,
             &[
-                "/api/intents/{id}/{verb}",
-                "again(\"retry\"",
-                "again(\"run\"",
+                "Your decision is bound to revision ",
+                "cx.send(form)",
+                "Reload to review",
             ],
         );
+        has(
+            STATE_RS,
+            &[
+                "format!(\"/api/intents/{id}/{route}\")",
+                "\"stale_revision\"",
+                "Press::Send(route, body) => self.post(route, body, true)",
+            ],
+        );
+        // One place decides the route and the body: no component builds a decision itself.
+        for src in [BOARD_RS, STATUS_RS, STATE_RS] {
+            let src = &src[..src.find("#[cfg(all(test").unwrap_or(src.len())];
+            for own in ["/gate", "\"gate\"", "\"back\"", "\"decision\":"] {
+                assert!(!src.contains(own), "{own}");
+            }
+        }
         has(
             SETTINGS_RS,
             &[
@@ -5876,7 +5888,7 @@ pub(crate) mod tests {
         assert!(!STATUS_RS.contains("inner_html"));
         assert!(!include_str!("../app/changes.rs").contains("inner_html"));
         let cards = include_str!("../app/stage_cards.rs");
-        assert!(cards.contains("<ExtBadges id") && !cards.contains("inner_html"));
+        assert!(cards.contains("<Brief id") && !cards.contains("inner_html"));
     }
 
     /// AC12: the Board link is rendered only in a hub: none in Mode 1, exactly one in hub mode.

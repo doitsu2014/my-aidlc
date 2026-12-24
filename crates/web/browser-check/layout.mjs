@@ -1,12 +1,15 @@
 // Browser check: how much each page shows, and whether a person can read and use it: size limits, what is in view,
 // repeated actions, sideways scroll, contrast, dialog frames and the keyboard, at 1440x900 and 375x812, dark and light.
 // Usage: node layout.mjs <screenshot-dir>. See README.md.
+import fs from "node:fs";
 import path from "node:path";
-import { check, Hub, main, outDir, scrollsSideways, until, VIEWPORTS } from "./fixture.mjs";
+import { check, Hub, main, outDir, press, reportText, scrollsSideways, until, VIEWPORTS } from "./fixture.mjs";
 
 // The limits. `screens` is the document's height in windows, `controls` counts what can be pressed or filled in the
 // page area on desktop. A new feature that breaks one is regrouped; a higher limit needs the hub operator's approval.
 const LIMITS = {
+  // Plus the answer fields of an open question, which the session decides.
+  intent: { desktop: 1.5, narrow: 2.5, controls: 25 },
   dialog: { controls: 13 },
 };
 
@@ -18,8 +21,101 @@ const out = outDir();
 const THEMES = ["dark", "light"];
 const DIALOG = '[aria-modal="true"]:not(#sidebar)';
 
-/** The hub's data and the screens on it. A screen is `{ name, ac, route, open, limit, ... }`; see `look`. */
+/** The hub's data and the screens on it. A screen is `{ name, route, open, limit, ... }`; see `look`. */
 function screens(hub) {
+  return [...intentScreens(hub), ...boardScreens(hub)];
+}
+
+/** Every state of the intent page this hub can make, its tabs, its open forms and its two dialogs. */
+function intentScreens(hub) {
+  const task = hub.task("Sort and export the orders", { hints: ["api"] });
+  const both = ["api", "web"];
+  const all = [];
+  const add = (name, id, more = {}) => {
+    all.push({ name: `intent-${name}`, route: `/board/intent/${id}`, limit: "intent", ready: '#status h2, [aria-modal="true"]', ...more });
+    return id;
+  };
+  // What a person has to see at once: the panel with its reason and the one primary button.
+  const person = { inView: [["#status"], ["#status [role=status]"], ["#status .btn-primary"]], primaries: 1 };
+  const long = "The list is sorted by date, and the newest order is first. ".repeat(6);
+  const at = (stage, title, runner, { ci, ...more } = {}) => {
+    const id = hub.intent(title, stage, { repos: both, task, reports: true, ready: true, policy: "human", pushed: true, ...more });
+    if (more.ready !== false) fs.writeFileSync(path.join(hub.dirOf(id), "answers.md"), `# Answers from a person\n\n## plan\n\n- **Which order?** Newest first\n`);
+    if (ci !== undefined) hub.pr("api", id, { conclusion: ci });
+    if (ci !== undefined) hub.pr("web", id);
+    if (runner) hub.runner(id, runner);
+    return id;
+  };
+  const waits = { state: "awaiting_approval" };
+  const blocked = (reason) => ({ state: "blocked", reason, log: "I looked at the code.\n".repeat(60) });
+  const works = { ready: false, pushed: false };
+  const over = { ready: false, policy: undefined };
+  // What the two layers add to a stage is in its brief.
+  hub.extension("agents", "dtech-aidlc-releaser", "Check the export with an empty list.\n");
+  hub.extension("agents", "dtech-aidlc-releaser", "Name the API version in the review.\n", "api");
+
+  const clean = add("approval", at("deploy", "Sort the orders by date", waits, { ci: "SUCCESS" }), person);
+  hub.rereport(clean, "deploy", reportText("deploy", "Sort the orders by date", { line: long }));
+  add("approval-build", at("build", "Sort them by price", waits, { pushed: false, files: { web: ["notes.txt", "draft.txt"] } }), person);
+  const failed = add("ci-failed", at("deploy", "Export the orders as CSV", waits, { ci: "FAILURE" }), person);
+  const running = add("ci-pending", at("deploy", "Filter the orders", waits, { ci: "" }), person);
+  const unknown = add("ci-unknown", at("deploy", "Search the orders", waits, { ci: "SUCCESS" }), person);
+  hub.gh(unknown, false);
+  add("no-pr", at("deploy", "Print the orders", waits), person);
+  const ended = add("blocked", at("build", "Archive old orders", blocked("session exited 0 without reporting or asking"), works), person);
+  add("timed-out", at("build", "Merge two orders", blocked("stage_timeout 30m reached"), works), person);
+  add("repos-change", at("build", "Split an order", blocked("Build needs a different repo set: docs is missing"), works), person);
+  add("push-refused", at("deploy", "Add a release job", blocked("push refused, the GitHub login has no workflow permission: api: refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope"), works), person);
+  const asked = add("answers", at("build", "Choose the export format", { state: "needs_input", reason: "questions" }, works), { ...person, extra: 5 });
+  hub.ask(asked, "The export can use one of two formats.", [{ id: "format", text: "Which format?", options: ["CSV", "Excel", "PDF", "Text"], multi: false, other: true }]);
+  add("paused-gate", at("deploy", "Rename the orders page", { state: "paused" }, { ci: "SUCCESS" }), { ...person, inView: [...person.inView, ["#act-approve"], ["#act-back"], ["#act-reject"]] });
+  add("running", at("build", "Show the total", { state: "running", log: "Reading the plan.\n".repeat(80) }, works), { primaries: 0 });
+  add("queued", at("build", "Show the tax", { state: "queued" }, works), { primaries: 0 });
+  const fresh = add("not-started", hub.intent("Show the discount", "plan", { task }), { inView: person.inView, primaries: 1 });
+  // A hub queues a new intent; without a row no runner manages it.
+  hub.sql("c.execute('DELETE FROM runner WHERE hub=? AND intent=?', (args[0], args[1]))", hub.dir, fresh);
+  const back = add("sent-back", at("test", "Show the shipping cost", null, { pushed: false }), { inView: [["#status"], ["#sent-back-note"]] });
+  hub.cli(["back", back, "build", "--note", "Cover the empty list too."]);
+  add("done", at("done", "Show the order date", null, over), { primaries: 0 });
+  const merged = (name, end, title, more = {}) => {
+    const id = add(name, at(end, title, null, { ...over, repos: ["api"] }), more);
+    hub.pr("api", id, { state: "MERGED", conclusion: "FAILURE" });
+    return id;
+  };
+  merged("merged-failing", "done", "Show the buyer", person);
+  merged("merged-extension-error", "maintain", "Show the seller", { ...person, inView: [...person.inView, ["#status [role=alert]"]] });
+  // An empty file conflicts with nothing else than its own stage.
+  hub.extension("templates", "maintain", " \n");
+  merged("follow-up", "closed", "Show the invoice", { inView: [["#status"], ["#act-follow-up"]], primaries: 0 });
+
+  const tab = (name, id, extra = {}) => add(`tab-${name}`, id, { open: (page) => page.click(`#tab-${name}`), ...extra });
+  for (const name of ["changes", "repos", "log", "history", "telemetry"]) tab(name, failed);
+  hub.events(Array.from({ length: 120 }, (_, i) => ({ event: "tool.call", trace_id: failed, stage: "build", ms: i })));
+  const form = (name, id, label, field) => add(`form-${name}`, id, { limit: undefined, open: (page) => press(page, "#status", label), ready: field, inView: [["#status"]] });
+  form("back", clean, "Go back…", "#go-back [data-dtech-editor]:not([hidden])");
+  form("reject", clean, "Reject…", "#status [data-dtech-editor]:not([hidden])");
+  form("anyway", running, "Approve anyway…", "#status [data-dtech-editor]:not([hidden])");
+  add("form-back-ci", failed, {
+    limit: undefined,
+    open: async (page) => {
+      await press(page, "#status", "Back to Build with the CI failure…");
+      await until(() => page.$eval("#go-back", (f) => f.textContent.includes("The CI failure is in the reason")).catch(() => false), 10000);
+    },
+    ready: "#go-back [data-dtech-editor]:not([hidden])",
+    inView: [["#status"]],
+  });
+  form("reply", ended, "Reply…", "#answer [data-dtech-editor]:not([hidden])");
+  const menu = async (page, label) => {
+    await page.click("#intent-more");
+    if (label) await press(page, "[role=menu]", label);
+  };
+  add("menu", failed, { limit: undefined, open: (page) => menu(page), ready: "[role=menu]" });
+  add("wip", clean, { dialog: true, open: (page) => menu(page, "Commit, PR or close…"), ready: "#wip" });
+  add("brief", clean, { dialog: true, open: (page) => page.click("#brief-open"), ready: `${DIALOG} .modal-bd pre` });
+  return all;
+}
+
+function boardScreens(hub) {
   hub.task("Clean up the orders page", { type: "bug", hints: ["web"], description: "Buyers cannot see which orders were cancelled.\n\n- Show the status in the list" });
   return [
     {
@@ -57,15 +153,6 @@ await main(async () => {
   }
 });
 
-/** Presses the first visible button, link or tab in `root` whose text starts with `label`. */
-async function press(page, root, label) {
-  const found = () =>
-    page.evaluateHandle((root, label) => [...document.querySelectorAll(`${root} :is(button, a, summary)`)].find((b) => b.textContent.trim().startsWith(label) && b.checkVisibility({ visibilityProperty: true }) && !b.disabled), root, label);
-  const el = await until(async () => (await found()).asElement(), 10000);
-  if (!el) throw new Error(`no "${label}" in ${root}`);
-  await el.click();
-}
-
 /** Opens a screen, saves its picture and runs every check that applies to it. */
 async function look(hub, page, screen, size, theme) {
   const what = `${size} ${theme} ${screen.name}`;
@@ -90,6 +177,10 @@ async function look(hub, page, screen, size, theme) {
   }
   const twice = await page.evaluate(repeats, "main");
   check("AC6", twice.length === 0, `${what}: no action is offered twice ${twice.slice(0, 4).join("; ")}`);
+  if (screen.primaries !== undefined) {
+    const n = await page.$$eval("main .btn-primary", (all) => all.filter((b) => b.checkVisibility()).length);
+    check("AC3", n === screen.primaries, `${what}: ${n} primary buttons, expected ${screen.primaries}`);
+  }
   for (const [selector, ac = "AC3"] of size === "desktop" ? (screen.inView ?? []) : []) {
     check(ac, await page.evaluate(inView, selector), `${what}: ${selector} is in view`);
   }

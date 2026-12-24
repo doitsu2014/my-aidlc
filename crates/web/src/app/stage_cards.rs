@@ -1,109 +1,194 @@
 //! The six stage cards (result, time and proof) and the report of the selected one.
 
-use super::board::{file_name, repos_text, ExtBadges};
-use super::client::{copy_text, focus, local, revoke_blob, spawn, use_session};
-use super::format::{badge_class, ci_rollup, next_tab, short, situation, stage_cards, STAGES};
+use super::board::{file_name, repos_text, Brief};
+use super::client::{copy_text, focus, local, revoke_blob, spawn, use_session, ApiError};
+use super::format::{
+    badge_class, ci_rollup, decision_stage, next_tab, short, situation, stage_cards, IntentTab,
+    STAGES,
+};
+use super::intent_state::IntentUi;
 use super::markdown::{is_markdown, DocBody, ViewToggle};
 use super::settings::{rows_of, text};
-use super::{or_error, ui};
+use super::ui;
 use leptos::prelude::*;
 use serde_json::Value;
 
 const NO_SCREENSHOT: &str = "UI was tested, but no screenshot was saved";
+const REPORT_AVAILABLE: &str = "Report available";
 
-/// The cards are a tablist; the selected one opens its report below.
+/// The stage whose report is open: the chosen card, else the one the intent is at. `None` without
+/// any report.
+fn open_stage(cx: IntentUi) -> Memo<Option<usize>> {
+    Memo::new(move |_| {
+        let (cards, at) = cx.intent.with(stage_cards);
+        let chosen = cx
+            .stage
+            .get()
+            .filter(|i| cards.get(*i).is_some_and(|c| c.1));
+        chosen.or(at)
+    })
+}
+
+/// One row of cards, a tablist: choosing one opens its report below.
 #[component]
-pub fn StageCards(s: Value) -> impl IntoView {
-    let session = use_session();
-    let id = text(&s["id"]);
-    let (cards, initial) = stage_cards(&s);
-    // The cards that open a report: the arrow keys skip the others.
-    let open: Vec<usize> = (0..cards.len()).filter(|i| cards[*i].1).collect();
-    let selected = RwSignal::new(initial.unwrap_or(0));
-    let has_report = initial.is_some();
+pub fn StageCards(cx: IntentUi) -> impl IntoView {
+    let shown = open_stage(cx);
+    let on = move |i: usize| cx.tab.get() == IntentTab::Report && shown.get() == Some(i);
+    let choose = move |i: usize| {
+        cx.stage.set(Some(i));
+        cx.tab.set(IntentTab::Report);
+    };
     let on_key = move |ev: leptos::ev::KeyboardEvent| {
-        let at = open
-            .iter()
-            .position(|i| *i == selected.get_untracked())
-            .unwrap_or(0);
+        // The cards that open a report: the arrow keys skip the others.
+        let (cards, _) = cx.intent.with_untracked(stage_cards);
+        let open: Vec<usize> = (0..cards.len()).filter(|i| cards[*i].1).collect();
+        let Some(at) = open.iter().position(|i| Some(*i) == shown.get_untracked()) else {
+            return;
+        };
         let next = next_tab(at, &ev.key(), open.len());
         if next != at {
             ev.prevent_default();
-            selected.set(open[next]);
+            choose(open[next]);
             focus(&format!("stage-tab-{}", STAGES[open[next]]));
         }
     };
-    let tabs = cards
-        .iter()
-        .enumerate()
-        .map(|(i, (row, open))| {
-            let open = *open;
-            let on = move || has_report && selected.get() == i;
-            let (label, class) = result_of(&s, STAGES[i], row);
-            let at = row["at"].as_str().map(|t| ui! { <span class="when">{local(t)}</span> });
-            let proof = proof_lines(&s, STAGES[i], row)
+    let cards = move || {
+        cx.intent.with(|s| {
+            stage_cards(s)
+                .0
                 .into_iter()
-                .map(|l| ui! { <span class="line">{l}</span> })
-                .collect_view();
-            ui! {
-                <button type="button" role="tab" class="scard" data-stage=STAGES[i] id=format!("stage-tab-{}", STAGES[i]) aria-controls="report"
-                    disabled=!open aria-selected=move || on().to_string() tabindex=move || if on() { "0" } else { "-1" }
-                    on:click=move |_| selected.set(i)>
-                    <span class="hd"><b>{STAGES[i]}</b><span class=class>{label}</span></span>
-                    {at}{proof}
-                </button>
-            }
-        })
-        .collect_view();
-    let rows = StoredValue::new(cards.into_iter().map(|c| c.0).collect::<Vec<Value>>());
-    let artifact = {
-        let id = id.clone();
-        LocalResource::new(move || {
-            let path = format!("/api/intents/{id}/artifacts/{}", STAGES[selected.get()]);
-            async move {
-                if has_report {
-                    session.get(&path).await
-                } else {
-                    Ok(Value::Null)
-                }
-            }
+                .enumerate()
+                .map(|(i, (row, open))| {
+                    let (label, class) = result_of(s, STAGES[i], &row);
+                    let at = row["at"].as_str().map(local);
+                    let proof = proof_lines(s, STAGES[i], &row).join(" · ");
+                    let all = [at.clone().unwrap_or_default(), proof.clone()];
+                    let title = all.iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
+                    ui! {
+                        <button type="button" role="tab" class="scard" data-stage=STAGES[i] id=format!("stage-tab-{}", STAGES[i]) aria-controls="report"
+                            title=(!title.is_empty()).then_some(title) disabled=!open aria-selected=move || on(i).to_string()
+                            tabindex=move || if shown.get() == Some(i) { "0" } else { "-1" } on:click=move |_| choose(i)>
+                            <span class="hd"><b>{STAGES[i]}</b><span class=class>{label}</span></span>
+                            <span class="line">{proof}</span>
+                        </button>
+                    }
+                })
+                .collect_view()
         })
     };
-    // ponytail: refetched on every card switch; cache per stage if switching feels slow.
-    let copy = Callback::new(move |()| {
-        let text = artifact.get_untracked().and_then(Result::ok);
-        copy_text(text.as_ref().and_then(|a| a["text"].as_str()).unwrap_or(""));
-    });
-    let report = move || {
-        let i = selected.get();
-        let row = rows.with_value(|r| r[i].clone());
-        let path = text(&row["artifact"]);
-        ui! {
-            <ReportHeader id=id.clone() r=row.clone() copy/>
-            <Suspense>{move || artifact.get().map(|r| or_error(r, |a| {
-                let body = a["text"].as_str().unwrap_or("(no artifact yet)").to_owned();
-                ui! { <DocBody text=body markdown=is_markdown(&path)/> }
-            }))}</Suspense>
-            <Screenshots id=id.clone() r=row/>
-        }
-    };
-    let panel = if has_report {
-        ui! {
-            <div role="tabpanel" id="report" tabindex="-1" class="card p-4 flex flex-col gap-3 min-w-0 max-h-[70vh] overflow-auto"
-                aria-labelledby=move || format!("stage-tab-{}", STAGES[selected.get()])>
-                {report}
-            </div>
-        }
+    ui! { <div role="tablist" aria-label="Stage reports" class="scards" on:keydown=on_key>{cards}</div> }
         .into_any()
-    } else {
-        ui! { <p id="report" class="card p-4 m-0 label">"No reports yet."</p> }.into_any()
+}
+
+/// A report that is only read: another stage than the one whose decision waits.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Read {
+    stage: usize,
+    text: Option<Value>,
+    error: Option<String>,
+}
+
+/// The report of the chosen stage: its header with the decision note, the text and the
+/// screenshots. The report a decision is about always comes with the page's intent.
+#[component]
+pub fn ReportPane(cx: IntentUi) -> impl IntoView {
+    let session = use_session();
+    let stage = open_stage(cx);
+    let decides = Memo::new(move |_| {
+        let waits = cx.intent.with(decision_stage);
+        waits.is_some() && stage.get().map(|i| STAGES[i]) == waits.as_deref()
+    });
+    let other = RwSignal::new(Read::default());
+    let asked = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        cx.loads.track();
+        let Some(i) = stage.get().filter(|_| !decides.get()) else {
+            return;
+        };
+        // The old text stays until the new one is there, but never under another stage's name.
+        if other.with_untracked(|o| o.stage != i) {
+            other.set(Read {
+                stage: i,
+                ..Read::default()
+            });
+        }
+        let number = asked.try_update_value(|n| {
+            *n += 1;
+            *n
+        });
+        let path = cx.path(&format!("artifacts/{}", STAGES[i]));
+        spawn(async move {
+            let got = session.get(&path).await;
+            if number.is_none() || asked.try_get_value() != number {
+                return;
+            }
+            other.update(|o| match got {
+                Ok(text) => (o.text, o.error) = (Some(text), None),
+                Err(e) => o.error = Some(e.to_string()),
+            });
+        });
+    });
+    let answer = Memo::new(move |_| -> (Option<Value>, Option<String>) {
+        if !decides.get() {
+            return other.with(|o| (o.text.clone(), o.error.clone()));
+        }
+        let split = |r: &Result<Value, ApiError>| match r {
+            Ok(v) => (Some(v.clone()), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        cx.page
+            .with(|p| p.as_ref().and_then(|p| p.report.as_ref()).map(split))
+            .unwrap_or_default()
+    });
+    let row = Memo::new(move |_| {
+        let i = stage.get()?;
+        cx.intent
+            .with(|s| Some((stage_cards(s).0.swap_remove(i).0, proof_time(s, i))))
+    });
+    let copy = Callback::new(move |()| {
+        answer.with_untracked(|(a, _)| {
+            copy_text(a.as_ref().and_then(|a| a["text"].as_str()).unwrap_or(""));
+        });
+    });
+    let header = move || {
+        row.get()
+            .map(|(r, when)| ui! { <ReportHeader id=cx.id() r when copy/> })
     };
-    ui! {
-        <section class="flex flex-col gap-3 min-w-0" aria-label="Stages">
-            <div role="tablist" aria-label="Stage reports" class="scards" on:keydown=on_key>{tabs}</div>
-            {panel}
-        </section>
-    }
+    let body = move || {
+        let (a, error) = answer.get();
+        let path = row.with(|r| r.as_ref().map(|r| text(&r.0["artifact"])))?;
+        let error = error.map(|e| ui! { <p class="m-0 text-sm err" role="alert">{e}</p> });
+        let text = a.map(|a| {
+            let text = a["text"].as_str().unwrap_or("(no artifact yet)").to_owned();
+            ui! { <DocBody text markdown=is_markdown(&path)/> }
+        });
+        let waiting = (text.is_none() && error.is_none())
+            .then(|| ui! { <p class="m-0 label">"Loading the report…"</p> });
+        Some(ui! { {error}{text}{waiting} })
+    };
+    let shots = move || row.get().map(|(r, _)| ui! { <Screenshots id=cx.id() r/> });
+    let none = move || {
+        stage
+            .get()
+            .is_none()
+            .then(|| ui! { <p class="m-0 label">"No reports yet."</p> })
+    };
+    ui! { {none}{header}{body}{shots} }.into_any()
+}
+
+/// When a stage reported and what it left, for the report's header.
+fn proof_time(s: &Value, stage: usize) -> String {
+    let row = rows_of(&s["stages"])
+        .into_iter()
+        .find(|r| r["stage"] == STAGES[stage])
+        .unwrap_or_default();
+    let mut parts: Vec<String> = row["at"].as_str().map(local).into_iter().collect();
+    parts.extend(
+        proof_lines(s, STAGES[stage], &row)
+            .into_iter()
+            .filter(|l| l != NO_SCREENSHOT && l != REPORT_AVAILABLE),
+    );
+    parts.join(" · ")
 }
 
 /// A card's result and its badge class. The current stage has no result yet, so it shows where the
@@ -164,7 +249,7 @@ fn proof_lines(s: &Value, stage: &str, row: &Value) -> Vec<String> {
         _ => {}
     }
     if out.is_empty() && report.is_some() {
-        out.push("Report available".to_owned());
+        out.push(REPORT_AVAILABLE.to_owned());
     }
     match rows_of(&proof["screenshots"]).len() as u64 {
         0 if proof["ui_tested"] == true => out.push(NO_SCREENSHOT.to_owned()),
@@ -174,9 +259,15 @@ fn proof_lines(s: &Value, stage: &str, row: &Value) -> Vec<String> {
     out
 }
 
-/// The open report's path, revision, extension badges and note, with Preview / Source and Copy.
+/// The open report's file, revision, time and brief, with Preview / Source and Copy; the note of
+/// its decision below.
 #[component]
-fn ReportHeader(id: String, r: Value, copy: Callback<()>) -> impl IntoView {
+fn ReportHeader(
+    id: String,
+    r: Value,
+    #[prop(optional)] when: String,
+    copy: Callback<()>,
+) -> impl IntoView {
     let rev = r["revision"].as_str().filter(|v| !v.is_empty()).map(|v| {
         let label = format!("rev {}", short(Some(v)));
         ui! { <span class="chip" title=v.to_owned()>{label}</span> }
@@ -184,16 +275,17 @@ fn ReportHeader(id: String, r: Value, copy: Callback<()>) -> impl IntoView {
     let note = ["note", "reason"]
         .iter()
         .find_map(|k| r[*k].as_str().filter(|n| !n.is_empty()))
-        .map(|n| ui! { <p class="m-0 text-xs text-muted whitespace-pre-wrap break-words">{n.to_owned()}</p> });
+        .map(|n| ui! { <p id="decision-note" class="m-0 text-xs text-muted whitespace-pre-wrap break-words">{n.to_owned()}</p> });
     let path = text(&r["artifact"]);
     ui! {
         <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
             <span class="font-mono break-all" title=path.clone()>{file_name(&path).to_owned()}</span>
             {rev}
-            <ExtBadges id r=r.clone()/>
+            <span>{when}</span>
+            <Brief id r=r.clone()/>
             <span class="flex-1"></span>
             <ViewToggle/>
-            <button type="button" class="btn btn-ghost" on:click=move |_| copy.run(())>"Copy"</button>
+            <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| copy.run(())>"Copy"</button>
         </div>
         {note}
     }
@@ -285,7 +377,11 @@ mod tests {
     }
 
     fn cards(s: Value) -> Vec<String> {
-        let html = render(Mode::Hub, move || ui! { <StageCards s/> });
+        let html = render(Mode::Hub, move || {
+            let cx = IntentUi::of(s);
+            cx.tab.set(IntentTab::Report);
+            ui! { <StageCards cx/> }
+        });
         html.split("role=\"tab\"")
             .skip(1)
             .map(|c| c[..c.find("</button>").unwrap()].to_owned())
@@ -301,9 +397,9 @@ mod tests {
         for (i, parts) in [
             vec![">approved<", ">Report available<"],
             vec![">skipped<", ">api +1<"],
-            vec![">4 commits · 1 file<", NO_SCREENSHOT],
-            vec![">18 pass · 0 fail · 2 not checked<", ">2 screenshots<"],
-            vec![">ready<", ">PR #12 · CI pass<"],
+            vec![">4 commits · 1 file", NO_SCREENSHOT],
+            vec![">18 pass · 0 fail · 2 not checked · 2 screenshots<"],
+            vec![">ready<", "PR #12 · CI pass<"],
         ]
         .into_iter()
         .enumerate()
@@ -377,10 +473,10 @@ mod tests {
 
     #[test]
     fn stage_cards_without_reports_say_so() {
-        let html = render(
-            Mode::Hub,
-            || ui! { <StageCards s=json!({"id": "i", "stage": "plan", "stages": []})/> },
-        );
+        let html = render(Mode::Hub, || {
+            let cx = IntentUi::of(json!({"id": "i", "stage": "plan", "stages": []}));
+            ui! { <StageCards cx/><ReportPane cx/> }
+        });
         assert!(html.contains("No reports yet."), "{html}");
         assert_eq!(html.matches("disabled").count(), 6, "{html}");
     }
@@ -392,8 +488,27 @@ mod tests {
         let html = render(Mode::Hub, move || {
             ui! { <ReportHeader id="i".to_owned() r copy=Callback::new(|()| ())/> }
         });
-        assert!(html.contains("ext: hub"), "{html}");
-        assert!(html.contains("ext: repo"), "{html}");
+        assert!(html.contains(">Brief</button>"), "{html}");
         assert!(html.contains(">Copy</button>"), "{html}");
+    }
+
+    /// AC30: the note of a decision is right under the header of its report.
+    #[test]
+    fn decision_note_is_under_the_report_header() {
+        let html = render(Mode::Hub, || {
+            let mut s = intent();
+            s["stages"][4]["policy"] = json!("human");
+            s["stages"][4]["note"] = json!("Looks <good>");
+            let cx = IntentUi::of(s);
+            ui! { <ReportPane cx/> }
+        });
+        let order = [
+            "review.md",
+            ">Copy</button>",
+            "Looks &lt;good&gt;",
+            "The report.",
+        ]
+        .map(|n| html.find(n).unwrap_or_else(|| panic!("{n}: {html}")));
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{html}");
     }
 }

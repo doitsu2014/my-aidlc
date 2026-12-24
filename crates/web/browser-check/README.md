@@ -3,7 +3,7 @@
 | Script | Covers | Runs in CI |
 |---|---|---|
 | `check.mjs` | paged Events table, version badge | no, by hand |
-| `intent.mjs` | the intent page | no, by hand |
+| `intent.mjs` | the intent page: every decision and its request, refresh, links, keys | no, by hand |
 | `monitor-remove.mjs` | removing finished intents on Monitor | yes, job `site` |
 | `logo.mjs` | the logo on every hub page | yes, job `site` |
 | `suggest.mjs` | the title suggestion in Add intent | yes, job `site` |
@@ -11,53 +11,48 @@
 | `board-table.mjs` | the Board's task table | yes, job `site` |
 | `layout.mjs` | every page and dialog: size, repeats, contrast, sideways scroll, keyboard | no, by hand |
 
-All build and start the same way.
-
-## check.mjs: the Events table and the badge
-
-It builds a throwaway hub, seeds 120 and 12 events for two intents,
-serves it with the real web binary and drives headless Chrome at 1280x900 and 390x844.
+Build once, then run any of them:
 
 ```sh
 cargo leptos build --release        # builds the site (wasm) that the binary embeds
 touch crates/web/build.rs && cargo build   # rebuild the debug binaries so they embed that site
 cd crates/web/browser-check
 npm install
-node check.mjs <screenshot-dir>     # exits non-zero if a check fails
+node <script>.mjs <screenshot-dir>  # exits 1 if a check fails
 ```
 
-Needs Node 18+, Chrome (`CHROME`, default `/usr/bin/google-chrome`) and `python3` (seeds the events
-table). `BIN_DIR` overrides `target/debug`. Unset `DTECH_AIDLC_ROOT` if your shell sets it.
+They need Node 18+, Chrome (`CHROME`, default `/usr/bin/google-chrome`) and `python3`, which seeds rows that only a
+session writes. `BIN_DIR` overrides `target/debug`.
 
-It checks: `#app-version` equals `v<dtech-aidlc --version>` (drawer open on mobile); the 120-event
-intent shows 50 rows, "Page 1 of 3", Previous disabled; Next gives page 2, then the last page with
-20 rows and Next disabled; Previous goes back; the table is scrolled to the top after a page change;
-the 12-event intent shows 12 rows and no pager. Screenshots: badge, pages 1 to 3 and the no-pager
-case, per viewport.
+Each prints `ok <AC> <what>` or `FAIL <AC> <what>` per check, ends with `<n> ok, <m> failed`, and runs at
+1440x900 and 375x812. They share `fixture.mjs`: a throwaway hub with two git repos, a fake keychain, a fake `gh` and a
+fake `claude`, served with `--no-run`. The fake `claude` logs each call and ends as `claude.mode` says (`title`,
+`slow`, `junk`, `hang`, `fail`), so no real model, account or key is used. The fixture unsets `CLAUDECODE`,
+`DTECH_AIDLC_INTENT` and `DTECH_AIDLC_ROOT`, so an agent can run the scripts too. Telemetry stays on, because
+Monitor's rows come from events.
 
-Manual fallback without Node or Chrome: start `dtech-aidlc-web`, open an intent with more than 50
-events, Telemetry tab, and repeat the list above by hand.
+## check.mjs: the Events table and the badge
+
+`#app-version` equals `v<dtech-aidlc --version>` (in the open drawer on a phone). On the Telemetry tab the intent with
+120 events shows 50 rows, "Page 1 of 3", Previous disabled; Next gives page 2 from its top, then the last page with 20
+rows and Next disabled; Previous goes back. The intent with 12 events has no pager.
 
 ## intent.mjs: the intent page
 
-`node intent.mjs <screenshot-dir>` builds a hub with two git repos, worktrees, three intents (a session
-that ended, a refused push, a failing CI) and a fake `gh`, and serves it with `--no-run`, so no agent
-session starts. At 1440x900 and 390x844 it checks that the status and its one primary button come
-first. At 1440x900 it also opens the commit tree by mouse and keyboard, the stage cards by click and
-arrow keys, a screenshot before and after a hub restart without the worktrees, the Preview / Source
-switch in a report and in past answers, Reload CI, and a task description over the limit. It stops
-only the server it started.
+It reads the requests the page sends, so it proves what a decision really does:
+
+- Approve and `A` at a Deploy and a Build gate, over a risk, Reject and `R`, both ways back, a report that changed on
+  disk, "Reload to review", a new revision while a reason is being written, no revision, and a paused gate.
+- The refresh while CI runs: text and revision change together, a report that cannot be read, a reason pauses it. The
+  page asks for 30 s; the script shortens that to 1 s. `REAL_WAIT=1` keeps the real wait. It also waits up to a minute
+  for the hub to ask GitHub again.
+- A run that ends while another tab is open, uncommitted files, the header, every link with a hash, the keyboard,
+  questions, the extension error, the follow-up intent, diffs, reports, screenshots after a restart without the
+  worktrees, the description limit, and the Commit, PR or close dialog.
+
+Lines that end in `(canned answer)` use an answer the hub does not give by itself.
 
 ## monitor-remove.mjs, logo.mjs, suggest.mjs, task-delete.mjs, board-table.mjs
-
-`node <script> <screenshot-dir>`. Each prints `ok <AC> <what>` or `FAIL <AC> <what>` per check, ends with
-`<n> ok, <m> failed`, and exits 1 if a check fails. They run at 1440x900 and 375x812.
-
-They share `fixture.mjs`: a throwaway hub with two git repos, a fake keychain, a fake `gh` and a fake
-`claude`, served with `--no-run`. The fake `claude` logs each call and ends as `claude.mode` says
-(`title`, `slow`, `junk`, `hang`, `fail`), so no real model, account or key is used. The fixture unsets
-`CLAUDECODE`, `DTECH_AIDLC_INTENT` and `DTECH_AIDLC_ROOT`, so an agent can run the scripts too. Telemetry
-stays on, because Monitor's rows come from events.
 
 - `monitor-remove.mjs`: picking, the confirmation (worktrees, ignored files, what is kept, focus),
   Cancel and Escape, two intents and one, Live refresh and reload, a refusal, an edit that `git status`

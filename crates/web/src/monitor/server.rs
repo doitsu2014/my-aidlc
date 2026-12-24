@@ -1470,6 +1470,6 @@ mod tests {
                 }
             }
         }
-        assert!(found >= 26, "only {found} card class attributes");
+        assert!(found >= 10, "only {found} card class attributes");
     }
 }

@@ -224,7 +224,12 @@ pub fn compact(n: f64) -> String {
 /// A revision for display: the hash part, 10 characters, or `-`.
 pub fn short(rev: Option<&str>) -> String {
     match rev {
-        Some(r) if !r.is_empty() => r.trim_start_matches("fnv1a64:").chars().take(10).collect(),
+        Some(r) if !r.is_empty() => r
+            .trim_start_matches("plan:")
+            .trim_start_matches("fnv1a64:")
+            .chars()
+            .take(10)
+            .collect(),
         _ => "-".to_owned(),
     }
 }
@@ -829,22 +834,70 @@ fn rows(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
 
-/// What the status panel's primary button does.
+/// A tab of the intent page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntentTab {
+    Report,
+    Changes,
+    Repos,
+    Log,
+    History,
+    Telemetry,
+}
+
+/// A form of the status panel. Each keeps its own draft, so a hidden text is never sent by
+/// another button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// A note with a clean approval.
+    Note,
+    /// The reason to approve over the risks.
+    Override,
+    Reject,
+    Back,
+    /// Back to Build, with the CI failure as the reason.
+    BackCi,
+    /// A reply to a session that stopped.
+    Reply,
+    /// The answers to a session's questions, with a note.
+    Answer,
+}
+
+impl Form {
+    pub const ALL: [Form; 7] = [
+        Form::Note,
+        Form::Override,
+        Form::Reject,
+        Form::Back,
+        Form::BackCi,
+        Form::Reply,
+        Form::Answer,
+    ];
+
+    /// Its text belongs to a decision about the revision the page shows.
+    pub fn decides(self) -> bool {
+        !matches!(self, Form::Reply | Form::Answer)
+    }
+}
+
+/// What a button of the status panel does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
-    /// Brings the element with this id into view.
-    Show(&'static str),
     /// Posts to this route of the intent.
     Post(&'static str),
     OpenExtensions,
-    ReloadCi,
+    /// Opens the Commit, PR or close dialog; `OpenPr` also presses its Open draft PR.
+    OpenWip,
     OpenPr,
     CopyCommand,
-    /// Follow-up, answers, go back and the decision: the form in the panel has the button.
-    Panel,
+    FollowUp,
+    /// Approves at once, or opens the reason form when there is a risk (`press`).
+    Approve,
+    SendAnswers,
+    Open(Form),
 }
 
-/// How one kind reads on the board and which action leads its page.
+/// How one kind reads on the board, which action leads its page and which tab is open.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Situation {
     pub kind: &'static str,
@@ -852,60 +905,62 @@ pub struct Situation {
     pub board: &'static str,
     /// `err`, `warn`, `info`, `ok` or none: the badge and panel colour class.
     pub tone: &'static str,
-    pub act: Act,
-    pub action: &'static str,
+    /// `None` when there is nothing to do: the open tab already shows what matters.
+    pub primary: Option<(Act, &'static str)>,
+    pub tab: IntentTab,
 }
 
 const fn sit(
     kind: &'static str,
     board: &'static str,
     tone: &'static str,
-    act: Act,
-    action: &'static str,
+    primary: Option<(Act, &'static str)>,
+    tab: IntentTab,
 ) -> Situation {
     Situation {
         kind,
         board,
         tone,
-        act,
-        action,
+        primary,
+        tab,
     }
 }
+
+const RETRY: Option<(Act, &str)> = Some((Act::Post("retry"), "Retry"));
+const RETRY_PUSH: Option<(Act, &str)> = Some((Act::Post("retry"), "Retry push"));
+const RELOAD_CI: Option<(Act, &str)> = Some((Act::Post("ci"), "Reload CI"));
 
 /// Every kind of `situation::Kind`, in its order.
 #[rustfmt::skip]
 pub const SITUATIONS: [Situation; 27] = [
-    sit("closed_no_pr", "closed · not shipped", "err", Act::Show("changes"), "Open Changes"),
-    sit("closed", "closed", "", Act::Show("report"), "Open last report"),
-    sit("ci_failed_after_merge", "CI failed after merge", "err", Act::Panel, "Start follow-up intent"),
-    sit("finished_no_pr", "done · no PR", "warn", Act::Show("changes"), "Open Changes"),
-    sit("finished", "done", "ok", Act::Show("report"), "Open last report"),
-    sit("extensions_invalid", "blocked · extensions", "err", Act::OpenExtensions, "Open Extensions"),
-    sit("running", "running", "info", Act::Show("live-log"), "Show live log"),
-    sit("waiting_answers", "needs answers", "warn", Act::Panel, "Send answers and continue"),
-    sit("push_refused_workflow", "push refused", "err", Act::Post("retry"), "Retry push"),
-    sit("push_failed", "push failed", "err", Act::Post("retry"), "Retry push"),
-    sit("commit_failed", "commit failed", "err", Act::Post("retry"), "Retry"),
-    sit("repos_change", "needs go back", "err", Act::Panel, "Go back to Design"),
-    sit("timed_out", "blocked · timeout", "err", Act::Post("retry"), "Retry"),
-    sit("interrupted", "blocked · stopped", "err", Act::Post("retry"), "Retry"),
-    sit("session_ended", "blocked", "err", Act::Post("retry"), "Retry"),
-    sit("blocked", "blocked", "err", Act::Post("retry"), "Retry"),
-    sit("paused", "paused", "warn", Act::Post("resume"), "Resume"),
-    sit("sent_back", "sent back", "warn", Act::Show("sent-back-note"), "Show note"),
-    sit("queued", "queued", "info", Act::Show("live-log"), "Show live log"),
-    sit("ci_failed", "CI failed", "err", Act::Panel, "Back to Build with the CI failure"),
-    sit("ci_pending", "CI running", "info", Act::ReloadCi, "Reload CI"),
-    sit("ci_unknown", "CI unknown", "warn", Act::ReloadCi, "Reload CI"),
-    sit("no_pr", "no PR", "warn", Act::OpenPr, "Open draft PR"),
-    sit("decide_in_terminal", "needs you", "warn", Act::CopyCommand, "Copy command"),
-    sit("waiting_approval", "needs approval", "warn", Act::Panel, "Approve"),
-    sit("in_review", "in review", "info", Act::Show("report"), "Open report"),
-    sit("not_started", "not started", "", Act::Post("run"), "Run"),
+    sit("closed_no_pr", "closed · not shipped", "err", None, IntentTab::Changes),
+    sit("closed", "closed", "", None, IntentTab::Report),
+    sit("ci_failed_after_merge", "CI failed after merge", "err", Some((Act::FollowUp, "Start follow-up intent")), IntentTab::Report),
+    sit("finished_no_pr", "done · no PR", "warn", None, IntentTab::Changes),
+    sit("finished", "done", "ok", None, IntentTab::Report),
+    sit("extensions_invalid", "blocked · extensions", "err", Some((Act::OpenExtensions, "Open Extensions")), IntentTab::Report),
+    sit("running", "running", "info", None, IntentTab::Log),
+    sit("waiting_answers", "needs answers", "warn", Some((Act::SendAnswers, "Send answers and continue")), IntentTab::Report),
+    sit("push_refused_workflow", "push refused", "err", RETRY_PUSH, IntentTab::Report),
+    sit("push_failed", "push failed", "err", RETRY_PUSH, IntentTab::Report),
+    sit("commit_failed", "commit failed", "err", RETRY, IntentTab::Report),
+    sit("repos_change", "needs go back", "err", Some((Act::Open(Form::Back), "Go back to Design…")), IntentTab::Report),
+    sit("timed_out", "blocked · timeout", "err", RETRY, IntentTab::Log),
+    sit("interrupted", "blocked · stopped", "err", RETRY, IntentTab::Log),
+    sit("session_ended", "blocked", "err", RETRY, IntentTab::Log),
+    sit("blocked", "blocked", "err", RETRY, IntentTab::Log),
+    sit("paused", "paused", "warn", Some((Act::Post("resume"), "Resume")), IntentTab::Log),
+    sit("sent_back", "sent back", "warn", None, IntentTab::Report),
+    sit("queued", "queued", "info", None, IntentTab::Log),
+    sit("ci_failed", "CI failed", "err", Some((Act::Open(Form::BackCi), "Back to Build with the CI failure…")), IntentTab::Report),
+    sit("ci_pending", "CI running", "info", RELOAD_CI, IntentTab::Report),
+    sit("ci_unknown", "CI unknown", "warn", RELOAD_CI, IntentTab::Report),
+    sit("no_pr", "no PR", "warn", Some((Act::OpenPr, "Open draft PR")), IntentTab::Report),
+    sit("decide_in_terminal", "needs you", "warn", Some((Act::CopyCommand, "Copy command")), IntentTab::Report),
+    sit("waiting_approval", "needs approval", "warn", Some((Act::Approve, "Approve")), IntentTab::Report),
+    sit("in_review", "in review", "info", None, IntentTab::Report),
+    sit("not_started", "not started", "", Some((Act::Post("run"), "Run")), IntentTab::Report),
 ];
-
-/// Run, for a stage sent back that no runner manages.
-pub const RUN: (Act, &str) = (Act::Post("run"), "Run");
 
 /// The situation the server put on an intent or a board row; `None` for a kind this page does not
 /// know, and for a server that sends none.
@@ -914,9 +969,9 @@ pub fn situation(v: &Value) -> Option<&'static Situation> {
     SITUATIONS.iter().find(|s| s.kind == kind)
 }
 
-/// Whether the intent is in `kind`. A page without a situation leaves every form in the lead.
-pub fn leads(intent: &Value, kind: &str) -> bool {
-    situation(intent).is_none_or(|s| s.kind == kind)
+/// The intent ended: no stage runs any more.
+pub fn finished(intent: &Value) -> bool {
+    matches!(intent["stage"].as_str(), Some("done" | "closed"))
 }
 
 /// `deploy · CI failed` on a board row; a finished intent shows only the label.
@@ -926,6 +981,16 @@ pub fn board_label(stage: &str, s: &Situation) -> String {
     } else {
         format!("{stage} · {}", s.board)
     }
+}
+
+/// `api, web have no pull request`, for the repos with commits and none.
+fn without_pr(repos: &Value) -> String {
+    let has = if rows(repos).filter(no_pr).count() == 1 {
+        "has"
+    } else {
+        "have"
+    };
+    format!("{} {has} no pull request", named(rows(repos).filter(no_pr)))
 }
 
 /// `api #12, web`: the names of `repos`, with the PR number when there is one.
@@ -1011,6 +1076,19 @@ pub fn checked_at(repos: &Value) -> Option<String> {
         .map(super::client::local)
 }
 
+/// Why a follow-up intent is offered.
+pub const FOLLOW_UP_WHY: &str = "The default branch may be broken. A follow-up intent in the same task gets the CI failure as input for Plan.";
+
+/// `Merged while CI fails: api #12 (test (ubuntu))`.
+pub fn merged_failing_text(repos: &Value, checks: &[Check]) -> String {
+    let broken = merged_failing(repos);
+    let prs = named(broken.iter());
+    match check_names(checks, broken.len() > 1) {
+        names if names.is_empty() => format!("Merged while CI fails: {prs}"),
+        names => format!("Merged while CI fails: {prs} ({names})"),
+    }
+}
+
 /// What happened, in one or two sentences: the text of the status panel.
 pub fn happened(intent: &Value) -> String {
     let repos = &intent["repos"];
@@ -1023,11 +1101,6 @@ pub fn happened(intent: &Value) -> String {
             return n.headline;
         }
     }
-    let checks = |key: &str| {
-        let names: Vec<String> = ci_checks(repos, key).into_iter().map(|c| c.1).collect();
-        names.join(", ")
-    };
-    let checked = checked_at(repos).map_or(String::new(), |t| format!(" Checked at {t}."));
     let unknown = unknown_prs(repos).map_or(String::new(), |t| format!(" {t}"));
     let free = if runner["state"] == "queued" {
         " Waiting for a free slot."
@@ -1058,13 +1131,10 @@ pub fn happened(intent: &Value) -> String {
             format!("{how}{unknown} Reason: {}", str_of(&closed["reason"]))
         }
         "ci_failed_after_merge" => format!(
-            "Merged while CI fails: {}. The default branch may be broken.",
-            named(merged_failing(repos).iter())
+            "{}. {FOLLOW_UP_WHY}",
+            merged_failing_text(repos, &named_checks(intent))
         ),
-        "finished_no_pr" => format!(
-            "Finished, but {} has no pull request.{unknown}",
-            named(rows(repos).filter(no_pr))
-        ),
+        "finished_no_pr" => format!("Finished, but {}.{unknown}", without_pr(repos)),
         "finished" => format!("All stages are complete.{unknown}"),
         "extensions_invalid" => format!(
             "The extension files conflict, so no stage can start. {}",
@@ -1094,26 +1164,24 @@ pub fn happened(intent: &Value) -> String {
         }
         "queued" => format!("{stage} waits for a free slot."),
         "ci_failed" => {
-            let failing = named(rows(repos).filter(|r| r["ci"] == "fail"));
-            format!("CI failed on {failing}: {}.", checks("failed"))
+            let failing: Vec<&Value> = rows(repos).filter(|r| r["ci"] == "fail").collect();
+            let checks = check_names(&named_checks(intent), failing.len() > 1);
+            format!("CI failed on {}: {checks}.", named(failing.into_iter()))
         }
-        "ci_pending" => format!("Waiting for CI: {}.{checked}", checks("pending")),
+        "ci_pending" => format!(
+            "Waiting for CI: {}.",
+            check_names(&named_checks(intent), true)
+        ),
         "ci_unknown" => {
             let why = rows(repos).find_map(|r| r["pr_error"].as_str());
-            format!(
-                "GitHub could not be read: {}.{checked}",
-                why.unwrap_or("no answer")
-            )
+            format!("GitHub could not be read: {}.", why.unwrap_or("no answer"))
         }
-        "no_pr" => format!(
-            "{stage} is ready, but {} has no pull request.",
-            named(rows(repos).filter(no_pr))
-        ),
+        "no_pr" => format!("{stage} is ready, but {}.", without_pr(repos)),
         "decide_in_terminal" => {
             format!("{stage} waits for a decision that this hub allows only in a terminal.")
         }
         "waiting_approval" => {
-            let ci = if ci_rollup(repos) == "pass" {
+            let ci = if deploy_waits(intent) && ci_rollup(repos) == "pass" {
                 " CI passed on every PR."
             } else {
                 ""
@@ -1345,9 +1413,540 @@ pub fn deploy_risks(intent: &Value) -> Vec<&'static str> {
     risks
 }
 
-/// `(repo, check name, url)` of each check listed under `key` (`failed` or `pending`). The server
-/// (`pr_status`) passes only https URLs.
-pub fn ci_checks(repos: &Value, key: &str) -> Vec<(String, String, Option<String>)> {
+// ---- Decisions (the only place that says what a button or a key may send) ----
+
+pub const NO_REVISION: &str = "No reported revision yet.";
+const NOT_REVIEWED: &str = "The artifact changed. Review the new revision first.";
+const BUSY: &str = "The last request is still being sent.";
+
+/// Whether a decision may be sent about what the page shows. `after_load`, a refused revision and
+/// the two review buttons are all that change it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Review {
+    Current,
+    /// The hub refused the revision, or the report could not be loaded.
+    Locked,
+    /// A new revision arrived while the person had a form open or a draft.
+    Changed,
+}
+
+/// What one finished load of the page means for `Review`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Load {
+    /// The person pressed "Reload to review".
+    pub asked: bool,
+    pub stage_changed: bool,
+    /// `bound_revision` differs from the one shown before.
+    pub revision_changed: bool,
+    /// A decision form is open, or a decision draft has text.
+    pub work_open: bool,
+}
+
+/// `review` after a load that brought the intent and, if a decision waits, its report.
+pub fn after_load(review: Review, load: Load) -> Review {
+    // A stage change closes the forms and clears the drafts, so there is nothing to protect.
+    if load.asked || load.stage_changed {
+        return Review::Current;
+    }
+    match review {
+        Review::Current if load.revision_changed && load.work_open => Review::Changed,
+        Review::Locked if load.revision_changed => Review::Changed,
+        same => same,
+    }
+}
+
+/// The revision the waiting decision is about, when a decision waits and has one.
+pub fn bound_revision(intent: &Value) -> Option<String> {
+    decision_row(intent)?["revision"]
+        .as_str()
+        .filter(|r| !r.is_empty())
+        .map(str::to_owned)
+}
+
+/// The stage whose decision waits.
+pub fn decision_stage(intent: &Value) -> Option<String> {
+    decision_row(intent)?["stage"].as_str().map(str::to_owned)
+}
+
+/// A decision waits at Deploy: the PRs, their CI and the release decision matter.
+pub fn deploy_waits(intent: &Value) -> bool {
+    decision_stage(intent).as_deref() == Some("deploy")
+}
+
+/// What approving overrides now. The same facts are normal before Deploy, and the server asks for
+/// a reason only there.
+pub fn gate_risks(intent: &Value) -> Vec<&'static str> {
+    if deploy_waits(intent) {
+        deploy_risks(intent)
+    } else {
+        Vec::new()
+    }
+}
+
+/// What pressing Approve or Reject, or their key, does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Press {
+    /// Posts the body to this route of the intent.
+    Send(&'static str, Value),
+    Open(Form),
+    Nothing,
+}
+
+/// The buttons and the `A` and `R` keys. Only a clean Approve with every form closed sends, and
+/// it never sends a draft. With a form open a key can only open another form.
+pub fn press(
+    decision: Decision,
+    intent: &Value,
+    review: Review,
+    busy: bool,
+    open: Option<Form>,
+) -> Press {
+    let (Some(stage), Some(revision)) = (decision_stage(intent), bound_revision(intent)) else {
+        return Press::Nothing;
+    };
+    if review != Review::Current || busy {
+        return Press::Nothing;
+    }
+    match decision {
+        Decision::Reject => Press::Open(Form::Reject),
+        Decision::Approve if !gate_risks(intent).is_empty() => Press::Open(Form::Override),
+        Decision::Approve if open.is_some() => Press::Nothing,
+        Decision::Approve => approve_body(&stage, Some(&revision), "", &[])
+            .map_or(Press::Nothing, |body| Press::Send("gate", body)),
+    }
+}
+
+/// Why the send button of `form` is disabled, if it is.
+pub fn may_send(
+    form: Form,
+    intent: &Value,
+    review: Review,
+    busy: bool,
+) -> Result<(), &'static str> {
+    if busy {
+        return Err(BUSY);
+    }
+    if !form.decides() {
+        return Ok(());
+    }
+    if review != Review::Current {
+        return Err(NOT_REVIEWED);
+    }
+    let waits = decision_row(intent).is_some();
+    let back = matches!(form, Form::Back | Form::BackCi);
+    if bound_revision(intent).is_none() && (waits || !back) {
+        return Err(NO_REVISION);
+    }
+    if back && !waits && intent["runner"]["state"] == "running" {
+        return Err("A session is running. Pause it first.");
+    }
+    Ok(())
+}
+
+/// What the person wrote in a form, read when its send button is pressed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Draft {
+    pub text: String,
+    /// The stage to go back to.
+    pub to: String,
+    /// `(id, choices, text)` of each question.
+    pub answers: Vec<(String, Vec<String>, String)>,
+}
+
+/// The final send of a form: its route and body, or why it is refused. It checks everything again
+/// on the state at that moment: a risk that appeared after the form opened needs a reason too.
+pub fn submit(
+    form: Form,
+    intent: &Value,
+    draft: &Draft,
+    review: Review,
+    busy: bool,
+) -> Result<(&'static str, Value), &'static str> {
+    may_send(form, intent, review, busy)?;
+    let stage = decision_stage(intent).unwrap_or_default();
+    let revision = bound_revision(intent);
+    let (revision, text) = (revision.as_deref(), draft.text.as_str());
+    match form {
+        Form::Note | Form::Override => {
+            approve_body(&stage, revision, text, &gate_risks(intent)).map(|b| ("gate", b))
+        }
+        Form::Reject => gate_body(&stage, Decision::Reject, revision, text).map(|b| ("gate", b)),
+        Form::Back | Form::BackCi => back_request(intent, &draft.to, text),
+        Form::Reply | Form::Answer => answer_body(&draft.answers, text).map(|b| ("answer", b)),
+    }
+}
+
+/// The route and body that send the intent back to `to`: the only place that picks the route.
+/// While a decision waits it is the gate, which binds the revision. `/back` would accept a
+/// decision about a report that has changed, so a missing revision never falls back to it.
+pub fn back_request(
+    intent: &Value,
+    to: &str,
+    reason: &str,
+) -> Result<(&'static str, Value), &'static str> {
+    if let Some(stage) = decision_stage(intent) {
+        let revision = bound_revision(intent).ok_or(NO_REVISION)?;
+        return back_body(&stage, Some(&revision), to, reason).map(|b| ("gate", b));
+    }
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err(REASON_REQUIRED_BACK);
+    }
+    let body = serde_json::json!({"from": intent["stage"], "to": to, "reason": reason});
+    Ok(("back", body))
+}
+
+/// The stage "Back to" starts at.
+pub fn back_default(intent: &Value) -> &'static str {
+    match situation(intent).map_or("", |s| s.kind) {
+        "repos_change" => "design",
+        kind if kind == "ci_failed" || deploy_waits(intent) => "build",
+        _ => {
+            let earlier = earlier_stages(intent["stage"].as_str().unwrap_or_default());
+            earlier.first().copied().unwrap_or_default()
+        }
+    }
+}
+
+/// A session's questions are what the person came for: they are in view without a click.
+pub fn questions_lead(intent: &Value) -> bool {
+    pending_questions(intent).is_some()
+        && situation(intent).is_none_or(|s| s.kind == "waiting_answers")
+}
+
+/// The part of the intent page that has to open before a link's target can be seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    Tab(IntentTab),
+    Form(Form),
+    /// The Commit, PR or close dialog.
+    Wip,
+    /// Always in view.
+    Page,
+}
+
+/// Whether the intent offers this form now, so that a link may open it.
+pub fn offers(intent: &Value, form: Form) -> bool {
+    let kind = situation(intent).map_or("", |s| s.kind);
+    let usable = |a: &Action| a.act == Act::Open(form) && !a.disabled;
+    !finished(intent) && offered(intent, kind).iter().any(usable)
+}
+
+/// Where the target of a link to the intent page is.
+pub fn holder(id: &str, intent: &Value) -> Option<Holder> {
+    Some(match id {
+        "status" | "decision" => Holder::Page,
+        "report" => Holder::Tab(IntentTab::Report),
+        "changes" => Holder::Tab(IntentTab::Changes),
+        "live-log" => Holder::Tab(IntentTab::Log),
+        "wip" => Holder::Wip,
+        "go-back" if offers_ci_back(intent) && situation(intent)?.kind == "ci_failed" => {
+            Holder::Form(Form::BackCi)
+        }
+        "go-back" => Holder::Form(Form::Back),
+        "answer" if pending_questions(intent).is_some() => {
+            if questions_lead(intent) {
+                Holder::Page
+            } else {
+                Holder::Form(Form::Answer)
+            }
+        }
+        "answer" if intent["runner"]["state"] == "blocked" => Holder::Form(Form::Reply),
+        "answer" => Holder::Tab(IntentTab::History),
+        _ => return None,
+    })
+}
+
+// ---- The actions of the status panel ----
+
+/// One button of the status panel, or one line of its menu.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Action {
+    pub act: Act,
+    pub label: String,
+    pub hint: Option<&'static str>,
+    pub disabled: bool,
+}
+
+/// The status panel's buttons: at most one leads, the next ones are beside it, the rest is in the
+/// menu.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Actions {
+    pub primary: Option<Action>,
+    pub visible: Vec<Action>,
+    pub menu: Vec<Action>,
+}
+
+fn action(act: Act, label: impl Into<String>) -> Action {
+    Action {
+        act,
+        label: label.into(),
+        hint: None,
+        disabled: false,
+    }
+}
+
+/// A failed CI can go back to Build: a merged branch is finished, a follow-up intent fixes it.
+fn offers_ci_back(intent: &Value) -> bool {
+    situation(intent).is_some_and(|s| s.kind == "ci_failed")
+        || (deploy_waits(intent)
+            && ci_rollup(&intent["repos"]) == "fail"
+            && merged_failing(&intent["repos"]).is_empty())
+}
+
+/// Every action the intent offers now besides the one that leads, in the order of the menu.
+fn offered(intent: &Value, kind: &str) -> Vec<Action> {
+    let runner = intent["runner"]["state"].as_str().unwrap_or_default();
+    let waits = decision_row(intent).is_some();
+    let unbound = waits && bound_revision(intent).is_none();
+    let risky = !gate_risks(intent).is_empty();
+    let asking = pending_questions(intent).is_some();
+    let mut out = Vec::new();
+    let mut add = |on: bool, hint: Option<&'static str>, disabled: bool, a: Action| {
+        if on {
+            out.push(Action {
+                hint,
+                disabled,
+                ..a
+            });
+        }
+    };
+    let approve = match bound_revision(intent) {
+        _ if risky => "Approve anyway…".to_owned(),
+        Some(r) => format!("Approve {}", short(Some(&r))),
+        None => "Approve".to_owned(),
+    };
+    add(waits, None, unbound, action(Act::Approve, approve));
+    let note = action(Act::Open(Form::Note), "Add a note…");
+    let note_hint = Some("Recorded with the approval");
+    add(waits && !risky, note_hint, unbound, note);
+    let reject = action(Act::Open(Form::Reject), "Reject…");
+    add(waits, None, unbound, reject);
+    let answer = if kind == "waiting_answers" {
+        "Add a note…"
+    } else {
+        "Answer…"
+    };
+    add(asking, None, false, action(Act::Open(Form::Answer), answer));
+    add(
+        runner == "blocked" && !asking,
+        Some("Tell the next session what to do"),
+        false,
+        action(Act::Open(Form::Reply), "Reply…"),
+    );
+    add(
+        offers_ci_back(intent),
+        None,
+        unbound,
+        action(
+            Act::Open(Form::BackCi),
+            "Back to Build with the CI failure…",
+        ),
+    );
+    let back = if kind == "waiting_answers" {
+        "Go back instead…"
+    } else {
+        "Go back…"
+    };
+    let running = runner == "running";
+    let back_hint = if running {
+        "A session is running. Pause it first."
+    } else {
+        "Runs an earlier stage and the later ones again"
+    };
+    // With failed CI in the lead there is one way back; its form can choose another stage too.
+    let has_earlier = !earlier_stages(intent["stage"].as_str().unwrap_or_default()).is_empty();
+    add(
+        has_earlier && kind != "ci_failed",
+        Some(back_hint),
+        running || unbound,
+        action(Act::Open(Form::Back), back),
+    );
+    add(
+        intent["runner"].is_null(),
+        None,
+        false,
+        action(Act::Post("run"), "Run"),
+    );
+    add(
+        runner == "blocked",
+        None,
+        false,
+        action(Act::Post("retry"), "Retry"),
+    );
+    add(
+        matches!(
+            runner,
+            "queued" | "running" | "awaiting_approval" | "blocked" | "needs_input"
+        ),
+        Some("The runner stops working on this intent"),
+        false,
+        action(Act::Post("pause"), "Pause"),
+    );
+    add(
+        runner == "paused",
+        None,
+        false,
+        action(Act::Post("resume"), "Resume"),
+    );
+    add(
+        true,
+        Some("Commit and push, open a draft PR, ship or close"),
+        false,
+        action(Act::OpenWip, "Commit, PR or close…"),
+    );
+    out
+}
+
+/// The buttons of the status panel (the Kind table of the spec). An action is there only when the
+/// intent's state offers it; a waiting decision is always in view.
+pub fn actions(intent: &Value) -> Actions {
+    let sit = situation(intent);
+    let kind = sit.map_or("", |s| s.kind);
+    let waits = decision_row(intent).is_some();
+    let asking = pending_questions(intent).is_some();
+    let mut rest = if finished(intent) {
+        Vec::new()
+    } else {
+        offered(intent, kind)
+    };
+    let mut take = |act: Act| {
+        let at = rest.iter().position(|a| a.act == act)?;
+        Some(rest.remove(at))
+    };
+    let led = match sit.and_then(|s| s.primary) {
+        Some((Act::FollowUp, _)) if !intent["task"].is_string() => {
+            Some((Act::FollowUp, "Copy command"))
+        }
+        None if kind == "sent_back" && intent["runner"].is_null() => {
+            Some((Act::Post("run"), "Run"))
+        }
+        // A kind this page does not know: its form still has a button that leads.
+        None if sit.is_none() && asking => Some((Act::SendAnswers, "Send answers and continue")),
+        None if sit.is_none() && waits && gate_risks(intent).is_empty() => {
+            Some((Act::Approve, "Approve"))
+        }
+        led => led,
+    };
+    let primary = led.and_then(|(act, label)| match (take(act), act) {
+        // The label says what the approval is about.
+        (Some(a), Act::Approve) => Some(a),
+        (None, Act::Approve) => None,
+        (Some(a), _) => Some(Action {
+            label: label.to_owned(),
+            hint: None,
+            ..a
+        }),
+        (None, _) => Some(action(act, label)),
+    });
+    use Form::{Answer, Back, Note, Reject, Reply};
+    let beside: &[Act] = match kind {
+        "waiting_approval" => &[Act::Open(Note), Act::Open(Back), Act::Open(Reject)],
+        "waiting_answers" => &[Act::Open(Answer), Act::Open(Back)],
+        _ if waits => &[
+            Act::Open(Answer),
+            Act::Approve,
+            Act::Open(Back),
+            Act::Open(Reject),
+        ],
+        "running" | "queued" | "sent_back" | "in_review" => {
+            &[Act::Open(Answer), Act::Post("pause")]
+        }
+        "blocked" | "session_ended" | "timed_out" | "interrupted" => {
+            &[Act::Open(Answer), Act::Open(Reply), Act::Open(Back)]
+        }
+        "repos_change" | "extensions_invalid" => &[Act::Open(Answer), Act::Post("retry")],
+        "paused" | "decide_in_terminal" => &[Act::Open(Answer), Act::Open(Back)],
+        "" => &[
+            Act::Post("retry"),
+            Act::Post("resume"),
+            Act::Open(Reply),
+            Act::Open(Back),
+        ],
+        _ => &[Act::Open(Answer)],
+    };
+    let visible = beside.iter().filter_map(|a| take(*a)).collect();
+    Actions {
+        primary,
+        visible,
+        menu: rest,
+    }
+}
+
+/// The checks the status panel links: the failing ones, or the running ones while none fails.
+/// Before a decision waits at Deploy, only a state about the CI names them.
+pub fn named_checks(intent: &Value) -> Vec<Check> {
+    let repos = &intent["repos"];
+    match situation(intent).map_or("", |s| s.kind) {
+        "ci_failed" => ci_checks(repos, "failed"),
+        "ci_failed_after_merge" => ci_checks(&Value::Array(merged_failing(repos)), "failed"),
+        "ci_pending" => ci_checks(repos, "pending"),
+        _ => Vec::new(),
+    }
+}
+
+/// The CI of a waiting Deploy decision, when the reason above does not already say it:
+/// the sentence, its checks and whether it is a failure.
+pub fn ci_line(intent: &Value) -> Option<(String, Vec<Check>, bool)> {
+    if !deploy_waits(intent) {
+        return None;
+    }
+    const FAILING: &str = "Approving now ships a failing build.";
+    let repos = &intent["repos"];
+    let kind = situation(intent).map_or("", |s| s.kind);
+    let said = named_checks(intent);
+    let new = |key: &str| {
+        let mut checks = ci_checks(repos, key);
+        checks.retain(|c| !said.contains(c));
+        checks
+    };
+    match ci_rollup(repos) {
+        "fail" => {
+            let checks = new("failed");
+            let said_so = matches!(kind, "ci_failed" | "ci_failed_after_merge");
+            let text = if said_so && checks.is_empty() {
+                FAILING.to_owned()
+            } else {
+                let failing = named(rows(repos).filter(|r| r["ci"] == "fail"));
+                let names = check_names(&checks, true);
+                let names = if names.is_empty() {
+                    names
+                } else {
+                    format!(" ({names})")
+                };
+                format!("CI failed on {failing}{names}. {FAILING}")
+            };
+            Some((text, checks, true))
+        }
+        "pending" if kind != "ci_pending" => {
+            let checks = new("pending");
+            let text = format!("CI is still running: {}.", check_names(&checks, true));
+            Some((text, checks, false))
+        }
+        "pass" if kind != "waiting_approval" => {
+            Some(("CI passed on every PR.".to_owned(), Vec::new(), false))
+        }
+        _ => None,
+    }
+}
+
+/// `api: test (ubuntu), web: lint`, or without the repos.
+fn check_names(checks: &[Check], with_repo: bool) -> String {
+    let name = |(repo, name, _): &Check| {
+        if with_repo {
+            format!("{repo}: {name}")
+        } else {
+            name.clone()
+        }
+    };
+    checks.iter().map(name).collect::<Vec<_>>().join(", ")
+}
+
+/// One CI check: its repo, its name and its page. The server (`pr_status`) passes only https URLs.
+pub type Check = (String, String, Option<String>);
+
+/// Each check listed under `key` (`failed` or `pending`).
+pub fn ci_checks(repos: &Value, key: &str) -> Vec<Check> {
     repos
         .as_array()
         .into_iter()
@@ -1770,6 +2369,10 @@ mod tests {
         assert_eq!(compact(3_000_000.0), "3M");
         assert_eq!(compact(5_460_000_000.0), "5.5B");
         assert_eq!(short(Some("fnv1a64:0123456789abcdef:12")), "0123456789");
+        assert_eq!(
+            short(Some("plan:fnv1a64:0123456789abcdef:12")),
+            "0123456789"
+        );
         assert_eq!(short(None), "-");
     }
 
@@ -2468,5 +3071,450 @@ mod tests {
             description_error(&"x".repeat(DESCRIPTION_MAX + 1)).as_deref(),
             Some("the description is 65,537 bytes; the limit is 65,536 bytes (64 KiB)")
         );
+    }
+}
+
+/// The rules of `press`, `submit`, `after_load` and the action table, on intents as the server
+/// sends them.
+#[cfg(all(test, feature = "ssr"))]
+mod decision_tests {
+    use super::*;
+    use crate::app::intent_status::samples::*;
+    use serde_json::json;
+
+    const REV: &str = "fnv1a64:a1b2c3d4e5f6";
+    const DECIDES: [Form; 5] = [
+        Form::Note,
+        Form::Override,
+        Form::Reject,
+        Form::Back,
+        Form::BackCi,
+    ];
+
+    fn gate(stage: &str, r: Value) -> Value {
+        placed(intent(stage, "ready", run("awaiting_approval"), r))
+    }
+
+    fn shipped(ci: &str) -> Value {
+        repo(pr("open"), json!(ci))
+    }
+
+    /// Commits that are not pushed and no PR: normal before Deploy.
+    fn unshipped() -> Value {
+        let mut r = repo(Value::Null, Value::Null);
+        r["unpushed"] = json!(2);
+        r
+    }
+
+    fn draft(text: &str, to: &str) -> Draft {
+        Draft {
+            text: text.to_owned(),
+            to: to.to_owned(),
+            answers: Vec::new(),
+        }
+    }
+
+    fn unbound(mut s: Value) -> Value {
+        s["stages"][0]["revision"] = Value::Null;
+        s
+    }
+
+    fn go(decision: Decision, s: &Value) -> Press {
+        press(decision, s, Review::Current, false, None)
+    }
+
+    fn try_submit(form: Form, s: &Value, d: &Draft) -> Result<(&'static str, Value), &'static str> {
+        submit(form, s, d, Review::Current, false)
+    }
+
+    type Row = (&'static str, Option<(Act, &'static str)>, IntentTab);
+
+    /// AC5: the Kind table of the spec, written out.
+    #[test]
+    fn situations_have_the_primary_and_tab_of_the_spec() {
+        use Act::{
+            Approve, CopyCommand, FollowUp, Open, OpenExtensions, OpenPr, Post, SendAnswers,
+        };
+        use IntentTab::{Changes, Log, Report};
+        let retry = Some((Post("retry"), "Retry"));
+        let push = Some((Post("retry"), "Retry push"));
+        let reload = Some((Post("ci"), "Reload CI"));
+        #[rustfmt::skip]
+        let table: [Row; 27] = [
+            ("closed_no_pr", None, Changes),
+            ("closed", None, Report),
+            ("ci_failed_after_merge", Some((FollowUp, "Start follow-up intent")), Report),
+            ("finished_no_pr", None, Changes),
+            ("finished", None, Report),
+            ("extensions_invalid", Some((OpenExtensions, "Open Extensions")), Report),
+            ("running", None, Log),
+            ("waiting_answers", Some((SendAnswers, "Send answers and continue")), Report),
+            ("push_refused_workflow", push, Report),
+            ("push_failed", push, Report),
+            ("commit_failed", retry, Report),
+            ("repos_change", Some((Open(Form::Back), "Go back to Design…")), Report),
+            ("timed_out", retry, Log),
+            ("interrupted", retry, Log),
+            ("session_ended", retry, Log),
+            ("blocked", retry, Log),
+            ("paused", Some((Post("resume"), "Resume")), Log),
+            ("sent_back", None, Report),
+            ("queued", None, Log),
+            ("ci_failed", Some((Open(Form::BackCi), "Back to Build with the CI failure…")), Report),
+            ("ci_pending", reload, Report),
+            ("ci_unknown", reload, Report),
+            ("no_pr", Some((OpenPr, "Open draft PR")), Report),
+            ("decide_in_terminal", Some((CopyCommand, "Copy command")), Report),
+            ("waiting_approval", Some((Approve, "Approve")), Report),
+            ("in_review", None, Report),
+            ("not_started", Some((Post("run"), "Run")), Report),
+        ];
+        for (s, row) in SITUATIONS.iter().zip(table) {
+            assert_eq!((s.kind, s.primary, s.tab), row);
+        }
+    }
+
+    /// The Kind table of the spec: what is beside the primary button and what is in the menu.
+    #[test]
+    fn actions_every_kind_match_the_table() {
+        let labels = |list: &[Action]| {
+            let list: Vec<&str> = list.iter().map(|a| a.label.as_str()).collect();
+            list.join(" | ")
+        };
+        let gate = "Approve anyway… | Go back… | Reject…";
+        let wip = "Commit, PR or close…";
+        #[rustfmt::skip]
+        let table: [(&str, &str, String); 27] = [
+            ("closed_no_pr", "", String::new()),
+            ("closed", "", String::new()),
+            ("ci_failed_after_merge", gate, format!("Pause | {wip}")),
+            ("finished_no_pr", "", String::new()),
+            ("finished", "", String::new()),
+            ("extensions_invalid", "", format!("Go back… | Pause | {wip}")),
+            ("running", "Pause", format!("Go back… | {wip}")),
+            ("waiting_answers", "Add a note… | Go back instead…", format!("Pause | {wip}")),
+            ("push_refused_workflow", "", format!("Reply… | Go back… | Pause | {wip}")),
+            ("push_failed", "", format!("Reply… | Go back… | Pause | {wip}")),
+            ("commit_failed", "", format!("Reply… | Go back… | Pause | {wip}")),
+            ("repos_change", "Retry", format!("Reply… | Pause | {wip}")),
+            ("timed_out", "Reply… | Go back…", format!("Pause | {wip}")),
+            ("interrupted", "Reply… | Go back…", format!("Pause | {wip}")),
+            ("session_ended", "Reply… | Go back…", format!("Pause | {wip}")),
+            ("blocked", "Reply… | Go back…", format!("Pause | {wip}")),
+            ("paused", "Go back…", wip.to_owned()),
+            ("sent_back", "Pause", format!("Go back… | {wip}")),
+            ("queued", "Pause", format!("Go back… | {wip}")),
+            ("ci_failed", "Approve anyway… | Reject…", format!("Pause | {wip}")),
+            ("ci_pending", gate, format!("Pause | {wip}")),
+            ("ci_unknown", gate, format!("Pause | {wip}")),
+            ("no_pr", gate, format!("Pause | {wip}")),
+            ("decide_in_terminal", "Go back…", format!("Pause | {wip}")),
+            ("waiting_approval", "Add a note… | Go back… | Reject…", format!("Pause | {wip}")),
+            ("in_review", "", format!("Go back… | Run | {wip}")),
+            ("not_started", "", wip.to_owned()),
+        ];
+        for ((kind, s, _), (named, visible, menu)) in every_kind().into_iter().zip(table) {
+            let a = actions(&placed(s));
+            assert_eq!(kind, named);
+            assert_eq!(labels(&a.visible), visible, "{kind}");
+            assert_eq!(labels(&a.menu), menu, "{kind}");
+        }
+    }
+
+    /// AC9
+    #[test]
+    fn press_clean_approve_ignores_hidden_drafts() {
+        // `press` gets no draft at all, so a hidden one cannot be in the body.
+        let sent = go(Decision::Approve, &gate("deploy", shipped("pass")));
+        let body =
+            json!({"stage": "deploy", "decision": "approve", "revision": REV, "reason": null});
+        assert_eq!(sent, Press::Send("gate", body));
+    }
+
+    /// AC10
+    #[test]
+    fn press_with_risk_opens_override() {
+        let mut not_ready = gate("deploy", shipped("pass"));
+        not_ready["release_decision"] = json!("not-ready");
+        for s in [
+            gate("deploy", shipped("fail")),
+            gate("deploy", shipped("pending")),
+            gate("deploy", unshipped()),
+            not_ready,
+        ] {
+            assert_eq!(go(Decision::Approve, &s), Press::Open(Form::Override));
+            assert_eq!(
+                try_submit(Form::Override, &s, &draft("  ", "")),
+                Err(REASON_REQUIRED_OVERRIDE)
+            );
+            let (route, body) =
+                try_submit(Form::Override, &s, &draft(" known flake ", "")).unwrap();
+            assert_eq!((route, &body["reason"]), ("gate", &json!("known flake")));
+            assert_eq!(body["revision"], REV);
+        }
+    }
+
+    /// AC11
+    #[test]
+    fn press_reject_opens_form() {
+        for r in [shipped("pass"), shipped("fail")] {
+            let s = gate("deploy", r);
+            assert_eq!(go(Decision::Reject, &s), Press::Open(Form::Reject));
+        }
+        let s = gate("test", shipped("pass"));
+        assert_eq!(
+            try_submit(Form::Reject, &s, &draft("", "")),
+            Err(REASON_REQUIRED)
+        );
+    }
+
+    #[test]
+    fn press_without_revision_locked_changed_or_busy_does_nothing() {
+        let s = gate("deploy", shipped("pass"));
+        for decision in [Decision::Approve, Decision::Reject] {
+            for (s, review, busy) in [
+                (unbound(s.clone()), Review::Current, false),
+                (s.clone(), Review::Locked, false),
+                (s.clone(), Review::Changed, false),
+                (s.clone(), Review::Current, true),
+                (
+                    placed(intent("test", "pending", run("queued"), json!({}))),
+                    Review::Current,
+                    false,
+                ),
+            ] {
+                let got = press(decision, &s, review, busy, None);
+                assert_eq!(got, Press::Nothing, "{decision:?} {review:?} {busy}");
+            }
+        }
+    }
+
+    #[test]
+    fn press_key_with_open_form_never_sends() {
+        for s in [
+            gate("deploy", shipped("pass")),
+            gate("deploy", shipped("fail")),
+            gate("build", unshipped()),
+        ] {
+            for form in Form::ALL {
+                for decision in [Decision::Approve, Decision::Reject] {
+                    let got = press(decision, &s, Review::Current, false, Some(form));
+                    assert!(!matches!(got, Press::Send(..)), "{form:?} {got:?}");
+                }
+            }
+        }
+        let clean = gate("test", shipped("pass"));
+        let a = press(
+            Decision::Approve,
+            &clean,
+            Review::Current,
+            false,
+            Some(Form::Note),
+        );
+        assert_eq!(a, Press::Nothing);
+    }
+
+    /// AC9, AC10: only Deploy asks about pushes, PRs and CI.
+    #[test]
+    fn press_at_build_and_test_ignores_deploy_risks() {
+        for r in [unshipped(), shipped("fail"), shipped("pending")] {
+            for stage in ["build", "test"] {
+                let s = gate(stage, r.clone());
+                assert!(gate_risks(&s).is_empty(), "{stage}");
+                let Press::Send("gate", body) = go(Decision::Approve, &s) else {
+                    panic!("{stage}: not sent");
+                };
+                assert_eq!(body["reason"], Value::Null);
+                assert!(
+                    try_submit(Form::Note, &s, &draft("", "")).is_ok(),
+                    "{stage}"
+                );
+            }
+            let s = gate("deploy", r);
+            assert_eq!(gate_risks(&s), deploy_risks(&s));
+            assert_eq!(go(Decision::Approve, &s), Press::Open(Form::Override));
+            assert!(try_submit(Form::Override, &s, &draft("", "")).is_err());
+        }
+    }
+
+    #[test]
+    fn submit_every_form_without_revision_locked_changed_or_busy_sends_nothing() {
+        let s = gate("deploy", shipped("fail"));
+        let full = draft("because", "build");
+        for form in DECIDES {
+            assert!(try_submit(form, &s, &full).is_ok(), "{form:?}");
+            for (s, review, busy) in [
+                (unbound(s.clone()), Review::Current, false),
+                (s.clone(), Review::Locked, false),
+                (s.clone(), Review::Changed, false),
+                (s.clone(), Review::Current, true),
+            ] {
+                let got = submit(form, &s, &full, review, busy);
+                assert!(got.is_err(), "{form:?} {review:?} {busy}: {got:?}");
+                assert!(may_send(form, &s, review, busy).is_err());
+            }
+        }
+        // An answer has no revision: only a request on its way stops it.
+        let reply = submit(Form::Reply, &s, &full, Review::Locked, false);
+        assert_eq!(reply.unwrap().0, "answer");
+        assert!(submit(Form::Reply, &s, &full, Review::Current, true).is_err());
+    }
+
+    /// The form opened at a clean gate, then CI started to fail.
+    #[test]
+    fn submit_note_with_a_new_risk_requires_a_reason() {
+        let clean = gate("deploy", shipped("pass"));
+        assert!(try_submit(Form::Note, &clean, &draft("", "")).is_ok());
+        let failing = gate("deploy", shipped("fail"));
+        assert_eq!(
+            try_submit(Form::Note, &failing, &draft("", "")),
+            Err(REASON_REQUIRED_OVERRIDE)
+        );
+        assert!(try_submit(Form::Note, &failing, &draft("known", "")).is_ok());
+    }
+
+    fn load(asked: bool, stage_changed: bool, revision_changed: bool, work_open: bool) -> Load {
+        Load {
+            asked,
+            stage_changed,
+            revision_changed,
+            work_open,
+        }
+    }
+
+    const REVIEWS: [Review; 3] = [Review::Current, Review::Locked, Review::Changed];
+
+    #[test]
+    fn after_load_asked_releases_the_lock() {
+        for review in REVIEWS {
+            for (changed, work) in [(false, false), (true, false), (true, true)] {
+                let l = load(true, false, changed, work);
+                assert_eq!(after_load(review, l), Review::Current);
+            }
+        }
+    }
+
+    #[test]
+    fn after_load_new_revision_with_work_open_is_changed() {
+        let l = load(false, false, true, true);
+        assert_eq!(after_load(Review::Current, l), Review::Changed);
+    }
+
+    #[test]
+    fn after_load_new_revision_without_work_is_current() {
+        let l = load(false, false, true, false);
+        assert_eq!(after_load(Review::Current, l), Review::Current);
+        let same = load(false, false, false, true);
+        assert_eq!(after_load(Review::Current, same), Review::Current);
+    }
+
+    #[test]
+    fn after_load_background_never_releases_locked_or_changed() {
+        for work in [false, true] {
+            let same = load(false, false, false, work);
+            let new = load(false, false, true, work);
+            assert_eq!(after_load(Review::Locked, same), Review::Locked);
+            assert_eq!(after_load(Review::Locked, new), Review::Changed);
+            assert_eq!(after_load(Review::Changed, same), Review::Changed);
+            assert_eq!(after_load(Review::Changed, new), Review::Changed);
+        }
+    }
+
+    #[test]
+    fn after_load_stage_change_is_current() {
+        for review in REVIEWS {
+            let l = load(false, true, true, true);
+            assert_eq!(after_load(review, l), Review::Current);
+        }
+    }
+
+    /// AC12, over every kind: a waiting decision goes back through the gate with its revision.
+    #[test]
+    fn back_request_at_a_gate_uses_gate_with_revision() {
+        let mut waiting = 0;
+        for (kind, s, _) in every_kind() {
+            let s = placed(s);
+            let Some(stage) = decision_stage(&s) else {
+                continue;
+            };
+            waiting += 1;
+            let (route, body) = back_request(&s, "build", " fix it ").unwrap();
+            assert_eq!(route, "gate", "{kind}");
+            let expected = json!({"stage": stage, "decision": "back", "revision": REV,
+                "to": "build", "reason": "fix it"});
+            assert_eq!(body, expected, "{kind}");
+        }
+        assert!(waiting >= 6, "{waiting} kinds wait for a decision");
+    }
+
+    #[test]
+    fn back_request_without_a_decision_uses_back() {
+        for (kind, s, _) in every_kind() {
+            let s = placed(s);
+            if decision_row(&s).is_some() {
+                continue;
+            }
+            let (route, body) = back_request(&s, "plan", "redo").unwrap();
+            assert_eq!(route, "back", "{kind}");
+            let expected = json!({"from": s["stage"], "to": "plan", "reason": "redo"});
+            assert_eq!(body, expected, "{kind}");
+            assert_eq!(back_request(&s, "plan", " "), Err(REASON_REQUIRED_BACK));
+        }
+    }
+
+    #[test]
+    fn back_request_waiting_decision_without_revision_is_refused() {
+        for (kind, s, _) in every_kind() {
+            let s = placed(s);
+            if decision_row(&s).is_some() {
+                let got = back_request(&unbound(s), "build", "fix");
+                assert_eq!(got, Err(NO_REVISION), "{kind}");
+            }
+        }
+    }
+
+    #[test]
+    fn back_default_is_build_at_deploy_design_for_repos_else_the_stage_before() {
+        let of = |kind: &str| {
+            let s = every_kind().into_iter().find(|c| c.0 == kind).unwrap().1;
+            back_default(&placed(s))
+        };
+        assert_eq!(of("ci_failed"), "build");
+        assert_eq!(of("no_pr"), "build");
+        assert_eq!(of("repos_change"), "design");
+        assert_eq!(of("waiting_approval"), "build");
+        assert_eq!(of("push_failed"), "test");
+        assert_eq!(of("not_started"), "");
+    }
+
+    /// AC14: each link of the page has a place that opens.
+    #[test]
+    fn holder_names_the_place_of_every_link() {
+        let kind = |kind: &str| placed(every_kind().into_iter().find(|c| c.0 == kind).unwrap().1);
+        let running = kind("running");
+        for (id, place) in [
+            ("status", Holder::Page),
+            ("report", Holder::Tab(IntentTab::Report)),
+            ("changes", Holder::Tab(IntentTab::Changes)),
+            ("live-log", Holder::Tab(IntentTab::Log)),
+            ("wip", Holder::Wip),
+            ("go-back", Holder::Form(Form::Back)),
+            ("answer", Holder::Tab(IntentTab::History)),
+        ] {
+            assert_eq!(holder(id, &running), Some(place), "{id}");
+        }
+        assert_eq!(
+            holder("answer", &kind("waiting_answers")),
+            Some(Holder::Page)
+        );
+        assert_eq!(
+            holder("answer", &kind("blocked")),
+            Some(Holder::Form(Form::Reply))
+        );
+        assert_eq!(
+            holder("go-back", &kind("ci_failed")),
+            Some(Holder::Form(Form::BackCi))
+        );
+        assert_eq!(holder("token", &running), None);
     }
 }

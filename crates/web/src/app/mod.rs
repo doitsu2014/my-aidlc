@@ -10,6 +10,7 @@ pub mod client;
 pub mod editor;
 pub mod extensions;
 pub mod format;
+pub mod intent_state;
 pub mod intent_status;
 pub mod logo;
 pub mod markdown;

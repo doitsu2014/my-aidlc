@@ -184,20 +184,24 @@ export class Hub {
     const dated = STAGES.slice(0, STAGES.indexOf(stage) + (ready ? 1 : 0)).filter((s) => FILES[s]);
     if (reports || ready) for (const s of dated) fs.writeFileSync(path.join(dir, FILES[s]), reportText(s, title, { decision }));
     else fs.writeFileSync(path.join(dir, "intent.md"), `# ${title}\n\n## Summary\n\nSample text.\n`);
-    if (repos.length) st.repos = repos.map((name, i) => ({ name, why: "Sample", deploy_order: i + 1, base: this.git(this.base(name), "rev-parse", "HEAD") }));
+    if (repos.length) st.repos = repos.map((name, i) => ({ name, why: "Sample", deploy_order: i + 1, branch: `aidlc/${id}`, base: this.git(this.base(name), "rev-parse", "HEAD") }));
     for (const name of repos) {
       const wt = this.worktree(id, name);
       this.git(this.base(name), "worktree", "add", "-q", "-b", `aidlc/${id}`, wt);
       fs.writeFileSync(path.join(wt, "src/main.rs"), `// ${title}\nfn main() {}\n`);
       this.git(wt, "commit", "-qam", `${title}\n\nDtech-Aidlc-Intent: ${id}\nDtech-Aidlc-Stage: build`);
-      for (const rel of files[name] ?? []) {
-        fs.mkdirSync(path.dirname(path.join(wt, rel)), { recursive: true });
-        fs.writeFileSync(path.join(wt, rel), "sample\n");
-      }
     }
     fs.writeFileSync(file, JSON.stringify(st, null, 2));
     if (pushed) this.pushed(id);
     if (ready) this.cli(["report", id, stage]);
+    // Afterwards: a report commits what is left in the worktrees.
+    for (const [name, paths] of Object.entries(files)) {
+      for (const rel of paths) {
+        const file = path.join(this.worktree(id, name), rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, "sample\n");
+      }
+    }
     if (end === "closed") this.cli(["close", id, "--reason", "Not needed"]);
     return id;
   }
@@ -337,12 +341,12 @@ for i, u in enumerate(args[1]):
     const link = await until(() => log.match(/(http:\/\/127\.0\.0\.1:\d+)\/board(#token=\S+)/));
     if (!link) throw new Error(`no startup line: ${log}`);
     [, this.origin, this.fragment] = link;
-    this.browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-first-run", "--no-sandbox", `--user-data-dir=${path.join(this.tmp, "profile")}`] });
+    this.browser ??= await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-first-run", "--no-sandbox", `--user-data-dir=${path.join(this.tmp, "profile")}`] });
   }
 
   /**
    * A tab. `page.problems` collects script errors and policy messages, `page.sent` each API request, `page.posts` each
-   * write with its JSON body. `page.hold` and `page.change` step into an answer. `theme` is dark or light.
+   * write with its JSON body and `page.answered` counts their answers. `page.hold` and `page.change` step into an answer. `theme` is dark or light.
    */
   async page(width, height, theme) {
     const page = await this.browser.newPage();
@@ -351,6 +355,10 @@ for i, u in enumerate(args[1]):
     page.problems = [];
     page.sent = [];
     page.posts = [];
+    page.answered = 0;
+    page.on("response", (r) => {
+      if (r.request().method() !== "GET") page.answered += 1;
+    });
     page.on("request", (r) => {
       if (r.method() !== "GET") page.posts.push({ method: r.method(), path: new URL(r.url()).pathname, body: JSON.parse(r.postData() || "null") });
     });
@@ -363,19 +371,26 @@ for i, u in enumerate(args[1]):
     return page;
   }
 
-  async open(page, route) {
+  /** Opens a page, signed in; `anchor` is the part of the address that names a target on it. */
+  async open(page, route, anchor = "") {
     // The same address with a new fragment would not load again.
     await page.goto("about:blank");
-    await page.goto(`${this.origin}${route}${this.fragment}`, { waitUntil: "networkidle0" });
+    page.posts.length = 0;
+    page.answered = 0;
+    page.sent.length = 0;
+    await page.goto(`${this.origin}${route}${this.fragment}${anchor && `&${anchor}`}`, { waitUntil: "networkidle0" });
+  }
+
+  async stop() {
+    if (!this.server || this.server.exitCode !== null) return;
+    const gone = new Promise((r) => this.server.once("exit", r));
+    this.server.kill();
+    await gone;
   }
 
   async close() {
     await this.browser?.close();
-    if (this.server && this.server.exitCode === null) {
-      const gone = new Promise((r) => this.server.once("exit", r));
-      this.server.kill();
-      await gone;
-    }
+    await this.stop();
     fs.rmSync(this.tmp, { recursive: true, force: true });
   }
 }
@@ -423,6 +438,32 @@ function intercept(page) {
       await r.respond({ status: real.status, contentType: "application/json", body: JSON.stringify(edit(await real.json())) });
     });
 }
+
+/** Presses the first visible button, link or tab in `root` whose text starts with `label`. */
+export async function press(page, root, label) {
+  const found = () =>
+    page.evaluateHandle((root, label) => [...document.querySelectorAll(`${root} :is(button, a, summary)`)].find((b) => b.textContent.trim().startsWith(label) && b.checkVisibility({ visibilityProperty: true }) && !b.disabled), root, label);
+  const el = await until(async () => (await found()).asElement(), 10000);
+  if (!el) throw new Error(`no "${label}" in ${root}`);
+  await el.click();
+}
+
+/** Types into the Markdown editor with this id, once it is there. */
+export async function write(page, id, text) {
+  const ready = await until(() => page.evaluate((id) => {
+    const content = document.getElementById(id)?.shadowRoot?.querySelector(".cm-content");
+    content?.focus();
+    return !!content;
+  }, id));
+  if (!ready) throw new Error(`no editor #${id}`);
+  await page.keyboard.type(text);
+}
+
+/** What the Markdown editor with this id holds. */
+export const written = (page, id) => page.evaluate((id) => {
+  const e = document.getElementById(id);
+  return e?.shadowRoot?.querySelector(".cm-content")?.innerText ?? e?.value ?? null;
+}, id);
 
 /** The text of the first element, or "" when there is none. */
 export const textOf = (page, selector) => page.$eval(selector, (e) => e.textContent).catch(() => "");

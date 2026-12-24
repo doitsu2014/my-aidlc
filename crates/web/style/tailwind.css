@@ -188,18 +188,26 @@
   .status.tone-warn { border-top-color: var(--color-warn); }
   .status.tone-info { border-top-color: var(--color-info); }
   .status.tone-ok { border-top-color: var(--color-ok); }
-  .status section.card:not(.callout) { border: 0; border-top: 1px solid var(--color-border); border-radius: 0; box-shadow: none; }
+  /* A page body, and the blocks of a status panel. */
+  .page { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px 24px 24px; }
+  .now { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; }
+  .now > .hd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .now-part { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .now-part .now-part { border-top: 1px solid var(--color-border); padding-top: 12px; }
+  .fold > summary { padding: 6px 0; font-size: 13px; color: var(--color-muted); cursor: pointer; }
+  .facts { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; font-size: 13px; }
+  .facts > div { display: flex; flex-wrap: wrap; gap: 0 6px; min-width: 0; }
+  .facts dt { color: var(--color-muted); }
+  .facts dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
   .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .acts:empty { display: none; }
-  .acts > details, .acts > section { flex: 1 1 100%; min-width: 0; }
-  .act > summary { cursor: pointer; padding: 6px 0; font-size: 13px; color: var(--color-muted); }
   .scards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
-  .scard { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 4px; height: auto; min-width: 0; padding: 10px 12px; text-align: left; white-space: normal; font-weight: 400; border: 1px solid var(--color-border); border-top: 3px solid var(--c, var(--color-border)); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); }
+  .scard { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 1px; height: auto; min-width: 0; padding: 7px 10px; text-align: left; white-space: normal; font-weight: 400; border: 1px solid var(--color-border); border-top: 3px solid var(--c, var(--color-border)); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); }
   .scard[aria-selected="true"] { border-color: var(--c); background: color-mix(in srgb, var(--c) 8%, var(--color-surface)); }
   .scard:disabled { opacity: .7; }
   .scard .hd { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; width: 100%; text-transform: capitalize; }
-  .scard .badge { text-transform: none; }
-  .scard .when, .scard .line { font-size: 11.5px; color: var(--color-muted); overflow-wrap: anywhere; }
+  .scard .badge { text-transform: none; max-width: 100%; overflow: hidden; }
+  .scard .line { width: 100%; min-height: 1.5em; font-size: 11.5px; color: var(--color-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 12px; }
   .shots:empty { display: none; }
   .shots figure { margin: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -314,6 +322,7 @@
   .menu > .more { min-width: 30px; justify-content: center; }
   .menu > [role="menu"] { position: absolute; right: 0; top: calc(100% + 4px); z-index: 12; min-width: 230px; padding: 4px; display: flex; flex-direction: column; background: var(--color-surface); border-radius: var(--radius-md); box-shadow: var(--shadow-2); }
   .menu > [role="menu"][hidden] { display: none; }
+  .acts .menu > [role="menu"] { right: auto; left: 0; }
   .menu [role="menuitem"] { padding: 8px 10px; border: 0; border-radius: 6px; background: none; text-align: left; white-space: normal; }
   .menu [role="menuitem"]:not(:disabled):is(:hover, :focus) { background: var(--color-surface-2); }
   .menu [role="menuitem"].danger { color: var(--color-err-text); }
@@ -428,6 +437,10 @@
   .tabs .n { margin-left: 6px; font-size: 11px; color: var(--color-muted); }
   .pane { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
   .pane[hidden] { display: none; }
+  /* A long report scrolls in its tab, so the page stays short. */
+  .detail .pane { min-height: 260px; max-height: 60vh; overflow: auto; }
+  .detail .term { flex: none; }
+  .detail .term-body { height: 220px; min-height: 120px; }
   .tabs button { white-space: nowrap; height: 38px; padding: 0 12px; background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--color-muted); font: 500 13px var(--font-sans); }
   .tabs button:hover { background: none; color: var(--color-text); }
   .tabs button[aria-selected="true"], .tabs button[aria-pressed="true"] { background: none; color: var(--color-text); border-color: var(--color-accent); }
@@ -498,7 +511,12 @@
     .modal-back { padding: 10px; }
     .modal { max-height: calc(100dvh - 20px); }
     .menu [role="menuitem"], .seg button, .tabs button { min-height: 44px; }
-    .scards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .scards { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+    .page { padding: 12px 12px 20px; }
+    /* Below the whole row: next to its button it would leave the window. */
+    .acts { position: relative; }
+    .acts .menu { position: static; }
+    .acts .menu > [role="menu"] { right: 0; }
     .strip { flex-wrap: nowrap; overflow-x: auto; }
     .strip > * { flex: none; }
     .approve .card-ft { flex-direction: column; align-items: stretch; }
@@ -509,11 +527,6 @@
     .ext > * { border-right: 0; border-bottom: 1px solid var(--color-border); }
     .ext > *:last-child { border-bottom: 0; }
     .settings { grid-template-columns: minmax(0, 1fr); }
-  }
-  @media (width < 30rem) {
-    .scards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .status .btn-primary { width: 100%; justify-content: center; }
-    .status .callout > div { width: 100%; }
   }
   @media (prefers-reduced-motion: reduce) { .side { transition: none; } .term.on .term-dot { animation: none; } }
 }
