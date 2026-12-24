@@ -1,34 +1,82 @@
-//! The Changes panel: repo, commit, file and diff as nested native `<details>`. A commit's patch
+//! The Changes tab: repo, commit, file and diff as nested native `<details>`. A commit's patch
 //! loads when one of its files is first opened. Names, messages and diffs are untrusted: text only.
 
 use super::client::{local, spawn, use_session, ApiError};
+use super::intent_state::IntentUi;
 use super::settings::{rows_of, text};
 use super::{or_error, ui, StageChip};
 use leptos::prelude::*;
 use serde_json::Value;
 
-/// The commits of an intent, read once per page load.
+/// How the commits on screen relate to the page around them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Age {
+    Fresh,
+    Updating,
+    Older,
+}
+
+/// The commits of an intent, read again after each load of the page: a Build revision covers the
+/// code. The tree, with what is unfolded in it, stays until the answer is there. `count` gets the
+/// number of commits.
 #[component]
-pub fn ChangesPanel(id: String) -> impl IntoView {
+pub fn ChangesPanel(cx: IntentUi, count: RwSignal<usize>) -> impl IntoView {
     let session = use_session();
-    let commits = LocalResource::new({
-        let path = format!("/api/intents/{id}/commits");
-        move || {
-            let path = path.clone();
-            async move { session.get(&path).await }
+    let tree = RwSignal::new(None::<Value>);
+    let error = RwSignal::new(None::<ApiError>);
+    let age = RwSignal::new(Age::Fresh);
+    let asked = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        if cx.loads.get() == 0 {
+            return;
         }
+        if tree.with_untracked(Option::is_some) {
+            age.set(Age::Updating);
+        }
+        let number = asked.try_update_value(|n| {
+            *n += 1;
+            *n
+        });
+        let path = cx.path("commits");
+        spawn(async move {
+            let got = session.get(&path).await;
+            if number.is_none() || asked.try_get_value() != number {
+                return;
+            }
+            match got {
+                Ok(v) => {
+                    count.set(rows_of(&v["repos"]).iter().map(commits_in).sum());
+                    error.set(None);
+                    age.set(Age::Fresh);
+                    if tree.with_untracked(|t| t.as_ref() != Some(&v)) {
+                        tree.set(Some(v));
+                    }
+                }
+                Err(_) if tree.with_untracked(Option::is_some) => age.set(Age::Older),
+                Err(e) => error.set(Some(e)),
+            }
+        });
     });
-    let body = move || {
-        let id = id.clone();
-        commits
-            .get()
-            .map(|r| or_error(r, |v| ui! { <ChangesTree id v/> }))
-    };
-    ui! {
-        <section id="changes" tabindex="-1" class="card p-4 flex flex-col gap-3 min-w-0" aria-label="Changes">
-            <Suspense fallback=|| ui! { <h2 class="card-title m-0">"Changes"</h2><p class="m-0 label">"Loading commits…"</p> }>{body}</Suspense>
-        </section>
+    let note = move || {
+        match age.get() {
+        Age::Fresh => None,
+        Age::Updating => Some(ui! { <p class="m-0 text-xs text-muted">"Updating…"</p> }.into_any()),
+        Age::Older => Some(
+            ui! { <p class="m-0 text-sm err">"Could not refresh. These changes may be older than the revision above."</p> }
+                .into_any(),
+        ),
     }
+    };
+    let body = move || match (tree.get(), error.get()) {
+        (Some(v), _) => ui! { <ChangesTree id=cx.id() v/> }.into_any(),
+        (None, Some(e)) => or_error(Err(e), |_| ()),
+        (None, None) => ui! { <p class="m-0 label">"Loading commits…"</p> }.into_any(),
+    };
+    ui! { <div role="status">{note}</div>{body} }.into_any()
+}
+
+fn commits_in(repo: &Value) -> usize {
+    rows_of(&repo["commits"]).len()
 }
 
 fn counted(n: usize, one: &str) -> String {
@@ -38,7 +86,7 @@ fn counted(n: usize, one: &str) -> String {
 #[component]
 fn ChangesTree(id: String, v: Value) -> impl IntoView {
     let repos = rows_of(&v["repos"]);
-    let total: usize = repos.iter().map(|r| rows_of(&r["commits"]).len()).sum();
+    let total: usize = repos.iter().map(commits_in).sum();
     let failed = repos.iter().any(|r| r["error"].is_string());
     let empty = if repos.is_empty() {
         Some("This intent has no repos.")
@@ -59,11 +107,7 @@ fn ChangesTree(id: String, v: Value) -> impl IntoView {
         .map(|r| ui! { <RepoNode id=id.clone() r=r.clone()/> })
         .collect_view();
     ui! {
-        <div class="flex items-center gap-2">
-            <h2 class="card-title m-0">"Changes"</h2>
-            <span class="flex-1"></span>
-            <span class="text-xs text-muted">{summary}</span>
-        </div>
+        {summary.map(|t| ui! { <p class="m-0 text-xs text-muted">{t}</p> })}
         {empty.map(|t| ui! { <p class="m-0 label">{t}</p> })}
         <div class="tree-c">{rows}</div>
     }
@@ -85,7 +129,7 @@ fn RepoNode(id: String, r: Value) -> impl IntoView {
     );
     let base = r["base"].as_str().map(|b| {
         let label = format!("base {}", &b[..b.len().min(7)]);
-        ui! { <span class="font-mono text-xs text-subtle" title=b.to_owned()>{label}</span> }
+        ui! { <span class="font-mono text-xs text-muted" title=b.to_owned()>{label}</span> }
     });
     let rows = commits
         .iter()

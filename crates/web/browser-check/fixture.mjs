@@ -17,6 +17,12 @@ const STAGES = ["plan", "design", "build", "test", "deploy", "maintain"];
 
 export const VIEWPORTS = [["desktop", 1440, 900], ["narrow", 375, 812]];
 
+// The length of the path to the fake `gh`, the same on every OS: Settings has to hold a long one.
+const TOOL_PATH = 150;
+
+/** Answers `--version`, before the script reads stdin or logs a call. */
+const versioned = (script, version) => script.replace("#!/bin/sh\n", `#!/bin/sh\nif [ "$1" = --version ]; then echo "${version}"; exit 0; fi\n`);
+
 // Each call is one line of claude.calls; claude.mode says how it ends. The question on stdin is read first.
 const FAKE_CLAUDE = `#!/bin/sh
 cat > /dev/null
@@ -30,6 +36,21 @@ case "$(cat "__DIR__/claude.mode")" in
   *) echo "API Error: 401 authentication_error" >&2; exit 1 ;;
 esac
 `;
+
+const FILES = { plan: "intent.md", design: "spec.md", build: "plan.md", test: "test-report.md", deploy: "review.md" };
+
+/** A report that passes the checks of `report`: every heading of the stage's template. */
+export function reportText(stage, title, { decision = "ready", line = "Sample text." } = {}) {
+  const template = fs.readFileSync(path.join(here, "../../../assets/templates", FILES[stage]), "utf8");
+  const own = {
+    "Results": "- **All suites pass**",
+    "Acceptance criteria check": "- AC1 — pass — ran the login test\n- AC2 — pass — looked at the page\n- AC3 — not checked — needs a real account",
+    "Release decision": `${decision} — small change`,
+  };
+  const sections = [...template.matchAll(/^## (.+)$/gm)].map(([, h]) => `## ${h}\n\n${own[h] ?? line}\n`);
+  if (stage === "design") sections.push("## Affected repos\n\n| Repo | Why | Deploy order |\n|---|---|---|\n| api | Sample | 1 |\n| web | Sample | 2 |\n");
+  return `# ${title}\n\n${sections.join("\n")}`;
+}
 
 /** The screenshot folder of the command line, created. */
 export function outDir() {
@@ -78,15 +99,20 @@ export class Hub {
     this.dir = path.join(this.tmp, "sample-hub");
     this.aidlc = path.join(this.dir, ".dtech-aidlc");
     fs.mkdirSync(this.dir, { recursive: true });
-    this.script("claude", FAKE_CLAUDE);
-    this.script("gh", fs.readFileSync(path.join(here, "../../../tests/fixtures/fake-gh.sh"), "utf8"));
+    // The length is in this folder and not in TMPDIR: Chrome does not start with a long one.
+    this.tools = path.join(this.tmp, "a-long-folder-name-".repeat(8).slice(0, TOOL_PATH - this.tmp.length - "//gh".length));
+    fs.mkdirSync(this.tools);
+    this.script("claude", versioned(FAKE_CLAUDE, "2.1.45 (Claude Code)"));
+    // One answer per branch: `pr list --repo <slug> --head <branch>`.
+    const gh = fs.readFileSync(path.join(here, "../../../tests/fixtures/fake-gh.sh"), "utf8");
+    this.script("gh", versioned(gh, "gh version 2.83.0 (2026-11-04)").replace('$(echo "$4" | tr / -)"', '$(echo "$4-$6" | tr / -)"').replace('"__DIR__/gh.pr.fail"', '"__DIR__/gh.pr.fail-$(echo "$6" | tr / -)"'));
     this.claude("title");
     this.env = {
       ...process.env,
       DTECH_AIDLC_HOME: this.home,
       DTECH_AIDLC_ACTOR: "sam",
-      DTECH_AIDLC_CLAUDE: path.join(this.tmp, "claude"),
-      DTECH_AIDLC_GH: path.join(this.tmp, "gh"),
+      DTECH_AIDLC_CLAUDE: path.join(this.tools, "claude"),
+      DTECH_AIDLC_GH: path.join(this.tools, "gh"),
       DTECH_AIDLC_FAKE_KEYCHAIN: path.join(this.tmp, "keychain"),
     };
     // An agent may run these scripts: its session must not look like the hub's. Monitor needs telemetry.
@@ -96,8 +122,9 @@ export class Hub {
     for (const name of REPOS) this.clone(name);
   }
 
+  /** A fake tool in the tools folder; the files it reads and writes are in the temp folder. */
   script(name, text) {
-    fs.writeFileSync(path.join(this.tmp, name), text.replaceAll("__DIR__", this.tmp), { mode: 0o755 });
+    fs.writeFileSync(path.join(this.tools, name), text.replaceAll("__DIR__", this.tmp), { mode: 0o755 });
   }
 
   /** How the next `claude` calls end: title, slow, junk, hang or fail. */
@@ -147,9 +174,11 @@ export class Hub {
 
   /**
    * An intent at `end` (a stage, "done" or "closed") with one commit in a worktree of each of `repos`. `files` are
-   * written there afterwards, as `{repo: [paths]}`. `task` is the id of its task. Returns its id.
+   * written there afterwards, as `{repo: [paths]}`. `task` is the id of its task. `reports` writes the report of each
+   * stage that is over; `ready` also reports the current stage, with the `decision` of a review, `policy` is that
+   * stage's gate and `pushed` its commits. Returns its id.
    */
-  intent(title, end, { repos = [], files = {}, task } = {}) {
+  intent(title, end, { repos = [], files = {}, task, reports = false, ready = false, policy, decision, pushed = false } = {}) {
     const { id } = JSON.parse(this.cli(["start", title, "--json", ...(task ? ["--task", task] : [])]));
     const dir = path.join(this.aidlc, "intents", id);
     const file = path.join(dir, "state.json");
@@ -161,21 +190,121 @@ export class Hub {
       st.history.push({ at, action: "approve", stage: s, by: "sam", via: "cli" });
     }
     st.stage = stage;
-    fs.writeFileSync(path.join(dir, "intent.md"), `# ${title}\n\n## Summary\n\nSample text.\n`);
-    if (repos.length) st.repos = repos.map((name, i) => ({ name, why: "Sample", deploy_order: i + 1, base: this.git(this.base(name), "rev-parse", "HEAD") }));
+    if (policy) st.stages[stage].policy = policy;
+    const dated = STAGES.slice(0, STAGES.indexOf(stage) + (ready ? 1 : 0)).filter((s) => FILES[s]);
+    if (reports || ready) for (const s of dated) fs.writeFileSync(path.join(dir, FILES[s]), reportText(s, title, { decision }));
+    else fs.writeFileSync(path.join(dir, "intent.md"), `# ${title}\n\n## Summary\n\nSample text.\n`);
+    if (repos.length) st.repos = repos.map((name, i) => ({ name, why: "Sample", deploy_order: i + 1, branch: `aidlc/${id}`, base: this.git(this.base(name), "rev-parse", "HEAD") }));
     for (const name of repos) {
       const wt = this.worktree(id, name);
       this.git(this.base(name), "worktree", "add", "-q", "-b", `aidlc/${id}`, wt);
       fs.writeFileSync(path.join(wt, "src/main.rs"), `// ${title}\nfn main() {}\n`);
       this.git(wt, "commit", "-qam", `${title}\n\nDtech-Aidlc-Intent: ${id}\nDtech-Aidlc-Stage: build`);
-      for (const rel of files[name] ?? []) {
-        fs.mkdirSync(path.dirname(path.join(wt, rel)), { recursive: true });
-        fs.writeFileSync(path.join(wt, rel), "sample\n");
-      }
     }
     fs.writeFileSync(file, JSON.stringify(st, null, 2));
+    if (pushed) this.pushed(id);
+    if (ready) this.cli(["report", id, stage]);
+    // Afterwards: a report commits what is left in the worktrees.
+    for (const [name, paths] of Object.entries(files)) {
+      for (const rel of paths) {
+        const file = path.join(this.worktree(id, name), rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, "sample\n");
+      }
+    }
     if (end === "closed") this.cli(["close", id, "--reason", "Not needed"]);
     return id;
+  }
+
+  dirOf(id) {
+    return path.join(this.aidlc, "intents", id);
+  }
+
+  state(id) {
+    return JSON.parse(fs.readFileSync(path.join(this.dirOf(id), "state.json"), "utf8"));
+  }
+
+  /** The repos an intent changes. */
+  reposOf(id) {
+    return (this.state(id).repos ?? []).map((r) => r.name);
+  }
+
+  /** What GitHub would have: each repo's branch at its commit. Fixture commits are otherwise not pushed. */
+  pushed(id) {
+    for (const name of this.reposOf(id)) this.git(this.worktree(id, name), "update-ref", `refs/remotes/origin/aidlc/${id}`, "HEAD");
+  }
+
+  /** Writes the stage's report again, and reports it when `report` is true. */
+  rereport(id, stage, text, { report = true } = {}) {
+    fs.writeFileSync(path.join(this.dirOf(id), FILES[stage]), text);
+    if (report) this.cli(["report", id, stage]);
+  }
+
+  /** The hub's database, for rows that only a session writes: a Python `body` that sees `c` and `args`. */
+  sql(body, ...args) {
+    const db = path.join(this.home, fs.readdirSync(this.home).find((f) => f.endsWith(".db")));
+    const code = `import json, sqlite3, sys\nc = sqlite3.connect(sys.argv[1], timeout=10)\nargs = [json.loads(a) for a in sys.argv[2:]]\n${body}\nc.commit()`;
+    this.run("python3", ["-I", "-c", code, db, ...args.map((a) => JSON.stringify(a))], this.dir);
+  }
+
+  /** The runner's row of an intent, as its state; a `log` text becomes the last run log. */
+  runner(id, { log, minutes = 13, ...row }) {
+    const stage = this.state(id).stage ?? "plan";
+    const now = Date.now();
+    const name = `runs/${stage}-1.log`;
+    const all = { stage, queued_at: now - 60000 * (minutes + 2), started_at: now - 60000 * minutes, spawns: 1, retries: 0, reason: null, log: log ? name : null, ...row };
+    if (log) {
+      fs.mkdirSync(path.join(this.dirOf(id), "runs"), { recursive: true });
+      fs.writeFileSync(path.join(this.dirOf(id), name), log);
+    }
+    this.sql("c.execute('INSERT OR REPLACE INTO runner(hub,intent,json) VALUES(?,?,?)', (args[0], args[1], json.dumps(args[2])))", this.dir, id, all);
+  }
+
+  /** Telemetry events: `{event, trace_id, stage, agent, session_id, outcome, ms, ts}`, now when there is no `ts`. */
+  events(rows) {
+    const all = rows.map((r, i) => ({ v: 1, ts: new Date(Date.now() - i * 1000).toISOString(), outcome: "ok", via: "cli", ...r }));
+    this.sql(`
+for e in args[1]:
+    c.execute("INSERT INTO events(root,ts,event,trace_id,session_id,stage,agent,model,via,outcome,ms,json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+              [args[0]] + [e.get(k) for k in ("ts","event","trace_id","session_id","stage","agent","model","via","outcome","ms")] + [json.dumps(e)])`, this.dir, all);
+  }
+
+  /** Token usage: `{session_id, owner, input, output}`; an owner is an intent id, "(unattributed)" or "(shared)". */
+  usage(rows) {
+    this.sql(`
+for i, u in enumerate(args[1]):
+    c.execute("INSERT INTO usage_turns(root,session_id,source,turn,owner,ts,input_tokens,output_tokens,cache_read_input_tokens,cache_creation_input_tokens,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+              (args[0], u["session_id"], "main", i, u["owner"], args[2], u["input"], u["output"], u["input"] * 7, u["input"] // 3, "available"))`, this.dir, rows, new Date().toISOString());
+  }
+
+  /** The pull request the fake `gh` knows for a repo of an intent: `state` OPEN or MERGED, `conclusion` SUCCESS, FAILURE or "" while it runs. */
+  pr(repo, id, { state = "OPEN", conclusion = "SUCCESS", number = { api: 12, web: 7 }[repo] } = {}) {
+    const url = `https://github.com/acme/${repo}`;
+    const run = { name: "test (ubuntu)", status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion, detailsUrl: `${url}/actions/runs/1/job/2` };
+    fs.writeFileSync(path.join(this.tmp, `gh.pr.acme-${repo}-aidlc-${id}`), JSON.stringify([{ number, url: `${url}/pull/${number}`, state, headRefOid: this.git(this.worktree(id, repo), "rev-parse", "HEAD"), statusCheckRollup: [run] }]));
+  }
+
+  /** Whether GitHub answers for an intent. */
+  gh(id, works) {
+    const fail = path.join(this.tmp, `gh.pr.fail-aidlc-${id}`);
+    works ? fs.rmSync(fail, { force: true }) : fs.writeFileSync(fail, "");
+  }
+
+  /** Questions the session asked, as `dtech-aidlc ask` takes them. */
+  ask(id, context, questions) {
+    this.cli(["ask", id], JSON.stringify({ context, questions }));
+  }
+
+  /** An extension file of the hub (`repo` empty) or committed in a repo's default branch. `kind` is agents or templates. */
+  extension(kind, name, text, repo = "") {
+    const root = repo ? this.base(repo) : this.dir;
+    const file = path.join(root, ".dtech-aidlc", kind, `${name}.md`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    if (!repo) return;
+    this.git(root, "add", "-Af", ".dtech-aidlc");
+    this.git(root, "commit", "-q", "-m", "Extension");
+    this.git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
   }
 
   /** A task without intents. Returns its id. */
@@ -222,15 +351,28 @@ export class Hub {
     const link = await until(() => log.match(/(http:\/\/127\.0\.0\.1:\d+)\/board(#token=\S+)/));
     if (!link) throw new Error(`no startup line: ${log}`);
     [, this.origin, this.fragment] = link;
-    this.browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-first-run", "--no-sandbox", `--user-data-dir=${path.join(this.tmp, "profile")}`] });
+    this.browser ??= await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-first-run", "--no-sandbox", `--user-data-dir=${path.join(this.tmp, "profile")}`] });
   }
 
-  /** A tab. `page.problems` collects script errors and policy messages, `page.sent` each API request. */
-  async page(width, height) {
+  /**
+   * A tab. `page.problems` collects script errors and policy messages, `page.sent` each API request, `page.posts` each
+   * write with its JSON body and `page.answered` counts their answers. `page.hold` and `page.change` step into an answer. `theme` is dark or light.
+   */
+  async page(width, height, theme) {
     const page = await this.browser.newPage();
     await page.setViewport({ width, height });
+    if (theme) await page.evaluateOnNewDocument((t) => location.host && localStorage.setItem("dtech-aidlc.theme", t), theme);
     page.problems = [];
     page.sent = [];
+    page.posts = [];
+    page.answered = 0;
+    page.on("response", (r) => {
+      if (r.request().method() !== "GET") page.answered += 1;
+    });
+    page.on("request", (r) => {
+      if (r.method() !== "GET") page.posts.push({ method: r.method(), path: new URL(r.url()).pathname, body: JSON.parse(r.postData() || "null") });
+    });
+    intercept(page);
     page.on("pageerror", (e) => page.problems.push(String(e)));
     page.on("console", (m) => {
       if (/content security policy|trusted ?type/i.test(m.text())) page.problems.push(m.text());
@@ -239,22 +381,125 @@ export class Hub {
     return page;
   }
 
-  async open(page, route) {
+  /** Opens a page, signed in; `anchor` is the part of the address that names a target on it. */
+  async open(page, route, anchor = "") {
     // The same address with a new fragment would not load again.
     await page.goto("about:blank");
-    await page.goto(`${this.origin}${route}${this.fragment}`, { waitUntil: "networkidle0" });
+    page.posts.length = 0;
+    page.answered = 0;
+    page.sent.length = 0;
+    await page.goto(`${this.origin}${route}${this.fragment}${anchor && `&${anchor}`}`, { waitUntil: "networkidle0" });
+  }
+
+  async stop() {
+    if (!this.server || this.server.exitCode !== null) return;
+    const gone = new Promise((r) => this.server.once("exit", r));
+    this.server.kill();
+    await gone;
   }
 
   async close() {
     await this.browser?.close();
-    if (this.server && this.server.exitCode === null) {
-      const gone = new Promise((r) => this.server.once("exit", r));
-      this.server.kill();
-      await gone;
-    }
+    await this.stop();
+    // A check that failed may leave a folder without write permission.
+    spawnSync("chmod", ["-R", "u+w", this.tmp]);
     fs.rmSync(this.tmp, { recursive: true, force: true });
   }
 }
+
+/** Adds `page.hold` and `page.change`; requests are intercepted from the first use on. */
+function intercept(page) {
+  const rules = [];
+  const rule = async (method, end, run) => {
+    if (!page.steps) {
+      page.steps = true;
+      await page.setRequestInterception(true);
+      page.on("request", (r) => {
+        const at = new URL(r.url()).pathname;
+        const found = rules.find((x) => r.method() === x.method && at.endsWith(x.end));
+        return found ? found.run(r) : r.continue();
+      });
+    }
+    const it = { method, end, run };
+    rules.push(it);
+    return () => rules.splice(rules.indexOf(it), 1);
+  };
+  /** Holds back each request (`GET` without a `method`) whose path ends in `end`, until `release()` lets them go or `fail()` answers with a 500. */
+  page.hold = async (end, method = "GET") => {
+    const held = [];
+    let failing = false;
+    const answer = (r) => r.respond({ status: 500, contentType: "application/json", body: '{"error":"hub_unavailable"}' });
+    const stop = await rule(method, end, (r) => (failing ? answer(r) : held.push(r)));
+    return {
+      held,
+      release: async () => {
+        stop();
+        await Promise.all(held.splice(0).map((r) => r.continue()));
+      },
+      fail: async () => {
+        failing = true;
+        await Promise.all(held.splice(0).map(answer));
+      },
+      stop,
+    };
+  };
+  /** Answers each request whose path ends in `end` here, so it never reaches the hub: a canned answer. */
+  page.reply = (method, end, status, body) => rule(method, end, (r) => r.respond({ status, contentType: "application/json", body: JSON.stringify(body) }));
+  /** Changes the hub's JSON answer to each `GET` whose path ends in `end`. A check that uses it says "(canned answer)". */
+  page.change = (end, edit) =>
+    rule("GET", end, async (r) => {
+      const real = await fetch(r.url(), { headers: r.headers() });
+      await r.respond({ status: real.status, contentType: "application/json", body: JSON.stringify(edit(await real.json())) });
+    });
+}
+
+/** Presses the first visible button, link or tab in `root` whose text starts with `label`. */
+export async function press(page, root, label) {
+  const found = () =>
+    page.evaluateHandle((root, label) => [...document.querySelectorAll(`${root} :is(button, a, summary)`)].find((b) => b.textContent.trim().startsWith(label) && b.checkVisibility({ visibilityProperty: true }) && !b.disabled), root, label);
+  const el = await until(async () => (await found()).asElement(), 10000);
+  if (!el) throw new Error(`no "${label}" in ${root}`);
+  await el.click();
+}
+
+/** Puts the focus into the Markdown editor with this id, once it is there. */
+async function focusEditor(page, id) {
+  const ready = await until(() => page.evaluate((id) => {
+    const content = document.getElementById(id)?.shadowRoot?.querySelector(".cm-content");
+    content?.focus();
+    return !!content;
+  }, id));
+  if (!ready) throw new Error(`no editor #${id}`);
+}
+
+/** Types into the Markdown editor with this id, once it is there. */
+export async function write(page, id, text) {
+  await focusEditor(page, id);
+  await page.keyboard.type(text);
+}
+
+/** Empties the Markdown editor with this id, as a person does: select all, then Backspace. */
+export async function clear(page, id) {
+  await focusEditor(page, id);
+  // CodeMirror's own rule: on a Mac Ctrl+A only goes to the start of the line.
+  const all = (await page.evaluate(() => /Mac/.test(navigator.platform))) ? "Meta" : "Control";
+  await page.keyboard.down(all);
+  await page.keyboard.press("a");
+  await page.keyboard.up(all);
+  await page.keyboard.press("Backspace");
+  const left = await written(page, id);
+  if (left !== "") throw new Error(`#${id} is not empty: ${left}`);
+}
+
+/** What the Markdown editor with this id holds: "" when it is empty, not its placeholder; null when it is not there. */
+export const written = (page, id) => page.evaluate((id) => {
+  const e = document.getElementById(id);
+  const content = e?.shadowRoot?.querySelector(".cm-content");
+  if (!content) return e?.value ?? null;
+  const lines = [...content.querySelectorAll(".cm-line")];
+  const empty = lines.length === 1 && (!lines[0].textContent || lines[0].querySelector(".cm-placeholder"));
+  return empty ? "" : content.innerText;
+}, id);
 
 /** The text of the first element, or "" when there is none. */
 export const textOf = (page, selector) => page.$eval(selector, (e) => e.textContent).catch(() => "");

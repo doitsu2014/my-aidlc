@@ -2,6 +2,33 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.38.0
+
+Restart the hub when no intent session is running. The version in the sidebar must be 2.38.0 or newer. No route, command, stored file or gate rule changes, and every link and shortcut still works.
+
+The pages are regrouped, so each shows first what needs you, with one main action. Details are in tabs, and rare actions are in the "⋯" menu.
+
+- **Intent:** one status panel holds the state, its reason, the warnings and the decision. Report, Changes, Repos, Run log, History and Telemetry are tabs. "Commit, PR or close…" is a dialog behind "⋯". The page keeps its tab, your text and the focus when it refreshes.
+- **Decisions:** a clean Approve is still one click. **Reject, Go back and approving over a risk take one more click**, because the reason form opens first. `A` approves only when no reason is needed, otherwise it opens that form; `R` opens the reject form. Nothing is sent before the last button.
+- When the report changes while you write a reason, your text is kept, and you review the new revision before you can send it. A decision cannot be sent while the page could not load the report.
+- **Monitor:** four tabs (Overview, Intents, Events, Sessions) with one repo filter for all of them. "Select to remove" shows the checkboxes. Intents shows 10 rows per page.
+- **Board:** Needs you is a list of three rows and "+n more". The columns show the newest 4 New, 4 Active and 1 Done, then "Show n more". A phone shows one column at a time.
+- **Task:** Edit and Delete are in "⋯".
+- **Extensions:** the Standard, Hub and Repo tabs also choose the resolved brief. Agents and Templates are a switch. The chosen repo stays when you open another file.
+- **Settings:** the groups are Machine (Access, Registry, Tools), Hub and Integrations. The gate policy is one switch per stage: on is `human`, off is `delegated`. "Add repo…", the row menus and "Reload…" open what is rarely needed.
+- **Settings, Tools:** on a phone a long tool path keeps to one line beside the name, and scrolls sideways so all of it can be read.
+- **Run log:** the log keeps its place and Follow keeps its state when the run stops. Before, it jumped to the end.
+- **Dialogs** always fit the window: the buttons stay visible and only the content scrolls.
+- Text has more contrast in both themes. No page scrolls sideways on a phone.
+
+Removed, because the same is elsewhere:
+
+- The repo list, repo chips and intents list in the sidebar. Monitor has the filter and the list.
+- The second Pause, the second way back to Build, and the repeated status badge and CI messages on the intent page.
+- The buttons "Show live log", "Open last report", "Open report", "Open Changes" and "Show note". What they opened is already open.
+- The title "<Stage> gate is waiting for you", the second "Checked at", and the AI profile and models in the intent's header. The profile and models are in Run log.
+- The Layer switch in Extensions, the Reload button of each agent, the "Admin" group in Settings, and the hub name in the Board's title.
+
 ## 2.37.0
 
 Restart the hub when no intent session is running. The version in the sidebar must be 2.37.0 or newer. Run `dtech-aidlc install` again in each project: it adds a deny rule, so an agent cannot delete tasks.

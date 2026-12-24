@@ -176,7 +176,8 @@ impl Deletion {
         });
     }
 
-    /// Closes the dialog, says that unsaved work was kept, and gives the focus back to Delete.
+    /// Closes the dialog, says that unsaved work was kept, and gives the focus back to the menu it was
+    /// opened from.
     fn close(self) {
         self.next_run();
         if let Some(Step::Losses { paused, .. }) = self.step.get_untracked() {
@@ -184,9 +185,12 @@ impl Deletion {
             self.msg.set(note.replace('`', "").trim().to_owned());
         }
         self.step.set(None);
-        next_tick(|| focus("delete-task"));
+        next_tick(|| focus(TASK_MENU));
     }
 }
+
+/// The `⋯` button of the task's page, which holds Delete.
+pub const TASK_MENU: &str = "task-more";
 
 const CANCEL: &str = "task-delete-cancel";
 
@@ -241,7 +245,7 @@ pub fn DeleteDialog(deletion: Deletion) -> impl IntoView {
         match step.get() {
         None => ().into_any(),
         Some(Step::Checking) => ui! {
-            <p class="m-0 text-sm" role="status">"Checking worktrees…"</p>
+            <div class="modal-bd"><p class="m-0 text-sm" role="status">"Checking worktrees…"</p></div>
             <Buttons deletion cancel="Cancel"/>
         }
         .into_any(),
@@ -253,18 +257,20 @@ pub fn DeleteDialog(deletion: Deletion) -> impl IntoView {
             paused,
         }) => losses_step(deletion, plan, losses_code, changed, &paused),
         Some(Step::Deleting | Step::Deleted(_)) => ui! {
+            <div class="modal-bd">
             <p id="task-delete-progress" tabindex="-1" class="m-0 text-sm" role="status">"Checking the worktrees again, then deleting…"</p>
             <p class="m-0 text-xs text-muted">"Running sessions are stopped first. Large build folders can take a minute. The hub goes on when you leave the page."</p>
+            </div>
         }
         .into_any(),
         Some(Step::Partial(answer)) => partial_step(deletion, &answer),
         Some(Step::Refused(message)) => ui! {
-            <div id="task-delete-refused" class="callout err" role="alert"><div class="rm-text">{quoted(&message)}</div></div>
+            <div class="modal-bd"><div id="task-delete-refused" class="callout err" role="alert"><div class="rm-text">{quoted(&message)}</div></div></div>
             <Buttons deletion cancel="Close" retry="Try again"/>
         }
         .into_any(),
         Some(Step::NoAnswer) => ui! {
-            <div id="task-delete-no-answer" class="callout info" role="status"><div class="rm-text">"No answer from the hub. The deletion may still be running. Check again to see what is left."</div></div>
+            <div class="modal-bd"><div id="task-delete-no-answer" class="callout info" role="status"><div class="rm-text">"No answer from the hub. The deletion may still be running. Check again to see what is left."</div></div></div>
             <Buttons deletion cancel="Close" retry="Check again" was_deleting=true/>
         }
         .into_any(),
@@ -286,7 +292,7 @@ fn Buttons(
         ui! { <button id="task-delete-retry" type="button" class="btn" on:click=move |_| deletion.check(was_deleting)>{label}</button> }
     });
     ui! {
-        <div class="flex flex-wrap justify-end gap-2">
+        <div class="modal-ft">
             <button id=CANCEL type="button" class="btn" on:click=move |_| deletion.close()>{cancel}</button>
             {retry}
             {children.map(|c| c())}
@@ -311,11 +317,13 @@ fn plan_step(deletion: Deletion, plan: Value, changed: Option<String>) -> AnyVie
         ui! { <div id="task-delete-hint" class="callout warn">"Unsaved work was found. You are asked about it in the next step."</div> }
     });
     ui! {
+        <div class="modal-bd">
         {changed}
         <p class="m-0 text-sm"><strong>{text(&plan["title"])}</strong>". This cannot be undone."{(!has_worktrees).then_some(" No worktree is on disk.")}</p>
         {list}
         <div class="callout info"><div><strong>"Kept: "</strong>"intent folders and pages, local and remote branches, pull requests and telemetry."{hides}</div></div>
         {hint}
+        </div>
         <Buttons deletion cancel="Cancel">
             <button id="task-delete-confirm" type="button" class="btn btn-danger" on:click=move |_| deletion.confirm(&plan, None)>"Delete task"</button>
         </Buttons>
@@ -377,6 +385,7 @@ fn losses_step(
         })
         .collect_view();
     ui! {
+        <div class="modal-bd">
         {changed}
         {note}
         <p class="m-0 text-sm">"Deleting "<strong>{text(&plan["id"])}</strong>" also deletes this work. It is not on any branch and cannot be restored."</p>
@@ -385,6 +394,7 @@ fn losses_step(
             <input id="task-delete-ack" type="checkbox" on:change=move |ev| understood.set(event_target_checked(&ev))/>
             <span>"I understand that this work will be lost"</span>
         </label>
+        </div>
         <Buttons deletion cancel="Keep the task">
             <button id="task-delete-discard" type="button" class="btn btn-danger" disabled=move || !understood.get()
                 on:click=move |_| deletion.confirm(&plan, Some(losses_code.clone()))>"Delete task and unsaved work"</button>
@@ -492,8 +502,10 @@ fn partial_step(deletion: Deletion, answer: &Value) -> AnyView {
         ui! { <div class="callout warn"><div class="rm-text">{quoted(&text(w))}</div></div> }
     });
     ui! {
+        <div class="modal-bd">
         <div id="task-delete-result" class="flex flex-col gap-2">{failed.collect_view()}{error}{warnings.collect_view()}</div>
         <p class="m-0 text-sm rm-text">{note}"The task stays until the rest is deleted."</p>
+        </div>
         <Buttons deletion cancel="Close" retry="Try again"/>
     }
     .into_any()

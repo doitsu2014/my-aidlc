@@ -632,20 +632,14 @@ mod tests {
         out
     }
 
-    /// AC6 (R3): the repo switcher, the Mode, GitHub (hub only) and connection badges and the
-    /// theme switch are in the sidebar of every page.
+    /// AC6 (R3): the Mode, GitHub (hub only) and connection badges and the theme switch are in the
+    /// sidebar of every page; the repo filter is not.
     #[test]
     fn sidebar_badges_render() {
         for (hub, path, body, _) in every_page() {
             let bar = super::super::http::tests::sidebar(&body);
-            let sel = bar.find("<select id=\"repo\"").expect("#repo");
-            let first = &bar[sel..][bar[sel..].find("<option").unwrap()..];
-            assert!(
-                first.starts_with("<option value=\"\"")
-                    && first[..first.find("</option>").unwrap()].ends_with(">All repos"),
-                "{path}: {first}"
-            );
-            for id in ["repo-list", "pill-mode", "pill-conn"] {
+            assert!(!bar.contains("<select"), "{path}");
+            for id in ["pill-mode", "pill-conn", "app-version"] {
                 assert!(bar.contains(&format!("id=\"{id}\"")), "{path}: {id}");
             }
             assert!(bar.contains("aria-label=\"Theme\""), "{path}: theme switch");
@@ -1365,14 +1359,13 @@ mod tests {
             ".step.done",
             ".step.cur",
             ".tl",
-            ".approve",
             ".btn-sm",
             ".kanban",
             ".col",
             ".col-hd",
             ".tcard",
             ".irow",
-            ".inbox",
+            ".need",
             ".id",
             ".stage",
             ".nav a .count",
@@ -1396,7 +1389,7 @@ mod tests {
             ".res-repo",
             ".settings",
             ".vtabs",
-            ".policy",
+            ".gates",
         ] {
             assert!(has_rule(&css, sel), "no rule for {sel}");
         }
@@ -1411,11 +1404,9 @@ mod tests {
             ".side.open",
             ".pagebar",
             ".kanban",
-            ".inbox",
+            ".need",
             ".scards",
             ".strip",
-            ".approve .card-ft",
-            ".approve .card-ft .btn-primary",
             ".crumbs",
             ".irow",
             ".stacked thead",
@@ -1429,10 +1420,6 @@ mod tests {
         for sel in [".nav-toggle", ".nav-toggle .count", ".drawer-backdrop"] {
             assert!(has_rule(&css, sel), "no rule for {sel}");
         }
-        assert!(
-            css.contains("@source inline(\"opacity-75 max-w-3xl\");"),
-            "class: toggle utilities must be pinned"
-        );
         // The v3 dot and badge names are split so a grep of `src` for them finds no user left.
         for gone in [
             ".pill {",
@@ -1474,6 +1461,6 @@ mod tests {
                 }
             }
         }
-        assert!(found >= 26, "only {found} card class attributes");
+        assert!(found >= 10, "only {found} card class attributes");
     }
 }

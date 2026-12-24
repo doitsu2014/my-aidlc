@@ -39,8 +39,8 @@ pub(crate) const FRAME_JS: &str = include_str!("assets/mermaid-frame.js");
 
 /// The Markdown editor: CodeMirror 6 + @replit/codemirror-vim, built from `crates/web/editor/entry.js`.
 /// Pinned: @codemirror/state 6.7.6, view 6.44.3, commands 6.11.2, language 6.13.1, search 6.7.3,
-/// lang-markdown 6.5.3, @replit/codemirror-vim 6.4.0; built with esbuild 0.28.2.
-/// sha256 9f5dc8db5bcf8cacf70a02492743f929f0334e834267426285063474331a0d6c.
+/// lang-markdown 6.5.3, @lezer/highlight 1.2.5, @replit/codemirror-vim 6.4.0; built with esbuild 0.28.2.
+/// sha256 aefc7ae11da6e33fc221f7f2c918cbc449f788c66512cb9cfb9d652bbf5213e3.
 /// Rebuild by hand: `cd crates/web/editor && npm ci && ./build.sh`, then update this comment. The
 /// licence of every bundled package is in `crates/web/editor/THIRD_PARTY_NOTICES.txt`, appended to
 /// the bundle as its last comment. The bundle has no `innerHTML`. Loaded only by `MarkdownEditor`.
@@ -5147,13 +5147,14 @@ pub(crate) mod tests {
     }
 
     /// The pinned versions of the editor bundle, as `crates/web/editor/package.json` and the banner list them.
-    const EDITOR_PINS: [&str; 7] = [
+    const EDITOR_PINS: [&str; 8] = [
         "@codemirror/commands@6.11.2",
         "@codemirror/lang-markdown@6.5.3",
         "@codemirror/language@6.13.1",
         "@codemirror/search@6.7.3",
         "@codemirror/state@6.7.6",
         "@codemirror/view@6.44.3",
+        "@lezer/highlight@1.2.5",
         "@replit/codemirror-vim@6.4.0",
     ];
 
@@ -5180,7 +5181,6 @@ pub(crate) mod tests {
         assert!(notices.contains("Permission is hereby granted"));
         let transitive = [
             "@lezer/common@",
-            "@lezer/highlight@",
             "@lezer/markdown@",
             "style-mod@",
             "w3c-keyname@",
@@ -5274,11 +5274,11 @@ pub(crate) mod tests {
     /// or reject.
     #[test]
     fn gate_reason_call_has_no_callbacks() {
-        let src = include_str!("../app/board.rs");
-        let panel = &src[src.find("fn GatePanel(").unwrap()..];
+        let src = include_str!("../app/intent_status.rs");
+        let panel = &src[src.find("fn FormPanel(").unwrap()..];
         let call = &panel[panel.find("<MarkdownEditor").unwrap()..];
         let call = &call[..call.find("/>").unwrap()];
-        assert!(call.contains("id=\"gate-reason\""), "{call}");
+        assert!(call.contains("id=editor_id(form)"), "{call}");
         assert!(
             !call.contains("on_write") && !call.contains("on_quit"),
             "{call}"
@@ -5405,7 +5405,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn monitor_sessions_card_is_last() {
+    fn monitor_sessions_tab_is_last_and_says_when_it_is_empty() {
         let (ctx, parent, _) = fixture(&[]);
         let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
         let sessions = page.find("id=\"sessions\"").unwrap();
@@ -5413,6 +5413,7 @@ pub(crate) mod tests {
         let card = &page[sessions..sessions + page[sessions..].find("</section>").unwrap()];
         assert!(card.contains("id=\"sessions-q\""), "{card}");
         assert!(card.contains(">Sessions<"), "{card}");
+        assert!(card.contains("No sessions in this range"), "{card}");
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -5467,7 +5468,7 @@ pub(crate) mod tests {
         assert!(words.contains(&"switch") && words.contains(&"on"), "{auto}");
         let at = |id: &str| bar.find(&format!("id=\"{id}\"")).unwrap_or(usize::MAX);
         assert!(
-            at("updated") < at("auto") && at("auto") < at("refresh"),
+            at("auto") < at("updated") && at("updated") < at("refresh"),
             "{bar}"
         );
         assert!(at("refresh") < usize::MAX, "{bar}");
@@ -5499,10 +5500,16 @@ pub(crate) mod tests {
         let bar = sidebar(&page);
         assert!(bar.contains("href=\"/monitor\"") && bar.contains("href=\"/settings\""));
         assert!(!page.contains("href=\"/board") && !page.contains("id=\"side\""));
-        let sel = bar
+        // The repo filter is Monitor's: in its page bar, and on no other page.
+        assert!(!bar.contains("id=\"repo\""), "{bar}");
+        let settings = request(&ctx, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
+        assert!(!settings.contains("id=\"repo\""), "{settings}");
+        let head = &page[page.find("id=\"pagebar\"").unwrap()..];
+        let sel = head
             .find("<select id=\"repo\"")
-            .expect("#repo inside #sidebar");
-        let first = &bar[sel..][bar[sel..].find("<option").unwrap()..];
+            .expect("#repo inside #pagebar");
+        assert!(sel < head.find("</header>").unwrap(), "{head}");
+        let first = &head[sel..][head[sel..].find("<option").unwrap()..];
         assert!(
             first.starts_with("<option value=\"\"")
                 && first[..first.find("</option>").unwrap()].ends_with(">All repos"),
@@ -5584,7 +5591,7 @@ pub(crate) mod tests {
 
     /// AC7 (R6): hub Settings is one tablist of 9 tabs with exactly one panel and one selected tab.
     /// AC12 (R12), AC-C10 (R13): the section list is one vertical tablist grouped Machine, Hub,
-    /// Integrations, Admin; Mode 1 shows only Machine (no Admin, no Tools).
+    /// Integrations, with Tools under Machine; Mode 1 shows only Machine without Tools.
     #[test]
     fn settings_v4_section_list() {
         let (hub, parent, _) = fixture_hub(&[]);
@@ -5592,9 +5599,10 @@ pub(crate) mod tests {
         assert!(page.contains("aria-orientation=\"vertical\""), "{page}");
         let at = |s: &str| page.find(s).unwrap_or_else(|| panic!("{s} in {page}"));
         assert!(at(">Machine<") < at(">Hub<") && at(">Hub<") < at(">Integrations<"));
-        assert!(at(">Integrations<") < at(">Admin<"), "{page}");
+        assert!(at("id=\"tab-tools\"") < at(">Hub<"), "{page}");
+        assert!(!page.contains(">Admin<"), "{page}");
         assert!(page.contains(">AI profiles<"), "{page}");
-        assert_eq!(page.matches("role=\"presentation\"").count(), 4, "{page}");
+        assert_eq!(page.matches("role=\"presentation\"").count(), 3, "{page}");
         std::fs::remove_dir_all(parent).unwrap();
         let (m1, parent, _) = fixture(&[]);
         let page = request(&m1, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
@@ -5603,10 +5611,7 @@ pub(crate) mod tests {
             !page.contains("Integrations") && !page.contains("Workflow"),
             "{page}"
         );
-        assert!(
-            !page.contains(">Admin<") && !page.contains(">Tools<"),
-            "{page}"
-        );
+        assert!(!page.contains(">Tools<"), "{page}");
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -5619,7 +5624,7 @@ pub(crate) mod tests {
         assert_eq!(stages, crate::app::format::STAGES);
     }
 
-    /// AC13 (R13, AC-P6-08): the default policy renders six stage groups, the AC-P6-08 sentence
+    /// AC13 (R13, AC-P6-08): the default policy renders six stage switches, the AC-P6-08 sentence
     /// in its own element, and no save bar while nothing changed.
     #[test]
     fn workflow_form_ssr() {
@@ -5631,8 +5636,13 @@ pub(crate) mod tests {
             "max_parallel": 4, "stage_timeout": "45m"
         });
         let html = render(Mode::Hub, move || view! { <WorkflowForm w/> });
-        assert_eq!(html.matches(" gate\"").count(), 6, "{html}");
-        assert_eq!(html.matches("role=\"group\"").count(), 6, "{html}");
+        assert_eq!(html.matches("role=\"switch\"").count(), 6, "{html}");
+        assert_eq!(html.matches("aria-checked=\"true\"").count(), 2, "{html}");
+        for stage in ["deploy", "maintain"] {
+            let name = format!("aria-label=\"{stage}: a person approves\"");
+            let switch = html.split("<button").find(|b| b.contains(&name)).unwrap();
+            assert!(switch.contains("aria-checked=\"true\""), "{switch}");
+        }
         let at = html.find("id=\"policy-preview\"").expect("policy-preview");
         let text = &html[at..];
         let text = &text[text.find('>').unwrap() + 1..];
@@ -5648,6 +5658,24 @@ pub(crate) mod tests {
         );
         assert!(!html.contains("Unsaved changes"), "{html}");
         assert!(!html.contains("role=\"tab"), "{html}");
+    }
+
+    /// AC32 (R5): a changed form offers Discard and Save; an unchanged one says nothing.
+    #[test]
+    fn workflow_change_shows_discard_and_save() {
+        use crate::app::{render, settings::SaveBar, Mode};
+        use leptos::prelude::*;
+        let bar = |dirty: bool| {
+            render(Mode::Hub, move || {
+                let nothing = Callback::new(|()| ());
+                view! { <SaveBar dirty=Signal::stored(dirty) discard=nothing save=nothing/> }
+            })
+        };
+        let html = bar(true);
+        for s in ["Unsaved changes", ">Discard<", ">Save<"] {
+            assert!(html.contains(s), "{s} in {html}");
+        }
+        assert!(!bar(false).contains("Unsaved changes"));
     }
 
     #[test]
@@ -5785,6 +5813,7 @@ pub(crate) mod tests {
         "The artifact changed since this page loaded. Reload to review the new revision.";
     const BOARD_RS: &str = include_str!("../app/board.rs");
     const STATUS_RS: &str = include_str!("../app/intent_status.rs");
+    const STATE_RS: &str = include_str!("../app/intent_state.rs");
     const CLIENT_RS: &str = include_str!("../app/client.rs");
     const SIDEBAR_RS: &str = include_str!("../app/sidebar.rs");
     const APP_MOD_RS: &str = include_str!("../app/mod.rs");
@@ -5804,20 +5833,16 @@ pub(crate) mod tests {
                 "\"New\"",
                 "\"Active\"",
                 "\"Done\"",
-                "Mark Done?",
+                "Done is final.",
                 "waiting for Design",
                 "/api/usage",
-                "gate is waiting for you",
-                "/gate",
-                "revision",
-                "stale_revision",
                 "Affected repos: chosen at Design",
-                "\"AI profile \"",
+                "\"AI profile\"",
                 "\"ext: hub · \"",
                 "\"ext: repo · \"",
                 "/extensions/",
-                "fn ExtBadges",
-                "<Modal title=title open>",
+                "fn Brief",
+                "<Modal title=title open",
                 "Add a repo in Settings → Repos",
                 "session.link(\"/settings\", \"hub-repos\")",
                 "fn RepoBanner",
@@ -5827,11 +5852,26 @@ pub(crate) mod tests {
         has(
             STATUS_RS,
             &[
-                "/api/intents/{id}/{verb}",
-                "again(\"retry\"",
-                "again(\"run\"",
+                "Your decision is bound to revision ",
+                "cx.send(form)",
+                "Reload to review",
             ],
         );
+        has(
+            STATE_RS,
+            &[
+                "format!(\"/api/intents/{id}/{route}\")",
+                "\"stale_revision\"",
+                "Press::Send(route, body) => self.post(route, body, true)",
+            ],
+        );
+        // One place decides the route and the body: no component builds a decision itself.
+        for src in [BOARD_RS, STATUS_RS, STATE_RS] {
+            let src = &src[..src.find("#[cfg(all(test").unwrap_or(src.len())];
+            for own in ["/gate", "\"gate\"", "\"back\"", "\"decision\":"] {
+                assert!(!src.contains(own), "{own}");
+            }
+        }
         has(
             SETTINGS_RS,
             &[
@@ -5858,7 +5898,6 @@ pub(crate) mod tests {
             &[
                 "set_document_title(&format!(\"{name} · dtech-aidlc\"))",
                 "h[\"name\"].as_str()",
-                "r[\"hub_name\"]",
             ],
         );
         has(
@@ -5866,6 +5905,7 @@ pub(crate) mod tests {
             &[
                 "hub_root.as_deref() == Some(row_repo.as_str())",
                 "<NavLink href=format!(\"/board/intent/{id}\")>",
+                "r[\"hub_name\"]",
             ],
         );
         assert!(CLIENT_RS.contains(STALE_TEXT));
@@ -5876,7 +5916,7 @@ pub(crate) mod tests {
         assert!(!STATUS_RS.contains("inner_html"));
         assert!(!include_str!("../app/changes.rs").contains("inner_html"));
         let cards = include_str!("../app/stage_cards.rs");
-        assert!(cards.contains("<ExtBadges id") && !cards.contains("inner_html"));
+        assert!(cards.contains("<Brief id") && !cards.contains("inner_html"));
     }
 
     /// AC12: the Board link is rendered only in a hub: none in Mode 1, exactly one in hub mode.
@@ -8296,9 +8336,8 @@ pub(crate) mod tests {
         };
         let hub = page(Mode::Hub, true);
         for s in [
-            "Agents · 1",
-            "Templates · 1",
-            "Expand wizard",
+            ">Agents 1<",
+            ">Templates 1<",
             "Hub layer",
             "class=\"tree",
             "badge warn plain",
@@ -8306,20 +8345,82 @@ pub(crate) mod tests {
         ] {
             assert!(hub.contains(s), "{s} in {hub}");
         }
-        assert!(hub.find("Agents · 1") < hub.find("Templates · 1"));
+        assert!(hub.find(">Agents 1<") < hub.find(">Templates 1<"));
         assert_eq!(hub.matches("aria-current=\"true\"").count(), 1, "{hub}");
         let current = &hub[hub.find("aria-current=\"true\"").unwrap()..];
         let current = &current[..current.find("</button>").unwrap()];
         assert!(current.contains(">design<"), "{current}");
         let m1 = page(Mode::Repo, false);
         assert!(
-            m1.contains("Agents · 1") && m1.contains("Templates · 1"),
+            m1.contains(">Agents 1<") && m1.contains(">Templates 1<"),
             "{m1}"
         );
         assert!(
-            !m1.contains("conflict") && !m1.contains(">Hub layer</button>"),
+            !m1.contains("conflict") && !m1.contains("id=\"ext-tab-hub\""),
             "{m1}"
         );
+    }
+
+    /// AC32 (R5): a file whose layers conflict is marked in the list and in the phone's select.
+    #[test]
+    fn ext_conflict_is_marked_in_list_and_select() {
+        use crate::app::{extensions::ExtensionsPage, render, Mode};
+        use leptos::prelude::*;
+        let html = render(Mode::Hub, || {
+            let (mut list, detail) = ext_fixture();
+            list["items"][0]["conflict"] = serde_json::json!(true);
+            let (selected, saved, reload) = (
+                RwSignal::new(("template".to_owned(), "design".to_owned())),
+                RwSignal::new(String::new()),
+                RwSignal::new(0),
+            );
+            view! { <ExtensionsPage list detail selected saved reload/> }
+        });
+        assert_eq!(html.matches(">conflict</span>").count(), 1, "{html}");
+        assert!(html.contains(">design · H · conflict</option>"), "{html}");
+        assert!(html.contains(">dtech-aidlc-designer</option>"), "{html}");
+    }
+
+    /// AC32, R5: the Standard and Hub tabs show the hub's resolved brief, the Repo tab the chosen
+    /// repo's; the chosen repo stays while the tab changes, and only the Repo tab offers it.
+    #[test]
+    fn ext_brief_follows_the_tab_and_keeps_the_repo() {
+        use crate::app::{
+            extensions::{ExtensionsPage, Place},
+            render, Mode,
+        };
+        use leptos::prelude::*;
+        let page = |layer: &'static str| {
+            render(Mode::Hub, move || {
+                let (mut list, mut detail) = ext_fixture();
+                list["repos"] = serde_json::json!([{"name": "a"}, {"name": "b"}]);
+                detail["preview"] =
+                    serde_json::json!({"-": "hub brief", "a": "brief of a", "b": "brief of b"});
+                let (selected, saved, reload) = (
+                    RwSignal::new(("template".to_owned(), "design".to_owned())),
+                    RwSignal::new(String::new()),
+                    RwSignal::new(0),
+                );
+                let place = Place::new(Mode::Hub);
+                place.repo.set("b".to_owned());
+                place.layer.set(layer);
+                view! { <ExtensionsPage list detail selected saved reload place/> }
+            })
+        };
+        for (layer, brief, hides_repo) in [
+            ("standard", ">hub brief</span>", true),
+            ("hub", ">hub brief</span>", true),
+            ("repo", ">brief of b</span>", false),
+        ] {
+            let html = page(layer);
+            assert!(html.contains(brief), "{layer}: {html}");
+            assert!(html.contains("R repo (b)"), "{layer}: {html}");
+            let select = html.find("id=\"ext-repo\"").expect("the repo select");
+            // The tag around the select's own row.
+            let pane = html[..select].rsplit("<div").nth(1).unwrap();
+            let pane = &pane[..pane.find('>').unwrap()];
+            assert_eq!(pane.contains("hidden"), hides_repo, "{layer}: {pane}");
+        }
     }
 
     /// AC11/AC16 (R11): the editor card shows the layer tabs, path, rev chip and validation footer
@@ -8343,8 +8444,8 @@ pub(crate) mod tests {
         for s in [
             "role=\"tablist\"",
             ">Standard<",
-            ">Hub ✎<",
-            ">Repo 🔒<",
+            ">Hub<",
+            ">Repo<",
             "aria-label=\"Hub layer, editable\"",
             "aria-label=\"Repo layer, read-only\"",
             ".dtech-aidlc/templates/design.md",
@@ -8368,12 +8469,12 @@ pub(crate) mod tests {
             ">Copy path<",
             "aria-label=\"Copy path .dtech-aidlc/templates/design.md\"",
             "in the repo and commit",
-            ">Repo 🔒<",
+            ">Repo<",
         ] {
             assert!(m1.contains(s), "{s} in {m1}");
         }
         assert!(
-            !m1.contains("Hub ✎") && !m1.contains("Save hub layer"),
+            !m1.contains("id=\"ext-tab-hub\"") && !m1.contains("Save hub layer"),
             "{m1}"
         );
     }
@@ -8557,7 +8658,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// AC16 (R16): the wizard's icon-only close button has an accessible name, and each target
+    /// AC16 (R16): the wizard's close button has an accessible name, and each target
     /// is a `MarkdownEditor` with the ex flags of its layer (R6).
     #[test]
     fn wizard_close_has_aria_label() {
@@ -8576,10 +8677,7 @@ pub(crate) mod tests {
             })
         };
         let hub = wizard("hub");
-        assert!(
-            hub.contains("aria-label=\"Close the wizard\"") && hub.contains(">✕</button>"),
-            "{hub}"
-        );
+        assert!(hub.contains(">Close</button>"), "{hub}");
         assert!(
             hub.contains("data-ex=\"wq\"") && hub.contains("callout info"),
             "{hub}"
@@ -8620,17 +8718,26 @@ pub(crate) mod tests {
         };
         let m1 = page(Mode::Repo);
         assert!(
-            m1.contains("read-only in Mode 1")
-                && !m1.contains("Save hub layer")
-                && !m1.contains("Expand wizard"),
+            m1.contains("read-only in Mode 1") && !m1.contains("Save hub layer"),
             "{m1}"
         );
         let hub = page(Mode::Hub);
         assert!(
-            hub.contains("Save hub layer")
-                && hub.contains("Expand wizard")
-                && !hub.contains("read-only in Mode 1")
+            hub.contains("Save hub layer") && !hub.contains("read-only in Mode 1"),
+            "{hub}"
         );
+        // The page bar offers the wizard in a hub only.
+        let (ctx, parent, _) = fixture_hub(&[]);
+        let page = request(&ctx, "GET", "/board/extensions", "127.0.0.1:12345", "", b"").body;
+        assert!(page.contains("Expand wizard"), "{page}");
+        std::fs::remove_dir_all(parent).unwrap();
+        let (ctx, parent, _) = fixture(&[]);
+        let page = request(&ctx, "GET", "/extensions", "127.0.0.1:12345", "", b"").body;
+        assert!(
+            page.contains("view-extensions") && !page.contains("Expand wizard"),
+            "{page}"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
         // One write path: the only "PUT" is in `put_ext`, called by the dry run, Save and the wizard.
         assert_eq!(EXTENSIONS_RS.matches("\"PUT\"").count(), 1);
         let put_fn = EXTENSIONS_RS.find("async fn put_ext(").unwrap();

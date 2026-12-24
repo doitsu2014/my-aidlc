@@ -1,17 +1,20 @@
-//! Monitor: tiles with sparklines, the activity chart, the agents, sessions, intents and events
-//! tables, filters and the intent timeline, over `/api/events` and `/api/usage`. Data loads on the
-//! client, then every 5 s while Live is on.
+//! Monitor, over `/api/events` and `/api/usage`: one repo filter and range in the page bar, and a
+//! tab per question. Overview has the tiles, the activity chart and the agents; Intents the table
+//! and the removal; Events the filters and the timeline of one intent; Sessions the token usage.
+//! Data loads on the client, then every 5 s while Live is on.
 
 use super::client::{focus, local, spawn, tz_offset_min, use_session, ApiError, NavLink, Session};
 use super::format::RailState;
 use super::format::{
     self, bucket_label, buckets, change, compact, dur, event_columns, full, intent_columns,
-    intents_of, parse_ts, progress, removed_note, slot, token_deltas, Pick, STAGES,
+    intents_of, page_window, parse_ts, progress, removed_note, slot, token_deltas, PageWindow,
+    Pick, STAGES,
 };
 use super::settings::{rows_of, text};
-use super::sidebar::{HubInfo, MonitorIntents, RepoFilter, SideIntent};
+use super::sidebar::{HubInfo, RepoFilter};
 use super::{
-    dialog_keys, quoted, ui, use_mode, Badge, Keys, Modal, Mode, PageBar, StageChip, StageRail,
+    dialog_keys, quoted, ui, use_mode, Badge, Keys, Modal, Mode, PageBar, Pager, StageChip,
+    StageRail, Tab, TabPanel, Tabs,
 };
 use leptos::prelude::*;
 use serde_json::{json, Value};
@@ -19,8 +22,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 const LIMIT: usize = 5000;
 const DAY: f64 = 86_400_000.0;
-/// The most intents the sidebar lists (the table lists all of them).
-const SIDE_MAX: usize = 8;
+/// The intents on one page of their table.
+const INTENTS_PAGE_SIZE: usize = 10;
 const TOKENS: [&str; 4] = [
     "input_tokens",
     "output_tokens",
@@ -40,7 +43,16 @@ const TEXT_FIELDS: [&str; 10] = [
     "session_id",
 ];
 
-/// The filter row; the picked intent lives in `MonitorIntents.trace`.
+/// The four questions the page answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    Overview,
+    Intents,
+    Events,
+    Sessions,
+}
+
+/// The filter row; the picked intent has its own signal, `trace`.
 #[derive(Clone, Default, PartialEq)]
 struct Filters {
     outcome: String,
@@ -60,7 +72,7 @@ struct IntentRow {
     count: usize,
     errors: usize,
     usage: Option<Value>,
-    /// The all-time rail and label from `format::progress`, shared by the table and the sidebar.
+    /// The all-time rail and label from `format::progress`.
     stage: &'static str,
     state: RailState,
     label: String,
@@ -85,6 +97,7 @@ struct Model {
     chart_empty: bool,
     agents: Vec<[String; 6]>,
     sessions: Vec<Value>,
+    /// The newest last event first.
     intents: Vec<IntentRow>,
     owner_rows: Vec<Value>,
     /// The picked intent's runs of one span: the head `[span or "(no stage)", "hh:mm · length d"]`
@@ -444,7 +457,7 @@ fn compute(i: Inputs) -> Model {
             None => by_trace.push((k, vec![e])),
         }
     }
-    let intents = by_trace
+    let mut intents: Vec<IntentRow> = by_trace
         .iter()
         .filter(|(_, list)| !removed.contains(&key(list[0], true)))
         .filter_map(|(k, list)| {
@@ -466,6 +479,8 @@ fn compute(i: Inputs) -> Model {
             })
         })
         .collect();
+    let last = |r: &IntentRow| parse_ts(&r.last).unwrap_or(f64::NEG_INFINITY);
+    intents.sort_by(|a, b| last(b).total_cmp(&last(a)).then_with(|| a.key.cmp(&b.key)));
     let owner_rows = ["(unattributed)", "(shared)"]
         .iter()
         .flat_map(|o| usage.values().filter(move |u| u["owner"] == *o).cloned())
@@ -599,22 +614,27 @@ fn compute(i: Inputs) -> Model {
     }
 }
 
-/// The sidebar rows: the newest last event in the range first, ties by key, at most `SIDE_MAX`.
-fn side_intents(intents: &[IntentRow]) -> Vec<SideIntent> {
-    let mut rows: Vec<&IntentRow> = intents.iter().collect();
-    let last = |r: &IntentRow| parse_ts(&r.last).unwrap_or(f64::NEG_INFINITY);
-    rows.sort_by(|a, b| last(b).total_cmp(&last(a)).then_with(|| a.key.cmp(&b.key)));
-    rows.into_iter()
-        .take(SIDE_MAX)
-        .map(|r| SideIntent {
-            key: r.key.clone(),
-            id: r.id.clone(),
-            repo: r.repo.clone(),
-            count: r.count,
-            stage: r.stage,
-            state: r.state,
-        })
-        .collect()
+/// One page of the intents table. The rows without an intent, "(unattributed)" and "(shared)", close
+/// the last page.
+fn intents_page(m: &Model, page: usize) -> (&[IntentRow], &[Value]) {
+    let w = page_window(m.intents.len(), page, INTENTS_PAGE_SIZE);
+    let last = w.page + 1 == w.pages;
+    let owners = if last { m.owner_rows.as_slice() } else { &[] };
+    (&m.intents[w.start..w.end], owners)
+}
+
+/// `Showing 11–14 of 14 · Page 2 of 2`.
+fn showing(w: PageWindow, total: usize) -> String {
+    if total == 0 {
+        return "No intents in this range".to_owned();
+    }
+    format!(
+        "Showing {}–{} of {total} · Page {} of {}",
+        w.start + 1,
+        w.end,
+        w.page + 1,
+        w.pages
+    )
 }
 
 fn outcome_of(s: &Value) -> String {
@@ -680,15 +700,10 @@ pub fn MonitorView() -> impl IntoView {
     let updated = RwSignal::new(String::new());
     let no_repos = RwSignal::new(false);
     let filters = RwSignal::new(Filters::default());
-    let MonitorIntents {
-        rows: side_rows,
-        trace,
-    } = expect_context::<MonitorIntents>();
-    // The sidebar list and the picked intent belong to this page only.
-    on_cleanup(move || {
-        side_rows.set(Vec::new());
-        trace.set(String::new());
-    });
+    // The intent whose events and timeline are shown, `""` for all.
+    let trace = RwSignal::new(String::new());
+    let view = RwSignal::new(View::Overview);
+    let roots = RwSignal::new(Vec::<Value>::new());
     let sessions_q = RwSignal::new(String::new());
     let removed = RwSignal::new(HashSet::<String>::new());
     // The status of each intent of the open hub, by id.
@@ -754,6 +769,10 @@ pub fn MonitorView() -> impl IntoView {
             }
             msg.set(String::new());
             no_repos.set(registry.is_empty());
+            // An open list of options stays as it is.
+            if roots.with_untracked(|r| *r != registry) {
+                roots.set(registry);
+            }
             updated.set(format::updated_label(
                 super::client::now_ms(),
                 tz_offset_min(),
@@ -817,8 +836,6 @@ pub fn MonitorView() -> impl IntoView {
         })
     });
 
-    Effect::new(move |_| side_rows.set(model.with(|m| side_intents(&m.intents))));
-
     // A picked intent, event or agent that the new data no longer has goes back to "all".
     Effect::new(move |_| {
         let (traces, names, agents) = model.with(|m| {
@@ -852,14 +869,28 @@ pub fn MonitorView() -> impl IntoView {
         .map(|(i, label)| {
             let tile = move || model.with(|m| m.tiles.get(i).cloned());
             let canvas_id = ["spark-sessions", "spark-ms", "spark-tokens", "spark-errors"][i];
+            let errors = move || tile().is_some_and(|t| t.0 != "0" && !t.0.is_empty());
+            let show_errors = move |_| {
+                filters.set(Filters {
+                    outcome: "error".to_owned(),
+                    ..Filters::default()
+                });
+                trace.set(String::new());
+                view.set(View::Events);
+                super::palette::next_tick(|| focus("tab-events"));
+            };
+            let show = (*label == "Errors").then(|| {
+                ui! { <button id="errors-show" type="button" class="btn btn-ghost btn-sm" aria-label="Show the errors" hidden=move || !errors() on:click=show_errors>"Show"</button> }
+            });
             ui! {
-                <div class="card p-4 tile" title=move || tile().map(|t| t.1).unwrap_or_default()>
+                <div class="card p-3 tile" title=move || tile().map(|t| t.1).unwrap_or_default()>
                     <span class="tile-label">{*label}</span>
                     <div class="flex items-baseline gap-2">
                         <strong class="tile-num">{move || tile().map(|t| t.0).unwrap_or_default()}</strong>
                         <span class=move || format!("chg {}", tile().map(|t| t.3).unwrap_or(""))>{move || tile().map(|t| t.2).unwrap_or_default()}</span>
+                        {show}
                     </div>
-                    <div class="relative h-10 mt-1"><canvas id=canvas_id aria-hidden="true"></canvas></div>
+                    <div class="relative h-7 min-w-0"><canvas id=canvas_id aria-hidden="true"></canvas></div>
                 </div>
             }
         })
@@ -900,13 +931,39 @@ pub fn MonitorView() -> impl IntoView {
         })
     });
     let removal = Removal::new(session, picked, finished, StoredValue::new(Box::new(load)));
+    // The checkboxes are there only while a person picks intents to remove.
+    let wants = RwSignal::new(false);
+    let picking = Memo::new(move |_| wants.get() && hub_in_view.get());
+    let pick_start = move |_| {
+        wants.set(true);
+        super::palette::next_tick(|| focus("pick-all"));
+    };
+    let pick_stop = move |_| {
+        wants.set(false);
+        picked.set(HashSet::new());
+        super::palette::next_tick(|| focus("pick-start"));
+    };
+    let page = RwSignal::new(0usize);
+    // Another repo or range is another list.
+    Effect::new(move |_| {
+        repo.track();
+        range.track();
+        page.set(0);
+    });
+    let total = Memo::new(move |_| model.with(|m| m.intents.len()));
+    let window = Memo::new(move |_| page_window(total.get(), page.get(), INTENTS_PAGE_SIZE));
+    let open_events = move |key: String| {
+        trace.set(key);
+        view.set(View::Events);
+    };
 
     let intents_rows = move || {
         let all = repo.get().is_empty();
         let hub_root = hub_root.get();
-        let pick_column = hub_in_view.get();
+        let pick_column = picking.get();
         model.with(|m| {
-            let mut rows: Vec<AnyView> = m.intents.iter().map(|IntentRow { key: k, repo: r, id, last, count, errors: n, usage: u, stage, state, label }| {
+            let (shown, owners) = intents_page(m, window.get().page);
+            let mut rows: Vec<AnyView> = shown.iter().map(|IntentRow { key: k, repo: r, id, last, count, errors: n, usage: u, stage, state, label }| {
                 let k2 = k.clone();
                 let row_repo = if all { r.clone() } else { repo.get_untracked() };
                 let pick_cell = pick_column.then(|| {
@@ -921,7 +978,7 @@ pub fn MonitorView() -> impl IntoView {
                     ui! { <td>{id.clone()}</td> }.into_any()
                 };
                 ui! {
-                    <tr class:has-error={*n > 0} on:click=move |_| trace.set(k2.clone())>
+                    <tr class:has-error={*n > 0} on:click=move |_| open_events(k2.clone())>
                         {pick_cell}
                         {all.then(|| ui! { <td>{r.clone()}</td> })}
                         {id_cell}
@@ -933,7 +990,7 @@ pub fn MonitorView() -> impl IntoView {
                     </tr>
                 }.into_any()
             }).collect();
-            rows.extend(m.owner_rows.iter().map(|u| ui! {
+            rows.extend(owners.iter().map(|u| ui! {
                 <tr>
                     {pick_column.then(|| ui! { <td></td> })}
                     {all.then(|| ui! { <td>{text(&u["repo"])}</td> })}
@@ -947,7 +1004,7 @@ pub fn MonitorView() -> impl IntoView {
 
     // Built apart from the page tree so its view type stays within the compiler's depth limit.
     let charts = ui! {
-        <div class="grid xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] gap-6">
+        <div class="grid xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] gap-4">
             <section class="card p-0 min-w-0">
                 <div class="card-hd flex-wrap">
                     <h2 class="card-title m-0">"Activity"</h2>
@@ -962,17 +1019,17 @@ pub fn MonitorView() -> impl IntoView {
                     <p class="m-0 text-sm text-muted">{move || format!("Nothing ran in the last {} days.", range.get())}</p>
                     <button id="show-all" type="button" class="btn" on:click=move |_| range.set("0".into())>"Show All"</button>
                 </div>
-                <div class="relative h-72" hidden=move || model.with(|m| m.chart_empty)><canvas id="chart" role="img" aria-label="Chart"></canvas></div>
+                <div class="relative h-56" hidden=move || model.with(|m| m.chart_empty)><canvas id="chart" role="img" aria-label="Chart"></canvas></div>
                 </div>
             </section>
             <section class="card p-0 min-w-0">
                 <div class="card-hd"><h2 class="card-title m-0">"Agents and models"</h2></div>
-                <div class="p-4 overflow-x-auto"><table id="agents" class="w-full border-collapse">
+                <div class="p-4 overflow-x-auto"><table id="agents" class="w-full border-collapse dense">
                     <thead><tr><th>"Stage"</th><th>"Agent"</th><th>"Model"</th><th class="num">"Events"</th><th class="num">"Errors"</th><th class="num">"Time (ms)"</th></tr></thead>
                     <tbody>{move || model.with(|m| m.agents.iter().map(|a| ui! {
                         <tr>
                             <td><StageChip stage=a[0].clone()/></td>
-                            <td class:text-subtle={a[1] == "(no agent)"}>{a[1].clone()}</td>
+                            <td class:text-muted={a[1] == "(no agent)"}>{a[1].clone()}</td>
                             <td class="font-mono text-muted">{a[2].clone()}</td>
                             <td class="num">{a[3].clone()}</td>
                             <td class="num" class:err={a[4] != "0"}>{a[4].clone()}</td>
@@ -1020,19 +1077,38 @@ pub fn MonitorView() -> impl IntoView {
         </section>
     }
     .into_any();
+    let intents_actions = move || {
+        if !hub_in_view.get() {
+            return ().into_any();
+        }
+        if picking.get() {
+            ui! {
+                <button id="pick-cancel" type="button" class="btn btn-ghost" on:click=pick_stop>"Cancel"</button>
+                <RemoveButton removal/>
+            }
+            .into_any()
+        } else {
+            ui! { <button id="pick-start" type="button" class="btn" on:click=pick_start>"Select to remove"</button> }.into_any()
+        }
+    };
+    let pager_ids = ["intents-status", "intents-prev", "intents-next"];
     let intents_card = ui! {
         <section class="card p-0 min-w-0">
             <div class="card-hd flex-wrap">
                 <h2 class="card-title m-0">"Intents"</h2>
+                <span class="text-xs text-muted">"Click a row for its events · progress and tokens are all-time"</span>
                 <span class="flex-1"></span>
-                <span class="text-xs text-subtle">"Click a row to filter events · progress and tokens are all-time"</span>
-                <Show when=move || hub_in_view.get()><RemoveButton removal/></Show>
+                {intents_actions}
             </div>
             <div class="p-4 overflow-x-auto"><table id="intents" class="w-full border-collapse">
-                <thead><tr><Show when=move || hub_in_view.get()><PickAll removal/></Show>{move || intent_columns(&repo.get()).into_iter().map(|h| header("intents", h)).collect_view()}</tr></thead>
+                <thead><tr><Show when=move || picking.get()><PickAll removal/></Show>{move || intent_columns(&repo.get()).into_iter().map(|h| header("intents", h)).collect_view()}</tr></thead>
                 <tbody>{intents_rows}</tbody>
             </table></div>
-            {move || removed.with(|r| removed_note(r.len())).map(|t| ui! { <p id="removed-note" class="m-0 px-4 pb-4 text-xs text-muted">{t}</p> })}
+            <div class="px-4 pb-4 flex flex-wrap items-center gap-3 text-sm">
+                <Pager label="Intents pages" window page status=Signal::derive(move || showing(window.get(), total.get())) ids=pager_ids/>
+                <span class="flex-1"></span>
+                {move || removed.with(|r| removed_note(r.len())).map(|t| ui! { <p id="removed-note" class="m-0 text-xs text-muted">{t}</p> })}
+            </div>
         </section>
     }
     .into_any();
@@ -1041,7 +1117,7 @@ pub fn MonitorView() -> impl IntoView {
         <section id="events" class="card p-0 min-w-0">
             <div class="card-hd flex-wrap">
                 <h2 class="card-title m-0">"Events"</h2>
-                <select id="trace" aria-label="Intent" on:change=move |ev| trace.set(event_target_value(&ev))><option value="">"Intent: all"</option>{options(|m| &m.trace_options, trace.into())}</select>
+                <select id="trace" aria-label="Intent" on:change=move |ev| open_events(event_target_value(&ev))><option value="">"Intent: all"</option>{options(|m| &m.trace_options, trace.into())}</select>
                 <select id="f-outcome" aria-label="Outcome" on:change=set_filter(|f, v| f.outcome = v)>
                     <option value="" selected=move || filters.with(|f| f.outcome.is_empty())>"Outcome: all"</option>
                     <option value="ok" selected=move || filters.with(|f| f.outcome == "ok")>"ok"</option>
@@ -1054,7 +1130,7 @@ pub fn MonitorView() -> impl IntoView {
                 <span class="flex-1"></span>
                 <span id="count" class="text-xs text-muted">{move || model.with(|m| format!("Showing {} of {} events", m.events.len(), m.in_range))}</span>
             </div>
-            <div class="p-4 max-h-[70vh] overflow-auto"><table class="w-full border-collapse">
+            <div class="p-4 max-h-[60vh] overflow-auto" role="region" aria-label="Events list" tabindex="0"><table class="w-full border-collapse">
                 <thead><tr>{move || event_columns(&repo.get()).into_iter().map(|h| header("events", h)).collect_view()}</tr></thead>
                 <tbody>{move || {
                     let all = repo.get().is_empty();
@@ -1074,15 +1150,19 @@ pub fn MonitorView() -> impl IntoView {
         </section>
     }
     .into_any();
+    let no_sessions = Memo::new(move |_| model.with(|m| m.sessions.is_empty()));
     let sessions_card = ui! {
-        <section id="sessions" class="card p-0 min-w-0" hidden=move || model.with(|m| m.sessions.is_empty()) && sessions_q.get().is_empty()>
+        <section id="sessions" class="card p-0 min-w-0">
             <div class="card-hd flex-wrap">
                 <h2 class="card-title m-0">"Sessions"</h2>
-                <span class="text-xs text-subtle">"latest snapshot per session, main transcript"</span>
+                <span class="text-xs text-muted">"latest snapshot per session, main transcript"</span>
                 <span class="flex-1"></span>
                 <input id="sessions-q" type="search" placeholder="Search sessions…" aria-label="Search sessions" bind:value=sessions_q/>
             </div>
-            <div class="p-4 overflow-x-auto"><table class="w-full border-collapse">
+            <p id="no-sessions" class="m-0 px-4 py-10 text-sm text-muted text-center" hidden=move || !no_sessions.get()>
+                {move || if sessions_q.with(|q| q.is_empty()) { "No sessions in this range" } else { "No session matches the search" }}
+            </p>
+            <div class="p-4 max-h-[60vh] overflow-auto" role="region" aria-label="Sessions list" tabindex="0" hidden=move || no_sessions.get()><table class="w-full border-collapse">
                 <thead><tr><th>"Session"</th><th>"Updated"</th><th>"Checkpoint"</th><th>"Outcome"</th><th class="num">"Responses"</th><th class="num">"Input"</th><th class="num">"Output"</th><th class="num">"Cache read"</th><th class="num">"Cache write"</th></tr></thead>
                 <tbody>{move || model.with(|m| m.sessions.iter().map(|s| {
                     let oc = outcome_of(s);
@@ -1102,26 +1182,67 @@ pub fn MonitorView() -> impl IntoView {
     }
     .into_any();
 
+    let tab = |value, id, panel, label, count| Tab {
+        value,
+        id,
+        panel,
+        label,
+        count,
+    };
+    let count = |f: fn(&Model) -> usize| Some(Signal::derive(move || model.with(f)));
+    let [overview, intents, events_tab, sessions] = [
+        tab(
+            View::Overview,
+            "tab-overview",
+            "panel-overview",
+            "Overview",
+            None,
+        ),
+        tab(
+            View::Intents,
+            "tab-intents",
+            "panel-intents",
+            "Intents",
+            count(|m| m.intents.len()),
+        ),
+        tab(
+            View::Events,
+            "tab-events",
+            "panel-events",
+            "Events",
+            count(|m| m.in_range),
+        ),
+        tab(
+            View::Sessions,
+            "tab-sessions",
+            "panel-sessions",
+            "Sessions",
+            count(|m| m.sessions.len()),
+        ),
+    ];
+    let views = ui! {
+        <Tabs label="Monitor views" tabs=vec![overview, intents, events_tab, sessions] selected=view/>
+        <TabPanel tab=overview selected=view><section id="tiles" class="tiles" aria-label="Totals">{tiles}</section>{charts}</TabPanel>
+        <TabPanel tab=intents selected=view>{intents_card}</TabPanel>
+        <TabPanel tab=events_tab selected=view>{timeline}{events_card}</TabPanel>
+        <TabPanel tab=sessions selected=view>{sessions_card}</TabPanel>
+    }
+    .into_any();
+
     ui! {
         <main id="view-monitor">
             <PageBar title="Monitor" msg=msg>
+                <RepoSelect roots repo/>
                 {toggles("Range", range, &[("7", "7d"), ("30", "30d"), ("90", "90d"), ("0", "All")], Signal::stored(false))}
-                <span id="updated" class="text-xs text-subtle" role="status">{move || updated.get()}</span>
                 <button id="auto" type="button" role="switch" class="switch" class:on=move || auto.get() aria-checked=move || auto.get().to_string()
                     aria-label="Live (refresh every 5 s)" on:click=move |_| auto.update(|a| *a = !*a)></button>
                 <span class="text-xs text-muted">"Live"</span>
+                <span id="updated" class="text-xs text-muted" role="status">{move || updated.get()}</span>
                 <button id="refresh" type="button" class="btn" on:click=move |_| load()>"↻ Refresh"</button>
             </PageBar>
-            <div class="px-4 py-6 flex flex-col gap-6">
+            <div class="page">
                 <p id="cap" class="callout warn m-0" hidden=move || !capped.get()>"Latest 5000 events only, older data may be missing."</p>
-                <div class="flex flex-col gap-6" hidden=move || no_repos.get()>
-                {timeline}
-                <section id="tiles" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">{tiles}</section>
-                {charts}
-                {intents_card}
-                {events_card}
-                {sessions_card}
-                </div>
+                <div class="views" hidden=move || no_repos.get()>{views}</div>
                 <section id="no-repos" class="card p-8 flex flex-col items-center gap-2 text-center" hidden=move || !no_repos.get()>
                     <h2 class="m-0 text-base font-semibold">"No repos registered"</h2>
                     <p class="m-0 text-sm text-muted">"Run this in a repo to start collecting telemetry:"</p>
@@ -1130,6 +1251,26 @@ pub fn MonitorView() -> impl IntoView {
             </div>
             {remove_dialog}
         </main>
+    }
+}
+
+/// The one repo filter of the app: all four tabs follow it. "All repos", then the registry (missing
+/// repos disabled, hubs by name).
+#[component]
+fn RepoSelect(roots: RwSignal<Vec<Value>>, repo: RwSignal<String>) -> impl IntoView {
+    let options = move || {
+        roots.get().iter().map(|r| {
+            let name = text(&r["name"]);
+            let missing = r["status"] == "missing";
+            let label = r["hub_name"].as_str().unwrap_or(&name).to_owned() + if missing { " (missing)" } else { "" };
+            ui! { <option value=name.clone() disabled=missing title=text(&r["description"]) selected=move || repo.get() == name>{label}</option> }
+        }).collect_view()
+    };
+    ui! {
+        <select id="repo" aria-label="Repo" on:change=move |ev| repo.set(event_target_value(&ev))>
+            <option value="" selected=move || repo.with(String::is_empty)>"All repos"</option>
+            {options}
+        </select>
     }
 }
 
@@ -1425,14 +1566,16 @@ fn RemoveDialog(removal: Removal) -> impl IntoView {
         match step.get() {
         None => ().into_any(),
         Some(Step::Checking) => ui! {
-            <p class="m-0 text-sm" role="status">"Checking worktrees…"</p>
-            <div class="flex justify-end gap-2"><CancelButton removal label="Cancel"/></div>
+            <div class="modal-bd"><p class="m-0 text-sm" role="status">"Checking worktrees…"</p></div>
+            <div class="modal-ft"><CancelButton removal label="Cancel"/></div>
         }
         .into_any(),
         Some(Step::Confirm(plans)) => ui! { <ConfirmStep removal plans/> }.into_any(),
         Some(Step::Removing { at, of, id }) => ui! {
+            <div class="modal-bd">
             <p id="remove-progress" tabindex="-1" class="m-0 text-sm" role="status">{format!("Removing {at} of {of}: {id}")}</p>
             <p class="m-0 text-xs text-muted">"Large build folders can take a minute. Leaving the page stops after the current intent."</p>
+            </div>
         }
         .into_any(),
         Some(Step::Result(removed, rows)) => ui! { <ResultStep removal removed rows/> }.into_any(),
@@ -1481,10 +1624,12 @@ fn ConfirmStep(removal: Removal, plans: Vec<Value>) -> impl IntoView {
         ui! { <button id="remove-confirm" type="button" class="btn btn-danger" on:click=move |_| removal.confirm(ids.clone())>{format!("Remove {}", intents_of(n))}</button> }
     });
     ui! {
+        <div class="modal-bd">
         {will}
         {refused}
         {kept}
-        <div class="flex justify-end gap-2">
+        </div>
+        <div class="modal-ft">
             <CancelButton removal label=cancel/>
             {confirm}
         </div>
@@ -1551,9 +1696,11 @@ fn ResultStep(removal: Removal, removed: usize, rows: Vec<(String, Outcome)>) ->
     let done = (removed > 0)
         .then(|| ui! { <p class="m-0 text-sm">{format!("Removed {}.", intents_of(removed))}</p> });
     ui! {
+        <div class="modal-bd">
         <div id="remove-result" class="flex flex-col gap-2">{rows}</div>
         {done}
-        <div class="flex justify-end gap-2"><CancelButton removal label="Close"/></div>
+        </div>
+        <div class="modal-ft"><CancelButton removal label="Close"/></div>
     }
     .into_any()
 }
@@ -1679,12 +1826,12 @@ mod tests {
         })
     }
 
-    fn row(key: &str, last: &str) -> IntentRow {
+    fn row(key: &str) -> IntentRow {
         IntentRow {
             key: key.into(),
             repo: "r".into(),
             id: key.into(),
-            last: last.into(),
+            last: "2026-01-01T00:00:00Z".into(),
             count: 1,
             errors: 0,
             usage: None,
@@ -1779,42 +1926,92 @@ mod tests {
     }
 
     #[test]
-    fn side_intents_newest_first_capped_at_eight() {
-        let rows: Vec<IntentRow> = (1..=10)
-            .map(|d| row(&format!("i{d:02}"), &format!("2026-01-{d:02}T00:00:00Z")))
-            .collect();
-        let side = side_intents(&rows);
-        let keys: Vec<&str> = side.iter().map(|s| s.key.as_str()).collect();
-        assert_eq!(
-            keys,
-            ["i10", "i09", "i08", "i07", "i06", "i05", "i04", "i03"]
+    fn compute_intents_newest_last_event_first_ties_by_key() {
+        let at = |id: &str, day: u32| json!({"event": "s", "repo": "r", "trace_id": id, "stage": "plan", "ts": format!("2025-12-{day:02}T00:00:00Z")});
+        let m = run(
+            &[at("old", 1), at("b", 3), at("a", 3), at("mid", 2)],
+            "ms",
+            "agent",
+            "",
         );
-        let tie = [
-            row("b", "2026-01-01T00:00:00Z"),
-            row("a", "2026-01-01T00:00:00Z"),
-        ];
-        let keys: Vec<String> = side_intents(&tie).into_iter().map(|s| s.key).collect();
-        assert_eq!(keys, ["a", "b"]);
+        let ids: Vec<&str> = m.intents.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "mid", "old"]);
+    }
+
+    /// AC32: usage without an owner is on the last page, after the intents.
+    #[test]
+    fn intents_page_puts_owner_rows_last() {
+        let owners = ["(unattributed)", "(shared)"].map(|o| json!({ "owner": o }));
+        let model = |n: usize| Model {
+            intents: (0..n).map(|i| row(&format!("i{i:02}"))).collect(),
+            owner_rows: owners.to_vec(),
+            ..Model::default()
+        };
+        for (n, page, rows, owned) in [
+            (14, 0, 10, 0),
+            (14, 1, 4, 2),
+            (14, 9, 4, 2),
+            (10, 0, 10, 2),
+            (0, 0, 0, 2),
+        ] {
+            let m = model(n);
+            let (shown, last) = intents_page(&m, page);
+            assert_eq!(
+                (shown.len(), last.len()),
+                (rows, owned),
+                "{n} intents, page {page}"
+            );
+        }
+        assert_eq!(
+            showing(page_window(14, 1, INTENTS_PAGE_SIZE), 14),
+            "Showing 11–14 of 14 · Page 2 of 2"
+        );
+        assert_eq!(
+            showing(page_window(0, 0, INTENTS_PAGE_SIZE), 0),
+            "No intents in this range"
+        );
+    }
+
+    /// The page as the server renders it, for the hub `r`.
+    fn page_html(mode: Mode) -> String {
+        render(mode, || {
+            provide_context(RepoFilter(RwSignal::new(String::new())));
+            provide_context(HubInfo(RwSignal::new(Some(json!({"root": "r"})))));
+            ui! { <MonitorView/> }
+        })
     }
 
     #[test]
-    fn side_intents_rail_matches_intents_row() {
-        let events = [
-            ev(json!({"event": "s", "repo": "r", "trace_id": "a", "stage": "design"})),
-            ev(json!({"event": "s", "repo": "r", "trace_id": "b", "stage": "maintain"})),
-            ev(
-                json!({"event": "gate.approved", "outcome": "ok", "repo": "r", "trace_id": "b", "stage": "maintain"}),
-            ),
-            ev(json!({"event": "s", "repo": "q", "trace_id": "c", "stage": "build"})),
-        ];
-        let m = run(&events, "ms", "agent", "");
-        let side = side_intents(&m.intents);
-        assert_eq!(side.len(), 3);
-        for s in &side {
-            let r = m.intents.iter().find(|r| r.key == s.key).unwrap();
-            assert_eq!((s.stage, s.state), (r.stage, r.state), "{}", s.key);
-            assert_eq!((&s.id, &s.repo, s.count), (&r.id, &r.repo, r.count));
+    fn intents_checkboxes_only_while_picking() {
+        let html = page_html(Mode::Hub);
+        assert!(html.contains("Select to remove"), "{html}");
+        assert!(
+            !html.contains("pick-all") && !html.contains("remove-intents"),
+            "{html}"
+        );
+        let source = include_str!("monitor.rs");
+        assert!(source.contains("<Show when=move || picking.get()><PickAll removal/></Show>"));
+        assert!(source.contains("let pick_column = picking.get();"));
+    }
+
+    /// AC7: the four tabs, and the one repo filter above them.
+    #[test]
+    fn monitor_has_four_tabs_and_one_repo_filter() {
+        let html = page_html(Mode::Hub);
+        for (tab, panel) in [
+            ("overview", "tiles"),
+            ("intents", "intents"),
+            ("events", "timeline"),
+            ("sessions", "sessions-q"),
+        ] {
+            let at = html
+                .find(&format!("id=\"panel-{tab}\""))
+                .unwrap_or_else(|| panic!("{tab}: {html}"));
+            assert!(html[at..].contains(&format!("id=\"{panel}\"")), "{tab}");
         }
+        assert_eq!(html.matches("id=\"repo\"").count(), 1);
+        assert!(html.find("id=\"repo\"") < html.find("role=\"tablist\""));
+        assert!(html.find("id=\"cap\"") < html.find("role=\"tablist\""));
     }
 
     // ---- Removing finished intents ----
@@ -1853,17 +2050,10 @@ mod tests {
         }
         assert!(!cell(Pick::None).contains("<input"));
         // No open hub: no column and no button.
-        let mode1 = render(Mode::Repo, || {
-            provide_context(RepoFilter(RwSignal::new(String::new())));
-            provide_context(MonitorIntents {
-                rows: RwSignal::new(Vec::new()),
-                trace: RwSignal::new(String::new()),
-            });
-            ui! { <MonitorView/> }
-        });
+        let mode1 = page_html(Mode::Repo);
         assert!(mode1.contains("id=\"intents\""), "{mode1}");
         assert!(
-            !mode1.contains("pick-all") && !mode1.contains("remove-intents"),
+            !mode1.contains("Select to remove") && !mode1.contains("remove-intents"),
             "{mode1}"
         );
     }
@@ -1879,15 +2069,12 @@ mod tests {
         ]
     }
 
-    /// AC2: a removed intent has no row in the table or the sidebar.
+    /// AC2: a removed intent has no row in the table.
     #[test]
-    fn compute_hides_removed_rows_from_table_and_sidebar() {
+    fn compute_hides_removed_rows_from_the_table() {
         let m = run_without(&["r/gone"], &two_intents(), "ms", "agent", "");
         let keys: Vec<&str> = m.intents.iter().map(|i| i.key.as_str()).collect();
-        assert_eq!(keys, ["r/kept", "q/gone"]);
-        let side = side_intents(&m.intents);
-        assert!(side.iter().all(|s| s.key != "r/gone"));
-        assert_eq!(side.len(), 2);
+        assert_eq!(keys, ["q/gone", "r/kept"]);
         assert_eq!(
             removed_note(1).unwrap(),
             "1 removed intent is not listed. Tiles, charts and events still count it."

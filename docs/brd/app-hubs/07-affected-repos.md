@@ -5,7 +5,7 @@
 | Area | REPO |
 | Component | Hub (core, runner, Board) |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.16.0 (all hub intents from 2.17.0) |
+| Delivered in | 2.16.0 (all hub intents from 2.17.0; Repos tab on the intent page 2.38.0) |
 | Related | [App-03 Hub and tasks](03-hub-tasks.md), [App-06 Runner](06-runner.md), [App-08 GitHub](08-github.md) |
 
 ## 1. Summary
@@ -57,12 +57,12 @@ flowchart TD
 | BR-REPO-03 | Validation on Design report: repo in `repos.json`, not read-only or not-found when checked, no duplicates, at least one | M |
 | BR-REPO-04 | Plan and Design never create worktrees or write to repos; they read `origin/<default_branch>`; edits to base clones are denied | M |
 | BR-REPO-05 | The brief lists every hub repo with its description | M |
-| BR-REPO-06 | On Design approval, core freezes `repos[]` with the spec revision | M |
+| BR-REPO-06 | On Design approval, core freezes `repos[]` with the spec revision. The intent page shows the repo hints in its header before that, then the frozen repos; the Repos tab has the details ([BR-BRD-05](04-board.md)) | M |
 | BR-REPO-07 | Build start: refuse when no repos are frozen, block repos with `read-only` or `not-found` access, pin each base commit; per repo (by deploy order, name) `git fetch` + `git worktree add -b aidlc/<id> … origin/<default_branch>`; repos without a local path are cloned once into `<hub>/.dtech-aidlc/repos/<name>/` | M |
 | BR-REPO-08 | A different repo set during Build sends the intent back to Design; dropped worktrees are removed; branches are never deleted | M |
 | BR-REPO-09 | Test reports per repo; Deploy opens one PR per repo in deploy order | M |
 | BR-REPO-10 | A person merges or closes every PR; the intent is done when its last stage (Maintain) is approved or skipped | M |
-| BR-REPO-11 | Every stage's work is committed on `aidlc/<id>` with the intent and stage in trailers; the intent page lists the commits per repo from the base commit ([BR-BRD-17](04-board.md)) | M |
+| BR-REPO-11 | Every stage's work is committed on `aidlc/<id>` with the intent and stage in trailers; the Changes tab of the intent page lists the commits per repo from the base commit ([BR-BRD-17](04-board.md)) | M |
 
 ## 8. Non-functional requirements
 
@@ -97,7 +97,6 @@ Done.
 | Gap | Impact |
 |---|---|
 | A hub with no repos cannot pass Design (warned early, BR-HUB-08) | By design |
-| Going back to Design from a delegated Build has no Board button; use `dtech-aidlc back` | Minor |
 | End-to-end test of back-to-Design is split across three tests | Coverage note |
 
 ## 12. Risks, dependencies, open questions

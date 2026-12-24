@@ -35,16 +35,43 @@ async function checks(name, width, height) {
     });
     await hub.serve();
     const page = await hub.page(width, height);
+    // Newer than the rest, so the intents to remove are on two pages.
+    for (let i = 1; i <= 6; i++) hub.intent(`Open question ${i}`, "plan");
+    const openTable = async () => {
+      await page.waitForSelector("#pick-start, #pick-all");
+      await page.click("#tab-intents");
+      if (await page.$("#pick-start")) await page.click("#pick-start");
+      await until(() => page.$("#pick-all"));
+    };
     await hub.open(page, "/monitor");
+    check("AC1", !(await page.$("#pick-all, #remove-intents")), `${name}: no checkbox before "Select to remove"`);
+    await openTable();
 
     const box = (id) => `#intents input[aria-label="Select ${id}"]`;
-    const inTable = (id) => page.$$eval("#intents tbody tr", (rows, i) => rows.some((r) => r.textContent.includes(i)), id);
-    const inSidebar = (id) => page.$eval("#sidebar", (s, i) => s.textContent.includes(i), id);
-    const gone = async (id) => !(await inTable(id)) && !(await inSidebar(id));
+    /** Turns to the page of the table that lists `id`; false when no page does. */
+    const inTable = async (id) => {
+      const here = () => page.$$eval("#intents tbody tr", (rows, i) => rows.some((r) => r.textContent.includes(i)), id);
+      const turn = async (button) => {
+        const from = await textOf(page, "#intents-status");
+        // Not a mouse click: some checks look behind an open dialog.
+        await page.$eval(button, (b) => b.click());
+        await until(async () => (await textOf(page, "#intents-status")) !== from);
+      };
+      while (await page.$eval("#intents-prev", (b) => !b.disabled)) await turn("#intents-prev");
+      for (;;) {
+        if (await here()) return true;
+        if (await page.$eval("#intents-next", (b) => b.disabled)) return false;
+        await turn("#intents-next");
+      }
+    };
+    const gone = async (id) => !(await inTable(id));
     const removals = () => page.sent.filter((s) => s.startsWith("POST ") && s.endsWith("/remove")).length;
     const shot = (what) => page.screenshot({ path: path.join(out, `monitor-remove-${name}-${what}.png`) });
     const pick = async (...ids) => {
-      for (const id of ids) await page.click(box(id));
+      for (const id of ids) {
+        if (!(await inTable(id))) throw new Error(`no row of ${id}`);
+        await page.click(box(id));
+      }
     };
     const openDialog = async () => {
       await page.click("#remove-intents");
@@ -54,7 +81,9 @@ async function checks(name, width, height) {
     const closed = () => until(async () => !(await page.$(DIALOG)));
     const label = () => textOf(page, "#remove-intents");
 
-    await until(() => page.$(box(login)));
+    await until(() => inTable(login));
+    check("AC1", (await textOf(page, "#intents-status")).endsWith("Page 2 of 2"), `${name}: the intents are on two pages`);
+    await until(() => inTable(open));
     check("AC1", (await page.$eval(`#intents input[aria-label^="${open}: still open"]`, (e) => e.disabled)) && !(await page.$(box(open))), `${name}: the open intent cannot be picked`);
     check("AC1", (await label()) === "Remove…" && (await page.$eval("#remove-intents", (b) => b.disabled)), `${name}: nothing is picked at first`);
     // Below the bar that stays at the top.
@@ -96,7 +125,7 @@ async function checks(name, width, height) {
     await openDialog();
     await page.click("#remove-confirm");
     await closed();
-    check("AC2", await until(async () => (await gone(login)) && (await gone(rename))), `${name}: both rows leave the table and the sidebar`);
+    check("AC2", await until(async () => (await gone(login)) && (await gone(rename))), `${name}: both rows leave the table`);
     check("AC2", !fs.existsSync(path.dirname(hub.worktree(login, "api"))) && !hub.worktreeList("api").includes(`worktrees/${login}/`), `${name}: the worktrees are gone from disk and git`);
     check("AC2", (await textOf(page, "#remove-status")) === "Removed 2 intents" && removals() === 2, `${name}: says so, after one request per intent`);
     check("AC27", (await textOf(page, "#removed-note")).startsWith("2 removed intents are not listed."), `${name}: the line under the table counts them`);
@@ -106,7 +135,8 @@ async function checks(name, width, height) {
     // Live asks every 5 s, so two more answers are more than 5 s.
     check("AC2", (await until(() => polls() >= polled + 2, 20000)) && (await gone(login)) && (await gone(rename)), `${name}: they stay gone after a Live refresh`);
     await page.reload({ waitUntil: "networkidle0" });
-    await until(() => page.$(box(readme)));
+    await openTable();
+    await until(() => inTable(readme));
     check("AC2", (await gone(login)) && (await gone(rename)), `${name}: they stay gone after a reload`);
     check("AC27", (await page.$$eval("#trace option", (o, i) => o.some((x) => x.value.endsWith(`/${i}`)), login)), `${name}: Events still knows a removed intent`);
 
@@ -190,7 +220,7 @@ async function checks(name, width, height) {
     check("AC45", unanswered.includes(lost) && noAnswer.includes(lost) && noAnswer.includes("No answer from the hub. It may still be deleting."), `${name}: the result says the hub may still be deleting`);
     check("AC45", !(await page.$(`${DIALOG} .callout.err, ${DIALOG} [role="alert"]`)), `${name}: it is not shown as an error`);
     check("AC45", (await until(() => gone(answered))) && !onDisk(answered), `${name}: the other intent is removed`);
-    check("AC45", (await inTable(lost)) && (await inSidebar(lost)) && onDisk(lost), `${name}: the one without an answer stays listed`);
+    check("AC45", (await inTable(lost)) && onDisk(lost), `${name}: the one without an answer stays listed`);
     await shot("9-no-answer");
     await page.click("#remove-cancel");
     await closed();
@@ -198,6 +228,16 @@ async function checks(name, width, height) {
     await page.click("#remove-confirm");
     await closed();
     check("AC45", (await until(() => gone(lost))) && !onDisk(lost), `${name}: a second try removes it`);
+
+    // ---- Leaving the selection ----
+    await inTable(open);
+    if (await page.$eval("#pick-all", (b) => !b.disabled)) await page.click("#pick-all");
+    const some = await label();
+    await page.click("#pick-cancel");
+    check("AC4", some !== "Remove…" && (await until(async () => (await focused(page)) === "pick-start")) && !(await page.$("#pick-all")), `${name}: Cancel ends the selection (${some})`);
+    await page.click("#pick-start");
+    await until(() => page.$("#pick-all"));
+    check("AC4", (await label()) === "Remove…", `${name}: and nothing is picked the next time`);
 
     // ---- The page of a removed intent ----
     await hub.open(page, `/board/intent/${login}`);

@@ -72,6 +72,8 @@ async function checks(name, width, height) {
     const isLabelled = name === "desktop" ? (await page.$eval("#task-table thead", (t) => getComputedStyle(t).display !== "none")) : labels.every((l) => /[A-Za-z]/.test(l) && l !== "none");
     check("AC33", isLabelled, `${name}: every value has a label (${labels})`);
     if (name === "narrow") {
+      check("AC33", !(await page.$eval("#filter-status", (s) => s.checkVisibility())), `${name}: the selects are folded`);
+      await page.click("#filter-more");
       const low = await page.$$eval("#task-table :is(button, input, select), #view-columns, #view-table", (els) => els.filter((e) => e.getBoundingClientRect().height < 44).map((e) => e.id));
       check("AC33", low.length === 0, `${name}: controls are at least 44 px high (too low: ${low})`);
     }

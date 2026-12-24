@@ -5,12 +5,12 @@
 | Area | MON |
 | Component | Web app `dtech-aidlc-web` |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.14.0 (Board links 2.15.0, Leptos 2.19.0, machine database 2.20.0, v4 layout 2.22.0, removing finished intents 2.35.0) |
+| Delivered in | 2.14.0 (Board links 2.15.0, Leptos 2.19.0, machine database 2.20.0, v4 layout 2.22.0, removing finished intents 2.35.0, four tabs 2.38.0) |
 | Related | [CLI-03 Registry](../cli/03-machine-registry.md), [CLI-04 Telemetry](../cli/04-telemetry.md), [App-04 Board](04-board.md) |
 
 ## 1. Summary
 
-`/monitor` is the telemetry dashboard for every registered root — Mode 1 repos and hubs — with a Repo filter. It works in both modes. The same data is available as text with `dtech-aidlc monitor`.
+`/monitor` is the telemetry dashboard for every registered root — Mode 1 repos and hubs. It has four tabs: Overview, Intents, Events and Sessions. One Repo filter in the page bar applies to all four. It works in both modes. The same data is available as text with `dtech-aidlc monitor`.
 
 ## 2. Problem
 
@@ -37,25 +37,25 @@ Developers (Mode 1), hub owners (Mode 2).
 ```mermaid
 flowchart LR
     S["dtech-aidlc-web"] --> DB[("dtech-aidlc.db<br/>roots, events, usage_turns")]
-    S --> UI["/monitor<br/>Repo filter: All | one root"]
-    UI -->|"click intent row (hub)"| B["/board/intent/id"]
+    S --> UI["/monitor<br/>Repo filter: All | one root<br/>Overview · Intents · Events · Sessions"]
+    UI -->|"click intent id (hub)"| B["/board/intent/id"]
 ```
 
 ## 7. Functional requirements
 
 | ID | Requirement | Priority |
 |---|---|---|
-| BR-MON-01 | Panels: sparkline tiles (sessions, agent time, tokens, errors), Activity chart with stage-coloured series, Agents and models, Sessions, Intents, Events with filters, grouped timeline, range switch, Live switch (refresh every 5 s), empty states for an empty range and for no repos | M |
+| BR-MON-01 | Four tabs. Overview: sparkline tiles (sessions, agent time, tokens, errors; "Show" on Errors opens Events), Activity chart with stage-coloured series, Agents and models. Intents: 10 per page; the "(unattributed)" and "(shared)" token rows close the last page. Events: filters and the grouped timeline of one intent. Sessions: search and table. The page bar has the range switch, the Live switch (refresh every 5 s) and Refresh. Load errors show above the tabs. Empty states for an empty range and for no repos | M |
 | BR-MON-02 | Read every registered root's telemetry from `~/.dtech-aidlc/dtech-aidlc.db`, rows keyed by root path; a missing root is skipped | M |
-| BR-MON-03 | Repo filter (All repos or one root); Repo column when showing all | M |
+| BR-MON-03 | One Repo filter in the page bar (All repos or one root), used by all four tabs; no other page and not the sidebar has one. Repo column when showing all | M |
 | BR-MON-04 | `/api/events` and `/api/usage` accept a validated `root=` parameter; unknown parameters and path traversal are rejected | M |
-| BR-MON-05 | In a hub, clicking an intent row opens its Board page | S |
+| BR-MON-05 | In a hub, clicking an intent's id opens its Board page. Clicking the rest of a row opens the Events tab with the timeline of that intent | S |
 | BR-MON-06 | Intent rows show a six-segment stage rail, runner state and concrete model ids | S |
-| BR-MON-08 | In a hub, a person can select done and closed intents of the open hub in the Intents table and remove them. The checkbox of an open intent is disabled with the reason; other roots and Mode 1 have none. The selection survives a Live refresh | M |
+| BR-MON-08 | In a hub, a person can select done and closed intents of the open hub on the Intents tab and remove them. "Select to remove" shows the checkboxes and the Remove button; Cancel hides them. The top checkbox picks the finished intents of all pages. The checkbox of an open intent is disabled with the reason; other roots and Mode 1 have none. The selection survives a Live refresh | M |
 | BR-MON-09 | A dialog asks first: it names each intent, its worktrees and git-ignored files (single files always, folders up to 20 per worktree) and what is kept (the intent and its page, branches, pull requests, telemetry). Focus starts on Cancel; Cancel and Escape change nothing | M |
 | BR-MON-10 | Removal deletes only the intent's worktrees, on disk and in git's list. It is refused, with nothing deleted, when the intent is open, a session runs, or work would be lost in any repo, also an edit that `git status` hides (`hidden_edits`). The codes are in the [runbook](../../cli-runbook.md#75-remove-finished-intents) | M |
 | BR-MON-11 | Intents are removed one after another; one failure does not stop the next. A repo that could not be deleted is named and the intent stays listed; a second try finishes it, also after a crash. No answer from the hub is shown as "may still be deleting", not as a failure | M |
-| BR-MON-12 | A removed intent leaves the table and the sidebar list and stays hidden when new events arrive. `back` or `reject` lists it again, also after it finishes again. Tiles, charts, sessions and events still count it, and a line under the table says how many are not listed | M |
+| BR-MON-12 | A removed intent leaves the table and stays hidden when new events arrive. `back` or `reject` lists it again, also after it finishes again. Tiles, charts, sessions and events still count it, and a line under the table says how many are not listed | M |
 | BR-MON-13 | Only a person can remove: the routes need the token and our `Origin`, sessions are denied the command, and there is no MCP tool. Each removal records who, when, how and which repos | M |
 
 BR-MON-07 (text monitor) moved to [BR-TEL-05](../cli/04-telemetry.md).

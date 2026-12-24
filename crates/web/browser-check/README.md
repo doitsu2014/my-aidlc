@@ -2,63 +2,80 @@
 
 | Script | Covers | Runs in CI |
 |---|---|---|
-| `check.mjs` | paged Events table, version badge | no, by hand |
-| `intent.mjs` | the intent page | no, by hand |
+| `check.mjs` | paged Events table, version badge | yes, job `site` |
+| `intent.mjs` | the intent page: every decision and its request, refresh, links, keys | yes, job `site` |
 | `monitor-remove.mjs` | removing finished intents on Monitor | yes, job `site` |
 | `logo.mjs` | the logo on every hub page | yes, job `site` |
 | `suggest.mjs` | the title suggestion in Add intent | yes, job `site` |
 | `task-delete.mjs` | deleting a task with its worktrees | yes, job `site` |
 | `board-table.mjs` | the Board's task table | yes, job `site` |
+| `layout.mjs` | every page and dialog: size, repeats, contrast, sideways scroll, keyboard | yes, job `site` |
 
-All build and start the same way.
-
-## check.mjs: the Events table and the badge
-
-It builds a throwaway hub, seeds 120 and 12 events for two intents,
-serves it with the real web binary and drives headless Chrome at 1280x900 and 390x844.
+Build once, then run any of them:
 
 ```sh
 cargo leptos build --release        # builds the site (wasm) that the binary embeds
 touch crates/web/build.rs && cargo build   # rebuild the debug binaries so they embed that site
 cd crates/web/browser-check
 npm install
-node check.mjs <screenshot-dir>     # exits non-zero if a check fails
+node <script>.mjs <screenshot-dir>  # exits 1 if a check fails
 ```
 
-Needs Node 18+, Chrome (`CHROME`, default `/usr/bin/google-chrome`) and `python3` (seeds the events
-table). `BIN_DIR` overrides `target/debug`. Unset `DTECH_AIDLC_ROOT` if your shell sets it.
+They need Node 22.12 or newer (`puppeteer-core` 26 asks for it), Chrome (`CHROME`, default `/usr/bin/google-chrome`) and `python3`, which seeds rows that only a
+session writes. `BIN_DIR` overrides `target/debug`.
 
-It checks: `#app-version` equals `v<dtech-aidlc --version>` (drawer open on mobile); the 120-event
-intent shows 50 rows, "Page 1 of 3", Previous disabled; Next gives page 2, then the last page with
-20 rows and Next disabled; Previous goes back; the table is scrolled to the top after a page change;
-the 12-event intent shows 12 rows and no pager. Screenshots: badge, pages 1 to 3 and the no-pager
-case, per viewport.
+Each prints `ok <AC> <what>` or `FAIL <AC> <what>` per check, ends with `<n> ok, <m> failed`, and runs at
+1440x900 and 375x812. They share `fixture.mjs`: a throwaway hub with two git repos, a fake keychain, a fake `gh` and a
+fake `claude`, served with `--no-run`. The fake `claude` logs each call and ends as `claude.mode` says (`title`,
+`slow`, `junk`, `hang`, `fail`), so no real model, account or key is used. The fixture unsets `CLAUDECODE`,
+`DTECH_AIDLC_INTENT` and `DTECH_AIDLC_ROOT`, so an agent can run the scripts too. Telemetry stays on, because
+Monitor's rows come from events.
 
-Manual fallback without Node or Chrome: start `dtech-aidlc-web`, open an intent with more than 50
-events, Telemetry tab, and repeat the list above by hand.
+The fake `gh` and `claude` are in a deep folder, so the path of each has at least 150 characters on every OS: the Tools
+rows in Settings must hold a long path. That length is not in `TMPDIR`, because Chrome does not start with a long one.
+Both answer `--version` as the real tools do.
+
+`clear(page, id)` empties a Markdown editor. It selects all with Meta on a Mac and Control elsewhere, as CodeMirror
+does, and throws if text is left. Use it instead of pressing Ctrl+A, which only moves the cursor on a Mac.
+
+## Imitating macOS on Linux
+
+CI runs these scripts on macOS. To look for a failure there without a Mac, copy the scripts to a folder outside the
+repo, set `BIN_DIR` to the absolute path of `target/debug`, and change the copy of `Hub`'s page setup in `fixture.mjs`:
+
+| Difference | How |
+|---|---|
+| Keys | before the page loads, make `navigator.platform` answer `MacIntel` (`evaluateOnNewDocument`) |
+| Long temp paths | `TMPDIR` in a folder of 57 characters, at most 65. From 70 on Chrome says "Socket path too long" |
+| Wider text | `letter-spacing: .3px` on everything, with `page.setBypassCSP(true)`. Use it for the sizes in `layout.mjs` only |
+
+The copy needs `tests/` and `assets/` three folders above it (links are enough), and `node_modules` beside it. This does not cover the real
+fonts, scrollbars and timing of macOS: only the CI job proves those.
+
+## check.mjs: the Events table and the badge
+
+`#app-version` equals `v<dtech-aidlc --version>` (in the open drawer on a phone). On the Telemetry tab the intent with
+120 events shows 50 rows, "Page 1 of 3", Previous disabled; Next gives page 2 from its top, then the last page with 20
+rows and Next disabled; Previous goes back. The intent with 12 events has no pager.
 
 ## intent.mjs: the intent page
 
-`node intent.mjs <screenshot-dir>` builds a hub with two git repos, worktrees, three intents (a session
-that ended, a refused push, a failing CI) and a fake `gh`, and serves it with `--no-run`, so no agent
-session starts. At 1440x900 and 390x844 it checks that the status and its one primary button come
-first. At 1440x900 it also opens the commit tree by mouse and keyboard, the stage cards by click and
-arrow keys, a screenshot before and after a hub restart without the worktrees, the Preview / Source
-switch in a report and in past answers, Reload CI, and a task description over the limit. It stops
-only the server it started.
+It reads the requests the page sends, so it proves what a decision really does:
+
+- Approve and `A` at a Deploy and a Build gate, over a risk, Reject and `R`, both ways back, a report that changed on
+  disk, "Reload to review", a new revision while a reason is being written, no revision, and a paused gate.
+- The refresh while CI runs: text and revision change together, a report that cannot be read, a reason pauses it. The
+  page asks for 30 s; the script shortens that to 1 s. `REAL_WAIT=1` keeps the real wait. It also waits up to a minute
+  for the hub to ask GitHub again.
+- A run that ends while another tab is open, the place in its log when it stops, uncommitted files, the header, every link with a hash, the keyboard,
+  questions, the extension error, the follow-up intent, diffs, reports, screenshots after a restart without the
+  worktrees, the description limit, and the Commit, PR or close dialog.
+
+Lines that end in `(canned answer)` use an answer the hub does not give by itself.
 
 ## monitor-remove.mjs, logo.mjs, suggest.mjs, task-delete.mjs, board-table.mjs
 
-`node <script> <screenshot-dir>`. Each prints `ok <AC> <what>` or `FAIL <AC> <what>` per check, ends with
-`<n> ok, <m> failed`, and exits 1 if a check fails. They run at 1440x900 and 375x812.
-
-They share `fixture.mjs`: a throwaway hub with two git repos, a fake keychain, a fake `gh` and a fake
-`claude`, served with `--no-run`. The fake `claude` logs each call and ends as `claude.mode` says
-(`title`, `slow`, `junk`, `hang`, `fail`), so no real model, account or key is used. The fixture unsets
-`CLAUDECODE`, `DTECH_AIDLC_INTENT` and `DTECH_AIDLC_ROOT`, so an agent can run the scripts too. Telemetry
-stays on, because Monitor's rows come from events.
-
-- `monitor-remove.mjs`: picking, the confirmation (worktrees, ignored files, what is kept, focus),
+- `monitor-remove.mjs`: "Select to remove", picking on two pages, the confirmation (worktrees, ignored files, what is kept, focus),
   Cancel and Escape, two intents and one, Live refresh and reload, a refusal, an edit that `git status`
   hides (`skip-worktree`, `assume-unchanged`), a folder that cannot be
   deleted and the second try, a request without an answer (the script aborts it, so it never reaches the
@@ -74,3 +91,27 @@ stays on, because Monitor's rows come from events.
   lines say `(canned answer)`; the real stop is tested in `crates/core`. It must not run as root.
 - `board-table.mjs`: 57 tasks in the table: the switch, rows and links, back to the same filters and page,
   every page, combined filters, no match, Clear filters, and labels, widths and the keyboard.
+
+## layout.mjs: how much each page shows
+
+`node layout.mjs <screenshot-dir>` opens each screen of its list at 1440x900 and 375x812, in dark and light,
+saves one picture of each and checks:
+
+| Check | Meaning |
+|---|---|
+| screens | document height / window height, against `LIMITS` at the top of the file |
+| controls | visible buttons, links, fields and fold headers in the page area, on desktop |
+| in view | what needs a person is inside the first window, on desktop |
+| repeats | the same name or the same link target twice on one item: a row, a card or the page |
+| sideways | the document is never wider than the window |
+| contrast | 4.5:1 for text, 3:1 for large text, over everything painted behind it; disabled controls are skipped |
+| tool paths | on a phone each tool's name is on one line, and a long path scrolls to its painted end, also with the keyboard |
+| dialog | it fits the window, its buttons are visible, a long body scrolls |
+| keyboard | the focus stays in a dialog, is always visible, and goes back to its button |
+| policy | the served security policy is the known one, and no page breaks it |
+
+A second argument looks only at the screens whose name contains it, for work on one page:
+`node layout.mjs <screenshot-dir> settings`.
+
+A new page, tab, state or dialog is one more entry in the screen lists of `HUBS`. When a limit fails, regroup the page;
+raising a limit needs the hub operator's approval.

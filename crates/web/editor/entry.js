@@ -8,7 +8,8 @@ import {
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
-import { syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
+import { syntaxHighlighting, HighlightStyle } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
 import { vim, Vim, getCM } from "@replit/codemirror-vim";
 
 // The editor config lives on `view.dom` so the global ex commands can find the editor they ran in.
@@ -87,7 +88,19 @@ const theme = EditorView.theme({
   },
   ".cm-panels": { backgroundColor: "var(--color-surface)", color: "var(--color-text)" },
   ".cm-vim-panel input": { color: "var(--color-text)", font: "inherit" },
+  ".cm-placeholder": { color: "var(--color-muted)" },
 });
+
+// CodeMirror's default colours are made for light pages: its list marker is 2:1 on the dark theme.
+const highlight = HighlightStyle.define([
+  { tag: [tags.meta, tags.comment, tags.contentSeparator, tags.processingInstruction], color: "var(--color-muted)" },
+  { tag: tags.link, textDecoration: "underline" },
+  { tag: tags.heading, textDecoration: "underline", fontWeight: "bold" },
+  { tag: tags.emphasis, fontStyle: "italic" },
+  { tag: tags.strong, fontWeight: "bold" },
+  { tag: tags.strikethrough, textDecoration: "line-through" },
+  { tag: [tags.url, tags.labelName, tags.atom, tags.keyword, tags.string, tags.tagName, tags.typeName], color: "var(--color-accent)" },
+]);
 
 function clamp(n, max) {
   return Math.max(0, Math.min(Number.isFinite(n) ? n : 0, max));
@@ -137,7 +150,7 @@ function mount(host, opts) {
     history(),
     drawSelection(),
     highlightActiveLine(),
-    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    syntaxHighlighting(highlight),
     markdown(),
     EditorView.lineWrapping,
     opts.placeholder ? placeholder(opts.placeholder) : [],

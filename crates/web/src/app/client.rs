@@ -193,7 +193,7 @@ pub fn SignInNotice() -> impl IntoView {
     let session = use_session();
     ui! {
         <Show when=move || session.conn.get() == Conn::Unauthorized>
-            <p role="alert" class="m-0 px-4 py-2 border-b border-border bg-err-dim text-err text-sm">{SIGNIN}</p>
+            <p role="alert" class="m-0 px-4 py-2 border-b border-border bg-err-dim text-err-text text-sm">{SIGNIN}</p>
         </Show>
     }
 }
@@ -221,46 +221,125 @@ pub fn focused() -> String {
     active.map(|el| el.id()).unwrap_or_default()
 }
 
+/// The element that has the keyboard focus; `None` when it is the page itself.
+#[cfg(feature = "hydrate")]
+pub fn active_element() -> Option<web_sys::HtmlElement> {
+    use wasm_bindgen::JsCast;
+    let active = web_sys::window()?.document()?.active_element()?;
+    active
+        .dyn_into()
+        .ok()
+        .filter(|el: &web_sys::HtmlElement| el.tag_name() != "BODY")
+}
+
+/// The enabled, visible elements in `root` that match `selector`, in page order.
+#[cfg(feature = "hydrate")]
+pub fn usable_in(root: &web_sys::Element, selector: &str) -> Vec<web_sys::HtmlElement> {
+    use wasm_bindgen::JsCast;
+    let Ok(found) = root.query_selector_all(selector) else {
+        return Vec::new();
+    };
+    (0..found.length())
+        .filter_map(|i| found.get(i)?.dyn_into::<web_sys::HtmlElement>().ok())
+        .filter(|el| !el.has_attribute("disabled") && el.get_bounding_client_rect().height() > 0.0)
+        .collect()
+}
+
 /// Whether the control with this id is in the page and enabled.
 #[cfg(feature = "hydrate")]
 pub fn is_usable(id: &str) -> bool {
     browser::element(id).is_some_and(|el| !el.has_attribute("disabled"))
 }
 
-/// Scrolls the element `id` into view when the location hash names it: `#<id>`, or one
+/// Brings the element `id` into view, focused, when the location hash names it: `#<id>`, or one
 /// `&`-separated part of it, since the first-open link puts the token in the same fragment
-/// (`#token=<t>&<id>`). Client only.
-pub fn reveal(id: &str) {
-    #[cfg(feature = "hydrate")]
-    if browser::hash()
-        .trim_start_matches('#')
-        .split('&')
-        .any(|p| p == id)
-    {
-        if let Some(el) = browser::element(id) {
-            // A folded reply form opens when the link asks for it.
-            if let Ok(Some(fold)) = el.closest("details") {
-                let _ = fold.set_attribute("open", "");
-            }
-            el.scroll_into_view();
-        }
+/// (`#token=<t>&<id>`). `open` first opens the tab, form or dialog that holds it. Client only.
+pub fn reveal(id: &'static str, open: impl FnOnce()) {
+    if hash_names(&browser::hash(), id) {
+        open();
+        super::palette::next_tick(move || show(id));
     }
-    #[cfg(not(feature = "hydrate"))]
-    let _ = id;
+}
+
+/// Whether `id` is one part of the location hash.
+fn hash_names(hash: &str, id: &str) -> bool {
+    hash.trim_start_matches('#').split('&').any(|p| p == id)
 }
 
 /// Brings the element with this id into view, unfolded and focused (client only).
 pub fn show(id: &str) {
     #[cfg(feature = "hydrate")]
     if let Some(el) = browser::element(id) {
-        if el.tag_name() == "DETAILS" {
-            let _ = el.set_attribute("open", "");
+        // A folded part opens when it is asked for.
+        if let Ok(Some(fold)) = el.closest("details") {
+            let _ = fold.set_attribute("open", "");
         }
         el.scroll_into_view();
         let _ = el.focus();
     }
     #[cfg(not(feature = "hydrate"))]
     let _ = id;
+}
+
+/// Focuses the first of these elements that is in the page (client only).
+pub fn focus_first_of(ids: &[&str]) {
+    #[cfg(feature = "hydrate")]
+    if let Some(el) = ids.iter().find_map(|id| browser::element(id)) {
+        let _ = el.focus();
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = ids;
+}
+
+/// Scrolls the element with this id to its top, once what changes in it is drawn (client only).
+pub fn scroll_to_top(id: &'static str) {
+    #[cfg(feature = "hydrate")]
+    super::palette::next_tick(move || {
+        if let Some(el) = browser::element(id) {
+            el.set_scroll_top(0);
+        }
+    });
+    #[cfg(not(feature = "hydrate"))]
+    let _ = id;
+}
+
+/// Before a redraw: puts the focus, and the scroll positions of these elements, back after it
+/// when it lost them (client only).
+pub fn keep_place(scrolled: &[&'static str]) {
+    #[cfg(feature = "hydrate")]
+    {
+        let id = focused();
+        let tops: Vec<(&'static str, i32)> = scrolled
+            .iter()
+            .filter_map(|id| Some((*id, browser::element(id)?.scroll_top())))
+            .collect();
+        super::palette::next_tick(move || {
+            for (id, top) in tops {
+                if let Some(el) = browser::element(id).filter(|el| el.scroll_top() < top) {
+                    el.set_scroll_top(top);
+                }
+            }
+            if !id.is_empty() && active_element().is_none() {
+                focus(&id);
+            }
+        });
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = scrolled;
+}
+
+/// Whether a dialog or a menu is open over the page (client only).
+pub fn overlay_open() -> bool {
+    #[cfg(feature = "hydrate")]
+    return web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| {
+            let open = "[aria-modal=\"true\"], [aria-haspopup=\"menu\"][aria-expanded=\"true\"]";
+            d.query_selector(open).ok().flatten()
+        })
+        .is_some();
+    #[cfg(not(feature = "hydrate"))]
+    false
 }
 
 /// Frees a `Session::blob` (client only).
@@ -469,6 +548,15 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(named.to_string(), "the limit is 65,536 bytes");
+    }
+
+    #[test]
+    fn hash_names_one_whole_part() {
+        assert!(hash_names("#wip", "wip"));
+        assert!(hash_names("#token=abc&wip", "wip"));
+        assert!(!hash_names("#token=wip", "wip"));
+        assert!(!hash_names("#wip-2", "wip"));
+        assert!(!hash_names("", "wip"));
     }
 
     #[test]

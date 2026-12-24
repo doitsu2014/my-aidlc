@@ -1,17 +1,19 @@
-//! The left sidebar: brand, the screens of this mode, the repo switcher, the Mode, GitHub and
-//! connection badges and the theme switch. Board appears only in a hub.
+//! The left sidebar: brand, the screens of this mode, the Mode, GitHub, connection and version
+//! badges and the theme switch. Board appears only in a hub. It grows only by a new screen: what
+//! belongs to one page is on that page.
 
 use super::client::{self, use_session, ApiError, Conn, NavLink};
-use super::format::{needs_you, RailState};
+use super::format::needs_you;
 use super::palette::{self, Overlay, OverlaySignal};
 use super::ui;
 use super::APP_VERSION;
-use super::{use_mode, Mode, StageRail};
+use super::{use_mode, Mode};
 use leptos::prelude::*;
 use leptos_router::hooks::use_location;
 use serde_json::Value;
 
-/// The Repo filter shared by the switcher and the Monitor ("" is All repos).
+/// The repo that Monitor shows ("" is All repos). It is here, above the pages, because the command
+/// palette sets it too.
 #[derive(Clone, Copy)]
 pub struct RepoFilter(pub RwSignal<String>);
 
@@ -25,25 +27,6 @@ pub struct HubInfo(pub RwSignal<Option<Value>>);
 pub struct Tasks {
     pub list: RwSignal<Option<Result<Value, ApiError>>>,
     pub reload: RwSignal<u32>,
-}
-
-/// One intent of the Monitor's sidebar list: its key (`repo/id` under All repos), id, repo, events
-/// in the range and the rail of its intents-table row.
-#[derive(Clone, PartialEq)]
-pub struct SideIntent {
-    pub key: String,
-    pub id: String,
-    pub repo: String,
-    pub count: usize,
-    pub stage: &'static str,
-    pub state: RailState,
-}
-
-/// The Monitor writes `rows` and owns `trace`, the picked intent key; both are empty off `/monitor`.
-#[derive(Clone, Copy)]
-pub struct MonitorIntents {
-    pub rows: RwSignal<Vec<SideIntent>>,
-    pub trace: RwSignal<String>,
 }
 
 /// One screen in the sidebar nav (and in the palette's Actions).
@@ -214,9 +197,7 @@ pub fn Sidebar() -> impl IntoView {
                     <span aria-hidden="true">"✕"</span><span class="sr-only">"Close navigation"</span>
                 </button>
             </div>
-            <RepoSwitcher/>
             <nav aria-label="Screens" class="nav" on:click=leave_drawer>{nav}</nav>
-            <MonitorIntentsList/>
             <div class="side-foot">
                 <div class="flex flex-wrap gap-1.5">
                     <ModeBadge/>
@@ -227,41 +208,6 @@ pub fn Sidebar() -> impl IntoView {
                 <super::theme::ThemeSwitch/>
             </div>
         </aside>
-    }
-}
-
-/// The Monitor's newest intents: id, events in the range and the done-or-current rail. A click picks
-/// the intent (filters Events, opens the Timeline); it never navigates. Nothing off `/monitor`.
-#[component]
-fn MonitorIntentsList() -> impl IntoView {
-    let MonitorIntents { rows, trace } = expect_context::<MonitorIntents>();
-    move || {
-        rows.with(|rows| {
-            (!rows.is_empty()).then(|| {
-                let items = rows
-                    .iter()
-                    .map(|r| {
-                        let SideIntent { key, id, repo, count, stage, state } = r.clone();
-                        let (cur, pick) = (key.clone(), key.clone());
-                        let title = (key != id).then_some(repo);
-                        ui! {
-                            <button type="button" class="side-item flex-col items-stretch" title=title
-                                aria-current=move || (trace.get() == cur).then_some("true") on:click=move |_| trace.set(pick.clone())>
-                                <span class="flex items-center gap-2">
-                                    <span class="truncate text-text text-[12.5px]">{id}</span>
-                                    <span class="ml-auto text-xs text-subtle">{count}</span>
-                                </span>
-                                <StageRail stage state/>
-                            </button>
-                        }
-                    })
-                    .collect_view();
-                ui! {
-                    <div class="side-sec text-xs font-semibold uppercase tracking-wide text-subtle">"Intents"</div>
-                    <nav aria-label="Intents" class="flex flex-col gap-0.5">{items}</nav>
-                }
-            })
-        })
     }
 }
 
@@ -280,61 +226,6 @@ pub(crate) fn NeedsYouCount() -> impl IntoView {
         (n() > 0).then(
             || ui! { <span class="count"><span class="sr-only">"Needs you: "</span>{n()}</span> },
         )
-    }
-}
-
-/// `<select id="repo">` and the `#repo-list` chips, over the same registry rows and the same
-/// `RepoFilter`: "All repos", then the repos (missing ones disabled; hubs by name).
-#[component]
-fn RepoSwitcher() -> impl IntoView {
-    let session = use_session();
-    let RepoFilter(repo) = expect_context::<RepoFilter>();
-    let rows =
-        LocalResource::new(move || async move { session.get("/api/settings/registry").await.ok() });
-    let roots = move || {
-        rows.get()
-            .flatten()
-            .map(|v| v["roots"].as_array().cloned().unwrap_or_default())
-            .unwrap_or_default()
-    };
-    let options = move || {
-        roots()
-            .into_iter()
-            .map(|r| {
-                let name = r["name"].as_str().unwrap_or("").to_owned();
-                let missing = r["status"] == "missing";
-                let label = r["hub_name"].as_str().unwrap_or(&name).to_owned() + if missing { " (missing)" } else { "" };
-                let title = r["description"].as_str().unwrap_or("").to_owned();
-                ui! { <option value=name.clone() disabled=missing title=title selected=move || repo.get() == name>{label}</option> }
-            })
-            .collect_view()
-    };
-    let chip = move |name: String, label: String, missing: bool| {
-        let pick = name.clone();
-        ui! {
-            <button type="button" class="chip aria-pressed:bg-accent-dim aria-pressed:border-accent aria-pressed:text-text" disabled=missing
-                aria-pressed=move || (repo.get() == name).to_string() on:click=move |_| repo.set(pick.clone())>{label}</button>
-        }
-    };
-    let chips = move || {
-        roots()
-            .into_iter()
-            .map(|r| {
-                let name = r["name"].as_str().unwrap_or("").to_owned();
-                let label = r["hub_name"].as_str().unwrap_or(&name).to_owned();
-                chip(name, label, r["status"] == "missing")
-            })
-            .collect_view()
-    };
-    ui! {
-        <select id="repo" aria-label="Repo" on:change=move |ev| repo.set(event_target_value(&ev))>
-            <option value="">"All repos"</option>
-            <Suspense>{options}</Suspense>
-        </select>
-        <nav aria-label="Repos" id="repo-list" class="flex flex-wrap gap-1 py-2">
-            {chip(String::new(), "All repos".to_owned(), false)}
-            <Suspense>{chips}</Suspense>
-        </nav>
     }
 }
 
@@ -490,54 +381,6 @@ mod count_tests {
 }
 
 #[cfg(all(test, feature = "ssr"))]
-mod list_tests {
-    use super::*;
-    use crate::app::format::RailState;
-    use crate::app::{render, Mode};
-
-    fn list_html(rows: Vec<SideIntent>, trace: &str) -> String {
-        let trace = trace.to_owned();
-        render(Mode::Repo, move || {
-            provide_context(MonitorIntents {
-                rows: RwSignal::new(rows),
-                trace: RwSignal::new(trace),
-            });
-            ui! { <MonitorIntentsList/> }
-        })
-    }
-
-    #[test]
-    fn monitor_intents_list_renders_id_count_rail_and_current() {
-        let row = SideIntent {
-            key: "a".into(),
-            id: "a".into(),
-            repo: "r".into(),
-            count: 3,
-            stage: "build",
-            state: RailState::Current,
-        };
-        let html = list_html(vec![row], "a");
-        for want in [
-            "Intents",
-            ">a<",
-            ">3<",
-            "aria-label=\"build 3/6\"",
-            "aria-current=\"true\"",
-        ] {
-            assert!(html.contains(want), "{want}: {html}");
-        }
-        assert!(!html.contains("title="), "{html}");
-    }
-
-    #[test]
-    fn monitor_intents_list_without_rows_renders_nothing() {
-        let html = list_html(Vec::new(), "");
-        assert!(!html.contains("Intents"), "{html}");
-        assert!(!html.contains("<nav"), "{html}");
-    }
-}
-
-#[cfg(all(test, feature = "ssr"))]
 mod version_tests {
     use super::*;
     use crate::app::{render, Mode};
@@ -550,25 +393,38 @@ mod version_tests {
         inner.replace("<!>", "")
     }
 
+    fn sidebar_html(mode: Mode) -> String {
+        render(mode, || {
+            crate::app::theme::provide_theme();
+            crate::app::palette::provide_overlays();
+            provide_context(leptos_router::location::RequestUrl::new("/"));
+            provide_context(HubInfo(RwSignal::new(None)));
+            provide_context(Tasks {
+                list: RwSignal::new(None),
+                reload: RwSignal::new(0),
+            });
+            ui! { <leptos_router::components::Router><Sidebar/></leptos_router::components::Router> }
+        })
+    }
+
+    /// AC7: only Monitor filters by repo.
+    #[test]
+    fn sidebar_has_no_repo_filter() {
+        let html = sidebar_html(Mode::Hub);
+        for gone in [
+            "<select",
+            "aria-label=\"Repos\"",
+            "All repos",
+            "aria-label=\"Intents\"",
+        ] {
+            assert!(!html.contains(gone), "{gone}: {html}");
+        }
+    }
+
     #[test]
     fn sidebar_in_hub_and_repo_mode_shows_app_version_badge() {
         for mode in [Mode::Hub, Mode::Repo] {
-            let html = render(mode, || {
-                crate::app::theme::provide_theme();
-                crate::app::palette::provide_overlays();
-                provide_context(leptos_router::location::RequestUrl::new("/"));
-                provide_context(RepoFilter(RwSignal::new(String::new())));
-                provide_context(HubInfo(RwSignal::new(None)));
-                provide_context(Tasks {
-                    list: RwSignal::new(None),
-                    reload: RwSignal::new(0),
-                });
-                provide_context(MonitorIntents {
-                    rows: RwSignal::new(Vec::new()),
-                    trace: RwSignal::new(String::new()),
-                });
-                ui! { <leptos_router::components::Router><Sidebar/></leptos_router::components::Router> }
-            });
+            let html = sidebar_html(mode);
             assert_eq!(
                 badge_text(&html),
                 format!("v{}", env!("CARGO_PKG_VERSION")),
