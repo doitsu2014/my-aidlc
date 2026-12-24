@@ -171,7 +171,7 @@ pub fn MarkdownEditor(
                     let p = status.pending.get();
                     (!p.is_empty()).then(|| ui! { <span class="cmd">{p}</span> })
                 }}
-                {move || error.and_then(|e| e.get()).map(|e| ui! { <span class="text-err">{e}</span> })}
+                {move || error.and_then(|e| e.get()).map(|e| ui! { <span class="text-err-text">{e}</span> })}
                 <div class="grow"></div>
                 <span class="ed-count">{count}</span>
                 <span>{move || { let (l, c) = status.line_col.get(); format!("{l}:{c}") }}</span>

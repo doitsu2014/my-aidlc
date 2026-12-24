@@ -972,7 +972,7 @@ pub fn MonitorView() -> impl IntoView {
                     <tbody>{move || model.with(|m| m.agents.iter().map(|a| ui! {
                         <tr>
                             <td><StageChip stage=a[0].clone()/></td>
-                            <td class:text-subtle={a[1] == "(no agent)"}>{a[1].clone()}</td>
+                            <td class:text-muted={a[1] == "(no agent)"}>{a[1].clone()}</td>
                             <td class="font-mono text-muted">{a[2].clone()}</td>
                             <td class="num">{a[3].clone()}</td>
                             <td class="num" class:err={a[4] != "0"}>{a[4].clone()}</td>
@@ -1025,7 +1025,7 @@ pub fn MonitorView() -> impl IntoView {
             <div class="card-hd flex-wrap">
                 <h2 class="card-title m-0">"Intents"</h2>
                 <span class="flex-1"></span>
-                <span class="text-xs text-subtle">"Click a row to filter events · progress and tokens are all-time"</span>
+                <span class="text-xs text-muted">"Click a row to filter events · progress and tokens are all-time"</span>
                 <Show when=move || hub_in_view.get()><RemoveButton removal/></Show>
             </div>
             <div class="p-4 overflow-x-auto"><table id="intents" class="w-full border-collapse">
@@ -1078,7 +1078,7 @@ pub fn MonitorView() -> impl IntoView {
         <section id="sessions" class="card p-0 min-w-0" hidden=move || model.with(|m| m.sessions.is_empty()) && sessions_q.get().is_empty()>
             <div class="card-hd flex-wrap">
                 <h2 class="card-title m-0">"Sessions"</h2>
-                <span class="text-xs text-subtle">"latest snapshot per session, main transcript"</span>
+                <span class="text-xs text-muted">"latest snapshot per session, main transcript"</span>
                 <span class="flex-1"></span>
                 <input id="sessions-q" type="search" placeholder="Search sessions…" aria-label="Search sessions" bind:value=sessions_q/>
             </div>
@@ -1106,7 +1106,7 @@ pub fn MonitorView() -> impl IntoView {
         <main id="view-monitor">
             <PageBar title="Monitor" msg=msg>
                 {toggles("Range", range, &[("7", "7d"), ("30", "30d"), ("90", "90d"), ("0", "All")], Signal::stored(false))}
-                <span id="updated" class="text-xs text-subtle" role="status">{move || updated.get()}</span>
+                <span id="updated" class="text-xs text-muted" role="status">{move || updated.get()}</span>
                 <button id="auto" type="button" role="switch" class="switch" class:on=move || auto.get() aria-checked=move || auto.get().to_string()
                     aria-label="Live (refresh every 5 s)" on:click=move |_| auto.update(|a| *a = !*a)></button>
                 <span class="text-xs text-muted">"Live"</span>
@@ -1425,14 +1425,16 @@ fn RemoveDialog(removal: Removal) -> impl IntoView {
         match step.get() {
         None => ().into_any(),
         Some(Step::Checking) => ui! {
-            <p class="m-0 text-sm" role="status">"Checking worktrees…"</p>
-            <div class="flex justify-end gap-2"><CancelButton removal label="Cancel"/></div>
+            <div class="modal-bd"><p class="m-0 text-sm" role="status">"Checking worktrees…"</p></div>
+            <div class="modal-ft"><CancelButton removal label="Cancel"/></div>
         }
         .into_any(),
         Some(Step::Confirm(plans)) => ui! { <ConfirmStep removal plans/> }.into_any(),
         Some(Step::Removing { at, of, id }) => ui! {
+            <div class="modal-bd">
             <p id="remove-progress" tabindex="-1" class="m-0 text-sm" role="status">{format!("Removing {at} of {of}: {id}")}</p>
             <p class="m-0 text-xs text-muted">"Large build folders can take a minute. Leaving the page stops after the current intent."</p>
+            </div>
         }
         .into_any(),
         Some(Step::Result(removed, rows)) => ui! { <ResultStep removal removed rows/> }.into_any(),
@@ -1481,10 +1483,12 @@ fn ConfirmStep(removal: Removal, plans: Vec<Value>) -> impl IntoView {
         ui! { <button id="remove-confirm" type="button" class="btn btn-danger" on:click=move |_| removal.confirm(ids.clone())>{format!("Remove {}", intents_of(n))}</button> }
     });
     ui! {
+        <div class="modal-bd">
         {will}
         {refused}
         {kept}
-        <div class="flex justify-end gap-2">
+        </div>
+        <div class="modal-ft">
             <CancelButton removal label=cancel/>
             {confirm}
         </div>
@@ -1551,9 +1555,11 @@ fn ResultStep(removal: Removal, removed: usize, rows: Vec<(String, Outcome)>) ->
     let done = (removed > 0)
         .then(|| ui! { <p class="m-0 text-sm">{format!("Removed {}.", intents_of(removed))}</p> });
     ui! {
+        <div class="modal-bd">
         <div id="remove-result" class="flex flex-col gap-2">{rows}</div>
         {done}
-        <div class="flex justify-end gap-2"><CancelButton removal label="Close"/></div>
+        </div>
+        <div class="modal-ft"><CancelButton removal label="Close"/></div>
     }
     .into_any()
 }

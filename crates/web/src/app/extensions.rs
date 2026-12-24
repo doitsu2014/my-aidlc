@@ -90,7 +90,7 @@ pub fn ExtensionsView() -> impl IntoView {
                 ui! { <ExtensionsPage list detail selected saved reload/> }.into_any()
             }
             (Err(e), _) | (_, Err(e)) => {
-                ui! { <p class="m-0 text-sm text-err">{e.to_string()}</p> }.into_any()
+                ui! { <p class="m-0 text-sm text-err-text">{e.to_string()}</p> }.into_any()
             }
         })
     };
@@ -392,7 +392,7 @@ pub fn ExtensionsPage(
                 let r = if r.is_empty() { "-".to_owned() } else { r };
                 ui! {
                     <LayerText place=format!("{r}:{path}") body/>
-                    {hub_mode.then(|| ui! { <p class="m-0 px-4 pb-3 text-xs text-subtle">"Edit through a commit or PR in the repo. Runs read it from the base commit."</p> })}
+                    {hub_mode.then(|| ui! { <p class="m-0 px-4 pb-3 text-xs text-muted">"Edit through a commit or PR in the repo. Runs read it from the base commit."</p> })}
                 }
             })
         }
@@ -450,7 +450,7 @@ pub fn ExtensionsPage(
             </div>
             <div class="card-ft items-center">
                 <span class=move || if errors.with(Vec::is_empty) { "badge ok mr-auto" } else { "badge err mr-auto" }>{count}</span>
-                <span class="text-xs text-subtle" role="status">{move || saved.get()}</span>
+                <span class="text-xs text-muted" role="status">{move || saved.get()}</span>
                 <button type="button" class="btn btn-primary" disabled=move || !errors.with(Vec::is_empty) on:click=move |_| save(())>"Save hub layer"</button>
             </div>
         }
@@ -459,7 +459,7 @@ pub fn ExtensionsPage(
         let p = path.clone();
         ui! {
             <div class="card-ft items-center">
-                <span class="mr-auto text-xs text-subtle">"Edit "<span class="font-mono">{path.clone()}</span>" in the repo and commit"</span>
+                <span class="mr-auto text-xs text-muted">"Edit "<span class="font-mono">{path.clone()}</span>" in the repo and commit"</span>
                 <button type="button" class="btn" aria-label=format!("Copy path {path}") on:click=move |_| copy_text(&p)>"Copy path"</button>
             </div>
         }
@@ -468,7 +468,7 @@ pub fn ExtensionsPage(
     let audit = hub_mode.then(|| {
         let rows = rows_of(&list["audit"]);
         if rows.is_empty() {
-            return ui! { <p class="m-0 p-4 text-xs text-subtle">"No hub layer changes yet."</p> }
+            return ui! { <p class="m-0 p-4 text-xs text-muted">"No hub layer changes yet."</p> }
                 .into_any();
         }
         let lines = rows
@@ -507,7 +507,7 @@ pub fn ExtensionsPage(
         <div class="card ext p-0">
             <nav class="tree" aria-label="Extension files">
                 {group("agent", "Agents")}{group("template", "Templates")}
-                <p class="m-0 px-2.5 pt-3 text-[11px] text-subtle">{if hub_mode { "H hub · R repo · highlighted = present" } else { "R repo · highlighted = present" }}</p>
+                <p class="m-0 px-2.5 pt-3 text-[11px] text-muted">{if hub_mode { "H hub · R repo · highlighted = present" } else { "R repo · highlighted = present" }}</p>
             </nav>
             <div class="flex flex-col">
                 <div class="tabs" role="tablist" aria-label="Layer" on:keydown=on_tab_key>
@@ -526,14 +526,14 @@ pub fn ExtensionsPage(
                     {pane_button("resolved", "Resolved brief")}
                     {hub_mode.then(|| pane_button("audit", "Audit"))}
                     <div class="grow"></div>
-                    <span class="self-center text-xs text-subtle">"what claude -p receives"</span>
+                    <span class="self-center text-xs text-muted">"what claude -p receives"</span>
                 </div>
                 <pre class="m-0 p-4 overflow-auto text-xs whitespace-pre-wrap" hidden=move || pane.get() != "resolved">{preview}</pre>
                 {audit.map(|a| ui! { <div hidden=move || pane.get() != "audit">{a}</div> })}
             </div>
         </div>
         {hub_mode.then(|| ui! {
-            <Modal title="Expand wizard" open=wizard_open>
+            <Modal title="Expand wizard" open=wizard_open cancel=move |()| wizard_open.set(false)>
                 {move || ui! { <Wizard list=wizard_list.get_value() repo=repo.get_untracked() details=seeded.get_value() open=wizard_open saved reload/> }}
             </Modal>
         })}
@@ -860,22 +860,18 @@ pub fn Wizard(
         if layer.get() == "hub" {
             ui! { <button type="button" class="btn btn-primary" on:click=move |_| save(())>"Save hub layer"</button> }.into_any()
         } else {
-            ui! { <span class="mr-auto text-xs text-subtle">"Repo layer: copy the suggestion and commit it in the repo; Build and later read it from the base commit."</span> }.into_any()
+            ui! { <span class="mr-auto text-xs text-muted">"Repo layer: copy the suggestion and commit it in the repo; Build and later read it from the base commit."</span> }.into_any()
         }
     };
     ui! {
-        <div class="flex flex-col gap-4">
-            <div class="flex items-end gap-4">
-                {seg("Type", TYPES.iter().map(|(v, l)| (*v, (*l).to_owned())).collect(), kind)}
-                <div class="grow"></div>
-                <button type="button" class="btn btn-ghost btn-sm" aria-label="Close the wizard" on:click=move |_| close()>"✕"</button>
-            </div>
+        <div class="modal-bd">
+            {seg("Type", TYPES.iter().map(|(v, l)| (*v, (*l).to_owned())).collect(), kind)}
             {body}
-            <p class="m-0 text-sm text-err" role="alert">{move || msg.get()}</p>
-            <div class="flex flex-wrap gap-2 items-center justify-end">
-                {foot}
-                <button type="button" class="btn btn-ghost" on:click=move |_| close()>"Close"</button>
-            </div>
+            <p class="m-0 text-sm text-err-text" role="alert">{move || msg.get()}</p>
+        </div>
+        <div class="modal-ft">
+            <button type="button" class="btn btn-ghost" on:click=move |_| close()>"Close"</button>
+            {foot}
         </div>
     }
 }

@@ -196,7 +196,7 @@ pub fn BoardView() -> impl IntoView {
                     Shown::Columns => columns.into_any(),
                     Shown::Table => ui! { <Show when=move || is_loaded.get()><TaskTable board/></Show> }.into_any(),
                 }}
-                <Modal title="New task" open=new_open wide=true>
+                <Modal title="New task" open=new_open wide=true cancel=move |()| new_open.set(false)>
                     {move || ui! { <NewTask repos=repo_list().unwrap_or_default() open=new_open/> }}
                 </Modal>
             </div>
@@ -282,7 +282,7 @@ fn NeedCard(item: NeedItem, msg: RwSignal<String>) -> impl IntoView {
                 <div class="flex items-center gap-1.5 text-xs text-muted">{chip}" · the session asked you"</div>
                 <div class="flex items-center gap-2">
                     <a class="btn btn-sm btn-primary" href=session.link(&intent, "answer")>"Answer"</a>
-                    <span class="text-xs text-subtle">{format!("{task_id} {task_title}")}</span>
+                    <span class="text-xs text-muted">{format!("{task_id} {task_title}")}</span>
                 </div>
             </article>
         }
@@ -294,7 +294,7 @@ fn NeedCard(item: NeedItem, msg: RwSignal<String>) -> impl IntoView {
                 <div class="flex items-center gap-1.5 text-xs text-muted">{chip}" gate"</div>
                 <div class="flex items-center gap-2">
                     <a class="btn btn-sm btn-primary" href=session.link(&intent, "decision")>"Review"</a>
-                    <span class="text-xs text-subtle">{format!("{task_id} {task_title}")}</span>
+                    <span class="text-xs text-muted">{format!("{task_id} {task_title}")}</span>
                 </div>
             </article>
         }
@@ -428,14 +428,14 @@ fn TaskColumns(tasks: Vec<Value>, new_open: RwSignal<bool>) -> impl IntoView {
 fn empty_column(status: &str, new_open: RwSignal<bool>) -> AnyView {
     match status {
         "New" => ui! {
-            <div class="text-subtle text-center p-6 text-xs flex flex-col items-center gap-2">
+            <div class="text-muted text-center p-6 text-xs flex flex-col items-center gap-2">
                 "No tasks."
                 <button type="button" class="btn btn-ghost" on:click=move |_| new_open.set(true)>"Create the first task"</button>
             </div>
         }
         .into_any(),
-        "Active" => ui! { <p class="m-0 text-subtle text-center p-6 text-xs">"Nothing running"</p> }.into_any(),
-        _ => ui! { <p class="m-0 text-subtle text-center p-6 text-xs">"—"</p> }.into_any(),
+        "Active" => ui! { <p class="m-0 text-muted text-center p-6 text-xs">"Nothing running"</p> }.into_any(),
+        _ => ui! { <p class="m-0 text-muted text-center p-6 text-xs">"—"</p> }.into_any(),
     }
 }
 
@@ -468,7 +468,6 @@ fn DoneCards(list: Vec<Value>) -> impl IntoView {
 #[component]
 fn TaskCard(t: Value) -> impl IntoView {
     let id = text(&t["id"]);
-    let done = t["status"] == "Done";
     let intents = rows_of(&t["intents"]).len();
     let rows = rows_of(&t["intents_detail"]);
     let rails = rows
@@ -503,7 +502,7 @@ fn TaskCard(t: Value) -> impl IntoView {
     let description = Some(text(&t["description"])).filter(|d| !d.is_empty());
     let kind = type_badge(&t);
     ui! {
-        <article class="card tcard p-3" class:opacity-75=done>
+        <article class="card tcard p-3">
             <div class="flex items-start gap-2">
                 <b class="flex-1 min-w-0"><NavLink class="text-text" href=format!("/board/task/{id}")>{text(&t["title"])}</NavLink></b>
                 {kind}
@@ -514,7 +513,7 @@ fn TaskCard(t: Value) -> impl IntoView {
             <div class="flex flex-wrap items-center gap-1 text-xs">
                 <HintChips hints=chips/>
                 <span class="flex-1"></span>
-                <span class="text-subtle">{count}</span>
+                <span class="text-muted">{count}</span>
             </div>
         </article>
     }
@@ -522,7 +521,7 @@ fn TaskCard(t: Value) -> impl IntoView {
 
 fn tone_text(tone: &str) -> &'static str {
     match tone {
-        "err" => "text-err",
+        "err" => "text-err-text",
         "warn" => "text-warn",
         _ => "text-muted",
     }
@@ -593,7 +592,7 @@ fn DescriptionCount(text: RwSignal<String>) -> impl IntoView {
     let count = move || text.with(|t| description_count(t));
     move || {
         count().map(|c| {
-            ui! { <p class="m-0 text-xs" class:text-err=over class:text-muted=move || !over()>{c}</p> }
+            ui! { <p class="m-0 text-xs" class:text-err-text=over class:text-muted=move || !over()>{c}</p> }
         })
     }
 }
@@ -646,7 +645,8 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
         }
     };
     ui! {
-        <form class="flex flex-col gap-4" on:submit=submit>
+        <form class="modal-form" on:submit=submit>
+            <div class="modal-bd">
             <RepoBanner repos=repos.clone()/>
             <Field label="Title">
                 <input maxlength="200" aria-required="true" class="aria-invalid:border-err" bind:value=title
@@ -659,7 +659,8 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
             <DescriptionCount text=description/>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
-            <div class="flex justify-end gap-2">
+            </div>
+            <div class="modal-ft">
                 <button type="button" class="btn btn-ghost" on:click=move |_| open.set(false)>"Cancel"</button>
                 <button type="submit" class="btn btn-primary" disabled=invalid>"Create task"</button>
             </div>
@@ -860,10 +861,10 @@ pub fn TaskView() -> impl IntoView {
                 <DeleteDialog deletion/>
                 <Suspense>{move || repos.get().and_then(Result::ok).map(|v| ui! { <RepoBanner repos=rows_of(&v["repos"])/> })}</Suspense>
                 <Suspense>{body}</Suspense>
-                <Modal title="Add intent" open=add_open>
+                <Modal title="Add intent" open=add_open cancel=move |()| add_open.set(false)>
                     {move || task.get().and_then(Result::ok).map(|t| ui! { <AddIntent t repos=repo_list() open=add_open reload/> })}
                 </Modal>
-                <Modal title="Edit task" open=edit_open wide=true>
+                <Modal title="Edit task" open=edit_open wide=true cancel=move |()| edit_open.set(false)>
                     {move || edit_open.get().then(|| task.get().and_then(Result::ok).map(|t| ui! { <EditTask t repos=repo_list() open=edit_open reload/> })).flatten()}
                 </Modal>
             </div>
@@ -993,7 +994,8 @@ fn EditTask(
         save();
     };
     ui! {
-        <form class="flex flex-col gap-4" on:submit=submit>
+        <form class="modal-form" on:submit=submit>
+            <div class="modal-bd">
             <Field label="Title">
                 <input maxlength="200" aria-required="true" class="aria-invalid:border-err" bind:value=title
                     aria-invalid=move || invalid().then_some("true")/>
@@ -1005,7 +1007,8 @@ fn EditTask(
             <HintPicker repos picked=hints/>
             <p class="m-0 text-xs text-muted">"New repo hints apply to intents added from now on; started intents keep their repos."</p>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
-            <div class="flex justify-end gap-2">
+            </div>
+            <div class="modal-ft">
                 <button type="button" class="btn btn-ghost" on:click=move |_| open.set(false)>"Cancel"</button>
                 <button type="submit" class="btn btn-primary" disabled=invalid>"Save"</button>
             </div>
@@ -1050,15 +1053,17 @@ fn AddIntent(
         });
     };
     ui! {
-        <form class="flex flex-col gap-4" on:submit=submit>
+        <form class="modal-form" on:submit=submit>
+            <div class="modal-bd">
             <RepoBanner repos=repos.clone()/>
             <Field label="Intent title"><input id="intent-title" required maxlength="200" bind:value=title/></Field>
             <SuggestTitle task title/>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
-            <div class="flex gap-2">
-                <button type="button" on:click=move |_| open.set(false)>"Cancel"</button>
-                <button type="submit" class="btn-primary">"Add intent"</button>
+            </div>
+            <div class="modal-ft">
+                <button type="button" class="btn btn-ghost" on:click=move |_| open.set(false)>"Cancel"</button>
+                <button type="submit" class="btn btn-primary">"Add intent"</button>
             </div>
         </form>
     }
@@ -1224,7 +1229,7 @@ fn IntentHeader(s: Value) -> impl IntoView {
     ui! {
         <header class="flex flex-col gap-1">
             <div class="flex items-center gap-2">
-                <span class="font-mono text-xs font-medium text-subtle">{text(&s["id"])}</span>
+                <span class="font-mono text-xs font-medium text-muted">{text(&s["id"])}</span>
                 {badge}
             </div>
             <h2 class="m-0 text-[22px] font-[650] tracking-tight">{text(&s["title"])}</h2>
@@ -1331,7 +1336,7 @@ fn Audit(history: Vec<Value>) -> impl IntoView {
                 <div data-stage=data_stage data-action=data_action>
                     <b>{action}</b>" "{stage}" · "<span class="text-muted">{who}</span>
                     {said}
-                    <div class="text-xs text-subtle font-mono">{when}</div>
+                    <div class="text-xs text-muted font-mono">{when}</div>
                 </div>
             }
         })
@@ -1360,7 +1365,7 @@ fn ResolvedBrief(b: Value) -> impl IntoView {
         {(b["changed"] == true).then(|| ui! { <p class="m-0 err">"changed since this stage ran"</p> })}
         {(!errors.is_empty()).then(|| ui! { <ul class="m-0">{errors.iter().map(|e| ui! { <li class="err">{text(e)}</li> }).collect_view()}</ul> })}
         <div class="flex"><ViewToggle/></div>
-        <div class="overflow-auto max-h-[70vh]"><DocBody text=preview markdown=true/></div>
+        <DocBody text=preview markdown=true/>
     }
 }
 
@@ -1401,11 +1406,12 @@ pub fn ExtBadges(id: String, r: Value) -> impl IntoView {
                 {badge("repo", "ext: repo · ")}
                 {stale.then(|| ui! { <span class="text-xs err">"Extensions changed since this stage reported; refresh the brief and report again."</span> })}
             </div>
-            <Modal title=title open>
-                {body}
-                <div class="flex gap-2"><button type="button" on:click=move |_| open.set(false)>"Close"</button></div>
+            <Modal title=title open wide=true cancel=move |()| open.set(false)>
+                <div class="modal-bd">{body}</div>
+                <div class="modal-ft"><button type="button" class="btn" on:click=move |_| open.set(false)>"Close"</button></div>
             </Modal>
         }
+        .into_any()
     })
 }
 
@@ -1594,7 +1600,7 @@ pub fn AskPanel(s: Value, reload: RwSignal<u32>) -> impl IntoView {
     let open = asking || blocked;
     Effect::new(move |_| {
         if open {
-            set_timeout(|| reveal("answer"), std::time::Duration::ZERO)
+            set_timeout(|| reveal("answer", || ()), std::time::Duration::ZERO)
         }
     });
     let (title, intro, button) = if asking {
@@ -2136,7 +2142,7 @@ fn AffectedRepos(repos: Vec<Value>) -> impl IntoView {
             let why = text(&r["why"]);
             let base = r["base"].as_str().map(|b| {
                 let label = format!("base {}", short(Some(b)));
-                ui! { <span class="text-xs text-subtle font-mono" title=b.to_owned()>{label}</span> }
+                ui! { <span class="text-xs text-muted font-mono" title=b.to_owned()>{label}</span> }
             });
             let branch = r["branch"].as_str().map(|b| ui! { <span class="chip">{b.to_owned()}</span> });
             let error = r["pr_error"].as_str().map(|e| ui! { <p class="m-0 text-xs text-warn break-words">{e.to_owned()}</p> });
@@ -2474,7 +2480,7 @@ pub fn GatePanel(
         on_cleanup(move || handle.remove());
     }
     // After hydration and the route render, as SettingsView reads its deep link.
-    Effect::new(move |_| set_timeout(|| reveal("decision"), std::time::Duration::ZERO));
+    Effect::new(move |_| set_timeout(|| reveal("decision", || ()), std::time::Duration::ZERO));
     let reject = decide.clone();
     let disabled = move || !ok || stale.get();
     let title = format!("{} gate is waiting for you", capitalised(&stage));
@@ -3822,7 +3828,10 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(">Show 2 more</button>"), "{html}");
-        assert!(html.contains("opacity-75"), "{html}");
+        assert!(
+            !html.contains("opacity"),
+            "a done card stays readable: {html}"
+        );
     }
 
     #[test]

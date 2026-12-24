@@ -249,7 +249,7 @@ fn MonitorIntentsList() -> impl IntoView {
                                 aria-current=move || (trace.get() == cur).then_some("true") on:click=move |_| trace.set(pick.clone())>
                                 <span class="flex items-center gap-2">
                                     <span class="truncate text-text text-[12.5px]">{id}</span>
-                                    <span class="ml-auto text-xs text-subtle">{count}</span>
+                                    <span class="ml-auto text-xs text-muted">{count}</span>
                                 </span>
                                 <StageRail stage state/>
                             </button>
@@ -257,7 +257,7 @@ fn MonitorIntentsList() -> impl IntoView {
                     })
                     .collect_view();
                 ui! {
-                    <div class="side-sec text-xs font-semibold uppercase tracking-wide text-subtle">"Intents"</div>
+                    <div class="side-sec text-xs font-semibold uppercase tracking-wide text-muted">"Intents"</div>
                     <nav aria-label="Intents" class="flex flex-col gap-0.5">{items}</nav>
                 }
             })

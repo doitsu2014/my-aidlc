@@ -476,7 +476,7 @@ pub fn rail_label(stage: &str, state: RailState) -> (String, &'static str) {
     }
     match state {
         RailState::Waiting => (format!("{stage} · you"), "text-warn"),
-        RailState::Blocked => (format!("{stage} · blocked"), "text-err"),
+        RailState::Blocked => (format!("{stage} · blocked"), "text-err-text"),
         _ => (stage.to_owned(), "text-muted"),
     }
 }
@@ -2098,7 +2098,7 @@ mod tests {
         );
         assert_eq!(
             rail_label("test", RailState::Blocked),
-            ("test · blocked".to_owned(), "text-err")
+            ("test · blocked".to_owned(), "text-err-text")
         );
         assert_eq!(
             rail_label("build", RailState::Current),

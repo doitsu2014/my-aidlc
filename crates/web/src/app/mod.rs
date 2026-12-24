@@ -258,7 +258,8 @@ pub fn Status(msg: RwSignal<String>) -> impl IntoView {
     ui! { <p class="m-0 text-sm text-muted" role="status">{move || msg.get()}</p> }
 }
 
-/// A modal dialog over the page while `open` is true; `narrow` for short forms (480px).
+/// A modal dialog over the page while `open` is true; `narrow` for short forms (480px). The title
+/// stays, `.modal-bd` in `children` scrolls, and `.modal-ft` (Cancel first, the action last) stays.
 #[component]
 pub fn Modal(
     #[prop(into)] title: Signal<String>,
@@ -267,8 +268,17 @@ pub fn Modal(
     /// For a document form (task content): 880 px.
     #[prop(optional)]
     wide: bool,
+    /// What Escape does, as the Cancel button. Tab then stays in the dialog, and the focus goes
+    /// back to the opener. Without it the owner handles the keys (`dialog_keys`) and the focus.
+    #[prop(optional, into)]
+    cancel: Option<Callback<()>>,
     children: ChildrenFn,
 ) -> impl IntoView {
+    let dialog = NodeRef::<leptos::html::Div>::new();
+    #[cfg(feature = "hydrate")]
+    dialog_focus::keep(dialog, open, cancel);
+    #[cfg(not(feature = "hydrate"))]
+    let _ = cancel;
     // The dialog's accessible name: its own heading.
     let name = StoredValue::new(format!(
         "dialog-{}",
@@ -277,13 +287,392 @@ pub fn Modal(
     let children = StoredValue::new(children);
     ui! {
         <Show when=move || open.get()>
-            <div class="fixed inset-0 z-20 flex items-start justify-center overflow-auto bg-black/60 p-6">
-                <div role="dialog" aria-modal="true" aria-labelledby=name.get_value() class="card p-4 flex flex-col gap-4 w-full" class:max-w-3xl=!narrow && !wide class:modal-narrow=narrow class:modal-wide=wide>
-                    <h2 id=name.get_value() class="card-title m-0">{move || title.get()}</h2>
+            <div class="modal-back">
+                <div role="dialog" aria-modal="true" aria-labelledby=name.get_value() node_ref=dialog class="card p-0 modal" class:modal-narrow=narrow class:modal-wide=wide>
+                    <div class="card-hd"><h2 id=name.get_value() class="m-0 text-sm font-semibold">{move || title.get()}</h2></div>
                     {children.with_value(|c| c())}
                 </div>
             </div>
         </Show>
+    }
+}
+
+/// The keyboard in a `Modal`.
+#[cfg(feature = "hydrate")]
+mod dialog_focus {
+    use super::{client, palette};
+    use leptos::prelude::*;
+    use wasm_bindgen::JsCast;
+
+    /// What Tab reaches.
+    const STOPS: &str = "button, a[href], input, select, textarea, summary, [tabindex=\"0\"]";
+    /// One arrow key, in px.
+    const LINE: f64 = 40.0;
+
+    type Dialog = NodeRef<leptos::html::Div>;
+
+    /// The dialog's element while it is the topmost one: the palette can cover a form.
+    fn topmost(dialog: Dialog) -> Option<web_sys::HtmlElement> {
+        let el: web_sys::HtmlElement = dialog.get_untracked()?.into();
+        let all = document()
+            .query_selector_all("[aria-modal=\"true\"]")
+            .ok()?;
+        let last = all.get(all.length().checked_sub(1)?)?;
+        el.is_same_node(Some(&last)).then_some(el)
+    }
+
+    fn stops(el: &web_sys::Element) -> Vec<web_sys::HtmlElement> {
+        let mut all = client::usable_in(el, STOPS);
+        all.retain(|e| e.tab_index() >= 0);
+        all
+    }
+
+    /// The keys of the open dialog, and the focus on open and close (see `Modal`).
+    pub(super) fn keep(dialog: Dialog, open: Signal<bool>, cancel: Option<Callback<()>>) {
+        let handle = window_event_listener(leptos::ev::keydown, move |ev| {
+            if ev.default_prevented() || ev.is_composing() {
+                return;
+            }
+            let Some(el) = topmost(dialog) else { return };
+            match (ev.key().as_str(), cancel) {
+                ("Tab", Some(_)) => wrap_tab(&el, &ev),
+                // The Markdown editor needs Escape for itself (Vim), and `:q` closes from there.
+                ("Escape", Some(cancel)) if !in_editor() => {
+                    ev.prevent_default();
+                    cancel.run(());
+                }
+                (key, _) => scroll_body(&el, key, &ev),
+            }
+        });
+        on_cleanup(move || handle.remove());
+        if cancel.is_some() {
+            focus_on_open_and_close(dialog, open);
+        }
+    }
+
+    /// The browser moves Tab, except past the ends of the dialog.
+    fn wrap_tab(dialog: &web_sys::Element, ev: &web_sys::KeyboardEvent) {
+        let stops = stops(dialog);
+        let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
+            return ev.prevent_default();
+        };
+        let active = client::active_element();
+        let inside = active.as_ref().is_some_and(|a| dialog.contains(Some(a)));
+        let at =
+            |el: &web_sys::HtmlElement| active.as_ref().is_some_and(|a| a.is_same_node(Some(el)));
+        let to = match ev.shift_key() {
+            true if !inside || at(first) => last,
+            false if !inside || at(last) => first,
+            _ => return,
+        };
+        ev.prevent_default();
+        let _ = to.focus();
+    }
+
+    fn in_editor() -> bool {
+        client::active_element().is_some_and(|el| el.closest(".ed").ok().flatten().is_some())
+    }
+
+    /// Scrolls the body from a footer button: the focus never enters a body that only holds text.
+    fn scroll_body(dialog: &web_sys::Element, key: &str, ev: &web_sys::KeyboardEvent) {
+        let in_footer = client::active_element()
+            .is_some_and(|el| el.closest(".modal-ft").ok().flatten().is_some());
+        let Ok(Some(body)) = dialog.query_selector(".modal-bd") else {
+            return;
+        };
+        let page = f64::from(body.client_height()) * 0.9;
+        let by = match key {
+            "ArrowDown" => LINE,
+            "ArrowUp" => -LINE,
+            "PageDown" => page,
+            "PageUp" => -page,
+            _ => return,
+        };
+        if in_footer {
+            ev.prevent_default();
+            body.scroll_by_with_x_and_y(0.0, by);
+        }
+    }
+
+    fn focus_on_open_and_close(dialog: Dialog, open: Signal<bool>) {
+        let opener = StoredValue::new_local(None::<web_sys::HtmlElement>);
+        Effect::new(move |was: Option<bool>| {
+            let is = open.get();
+            if is && was != Some(true) {
+                opener.set_value(client::active_element());
+                palette::next_tick(move || focus_first(dialog));
+            } else if !is && was == Some(true) {
+                let back = opener.try_update_value(Option::take).flatten();
+                palette::next_tick(move || {
+                    // A page that opened meanwhile, or a next dialog, keeps the focus.
+                    if let (None, Some(el)) = (client::active_element(), back) {
+                        let _ = el.focus();
+                    }
+                });
+            }
+            is
+        });
+    }
+
+    /// The first field, or the first control, unless the dialog's own code has moved the focus in.
+    fn focus_first(dialog: Dialog) {
+        let Some(el) = dialog.try_get_untracked().flatten() else {
+            return;
+        };
+        let el: web_sys::Element = el.unchecked_into();
+        if client::active_element().is_some_and(|a| el.contains(Some(&a))) {
+            return;
+        }
+        let stops = stops(&el);
+        let field = stops.iter().find(|s| s.tag_name() == "INPUT");
+        if let Some(to) = field.or(stops.first()) {
+            let _ = to.focus();
+        }
+    }
+}
+
+/// One tab of `Tabs`; its panel is a `TabPanel` with the same `Tab`.
+#[derive(Clone, Copy)]
+pub struct Tab<T: Copy + Send + Sync + 'static> {
+    pub value: T,
+    /// The ids of the tab and of its panel.
+    pub id: &'static str,
+    pub panel: &'static str,
+    pub label: &'static str,
+    /// Shown after the label when it is not 0.
+    pub count: Option<Signal<usize>>,
+}
+
+/// A row of tabs over `selected` (WAI-ARIA): one of them is in the Tab order, arrows, Home and End
+/// select another and move the focus with it.
+#[component]
+pub fn Tabs<T: Copy + PartialEq + Send + Sync + 'static>(
+    /// The accessible name.
+    label: &'static str,
+    tabs: Vec<Tab<T>>,
+    selected: RwSignal<T>,
+) -> impl IntoView {
+    let keys: Vec<(T, &'static str)> = tabs.iter().map(|t| (t.value, t.id)).collect();
+    let on_key = move |ev: leptos::ev::KeyboardEvent| {
+        let current = selected.get_untracked();
+        let Some(at) = keys.iter().position(|(v, _)| *v == current) else {
+            return;
+        };
+        let to = format::next_tab(at, &ev.key(), keys.len());
+        if to != at {
+            ev.prevent_default();
+            selected.set(keys[to].0);
+            client::focus(keys[to].1);
+        }
+    };
+    let buttons = tabs
+        .into_iter()
+        .map(|Tab { value, id, panel, label, count }| {
+            let on = move || selected.get() == value;
+            let count = move || {
+                let n = count.map_or(0, |c| c.get());
+                (n > 0).then(|| ui! { <span class="n">{n}</span> })
+            };
+            ui! {
+                <button type="button" role="tab" id=id aria-controls=panel aria-selected=move || on().to_string()
+                    tabindex=move || if on() { "0" } else { "-1" } on:click=move |_| selected.set(value)>{label}{count}</button>
+            }
+        })
+        .collect_view();
+    ui! { <div class="tabs" role="tablist" aria-label=label on:keydown=on_key>{buttons}</div> }
+}
+
+/// The panel of one tab. It stays in the page while another tab is open, so its content keeps its
+/// state and goes on loading.
+#[component]
+pub fn TabPanel<T: Copy + PartialEq + Send + Sync + 'static>(
+    tab: Tab<T>,
+    selected: RwSignal<T>,
+    children: Children,
+) -> impl IntoView {
+    ui! {
+        <div role="tabpanel" id=tab.panel aria-labelledby=tab.id tabindex="0" class="pane" hidden=move || selected.get() != tab.value>
+            {children()}
+        </div>
+    }
+}
+
+/// One action of a `Menu`.
+#[derive(Clone)]
+pub struct MenuItem {
+    label: String,
+    run: Callback<()>,
+    id: Option<&'static str>,
+    hint: Option<&'static str>,
+    disabled: bool,
+    danger: bool,
+}
+
+impl MenuItem {
+    pub fn new(label: impl Into<String>, run: impl Fn() + Send + Sync + 'static) -> Self {
+        MenuItem {
+            label: label.into(),
+            run: Callback::new(move |()| run()),
+            id: None,
+            hint: None,
+            disabled: false,
+            danger: false,
+        }
+    }
+
+    pub fn id(self, id: &'static str) -> Self {
+        MenuItem {
+            id: Some(id),
+            ..self
+        }
+    }
+
+    /// A second line under the label.
+    pub fn hint(self, hint: &'static str) -> Self {
+        MenuItem {
+            hint: Some(hint),
+            ..self
+        }
+    }
+
+    pub fn disabled(self, disabled: bool) -> Self {
+        MenuItem { disabled, ..self }
+    }
+
+    /// Shown in red: it deletes or ends something.
+    pub fn danger(self) -> Self {
+        MenuItem {
+            danger: true,
+            ..self
+        }
+    }
+}
+
+/// A button that opens a list of rare actions; nothing when there is none. Arrows, Home and End
+/// move in the list. Escape, Tab, a click outside and choosing an item close it and give the focus
+/// back to the button; an item that opens a form moves it on from there.
+#[component]
+pub fn Menu(
+    #[prop(default = "More actions".to_owned(), into)] label: String,
+    #[prop(default = "⋯")] text: &'static str,
+    #[prop(optional)] id: Option<&'static str>,
+    #[prop(into)] items: Signal<Vec<MenuItem>>,
+) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let root = NodeRef::<leptos::html::Span>::new();
+    let button = NodeRef::<leptos::html::Button>::new();
+    let close = move || {
+        open.set(false);
+        if let Some(b) = button.get_untracked() {
+            let _ = b.focus();
+        }
+    };
+    #[cfg(feature = "hydrate")]
+    let on_key = {
+        menu_keys::close_on_outside_click(root, open);
+        move |ev| menu_keys::on_key(&ev, root, open, close)
+    };
+    #[cfg(not(feature = "hydrate"))]
+    let on_key = |_: leptos::ev::KeyboardEvent| ();
+    let toggle = move |_| {
+        open.update(|o| *o = !*o);
+        #[cfg(feature = "hydrate")]
+        if open.get_untracked() {
+            palette::next_tick(move || menu_keys::focus_item(root, |_, _| 0));
+        }
+    };
+    let rows = move || {
+        items
+            .get()
+            .into_iter()
+            .map(|item| {
+                let run = item.run;
+                ui! {
+                    <button type="button" role="menuitem" tabindex="-1" id=item.id class:danger=item.danger disabled=item.disabled
+                        on:click=move |_| { close(); run.run(()) }>
+                        {item.label}{item.hint.map(|h| ui! { <small>{h}</small> })}
+                    </button>
+                }
+            })
+            .collect_view()
+    };
+    let label = StoredValue::new(label);
+    ui! {
+        <Show when=move || items.with(|i| !i.is_empty())>
+            <span class="menu" node_ref=root on:keydown=on_key>
+                <button type="button" class="btn more" id=id aria-haspopup="menu" aria-expanded=move || open.get().to_string()
+                    aria-label=label.get_value() node_ref=button on:click=toggle>{text}</button>
+                <span role="menu" aria-label=label.get_value() hidden=move || !open.get()>{rows}</span>
+            </span>
+        </Show>
+    }
+}
+
+/// The keyboard and the clicks around an open `Menu`.
+#[cfg(feature = "hydrate")]
+mod menu_keys {
+    use super::{client, format};
+    use leptos::prelude::*;
+    use wasm_bindgen::JsCast;
+
+    type Root = NodeRef<leptos::html::Span>;
+
+    /// Focuses the item that `pick` chooses from the focused one's position and the count.
+    pub(super) fn focus_item(root: Root, pick: impl Fn(usize, usize) -> usize) {
+        let Some(root) = root.try_get_untracked().flatten() else {
+            return;
+        };
+        let items = client::usable_in(&root, "[role=\"menuitem\"]");
+        let active = client::active_element();
+        let at = items
+            .iter()
+            .position(|i| active.as_ref().is_some_and(|a| i.is_same_node(Some(a))));
+        // From the button, Down starts at the first item and Up at the last one.
+        let at = at.unwrap_or(items.len().saturating_sub(1));
+        if let Some(item) = items.get(pick(at, items.len())) {
+            let _ = item.focus();
+        }
+    }
+
+    pub(super) fn on_key(
+        ev: &web_sys::KeyboardEvent,
+        root: Root,
+        open: RwSignal<bool>,
+        close: impl Fn(),
+    ) {
+        if !open.get_untracked() {
+            return;
+        }
+        let key = ev.key();
+        match key.as_str() {
+            "ArrowDown" | "ArrowUp" | "Home" | "End" => {
+                ev.prevent_default();
+                focus_item(root, |at, n| format::next_tab(at, &key, n));
+            }
+            "Escape" => {
+                ev.prevent_default();
+                // Not also the dialog around the menu.
+                ev.stop_propagation();
+                close();
+            }
+            // Tab goes on from the button.
+            "Tab" => close(),
+            _ => {}
+        }
+    }
+
+    pub(super) fn close_on_outside_click(root: Root, open: RwSignal<bool>) {
+        let handle = window_event_listener(leptos::ev::pointerdown, move |ev| {
+            let target = ev.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+            let inside = root
+                .try_get_untracked()
+                .flatten()
+                .is_some_and(|r| r.contains(target.as_ref()));
+            if !inside && open.try_get_untracked() == Some(true) {
+                open.set(false);
+            }
+        });
+        on_cleanup(move || handle.remove());
     }
 }
 
@@ -441,7 +830,7 @@ pub fn StageChip(#[prop(into)] stage: String) -> impl IntoView {
         let label = stage.clone();
         ui! { <span class="stage" data-stage=stage>{label}</span> }.into_any()
     } else if stage.is_empty() {
-        ui! { <span class="text-subtle">"—"</span> }.into_any()
+        ui! { <span class="text-muted">"—"</span> }.into_any()
     } else {
         ui! { <span class="text-muted">{stage}</span> }.into_any()
     }
@@ -570,7 +959,7 @@ mod tests {
         assert!(known.contains(">build<"), "{known}");
 
         let empty = render(Mode::Hub, || ui! { <StageChip stage=""/> });
-        assert_eq!(words(&empty), ["text-subtle"], "{empty}");
+        assert_eq!(words(&empty), ["text-muted"], "{empty}");
         assert!(empty.contains('—'), "{empty}");
 
         let other = render(Mode::Hub, || ui! { <StageChip stage="review"/> });
@@ -624,15 +1013,106 @@ mod tests {
             });
             classes_of(&html, "<div")[1].clone()
         };
-        let narrow = dialog(true);
-        assert!(
-            narrow.contains("modal-narrow") && !narrow.contains("max-w-3xl"),
-            "{narrow}"
+        assert!(dialog(true).contains("modal-narrow"));
+        assert!(!dialog(false).contains("modal-narrow"));
+    }
+
+    /// The title is outside the part that scrolls, and so are the buttons.
+    #[test]
+    fn modal_has_scrolling_body_and_fixed_footer() {
+        let html = render(Mode::Hub, || {
+            ui! {
+                <Modal title="Move" open=Signal::stored(true)>
+                    <div class="modal-bd">"long text"</div>
+                    <div class="modal-ft"><button type="button">"Cancel"</button></div>
+                </Modal>
+            }
+        });
+        let parts: Vec<String> = classes_of(&html, "<div")
+            .iter()
+            .map(|c| c.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                "modal-back ui",
+                "card p-0",
+                "card-hd ui",
+                "modal-bd ui",
+                "modal-ft ui"
+            ],
+            "{html}"
         );
-        let wide = dialog(false);
-        assert!(
-            wide.contains("max-w-3xl") && !wide.contains("modal-narrow"),
-            "{wide}"
+        let css = include_str!("../../style/tailwind.css");
+        assert!(css.contains(".modal-bd { flex: 1 1 auto; min-height: 0; overflow: auto;"));
+        assert!(css.contains(".modal-ft { flex: none;"));
+    }
+
+    #[test]
+    fn tabs_selected_has_tabindex_zero_and_controls_its_panel() {
+        let html = render(Mode::Hub, || {
+            let tab = |value, id, panel, label, count| Tab {
+                value,
+                id,
+                panel,
+                label,
+                count,
+            };
+            let tabs = vec![
+                tab(1, "tab-one", "panel-one", "One", None),
+                tab(2, "tab-two", "panel-two", "Two", Some(Signal::stored(3))),
+            ];
+            let selected = RwSignal::new(2);
+            let panels = tabs
+                .iter()
+                .map(|t| ui! { <TabPanel tab=*t selected>"body"</TabPanel> })
+                .collect_view();
+            ui! { <Tabs label="Parts" tabs selected/>{panels} }
+        });
+        let element = |start: &str| {
+            let at = html
+                .find(start)
+                .unwrap_or_else(|| panic!("{start}: {html}"));
+            html[at..at + html[at..].find('>').unwrap()].to_owned()
+        };
+        let (one, two) = (
+            element("<button type=\"button\" role=\"tab\" id=\"tab-one\""),
+            element("<button type=\"button\" role=\"tab\" id=\"tab-two\""),
         );
+        assert!(one.contains("tabindex=\"-1\"") && one.contains("aria-selected=\"false\""));
+        assert!(two.contains("tabindex=\"0\"") && two.contains("aria-selected=\"true\""));
+        assert!(two.contains("aria-controls=\"panel-two\""), "{two}");
+        assert!(element("<div role=\"tabpanel\" id=\"panel-one\"").contains("hidden"));
+        assert!(!element("<div role=\"tabpanel\" id=\"panel-two\"").contains("hidden"));
+        assert!(html.contains(">3<"), "the count: {html}");
+    }
+
+    #[test]
+    fn menu_closed_is_collapsed_and_hides_items() {
+        let menu = |items: fn() -> Vec<MenuItem>| {
+            render(
+                Mode::Hub,
+                move || ui! { <Menu items=Signal::stored(items())/> },
+            )
+        };
+        let html = menu(|| {
+            vec![
+                MenuItem::new("Pause", || ()).hint("Stops the runner"),
+                MenuItem::new("Go back", || ()).disabled(true),
+            ]
+        });
+        for want in [
+            "aria-haspopup=\"menu\"",
+            "aria-expanded=\"false\"",
+            "aria-label=\"More actions\"",
+            "Stops the runner",
+        ] {
+            assert!(html.contains(want), "{want}: {html}");
+        }
+        let list = &html[html.find("role=\"menu\"").unwrap()..];
+        assert!(list[..list.find('>').unwrap()].contains("hidden"), "{html}");
+        assert_eq!(html.matches("role=\"menuitem\"").count(), 2, "{html}");
+        assert_eq!(html.matches(" disabled").count(), 1, "{html}");
+        assert!(!menu(Vec::new).contains("aria-haspopup"), "no empty menu");
     }
 }

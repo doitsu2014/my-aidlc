@@ -191,9 +191,12 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("?", "Show this list"),
     ("Esc", "Close"),
     ("↑ ↓ Enter", "Choose in the palette"),
-    ("← → Home End", "Move between Settings tabs"),
+    (
+        "← → Home End",
+        "Move between tabs (intent, Monitor, Settings)",
+    ),
     ("A", "Approve the open gate (intent page)"),
-    ("R", "Go to the reject reason (intent page)"),
+    ("R", "Reject: opens the reason (intent page)"),
     ("N", "New task (Board)"),
 ];
 
@@ -383,6 +386,8 @@ fn Palette() -> impl IntoView {
                 let step = if ev.key() == "ArrowDown" { 1 } else { n - 1 };
                 selected.update(|i| *i = (*i + step) % n);
             }
+            // The input is the only stop; the arrows choose.
+            "Tab" => ev.prevent_default(),
             "Enter" => {
                 ev.prevent_default();
                 if let Some(item) = shown.with(|s| s.get(selected.get_untracked()).cloned()) {
@@ -415,12 +420,12 @@ fn Palette() -> impl IntoView {
     let active =
         move || (!shown.with(Vec::is_empty)).then(|| format!("palette-opt-{}", selected.get()));
     ui! {
-        <div class="fixed inset-0 z-30 flex items-start justify-center bg-black/60 px-6 pt-[15vh]">
-            <div role="dialog" aria-modal="true" aria-label="Command palette" class="card p-3 w-full max-w-xl flex flex-col gap-2">
+        <div class="modal-back palette">
+            <div role="dialog" aria-modal="true" aria-label="Command palette" class="card p-3 modal">
                 <input id="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list"
                     aria-autocomplete="list" aria-activedescendant=active aria-label="Jump to" placeholder="Jump to…" autocomplete="off"
                     prop:value=move || query.get() on:input=move |ev| { query.set(event_target_value(&ev)); selected.set(0); } on:keydown=on_key/>
-                <ul id="palette-list" role="listbox" aria-label="Results" class="list-none m-0 p-0 max-h-[50vh] overflow-auto">{rows}</ul>
+                <ul id="palette-list" role="listbox" aria-label="Results" class="list-none m-0 p-0 min-h-0 overflow-auto">{rows}</ul>
             </div>
         </div>
     }
@@ -443,9 +448,9 @@ fn ShortcutsHelp() -> impl IntoView {
             .collect_view()
     };
     ui! {
-        <Modal title="Keyboard shortcuts" open>
-            <table class="w-full border-collapse"><tbody>{rows}</tbody></table>
-            <div class="flex gap-2"><button id="shortcuts-close" type="button" on:click=move |_| close(overlays)>"Close"</button></div>
+        <Modal title="Keyboard shortcuts" open narrow=true cancel=move |()| close(overlays)>
+            <div class="modal-bd"><table class="keys"><tbody>{rows}</tbody></table></div>
+            <div class="modal-ft"><button id="shortcuts-close" type="button" class="btn" on:click=move |_| close(overlays)>"Close"</button></div>
         </Modal>
     }
 }

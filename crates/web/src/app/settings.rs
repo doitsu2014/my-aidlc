@@ -104,7 +104,7 @@ pub fn SettingsView(#[prop(optional)] initial: usize) -> impl IntoView {
             (move || {
                 r.get().and_then(Result::ok).map(|v| {
                     let n = rows_of(&v["repos"]).len();
-                    ui! { <span class="ml-auto text-[11px] text-subtle">{n}</span> }
+                    ui! { <span class="ml-auto text-[11px] text-muted">{n}</span> }
                 })
             })
             .into_any()
@@ -629,7 +629,7 @@ pub(crate) fn WorkflowForm(w: Value) -> impl IntoView {
         <p class="m-0 text-xs text-muted">"Max parallel and stage timeout are stored now and used by the runner later."</p>
         <Show when=move || dirty.get()>
             <div class="flex gap-2 items-center justify-end">
-                <span class="mr-auto text-xs text-subtle">"Unsaved changes"</span>
+                <span class="mr-auto text-xs text-muted">"Unsaved changes"</span>
                 <button type="button" class="btn btn-ghost" on:click=discard>"Discard"</button>
                 <button type="button" class="btn btn-primary" on:click=save>"Save"</button>
             </div>
@@ -822,7 +822,7 @@ fn ToolsTable(data: Value, install: Callback<String>) -> impl IntoView {
             };
             ui! {
                 <tr>
-                    <td><b>{text(&t["label"])}</b><div class="text-xs text-subtle font-mono">{text(&t["path"])}</div></td>
+                    <td><b>{text(&t["label"])}</b><div class="text-xs text-muted font-mono">{text(&t["path"])}</div></td>
                     <td class="whitespace-normal">{version}</td>
                     <td class="whitespace-normal">{action}</td>
                 </tr>
@@ -930,12 +930,12 @@ fn SignIn(state: RwSignal<Option<Result<Value, ApiError>>>) -> impl IntoView {
             .into_any()
         }
         Some(Ok(v)) => ui! {
-            {(v["state"] == "error").then(|| ui! { <p class="m-0 text-sm text-err">{format!("Sign in failed: {}", text(&v["message"]))}</p> })}
+            {(v["state"] == "error").then(|| ui! { <p class="m-0 text-sm text-err-text">{format!("Sign in failed: {}", text(&v["message"]))}</p> })}
             <div><button type="button" class="btn btn-primary" on:click=start>"Sign in"</button></div>
         }
         .into_any(),
         Some(Err(e)) => ui! {
-            <p class="m-0 text-sm text-err">{e.to_string()}</p>
+            <p class="m-0 text-sm text-err-text">{e.to_string()}</p>
             <div><button type="button" class="btn btn-primary" on:click=start>"Sign in"</button></div>
         }
         .into_any(),
@@ -1076,6 +1076,11 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
     };
     let dialog_open = RwSignal::new(false);
     let editing = RwSignal::new(None::<Value>);
+    // Closing without Save still shows what a sign-in stored.
+    let close_profile = move || {
+        dialog_open.set(false);
+        spawn(async move { state.set(Some(session.get("/api/settings/ai").await)) });
+    };
     let open = move |p: Option<Value>| {
         editing.set(p);
         dialog_open.set(true);
@@ -1145,7 +1150,9 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
             };
             ui! { <pre class="m-0 text-xs">{t}</pre> }.into_any()
         }
-        None => ui! { <p class="m-0 text-sm text-err">{text(&st["env_error"])}</p> }.into_any(),
+        None => {
+            ui! { <p class="m-0 text-sm text-err-text">{text(&st["env_error"])}</p> }.into_any()
+        }
     };
     ui! {
         {keychain_line(&st)}
@@ -1158,8 +1165,8 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
         <h3 class="m-0 text-sm font-semibold">"Session env of the active profile (secrets masked)"</h3>
         {preview}
         <Status msg/>
-        <Modal title="AI profile" open=dialog_open>
-            {move || ui! { <ProfileForm cur=editing.get() open=dialog_open state/> }}
+        <Modal title="AI profile" open=dialog_open cancel=move |()| close_profile()>
+            {move || ui! { <ProfileForm cur=editing.get() open=dialog_open state cancel=move |()| close_profile()/> }}
         </Modal>
     }
 }
@@ -1202,6 +1209,7 @@ fn ProfileForm(
     cur: Option<Value>,
     open: RwSignal<bool>,
     state: RwSignal<Option<Result<Value, ApiError>>>,
+    #[prop(into)] cancel: Callback<()>,
 ) -> impl IntoView {
     let session = use_session();
     let msg = RwSignal::new(String::new());
@@ -1287,11 +1295,6 @@ fn ProfileForm(
         ev.prevent_default();
         save_with(true, Box::new(move |_| open.set(false)));
     };
-    // Closing without Save still shows what a sign-in stored.
-    let close = move |_| {
-        open.set(false);
-        spawn(async move { state.set(Some(session.get("/api/settings/ai").await)) });
-    };
     let fetch = move |_| {
         msg.set("Fetching models…".into());
         let mut req = json!({"kind": kind.get_untracked()});
@@ -1333,7 +1336,8 @@ fn ProfileForm(
         }
     };
     ui! {
-        <form class="flex flex-col gap-4" on:submit=save>
+        <form class="modal-form" on:submit=save>
+            <div class="modal-bd">
             <Field label="Name"><input bind:value=name disabled=editing/></Field>
             <Field label="Kind">{labeled_select(kind, &KINDS)}</Field>
             <Show when=move || kind.get() == "endpoint">
@@ -1351,7 +1355,7 @@ fn ProfileForm(
             <Show when=move || takes_key(&kind.get())>
                 <div class="flex flex-col gap-1">
                     <Field label="API key or token"><input type="password" autocomplete="new-password" placeholder=move || key_placeholder.get_value() bind:value=key/></Field>
-                    <p class="m-0 text-xs text-err">{KEY_WARN}</p>
+                    <p class="m-0 text-xs text-err-text">{KEY_WARN}</p>
                 </div>
             </Show>
             <Show when=move || kind.get() == "oauth">
@@ -1376,9 +1380,10 @@ fn ProfileForm(
                 <tbody>{alias_rows}</tbody>
             </table>
             <Field label="Default model"><input bind:value=default_model list="ai-models" placeholder="alias or model id (optional)"/></Field>
-            <p class="m-0 text-sm text-err" role="alert">{move || msg.get()}</p>
-            <div class="flex gap-2">
-                <button type="button" class="btn btn-ghost" on:click=close>"Close"</button>
+            <p class="m-0 text-sm text-err-text" role="alert">{move || msg.get()}</p>
+            </div>
+            <div class="modal-ft">
+                <button type="button" class="btn btn-ghost" on:click=move |_| cancel.run(())>"Close"</button>
                 <button type="submit" class="btn btn-primary">"Save"</button>
             </div>
         </form>
@@ -1461,7 +1466,7 @@ fn ClaudeSignIn(
             "verifying" => ui! { <p class="m-0 text-sm">"Checking the code…"</p> }.into_any(),
             "done" => ui! { <p class="m-0 text-sm text-ok">"Signed in: the token is stored as this profile's key."</p> }.into_any(),
             s => ui! {
-                {(s == "error").then(|| ui! { <p class="m-0 text-sm text-err">{format!("Sign in failed: {}", text(&v["message"]))}</p> })}
+                {(s == "error").then(|| ui! { <p class="m-0 text-sm text-err-text">{format!("Sign in failed: {}", text(&v["message"]))}</p> })}
                 <div><button type="button" class="btn btn-sm btn-primary" on:click=start>"Sign in with Claude"</button></div>
             }
             .into_any(),

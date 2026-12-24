@@ -5817,7 +5817,7 @@ pub(crate) mod tests {
                 "\"ext: repo · \"",
                 "/extensions/",
                 "fn ExtBadges",
-                "<Modal title=title open>",
+                "<Modal title=title open",
                 "Add a repo in Settings → Repos",
                 "session.link(\"/settings\", \"hub-repos\")",
                 "fn RepoBanner",
@@ -8557,7 +8557,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// AC16 (R16): the wizard's icon-only close button has an accessible name, and each target
+    /// AC16 (R16): the wizard's close button has an accessible name, and each target
     /// is a `MarkdownEditor` with the ex flags of its layer (R6).
     #[test]
     fn wizard_close_has_aria_label() {
@@ -8576,10 +8576,7 @@ pub(crate) mod tests {
             })
         };
         let hub = wizard("hub");
-        assert!(
-            hub.contains("aria-label=\"Close the wizard\"") && hub.contains(">✕</button>"),
-            "{hub}"
-        );
+        assert!(hub.contains(">Close</button>"), "{hub}");
         assert!(
             hub.contains("data-ex=\"wq\"") && hub.contains("callout info"),
             "{hub}"

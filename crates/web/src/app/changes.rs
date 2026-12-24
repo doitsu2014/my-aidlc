@@ -85,7 +85,7 @@ fn RepoNode(id: String, r: Value) -> impl IntoView {
     );
     let base = r["base"].as_str().map(|b| {
         let label = format!("base {}", &b[..b.len().min(7)]);
-        ui! { <span class="font-mono text-xs text-subtle" title=b.to_owned()>{label}</span> }
+        ui! { <span class="font-mono text-xs text-muted" title=b.to_owned()>{label}</span> }
     });
     let rows = commits
         .iter()
