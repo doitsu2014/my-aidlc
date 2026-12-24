@@ -5,7 +5,7 @@
 | Area | GATE |
 | Component | Hub (web app and CLI) |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.15.0 (Go back and "Approve anyway" 2.28.0; Go back without a decision card 2.32.0; ready-without-decision waits 2.27.0) |
+| Delivered in | 2.15.0 (Go back and "Approve anyway" 2.28.0; Go back without a decision card 2.32.0; ready-without-decision waits 2.27.0; decisions in the status panel with reason forms 2.38.0) |
 | Related | [CLI-01 Workflow](../cli/01-workflow.md), [App-04 Board](04-board.md), [App-06 Runner](06-runner.md), [App-11 Deploy and CI](11-deploy-ci.md) |
 
 ## 1. Summary
@@ -63,12 +63,12 @@ flowchart TD
 | BR-GATE-06 | Reject and back require a reason | M |
 | BR-GATE-07 | Audit entry: `stage, decision, actor, via (cli/board/agent-review/ask), revision, reason, at` | M |
 | BR-GATE-08 | The CLI may decide a `delegated` stage (human override); the Board refuses it (409 `policy_delegated`) | S |
-| BR-GATE-09 | "Go back" on every decision card: `{"decision": "back", "to": <stage>}`, bound to the reviewed revision, reason required | S |
-| BR-GATE-10 | "Go back to an earlier stage" on the intent page when no decision card shows (delegated or unfinished stage, questions, blocked run): `POST /api/intents/<id>/back` `{from, to, reason}`. Closes pending questions, queues a waiting intent; refused while a session runs or when the stage moved | S |
+| BR-GATE-09 | "Go back…" for every waiting decision, in the status panel or its `⋯` menu: `POST /api/intents/<id>/gate` `{"decision": "back", "to": <stage>}`, bound to the reviewed revision, reason required. When CI failed, "Back to Build with the CI failure…" opens the same form with Build chosen and the failure in the reason | S |
+| BR-GATE-10 | "Go back…" on the intent page when no decision waits (delegated or unfinished stage, questions, blocked run): `POST /api/intents/<id>/back` `{from, to, reason}`. Closes pending questions, queues a waiting intent; refused while a session runs or when the stage moved. The route depends on whether a decision waits, not on the button: a waiting decision never uses `/back`, because that would skip the revision check | S |
 | BR-GATE-10 | A stage that is `ready` but whose delegated review made no decision waits for a person (`awaiting_approval`) with Approve and Reject | M |
-| BR-GATE-11 | A deploy whose CI fails or still runs, whose release decision is `not-ready`, or that has unpushed commits, no pull request or an unreadable PR state, can be approved on the Board only as "Approve anyway" with a reason (409 `override_reason_required` otherwise), recorded as `Override (<what>): <reason>` | M |
+| BR-GATE-11 | A deploy whose CI fails or still runs, whose release decision is `not-ready`, or that has unpushed commits, no pull request or an unreadable PR state, can be approved on the Board only as "Approve anyway…", which opens a form for the required reason; `A` opens the same form (409 `override_reason_required` otherwise), recorded as `Override (<what>): <reason>` | M |
 | BR-GATE-12 | Approving Design freezes the affected repos (see [App-07](07-affected-repos.md)) | M |
-| BR-GATE-13 | In a hub, approving Build, Test or Deploy is refused with `changed_after_report` while a worktree has uncommitted files; the decision card says so before the click | M |
+| BR-GATE-13 | In a hub, approving Build, Test or Deploy is refused with `changed_after_report` while a worktree has uncommitted files; the status panel says so before the click, also while a reason form is open | M |
 | BR-GATE-14 | Approving Deploy with commits that are not pushed needs a note in every channel (Board, CLI, `decide`) | M |
 
 ## 8. Non-functional requirements

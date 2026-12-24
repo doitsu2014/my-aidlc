@@ -1,6 +1,6 @@
 # dtech-aidlc — Business Requirements
 
-As built in 2.37.0 (2026-12-23). Start with the [overview](00-overview.md) (vision, modes, personas, shared core and rules, glossary), then open the component you need. Each component folder has its own index. How to install is in the [installation guide](../installation.md); how to use the CLI is in the [CLI runbook](../cli-runbook.md); how it is built is in [architecture](../architecture/README.md).
+As built in 2.38.0 (2026-12-24). Start with the [overview](00-overview.md) (vision, modes, personas, shared core and rules, glossary), then open the component you need. Each component folder has its own index. How to install is in the [installation guide](../installation.md); how to use the CLI is in the [CLI runbook](../cli-runbook.md); how it is built is in [architecture](../architecture/README.md).
 
 | Folder | Component | BRDs |
 |---|---|---|

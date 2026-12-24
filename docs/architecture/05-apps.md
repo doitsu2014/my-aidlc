@@ -62,16 +62,18 @@ Leptos with SSR plus WASM hydrate. The server render never reads the token, so a
 
 | File | Role |
 |---|---|
-| `mod.rs` | `App` (sidebar + page column + overlays), routes, shell (the nonce theme script, css, deferred `chart.umd.min.js`, the nonce'd `dtechEditorLoad` loader, hydration scripts); shared `PageBar`, `Card`, `Field`, `Status`, `Modal` |
+| `mod.rs` | `App` (sidebar + page column + overlays), routes, shell (the nonce theme script, css, deferred `chart.umd.min.js`, the nonce'd `dtechEditorLoad` loader, hydration scripts); shared `PageBar`, `Card`, `Field`, `Status`, `Tabs`, `Menu`, `Modal` |
 | `client.rs` | Session: takes the token from `#token=` once, keeps it **in memory only**, and sends it only as the Bearer header. In-app navigation keeps the hash so a reload still signs in |
-| `sidebar.rs` | Sidebar: brand, the nav list of the mode (`pages`), the repo switcher (select and chips), mode / GitHub / connection badges, the theme switch |
+| `sidebar.rs` | Sidebar: brand, the nav list of the mode (`pages`), mode / GitHub / connection badges, the theme switch |
 | `logo.rs` | The artwork of `.github/logo.svg` as inline SVG, because the CSP allows no image from a URL |
 | `theme.rs` | Theme switch, the Vim switch and the pre-hydrate theme script; the only file that uses browser storage, for two keys (`dtech-aidlc.theme`, `dtech-aidlc.vim`) |
 | `editor.rs` | `MarkdownEditor`: a plain `<textarea>` first, then the vendored CodeMirror 6 + Vim bundle (`/editor.min.js`, built by hand from `crates/web/editor/`) mounted in a shadow root so `style-src 'self'` holds; loaded only on pages that mount an editor |
 | `palette.rs` | `⌘K` / `Ctrl+K` command palette, `?` keyboard shortcuts dialog, the global keys (never inside editable elements) |
 | `task_table.rs` · `task_delete.rs` | The Board's table view with filters and pages, and the state that outlives the page · the delete dialog of a task |
-| `board.rs` | Board, task and intent pages: runner panel, gate panel, affected repos, telemetry tab |
-| `monitor.rs` | Tiles, charts and tables; refreshes every 5 s; charts redraw when the theme changes; selecting and removing finished intents |
+| `board.rs` | Board, task and intent pages, with the tabs of the intent page |
+| `intent_state.rs` · `intent_status.rs` | What the intent page has loaded, opened and drafted, and every decision it sends · its status panel |
+| `stage_cards.rs` · `changes.rs` | The stage row and the report · the Changes tab |
+| `monitor.rs` | Four tabs (tiles and charts, intents, events, sessions) under one repo filter; refreshes every 5 s; charts redraw when the theme changes; selecting and removing finished intents |
 | `extensions.rs` · `settings.rs` | Extension layers and wizard · settings panels in an ARIA tablist |
 | `chart.rs` | Chart.js through a `wasm_bindgen` extern; configs go through `JSON.parse` (no eval); callbacks are Rust closures |
 | `format.rs` | Presentation helpers |

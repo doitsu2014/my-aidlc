@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Product | dtech-aidlc |
-| Release | as built in 2.37.0 (v3 platform from 2.13.0) |
+| Release | as built in 2.38.0 (v3 platform from 2.13.0) |
 | Document version | 2.0 · 2026-12-21 · Final |
 | Owner | Hub owner / maintainer |
 

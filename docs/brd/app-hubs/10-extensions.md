@@ -5,7 +5,7 @@
 | Area | EXT |
 | Component | Hub (web app and CLI) |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.18.0 (symlink fix and CLI 2.19.0, v4 editor 2.22.0) |
+| Delivered in | 2.18.0 (symlink fix and CLI 2.19.0, v4 editor 2.22.0, Agents / Templates switch and one set of layer tabs 2.38.0) |
 | Related | [CLI-05 Project extensions](../cli/05-project-extensions.md), [App-07 Affected repos](07-affected-repos.md), [App-04 Board](04-board.md) |
 
 ## 1. Summary
@@ -62,12 +62,12 @@ flowchart LR
 | BR-EXT-04 | Template validation: unique `## ` headings across layers and repos and vs standard (case-insensitive), no preamble, non-empty; errors block the stage, no automatic winner | M |
 | BR-EXT-05 | Brief lists the paths of every layer used | M |
 | BR-EXT-06 | Revisions used are recorded per stage; a changed extension marks a waiting stage stale | M |
-| BR-EXT-07 | `/board/extensions`: tree of 7 agents and 6 templates with hub and repo presence marks and conflict badges, an editor card with layer tabs (hub editable, repo read-only), a resolved pane marking hub and repo additions, live validation, Save disabled on errors, an Audit tab | M |
+| BR-EXT-07 | `/board/extensions`: an Agents / Templates switch over the list of 7 agents or 6 templates, with hub (H) and repo (R) presence marks and conflict badges; on a phone the list is one select. An editor card with the tabs Standard, Hub (editable) and Repo (read-only); the repo select is on the Repo tab only, and the chosen repo is kept across tabs. A pane with the resolved brief, which marks hub and repo additions, and the audit. The brief follows the tab: Standard and Hub show the hub's brief, Repo shows the brief of the chosen repo. Live validation, Save disabled on errors | M |
 | BR-EXT-08 | Expand wizard: type (agent / template / both / none), layer, target, existing content and example, Save only on click; repo layer offers "Copy suggestion" with the path | S |
 | BR-EXT-09 | `PUT /api/extensions/hub/<kind>/<name>` with bearer + Origin, and `dtech-aidlc extensions list\|show\|save`, with the same validation and expected-revision check (409 on conflict); repo-layer writes refused (403) | M |
 | BR-EXT-10 | Writes go to the exact `agents/` or `templates/` folder; a symlinked `.dtech-aidlc`, `agents` or `templates` dir is refused before any write (409 `extension_unsafe`) | M |
 | BR-EXT-11 | Audit `{layer, kind, name, revision, actor, via, at}` | M |
-| BR-EXT-12 | Intent page shows per-stage badges `ext: hub · <rev>` / `ext: repo · <rev>` that open the resolved brief | S |
+| BR-EXT-12 | On the intent page, "Brief" in the report header opens the resolved brief in a dialog with the badges `ext: hub · <rev>` / `ext: repo · <rev>`. The warning that extensions changed stays visible outside the dialog | S |
 | BR-EXT-13 | The Standard and Repo layers and the resolved brief show as Markdown with a Preview / Source switch | S |
 
 ## 8. Non-functional requirements

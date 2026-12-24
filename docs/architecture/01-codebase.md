@@ -2,7 +2,7 @@
 
 ## Workspace
 
-A Cargo workspace (`Cargo.toml`) with three members. Workspace version is 2.37.0, edition 2021, `rust-version` 1.100.
+A Cargo workspace (`Cargo.toml`) with three members. Workspace version is 2.38.0, edition 2021, `rust-version` 1.100.
 
 ```mermaid
 flowchart TB
@@ -59,7 +59,13 @@ flowchart TB
 
 ## Web build
 
-- The UI lives in `crates/web/src/app` and is built by **cargo-leptos** into `target/site/pkg` (js, wasm, css). Tailwind v4 runs as cargo-leptos's standalone binary; there is no Node.
+- UI modules in `crates/web/src/app`:
+  - `mod.rs` holds the shared parts, such as `Tabs`, `Menu` and `Modal`; `sidebar.rs`, `palette.rs`, `theme.rs` and `logo.rs` are the shell.
+  - `board.rs` holds the Board, task and intent pages; `task_table.rs` and `task_delete.rs` are parts of the first two.
+  - The intent page also uses `intent_state.rs` (what is loaded, open and drafted), `intent_status.rs` (status panel), `stage_cards.rs` (stage row and report) and `changes.rs` (Changes tab).
+  - `monitor.rs`, `extensions.rs` and `settings.rs` are the other pages.
+  - `format.rs` holds pure rules, for example which actions an intent offers and what a decision may send.
+- The UI is built by **cargo-leptos** into `target/site/pkg` (js, wasm, css). Tailwind v4 runs as cargo-leptos's standalone binary; there is no Node.
 - `build.rs` embeds `target/site/pkg` into the server binary with `include_bytes!`. `site_check.rs` needs at least one `.js`, one `.wasm` and one `.css`; an incomplete site embeds nothing. `DTECH_AIDLC_WEB_SITE` overrides the site path.
 - Chart.js 4.6.2 is vendored with `include_str!` and pinned by sha256.
 
@@ -73,11 +79,12 @@ flowchart TB
 
 - **CI** (`.github/workflows/ci.yml`) runs on pull requests only.
   - `build-test` runs on Windows, macOS and Ubuntu.
-  - `site` runs on macOS and Ubuntu. It uses cargo-leptos 0.3.13 and downloads Tailwind, wasm-bindgen and wasm-opt, each checked against a pinned sha256. It also runs a wasm clippy, `cargo test -p dtech-aidlc-web` and a soft size budget (binary 25 MB, wasm 3 MB).
+  - `site` runs on macOS and Ubuntu. It uses cargo-leptos 0.3.13 and downloads Tailwind, wasm-bindgen and wasm-opt, each checked against a pinned sha256. It also runs a wasm clippy, `cargo test -p dtech-aidlc-web` and a soft size budget (binary 25 MB, wasm 3 MB). It then runs eight browser scripts from `crates/web/browser-check/`: `monitor-remove`, `logo`, `suggest`, `task-delete`, `board-table`, `intent`, `check` and `layout`.
 - **Tests:**
   - Unit tests sit inline.
   - Integration tests live in the root `tests/*.rs` (registered as `[[test]]` in `crates/cli/Cargo.toml`), with shared helpers in `tests/common/` and fake `claude` and `gh` scripts in `tests/fixtures/`.
   - `crates/web/tests/serve.rs` starts the real server binary.
+  - `crates/web/browser-check/*.mjs` drive Chrome against a throwaway hub from `fixture.mjs`. `layout.mjs` checks size limits, repeated actions, sideways scroll, contrast, dialogs and the keyboard.
   - All tests are hermetic (NFR-TST-01).
 - **Release:** there is no release workflow. Install is `cargo install --path crates/cli` (both CLI binaries) and `cargo install --path crates/web` after the site build.
 

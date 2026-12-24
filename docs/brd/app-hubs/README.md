@@ -4,7 +4,7 @@ Document version 2.0 · 2026-12-21. The local web app shows the machine-wide Mon
 
 | # | BRD | Area | Covers |
 |---|---|---|---|
-| 01 | [App shell, access and settings](01-app-shell-settings.md) | ACC | Sidebar, token, port, Settings sections, Agents, Admin → Tools, themes, mobile, settings audit |
+| 01 | [App shell, access and settings](01-app-shell-settings.md) | ACC | Sidebar, token, port, Settings sections, Agents, Machine → Tools, themes, mobile, settings audit |
 | 02 | [Monitor](02-monitor.md) | MON | Telemetry dashboard across every registered root |
 | 03 | [Hub and tasks](03-hub-tasks.md) | HUB | `init --hub`, tasks, types, status rules, edit/delete, follow-ups, repo hints |
 | 04 | [Board](04-board.md) | BRD | Board with Needs-you inbox, task page, intent page (PR header, decision card, questions, live log, WIP) |
