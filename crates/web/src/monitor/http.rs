@@ -39,8 +39,8 @@ pub(crate) const FRAME_JS: &str = include_str!("assets/mermaid-frame.js");
 
 /// The Markdown editor: CodeMirror 6 + @replit/codemirror-vim, built from `crates/web/editor/entry.js`.
 /// Pinned: @codemirror/state 6.7.6, view 6.44.3, commands 6.11.2, language 6.13.1, search 6.7.3,
-/// lang-markdown 6.5.3, @replit/codemirror-vim 6.4.0; built with esbuild 0.28.2.
-/// sha256 595d84aef0e45b87edc201934eed5e9f82555c77c91a726d8893dde8cdc0177b.
+/// lang-markdown 6.5.3, @lezer/highlight 1.2.5, @replit/codemirror-vim 6.4.0; built with esbuild 0.28.2.
+/// sha256 aefc7ae11da6e33fc221f7f2c918cbc449f788c66512cb9cfb9d652bbf5213e3.
 /// Rebuild by hand: `cd crates/web/editor && npm ci && ./build.sh`, then update this comment. The
 /// licence of every bundled package is in `crates/web/editor/THIRD_PARTY_NOTICES.txt`, appended to
 /// the bundle as its last comment. The bundle has no `innerHTML`. Loaded only by `MarkdownEditor`.
@@ -5147,13 +5147,14 @@ pub(crate) mod tests {
     }
 
     /// The pinned versions of the editor bundle, as `crates/web/editor/package.json` and the banner list them.
-    const EDITOR_PINS: [&str; 7] = [
+    const EDITOR_PINS: [&str; 8] = [
         "@codemirror/commands@6.11.2",
         "@codemirror/lang-markdown@6.5.3",
         "@codemirror/language@6.13.1",
         "@codemirror/search@6.7.3",
         "@codemirror/state@6.7.6",
         "@codemirror/view@6.44.3",
+        "@lezer/highlight@1.2.5",
         "@replit/codemirror-vim@6.4.0",
     ];
 
@@ -5180,7 +5181,6 @@ pub(crate) mod tests {
         assert!(notices.contains("Permission is hereby granted"));
         let transitive = [
             "@lezer/common@",
-            "@lezer/highlight@",
             "@lezer/markdown@",
             "style-mod@",
             "w3c-keyname@",
