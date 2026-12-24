@@ -10,6 +10,9 @@ import { check, Hub, main, outDir, press, reportText, scrollsSideways, until, VI
 const LIMITS = {
   // Plus the answer fields of an open question, which the session decides.
   intent: { desktop: 1.5, narrow: 2.5, controls: 25 },
+  monitor: { desktop: 1.5, narrow: 2.5, controls: 30 },
+  // One checkbox per row.
+  picking: { desktop: 1.5, narrow: 2.5 },
   dialog: { controls: 13 },
 };
 
@@ -23,13 +26,15 @@ const DIALOG = '[aria-modal="true"]:not(#sidebar)';
 
 /** The hub's data and the screens on it. A screen is `{ name, route, open, limit, ... }`; see `look`. */
 function screens(hub) {
-  return [...intentScreens(hub), ...boardScreens(hub)];
+  return [...intentScreens(hub), ...monitorScreens(), ...boardScreens(hub)];
 }
 
 /** Every state of the intent page this hub can make, its tabs, its open forms and its two dialogs. */
 function intentScreens(hub) {
   const task = hub.task("Sort and export the orders", { hints: ["api"] });
   const both = ["api", "web"];
+  // More finished intents than a page of Monitor or a small dialog holds.
+  for (let i = 1; i <= 7; i++) hub.intent(`Finished intent ${i}`, "done", { repos: i % 2 ? ["api"] : both, files: { api: ["target/app"] } });
   const all = [];
   const add = (name, id, more = {}) => {
     all.push({ name: `intent-${name}`, route: `/board/intent/${id}`, limit: "intent", ready: '#status h2, [aria-modal="true"]', ...more });
@@ -90,7 +95,13 @@ function intentScreens(hub) {
 
   const tab = (name, id, extra = {}) => add(`tab-${name}`, id, { open: (page) => page.click(`#tab-${name}`), ...extra });
   for (const name of ["changes", "repos", "log", "history", "telemetry"]) tab(name, failed);
-  hub.events(Array.from({ length: 120 }, (_, i) => ({ event: "tool.call", trace_id: failed, stage: "build", ms: i })));
+  const agents = ["dtech-aidlc-planner", "dtech-aidlc-builder", "dtech-aidlc-tester"];
+  hub.events(Array.from({ length: 120 }, (_, i) => ({ event: "tool.call", trace_id: failed, stage: ["plan", "build", "test"][i % 3], agent: agents[i % 3], model: "sonnet", ms: 1000 * i, outcome: i % 40 ? "ok" : "error" })));
+  for (const [i, sid] of ["6f1c02aa", "91b7de10", "c03a5f7e"].entries()) {
+    const usage = { input_tokens: 301137 * (i + 1), output_tokens: 22025, cache_read_input_tokens: 2310007, cache_creation_input_tokens: 102555 };
+    hub.events([{ event: "session.usage", session_id: sid, checkpoint: "stop", usage_status: "available", usage_record_count: 61, ...usage }]);
+  }
+  hub.usage([{ session_id: "6f1c02aa", owner: failed, input: 1200, output: 300 }, { session_id: "91b7de10", owner: "(unattributed)", input: 301137, output: 22025 }]);
   const form = (name, id, label, field) => add(`form-${name}`, id, { limit: undefined, open: (page) => press(page, "#status", label), ready: field, inView: [["#status"]] });
   form("back", clean, "Go back…", "#go-back [data-dtech-editor]:not([hidden])");
   form("reject", clean, "Reject…", "#status [data-dtech-editor]:not([hidden])");
@@ -113,6 +124,121 @@ function intentScreens(hub) {
   add("wip", clean, { dialog: true, open: (page) => menu(page, "Commit, PR or close…"), ready: "#wip" });
   add("brief", clean, { dialog: true, open: (page) => page.click("#brief-open"), ready: `${DIALOG} .modal-bd pre` });
   return all;
+}
+
+/** The four tabs of Monitor, over the events of the intents above. */
+function monitorScreens() {
+  const tab = (name, extra = {}) => ({ name: `monitor-${name}`, route: "/monitor", limit: "monitor", open: (page) => page.click(`#tab-${name}`), ready: "#intents tbody tr", ...extra });
+  const pick = async (page) => {
+    await page.click("#tab-intents");
+    await page.waitForSelector("#pick-start");
+    await page.click("#pick-start");
+  };
+  const showsOnly = (page, selector) => page.$$eval("[role=tabpanel]", (all, s) => all.filter((p) => p.checkVisibility()).length === 1 && !!document.querySelector(s)?.checkVisibility(), selector);
+  const opens = (selector) => async (page, what) => check("AC2", await showsOnly(page, selector), `${what}: only its own panel is open`);
+  return [
+    tab("overview", { inView: [["#tiles"], ["#chart"]], more: opens("#agents") }),
+    tab("intents", {
+      more: async (page, what) => {
+        await opens("#intents")(page, what);
+        while (await page.$eval("#intents-next", (b) => !b.disabled)) await page.click("#intents-next");
+        const last = await page.$$eval("#intents tbody tr", (all) => all.map((r) => r.textContent));
+        check("AC32", last.slice(-2).join().includes("(unattributed)"), `${what}: the last page closes with the usage that has no intent`);
+      },
+    }),
+    tab("events", { more: opens("#events") }),
+    tab("sessions", { more: opens("#sessions") }),
+    tab("timeline", {
+      open: async (page) => {
+        await page.click("#tab-intents");
+        await page.waitForSelector("#intents tbody tr td:nth-child(5)");
+        await page.click("#intents tbody tr td:nth-child(5)");
+      },
+      ready: "#timeline:not([hidden])",
+      more: opens("#timeline"),
+    }),
+    tab("pick", { limit: "picking", open: pick, ready: "#pick-all" }),
+    tab("remove", {
+      open: async (page) => {
+        await pick(page);
+        await page.click("#pick-all");
+        await page.click("#remove-intents");
+      },
+      dialog: true,
+      ready: "#remove-confirm",
+    }),
+  ];
+}
+
+/** AC7: one repo filter in the app, and all four tabs of Monitor follow it. */
+async function repoFilter(hub) {
+  const page = await hub.page(1440, 900);
+  for (const route of ["/board", "/settings", "/board/extensions"]) {
+    await hub.open(page, route);
+    check("AC7", (await page.$$('#repo, select[aria-label="Repo"]:not([hidden])')).length === 0, `${route}: no repo filter`);
+  }
+  await hub.open(page, "/monitor");
+  await until(() => page.$("#intents tbody tr"));
+  check("AC7", (await page.$$("#repo")).length === 1, "/monitor: one repo filter");
+  const repo = await page.$eval("#repo", (s) => [...s.options].find((o) => o.value)?.value);
+  page.sent.length = 0;
+  page.asked = [];
+  page.on("request", (r) => page.asked.push(r.url()));
+  await page.select("#repo", repo);
+  const column = () => page.$$eval("#intents-repo, #events-repo", (all) => all.length);
+  check("AC7", await until(async () => (await column()) === 0), "one repo: Intents and Events drop the Repo column");
+  check("AC7", !!(await until(() => ["events", "usage"].every((p) => page.asked.some((u) => u.includes(`/api/${p}?`) && u.includes(`root=${repo}`))))), "one repo: the tiles, events, sessions and usage are asked for that repo only");
+  await page.click("#tab-sessions");
+  check("AC7", (await page.$eval("#repo", (s) => s.value)) === repo, "the filter stays while the tabs change");
+  await page.select("#repo", "");
+  check("AC7", await until(async () => (await column()) === 2), "All repos shows the column again");
+  // A chart that was hidden while the window changed fits its place again.
+  await page.setViewport({ width: 1100, height: 900 });
+  await page.click("#tab-overview");
+  check("AC8", await until(() => page.$eval("#chart", (c) => Math.abs(c.getBoundingClientRect().width - c.parentElement.clientWidth) < 2 && c.width > 100)), "the activity chart fills its card after a tab change");
+  await page.click("#errors-show");
+  check("AC8", (await until(() => page.$eval("#events", (e) => e.checkVisibility()))) && (await page.$eval("#f-outcome", (s) => s.value)) === "error", "Show on the Errors tile opens the errors");
+  await page.close();
+}
+
+/** The sidebar and the phone's drawer: they never scroll, and hold the pages, the theme and nothing else. */
+async function sidebar(hub) {
+  for (const [size, width, height, most] of [["desktop", 1440, 900, 6], ["narrow", 375, 812, 7]]) {
+    const page = await hub.page(width, height);
+    await hub.open(page, "/monitor");
+    if (size === "narrow") {
+      await page.click("#nav-open");
+      await until(() => page.$eval("#drawer-close", (b) => b.checkVisibility({ visibilityProperty: true })));
+    }
+    await page.screenshot({ path: path.join(out, `sidebar-${size}.png`) });
+    const n = await page.evaluate(controls, "#sidebar");
+    check("AC2", n.length <= most, `sidebar ${size}: ${n.length} controls, limit ${most}`);
+    check("AC2", await page.$eval("#sidebar", (s) => s.scrollHeight <= s.clientHeight), `sidebar ${size}: it does not scroll`);
+    await page.close();
+  }
+}
+
+/** Monitor on a hub without events and on a machine without repos. */
+async function emptyMonitor() {
+  const hub = new Hub();
+  try {
+    await hub.serve();
+    const page = await hub.page(1440, 900);
+    const stop = await page.change("/api/events", (v) => ({ ...v, events: v.events.map((e) => ({ ...e, ts: "2020-01-01T00:00:00Z" })).concat({ event: "seed", ts: "2020-01-01T00:00:00Z", trace_id: "", outcome: "ok" }) }));
+    await hub.open(page, "/monitor");
+    check("AC8", await until(() => page.$eval("#range-empty", (e) => e.checkVisibility())), "no events in the range: Overview says so (canned answer)");
+    await page.screenshot({ path: path.join(out, "monitor-no-events.png") });
+    await page.click("#tab-sessions");
+    check("AC8", await page.$eval("#no-sessions", (e) => e.checkVisibility() && e.textContent.includes("No sessions in this range")), "and Sessions too (canned answer)");
+    stop();
+    const none = await page.change("/api/settings/registry", (v) => ({ ...v, roots: [] }));
+    await hub.open(page, "/monitor");
+    check("AC8", (await until(() => page.$eval("#no-repos", (e) => e.checkVisibility()))) && !(await page.$eval("#tiles", (e) => e.checkVisibility())), "no repos: only the way to register one (canned answer)");
+    await page.screenshot({ path: path.join(out, "monitor-no-repos.png") });
+    none();
+  } finally {
+    await hub.close();
+  }
 }
 
 function boardScreens(hub) {
@@ -147,10 +273,13 @@ await main(async () => {
         await page.close();
       }
     }
+    await repoFilter(hub);
+    await sidebar(hub);
     await dialogKeys(hub);
   } finally {
     await hub.close();
   }
+  await emptyMonitor();
 });
 
 /** Opens a screen, saves its picture and runs every check that applies to it. */

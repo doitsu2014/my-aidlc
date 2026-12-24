@@ -109,10 +109,6 @@ pub fn App() -> impl IntoView {
         reload: RwSignal::new(0),
     });
     provide_context(task_table::BoardState::new());
-    provide_context(sidebar::MonitorIntents {
-        rows: RwSignal::new(Vec::new()),
-        trace: RwSignal::new(String::new()),
-    });
     let palette::OverlaySignal(overlay) = expect_context::<palette::OverlaySignal>();
     // The open drawer is modal: the page behind it takes no focus or clicks.
     let drawer_open = move || (overlay.get() == Some(palette::Overlay::Drawer)).then_some("");

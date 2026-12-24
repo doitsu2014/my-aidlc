@@ -5405,7 +5405,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn monitor_sessions_card_is_last() {
+    fn monitor_sessions_tab_is_last_and_says_when_it_is_empty() {
         let (ctx, parent, _) = fixture(&[]);
         let page = request(&ctx, "GET", "/monitor", "127.0.0.1:12345", "", b"").body;
         let sessions = page.find("id=\"sessions\"").unwrap();
@@ -5413,6 +5413,7 @@ pub(crate) mod tests {
         let card = &page[sessions..sessions + page[sessions..].find("</section>").unwrap()];
         assert!(card.contains("id=\"sessions-q\""), "{card}");
         assert!(card.contains(">Sessions<"), "{card}");
+        assert!(card.contains("No sessions in this range"), "{card}");
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -5467,7 +5468,7 @@ pub(crate) mod tests {
         assert!(words.contains(&"switch") && words.contains(&"on"), "{auto}");
         let at = |id: &str| bar.find(&format!("id=\"{id}\"")).unwrap_or(usize::MAX);
         assert!(
-            at("updated") < at("auto") && at("auto") < at("refresh"),
+            at("auto") < at("updated") && at("updated") < at("refresh"),
             "{bar}"
         );
         assert!(at("refresh") < usize::MAX, "{bar}");
@@ -5499,10 +5500,16 @@ pub(crate) mod tests {
         let bar = sidebar(&page);
         assert!(bar.contains("href=\"/monitor\"") && bar.contains("href=\"/settings\""));
         assert!(!page.contains("href=\"/board") && !page.contains("id=\"side\""));
-        let sel = bar
+        // The repo filter is Monitor's: in its page bar, and on no other page.
+        assert!(!bar.contains("id=\"repo\""), "{bar}");
+        let settings = request(&ctx, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
+        assert!(!settings.contains("id=\"repo\""), "{settings}");
+        let head = &page[page.find("id=\"pagebar\"").unwrap()..];
+        let sel = head
             .find("<select id=\"repo\"")
-            .expect("#repo inside #sidebar");
-        let first = &bar[sel..][bar[sel..].find("<option").unwrap()..];
+            .expect("#repo inside #pagebar");
+        assert!(sel < head.find("</header>").unwrap(), "{head}");
+        let first = &head[sel..][head[sel..].find("<option").unwrap()..];
         assert!(
             first.starts_with("<option value=\"\"")
                 && first[..first.find("</option>").unwrap()].ends_with(">All repos"),
@@ -5870,7 +5877,6 @@ pub(crate) mod tests {
             &[
                 "set_document_title(&format!(\"{name} · dtech-aidlc\"))",
                 "h[\"name\"].as_str()",
-                "r[\"hub_name\"]",
             ],
         );
         has(
@@ -5878,6 +5884,7 @@ pub(crate) mod tests {
             &[
                 "hub_root.as_deref() == Some(row_repo.as_str())",
                 "<NavLink href=format!(\"/board/intent/{id}\")>",
+                "r[\"hub_name\"]",
             ],
         );
         assert!(CLIENT_RS.contains(STALE_TEXT));

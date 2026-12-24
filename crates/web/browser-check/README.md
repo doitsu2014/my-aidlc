@@ -54,7 +54,7 @@ Lines that end in `(canned answer)` use an answer the hub does not give by itsel
 
 ## monitor-remove.mjs, logo.mjs, suggest.mjs, task-delete.mjs, board-table.mjs
 
-- `monitor-remove.mjs`: picking, the confirmation (worktrees, ignored files, what is kept, focus),
+- `monitor-remove.mjs`: "Select to remove", picking on two pages, the confirmation (worktrees, ignored files, what is kept, focus),
   Cancel and Escape, two intents and one, Live refresh and reload, a refusal, an edit that `git status`
   hides (`skip-worktree`, `assume-unchanged`), a folder that cannot be
   deleted and the second try, a request without an answer (the script aborts it, so it never reaches the

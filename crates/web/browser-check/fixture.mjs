@@ -391,6 +391,8 @@ for i, u in enumerate(args[1]):
   async close() {
     await this.browser?.close();
     await this.stop();
+    // A check that failed may leave a folder without write permission.
+    spawnSync("chmod", ["-R", "u+w", this.tmp]);
     fs.rmSync(this.tmp, { recursive: true, force: true });
   }
 }

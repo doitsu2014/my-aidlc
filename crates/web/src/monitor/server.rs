@@ -632,20 +632,14 @@ mod tests {
         out
     }
 
-    /// AC6 (R3): the repo switcher, the Mode, GitHub (hub only) and connection badges and the
-    /// theme switch are in the sidebar of every page.
+    /// AC6 (R3): the Mode, GitHub (hub only) and connection badges and the theme switch are in the
+    /// sidebar of every page; the repo filter is not.
     #[test]
     fn sidebar_badges_render() {
         for (hub, path, body, _) in every_page() {
             let bar = super::super::http::tests::sidebar(&body);
-            let sel = bar.find("<select id=\"repo\"").expect("#repo");
-            let first = &bar[sel..][bar[sel..].find("<option").unwrap()..];
-            assert!(
-                first.starts_with("<option value=\"\"")
-                    && first[..first.find("</option>").unwrap()].ends_with(">All repos"),
-                "{path}: {first}"
-            );
-            for id in ["repo-list", "pill-mode", "pill-conn"] {
+            assert!(!bar.contains("<select"), "{path}");
+            for id in ["pill-mode", "pill-conn", "app-version"] {
                 assert!(bar.contains(&format!("id=\"{id}\"")), "{path}: {id}");
             }
             assert!(bar.contains("aria-label=\"Theme\""), "{path}: theme switch");
