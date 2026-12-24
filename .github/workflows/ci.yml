@@ -184,15 +184,18 @@ jobs:
 
       # The debug binaries are there from the two test steps above. They embed the site.
       - name: Browser checks
+        timeout-minutes: 60
         env:
           CHROME: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/browser-check"
           cd crates/web/browser-check
+          # The fixture seeds rows with it.
+          python3 --version
           npm ci
           failed=0
-          for script in monitor-remove logo suggest task-delete board-table; do
+          for script in monitor-remove logo suggest task-delete board-table intent check layout; do
             node "$script.mjs" "$out" || failed=1
           done
           exit "$failed"

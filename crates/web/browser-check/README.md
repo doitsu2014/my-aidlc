@@ -2,14 +2,14 @@
 
 | Script | Covers | Runs in CI |
 |---|---|---|
-| `check.mjs` | paged Events table, version badge | no, by hand |
-| `intent.mjs` | the intent page: every decision and its request, refresh, links, keys | no, by hand |
+| `check.mjs` | paged Events table, version badge | yes, job `site` |
+| `intent.mjs` | the intent page: every decision and its request, refresh, links, keys | yes, job `site` |
 | `monitor-remove.mjs` | removing finished intents on Monitor | yes, job `site` |
 | `logo.mjs` | the logo on every hub page | yes, job `site` |
 | `suggest.mjs` | the title suggestion in Add intent | yes, job `site` |
 | `task-delete.mjs` | deleting a task with its worktrees | yes, job `site` |
 | `board-table.mjs` | the Board's task table | yes, job `site` |
-| `layout.mjs` | every page and dialog: size, repeats, contrast, sideways scroll, keyboard | no, by hand |
+| `layout.mjs` | every page and dialog: size, repeats, contrast, sideways scroll, keyboard | yes, job `site` |
 
 Build once, then run any of them:
 
@@ -21,7 +21,7 @@ npm install
 node <script>.mjs <screenshot-dir>  # exits 1 if a check fails
 ```
 
-They need Node 18+, Chrome (`CHROME`, default `/usr/bin/google-chrome`) and `python3`, which seeds rows that only a
+They need Node 22.12 or newer (`puppeteer-core` 26 asks for it), Chrome (`CHROME`, default `/usr/bin/google-chrome`) and `python3`, which seeds rows that only a
 session writes. `BIN_DIR` overrides `target/debug`.
 
 Each prints `ok <AC> <what>` or `FAIL <AC> <what>` per check, ends with `<n> ok, <m> failed`, and runs at
@@ -88,5 +88,8 @@ saves one picture of each and checks:
 | keyboard | the focus stays in a dialog, is always visible, and goes back to its button |
 | policy | the served security policy is the known one, and no page breaks it |
 
-A new page, tab, state or dialog is one more entry in `screens()`. When a limit fails, regroup the page;
+A second argument looks only at the screens whose name contains it, for work on one page:
+`node layout.mjs <screenshot-dir> settings`.
+
+A new page, tab, state or dialog is one more entry in the screen lists of `HUBS`. When a limit fails, regroup the page;
 raising a limit needs the hub operator's approval.
