@@ -31,6 +31,27 @@ fake `claude`, served with `--no-run`. The fake `claude` logs each call and ends
 `DTECH_AIDLC_INTENT` and `DTECH_AIDLC_ROOT`, so an agent can run the scripts too. Telemetry stays on, because
 Monitor's rows come from events.
 
+The fake `gh` and `claude` are in a deep folder, so the path of each has at least 150 characters on every OS: the Tools
+rows in Settings must hold a long path. That length is not in `TMPDIR`, because Chrome does not start with a long one.
+Both answer `--version` as the real tools do.
+
+`clear(page, id)` empties a Markdown editor. It selects all with Meta on a Mac and Control elsewhere, as CodeMirror
+does, and throws if text is left. Use it instead of pressing Ctrl+A, which only moves the cursor on a Mac.
+
+## Imitating macOS on Linux
+
+CI runs these scripts on macOS. To look for a failure there without a Mac, copy the scripts to a folder outside the
+repo, set `BIN_DIR` to the absolute path of `target/debug`, and change the copy of `Hub`'s page setup in `fixture.mjs`:
+
+| Difference | How |
+|---|---|
+| Keys | before the page loads, make `navigator.platform` answer `MacIntel` (`evaluateOnNewDocument`) |
+| Long temp paths | `TMPDIR` in a folder of 57 characters, at most 65. From 70 on Chrome says "Socket path too long" |
+| Wider text | `letter-spacing: .3px` on everything, with `page.setBypassCSP(true)`. Use it for the sizes in `layout.mjs` only |
+
+The copy needs `tests/` and `assets/` three folders above it (links are enough), and `node_modules` beside it. This does not cover the real
+fonts, scrollbars and timing of macOS: only the CI job proves those.
+
 ## check.mjs: the Events table and the badge
 
 `#app-version` equals `v<dtech-aidlc --version>` (in the open drawer on a phone). On the Telemetry tab the intent with
@@ -46,7 +67,7 @@ It reads the requests the page sends, so it proves what a decision really does:
 - The refresh while CI runs: text and revision change together, a report that cannot be read, a reason pauses it. The
   page asks for 30 s; the script shortens that to 1 s. `REAL_WAIT=1` keeps the real wait. It also waits up to a minute
   for the hub to ask GitHub again.
-- A run that ends while another tab is open, uncommitted files, the header, every link with a hash, the keyboard,
+- A run that ends while another tab is open, the place in its log when it stops, uncommitted files, the header, every link with a hash, the keyboard,
   questions, the extension error, the follow-up intent, diffs, reports, screenshots after a restart without the
   worktrees, the description limit, and the Commit, PR or close dialog.
 
@@ -84,6 +105,7 @@ saves one picture of each and checks:
 | repeats | the same name or the same link target twice on one item: a row, a card or the page |
 | sideways | the document is never wider than the window |
 | contrast | 4.5:1 for text, 3:1 for large text, over everything painted behind it; disabled controls are skipped |
+| tool paths | on a phone each tool's name is on one line, and a long path scrolls to its painted end, also with the keyboard |
 | dialog | it fits the window, its buttons are visible, a long body scrolls |
 | keyboard | the focus stays in a dialog, is always visible, and goes back to its button |
 | policy | the served security policy is the known one, and no page breaks it |

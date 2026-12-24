@@ -16,6 +16,8 @@ The pages are regrouped, so each shows first what needs you, with one main actio
 - **Task:** Edit and Delete are in "⋯".
 - **Extensions:** the Standard, Hub and Repo tabs also choose the resolved brief. Agents and Templates are a switch. The chosen repo stays when you open another file.
 - **Settings:** the groups are Machine (Access, Registry, Tools), Hub and Integrations. The gate policy is one switch per stage: on is `human`, off is `delegated`. "Add repo…", the row menus and "Reload…" open what is rarely needed.
+- **Settings, Tools:** on a phone a long tool path keeps to one line beside the name, and scrolls sideways so all of it can be read.
+- **Run log:** the log keeps its place and Follow keeps its state when the run stops. Before, it jumped to the end.
 - **Dialogs** always fit the window: the buttons stay visible and only the content scrolls.
 - Text has more contrast in both themes. No page scrolls sideways on a phone.
 
