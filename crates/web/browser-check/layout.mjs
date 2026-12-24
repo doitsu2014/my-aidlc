@@ -1,0 +1,266 @@
+// Browser check: how much each page shows, and whether a person can read and use it: size limits, what is in view,
+// repeated actions, sideways scroll, contrast, dialog frames and the keyboard, at 1440x900 and 375x812, dark and light.
+// Usage: node layout.mjs <screenshot-dir>. See README.md.
+import path from "node:path";
+import { check, Hub, main, outDir, scrollsSideways, until, VIEWPORTS } from "./fixture.mjs";
+
+// The limits. `screens` is the document's height in windows, `controls` counts what can be pressed or filled in the
+// page area on desktop. A new feature that breaks one is regrouped; a higher limit needs the hub operator's approval.
+const LIMITS = {
+  dialog: { controls: 13 },
+};
+
+// The policy the hub serves. Only its nonce changes; a new page may not need more than this.
+const POLICY =
+  "default-src 'none'; script-src 'self' 'nonce-' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src blob:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
+
+const out = outDir();
+const THEMES = ["dark", "light"];
+const DIALOG = '[aria-modal="true"]:not(#sidebar)';
+
+/** The hub's data and the screens on it. A screen is `{ name, ac, route, open, limit, ... }`; see `look`. */
+function screens(hub) {
+  hub.task("Clean up the orders page", { type: "bug", hints: ["web"], description: "Buyers cannot see which orders were cancelled.\n\n- Show the status in the list" });
+  return [
+    {
+      name: "new-task",
+      route: "/board",
+      open: (page) => press(page, "main", "+ New task"),
+      dialog: true,
+      ready: `${DIALOG} .cm-content, ${DIALOG} .ed`,
+    },
+    { name: "palette", route: "/board", open: (page) => page.click("#palette-open"), dialog: "#palette-input", ready: "[role=option]" },
+    { name: "shortcuts", route: "/board", open: (page) => page.keyboard.press("?"), dialog: true },
+  ];
+}
+
+await main(async () => {
+  const hub = new Hub();
+  try {
+    const all = screens(hub);
+    await hub.serve();
+    for (const route of new Set(all.map((s) => s.route.split("#")[0]))) {
+      const policy = (await fetch(hub.origin + route)).headers.get("content-security-policy");
+      check("AC16", policy?.replace(/'nonce-[^']+'/, "'nonce-'") === POLICY, `${route}: the security policy did not change`);
+    }
+    for (const [size, width, height] of VIEWPORTS) {
+      for (const theme of THEMES) {
+        const page = await hub.page(width, height, theme);
+        for (const screen of all) await look(hub, page, screen, size, theme);
+        check("AC16", page.problems.length === 0, `${size} ${theme}: no script error or policy message ${page.problems.join("; ")}`);
+        await page.close();
+      }
+    }
+    await dialogKeys(hub);
+  } finally {
+    await hub.close();
+  }
+});
+
+/** Presses the first visible button, link or tab in `root` whose text starts with `label`. */
+async function press(page, root, label) {
+  const found = () =>
+    page.evaluateHandle((root, label) => [...document.querySelectorAll(`${root} :is(button, a, summary)`)].find((b) => b.textContent.trim().startsWith(label) && b.checkVisibility({ visibilityProperty: true }) && !b.disabled), root, label);
+  const el = await until(async () => (await found()).asElement(), 10000);
+  if (!el) throw new Error(`no "${label}" in ${root}`);
+  await el.click();
+}
+
+/** Opens a screen, saves its picture and runs every check that applies to it. */
+async function look(hub, page, screen, size, theme) {
+  const what = `${size} ${theme} ${screen.name}`;
+  await hub.open(page, screen.route);
+  if (screen.open) await screen.open(page, size);
+  if (screen.ready && !(await until(() => page.$(screen.ready), 10000))) throw new Error(`${what}: ${screen.ready} is not there`);
+  if (screen.dialog && !(await until(() => page.$(DIALOG)))) throw new Error(`${what}: no dialog`);
+  await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect.getTiming().iterations !== Infinity).map((a) => a.finished)));
+  await page.screenshot({ path: path.join(out, `${screen.name}-${size}-${theme}.png`) });
+  const root = screen.dialog ? DIALOG : "#sidebar, main";
+  const dim = await page.evaluate(contrast, root);
+  check("AC18", dim.length === 0, `${what}: all text can be read ${dim.slice(0, 4).join("; ")}`);
+  check("AC17", !(await scrollsSideways(page)), `${what}: no sideways scroll`);
+  if (screen.dialog) return dialog(page, screen, what);
+  const n = await page.evaluate(controls, "main");
+  const limit = LIMITS[screen.limit];
+  if (limit) {
+    const tall = await page.evaluate(() => document.documentElement.scrollHeight / innerHeight);
+    check("AC2", tall <= limit[size] + 0.005, `${what}: ${tall.toFixed(2)} screens, limit ${limit[size]}`);
+    const most = (limit.controls ?? Infinity) + (screen.extra ?? 0);
+    if (size === "desktop" && most < Infinity) check("AC2", n.length <= most, `${what}: ${n.length} controls, limit ${most}`);
+  }
+  const twice = await page.evaluate(repeats, "main");
+  check("AC6", twice.length === 0, `${what}: no action is offered twice ${twice.slice(0, 4).join("; ")}`);
+  for (const [selector, ac = "AC3"] of size === "desktop" ? (screen.inView ?? []) : []) {
+    check(ac, await page.evaluate(inView, selector), `${what}: ${selector} is in view`);
+  }
+  if (screen.more) await screen.more(page, what, size);
+}
+
+/** AC20: the frame of the open dialog. */
+async function dialog(page, screen, what) {
+  const f = await page.evaluate((d) => {
+    const at = (e) => e?.getBoundingClientRect();
+    const all = document.querySelectorAll(d);
+    const el = [...all].at(-1);
+    const [box, foot, body] = [at(el), at(el.querySelector(".modal-ft")), el.querySelector(".modal-bd")];
+    const inside = (b) => b.top >= 0 && b.left >= 0 && b.bottom <= innerHeight && b.right <= innerWidth;
+    return {
+      fits: inside(box),
+      height: Math.round(box.height),
+      foot: foot ? inside(foot) && foot.bottom <= box.bottom + 1 : null,
+      cut: body ? body.scrollHeight > body.clientHeight + 1 && getComputedStyle(body).overflowY !== "auto" : false,
+    };
+  }, DIALOG);
+  check("AC20", f.fits, `${what}: the dialog fits the window, ${f.height} px`);
+  if (screen.dialog === true) check("AC20", f.foot === true, `${what}: its buttons are visible`);
+  check("AC20", !f.cut, `${what}: a long body scrolls`);
+  const n = (await page.evaluate(controls, DIALOG)).length;
+  check("AC20", n <= LIMITS.dialog.controls + (screen.extra ?? 0), `${what}: ${n} controls, limit ${LIMITS.dialog.controls + (screen.extra ?? 0)}`);
+}
+
+/** AC19: a form dialog with the keyboard only. */
+async function dialogKeys(hub) {
+  const page = await hub.page(1440, 900);
+  await hub.open(page, "/board");
+  const opener = await page.evaluateHandle(() => [...document.querySelectorAll("main button")].find((b) => b.textContent.includes("New task")));
+  await opener.focus();
+  await page.keyboard.press("Enter");
+  const inside = () => page.evaluate((d) => !!document.activeElement.closest(d), DIALOG);
+  check("AC19", await until(inside), "dialog: the focus moves into it");
+  if (!(await until(() => page.$(`${DIALOG} [data-dtech-editor]:not([hidden])`)))) throw new Error("no editor");
+  const n = (await page.evaluate(controls, DIALOG)).length;
+  for (const [key, shift] of [["Tab", false], ["Shift+Tab", true]]) {
+    let [stays, seen] = [true, true];
+    if (shift) await page.keyboard.down("Shift");
+    for (let i = 0; i < n + 6; i++) {
+      await page.keyboard.press("Tab");
+      stays &&= await inside();
+      seen &&= await page.evaluate(focusShows);
+    }
+    if (shift) await page.keyboard.up("Shift");
+    check("AC19", stays, `dialog: ${key} stays in it`);
+    check("AC19", seen, `dialog: ${key} always shows where the focus is`);
+  }
+  await page.evaluate((d) => document.querySelector(`${d} [data-dtech-editor]`).shadowRoot.querySelector(".cm-content").focus(), DIALOG);
+  await page.keyboard.type("Draft");
+  await page.keyboard.press("Escape");
+  check("AC19", await inside(), "dialog: Escape in the Markdown editor does not close it");
+  await page.focus(`${DIALOG} input[maxlength="200"]`);
+  await page.keyboard.press("n");
+  check("AC15", (await page.$$(DIALOG)).length === 1, "dialog: N opens no second one");
+  await page.keyboard.press("Escape");
+  check("AC19", await until(() => page.$(DIALOG).then((d) => !d)), "dialog: Escape closes it");
+  check("AC19", await until(() => opener.evaluate((b) => b === document.activeElement)), "dialog: the focus goes back to its button");
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("n");
+  check("AC15", await until(inside), "N opens the New task form");
+  await page.close();
+}
+
+// ---- Runs in the page ----
+
+/** Whether the focused element can be told from the others. */
+function focusShows() {
+  const el = document.activeElement;
+  const box = el.closest(".ed") ?? el;
+  const has = (e) => getComputedStyle(e).outlineStyle !== "none" || getComputedStyle(e).boxShadow.includes("0px 0px 0px 3px");
+  return has(el) || has(box);
+}
+
+/** The names of what can be pressed or filled in below `root`. */
+function controls(root) {
+  const last = [...document.querySelectorAll(root)].at(-1);
+  return [...last.querySelectorAll("button, a[href], input, select, textarea, summary")]
+    .filter((e) => e.checkVisibility({ visibilityProperty: true }) && e.getBoundingClientRect().width > 1 && !e.closest(".sr-only"))
+    .map((e) => (e.ariaLabel || e.textContent || e.placeholder || e.type).trim());
+}
+
+/** AC6: actions with the same name, or links to the same place, twice on the same item. */
+function repeats(root) {
+  const seen = new Map();
+  const found = [];
+  for (const e of document.querySelector(root).querySelectorAll("button, a[href], summary")) {
+    if (!e.checkVisibility({ visibilityProperty: true }) || e.closest(".sr-only")) continue;
+    const item = e.closest("tr, li, article") ?? document;
+    const keys = [`"${(e.ariaLabel || e.textContent).trim()}"`];
+    if (e.href) keys.push(`link to ${new URL(e.href).pathname}${new URL(e.href).host === location.host ? "" : e.href}`);
+    for (const key of keys) {
+      const items = seen.get(key) ?? new Set();
+      if (items.has(item)) found.push(key);
+      seen.set(key, items.add(item));
+    }
+  }
+  return found;
+}
+
+/** Whether the whole box of the first match is inside the window. */
+function inView(selector) {
+  const e = document.querySelector(selector);
+  const r = e?.getBoundingClientRect();
+  return !!r && r.height > 0 && r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth;
+}
+
+/** AC18: the texts below `root` that have too little contrast, with their ratio. */
+function contrast(root) {
+  const canvas = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
+  const parsed = new Map();
+  const rgba = (css) => {
+    if (!parsed.has(css)) {
+      canvas.clearRect(0, 0, 1, 1);
+      canvas.fillStyle = css;
+      canvas.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = canvas.getImageData(0, 0, 1, 1).data;
+      parsed.set(css, [r, g, b, a / 255]);
+    }
+    return parsed.get(css);
+  };
+  const over = ([r, g, b, a], [x, y, z]) => [r * a + x * (1 - a), g * a + y * (1 - a), b * a + z * (1 - a), 1];
+  const lum = (c) => c.slice(0, 3).map((v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (a, b) => {
+    const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const stops = (image) => image.match(/(?:rgba?|color|oklab|oklch|lab|lch|hsla?)\([^()]*\)|transparent/g) ?? [];
+  const parent = (e) => e.parentElement ?? e.getRootNode().host;
+  /** What is behind the text of `e`: each possible colour, with the fading of its ancestors. */
+  const behind = (e) => {
+    const line = [];
+    for (let x = e; x; x = parent(x)) line.unshift(x);
+    let backs = [{ at: [255, 255, 255, 1], fades: [] }];
+    for (const x of line) {
+      const s = getComputedStyle(x);
+      if (Number(s.opacity) < 1) backs = backs.map((b) => ({ at: b.at, fades: [...b.fades, [b.at, Number(s.opacity)]] }));
+      backs = backs.map((b) => ({ ...b, at: over(rgba(s.backgroundColor), b.at) }));
+      const image = stops(s.backgroundImage);
+      if (image.length) backs = backs.flatMap((b) => image.map((c) => ({ ...b, at: over(rgba(c), b.at) })));
+      // The darkest and the lightest are enough.
+      if (backs.length > 2) backs = [backs.reduce((a, b) => (lum(a.at) < lum(b.at) ? a : b)), backs.reduce((a, b) => (lum(a.at) > lum(b.at) ? a : b))];
+    }
+    return backs;
+  };
+  const worst = (e, color) =>
+    Math.min(...behind(e).map(({ at, fades }) => {
+      let [text, back] = [over(rgba(color), at), at];
+      for (const [under, o] of fades.toReversed()) [text, back] = [text, back].map((c) => over([...c.slice(0, 3), o], under));
+      return ratio(text, back);
+    }));
+  const bad = new Set();
+  const visit = (e) => {
+    if (e.matches(":disabled, [inert], [aria-hidden='true'], .sr-only, svg, img, option, datalist") || e.closest(":disabled")) return;
+    if (!e.checkVisibility({ visibilityProperty: true })) return;
+    const s = getComputedStyle(e);
+    const own = [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
+    const field = e.matches("input:not([type=checkbox]):not([type=radio]), textarea");
+    const text = field ? e.value || e.placeholder : e.matches("select") ? "select" : own && e.textContent;
+    if (text) {
+      const color = field && !e.value ? getComputedStyle(e, "::placeholder").color : s.color;
+      const size = parseFloat(s.fontSize);
+      const need = size >= 24 || (size >= 18.66 && Number(s.fontWeight) >= 700) ? 3 : 4.5;
+      const r = worst(e, color);
+      if (r < need) bad.add(`${text.trim().slice(0, 30)} <${e.tagName.toLowerCase()} ${e.className}> ${r.toFixed(2)}`);
+    }
+    if (!e.matches("select")) for (const c of [...e.children, ...(e.shadowRoot?.children ?? [])]) visit(c);
+  };
+  for (const e of document.querySelectorAll(root)) visit(e);
+  return [...bad];
+}

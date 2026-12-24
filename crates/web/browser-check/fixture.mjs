@@ -31,6 +31,21 @@ case "$(cat "__DIR__/claude.mode")" in
 esac
 `;
 
+const FILES = { plan: "intent.md", design: "spec.md", build: "plan.md", test: "test-report.md", deploy: "review.md" };
+
+/** A report that passes the checks of `report`: every heading of the stage's template. */
+export function reportText(stage, title, { decision = "ready", line = "Sample text." } = {}) {
+  const template = fs.readFileSync(path.join(here, "../../../assets/templates", FILES[stage]), "utf8");
+  const own = {
+    "Results": "- **All suites pass**",
+    "Acceptance criteria check": "- AC1 — pass — ran the login test\n- AC2 — pass — looked at the page\n- AC3 — not checked — needs a real account",
+    "Release decision": `${decision} — small change`,
+  };
+  const sections = [...template.matchAll(/^## (.+)$/gm)].map(([, h]) => `## ${h}\n\n${own[h] ?? line}\n`);
+  if (stage === "design") sections.push("## Affected repos\n\n| Repo | Why | Deploy order |\n|---|---|---|\n| api | Sample | 1 |\n| web | Sample | 2 |\n");
+  return `# ${title}\n\n${sections.join("\n")}`;
+}
+
 /** The screenshot folder of the command line, created. */
 export function outDir() {
   if (!process.argv[2]) throw new Error(`usage: node ${path.basename(process.argv[1])} <screenshot-dir>`);
@@ -79,7 +94,9 @@ export class Hub {
     this.aidlc = path.join(this.dir, ".dtech-aidlc");
     fs.mkdirSync(this.dir, { recursive: true });
     this.script("claude", FAKE_CLAUDE);
-    this.script("gh", fs.readFileSync(path.join(here, "../../../tests/fixtures/fake-gh.sh"), "utf8"));
+    // One answer per branch: `pr list --repo <slug> --head <branch>`.
+    const gh = fs.readFileSync(path.join(here, "../../../tests/fixtures/fake-gh.sh"), "utf8");
+    this.script("gh", gh.replace('$(echo "$4" | tr / -)"', '$(echo "$4-$6" | tr / -)"').replace('"__DIR__/gh.pr.fail"', '"__DIR__/gh.pr.fail-$(echo "$6" | tr / -)"'));
     this.claude("title");
     this.env = {
       ...process.env,
@@ -147,9 +164,11 @@ export class Hub {
 
   /**
    * An intent at `end` (a stage, "done" or "closed") with one commit in a worktree of each of `repos`. `files` are
-   * written there afterwards, as `{repo: [paths]}`. `task` is the id of its task. Returns its id.
+   * written there afterwards, as `{repo: [paths]}`. `task` is the id of its task. `reports` writes the report of each
+   * stage that is over; `ready` also reports the current stage, with the `decision` of a review, `policy` is that
+   * stage's gate and `pushed` its commits. Returns its id.
    */
-  intent(title, end, { repos = [], files = {}, task } = {}) {
+  intent(title, end, { repos = [], files = {}, task, reports = false, ready = false, policy, decision, pushed = false } = {}) {
     const { id } = JSON.parse(this.cli(["start", title, "--json", ...(task ? ["--task", task] : [])]));
     const dir = path.join(this.aidlc, "intents", id);
     const file = path.join(dir, "state.json");
@@ -161,7 +180,10 @@ export class Hub {
       st.history.push({ at, action: "approve", stage: s, by: "sam", via: "cli" });
     }
     st.stage = stage;
-    fs.writeFileSync(path.join(dir, "intent.md"), `# ${title}\n\n## Summary\n\nSample text.\n`);
+    if (policy) st.stages[stage].policy = policy;
+    const dated = STAGES.slice(0, STAGES.indexOf(stage) + (ready ? 1 : 0)).filter((s) => FILES[s]);
+    if (reports || ready) for (const s of dated) fs.writeFileSync(path.join(dir, FILES[s]), reportText(s, title, { decision }));
+    else fs.writeFileSync(path.join(dir, "intent.md"), `# ${title}\n\n## Summary\n\nSample text.\n`);
     if (repos.length) st.repos = repos.map((name, i) => ({ name, why: "Sample", deploy_order: i + 1, base: this.git(this.base(name), "rev-parse", "HEAD") }));
     for (const name of repos) {
       const wt = this.worktree(id, name);
@@ -174,8 +196,101 @@ export class Hub {
       }
     }
     fs.writeFileSync(file, JSON.stringify(st, null, 2));
+    if (pushed) this.pushed(id);
+    if (ready) this.cli(["report", id, stage]);
     if (end === "closed") this.cli(["close", id, "--reason", "Not needed"]);
     return id;
+  }
+
+  dirOf(id) {
+    return path.join(this.aidlc, "intents", id);
+  }
+
+  state(id) {
+    return JSON.parse(fs.readFileSync(path.join(this.dirOf(id), "state.json"), "utf8"));
+  }
+
+  /** The repos an intent changes. */
+  reposOf(id) {
+    return (this.state(id).repos ?? []).map((r) => r.name);
+  }
+
+  /** What GitHub would have: each repo's branch at its commit. Fixture commits are otherwise not pushed. */
+  pushed(id) {
+    for (const name of this.reposOf(id)) this.git(this.worktree(id, name), "update-ref", `refs/remotes/origin/aidlc/${id}`, "HEAD");
+  }
+
+  /** Writes the stage's report again, and reports it when `report` is true. */
+  rereport(id, stage, text, { report = true } = {}) {
+    fs.writeFileSync(path.join(this.dirOf(id), FILES[stage]), text);
+    if (report) this.cli(["report", id, stage]);
+  }
+
+  /** The hub's database, for rows that only a session writes: a Python `body` that sees `c` and `args`. */
+  sql(body, ...args) {
+    const db = path.join(this.home, fs.readdirSync(this.home).find((f) => f.endsWith(".db")));
+    const code = `import json, sqlite3, sys\nc = sqlite3.connect(sys.argv[1], timeout=10)\nargs = [json.loads(a) for a in sys.argv[2:]]\n${body}\nc.commit()`;
+    this.run("python3", ["-I", "-c", code, db, ...args.map((a) => JSON.stringify(a))], this.dir);
+  }
+
+  /** The runner's row of an intent, as its state; a `log` text becomes the last run log. */
+  runner(id, { log, minutes = 13, ...row }) {
+    const stage = this.state(id).stage ?? "plan";
+    const now = Date.now();
+    const name = `runs/${stage}-1.log`;
+    const all = { stage, queued_at: now - 60000 * (minutes + 2), started_at: now - 60000 * minutes, spawns: 1, retries: 0, reason: null, log: log ? name : null, ...row };
+    if (log) {
+      fs.mkdirSync(path.join(this.dirOf(id), "runs"), { recursive: true });
+      fs.writeFileSync(path.join(this.dirOf(id), name), log);
+    }
+    this.sql("c.execute('INSERT OR REPLACE INTO runner(hub,intent,json) VALUES(?,?,?)', (args[0], args[1], json.dumps(args[2])))", this.dir, id, all);
+  }
+
+  /** Telemetry events: `{event, trace_id, stage, agent, session_id, outcome, ms, ts}`, now when there is no `ts`. */
+  events(rows) {
+    const all = rows.map((r, i) => ({ v: 1, ts: new Date(Date.now() - i * 1000).toISOString(), outcome: "ok", via: "cli", ...r }));
+    this.sql(`
+for e in args[1]:
+    c.execute("INSERT INTO events(root,ts,event,trace_id,session_id,stage,agent,model,via,outcome,ms,json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+              [args[0]] + [e.get(k) for k in ("ts","event","trace_id","session_id","stage","agent","model","via","outcome","ms")] + [json.dumps(e)])`, this.dir, all);
+  }
+
+  /** Token usage: `{session_id, owner, input, output}`; an owner is an intent id, "(unattributed)" or "(shared)". */
+  usage(rows) {
+    this.sql(`
+for i, u in enumerate(args[1]):
+    c.execute("INSERT INTO usage_turns(root,session_id,source,turn,owner,ts,input_tokens,output_tokens,cache_read_input_tokens,cache_creation_input_tokens,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+              (args[0], u["session_id"], "main", i, u["owner"], args[2], u["input"], u["output"], u["input"] * 7, u["input"] // 3, "available"))`, this.dir, rows, new Date().toISOString());
+  }
+
+  /** The pull request the fake `gh` knows for a repo of an intent: `state` OPEN or MERGED, `conclusion` SUCCESS, FAILURE or "" while it runs. */
+  pr(repo, id, { state = "OPEN", conclusion = "SUCCESS", number = { api: 12, web: 7 }[repo] } = {}) {
+    const url = `https://github.com/acme/${repo}`;
+    const run = { name: "test (ubuntu)", status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion, detailsUrl: `${url}/actions/runs/1/job/2` };
+    fs.writeFileSync(path.join(this.tmp, `gh.pr.acme-${repo}-aidlc-${id}`), JSON.stringify([{ number, url: `${url}/pull/${number}`, state, headRefOid: this.git(this.worktree(id, repo), "rev-parse", "HEAD"), statusCheckRollup: [run] }]));
+  }
+
+  /** Whether GitHub answers for an intent. */
+  gh(id, works) {
+    const fail = path.join(this.tmp, `gh.pr.fail-aidlc-${id}`);
+    works ? fs.rmSync(fail, { force: true }) : fs.writeFileSync(fail, "");
+  }
+
+  /** Questions the session asked, as `dtech-aidlc ask` takes them. */
+  ask(id, context, questions) {
+    this.cli(["ask", id], JSON.stringify({ context, questions }));
+  }
+
+  /** An extension file of the hub (`repo` empty) or committed in a repo's default branch. `kind` is agents or templates. */
+  extension(kind, name, text, repo = "") {
+    const root = repo ? this.base(repo) : this.dir;
+    const file = path.join(root, ".dtech-aidlc", kind, `${name}.md`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    if (!repo) return;
+    this.git(root, "add", "-Af", ".dtech-aidlc");
+    this.git(root, "commit", "-q", "-m", "Extension");
+    this.git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
   }
 
   /** A task without intents. Returns its id. */
@@ -225,12 +340,21 @@ export class Hub {
     this.browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-first-run", "--no-sandbox", `--user-data-dir=${path.join(this.tmp, "profile")}`] });
   }
 
-  /** A tab. `page.problems` collects script errors and policy messages, `page.sent` each API request. */
-  async page(width, height) {
+  /**
+   * A tab. `page.problems` collects script errors and policy messages, `page.sent` each API request, `page.posts` each
+   * write with its JSON body. `page.hold` and `page.change` step into an answer. `theme` is dark or light.
+   */
+  async page(width, height, theme) {
     const page = await this.browser.newPage();
     await page.setViewport({ width, height });
+    if (theme) await page.evaluateOnNewDocument((t) => location.host && localStorage.setItem("dtech-aidlc.theme", t), theme);
     page.problems = [];
     page.sent = [];
+    page.posts = [];
+    page.on("request", (r) => {
+      if (r.method() !== "GET") page.posts.push({ method: r.method(), path: new URL(r.url()).pathname, body: JSON.parse(r.postData() || "null") });
+    });
+    intercept(page);
     page.on("pageerror", (e) => page.problems.push(String(e)));
     page.on("console", (m) => {
       if (/content security policy|trusted ?type/i.test(m.text())) page.problems.push(m.text());
@@ -254,6 +378,50 @@ export class Hub {
     }
     fs.rmSync(this.tmp, { recursive: true, force: true });
   }
+}
+
+/** Adds `page.hold` and `page.change`; requests are intercepted from the first use on. */
+function intercept(page) {
+  const rules = [];
+  const rule = async (method, end, run) => {
+    if (!page.steps) {
+      page.steps = true;
+      await page.setRequestInterception(true);
+      page.on("request", (r) => {
+        const at = new URL(r.url()).pathname;
+        const found = rules.find((x) => r.method() === x.method && at.endsWith(x.end));
+        return found ? found.run(r) : r.continue();
+      });
+    }
+    const it = { method, end, run };
+    rules.push(it);
+    return () => rules.splice(rules.indexOf(it), 1);
+  };
+  /** Holds back each `GET` whose path ends in `end`, until `release()` lets them go or `fail()` answers with a 500. */
+  page.hold = async (end) => {
+    const held = [];
+    let failing = false;
+    const answer = (r) => r.respond({ status: 500, contentType: "application/json", body: '{"error":"hub_unavailable"}' });
+    const stop = await rule("GET", end, (r) => (failing ? answer(r) : held.push(r)));
+    return {
+      held,
+      release: async () => {
+        stop();
+        await Promise.all(held.splice(0).map((r) => r.continue()));
+      },
+      fail: async () => {
+        failing = true;
+        await Promise.all(held.splice(0).map(answer));
+      },
+      stop,
+    };
+  };
+  /** Changes the hub's JSON answer to each `GET` whose path ends in `end`. A check that uses it says "(canned answer)". */
+  page.change = (end, edit) =>
+    rule("GET", end, async (r) => {
+      const real = await fetch(r.url(), { headers: r.headers() });
+      await r.respond({ status: real.status, contentType: "application/json", body: JSON.stringify(edit(await real.json())) });
+    });
 }
 
 /** The text of the first element, or "" when there is none. */

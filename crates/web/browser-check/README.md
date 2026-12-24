@@ -9,6 +9,7 @@
 | `suggest.mjs` | the title suggestion in Add intent | yes, job `site` |
 | `task-delete.mjs` | deleting a task with its worktrees | yes, job `site` |
 | `board-table.mjs` | the Board's task table | yes, job `site` |
+| `layout.mjs` | every page and dialog: size, repeats, contrast, sideways scroll, keyboard | no, by hand |
 
 All build and start the same way.
 
@@ -74,3 +75,23 @@ stays on, because Monitor's rows come from events.
   lines say `(canned answer)`; the real stop is tested in `crates/core`. It must not run as root.
 - `board-table.mjs`: 57 tasks in the table: the switch, rows and links, back to the same filters and page,
   every page, combined filters, no match, Clear filters, and labels, widths and the keyboard.
+
+## layout.mjs: how much each page shows
+
+`node layout.mjs <screenshot-dir>` opens each screen of its list at 1440x900 and 375x812, in dark and light,
+saves one picture of each and checks:
+
+| Check | Meaning |
+|---|---|
+| screens | document height / window height, against `LIMITS` at the top of the file |
+| controls | visible buttons, links, fields and fold headers in the page area, on desktop |
+| in view | what needs a person is inside the first window, on desktop |
+| repeats | the same name or the same link target twice on one item: a row, a card or the page |
+| sideways | the document is never wider than the window |
+| contrast | 4.5:1 for text, 3:1 for large text, over everything painted behind it; disabled controls are skipped |
+| dialog | it fits the window, its buttons are visible, a long body scrolls |
+| keyboard | the focus stays in a dialog, is always visible, and goes back to its button |
+| policy | the served security policy is the known one, and no page breaks it |
+
+A new page, tab, state or dialog is one more entry in `screens()`. When a limit fails, regroup the page;
+raising a limit needs the hub operator's approval.
