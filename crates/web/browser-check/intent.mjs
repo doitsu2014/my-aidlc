@@ -439,9 +439,11 @@ async function runEnds(t) {
   await t.open(id);
   check("AC28", (await textOf(t.page, "#status h2")) === "Running" && (await t.page.$eval("#tab-log", (b) => b.ariaSelected)) === "true", "a running session opens on its log");
   await t.page.click("#tab-report");
+  await t.page.click('main [aria-haspopup="menu"]');
   t.hub.runner(id, { state: "blocked", reason: "session exited 0 without reporting or asking", log: "Reading plan.md\nI stopped.\n" });
   check("AC28", await until(async () => (await textOf(t.page, "#status h2")) === "Blocked", 5000), "the run stops while Report is open: the status says so within 5 s");
   check("AC28", (await t.page.$eval("#tab-report", (b) => b.ariaSelected)) === "true", "the tab stays");
+  check("AC28", (await t.page.$eval('main [aria-haspopup="menu"]', (b) => b.ariaExpanded)) === "true", "an open menu stays open: the page is not built again");
 }
 
 // ---- What must be in view ----

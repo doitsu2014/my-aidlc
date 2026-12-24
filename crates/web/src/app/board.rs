@@ -1151,12 +1151,16 @@ fn IntentLoader(id: String) -> impl IntoView {
             }
         }
     });
-    move || match (ready.get(), cx.no_page.get()) {
-        (true, _) => ui! { <IntentPage cx/> }.into_any(),
-        (false, Some(e)) => {
-            ui! { <p class="m-0 p-4 err" role="alert">{e.to_string()}</p> }.into_any()
+    // `no_page` is read only while there is no page: every load sets it, and tracking it on
+    // a drawn page would build the page again and drop focus, dialog text and scroll.
+    move || {
+        if ready.get() {
+            return ui! { <IntentPage cx/> }.into_any();
         }
-        (false, None) => ().into_any(),
+        match cx.no_page.get() {
+            Some(e) => ui! { <p class="m-0 p-4 err" role="alert">{e.to_string()}</p> }.into_any(),
+            None => ().into_any(),
+        }
     }
 }
 
