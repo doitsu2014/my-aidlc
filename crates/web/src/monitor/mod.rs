@@ -2,6 +2,7 @@
 //! 127.0.0.1 for every root in the machine-wide registry, guarded by the fixed token in the
 //! home dir (`home::token`). Port: `--port`, else the saved port, else 7420; a busy port is an error.
 
+mod assistant;
 pub mod http;
 mod server;
 
@@ -83,6 +84,11 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
         eprintln!("monitor: UI assets not embedded; build with cargo leptos build --release");
     }
     let port = listener.local_addr().map_or(port, |a| a.port());
+    if let Some(h) = &active {
+        if let Err(e) = dtech_aidlc_core::assistant::interrupt_messages(&h.path) {
+            eprintln!("monitor: {}", e.message);
+        }
+    }
     let ctx = http::Ctx {
         home,
         port,
@@ -90,8 +96,14 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
         tools,
         base_env: env,
         toolbox: Arc::new(Toolbox::new(Arc::new(SystemRunner))),
+        #[cfg(unix)]
+        replies: Arc::default(),
     };
+    #[cfg(unix)]
+    let replies = Arc::clone(&ctx.replies);
     rt.block_on(server::serve(listener, Arc::new(ctx), stop));
+    #[cfg(unix)]
+    replies.shutdown();
     if let Some(r) = runner {
         r.stop.store(true, Ordering::SeqCst);
         let _ = r.thread.join();

@@ -75,7 +75,7 @@ impl Response {
         }
     }
 
-    fn json(v: serde_json::Value) -> Response {
+    pub(super) fn json(v: serde_json::Value) -> Response {
         Response::ok("application/json", v.to_string())
     }
 
@@ -153,9 +153,12 @@ pub(crate) struct Ctx {
     pub(crate) base_env: Vec<(String, String)>,
     /// Settings → Admin → Tools: the tool versions and the one install job of this server.
     pub(crate) toolbox: Arc<Toolbox>,
+    /// The Assistant's replies: one at a time.
+    #[cfg(unix)]
+    pub(crate) replies: Arc<dtech_aidlc_core::assistant_run::Replies>,
 }
 
-fn bad() -> Response {
+pub(super) fn bad() -> Response {
     Response::err(400, "bad_request")
 }
 
@@ -267,8 +270,8 @@ pub(crate) fn check(r: &Request, port: u16) -> Result<(), Response> {
 pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
     let (method, path, query) = (r.method.as_str(), r.path.as_str(), r.query.as_deref());
     let (put, post) = (method == "PUT", method == "POST");
-    // Row 8 for /api: exact raw target, no percent-decoding, query only on /api/events, /api/usage
-    // and /api/intents/<id>/log (`after=<offset>`).
+    // Row 8 for /api: exact raw target, no percent-decoding, query only on /api/events, /api/usage,
+    // /api/intents/<id>/log (`after=<offset>`) and /api/assistant (`chat=<id>&after=<message>`).
     // Pages and assets are served by `server` (no query, this mode only).
     match (path, query) {
         (
@@ -350,6 +353,9 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
                 (Some(h), ["api", "intents", id, "remove"]) if hub_api(p) => {
                     post_remove(h, id, &obj)
                 }
+                (Some(h), ["api", "assistant", rest @ ..]) if hub_api(p) => {
+                    super::assistant::write(ctx, h, put, rest, &obj)
+                }
                 (Some(h), _) if hub_api(p) => post_hub(h, p, &obj),
                 _ => Response::err(404, "not_found"),
             },
@@ -365,7 +371,11 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
         };
     }
     if !matches!(path, "/api/events" | "/api/usage") {
-        if query.is_some() && !matches!(segments(path)[..], ["api", "intents", _, "log"]) {
+        let takes_query = matches!(
+            segments(path)[..],
+            ["api", "intents", _, "log"] | ["api", "assistant"]
+        );
+        if query.is_some() && !takes_query {
             return Response::err(400, "bad_query");
         }
         return match path {
@@ -403,7 +413,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
     }
 }
 
-type Obj = serde_json::Map<String, serde_json::Value>;
+pub(super) type Obj = serde_json::Map<String, serde_json::Value>;
 
 /// The path's segments after the leading `/`.
 fn segments(path: &str) -> Vec<&str> {
@@ -457,6 +467,15 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/settings/repos/check", "POST"),
     ("/api/extensions/hub/*/*", "PUT"),
     ("/api/extensions/repo/*/*", "PUT"),
+    ("/api/assistant", "GET"),
+    ("/api/assistant/messages", "POST"),
+    ("/api/assistant/stop", "POST"),
+    ("/api/assistant/actions/*", "POST"),
+    ("/api/assistant/chats/*/delete", "POST"),
+    ("/api/assistant/memory", "GET, POST"),
+    ("/api/assistant/memory/clear", "POST"),
+    ("/api/assistant/memory/*", "PUT"),
+    ("/api/assistant/memory/*/delete", "POST"),
     ("/api/settings/tools", "GET"),
     ("/api/settings/tools/install", "POST"),
 ];
@@ -569,7 +588,11 @@ fn hub_api(path: &str) -> bool {
         | ["api", "settings", "tools"]
         | ["api", "settings", "tools", "install"]
         | ["api", "resources"]
+        | ["api", "assistant"]
+        | ["api", "assistant", "messages" | "stop" | "memory"]
         | ["api", "tasks" | "intents"] => true,
+        ["api", "assistant", "actions" | "memory", id]
+        | ["api", "assistant", "chats" | "memory", id, "delete"] => util::valid_id(id),
         ["api", "tasks", id]
         | ["api", "tasks", id, "intents" | "done" | "suggest-title" | "deletion" | "delete"]
         | ["api", "intents", id]
@@ -851,7 +874,7 @@ fn intent_err(message: String) -> Response {
 }
 
 /// True when `o` has every key of `need` and nothing outside `need` and `opt`.
-fn shape(o: &Obj, need: &[&str], opt: &[&str]) -> bool {
+pub(super) fn shape(o: &Obj, need: &[&str], opt: &[&str]) -> bool {
     need.iter().all(|k| o.contains_key(*k))
         && o.keys()
             .all(|k| need.contains(&k.as_str()) || opt.contains(&k.as_str()))
@@ -876,6 +899,7 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
     use dtech_aidlc_core::{changes, intent, proof, removal, stages, task, task_deletion};
     match segments(path)[..] {
         ["api", "resources"] => Response::json(dtech_aidlc_core::host_stats::read(&h.path)),
+        ["api", "assistant", ref rest @ ..] => super::assistant::get(ctx, h, rest, query),
         ["api", "intents"] => intent::status(&h.path, None).map_or_else(intent_err, Response::json),
         ["api", "intents", id, "removal"] => {
             removal::plan(&h.path, id).map_or_else(refused, Response::json)
@@ -1089,7 +1113,7 @@ fn post_delete_task(h: &home::Root, id: &str, o: &Obj) -> Response {
 }
 
 /// A core refusal with its own status, code and message.
-fn refused(e: dtech_aidlc_core::ask::Refused) -> Response {
+pub(super) fn refused(e: dtech_aidlc_core::ask::Refused) -> Response {
     Response::err_msg(e.status, e.code, &e.message)
 }
 
@@ -1243,7 +1267,7 @@ fn post_hub(h: &home::Root, path: &str, o: &Obj) -> Response {
 
 // ---- Settings -> AI (P2c D10) ----
 
-fn kc(ctx: &Ctx) -> Keychain {
+pub(super) fn kc(ctx: &Ctx) -> Keychain {
     Keychain::from_env(&ctx.base_env)
 }
 
@@ -1862,6 +1886,13 @@ pub(crate) mod tests {
             | ["api", "intents", _, "compact"]
             | ["api", "settings", "repos", "check"] => "POST",
             ["api", "intents", _, "model"] => "PUT",
+            // Added with the Assistant.
+            ["api", "assistant", "messages" | "stop"]
+            | ["api", "assistant", "actions", _]
+            | ["api", "assistant", "memory", "clear"]
+            | ["api", "assistant", "chats" | "memory", _, "delete"] => "POST",
+            ["api", "assistant", "memory"] => "GET, POST",
+            ["api", "assistant", "memory", _] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
             // Added with Settings → Admin → Tools.
             ["api", "settings", "tools", "install"] => "POST",
@@ -1952,6 +1983,8 @@ pub(crate) mod tests {
                 tools: test_tools(&parent),
                 base_env,
                 toolbox: Arc::new(Toolbox::new(Arc::new(RecordingRunner::default()))),
+                #[cfg(unix)]
+                replies: Arc::default(),
             },
             parent,
             token,
@@ -2012,17 +2045,17 @@ pub(crate) mod tests {
 
     /// What a test reads from a reply.
     #[derive(Debug)]
-    struct Reply {
-        status: u16,
+    pub(crate) struct Reply {
+        pub(crate) status: u16,
         content_type: String,
-        body: String,
+        pub(crate) body: String,
         allow: Option<String>,
     }
     /// The test bodies name the reply `Response`, as when they called `route` directly.
-    type Response = Reply;
+    pub(crate) type Response = Reply;
 
     /// One request through the real router (guard, `/api` adapter, pages), as the strings say.
-    fn request(
+    pub(crate) fn request(
         ctx: &Ctx,
         method: &str,
         target: &str,
@@ -2094,11 +2127,11 @@ pub(crate) mod tests {
         port
     }
 
-    const ORIGIN: &str = "Origin: http://127.0.0.1:12345\r\n";
-    const CT: &str = "Content-Type: application/json\r\n";
+    pub(crate) const ORIGIN: &str = "Origin: http://127.0.0.1:12345\r\n";
+    pub(crate) const CT: &str = "Content-Type: application/json\r\n";
 
     /// A well-formed settings PUT: bearer, Origin, Content-Type and Content-Length.
-    fn put(ctx: &Ctx, path: &str, body: &str, token: &str) -> Response {
+    pub(crate) fn put(ctx: &Ctx, path: &str, body: &str, token: &str) -> Response {
         let h = format!(
             "Authorization: Bearer {token}\r\n{ORIGIN}{CT}Content-Length: {}\r\n",
             body.len()
@@ -2110,7 +2143,7 @@ pub(crate) mod tests {
         r.allow.as_deref()
     }
 
-    fn get(ctx: &Ctx, target: &str, token: &str) -> Response {
+    pub(crate) fn get(ctx: &Ctx, target: &str, token: &str) -> Response {
         request(
             ctx,
             "GET",
@@ -2121,7 +2154,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn json(r: &Response) -> serde_json::Value {
+    pub(crate) fn json(r: &Response) -> serde_json::Value {
         serde_json::from_str(&r.body).unwrap()
     }
 
@@ -2752,7 +2785,7 @@ pub(crate) mod tests {
     }
 
     /// A POST with bearer, Origin, Content-Type and Content-Length.
-    fn post(ctx: &Ctx, path: &str, body: &str, token: &str) -> Response {
+    pub(crate) fn post(ctx: &Ctx, path: &str, body: &str, token: &str) -> Response {
         let h = format!(
             "Authorization: Bearer {token}\r\n{ORIGIN}{CT}Content-Length: {}\r\n",
             body.len()
