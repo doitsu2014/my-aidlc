@@ -233,6 +233,8 @@ async function writing({ hub, page, name, phone, shot }) {
   await has(page, LOG, "Writing…");
   ui("AC12", (await until(async () => (await place()).left < 2)) && !(await page.$("#log-latest")), `${name}: the view follows new text at the end`);
   ui("AC7", !(await button(page, ".msg", "Copy reply")), `${name}: a reply in progress has no copy button`);
+  // The machine may ask for reduced motion, as the macOS runner of CI does, so both preferences are set here.
+  await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "no-preference" }]);
   ui("AC11", (await animations()) > 0, `${name}: the dots move`);
   await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
   ui("AC11", (await animations()) === 0, `${name}: with reduced motion nothing moves`);
