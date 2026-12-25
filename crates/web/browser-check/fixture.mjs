@@ -141,6 +141,12 @@ export class Hub {
     yes ? fs.writeFileSync(file, "") : fs.rmSync(file, { force: true });
   }
 
+  /** Whether a reply to "Think…" may say its first word. */
+  chatMayStart(yes) {
+    const file = path.join(this.tmp, "chat.first");
+    yes ? fs.writeFileSync(file, "") : fs.rmSync(file, { force: true });
+  }
+
   /**
    * A chat with an id of its own, `minutes` old: `messages` are `{role, state, text}`, `proposals` `{state, action, result,
    * error}` and `facts` proposed memory entries, all of the last message's time unless they have `minutes`. Returns its id.

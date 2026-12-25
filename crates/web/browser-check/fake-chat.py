@@ -38,13 +38,21 @@ class Tools:
             raise SystemExit(f"{name}: {result}")
 
 
+def wait_for(name):
+    while not os.path.exists(os.path.join(folder, name)):
+        time.sleep(0.05)
+
+
+def fail(why):
+    say({"type": "result", "is_error": True, "result": why})
+
+
 def write(text, wait=None):
     """The text word by word; `wait` is a file that has to be there before the last words."""
     words = re.findall(r"\S+\s*", text)
     for i, word in enumerate(words):
         if wait and i == len(words) // 2:
-            while not os.path.exists(os.path.join(folder, wait)):
-                time.sleep(0.05)
+            wait_for(wait)
         say({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": word}}})
     say({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
     say({"type": "result", "is_error": False, "result": text})
@@ -53,12 +61,51 @@ def write(text, wait=None):
 tools = Tools()
 names = [f"mcp__hub__{t['name']}" for t in tools.ask("tools/list", {})["tools"]]
 say({"type": "system", "subtype": "init", "tools": names, "mcp_servers": [{"name": "hub", "status": "connected"}]})
+REPORT = """Three runs failed this week. Two of them have the same cause.
+
+## Failed runs
+
+| Intent | Stage | Ended | Reason | Session |
+|---|---|---|---|---|
+| export-the-orders-as-csv | build | 25 Dec, 09:12 | export test timed out after 30 s with a report of 10,000 rows | 6f1c02aa |
+| page-the-invoices | test | 24 Dec, 17:40 | export test timed out after 30 s | 91b7de10 |
+| rename-orders | deploy | 23 Dec, 11:05 | push refused, no workflow permission | c03a5f7e |
+
+## Run the test on your machine
+
+```bash
+cd api
+EXPORT_ROWS=10000 cargo test --test export -- --nocapture --test-threads=1 large_report_is_exported
+```
+
+- The query reads all rows before it writes the first one.
+- See [the test report](https://example.invalid/report) for the full log.
+
+```sql
+SELECT id FROM orders;
+```
+"""
+TASK = {"kind": "create_task", "title": "Export times out on large reports", "type": "bug", "repo_hints": ["api"],
+        "description": "Export stops after 30 s when a report has more than 10,000 rows."}
+
 gate = re.search(r"Approve (\S+)", message)
 if gate:
     write(f"I cannot decide gates. The design waits for a person: decide it at `/board/intent/{gate[1]}`.")
+elif "Fail" in message:
+    if "after" in message:
+        say({"type": "assistant", "message": {"content": [{"type": "text", "text": "I looked at the first run."}]}})
+    fail("529 overloaded")
+elif "Think" in message:
+    wait_for("chat.first")
+    write("One gate waits for you.")
+elif "report" in message:
+    write(REPORT)
+elif "explain" in message:
+    # A proposal, and then a reply that goes on, so it can be stopped.
+    tools.call("propose_memory", {"text": "Prefer small tasks."}) if "Remember" in message else tools.call("propose_action", TASK)
+    write("I prepared it. The cause is that the export reads all rows before it writes the first one.", wait="chat.go")
 elif "task" in message:
-    tools.call("propose_action", {"kind": "create_task", "title": "Export times out on large reports", "type": "bug", "repo_hints": ["api"],
-                                  "description": "Export stops after 30 s when a report has more than 10,000 rows."})
+    tools.call("propose_action", TASK)
     write("I prepared a task for it.")
 elif "Remember" in message:
     tools.call("propose_memory", {"text": "Prefer small tasks."})

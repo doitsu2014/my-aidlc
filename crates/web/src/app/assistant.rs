@@ -19,7 +19,7 @@ use super::{ui, Modal, PageBar};
 use composer::{Composer, ProblemNote};
 use icon::{icon, Icon};
 use leptos::prelude::*;
-use log::{Entry, Log};
+use log::{Entry, Log, ReplyStatus, ToLatest};
 use rail::{MemoryForm, Rail, Side};
 use serde_json::{json, Value};
 
@@ -54,6 +54,12 @@ struct Chat {
     memory_reads: StoredValue<Order>,
     sent: StoredValue<u32>,
     log: NodeRef<leptos::html::Div>,
+    /// Whether the end of the conversation is in view, so new text is followed.
+    at_end: RwSignal<bool>,
+    /// A proposal came while the person looked at an older part.
+    new_card: RwSignal<bool>,
+    /// How far the conversation was scrolled when it was last looked at.
+    top: StoredValue<i32>,
 }
 
 /// A message on its way to the hub.
@@ -66,6 +72,8 @@ struct Pending {
     text: String,
     /// The newest message before it.
     after: i64,
+    /// By the clock of this browser; only shown.
+    at_ms: f64,
 }
 
 impl Pending {
@@ -273,6 +281,9 @@ impl Chat {
             memory_reads: StoredValue::default(),
             sent: StoredValue::new(0),
             log: NodeRef::new(),
+            at_end: RwSignal::new(true),
+            new_card: RwSignal::new(false),
+            top: StoredValue::new(0),
         }
     }
 
@@ -331,7 +342,6 @@ impl Chat {
                     r.store(number);
                 });
                 let newer = rows_of(&page["messages"]);
-                self.follow_log();
                 // In one go, so nothing shows twice or goes away for a moment.
                 self.messages
                     .update(|m| *m = merged(std::mem::take(m), newer));
@@ -365,19 +375,46 @@ impl Chat {
         true
     }
 
-    /// Keeps the end of the conversation in view, unless the person scrolled up.
+    /// Follows new text while the end of the conversation is in view.
     fn follow_log(self) {
-        let at_end = self
-            .log
-            .get_untracked()
-            .is_none_or(|el| el.scroll_height() - el.scroll_top() - el.client_height() < 40);
-        if at_end {
-            next_tick(move || {
-                if let Some(el) = self.log.try_get_untracked().flatten() {
-                    el.set_scroll_top(el.scroll_height());
-                }
-            });
+        let Some(el) = self.shown_log() else {
+            return;
+        };
+        if self.at_end.get_untracked() {
+            el.set_scroll_top(el.scroll_height());
         }
+        self.scrolled();
+    }
+
+    /// Looks at which part of the conversation is in view.
+    fn scrolled(self) {
+        let Some(el) = self.shown_log() else {
+            return;
+        };
+        let top = el.scroll_top();
+        let ends = el.scroll_height() - top - el.client_height() < 40;
+        // New text alone does not leave the end; it is followed in a moment.
+        let stays = self.at_end.get_untracked() && top >= self.top.get_value();
+        self.top.set_value(top);
+        if self.at_end.get_untracked() != (ends || stays) {
+            self.at_end.set(ends || stays);
+        }
+        if ends {
+            self.new_card.set(false);
+        }
+    }
+
+    /// The conversation, unless the side column hides it on a phone.
+    fn shown_log(self) -> Option<leptos::web_sys::HtmlDivElement> {
+        let log = self.log.try_get_untracked().flatten()?;
+        (log.client_height() > 0).then_some(log)
+    }
+
+    /// Goes to the end of the conversation and follows it from now on.
+    fn to_end(self) {
+        self.at_end.set(true);
+        self.new_card.set(false);
+        next_tick(move || self.follow_log());
     }
 
     /// Shows an empty chat, ready to type.
@@ -395,6 +432,7 @@ impl Chat {
         self.settled.set(None);
         self.page.update(|p| p["proposals"] = json!([]));
         self.problem.set(None);
+        self.to_end();
         self.id.set(id);
         spawn(async move {
             self.read().await;
@@ -425,12 +463,14 @@ impl Chat {
         self.problem.set(None);
         // At once: a second press sends nothing, and what is typed from now on is the next message.
         self.draft.set(String::new());
+        self.to_end();
         let last = self.messages.with_untracked(|m| m.last().cloned());
         self.pending.set(Some(Pending {
             serial,
             chat,
             text: message.clone(),
             after: last.and_then(|m| m["id"].as_i64()).unwrap_or_default(),
+            at_ms: client::now_ms(),
         }));
         spawn(async move {
             let sent = self
@@ -556,7 +596,9 @@ pub fn AssistantView() -> impl IntoView {
                 <section class="chat" aria-label="Chat">
                     <ChatHeader chat/>
                     <Log chat/>
+                    <ReplyStatus chat/>
                     <div class="chat-foot">
+                        <ToLatest chat/>
                         <div class="chat-composer">
                             <ProblemNote chat id="assistant-problem"/>
                             <Show when=move || available.get() fallback=no_field>
@@ -903,6 +945,7 @@ mod tests {
             chat: chat.to_owned(),
             text: "Why?".to_owned(),
             after: 0,
+            at_ms: 0.0,
         };
         assert!(!writes_elsewhere(Some("new"), "", Some(&pending(""))));
         assert!(!writes_elsewhere(Some("new"), "new", Some(&pending("new"))));

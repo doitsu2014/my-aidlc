@@ -104,6 +104,156 @@ async function errorsInView({ hub, page, name, phone }) {
   stop();
 }
 
+/** Types a message and sends it with Enter. */
+async function say(page, text) {
+  await page.click("#assistant-text");
+  await page.keyboard.type(text);
+  await page.keyboard.press("Enter");
+}
+const idle = (page) => until(() => page.$eval(LOG, (e) => e.ariaBusy === "false"));
+const field = (page) => page.$eval("#assistant-text", (e) => e.value);
+/** The visible button with this name in the last element that matches `root`. */
+const button = (page, root, label) =>
+  page.evaluateHandle((root, label) => [...([...document.querySelectorAll(root)].at(-1)?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === label), root, label).then((h) => h.asElement());
+
+/** AC5: a new chat. */
+async function welcome({ hub, page, name, shot }) {
+  hub.noChats();
+  await hub.open(page, "/assistant");
+  ui("AC5", (await has(page, LOG, PROMPT_TEXT)) && (await page.$$(".chat-prompt")).length === 4, `${name}: a new chat has four prompts and says what the Assistant cannot do`);
+  await shot("new");
+  const [first, , , last] = await page.$$(".chat-prompt");
+  await first.click();
+  ui("AC5", (await until(async () => (await focused(page)) === "assistant-text")) && (await field(page)) === "What waits for me?", `${name}: a prompt fills the field and moves the focus there`);
+  await page.keyboard.type(" Be short.");
+  await last.click();
+  ui("AC5", (await field(page)) === "What waits for me? Be short.\nMake a task for: ", `${name}: what was typed stays`);
+  ui("AC5", page.posts.length === 0, `${name}: nothing is sent`);
+}
+
+/** AC6, AC7: a long reply, its copy buttons, and a reply that failed. */
+async function messages({ hub, page, name, shot }) {
+  hub.noChats();
+  await hub.open(page, "/assistant");
+  await say(page, "Write the report of this week");
+  await has(page, LOG, "SELECT id FROM orders");
+  await idle(page);
+  const who = await page.$$eval(".msg", (all) => all.map((m) => `${m.querySelector("b").textContent} ${m.querySelector("time").textContent}`));
+  ui("AC6", who.length === 2 && /^You \d\d:\d\d$/.test(who[0]) && /^Assistant \d\d:\d\d$/.test(who[1]), `${name}: each message has its sender and time (${who})`);
+  const parts = await page.$eval(".msg .md", (md) => ["h2, h3, h4", "li", "a[href]", "table", "pre code"].filter((s) => !md.querySelector(s)));
+  ui("AC6", parts.length === 0, `${name}: heading, list, link, table and code are drawn ${parts}`);
+  const wide = await page.evaluate(() => [".md-table", ".md-copy pre"].map((s) => document.querySelector(s)).map((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).overflowX === "auto"));
+  ui("AC6", wide.every(Boolean), `${name}: the wide table and the code scroll in themselves (${wide})`);
+  ui("AC6", !(await scrollsSideways(page)) && (await page.$eval(LOG, (e) => e.scrollWidth <= e.clientWidth)), `${name}: the page and the conversation do not`);
+  await shot("long");
+
+  await hub.browser.defaultBrowserContext().overridePermissions(hub.origin, ["clipboard-read", "clipboard-sanitized-write"]);
+  await page.bringToFront();
+  const copied = () => page.evaluate(() => navigator.clipboard.readText());
+  const press = async (label) => {
+    // For 2 seconds a button says what came of the last press.
+    const find = () => page.evaluateHandle((label) => [...document.querySelectorAll(".msg button")].find((b) => (b.ariaLabel || b.textContent).trim() === label), label);
+    const b = await until(async () => (await find()).asElement());
+    await b.click();
+    return (said) => until(() => b.evaluate((b, said) => b.textContent.trim() === said, said), 1900);
+  };
+  for (const [label, want] of [["Copy reply", "| Intent | Stage |"], ["Copy code block 1", "cd api\nEXPORT_ROWS=10000 cargo test"], ["Copy code block 2", "SELECT id FROM orders;"]]) {
+    const says = await press(label);
+    const done = await says("Copied");
+    const text = await copied();
+    ui("AC7", done && text.includes(want) && (label === "Copy reply" ? text.startsWith("Three runs") : text.startsWith(want.slice(0, 6))), `${name}: "${label}" copies it and says "Copied"`);
+  }
+  ui("AC7", await until(async () => (await textOf(page, ".msg-tools button")) === "Copy reply", 4000), `${name}: and says what it is for again`);
+  await page.evaluate(() => (navigator.clipboard.writeText = () => Promise.reject(new Error("refused"))));
+  ui("AC7", (await (await press("Copy reply"))("Not copied")) && (await textOf(page, ".msg-tools")).includes("Select the text and copy it yourself."), `${name}: refused, it says "Not copied" and what to do`);
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true }));
+  ui("AC7", await (await press("Copy code block 1"))("Not copied"), `${name}: also without a clipboard`);
+
+  await say(page, "Fail after a word");
+  ui("AC6", await has(page, ".msg-failed", "This reply failed.The AI call failed: 529 overloaded"), `${name}: a failed reply says why`);
+  ui("AC6", (await page.$$eval(".msg .md", (all) => all.at(-1).textContent)) === "I looked at the first run.", `${name}: apart from what it said`);
+  await shot("failed");
+}
+
+/** AC10: what is sent shows at once, stays, and never shows twice. */
+async function sending({ hub, page, name, shot }) {
+  hub.noChats();
+  await hub.open(page, "/assistant");
+  for (const [chat, text] of [["a new chat", "Think about the gate"], ["an old chat", "Think once more"]]) {
+    hub.chatMayStart(false);
+    const held = await page.hold("/messages", "POST");
+    await page.evaluate((text) => {
+      window.seen = { least: 9, most: 0, elsewhere: false, moments: 0 };
+      window.watch?.disconnect();
+      window.watch = new MutationObserver(() => {
+        const n = [...document.querySelectorAll(".msg-me")].filter((m) => m.textContent.includes(text)).length;
+        if (!n && !window.seen.most) return;
+        window.seen.moments += 1;
+        window.seen.least = Math.min(window.seen.least, n);
+        window.seen.most = Math.max(window.seen.most, n);
+        window.seen.elsewhere ||= document.querySelector(".chat").textContent.includes("in another chat");
+      });
+      window.watch.observe(document.querySelector(".chat"), { childList: true, subtree: true, characterData: true });
+    }, text);
+    await say(page, text);
+    const shows = () => page.evaluate((text) => {
+      const all = [...document.querySelectorAll(".msg")].map((m) => m.textContent);
+      return all.at(-2)?.includes(text) && all.at(-1).includes("Thinking…") && !!document.getElementById("assistant-stop") && !document.getElementById("assistant-send");
+    }, text);
+    ui("AC10", await until(shows, 1000), `${name}, ${chat}: the message, "Thinking…" and Stop show within a second`);
+    let stays = true;
+    for (const end = performance.now() + 3000; performance.now() < end; await new Promise((r) => setTimeout(r, 100))) stays &&= await shows();
+    ui("AC10", stays && held.held.length === 1, `${name}, ${chat}: and stay for 3 seconds while the hub has nothing`);
+    if (chat === "a new chat") await shot("sent");
+    await held.release();
+    await until(() => page.evaluate(() => document.querySelector(".chat-row[aria-current]")));
+    await new Promise((r) => setTimeout(r, 1600));
+    ui("AC10", await shows(), `${name}, ${chat}: also while the hub waits for the first word`);
+    hub.chatMayStart(true);
+    await until(async () => (await page.$$eval(".msg", (all) => all.at(-1).textContent)).includes("One gate waits"));
+    await idle(page);
+    const seen = await page.evaluate(() => (window.watch.disconnect(), window.seen));
+    ui("AC10", seen.least === 1 && seen.most === 1 && !seen.elsewhere, `${name}, ${chat}: no moment without it, twice or "in another chat" ${JSON.stringify(seen)}`);
+  }
+}
+
+/** AC11, AC12: a reply while it is written: motion, and what a person who scrolled up sees. */
+async function writing({ hub, page, name, shot }) {
+  hub.noChats();
+  const talk = Array.from({ length: 12 }, (_, i) => ({ role: i % 2 ? "assistant" : "person", text: `Line ${i + 1}. ${"The export is slow. ".repeat(12)}` }));
+  const id = hub.chat("Why is the export slow?", { minutes: 5, messages: talk });
+  await hub.open(page, "/assistant");
+  await has(page, LOG, "Line 12.");
+  const place = () => page.$eval(LOG, (e) => ({ top: e.scrollTop, left: e.scrollHeight - e.scrollTop - e.clientHeight }));
+  ui("AC12", await until(async () => (await place()).left < 2), `${name}: a chat opens at its end`);
+  const animations = () => page.evaluate(() => document.getAnimations().length);
+  hub.chatMayEnd(false);
+  await say(page, "Why is it blocked?");
+  await has(page, LOG, "The build stopped");
+  await has(page, LOG, "Writing…");
+  ui("AC12", (await until(async () => (await place()).left < 2)) && !(await page.$("#log-latest")), `${name}: the view follows new text at the end`);
+  ui("AC7", !(await button(page, ".msg", "Copy reply")), `${name}: a reply in progress has no copy button`);
+  ui("AC11", (await animations()) > 0, `${name}: the dots move`);
+  await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
+  ui("AC11", (await animations()) === 0, `${name}: with reduced motion nothing moves`);
+  await page.emulateMediaFeatures([]);
+  await shot("writing");
+
+  await page.$eval(LOG, (e) => (e.scrollTop = 200));
+  ui("AC12", (await until(() => page.$("#log-latest"))) && (await textOf(page, "#log-latest")) === "Newest message", `${name}: scrolled up, a button leads to the end`);
+  const before = (await place()).top;
+  hub.sql(`c.execute("INSERT INTO assistant_actions(hub,chat,state,at_ms,json) VALUES(?,?,'open',?,?)", (args[0], args[1], args[2], json.dumps({"action": {"kind": "run", "intent": "sample"}})))`, hub.dir, id, Date.now());
+  ui("AC12", await until(async () => (await textOf(page, "#log-latest")) === "New proposal"), `${name}: it names a new proposal`);
+  hub.chatMayEnd(true);
+  await has(page, LOG, "10,000 rows");
+  await idle(page);
+  await new Promise((r) => setTimeout(r, 300));
+  ui("AC12", (await place()).top === before && (await focused(page)) === "assistant-text", `${name}: neither text nor the proposal moves the view or the focus`);
+  await shot("scrolled-up");
+  await page.click("#log-latest");
+  ui("AC12", (await until(async () => (await place()).left < 2)) && (await until(async () => !(await page.$("#log-latest")))), `${name}: the button leads to the end and goes away`);
+}
+
 /** Runs all of it at both sizes and prints its own count. */
 export async function assistantUi(hub, out) {
   for (const [name, width, height] of VIEWPORTS) {
@@ -112,7 +262,7 @@ export async function assistantUi(hub, out) {
     await page.change("/api/resources", (v) => ({ ...v, host: "hub-host" }));
     const shot = (what) => page.screenshot({ path: path.join(out, `assistant-ui-${name}-${what}.png`) });
     const run = { hub, page, name, phone: name === "narrow", shot };
-    for (const part of [chatList, errorsInView]) await part(run);
+    for (const part of [chatList, errorsInView, welcome, messages, sending, writing]) await part(run);
     ui("AC21", !(await scrollsSideways(page)), `${name}: the page does not scroll sideways`);
     ui("AC21", page.problems.length === 0, `${name}: no script error or policy message ${page.problems.join("; ")}`);
     await page.close();

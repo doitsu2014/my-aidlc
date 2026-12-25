@@ -13,6 +13,8 @@ pub(crate) enum Icon {
     Check,
     Cross,
     Warning,
+    Down,
+    Stop,
 }
 
 impl Icon {
@@ -25,6 +27,8 @@ impl Icon {
             Icon::Copy => "M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3",
             Icon::Check => "m3 8.5 3.2 3.2L13 4.8",
             Icon::Cross => "m4 4 8 8M12 4l-8 8",
+            Icon::Down => "M8 3v9.5M4 8.8l4 4 4-4",
+            Icon::Stop => "M4.5 4.5h7v7h-7z",
             Icon::Warning => "M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1",
         }
     }

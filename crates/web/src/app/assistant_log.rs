@@ -1,7 +1,11 @@
 //! The conversation: messages, proposals and unsaved memory entries, in the order they came.
 
+use super::icon::{icon, Icon};
+use super::rail::Time;
 use super::{Chat, Pending};
-use crate::app::client::{self, overlay_open, NavLink};
+use crate::app::client::{self, overlay_open, CopyButton, NavLink};
+use crate::app::format::short_time;
+use crate::app::logo::Logo;
 use crate::app::markdown::MarkdownDoc;
 use crate::app::palette::next_tick;
 use crate::app::settings::{rows_of, text};
@@ -135,6 +139,32 @@ fn named_intents(reply: &str) -> Vec<String> {
     found
 }
 
+/// What a failed reply said, and why it failed: the hub stores the reason as the last paragraph.
+fn split_reason(words: &str) -> (&str, &str) {
+    let words = words.trim();
+    let (said, why) = words.rsplit_once("\n\n").unwrap_or(("", words));
+    (said.trim_end(), why)
+}
+
+/// The example prompts of a new chat: what the button says, and the text it puts in the field.
+const PROMPTS: [(&str, &str); 4] = [
+    ("What waits for me?", "What waits for me?"),
+    ("Why is an intent blocked?", "Why is an intent blocked?"),
+    (
+        "What went wrong in the last failed run?",
+        "What went wrong in the last failed run?",
+    ),
+    ("Make a task for…", "Make a task for: "),
+];
+
+/// The draft with an example prompt on a line of its own after what was typed.
+fn with_prompt(draft: &str, prompt: &str) -> String {
+    match draft {
+        "" => prompt.to_owned(),
+        typed => format!("{typed}\n{prompt}"),
+    }
+}
+
 /// The conversation. New text is announced when the reply is complete, not at every word.
 #[component]
 pub(super) fn Log(chat: Chat) -> impl IntoView {
@@ -151,22 +181,155 @@ pub(super) fn Log(chat: Chat) -> impl IntoView {
         })
     });
     focus_new_card(chat, shown);
+    Effect::new(move |_| {
+        // All that changes its height or the height of its window.
+        shown.track();
+        chat.messages.track();
+        chat.memory.track();
+        chat.page.track();
+        chat.draft.track();
+        chat.problem.track();
+        chat.side.open.track();
+        next_tick(move || chat.follow_log());
+    });
+    // An error ends it: the page may never know more.
+    let reading = move || {
+        let waits = !chat.is_new() || chat.page.with(Value::is_null);
+        shown.with(Vec::is_empty) && waits && chat.problem.with(Option::is_none)
+    };
+    let welcome = move || shown.with(Vec::is_empty) && chat.is_new() && !reading();
     let row = move |entry: Entry| match entry {
         Entry::Message(id) => ui! { <Message chat id/> }.into_any(),
         Entry::Action(id) => ui! { <ActionCard chat id/> }.into_any(),
         Entry::Memory(id) => ui! { <MemoryCard chat id/> }.into_any(),
         Entry::Pending(_) => ui! { <PendingMessage chat/> }.into_any(),
-        Entry::Thinking(_) => ui! { <Thinking/> }.into_any(),
+        Entry::Thinking(_) => ui! { <Thinking chat/> }.into_any(),
     };
     ui! {
-        <div class="chat-log" role="log" aria-label="Conversation" tabindex="0" node_ref=chat.log aria-busy=move || chat.is_busy().to_string()>
-            <Show when=move || shown.with(Vec::is_empty)>
-                <p class="m-0 text-sm text-muted">"Ask why an intent is blocked, what waits for you, or ask for a task. The Assistant reads this hub and proposes changes; you confirm each one. It cannot decide gates, merge, delete or change settings."</p>
-            </Show>
-            <For each=move || shown.get() key=Entry::clone children=row/>
+        <div class="chat-log" role="log" aria-label="Conversation" tabindex="0" node_ref=chat.log aria-busy=move || chat.is_busy().to_string()
+            on:scroll=move |_| chat.scrolled()>
+            <Show when=reading><p class="chat-col m-0 text-sm text-muted">"Reading…"</p></Show>
+            <Show when=welcome><Welcome chat/></Show>
+            <div class="chat-col"><For each=move || shown.get() key=Entry::clone children=row/></div>
         </div>
     }
     .into_any()
+}
+
+/// A new chat: what the Assistant does, and questions to start with.
+#[component]
+fn Welcome(chat: Chat) -> impl IntoView {
+    let available = move || chat.page.with(|p| p["available"] != false);
+    let prompts = move || {
+        let all = PROMPTS.map(|(label, prompt)| {
+            let fill = move |_| {
+                chat.draft.update(|d| *d = with_prompt(d, prompt));
+                next_tick(|| client::focus("assistant-text"));
+            };
+            ui! { <button type="button" class="chat-prompt" on:click=fill>{icon(Icon::Chats)}<span>{label}</span></button> }
+        });
+        ui! { <div class="chat-prompts">{all.collect_view()}</div> }
+    };
+    ui! {
+        <div class="chat-welcome">
+            <Logo/>
+            <h3>"What do you want to know about this hub?"</h3>
+            <p>"Ask why an intent is blocked, what waits for you, or ask for a task. The Assistant reads this hub and proposes changes; you confirm each one. It cannot decide gates, merge, delete or change settings."</p>
+            <Show when=available>{prompts}</Show>
+        </div>
+    }
+    .into_any()
+}
+
+/// Leads to the end of the conversation while the person looks at an older part.
+#[component]
+pub(super) fn ToLatest(chat: Chat) -> impl IntoView {
+    let words = move || match chat.new_card.get() {
+        true => "New proposal",
+        false => "Newest message",
+    };
+    let go = move |_| {
+        chat.to_end();
+        // The button goes away.
+        if let Some(log) = chat.log.get_untracked() {
+            let _ = log.focus();
+        }
+    };
+    ui! {
+        <Show when=move || !chat.at_end.get()>
+            <button type="button" id="log-latest" class="btn btn-sm chat-latest" on:click=go>{icon(Icon::Down)}{words}</button>
+        </Show>
+    }
+    .into_any()
+}
+
+/// Says to a screen reader when a reply starts and how it ends, if that happens while the page is
+/// open.
+#[component]
+pub(super) fn ReplyStatus(chat: Chat) -> impl IntoView {
+    let now = Memo::new(move |_| {
+        let sent = chat.pending.with(Option::is_some);
+        let newest = chat.messages.with(|m| {
+            let reply = m.last().filter(|m| m["role"] == "assistant")?;
+            Some((reply["id"].as_i64()?, text(&reply["state"])))
+        });
+        (sent, newest)
+    });
+    let words = RwSignal::new("");
+    Effect::new(move |before: Option<(String, Heard)>| {
+        let (sent, newest) = now.get();
+        let id = chat.id.get();
+        // A new chat that gets its id is the same chat.
+        let before = before
+            .filter(|(old, _)| *old == id || (old.is_empty() && sent))
+            .map(|(_, heard)| heard);
+        let (heard, said) = hear(before, sent, newest);
+        if let Some(said) = said {
+            words.set(said);
+        }
+        (id, heard)
+    });
+    ui! { <p class="sr-only" role="status">{words}</p> }.into_any()
+}
+
+/// What `ReplyStatus` knows about the shown chat.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Heard {
+    writes: bool,
+    /// The newest reply that ended.
+    ended: Option<i64>,
+}
+
+/// What is known now, and what to say about the change; nothing about a chat that was just opened.
+fn hear(
+    before: Option<Heard>,
+    sent: bool,
+    newest: Option<(i64, String)>,
+) -> (Heard, Option<&'static str>) {
+    let known = before.unwrap_or_default();
+    let writing = newest.as_ref().is_some_and(|(_, state)| state == "writing");
+    if sent || writing {
+        let said = (before.is_some() && !known.writes).then_some("The Assistant is writing.");
+        let heard = Heard {
+            writes: true,
+            ..known
+        };
+        return (heard, said);
+    }
+    let ended = newest.as_ref().map(|(id, _)| *id);
+    let said =
+        newest
+            .filter(|_| known.writes && ended != known.ended)
+            .map(|(_, state)| match state.as_str() {
+                "failed" => "The reply failed.",
+                "interrupted" => "The reply was stopped.",
+                _ => "The reply is complete.",
+            });
+    let heard = Heard {
+        writes: false,
+        ended,
+    };
+    (heard, said)
 }
 
 /// Moves the focus to a proposal that is new in the open chat, but never away from a person who
@@ -185,7 +348,11 @@ fn focus_new_card(chat: Chat, shown: Memo<Vec<Entry>>) {
             .iter()
             .rfind(|c| before.as_ref().is_some_and(|(_, known)| !known.contains(c)));
         let writes = chat.draft.with_untracked(|d| !d.trim().is_empty());
-        if let Some(card) = new.filter(|_| same_chat && !writes && !overlay_open()) {
+        let new = new.filter(|_| same_chat);
+        // Focus scrolls, and nothing may move the view of a person who reads an older part.
+        if new.is_some() && !chat.at_end.get_untracked() {
+            chat.new_card.set(true);
+        } else if let Some(card) = new.filter(|_| !writes && !overlay_open()) {
             let target = card_id(card);
             next_tick(move || client::focus(&target));
         }
@@ -209,6 +376,40 @@ fn row(rows: &[Value], id: i64) -> Value {
     found.cloned().unwrap_or_default()
 }
 
+/// Who wrote a message and when.
+fn who(name: &'static str, at: Signal<f64>) -> impl IntoView {
+    ui! { <div class="msg-who"><b>{name}</b>" "<Time at/></div> }
+}
+
+/// The name of a message for a screen reader.
+fn spoken(name: &'static str, at: Signal<f64>) -> impl Fn() -> String + Send + Sync + 'static {
+    move || {
+        let time = short_time(at.get(), client::now_ms(), client::tz_offset_min());
+        format!("{name}, {time}")
+    }
+}
+
+fn person(at: Signal<f64>, words: impl IntoView + 'static) -> AnyView {
+    ui! {
+        <article class="msg msg-me" aria-label=spoken("You", at)>
+            {who("You", at)}
+            <div class="msg-body">{words}</div>
+        </article>
+    }
+    .into_any()
+}
+
+fn reply(at: Signal<f64>, body: impl IntoView + 'static) -> AnyView {
+    ui! {
+        <article class="msg" aria-label=spoken("Assistant", at)>
+            <span class="msg-logo"><Logo/></span>
+            {who("Assistant", at)}
+            <div class="msg-body">{body}</div>
+        </article>
+    }
+    .into_any()
+}
+
 /// The person's message until the hub has it.
 #[component]
 fn PendingMessage(chat: Chat) -> impl IntoView {
@@ -216,47 +417,80 @@ fn PendingMessage(chat: Chat) -> impl IntoView {
     let words = chat
         .pending
         .with_untracked(|p| p.as_ref().map(|p| p.text.trim().to_owned()));
-    ui! { <div class="msg msg-me"><span class="sr-only">"You: "</span>{words}</div> }.into_any()
+    person(sent_at(chat), words)
 }
 
 #[component]
-fn Thinking() -> impl IntoView {
-    ui! { <div class="msg"><span class="sr-only">"Assistant: "</span><p class="m-0 text-xs text-muted">"Thinking…"</p></div> }
-        .into_any()
+fn Thinking(chat: Chat) -> impl IntoView {
+    reply(sent_at(chat), live("Thinking…"))
+}
+
+/// When the message that is being sent was sent, by the clock of this browser.
+fn sent_at(chat: Chat) -> Signal<f64> {
+    let at = chat.pending.with_untracked(|p| p.as_ref().map(|p| p.at_ms));
+    Signal::stored(at.unwrap_or_default())
+}
+
+/// A sign that something is being done.
+fn live(words: &'static str) -> impl IntoView {
+    ui! { <p class="chat-live"><span class="chat-dots" aria-hidden="true"><i></i><i></i><i></i></span>{words}</p> }
 }
 
 #[component]
 fn Message(chat: Chat, id: i64) -> impl IntoView {
     let message = Memo::new(move |_| chat.messages.with(|m| row(m, id)));
-    let body = move || {
-        let m = message.get();
-        let words = text(&m["text"]);
-        if m["role"] == "person" {
-            return ui! { <div class="msg msg-me"><span class="sr-only">"You: "</span>{words}</div> }
-                .into_any();
-        }
-        let failed = m["state"] == "failed";
-        let note = match m["state"].as_str() {
-            Some("writing") => "Writing…",
-            Some("interrupted") => "Stopped before the end.",
-            Some("failed") => "This reply failed.",
-            _ => "",
+    let at = Signal::derive(move || message.with(|m| m["at_ms"].as_f64().unwrap_or_default()));
+    let words = Memo::new(move |_| message.with(|m| text(&m["text"])));
+    if message.with_untracked(|m| m["role"] == "person") {
+        return person(at, move || words.get());
+    }
+    let state = Memo::new(move |_| message.with(|m| text(&m["state"])));
+    let is = move |wanted: &'static str| state.with(|s| s == wanted);
+    // Apart from the text, so that the text and the moving dots are not drawn again together.
+    let doc = move || {
+        let said = match is("failed") {
+            true => words.with(|w| split_reason(w).0.to_owned()),
+            false => words.get(),
         };
-        let links = named_intents(&words)
-            .into_iter()
+        (!said.is_empty()).then(|| ui! { <MarkdownDoc text=said copy=is("done")/> })
+    };
+    let links = move || {
+        let named = words.with(|w| named_intents(w)).into_iter();
+        let links = named
             .map(|id| ui! { <NavLink class="btn btn-sm" href=format!("/board/intent/{id}")>{format!("Open {id}")}</NavLink> })
             .collect_view();
+        ui! { <div class="acts">{links}</div> }
+    };
+    let empty = Memo::new(move |_| words.with(String::is_empty));
+    let writes = move || {
+        is("writing").then(|| match empty.get() {
+            true => live("Thinking…"),
+            false => live("Writing…"),
+        })
+    };
+    let copy = move || {
+        ui! { <div class="msg-tools"><CopyButton label="Copy reply" text=words.get()/></div> }
+    };
+    let failed = move || {
         ui! {
-            <div class="msg" class:msg-failed=failed>
-                <span class="sr-only">"Assistant: "</span>
-                <MarkdownDoc text=words/>
-                <div class="acts">{links}</div>
-                {(!note.is_empty()).then(|| ui! { <p class="m-0 text-xs text-muted">{note}</p> })}
+            <div class="msg-end msg-failed">
+                <span class="badge plain err">{icon(Icon::Cross)}"This reply failed."</span>
+                <span>{move || words.with(|w| split_reason(w).1.to_owned())}</span>
             </div>
         }
-        .into_any()
     };
-    body
+    let stopped = move || {
+        ui! { <div class="msg-end"><span class="badge plain">{icon(Icon::Stop)}"Stopped before the end."</span></div> }
+    };
+    let body = ui! {
+        {doc}
+        {links}
+        {writes}
+        <Show when=move || is("failed")>{failed}</Show>
+        <Show when=move || is("interrupted")>{stopped}</Show>
+        <Show when=move || is("done")>{copy}</Show>
+    };
+    reply(at, body)
 }
 
 /// A proposed change: the full text of every field, and the two decisions while it is open.
@@ -366,6 +600,7 @@ mod tests {
             chat: "c".to_owned(),
             text: "Why? ".to_owned(),
             after: 2,
+            at_ms: 0.0,
         };
         let person = |id: i64| json!({"id": id, "at_ms": id, "role": "person", "text": "Why?"});
         let shown = |messages: &[Value]| {
@@ -403,6 +638,46 @@ mod tests {
                 ("surprise", "1")
             ]
         );
+    }
+
+    #[test]
+    fn split_reason_takes_the_last_paragraph() {
+        let (said, why) = split_reason("First.\n\nSecond.\n\nThe AI call failed: 529");
+        assert_eq!(
+            (said, why),
+            ("First.\n\nSecond.", "The AI call failed: 529")
+        );
+        assert_eq!(split_reason("No login"), ("", "No login"));
+        assert_eq!(split_reason(""), ("", ""));
+    }
+
+    #[test]
+    fn with_prompt_keeps_what_was_typed() {
+        assert_eq!(with_prompt("", "What waits for me?"), "What waits for me?");
+        assert_eq!(
+            with_prompt("In short:", "What waits for me?"),
+            "In short:\nWhat waits for me?"
+        );
+    }
+
+    /// A screen reader hears what the page saw, and nothing about a chat that was opened.
+    #[test]
+    fn hear_tells_the_start_and_the_end_of_a_reply() {
+        let reply = |id: i64, state: &str| Some((id, state.to_owned()));
+        let (opened, said) = hear(None, false, reply(2, "done"));
+        assert_eq!(said, None);
+        let (writes, said) = hear(Some(opened), true, reply(2, "done"));
+        assert_eq!(said, Some("The Assistant is writing."));
+        assert_eq!(hear(Some(writes), false, reply(4, "writing")).1, None);
+        for (state, want) in [
+            ("done", "The reply is complete."),
+            ("failed", "The reply failed."),
+            ("interrupted", "The reply was stopped."),
+        ] {
+            assert_eq!(hear(Some(writes), false, reply(4, state)).1, Some(want));
+        }
+        let refused = hear(Some(writes), false, reply(2, "done"));
+        assert_eq!(refused.1, None, "the hub took no message");
     }
 
     #[test]
