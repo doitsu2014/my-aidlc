@@ -346,6 +346,146 @@ async function memoryCard({ hub, page, name, shot }) {
   ui("AC19", (await until(async () => !(await page.$(CARD)))) && (await focused(page)) === "assistant-text", `${name}: after the decision it is gone, and the focus is in the field`);
 }
 
+const UNKNOWN = "A proposal from this reply has an unknown result: it may have happened. Look at the board first. If it is still needed, write a new message.";
+const CARRIED_OUT = "A proposal from this reply was already carried out, and trying again could do it twice. Write a new message instead.";
+const OPEN = "Decide the open proposal first.";
+
+/** AC8, AC9: "Try again" sends the same message once, and never when something could be done twice. */
+async function tryAgain({ hub, page, name, shot }) {
+  const can = () => until(() => page.$eval("#retry", (b) => !b.disabled).catch(() => false));
+  /** Off, with this reason beside it and as its description. */
+  const off = (why) => until(() => page.evaluate((why) => {
+    const b = document.getElementById("retry");
+    return !!b?.disabled && document.getElementById(b.getAttribute("aria-describedby"))?.textContent === why;
+  }, why));
+  const sent = () => page.posts.filter((p) => p.path.endsWith("/messages")).map((p) => p.body);
+  const press = () => page.$eval("#retry", (b) => b.click());
+  const settle = () => new Promise((r) => setTimeout(r, 400));
+  const tasks = () => JSON.parse(hub.cli(["task", "list", "--json"])).length;
+  const open = async () => {
+    await hub.open(page, "/assistant");
+    await until(() => page.evaluate(() => !!document.querySelector(".msg, .chat-prompt")));
+  };
+  const replies = () => page.$$eval(".msg:not(.msg-me)", (all) => all.length);
+  const chatId = () => page.$eval('.chat-row[aria-current="true"]', (r) => r.id.replace("chat-", ""));
+
+  // ---- A failed reply, then a stopped one ----
+  hub.noChats();
+  hub.chatMayEnd(true);
+  await open();
+  await say(page, "Fail now");
+  await idle(page);
+  ui("AC8", await can(), `${name}: a failed reply can be asked for again`);
+  await page.type("#assistant-text", "My draft");
+  page.posts.length = 0;
+  await press();
+  ui("AC8", (await until(async () => (await replies()) === 2)) && (await idle(page)) && (await can()), `${name}: a new reply comes after it`);
+  ui("AC8", JSON.stringify(sent()) === JSON.stringify([{ text: "Fail now", chat: await chatId() }]), `${name}: with one message of the same text in the same chat ${JSON.stringify(sent())}`);
+  ui("AC8", (await field(page)) === "My draft" && (await focused(page)) === "assistant-text", `${name}: the draft stays, with the focus in the field`);
+  ui("AC8", (await page.$$("#retry")).length === 1 && (await page.$$eval(".msg", (all) => !!all.at(-1).querySelector("#retry"))), `${name}: only the newest reply has the button`);
+
+  let stop = await page.reply("POST", "/messages", 409, { error: "profile", message: 'profile "corp" has no key set' });
+  await press();
+  ui("AC8", (await has(page, "#assistant-problem", "No reply")) && (await can()) && (await field(page)) === "My draft", `${name}: refused, it says so and the button stays (canned answer)`);
+  stop();
+  stop = await page.reply("GET", "/api/assistant", 500, { error: "hub_unavailable", message: "the hub does not answer" });
+  page.posts.length = 0;
+  await press();
+  ui("AC9", (await has(page, "#assistant-problem", "Not updated")) && sent().length === 0, `${name}: nothing is sent when the page cannot look first (canned answer)`);
+  stop();
+
+  // ---- Another tab was faster ----
+  const other = await hub.page(1440, 900);
+  await hub.open(other, "/assistant");
+  await until(() => other.$eval("#retry", (b) => !b.disabled).catch(() => false));
+  await other.$eval("#retry", (b) => b.click());
+  await until(async () => (await other.$$(".msg-me")).length === 3);
+  await idle(other);
+  await other.close();
+  await page.bringToFront();
+  await press();
+  const shown = await until(async () => (await replies()) === 3);
+  await settle();
+  ui("AC9", shown && sent().length === 0, `${name}: a tab that is out of date sends nothing and shows what is new`);
+
+  hub.noChats();
+  await open();
+  hub.chatMayEnd(false);
+  await say(page, "Why is it blocked?");
+  await has(page, LOG, "The build stopped");
+  await page.click("#assistant-stop");
+  ui("AC8", (await has(page, LOG, "Stopped before the end.")) && (await can()), `${name}: a stopped reply can be asked for again`);
+  hub.chatMayEnd(true);
+  page.posts.length = 0;
+  await press();
+  ui("AC8", (await has(page, LOG, "10,000 rows")) && JSON.stringify(sent()) === JSON.stringify([{ text: "Why is it blocked?", chat: await chatId() }]), `${name}: with the same message`);
+  await idle(page);
+  ui("AC8", !(await page.$("#retry")), `${name}: and the older reply has no button`);
+
+  // ---- A stopped reply that proposed something ----
+  const stopped = async () => {
+    hub.noChats();
+    await open();
+    hub.chatMayEnd(false);
+    await say(page, "Make a task and explain it");
+    await page.waitForSelector(CARD);
+    await has(page, LOG, "I prepared it");
+    await page.click("#assistant-stop");
+    await has(page, LOG, "Stopped before the end.");
+    hub.chatMayEnd(true);
+  };
+  await stopped();
+  ui("AC9", await off(OPEN), `${name}: off while its proposal is open`);
+  await shot("stopped-open");
+  page.posts.length = 0;
+  await press();
+  await settle();
+  ui("AC9", sent().length === 0, `${name}: a press sends nothing`);
+  await (await button(page, CARD, "Do not")).click();
+  ui("AC9", await can(), `${name}: (a) on after "Do not"`);
+
+  await stopped();
+  const before = tasks();
+  await off(OPEN);
+  await (await button(page, CARD, "Create task")).click();
+  ui("AC9", (await has(page, CARD, "Done. Confirmed")) && (await off(CARRIED_OUT)), `${name}: (b) off after the task was made`);
+  await shot("stopped-done");
+  await open();
+  ui("AC9", await off(CARRIED_OUT), `${name}: (b) also after a reload`);
+  await press();
+  await settle();
+  ui("AC9", sent().length === 0 && tasks() === before + 1, `${name}: (b) a press sends nothing, and there is one task more`);
+
+  // ---- The other states ----
+  const ended = [{ role: "person", text: "Make a task" }, { role: "assistant", state: "interrupted", text: "I prepared" }];
+  const seeded = async (more, messages = ended) => {
+    hub.noChats();
+    hub.chat("Make a task", { messages, ...more });
+    await open();
+  };
+  await seeded({ proposals: [{ state: "claimed", action: TASK }] });
+  ui("AC9", await off(UNKNOWN), `${name}: (c) off when the result is unknown`);
+  await shot("stopped-unknown");
+  for (const state of ["expired", "failed"]) {
+    await seeded({ proposals: [{ state, action: TASK, error: "already running" }] });
+    ui("AC9", await can(), `${name}: (d) on when the proposal is "${state}"`);
+  }
+  const earlier = [{ role: "person", text: "First", minutes: 9 }, { role: "assistant", text: "Done.", minutes: 9 }];
+  await seeded({ proposals: [{ state: "done", action: TASK, result: "t-0001", minutes: 8 }] }, [...earlier, ...ended]);
+  ui("AC9", await can(), `${name}: on when only an earlier exchange was carried out`);
+  await seeded({ proposals: [{ state: "open", action: TASK, minutes: 8 }] }, [...earlier, ...ended]);
+  ui("AC9", await off(OPEN), `${name}: off while a proposal of an earlier exchange is open`);
+
+  await seeded({ facts: [{ text: "Prefer small tasks." }] });
+  ui("AC9", await off(OPEN), `${name}: off while a memory entry waits`);
+  await (await button(page, CARD, "Do not")).click();
+  ui("AC9", await can(), `${name}: on after it was refused`);
+  await seeded({ facts: [{ text: "Prefer small tasks." }] });
+  await off(OPEN);
+  await (await button(page, CARD, "Save to memory")).click();
+  ui("AC9", await off(CARRIED_OUT), `${name}: off after it was saved`);
+}
+
 /** Runs all of it at both sizes and prints its own count. */
 export async function assistantUi(hub, out) {
   for (const [name, width, height] of VIEWPORTS) {
@@ -354,7 +494,7 @@ export async function assistantUi(hub, out) {
     await page.change("/api/resources", (v) => ({ ...v, host: "hub-host" }));
     const shot = (what) => page.screenshot({ path: path.join(out, `assistant-ui-${name}-${what}.png`) });
     const run = { hub, page, name, phone: name === "narrow", shot };
-    for (const part of [chatList, errorsInView, welcome, messages, sending, writing, proposals, memoryCard]) await part(run);
+    for (const part of [chatList, errorsInView, welcome, messages, sending, writing, proposals, memoryCard, tryAgain]) await part(run);
     ui("AC21", !(await scrollsSideways(page)), `${name}: the page does not scroll sideways`);
     ui("AC21", page.problems.length === 0, `${name}: no script error or policy message ${page.problems.join("; ")}`);
     await page.close();

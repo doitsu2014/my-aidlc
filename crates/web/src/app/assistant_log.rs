@@ -2,7 +2,7 @@
 
 use super::icon::{icon, Icon};
 use super::rail::Time;
-use super::{Chat, Pending};
+use super::{Chat, Pending, Retry};
 use crate::app::client::{self, overlay_open, CopyButton, NavLink};
 use crate::app::format::short_time;
 use crate::app::logo::Logo;
@@ -519,11 +519,12 @@ fn Message(chat: Chat, id: i64) -> impl IntoView {
             <div class="msg-end msg-failed">
                 <span class="badge plain err">{icon(Icon::Cross)}"This reply failed."</span>
                 <span>{move || words.with(|w| split_reason(w).1.to_owned())}</span>
+                <TryAgain chat reply=id/>
             </div>
         }
     };
     let stopped = move || {
-        ui! { <div class="msg-end"><span class="badge plain">{icon(Icon::Stop)}"Stopped before the end."</span></div> }
+        ui! { <div class="msg-end"><span class="badge plain">{icon(Icon::Stop)}"Stopped before the end."</span><TryAgain chat reply=id/></div> }
     };
     let body = ui! {
         {doc}
@@ -534,6 +535,35 @@ fn Message(chat: Chat, id: i64) -> impl IntoView {
         <Show when=move || is("done")>{copy}</Show>
     };
     reply(at, body)
+}
+
+/// Sends the question of this reply again, while it is the newest one and nothing can happen twice.
+#[component]
+fn TryAgain(chat: Chat, reply: i64) -> impl IntoView {
+    let newest = Memo::new(move |_| {
+        let last = chat.messages.with(|m| m.last().map(|m| m["id"] == reply));
+        last == Some(true)
+    });
+    let retry = Memo::new(move |_| match newest.get() {
+        true => chat.retry(),
+        false => Retry::None,
+    });
+    let off = move || chat.retrying.get() || retry.with(|r| !matches!(r, Retry::Ready { .. }));
+    let why = move || match retry.get() {
+        Retry::Off(Some(why)) => why.words(),
+        _ => "",
+    };
+    let again = move |_| {
+        chat.try_again(reply);
+        client::focus("assistant-text");
+    };
+    ui! {
+        <Show when=move || retry.with(|r| *r != Retry::None)>
+            <button type="button" id="retry" class="btn btn-sm" aria-describedby="retry-why" disabled=off on:click=again>{icon(Icon::Again)}"Try again"</button>
+            <span id="retry-why" class="text-muted">{why}</span>
+        </Show>
+    }
+    .into_any()
 }
 
 /// A proposed change: the full text of every field, and the two decisions while it is open.

@@ -51,6 +51,8 @@ struct Chat {
     deciding: RwSignal<Vec<(String, Entry)>>,
     /// The newest reply, once it ended and the memory was read after that.
     settled: RwSignal<Option<i64>>,
+    /// "Try again" was pressed, and the page looks whether it still may.
+    retrying: RwSignal<bool>,
     /// The answers of [`API`] and of its memory.
     reads: StoredValue<Order>,
     memory_reads: StoredValue<Order>,
@@ -124,7 +126,6 @@ impl Order {
 
 /// Whether the newest reply can be asked for again. A second try can propose the same action
 /// again, so it stays off when an action of the first one was, or may have been, carried out.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
 enum Retry {
     /// The newest reply did not fail.
@@ -137,7 +138,6 @@ enum Retry {
     },
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Why {
     /// This page waits for the answer to a decision.
@@ -147,9 +147,28 @@ enum Why {
     Open,
 }
 
+impl Why {
+    fn words(self) -> &'static str {
+        match self {
+            Why::Waiting => "Wait for the result of the proposal.",
+            Why::Unknown => "A proposal from this reply has an unknown result: it may have happened. Look at the board first. If it is still needed, write a new message.",
+            Why::CarriedOut => "A proposal from this reply was already carried out, and trying again could do it twice. Write a new message instead.",
+            Why::Open => "Decide the open proposal first.",
+        }
+    }
+}
+
+/// Where a message comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Source {
+    /// The message field: it is emptied, and gets the text back when the hub refuses it.
+    Field,
+    /// "Try again" on a reply: the field keeps what the person typed there.
+    Reply,
+}
+
 /// The rule of "Try again". `deciding`: a decision in this chat is under way. `settled`: the reply
 /// whose memory entries are known.
-#[cfg_attr(not(test), allow(dead_code))]
 fn retry(
     chat: &str,
     messages: &[Value],
@@ -277,6 +296,7 @@ impl Chat {
             pending: RwSignal::new(None),
             deciding: RwSignal::new(vec![]),
             settled: RwSignal::new(None),
+            retrying: RwSignal::new(false),
             reads: StoredValue::default(),
             memory_reads: StoredValue::default(),
             sent: StoredValue::new(0),
@@ -361,18 +381,20 @@ impl Chat {
         false
     }
 
-    /// Whether the page now has this answer or a newer one.
+    /// Whether the page now has the memory of this answer or of a newer one.
     async fn read_memory(self) -> bool {
+        self.load_memory().await.is_ok()
+    }
+
+    async fn load_memory(self) -> Result<(), client::ApiError> {
         let Some(number) = self.memory_reads.try_update_value(Order::ask) else {
-            return false;
+            return Ok(());
         };
-        let Ok(got) = self.session.get(&format!("{API}/memory")).await else {
-            return false;
-        };
+        let got = self.session.get(&format!("{API}/memory")).await?;
         if self.memory_reads.try_update_value(|r| r.store(number)) == Some(true) {
             let _ = self.memory.try_set(rows_of(&got["entries"]));
         }
-        true
+        Ok(())
     }
 
     /// Follows new text while the end of the conversation is in view.
@@ -447,12 +469,60 @@ impl Chat {
         }));
     }
 
+    /// Whether the newest reply can be asked for again, as far as the page knows.
+    fn retry(self) -> Retry {
+        let (busy, settled) = (self.is_busy(), self.settled.get());
+        self.id.with(|id| {
+            let deciding = self.deciding.with(|all| all.iter().any(|(c, _)| c == id));
+            let proposals = self.page.with(|p| rows_of(&p["proposals"]));
+            self.messages.with(|messages| {
+                self.memory
+                    .with(|memory| retry(id, messages, &proposals, memory, deciding, settled, busy))
+            })
+        })
+    }
+
+    /// Sends the message of a reply that ended early again. It reads first: another tab may have
+    /// tried it already, or carried out what it proposed.
+    fn try_again(self, reply: i64) {
+        if self.retrying.get_untracked() {
+            return;
+        }
+        self.retrying.set(true);
+        self.problem.set(None);
+        let chat = self.id.get_untracked();
+        spawn(async move {
+            let known = self.load_memory().await;
+            let read = self.read().await;
+            let _ = self.retrying.try_set(false);
+            if self.id.try_get_untracked() != Some(chat) {
+                return;
+            }
+            match (known, untrack(move || self.retry())) {
+                // `read` says why itself.
+                _ if !read => {}
+                (Err(e), _) => self.fail("Not updated", &e),
+                (Ok(()), Retry::Ready { reply: now, text }) if now == reply => {
+                    self.post(text, Source::Reply);
+                }
+                // The page shows by now why not.
+                _ => {}
+            }
+        });
+    }
+
     /// Sends the draft. It comes back when the hub refuses it.
     fn send(self) {
         let message = self.draft.get_untracked();
         if message.trim().is_empty() || self.is_busy() {
             return;
         }
+        // At once: a second press sends nothing, and what is typed from now on is the next message.
+        self.draft.set(String::new());
+        self.post(message, Source::Field);
+    }
+
+    fn post(self, message: String, from: Source) {
         let chat = self.id.get_untracked();
         let mut body = json!({ "text": message });
         if !chat.is_empty() {
@@ -461,8 +531,6 @@ impl Chat {
         let serial = self.sent.get_value() + 1;
         self.sent.set_value(serial);
         self.problem.set(None);
-        // At once: a second press sends nothing, and what is typed from now on is the next message.
-        self.draft.set(String::new());
         self.to_end();
         let last = self.messages.with_untracked(|m| m.last().cloned());
         self.pending.set(Some(Pending {
@@ -499,8 +567,14 @@ impl Chat {
                     if waits {
                         self.pending.set(None);
                     }
-                    let _ = self.draft.try_update(|d| *d = put_back(&message, d));
-                    self.fail("No reply. Your message is kept", &e);
+                    match from {
+                        Source::Field => {
+                            let _ = self.draft.try_update(|d| *d = put_back(&message, d));
+                            self.fail("No reply. Your message is kept", &e);
+                        }
+                        // The message is in the chat already.
+                        Source::Reply => self.fail("No reply", &e),
+                    }
                 }
             }
             self.read().await;
