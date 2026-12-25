@@ -3,8 +3,10 @@
 //! layer maps that tree to Leptos nodes, so text is always a text node. The core of this file
 //! (`parse`, `safe_href`, `plain_text`, `is_markdown`) depends on no UI crate and is tested natively.
 
+use std::cell::Cell;
 use std::iter::Peekable;
 
+use crate::app::client::CopyButton;
 use crate::app::mermaid::MermaidBlock;
 use crate::app::ui;
 use leptos::prelude::*;
@@ -434,23 +436,53 @@ pub fn DocBody(#[prop(into)] text: String, markdown: bool) -> impl IntoView {
 }
 
 /// A Markdown document as Leptos nodes. Every string below becomes a text node or an attribute
-/// value; no HTML is parsed or injected.
+/// value; no HTML is parsed or injected. With `copy`, each code block has a copy button, and the
+/// keyboard can scroll code and tables.
 #[component]
-pub fn MarkdownDoc(#[prop(into)] text: String) -> impl IntoView {
-    let blocks = parse(&text).iter().map(block_view).collect_view();
+pub fn MarkdownDoc(#[prop(into)] text: String, #[prop(optional)] copy: bool) -> impl IntoView {
+    let count = CodeCount::default();
+    let blocks = blocks_view(&parse(&text), copy.then_some(&count));
     ui! { <div class="md">{blocks}</div> }
 }
 
-fn block_view(block: &Block) -> AnyView {
+/// Numbers the code blocks of a document, at any depth, for the names of their copy buttons.
+#[derive(Default)]
+struct CodeCount(Cell<usize>);
+
+impl CodeCount {
+    fn next(&self) -> usize {
+        self.0.set(self.0.get() + 1);
+        self.0.get()
+    }
+}
+
+/// `copy` is there when the document has copy buttons.
+fn block_view(block: &Block, copy: Option<&CodeCount>) -> AnyView {
     match block {
         Block::Heading { level, inlines } => heading_view(*level, inlines),
         Block::Paragraph(inlines) => ui! { <p>{inlines_view(inlines)}</p> }.into_any(),
-        Block::List { start, items } => list_view(*start, items),
-        Block::Quote(blocks) => ui! { <blockquote>{blocks_view(blocks)}</blockquote> }.into_any(),
-        Block::Table { aligns, head, rows } => table_view(aligns, head, rows),
+        Block::List { start, items } => list_view(*start, items, copy),
+        Block::Quote(blocks) => {
+            ui! { <blockquote>{blocks_view(blocks, copy)}</blockquote> }.into_any()
+        }
+        Block::Table { aligns, head, rows } => table_view(aligns, head, rows, copy.is_some()),
         Block::Code { lang, text } => {
             let class = lang.as_ref().map(|l| format!("language-{l}"));
-            ui! { <pre class="md-code"><code class=class>{text.clone()}</code></pre> }.into_any()
+            let Some(count) = copy else {
+                return ui! { <pre class="md-code"><code class=class>{text.clone()}</code></pre> }
+                    .into_any();
+            };
+            let name = format!("Copy code block {}", count.next());
+            ui! {
+                <div class="md-copy">
+                    <div class="md-copy-bar">
+                        <span class="flex-1">{lang.clone().unwrap_or_else(|| "text".to_owned())}</span>
+                        <CopyButton label="Copy" name text=text.clone()/>
+                    </div>
+                    <pre class="md-code" tabindex="0"><code class=class>{text.clone()}</code></pre>
+                </div>
+            }
+            .into_any()
         }
         Block::Mermaid { source } => mermaid_view(source),
         Block::RawHtml(html) => ui! { <pre class="md-raw">{html.clone()}</pre> }.into_any(),
@@ -458,8 +490,9 @@ fn block_view(block: &Block) -> AnyView {
     }
 }
 
-fn blocks_view(blocks: &[Block]) -> AnyView {
-    blocks.iter().map(block_view).collect_view().into_any()
+fn blocks_view(blocks: &[Block], copy: Option<&CodeCount>) -> AnyView {
+    let views = blocks.iter().map(|block| block_view(block, copy));
+    views.collect_view().into_any()
 }
 
 fn inlines_view(inlines: &[Inline]) -> AnyView {
@@ -478,10 +511,10 @@ fn heading_view(level: u8, inlines: &[Inline]) -> AnyView {
     }
 }
 
-fn list_view(start: Option<u64>, items: &[Vec<Block>]) -> AnyView {
+fn list_view(start: Option<u64>, items: &[Vec<Block>], copy: Option<&CodeCount>) -> AnyView {
     let items = items
         .iter()
-        .map(|item| ui! { <li>{blocks_view(item)}</li> })
+        .map(|item| ui! { <li>{blocks_view(item, copy)}</li> })
         .collect_view();
     match start {
         Some(start) => ui! { <ol start=start.to_string()>{items}</ol> }.into_any(),
@@ -489,7 +522,13 @@ fn list_view(start: Option<u64>, items: &[Vec<Block>]) -> AnyView {
     }
 }
 
-fn table_view(aligns: &[Align], head: &[Vec<Inline>], rows: &[Vec<Vec<Inline>>]) -> AnyView {
+/// `scrolls`: the keyboard reaches the table to scroll it.
+fn table_view(
+    aligns: &[Align],
+    head: &[Vec<Inline>],
+    rows: &[Vec<Vec<Inline>>],
+    scrolls: bool,
+) -> AnyView {
     let align_class = |column: usize| match aligns.get(column) {
         Some(Align::Left) => Some("md-left"),
         Some(Align::Center) => Some("md-center"),
@@ -513,7 +552,7 @@ fn table_view(aligns: &[Align], head: &[Vec<Inline>], rows: &[Vec<Vec<Inline>>])
         })
         .collect_view();
     ui! {
-        <div class="md-table">
+        <div class="md-table" tabindex=scrolls.then_some("0") role=scrolls.then_some("region") aria-label=scrolls.then_some("Table")>
             <table>
                 <thead><tr>{head}</tr></thead>
                 <tbody>{rows}</tbody>
@@ -835,6 +874,47 @@ mod tests {
         for raw in ["## ", "- item", "**", "|---", "```"] {
             assert!(!html.contains(raw), "{raw}: {html}");
         }
+    }
+
+    const CODE_AND_TABLE: &str =
+        "- one\n\n  ```bash\n  ls\n  ```\n\n> ```\n> two\n> ```\n\n| a |\n|---|\n| 1 |\n\n```rust\nfn x() {}\n```";
+
+    /// The other pages show documents without copy buttons.
+    #[test]
+    fn markdown_without_copy_is_unchanged() {
+        let html = render_md(CODE_AND_TABLE);
+
+        assert!(
+            html.contains(
+                "<pre class=\"md-code ui\"><code class=\"language-bash ui\">ls\n</code></pre>"
+            ),
+            "{html}"
+        );
+        assert!(html.contains("<div class=\"md-table ui\"><table"), "{html}");
+        for new in ["<button", "tabindex", "md-copy", "role="] {
+            assert!(!html.contains(new), "{new}: {html}");
+        }
+    }
+
+    #[test]
+    fn markdown_with_copy_numbers_code_blocks() {
+        let html = crate::app::render(crate::app::Mode::Hub, || {
+            ui! { <MarkdownDoc text=CODE_AND_TABLE copy=true/> }
+        });
+
+        assert_eq!(html.matches("<button").count(), 3, "{html}");
+        let at = |n: usize| {
+            let name = format!("aria-label=\"Copy code block {n}\"");
+            html.find(&name).unwrap_or_else(|| panic!("{name}: {html}"))
+        };
+        // The first is in a list, the second in a quote.
+        assert!(at(1) < at(2) && at(2) < at(3), "{html}");
+        // The table and the three code blocks can be scrolled with the keyboard.
+        assert_eq!(html.matches("tabindex=\"0\"").count(), 4, "{html}");
+        assert!(
+            html.contains("role=\"region\" aria-label=\"Table\""),
+            "{html}"
+        );
     }
 
     #[test]
