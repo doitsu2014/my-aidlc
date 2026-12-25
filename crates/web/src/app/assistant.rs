@@ -359,7 +359,7 @@ pub fn AssistantView() -> impl IntoView {
             <PageBar title="Assistant"/>
             <div class="page">
                 <div class="assistant">
-                    <section class="card chat" aria-label="Chat">
+                    <section class="card p-4 chat" aria-label="Chat">
                         <ChatBar chat/>
                         <Log chat/>
                         <Show when=move || available.get() fallback=move || ui! { <p class="m-0 label" role="status">{reason}</p> }>

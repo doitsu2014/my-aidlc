@@ -202,7 +202,7 @@
   .session-meter { width: 100%; max-width: 320px; height: 6px; accent-color: var(--color-muted); }
   /* The Assistant: the conversation scrolls inside its card, so the message field stays in view. */
   .assistant { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; align-items: start; }
-  .chat { display: flex; flex-direction: column; gap: 10px; height: calc(100dvh - 100px); min-height: 420px; padding: 14px 16px; }
+  .chat { display: flex; flex-direction: column; gap: 10px; height: calc(100dvh - 100px); min-height: 420px; }
   .chat-bar { display: flex; flex-wrap: wrap; gap: 8px; }
   .chat-bar .select { flex: 1 1 180px; min-width: 0; }
   .chat-log { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 12px; padding: 4px; }
