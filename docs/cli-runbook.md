@@ -229,6 +229,7 @@ dtech-aidlc status <id>                                               # stages, 
 - Each stage has a gate policy, `human` or `delegated` (`dtech-aidlc settings workflow --gates design=human,…`). Defaults: Plan to Test `delegated`, Deploy and Maintain `human`. A `human` stage waits as `awaiting_approval` for `dtech-aidlc approve|reject` or the board.
 - Runner states: `queued` → `running` → `awaiting_approval`, `needs_input` (the session asked questions: answer with `dtech-aidlc intent answer <id>` or on the board) or `blocked` (read the reason, fix, then `dtech-aidlc intent retry <id>`; nothing respawns on its own).
 - Control an intent: `intent run|pause|resume|retry <id>`; ship work in progress with `intent commit|pr|ship <id>`.
+- See the context of a running session with `dtech-aidlc session <id>`, and shorten it with `--compact`. `dtech-aidlc settings workflow --auto-compact 150000` makes new sessions compact by themselves about 33,000 tokens before that number; `auto` is Claude's default. Sessions you start yourself use `/context`, `/status` and `/compact`.
 - Build and later work in `<hub>/.dtech-aidlc/worktrees/<id>/<repo>` on branch `aidlc/<id>`. The hub never merges a PR.
 
 ### 7.5 Remove finished intents
@@ -373,6 +374,46 @@ dtech-aidlc-web                  # the same data in the browser: Monitor
 
 Use it to see where intents wait: a long gap before `gate.approved` is a review bottleneck, not a coding one. Set `DTECH_AIDLC_TELEMETRY=off` to turn it off. The intent list leaves out removed intents and says how many; their events still count, and `--json` lists them in `removed`. Usage numbers that are unknown show as `unknown`, never as a made-up zero.
 
+### 7.8 Checks with the real claude
+
+Run the contract tests when `claude` is updated. They use the installed `claude` with a scripted local model, so they need no login and cost nothing:
+
+```sh
+cargo build && cargo test --test claude_contract -- --ignored --nocapture
+```
+
+Four checks need a real model or a person. They use a scratch hub, cost tokens, and run in a plain terminal, logged in to `claude`. Write no prompt text, token or key into the evidence files.
+
+```sh
+cd <my-aidlc checkout>
+cargo leptos build --release && touch crates/web/build.rs && cargo build
+export PATH="$PWD/target/debug:$PATH"
+export DTECH_AIDLC_HOME="$(mktemp -d)"       # its own database, token and registry
+HUB="$(mktemp -d)/scratch"
+dtech-aidlc init --hub "$HUB" --name Scratch && cd "$HUB"
+dtech-aidlc repos add demo --github <owner/repo> --description "Demo"   # a repo you may push to
+dtech-aidlc-web --port 7599                  # open the printed link; use a second terminal, with the same exports, below
+```
+
+The boundary lines of a session, main and subagents. `dtech-aidlc session <id>` prints the session id:
+
+```sh
+S=<session id>
+find ~/.claude/projects -path "*$S*" -name '*.jsonl' | while read -r f; do
+  echo "$(basename "$f"): $(grep -c '"subtype":"compact_boundary"' "$f")"
+  grep '"subtype":"compact_boundary"' "$f" | grep -o '"\(pre\|post\)Tokens":[0-9]*'
+done
+```
+
+| Check | Steps | Passes when |
+|---|---|---|
+| Compact (`signal-3.md`) | `dtech-aidlc task new "Small change"`, `dtech-aidlc start "Small change" --task t-0001`. Repeat `dtech-aidlc session <id>` until **exactly one** subagent runs and has over 40,000 tokens. Press Compact once, or run `dtech-aidlc session <id> --compact`. Let the stage finish. Save the boundary lines, the tokens before and after, and `dtech-aidlc status <id>` | only the named agent has a boundary, exactly one; the second number is lower; the stage reported |
+| Threshold (`signal-5.md`) | `dtech-aidlc settings workflow --auto-compact 100000`, then run an intent whose task makes the session read about 80,000 tokens of files. Do not press Compact | an agent has a boundary with `preTokens` near 67,000 |
+| Memory (`signal-7.md`) | On Assistant, add an entry such as "The release day is Tuesday". New chat: "Which day is the release day?". Clear the memory, new chat, ask again | the first reply uses the fact, the second does not |
+| Resources (`signal-10.md`) | Under a steady load, compare five readings of the Assistant page with `top`, `free -b`, `df -B1 "$HUB"` and `nvidia-smi` (on WSL `/usr/lib/wsl/lib/nvidia-smi`) | each differs by at most 5 points |
+
+With several subagents the first check can only show at most one compaction per agent, so use one.
+
 ## 8. Command reference
 
 Add `--json` to any command. `dtech-aidlc help` prints the full list.
@@ -412,9 +453,10 @@ Add `--json` to any command. `dtech-aidlc help` prints the full list.
 | `dtech-aidlc task new\|list\|show\|edit\|done …` | manage tasks |
 | `dtech-aidlc task delete <id> [--confirm <code> [--discard-unsaved <code>]]` | **you only**: show, then delete a task with the worktrees of its intents ([7.6](#76-delete-a-task)) |
 | `dtech-aidlc hub run` | run the queue in this terminal (Unix) |
+| `dtech-aidlc session <id> [--compact]` | context, state and compactions of the running session; `--compact` asks it to compact |
 | `dtech-aidlc intent run\|pause\|resume\|retry\|answer\|commit\|pr\|ship\|model <id> …` | control one intent's runner |
 | `dtech-aidlc intent remove <id>... [--yes]` | **you only**: show, then delete the worktrees of finished intents ([7.5](#75-remove-finished-intents)) |
-| `dtech-aidlc settings general\|workflow …` | hub name, gate policy, `max_parallel`, `stage_timeout` |
+| `dtech-aidlc settings general\|workflow …` | hub name, gate policy, `max_parallel`, `stage_timeout`, auto-compact threshold |
 | `dtech-aidlc repos add\|edit\|delete\|check <name> …` | hub repos and access check |
 | `dtech-aidlc extensions list\|show\|save …` | hub extension layer |
 | `dtech-aidlc github status\|login\|switch\|logout\|method\|set-token\|remove-token\|test` | GitHub access |

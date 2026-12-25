@@ -1,6 +1,6 @@
 # BRDs — App and hubs `dtech-aidlc-web`
 
-Document version 2.0 · 2026-12-21. The local web app shows the machine-wide Monitor in both modes; in a hub it adds the Board, the runner that spawns `claude -p`, the two-layer Extensions screen and the hub Settings. Every action here also has a CLI command ([CLI-06](../cli/06-hub-commands-parity.md)). Shared rules, modes and glossary are in the [overview](../00-overview.md). Hub setup is in the [installation guide](../../installation.md#5-set-up-a-hub-optional).
+Document version 2.0 · 2026-12-21. The local web app shows the machine-wide Monitor in both modes; in a hub it adds the Board, the runner that spawns `claude -p`, the two-layer Extensions screen and the hub Settings. Every action here, except those of the Assistant, also has a CLI command ([CLI-06](../cli/06-hub-commands-parity.md)). Shared rules, modes and glossary are in the [overview](../00-overview.md). Hub setup is in the [installation guide](../../installation.md#5-set-up-a-hub-optional).
 
 | # | BRD | Area | Covers |
 |---|---|---|---|
@@ -15,3 +15,4 @@ Document version 2.0 · 2026-12-21. The local web app shows the machine-wide Mon
 | 09 | [AI profiles](09-ai-profiles.md) | AI | Profile kinds, keys, model mapping, Test, Fetch models, Sign in with Claude, OpenAI proxy |
 | 10 | [Hub extensions](10-extensions.md) | EXT | Hub + repo layers, Extensions screen, validation, stale |
 | 11 | [CI at the deploy gate](11-deploy-ci.md) | CI | CI on the decision card, back to Build with the failure, `ci_auto_back`, follow-up intent |
+| 12 | [Assistant](12-assistant.md) | ASK | Chat about the hub, proposals a person confirms, memory, resources of the machine |

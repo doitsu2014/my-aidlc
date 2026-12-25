@@ -51,6 +51,9 @@ flowchart LR
 | A removal deletes work or another folder | two full checks in all repos, rename before deletion, one function that may delete (`delete_folder`: one entry of a `delete-<ms>` folder); links are removed, never followed; a failed check always refuses | `removal.rs`, `worktree.rs` |
 | A deleted task loses work that nobody saw | the loss code covers the content of every unsaved file, hidden edits, commits and what makes a loss unlistable; it is computed again after the move, and any difference puts the worktrees back and asks again; links are never followed, only regular files are read. Not covered: the autostash of a stopped rebase or merge, and commits on no branch that are not at `HEAD` ([runbook 7.6](../cli-runbook.md#76-delete-a-task)) | `task_deletion.rs`, `losses.rs`, `changes.rs` |
 | Task text steers the model of Suggest title (prompt injection) | the text is one JSON object the fixed prompt calls data; no tools, one turn, no MCP, no hooks; the answer must be one plain line of at most 200 characters, is shown as text and is used only when a person clicks | `title_suggest.rs`, `runner_loop.rs` |
+| Hostile text in a task, log or document steers the Assistant | its process has no built-in tools, so no Bash and no files; the hub serves a closed list of nine tools that take ids and fixed names; the reply counts only when `claude` reports exactly that list; results are masked and cut at 40,000 characters | `assistant_run.rs`, `assistant_tools.rs` |
+| The Assistant acts by itself | it can only store a proposal of six typed kinds (create or change a task; start, run, retry or pause an intent). A person confirms the stored text once, within 15 minutes and while its target is unchanged, through a route that needs the token and our `Origin`. Gates, merge, delete, resume and settings cannot be expressed | `assistant.rs`, `http.rs` |
+| A planted lasting instruction | a person confirms each proposed memory entry; at most 100 of 500 characters | `assistant.rs` |
 | Half-written state | atomic writes (tmp + rename) | `util::write_atomic` |
 | Mode 1 interactive sessions run gates | `install` adds `permissions.deny` for approve, reject, back, skip, close, `intent remove` and `task delete` to `.claude/settings.json`; the MCP server exposes no gate tool | `install.rs`, `mcp/mod.rs` |
 
@@ -66,12 +69,16 @@ Some boundaries are **code checks** that hold no matter what the agent does. Oth
 | Agents can't read the board token | ✓ (env scrub) | ✓ (deny read) |
 | Agents can't edit hub state or extensions | — | ✓ |
 | Only people remove intents | ✓ (token; terminal check of the session variables) | ✓ |
+| The Assistant only proposes | ✓ (no tools; typed proposals; token) | — |
 | Decisions bound to revisions | ✓ | — |
 | Repair limit (max 2 per stage) | — | prompt text only |
 
 ## Known gaps
 
 - **Permission rules are the only barrier** against an agent editing hub state files and the machine database. A bug or bypass in the harness rules would expose them, and an agent can still change the database through Bash (`sqlite3`): the denies stop mistakes, not a determined agent.
+- **This includes the Assistant's tables.** A stage session with Bash can write a memory entry, or change a proposal before a person confirms it. The card shows the stored text, so read it. The Assistant itself has no Bash.
+- **A confirmed proposal can start a stage session, which does have Bash.** Harmful text that a person confirms reaches it. Human gates stay.
+- **Chat, memory and hub text go to the AI provider.** Known secrets are masked; other secrets and personal data are not detected. The page says so. The masked GitHub token is the hub's own; a machine `gh` login is not known to the tools.
 - **`git push` and `gh pr create` are allowed** for sessions, because Deploy needs them. Only merging is denied. Branch protection on GitHub is the real guard against an unreviewed change landing.
 - **Reviewer identity is not authenticated** (`identity_authenticated: false`). "Separate reviewer" is a process convention.
 - **No lock on an intent's state.** Concurrent writers to one intent can lose an update; only its worktrees have a lock.

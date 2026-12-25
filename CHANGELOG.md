@@ -2,6 +2,28 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.39.0
+
+Restart the hub when no intent session is running. The version in the sidebar must be 2.39.0 or newer. The machine database gets new tables; 2.38 can still open it.
+
+Working sessions, for the sessions the hub starts:
+
+- **Context and status:** the Run log tab and `dtech-aidlc session <id>` show the state, model, running time and compactions of the running session, and the tokens of the main session and each active subagent.
+- **Compact:** a button there, or `dtech-aidlc session <id> --compact`, shortens the context while the stage goes on. It starts at the agent's next step, and a summary drops detail. The panel shows the tokens before and after, or why it was not possible.
+- **Auto-compact threshold:** Settings, Workflow, or `dtech-aidlc settings workflow --auto-compact <auto|n>`, from 100000 to 1000000 tokens. It applies to new sessions. Claude compacts about 33,000 tokens earlier.
+- Sessions you start yourself in a terminal are not covered: use `/context`, `/status` and `/compact` there.
+- Stage sessions now get their prompt on stdin. A wrapper set as `DTECH_AIDLC_CLAUDE` must pass stdin on.
+
+Assistant, a new page of the hub:
+
+- A chat about the hub's tasks, intents, documents and logs. It proposes to create or change a task, or to start, run, retry or pause an intent. **Nothing happens before you confirm.** It cannot decide a gate, merge, delete, resume or change settings.
+- It remembers only what you confirm or write. You can edit and clear that.
+- Messages, memory and the hub text it reads go to your AI provider and cost tokens. Known secrets are masked, others are not.
+- The page also shows CPU, memory, disk and NVIDIA GPU use of the hub's machine.
+- Not on Windows, like the runner; the resources work there.
+
+New routes: `GET /api/intents/<id>/session`, `POST /api/intents/<id>/compact`, `GET /api/resources` and `/api/assistant…`. `PUT /api/settings/workflow` also accepts `auto_compact`.
+
 ## 2.38.0
 
 Restart the hub when no intent session is running. The version in the sidebar must be 2.38.0 or newer. No route, command, stored file or gate rule changes, and every link and shortcut still works.

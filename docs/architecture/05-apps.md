@@ -49,11 +49,14 @@ flowchart LR
 | Area | Routes | Mode |
 |---|---|---|
 | App | `GET /api/app` | both |
-| Telemetry | `GET /api/events` (with `removed`, the intents Monitor hides), `GET /api/usage` (the only routes that take a query string) | both |
+| Telemetry | `GET /api/events` (with `removed`, the intents Monitor hides), `GET /api/usage` (with `GET /api/assistant` the only routes that take a query string) | both |
 | Machine settings | `GET/PUT /api/settings/access`, `/api/settings/registry` | both |
 | Extensions | `GET /api/extensions[/<kind>/<name>]`; `PUT /api/extensions/hub/<kind>/<name>` (repo layer: 403) | both / hub |
 | Hub settings | `GET/PUT general · repos · workflow · github · ai`; `GET agents`; `POST repos/check · ai/test · github/test`; `GET/POST/DELETE github/login` | hub |
 | Tasks | `GET/POST /api/tasks`; `GET/PUT /api/tasks/{id}`; `GET /api/tasks/{id}/deletion` (the plan of a deletion); `POST /api/tasks/{id}/delete` (`{plan, losses?}`, the codes of what was shown; 409 `plan_changed` and `unsaved_work` carry the new plan), `/api/tasks/{id}/intents`, `/api/tasks/{id}/done`, `/api/tasks/{id}/suggest-title` | hub |
+| Session | `GET /api/intents/{id}/session`; `POST /api/intents/{id}/compact` | hub |
+| Assistant | `GET /api/assistant` (chats, messages, proposals; takes a query string); `POST /api/assistant/messages`, `/stop`, `/actions/{id}` (confirm or dismiss), `/chats/{id}/delete`; `GET/POST /api/assistant/memory`, `PUT …/memory/{id}`, `POST …/memory/{id}/delete`, `…/memory/clear` | hub |
+| Resources | `GET /api/resources` (CPU, memory, disk, GPU of the hub's machine; one sample is shared for 2 s) | hub |
 | Intents | `GET /api/intents`, `/api/intents/{id}`, `…/artifacts/{stage}`, `…/extensions/{stage}`, `…/removal` (what a removal would delete, or why not); `POST …/gate`, `…/retry`, `…/run`, `…/remove` (one intent; runs on its own thread and goes on without the browser) | hub |
 
 ### Front end (`crates/web/src/app`)
@@ -75,6 +78,8 @@ Leptos with SSR plus WASM hydrate. The server render never reads the token, so a
 | `stage_cards.rs` · `changes.rs` | The stage row and the report · the Changes tab |
 | `monitor.rs` | Four tabs (tiles and charts, intents, events, sessions) under one repo filter; refreshes every 5 s; charts redraw when the theme changes; selecting and removing finished intents |
 | `extensions.rs` · `settings.rs` | Extension layers and wizard · settings panels in an ARIA tablist |
+| `session_panel.rs` | The Session part of the Run log tab, with Compact |
+| `assistant.rs` · `resources.rs` | The Assistant page: chat, confirmation cards, memory · its resource numbers |
 | `chart.rs` | Chart.js through a `wasm_bindgen` extern; configs go through `JSON.parse` (no eval); callbacks are Rust closures |
 | `format.rs` | Presentation helpers |
 
@@ -82,7 +87,7 @@ Styling is Tailwind v4 compiled by cargo-leptos from `crates/web/style/tailwind.
 
 ## CLI ↔ web parity
 
-`core::parity::ROWS` maps each web route (method, route, body) to its CLI command and to the core function both call. `parity::missing` is checked against the web's `METHODS` table and in `tests/parity.rs`, so a new route without a CLI command (or the reverse) fails the build's tests.
+`core::parity::ROWS` maps each web route (method, route, body) to its CLI command and to the core function both call. `parity::missing` is checked against the web's `METHODS` table and in `tests/parity.rs`, so a new route without a CLI command (or the reverse) fails the build's tests. The routes of the Assistant and `GET /api/resources` have the command `none` on purpose: the CLI must not offer agents a way to confirm a proposal.
 
 ## v4 UI impact
 
