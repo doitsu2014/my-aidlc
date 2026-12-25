@@ -7,7 +7,7 @@ use common::tmp;
 use dtech_aidlc_core::runner::{self, Run};
 use dtech_aidlc_core::runner_loop::{group_alive, Runner};
 use dtech_aidlc_core::spawn::{Tools, ALLOW_ENV, BG_WAIT};
-use dtech_aidlc_core::{config, home, hub, intent, task, util};
+use dtech_aidlc_core::{config, home, hub, intent, session_live, task, util};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -918,6 +918,27 @@ fn spawn_streams_readable_log_with_intent_model() {
 }
 
 /// AC9, AC10: the fake gets the session argv, the intent folder as cwd, and only allowlisted env.
+/// AC6: a saved threshold reaches the sessions of a hub opened again; "auto" adds no argument.
+#[test]
+fn spawn_passes_the_auto_compact_threshold() {
+    let threshold = |value: Value| {
+        let fx = hub_fixture(&[]);
+        let mut w = hub::workflow(&fx.hub).unwrap();
+        w["auto_compact"] = value;
+        hub::set_workflow(&fx.hub, &w, dtech_aidlc_core::audit::Via::Cli).unwrap();
+        let id = add(&fx, "A", 1);
+        // A new runner, as after a restart of the hub.
+        let mut r = runner_for(&fx, fake(&fx, ""), base_env(&fx));
+        r.tick(util::now_ms());
+        tick_until_exit(&mut r, &fx, &id);
+        let argv = call(&fx, 1).0;
+        let at = argv.iter().position(|a| a == "--autocompact")?;
+        Some(argv[at + 1].clone())
+    };
+    assert_eq!(threshold(json!(150_000)).as_deref(), Some("150000"));
+    assert_eq!(threshold(json!("auto")), None);
+}
+
 #[test]
 fn spawn_records_argv_cwd_env() {
     let fx = hub_fixture(&[]);
@@ -934,12 +955,22 @@ fn spawn_records_argv_cwd_env() {
     ] {
         env.push((k.into(), v));
     }
+    std::fs::write(fx.dir.join("fake.mode"), "session").unwrap();
     let mut r = runner_for(&fx, tools.clone(), env);
     r.tick(util::now_ms());
+    // The prompt is the first stdin message, not an argument.
+    let prompt = &stdin_until(&fx, 1)[0];
+    assert_eq!(
+        prompt["message"],
+        json!({"role": "user", "content": dtech_aidlc_core::spawn::prompt("plan", &id)})
+    );
+    emit(&fx, &[json!({"type": "result", "subtype": "success"})]);
     tick_until_exit(&mut r, &fx, &id);
+    std::fs::write(fx.dir.join("fake.mode"), "").unwrap();
     let (argv, cwd, env) = call(&fx, 1);
     assert_eq!(argv[0], tools.claude.display().to_string());
-    assert_eq!(argv[1], "-p");
+    assert_eq!(argv[1..4], ["-p", "--input-format", "stream-json"]);
+    assert!(argv.iter().all(|a| !a.contains("Require an argument")));
     assert!(argv.iter().any(|a| a == "--strict-mcp-config"));
     assert_eq!(cwd, intent::intent_dir(&fx.hub, &id).display().to_string());
     // `sh` itself adds PWD, SHLVL, OLDPWD and `_`.
@@ -1252,11 +1283,13 @@ fn delegated_flow_to_done() {
             assert_eq!(cwd, wts.display().to_string(), "{stage}");
         }
         let loop_text = dtech_aidlc_core::spawn::prompt("plan", &id);
+        let sent = stdin_of(&fx, n)[0]["message"]["content"].clone();
+        assert!(argv.iter().all(|a| *a != sent), "{stage}: prompt in argv");
         if matches!(stage.as_str(), "deploy" | "maintain") {
-            assert_eq!(argv[2], dtech_aidlc_core::spawn::prompt(stage, &id));
-            assert_ne!(argv[2], loop_text);
+            assert_eq!(sent, dtech_aidlc_core::spawn::prompt(stage, &id));
+            assert_ne!(sent, loop_text);
         } else {
-            assert_eq!(argv[2], loop_text, "{stage}");
+            assert_eq!(sent, loop_text, "{stage}");
         }
         let settings: Value = serde_json::from_str(
             &std::fs::read_to_string(fx.dir.join(format!("calls/{n}/settings.json"))).unwrap(),
@@ -2347,4 +2380,485 @@ fn ext_conflict_blocks_plan_spawn() {
     );
     assert_eq!(calls(&fx), 0);
     assert!(!fx.hub.join(".dtech-aidlc/worktrees").join(&id).exists());
+}
+
+// ---- A driven session: the `session` mode of the fake, whose events come from the test. ----
+
+/// Lets the running fake print `events`, one JSON line each.
+fn emit(fx: &Fx, events: &[Value]) {
+    let dir = fx.dir.join("events");
+    std::fs::create_dir_all(&dir).unwrap();
+    let n = std::fs::read_dir(&dir).unwrap().count();
+    let text: String = events.iter().map(|e| format!("{e}\n")).collect();
+    let tmp = fx.dir.join("event.tmp");
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::rename(tmp, dir.join(n.to_string())).unwrap();
+}
+
+fn stdin_lines(fx: &Fx) -> Vec<Value> {
+    stdin_of(fx, 1)
+}
+
+/// What call `n` read from stdin so far.
+fn stdin_of(fx: &Fx, n: usize) -> Vec<Value> {
+    std::fs::read_to_string(fx.dir.join(format!("calls/{n}/stdin.log")))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// Waits for `check`, for at most 10 s.
+fn wait_until(what: &str, mut check: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !check() {
+        assert!(t.elapsed() < Duration::from_secs(10), "never: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn stdin_until(fx: &Fx, lines: usize) -> Vec<Value> {
+    wait_until("stdin lines", || stdin_lines(fx).len() >= lines);
+    stdin_lines(fx)
+}
+
+fn stdin_closed(fx: &Fx) -> bool {
+    fx.dir.join("calls/1/stdin.closed").exists()
+}
+
+fn system_event(subtype: &str, mut rest: Value) -> Value {
+    rest["type"] = json!("system");
+    rest["subtype"] = json!(subtype);
+    rest
+}
+
+fn subagent_starts(id: &str) -> Value {
+    system_event(
+        "task_started",
+        json!({"task_id": id, "task_type": "local_agent", "is_backgrounded": false,
+            "subagent_type": "builder"}),
+    )
+}
+
+fn subagent_ends(id: &str) -> Value {
+    system_event(
+        "task_notification",
+        json!({"task_id": id, "status": "completed"}),
+    )
+}
+
+fn result_event() -> Value {
+    json!({"type": "result", "subtype": "success"})
+}
+
+/// The stored session view.
+fn view(fx: &Fx, id: &str) -> Value {
+    session_live::load(&fx.hub, id)
+        .unwrap()
+        .map_or(Value::Null, |r| r.view)
+}
+
+fn agents(fx: &Fx, id: &str) -> Vec<String> {
+    let v = view(fx, id);
+    let agents = v["agents"].as_array().cloned().unwrap_or_default();
+    agents
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A hub with one running driven session, started at the returned time.
+fn driven() -> (Fx, String, Runner, i64) {
+    let fx = hub_fixture(&[]);
+    let id = add(&fx, "A", 1);
+    let mut r = runner_for(&fx, fake(&fx, "session"), base_env(&fx));
+    let t0 = util::now_ms();
+    r.tick(t0);
+    stdin_until(&fx, 1);
+    (fx, id, r, t0)
+}
+
+/// Ticks at `now` until `check` holds: the fake's events arrive in real time.
+fn tick_until(r: &mut Runner, now: i64, what: &str, mut check: impl FnMut() -> bool) {
+    wait_until(what, || {
+        r.tick(now);
+        check()
+    });
+}
+
+/// R4, AC4: with a subagent active at the first `result`, stdin stays open until the next one.
+#[test]
+fn session_stdin_stays_open_for_an_active_subagent_until_the_next_result() {
+    let (fx, id, mut r, t0) = driven();
+    emit(&fx, &[subagent_starts("a1"), result_event()]);
+    tick_until(&mut r, t0 + 1, "subagent listed", || {
+        agents(&fx, &id) == ["main", "a1"]
+    });
+    // The `result` is in the same write as the subagent's start.
+    r.tick(t0 + 300_000);
+    assert!(!stdin_closed(&fx), "closed while a subagent works");
+
+    emit(&fx, &[subagent_ends("a1"), system_event("init", json!({}))]);
+    tick_until(&mut r, t0 + 300_001, "subagent gone", || {
+        agents(&fx, &id) == ["main"]
+    });
+    r.tick(t0 + 900_000);
+    assert!(!stdin_closed(&fx), "closed during the second turn");
+
+    emit(&fx, &[result_event()]);
+    tick_until(&mut r, t0 + 900_001, "stdin closed", || stdin_closed(&fx));
+    tick_until_exit(&mut r, &fx, &id);
+    assert_eq!(view(&fx, &id)["state"], "ended");
+}
+
+/// AC4: with no second `result`, stdin closes 60 s after the last subagent ended, not after the
+/// first `result`.
+#[test]
+fn session_without_a_second_result_closes_60_s_after_the_last_subagent() {
+    let (fx, id, mut r, t0) = driven();
+    emit(&fx, &[subagent_starts("a1"), result_event()]);
+    tick_until(&mut r, t0 + 1, "subagent listed", || {
+        agents(&fx, &id).len() == 2
+    });
+    let ended = t0 + 200_000;
+    emit(&fx, &[subagent_ends("a1")]);
+    tick_until(&mut r, ended, "subagent gone", || {
+        agents(&fx, &id).len() == 1
+    });
+    r.tick(ended + 59_000);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!stdin_closed(&fx), "closed before the 60 s passed");
+    tick_until(&mut r, ended + 60_000, "stdin closed", || stdin_closed(&fx));
+    tick_until_exit(&mut r, &fx, &id);
+}
+
+/// AC1, AC2: the runner asks for the window and shows state, model and compactions.
+#[test]
+fn session_view_shows_state_model_and_window() {
+    let (fx, id, mut r, t0) = driven();
+    emit(&fx, &[system_event("init", json!({"model": "claude-x"}))]);
+    let ask = stdin_until(&fx, 2)[1].clone();
+    assert_eq!(ask["request"], json!({"subtype": "get_context_usage"}));
+    emit(
+        &fx,
+        &[
+            json!({"type": "control_response", "response": {"subtype": "success",
+                "request_id": ask["request_id"], "response": {"rawMaxTokens": 1_000_000}}}),
+            system_event("status", json!({"status": "compacting"})),
+        ],
+    );
+    tick_until(&mut r, t0 + 1_000, "compacting", || {
+        view(&fx, &id)["state"] == "compacting"
+    });
+    let v = view(&fx, &id);
+    let main = &v["agents"][0];
+    assert_eq!(
+        (&main["model"], &main["window"], &main["tokens"]),
+        (&json!("claude-x"), &json!(1_000_000), &Value::Null)
+    );
+    assert_eq!(v["session"].as_str(), run(&fx, &id).session.as_deref());
+    r.shutdown();
+    assert_eq!(view(&fx, &id)["state"], "ended");
+}
+
+/// A person's pause and a restart of the app both end the shown session.
+#[test]
+fn session_view_ends_with_pause_and_recover() {
+    let (fx, id, mut r, t0) = driven();
+    runner::pause(&fx.hub, &id, t0).unwrap();
+    r.tick(t0 + 1);
+    assert_eq!(view(&fx, &id)["state"], "ended");
+
+    session_live::update(&fx.hub, &id, |row| row.view["state"] = json!("running")).unwrap();
+    runner_for(&fx, fake(&fx, ""), base_env(&fx)).recover();
+    assert_eq!(view(&fx, &id)["state"], "ended");
+}
+
+// ---- Compaction on request, against the driven session. ----
+
+/// Adds one row to the transcript of `agent` (`main` or a task id).
+fn transcript(fx: &Fx, id: &str, agent: &str, row: Value) {
+    let session = run(fx, id).session.unwrap();
+    let project = fx.dir.join("userhome/.claude/projects/p");
+    let file = match agent {
+        "main" => project.join(format!("{session}.jsonl")),
+        a => project.join(format!("{session}/subagents/agent-{a}.jsonl")),
+    };
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let main = project.join(format!("{session}.jsonl"));
+    if !main.exists() {
+        std::fs::write(main, "").unwrap();
+    }
+    let old = std::fs::read_to_string(&file).unwrap_or_default();
+    std::fs::write(file, format!("{old}{row}\n")).unwrap();
+}
+
+fn responds(fx: &Fx, id: &str, agent: &str, tokens: u64) {
+    let usage = json!({"input_tokens": tokens, "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0});
+    let message = json!({"id": util::uuid_v4().unwrap(), "model": "claude-x", "usage": usage});
+    transcript(
+        fx,
+        id,
+        agent,
+        json!({"type": "assistant", "message": message}),
+    );
+}
+
+fn compacts(fx: &Fx, id: &str, agent: &str) {
+    transcript(
+        fx,
+        id,
+        agent,
+        json!({"type": "system", "subtype": "compact_boundary",
+            "compactMetadata": {"preTokens": 90_000, "postTokens": 3_000}}),
+    );
+}
+
+fn answer(request: &Value, ok: bool) -> Value {
+    let subtype = if ok { "success" } else { "error" };
+    json!({"type": "control_response", "response": {"subtype": subtype,
+        "request_id": request["request_id"], "response": {"rawMaxTokens": 1_000_000},
+        "error": "unsupported"}})
+}
+
+/// The override requests the session got so far: each percent with its message.
+fn overrides(fx: &Fx) -> Vec<(String, Value)> {
+    let lines = stdin_lines(fx);
+    let percent = |l: &Value| {
+        let env = &l["request"]["settings"]["env"];
+        env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    lines
+        .iter()
+        .filter_map(|l| Some((percent(l)?, l.clone())))
+        .collect()
+}
+
+fn request(fx: &Fx, id: &str) -> Value {
+    session_live::load(&fx.hub, id).unwrap().unwrap().request
+}
+
+/// A driven session with a known window whose main agent (and subagent `a1` when `subagent`) has
+/// 100,000 tokens, and an open compaction request that was sent to it.
+fn requested(subagent: bool) -> (Fx, String, Runner, i64) {
+    let (fx, id, mut r, t0) = driven();
+    let ask = stdin_until(&fx, 2)[1].clone();
+    let mut events = vec![
+        system_event("init", json!({"model": "claude-x"})),
+        answer(&ask, true),
+    ];
+    responds(&fx, &id, "main", 100_000);
+    if subagent {
+        events.push(subagent_starts("a1"));
+        responds(&fx, &id, "a1", 100_000);
+    }
+    emit(&fx, &events);
+    let agent = usize::from(subagent);
+    tick_until(&mut r, t0, "tokens and window known", || {
+        let a = &view(&fx, &id)["agents"][agent];
+        a["tokens"] == 100_000 && a["window"] == 1_000_000
+    });
+    session_live::request_compact(&fx.hub, &id, t0).unwrap();
+    r.tick(t0);
+    wait_until("override sent", || overrides(&fx).len() == 1);
+    assert_eq!(overrides(&fx)[0].0, "5");
+    assert_eq!(
+        view(&fx, &id)["agents"][agent]["state"],
+        "compact requested"
+    );
+    (fx, id, r, t0)
+}
+
+/// Lets the program accept the override and the runner see it.
+fn accept_override(fx: &Fx) {
+    emit(fx, &[answer(&overrides(fx)[0].1, true)]);
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+/// The last `result`, the closed stdin and the end of the stage's session.
+fn finishes(fx: &Fx, id: &str, r: &mut Runner, now: i64) {
+    emit(fx, &[result_event()]);
+    tick_until(r, now, "stdin closed", || stdin_closed(fx));
+    tick_until_exit(r, fx, id);
+}
+
+/// AC2, AC4: a target compacts, 100 follows, and the row has the numbers and the agent's name.
+#[test]
+fn compact_subagent_is_undone_and_done_with_its_numbers() {
+    let (fx, id, mut r, t0) = requested(true);
+    let before = run(&fx, &id);
+    accept_override(&fx);
+    compacts(&fx, &id, "a1");
+    tick_until(&mut r, t0 + 1_000, "undo sent", || {
+        overrides(&fx).last().unwrap().0 == "100"
+    });
+    assert_eq!(request(&fx, &id)["state"], "requested", "not yet confirmed");
+    assert_eq!(view(&fx, &id)["agents"][1]["compactions"], 1);
+    emit(&fx, &[answer(&overrides(&fx)[1].1, true)]);
+    tick_until(&mut r, t0 + 2_000, "done", || {
+        request(&fx, &id)["state"] == "done"
+    });
+    let done = request(&fx, &id);
+    assert_eq!(
+        done["compacted"],
+        json!([{"name": "builder", "before": 90_000, "after": 3_000}])
+    );
+    assert!(done["note"].is_null(), "{done}");
+    assert_eq!(run(&fx, &id), before, "the run state never changes");
+    emit(&fx, &[subagent_ends("a1")]);
+    finishes(&fx, &id, &mut r, t0 + 3_000);
+}
+
+/// AC4: the program rejects the control request; the stage goes on and no undo is sent.
+#[test]
+fn compact_rejected_fails_with_the_reason_and_the_stage_finishes() {
+    let (fx, id, mut r, t0) = requested(false);
+    emit(&fx, &[answer(&overrides(&fx)[0].1, false)]);
+    tick_until(&mut r, t0 + 1_000, "failed", || {
+        request(&fx, &id)["state"] == "failed"
+    });
+    let why = |fx: &Fx| request(fx, &id)["reason"].as_str().unwrap().to_owned();
+    assert!(why(&fx).contains("does not accept"), "{}", why(&fx));
+    assert_eq!(overrides(&fx).len(), 1);
+    let again = session_live::request_compact(&fx.hub, &id, t0 + 2_000).unwrap_err();
+    assert_eq!(again.status, 409);
+    assert_eq!(run(&fx, &id).state, "running");
+    finishes(&fx, &id, &mut r, t0 + 3_000);
+}
+
+/// AC4: no compaction in 10 minutes (test clock).
+#[test]
+fn compact_without_compaction_is_undone_after_10_minutes() {
+    let (fx, id, mut r, t0) = requested(false);
+    accept_override(&fx);
+    r.tick(t0 + 599_000);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(overrides(&fx).len(), 1);
+    tick_until(&mut r, t0 + 600_000, "undo sent", || {
+        overrides(&fx).last().unwrap().0 == "100"
+    });
+    emit(&fx, &[answer(&overrides(&fx)[1].1, true)]);
+    tick_until(&mut r, t0 + 601_000, "failed", || {
+        request(&fx, &id)["state"] == "failed"
+    });
+    let why = request(&fx, &id)["reason"].as_str().unwrap().to_owned();
+    assert!(why.contains("10 minutes"), "{why}");
+    finishes(&fx, &id, &mut r, t0 + 602_000);
+}
+
+/// AC4: the main turn ends first and the undo is never answered: stdin closes 10 s after the 100.
+#[test]
+fn compact_unanswered_undo_closes_10_s_after_it_was_sent() {
+    let (fx, id, mut r, t0) = requested(false);
+    accept_override(&fx);
+    emit(&fx, &[result_event()]);
+    tick_until(&mut r, t0 + 1_000, "undo sent", || {
+        overrides(&fx).last().unwrap().0 == "100"
+    });
+    r.tick(t0 + 10_900);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!stdin_closed(&fx), "closed before the 10 s passed");
+    tick_until(&mut r, t0 + 11_000, "stdin closed", || stdin_closed(&fx));
+    let row = request(&fx, &id);
+    assert_eq!(row["state"], "failed");
+    assert!(row["reason"].as_str().unwrap().contains("main turn ended"));
+    assert!(row["note"].as_str().unwrap().contains("undo"), "{row}");
+    tick_until_exit(&mut r, &fx, &id);
+}
+
+/// AC4: the target ends, no second `result` comes and the undo is not answered: the 60 s fallback
+/// closes stdin the same way, with the override sent back to 100 first.
+#[test]
+fn compact_lowered_override_is_undone_before_the_60_s_fallback_closes() {
+    let (fx, id, mut r, t0) = requested(true);
+    accept_override(&fx);
+    emit(&fx, &[result_event()]);
+    std::thread::sleep(Duration::from_millis(200));
+    r.tick(t0 + 500);
+    assert_eq!(overrides(&fx).len(), 1, "the target still works");
+    emit(&fx, &[subagent_ends("a1")]);
+    tick_until(&mut r, t0 + 1_000, "undo sent", || {
+        overrides(&fx).last().unwrap().0 == "100"
+    });
+    r.tick(t0 + 60_900);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!stdin_closed(&fx), "closed before the 60 s passed");
+    tick_until(&mut r, t0 + 61_000, "stdin closed", || stdin_closed(&fx));
+    let row = request(&fx, &id);
+    assert_eq!(row["state"], "failed");
+    assert!(row["note"].as_str().unwrap().contains("undo"), "{row}");
+    tick_until_exit(&mut r, &fx, &id);
+}
+
+/// AC4: the main session is the target, but a subagent it starts then compacts first.
+#[test]
+fn compact_of_another_agent_is_undone_on_the_next_tick() {
+    let (fx, id, mut r, t0) = requested(false);
+    accept_override(&fx);
+    emit(&fx, &[subagent_starts("late")]);
+    responds(&fx, &id, "late", 60_000);
+    tick_until(&mut r, t0 + 1_000, "subagent listed", || {
+        agents(&fx, &id).len() == 2
+    });
+    compacts(&fx, &id, "late");
+    r.tick(t0 + 2_000);
+    wait_until("undo sent", || overrides(&fx).last().unwrap().0 == "100");
+    r.shutdown();
+    let row = request(&fx, &id);
+    assert_eq!(
+        (&row["state"], &row["compacted"][0]["name"]),
+        (&json!("done"), &json!("builder"))
+    );
+}
+
+/// AC4: the refusals of a request, which change neither the row nor the run.
+#[test]
+fn compact_request_refusals_change_nothing() {
+    let (fx, id, mut r, t0) = requested(false);
+    let refused = |fx: &Fx| {
+        let before = (request(fx, &id), run(fx, &id));
+        let e = session_live::request_compact(&fx.hub, &id, t0).unwrap_err();
+        assert_eq!(e.status, 409);
+        assert_eq!((request(fx, &id), run(fx, &id)), before);
+        e.message
+    };
+    assert!(refused(&fx).contains("already requested"));
+    r.shutdown();
+    assert!(refused(&fx).contains("No hub session"));
+    assert_eq!(
+        request(&fx, &id)["state"],
+        "failed",
+        "it ended with the session"
+    );
+
+    let (fx, id, mut r, t0) = driven();
+    responds(&fx, &id, "main", 39_999);
+    tick_until(&mut r, t0, "tokens known", || {
+        view(&fx, &id)["agents"][0]["tokens"] == 39_999
+    });
+    let e = session_live::request_compact(&fx.hub, &id, t0).unwrap_err();
+    assert!(e.message.contains("40,000"), "{}", e.message);
+    r.shutdown();
+}
+
+/// A stage that moved on ends its session after 10 s, also with a request open: the row still says
+/// how the request ended.
+#[test]
+fn compact_request_ends_when_the_moved_stage_kills_its_session() {
+    let (fx, id, mut r, t0) = requested(false);
+    accept_override(&fx);
+    intent::skip(&fx.hub, &id, "plan", "not needed").unwrap();
+    r.tick(t0 + 1_000);
+    assert_eq!(request(&fx, &id)["state"], "requested");
+    r.tick(t0 + 11_000);
+    wait_until("the killed session is seen", || {
+        r.tick(t0 + 11_001);
+        request(&fx, &id)["state"] == "failed"
+    });
+    let why = request(&fx, &id)["reason"].as_str().unwrap().to_owned();
+    assert!(why.contains("session ended"), "{why}");
+    r.shutdown();
 }

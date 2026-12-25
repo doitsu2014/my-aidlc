@@ -132,20 +132,29 @@ pub fn set_general(
     Ok(changes)
 }
 
-/// `{gates, max_parallel, stage_timeout}`.
+/// `{gates, max_parallel, stage_timeout, auto_compact}`.
 pub fn workflow(hub: &Path) -> Result<Value, String> {
     let cfg = config::load(hub)?;
+    let auto = json!(config::AUTO);
+    let auto_compact = cfg.get(config::AUTO_COMPACT).unwrap_or(&auto);
     Ok(
-        json!({"gates": cfg.get("gates"), "max_parallel": cfg.get("max_parallel"), "stage_timeout": cfg.get("stage_timeout")}),
+        json!({"gates": cfg.get("gates"), "max_parallel": cfg.get("max_parallel"),
+        "stage_timeout": cfg.get("stage_timeout"), "auto_compact": auto_compact}),
     )
 }
 
-/// Takes full values of all three keys; a missing key is `(400, key)`.
+/// Takes full values of the first three keys; a missing one is `(400, key)`. Without
+/// `auto_compact` the threshold stays as it is.
 pub fn set_workflow(hub: &Path, v: &Value, via: Via) -> Result<Vec<Change>, (u16, String)> {
     let cfg = load(hub)?;
     let mut new = Vec::new();
     for k in ["gates", "max_parallel", "stage_timeout"] {
         new.push((k, v.get(k).cloned().ok_or((400, k.to_owned()))?));
+    }
+    // An absent threshold is "auto" already: saving another field must not write it.
+    let stays_auto = |v: &&Value| **v == config::AUTO && !cfg.contains_key(config::AUTO_COMPACT);
+    if let Some(threshold) = v.get(config::AUTO_COMPACT).filter(|v| !stays_auto(v)) {
+        new.push((config::AUTO_COMPACT, threshold.clone()));
     }
     let changes = apply(hub, cfg, new)?;
     audit::record(Scope::Hub(hub), "workflow", &changes, via);
@@ -265,5 +274,29 @@ mod tests {
             vec![("gates.deploy".into(), json!("human"), json!("delegated"))]
         );
         assert_eq!(config::gate_policy(&h, "deploy"), Ok(Some("delegated")));
+    }
+
+    /// AC6: the threshold is optional in a write, so an older client leaves it unchanged.
+    #[test]
+    fn set_workflow_auto_compact_is_optional() {
+        let (_, h) = hub("auto-compact");
+        let w = workflow(&h).unwrap();
+        assert_eq!(w["auto_compact"], "auto");
+        assert_eq!(set_workflow(&h, &w, Via::Cli), Ok(vec![]));
+        assert_eq!(config::auto_compact(&h), None);
+        let mut set = w.clone();
+        set["auto_compact"] = json!(150_000);
+        assert_eq!(set_workflow(&h, &set, Via::Cli).unwrap().len(), 1);
+        let mut three = w.clone();
+        three.as_object_mut().unwrap().remove("auto_compact");
+        assert_eq!(set_workflow(&h, &three, Via::Cli), Ok(vec![]));
+        assert_eq!(config::auto_compact(&h), Some(150_000));
+        set["auto_compact"] = json!(99_999);
+        assert_eq!(
+            set_workflow(&h, &set, Via::Cli),
+            Err((400, "auto_compact".into()))
+        );
+        assert_eq!(set_workflow(&h, &w, Via::Cli).unwrap().len(), 1);
+        assert_eq!(config::auto_compact(&h), None);
     }
 }

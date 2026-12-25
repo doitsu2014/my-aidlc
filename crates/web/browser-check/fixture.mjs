@@ -23,8 +23,10 @@ const TOOL_PATH = 150;
 /** Answers `--version`, before the script reads stdin or logs a call. */
 const versioned = (script, version) => script.replace("#!/bin/sh\n", `#!/bin/sh\nif [ "$1" = --version ]; then echo "${version}"; exit 0; fi\n`);
 
-// Each call is one line of claude.calls; claude.mode says how it ends. The question on stdin is read first.
+// Each call is one line of claude.calls; claude.mode says how it ends. The question on stdin is read first. Only a
+// reply of the Assistant asks for partial messages.
 const FAKE_CLAUDE = `#!/bin/sh
+case " $* " in *" --include-partial-messages "*) exec python3 -I "${path.join(here, "fake-chat.py")}" "__DIR__" "$@" ;; esac
 cat > /dev/null
 echo call >> "__DIR__/claude.calls"
 title='{"is_error":false,"result":"Hide cancelled orders and page the list"}'
@@ -130,6 +132,12 @@ export class Hub {
   /** How the next `claude` calls end: title, slow, junk, hang or fail. */
   claude(mode) {
     fs.writeFileSync(path.join(this.tmp, "claude.mode"), mode);
+  }
+
+  /** Whether a reply of the Assistant that says why the build stopped may end. */
+  chatMayEnd(yes) {
+    const file = path.join(this.tmp, "chat.go");
+    yes ? fs.writeFileSync(file, "") : fs.rmSync(file, { force: true });
   }
 
   claudeCalls() {
@@ -258,6 +266,14 @@ export class Hub {
       fs.writeFileSync(path.join(this.dirOf(id), name), log);
     }
     this.sql("c.execute('INSERT OR REPLACE INTO runner(hub,intent,json) VALUES(?,?,?)', (args[0], args[1], json.dumps(args[2])))", this.dir, id, all);
+  }
+
+  /** The session view the runner stores: its `agents`, a compaction `request`, and the session's `state`. */
+  session(id, agents, { state = "running", request = null } = {}) {
+    const at = Date.now() - 60000 * 13;
+    const view = { state, session: "11111111-2222-4333-8444-555555555555", started_at: at, ended_at: state === "ended" ? Date.now() : null,
+      agents: agents.map((a) => ({ state: "running", model: "claude-opus-5-5", tokens: null, window: null, percent: null, compactions: 0, started_at: at, ...a })) };
+    this.sql("c.execute('INSERT OR REPLACE INTO session_live(hub,intent,json) VALUES(?,?,?)', (args[0], args[1], json.dumps(args[2])))", this.dir, id, { session: view.session, view, request });
   }
 
   /** Telemetry events: `{event, trace_id, stage, agent, session_id, outcome, ms, ts}`, now when there is no `ts`. */

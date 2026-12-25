@@ -5,7 +5,7 @@
 use crate::Args;
 use dtech_aidlc_core::audit::Via;
 use dtech_aidlc_core::keychain::Keychain;
-use dtech_aidlc_core::{extension, home, hub, intent, removal, repos, runner, spawn, util};
+use dtech_aidlc_core::{config, extension, home, hub, intent, removal, repos, runner, spawn, util};
 use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::path::PathBuf;
@@ -13,8 +13,9 @@ use std::path::PathBuf;
 pub const USAGE: &str = "\
 dtech-aidlc settings general [--name <n>] [--description <d>] [--hub <name>]
                                          print, or change, the hub's name and description
-dtech-aidlc settings workflow [--gates <stage=policy,...>] [--max-parallel <n>] [--stage-timeout <d>] [--hub <name>]
-                                         print, or change, gate policies and runner limits
+dtech-aidlc settings workflow [--gates <stage=policy,...>] [--max-parallel <n>] [--stage-timeout <d>] [--auto-compact <auto|n>] [--hub <name>]
+                                         print, or change, gate policies and runner limits. --auto-compact is for new
+                                         sessions: 100000 to 1000000 tokens; Claude compacts about 33,000 earlier
 dtech-aidlc repos add <name> --github <owner/repo> --description <d> [--path <dir>] [--default-branch <b>]
 dtech-aidlc repos edit <name> [--github <owner/repo>] [--description <d>] [--path <dir>] [--default-branch <b>]
 dtech-aidlc repos delete <name>
@@ -322,7 +323,9 @@ fn hub_root(a: &Args) -> Result<PathBuf, Fail> {
 }
 
 fn field_err((status, field): (u16, String)) -> Fail {
-    if status == 400 {
+    if field == config::AUTO_COMPACT {
+        Fail::Refused(format!("--auto-compact {}", config::AUTO_COMPACT_RULE))
+    } else if status == 400 {
         Fail::Refused(format!("invalid {field}"))
     } else {
         Fail::Refused(field)
@@ -358,7 +361,13 @@ fn general(a: &Args) -> Result<Value, Fail> {
 fn workflow(a: &Args) -> Result<Value, Fail> {
     only(
         a,
-        &["--gates", "--max-parallel", "--stage-timeout", "--hub"],
+        &[
+            "--gates",
+            "--max-parallel",
+            "--stage-timeout",
+            "--auto-compact",
+            "--hub",
+        ],
     )?;
     let h = hub_root(a)?;
     let mut w = hub::workflow(&h)?;
@@ -383,6 +392,11 @@ fn workflow(a: &Args) -> Result<Value, Fail> {
     }
     if let Some(t) = a.flag("--stage-timeout") {
         w["stage_timeout"] = json!(t);
+        changed = true;
+    }
+    if let Some(t) = a.flag("--auto-compact") {
+        // Text that is not a whole number is refused with the range.
+        w[config::AUTO_COMPACT] = t.parse::<u64>().map_or_else(|_| json!(t), |n| json!(n));
         changed = true;
     }
     if changed {

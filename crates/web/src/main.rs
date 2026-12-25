@@ -53,6 +53,10 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
+    if let ["assistant-tools", rest @ ..] = &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
+    {
+        return assistant_tools(rest);
+    }
     let Ok(o) = parse(&args) else {
         return usage_error();
     };
@@ -63,6 +67,36 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// The tools of the Assistant's `claude` on stdio, started by the hub itself: not in the usage.
+#[cfg(feature = "ssr")]
+fn assistant_tools(args: &[&str]) -> ExitCode {
+    use dtech_aidlc_core::{assistant_tools, home, hub, keychain::Keychain, spawn};
+    let &["--hub", path, "--chat", chat] = args else {
+        eprintln!("dtech-aidlc-web assistant-tools --hub <path> --chat <id>");
+        return ExitCode::from(2);
+    };
+    let found = home::dir().and_then(|home| {
+        let hub = hub::find(&home, std::path::Path::new(path));
+        hub.map(|hub| (home, hub))
+            .ok_or_else(|| format!("{path} is not a hub"))
+    });
+    let (home, hub) = match found {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("dtech-aidlc-web: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let ctx = assistant_tools::Ctx {
+        hub,
+        home,
+        chat: chat.to_owned(),
+        keychain: Keychain::from_env(&spawn::utf8_env(std::env::vars_os())),
+    };
+    let code = assistant_tools::serve(&ctx, std::io::stdin().lock(), std::io::stdout().lock());
+    ExitCode::from(u8::from(code != 0))
 }
 
 #[cfg(feature = "ssr")]

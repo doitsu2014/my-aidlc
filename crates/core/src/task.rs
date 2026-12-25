@@ -82,11 +82,15 @@ fn open() -> Result<Connection, Error> {
 }
 
 pub(crate) fn load(root: &Path, id: &str) -> Result<Value, Error> {
+    load_in(&open()?, root, id)
+}
+
+pub(crate) fn load_in(c: &Connection, root: &Path, id: &str) -> Result<Value, Error> {
     let missing = || missing(id);
     if !util::valid_id(id) {
         return Err(missing());
     }
-    let text: Option<String> = open()?
+    let text: Option<String> = c
         .query_row(
             "SELECT json FROM tasks WHERE hub = ?1 AND id = ?2",
             params![db::key(root), id],

@@ -361,7 +361,7 @@ fn legacy_jsonl_is_imported_once_and_kept() {
     let c = db(&h);
     assert_eq!(count(&c, "SELECT COUNT(*) FROM events"), 2);
     assert_eq!(count(&c, "SELECT COUNT(*) FROM imported_roots"), 1);
-    assert_eq!(count(&c, "PRAGMA user_version"), 1);
+    assert_eq!(count(&c, "PRAGMA user_version"), 2);
     let names: Vec<String> = c
         .prepare("SELECT event FROM events WHERE root = ?1 ORDER BY id")
         .unwrap()

@@ -76,6 +76,17 @@ case "$mode" in
     echo "fake: on stderr" >&2
     echo '{"type":"result","subtype":"success","is_error":false,"num_turns":2,"duration_ms":1500}'
     exit 0 ;;
+  session)
+    # A session driven by the test: stdin is logged line by line to stdin.log, the files
+    # __DIR__/events/0, 1, ... are printed as they appear, and closing stdin ends it.
+    exec 3<&0
+    { while IFS= read -r l; do printf '%s\n' "$l" >> "$call/stdin.log"; done; : > "$call/stdin.closed"; } <&3 &
+    i=0
+    while :; do
+      if [ -f "__DIR__/events/$i" ]; then cat "__DIR__/events/$i"; i=$((i + 1)); continue; fi
+      [ -e "$call/stdin.closed" ] && exit 0
+      sleep 0.05
+    done ;;
   auth401)
     echo "API Error: 401 authentication_error"
     exit 1 ;;
@@ -102,6 +113,8 @@ case "$mode" in
     sleep 3600 &
     wait ;;
   happy)
+    # The prompt is the first line of stdin.
+    IFS= read -r l && printf '%s\n' "$l" > "$call/stdin.log"
     # Write the stage artifact, report, and decide Plan..Test as the delegated reviewer.
     cp "__DIR__/artifacts/$stage.md" "$intent/$(cat "__DIR__/artifacts/$stage.name")"
     dtech-aidlc report "$id" "$stage" || exit 3

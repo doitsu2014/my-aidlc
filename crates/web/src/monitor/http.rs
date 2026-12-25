@@ -8,7 +8,7 @@ use dtech_aidlc_core::audit::Via;
 use dtech_aidlc_core::keychain::{self, Keychain};
 use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::toolbox::Toolbox;
-use dtech_aidlc_core::{ai, github, home, hub, runner, util};
+use dtech_aidlc_core::{ai, config, github, home, hub, runner, util};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -75,7 +75,7 @@ impl Response {
         }
     }
 
-    fn json(v: serde_json::Value) -> Response {
+    pub(super) fn json(v: serde_json::Value) -> Response {
         Response::ok("application/json", v.to_string())
     }
 
@@ -153,9 +153,12 @@ pub(crate) struct Ctx {
     pub(crate) base_env: Vec<(String, String)>,
     /// Settings → Admin → Tools: the tool versions and the one install job of this server.
     pub(crate) toolbox: Arc<Toolbox>,
+    /// The Assistant's replies: one at a time.
+    #[cfg(unix)]
+    pub(crate) replies: Arc<dtech_aidlc_core::assistant_run::Replies>,
 }
 
-fn bad() -> Response {
+pub(super) fn bad() -> Response {
     Response::err(400, "bad_request")
 }
 
@@ -267,8 +270,8 @@ pub(crate) fn check(r: &Request, port: u16) -> Result<(), Response> {
 pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
     let (method, path, query) = (r.method.as_str(), r.path.as_str(), r.query.as_deref());
     let (put, post) = (method == "PUT", method == "POST");
-    // Row 8 for /api: exact raw target, no percent-decoding, query only on /api/events, /api/usage
-    // and /api/intents/<id>/log (`after=<offset>`).
+    // Row 8 for /api: exact raw target, no percent-decoding, query only on /api/events, /api/usage,
+    // /api/intents/<id>/log (`after=<offset>`) and /api/assistant (`chat=<id>&after=<message>`).
     // Pages and assets are served by `server` (no query, this mode only).
     match (path, query) {
         (
@@ -350,6 +353,9 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
                 (Some(h), ["api", "intents", id, "remove"]) if hub_api(p) => {
                     post_remove(h, id, &obj)
                 }
+                (Some(h), ["api", "assistant", rest @ ..]) if hub_api(p) => {
+                    super::assistant::write(ctx, h, put, rest, &obj)
+                }
                 (Some(h), _) if hub_api(p) => post_hub(h, p, &obj),
                 _ => Response::err(404, "not_found"),
             },
@@ -365,7 +371,11 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
         };
     }
     if !matches!(path, "/api/events" | "/api/usage") {
-        if query.is_some() && !matches!(segments(path)[..], ["api", "intents", _, "log"]) {
+        let takes_query = matches!(
+            segments(path)[..],
+            ["api", "intents", _, "log"] | ["api", "assistant"]
+        );
+        if query.is_some() && !takes_query {
             return Response::err(400, "bad_query");
         }
         return match path {
@@ -403,7 +413,7 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
     }
 }
 
-type Obj = serde_json::Map<String, serde_json::Value>;
+pub(super) type Obj = serde_json::Map<String, serde_json::Value>;
 
 /// The path's segments after the leading `/`.
 fn segments(path: &str) -> Vec<&str> {
@@ -445,6 +455,7 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/intents/*/retry", "POST"),
     ("/api/intents/*/run", "POST"),
     ("/api/intents/*/pause", "POST"),
+    ("/api/intents/*/compact", "POST"),
     ("/api/intents/*/resume", "POST"),
     ("/api/intents/*/answer", "POST"),
     ("/api/intents/*/back", "POST"),
@@ -456,6 +467,15 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/settings/repos/check", "POST"),
     ("/api/extensions/hub/*/*", "PUT"),
     ("/api/extensions/repo/*/*", "PUT"),
+    ("/api/assistant", "GET"),
+    ("/api/assistant/messages", "POST"),
+    ("/api/assistant/stop", "POST"),
+    ("/api/assistant/actions/*", "POST"),
+    ("/api/assistant/chats/*/delete", "POST"),
+    ("/api/assistant/memory", "GET, POST"),
+    ("/api/assistant/memory/clear", "POST"),
+    ("/api/assistant/memory/*", "PUT"),
+    ("/api/assistant/memory/*/delete", "POST"),
     ("/api/settings/tools", "GET"),
     ("/api/settings/tools/install", "POST"),
 ];
@@ -567,11 +587,17 @@ fn hub_api(path: &str) -> bool {
         | ["api", "settings", "github", "login"]
         | ["api", "settings", "tools"]
         | ["api", "settings", "tools", "install"]
+        | ["api", "resources"]
+        | ["api", "assistant"]
+        | ["api", "assistant", "messages" | "stop" | "memory"]
         | ["api", "tasks" | "intents"] => true,
+        ["api", "assistant", "actions" | "memory", id]
+        | ["api", "assistant", "chats" | "memory", id, "delete"] => util::valid_id(id),
         ["api", "tasks", id]
         | ["api", "tasks", id, "intents" | "done" | "suggest-title" | "deletion" | "delete"]
         | ["api", "intents", id]
         | ["api", "intents", id, "gate" | "retry" | "run" | "pause" | "resume" | "model" | "log"]
+        | ["api", "intents", id, "session" | "compact"]
         | ["api", "intents", id, "answer" | "back" | "close" | "commit" | "pr" | "ship"]
         | ["api", "intents", id, "followup" | "ci-failure" | "ci" | "commits"]
         | ["api", "intents", id, "removal" | "remove"]
@@ -760,20 +786,24 @@ fn put_general(ctx: &Ctx, o: &Obj) -> Response {
         .unwrap_or_else(|| get_hub_settings(ctx, "/api/settings/general"))
 }
 
-/// Exactly `{gates, max_parallel, stage_timeout}` with full values.
+/// `{gates, max_parallel, stage_timeout}` with full values, and `auto_compact` from newer clients.
 fn put_workflow(ctx: &Ctx, o: &Obj) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
     };
-    if !keys(o, &["gates", "max_parallel", "stage_timeout"]) {
+    let need = ["gates", "max_parallel", "stage_timeout"];
+    if !shape(o, &need, &[config::AUTO_COMPACT]) {
         return bad();
     }
-    hub_write(hub::set_workflow(
-        &h.path,
-        &serde_json::Value::Object(o.clone()),
-        Via::Board,
-    ))
-    .unwrap_or_else(|| get_hub_settings(ctx, "/api/settings/workflow"))
+    let body = serde_json::Value::Object(o.clone());
+    let saved = hub::set_workflow(&h.path, &body, Via::Board);
+    if matches!(&saved, Err((400, field)) if field == config::AUTO_COMPACT) {
+        let message = format!("Auto-compact threshold {}", config::AUTO_COMPACT_RULE);
+        let body = serde_json::json!({"error": "invalid_field", "field": config::AUTO_COMPACT,
+            "message": message});
+        return Response::err_json(400, "invalid_field", body);
+    }
+    hub_write(saved).unwrap_or_else(|| get_hub_settings(ctx, "/api/settings/workflow"))
 }
 
 /// Exactly one of `{"add": repo}`, `{"edit": {"name", "repo"}}`, `{"delete": name}`; returns the list.
@@ -844,7 +874,7 @@ fn intent_err(message: String) -> Response {
 }
 
 /// True when `o` has every key of `need` and nothing outside `need` and `opt`.
-fn shape(o: &Obj, need: &[&str], opt: &[&str]) -> bool {
+pub(super) fn shape(o: &Obj, need: &[&str], opt: &[&str]) -> bool {
     need.iter().all(|k| o.contains_key(*k))
         && o.keys()
             .all(|k| need.contains(&k.as_str()) || opt.contains(&k.as_str()))
@@ -868,6 +898,8 @@ fn opt_strings(o: &Obj, k: &str) -> Option<Option<Vec<String>>> {
 fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Response {
     use dtech_aidlc_core::{changes, intent, proof, removal, stages, task, task_deletion};
     match segments(path)[..] {
+        ["api", "resources"] => Response::json(dtech_aidlc_core::host_stats::read(&h.path)),
+        ["api", "assistant", ref rest @ ..] => super::assistant::get(ctx, h, rest, query),
         ["api", "intents"] => intent::status(&h.path, None).map_or_else(intent_err, Response::json),
         ["api", "intents", id, "removal"] => {
             removal::plan(&h.path, id).map_or_else(refused, Response::json)
@@ -914,6 +946,7 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
         ["api", "intents", id, "extensions", stage] => {
             intent::stage_extensions(&h.path, id, stage).map_or_else(intent_err, Response::json)
         }
+        ["api", "intents", id, "session"] => get_session(h, id),
         ["api", "intents", id, "log"] => {
             let Some(after) = log_after(query) else {
                 return Response::err(400, "bad_query");
@@ -923,6 +956,11 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
         }
         _ => Response::err(404, "not_found"),
     }
+}
+
+fn get_session(h: &home::Root, id: &str) -> Response {
+    dtech_aidlc_core::session_live::view(&h.path, id, util::now_ms())
+        .map_or_else(|(status, code)| Response::err(status, code), Response::json)
 }
 
 /// An intent as the page shows it, after the PR read.
@@ -1075,7 +1113,7 @@ fn post_delete_task(h: &home::Root, id: &str, o: &Obj) -> Response {
 }
 
 /// A core refusal with its own status, code and message.
-fn refused(e: dtech_aidlc_core::ask::Refused) -> Response {
+pub(super) fn refused(e: dtech_aidlc_core::ask::Refused) -> Response {
     Response::err_msg(e.status, e.code, &e.message)
 }
 
@@ -1207,6 +1245,10 @@ fn post_hub(h: &home::Root, path: &str, o: &Obj) -> Response {
         }
         ["api", "tasks", id] => put_task(h, id, o),
         ["api", "intents", id, "model"] => put_intent_model(h, id, o),
+        ["api", "intents", id, "compact"] if o.is_empty() => {
+            dtech_aidlc_core::session_live::request_compact(&h.path, id, util::now_ms())
+                .map_or_else(refused, |()| get_session(h, id))
+        }
         ["api", "intents", id, verb @ ("retry" | "run" | "pause" | "resume")] if o.is_empty() => {
             let f = match verb {
                 "retry" => runner::retry,
@@ -1225,7 +1267,7 @@ fn post_hub(h: &home::Root, path: &str, o: &Obj) -> Response {
 
 // ---- Settings -> AI (P2c D10) ----
 
-fn kc(ctx: &Ctx) -> Keychain {
+pub(super) fn kc(ctx: &Ctx) -> Keychain {
     Keychain::from_env(&ctx.base_env)
 }
 
@@ -1433,7 +1475,6 @@ fn get_agents(ctx: &Ctx) -> Response {
 /// `{"agent", "model"}` sets (or with `default`, clears) an agent's model; `{"reload": agent}`
 /// writes its effective model to the installed agent files again. Audited; returns the GET body.
 fn put_agents(ctx: &Ctx, o: &Obj) -> Response {
-    use dtech_aidlc_core::config;
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
     };
@@ -1841,8 +1882,17 @@ pub(crate) mod tests {
             | ["api", "intents", _, "followup" | "ci"]
             // Added with the removal of finished intents.
             | ["api", "intents", _, "remove"]
+            // Added with the session panel.
+            | ["api", "intents", _, "compact"]
             | ["api", "settings", "repos", "check"] => "POST",
             ["api", "intents", _, "model"] => "PUT",
+            // Added with the Assistant.
+            ["api", "assistant", "messages" | "stop"]
+            | ["api", "assistant", "actions", _]
+            | ["api", "assistant", "memory", "clear"]
+            | ["api", "assistant", "chats" | "memory", _, "delete"] => "POST",
+            ["api", "assistant", "memory"] => "GET, POST",
+            ["api", "assistant", "memory", _] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
             // Added with Settings → Admin → Tools.
             ["api", "settings", "tools", "install"] => "POST",
@@ -1933,6 +1983,8 @@ pub(crate) mod tests {
                 tools: test_tools(&parent),
                 base_env,
                 toolbox: Arc::new(Toolbox::new(Arc::new(RecordingRunner::default()))),
+                #[cfg(unix)]
+                replies: Arc::default(),
             },
             parent,
             token,
@@ -1993,17 +2045,17 @@ pub(crate) mod tests {
 
     /// What a test reads from a reply.
     #[derive(Debug)]
-    struct Reply {
-        status: u16,
+    pub(crate) struct Reply {
+        pub(crate) status: u16,
         content_type: String,
-        body: String,
+        pub(crate) body: String,
         allow: Option<String>,
     }
     /// The test bodies name the reply `Response`, as when they called `route` directly.
-    type Response = Reply;
+    pub(crate) type Response = Reply;
 
     /// One request through the real router (guard, `/api` adapter, pages), as the strings say.
-    fn request(
+    pub(crate) fn request(
         ctx: &Ctx,
         method: &str,
         target: &str,
@@ -2075,11 +2127,11 @@ pub(crate) mod tests {
         port
     }
 
-    const ORIGIN: &str = "Origin: http://127.0.0.1:12345\r\n";
-    const CT: &str = "Content-Type: application/json\r\n";
+    pub(crate) const ORIGIN: &str = "Origin: http://127.0.0.1:12345\r\n";
+    pub(crate) const CT: &str = "Content-Type: application/json\r\n";
 
     /// A well-formed settings PUT: bearer, Origin, Content-Type and Content-Length.
-    fn put(ctx: &Ctx, path: &str, body: &str, token: &str) -> Response {
+    pub(crate) fn put(ctx: &Ctx, path: &str, body: &str, token: &str) -> Response {
         let h = format!(
             "Authorization: Bearer {token}\r\n{ORIGIN}{CT}Content-Length: {}\r\n",
             body.len()
@@ -2091,7 +2143,7 @@ pub(crate) mod tests {
         r.allow.as_deref()
     }
 
-    fn get(ctx: &Ctx, target: &str, token: &str) -> Response {
+    pub(crate) fn get(ctx: &Ctx, target: &str, token: &str) -> Response {
         request(
             ctx,
             "GET",
@@ -2102,7 +2154,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn json(r: &Response) -> serde_json::Value {
+    pub(crate) fn json(r: &Response) -> serde_json::Value {
         serde_json::from_str(&r.body).unwrap()
     }
 
@@ -2733,7 +2785,7 @@ pub(crate) mod tests {
     }
 
     /// A POST with bearer, Origin, Content-Type and Content-Length.
-    fn post(ctx: &Ctx, path: &str, body: &str, token: &str) -> Response {
+    pub(crate) fn post(ctx: &Ctx, path: &str, body: &str, token: &str) -> Response {
         let h = format!(
             "Authorization: Bearer {token}\r\n{ORIGIN}{CT}Content-Length: {}\r\n",
             body.len()
@@ -3013,6 +3065,7 @@ pub(crate) mod tests {
             ("GET", "/api/settings/ai/test", "POST"),
             ("POST", "/api/settings/agents", "GET, PUT"),
             ("GET", "/api/intents/x/pause", "POST"),
+            ("GET", "/api/intents/x/compact", "POST"),
             ("PUT", "/api/intents/x/resume", "POST"),
             ("GET", "/api/settings/github/test", "POST"),
         ] {
@@ -3335,6 +3388,47 @@ pub(crate) mod tests {
             (r.status, &json(&r)["max_parallel"]),
             (200, &serde_json::json!(4))
         );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC6: the three-key form leaves the threshold, the four-key form sets it, and a wrong one is
+    /// refused with the range.
+    #[test]
+    fn workflow_put_auto_compact() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let wf = "/api/settings/workflow";
+        let set = |value: serde_json::Value| {
+            let body = workflow_body(&ctx, &token, |v| v["auto_compact"] = value.clone());
+            put(&ctx, wf, &body, &token)
+        };
+        assert_eq!(json(&get(&ctx, wf, &token))["auto_compact"], "auto");
+        let r = set(150_000.into());
+        assert_eq!(
+            (r.status, &json(&r)["auto_compact"]),
+            (200, &150_000.into())
+        );
+        let three = workflow_body(&ctx, &token, |v| {
+            v.as_object_mut().unwrap().remove("auto_compact");
+        });
+        let r = put(&ctx, wf, &three, &token);
+        assert_eq!(
+            (r.status, &json(&r)["auto_compact"]),
+            (200, &150_000.into())
+        );
+        for wrong in [
+            serde_json::json!(99_999),
+            1_000_001.into(),
+            1.5.into(),
+            "much".into(),
+        ] {
+            let r = set(wrong.clone());
+            assert_eq!(r.status, 400, "{wrong}");
+            let message = json(&r)["message"].as_str().unwrap().to_owned();
+            assert!(message.contains("100000 to 1000000"), "{message}");
+        }
+        let extra = workflow_body(&ctx, &token, |v| v["other"] = 1.into());
+        assert_eq!(put(&ctx, wf, &extra, &token).status, 400);
+        assert_eq!(json(&get(&ctx, wf, &token))["auto_compact"], 150_000);
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -6882,6 +6976,220 @@ pub(crate) mod tests {
         assert_eq!(get(&ctx, &path, "wrong").status, 401);
         assert_eq!(get(&ctx, "/api/intents/nope-1/log", &token).status, 404);
         assert_eq!(get(&ctx, "/api/intents/../log", &token).status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC17: the numbers of the machine, for a signed-in reader of a hub only.
+    #[test]
+    fn resources_have_a_part_for_each_number() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let stats = json(&get(&ctx, "/api/resources", &token));
+        for part in ["host", "cpu", "memory", "disk", "gpus"] {
+            assert!(stats.get(part).is_some(), "{part}: {stats}");
+        }
+        assert!(stats["disk"]["total"].as_u64() > Some(0), "{stats}");
+        assert_eq!(get(&ctx, "/api/resources", "wrong").status, 401);
+        std::fs::remove_dir_all(parent).unwrap();
+        let (repo, parent, token) = fixture(&[]);
+        assert_eq!(get(&repo, "/api/resources", &token).status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC4, AC8: every refusal has its reason and changes neither the request nor the run; an
+    /// accepted request is open once.
+    #[test]
+    fn intent_compact_requests_once_or_says_why_not() {
+        use dtech_aidlc_core::session_live;
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent::start(&hub, "cli", "compact", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let path = format!("/api/intents/{id}/compact");
+        let rows = || {
+            (
+                session_live::load(&hub, &id).unwrap(),
+                runner::load(&hub, &id).unwrap(),
+            )
+        };
+        let refused = |why: &str| {
+            let before = rows();
+            let shown = json(&get(&ctx, &format!("/api/intents/{id}/session"), &token));
+            assert!(
+                shown["compact_reason"].as_str().unwrap().contains(why),
+                "{shown}"
+            );
+            let r = post(&ctx, &path, "{}", &token);
+            assert_eq!(r.status, 409, "{why}");
+            assert!(json(&r)["message"].as_str().unwrap().contains(why));
+            assert_eq!(rows(), before, "{why}");
+        };
+        refused("No hub session");
+
+        runner::enqueue(&hub, &id, 1).unwrap();
+        runner::update(&hub, &id, |cur| -> Result<runner::Run, ()> {
+            let mut r = cur.unwrap();
+            r.state = "running".into();
+            Ok(r)
+        })
+        .unwrap()
+        .unwrap();
+        let set = |tokens: u64, extra: serde_json::Value| {
+            session_live::update(&hub, &id, |row| {
+                row.view = serde_json::json!({"state": "running", "started_at": 1, "agents": [
+                    {"id": "main", "name": "Main session", "tokens": tokens, "window": 1_000_000}]});
+                for (k, v) in extra.as_object().unwrap() {
+                    row.view[k] = v.clone();
+                }
+            })
+            .unwrap();
+        };
+        set(90_000, serde_json::json!({"finishing": true}));
+        refused("finishing");
+        set(90_000, serde_json::json!({"rejects": true}));
+        refused("does not accept");
+        set(39_999, serde_json::json!({}));
+        refused("40,000");
+
+        set(90_000, serde_json::json!({}));
+        assert_eq!(post(&ctx, &path, r#"{"x":1}"#, &token).status, 400);
+        assert_eq!(post(&ctx, &path, "{}", "wrong").status, 401);
+        let run = runner::load(&hub, &id).unwrap();
+        let r = post(&ctx, &path, "{}", &token);
+        assert_eq!(r.status, 200);
+        assert_eq!(json(&r)["request"]["state"], "requested");
+        assert_eq!(runner::load(&hub, &id).unwrap(), run);
+        refused("already requested");
+
+        let later = util::now_ms() + 60_000;
+        set(90_000, serde_json::json!({"started_at": later}));
+        let shown = json(&get(&ctx, &format!("/api/intents/{id}/session"), &token));
+        assert!(shown["request"].is_null(), "an earlier session's: {shown}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC1, AC2, AC8: the route gives each agent's newest token sum while the runner ticks, with
+    /// unknown numbers as null, and says why when no hub session runs.
+    #[cfg(unix)]
+    #[test]
+    fn intent_session_shows_growing_transcripts_and_the_reason_without_one() {
+        use dtech_aidlc_core::runner_loop::Runner;
+        use std::time::{Duration, Instant};
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent::start(&hub, "cli", "session view", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let path = format!("/api/intents/{id}/session");
+        let none = json(&get(&ctx, &path, &token));
+        assert!(none["session"].is_null());
+        for word in ["terminal", "/context", "/status", "/compact"] {
+            assert!(none["reason"].as_str().unwrap().contains(word), "{none}");
+        }
+
+        // A fake `claude` that names two subagents and then works until its stdin closes.
+        let claude = parent.join("claude-session");
+        let task = |id: &str, background: bool| {
+            serde_json::json!({"type": "system", "subtype": "task_started", "task_id": id,
+                "task_type": "local_agent", "is_backgrounded": background})
+        };
+        let changed = serde_json::json!({"type": "system", "subtype": "background_tasks_changed",
+            "tasks": [{"task_id": "bg", "task_type": "local_agent"}]});
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\necho '{}'\necho '{}'\necho '{changed}'\ncat > /dev/null\n",
+                task("fg", false),
+                task("bg", true)
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let user_home = parent.join("userhome");
+        let env = vec![
+            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+            ("HOME".to_owned(), user_home.display().to_string()),
+            (
+                "DTECH_AIDLC_FAKE_KEYCHAIN".to_owned(),
+                parent.join("keychain").display().to_string(),
+            ),
+        ];
+        let tools = dtech_aidlc_core::spawn::Tools {
+            claude,
+            gh: parent.join("missing-gh"),
+            github_url: "file:///nowhere/".into(),
+        };
+        let mut runner_loop = Runner::new(hub.clone(), ctx.home.clone(), tools, env);
+        runner::enqueue(&hub, &id, 1).unwrap();
+        runner_loop.tick(util::now_ms());
+        let session = runner::load(&hub, &id).unwrap().unwrap().session.unwrap();
+        let project = user_home.join(".claude/projects/p");
+        let subagents = project.join(&session).join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        let grow = |file: std::path::PathBuf, message: &str, usage: serde_json::Value| {
+            let row = serde_json::json!({"type": "assistant",
+                "message": {"id": message, "model": "claude-x", "usage": usage}});
+            let old = std::fs::read_to_string(&file).unwrap_or_default();
+            std::fs::write(file, format!("{old}{row}\n")).unwrap();
+        };
+        let usage = |n: u64| {
+            serde_json::json!({"input_tokens": n, "cache_read_input_tokens": 10,
+                "cache_creation_input_tokens": 1})
+        };
+        let mut tokens_become = |want: serde_json::Value| {
+            let t = Instant::now();
+            loop {
+                runner_loop.tick(util::now_ms());
+                let v = json(&get(&ctx, &path, &token));
+                let agents = v["session"]["agents"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let got: Vec<_> = agents
+                    .iter()
+                    .map(|a| serde_json::json!([a["id"], a["tokens"], a["window"]]))
+                    .collect();
+                if serde_json::Value::from(got.clone()) == want {
+                    return v;
+                }
+                assert!(t.elapsed() < Duration::from_secs(10), "{got:?}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+
+        let main = project.join(format!("{session}.jsonl"));
+        grow(main.clone(), "m1", usage(100));
+        grow(subagents.join("agent-fg.jsonl"), "f1", usage(200));
+        grow(
+            subagents.join("agent-bg.jsonl"),
+            "b1",
+            serde_json::json!({}),
+        );
+        let v = tokens_become(serde_json::json!([
+            ["main", 111, null],
+            ["bg", null, null],
+            ["fg", 211, null]
+        ]));
+        assert!(v["reason"].is_null(), "{v}");
+        assert!(v["session"]["agents"][0]["elapsed_ms"].is_i64(), "{v}");
+
+        grow(main, "m2", usage(500));
+        grow(subagents.join("agent-bg.jsonl"), "b2", usage(300));
+        tokens_become(serde_json::json!([
+            ["main", 511, null],
+            ["bg", 311, null],
+            ["fg", 211, null]
+        ]));
+
+        runner_loop.shutdown();
+        let ended = json(&get(&ctx, &path, &token));
+        assert_eq!(ended["session"]["state"], "ended");
+        assert!(ended["reason"].is_string());
+        assert_eq!(get(&ctx, &path, "wrong").status, 401);
+        assert_eq!(get(&ctx, "/api/intents/nope-1/session", &token).status, 404);
         std::fs::remove_dir_all(parent).unwrap();
     }
 

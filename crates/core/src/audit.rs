@@ -1,8 +1,8 @@
 //! The settings audit (P3b R6): every settings write records its own changes here, so the CLI
 //! and the board audit the same way. Rows live in the machine database (`db`), table `audit`:
 //! `scope` is `machine` (registry, port, token) or the hub's `db::key`, `log` is `settings`,
-//! `extensions` or `removals` (who deleted an intent's worktrees, alone or with its task, see
-//! `removal` and `task_deletion`), `json` is one line. Values are never secrets: setters pass `"set"`, `"replaced"` or `"removed"` for keys
+//! `extensions`, `removals` (who deleted an intent's worktrees, alone or with its task, see
+//! `removal` and `task_deletion`) or `assistant` (the proposals a person confirmed), `json` is one line. Values are never secrets: setters pass `"set"`, `"replaced"` or `"removed"` for keys
 //! and tokens.
 
 use crate::{db, util};
@@ -18,6 +18,8 @@ pub type Change = (String, Value, Value);
 pub enum Via {
     Cli,
     Board,
+    /// A person confirmed what the Assistant proposed.
+    Assistant,
 }
 
 impl Via {
@@ -25,6 +27,7 @@ impl Via {
         match self {
             Via::Cli => "cli",
             Via::Board => "board",
+            Via::Assistant => "assistant",
         }
     }
 }
@@ -60,7 +63,7 @@ pub fn record(scope: Scope, group: &str, changes: &[Change], via: Via) {
     }
 }
 
-/// Appends one line to `log` (`settings`, `extensions` or `removals`).
+/// Appends one line to `log` (`settings`, `extensions`, `removals` or `assistant`).
 pub fn append(scope: Scope, log: &str, line: &Value) -> Result<(), String> {
     append_all(scope, log, std::slice::from_ref(line))
 }

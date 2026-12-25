@@ -5,7 +5,7 @@
 | Area | RUN |
 | Component | Hub runner (in `dtech-aidlc-web` or `dtech-aidlc hub run`) |
 | Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.16.0; 2.19.0 (`hub run`, `--no-run`, clean stop); 2.24.0 (live log, intent model); 2.25.0 (pause); 2.27.0 (`needs_input`); 2.29.0 (block reasons); 2.29.1 (session is the loop manager); 2.35.0 (waits for a removal) |
+| Delivered in | 2.16.0; 2.19.0 (`hub run`, `--no-run`, clean stop); 2.24.0 (live log, intent model); 2.25.0 (pause); 2.27.0 (`needs_input`); 2.29.0 (block reasons); 2.29.1 (session is the loop manager); 2.35.0 (waits for a removal); 2.39.0 (session view, compaction, auto-compact threshold) |
 | Related | [App-05 Gate approval](05-gate-approval.md), [App-07 Affected repos](07-affected-repos.md), [App-09 AI profiles](09-ai-profiles.md), [App-11 Deploy and CI](11-deploy-ci.md) |
 
 ## 1. Summary
@@ -27,8 +27,8 @@ A person had to open Claude Code and drive each stage by hand.
 
 ## 4. Scope
 
-**In:** queue, runner states, `max_parallel`, `stage_timeout`, spawn, env, deny rules, Run / Retry / Pause / Resume, questions (`needs_input`), live log, per-intent model, block reasons, restart recovery.
-**Out:** scheduling by time, distributed runners, Windows.
+**In:** queue, runner states, `max_parallel`, `stage_timeout`, spawn, env, deny rules, Run / Retry / Pause / Resume, questions (`needs_input`), live log, per-intent model, block reasons, restart recovery, context and compaction of the running session.
+**Out:** sessions a person starts in a terminal (the page points to `/context`, `/status` and `/compact`), scheduling by time, distributed runners, Windows.
 
 ## 5. Users
 
@@ -98,6 +98,9 @@ sequenceDiagram
 | BR-RUN-23 | Before a Deploy session starts, the hub pushes `aidlc/<id>` of every repo itself, at most 3 minutes per push, so a repo's `pre-push` hook runs in the hub. A failed push blocks the run and keeps the intent open: `push_workflow_login`, `push_workflow_token` (no `workflow` permission) or `push_failed`. Retry pushes again. A branch the remote has moved on is not a failure and is never forced | M |
 | BR-RUN-24 | A report in a hub commits what is left in each worktree, with the trailers `Dtech-Aidlc-Intent` and `Dtech-Aidlc-Stage`. It is refused, and the stage stays open, when a commit hook fails (`commit_failed`), when a commit of this stage has no trailers, or when an unignored file lies under `target/` or `.dtech-aidlc/` | M |
 | BR-RUN-25 | A session start and a removal of the same intent ([BR-MON-10](02-monitor.md)) take the same lock. While a removal holds it, the run stays `queued` with "its worktrees are being removed" and tries again on the next tick. The start holds it until the session's pid is recorded. Worktrees that a stopped removal moved aside go back first; if they cannot, the run is `blocked` with both paths | M |
+| BR-RUN-26 | While a hub session runs, the Run log tab and `dtech-aidlc session <id>` show state, model, session id, running time, number of compactions, and tokens, window and percent of the main session and each active subagent. An unknown value reads "unknown", never 0 | M |
+| BR-RUN-27 | A person can ask for a compaction (Compact, or `session <id> --compact`). It is shown as requested, done with the tokens before and after, or failed with the reason. It never ends a turn, tool call or subagent, and a failure never changes the run. Sessions may not run the command | M |
+| BR-RUN-28 | `auto_compact` is `auto` or a whole number from 100000 to 1000000 (`settings workflow --auto-compact`). It applies to sessions started after the change. Claude compacts about 33,000 tokens before it | M |
 
 ## 8. Non-functional requirements
 
@@ -121,6 +124,7 @@ Runner state (state, stage, pid, identity, spawns, retries, reason, per-stage AI
 | AC-RUN-07 | After `intent model <id> haiku`, the next session gets `--model haiku`; stage agents keep their models; the running session is not restarted |
 | AC-RUN-08 | A session that runs `ask` leaves the intent in `needs_input`, not `blocked` |
 | AC-RUN-09 | Pause on a running intent stops its session and spawns nothing until Resume |
+| AC-RUN-10 | With the real `claude` and a scripted model, a compaction runs every step exactly once and the override is undone, for the main session, a foreground and a background subagent |
 
 ## 11. Status and known gaps
 
@@ -129,6 +133,7 @@ Done, with the gaps below.
 | Gap | Impact |
 |---|---|
 | `dtech-aidlc hub run` stopped with Ctrl-C does not stop its sessions (only the web app does) | Known gap |
+| Compaction with a real model is checked by a person ([runbook 7.8](../../cli-runbook.md#78-checks-with-the-real-claude)) | Manual check |
 | Windows has no runner | NFR-COM-01 |
 | Real `claude` flags (`--settings`, `--agent`, `--output-format stream-json`, …) and the `Edit(path)` denies checked only by hand (AC-RUN-04) | Manual check |
 | A model change cannot reach a running session | By design |

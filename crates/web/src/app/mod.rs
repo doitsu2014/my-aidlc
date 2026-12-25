@@ -2,6 +2,7 @@
 //! `/api` routes on the client only (`client::Session::req`), so the server render shows the
 //! loading state and never reads the token.
 
+pub mod assistant;
 pub mod board;
 pub mod changes;
 #[cfg(feature = "hydrate")]
@@ -18,6 +19,8 @@ pub mod mermaid;
 pub mod mermaid_link;
 pub mod monitor;
 pub mod palette;
+pub mod resources;
+pub mod session_panel;
 pub mod settings;
 pub mod sidebar;
 pub mod stage_cards;
@@ -127,6 +130,7 @@ pub fn App() -> impl IntoView {
                         <Route path=path!("/monitor") view=monitor::MonitorView/>
                         <Route path=path!("/settings") view=|| ui! { <settings::SettingsView/> }/>
                         <Route path=path!("/extensions") view=extensions::ExtensionsView/>
+                        <Route path=path!("/assistant") view=assistant::AssistantView/>
                         <Route path=path!("/board") view=board::BoardView/>
                         <Route path=path!("/board/task/:id") view=board::TaskView/>
                         <Route path=path!("/board/intent/:id") view=board::IntentView/>

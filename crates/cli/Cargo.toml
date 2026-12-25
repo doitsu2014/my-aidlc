@@ -93,3 +93,7 @@ path = "../../tests/task_deletion.rs"
 [[test]]
 name = "central_db"
 path = "../../tests/central_db.rs"
+
+[[test]]
+name = "claude_contract"
+path = "../../tests/claude_contract.rs"

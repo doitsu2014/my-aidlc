@@ -171,6 +171,8 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
     // Removing an intent deletes its worktrees, which cannot be undone.
     deny.push("Bash(dtech-aidlc intent remove:*)".into());
     deny.push("Bash(dtech-aidlc task delete:*)".into());
+    // A person asks for a compaction; a session must not compact itself.
+    deny.push("Bash(dtech-aidlc session:*)".into());
     deny.push("Bash(gh pr merge:*)".into());
     deny.push("Read(~/.dtech-aidlc/token)".into());
     // `//` is Claude's absolute-path form.
@@ -311,7 +313,9 @@ pub fn argv(
 ) -> Vec<OsString> {
     let mut a: Vec<OsString> = vec![
         "-p".into(),
-        prompt(stage, id).into(),
+        // The runner sends the prompt on stdin and keeps it open for control requests.
+        "--input-format".into(),
+        "stream-json".into(),
         // One JSON event per line as it happens (stream-json needs --verbose with -p);
         // `live_log::pump` turns them into the readable run log.
         "--output-format".into(),
@@ -332,6 +336,9 @@ pub fn argv(
     // the run log would stand still for as long as it works.
     if !matches!(stage, "deploy" | "maintain") {
         a.extend(["--agent".into(), "dtech-aidlc-loop-manager".into()]);
+    }
+    if let Some(tokens) = config::auto_compact(hub) {
+        a.extend(["--autocompact".into(), tokens.to_string().into()]);
     }
     a.push("--strict-mcp-config".into());
     for d in dirs {
@@ -390,6 +397,67 @@ pub fn ask_argv(p: &ai::Profile, system: &str, settings: &Path) -> Vec<OsString>
     a.push(settings.into());
     if let Some(m) = small_model(p) {
         a.extend(["--model".into(), m.into()]);
+    }
+    a
+}
+
+/// The environment switches of a chat reply: no memory of its own, no `CLAUDE.md`, and an
+/// `@file` in a message stays text.
+pub const CHAT_ENV: [(&str, &str); 3] = [
+    ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+    ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+    ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1"),
+];
+
+/// The session of a chat reply.
+pub enum ChatSession<'a> {
+    New(&'a str),
+    Resume(&'a str),
+}
+
+/// One reply of a chat (the message goes on stdin): no built-in tools, only `tools` of the one
+/// server in `mcp`. The system prompt is a file, because every user of the machine can read
+/// arguments. Setting sources as in [`ask_argv`].
+pub fn chat_argv(
+    p: &ai::Profile,
+    session: ChatSession,
+    system: &Path,
+    mcp: &Value,
+    tools: &[String],
+) -> Vec<OsString> {
+    let sources = if p.kind == "machine" { "user" } else { "" };
+    let mut a: Vec<OsString> = [
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        &mcp.to_string(),
+        "--allowedTools",
+        &tools.join(","),
+        "--disable-slash-commands",
+        "--system-prompt-snapshot",
+        "off",
+        "--setting-sources",
+        sources,
+        "--settings",
+        &json!({"disableAllHooks": true}).to_string(),
+        "--system-prompt-file",
+    ]
+    .map(OsString::from)
+    .into();
+    a.push(system.into());
+    let (flag, id) = match session {
+        ChatSession::New(id) => ("--session-id", id),
+        ChatSession::Resume(id) => ("--resume", id),
+    };
+    a.extend([flag.into(), id.into()]);
+    if let (Some(model), _, _) = ai::resolve_model(p, "inherit") {
+        a.extend(["--model".into(), model.into()]);
     }
     a
 }
@@ -591,6 +659,7 @@ mod tests {
                 "Bash(dtech-aidlc intent model:*)",
                 "Bash(dtech-aidlc intent remove:*)",
                 "Bash(dtech-aidlc task delete:*)",
+                "Bash(dtech-aidlc session:*)",
                 "Bash(gh pr merge:*)",
                 "Read(~/.dtech-aidlc/token)",
                 "Read(//h/.dtech-aidlc/token)",
@@ -641,7 +710,6 @@ mod tests {
         let tools = Tools::from_env(&hub, &[]);
         let agents = agents_json(&hub).unwrap();
         let settings = hub.join(".dtech-aidlc/intents/x/runs/settings.json");
-        let loop_head = "Intent: x. Require an argument";
         for stage in ["plan", "design", "build", "test"] {
             let a = strs(&argv(
                 &tools,
@@ -654,24 +722,26 @@ mod tests {
                 &agents,
                 None,
             ));
-            assert_eq!(a[0], "-p");
-            assert!(
-                a[1].starts_with(loop_head)
-                    && !a[1].contains("$ARGUMENTS")
-                    && !a[1].starts_with("---"),
-                "{}",
-                a[1]
-            );
-            assert_eq!(a[2..5], ["--output-format", "stream-json", "--verbose"]);
-            assert_eq!(a[5], "--append-system-prompt");
-            assert!(a[6].contains("intent `x`, stage `") && a[6].contains(stage));
             assert_eq!(
-                (a[7].as_str(), a[8].as_str(), a[9].as_str()),
+                a[..6],
+                [
+                    "-p",
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose"
+                ]
+            );
+            assert_eq!(a[6], "--append-system-prompt");
+            assert!(a[7].contains("intent `x`, stage `") && a[7].contains(stage));
+            assert_eq!(
+                (a[8].as_str(), a[9].as_str(), a[10].as_str()),
                 ("--settings", settings.to_str().unwrap(), "--agents")
             );
-            assert_eq!(serde_json::from_str::<Value>(&a[10]).unwrap(), agents);
+            assert_eq!(serde_json::from_str::<Value>(&a[11]).unwrap(), agents);
             assert_eq!(
-                &a[11..],
+                &a[12..],
                 [
                     "--model",
                     "opus",
@@ -683,10 +753,7 @@ mod tests {
                 ]
             );
         }
-        for (stage, head) in [
-            ("deploy", "Intent: x (if empty"),
-            ("maintain", "Intent: x (if empty"),
-        ] {
+        for stage in ["deploy", "maintain"] {
             let a = strs(&argv(
                 &tools,
                 &hub,
@@ -698,12 +765,6 @@ mod tests {
                 &agents,
                 None,
             ));
-            assert!(
-                a[1].starts_with(head) && !a[1].contains("Require an argument"),
-                "{}",
-                a[1]
-            );
-            assert!(a[1] != prompt("test", "x"));
             assert!(!a.contains(&"--model".to_owned()));
             assert!(!a.contains(&"--agent".to_owned()));
             assert_eq!(a.last().unwrap(), "--strict-mcp-config");

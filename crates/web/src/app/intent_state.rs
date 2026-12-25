@@ -105,6 +105,8 @@ pub struct IntentUi {
     pub page: RwSignal<Option<Page>>,
     /// The intent of `page`; null before the first answer.
     pub intent: Memo<Value>,
+    /// The hub session: the answer of `/api/intents/<id>/session`, null before the first one.
+    pub live: RwSignal<Value>,
     /// Why there is no page at all.
     pub no_page: RwSignal<Option<ApiError>>,
     /// Why the last refresh failed; the page still shows the one before.
@@ -164,6 +166,7 @@ impl IntentUi {
             intent: Memo::new(move |_| {
                 page.with(|p| p.as_ref().map_or(Value::Null, |p| p.intent.clone()))
             }),
+            live: RwSignal::new(Value::Null),
             no_page: RwSignal::new(None),
             not_refreshed: RwSignal::new(None),
             loads: RwSignal::new(0),

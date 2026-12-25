@@ -2,13 +2,14 @@
 
 | Script | Covers | Runs in CI |
 |---|---|---|
-| `check.mjs` | paged Events table, version badge | yes, job `site` |
+| `check.mjs` | paged Events table, version badge, auto-compact threshold in Settings | yes, job `site` |
 | `intent.mjs` | the intent page: every decision and its request, refresh, links, keys | yes, job `site` |
 | `monitor-remove.mjs` | removing finished intents on Monitor | yes, job `site` |
 | `logo.mjs` | the logo on every hub page | yes, job `site` |
 | `suggest.mjs` | the title suggestion in Add intent | yes, job `site` |
 | `task-delete.mjs` | deleting a task with its worktrees | yes, job `site` |
 | `board-table.mjs` | the Board's task table | yes, job `site` |
+| `assistant.mjs` | the Assistant: chat, confirm, dismiss, memory, resources, all by keyboard | yes, job `site` |
 | `layout.mjs` | every page and dialog: size, repeats, contrast, sideways scroll, keyboard | yes, job `site` |
 
 Build once, then run any of them:
@@ -91,6 +92,13 @@ Lines that end in `(canned answer)` use an answer the hub does not give by itsel
   lines say `(canned answer)`; the real stop is tested in `crates/core`. It must not run as root.
 - `board-table.mjs`: 57 tasks in the table: the switch, rows and links, back to the same filters and page,
   every page, combined filters, no match, Clear filters, and labels, widths and the keyboard.
+
+## assistant.mjs: the Assistant page
+
+For a chat the fake `claude` runs `fake-chat.py`, which starts the hub's real tool server, so a proposal is a real one.
+`chatMayEnd(false)` holds a reply open, to look at the page while it is written. The script sends, confirms, dismisses
+and clears by keyboard only, reloads, and shows a gate request, a profile problem and a machine without a GPU. The host
+name in the pictures is made up. The real `claude` is covered by `tests/claude_contract.rs`.
 
 ## layout.mjs: how much each page shows
 

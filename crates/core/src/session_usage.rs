@@ -607,7 +607,19 @@ pub fn collect_runner(
     owner: &str,
     checkpoint: &str,
 ) -> Option<(Value, Vec<UsageRow>)> {
-    if !valid_session_id(session) || !util::valid_id(owner) {
+    if !util::valid_id(owner) {
+        return None;
+    }
+    let path = runner_transcript(config, session)?;
+    let (snap, mut rows) = read_session(root, &path, session, checkpoint);
+    own(&mut rows, owner);
+    Some((snap, rows))
+}
+
+/// The transcript `<config>/projects/<any>/<session>.jsonl`; `None` while there is none, or when
+/// its path is not a plain one inside the configuration folder.
+pub(crate) fn runner_transcript(config: &Path, session: &str) -> Option<PathBuf> {
+    if !valid_session_id(session) {
         return None;
     }
     let projects = config.join("projects");
@@ -618,10 +630,7 @@ pub fn collect_runner(
         .map(|e| e.path().join(&file))
         .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))?;
     // The same envelope rules as the hook's (no `..`, no symlinks, inside the config folder).
-    let path = source_path(config, &path, session).ok()?;
-    let (snap, mut rows) = read_session(root, &path, session, checkpoint);
-    own(&mut rows, owner);
-    Some((snap, rows))
+    source_path(config, &path, session).ok()
 }
 
 /// Intent ids: the folder names under the intents folder.
@@ -636,7 +645,8 @@ fn known_ids(root: &Path) -> Vec<String> {
 }
 
 /// `<main file dir>/<session>/subagents/agent-*.jsonl`: regular files only, no symlinks.
-fn subagent_rows(main: &Path, session: &str, checkpoint: &str, ids: &[String]) -> Vec<UsageRow> {
+/// Each comes with its source name `agent-<id>`, sorted by it.
+pub(crate) fn subagent_files(main: &Path, session: &str) -> Vec<(String, PathBuf)> {
     let Some(parent) = main.parent() else {
         return vec![];
     };
@@ -664,6 +674,12 @@ fn subagent_rows(main: &Path, session: &str, checkpoint: &str, ids: &[String]) -
         })
         .collect();
     files.sort();
+    files
+}
+
+/// One usage row per subagent file.
+fn subagent_rows(main: &Path, session: &str, checkpoint: &str, ids: &[String]) -> Vec<UsageRow> {
+    let files = subagent_files(main, session);
     let mut rows = vec![];
     for (source, path) in files.iter().take(MAX_SUBAGENTS) {
         let (_, mut r) = match std::fs::File::open(path) {

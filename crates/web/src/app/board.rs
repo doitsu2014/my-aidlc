@@ -15,6 +15,7 @@ use super::format::{
 use super::intent_state::{IntentUi, WipRun};
 use super::intent_status::{refreshes, StatusPanel};
 use super::markdown::{self, DocBody, ViewToggle};
+use super::session_panel::SessionPanel;
 use super::settings::{rows_of, text};
 use super::sidebar::{HubInfo, Tasks};
 use super::stage_cards::{ReportPane, StageCards};
@@ -1151,6 +1152,7 @@ fn IntentLoader(id: String) -> impl IntoView {
             }
         }
     });
+    super::session_panel::follow(cx);
     // `no_page` is read only while there is no page: every load sets it, and tracking it on
     // a drawn page would build the page again and drop focus, dialog text and scroll.
     move || {
@@ -1475,6 +1477,7 @@ fn RunnerPanel(cx: IntentUi) -> impl IntoView {
     });
     ui! {
         {facts}
+        <SessionPanel cx/>
         {log}
         {move || model.get().map(|current| ui! { <ModelPicker cx current/> })}
     }
@@ -2228,6 +2231,40 @@ mod tests {
             let cx = IntentUi::of(s);
             ui! { <RunnerPanel cx/> }
         })
+    }
+
+    /// AC1, AC8: the panel shows each agent with its unknown parts, or why there is no session.
+    #[test]
+    fn session_panel_shows_agents_or_the_reason() {
+        let html = |live: Value| {
+            render(Mode::Hub, move || {
+                let cx = IntentUi::of(json!({"id": "x", "stage": "build", "runner": null}));
+                cx.live.set(live);
+                ui! { <RunnerPanel cx/> }
+            })
+        };
+        let none = html(json!({"session": null, "reason": "use /context in that terminal"}));
+        assert!(none.contains("use /context in that terminal"), "{none}");
+        assert!(!none.contains("session-agent"), "{none}");
+
+        let agents = json!([
+            {"id": "main", "name": "Main session", "state": "waiting", "model": "claude-x",
+                "tokens": 131_000, "window": 1_000_000, "percent": 13, "compactions": 2,
+                "elapsed_ms": 61_000},
+            {"id": "a1", "name": "builder", "state": "running", "model": null, "tokens": null,
+                "window": null, "percent": null, "compactions": 0, "elapsed_ms": null}
+        ]);
+        let live = html(json!({"session": {"session": "s-1", "agents": agents}, "reason": null}));
+        for shown in [
+            "131K of 1M (13%)",
+            "1 m 1 s",
+            "s-1",
+            "waiting",
+            "builder",
+            "unknown",
+        ] {
+            assert!(live.contains(shown), "{shown}: {live}");
+        }
     }
 
     #[test]

@@ -10,10 +10,11 @@ Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPR
 |---|---|---|
 | `dtech-aidlc.db` | The machine database (SQLite, WAL, mode 0600 on Unix; a symlinked file is refused), see below | `db::open` (any command); the first open runs the one-time import |
 | `token` | Board token, 32 hex characters, mode 0600 | first start of `dtech-aidlc-web`; `token rotate` |
+| `assistant/<hub fingerprint>/` | Empty work folder of the Assistant's `claude`, so `--resume` finds a chat. Beside it, while a reply runs, `<hub fingerprint>.prompt` (mode 0600): the system prompt with the saved memory | `assistant_run` |
 
 ### Machine database
 
-`db::open(home)` creates the schema (`PRAGMA user_version = 1`). No foreign keys: rows of a root are keyed by its canonical path (`db::key`), so `registry remove` never deletes data rows and re-registering the same path shows them again. A moved hub's rows stay under the old path (no relink yet).
+`db::open(home)` creates the schema (`PRAGMA user_version = 2`; version 2 only adds tables, so 2.38 still opens the file). No foreign keys: rows of a root are keyed by its canonical path (`db::key`), so `registry remove` never deletes data rows and re-registering the same path shows them again. A moved hub's rows stay under the old path (no relink yet).
 
 | Table | Content | Written by |
 |---|---|---|
@@ -21,14 +22,29 @@ Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPR
 | `imported_roots(path, at)` | roots already imported | migration |
 | `roots(id, path UNIQUE, name UNIQUE, hub)` | the registry; order = `id` | `install` (repo), `init --hub` (hub), Settings → Registry |
 | `app(key, value)` | saved port (default 7420) | Settings → Access, `dtech-aidlc port` |
-| `audit(id, scope, log, json)` | `scope` `machine` or the hub's key; `log` `settings`, `extensions` or `removals` (`{id, outcome, by, origin, via, started_at, at, repos}`, `outcome` `started`, `removed` or `partial`; a task deletion adds `task`, `discarded_unsaved` and `discarded`) | `audit::record`, extension saves, `removal::remove`, `task_deletion::delete` |
+| `audit(id, scope, log, json)` | `scope` `machine` or the hub's key; `log` `settings`, `extensions`, `assistant` (confirmed proposals: the person, `via` `assistant`) or `removals` (`{id, outcome, by, origin, via, started_at, at, repos}`, `outcome` `started`, `removed` or `partial`; a task deletion adds `task`, `discarded_unsaved` and `discarded`) | `audit::record`, extension saves, `removal::remove`, `task_deletion::delete`, `assistant::confirm` |
 | `tasks(hub, id, n, json)` | hub tasks `{id, title, description, type, status, repo_hints, intents}` (`type` absent on older rows) | `task` |
 | `runner(hub, intent, json)` | runner state per intent | `runner::update` |
 | `ai_tests(hub, profile, json)` | last AI profile test results | `ai::record_test` |
+| `session_live(hub, intent, json)` | what the newest hub session of an intent shows: state, main session and active subagents with their tokens, and the last compaction request | `runner_loop` (the view, on its tick, only when it changed), `session_live::request_compact` (the request) |
+| `assistant_chats`, `assistant_messages`, `assistant_actions`, `assistant_memory` (all with `hub`) | chats, their messages, proposals, and saved or proposed memory | `assistant`, `assistant_run`, `assistant_tools` (proposals only) |
 | `events(id, root, ts, event, trace_id, …, json)` | telemetry events; indexes on `root`, `(root, trace_id)`, `(root, session_id)` | `store::record_event` |
 | `usage_turns(root, session_id, source, turn, owner, …)` | token usage per turn | `store::record_session` |
 
 **One-time import (`migrate`).** The first open imports `registry.json`, `app.json` and `settings-audit.jsonl` in one transaction, sets `meta.machine_imported`, then renames each to `<name>.migrated` (never deleted; `.migrated.<n>` if that exists). An invalid `registry.json` or `app.json` stops the migration and every command with an error naming its full path; nothing is imported and the file is untouched. Each registered root whose folder exists is then imported once, in its own transaction recorded in `imported_roots`: its audits, `tasks/` (→ `tasks.migrated/`), each `runner.json` (→ `runner.json.migrated`), `ai-tests.json`, and `telemetry/telemetry.db` (else `events-*.jsonl`), with `telemetry/` → `telemetry.migrated/`. An invalid hub file is reported on stderr and as a machine audit row (group `migration`) and kept. Old files changed or re-created after the import are ignored.
+
+### A compaction request
+
+```mermaid
+stateDiagram-v2
+    [*] --> requested: Compact, or session <id> --compact
+    requested --> done: an agent of the session compacted
+    requested --> failed: 10 minutes · request rejected · targets ended · main turn ended with no target active · session ended or runner restarted
+    done --> [*]
+    failed --> [*]
+```
+
+A failed request never changes the run. How the runner carries it out is in [04](04-runner.md#session-view-and-compaction).
 
 Backup: copy `dtech-aidlc.db` while no dtech-aidlc process runs.
 
@@ -65,7 +81,7 @@ Telemetry rows live in the machine database, keyed by the repo's path; no per-ro
 
 ```text
 <hub>/.dtech-aidlc/
-├── config.json              name, description, gates, max_parallel (1–16), stage_timeout,
+├── config.json              name, description, gates, max_parallel (1–16), stage_timeout, auto_compact,
 │                            claude_bin, ai (profiles), github (method), hub_id — no secrets
 ├── repos.json               [{name, github: "owner/repo", path?, default_branch?, description}]
 ├── intents/<id>/

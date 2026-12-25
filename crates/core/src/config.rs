@@ -81,6 +81,12 @@ fn valid_timeout(s: &str) -> bool {
     n.parse::<u32>().is_ok_and(|v| (1..=max).contains(&v))
 }
 
+/// The hub's auto-compact threshold in tokens; `"auto"` or absent is Claude's own.
+pub const AUTO_COMPACT: &str = "auto_compact";
+pub const AUTO: &str = "auto";
+pub const AUTO_COMPACT_RULE: &str =
+    "must be \"auto\" or a whole number from 100000 to 1000000 tokens";
+
 /// Checks the hub keys that are present. Err is `(field, message)`; the field names the HTTP 400.
 pub fn validate(cfg: &Map<String, Value>) -> Result<(), (String, String)> {
     let bad = |f: &str, m: &str| Err((f.to_owned(), format!("{f} {m}")));
@@ -133,6 +139,14 @@ pub fn validate(cfg: &Map<String, Value>) -> Result<(), (String, String)> {
     if let Some(v) = cfg.get("stage_timeout") {
         if !v.as_str().is_some_and(valid_timeout) {
             return bad("stage_timeout", "must look like 30m or 2h, from 1m to 24h");
+        }
+    }
+    if let Some(v) = cfg.get(AUTO_COMPACT) {
+        let in_range = v
+            .as_u64()
+            .is_some_and(|n| (100_000..=1_000_000).contains(&n));
+        if !in_range && v != AUTO {
+            return bad(AUTO_COMPACT, AUTO_COMPACT_RULE);
         }
     }
     if let Some(v) = cfg.get("claude_bin") {
@@ -242,6 +256,11 @@ pub fn runner_limits(root: &Path) -> (u64, i64) {
             }
         });
     (max, ms.unwrap_or(1_800_000))
+}
+
+/// The auto-compact threshold for new sessions; `None` leaves it to Claude.
+pub fn auto_compact(root: &Path) -> Option<u64> {
+    load(root).ok()?.get(AUTO_COMPACT)?.as_u64()
 }
 
 /// `ci_auto_back`: how many times the runner may send a deploy whose CI failed back to Build on
@@ -426,6 +445,30 @@ mod tests {
             Ok(())
         );
         assert_eq!(field(json!({"stage_timeout": "1440m"})), Ok(()));
+    }
+
+    /// AC6: Claude's own threshold, or a whole number in the range Claude accepts.
+    #[test]
+    fn validate_auto_compact_is_auto_or_in_range() {
+        let check = |v: Value| {
+            let cfg = json!({"auto_compact": v});
+            validate(cfg.as_object().unwrap())
+        };
+        for ok in [json!("auto"), json!(100_000), json!(1_000_000)] {
+            assert_eq!(check(ok.clone()), Ok(()), "{ok}");
+        }
+        for wrong in [
+            json!(99_999),
+            json!(1_000_001),
+            json!(1.5),
+            json!("150000"),
+            json!("much"),
+            Value::Null,
+        ] {
+            let (field, message) = check(wrong.clone()).unwrap_err();
+            assert_eq!(field, "auto_compact", "{wrong}");
+            assert!(message.contains("100000 to 1000000"), "{message}");
+        }
     }
 
     #[test]

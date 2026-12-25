@@ -628,16 +628,30 @@ pub(crate) fn WorkflowForm(w: Value) -> impl IntoView {
     let gates = STAGES.map(|s| RwSignal::new(text(&w["gates"][s])));
     let max_parallel = RwSignal::new(text(&w["max_parallel"]));
     let timeout = RwSignal::new(text(&w["stage_timeout"]));
-    let values = move || (gates.map(|g| g.get()), max_parallel.get(), timeout.get());
+    let auto = w["auto_compact"].as_u64().is_none();
+    let compact_mode = RwSignal::new(if auto { "auto" } else { "number" }.to_owned());
+    let compact_at = RwSignal::new(if auto {
+        String::new()
+    } else {
+        text(&w["auto_compact"])
+    });
+    let values = move || {
+        let limits = [max_parallel, timeout, compact_mode, compact_at].map(|s| s.get());
+        (gates.map(|g| g.get()), limits)
+    };
     let loaded = RwSignal::new(untrack(values));
     let dirty = Memo::new(move |_| loaded.with(|l| *l != values()));
     let discard = move |()| {
-        let (g, m, t) = loaded.get_untracked();
+        let (g, limits) = loaded.get_untracked();
         for (sig, v) in gates.iter().zip(g) {
             sig.set(v);
         }
-        max_parallel.set(m);
-        timeout.set(t);
+        for (sig, v) in [max_parallel, timeout, compact_mode, compact_at]
+            .into_iter()
+            .zip(limits)
+        {
+            sig.set(v);
+        }
     };
     let save = move |()| {
         let g: serde_json::Map<String, Value> = STAGES
@@ -650,8 +664,18 @@ pub(crate) fn WorkflowForm(w: Value) -> impl IntoView {
             .trim()
             .parse::<u64>()
             .map_or(Value::Null, |n| json!(n));
-        let body =
-            json!({"gates": g, "max_parallel": n, "stage_timeout": timeout.get_untracked().trim()});
+        // Text that is not a whole number is sent as it is: the hub refuses it with the range.
+        let threshold = if compact_mode.get_untracked() == "auto" {
+            json!("auto")
+        } else {
+            let typed = compact_at.get_untracked();
+            let typed = typed.trim();
+            typed
+                .parse::<u64>()
+                .map_or_else(|_| json!(typed), |n| json!(n))
+        };
+        let body = json!({"gates": g, "max_parallel": n,
+            "stage_timeout": timeout.get_untracked().trim(), "auto_compact": threshold});
         let sent = untrack(values);
         write(
             session,
@@ -689,14 +713,38 @@ pub(crate) fn WorkflowForm(w: Value) -> impl IntoView {
             <b aria-hidden="true">"→"</b>
             <div><span id="policy-preview">{move || preview.get().0}</span>". "{move || preview.get().1}</div>
         </div>
-        <div class="flex flex-wrap gap-x-4 gap-y-3 items-end">
-            <Field label="Max parallel"><input type="number" min="1" max="16" bind:value=max_parallel/></Field>
-            <Field label="Stage timeout"><input bind:value=timeout/></Field>
-        </div>
-        <p class="m-0 text-xs text-muted">"Max parallel and stage timeout are stored now and used by the runner later."</p>
+        <details id="runner-limits" class="fold">
+            <summary>{move || limits_text(&max_parallel.get(), &timeout.get(), &compact_mode.get(), &compact_at.get())}</summary>
+            <div class="flex flex-col gap-3">
+                <div class="flex flex-wrap gap-x-4 gap-y-3 items-end">
+                    <Field label="Max parallel"><input type="number" min="1" max="16" bind:value=max_parallel/></Field>
+                    <Field label="Stage timeout"><input bind:value=timeout/></Field>
+                    <Field label="Auto-compact">
+                        <select id="compact-mode" bind:value=compact_mode>
+                            <option value="auto" selected=auto>"Claude's default"</option>
+                            <option value="number" selected=!auto>"Set a threshold"</option>
+                        </select>
+                    </Field>
+                    <Show when=move || compact_mode.with(|m| m != "auto")>
+                        <Field label="Threshold (tokens)"><input id="compact-at" inputmode="numeric" placeholder="150000" aria-describedby="compact-help" bind:value=compact_at/></Field>
+                    </Show>
+                </div>
+                <p id="compact-help" class="m-0 text-xs text-muted">"Auto-compact: Claude starts to compact about 33,000 tokens before the threshold. 100,000 is the lowest value, 1,000,000 the highest. Only sessions started after you save use it."</p>
+                <p class="m-0 text-xs text-muted">"Max parallel and stage timeout are stored now and used by the runner later."</p>
+            </div>
+        </details>
         <SaveBar dirty discard=Callback::new(discard) save=Callback::new(save)/>
         <Status msg/>
     }
+}
+
+/// The runner limits in one line, for the closed fold.
+fn limits_text(parallel: &str, timeout: &str, mode: &str, threshold: &str) -> String {
+    let compact = match mode {
+        "auto" => "Claude's default".to_owned(),
+        _ => format!("{} tokens", threshold.trim()),
+    };
+    format!("Runner limits: {parallel} at a time, {timeout} per stage, auto-compact at {compact}")
 }
 
 /// The bar of a form that differs from what was loaded; nothing otherwise.

@@ -18,6 +18,7 @@ const LIMITS = {
   // Plus one link per row.
   table: { desktop: 1.3, narrow: 2.5, controls: 13 },
   task: { desktop: 1, narrow: 1.4, controls: 10 },
+  assistant: { desktop: 1, narrow: 2.5, controls: 20 },
   extensions: { desktop: 1, narrow: 1.5, controls: 20 },
   settings: { desktop: 1, narrow: 1.1, controls: 20 },
   dialog: { controls: 13 },
@@ -42,6 +43,7 @@ const HUBS = [
   { screens: sampleBoard },
   { screens: extensionScreens, after: [layersKept] },
   { screens: settingsScreens },
+  { screens: assistantScreens },
 ];
 
 /** Every state of the intent page this hub can make, its tabs, its open forms and its two dialogs. */
@@ -218,7 +220,8 @@ async function repoFilter(hub) {
 
 /** The sidebar and the phone's drawer: they never scroll, and hold the pages, the theme and nothing else. */
 async function sidebar(hub) {
-  for (const [size, width, height, most] of [["desktop", 1440, 900, 6], ["narrow", 375, 812, 7]]) {
+  // One more each for the Assistant page, approved by the hub operator on 2026-12-25.
+  for (const [size, width, height, most] of [["desktop", 1440, 900, 7], ["narrow", 375, 812, 8]]) {
     const page = await hub.page(width, height);
     await hub.open(page, "/monitor");
     if (size === "narrow") {
@@ -442,6 +445,32 @@ async function layersKept(hub) {
   check("AC8", (await page.$eval("#ext-repo", (s) => s.value)) === "web", "another file: the chosen repo stays");
   check("AC16", page.problems.length === 0, `extensions: no script error ${page.problems.join("; ")}`);
   await page.close();
+}
+
+/** The Assistant: a new chat, and one with a proposal, a proposed memory entry and saved ones. */
+function assistantScreens(hub) {
+  const add = (name, ready, more = {}) => ({ name: `assistant-${name}`, route: "/assistant", limit: "assistant", ready, inView: [["#assistant-text"], ["#assistant-send"]], ...more });
+  const ask = async (page, text, ready) => {
+    // Every size and theme uses the same chat.
+    if (await until(() => page.$(ready), 1500)) return;
+    await page.type("#assistant-text", text);
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(ready);
+    await page.waitForSelector("#assistant-send");
+  };
+  const work = async (page) => {
+    await ask(page, "Make a task for it", '[id^="proposal-"]');
+    await ask(page, "Remember this", '[id^="fact-"]');
+  };
+  hub.sql(`
+for text in ("Release only when no session runs.", "The export has to stay fast with large reports."):
+    c.execute("INSERT INTO assistant_memory(hub,state,text,at_ms) VALUES(?,'saved',?,1)", (args[0], text))`, hub.dir);
+  return [
+    add("new", ".memory-row", { primaries: 1, open: (page) => page.click("#chat-new") }),
+    add("proposals", '[id^="fact-"]', { open: work }),
+    add("memory", `${DIALOG} textarea`, { limit: undefined, inView: undefined, dialog: true, open: (page) => page.click("#memory-add") }),
+    add("clear", `${DIALOG} .btn-danger`, { limit: undefined, inView: undefined, dialog: true, open: (page) => page.click("#memory-clear") }),
+  ];
 }
 
 /** The nine sections of Settings, each opened by its link, and the forms that open on demand. */

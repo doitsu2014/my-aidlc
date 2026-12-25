@@ -6,7 +6,7 @@ mod settings;
 mod task_delete;
 
 use dtech_aidlc_core::{
-    config, home, hub, install, intent, repos, session_usage, task, telemetry, util,
+    config, home, hub, install, intent, repos, session_live, session_usage, task, telemetry, util,
 };
 use serde_json::Value;
 use std::io::Read;
@@ -55,6 +55,8 @@ Gates for Claude after a question
   dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note \"...\"]
 
 Hub runner
+  dtech-aidlc session <id> [--compact]         context, state and compactions of the intent's running session;
+                                               --compact asks its working agents to compact. People only
   dtech-aidlc hub run [--hub <name>]           run the hub's queued intents in this terminal (no web app)
 
 Monitor (text; the dashboard and board are dtech-aidlc-web)
@@ -90,11 +92,12 @@ impl Args {
         while let Some(x) = it.next() {
             match x.as_str() {
                 "--json" => a.json = true,
-                "--hook" | "--dry-run" | "--yes" => a.flags.push((x, String::new())),
+                "--hook" | "--dry-run" | "--yes" | "--compact" => a.flags.push((x, String::new())),
                 "--parent" | "--note" | "--reason" | "--harness" | "--hub" | "--name"
                 | "--task" | "--hints" | "--description" | "--revision" | "--repo" | "--limit"
                 | "--github" | "--path" | "--default-branch" | "--gates" | "--max-parallel"
-                | "--stage-timeout" | "--type" | "--title" | "--confirm" | "--discard-unsaved" => {
+                | "--stage-timeout" | "--auto-compact" | "--type" | "--title" | "--confirm"
+                | "--discard-unsaved" => {
                     let v = it.next().ok_or(format!("{x} needs a value"))?;
                     a.flags.push((x, v));
                 }
@@ -379,6 +382,16 @@ fn run(a: &Args) -> Result<Value, String> {
             a.only(&["--reason"])?;
             let reason = a.flag("--reason").ok_or("close needs --reason \"why\"")?;
             intent::close(&root, id, reason)
+        }
+        ["session", id] => {
+            a.only(&["--compact"])?;
+            let hub = need_hub(&root)?;
+            if a.flag("--compact").is_some() {
+                session_live::request_compact(&hub, id, util::now_ms())
+                    .map_err(|e| format!("session: {}", e.message))?;
+            }
+            session_live::view(&hub, id, util::now_ms())
+                .map_err(|(_, code)| format!("session: {code}"))
         }
         ["hub", "run"] => {
             a.only(&["--hub"])?;

@@ -26,6 +26,14 @@ const KEEP_ENV: [&str; 5] = [
     "XDG_RUNTIME_DIR",
 ];
 
+/// Whether the variable `name` says where the secrets are. None of them holds a secret.
+/// Only the Assistant's replies ask, and they need Unix.
+#[cfg(unix)]
+pub(crate) fn is_place(name: &str) -> bool {
+    KEEP_ENV.contains(&name)
+        || matches!(name, "DTECH_AIDLC_SECRET_DIR" | "DTECH_AIDLC_FAKE_KEYCHAIN")
+}
+
 type Env = Vec<(String, String)>;
 
 /// The backends. `Mac` and `Linux` carry the env their tool runs with (only `KEEP_ENV` names).

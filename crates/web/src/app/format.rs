@@ -221,6 +221,67 @@ pub fn compact(n: f64) -> String {
     }
 }
 
+/// How full an agent's context is: `131K of 1M (13%)`. What is not known reads "unknown", never 0.
+pub fn context_text(agent: &Value) -> String {
+    match (agent["tokens"].as_f64(), agent["window"].as_f64()) {
+        (None, _) => "unknown".to_owned(),
+        (Some(tokens), None) => format!("{} of unknown", compact(tokens)),
+        (Some(tokens), Some(window)) => {
+            let percent = agent["percent"]
+                .as_u64()
+                .map_or_else(String::new, |p| format!(" ({p}%)"));
+            format!("{} of {}{percent}", compact(tokens), compact(window))
+        }
+    }
+}
+
+/// What came of the last compaction request of the session; `None` when there is none.
+pub fn compaction_text(request: &Value) -> Option<String> {
+    let result = match request["state"].as_str()? {
+        "requested" => {
+            "Requested. The working agent compacts when its current step ends.".to_owned()
+        }
+        "done" => {
+            let size = |v: &Value| v.as_f64().map_or_else(|| "unknown".to_owned(), compact);
+            let agents = request["compacted"].as_array().into_iter().flatten();
+            let went = agents.map(|a| {
+                let name = a["name"].as_str().unwrap_or("An agent");
+                let (before, after) = (size(&a["before"]), size(&a["after"]));
+                format!("{name} went from {before} to {after} tokens")
+            });
+            format!("Done: {}.", went.collect::<Vec<_>>().join("; "))
+        }
+        _ => {
+            let why = request["reason"].as_str().unwrap_or("Reason unknown.");
+            format!("Failed: {why} The stage was not affected.")
+        }
+    };
+    Some(match request["note"].as_str() {
+        Some(note) => format!("{result} {note}"),
+        None => result,
+    })
+}
+
+/// Why Compact is off, when nothing else on the panel says it.
+pub fn compact_off_text(live: &Value) -> Option<&str> {
+    if live["reason"].is_string() || live["request"]["state"] == "requested" {
+        return None;
+    }
+    live["compact_reason"].as_str()
+}
+
+/// The one line of the status panel about the running session: the context of the subagent that
+/// works, else of the main session. `None` when no hub session runs.
+pub fn context_line(live: &Value) -> Option<String> {
+    if !live["reason"].is_null() {
+        return None;
+    }
+    let agents = live["session"]["agents"].as_array()?;
+    let agent = agents.get(1).or_else(|| agents.first())?;
+    let name = agent["name"].as_str().unwrap_or("session");
+    Some(format!("Context {} · {name}", context_text(agent)))
+}
+
 /// A revision for display: the hash part, 10 characters, or `-`.
 pub fn short(rev: Option<&str>) -> String {
     match rev {
@@ -2120,6 +2181,7 @@ fn keep_last(text: String, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// 57 tasks, oldest first as the hub lists them; every seventh has no type.
     fn many_tasks() -> Value {
@@ -2147,6 +2209,72 @@ mod tests {
     }
 
     /// AC30
+    #[test]
+    fn context_unknown_parts_read_unknown_never_zero() {
+        let agent = |tokens: Value, window: Value, percent: Value| {
+            context_text(&json!({"tokens": tokens, "window": window, "percent": percent}))
+        };
+        assert_eq!(
+            agent(json!(131_000), json!(1_000_000), json!(13)),
+            "131K of 1M (13%)"
+        );
+        assert_eq!(
+            agent(json!(131_000), Value::Null, Value::Null),
+            "131K of unknown"
+        );
+        assert_eq!(agent(Value::Null, json!(1_000_000), Value::Null), "unknown");
+    }
+
+    #[test]
+    fn compaction_text_says_what_came_of_the_request() {
+        assert_eq!(compaction_text(&Value::Null), None);
+        let requested = compaction_text(&json!({"state": "requested"})).unwrap();
+        assert!(requested.starts_with("Requested."), "{requested}");
+        let done = json!({"state": "done", "note": "The session did not confirm the undo.",
+            "compacted": [{"name": "builder", "before": 131_000, "after": 24_000},
+                {"name": "Main session", "before": 50_000, "after": null}]});
+        assert_eq!(
+            compaction_text(&done).as_deref(),
+            Some("Done: builder went from 131K to 24K tokens; Main session went from 50K to unknown tokens. The session did not confirm the undo.")
+        );
+        let failed = json!({"state": "failed", "reason": "The session ended first."});
+        assert_eq!(
+            compaction_text(&failed).as_deref(),
+            Some("Failed: The session ended first. The stage was not affected.")
+        );
+    }
+
+    #[test]
+    fn compact_off_text_is_not_said_twice() {
+        let live = |reason: Value, request: Value| {
+            let live = json!({"reason": reason, "request": request, "compact_reason": "why"});
+            compact_off_text(&live).map(str::to_owned)
+        };
+        assert_eq!(live(Value::Null, Value::Null).as_deref(), Some("why"));
+        assert_eq!(live(json!("No hub session"), Value::Null), None);
+        assert_eq!(live(Value::Null, json!({"state": "requested"})), None);
+        assert_eq!(compact_off_text(&json!({"compact_reason": null})), None);
+    }
+
+    #[test]
+    fn context_line_names_the_working_agent_and_is_gone_without_a_session() {
+        let main = json!({"name": "Main session", "tokens": 5_000});
+        let sub = json!({"name": "builder", "tokens": 9_000});
+        let live = |agents: Value, reason: Value| {
+            context_line(&json!({"session": {"agents": agents}, "reason": reason}))
+        };
+        assert_eq!(
+            live(json!([main, sub]), Value::Null).as_deref(),
+            Some("Context 9K of unknown · builder")
+        );
+        assert_eq!(
+            live(json!([main]), Value::Null).as_deref(),
+            Some("Context 5K of unknown · Main session")
+        );
+        assert_eq!(live(json!([main]), json!("No hub session")), None);
+        assert_eq!(context_line(&Value::Null), None);
+    }
+
     #[test]
     fn task_pages_show_every_match_once_newest_first() {
         let typed = TaskFilter {

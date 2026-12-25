@@ -7,10 +7,10 @@ use super::client::{copy_text, local, NavLink};
 use super::editor::MarkdownEditor;
 use super::format::{
     actions, block_notice, bound_revision, capitalised, checked_at, ci_checks, ci_line, ci_rollup,
-    decision_row, deploy_waits, earlier_stages, finished, gate_risks, happened, merged_failing,
-    merged_failing_text, named_checks, pending_questions, questions_lead, sent_back_entry, short,
-    situation, uncommitted_repos, Act, Action, Check, Form, NextStep, Review, FOLLOW_UP_WHY,
-    NO_REVISION,
+    context_line, decision_row, deploy_waits, earlier_stages, finished, gate_risks, happened,
+    merged_failing, merged_failing_text, named_checks, pending_questions, questions_lead,
+    sent_back_entry, short, situation, uncommitted_repos, Act, Action, Check, Form, NextStep,
+    Review, FOLLOW_UP_WHY, NO_REVISION,
 };
 use super::intent_state::{act_id, editor_id, IntentUi, MORE_ID};
 use super::settings::{rows_of, text};
@@ -30,6 +30,7 @@ pub fn StatusPanel(cx: IntentUi) -> impl IntoView {
     let waits = Memo::new(move |_| intent.with(|s| decision_row(s).is_some()));
     // Apart from the rest: an unfolded detail stays open when something else changes.
     let detail = Memo::new(move |_| intent.with(technical_detail));
+    let context = Memo::new(move |_| cx.live.with(context_line));
     ui! {
         <section id="status" tabindex="-1" class=move || format!("card p-0 min-w-0 status tone-{}", tone.get()) aria-label="Status">
             <div class="now">
@@ -38,6 +39,7 @@ pub fn StatusPanel(cx: IntentUi) -> impl IntoView {
                     let (text, checks) = why.get();
                     linked(&text, &checks)
                 }}</p>
+                {move || context.get().map(|line| ui! { <p id="session-line" class="m-0 label">{line}</p> })}
                 {move || intent.with(|s| steps_and_note(cx, s))}
                 <div id=move || waits.get().then_some("decision") tabindex="-1" class="now-part">
                     {move || intent.with(|s| facts(cx, s))}

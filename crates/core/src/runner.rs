@@ -3,7 +3,7 @@
 //! here; the runner loop (`runner_loop`) acts on [`decide`]. An intent with no runner state is
 //! not managed. Run logs (`runs/`) stay files.
 
-use crate::{db, github, intent, util};
+use crate::{db, github, intent, session_live, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -326,7 +326,7 @@ fn commit_failure<'a>(st: &'a Value, run: &Run) -> Option<&'a str> {
 /// The history action of a report whose commit failed.
 pub const COMMIT_FAILED: &str = "commit-failed";
 
-fn exists(hub: &Path, id: &str) -> bool {
+pub(crate) fn exists(hub: &Path, id: &str) -> bool {
     util::valid_id(id) && intent::intent_dir(hub, id).join("state.json").is_file()
 }
 
@@ -338,7 +338,7 @@ pub fn load(hub: &Path, id: &str) -> Result<Option<Run>, String> {
     load_in(&db::open_default()?, hub, id)
 }
 
-fn load_in(c: &Connection, hub: &Path, id: &str) -> Result<Option<Run>, String> {
+pub(crate) fn load_in(c: &Connection, hub: &Path, id: &str) -> Result<Option<Run>, String> {
     let text: Option<String> = c
         .query_row(
             "SELECT json FROM runner WHERE hub = ?1 AND intent = ?2",
@@ -382,15 +382,16 @@ pub fn update<E>(
     Ok(Ok(new))
 }
 
-/// Drops the intent's runner state (an intent rolled back before it was linked).
+/// Drops the intent's runner state and session view (an intent rolled back before it was linked).
 pub fn forget(hub: &Path, id: &str) -> Result<(), String> {
-    db::open_default()?
-        .execute(
-            "DELETE FROM runner WHERE hub = ?1 AND intent = ?2",
-            params![db::key(hub), id],
-        )
-        .map_err(|e| format!("cannot drop {id} runner state: {e}"))?;
-    Ok(())
+    let c = db::open_default()?;
+    c.execute(
+        "DELETE FROM runner WHERE hub = ?1 AND intent = ?2",
+        params![db::key(hub), id],
+    )
+    .map(drop)
+    .and_then(|()| session_live::forget_in(&c, hub, id))
+    .map_err(|e| format!("cannot drop {id} runner state: {e}"))
 }
 
 /// Every intent with readable runner state whose `state.json` exists, by id.
@@ -656,7 +657,7 @@ pub fn human_needed(stage: &str, policy: Option<&str>) -> bool {
 }
 
 /// The run's log file; `None` without a log or when its recorded path leaves the intent folder.
-fn log_path(intent_dir: &Path, run: &Run) -> Option<std::path::PathBuf> {
+pub(crate) fn log_path(intent_dir: &Path, run: &Run) -> Option<std::path::PathBuf> {
     let rel = Path::new(run.log.as_deref()?);
     rel.components()
         .all(|c| matches!(c, std::path::Component::Normal(_)))

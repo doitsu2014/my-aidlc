@@ -19,8 +19,14 @@ const SUBAGENT: &str = "  │ ";
 
 /// Copies `input` to `out` line by line: a stream-json event becomes its readable lines, any other
 /// line (stderr, a plain-text `claude`) is kept as is; empty and unshown events are dropped. Write
-/// errors are ignored and reading goes on, so the session never blocks on a full pipe.
-pub fn pump(input: impl Read, mut out: impl Write, secrets: &[String]) {
+/// errors are ignored and reading goes on, so the session never blocks on a full pipe. `observer`
+/// gets every line as it was read, before the log does.
+pub fn pump(
+    input: impl Read,
+    mut out: impl Write,
+    secrets: &[String],
+    mut observer: impl FnMut(&str),
+) {
     let mut r = BufReader::new(input);
     let mut buf = Vec::new();
     let mut subagents = Subagents::default();
@@ -31,6 +37,7 @@ pub fn pump(input: impl Read, mut out: impl Write, secrets: &[String]) {
             Ok(_) => {}
         }
         let line = String::from_utf8_lossy(&buf);
+        observer(&line);
         if let Some(text) = subagents.model_line(&line) {
             let _ = out.write_all((util::mask_secrets(&text, secrets) + "\n").as_bytes());
         }
@@ -282,7 +289,7 @@ mod tests {
         ]
         .join("\n");
         let mut out = Vec::new();
-        pump(input.as_bytes(), &mut out, &[]);
+        pump(input.as_bytes(), &mut out, &[], |_| {});
         let out = String::from_utf8(out).unwrap();
         let models: Vec<&str> = out.lines().filter(|l| l.contains("· model")).collect();
         assert_eq!(
@@ -348,6 +355,7 @@ mod tests {
             input.as_bytes(),
             &mut out,
             &["sk-ant-SECRET-123456789".to_owned()],
+            |_| {},
         );
         assert_eq!(
             String::from_utf8(out).unwrap(),

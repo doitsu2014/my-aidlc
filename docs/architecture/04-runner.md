@@ -65,8 +65,9 @@ stateDiagram-v2
 
 | Part | Value |
 |---|---|
-| Prompt | `-p <embedded command>`: the loop command for plan to test, the deploy or maintain command otherwise |
+| Prompt | `-p --input-format stream-json`; the prompt is the first message on stdin: the loop command for plan to test, the deploy or maintain command otherwise |
 | Output | `--output-format stream-json --verbose`: one JSON event per line as it happens |
+| Auto-compact | `--autocompact <n>` when the hub sets a number; without the flag Claude's default applies |
 | Rules | `--append-system-prompt RUNNER_RULES`: report with the CLI, no MCP, push and open PRs at Deploy, never merge |
 | Settings | `--settings runs/settings.json`: permission deny rules (see [06](06-security.md)) and a telemetry Stop hook |
 | Agents | `--agents <json>` from the embedded assets with resolved extensions; `--model` when set. Every agent's model and `--model` come from the intent's `model` when set (below) |
@@ -74,7 +75,23 @@ stateDiagram-v2
 | MCP | `--strict-mcp-config`: no MCP servers load |
 | Dirs | `--add-dir` for the base clones (plan, design) or the intent folder (build and later) |
 | cwd | the intent folder before Build; `<hub>/.dtech-aidlc/worktrees/<id>` from Build on |
-| stdin / out | stdin null; stdout and stderr are piped to two `live_log::pump` threads that append to the run log |
+| stdin / out | stdin stays open for control requests (below) and has its own writer thread; stdout and stderr are piped to two `live_log::pump` threads that append to the run log |
+
+### Session view and compaction
+
+`core::session_live` follows the same stdout lines as the live log. It keeps the state, the active subagents and the control replies, and reads the transcripts for the tokens of the newest response and for each compaction. The runner stores the view on its tick, only when it changed; `GET /api/intents/<id>/session` and `dtech-aidlc session <id>` read it. An unknown number is `null` and shown as "unknown".
+
+**Active subagents** enter at `task_started` with `task_type: local_agent`, in the foreground or background, and leave at their final status.
+
+**Compact** writes a request into that row. The runner then:
+
+1. targets the active subagents, or the main session when there are none. It refuses when no session runs, the session is finishing, a request is open, or every target is under 40,000 tokens.
+2. sends `apply_flag_settings` with a low `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`. The agent compacts before its next step, in the same turn, so no work is lost. When two more steps pass without a compaction, it halves the percent.
+3. sends `100` when any agent has compacted, all targets ended, the main turn ended with no target active, or 10 minutes passed. It repeats this until `claude` confirms. An override that stays low would end an agent with "Autocompact is thrashing".
+
+**Closing stdin.** `claude` ends only after stdin is closed. The runner closes it at a `result` when no subagent is active and the undo is confirmed. It waits at most 10 seconds for that confirmation. When no new turn starts within 60 seconds after the last subagent ended, it closes too.
+
+**Limits.** Compaction waits for the current step, so a long build command delays it, and a summary drops detail. This uses control requests of `claude` 2.1.355: run the contract test ([runbook](../cli-runbook.md#78-checks-with-the-real-claude)) when `claude` is updated.
 
 ### Live log
 
@@ -102,6 +119,18 @@ flowchart LR
 ### Secrets
 
 Keys are read from the OS keychain with `/usr/bin/security` on macOS or `secret-tool` on Linux. The secret travels over stdin, never in argv, and reaches the session only as environment variables.
+
+## The Assistant's process
+
+`core::assistant_run` starts one `claude -p` per reply, outside the queue and without a runner slot. One reply runs at a time per hub, in its own process group, for at most 5 minutes; Stop and the end of the app kill the group.
+
+| Part | Value |
+|---|---|
+| Tools | `--tools ""`, `--strict-mcp-config`, one tool server: `dtech-aidlc-web assistant-tools --hub <path> --chat <id>` (stdio, hidden command) |
+| Chat | `--session-id` for the first message, `--resume` once its transcript exists |
+| Prompt | the message on stdin; the system prompt with the saved memory from a 0600 file, never in argv |
+| Env | `spawn::ai_env` without the hub root, GitHub login or board token; `CLAUDE.md`, auto-memory and `@file` are off |
+| Fail closed | text and proposals count only after `system/init` lists exactly the hub's tools and one connected server; otherwise the process is killed and what it proposed is deleted |
 
 ## Worktrees and repos
 

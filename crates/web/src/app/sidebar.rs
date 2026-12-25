@@ -62,8 +62,13 @@ static REPO_PAGES: [NavPage; 3] = [
     },
     SETTINGS,
 ];
-static HUB_PAGES: [NavPage; 4] = [
+static HUB_PAGES: [NavPage; 5] = [
     BOARD,
+    NavPage {
+        label: "Assistant",
+        href: "/assistant",
+        icon: "✎",
+    },
     MONITOR,
     NavPage {
         label: "Extensions",
@@ -309,7 +314,13 @@ mod tests {
     fn pages_hub_mode_starts_with_board() {
         assert_eq!(
             hrefs(Mode::Hub),
-            ["/board", "/monitor", "/board/extensions", "/settings"]
+            [
+                "/board",
+                "/assistant",
+                "/monitor",
+                "/board/extensions",
+                "/settings"
+            ]
         );
     }
 

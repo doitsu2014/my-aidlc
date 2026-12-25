@@ -518,3 +518,28 @@ fn ai_test_cli_masks() {
     }
     std::fs::remove_dir_all(t).unwrap();
 }
+
+/// AC6: the threshold is saved from the terminal, and a wrong one is refused with the range.
+#[test]
+fn settings_workflow_auto_compact() {
+    let t = tmp();
+    let (home, hub) = (t.join("home"), t.join("hub"));
+    dtech_aidlc_core::hub::init(&home, &hub, Some("Hub")).unwrap();
+    let workflow = |flags: &[&str]| {
+        let args = [&["settings", "workflow", "--json"], flags].concat();
+        let mut c = app(&home, &args);
+        c.current_dir(&hub);
+        let o = run_bounded(c);
+        let shown: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        (o.status.success(), shown["auto_compact"].clone(), err)
+    };
+    assert_eq!(workflow(&[]).1, "auto");
+    assert_eq!(workflow(&["--auto-compact", "150000"]).1, 150_000);
+    for wrong in ["99999", "1000001", "1.5", "much"] {
+        let (ok, _, err) = workflow(&["--auto-compact", wrong]);
+        assert!(!ok && err.contains("100000 to 1000000"), "{wrong}: {err}");
+    }
+    assert_eq!(workflow(&["--max-parallel", "2"]).1, 150_000);
+    assert_eq!(workflow(&["--auto-compact", "auto"]).1, "auto");
+}

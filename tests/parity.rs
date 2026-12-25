@@ -465,6 +465,63 @@ fn intent_retry_and_run() {
 }
 
 #[test]
+fn session_shows_the_reason_without_a_hub_session() {
+    let fx = fixture();
+    let id = intent::start(&fx.hub, "cli", "Look", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (code, out) = cli_at(&fx, &fx.hub, &["session", &id, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let v = json_of(&out);
+    assert!(v["session"].is_null() && v["reason"].is_string(), "{v}");
+    assert_eq!(cli_at(&fx, &fx.hub, &["session", "nope-1"]).0, 1);
+}
+
+#[test]
+fn session_compact_requests_once_and_says_why_not() {
+    let fx = fixture();
+    let id = intent::start(&fx.hub, "cli", "Compact me", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let compact = || {
+        let o = command(&fx, &["session", &id, "--compact", "--json"])
+            .current_dir(&fx.hub)
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (o.status.code().unwrap(), text(&o.stdout), text(&o.stderr))
+    };
+    let (code, _, err) = compact();
+    assert!(code == 1 && err.contains("No hub session"), "{err}");
+
+    // The CLI reads its own home's database: a running session with a full context.
+    assert_eq!(cli(&fx, &["intent", "run", &id]).0, 0);
+    let key = dtech_aidlc_core::db::key(&fx.hub);
+    let db = rusqlite::Connection::open(dtech_aidlc_core::db::path(&fx.home)).unwrap();
+    db.execute(
+        "UPDATE runner SET json = json_set(json, '$.state', 'running')
+         WHERE hub = ?1 AND intent = ?2",
+        [&key, &id],
+    )
+    .unwrap();
+    let main = json!({"id": "main", "tokens": 90_000, "window": 1_000_000});
+    let row = json!({"view": {"state": "running", "started_at": 1, "agents": [main]}});
+    db.execute(
+        "INSERT INTO session_live(hub, intent, json) VALUES(?1, ?2, ?3)",
+        [&key, &id, &row.to_string()],
+    )
+    .unwrap();
+
+    let (code, out, err) = compact();
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(json_of(&out)["request"]["state"], "requested", "{out}");
+    let (code, _, err) = compact();
+    assert!(code == 1 && err.contains("already requested"), "{err}");
+}
+
+#[test]
 fn intent_answer_queues_and_wip_needs_repos() {
     let fx = fixture();
     let id = intent::start(&fx.hub, "cli", "Ask me", None).unwrap()["id"]
