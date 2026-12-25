@@ -4,6 +4,7 @@
 //! board reads it. An unknown number is `null`, never 0. Compiled on every OS; only the runner
 //! (Unix) writes a view.
 
+use crate::ask::Refused;
 use crate::{db, runner, session_usage, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -13,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 /// The id of the main session in the view; a subagent has its task id.
 pub const MAIN: &str = "main";
+const MAIN_NAME: &str = "Main session";
+const SUBAGENT_NAME: &str = "subagent";
 
 /// The final states of a subagent, in `task_updated` and `task_notification`.
 const FINAL: [&str; 4] = ["completed", "failed", "killed", "stopped"];
@@ -57,7 +60,7 @@ impl Closing {
     /// Whether to close now: at the last `result`, or 60 seconds after the last subagent ended
     /// when no new turn began.
     pub fn due(&mut self, live: &Live, now_ms: i64) -> bool {
-        let idle = live.turn == Turn::Waiting && live.subagents.is_empty();
+        let idle = live.turn == Turn::Waiting && live.is_idle();
         if !idle {
             self.idle_since = None;
             return live.turn == Turn::Over;
@@ -72,6 +75,8 @@ pub struct Live {
     compacting: bool,
     turn: Turn,
     subagents: BTreeMap<String, Subagent>,
+    /// The name of every subagent so far, also of those that ended.
+    names: HashMap<String, String>,
     model: Option<String>,
     windows: HashMap<String, u64>,
     replies: HashMap<String, Reply>,
@@ -114,6 +119,7 @@ impl Live {
         agent.background = background;
         if let Some(name) = task["subagent_type"].as_str() {
             agent.name = Some(name.to_owned());
+            self.names.insert(id.to_owned(), name.to_owned());
         }
     }
 
@@ -168,6 +174,11 @@ impl Live {
     /// The answer to control request `id`, once.
     pub fn take_reply(&mut self, id: &str) -> Option<Reply> {
         self.replies.remove(id)
+    }
+
+    /// The main turn ended and no subagent works: only the end, or a next turn, can follow.
+    pub fn is_idle(&self) -> bool {
+        self.turn != Turn::Open && self.subagents.is_empty()
     }
 
     pub fn turn(&self) -> Turn {
@@ -331,6 +342,431 @@ impl Cursor {
     }
 }
 
+// ---- Compaction on request (spec, "Compaction request") ----
+
+/// A target with less than this has little to gain.
+const LEAST_TOKENS: u64 = 40_000;
+/// The trigger never goes below this: a summary has to fit under it, or compactions repeat.
+const LEAST_TRIGGER: u64 = 20_000;
+const REQUEST_LIMIT_MS: i64 = 600_000;
+/// How long the end of a session waits for the answer to the undo.
+const UNDO_WAIT_MS: i64 = 10_000;
+/// A target that took this many steps without compacting has a trigger that is too high.
+const PATIENCE_STEPS: u64 = 2;
+
+/// The override that forces nothing.
+pub const NO_OVERRIDE: u64 = 100;
+
+/// Why a request is not possible, or ended without a compaction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Refusal {
+    NoSession,
+    Finishing,
+    AlreadyOpen,
+    TooSmall,
+    Rejected,
+    TimedOut,
+    TargetsEnded,
+    MainTurnEnded,
+    SessionEnded,
+    WindowUnknown,
+}
+
+impl Refusal {
+    pub fn text(self) -> &'static str {
+        match self {
+            Refusal::NoSession => NO_SESSION,
+            Refusal::Finishing => "The session is finishing.",
+            Refusal::AlreadyOpen => "A compaction is already requested.",
+            Refusal::TooSmall => {
+                "Every agent that works now is under 40,000 tokens: there is little to gain."
+            }
+            Refusal::Rejected => {
+                "This version of claude does not accept a compaction while it works."
+            }
+            Refusal::TimedOut => "Nothing was compacted within 10 minutes.",
+            Refusal::TargetsEnded => "The agents to compact ended first.",
+            Refusal::MainTurnEnded => "The main turn ended with no target active.",
+            Refusal::SessionEnded => "The session ended first.",
+            Refusal::WindowUnknown => "The size of the context window is not known yet.",
+        }
+    }
+}
+
+/// One agent as a compaction sees it. Agents that ended stay in the facts.
+#[derive(Clone, Debug, Default)]
+pub struct AgentFacts {
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+    pub tokens: Option<u64>,
+    pub steps: u64,
+    pub compactions: u64,
+    pub last_compaction: Option<(Option<u64>, Option<u64>)>,
+}
+
+/// What a tick knows about the session.
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
+    pub agents: Vec<AgentFacts>,
+    pub turn: Turn,
+    /// The window the override is a share of.
+    pub window: Option<u64>,
+    /// Nothing is left to do but to close stdin.
+    pub finishing: bool,
+    /// The answer to the last `SetPercent`: accepted or not.
+    pub lowered: Option<bool>,
+    /// An undo was accepted.
+    pub undone: bool,
+}
+
+impl Facts {
+    pub fn new(live: &Live, reader: &Reader, window: Option<u64>, finishing: bool) -> Facts {
+        let ids = std::iter::once(MAIN).chain(
+            reader
+                .files
+                .keys()
+                .chain(
+                    live.subagents
+                        .keys()
+                        .filter(|k| !reader.files.contains_key(*k)),
+                )
+                .map(String::as_str)
+                .filter(|id| *id != MAIN),
+        );
+        let agents = ids
+            .map(|id| {
+                let c = reader.context(id).cloned().unwrap_or_default();
+                let name = match live.names.get(id) {
+                    _ if id == MAIN => MAIN_NAME,
+                    Some(name) => name,
+                    None => SUBAGENT_NAME,
+                };
+                AgentFacts {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    active: id != MAIN && live.subagents.contains_key(id),
+                    tokens: c.tokens,
+                    steps: c.steps,
+                    compactions: c.compactions,
+                    last_compaction: c.last_compaction,
+                }
+            })
+            .collect();
+        Facts {
+            agents,
+            turn: live.turn,
+            window,
+            finishing,
+            ..Facts::default()
+        }
+    }
+
+    /// The active subagents, or the main session when there are none.
+    fn targets(&self) -> Vec<&AgentFacts> {
+        let active: Vec<&AgentFacts> = self.agents.iter().filter(|a| a.active).collect();
+        if active.is_empty() {
+            self.agents.iter().filter(|a| a.id == MAIN).collect()
+        } else {
+            active
+        }
+    }
+}
+
+/// An agent that compacted during a request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Compacted {
+    pub name: String,
+    pub before: Option<u64>,
+    pub after: Option<u64>,
+}
+
+/// How a request ended: done when an agent compacted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub compacted: Vec<Compacted>,
+    pub failure: Option<Refusal>,
+    pub undo_confirmed: bool,
+}
+
+impl Outcome {
+    pub fn failed(why: Refusal) -> Outcome {
+        Outcome {
+            compacted: vec![],
+            failure: Some(why),
+            undo_confirmed: true,
+        }
+    }
+
+    fn write(&self, request: &mut Value) {
+        let done = !self.compacted.is_empty();
+        let agents: Vec<Value> = self
+            .compacted
+            .iter()
+            .map(|c| json!({"name": c.name, "before": c.before, "after": c.after}))
+            .collect();
+        *request = json!({"state": if done { "done" } else { "failed" }, "at": request["at"],
+            "compacted": agents,
+            "reason": self.failure.filter(|_| !done).map(Refusal::text),
+            "note": (!self.undo_confirmed).then_some("The session did not confirm the undo.")});
+    }
+}
+
+/// What the runner has to do next for a request.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    SetPercent(u64),
+    /// Sets the override to 100: no more forced compactions.
+    Undo,
+    Finish(Outcome),
+}
+
+#[derive(Debug)]
+enum Phase {
+    /// The override is low; `steps` of each target since the program accepted it.
+    Lowered { steps: Option<HashMap<String, u64>> },
+    Undoing {
+        since: i64,
+        failure: Option<Refusal>,
+    },
+}
+
+/// One open request. Pure: the runner gives the facts and the time, and carries out the actions.
+#[derive(Debug)]
+pub struct Compaction {
+    phase: Phase,
+    started_at: i64,
+    percent: u64,
+    accepted_once: bool,
+    targets: HashSet<String>,
+    /// The compactions of each agent that are already counted.
+    counted: HashMap<String, u64>,
+    compacted: Vec<Compacted>,
+}
+
+fn least_percent(window: u64) -> u64 {
+    (LEAST_TRIGGER * 100).div_ceil(window).max(1)
+}
+
+impl Compaction {
+    /// Opens a request, with the first percent: half of the smallest eligible target.
+    pub fn start(facts: &Facts, now_ms: i64) -> Result<(Compaction, Action), Refusal> {
+        if facts.finishing || facts.turn == Turn::Over {
+            return Err(Refusal::Finishing);
+        }
+        let targets = facts.targets();
+        let smallest = smallest_eligible(targets.iter().map(|a| a.tokens))?;
+        let window = facts
+            .window
+            .filter(|w| *w > 0)
+            .ok_or(Refusal::WindowUnknown)?;
+        let percent = (smallest / 2 * 100 / window).max(least_percent(window));
+        let compaction = Compaction {
+            phase: Phase::Lowered { steps: None },
+            started_at: now_ms,
+            percent,
+            accepted_once: false,
+            targets: targets.iter().map(|a| a.id.clone()).collect(),
+            counted: facts
+                .agents
+                .iter()
+                .map(|a| (a.id.clone(), a.compactions))
+                .collect(),
+            compacted: vec![],
+        };
+        Ok((compaction, Action::SetPercent(percent)))
+    }
+
+    /// The agents that are still to compact.
+    pub fn waiting(&self) -> HashSet<String> {
+        match self.phase {
+            Phase::Lowered { .. } => self.targets.clone(),
+            Phase::Undoing { .. } => HashSet::new(),
+        }
+    }
+
+    pub fn step(&mut self, facts: &Facts, now_ms: i64) -> Vec<Action> {
+        self.count(facts);
+        if let Phase::Undoing { since, .. } = self.phase {
+            let last_wait = facts.finishing && now_ms - since >= UNDO_WAIT_MS;
+            return if facts.undone || last_wait {
+                vec![Action::Finish(self.outcome(facts.undone))]
+            } else {
+                vec![Action::Undo]
+            };
+        }
+        match facts.lowered {
+            Some(false) if !self.accepted_once => {
+                return vec![Action::Finish(Outcome::failed(Refusal::Rejected))]
+            }
+            Some(true) => {
+                self.accepted_once = true;
+                self.phase = Phase::Lowered {
+                    steps: Some(steps_of(facts)),
+                };
+            }
+            _ => {}
+        }
+        if let Some(failure) = self.over(facts, now_ms) {
+            self.phase = Phase::Undoing {
+                since: now_ms,
+                failure,
+            };
+            return vec![Action::Undo];
+        }
+        self.halve(facts).into_iter().collect()
+    }
+
+    /// Whether the override has to go: `Some(None)` after a compaction, else why there was none.
+    fn over(&self, facts: &Facts, now_ms: i64) -> Option<Option<Refusal>> {
+        if !self.compacted.is_empty() {
+            return Some(None);
+        }
+        if facts.lowered == Some(false) {
+            return Some(Some(Refusal::Rejected));
+        }
+        if now_ms - self.started_at >= REQUEST_LIMIT_MS {
+            return Some(Some(Refusal::TimedOut));
+        }
+        let active = facts
+            .agents
+            .iter()
+            .any(|a| a.active && self.targets.contains(&a.id));
+        match (active, facts.turn, self.targets.contains(MAIN)) {
+            (true, ..) | (false, Turn::Open, true) => None,
+            (false, Turn::Open, false) => Some(Some(Refusal::TargetsEnded)),
+            (false, ..) => Some(Some(Refusal::MainTurnEnded)),
+        }
+    }
+
+    /// Adds the agents that compacted since the last tick, targets or not.
+    fn count(&mut self, facts: &Facts) {
+        for a in &facts.agents {
+            let counted = self.counted.entry(a.id.clone()).or_default();
+            if a.compactions > *counted {
+                *counted = a.compactions;
+                let (before, after) = a.last_compaction.unwrap_or_default();
+                self.compacted.push(Compacted {
+                    name: a.name.clone(),
+                    before,
+                    after,
+                });
+            }
+        }
+    }
+
+    /// A lower percent when a target went on without compacting: the tests did not settle which
+    /// window the program divides by.
+    fn halve(&mut self, facts: &Facts) -> Option<Action> {
+        let Phase::Lowered { steps: Some(seen) } = &self.phase else {
+            return None;
+        };
+        let went_on = facts.agents.iter().any(|a| {
+            self.targets.contains(&a.id)
+                && a.steps >= seen.get(&a.id).copied().unwrap_or(0) + PATIENCE_STEPS
+        });
+        let lower = (self.percent / 2).max(least_percent(facts.window?));
+        if !went_on || lower >= self.percent {
+            return None;
+        }
+        self.percent = lower;
+        self.phase = Phase::Lowered { steps: None };
+        Some(Action::SetPercent(lower))
+    }
+
+    fn outcome(&self, undo_confirmed: bool) -> Outcome {
+        let failure = match self.phase {
+            Phase::Undoing { failure, .. } => failure,
+            Phase::Lowered { .. } => Some(Refusal::SessionEnded),
+        };
+        Outcome {
+            compacted: self.compacted.clone(),
+            failure,
+            undo_confirmed,
+        }
+    }
+
+    /// The outcome when the session is gone: no override is left that could be confirmed.
+    pub fn abandoned(mut self, facts: &Facts) -> Outcome {
+        self.count(facts);
+        self.outcome(true)
+    }
+}
+
+fn steps_of(facts: &Facts) -> HashMap<String, u64> {
+    let steps = facts.agents.iter().map(|a| (a.id.clone(), a.steps));
+    steps.collect()
+}
+
+fn smallest_eligible(tokens: impl Iterator<Item = Option<u64>>) -> Result<u64, Refusal> {
+    tokens
+        .flatten()
+        .filter(|t| *t >= LEAST_TOKENS)
+        .min()
+        .ok_or(Refusal::TooSmall)
+}
+
+/// Asks for a compaction of the intent's running session; the runner acts on its next tick. A
+/// refusal changes nothing.
+pub fn request_compact(hub: &Path, id: &str, now_ms: i64) -> Result<(), Refused> {
+    if !runner::exists(hub, id) {
+        return Err(Refused {
+            status: 404,
+            code: "no_intent",
+            message: format!("no intent {id}"),
+        });
+    }
+    let unavailable = |message| Refused {
+        status: 500,
+        code: "session_unavailable",
+        message,
+    };
+    let runs = runner::load(hub, id)
+        .map_err(unavailable)?
+        .is_some_and(|r| r.state == "running");
+    update(hub, id, |row| {
+        may_request(row, runs)?;
+        row.request = json!({"state": "requested", "at": now_ms});
+        Ok(())
+    })
+    .map_err(unavailable)?
+    .map_err(|why: Refusal| Refused {
+        status: 409,
+        code: "not_available",
+        message: why.text().to_owned(),
+    })
+}
+
+/// The refusals the stored view can tell; the runner checks again with what it knows then.
+fn may_request(row: &Row, runs: bool) -> Result<(), Refusal> {
+    let view = &row.view;
+    if !runs || !view.is_object() || view["state"] == "ended" {
+        return Err(Refusal::NoSession);
+    }
+    if view["finishing"] == true {
+        return Err(Refusal::Finishing);
+    }
+    if row.request["state"] == "requested" {
+        return Err(Refusal::AlreadyOpen);
+    }
+    if view["rejects"] == true {
+        return Err(Refusal::Rejected);
+    }
+    let agents = view["agents"].as_array().map_or(&[][..], Vec::as_slice);
+    let targets = agents.get(1..).filter(|subagents| !subagents.is_empty());
+    let targets = targets.unwrap_or(agents);
+    smallest_eligible(targets.iter().map(|a| a["tokens"].as_u64()))?;
+    if agents.first().is_none_or(|main| main["window"].is_null()) {
+        return Err(Refusal::WindowUnknown);
+    }
+    Ok(())
+}
+
+/// Stores how the open request ended.
+pub fn finish_request(hub: &Path, id: &str, outcome: &Outcome) -> Result<(), String> {
+    update(hub, id, |row| outcome.write(&mut row.request))
+}
+
 /// The facts of the view that come from the runner itself.
 pub struct Started<'a> {
     pub session: &'a str,
@@ -373,14 +809,9 @@ pub fn build_view(
         (false, true) => "waiting",
         (false, false) => "running",
     };
-    let mut agents = vec![agent(
-        MAIN,
-        "Main session",
-        main_state,
-        Some(started.started_at),
-    )];
+    let mut agents = vec![agent(MAIN, MAIN_NAME, main_state, Some(started.started_at))];
     for (id, a) in &live.subagents {
-        let name = a.name.as_deref().unwrap_or("subagent");
+        let name = a.name.as_deref().unwrap_or(SUBAGENT_NAME);
         agents.push(agent(id, name, "running", a.started_at));
     }
     json!({"state": if live.compacting { "compacting" } else { "running" },
@@ -407,6 +838,13 @@ impl Row {
             session: v["session"].as_str().map(str::to_owned),
             view: v["view"].take(),
             request: v["request"].take(),
+        }
+    }
+
+    /// A request ends with its session; how an earlier one ended stays readable.
+    pub fn fail_open_request(&mut self) {
+        if self.request["state"] == "requested" {
+            Outcome::failed(Refusal::SessionEnded).write(&mut self.request);
         }
     }
 
@@ -465,6 +903,7 @@ pub fn end(hub: &Path, id: &str, now_ms: i64) -> Result<(), String> {
         for agent in row.view["agents"].as_array_mut().into_iter().flatten() {
             agent["state"] = json!("ended");
         }
+        row.fail_open_request();
     })
 }
 
@@ -795,6 +1234,169 @@ mod tests {
         );
         for unknown in ["tokens", "window", "percent", "model"] {
             assert!(sub[unknown].is_null(), "{unknown}: {sub}");
+        }
+    }
+
+    // ---- Compaction::step ----
+
+    fn agent(id: &str, active: bool, tokens: u64, steps: u64, compactions: u64) -> AgentFacts {
+        AgentFacts {
+            id: id.into(),
+            name: id.into(),
+            active,
+            tokens: Some(tokens),
+            steps,
+            compactions,
+            last_compaction: (compactions > 0).then_some((Some(90_000), Some(3_000))),
+        }
+    }
+
+    fn facts(agents: Vec<AgentFacts>) -> Facts {
+        Facts {
+            agents,
+            window: Some(1_000_000),
+            ..Facts::default()
+        }
+    }
+
+    /// A request on subagent `a` (100,000 tokens), accepted by the program.
+    fn lowered() -> (Compaction, Facts) {
+        let mut f = facts(vec![
+            agent(MAIN, false, 50_000, 1, 0),
+            agent("a", true, 100_000, 5, 0),
+        ]);
+        let (mut c, first) = Compaction::start(&f, 0).unwrap();
+        assert_eq!(first, Action::SetPercent(5));
+        f.lowered = Some(true);
+        assert_eq!(c.step(&f, 1), []);
+        f.lowered = None;
+        (c, f)
+    }
+
+    fn failure(actions: &[Action]) -> Option<Refusal> {
+        match actions {
+            [Action::Finish(o)] => o.failure,
+            other => panic!("not finished: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn compaction_start_refuses_with_the_reason() {
+        let small = facts(vec![agent(MAIN, false, 39_999, 1, 0)]);
+        let ok = facts(vec![agent(MAIN, false, 40_000, 1, 0)]);
+        let no_window = Facts {
+            window: None,
+            ..ok.clone()
+        };
+        let over = Facts {
+            turn: Turn::Over,
+            ..ok.clone()
+        };
+        let why = |f: &Facts| Compaction::start(f, 0).map(|_| ()).unwrap_err();
+        assert_eq!(why(&small), Refusal::TooSmall);
+        assert_eq!(why(&no_window), Refusal::WindowUnknown);
+        assert_eq!(why(&over), Refusal::Finishing);
+        assert_eq!(Compaction::start(&ok, 0).unwrap().1, Action::SetPercent(2));
+    }
+
+    #[test]
+    fn compaction_of_any_agent_is_undone_until_confirmed_and_named() {
+        let (mut c, mut f) = lowered();
+        f.agents.push(agent("late", true, 3_000, 9, 1));
+        assert_eq!(c.step(&f, 2), [Action::Undo]);
+        // The target compacts too before the undo lands: at most one per agent, each is named.
+        f.agents[1].compactions = 1;
+        f.agents[1].last_compaction = Some((Some(100_000), Some(2_500)));
+        assert_eq!(c.step(&f, 3), [Action::Undo]);
+        f.undone = true;
+        let compacted = |name: &str, before, after| Compacted {
+            name: name.into(),
+            before: Some(before),
+            after: Some(after),
+        };
+        assert_eq!(
+            c.step(&f, 4),
+            [Action::Finish(Outcome {
+                compacted: vec![
+                    compacted("late", 90_000, 3_000),
+                    compacted("a", 100_000, 2_500)
+                ],
+                failure: None,
+                undo_confirmed: true
+            })]
+        );
+    }
+
+    #[test]
+    fn compaction_rejected_finishes_without_an_undo() {
+        let f = facts(vec![agent(MAIN, false, 60_000, 1, 0)]);
+        let (mut c, _) = Compaction::start(&f, 0).unwrap();
+        let rejected = Facts {
+            lowered: Some(false),
+            ..f
+        };
+        assert_eq!(failure(&c.step(&rejected, 1)), Some(Refusal::Rejected));
+    }
+
+    #[test]
+    fn compaction_without_result_is_undone_with_its_reason() {
+        let ended = |f: &mut Facts| f.agents[1].active = false;
+        type Change = fn(&mut Facts);
+        let cases: [(i64, Change, Refusal); 3] = [
+            (600_000, |_| {}, Refusal::TimedOut),
+            (5, ended, Refusal::TargetsEnded),
+            (
+                5,
+                |f| {
+                    f.agents[1].active = false;
+                    f.turn = Turn::Waiting;
+                },
+                Refusal::MainTurnEnded,
+            ),
+        ];
+        for (at, change, why) in cases {
+            let (mut c, mut f) = lowered();
+            change(&mut f);
+            assert_eq!(c.step(&f, at), [Action::Undo], "{why:?}");
+            f.undone = true;
+            assert_eq!(failure(&c.step(&f, at + 1)), Some(why));
+        }
+    }
+
+    #[test]
+    fn compaction_stays_open_when_the_main_turn_ends_before_an_active_target() {
+        let (mut c, mut f) = lowered();
+        f.turn = Turn::Waiting;
+        assert_eq!(c.step(&f, 5), []);
+        assert_eq!(c.waiting(), HashSet::from(["a".to_owned()]));
+    }
+
+    #[test]
+    fn compaction_trigger_is_halved_after_two_steps_and_not_below_20_000_tokens() {
+        let (mut c, mut f) = lowered();
+        f.agents[1].steps = 6;
+        assert_eq!(c.step(&f, 2), []);
+        f.agents[1].steps = 7;
+        assert_eq!(c.step(&f, 3), [Action::SetPercent(2)]);
+        assert_eq!(c.step(&f, 4), [], "waits for the answer first");
+        f.lowered = Some(true);
+        assert_eq!(c.step(&f, 5), []);
+        f.lowered = None;
+        f.agents[1].steps = 20;
+        assert_eq!(c.step(&f, 6), [], "2 % of 1M is 20,000 tokens");
+    }
+
+    #[test]
+    fn compaction_undo_without_an_answer_ends_10_seconds_later_when_finishing() {
+        let (mut c, mut f) = lowered();
+        f.agents[1].active = false;
+        f.turn = Turn::Over;
+        f.finishing = true;
+        assert_eq!(c.step(&f, 100), [Action::Undo]);
+        assert_eq!(c.step(&f, 10_099), [Action::Undo]);
+        match &c.step(&f, 10_100)[..] {
+            [Action::Finish(o)] => assert!(!o.undo_confirmed),
+            other => panic!("{other:?}"),
         }
     }
 

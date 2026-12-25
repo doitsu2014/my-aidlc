@@ -5,14 +5,16 @@
 use crate::keychain::Keychain;
 use crate::process::{self, Found};
 use crate::runner::{self, Ident, Next, Run, Session, Shown};
-use crate::session_live::{self, Closing, Live, Reader, Reply, Started};
+use crate::session_live::{
+    self, Action, Closing, Compaction, Facts, Live, Outcome, Reader, Refusal, Reply, Started,
+};
 use crate::spawn::{self, Tools};
 use crate::{
     ai, changes, config, github, intent, live_log, pr_status, proof, repos, session_usage, stages,
     store, telemetry, title_suggest, util, worktree,
 };
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -51,6 +53,14 @@ struct SessionLink {
     /// The main session's compactions when its window was last asked.
     compactions: u64,
     closing: Closing,
+    /// The window the compaction override is a share of.
+    trigger_window: Option<u64>,
+    /// The open compaction request, and the control requests that wait for an answer.
+    compaction: Option<Compaction>,
+    lowering: Option<String>,
+    undoing: Vec<String>,
+    /// The program refused the override: no further request is possible.
+    rejects: bool,
     /// The view as last stored.
     shown: Value,
 }
@@ -85,6 +95,11 @@ impl SessionLink {
             sent: 0,
             compactions: 0,
             closing: Closing::default(),
+            trigger_window: None,
+            compaction: None,
+            lowering: None,
+            undoing: vec![],
+            rejects: false,
             shown: Value::Null,
         };
         link.send(
@@ -113,15 +128,20 @@ impl SessionLink {
         self.asked = Some(self.control(json!({"subtype": "get_context_usage"})));
     }
 
-    /// Takes in what the session said and wrote since the last tick, closes its stdin when it is
-    /// finished, and returns the view.
-    fn tick(&mut self, now_ms: i64) -> Value {
+    /// Takes in what the session said and wrote since the last tick, carries out the open
+    /// compaction (`requested`: the board asks for one), and closes stdin when the session is
+    /// finished. Returns the view, and how a request ended.
+    fn tick(&mut self, requested: bool, now_ms: i64) -> (Value, Option<Outcome>) {
         self.reader.read();
         let live = Arc::clone(&self.live);
         let mut live = live.lock().unwrap_or_else(PoisonError::into_inner);
         live.mark_started(now_ms);
         self.take_window(&mut live);
-        if self.stdin.is_some() && self.closing.due(&live, now_ms) {
+        let finishing = self.stdin.is_none() || self.closing.due(&live, now_ms);
+        let facts = self.facts(&mut live, finishing);
+        let ended = self.compact(&facts, requested, now_ms);
+        // Never closed while the override may still be low.
+        if finishing && self.compaction.is_none() {
             self.stdin = None;
         }
         let started = Started {
@@ -129,7 +149,70 @@ impl SessionLink {
             started_at: self.started_at,
             window: self.window,
         };
-        session_live::build_view(&live, &self.reader, &started, &HashSet::new())
+        let waiting = self.compaction.as_ref().map(Compaction::waiting);
+        let mut view =
+            session_live::build_view(&live, &self.reader, &started, &waiting.unwrap_or_default());
+        view["finishing"] = json!(finishing || live.is_idle());
+        view["rejects"] = json!(self.rejects);
+        (view, ended)
+    }
+
+    /// The facts for the open request, with the answers to its control requests.
+    fn facts(&mut self, live: &mut Live, finishing: bool) -> Facts {
+        let mut facts = Facts::new(live, &self.reader, self.trigger_window, finishing);
+        if let Some(reply) = self.lowering.as_deref().and_then(|id| live.take_reply(id)) {
+            self.lowering = None;
+            facts.lowered = Some(matches!(reply, Reply::Success(_)));
+        }
+        let accepted = |id: &String| matches!(live.take_reply(id), Some(Reply::Success(_)));
+        facts.undone = self.undoing.iter().any(accepted);
+        facts
+    }
+
+    fn compact(&mut self, facts: &Facts, requested: bool, now_ms: i64) -> Option<Outcome> {
+        let actions = match &mut self.compaction {
+            Some(open) => open.step(facts, now_ms),
+            None if requested => match Compaction::start(facts, now_ms) {
+                Ok((open, first)) => {
+                    self.compaction = Some(open);
+                    vec![first]
+                }
+                Err(why) => return Some(Outcome::failed(why)),
+            },
+            None => return None,
+        };
+        let mut ended = None;
+        for action in actions {
+            match action {
+                Action::SetPercent(n) => self.lowering = Some(self.set_override(n)),
+                Action::Undo => {
+                    let id = self.set_override(session_live::NO_OVERRIDE);
+                    self.undoing.push(id);
+                }
+                Action::Finish(outcome) => {
+                    self.rejects |= outcome.failure == Some(Refusal::Rejected);
+                    self.compaction = None;
+                    self.lowering = None;
+                    self.undoing.clear();
+                    ended = Some(outcome);
+                }
+            }
+        }
+        ended
+    }
+
+    /// Changes at which share of its window every agent of the session compacts.
+    fn set_override(&mut self, percent: u64) -> String {
+        let env = json!({"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": percent.to_string()});
+        self.control(json!({"subtype": "apply_flag_settings", "settings": {"env": env}}))
+    }
+
+    /// How the open request ended, for a session that is gone.
+    fn abandon(&mut self) -> Option<Outcome> {
+        let open = self.compaction.take()?;
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        let facts = Facts::new(&live, &self.reader, self.trigger_window, true);
+        Some(open.abandoned(&facts))
     }
 
     /// Reads the answer about the window, and asks again after a compaction.
@@ -138,6 +221,8 @@ impl SessionLink {
             self.asked = None;
             if let Reply::Success(usage) = reply {
                 self.window = usage["rawMaxTokens"].as_u64().filter(|n| *n > 0);
+                // `autoWindow` is only there when the program compacts below the full window.
+                self.trigger_window = usage["autoWindow"].as_u64().or(self.window);
             }
         }
         let compactions = self
@@ -531,13 +616,27 @@ impl Runner {
         let Some(link) = self.links.get_mut(id) else {
             return;
         };
-        let view = link.tick(now_ms);
+        let requested = match session_live::load(&self.hub, id) {
+            Ok(row) => row.is_some_and(|r| {
+                r.session.as_deref() == Some(&link.session) && r.request["state"] == "requested"
+            }),
+            Err(e) => return eprintln!("runner: {e}"),
+        };
+        let (view, ended) = link.tick(requested, now_ms);
+        if let Some(outcome) = ended {
+            if let Err(e) = session_live::finish_request(&self.hub, id, &outcome) {
+                eprintln!("runner: {e}");
+            }
+        }
         if view == link.shown {
             return;
         }
-        let session = link.session.clone();
+        let session = Some(link.session.clone());
         let stored = session_live::update(&self.hub, id, |row| {
-            row.session = Some(session);
+            if row.session != session {
+                row.fail_open_request();
+                row.session = session;
+            }
             row.view = view.clone();
         });
         match stored {
@@ -550,7 +649,12 @@ impl Runner {
     fn unlink(&mut self, id: &str, now_ms: i64) {
         // The last lines it wrote before it ended.
         self.follow(id, now_ms);
-        self.links.remove(id);
+        let open = self.links.remove(id).and_then(|mut link| link.abandon());
+        if let Some(outcome) = open {
+            if let Err(e) = session_live::finish_request(&self.hub, id, &outcome) {
+                eprintln!("runner: {e}");
+            }
+        }
         self.show_ended(id, now_ms);
     }
 
