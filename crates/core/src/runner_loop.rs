@@ -256,7 +256,7 @@ pub struct Runner {
 
 /// Sends TERM to the group, polls for up to 5 s, then KILL. `child` is reaped while polling, so
 /// an exited leader does not linger as a zombie in the group.
-fn kill_group(pid: u32, mut child: Option<&mut Child>) {
+pub(crate) fn kill_group(pid: u32, mut child: Option<&mut Child>) {
     let signal = |sig: i32| util::signal_group(pid, sig);
     let reap = |child: &mut Option<&mut Child>| {
         if let Some(c) = child.as_deref_mut() {

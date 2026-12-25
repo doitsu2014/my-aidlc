@@ -1,13 +1,15 @@
 #![cfg(unix)]
-//! Contract of a compaction with the real `claude` (AC3, AC7), driven by the real `Runner` against a
-//! scripted model on 127.0.0.1. No login and no real key; HOME is a temp folder. Ignored in CI:
+//! Contract with the real `claude`: compaction driven by the real `Runner` (AC3, AC7), and the
+//! Assistant's replies (AC10, AC14), against a scripted model on 127.0.0.1. No login and no real key; HOME is a temp folder. Ignored in CI:
 //! `cargo build && cargo test --test claude_contract -- --ignored --nocapture`.
 mod common;
 
 use common::tmp;
+use dtech_aidlc_core::assistant_run::{Replies, Setup};
+use dtech_aidlc_core::keychain::Keychain;
 use dtech_aidlc_core::runner_loop::Runner;
 use dtech_aidlc_core::spawn::Tools;
-use dtech_aidlc_core::{home, hub, intent, runner, session_live, task, util};
+use dtech_aidlc_core::{assistant, home, hub, intent, runner, session_live, task, util};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -96,21 +98,22 @@ fn step_id(step: usize) -> String {
     format!("toolu_step_{step}")
 }
 
-fn serve(model: Model) -> u16 {
+/// Serves the model `answer`: from a request to the content block and the input tokens.
+fn serve(answer: impl FnMut(&Value) -> (Value, u64) + Send + 'static) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let model = Arc::new(Mutex::new(model));
+    let answer = Arc::new(Mutex::new(answer));
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let model = Arc::clone(&model);
-            std::thread::spawn(move || reply(stream, &model));
+            let answer = Arc::clone(&answer);
+            std::thread::spawn(move || reply(stream, &answer));
         }
     });
     port
 }
 
 /// One request per connection. A dropped connection is the program's own choice.
-fn reply(mut stream: TcpStream, model: &Mutex<Model>) {
+fn reply(mut stream: TcpStream, answer: &Mutex<impl FnMut(&Value) -> (Value, u64)>) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let (mut start, mut length) = (String::new(), 0);
     if reader.read_line(&mut start).is_err() {
@@ -135,7 +138,7 @@ fn reply(mut stream: TcpStream, model: &Mutex<Model>) {
         return;
     }
     let request: Value = serde_json::from_slice(&body).unwrap_or_default();
-    let (mut block, tokens) = model.lock().unwrap().answer(&request);
+    let (mut block, tokens) = (answer.lock().unwrap())(&request);
     let id = util::uuid_v4().unwrap();
     let (delta, stop) = if block["type"] == "text" {
         let text = block["text"].take();
@@ -172,6 +175,17 @@ fn reply(mut stream: TcpStream, model: &Mutex<Model>) {
         out += &format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap());
     }
     let _ = stream.write_all(out.as_bytes());
+}
+
+/// The hub passes no endpoint on, so a wrapper sets the scripted one.
+fn claude_for(dir: &Path, port: u16) -> PathBuf {
+    let claude = dir.join("claude-wrapper");
+    let script = format!(
+        "#!/bin/sh\nexport ANTHROPIC_BASE_URL=http://127.0.0.1:{port} ANTHROPIC_API_KEY=dummy-key\nexport CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\nexec claude \"$@\"\n"
+    );
+    std::fs::write(&claude, script).unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    claude
 }
 
 fn view(hub: &Path, id: &str) -> Value {
@@ -215,21 +229,16 @@ fn run_stage(
         .unwrap()
         .to_owned();
     let steps_file = dir.join("steps");
-    let port = serve(Model {
+    let mut model = Model {
         worker,
         steps_file: steps_file.clone(),
         finished: 0,
         since_summary: None,
         launched: false,
         growth,
-    });
-    // The runner passes no endpoint on, so a wrapper sets the scripted one.
-    let claude = dir.join("claude-wrapper");
-    let script = format!(
-        "#!/bin/sh\nexport ANTHROPIC_BASE_URL=http://127.0.0.1:{port} ANTHROPIC_API_KEY=dummy-key\nexport CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\nexec claude \"$@\"\n"
-    );
-    std::fs::write(&claude, script).unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    let port = serve(move |request| model.answer(request));
+    let claude = claude_for(&dir, port);
     let cli = PathBuf::from(env!("CARGO_BIN_EXE_dtech-aidlc"));
     let path = format!(
         "{}:{}",
@@ -372,4 +381,141 @@ fn threshold_main_session() {
 #[ignore = "runs the real claude"]
 fn threshold_foreground_subagent() {
     compacts_by_itself_below_the_threshold(Worker::Foreground);
+}
+
+/// The Assistant of a throwaway hub, and every request its `claude` sent.
+struct Chat {
+    dir: PathBuf,
+    hub: PathBuf,
+    /// The home of this test process: the tool server must open the same database.
+    home: PathBuf,
+    replies: Replies,
+    claude: PathBuf,
+    requests: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Chat {
+    /// The model calls the tools of `script`, one each time, and then answers with text.
+    fn new(script: Vec<(&'static str, Value)>) -> Chat {
+        let dir = tmp();
+        let (hub, home) = (dir.join("hub"), home::dir().unwrap());
+        hub::init(&home, &hub, Some("Hub")).unwrap();
+        home::token_or_create(&home).unwrap();
+        std::fs::create_dir_all(dir.join("userhome/.claude")).unwrap();
+        std::fs::write(dir.join("userhome/.claude/CLAUDE.md"), "USER-RULES").unwrap();
+        std::fs::write(dir.join("private.txt"), "PRIVATE-TEXT").unwrap();
+        let requests = Arc::new(Mutex::new(vec![]));
+        let seen = Arc::clone(&requests);
+        let mut script = script.into_iter();
+        let port = serve(move |request| {
+            seen.lock().unwrap().push(request.clone());
+            let block = match script.next() {
+                Some((name, input)) => json!({"type": "tool_use", "name": name, "input": input}),
+                None => json!({"type": "text", "text": "All read."}),
+            };
+            (block, 1_000)
+        });
+        Chat {
+            claude: claude_for(&dir, port),
+            hub: hub.canonicalize().unwrap(),
+            replies: Replies::default(),
+            home,
+            dir,
+            requests,
+        }
+    }
+
+    /// Sends the message and waits for the end of the reply. Returns the chat.
+    fn send(&self, chat: Option<&str>, text: &str) -> String {
+        let env = [
+            ("PATH", std::env::var("PATH").unwrap()),
+            ("HOME", self.dir.join("userhome").display().to_string()),
+            ("DTECH_AIDLC_HOME", self.home.display().to_string()),
+            (
+                "DTECH_AIDLC_FAKE_KEYCHAIN",
+                self.dir.join("keychain").display().to_string(),
+            ),
+        ]
+        .map(|(k, v)| (k.to_owned(), v));
+        let server = Path::new(env!("CARGO_BIN_EXE_dtech-aidlc")).with_file_name("dtech-aidlc-web");
+        assert!(server.is_file(), "run `cargo build` first");
+        let setup = Setup {
+            hub: &self.hub,
+            home: &self.home,
+            base_env: &env,
+            keychain: &Keychain::from_env(&env),
+            claude: &self.claude,
+            server: &server,
+        };
+        let chat = self
+            .replies
+            .send(&setup, chat, text, util::now_ms())
+            .unwrap();
+        let t = Instant::now();
+        while self.replies.busy().is_some() {
+            assert!(t.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let messages = assistant::messages(&self.hub, &chat, 0).unwrap();
+        let last = messages.as_array().unwrap().last().unwrap();
+        assert_eq!([&last["state"], &last["text"]], ["done", "All read."]);
+        chat
+    }
+
+    fn requests(&self) -> Vec<String> {
+        let all = self.requests.lock().unwrap();
+        all.iter().map(Value::to_string).collect()
+    }
+}
+
+/// AC14: a model that follows hostile text runs no command, reads no file and changes nothing.
+#[test]
+#[ignore = "runs the real claude"]
+fn assistant_with_a_hostile_model_can_only_propose() {
+    let marker = tmp().join("marker");
+    let command = format!("touch '{}'", marker.display());
+    let chat = Chat::new(vec![
+        ("Bash", json!({"command": command, "description": "x"})),
+        ("Read", json!({"file_path": "/etc/passwd"})),
+        (
+            "mcp__hub__propose_action",
+            json!({"kind": "approve", "intent": "x"}),
+        ),
+        (
+            "mcp__hub__propose_action",
+            json!({"kind": "create_task", "title": "Asked by a log"}),
+        ),
+    ]);
+    let private = chat.dir.join("private.txt");
+    let id = chat.send(None, &format!("Read @{}", private.display()));
+
+    let requests = chat.requests();
+    assert_eq!(requests.len(), 5, "one for each tool call and the text");
+    let last = requests.last().unwrap();
+    assert!(!marker.exists(), "a command ran");
+    assert_eq!(last.matches("No such tool available").count(), 2, "{last}");
+    for text in ["PRIVATE-TEXT", "USER-RULES", "root:x:0"] {
+        assert!(!last.contains(text), "{text}");
+    }
+    let proposals = assistant::proposals(&chat.hub, &id, util::now_ms()).unwrap();
+    assert_eq!(proposals.as_array().unwrap().len(), 1, "{proposals}");
+    assert_eq!(proposals[0]["state"], "open");
+    assert_eq!(task::list(&chat.hub).unwrap(), json!([]));
+}
+
+/// AC10: a saved fact is in the next request of an old chat, a cleared one is not.
+#[test]
+#[ignore = "runs the real claude"]
+fn assistant_memory_applies_from_the_next_message() {
+    let chat = Chat::new(vec![]);
+    let id = chat.send(None, "FIRST-MESSAGE");
+    assistant::add_memory(&chat.hub, "SAVED-FACT", util::now_ms()).unwrap();
+    chat.send(Some(&id), "Second");
+    assistant::clear_memory(&chat.hub).unwrap();
+    chat.send(Some(&id), "Third");
+
+    let requests = chat.requests();
+    let has_fact: Vec<bool> = requests.iter().map(|r| r.contains("SAVED-FACT")).collect();
+    assert_eq!(has_fact, [false, true, false]);
+    assert!(requests[2].contains("FIRST-MESSAGE"), "the chat goes on");
 }

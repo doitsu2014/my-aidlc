@@ -8,6 +8,8 @@ pub mod ai_proxy;
 pub mod artifact;
 pub mod ask;
 pub mod assistant;
+#[cfg(unix)]
+pub mod assistant_run;
 pub mod assistant_tools;
 pub mod audit;
 pub mod changes;

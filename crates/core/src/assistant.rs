@@ -288,19 +288,18 @@ pub fn new_chat(hub: &Path, title: &str, now_ms: i64) -> Result<String, Refused>
     let id = util::uuid_v4().map_err(unavailable)?;
     open()?
         .execute(
-            "INSERT INTO assistant_chats(hub, id, title, started, created_ms, updated_ms)
-             VALUES(?1, ?2, ?3, 0, ?4, ?4)",
+            "INSERT INTO assistant_chats(hub, id, title, created_ms, updated_ms)
+             VALUES(?1, ?2, ?3, ?4, ?4)",
             params![db::key(hub), id, title, now_ms],
         )
         .map_err(unavailable)?;
     Ok(id)
 }
 
-/// `[{id, title, started, updated_ms}]`, the last used first. `started`: `claude` knows the chat.
+/// `[{id, title, updated_ms}]`, the last used first.
 pub fn chats(hub: &Path) -> Result<Value, Refused> {
     rows(
-        "SELECT json_object('id', id, 'title', title, 'started', json(iif(started, 'true', 'false')),
-                'updated_ms', updated_ms)
+        "SELECT json_object('id', id, 'title', title, 'updated_ms', updated_ms)
          FROM assistant_chats WHERE hub = ?1 ORDER BY updated_ms DESC, rowid DESC",
         &[&db::key(hub)],
     )
@@ -317,22 +316,14 @@ fn rows(sql: &str, values: &[&dyn rusqlite::ToSql]) -> Result<Value, Refused> {
         .collect()
 }
 
-/// The next message of the chat goes to the `claude` session that exists now.
-pub fn mark_started(hub: &Path, chat: &str) -> Result<(), Refused> {
-    change_chat(hub, chat, "started = 1", &[])
-}
-
-fn change_chat(
-    hub: &Path,
-    chat: &str,
-    set: &str,
-    values: &[&dyn rusqlite::ToSql],
-) -> Result<(), Refused> {
-    let key = db::key(hub);
-    let mut all: Vec<&dyn rusqlite::ToSql> = vec![&key, &chat];
-    all.extend(values);
-    let sql = format!("UPDATE assistant_chats SET {set} WHERE hub = ?1 AND id = ?2");
-    let changed = open()?.execute(&sql, &all[..]).map_err(unavailable)?;
+/// Moves the chat to the top of the list.
+fn touch_chat(hub: &Path, chat: &str, now_ms: i64) -> Result<(), Refused> {
+    let changed = open()?
+        .execute(
+            "UPDATE assistant_chats SET updated_ms = ?3 WHERE hub = ?1 AND id = ?2",
+            params![db::key(hub), chat, now_ms],
+        )
+        .map_err(unavailable)?;
     if changed == 0 {
         return Err(no_chat());
     }
@@ -385,7 +376,7 @@ pub enum MessageState {
     Writing,
     Done,
     Failed,
-    /// The hub stopped while it was written.
+    /// The hub or a person stopped it while it was written.
     Interrupted,
 }
 
@@ -408,7 +399,7 @@ pub fn add_message(
     text: &str,
     now_ms: i64,
 ) -> Result<i64, Refused> {
-    change_chat(hub, chat, "updated_ms = ?3", &[&now_ms])?;
+    touch_chat(hub, chat, now_ms)?;
     let role = match role {
         Role::Person => "person",
         Role::Assistant => "assistant",
@@ -590,6 +581,47 @@ fn claim(hub: &Path, id: i64, now_ms: i64) -> Result<(String, ActionKind), Refus
     .map_err(unavailable)?;
     tx.commit().map_err(unavailable)?;
     Ok((chat, action))
+}
+
+/// The newest proposals of the hub at one moment, to tell those of a later reply apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub action: i64,
+    pub memory: i64,
+}
+
+pub fn mark(hub: &Path) -> Result<Mark, Refused> {
+    let c = open()?;
+    let newest = |table: &str| {
+        let sql = format!("SELECT COALESCE(MAX(id), 0) FROM {table} WHERE hub = ?1");
+        c.query_row(&sql, [db::key(hub)], |r| r.get(0))
+            .map_err(unavailable)
+    };
+    Ok(Mark {
+        action: newest("assistant_actions")?,
+        memory: newest("assistant_memory")?,
+    })
+}
+
+/// Deletes what the chat proposed after `mark`: its reply cannot be trusted.
+pub fn forget_since(hub: &Path, chat: &str, mark: Mark) -> Result<(), Refused> {
+    let c = open()?;
+    for (sql, after) in [
+        (
+            "DELETE FROM assistant_actions
+             WHERE hub = ?1 AND chat = ?2 AND id > ?3 AND state = 'open'",
+            mark.action,
+        ),
+        (
+            "DELETE FROM assistant_memory
+             WHERE hub = ?1 AND chat = ?2 AND id > ?3 AND state = 'proposed'",
+            mark.memory,
+        ),
+    ] {
+        c.execute(sql, params![db::key(hub), chat, after])
+            .map_err(unavailable)?;
+    }
+    Ok(())
 }
 
 // ---- Memory ----
@@ -1017,11 +1049,10 @@ mod tests {
         )
         .unwrap();
         write_message(&hub, reply, MessageState::Writing, "Hel").unwrap();
-        mark_started(&hub, &chat).unwrap();
         let listed = chats(&hub).unwrap();
         assert_eq!(
-            [&listed[0]["id"], &listed[0]["started"], &listed[1]["id"]],
-            [&json!(chat), &json!(true), &json!(other)]
+            [&listed[0]["id"], &listed[1]["id"]],
+            [&json!(chat), &json!(other)]
         );
         interrupt_messages(&hub).unwrap();
         write_message(&hub, reply, MessageState::Done, "too late").unwrap();

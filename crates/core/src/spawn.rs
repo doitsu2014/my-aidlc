@@ -401,6 +401,67 @@ pub fn ask_argv(p: &ai::Profile, system: &str, settings: &Path) -> Vec<OsString>
     a
 }
 
+/// The environment switches of a chat reply: no memory of its own, no `CLAUDE.md`, and an
+/// `@file` in a message stays text.
+pub const CHAT_ENV: [(&str, &str); 3] = [
+    ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+    ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+    ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1"),
+];
+
+/// The session of a chat reply.
+pub enum ChatSession<'a> {
+    New(&'a str),
+    Resume(&'a str),
+}
+
+/// One reply of a chat (the message goes on stdin): no built-in tools, only `tools` of the one
+/// server in `mcp`. The system prompt is a file, because every user of the machine can read
+/// arguments. Setting sources as in [`ask_argv`].
+pub fn chat_argv(
+    p: &ai::Profile,
+    session: ChatSession,
+    system: &Path,
+    mcp: &Value,
+    tools: &[String],
+) -> Vec<OsString> {
+    let sources = if p.kind == "machine" { "user" } else { "" };
+    let mut a: Vec<OsString> = [
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        &mcp.to_string(),
+        "--allowedTools",
+        &tools.join(","),
+        "--disable-slash-commands",
+        "--system-prompt-snapshot",
+        "off",
+        "--setting-sources",
+        sources,
+        "--settings",
+        &json!({"disableAllHooks": true}).to_string(),
+        "--system-prompt-file",
+    ]
+    .map(OsString::from)
+    .into();
+    a.push(system.into());
+    let (flag, id) = match session {
+        ChatSession::New(id) => ("--session-id", id),
+        ChatSession::Resume(id) => ("--resume", id),
+    };
+    a.extend([flag.into(), id.into()]);
+    if let (Some(model), _, _) = ai::resolve_model(p, "inherit") {
+        a.extend(["--model".into(), model.into()]);
+    }
+    a
+}
+
 /// The small model of `p`: what its `haiku` maps to, else `haiku`, which a custom endpoint may not
 /// know, so there it is the profile's default model.
 pub fn small_model(p: &ai::Profile) -> Option<String> {
