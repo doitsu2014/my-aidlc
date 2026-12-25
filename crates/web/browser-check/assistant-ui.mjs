@@ -622,6 +622,8 @@ async function keyboard({ hub, page, name, phone }) {
   await page.focus(LOG);
   await page.keyboard.press("Home");
   await page.waitForSelector("#log-latest");
+  // The browser moves there step by step; a step that is still to come would move the view away again.
+  await until(() => page.$eval(LOG, (e) => e.scrollTop === 0));
   // Tab through the conversation ends at its end. From the field the button is one step back.
   await page.focus("#assistant-text");
   await page.keyboard.down("Shift");
