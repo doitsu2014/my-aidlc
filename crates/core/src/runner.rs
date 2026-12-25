@@ -338,7 +338,7 @@ pub fn load(hub: &Path, id: &str) -> Result<Option<Run>, String> {
     load_in(&db::open_default()?, hub, id)
 }
 
-fn load_in(c: &Connection, hub: &Path, id: &str) -> Result<Option<Run>, String> {
+pub(crate) fn load_in(c: &Connection, hub: &Path, id: &str) -> Result<Option<Run>, String> {
     let text: Option<String> = c
         .query_row(
             "SELECT json FROM runner WHERE hub = ?1 AND intent = ?2",

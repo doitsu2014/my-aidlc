@@ -85,6 +85,23 @@ pub fn record_block(root: &Path, id: &str, stage: &str, reason: &str) -> Result<
     save(root, &mut st)
 }
 
+/// Appends what `person` confirmed for the runner (`run`, `retry` or `pause`), proposed by the
+/// Assistant, to the intent's history.
+pub(crate) fn record_person_action(
+    root: &Path,
+    id: &str,
+    action: &str,
+    person: &str,
+) -> Result<(), String> {
+    let mut st = load(root, id)?;
+    let stage = current(&st);
+    log(&mut st, "assistant", action, stage, None);
+    if let Some(entry) = st["history"].as_array_mut().and_then(|h| h.last_mut()) {
+        entry["by"] = json!(person);
+    }
+    save(root, &mut st)
+}
+
 /// The stage's snapshot policy, else the current config value (an intent from before the hub
 /// had `gates`), else none (Mode 1).
 pub fn effective_policy(root: &Path, st: &Value, stage: &str) -> Result<Option<String>, String> {

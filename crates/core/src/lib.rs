@@ -7,6 +7,7 @@ pub mod ai_models;
 pub mod ai_proxy;
 pub mod artifact;
 pub mod ask;
+pub mod assistant;
 pub mod audit;
 pub mod changes;
 pub mod claude_login;
