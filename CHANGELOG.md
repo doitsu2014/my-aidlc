@@ -2,6 +2,22 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.40.0
+
+Restart the hub when no intent session is running. The version in the sidebar must be 2.40.0 or newer. No route, command, stored data or permission changes.
+
+The Assistant page looks and works like other chat tools:
+
+- **Chats:** a list on the left with title and time, newest first. A phone shows it in place of the chat. The dropdown is gone.
+- **New chat:** four example prompts. A prompt only fills the field.
+- **Messages:** each shows its sender and time. Your message and "Thinking…" appear as soon as you press Send. New text no longer moves the view when you scrolled up; a button leads to the end.
+- **Copy:** a finished reply and each code block in it.
+- **Try again:** on the newest reply, when it failed or was stopped. It waits while a proposal is open, and stays off when a proposal of that reply was, or may have been, carried out.
+- **Proposals:** each state has its own word, icon and frame. Decided ones fold their fields. An open one still shows everything, and nothing happens before you confirm. An idle page notices within 30 seconds that a proposal expired.
+- **Memory and Hub resources** are behind one button. Before, they were always in view on desktop.
+
+**Corrected:** the page said "Known secrets are masked" about everything it sends. Your messages and saved memory go to the AI provider as they are, with nothing masked. Only the hub text the Assistant reads is masked. This was already so in 2.39.0; only the text on the page changes.
+
 ## 2.39.0
 
 Restart the hub when no intent session is running. The version in the sidebar must be 2.39.0 or newer. The machine database gets new tables; 2.38 can still open it.

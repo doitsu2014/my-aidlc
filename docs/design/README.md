@@ -1,9 +1,9 @@
 # dtech-aidlc web app — Design v4
 
-Modernised UI/UX for `dtech-aidlc-web` (Board, Intent, Monitor, Extensions, Settings).
+Modernised UI/UX for `dtech-aidlc-web` (Board, Intent, Assistant, Monitor, Extensions, Settings).
 Open the HTML files in a browser; **◐ Theme** toggles light/dark.
 
-The six pages show version 2.38.0. They are redrawn from the approved mockups of intent `redesign-my-aidlc-app-hub-ui-ux-with-cla` (2026-12-24). Where the built app differs from a mockup, the page follows the built app. All data in the pages is made up.
+Seven pages. The Assistant shows version 2.40.0 and comes from the approved mockup of intent `redesign-the-assistant-chat-box-ui-ux-to` (2026-12-25). The other six show version 2.38.0 and are redrawn from the approved mockups of intent `redesign-my-aidlc-app-hub-ui-ux-with-cla` (2026-12-24). Where the built app differs from a mockup, the page follows the built app. All data in the pages is made up.
 
 One rule shapes every page: a page bar, then what needs you with one main action, then one open tab of detail. Rare forms open in a menu, a panel or a dialog.
 
@@ -22,7 +22,7 @@ Status colours (emerald, amber, rose, sky) never reuse the brand hue, so "primar
 | File | What |
 |---|---|
 | [design-system.html](design-system.html) | Principles, color, stage hues, type, shape, controls, status, data, overlays |
-| [pages/](pages/index.html) | One file per page: [board](pages/board.html), [task](pages/task.html), [intent](pages/intent.html), [monitor](pages/monitor.html), [extensions](pages/extensions.html), [settings](pages/settings.html). Each has its default screen, states and variants, and a regions-and-behaviour spec. Pages are self-contained (the app stylesheet is inlined; its tokens are those of `tokens.css`) so they render in any viewer; `tokens.css` stays the source for implementation |
+| [pages/](pages/index.html) | One file per page: [board](pages/board.html), [task](pages/task.html), [intent](pages/intent.html), [assistant](pages/assistant.html), [monitor](pages/monitor.html), [extensions](pages/extensions.html), [settings](pages/settings.html). Each has its default screen, states and variants, and a regions-and-behaviour spec. Pages are self-contained (the app stylesheet is inlined; its tokens are those of `tokens.css`) so they render in any viewer; `tokens.css` stays the source for implementation |
 | [tokens.css](tokens.css) | Tokens + components. Plain CSS, CSP-safe (no `url()`, no web fonts) |
 
 ## What changes from v3
