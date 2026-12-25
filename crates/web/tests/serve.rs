@@ -543,3 +543,43 @@ fn events_answer_503_without_the_removal_log() {
         "{bad}"
     );
 }
+
+/// AC13: the hidden tool server lists its nine tools and answers a call over stdio.
+#[test]
+fn assistant_tools_round_trip_over_stdio() {
+    let t = tmp();
+    let (home, hub) = (t.join("home"), t.join("hub"));
+    dtech_aidlc_core::hub::init(&home, &hub, Some("Hub")).unwrap();
+    dtech_aidlc_core::home::token_or_create(&home).unwrap();
+    let hub = hub.display().to_string();
+    let mut child = app(&home, &["assistant-tools", "--hub", &hub, "--chat", "c"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hub_overview","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"Bash","arguments":{}}}"#,
+    ];
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{}", requests.join("\n")).unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let replies: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 4, "{text}");
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 9);
+    let overview = &replies[2]["result"]["structuredContent"];
+    assert_eq!(overview["tasks"], serde_json::json!([]), "{text}");
+    assert!(replies[3]["error"].is_object(), "{text}");
+
+    let not_a_hub = app(&home, &["assistant-tools", "--hub", "/", "--chat", "c"]);
+    assert_eq!(run_bounded(not_a_hub).status.code(), Some(1));
+}

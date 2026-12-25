@@ -107,7 +107,7 @@ Done.
 
 ## 12. Risks, dependencies, open questions
 
-- **Dependency:** MCP protocol versions in Claude Code; a new version needs a code change in `mcp/protocol.rs`.
+- **Dependency:** MCP protocol versions in Claude Code; a new version needs a code change in `crates/core/src/mcp_protocol.rs`.
 - **Risk:** a future tool added carelessly could expose a gate. Mitigation: BR-MCP-09 and AC-MCP-01 pin the list.
 - **Open:** should MCP offer task tools (`task list`, `start --task`) for hub folders, or stay loop-only?
 - **Open:** should `ask` be refused in Mode 1, where no runner reads `needs_input`? (Today it stores the questions; the developer answers in the session.)

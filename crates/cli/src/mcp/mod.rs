@@ -1,9 +1,7 @@
 //! MCP server over stdio. Five tools: `start`, `status`, `next`, `report`, `ask`. The gates
 //! (approve, reject, back, skip, close) and `decide` are deliberately absent: they are CLI only.
 
-pub mod protocol;
-
-use dtech_aidlc_core::intent;
+use dtech_aidlc_core::{intent, mcp_protocol as protocol};
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::path::PathBuf;

@@ -657,7 +657,7 @@ pub fn human_needed(stage: &str, policy: Option<&str>) -> bool {
 }
 
 /// The run's log file; `None` without a log or when its recorded path leaves the intent folder.
-fn log_path(intent_dir: &Path, run: &Run) -> Option<std::path::PathBuf> {
+pub(crate) fn log_path(intent_dir: &Path, run: &Run) -> Option<std::path::PathBuf> {
     let rel = Path::new(run.log.as_deref()?);
     rel.components()
         .all(|c| matches!(c, std::path::Component::Normal(_)))
