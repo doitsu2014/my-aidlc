@@ -439,6 +439,8 @@ pub const ROWS: &[Row] = &[
         "session_live::request_compact",
     ),
     row("GET", "/api/intents/*", "", "status", "intent::detail"),
+    // `top`, `free` and `df` in a terminal.
+    row("GET", "/api/resources", "", "none", "host_stats::read"),
     row("GET", "/api/tasks", "", "task list", "task::list"),
     row("GET", "/api/tasks/*", "", "task show", "task::detail"),
     row("POST", "/api/tasks", "", "task new", "task::new"),

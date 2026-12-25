@@ -16,6 +16,7 @@ pub mod device_login;
 pub mod extension;
 pub mod github;
 pub mod home;
+pub mod host_stats;
 pub mod hub;
 pub mod install;
 pub mod intent;

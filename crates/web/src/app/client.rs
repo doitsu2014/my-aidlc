@@ -328,6 +328,16 @@ pub fn keep_place(scrolled: &[&'static str]) {
     let _ = scrolled;
 }
 
+/// Whether the browser shows another tab or window instead of this page (client only).
+pub fn page_hidden() -> bool {
+    #[cfg(feature = "hydrate")]
+    return web_sys::window()
+        .and_then(|w| w.document())
+        .is_some_and(|d| d.hidden());
+    #[cfg(not(feature = "hydrate"))]
+    false
+}
+
 /// Whether a dialog or a menu is open over the page (client only).
 pub fn overlay_open() -> bool {
     #[cfg(feature = "hydrate")]

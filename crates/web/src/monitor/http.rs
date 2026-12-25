@@ -568,6 +568,7 @@ fn hub_api(path: &str) -> bool {
         | ["api", "settings", "github", "login"]
         | ["api", "settings", "tools"]
         | ["api", "settings", "tools", "install"]
+        | ["api", "resources"]
         | ["api", "tasks" | "intents"] => true,
         ["api", "tasks", id]
         | ["api", "tasks", id, "intents" | "done" | "suggest-title" | "deletion" | "delete"]
@@ -874,6 +875,7 @@ fn opt_strings(o: &Obj, k: &str) -> Option<Option<Vec<String>>> {
 fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Response {
     use dtech_aidlc_core::{changes, intent, proof, removal, stages, task, task_deletion};
     match segments(path)[..] {
+        ["api", "resources"] => Response::json(dtech_aidlc_core::host_stats::read(&h.path)),
         ["api", "intents"] => intent::status(&h.path, None).map_or_else(intent_err, Response::json),
         ["api", "intents", id, "removal"] => {
             removal::plan(&h.path, id).map_or_else(refused, Response::json)
@@ -6941,6 +6943,22 @@ pub(crate) mod tests {
         assert_eq!(get(&ctx, &path, "wrong").status, 401);
         assert_eq!(get(&ctx, "/api/intents/nope-1/log", &token).status, 404);
         assert_eq!(get(&ctx, "/api/intents/../log", &token).status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC17: the numbers of the machine, for a signed-in reader of a hub only.
+    #[test]
+    fn resources_have_a_part_for_each_number() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let stats = json(&get(&ctx, "/api/resources", &token));
+        for part in ["host", "cpu", "memory", "disk", "gpus"] {
+            assert!(stats.get(part).is_some(), "{part}: {stats}");
+        }
+        assert!(stats["disk"]["total"].as_u64() > Some(0), "{stats}");
+        assert_eq!(get(&ctx, "/api/resources", "wrong").status, 401);
+        std::fs::remove_dir_all(parent).unwrap();
+        let (repo, parent, token) = fixture(&[]);
+        assert_eq!(get(&repo, "/api/resources", &token).status, 404);
         std::fs::remove_dir_all(parent).unwrap();
     }
 
