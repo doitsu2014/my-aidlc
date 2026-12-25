@@ -1,6 +1,7 @@
 //! The machine database `<home>/dtech-aidlc.db`: one SQLite file (WAL, `0600` on Unix) for all
 //! machine-local state. It holds the registry, the saved port, the settings and extensions
-//! audits, hub tasks, runner state, AI test results, and the telemetry of every root. Rows of a
+//! audits, hub tasks, runner state, live session views, the Assistant's chats, AI test results, and
+//! the telemetry of every root. Rows of a
 //! root are keyed by its canonical path ([`key`]). The first open imports the old files once
 //! (`registry.json`, `app.json`, `settings-audit.jsonl`, and per registered root its `tasks/`,
 //! `runner.json`, `ai-tests.json`, audits and `telemetry/`; see `migrate`) and renames them to
@@ -39,7 +40,24 @@ CREATE TABLE IF NOT EXISTS usage_turns(root TEXT NOT NULL, session_id TEXT NOT N
   source TEXT NOT NULL, turn INTEGER NOT NULL, owner TEXT NOT NULL, ts TEXT, input_tokens INTEGER,
   output_tokens INTEGER, cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
   status TEXT, reason TEXT, PRIMARY KEY(root, session_id, source, turn));
-PRAGMA user_version = 1;";
+CREATE TABLE IF NOT EXISTS session_live(hub TEXT NOT NULL, intent TEXT NOT NULL, json TEXT NOT NULL,
+  PRIMARY KEY(hub, intent));
+CREATE TABLE IF NOT EXISTS assistant_chats(hub TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL,
+  started INTEGER NOT NULL, created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL,
+  PRIMARY KEY(hub, id));
+CREATE TABLE IF NOT EXISTS assistant_messages(id INTEGER PRIMARY KEY, hub TEXT NOT NULL,
+  chat TEXT NOT NULL, role TEXT NOT NULL, state TEXT NOT NULL, text TEXT NOT NULL,
+  at_ms INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS assistant_messages_chat ON assistant_messages(hub, chat);
+CREATE TABLE IF NOT EXISTS assistant_actions(id INTEGER PRIMARY KEY, hub TEXT NOT NULL,
+  chat TEXT NOT NULL, state TEXT NOT NULL, at_ms INTEGER NOT NULL, json TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS assistant_actions_chat ON assistant_actions(hub, chat);
+CREATE TABLE IF NOT EXISTS assistant_memory(id INTEGER PRIMARY KEY, hub TEXT NOT NULL,
+  chat TEXT, state TEXT NOT NULL, text TEXT NOT NULL, at_ms INTEGER NOT NULL);
+PRAGMA user_version = 2;";
+
+/// The version [`SCHEMA`] writes. It only ever adds objects, so an older program still opens the file.
+const VERSION: i64 = 2;
 
 /// Serializes opening in this process: concurrent `PRAGMA journal_mode=WAL` calls can race
 /// during setup on Windows. Held for the whole of [`open`]; nothing inside re-enters it.
@@ -94,7 +112,7 @@ pub fn open(home: &Path) -> Result<Connection, String> {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(|e| fail(&e))?;
-    if version < 1 {
+    if version < VERSION {
         let tx = immediate(&mut c).map_err(|e| fail(&e))?;
         tx.execute_batch(SCHEMA).map_err(|e| fail(&e))?;
         tx.commit().map_err(|e| fail(&e))?;
@@ -180,4 +198,32 @@ fn imported(c: &Connection) -> rusqlite::Result<bool> {
     )
     .optional()
     .map(|r| r.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_version_1_file_adds_tables_and_keeps_rows() {
+        let home = std::env::temp_dir().join(format!("dtech-aidlc-db-v1-{}", util::uniq()));
+        drop(open(&home).unwrap());
+        let old = Connection::open(path(&home)).unwrap();
+        old.execute_batch(
+            "DROP TABLE session_live; DROP TABLE assistant_chats; DROP TABLE assistant_messages;
+             DROP TABLE assistant_actions; DROP TABLE assistant_memory;
+             INSERT INTO runner(hub, intent, json) VALUES('h', 'i', '{}');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(old);
+
+        let c = open(&home).unwrap();
+
+        let count = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("PRAGMA user_version"), VERSION);
+        assert_eq!(count("SELECT COUNT(*) FROM runner"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM session_live"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM assistant_memory"), 0);
+    }
 }

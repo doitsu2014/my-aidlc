@@ -33,6 +33,7 @@ pub mod repos;
 pub mod runner;
 #[cfg(unix)]
 pub mod runner_loop;
+pub mod session_live;
 pub mod session_usage;
 pub mod ship;
 pub mod situation;

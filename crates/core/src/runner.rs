@@ -3,7 +3,7 @@
 //! here; the runner loop (`runner_loop`) acts on [`decide`]. An intent with no runner state is
 //! not managed. Run logs (`runs/`) stay files.
 
-use crate::{db, github, intent, util};
+use crate::{db, github, intent, session_live, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -382,15 +382,16 @@ pub fn update<E>(
     Ok(Ok(new))
 }
 
-/// Drops the intent's runner state (an intent rolled back before it was linked).
+/// Drops the intent's runner state and session view (an intent rolled back before it was linked).
 pub fn forget(hub: &Path, id: &str) -> Result<(), String> {
-    db::open_default()?
-        .execute(
-            "DELETE FROM runner WHERE hub = ?1 AND intent = ?2",
-            params![db::key(hub), id],
-        )
-        .map_err(|e| format!("cannot drop {id} runner state: {e}"))?;
-    Ok(())
+    let c = db::open_default()?;
+    c.execute(
+        "DELETE FROM runner WHERE hub = ?1 AND intent = ?2",
+        params![db::key(hub), id],
+    )
+    .map(drop)
+    .and_then(|()| session_live::forget_in(&c, hub, id))
+    .map_err(|e| format!("cannot drop {id} runner state: {e}"))
 }
 
 /// Every intent with readable runner state whose `state.json` exists, by id.
