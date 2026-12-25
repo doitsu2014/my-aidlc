@@ -220,7 +220,8 @@ async function repoFilter(hub) {
 
 /** The sidebar and the phone's drawer: they never scroll, and hold the pages, the theme and nothing else. */
 async function sidebar(hub) {
-  for (const [size, width, height, most] of [["desktop", 1440, 900, 6], ["narrow", 375, 812, 7]]) {
+  // One more each for the Assistant page, approved by the hub operator on 2026-12-25.
+  for (const [size, width, height, most] of [["desktop", 1440, 900, 7], ["narrow", 375, 812, 8]]) {
     const page = await hub.page(width, height);
     await hub.open(page, "/monitor");
     if (size === "narrow") {
