@@ -157,6 +157,7 @@ fn page_or_asset(path: &str, hub: bool) -> Option<bool> {
         "/" | "/monitor" | "/settings" | "/chart.umd.min.js" | "/editor.min.js"
         | "/mermaid-frame" => Some(true),
         "/extensions" => Some(!hub),
+        "/assistant" => Some(hub),
         p if p.starts_with("/pkg/") => Some(true),
         p if p == "/board" || p.starts_with("/board/") => Some(hub && http::board_page(p)),
         _ => None,
@@ -533,13 +534,14 @@ mod tests {
         })
     }
 
-    const ROOTS: [&str; 6] = [
+    const ROOTS: [&str; 7] = [
         "view-monitor",
         "view-settings",
         "view-board",
         "view-task",
         "view-intent",
         "view-extensions",
+        "view-assistant",
     ];
 
     /// The nonce in a page CSP (the R8 string with `'nonce-<n>'`).
@@ -565,6 +567,7 @@ mod tests {
             (&hub, "/board/task/t-0001", "view-task"),
             (&hub, "/board/intent/a", "view-intent"),
             (&hub, "/board/extensions", "view-extensions"),
+            (&hub, "/assistant", "view-assistant"),
         ];
         for (ctx, path, root) in rows {
             let (status, headers, body) = call(ctx, "GET", path, &[]);
@@ -586,6 +589,7 @@ mod tests {
             (&m1, "/board/task/a"),
             (&m1, "/board/intent/a"),
             (&hub, "/extensions"),
+            (&m1, "/assistant"),
         ] {
             let (status, _, body) = call(ctx, "GET", path, &[]);
             assert_eq!(
@@ -598,9 +602,9 @@ mod tests {
         std::fs::remove_dir_all(parent2).unwrap();
     }
 
-    /// The page routes each mode serves: `(hub, path)`, Mode 1's 4 then the hub's 7 (the same
+    /// The page routes each mode serves: `(hub, path)`, Mode 1's 4 then the hub's 8 (the same
     /// rows as `pages_show_only_their_view`).
-    const PAGES: [(bool, &str); 11] = [
+    const PAGES: [(bool, &str); 12] = [
         (false, "/"),
         (false, "/monitor"),
         (false, "/settings"),
@@ -612,6 +616,7 @@ mod tests {
         (true, "/board/task/t-0001"),
         (true, "/board/intent/a"),
         (true, "/board/extensions"),
+        (true, "/assistant"),
     ];
 
     /// One server render of each of `PAGES`: `(hub, path, body, csp)`.
@@ -801,6 +806,7 @@ mod tests {
             (&hub, "/board/task/t-0001"),
             (&hub, "/board/intent/a"),
             (&hub, "/board/extensions"),
+            (&hub, "/assistant"),
             (&hub, "/settings"),
         ];
         let mut seen = Vec::new();

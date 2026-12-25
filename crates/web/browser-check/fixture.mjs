@@ -23,8 +23,10 @@ const TOOL_PATH = 150;
 /** Answers `--version`, before the script reads stdin or logs a call. */
 const versioned = (script, version) => script.replace("#!/bin/sh\n", `#!/bin/sh\nif [ "$1" = --version ]; then echo "${version}"; exit 0; fi\n`);
 
-// Each call is one line of claude.calls; claude.mode says how it ends. The question on stdin is read first.
+// Each call is one line of claude.calls; claude.mode says how it ends. The question on stdin is read first. Only a
+// reply of the Assistant asks for partial messages.
 const FAKE_CLAUDE = `#!/bin/sh
+case " $* " in *" --include-partial-messages "*) exec python3 -I "${path.join(here, "fake-chat.py")}" "__DIR__" "$@" ;; esac
 cat > /dev/null
 echo call >> "__DIR__/claude.calls"
 title='{"is_error":false,"result":"Hide cancelled orders and page the list"}'
@@ -130,6 +132,12 @@ export class Hub {
   /** How the next `claude` calls end: title, slow, junk, hang or fail. */
   claude(mode) {
     fs.writeFileSync(path.join(this.tmp, "claude.mode"), mode);
+  }
+
+  /** Whether a reply of the Assistant that says why the build stopped may end. */
+  chatMayEnd(yes) {
+    const file = path.join(this.tmp, "chat.go");
+    yes ? fs.writeFileSync(file, "") : fs.rmSync(file, { force: true });
   }
 
   claudeCalls() {
