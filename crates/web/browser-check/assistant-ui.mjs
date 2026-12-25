@@ -486,6 +486,76 @@ async function tryAgain({ hub, page, name, shot }) {
   ui("AC9", await off(CARRIED_OUT), `${name}: off after it was saved`);
 }
 
+const NOTICE = 'Your messages and saved memory go to the AI provider of profile "machine" as they are, with nothing masked. Hub text the Assistant reads goes there too, with known secrets masked.';
+
+/** AC13, AC14, AC18: the message field, the height of the conversation, and where the text goes. */
+async function messageField({ hub, page, name, phone, shot }) {
+  hub.noChats();
+  hub.chat("What waits for me?", { messages: TWO });
+  await hub.open(page, "/assistant");
+  await has(page, LOG, "One gate waits");
+  const share = await page.$eval(LOG, (e) => e.getBoundingClientRect().height / innerHeight);
+  if (phone) ui("AC14", share >= 0.6, `${name}: the conversation has ${(100 * share).toFixed(1)}% of the window's height`);
+  ui("AC18", (await textOf(page, "#assistant-notice")) === NOTICE, `${name}: the notice says what goes to the provider and what is masked`);
+  const inView = () => page.$eval("#assistant-notice", (e) => { const r = e.getBoundingClientRect(); return e.checkVisibility() && r.height > 0 && r.bottom <= innerHeight; });
+  ui("AC18", await inView(), `${name}: in view, with messages`);
+
+  const box = (id) => page.$eval(id, (e) => { const { left, top, width, height } = e.getBoundingClientRect(); return [left, top, width, height]; });
+  const size = () => page.$eval("#assistant-text", (e) => ({ height: e.getBoundingClientRect().height, scrolls: e.scrollHeight > e.clientHeight + 1, atEnd: e.scrollHeight - e.scrollTop - e.clientHeight < 14 }));
+  const send = await box("#assistant-send");
+  const empty = await size();
+  await page.click("#assistant-text");
+  await page.keyboard.down("Shift");
+  for (let i = 1; i <= 30; i++) {
+    await page.keyboard.type(`Line ${i}`);
+    if (i < 30) await page.keyboard.press("Enter");
+  }
+  await page.keyboard.up("Shift");
+  const full = await size();
+  const most = phone ? 120 : 200;
+  ui("AC13", !empty.scrolls && full.height > empty.height * 2 && full.height <= most + 0.5 && full.scrolls && full.atEnd, `${name}: the field grows from ${empty.height} to ${full.height} px, then scrolls with the cursor in view`);
+  ui("AC18", await inView(), `${name}: the notice stays in view`);
+  await shot("full-field");
+  await page.$eval("#assistant-text", (e) => e.select());
+  await page.keyboard.press("Backspace");
+  ui("AC13", (await size()).height === empty.height, `${name}: and gets small again`);
+  hub.chatMayStart(false);
+  await say(page, "Think about it");
+  await page.waitForSelector("#assistant-stop");
+  const stop = await box("#assistant-stop");
+  ui("AC13", stop.every((v, i) => Math.abs(v - send[i]) <= 1), `${name}: Stop is where Send was (${send.map(Math.round)}, ${stop.map(Math.round)})`);
+  hub.chatMayStart(true);
+  await has(page, LOG, "One gate waits for you.");
+  await idle(page);
+}
+
+/** AC20: without the Assistant the chats and the memory can still be read, and a refusal shows. */
+async function notAvailable({ hub, page, name, phone, shot }) {
+  hub.noChats();
+  const old = hub.chat("What waits for me?", { minutes: 90, messages: TWO });
+  hub.chat("Newer", { messages: [{ role: "person", text: "Newer" }] });
+  hub.sql("c.execute(\"INSERT INTO assistant_memory(hub,state,text,at_ms) VALUES(?,'saved','Release on Friday.',1)\", (args[0],))", hub.dir);
+  const reason = "The Assistant is not available on Windows.";
+  const stop = await page.change("/api/assistant", (v) => ({ ...v, available: false, reason }));
+  await hub.open(page, "/assistant");
+  ui("AC20", (await has(page, ".chat-note", reason)) && !(await page.$("#assistant-text")), `${name}: the reason stands in place of the field (canned answer)`);
+  await page.click("#chat-new");
+  ui("AC20", (await has(page, LOG, PROMPT_TEXT)) && !(await page.$(".chat-prompt")), `${name}: a new chat has no prompts`);
+  if (phone) await page.click("#chat-list-open");
+  await page.click(`#chat-${old}`);
+  ui("AC20", await has(page, LOG, "One gate waits"), `${name}: an old chat opens`);
+  const refused = await page.reply("POST", `/chats/${old}/delete`, 500, { error: "io", message: "permission denied" });
+  await page.click("#chat-delete");
+  await page.waitForSelector(".modal .btn-danger");
+  await page.click(".modal .btn-danger");
+  ui("AC20", (await has(page, "#assistant-problem", "Not deleted: ")) && (await seen(page, "#assistant-problem")), `${name}: "Not deleted" is in view without a field (canned answer)`);
+  await shot("not-available");
+  refused();
+  await page.click("#chat-details");
+  ui("AC20", (await has(page, "#memory", "Release on Friday.")) && (await seen(page, "#memory")), `${name}: the memory can be read`);
+  stop();
+}
+
 /** Runs all of it at both sizes and prints its own count. */
 export async function assistantUi(hub, out) {
   for (const [name, width, height] of VIEWPORTS) {
@@ -494,7 +564,7 @@ export async function assistantUi(hub, out) {
     await page.change("/api/resources", (v) => ({ ...v, host: "hub-host" }));
     const shot = (what) => page.screenshot({ path: path.join(out, `assistant-ui-${name}-${what}.png`) });
     const run = { hub, page, name, phone: name === "narrow", shot };
-    for (const part of [chatList, errorsInView, welcome, messages, sending, writing, proposals, memoryCard, tryAgain]) await part(run);
+    for (const part of [chatList, errorsInView, welcome, messages, sending, writing, proposals, memoryCard, tryAgain, messageField, notAvailable]) await part(run);
     ui("AC21", !(await scrollsSideways(page)), `${name}: the page does not scroll sideways`);
     ui("AC21", page.problems.length === 0, `${name}: no script error or policy message ${page.problems.join("; ")}`);
     await page.close();

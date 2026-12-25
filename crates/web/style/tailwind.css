@@ -245,6 +245,16 @@
   .chat-rail .callout { display: none; margin: 0 0 10px; }
   .chat-note { padding: 12px 14px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-surface-2); font-size: 13.5px; }
   .chat-form { display: flex; flex-direction: column; gap: 6px; }
+  .chat-box { display: flex; align-items: flex-end; gap: 8px; padding: 6px 6px 6px 14px; border: 1px solid var(--color-border-strong); border-radius: 16px; background: var(--color-surface); box-shadow: var(--shadow-1); }
+  .chat-box:focus-within { border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-ring); }
+  .chat-grow { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+  .chat-grow::after, .chat-grow textarea { grid-area: 1 / 1; box-sizing: border-box; min-height: 36px; max-height: 200px; padding: 8px 0; font: 14.5px/20px var(--font-sans); }
+  .chat-grow::after { content: attr(data-value) " "; visibility: hidden; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .chat-grow textarea { width: 100%; border: 0; border-radius: 0; background: none; resize: none; overflow: auto; outline: 0; }
+  .chat-round { flex: none; justify-content: center; width: 36px; height: 36px; padding: 0; border-radius: 11px; }
+  .chat-hint { display: flex; justify-content: space-between; gap: 16px; font-size: 11.5px; line-height: 1.4; color: var(--color-muted); }
+  .chat-hint p { margin: 0; }
+  .chat-keys { flex: none; }
   .msg { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 4px 12px; }
   .msg-logo { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-md); background: var(--color-surface-2); box-shadow: var(--shadow-1); }
   .msg-logo .logo { width: 22px; height: 22px; }
@@ -667,6 +677,10 @@
     .proposal { margin-left: 0; }
     .proposal summary { padding: 12px 0; }
     .chat-foot { padding: 0 10px 8px; }
+    .chat-box { padding: 4px 4px 4px 12px; }
+    .chat-grow::after, .chat-grow textarea { min-height: 44px; max-height: 120px; padding: 12px 0; font-size: 16px; }
+    .chat-round { width: 44px; height: 44px; }
+    .chat-keys { display: none; }
     .settings { grid-template-columns: minmax(0, 1fr); gap: 12px; }
     .vtabs { position: relative; flex-direction: row; gap: 4px; overflow-x: auto; }
     .vtabs button { flex: none; width: auto; height: 44px; }

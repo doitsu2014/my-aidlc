@@ -19,6 +19,7 @@ pub(crate) enum Icon {
     Clock,
     Minus,
     Again,
+    Up,
 }
 
 impl Icon {
@@ -36,6 +37,7 @@ impl Icon {
             Icon::Clock => "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11M8 5v3.2l2 1.3",
             Icon::Minus => "M3.5 8h9",
             Icon::Again => "M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3",
+            Icon::Up => "M8 13V3.5M4 7.2 8 3.2l4 4",
             Icon::Stop => "M4.5 4.5h7v7h-7z",
             Icon::Warning => "M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1",
         }
