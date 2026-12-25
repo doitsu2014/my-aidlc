@@ -180,6 +180,8 @@ impl Replies {
         if state.open.as_ref().is_some_and(|o| o.chat == chat) {
             return Err(busy());
         }
+        // The transcript of an unknown id belongs to another session.
+        assistant::require_chat(setup.hub, chat)?;
         // First the files: when that fails, the chat is still there to be deleted again.
         delete_transcript(setup.base_env, chat).map_err(|e| {
             refuse(
@@ -647,7 +649,8 @@ mod tests {
     const NOW: i64 = 1_000;
     const BOARD_TOKEN_NAME: &str = "MY_VAR";
 
-    /// Logs its arguments, environment and stdin next to itself, and plays `mode`.
+    /// Logs its arguments, environment and stdin next to itself, and plays `mode`. It gives up
+    /// waiting after 30 s, longer than `until`, so that it ends when its test was killed.
     const FAKE: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 printf '%s\n' "$@" > "$d/args"; env > "$d/env"; pwd > "$d/cwd"; cat > "$d/stdin"
@@ -661,7 +664,7 @@ done
 mkdir -p "$HOME/.claude/projects/p/$id/tool-results"
 echo '{}' >> "$HOME/.claude/projects/p/$id.jsonl"
 text() { echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
-wait_for() { while [ ! -e "$d/$1" ]; do sleep 0.02; done; }
+wait_for() { n=0; while [ ! -e "$d/$1" ]; do n=$((n+1)); [ $n -le 1500 ] || exit 1; sleep 0.02; done; }
 say='{"type":"assistant","message":{"content":[{"type":"text","text":"Hello you"}]}}'
 case $(cat "$d/mode") in
   good) cat "$d/init"; text Hello; wait_for go; text " you"; echo "$say"; echo '{"type":"result","is_error":false,"result":"Hello you"}' ;;
@@ -939,5 +942,23 @@ esac
         assert!(!folder.join(&chats[0]).exists());
         assert!(folder.join(&chats[1]).exists());
         assert_eq!(assistant::chats(&h.hub).unwrap()[0]["id"], chats[1]);
+    }
+
+    /// Another session of this user has its transcript in the same folder.
+    #[test]
+    fn delete_chat_with_an_unknown_id_deletes_no_transcript() {
+        let h = Hub::new("delete-unknown", "good");
+        let other = util::uuid_v4().unwrap();
+        let folder = h.dir.join("user/.claude/projects/p");
+        let results = folder.join(&other).join("tool-results");
+        std::fs::create_dir_all(&results).unwrap();
+        let file = folder.join(format!("{other}.jsonl"));
+        std::fs::write(&file, "{}\n").unwrap();
+        assert_eq!(transcript(&h.env, &other), Some(file.clone()));
+
+        let refused = h.with_setup(|s| h.replies.delete_chat(s, &other));
+
+        assert_eq!(refused.unwrap_err().status, 404);
+        assert!(file.exists() && results.exists());
     }
 }

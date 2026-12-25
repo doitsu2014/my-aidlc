@@ -1,7 +1,9 @@
 //! The routes of the Assistant page. A reply needs a process group, so on Windows the chat says
 //! that it is not available; chats and memory stay readable.
 
-use super::http::{bad, kc, refused, shape, Ctx, Obj, Response};
+#[cfg(unix)]
+use super::http::kc;
+use super::http::{bad, refused, shape, Ctx, Obj, Response};
 use dtech_aidlc_core::ask::Refused;
 use dtech_aidlc_core::{ai, assistant, home, util};
 use serde_json::{json, Value};

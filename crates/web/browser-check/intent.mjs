@@ -569,6 +569,10 @@ async function session(t) {
   check("SC-AC1", await until(async () => (await panel()).includes("unknown")), "a poll shows the new numbers; an unknown one reads unknown");
   await t.page.setViewport({ width: 375, height: 812 });
   check("SC-AC1", !(await scrollsSideways(t.page)), "at 375 px nothing scrolls sideways");
+  // The sidebar becomes the phone's drawer, which slides out.
+  const drawerIsOut = () => t.page.$eval("#sidebar", (s) => s.getBoundingClientRect().right <= 0);
+  check("SC-AC1", await until(drawerIsOut), "at 375 px the closed drawer does not cover the panel");
+  await t.page.$eval("#compact", (b) => b.scrollIntoView({ block: "center" }));
   await t.shot("session-running-narrow");
   await t.page.setViewport({ width: 1440, height: 900 });
 }

@@ -334,6 +334,21 @@ fn no_chat() -> Refused {
     refuse(404, "no_chat", "This chat does not exist any more.")
 }
 
+/// Refused when the hub has no such chat.
+pub fn require_chat(hub: &Path, chat: &str) -> Result<(), Refused> {
+    let known: bool = open()?
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM assistant_chats WHERE hub = ?1 AND id = ?2)",
+            params![db::key(hub), chat],
+            |r| r.get(0),
+        )
+        .map_err(unavailable)?;
+    if !known {
+        return Err(no_chat());
+    }
+    Ok(())
+}
+
 /// Deletes the chat with its messages and proposals. What was confirmed stays in the audit log.
 pub fn delete_chat(hub: &Path, chat: &str) -> Result<(), Refused> {
     let key = db::key(hub);
