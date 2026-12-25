@@ -1,6 +1,6 @@
 //! The message field with Send and Stop, and where the text goes.
 
-use super::Chat;
+use super::{writes_elsewhere, Chat};
 use crate::app::client;
 use crate::app::ui;
 use leptos::prelude::*;
@@ -39,8 +39,13 @@ pub(super) fn Composer(chat: Chat) -> impl IntoView {
     };
     let notice = move || chat.page.with(|p| provider_notice(p["profile"].as_str()));
     let elsewhere = move || {
-        let writes = chat.page.with(|p| p["busy"].as_str().map(str::to_owned));
-        let other = writes.is_some_and(|w| chat.id.with(|id| w != *id));
+        let other = chat.page.with(|p| {
+            let busy = p["busy"].as_str();
+            chat.id.with(|id| {
+                chat.pending
+                    .with(|sent| writes_elsewhere(busy, id, sent.as_ref()))
+            })
+        });
         other.then(|| ui! { <p class="m-0 text-xs text-muted" role="status">"A reply is being written in another chat."</p> })
     };
     let problem = move || {

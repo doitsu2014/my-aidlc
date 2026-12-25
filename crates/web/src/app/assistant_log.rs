@@ -1,6 +1,6 @@
 //! The conversation: messages, proposals and unsaved memory entries, in the order they came.
 
-use super::Chat;
+use super::{Chat, Pending};
 use crate::app::client::{self, overlay_open, NavLink};
 use crate::app::markdown::MarkdownDoc;
 use crate::app::palette::next_tick;
@@ -11,10 +11,13 @@ use serde_json::{json, Value};
 
 /// One thing in the conversation, in the order it came.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Entry {
+pub(super) enum Entry {
     Message(i64),
     Action(i64),
     Memory(i64),
+    /// The message that is being sent, by its serial number, and the reply to it.
+    Pending(u32),
+    Thinking(u32),
 }
 
 /// The messages, proposals and unsaved memory entries of `chat`, oldest first.
@@ -31,6 +34,18 @@ fn entries(chat: &str, messages: &[Value], proposals: &[Value], memory: &[Value]
     // Stable: a question and its answer have the same time.
     all.sort_by_key(|(at, kind, _)| (*at, *kind));
     all.into_iter().map(|(_, _, entry)| entry).collect()
+}
+
+/// `entries` with the message that is being sent at the end, until it is one of `messages`.
+fn with_pending(
+    mut entries: Vec<Entry>,
+    messages: &[Value],
+    pending: Option<&Pending>,
+) -> Vec<Entry> {
+    if let Some(p) = pending.filter(|p| !p.arrived(messages)) {
+        entries.extend([Entry::Pending(p.serial), Entry::Thinking(p.serial)]);
+    }
+    entries
 }
 
 /// What the card of a proposal says: its heading and the label of its button.
@@ -128,7 +143,9 @@ pub(super) fn Log(chat: Chat) -> impl IntoView {
             chat.messages.with(|messages| {
                 chat.memory.with(|memory| {
                     let proposals = chat.page.with(|p| rows_of(&p["proposals"]));
-                    entries(id, messages, &proposals, memory)
+                    let known = entries(id, messages, &proposals, memory);
+                    chat.pending
+                        .with(|p| with_pending(known, messages, p.as_ref()))
                 })
             })
         })
@@ -138,6 +155,8 @@ pub(super) fn Log(chat: Chat) -> impl IntoView {
         Entry::Message(id) => ui! { <Message chat id/> }.into_any(),
         Entry::Action(id) => ui! { <ActionCard chat id/> }.into_any(),
         Entry::Memory(id) => ui! { <MemoryCard chat id/> }.into_any(),
+        Entry::Pending(_) => ui! { <PendingMessage chat/> }.into_any(),
+        Entry::Thinking(_) => ui! { <Thinking/> }.into_any(),
     };
     ui! {
         <div class="chat-log" role="log" aria-label="Conversation" tabindex="0" node_ref=chat.log aria-busy=move || chat.is_busy().to_string()>
@@ -156,7 +175,8 @@ fn focus_new_card(chat: Chat, shown: Memo<Vec<Entry>>) {
     Effect::new(move |before: Option<(String, Vec<Entry>)>| {
         let id = chat.id.get_untracked();
         let cards: Vec<Entry> = shown.with(|all| {
-            let cards = all.iter().filter(|e| !matches!(e, Entry::Message(_)));
+            let is_card = |e: &&Entry| matches!(e, Entry::Action(_) | Entry::Memory(_));
+            let cards = all.iter().filter(is_card);
             cards.cloned().collect()
         });
         // The first messages of a chat that was opened are not new.
@@ -178,6 +198,8 @@ fn card_id(entry: &Entry) -> String {
         Entry::Message(id) => format!("message-{id}"),
         Entry::Action(id) => format!("proposal-{id}"),
         Entry::Memory(id) => format!("fact-{id}"),
+        Entry::Pending(serial) => format!("pending-{serial}"),
+        Entry::Thinking(serial) => format!("thinking-{serial}"),
     }
 }
 
@@ -185,6 +207,22 @@ fn card_id(entry: &Entry) -> String {
 fn row(rows: &[Value], id: i64) -> Value {
     let found = rows.iter().find(|r| r["id"] == id);
     found.cloned().unwrap_or_default()
+}
+
+/// The person's message until the hub has it.
+#[component]
+fn PendingMessage(chat: Chat) -> impl IntoView {
+    // Its text stays the same; the last one is kept while the row goes away.
+    let words = chat
+        .pending
+        .with_untracked(|p| p.as_ref().map(|p| p.text.trim().to_owned()));
+    ui! { <div class="msg msg-me"><span class="sr-only">"You: "</span>{words}</div> }.into_any()
+}
+
+#[component]
+fn Thinking() -> impl IntoView {
+    ui! { <div class="msg"><span class="sr-only">"Assistant: "</span><p class="m-0 text-xs text-muted">"Thinking…"</p></div> }
+        .into_any()
 }
 
 #[component]
@@ -226,8 +264,8 @@ fn Message(chat: Chat, id: i64) -> impl IntoView {
 fn ActionCard(chat: Chat, id: i64) -> impl IntoView {
     let proposal = Memo::new(move |_| chat.page.with(|p| row(&rows_of(&p["proposals"]), id)));
     let decide = move |decision: &'static str, what: &'static str| {
-        chat.write(
-            "POST",
+        chat.decide(
+            Entry::Action(id),
             format!("actions/{id}"),
             json!({ "decision": decision }),
             what,
@@ -272,7 +310,7 @@ fn ActionCard(chat: Chat, id: i64) -> impl IntoView {
 fn MemoryCard(chat: Chat, id: i64) -> impl IntoView {
     let words = move || chat.memory.with(|m| text(&row(m, id)["text"]));
     let decide = move |path: String, body: Value, what: &'static str| {
-        chat.write("POST", path, body, what);
+        chat.decide(Entry::Memory(id), path, body, what);
         client::focus("assistant-text");
     };
     let save = move |_| decide("memory".into(), json!({ "proposal": id }), "Not saved");
@@ -318,6 +356,32 @@ mod tests {
                 Entry::Message(3)
             ]
         );
+    }
+
+    /// It never shows twice, and never goes away before the hub's message is there.
+    #[test]
+    fn entries_show_a_pending_message_once() {
+        let pending = Pending {
+            serial: 4,
+            chat: "c".to_owned(),
+            text: "Why? ".to_owned(),
+            after: 2,
+        };
+        let person = |id: i64| json!({"id": id, "at_ms": id, "role": "person", "text": "Why?"});
+        let shown = |messages: &[Value]| {
+            with_pending(entries("c", messages, &[], &[]), messages, Some(&pending))
+        };
+        assert_eq!(
+            shown(&[person(1)]),
+            [Entry::Message(1), Entry::Pending(4), Entry::Thinking(4)],
+            "the same text in an older message is another one"
+        );
+        assert_eq!(
+            shown(&[person(1), person(3)]),
+            [Entry::Message(1), Entry::Message(3)]
+        );
+        let other = json!({"id": 3, "at_ms": 3, "role": "person", "text": "Older"});
+        assert_eq!(shown(&[other]).len(), 3, "not this message");
     }
 
     /// The person confirms what is stored, so nothing of it may be hidden.
