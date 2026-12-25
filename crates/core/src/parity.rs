@@ -431,6 +431,13 @@ pub const ROWS: &[Row] = &[
         "session",
         "session_live::view",
     ),
+    row(
+        "POST",
+        "/api/intents/*/compact",
+        "",
+        "session",
+        "session_live::request_compact",
+    ),
     row("GET", "/api/intents/*", "", "status", "intent::detail"),
     row("GET", "/api/tasks", "", "task list", "task::list"),
     row("GET", "/api/tasks/*", "", "task show", "task::detail"),

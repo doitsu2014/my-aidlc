@@ -540,6 +540,7 @@ async function session(t) {
   await t.page.click("#tab-log");
   const panel = () => textOf(t.page, "#session");
   check("SC-AC8", await until(async () => (await panel()).includes("/context")), "no hub session: the panel says so and names the terminal commands");
+  check("SC-AC8", await t.page.$eval("#compact", (b) => b.disabled), "no hub session: Compact is off");
   await t.shot("session-none");
   t.hub.runner(id, { state: "running", log: "Working\n" });
   const main = { id: "main", name: "Main session", state: "waiting", tokens: 48000, window: 1000000, percent: 5 };
@@ -551,6 +552,19 @@ async function session(t) {
   check("SC-AC2", shown, `both agents are listed (${await panel()})`);
   check("SC-AC1", (await textOf(t.page, "#session-line")).includes("131K of 1M"), "the status panel has one line about the context");
   await t.shot("session-running");
+  const enabled = () => t.page.$eval("#compact", (b) => !b.disabled);
+  check("SC-AC4", await enabled(), "Compact can be pressed while the builder has 131K");
+  await t.page.click("#compact");
+  check("SC-AC2", await until(async () => (await panel()).includes("Requested.") && !(await enabled())), "Compact: requested, and off until it ended");
+  await t.shot("session-requested");
+  const done = { state: "done", at: Date.now(), compacted: [{ name: builder.name, before: 131000, after: 24000 }] };
+  t.hub.session(id, [main, { ...builder, tokens: 24000, percent: 2, compactions: 2 }], { request: done });
+  check("SC-AC2", await until(async () => (await panel()).includes("went from 131K to 24K tokens")), "done: the agent with its numbers");
+  check("SC-AC4", (await panel()).includes("under 40,000 tokens") && !(await enabled()), "too small: off, with the reason");
+  await t.shot("session-done-too-small");
+  t.hub.session(id, [main, builder], { request: { state: "failed", at: Date.now(), reason: "Nothing was compacted within 10 minutes." } });
+  check("SC-AC4", await until(async () => (await panel()).includes("within 10 minutes. The stage was not affected") && await enabled()), "failed: the reason, and it can be asked again");
+  await t.shot("session-failed");
   t.hub.session(id, [main, { ...builder, tokens: null, percent: null, window: null }]);
   check("SC-AC1", await until(async () => (await panel()).includes("unknown")), "a poll shows the new numbers; an unknown one reads unknown");
   await t.page.setViewport({ width: 375, height: 812 });

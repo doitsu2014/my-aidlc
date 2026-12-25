@@ -912,8 +912,9 @@ const NO_SESSION: &str = "No hub session is running for this intent. A session y
 const NOT_ON_WINDOWS: &str =
     "Not available on Windows: the hub runs sessions on Linux and macOS only.";
 
-/// What the board and `dtech-aidlc session <id>` show: `{session, request, reason}`. `session` is
-/// the running or the last one, null when there was none; `reason` says why none is running.
+/// What the board and `dtech-aidlc session <id>` show: `{session, request, reason,
+/// compact_reason}`. `session` is the running or the last one, null when there was none; `reason`
+/// says why none is running, `compact_reason` why no compaction can be requested now.
 pub fn view(hub: &Path, id: &str, now_ms: i64) -> Result<Value, runner::Error> {
     if !runner::exists(hub, id) {
         return Err((404, "no_intent"));
@@ -923,6 +924,7 @@ pub fn view(hub: &Path, id: &str, now_ms: i64) -> Result<Value, runner::Error> {
     let runs = runner::load(hub, id)
         .map_err(unavailable)?
         .is_some_and(|r| r.state == "running");
+    let refusal = may_request(&row, runs).err();
     let mut session = row.view;
     let until = session["ended_at"].as_i64().unwrap_or(now_ms);
     // `get_mut`: indexing a null view would turn it into an object.
@@ -937,7 +939,14 @@ pub fn view(hub: &Path, id: &str, now_ms: i64) -> Result<Value, runner::Error> {
         (false, false) => Some(NO_SESSION),
         (false, true) => None,
     };
-    Ok(json!({"session": session, "request": row.request, "reason": reason}))
+    let compact_reason = reason.or(refusal.map(Refusal::text));
+    // The request of an earlier session says nothing about this one.
+    let of_session = row.request["at"].as_i64() >= session["started_at"].as_i64();
+    let request = of_session.then_some(row.request);
+    Ok(
+        json!({"session": session, "request": request, "reason": reason,
+        "compact_reason": compact_reason}),
+    )
 }
 
 /// Drops the row through `c`, with the runner state of the same intent.

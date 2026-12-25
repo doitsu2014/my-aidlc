@@ -2,12 +2,12 @@
 //! main session and of each subagent that works.
 
 use super::client::spawn;
-use super::format::{context_text, dur};
+use super::format::{compact_off_text, compaction_text, context_text, dur};
 use super::intent_state::IntentUi;
 use super::settings::{rows_of, text};
 use super::ui;
 use leptos::prelude::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 const POLL: std::time::Duration = std::time::Duration::from_millis(1500);
 
@@ -55,13 +55,61 @@ pub fn SessionPanel(cx: IntentUi) -> impl IntoView {
             ui! { {reason}{agents} }.into_any()
         })
     };
+    let error = RwSignal::new(None::<String>);
+    let state = Memo::new(move |_| {
+        let result = cx.live.with(|live| {
+            let parts = [
+                compaction_text(&live["request"]),
+                compact_off_text(live).map(|why| format!("Compact is not available: {why}")),
+            ];
+            parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
+        });
+        error.get().unwrap_or(result)
+    });
     ui! {
         <section id="session" class="session" aria-label="Session">
-            <h3 class="m-0 text-sm font-semibold">"Session"</h3>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="m-0 text-sm font-semibold">"Session"</h3>
+                <CompactButton cx error/>
+            </div>
+            <p id="compact-state" class="m-0 label" role="status">{state}</p>
             {session}
         </section>
     }
     .into_any()
+}
+
+/// Asks the working agents to compact; off while that is not possible.
+#[component]
+fn CompactButton(cx: IntentUi, error: RwSignal<Option<String>>) -> impl IntoView {
+    let busy = RwSignal::new(false);
+    let off = move || {
+        busy.get()
+            || cx
+                .live
+                .with(|live| !live.is_object() || live["compact_reason"].is_string())
+    };
+    let click = move |_| {
+        busy.set(true);
+        error.set(None);
+        let path = cx.path("compact");
+        spawn(async move {
+            let got = cx.session().send("POST", &path, &json!({})).await;
+            // The page may be gone by now.
+            if busy.try_set(false).is_some() {
+                return;
+            }
+            match got {
+                Ok(view) => cx.live.set(view),
+                Err(e) => {
+                    error.set(Some(format!("Not requested: {e}")));
+                    read(cx);
+                }
+            }
+        });
+    };
+    ui! { <button type="button" id="compact" class="btn btn-sm" title="Asks the working agent to summarize its context at its next step. The stage keeps running." disabled=off on:click=click>"Compact"</button> }
+        .into_any()
 }
 
 /// One agent; only the main session has a session id.

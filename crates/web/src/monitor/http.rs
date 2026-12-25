@@ -445,6 +445,7 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/intents/*/retry", "POST"),
     ("/api/intents/*/run", "POST"),
     ("/api/intents/*/pause", "POST"),
+    ("/api/intents/*/compact", "POST"),
     ("/api/intents/*/resume", "POST"),
     ("/api/intents/*/answer", "POST"),
     ("/api/intents/*/back", "POST"),
@@ -572,7 +573,7 @@ fn hub_api(path: &str) -> bool {
         | ["api", "tasks", id, "intents" | "done" | "suggest-title" | "deletion" | "delete"]
         | ["api", "intents", id]
         | ["api", "intents", id, "gate" | "retry" | "run" | "pause" | "resume" | "model" | "log"]
-        | ["api", "intents", id, "session"]
+        | ["api", "intents", id, "session" | "compact"]
         | ["api", "intents", id, "answer" | "back" | "close" | "commit" | "pr" | "ship"]
         | ["api", "intents", id, "followup" | "ci-failure" | "ci" | "commits"]
         | ["api", "intents", id, "removal" | "remove"]
@@ -915,10 +916,7 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
         ["api", "intents", id, "extensions", stage] => {
             intent::stage_extensions(&h.path, id, stage).map_or_else(intent_err, Response::json)
         }
-        ["api", "intents", id, "session"] => {
-            dtech_aidlc_core::session_live::view(&h.path, id, util::now_ms())
-                .map_or_else(|(status, code)| Response::err(status, code), Response::json)
-        }
+        ["api", "intents", id, "session"] => get_session(h, id),
         ["api", "intents", id, "log"] => {
             let Some(after) = log_after(query) else {
                 return Response::err(400, "bad_query");
@@ -928,6 +926,11 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
         }
         _ => Response::err(404, "not_found"),
     }
+}
+
+fn get_session(h: &home::Root, id: &str) -> Response {
+    dtech_aidlc_core::session_live::view(&h.path, id, util::now_ms())
+        .map_or_else(|(status, code)| Response::err(status, code), Response::json)
 }
 
 /// An intent as the page shows it, after the PR read.
@@ -1212,6 +1215,10 @@ fn post_hub(h: &home::Root, path: &str, o: &Obj) -> Response {
         }
         ["api", "tasks", id] => put_task(h, id, o),
         ["api", "intents", id, "model"] => put_intent_model(h, id, o),
+        ["api", "intents", id, "compact"] if o.is_empty() => {
+            dtech_aidlc_core::session_live::request_compact(&h.path, id, util::now_ms())
+                .map_or_else(refused, |()| get_session(h, id))
+        }
         ["api", "intents", id, verb @ ("retry" | "run" | "pause" | "resume")] if o.is_empty() => {
             let f = match verb {
                 "retry" => runner::retry,
@@ -1846,6 +1853,8 @@ pub(crate) mod tests {
             | ["api", "intents", _, "followup" | "ci"]
             // Added with the removal of finished intents.
             | ["api", "intents", _, "remove"]
+            // Added with the session panel.
+            | ["api", "intents", _, "compact"]
             | ["api", "settings", "repos", "check"] => "POST",
             ["api", "intents", _, "model"] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
@@ -3018,6 +3027,7 @@ pub(crate) mod tests {
             ("GET", "/api/settings/ai/test", "POST"),
             ("POST", "/api/settings/agents", "GET, PUT"),
             ("GET", "/api/intents/x/pause", "POST"),
+            ("GET", "/api/intents/x/compact", "POST"),
             ("PUT", "/api/intents/x/resume", "POST"),
             ("GET", "/api/settings/github/test", "POST"),
         ] {
@@ -6887,6 +6897,80 @@ pub(crate) mod tests {
         assert_eq!(get(&ctx, &path, "wrong").status, 401);
         assert_eq!(get(&ctx, "/api/intents/nope-1/log", &token).status, 404);
         assert_eq!(get(&ctx, "/api/intents/../log", &token).status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC4, AC8: every refusal has its reason and changes neither the request nor the run; an
+    /// accepted request is open once.
+    #[test]
+    fn intent_compact_requests_once_or_says_why_not() {
+        use dtech_aidlc_core::session_live;
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent::start(&hub, "cli", "compact", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let path = format!("/api/intents/{id}/compact");
+        let rows = || {
+            (
+                session_live::load(&hub, &id).unwrap(),
+                runner::load(&hub, &id).unwrap(),
+            )
+        };
+        let refused = |why: &str| {
+            let before = rows();
+            let shown = json(&get(&ctx, &format!("/api/intents/{id}/session"), &token));
+            assert!(
+                shown["compact_reason"].as_str().unwrap().contains(why),
+                "{shown}"
+            );
+            let r = post(&ctx, &path, "{}", &token);
+            assert_eq!(r.status, 409, "{why}");
+            assert!(json(&r)["message"].as_str().unwrap().contains(why));
+            assert_eq!(rows(), before, "{why}");
+        };
+        refused("No hub session");
+
+        runner::enqueue(&hub, &id, 1).unwrap();
+        runner::update(&hub, &id, |cur| -> Result<runner::Run, ()> {
+            let mut r = cur.unwrap();
+            r.state = "running".into();
+            Ok(r)
+        })
+        .unwrap()
+        .unwrap();
+        let set = |tokens: u64, extra: serde_json::Value| {
+            session_live::update(&hub, &id, |row| {
+                row.view = serde_json::json!({"state": "running", "started_at": 1, "agents": [
+                    {"id": "main", "name": "Main session", "tokens": tokens, "window": 1_000_000}]});
+                for (k, v) in extra.as_object().unwrap() {
+                    row.view[k] = v.clone();
+                }
+            })
+            .unwrap();
+        };
+        set(90_000, serde_json::json!({"finishing": true}));
+        refused("finishing");
+        set(90_000, serde_json::json!({"rejects": true}));
+        refused("does not accept");
+        set(39_999, serde_json::json!({}));
+        refused("40,000");
+
+        set(90_000, serde_json::json!({}));
+        assert_eq!(post(&ctx, &path, r#"{"x":1}"#, &token).status, 400);
+        assert_eq!(post(&ctx, &path, "{}", "wrong").status, 401);
+        let run = runner::load(&hub, &id).unwrap();
+        let r = post(&ctx, &path, "{}", &token);
+        assert_eq!(r.status, 200);
+        assert_eq!(json(&r)["request"]["state"], "requested");
+        assert_eq!(runner::load(&hub, &id).unwrap(), run);
+        refused("already requested");
+
+        let later = util::now_ms() + 60_000;
+        set(90_000, serde_json::json!({"started_at": later}));
+        let shown = json(&get(&ctx, &format!("/api/intents/{id}/session"), &token));
+        assert!(shown["request"].is_null(), "an earlier session's: {shown}");
         std::fs::remove_dir_all(parent).unwrap();
     }
 

@@ -235,6 +235,41 @@ pub fn context_text(agent: &Value) -> String {
     }
 }
 
+/// What came of the last compaction request of the session; `None` when there is none.
+pub fn compaction_text(request: &Value) -> Option<String> {
+    let result = match request["state"].as_str()? {
+        "requested" => {
+            "Requested. The working agent compacts when its current step ends.".to_owned()
+        }
+        "done" => {
+            let size = |v: &Value| v.as_f64().map_or_else(|| "unknown".to_owned(), compact);
+            let agents = request["compacted"].as_array().into_iter().flatten();
+            let went = agents.map(|a| {
+                let name = a["name"].as_str().unwrap_or("An agent");
+                let (before, after) = (size(&a["before"]), size(&a["after"]));
+                format!("{name} went from {before} to {after} tokens")
+            });
+            format!("Done: {}.", went.collect::<Vec<_>>().join("; "))
+        }
+        _ => {
+            let why = request["reason"].as_str().unwrap_or("Reason unknown.");
+            format!("Failed: {why} The stage was not affected.")
+        }
+    };
+    Some(match request["note"].as_str() {
+        Some(note) => format!("{result} {note}"),
+        None => result,
+    })
+}
+
+/// Why Compact is off, when nothing else on the panel says it.
+pub fn compact_off_text(live: &Value) -> Option<&str> {
+    if live["reason"].is_string() || live["request"]["state"] == "requested" {
+        return None;
+    }
+    live["compact_reason"].as_str()
+}
+
 /// The one line of the status panel about the running session: the context of the subagent that
 /// works, else of the main session. `None` when no hub session runs.
 pub fn context_line(live: &Value) -> Option<String> {
@@ -2188,6 +2223,37 @@ mod tests {
             "131K of unknown"
         );
         assert_eq!(agent(Value::Null, json!(1_000_000), Value::Null), "unknown");
+    }
+
+    #[test]
+    fn compaction_text_says_what_came_of_the_request() {
+        assert_eq!(compaction_text(&Value::Null), None);
+        let requested = compaction_text(&json!({"state": "requested"})).unwrap();
+        assert!(requested.starts_with("Requested."), "{requested}");
+        let done = json!({"state": "done", "note": "The session did not confirm the undo.",
+            "compacted": [{"name": "builder", "before": 131_000, "after": 24_000},
+                {"name": "Main session", "before": 50_000, "after": null}]});
+        assert_eq!(
+            compaction_text(&done).as_deref(),
+            Some("Done: builder went from 131K to 24K tokens; Main session went from 50K to unknown tokens. The session did not confirm the undo.")
+        );
+        let failed = json!({"state": "failed", "reason": "The session ended first."});
+        assert_eq!(
+            compaction_text(&failed).as_deref(),
+            Some("Failed: The session ended first. The stage was not affected.")
+        );
+    }
+
+    #[test]
+    fn compact_off_text_is_not_said_twice() {
+        let live = |reason: Value, request: Value| {
+            let live = json!({"reason": reason, "request": request, "compact_reason": "why"});
+            compact_off_text(&live).map(str::to_owned)
+        };
+        assert_eq!(live(Value::Null, Value::Null).as_deref(), Some("why"));
+        assert_eq!(live(json!("No hub session"), Value::Null), None);
+        assert_eq!(live(Value::Null, json!({"state": "requested"})), None);
+        assert_eq!(compact_off_text(&json!({"compact_reason": null})), None);
     }
 
     #[test]

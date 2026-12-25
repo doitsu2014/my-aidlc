@@ -171,6 +171,8 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
     // Removing an intent deletes its worktrees, which cannot be undone.
     deny.push("Bash(dtech-aidlc intent remove:*)".into());
     deny.push("Bash(dtech-aidlc task delete:*)".into());
+    // A person asks for a compaction; a session must not compact itself.
+    deny.push("Bash(dtech-aidlc session:*)".into());
     deny.push("Bash(gh pr merge:*)".into());
     deny.push("Read(~/.dtech-aidlc/token)".into());
     // `//` is Claude's absolute-path form.
@@ -593,6 +595,7 @@ mod tests {
                 "Bash(dtech-aidlc intent model:*)",
                 "Bash(dtech-aidlc intent remove:*)",
                 "Bash(dtech-aidlc task delete:*)",
+                "Bash(dtech-aidlc session:*)",
                 "Bash(gh pr merge:*)",
                 "Read(~/.dtech-aidlc/token)",
                 "Read(//h/.dtech-aidlc/token)",
