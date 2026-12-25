@@ -18,6 +18,7 @@ pub mod mermaid;
 pub mod mermaid_link;
 pub mod monitor;
 pub mod palette;
+pub mod session_panel;
 pub mod settings;
 pub mod sidebar;
 pub mod stage_cards;

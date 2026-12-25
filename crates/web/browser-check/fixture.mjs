@@ -260,6 +260,14 @@ export class Hub {
     this.sql("c.execute('INSERT OR REPLACE INTO runner(hub,intent,json) VALUES(?,?,?)', (args[0], args[1], json.dumps(args[2])))", this.dir, id, all);
   }
 
+  /** The session view the runner stores: its `agents`, a compaction `request`, and the session's `state`. */
+  session(id, agents, { state = "running", request = null } = {}) {
+    const at = Date.now() - 60000 * 13;
+    const view = { state, session: "11111111-2222-4333-8444-555555555555", started_at: at, ended_at: state === "ended" ? Date.now() : null,
+      agents: agents.map((a) => ({ state: "running", model: "claude-opus-5-5", tokens: null, window: null, percent: null, compactions: 0, started_at: at, ...a })) };
+    this.sql("c.execute('INSERT OR REPLACE INTO session_live(hub,intent,json) VALUES(?,?,?)', (args[0], args[1], json.dumps(args[2])))", this.dir, id, { session: view.session, view, request });
+  }
+
   /** Telemetry events: `{event, trace_id, stage, agent, session_id, outcome, ms, ts}`, now when there is no `ts`. */
   events(rows) {
     const all = rows.map((r, i) => ({ v: 1, ts: new Date(Date.now() - i * 1000).toISOString(), outcome: "ok", via: "cli", ...r }));

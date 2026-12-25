@@ -465,6 +465,20 @@ fn intent_retry_and_run() {
 }
 
 #[test]
+fn session_shows_the_reason_without_a_hub_session() {
+    let fx = fixture();
+    let id = intent::start(&fx.hub, "cli", "Look", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (code, out) = cli_at(&fx, &fx.hub, &["session", &id, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let v = json_of(&out);
+    assert!(v["session"].is_null() && v["reason"].is_string(), "{v}");
+    assert_eq!(cli_at(&fx, &fx.hub, &["session", "nope-1"]).0, 1);
+}
+
+#[test]
 fn intent_answer_queues_and_wip_needs_repos() {
     let fx = fixture();
     let id = intent::start(&fx.hub, "cli", "Ask me", None).unwrap()["id"]

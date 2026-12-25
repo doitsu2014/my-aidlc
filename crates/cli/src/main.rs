@@ -6,7 +6,7 @@ mod settings;
 mod task_delete;
 
 use dtech_aidlc_core::{
-    config, home, hub, install, intent, repos, session_usage, task, telemetry, util,
+    config, home, hub, install, intent, repos, session_live, session_usage, task, telemetry, util,
 };
 use serde_json::Value;
 use std::io::Read;
@@ -55,6 +55,7 @@ Gates for Claude after a question
   dtech-aidlc decide <id> <approve|reject|back|skip|close|plan-accept> [<stage>] [--note \"...\"]
 
 Hub runner
+  dtech-aidlc session <id>                     context, state and compactions of the intent's running session
   dtech-aidlc hub run [--hub <name>]           run the hub's queued intents in this terminal (no web app)
 
 Monitor (text; the dashboard and board are dtech-aidlc-web)
@@ -379,6 +380,11 @@ fn run(a: &Args) -> Result<Value, String> {
             a.only(&["--reason"])?;
             let reason = a.flag("--reason").ok_or("close needs --reason \"why\"")?;
             intent::close(&root, id, reason)
+        }
+        ["session", id] => {
+            a.only(&[])?;
+            session_live::view(&need_hub(&root)?, id, util::now_ms())
+                .map_err(|(_, code)| format!("session: {code}"))
         }
         ["hub", "run"] => {
             a.only(&["--hub"])?;

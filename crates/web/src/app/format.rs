@@ -221,6 +221,32 @@ pub fn compact(n: f64) -> String {
     }
 }
 
+/// How full an agent's context is: `131K of 1M (13%)`. What is not known reads "unknown", never 0.
+pub fn context_text(agent: &Value) -> String {
+    match (agent["tokens"].as_f64(), agent["window"].as_f64()) {
+        (None, _) => "unknown".to_owned(),
+        (Some(tokens), None) => format!("{} of unknown", compact(tokens)),
+        (Some(tokens), Some(window)) => {
+            let percent = agent["percent"]
+                .as_u64()
+                .map_or_else(String::new, |p| format!(" ({p}%)"));
+            format!("{} of {}{percent}", compact(tokens), compact(window))
+        }
+    }
+}
+
+/// The one line of the status panel about the running session: the context of the subagent that
+/// works, else of the main session. `None` when no hub session runs.
+pub fn context_line(live: &Value) -> Option<String> {
+    if !live["reason"].is_null() {
+        return None;
+    }
+    let agents = live["session"]["agents"].as_array()?;
+    let agent = agents.get(1).or_else(|| agents.first())?;
+    let name = agent["name"].as_str().unwrap_or("session");
+    Some(format!("Context {} · {name}", context_text(agent)))
+}
+
 /// A revision for display: the hash part, 10 characters, or `-`.
 pub fn short(rev: Option<&str>) -> String {
     match rev {
@@ -2120,6 +2146,7 @@ fn keep_last(text: String, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// 57 tasks, oldest first as the hub lists them; every seventh has no type.
     fn many_tasks() -> Value {
@@ -2147,6 +2174,41 @@ mod tests {
     }
 
     /// AC30
+    #[test]
+    fn context_unknown_parts_read_unknown_never_zero() {
+        let agent = |tokens: Value, window: Value, percent: Value| {
+            context_text(&json!({"tokens": tokens, "window": window, "percent": percent}))
+        };
+        assert_eq!(
+            agent(json!(131_000), json!(1_000_000), json!(13)),
+            "131K of 1M (13%)"
+        );
+        assert_eq!(
+            agent(json!(131_000), Value::Null, Value::Null),
+            "131K of unknown"
+        );
+        assert_eq!(agent(Value::Null, json!(1_000_000), Value::Null), "unknown");
+    }
+
+    #[test]
+    fn context_line_names_the_working_agent_and_is_gone_without_a_session() {
+        let main = json!({"name": "Main session", "tokens": 5_000});
+        let sub = json!({"name": "builder", "tokens": 9_000});
+        let live = |agents: Value, reason: Value| {
+            context_line(&json!({"session": {"agents": agents}, "reason": reason}))
+        };
+        assert_eq!(
+            live(json!([main, sub]), Value::Null).as_deref(),
+            Some("Context 9K of unknown · builder")
+        );
+        assert_eq!(
+            live(json!([main]), Value::Null).as_deref(),
+            Some("Context 5K of unknown · Main session")
+        );
+        assert_eq!(live(json!([main]), json!("No hub session")), None);
+        assert_eq!(context_line(&Value::Null), None);
+    }
+
     #[test]
     fn task_pages_show_every_match_once_newest_first() {
         let typed = TaskFilter {

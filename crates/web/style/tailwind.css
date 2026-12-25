@@ -198,6 +198,8 @@
   .facts { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; font-size: 13px; }
   .facts > div { display: flex; flex-wrap: wrap; gap: 0 6px; min-width: 0; }
   .facts dt { color: var(--color-muted); }
+  .session, .session-agent { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .session-meter { width: 100%; max-width: 320px; height: 6px; accent-color: var(--color-muted); }
   .facts dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
   .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .acts:empty { display: none; }

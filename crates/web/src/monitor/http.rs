@@ -572,6 +572,7 @@ fn hub_api(path: &str) -> bool {
         | ["api", "tasks", id, "intents" | "done" | "suggest-title" | "deletion" | "delete"]
         | ["api", "intents", id]
         | ["api", "intents", id, "gate" | "retry" | "run" | "pause" | "resume" | "model" | "log"]
+        | ["api", "intents", id, "session"]
         | ["api", "intents", id, "answer" | "back" | "close" | "commit" | "pr" | "ship"]
         | ["api", "intents", id, "followup" | "ci-failure" | "ci" | "commits"]
         | ["api", "intents", id, "removal" | "remove"]
@@ -913,6 +914,10 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
         }
         ["api", "intents", id, "extensions", stage] => {
             intent::stage_extensions(&h.path, id, stage).map_or_else(intent_err, Response::json)
+        }
+        ["api", "intents", id, "session"] => {
+            dtech_aidlc_core::session_live::view(&h.path, id, util::now_ms())
+                .map_or_else(|(status, code)| Response::err(status, code), Response::json)
         }
         ["api", "intents", id, "log"] => {
             let Some(after) = log_after(query) else {
@@ -6882,6 +6887,130 @@ pub(crate) mod tests {
         assert_eq!(get(&ctx, &path, "wrong").status, 401);
         assert_eq!(get(&ctx, "/api/intents/nope-1/log", &token).status, 404);
         assert_eq!(get(&ctx, "/api/intents/../log", &token).status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC1, AC2, AC8: the route gives each agent's newest token sum while the runner ticks, with
+    /// unknown numbers as null, and says why when no hub session runs.
+    #[cfg(unix)]
+    #[test]
+    fn intent_session_shows_growing_transcripts_and_the_reason_without_one() {
+        use dtech_aidlc_core::runner_loop::Runner;
+        use std::time::{Duration, Instant};
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent::start(&hub, "cli", "session view", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let path = format!("/api/intents/{id}/session");
+        let none = json(&get(&ctx, &path, &token));
+        assert!(none["session"].is_null());
+        for word in ["terminal", "/context", "/status", "/compact"] {
+            assert!(none["reason"].as_str().unwrap().contains(word), "{none}");
+        }
+
+        // A fake `claude` that names two subagents and then works until its stdin closes.
+        let claude = parent.join("claude-session");
+        let task = |id: &str, background: bool| {
+            serde_json::json!({"type": "system", "subtype": "task_started", "task_id": id,
+                "task_type": "local_agent", "is_backgrounded": background})
+        };
+        let changed = serde_json::json!({"type": "system", "subtype": "background_tasks_changed",
+            "tasks": [{"task_id": "bg", "task_type": "local_agent"}]});
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\necho '{}'\necho '{}'\necho '{changed}'\ncat > /dev/null\n",
+                task("fg", false),
+                task("bg", true)
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let user_home = parent.join("userhome");
+        let env = vec![
+            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+            ("HOME".to_owned(), user_home.display().to_string()),
+            (
+                "DTECH_AIDLC_FAKE_KEYCHAIN".to_owned(),
+                parent.join("keychain").display().to_string(),
+            ),
+        ];
+        let tools = dtech_aidlc_core::spawn::Tools {
+            claude,
+            gh: parent.join("missing-gh"),
+            github_url: "file:///nowhere/".into(),
+        };
+        let mut runner_loop = Runner::new(hub.clone(), ctx.home.clone(), tools, env);
+        runner::enqueue(&hub, &id, 1).unwrap();
+        runner_loop.tick(util::now_ms());
+        let session = runner::load(&hub, &id).unwrap().unwrap().session.unwrap();
+        let project = user_home.join(".claude/projects/p");
+        let subagents = project.join(&session).join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        let grow = |file: std::path::PathBuf, message: &str, usage: serde_json::Value| {
+            let row = serde_json::json!({"type": "assistant",
+                "message": {"id": message, "model": "claude-x", "usage": usage}});
+            let old = std::fs::read_to_string(&file).unwrap_or_default();
+            std::fs::write(file, format!("{old}{row}\n")).unwrap();
+        };
+        let usage = |n: u64| {
+            serde_json::json!({"input_tokens": n, "cache_read_input_tokens": 10,
+                "cache_creation_input_tokens": 1})
+        };
+        let mut tokens_become = |want: serde_json::Value| {
+            let t = Instant::now();
+            loop {
+                runner_loop.tick(util::now_ms());
+                let v = json(&get(&ctx, &path, &token));
+                let agents = v["session"]["agents"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let got: Vec<_> = agents
+                    .iter()
+                    .map(|a| serde_json::json!([a["id"], a["tokens"], a["window"]]))
+                    .collect();
+                if serde_json::Value::from(got.clone()) == want {
+                    return v;
+                }
+                assert!(t.elapsed() < Duration::from_secs(10), "{got:?}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+
+        let main = project.join(format!("{session}.jsonl"));
+        grow(main.clone(), "m1", usage(100));
+        grow(subagents.join("agent-fg.jsonl"), "f1", usage(200));
+        grow(
+            subagents.join("agent-bg.jsonl"),
+            "b1",
+            serde_json::json!({}),
+        );
+        let v = tokens_become(serde_json::json!([
+            ["main", 111, null],
+            ["bg", null, null],
+            ["fg", 211, null]
+        ]));
+        assert!(v["reason"].is_null(), "{v}");
+        assert!(v["session"]["agents"][0]["elapsed_ms"].is_i64(), "{v}");
+
+        grow(main, "m2", usage(500));
+        grow(subagents.join("agent-bg.jsonl"), "b2", usage(300));
+        tokens_become(serde_json::json!([
+            ["main", 511, null],
+            ["bg", 311, null],
+            ["fg", 211, null]
+        ]));
+
+        runner_loop.shutdown();
+        let ended = json(&get(&ctx, &path, &token));
+        assert_eq!(ended["session"]["state"], "ended");
+        assert!(ended["reason"].is_string());
+        assert_eq!(get(&ctx, &path, "wrong").status, 401);
+        assert_eq!(get(&ctx, "/api/intents/nope-1/session", &token).status, 404);
         std::fs::remove_dir_all(parent).unwrap();
     }
 

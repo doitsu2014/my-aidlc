@@ -4,7 +4,7 @@
 //! board reads it. An unknown number is `null`, never 0. Compiled on every OS; only the runner
 //! (Unix) writes a view.
 
-use crate::{db, session_usage, util};
+use crate::{db, runner, session_usage, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -455,12 +455,50 @@ pub fn update<T>(hub: &Path, id: &str, f: impl FnOnce(&mut Row) -> T) -> Result<
 }
 
 /// Shows the intent's session as ended. An intent without a session keeps having none.
-pub fn end(hub: &Path, id: &str) -> Result<(), String> {
+pub fn end(hub: &Path, id: &str, now_ms: i64) -> Result<(), String> {
     update(hub, id, |row| {
-        if row.view.is_object() {
-            row.view["state"] = json!("ended");
+        if !row.view.is_object() || row.view["state"] == "ended" {
+            return;
+        }
+        row.view["state"] = json!("ended");
+        row.view["ended_at"] = json!(now_ms);
+        for agent in row.view["agents"].as_array_mut().into_iter().flatten() {
+            agent["state"] = json!("ended");
         }
     })
+}
+
+/// Why no session is shown as running.
+const NO_SESSION: &str = "No hub session is running for this intent. A session you started yourself in a terminal is not shown here: use /context, /status and /compact in that terminal.";
+const NOT_ON_WINDOWS: &str =
+    "Not available on Windows: the hub runs sessions on Linux and macOS only.";
+
+/// What the board and `dtech-aidlc session <id>` show: `{session, request, reason}`. `session` is
+/// the running or the last one, null when there was none; `reason` says why none is running.
+pub fn view(hub: &Path, id: &str, now_ms: i64) -> Result<Value, runner::Error> {
+    if !runner::exists(hub, id) {
+        return Err((404, "no_intent"));
+    }
+    let unavailable = |_| (500, "session_unavailable");
+    let row = load(hub, id).map_err(unavailable)?.unwrap_or_default();
+    let runs = runner::load(hub, id)
+        .map_err(unavailable)?
+        .is_some_and(|r| r.state == "running");
+    let mut session = row.view;
+    let until = session["ended_at"].as_i64().unwrap_or(now_ms);
+    // `get_mut`: indexing a null view would turn it into an object.
+    let agents = session.get_mut("agents").and_then(Value::as_array_mut);
+    for agent in agents.into_iter().flatten() {
+        let elapsed = agent["started_at"].as_i64().map(|at| (until - at).max(0));
+        agent["elapsed_ms"] = json!(elapsed);
+    }
+    let shown = runs && session.is_object() && session["state"] != "ended";
+    let reason = match (cfg!(windows), shown) {
+        (true, _) => Some(NOT_ON_WINDOWS),
+        (false, false) => Some(NO_SESSION),
+        (false, true) => None,
+    };
+    Ok(json!({"session": session, "request": row.request, "reason": reason}))
 }
 
 /// Drops the row through `c`, with the runner state of the same intent.
@@ -770,7 +808,7 @@ mod tests {
             (&row.view["state"], &row.request["state"]),
             (&json!("running"), &json!("requested"))
         );
-        crate::runner::forget(&hub, "x").unwrap();
+        runner::forget(&hub, "x").unwrap();
         assert_eq!(load(&hub, "x").unwrap(), None);
     }
 }

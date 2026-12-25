@@ -26,7 +26,7 @@ await main(async () => {
       };
     }, REAL_WAIT);
     const t = new Tester(hub, page);
-    for (const part of [approve, override, reject, goBack, staleRevision, reloadToReview, refresh, changedWithDraft, stageChange, noRevision, pausedGate, runEnds, logPlace, warnings, header, links, keys, answers, extensionsAndFollowUp, reading, wipRequest, dialogs]) {
+    for (const part of [approve, override, reject, goBack, staleRevision, reloadToReview, refresh, changedWithDraft, stageChange, noRevision, pausedGate, runEnds, logPlace, session, warnings, header, links, keys, answers, extensionsAndFollowUp, reading, wipRequest, dialogs]) {
       await part(t);
     }
     check("AC16", page.problems.length === 0, `no script error or policy message ${page.problems.join("; ")}`);
@@ -531,6 +531,32 @@ async function warnings(t) {
     await t.open(t.gate(stage, { repos: BOTH, files }));
     check("AC26", !(await textOf(t.page, "#status")).includes("uncommitted"), `${stage} gate: no warning`);
   }
+}
+
+/** The hub session on the Run log tab, from a row as the runner stores it. */
+async function session(t) {
+  const id = t.hub.intent("Watch a session", "build", { repos: ["api"], reports: true });
+  await t.open(id);
+  await t.page.click("#tab-log");
+  const panel = () => textOf(t.page, "#session");
+  check("SC-AC8", await until(async () => (await panel()).includes("/context")), "no hub session: the panel says so and names the terminal commands");
+  await t.shot("session-none");
+  t.hub.runner(id, { state: "running", log: "Working\n" });
+  const main = { id: "main", name: "Main session", state: "waiting", tokens: 48000, window: 1000000, percent: 5 };
+  const builder = { id: "a1", name: "dtech-aidlc-builder", tokens: 131000, window: 1000000, percent: 13, compactions: 1 };
+  t.hub.session(id, [main, builder]);
+  await t.open(id);
+  await t.page.click("#tab-log");
+  const shown = await until(async () => ["131K of 1M (13%)", "48K of 1M (5%)", "waiting", "11111111-2222"].every(((text) => (x) => text.includes(x))(await panel())));
+  check("SC-AC2", shown, `both agents are listed (${await panel()})`);
+  check("SC-AC1", (await textOf(t.page, "#session-line")).includes("131K of 1M"), "the status panel has one line about the context");
+  await t.shot("session-running");
+  t.hub.session(id, [main, { ...builder, tokens: null, percent: null, window: null }]);
+  check("SC-AC1", await until(async () => (await panel()).includes("unknown")), "a poll shows the new numbers; an unknown one reads unknown");
+  await t.page.setViewport({ width: 375, height: 812 });
+  check("SC-AC1", !(await scrollsSideways(t.page)), "at 375 px nothing scrolls sideways");
+  await t.shot("session-running-narrow");
+  await t.page.setViewport({ width: 1440, height: 900 });
 }
 
 async function header(t) {

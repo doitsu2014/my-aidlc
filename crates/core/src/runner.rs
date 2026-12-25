@@ -326,7 +326,7 @@ fn commit_failure<'a>(st: &'a Value, run: &Run) -> Option<&'a str> {
 /// The history action of a report whose commit failed.
 pub const COMMIT_FAILED: &str = "commit-failed";
 
-fn exists(hub: &Path, id: &str) -> bool {
+pub(crate) fn exists(hub: &Path, id: &str) -> bool {
     util::valid_id(id) && intent::intent_dir(hub, id).join("state.json").is_file()
 }
 

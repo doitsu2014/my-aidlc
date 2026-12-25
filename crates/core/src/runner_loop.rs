@@ -551,11 +551,11 @@ impl Runner {
         // The last lines it wrote before it ended.
         self.follow(id, now_ms);
         self.links.remove(id);
-        self.show_ended(id);
+        self.show_ended(id, now_ms);
     }
 
-    fn show_ended(&self, id: &str) {
-        if let Err(e) = session_live::end(&self.hub, id) {
+    fn show_ended(&self, id: &str, now_ms: i64) {
+        if let Err(e) = session_live::end(&self.hub, id, now_ms) {
             eprintln!("runner: {e}");
         }
     }
@@ -1117,7 +1117,7 @@ impl Runner {
             // `paused`: paused before the old process could stop its session, so stop it now.
             if matches!(run.state.as_str(), "running" | "paused") {
                 self.stop_left_over(&id, &run);
-                self.show_ended(&id);
+                self.show_ended(&id, util::now_ms());
             }
             self.forget_ended(&id, &run);
         }

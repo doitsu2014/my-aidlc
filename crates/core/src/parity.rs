@@ -424,6 +424,13 @@ pub const ROWS: &[Row] = &[
     row("GET", "/api/intents/*/proof/*/*", "", "none", "proof::read"),
     // The CLI reads the same readable log file directly (`tail -f`).
     row("GET", "/api/intents/*/log", "", "none", "runner::live"),
+    row(
+        "GET",
+        "/api/intents/*/session",
+        "",
+        "session",
+        "session_live::view",
+    ),
     row("GET", "/api/intents/*", "", "status", "intent::detail"),
     row("GET", "/api/tasks", "", "task list", "task::list"),
     row("GET", "/api/tasks/*", "", "task show", "task::detail"),
