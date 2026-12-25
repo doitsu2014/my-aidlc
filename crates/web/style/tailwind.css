@@ -267,7 +267,18 @@
   .chat-live { display: inline-flex; align-items: center; gap: 8px; margin: 4px 0 0; font-size: 13px; color: var(--color-muted); }
   .chat-dots { display: inline-flex; gap: 4px; }
   .chat-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--color-accent); }
-  .proposal { display: flex; flex-direction: column; gap: 8px; max-width: 88%; padding: 12px; border: 1px solid var(--color-accent); border-radius: var(--radius-lg); }
+  /* A proposal: the frame differs in every state, not only its colour. */
+  .proposal { margin-left: 40px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-surface); font-size: 13px; overflow: hidden; }
+  .proposal.open { border: 1.5px solid var(--color-accent); box-shadow: 0 12px 32px -16px var(--color-accent-ring); }
+  .proposal.dismissed, .proposal.expired { background: none; }
+  .proposal.failed { border-color: color-mix(in srgb, var(--color-err) 45%, transparent); }
+  .proposal.unknown { border: 1.5px dashed var(--color-warn); }
+  .proposal-hd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; }
+  .proposal-hd h3 { flex: 1; min-width: 0; margin: 0; font-size: 13.5px; font-weight: 600; }
+  .proposal.open .proposal-hd { margin-bottom: 12px; background: var(--color-accent-dim); }
+  .proposal-bd { display: flex; flex-direction: column; gap: 10px; padding: 0 14px 12px; overflow-wrap: anywhere; }
+  .proposal summary { padding: 2px 0; cursor: pointer; font-size: 12.5px; color: var(--color-muted); }
+  .proposal details dl { margin-top: 8px; }
   .proposal-fields { display: flex; flex-direction: column; gap: 4px; margin: 0; font-size: 13px; }
   .proposal-fields > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 8px; }
   .proposal-fields dt { color: var(--color-muted); }
@@ -652,6 +663,8 @@
     .msg-logo { width: 24px; height: 24px; }
     .msg-logo .logo { width: 19px; height: 19px; }
     .msg-body { grid-column: 1 / -1; }
+    .proposal { margin-left: 0; }
+    .proposal summary { padding: 12px 0; }
     .chat-foot { padding: 0 10px 8px; }
     .settings { grid-template-columns: minmax(0, 1fr); gap: 12px; }
     .vtabs { position: relative; flex-direction: row; gap: 4px; overflow-x: auto; }

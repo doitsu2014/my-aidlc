@@ -113,6 +113,49 @@ fn action_state(proposal: &Value) -> String {
     }
 }
 
+/// How the card of a proposal looks: each state has its own word, icon and frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Look {
+    word: &'static str,
+    icon: Icon,
+    /// Class of the badge.
+    tone: &'static str,
+    /// Class of the card.
+    frame: &'static str,
+}
+
+fn card_look(state: &str) -> Look {
+    let (word, icon, tone, frame) = match state {
+        "open" => ("Needs your decision", Icon::Ask, "warn", "open"),
+        "done" => ("Done", Icon::Check, "ok", "done"),
+        "dismissed" => ("Dismissed", Icon::Minus, "", "dismissed"),
+        "expired" => ("Expired", Icon::Clock, "", "expired"),
+        "failed" => ("Not done", Icon::Cross, "err", "failed"),
+        // `claimed`, and any state this page does not know.
+        _ => ("Result unknown", Icon::Warning, "warn", "unknown"),
+    };
+    Look {
+        word,
+        icon,
+        tone,
+        frame,
+    }
+}
+
+/// Where to look whether a proposal with an unknown result happened: what it was about, or the
+/// board when that is a new task.
+fn unknown_link(action: &Value) -> (String, String) {
+    let place = match action["kind"].as_str() {
+        Some("edit_task" | "start") => "task",
+        Some("run" | "retry" | "pause") => "intent",
+        _ => "",
+    };
+    match action[place].as_str().filter(|id| !id.is_empty()) {
+        Some(id) => (format!("/board/{place}/{id}"), format!("Open {id}")),
+        None => ("/board".to_owned(), "Open the board".to_owned()),
+    }
+}
+
 /// The page of the task or intent a proposal was about, once it is done.
 fn result_link(proposal: &Value) -> Option<(String, String)> {
     let id = proposal["result"].as_str()?;
@@ -507,42 +550,78 @@ fn ActionCard(chat: Chat, id: i64) -> impl IntoView {
         // The buttons go away.
         client::focus(&format!("proposal-{id}"));
     };
+    let entry = Entry::Action(id);
+    let decides = Memo::new(move |_| chat.decides(&entry));
+    // The hub has one state for "confirmed, still running" and "result unknown". While this page
+    // waits for its own answer, the card stays as it was.
+    let look = Memo::new(move |_| match decides.get() {
+        true => card_look("open"),
+        false => proposal.with(|p| card_look(p["state"].as_str().unwrap_or_default())),
+    });
     let card = move || {
         let p = proposal.get();
-        let (heading, label) = action_words(p["action"]["kind"].as_str().unwrap_or_default());
-        let fields = action_fields(&p["action"])
+        let (words, label) = action_words(p["action"]["kind"].as_str().unwrap_or_default());
+        let open = look.get() == card_look("open");
+        let heading = match open {
+            true => format!("Confirm: {}", words.to_lowercase()),
+            false => words.to_owned(),
+        };
+        let all = action_fields(&p["action"]);
+        let about = all.first().map(|(_, value)| value.clone());
+        let fields = all
             .into_iter()
             .map(|(name, value)| ui! { <div><dt>{name}</dt><dd>{value}</dd></div> })
             .collect_view();
-        let open = p["state"] == "open";
-        let heading = if open {
-            format!("Confirm: {}", heading.to_lowercase())
-        } else {
-            heading.to_owned()
+        let fields = ui! { <dl class="proposal-fields">{fields}</dl> };
+        let says = match decides.get() {
+            true => "Working…".to_owned(),
+            false => action_state(&p),
         };
-        let buttons = open.then(|| {
+        let body = if open {
             ui! {
-                <button type="button" class="btn btn-primary" on:click=move |_| decide("confirm", "Not done")>{label}</button>
-                <button type="button" class="btn" on:click=move |_| decide("dismiss", "Not dismissed")>"Do not"</button>
+                {fields}
+                <p class="m-0 text-xs text-muted">{says}</p>
+                <div class="acts">
+                    <button type="button" class="btn btn-primary" disabled=decides on:click=move |_| decide("confirm", "Not done")>{label}</button>
+                    <button type="button" class="btn" disabled=decides on:click=move |_| decide("dismiss", "Not dismissed")>"Do not"</button>
+                </div>
             }
-        });
-        let link = result_link(&p)
-            .map(|(href, label)| ui! { <NavLink class="btn btn-sm" href=href>{label}</NavLink> });
-        ui! {
-            <h2 class="m-0 text-sm font-semibold">{heading}</h2>
-            <dl class="proposal-fields">{fields}</dl>
-            <p class="m-0 text-xs text-muted">{action_state(&p)}</p>
-            <div class="acts">{buttons}{link}</div>
-        }
-        .into_any()
+            .into_any()
+        } else {
+            let link = match look.get() == card_look("claimed") {
+                true => Some(unknown_link(&p["action"])),
+                false => result_link(&p),
+            };
+            let link = link.map(
+                |(href, label)| ui! { <NavLink class="btn btn-sm" href=href>{label}</NavLink> },
+            );
+            ui! {
+                <p class="m-0">{about}</p>
+                <p class="m-0 text-xs text-muted">{says}</p>
+                <details><summary>"What was proposed"</summary>{fields}</details>
+                <div class="acts">{link}</div>
+            }
+            .into_any()
+        };
+        ui! { {card_head(heading, look.get())}<div class="proposal-bd">{body}</div> }.into_any()
     };
-    ui! { <article class="proposal" id=format!("proposal-{id}") tabindex="-1" aria-label="Proposed change">{card}</article> }.into_any()
+    ui! { <article class=move || format!("proposal {}", look.get().frame) id=format!("proposal-{id}") tabindex="-1" aria-label="Proposed change">{card}</article> }.into_any()
+}
+
+fn card_head(heading: impl IntoView + 'static, look: Look) -> impl IntoView {
+    let badge = format!("badge plain {}", look.tone);
+    ui! { <div class="proposal-hd"><h3>{heading}</h3><span class=badge>{icon(look.icon)}{look.word}</span></div> }
 }
 
 /// A fact the Assistant wants to remember; it is in no prompt before a person saves it.
 #[component]
 fn MemoryCard(chat: Chat, id: i64) -> impl IntoView {
     let words = move || chat.memory.with(|m| text(&row(m, id)["text"]));
+    let decides = Memo::new(move |_| chat.decides(&Entry::Memory(id)));
+    let says = move || match decides.get() {
+        true => "Working…",
+        false => "Once saved, it is part of every new reply.",
+    };
     let decide = move |path: String, body: Value, what: &'static str| {
         chat.decide(Entry::Memory(id), path, body, what);
         client::focus("assistant-text");
@@ -550,13 +629,15 @@ fn MemoryCard(chat: Chat, id: i64) -> impl IntoView {
     let save = move |_| decide("memory".into(), json!({ "proposal": id }), "Not saved");
     let refuse = move |_| decide(format!("memory/{id}/delete"), json!({}), "Not removed");
     ui! {
-        <article class="proposal" id=format!("fact-{id}") tabindex="-1" aria-label="Proposed memory entry">
-            <h2 class="m-0 text-sm font-semibold">"Confirm: remember this"</h2>
-            <p class="m-0 text-sm whitespace-pre-wrap">{words}</p>
-            <p class="m-0 text-xs text-muted">"Once saved, it is part of every new reply."</p>
-            <div class="acts">
-                <button type="button" class="btn btn-primary" on:click=save>"Save to memory"</button>
-                <button type="button" class="btn" on:click=refuse>"Do not"</button>
+        <article class="proposal open" id=format!("fact-{id}") tabindex="-1" aria-label="Proposed memory entry">
+            {card_head("Confirm: remember this", card_look("open"))}
+            <div class="proposal-bd">
+                <p class="m-0 whitespace-pre-wrap">{words}</p>
+                <p class="m-0 text-xs text-muted">{says}</p>
+                <div class="acts">
+                    <button type="button" class="btn btn-primary" disabled=decides on:click=save>"Save to memory"</button>
+                    <button type="button" class="btn" disabled=decides on:click=refuse>"Do not"</button>
+                </div>
             </div>
         </article>
     }
@@ -678,6 +759,60 @@ mod tests {
         }
         let refused = hear(Some(writes), false, reply(2, "done"));
         assert_eq!(refused.1, None, "the hub took no message");
+    }
+
+    /// AC15: told apart by more than colour.
+    #[test]
+    fn card_look_differs_in_every_state() {
+        let states = ["open", "done", "dismissed", "expired", "failed", "claimed"];
+        let looks = states.map(card_look);
+        let words = looks.map(|l| l.word);
+        assert_eq!(
+            words,
+            [
+                "Needs your decision",
+                "Done",
+                "Dismissed",
+                "Expired",
+                "Not done",
+                "Result unknown"
+            ]
+        );
+        for (i, a) in looks.iter().enumerate() {
+            for b in &looks[i + 1..] {
+                assert!(a.icon != b.icon && a.frame != b.frame, "{a:?} {b:?}");
+            }
+        }
+        assert_eq!(card_look("a newer state"), card_look("claimed"));
+    }
+
+    #[test]
+    fn unknown_link_leads_to_what_the_proposal_was_about() {
+        for (action, want) in [
+            (json!({"kind": "create_task", "title": "New"}), "/board"),
+            (
+                json!({"kind": "edit_task", "task": "t-0002"}),
+                "/board/task/t-0002",
+            ),
+            (
+                json!({"kind": "start", "task": "t-0003"}),
+                "/board/task/t-0003",
+            ),
+            (
+                json!({"kind": "run", "intent": "export"}),
+                "/board/intent/export",
+            ),
+            (
+                json!({"kind": "retry", "intent": "export"}),
+                "/board/intent/export",
+            ),
+            (
+                json!({"kind": "pause", "intent": "export"}),
+                "/board/intent/export",
+            ),
+        ] {
+            assert_eq!(unknown_link(&action).0, want, "{action}");
+        }
     }
 
     #[test]

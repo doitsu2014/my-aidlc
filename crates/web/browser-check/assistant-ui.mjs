@@ -254,6 +254,98 @@ async function writing({ hub, page, name, shot }) {
   ui("AC12", (await until(async () => (await place()).left < 2)) && (await until(async () => !(await page.$("#log-latest")))), `${name}: the button leads to the end and goes away`);
 }
 
+const CARD = "article.proposal";
+const TASK = { kind: "create_task", title: "Export times out", type: "bug", repo_hints: ["api"], description: "Export stops after 30 s." };
+/** What each card shows: its badge, its icon and its words. */
+const cards = (page) =>
+  page.$$eval(CARD, (all) => all.map((c) => ({ word: c.querySelector(".badge").textContent, icon: c.querySelector(".badge path").getAttribute("d"), frame: getComputedStyle(c).borderStyle, text: c.textContent, buttons: [...c.querySelectorAll("button")].map((b) => b.textContent), links: [...c.querySelectorAll("a")].map((a) => new URL(a.href).pathname), folded: !!c.querySelector("details:not([open])") })));
+
+/** AC15, AC16, AC17: what a proposal shows in each state, and that it acts once. */
+async function proposals({ hub, page, name, shot }) {
+  hub.noChats();
+  const long = `${"The export stops when a report is large. ".repeat(130).slice(0, 4990)} The end.`;
+  const run = { kind: "run", intent: "rename-orders" };
+  hub.chat("Make a task for it", {
+    minutes: 1,
+    messages: [{ role: "person", text: "Make a task for it" }],
+    proposals: [
+      { state: "done", action: TASK, result: "t-0021" },
+      { state: "dismissed", action: { kind: "edit_task", task: "t-0019", title: "Export in the background" } },
+      { state: "expired", action: { kind: "pause", intent: "page-the-invoices" } },
+      { state: "failed", action: run, error: "the intent is already running" },
+      { state: "claimed", action: { ...run, kind: "retry" } },
+      { state: "open", action: { ...TASK, description: long } },
+    ],
+  });
+  await hub.open(page, "/assistant");
+  await until(async () => (await cards(page).catch(() => [])).length === 6);
+  const all = await cards(page);
+  ui("AC15", all.map((c) => c.word).join() === "Done,Dismissed,Expired,Not done,Result unknown,Needs your decision", `${name}: each state has its word`);
+  ui("AC15", new Set(all.map((c) => c.icon)).size === 6, `${name}: and its icon`);
+  const [done, , , failed, unknown, open] = all;
+  ui("AC15", open.text.includes(long) && open.text.includes("Export times out") && !open.folded, `${name}: an open proposal shows every field in full`);
+  ui("AC15", await page.$$eval(`${CARD} .proposal-fields`, (all) => { const box = all.at(-1).closest("article"); return box.scrollHeight <= box.clientHeight + 3 && all.at(-1).checkVisibility(); }), `${name}: and cuts nothing`);
+  ui("AC15", all.slice(0, 5).every((c) => c.folded && !c.buttons.length), `${name}: a decided one folds its fields and has no decision`);
+  ui("AC15", unknown.links.join() === "/board/intent/rename-orders" && unknown.frame.includes("dashed") && unknown.text.includes("Look at the board before you ask again."), `${name}: an unknown result leads to its intent`);
+  ui("AC15", done.links.join() === "/board/task/t-0021" && failed.text.includes("Not done: the intent is already running"), `${name}: the others keep their link and reason`);
+  await shot("open-proposal");
+  await page.$eval(LOG, (e) => (e.scrollTop = 0));
+  await until(() => page.$("#log-latest"));
+  await shot("decided");
+
+  // ---- One confirmation, one task ----
+  const tasks = () => JSON.parse(hub.cli(["task", "list", "--json"])).length;
+  hub.noChats();
+  const chat = hub.chat("Make a task for it", { messages: [{ role: "person", text: "Make a task for it" }], proposals: [{ state: "open", action: TASK }] });
+  await hub.open(page, "/assistant");
+  await page.waitForSelector(CARD);
+  const before = tasks();
+  const id = await page.$eval(CARD, (c) => c.id.replace("proposal-", ""));
+  const held = await page.hold(`/actions/${id}`, "POST");
+  // The hub answers "claimed" while it runs an action.
+  const claimed = await page.change("/api/assistant", (v) => ({ ...v, proposals: v.proposals.map((p) => ({ ...p, state: "claimed" })) }));
+  const confirm = await button(page, CARD, "Create task");
+  await confirm.evaluate((b) => (b.click(), b.click()));
+  ui("AC16", tasks() === before && (await has(page, CARD, "Working…")), `${name}: nothing happens before the hub has the confirmation`);
+  ui("AC16", await page.$$eval(`${CARD} button`, (all) => all.length === 2 && all.every((b) => b.disabled)), `${name}: both buttons are off while it works`);
+  // Another write reads the chat again, now with the state "claimed".
+  await page.evaluate(() => document.querySelector("#memory-add").click());
+  await page.waitForSelector("#memory-text");
+  await page.type("#memory-text", "A fact.");
+  await page.click('.modal button[type="submit"]');
+  await until(async () => (await textOf(page, "#memory")).includes("A fact."));
+  await page.evaluate(() => [...document.querySelectorAll("#memory button")].find((b) => b.textContent === "Remove").click());
+  await has(page, "#memory", "Nothing saved.");
+  await new Promise((r) => setTimeout(r, 300));
+  const card = await textOf(page, CARD);
+  ui("AC16", card.includes("Working…") && !card.includes("Result unknown") && card.includes(TASK.description), `${name}: a read that says "claimed" changes nothing (canned answer)`);
+  claimed();
+  await held.release();
+  ui("AC16", await has(page, CARD, "Done. Confirmed by a person"), `${name}: then the card says that it is done`);
+  ui("AC16", tasks() === before + 1 && held.held.length === 0 && page.posts.filter((p) => p.path.endsWith(`/actions/${id}`)).length === 1, `${name}: two presses make one task`);
+  void chat;
+
+  // ---- It expires while the page is open; the real wait, once ----
+  if (name !== "desktop") return;
+  hub.noChats();
+  const old = hub.chat("Make a task for it", { messages: [{ role: "person", text: "Make a task for it" }], proposals: [{ state: "open", action: TASK }] });
+  await hub.open(page, "/assistant");
+  await has(page, CARD, "Needs your decision");
+  hub.sql("c.execute('UPDATE assistant_actions SET at_ms = at_ms - 960000 WHERE hub=? AND chat=?', (args[0], args[1]))", hub.dir, old);
+  ui("AC17", await until(async () => (await textOf(page, CARD)).includes("Expired after 15 minutes"), 35000), `${name}: an idle page shows within 35 seconds that a proposal expired`);
+}
+
+/** AC15: a memory entry that waits for a person. */
+async function memoryCard({ hub, page, name, shot }) {
+  hub.noChats();
+  hub.chat("Remember this", { messages: [{ role: "person", text: "Remember this" }, { role: "assistant", text: "I can remember that." }], facts: [{ text: "Prefer small tasks." }] });
+  await hub.open(page, "/assistant");
+  ui("AC15", (await has(page, CARD, "Needs your decision")) && (await textOf(page, CARD)).includes("Prefer small tasks."), `${name}: a proposed memory entry looks like an open proposal`);
+  await shot("memory-proposal");
+  await (await button(page, CARD, "Do not")).click();
+  ui("AC19", (await until(async () => !(await page.$(CARD)))) && (await focused(page)) === "assistant-text", `${name}: after the decision it is gone, and the focus is in the field`);
+}
+
 /** Runs all of it at both sizes and prints its own count. */
 export async function assistantUi(hub, out) {
   for (const [name, width, height] of VIEWPORTS) {
@@ -262,7 +354,7 @@ export async function assistantUi(hub, out) {
     await page.change("/api/resources", (v) => ({ ...v, host: "hub-host" }));
     const shot = (what) => page.screenshot({ path: path.join(out, `assistant-ui-${name}-${what}.png`) });
     const run = { hub, page, name, phone: name === "narrow", shot };
-    for (const part of [chatList, errorsInView, welcome, messages, sending, writing]) await part(run);
+    for (const part of [chatList, errorsInView, welcome, messages, sending, writing, proposals, memoryCard]) await part(run);
     ui("AC21", !(await scrollsSideways(page)), `${name}: the page does not scroll sideways`);
     ui("AC21", page.problems.length === 0, `${name}: no script error or policy message ${page.problems.join("; ")}`);
     await page.close();

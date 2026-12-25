@@ -26,6 +26,8 @@ use serde_json::{json, Value};
 const POLL: std::time::Duration = std::time::Duration::from_millis(700);
 /// After a memory read that failed.
 const MEMORY_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+/// While a proposal can expire, or its result can become known.
+const PROPOSALS: std::time::Duration = std::time::Duration::from_secs(30);
 const API: &str = "/api/assistant";
 
 /// The state of the page.
@@ -201,7 +203,6 @@ fn retry(
 }
 
 /// What came of a proposal or a memory entry.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Outcome {
     Open,
@@ -211,7 +212,6 @@ enum Outcome {
     Unknown,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn outcome(state: &Value) -> Outcome {
     match state.as_str().unwrap_or_default() {
         "open" | "proposed" => Outcome::Open,
@@ -581,6 +581,7 @@ pub fn AssistantView() -> impl IntoView {
         });
     });
     follow_reply(chat);
+    follow_proposals(chat);
     settle(chat);
     let available = Memo::new(move |_| chat.page.with(|p| p["available"] != false));
     let reason = move || chat.page.with(|p| text(&p["reason"]));
@@ -636,6 +637,31 @@ fn follow_reply(chat: Chat) {
                 });
             };
             if let Ok(h) = set_interval_with_handle(poll, POLL) {
+                on_cleanup(move || h.clear());
+            }
+        }
+    });
+}
+
+/// Reads now and then while a proposal waits: it expires, and another tab may decide it.
+fn follow_proposals(chat: Chat) {
+    let waits = Memo::new(move |_| {
+        chat.page.with(|p| {
+            let all = p["proposals"].as_array().into_iter().flatten();
+            let mut states = all.map(|p| outcome(&p["state"]));
+            states.any(|o| matches!(o, Outcome::Open | Outcome::Unknown))
+        })
+    });
+    Effect::new(move |_| {
+        if waits.get() {
+            let look = move || {
+                if !page_hidden() {
+                    spawn(async move {
+                        chat.read().await;
+                    });
+                }
+            };
+            if let Ok(h) = set_interval_with_handle(look, PROPOSALS) {
                 on_cleanup(move || h.clear());
             }
         }
