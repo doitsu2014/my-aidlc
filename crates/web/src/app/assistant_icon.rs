@@ -45,14 +45,19 @@ impl Icon {
 }
 
 /// Decoration beside words, or in a control that has a name. It is drawn in the browser only: the one
-/// drawing in the page the server sends is the logo of the sidebar.
-pub(crate) fn icon(icon: Icon) -> impl IntoView {
+/// drawing in the page the server sends is the logo of the sidebar. One type for every icon keeps the
+/// types of the views around it within the compiler's depth limit.
+pub(crate) fn icon(icon: Icon) -> AnyView {
     let drawn = RwSignal::new(false);
     Effect::new(move |_| drawn.set(true));
+    let fill = match icon {
+        Icon::Stop => "currentColor",
+        _ => "none",
+    };
     let svg = move || {
         drawn
             .get()
-            .then(|| ui! { <svg viewBox="0 0 16 16"><path d=icon.path()/></svg> })
+            .then(|| ui! { <svg viewBox="0 0 16 16"><path fill=fill d=icon.path()/></svg> })
     };
-    ui! { <span class="icon" aria-hidden="true">{svg}</span> }
+    ui! { <span class="icon" aria-hidden="true">{svg}</span> }.into_any()
 }
