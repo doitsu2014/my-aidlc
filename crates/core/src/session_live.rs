@@ -44,6 +44,28 @@ pub enum Turn {
     Over,
 }
 
+/// How long a finished main turn may wait for the next one after its last subagent ended.
+const NEXT_TURN_MS: i64 = 60_000;
+
+/// When the runner closes the session's stdin, which ends the session.
+#[derive(Debug, Default)]
+pub struct Closing {
+    idle_since: Option<i64>,
+}
+
+impl Closing {
+    /// Whether to close now: at the last `result`, or 60 seconds after the last subagent ended
+    /// when no new turn began.
+    pub fn due(&mut self, live: &Live, now_ms: i64) -> bool {
+        let idle = live.turn == Turn::Waiting && live.subagents.is_empty();
+        if !idle {
+            self.idle_since = None;
+            return live.turn == Turn::Over;
+        }
+        now_ms - *self.idle_since.get_or_insert(now_ms) >= NEXT_TURN_MS
+    }
+}
+
 /// The state of a session from its stream-json events. No I/O and no clock.
 #[derive(Debug, Default)]
 pub struct Live {
@@ -85,6 +107,9 @@ impl Live {
         let Some(id) = task["task_id"].as_str() else {
             return;
         };
+        if self.turn == Turn::Over {
+            self.turn = Turn::Waiting;
+        }
         let agent = self.subagents.entry(id.to_owned()).or_default();
         agent.background = background;
         if let Some(name) = task["subagent_type"].as_str() {
@@ -429,6 +454,15 @@ pub fn update<T>(hub: &Path, id: &str, f: impl FnOnce(&mut Row) -> T) -> Result<
     Ok(out)
 }
 
+/// Shows the intent's session as ended. An intent without a session keeps having none.
+pub fn end(hub: &Path, id: &str) -> Result<(), String> {
+    update(hub, id, |row| {
+        if row.view.is_object() {
+            row.view["state"] = json!("ended");
+        }
+    })
+}
+
 /// Drops the row through `c`, with the runner state of the same intent.
 pub(crate) fn forget_in(c: &Connection, hub: &Path, id: &str) -> rusqlite::Result<()> {
     c.execute(
@@ -560,6 +594,35 @@ mod tests {
         assert_eq!(l.turn(), Turn::Open);
         l.observe(&result);
         assert_eq!(l.turn(), Turn::Over);
+    }
+
+    #[test]
+    fn closing_counts_60_seconds_from_the_last_subagents_end() {
+        let mut l = live(&[started("a", false), json!({"type": "result"}).to_string()]);
+        let mut c = Closing::default();
+        assert!(!c.due(&l, 0) && !c.due(&l, 500_000), "a subagent works");
+        l.observe(&system(
+            "task_notification",
+            json!({"task_id": "a", "status": "failed"}),
+        ));
+        assert!(!c.due(&l, 500_001));
+        assert!(!c.due(&l, 560_000));
+        assert!(c.due(&l, 560_001));
+    }
+
+    #[test]
+    fn closing_new_turn_cancels_the_wait() {
+        let mut l = live(&[started("a", false), json!({"type": "result"}).to_string()]);
+        l.observe(&system(
+            "task_notification",
+            json!({"task_id": "a", "status": "completed"}),
+        ));
+        let mut c = Closing::default();
+        assert!(!c.due(&l, 0));
+        l.observe(&system("init", json!({})));
+        assert!(!c.due(&l, 100_000));
+        l.observe(&json!({"type": "result"}).to_string());
+        assert!(c.due(&l, 100_001), "the last result closes at once");
     }
 
     #[test]

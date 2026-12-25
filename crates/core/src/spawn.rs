@@ -311,7 +311,9 @@ pub fn argv(
 ) -> Vec<OsString> {
     let mut a: Vec<OsString> = vec![
         "-p".into(),
-        prompt(stage, id).into(),
+        // The runner sends the prompt on stdin and keeps it open for control requests.
+        "--input-format".into(),
+        "stream-json".into(),
         // One JSON event per line as it happens (stream-json needs --verbose with -p);
         // `live_log::pump` turns them into the readable run log.
         "--output-format".into(),
@@ -641,7 +643,6 @@ mod tests {
         let tools = Tools::from_env(&hub, &[]);
         let agents = agents_json(&hub).unwrap();
         let settings = hub.join(".dtech-aidlc/intents/x/runs/settings.json");
-        let loop_head = "Intent: x. Require an argument";
         for stage in ["plan", "design", "build", "test"] {
             let a = strs(&argv(
                 &tools,
@@ -654,24 +655,26 @@ mod tests {
                 &agents,
                 None,
             ));
-            assert_eq!(a[0], "-p");
-            assert!(
-                a[1].starts_with(loop_head)
-                    && !a[1].contains("$ARGUMENTS")
-                    && !a[1].starts_with("---"),
-                "{}",
-                a[1]
-            );
-            assert_eq!(a[2..5], ["--output-format", "stream-json", "--verbose"]);
-            assert_eq!(a[5], "--append-system-prompt");
-            assert!(a[6].contains("intent `x`, stage `") && a[6].contains(stage));
             assert_eq!(
-                (a[7].as_str(), a[8].as_str(), a[9].as_str()),
+                a[..6],
+                [
+                    "-p",
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose"
+                ]
+            );
+            assert_eq!(a[6], "--append-system-prompt");
+            assert!(a[7].contains("intent `x`, stage `") && a[7].contains(stage));
+            assert_eq!(
+                (a[8].as_str(), a[9].as_str(), a[10].as_str()),
                 ("--settings", settings.to_str().unwrap(), "--agents")
             );
-            assert_eq!(serde_json::from_str::<Value>(&a[10]).unwrap(), agents);
+            assert_eq!(serde_json::from_str::<Value>(&a[11]).unwrap(), agents);
             assert_eq!(
-                &a[11..],
+                &a[12..],
                 [
                     "--model",
                     "opus",
@@ -683,10 +686,7 @@ mod tests {
                 ]
             );
         }
-        for (stage, head) in [
-            ("deploy", "Intent: x (if empty"),
-            ("maintain", "Intent: x (if empty"),
-        ] {
+        for stage in ["deploy", "maintain"] {
             let a = strs(&argv(
                 &tools,
                 &hub,
@@ -698,12 +698,6 @@ mod tests {
                 &agents,
                 None,
             ));
-            assert!(
-                a[1].starts_with(head) && !a[1].contains("Require an argument"),
-                "{}",
-                a[1]
-            );
-            assert!(a[1] != prompt("test", "x"));
             assert!(!a.contains(&"--model".to_owned()));
             assert!(!a.contains(&"--agent".to_owned()));
             assert_eq!(a.last().unwrap(), "--strict-mcp-config");

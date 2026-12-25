@@ -5,16 +5,20 @@
 use crate::keychain::Keychain;
 use crate::process::{self, Found};
 use crate::runner::{self, Ident, Next, Run, Session, Shown};
+use crate::session_live::{self, Closing, Live, Reader, Reply, Started};
 use crate::spawn::{self, Tools};
 use crate::{
     ai, changes, config, github, intent, live_log, pr_status, proof, repos, session_usage, stages,
     store, telemetry, title_suggest, util, worktree,
 };
-use std::collections::HashMap;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long a session may keep running after its stage moved on (spec D3).
@@ -30,12 +34,131 @@ const CI_EVERY_MS: i64 = 60_000;
 const BEING_REMOVED: &str = "its worktrees are being removed";
 const STILL_STOPPING: &str = "its earlier session is still stopping";
 
+/// The runner's side of one running session: what it says, and the messages sent to it.
+struct SessionLink {
+    /// Dropping the sender closes the session's stdin, which lets it end.
+    stdin: Option<mpsc::Sender<String>>,
+    live: Arc<Mutex<Live>>,
+    reader: Reader,
+    session: String,
+    started_at: i64,
+    /// The main session's window, from its last `get_context_usage` answer.
+    window: Option<u64>,
+    /// The `get_context_usage` request that waits for its answer.
+    asked: Option<String>,
+    /// How many control requests were sent: their ids.
+    sent: u64,
+    /// The main session's compactions when its window was last asked.
+    compactions: u64,
+    closing: Closing,
+    /// The view as last stored.
+    shown: Value,
+}
+
+impl SessionLink {
+    /// Sends `prompt` as the first message. A thread of its own writes to `stdin`, so a session
+    /// that does not read never blocks a tick. Write errors are ignored: an ended session is
+    /// reported by its exit.
+    fn open(
+        mut stdin: ChildStdin,
+        prompt: &str,
+        reader: Reader,
+        session: String,
+        now_ms: i64,
+    ) -> SessionLink {
+        let (sender, messages) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for m in messages {
+                if writeln!(stdin, "{m}").and_then(|()| stdin.flush()).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut link = SessionLink {
+            stdin: Some(sender),
+            live: Arc::default(),
+            reader,
+            session,
+            started_at: now_ms,
+            window: None,
+            asked: None,
+            sent: 0,
+            compactions: 0,
+            closing: Closing::default(),
+            shown: Value::Null,
+        };
+        link.send(
+            &json!({"type": "user", "message": {"role": "user", "content": prompt},
+            "parent_tool_use_id": null, "session_id": ""}),
+        );
+        link.ask_window();
+        link
+    }
+
+    fn send(&self, message: &Value) {
+        if let Some(stdin) = &self.stdin {
+            let _ = stdin.send(message.to_string());
+        }
+    }
+
+    /// Sends a control request and returns its id.
+    fn control(&mut self, request: Value) -> String {
+        self.sent += 1;
+        let id = format!("dtech-aidlc-{}", self.sent);
+        self.send(&json!({"type": "control_request", "request_id": id, "request": request}));
+        id
+    }
+
+    fn ask_window(&mut self) {
+        self.asked = Some(self.control(json!({"subtype": "get_context_usage"})));
+    }
+
+    /// Takes in what the session said and wrote since the last tick, closes its stdin when it is
+    /// finished, and returns the view.
+    fn tick(&mut self, now_ms: i64) -> Value {
+        self.reader.read();
+        let live = Arc::clone(&self.live);
+        let mut live = live.lock().unwrap_or_else(PoisonError::into_inner);
+        live.mark_started(now_ms);
+        self.take_window(&mut live);
+        if self.stdin.is_some() && self.closing.due(&live, now_ms) {
+            self.stdin = None;
+        }
+        let started = Started {
+            session: &self.session,
+            started_at: self.started_at,
+            window: self.window,
+        };
+        session_live::build_view(&live, &self.reader, &started, &HashSet::new())
+    }
+
+    /// Reads the answer about the window, and asks again after a compaction.
+    fn take_window(&mut self, live: &mut Live) {
+        if let Some(reply) = self.asked.as_deref().and_then(|id| live.take_reply(id)) {
+            self.asked = None;
+            if let Reply::Success(usage) = reply {
+                self.window = usage["rawMaxTokens"].as_u64().filter(|n| *n > 0);
+            }
+        }
+        let compactions = self
+            .reader
+            .context(session_live::MAIN)
+            .map_or(0, |c| c.compactions);
+        if compactions > self.compactions {
+            self.compactions = compactions;
+            self.ask_window();
+        }
+    }
+}
+
 pub struct Runner {
     hub: PathBuf,
     home: PathBuf,
     tools: Tools,
     base_env: Vec<(String, String)>,
     children: HashMap<String, Child>,
+    /// The stdin and the live state of each child.
+    links: HashMap<String, SessionLink>,
     /// Earlier sessions that outlived KILL, by their process: see [`Runner::end_earlier`].
     killed: HashMap<String, u32>,
     /// When a running session's stage was first seen moved on.
@@ -269,6 +392,7 @@ impl Runner {
             tools,
             base_env,
             children: HashMap::new(),
+            links: HashMap::new(),
             killed: HashMap::new(),
             moved: HashMap::new(),
             usage_at: HashMap::new(),
@@ -330,6 +454,17 @@ impl Runner {
         }
     }
 
+    /// Claude Code's configuration folder of the sessions, which holds their transcripts.
+    fn claude_config(&self) -> Result<PathBuf, String> {
+        let get = |k: &str| {
+            self.base_env
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| std::ffi::OsString::from(v))
+        };
+        session_usage::claude_config(get("CLAUDE_CONFIG_DIR"), get("HOME"))
+    }
+
     /// Records the token usage of the run's session (`--session-id`) from its transcript, owned
     /// by the intent; the newest snapshot replaces the older rows. Never fatal.
     fn record_usage(&self, id: &str, run: &Run, checkpoint: &str) {
@@ -339,13 +474,7 @@ impl Runner {
         if !telemetry::enabled() {
             return;
         }
-        let get = |k: &str| {
-            self.base_env
-                .iter()
-                .find(|(n, _)| n == k)
-                .map(|(_, v)| std::ffi::OsString::from(v))
-        };
-        let Ok(config) = session_usage::claude_config(get("CLAUDE_CONFIG_DIR"), get("HOME")) else {
+        let Ok(config) = self.claude_config() else {
             return;
         };
         let started = Instant::now();
@@ -384,6 +513,7 @@ impl Runner {
     fn stop_own(&mut self, id: &str, run: &Run) {
         if let Some(mut child) = self.children.remove(id) {
             kill_group(child.id(), Some(&mut child));
+            self.unlink(id, util::now_ms());
             let exit = child.try_wait().ok().flatten().map(exit_code);
             self.set(id, |r| {
                 r.exit = exit;
@@ -394,6 +524,40 @@ impl Runner {
             self.record_usage(id, run, "session_end");
         }
         self.moved.remove(id);
+    }
+
+    /// Follows the running session and stores its view when it changed.
+    fn follow(&mut self, id: &str, now_ms: i64) {
+        let Some(link) = self.links.get_mut(id) else {
+            return;
+        };
+        let view = link.tick(now_ms);
+        if view == link.shown {
+            return;
+        }
+        let session = link.session.clone();
+        let stored = session_live::update(&self.hub, id, |row| {
+            row.session = Some(session);
+            row.view = view.clone();
+        });
+        match stored {
+            Ok(()) => link.shown = view,
+            Err(e) => eprintln!("runner: {e}"),
+        }
+    }
+
+    /// Lets go of a session that ended and shows it as ended.
+    fn unlink(&mut self, id: &str, now_ms: i64) {
+        // The last lines it wrote before it ended.
+        self.follow(id, now_ms);
+        self.links.remove(id);
+        self.show_ended(id);
+    }
+
+    fn show_ended(&self, id: &str) {
+        if let Err(e) = session_live::end(&self.hub, id) {
+            eprintln!("runner: {e}");
+        }
     }
 
     /// Changes the entry with `f` and returns the stored run; a write error is printed, never
@@ -428,6 +592,7 @@ impl Runner {
     pub fn shutdown(&mut self) {
         for (id, mut child) in std::mem::take(&mut self.children) {
             kill_group(child.id(), Some(&mut child));
+            self.unlink(&id, util::now_ms());
             self.block(&id, runner::STOPPED_APP_EXITED.into());
             if let Ok(Some(run)) = runner::load(&self.hub, &id) {
                 self.record_usage(&id, &run, "session_end");
@@ -606,6 +771,7 @@ impl Runner {
     }
 
     fn check_running(&mut self, id: &str, run: &Run, now_ms: i64) {
+        self.follow(id, now_ms);
         // A missing handle (the session is not this runner's) counts as exited.
         let exited = match self.children.get_mut(id) {
             Some(c) => match c.try_wait() {
@@ -649,6 +815,7 @@ impl Runner {
                         .map(exit_code);
                 }
                 self.children.remove(id);
+                self.unlink(id, now_ms);
                 self.moved.remove(id);
                 self.usage_at.remove(id);
                 self.record_usage(id, run, "session_end");
@@ -869,23 +1036,42 @@ impl Runner {
             .envs(se.vars)
             // The telemetry Stop hook gives this session's usage to the intent.
             .env("DTECH_AIDLC_INTENT", id)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0)
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", self.tools.claude.display()))?;
+        let stdin = child.stdin.take().expect("stdin is piped");
+        let link = SessionLink::open(
+            stdin,
+            &spawn::prompt(stage, id),
+            // An empty id or folder finds no transcript: the numbers stay unknown.
+            Reader::new(
+                self.claude_config().unwrap_or_default(),
+                session.clone().unwrap_or_default(),
+            ),
+            session.clone().unwrap_or_default(),
+            now_ms,
+        );
         // Each pump ends when the group closes its end of the pipe (exit or kill).
         if let Some(out) = child.stdout.take() {
             let secrets = secrets.clone();
-            std::thread::spawn(move || live_log::pump(out, log, &secrets));
+            let live = Arc::clone(&link.live);
+            let observe = move |line: &str| {
+                live.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .observe(line)
+            };
+            std::thread::spawn(move || live_log::pump(out, log, &secrets, observe));
         }
         if let Some(err) = child.stderr.take() {
-            std::thread::spawn(move || live_log::pump(err, err_log, &secrets));
+            std::thread::spawn(move || live_log::pump(err, err_log, &secrets, |_| {}));
         }
         let pid = child.id();
         let id_rec = ident(pid);
         self.children.insert(id.to_owned(), child);
+        self.links.insert(id.to_owned(), link);
         self.moved.remove(id);
         self.usage_at.insert(id.to_owned(), now_ms);
         let wrote = runner::update(&hub, id, |cur| -> Result<Run, ()> {
@@ -917,8 +1103,10 @@ impl Runner {
             // Never leave a session running that the runner state does not know about.
             kill_group(pid, self.children.get_mut(id));
             self.children.remove(id);
+            self.links.remove(id);
             return Err(format!("cannot record the session: {wrote:?}"));
         }
+        self.follow(id, now_ms);
         Ok(())
     }
 
@@ -929,6 +1117,7 @@ impl Runner {
             // `paused`: paused before the old process could stop its session, so stop it now.
             if matches!(run.state.as_str(), "running" | "paused") {
                 self.stop_left_over(&id, &run);
+                self.show_ended(&id);
             }
             self.forget_ended(&id, &run);
         }

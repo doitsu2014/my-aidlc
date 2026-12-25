@@ -7,7 +7,7 @@ use common::tmp;
 use dtech_aidlc_core::runner::{self, Run};
 use dtech_aidlc_core::runner_loop::{group_alive, Runner};
 use dtech_aidlc_core::spawn::{Tools, ALLOW_ENV, BG_WAIT};
-use dtech_aidlc_core::{config, home, hub, intent, task, util};
+use dtech_aidlc_core::{config, home, hub, intent, session_live, task, util};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -934,12 +934,22 @@ fn spawn_records_argv_cwd_env() {
     ] {
         env.push((k.into(), v));
     }
+    std::fs::write(fx.dir.join("fake.mode"), "session").unwrap();
     let mut r = runner_for(&fx, tools.clone(), env);
     r.tick(util::now_ms());
+    // The prompt is the first stdin message, not an argument.
+    let prompt = &stdin_until(&fx, 1)[0];
+    assert_eq!(
+        prompt["message"],
+        json!({"role": "user", "content": dtech_aidlc_core::spawn::prompt("plan", &id)})
+    );
+    emit(&fx, &[json!({"type": "result", "subtype": "success"})]);
     tick_until_exit(&mut r, &fx, &id);
+    std::fs::write(fx.dir.join("fake.mode"), "").unwrap();
     let (argv, cwd, env) = call(&fx, 1);
     assert_eq!(argv[0], tools.claude.display().to_string());
-    assert_eq!(argv[1], "-p");
+    assert_eq!(argv[1..4], ["-p", "--input-format", "stream-json"]);
+    assert!(argv.iter().all(|a| !a.contains("Require an argument")));
     assert!(argv.iter().any(|a| a == "--strict-mcp-config"));
     assert_eq!(cwd, intent::intent_dir(&fx.hub, &id).display().to_string());
     // `sh` itself adds PWD, SHLVL, OLDPWD and `_`.
@@ -1252,11 +1262,13 @@ fn delegated_flow_to_done() {
             assert_eq!(cwd, wts.display().to_string(), "{stage}");
         }
         let loop_text = dtech_aidlc_core::spawn::prompt("plan", &id);
+        let sent = stdin_of(&fx, n)[0]["message"]["content"].clone();
+        assert!(argv.iter().all(|a| *a != sent), "{stage}: prompt in argv");
         if matches!(stage.as_str(), "deploy" | "maintain") {
-            assert_eq!(argv[2], dtech_aidlc_core::spawn::prompt(stage, &id));
-            assert_ne!(argv[2], loop_text);
+            assert_eq!(sent, dtech_aidlc_core::spawn::prompt(stage, &id));
+            assert_ne!(sent, loop_text);
         } else {
-            assert_eq!(argv[2], loop_text, "{stage}");
+            assert_eq!(sent, loop_text, "{stage}");
         }
         let settings: Value = serde_json::from_str(
             &std::fs::read_to_string(fx.dir.join(format!("calls/{n}/settings.json"))).unwrap(),
@@ -2347,4 +2359,196 @@ fn ext_conflict_blocks_plan_spawn() {
     );
     assert_eq!(calls(&fx), 0);
     assert!(!fx.hub.join(".dtech-aidlc/worktrees").join(&id).exists());
+}
+
+// ---- A driven session: the `session` mode of the fake, whose events come from the test. ----
+
+/// Lets the running fake print `events`, one JSON line each.
+fn emit(fx: &Fx, events: &[Value]) {
+    let dir = fx.dir.join("events");
+    std::fs::create_dir_all(&dir).unwrap();
+    let n = std::fs::read_dir(&dir).unwrap().count();
+    let text: String = events.iter().map(|e| format!("{e}\n")).collect();
+    let tmp = fx.dir.join("event.tmp");
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::rename(tmp, dir.join(n.to_string())).unwrap();
+}
+
+fn stdin_lines(fx: &Fx) -> Vec<Value> {
+    stdin_of(fx, 1)
+}
+
+/// What call `n` read from stdin so far.
+fn stdin_of(fx: &Fx, n: usize) -> Vec<Value> {
+    std::fs::read_to_string(fx.dir.join(format!("calls/{n}/stdin.log")))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// Waits for `check`, for at most 10 s.
+fn wait_until(what: &str, mut check: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !check() {
+        assert!(t.elapsed() < Duration::from_secs(10), "never: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn stdin_until(fx: &Fx, lines: usize) -> Vec<Value> {
+    wait_until("stdin lines", || stdin_lines(fx).len() >= lines);
+    stdin_lines(fx)
+}
+
+fn stdin_closed(fx: &Fx) -> bool {
+    fx.dir.join("calls/1/stdin.closed").exists()
+}
+
+fn system_event(subtype: &str, mut rest: Value) -> Value {
+    rest["type"] = json!("system");
+    rest["subtype"] = json!(subtype);
+    rest
+}
+
+fn subagent_starts(id: &str) -> Value {
+    system_event(
+        "task_started",
+        json!({"task_id": id, "task_type": "local_agent", "is_backgrounded": false,
+            "subagent_type": "builder"}),
+    )
+}
+
+fn subagent_ends(id: &str) -> Value {
+    system_event(
+        "task_notification",
+        json!({"task_id": id, "status": "completed"}),
+    )
+}
+
+fn result_event() -> Value {
+    json!({"type": "result", "subtype": "success"})
+}
+
+/// The stored session view.
+fn view(fx: &Fx, id: &str) -> Value {
+    session_live::load(&fx.hub, id)
+        .unwrap()
+        .map_or(Value::Null, |r| r.view)
+}
+
+fn agents(fx: &Fx, id: &str) -> Vec<String> {
+    let v = view(fx, id);
+    let agents = v["agents"].as_array().cloned().unwrap_or_default();
+    agents
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A hub with one running driven session, started at the returned time.
+fn driven() -> (Fx, String, Runner, i64) {
+    let fx = hub_fixture(&[]);
+    let id = add(&fx, "A", 1);
+    let mut r = runner_for(&fx, fake(&fx, "session"), base_env(&fx));
+    let t0 = util::now_ms();
+    r.tick(t0);
+    stdin_until(&fx, 1);
+    (fx, id, r, t0)
+}
+
+/// Ticks at `now` until `check` holds: the fake's events arrive in real time.
+fn tick_until(r: &mut Runner, now: i64, what: &str, mut check: impl FnMut() -> bool) {
+    wait_until(what, || {
+        r.tick(now);
+        check()
+    });
+}
+
+/// R4, AC4: with a subagent active at the first `result`, stdin stays open until the next one.
+#[test]
+fn session_stdin_stays_open_for_an_active_subagent_until_the_next_result() {
+    let (fx, id, mut r, t0) = driven();
+    emit(&fx, &[subagent_starts("a1"), result_event()]);
+    tick_until(&mut r, t0 + 1, "subagent listed", || {
+        agents(&fx, &id) == ["main", "a1"]
+    });
+    // The `result` is in the same write as the subagent's start.
+    r.tick(t0 + 300_000);
+    assert!(!stdin_closed(&fx), "closed while a subagent works");
+
+    emit(&fx, &[subagent_ends("a1"), system_event("init", json!({}))]);
+    tick_until(&mut r, t0 + 300_001, "subagent gone", || {
+        agents(&fx, &id) == ["main"]
+    });
+    r.tick(t0 + 900_000);
+    assert!(!stdin_closed(&fx), "closed during the second turn");
+
+    emit(&fx, &[result_event()]);
+    tick_until(&mut r, t0 + 900_001, "stdin closed", || stdin_closed(&fx));
+    tick_until_exit(&mut r, &fx, &id);
+    assert_eq!(view(&fx, &id)["state"], "ended");
+}
+
+/// AC4: with no second `result`, stdin closes 60 s after the last subagent ended, not after the
+/// first `result`.
+#[test]
+fn session_without_a_second_result_closes_60_s_after_the_last_subagent() {
+    let (fx, id, mut r, t0) = driven();
+    emit(&fx, &[subagent_starts("a1"), result_event()]);
+    tick_until(&mut r, t0 + 1, "subagent listed", || {
+        agents(&fx, &id).len() == 2
+    });
+    let ended = t0 + 200_000;
+    emit(&fx, &[subagent_ends("a1")]);
+    tick_until(&mut r, ended, "subagent gone", || {
+        agents(&fx, &id).len() == 1
+    });
+    r.tick(ended + 59_000);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!stdin_closed(&fx), "closed before the 60 s passed");
+    tick_until(&mut r, ended + 60_000, "stdin closed", || stdin_closed(&fx));
+    tick_until_exit(&mut r, &fx, &id);
+}
+
+/// AC1, AC2: the runner asks for the window and shows state, model and compactions.
+#[test]
+fn session_view_shows_state_model_and_window() {
+    let (fx, id, mut r, t0) = driven();
+    emit(&fx, &[system_event("init", json!({"model": "claude-x"}))]);
+    let ask = stdin_until(&fx, 2)[1].clone();
+    assert_eq!(ask["request"], json!({"subtype": "get_context_usage"}));
+    emit(
+        &fx,
+        &[
+            json!({"type": "control_response", "response": {"subtype": "success",
+                "request_id": ask["request_id"], "response": {"rawMaxTokens": 1_000_000}}}),
+            system_event("status", json!({"status": "compacting"})),
+        ],
+    );
+    tick_until(&mut r, t0 + 1_000, "compacting", || {
+        view(&fx, &id)["state"] == "compacting"
+    });
+    let v = view(&fx, &id);
+    let main = &v["agents"][0];
+    assert_eq!(
+        (&main["model"], &main["window"], &main["tokens"]),
+        (&json!("claude-x"), &json!(1_000_000), &Value::Null)
+    );
+    assert_eq!(v["session"].as_str(), run(&fx, &id).session.as_deref());
+    r.shutdown();
+    assert_eq!(view(&fx, &id)["state"], "ended");
+}
+
+/// A person's pause and a restart of the app both end the shown session.
+#[test]
+fn session_view_ends_with_pause_and_recover() {
+    let (fx, id, mut r, t0) = driven();
+    runner::pause(&fx.hub, &id, t0).unwrap();
+    r.tick(t0 + 1);
+    assert_eq!(view(&fx, &id)["state"], "ended");
+
+    session_live::update(&fx.hub, &id, |row| row.view["state"] = json!("running")).unwrap();
+    runner_for(&fx, fake(&fx, ""), base_env(&fx)).recover();
+    assert_eq!(view(&fx, &id)["state"], "ended");
 }
