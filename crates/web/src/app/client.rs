@@ -2,6 +2,7 @@
 //! in memory only, sent only as `Authorization: Bearer`. In-app links keep `location.hash`, so a
 //! reload still signs in. Nothing here runs during the server render.
 
+use super::assistant::icon::{icon, Icon};
 use super::ui;
 use leptos::prelude::*;
 use serde_json::Value;
@@ -197,10 +198,13 @@ pub fn CopyButton(
             set_timeout(forget, COPY_NOTE);
         });
     };
-    let words = move || match copied.get() {
-        None => label,
-        Some(true) => "Copied",
-        Some(false) => "Not copied",
+    let words = move || {
+        let (sign, words) = match copied.get() {
+            None => (Icon::Copy, label),
+            Some(true) => (Icon::Check, "Copied"),
+            Some(false) => (Icon::Cross, "Not copied"),
+        };
+        ui! { {icon(sign)}{words} }
     };
     // What came of it is not hidden behind the name.
     let name = move || name.clone().filter(|_| copied.get().is_none());
@@ -278,11 +282,15 @@ pub fn focus(id: &str) {
 }
 
 /// The id of the element that has the keyboard focus.
-#[cfg(feature = "hydrate")]
 pub fn focused() -> String {
-    let document = web_sys::window().and_then(|w| w.document());
-    let active = document.and_then(|d| d.active_element());
-    active.map(|el| el.id()).unwrap_or_default()
+    #[cfg(feature = "hydrate")]
+    {
+        let document = web_sys::window().and_then(|w| w.document());
+        let active = document.and_then(|d| d.active_element());
+        active.map(|el| el.id()).unwrap_or_default()
+    }
+    #[cfg(not(feature = "hydrate"))]
+    String::new()
 }
 
 /// The element that has the keyboard focus; `None` when it is the page itself.

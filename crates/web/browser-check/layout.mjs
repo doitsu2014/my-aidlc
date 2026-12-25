@@ -462,14 +462,18 @@ function assistantScreens(hub) {
     await ask(page, "Make a task for it", '[id^="proposal-"]');
     await ask(page, "Remember this", '[id^="fact-"]');
   };
+  const memory = (button) => async (page) => {
+    await page.click("#chat-details");
+    await page.click(`#memory-${button}`);
+  };
   hub.sql(`
 for text in ("Release only when no session runs.", "The export has to stay fast with large reports."):
     c.execute("INSERT INTO assistant_memory(hub,state,text,at_ms) VALUES(?,'saved',?,1)", (args[0], text))`, hub.dir);
   return [
     add("new", ".memory-row", { primaries: 1, open: (page) => page.click("#chat-new") }),
     add("proposals", '[id^="fact-"]', { open: work }),
-    add("memory", `${DIALOG} textarea`, { limit: undefined, inView: undefined, dialog: true, open: (page) => page.click("#memory-add") }),
-    add("clear", `${DIALOG} .btn-danger`, { limit: undefined, inView: undefined, dialog: true, open: (page) => page.click("#memory-clear") }),
+    add("memory", `${DIALOG} textarea`, { limit: undefined, inView: undefined, dialog: true, open: memory("add") }),
+    add("clear", `${DIALOG} .btn-danger`, { limit: undefined, inView: undefined, dialog: true, open: memory("clear") }),
   ];
 }
 

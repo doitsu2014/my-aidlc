@@ -4,6 +4,8 @@
 // Beside this file and not in a folder: the source checks in `src/monitor` read `src/app` file by file.
 #[path = "assistant_composer.rs"]
 mod composer;
+#[path = "assistant_icon.rs"]
+pub(super) mod icon;
 #[path = "assistant_log.rs"]
 mod log;
 #[path = "assistant_rail.rs"]
@@ -11,14 +13,14 @@ mod rail;
 
 use super::client::{self, page_hidden, spawn, use_session};
 use super::palette::next_tick;
-use super::resources::Resources;
 use super::settings::{rows_of, text};
 use super::sidebar::Tasks;
 use super::{ui, Modal, PageBar};
-use composer::Composer;
+use composer::{Composer, ProblemNote};
+use icon::{icon, Icon};
 use leptos::prelude::*;
 use log::{Entry, Log};
-use rail::{Memory, MemoryForm};
+use rail::{MemoryForm, Rail, Side};
 use serde_json::{json, Value};
 
 const POLL: std::time::Duration = std::time::Duration::from_millis(700);
@@ -40,6 +42,7 @@ struct Chat {
     /// Why the last press did nothing.
     problem: RwSignal<Option<Problem>>,
     dialog: RwSignal<Option<Dialog>>,
+    side: Side,
     /// The message that was sent and is not in `messages` yet.
     pending: RwSignal<Option<Pending>>,
     /// The cards whose decision is under way, each with its chat.
@@ -262,6 +265,7 @@ impl Chat {
             draft: RwSignal::new(String::new()),
             problem: RwSignal::new(None),
             dialog: RwSignal::new(None),
+            side: Side::new(),
             pending: RwSignal::new(None),
             deciding: RwSignal::new(vec![]),
             settled: RwSignal::new(None),
@@ -270,6 +274,25 @@ impl Chat {
             sent: StoredValue::new(0),
             log: NodeRef::new(),
         }
+    }
+
+    /// Whether no chat is open: the next message starts one.
+    fn is_new(self) -> bool {
+        self.id.with(String::is_empty)
+    }
+
+    /// The title of the shown chat.
+    fn title(self) -> String {
+        let title = self.page.with(|p| {
+            let chats = p["chats"].as_array().into_iter().flatten();
+            self.id.with(|id| {
+                chats
+                    .into_iter()
+                    .find(|c| c["id"] == *id)
+                    .map(|c| text(&c["title"]))
+            })
+        });
+        title.unwrap_or_else(|| "New chat".to_owned())
     }
 
     /// Whether a reply is being written, in this chat or in another one.
@@ -355,6 +378,13 @@ impl Chat {
                 }
             });
         }
+    }
+
+    /// Shows an empty chat, ready to type.
+    fn start_new(self) {
+        self.side.close();
+        self.show(String::new());
+        focus_field();
     }
 
     /// Shows another chat, or a new one.
@@ -514,28 +544,37 @@ pub fn AssistantView() -> impl IntoView {
     settle(chat);
     let available = Memo::new(move |_| chat.page.with(|p| p["available"] != false));
     let reason = move || chat.page.with(|p| text(&p["reason"]));
+    let side_open = move || chat.side.open.get().then_some("");
+    let no_field = move || {
+        ui! { <p class="m-0 chat-note" role="status">{reason}</p> }
+    };
     ui! {
         <main id="view-assistant">
             <PageBar title="Assistant"/>
-            <div class="page">
-                <div class="assistant">
-                    <section class="card p-4 chat" aria-label="Chat">
-                        <ChatBar chat/>
-                        <Log chat/>
-                        <Show when=move || available.get() fallback=move || ui! { <p class="m-0 label" role="status">{reason}</p> }>
-                            <Composer chat/>
-                        </Show>
-                    </section>
-                    <div class="flex flex-col gap-3 min-w-0">
-                        <Resources/>
-                        <Memory chat/>
+            <div class="assistant" data-open=side_open>
+                <Rail chat/>
+                <section class="chat" aria-label="Chat">
+                    <ChatHeader chat/>
+                    <Log chat/>
+                    <div class="chat-foot">
+                        <div class="chat-composer">
+                            <ProblemNote chat id="assistant-problem"/>
+                            <Show when=move || available.get() fallback=no_field>
+                                <Composer chat/>
+                            </Show>
+                        </div>
                     </div>
-                </div>
+                </section>
             </div>
             <Dialogs chat/>
         </main>
     }
     .into_any()
+}
+
+/// Moves the focus to the message field, once what changes is drawn; without a field to "New chat".
+fn focus_field() {
+    next_tick(|| client::focus_first_of(&["assistant-text", "chat-new"]));
 }
 
 /// Reads often while a reply is written.
@@ -605,30 +644,34 @@ fn read_memory_after(chat: Chat, ended: Memo<Option<i64>>, reply: i64) {
 
 /// Which chat is shown, and what can be done with it.
 #[component]
-fn ChatBar(chat: Chat) -> impl IntoView {
-    let options = move || {
-        let chosen = chat.id.get();
-        let chats = chat.page.with(|p| rows_of(&p["chats"]));
-        let all = chats.into_iter().map(move |c| {
-            let id = text(&c["id"]);
-            let selected = id == chosen;
-            ui! { <option value=id selected=selected>{text(&c["title"])}</option> }
-        });
-        all.collect_view()
+fn ChatHeader(chat: Chat) -> impl IntoView {
+    let details = chat.side.details;
+    let toggle = move |_| {
+        if details.get_untracked() {
+            chat.side.back();
+        } else {
+            chat.side.show_details();
+        }
     };
-    let new = move |_| {
-        chat.show(String::new());
-        client::focus("assistant-text");
+    let delete = move || {
+        ui! {
+            <button type="button" id="chat-delete" class="btn btn-ghost" aria-label="Delete chat" title="Delete chat"
+                on:click=move |_| chat.dialog.set(Some(Dialog::DeleteChat))>{icon(Icon::Bin)}</button>
+        }
     };
     ui! {
-        <div class="chat-bar">
-            <select id="chat-pick" class="select" aria-label="Chat" on:change=move |ev| chat.show(event_target_value(&ev))>
-                <option value="" selected=move || chat.id.with(String::is_empty)>"New chat"</option>
-                {options}
-            </select>
-            <button type="button" id="chat-new" class="btn" on:click=new>"New chat"</button>
-            <button type="button" id="chat-delete" class="btn btn-ghost" disabled=move || chat.id.with(String::is_empty)
-                on:click=move |_| chat.dialog.set(Some(Dialog::DeleteChat))>"Delete chat"</button>
+        <div class="chat-hd">
+            <button type="button" id="chat-list-open" class="btn phone-only" aria-label="Chats" title="Chats"
+                on:click=move |_| chat.side.show_chats(false)>{icon(Icon::Chats)}</button>
+            <h2 title=move || chat.title()>{move || chat.title()}</h2>
+            <button type="button" id="chat-new" class="btn" aria-label="New chat" title="New chat" on:click=move |_| chat.start_new()>
+                {icon(Icon::Plus)}<span class="desk-only">"New chat"</span>
+            </button>
+            <button type="button" id="chat-details" class="btn" aria-label="Memory and resources" title="Memory and resources"
+                aria-expanded=move || details.get().to_string() on:click=toggle>
+                {icon(Icon::Chip)}<span class="desk-only">"Memory and resources"</span>
+            </button>
+            <Show when=move || !chat.is_new()>{delete}</Show>
         </div>
     }
     .into_any()
@@ -643,7 +686,11 @@ fn Dialogs(chat: Chat) -> impl IntoView {
     let delete = move |()| {
         close();
         let path = format!("chats/{}/delete", chat.id.get_untracked());
-        chat.write("POST", path, json!({}), "Not deleted");
+        chat.write_then("POST", path, json!({}), "Not deleted", move || {
+            if chat.id.try_with_untracked(String::is_empty) == Some(true) {
+                focus_field();
+            }
+        });
     };
     let clear = move |()| {
         close();

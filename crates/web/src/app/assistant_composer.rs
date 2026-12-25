@@ -1,5 +1,6 @@
 //! The message field with Send and Stop, and where the text goes.
 
+use super::icon::{icon, Icon};
 use super::{writes_elsewhere, Chat};
 use crate::app::client;
 use crate::app::ui;
@@ -16,6 +17,19 @@ fn provider_notice(profile: Option<&str>) -> String {
         None => "the AI provider of the active profile".to_owned(),
     };
     format!("Messages, memory and the hub text the Assistant reads go to {of}. Known secrets are masked.")
+}
+
+/// Why the last press did nothing.
+#[component]
+pub(super) fn ProblemNote(chat: Chat, id: &'static str) -> impl IntoView {
+    move || {
+        chat.problem.get().map(|p| {
+            let settings = p.profile.then(|| {
+                ui! { " "<a href=chat.session.link("/settings", "ai")>"Open Settings → AI"</a> }
+            });
+            ui! { <div id=id class="callout err" role="alert">{icon(Icon::Warning)}<span>{p.text}{settings}</span></div> }
+        })
+    }
 }
 
 /// The message field with Send, and Stop while a reply is written.
@@ -48,17 +62,8 @@ pub(super) fn Composer(chat: Chat) -> impl IntoView {
         });
         other.then(|| ui! { <p class="m-0 text-xs text-muted" role="status">"A reply is being written in another chat."</p> })
     };
-    let problem = move || {
-        chat.problem.get().map(|p| {
-            let settings = p.profile.then(|| {
-                ui! { " "<a href=chat.session.link("/settings", "ai")>"Open Settings → AI"</a> }
-            });
-            ui! { <p id="assistant-problem" class="m-0 text-sm text-err-text" role="alert">{p.text}{settings}</p> }
-        })
-    };
     ui! {
         <form class="chat-form" on:submit=submit>
-            {problem}
             {elsewhere}
             <label for="assistant-text" class="label">"Message (Enter sends, Shift+Enter starts a new line)"</label>
             <div class="flex gap-2 items-end">

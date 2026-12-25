@@ -3,6 +3,7 @@
 // real `claude`, `gh` or keychain is reached. Env: CHROME (default /usr/bin/google-chrome), BIN_DIR (default
 // ../../../target/debug).
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -138,6 +139,31 @@ export class Hub {
   chatMayEnd(yes) {
     const file = path.join(this.tmp, "chat.go");
     yes ? fs.writeFileSync(file, "") : fs.rmSync(file, { force: true });
+  }
+
+  /**
+   * A chat with an id of its own, `minutes` old: `messages` are `{role, state, text}`, `proposals` `{state, action, result,
+   * error}` and `facts` proposed memory entries, all of the last message's time unless they have `minutes`. Returns its id.
+   */
+  chat(title, { minutes = 0, messages = [], proposals = [], facts = [] } = {}) {
+    const id = randomUUID();
+    const at = (m) => Date.now() - Math.round(60000 * (m ?? minutes));
+    this.sql(`
+hub, chat, title, at, messages, proposals, facts = args
+c.execute("INSERT INTO assistant_chats(hub,id,title,created_ms,updated_ms) VALUES(?,?,?,?,?)", (hub, chat, title, at, at))
+for m in messages:
+    c.execute("INSERT INTO assistant_messages(hub,chat,role,state,text,at_ms) VALUES(?,?,?,?,?,?)", (hub, chat, m["role"], m.get("state", "done"), m["text"], m["at"]))
+for p in proposals:
+    c.execute("INSERT INTO assistant_actions(hub,chat,state,at_ms,json) VALUES(?,?,?,?,?)", (hub, chat, p["state"], p["at"], json.dumps({k: p.get(k) for k in ("action", "result", "error")})))
+for f in facts:
+    c.execute("INSERT INTO assistant_memory(hub,chat,state,text,at_ms) VALUES(?,?,'proposed',?,?)", (hub, chat, f["text"], f["at"]))`,
+      this.dir, id, title, at(), ...[messages, proposals, facts].map((all) => all.map((x) => ({ ...x, at: at(x.minutes) }))));
+    return id;
+  }
+
+  /** No chat, no memory: for a check that starts from nothing. */
+  noChats() {
+    this.sql("for t in ('chats', 'messages', 'actions', 'memory'): c.execute(f'DELETE FROM assistant_{t} WHERE hub=?', (args[0],))", this.dir);
   }
 
   claudeCalls() {

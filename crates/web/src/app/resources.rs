@@ -83,7 +83,7 @@ fn parts(stats: &Value) -> Vec<Part> {
     all
 }
 
-/// The "Hub resources" card.
+/// The "Hub resources" block of the Assistant's side column.
 #[component]
 pub fn Resources() -> impl IntoView {
     let session = use_session();
@@ -113,8 +113,8 @@ pub fn Resources() -> impl IntoView {
         }
     });
     ui! {
-        <section id="resources" class="card p-4 flex flex-col gap-3" aria-label="Hub resources">
-            <h2 class="m-0 text-sm font-semibold">"Hub resources"</h2>
+        <section id="resources" class="chat-block" aria-label="Hub resources">
+            <h3>"Hub resources"</h3>
             {move || stats.with(list)}
             {move || problem.get().map(|p| ui! { <p class="m-0 text-xs text-muted" role="status">{p}</p> })}
         </section>
