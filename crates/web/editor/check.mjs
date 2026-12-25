@@ -375,7 +375,7 @@ if (hub) {
     && loaded.callout.endsWith("2 human gates per intent (default).");
   checks.saveBar = toggled.unsaved && toggled.plan === "human" && toggled.preview === "Runs wait for you at Plan, Deploy and Maintain"
     && !discarded.unsaved && discarded.plan === loaded.plan && discarded.preview === loaded.preview
-    && JSON.stringify(out.workflow.bodyKeys) === '["gates","max_parallel","stage_timeout"]' && !saved.unsaved;
+    && JSON.stringify(out.workflow.bodyKeys) === '["auto_compact","gates","max_parallel","stage_timeout"]' && !saved.unsaved;
   // Keyboard focus: a section tab (moved with ArrowDown) and a segment show the accent ring.
   await set.focus("#tab-workflow");
   await set.keyboard.press("ArrowDown");

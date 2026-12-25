@@ -96,7 +96,8 @@ impl Args {
                 "--parent" | "--note" | "--reason" | "--harness" | "--hub" | "--name"
                 | "--task" | "--hints" | "--description" | "--revision" | "--repo" | "--limit"
                 | "--github" | "--path" | "--default-branch" | "--gates" | "--max-parallel"
-                | "--stage-timeout" | "--type" | "--title" | "--confirm" | "--discard-unsaved" => {
+                | "--stage-timeout" | "--auto-compact" | "--type" | "--title" | "--confirm"
+                | "--discard-unsaved" => {
                     let v = it.next().ok_or(format!("{x} needs a value"))?;
                     a.flags.push((x, v));
                 }

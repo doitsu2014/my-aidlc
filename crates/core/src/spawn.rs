@@ -337,6 +337,9 @@ pub fn argv(
     if !matches!(stage, "deploy" | "maintain") {
         a.extend(["--agent".into(), "dtech-aidlc-loop-manager".into()]);
     }
+    if let Some(tokens) = config::auto_compact(hub) {
+        a.extend(["--autocompact".into(), tokens.to_string().into()]);
+    }
     a.push("--strict-mcp-config".into());
     for d in dirs {
         a.extend(["--add-dir".into(), d.into()]);

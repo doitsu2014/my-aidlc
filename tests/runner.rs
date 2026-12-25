@@ -918,6 +918,27 @@ fn spawn_streams_readable_log_with_intent_model() {
 }
 
 /// AC9, AC10: the fake gets the session argv, the intent folder as cwd, and only allowlisted env.
+/// AC6: a saved threshold reaches the sessions of a hub opened again; "auto" adds no argument.
+#[test]
+fn spawn_passes_the_auto_compact_threshold() {
+    let threshold = |value: Value| {
+        let fx = hub_fixture(&[]);
+        let mut w = hub::workflow(&fx.hub).unwrap();
+        w["auto_compact"] = value;
+        hub::set_workflow(&fx.hub, &w, dtech_aidlc_core::audit::Via::Cli).unwrap();
+        let id = add(&fx, "A", 1);
+        // A new runner, as after a restart of the hub.
+        let mut r = runner_for(&fx, fake(&fx, ""), base_env(&fx));
+        r.tick(util::now_ms());
+        tick_until_exit(&mut r, &fx, &id);
+        let argv = call(&fx, 1).0;
+        let at = argv.iter().position(|a| a == "--autocompact")?;
+        Some(argv[at + 1].clone())
+    };
+    assert_eq!(threshold(json!(150_000)).as_deref(), Some("150000"));
+    assert_eq!(threshold(json!("auto")), None);
+}
+
 #[test]
 fn spawn_records_argv_cwd_env() {
     let fx = hub_fixture(&[]);

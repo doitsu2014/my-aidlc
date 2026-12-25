@@ -1,5 +1,5 @@
 #![cfg(unix)]
-//! Contract of a compaction with the real `claude` (AC3), driven by the real `Runner` against a
+//! Contract of a compaction with the real `claude` (AC3, AC7), driven by the real `Runner` against a
 //! scripted model on 127.0.0.1. No login and no real key; HOME is a temp folder. Ignored in CI:
 //! `cargo build && cargo test --test claude_contract -- --ignored --nocapture`.
 mod common;
@@ -37,6 +37,8 @@ struct Model {
     /// Responses since the last summary, when there was one.
     since_summary: Option<u64>,
     launched: bool,
+    /// Tokens each step adds, before and after a summary.
+    growth: (u64, u64),
 }
 
 impl Model {
@@ -71,10 +73,10 @@ impl Model {
         }
         // After the summary the context grows past the earlier trigger again.
         let tokens = match &mut self.since_summary {
-            None => 50_000 + 1_000 * self.finished as u64,
+            None => 50_000 + self.growth.0 * self.finished as u64,
             Some(n) => {
                 *n += 1;
-                5_000 + 10_000 * *n
+                5_000 + self.growth.1 * *n
             }
         };
         if self.finished == STEPS {
@@ -176,13 +178,31 @@ fn view(hub: &Path, id: &str) -> Value {
     session_live::view(hub, id, util::now_ms()).unwrap()
 }
 
-/// AC3: a request compacts the worker once, every step ran exactly once, and the override was
-/// back at 100, confirmed, while the worker still had steps to go.
-fn compacts_once_without_losing_a_step(worker: Worker) {
+/// What a session left behind.
+struct Ended {
+    view: Value,
+    log: String,
+    /// The `compact_boundary` rows of all transcripts, each with its file.
+    boundaries: Vec<(PathBuf, Value)>,
+}
+
+/// Runs a stage whose `worker` takes the scripted steps until its session ends, and checks that
+/// every step ran exactly once. `each` sees the hub, the intent and the view of every tick.
+fn run_stage(
+    worker: Worker,
+    growth: (u64, u64),
+    threshold: Option<u64>,
+    mut each: impl FnMut(&Path, &str, &Value),
+) -> Ended {
     let dir = tmp();
     let (hub, home) = (dir.join("hub"), dir.join("home"));
     hub::init(&home, &hub, Some("Hub")).unwrap();
     let hub = hub.canonicalize().unwrap();
+    if let Some(tokens) = threshold {
+        let mut w = hub::workflow(&hub).unwrap();
+        w["auto_compact"] = json!(tokens);
+        hub::set_workflow(&hub, &w, dtech_aidlc_core::audit::Via::Cli).unwrap();
+    }
     home::token_or_create(&home).unwrap();
     std::fs::write(
         dtech_aidlc_core::repos::path(&hub),
@@ -201,6 +221,7 @@ fn compacts_once_without_losing_a_step(worker: Worker) {
         finished: 0,
         since_summary: None,
         launched: false,
+        growth,
     });
     // The runner passes no endpoint on, so a wrapper sets the scripted one.
     let claude = dir.join("claude-wrapper");
@@ -237,7 +258,6 @@ fn compacts_once_without_losing_a_step(worker: Worker) {
         std::fs::read_to_string(intent::intent_dir(&hub, &id).join("runs/plan-1.log"))
             .unwrap_or_default()
     };
-    let (mut asked, mut agents_when_done) = (false, None);
     let t = Instant::now();
     loop {
         assert!(
@@ -248,49 +268,76 @@ fn compacts_once_without_losing_a_step(worker: Worker) {
         );
         r.tick(util::now_ms());
         let v = view(&hub, &id);
-        if !asked {
-            asked = session_live::request_compact(&hub, &id, util::now_ms()).is_ok();
-        } else if v["request"]["state"] != "requested" && agents_when_done.is_none() {
-            agents_when_done = Some(v["session"]["agents"].as_array().unwrap().len());
-        }
+        each(&hub, &id, &v);
         if v["session"]["state"] == "ended" {
             break;
         }
         std::thread::sleep(Duration::from_secs(1));
     }
 
-    let v = view(&hub, &id);
-    println!("{}", v["request"]);
-    assert_eq!(v["request"]["state"], "done", "{v}\n{}", log());
-    let compacted = v["request"]["compacted"].as_array().unwrap();
-    assert_eq!(compacted.len(), 1, "one compaction: {v}");
-    assert!(compacted[0]["after"].as_u64() < compacted[0]["before"].as_u64());
-    assert!(v["request"]["note"].is_null(), "100 was not confirmed: {v}");
-    let still_working = if worker == Worker::Main { 1 } else { 2 };
-    assert_eq!(agents_when_done, Some(still_working), "confirmed too late");
     let steps: Vec<String> = (1..=STEPS).map(|n| n.to_string()).collect();
     let ran = std::fs::read_to_string(steps_file).unwrap();
     assert_eq!(ran.lines().collect::<Vec<_>>(), steps);
     assert!(!log().contains("thrashing"), "{}", log());
     let run = runner::load(&hub, &id).unwrap().unwrap();
     assert_eq!((run.exit, run.spawns), (Some(0), 1), "{run:?}");
-    let compactions = boundaries(&dir.join("userhome"));
-    assert_eq!(compactions, 1, "compact boundaries in all transcripts");
+    Ended {
+        view: view(&hub, &id),
+        log: log(),
+        boundaries: boundaries(&dir.join("userhome")),
+    }
+}
+
+/// AC3: a request compacts the worker once, and the override was back at 100, confirmed, while the
+/// worker still had steps to go.
+fn compacts_once_without_losing_a_step(worker: Worker) {
+    let (mut asked, mut agents_when_done) = (false, None);
+    let ended = run_stage(worker, (1_000, 10_000), None, |hub, id, v| {
+        if !asked {
+            asked = session_live::request_compact(hub, id, util::now_ms()).is_ok();
+        } else if v["request"]["state"] != "requested" && agents_when_done.is_none() {
+            agents_when_done = Some(v["session"]["agents"].as_array().unwrap().len());
+        }
+    });
+    let v = &ended.view;
+    println!("{}", v["request"]);
+    assert_eq!(v["request"]["state"], "done", "{v}\n{}", ended.log);
+    let compacted = v["request"]["compacted"].as_array().unwrap();
+    assert_eq!(compacted.len(), 1, "one compaction: {v}");
+    assert!(compacted[0]["after"].as_u64() < compacted[0]["before"].as_u64());
+    assert!(v["request"]["note"].is_null(), "100 was not confirmed: {v}");
+    let still_working = if worker == Worker::Main { 1 } else { 2 };
+    assert_eq!(agents_when_done, Some(still_working), "confirmed too late");
+    assert_eq!(ended.boundaries.len(), 1, "{:?}", ended.boundaries);
+}
+
+/// AC7: with a threshold of 100000 the worker compacts by itself between 60,000 and 80,000 tokens.
+fn compacts_by_itself_below_the_threshold(worker: Worker) {
+    let ended = run_stage(worker, (3_000, 1_000), Some(100_000), |_, _, _| {});
+    let [(file, boundary)] = &ended.boundaries[..] else {
+        panic!("one compaction: {:?}", ended.boundaries);
+    };
+    let before = boundary["compactMetadata"]["preTokens"].as_u64().unwrap();
+    println!("compacted by itself at {before} tokens");
+    assert!((60_000..=80_000).contains(&before), "{boundary}");
+    let in_subagent = file.to_string_lossy().contains("/subagents/");
+    assert_eq!(in_subagent, worker != Worker::Main, "{}", file.display());
 }
 
 /// The `compact_boundary` rows in every transcript below `home`.
-fn boundaries(home: &Path) -> usize {
+fn boundaries(home: &Path) -> Vec<(PathBuf, Value)> {
     let mut folders = vec![home.join(".claude/projects")];
-    let mut found = 0;
+    let mut found = vec![];
     while let Some(folder) = folders.pop() {
         for e in std::fs::read_dir(folder).unwrap().flatten() {
             let path = e.path();
             if path.is_dir() {
                 folders.push(path);
             } else if path.extension().is_some_and(|x| x == "jsonl") {
-                let text = std::fs::read_to_string(path).unwrap();
-                let boundary = |l: &&str| l.contains(r#""subtype":"compact_boundary""#);
-                found += text.lines().filter(boundary).count();
+                let text = std::fs::read_to_string(&path).unwrap();
+                let rows = text.lines().filter_map(|l| serde_json::from_str(l).ok());
+                let boundaries = rows.filter(|r: &Value| r["subtype"] == "compact_boundary");
+                found.extend(boundaries.map(|r| (path.clone(), r)));
             }
         }
     }
@@ -313,4 +360,16 @@ fn compact_foreground_subagent() {
 #[ignore = "runs the real claude"]
 fn compact_background_subagent_after_the_main_turn_ended() {
     compacts_once_without_losing_a_step(Worker::Background);
+}
+
+#[test]
+#[ignore = "runs the real claude"]
+fn threshold_main_session() {
+    compacts_by_itself_below_the_threshold(Worker::Main);
+}
+
+#[test]
+#[ignore = "runs the real claude"]
+fn threshold_foreground_subagent() {
+    compacts_by_itself_below_the_threshold(Worker::Foreground);
 }

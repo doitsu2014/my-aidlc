@@ -8,7 +8,7 @@ use dtech_aidlc_core::audit::Via;
 use dtech_aidlc_core::keychain::{self, Keychain};
 use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::toolbox::Toolbox;
-use dtech_aidlc_core::{ai, github, home, hub, runner, util};
+use dtech_aidlc_core::{ai, config, github, home, hub, runner, util};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -762,20 +762,24 @@ fn put_general(ctx: &Ctx, o: &Obj) -> Response {
         .unwrap_or_else(|| get_hub_settings(ctx, "/api/settings/general"))
 }
 
-/// Exactly `{gates, max_parallel, stage_timeout}` with full values.
+/// `{gates, max_parallel, stage_timeout}` with full values, and `auto_compact` from newer clients.
 fn put_workflow(ctx: &Ctx, o: &Obj) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
     };
-    if !keys(o, &["gates", "max_parallel", "stage_timeout"]) {
+    let need = ["gates", "max_parallel", "stage_timeout"];
+    if !shape(o, &need, &[config::AUTO_COMPACT]) {
         return bad();
     }
-    hub_write(hub::set_workflow(
-        &h.path,
-        &serde_json::Value::Object(o.clone()),
-        Via::Board,
-    ))
-    .unwrap_or_else(|| get_hub_settings(ctx, "/api/settings/workflow"))
+    let body = serde_json::Value::Object(o.clone());
+    let saved = hub::set_workflow(&h.path, &body, Via::Board);
+    if matches!(&saved, Err((400, field)) if field == config::AUTO_COMPACT) {
+        let message = format!("Auto-compact threshold {}", config::AUTO_COMPACT_RULE);
+        let body = serde_json::json!({"error": "invalid_field", "field": config::AUTO_COMPACT,
+            "message": message});
+        return Response::err_json(400, "invalid_field", body);
+    }
+    hub_write(saved).unwrap_or_else(|| get_hub_settings(ctx, "/api/settings/workflow"))
 }
 
 /// Exactly one of `{"add": repo}`, `{"edit": {"name", "repo"}}`, `{"delete": name}`; returns the list.
@@ -1445,7 +1449,6 @@ fn get_agents(ctx: &Ctx) -> Response {
 /// `{"agent", "model"}` sets (or with `default`, clears) an agent's model; `{"reload": agent}`
 /// writes its effective model to the installed agent files again. Audited; returns the GET body.
 fn put_agents(ctx: &Ctx, o: &Obj) -> Response {
-    use dtech_aidlc_core::config;
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
     };
@@ -3350,6 +3353,47 @@ pub(crate) mod tests {
             (r.status, &json(&r)["max_parallel"]),
             (200, &serde_json::json!(4))
         );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC6: the three-key form leaves the threshold, the four-key form sets it, and a wrong one is
+    /// refused with the range.
+    #[test]
+    fn workflow_put_auto_compact() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let wf = "/api/settings/workflow";
+        let set = |value: serde_json::Value| {
+            let body = workflow_body(&ctx, &token, |v| v["auto_compact"] = value.clone());
+            put(&ctx, wf, &body, &token)
+        };
+        assert_eq!(json(&get(&ctx, wf, &token))["auto_compact"], "auto");
+        let r = set(150_000.into());
+        assert_eq!(
+            (r.status, &json(&r)["auto_compact"]),
+            (200, &150_000.into())
+        );
+        let three = workflow_body(&ctx, &token, |v| {
+            v.as_object_mut().unwrap().remove("auto_compact");
+        });
+        let r = put(&ctx, wf, &three, &token);
+        assert_eq!(
+            (r.status, &json(&r)["auto_compact"]),
+            (200, &150_000.into())
+        );
+        for wrong in [
+            serde_json::json!(99_999),
+            1_000_001.into(),
+            1.5.into(),
+            "much".into(),
+        ] {
+            let r = set(wrong.clone());
+            assert_eq!(r.status, 400, "{wrong}");
+            let message = json(&r)["message"].as_str().unwrap().to_owned();
+            assert!(message.contains("100000 to 1000000"), "{message}");
+        }
+        let extra = workflow_body(&ctx, &token, |v| v["other"] = 1.into());
+        assert_eq!(put(&ctx, wf, &extra, &token).status, 400);
+        assert_eq!(json(&get(&ctx, wf, &token))["auto_compact"], 150_000);
         std::fs::remove_dir_all(parent).unwrap();
     }
 

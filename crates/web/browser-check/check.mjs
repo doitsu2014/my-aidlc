@@ -25,6 +25,33 @@ await main(async () => {
   }
 });
 
+/** Settings -> Workflow: the auto-compact threshold is refused with its range, saved, and set back. */
+async function threshold(hub, page, name, shot) {
+  await hub.open(page, "/settings", "workflow");
+  await until(() => page.$("#runner-limits summary"));
+  await page.click("#runner-limits summary");
+  await page.select("#compact-mode", "number");
+  const panel = () => textOf(page, "#settings-panel");
+  const save = () => page.$$eval("#settings-panel button", (bs) => bs.find((b) => b.textContent === "Save").click());
+  await until(() => page.$("#compact-at"));
+  await page.type("#compact-at", "99999");
+  await save();
+  check("SC-AC6", await until(async () => (await panel()).includes("100000 to 1000000")), `${name}: 99999 is refused with the range`);
+  await shot("threshold-refused");
+  await page.$eval("#compact-at", (i) => i.select());
+  await page.type("#compact-at", "150000");
+  await save();
+  check("SC-AC6", await until(async () => (await panel()).includes("Saved.")), `${name}: 150000 is saved`);
+  await shot("threshold-saved");
+  await hub.open(page, "/settings", "workflow");
+  check("SC-AC6", await until(() => page.$eval("#compact-at", (i) => i.value === "150000").catch(() => false)), `${name}: it is there after a reload`);
+  check("SC-AC6", (await textOf(page, "#runner-limits summary")).includes("auto-compact at 150000 tokens"), `${name}: the closed fold says it`);
+  await page.click("#runner-limits summary");
+  await page.select("#compact-mode", "auto");
+  await save();
+  check("SC-AC6", await until(async () => (await panel()).includes("Saved.")), `${name}: Claude's default is saved`);
+}
+
 async function run(hub, name, page, { version, big, small }) {
   const shot = (what) => page.screenshot({ path: path.join(out, `${name}-${what}.png`) });
   const rows = () => page.$$eval(ROWS, (r) => r.length);
@@ -67,6 +94,7 @@ async function run(hub, name, page, { version, big, small }) {
   await telemetry(small);
   check("AC12", (await rows()) === 12 && !(await page.$(PAGER)), `${name}: 12 events have no pager`);
   await shot("events-no-pager");
+  await threshold(hub, page, name, shot);
   check("AC16", page.problems.length === 0, `${name}: no script error or policy message ${page.problems.join("; ")}`);
   await page.close();
 }
