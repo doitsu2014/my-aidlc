@@ -100,6 +100,19 @@ For a chat the fake `claude` runs `fake-chat.py`, which starts the hub's real to
 and clears by keyboard only, reloads, and shows a gate request, a profile problem and a machine without a GPU. The host
 name in the pictures is made up. The real `claude` is covered by `tests/claude_contract.rs`.
 
+`assistant-ui.mjs` runs after that on the same hub, at both sizes, and prints its own count (`assistant-ui: n ok, m failed`).
+`node assistant.mjs <screenshot-dir> ui` runs only this part. Its labels are `UI-AC1` and so on: the acceptance criteria of
+the intent that redesigned the page. It covers the chat list, a new chat, messages and their copy buttons, a message while
+the hub has not answered, motion, scrolling, the six states of a proposal, "Try again", the message field, the notice, the
+page without the Assistant, and the keyboard.
+
+- `hub.chat(title, {messages, proposals, facts, minutes})` puts a chat into the hub's database, for states that a person
+  cannot make quickly (expired, result unknown). `hub.noChats()` empties the page.
+- A word in the message picks the fake reply: "Fail" fails, "Think" waits for `chatMayStart(true)` before its first word,
+  "report" gives a table and two code blocks, and "explain" proposes something and then goes on, so that it can be stopped.
+- The clipboard is the real one. The checks of a refused and a missing one replace it in the page.
+- One check waits up to 35 s for a proposal to expire on an idle page, on desktop only.
+
 ## layout.mjs: how much each page shows
 
 `node layout.mjs <screenshot-dir>` opens each screen of its list at 1440x900 and 375x812, in dark and light,

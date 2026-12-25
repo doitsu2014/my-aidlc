@@ -292,7 +292,7 @@ pub(super) fn ToLatest(chat: Chat) -> impl IntoView {
         false => "Newest message",
     };
     let go = move |_| {
-        chat.to_end();
+        chat.jump_to_end();
         // The button goes away.
         if let Some(log) = chat.log.get_untracked() {
             let _ = log.focus();

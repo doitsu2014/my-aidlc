@@ -402,10 +402,12 @@ impl Chat {
         let Some(el) = self.shown_log() else {
             return;
         };
+        // The person, or a focus, may have scrolled up a moment ago: the browser tells it late.
+        self.scrolled();
         if self.at_end.get_untracked() {
             el.set_scroll_top(el.scroll_height());
+            self.scrolled();
         }
-        self.scrolled();
     }
 
     /// Looks at which part of the conversation is in view.
@@ -432,11 +434,20 @@ impl Chat {
         (log.client_height() > 0).then_some(log)
     }
 
-    /// Goes to the end of the conversation and follows it from now on.
+    /// Follows the conversation from now on; what is drawn next moves the view to its end.
     fn to_end(self) {
         self.at_end.set(true);
         self.new_card.set(false);
+        self.top.set_value(0);
         next_tick(move || self.follow_log());
+    }
+
+    /// Goes to the end of what is drawn, at once: a late move could take the view away from what
+    /// the person looks at next.
+    fn jump_to_end(self) {
+        self.at_end.set(true);
+        self.top.set_value(0);
+        self.follow_log();
     }
 
     /// Shows an empty chat, ready to type.

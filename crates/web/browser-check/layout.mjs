@@ -447,9 +447,35 @@ async function layersKept(hub) {
   await page.close();
 }
 
-/** The Assistant: a new chat, and one with a proposal, a proposed memory entry and saved ones. */
+const REPLY = `Three runs failed this week.
+
+## Failed runs
+
+| Intent | Stage | Ended | Reason | Session |
+|---|---|---|---|---|
+| export-the-orders-as-csv | build | 25 Dec, 09:12 | export test timed out after 30 s | 6f1c02aa |
+| rename-orders | deploy | 23 Dec, 11:05 | push refused, no workflow permission | c03a5f7e |
+
+\`\`\`bash
+EXPORT_ROWS=10000 cargo test --test export -- --nocapture --test-threads=1 large_report_is_exported_in_time
+\`\`\`
+
+- The query reads all rows first.
+- The limit is in \`api/tests/export.rs\`.`;
+
+/**
+ * The Assistant: a new chat, a long one, proposals in every state, a failed reply, memory with resources, and eight older
+ * chats in the list.
+ */
 function assistantScreens(hub) {
   const add = (name, ready, more = {}) => ({ name: `assistant-${name}`, route: "/assistant", limit: "assistant", ready, inView: [["#assistant-text"], ["#assistant-send"]], ...more });
+  // By its title: the newest chat is not always the same one.
+  const shows = (title) => (page) =>
+    until(() => page.evaluate((title) => {
+      const row = [...document.querySelectorAll(".chat-row")].find((r) => r.querySelector("span").textContent === title);
+      if (row?.ariaCurrent !== "true") row?.click();
+      return row?.ariaCurrent === "true";
+    }, title), 1500);
   const ask = async (page, text, ready) => {
     // Every size and theme uses the same chat.
     if (await until(() => page.$(ready), 1500)) return;
@@ -459,6 +485,7 @@ function assistantScreens(hub) {
     await page.waitForSelector("#assistant-send");
   };
   const work = async (page) => {
+    if (!(await shows("Make a task for it")(page))) await page.click("#chat-new");
     await ask(page, "Make a task for it", '[id^="proposal-"]');
     await ask(page, "Remember this", '[id^="fact-"]');
   };
@@ -469,9 +496,36 @@ function assistantScreens(hub) {
   hub.sql(`
 for text in ("Release only when no session runs.", "The export has to stay fast with large reports."):
     c.execute("INSERT INTO assistant_memory(hub,state,text,at_ms) VALUES(?,'saved',?,1)", (args[0], text))`, hub.dir);
+  const said = (role, text, state) => ({ role, text, state: state ?? "done" });
+  for (let i = 8; i > 0; i--) hub.chat(`Older question ${i}`, { minutes: 1440 * i, messages: [said("person", `Older question ${i}`), said("assistant", "One gate waits.")] });
+  hub.chat("Which runs failed?", { minutes: 5, messages: [said("person", "Which runs failed?"), said("assistant", REPLY), said("person", "And why?"), said("assistant", "The query is slow.")] });
+  const task = { kind: "create_task", title: "Export times out on large reports", type: "bug", repo_hints: ["api"], description: "Export stops after 30 s." };
+  hub.chat("Plan the work", {
+    minutes: 4,
+    messages: [said("person", "Plan the work")],
+    proposals: [
+      { state: "done", action: task, result: "t-0021" },
+      { state: "dismissed", action: { kind: "edit_task", task: "t-0019", title: "Export in the background" } },
+      { state: "expired", action: { kind: "pause", intent: "page-the-invoices" } },
+      { state: "failed", action: { kind: "run", intent: "rename-orders" }, error: "the intent is already running" },
+      { state: "claimed", action: { kind: "retry", intent: "export-the-orders-as-csv" } },
+    ],
+  });
+  hub.chat("Look at the failed run", { minutes: 3, messages: [said("person", "Look at the failed run"), said("assistant", "I looked at the first run.\n\nThe AI call failed: 529 overloaded", "failed")] });
+  const details = async (page) => {
+    await shows("Which runs failed?")(page);
+    await page.click("#chat-details");
+    // The pictures show no real machine.
+    await until(() => page.evaluate(() => document.querySelector("#resources")?.textContent.includes("hub-host")));
+  };
   return [
     add("new", ".memory-row", { primaries: 1, open: (page) => page.click("#chat-new") }),
     add("proposals", '[id^="fact-"]', { open: work }),
+    // Two replies and one code block have a copy button each; these grow with the chat.
+    add("long", ".md-copy", { open: shows("Which runs failed?"), extra: 3 }),
+    add("decided", ".proposal.unknown", { open: shows("Plan the work") }),
+    add("failed", "#retry", { open: shows("Look at the failed run") }),
+    add("details", ".memory-row", { open: details, before: (page) => page.change("/api/resources", (v) => ({ ...v, host: "hub-host" })) }),
     add("memory", `${DIALOG} textarea`, { limit: undefined, inView: undefined, dialog: true, open: memory("add") }),
     add("clear", `${DIALOG} .btn-danger`, { limit: undefined, inView: undefined, dialog: true, open: memory("clear") }),
   ];
@@ -615,6 +669,7 @@ await main(async () => {
 /** Opens a screen, saves its picture and runs every check that applies to it. */
 async function look(hub, page, screen, size, theme) {
   const what = `${size} ${theme} ${screen.name}`;
+  await screen.before?.(page);
   await hub.open(page, screen.route, screen.anchor);
   if (screen.open) await screen.open(page, size);
   if (screen.ready && !(await until(() => page.$(screen.ready), 10000))) throw new Error(`${what}: ${screen.ready} is not there`);

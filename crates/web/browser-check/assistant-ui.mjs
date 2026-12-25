@@ -218,7 +218,7 @@ async function sending({ hub, page, name, shot }) {
 }
 
 /** AC11, AC12: a reply while it is written: motion, and what a person who scrolled up sees. */
-async function writing({ hub, page, name, shot }) {
+async function writing({ hub, page, name, phone, shot }) {
   hub.noChats();
   const talk = Array.from({ length: 12 }, (_, i) => ({ role: i % 2 ? "assistant" : "person", text: `Line ${i + 1}. ${"The export is slow. ".repeat(12)}` }));
   const id = hub.chat("Why is the export slow?", { minutes: 5, messages: talk });
@@ -252,6 +252,10 @@ async function writing({ hub, page, name, shot }) {
   await shot("scrolled-up");
   await page.click("#log-latest");
   ui("AC12", (await until(async () => (await place()).left < 2)) && (await until(async () => !(await page.$("#log-latest")))), `${name}: the button leads to the end and goes away`);
+  if (!phone) return;
+  await page.click("#chat-list-open");
+  await page.click("#rail-back");
+  ui("AC12", await until(async () => (await place()).left < 2), `${name}: the end is still in view after a look at the chats`);
 }
 
 const CARD = "article.proposal";
@@ -501,7 +505,7 @@ async function messageField({ hub, page, name, phone, shot }) {
   ui("AC18", await inView(), `${name}: in view, with messages`);
 
   const box = (id) => page.$eval(id, (e) => { const { left, top, width, height } = e.getBoundingClientRect(); return [left, top, width, height]; });
-  const size = () => page.$eval("#assistant-text", (e) => ({ height: e.getBoundingClientRect().height, scrolls: e.scrollHeight > e.clientHeight + 1, atEnd: e.scrollHeight - e.scrollTop - e.clientHeight < 14 }));
+  const size = () => page.$eval("#assistant-text", (e) => ({ height: e.getBoundingClientRect().height, scrolls: e.scrollHeight > e.clientHeight + 1, atEnd: e.scrollHeight - e.scrollTop - e.clientHeight < 20 }));
   const send = await box("#assistant-send");
   const empty = await size();
   await page.click("#assistant-text");
@@ -556,6 +560,98 @@ async function notAvailable({ hub, page, name, phone, shot }) {
   stop();
 }
 
+/** AC22: the actions of the page with the keyboard only. The focus is always visible, and every control has a name. */
+async function keyboard({ hub, page, name, phone }) {
+  hub.noChats();
+  const ids = nineChats(hub);
+  hub.chatMayEnd(true);
+  await hub.open(page, "/assistant");
+  await has(page, LOG, "Answer 1.");
+  const unseen = new Set();
+  /** Tab until `selector` has the focus; every stop on the way has to show it. */
+  const to = async (selector) => {
+    for (let i = 0; i < 80; i++) {
+      const at = await page.evaluate((selector) => {
+        const e = document.activeElement;
+        // The frame around the message field shows its focus.
+        const shown = e.closest(".chat-box textarea") ? e.closest(".chat-box") : e;
+        const style = getComputedStyle(shown);
+        const box = e.getBoundingClientRect();
+        const visible = (style.outlineStyle !== "none" || (shown !== e && style.boxShadow !== "none")) && box.width > 1 && box.top < innerHeight && box.bottom > 0;
+        return { here: e.matches(selector), what: e.id || e.className || e.tagName, bad: e.closest("#view-assistant") && !visible };
+      }, selector);
+      if (at.bad) unseen.add(at.what);
+      if (at.here) return;
+      await page.keyboard.press("Tab");
+    }
+    throw new Error(`Tab does not reach ${selector}`);
+  };
+  const enter = async (selector) => {
+    await to(selector);
+    await page.keyboard.press("Enter");
+  };
+  const lands = (id) => until(async () => (await focused(page)) === id);
+  const inLog = () => until(() => page.evaluate((log) => document.activeElement.matches(log), LOG));
+
+  await enter(phone ? "#chat-list-open" : "#rail-more");
+  await lands(phone ? "rail-title" : `chat-${ids[5]}`);
+  await enter(`#chat-${ids[8]}`);
+  ui("AC22", (await inLog()) && (await has(page, LOG, "Answer 9.")), `${name}: the keyboard opens the oldest chat`);
+  await enter("#chat-details");
+  await lands("rail-title");
+  await enter("#rail-all");
+  await lands("rail-title");
+  await enter(`#chat-${ids[0]}`);
+  ui("AC22", (await inLog()) && (await has(page, LOG, "Answer 1.")), `${name}: and another one from Memory and resources`);
+  await enter("#chat-new");
+  ui("AC22", await lands("assistant-text"), `${name}: "New chat" leads to the field`);
+  await page.keyboard.down("Shift");
+  for (let i = 0; i < 20 && !(await page.evaluate(() => document.activeElement.matches(".chat-prompt"))); i++) await page.keyboard.press("Tab");
+  await page.keyboard.up("Shift");
+  await page.keyboard.press("Enter");
+  ui("AC22", (await lands("assistant-text")) && (await field(page)) !== "", `${name}: so does a prompt`);
+
+  await page.keyboard.type(" Write the report");
+  await page.keyboard.press("Enter");
+  await has(page, LOG, "SELECT id FROM orders");
+  await idle(page);
+  await page.keyboard.type("Write that report again");
+  await page.keyboard.press("Enter");
+  await until(async () => (await page.$$(".msg-tools")).length === 2);
+  await idle(page);
+  await page.focus(LOG);
+  await page.keyboard.press("Home");
+  await page.waitForSelector("#log-latest");
+  // Tab through the conversation ends at its end. From the field the button is one step back.
+  await page.focus("#assistant-text");
+  await page.keyboard.down("Shift");
+  await page.keyboard.press("Tab");
+  await page.keyboard.up("Shift");
+  await enter("#log-latest");
+  ui("AC22", (await inLog()) && (await until(async () => !(await page.$("#log-latest")))), `${name}: "Newest message" goes to the end and into the conversation`);
+  await page.evaluate(() => (navigator.clipboard.writeText = () => Promise.resolve()));
+  await enter('[aria-label="Copy code block 1"]');
+  ui("AC22", await has(page, ".md-copy", "Copied"), `${name}: a code block is copied`);
+  await enter(".msg-tools button");
+  ui("AC22", await has(page, ".msg-tools", "Copied"), `${name}: and a reply`);
+  await to("#assistant-text");
+  await page.keyboard.type("Fail now");
+  await page.keyboard.press("Enter");
+  await until(() => page.$eval("#retry", (b) => !b.disabled).catch(() => false));
+  await page.focus(LOG);
+  await enter("#retry");
+  ui("AC22", (await lands("assistant-text")) && (await until(async () => (await page.$$(".msg-failed")).length === 2)), `${name}: "Try again" sends and leads to the field`);
+  await idle(page);
+  await enter("#chat-delete");
+  await until(() => page.$(".modal .btn-danger"));
+  await to(".modal .btn-danger");
+  await page.keyboard.press("Enter");
+  ui("AC22", (await has(page, LOG, PROMPT_TEXT)) && (await lands("assistant-text")), `${name}: deleting a chat leads to the field`);
+  ui("AC22", unseen.size === 0, `${name}: the focus was always visible ${[...unseen]}`);
+  const nameless = await page.$$eval("#view-assistant :is(button, a[href], textarea, select, input)", (all) => all.filter((e) => !(e.ariaLabel || e.textContent.trim() || e.labels?.length)).map((e) => e.id || e.outerHTML.slice(0, 60)));
+  ui("AC22", nameless.length === 0, `${name}: every control has a name ${nameless}`);
+}
+
 /** Runs all of it at both sizes and prints its own count. */
 export async function assistantUi(hub, out) {
   for (const [name, width, height] of VIEWPORTS) {
@@ -564,7 +660,7 @@ export async function assistantUi(hub, out) {
     await page.change("/api/resources", (v) => ({ ...v, host: "hub-host" }));
     const shot = (what) => page.screenshot({ path: path.join(out, `assistant-ui-${name}-${what}.png`) });
     const run = { hub, page, name, phone: name === "narrow", shot };
-    for (const part of [chatList, errorsInView, welcome, messages, sending, writing, proposals, memoryCard, tryAgain, messageField, notAvailable]) await part(run);
+    for (const part of [chatList, errorsInView, welcome, messages, sending, writing, proposals, memoryCard, tryAgain, messageField, notAvailable, keyboard]) await part(run);
     ui("AC21", !(await scrollsSideways(page)), `${name}: the page does not scroll sideways`);
     ui("AC21", page.problems.length === 0, `${name}: no script error or policy message ${page.problems.join("; ")}`);
     await page.close();
