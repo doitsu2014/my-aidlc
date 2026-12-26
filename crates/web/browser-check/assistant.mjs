@@ -1,6 +1,8 @@
 // Browser check: the Assistant page (AC9, AC12, AC17, AC18, AC19), with the keyboard only. Its replies come from
-// fake-chat.py through the hub's real tool server. Usage: node assistant.mjs <screenshot-dir>. See README.md.
+// fake-chat.py through the hub's real tool server. Usage: node assistant.mjs <screenshot-dir> [ui]; `ui` runs only the
+// checks of assistant-ui.mjs, which otherwise follow on the same hub. See README.md.
 import path from "node:path";
+import { assistantUi } from "./assistant-ui.mjs";
 import { check, focused, Hub, main, outDir, scrollsSideways, textOf, until, VIEWPORTS } from "./fixture.mjs";
 
 const out = outDir();
@@ -29,7 +31,7 @@ await main(async () => {
   try {
     const intent = hub.intent("Export the orders as CSV", "design", { repos: ["api"], ready: true, policy: "human" });
     await hub.serve();
-    for (const [name, width, height] of VIEWPORTS) {
+    for (const [name, width, height] of process.argv[3] === "ui" ? [] : VIEWPORTS) {
       const page = await hub.page(width, height);
       const shot = (what) => page.screenshot({ path: path.join(out, `assistant-${name}-${what}.png`) });
       const tasks = () => JSON.parse(hub.cli(["task", "list", "--json"])).length;
@@ -103,6 +105,8 @@ await main(async () => {
       await toButton(page, '[id^="fact-"]', "Save to memory");
       await page.keyboard.press("Enter");
       check("AC10", await has(page, ".memory-row", "Prefer small tasks."), `${name}: saved after the confirmation`);
+      await toId(page, "chat-details");
+      await page.keyboard.press("Enter");
       await toId(page, "memory-add");
       await page.keyboard.press("Enter");
       await until(async () => (await focused(page)) === "memory-text");
@@ -117,6 +121,9 @@ await main(async () => {
       await toButton(page, DIALOG, "Clear all");
       await page.keyboard.press("Enter");
       check("AC18", await has(page, "#memory", "Nothing saved."), `${name}: Clear all empties the memory`);
+      await toId(page, name === "narrow" ? "rail-back" : "chat-details");
+      await page.keyboard.press("Enter");
+      await until(async () => (await focused(page)) === "chat-details" && !(await page.$eval("#memory", (e) => e.checkVisibility())));
 
       // ---- A gate stays with a person ----
       await say(`Approve ${intent}`);
@@ -156,6 +163,7 @@ await main(async () => {
       check("AC19", page.problems.length === 0, `${name}: no script error or policy message ${page.problems.join("; ")}`);
       await page.close();
     }
+    await assistantUi(hub, out);
   } finally {
     await hub.close();
   }

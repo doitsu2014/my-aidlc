@@ -2,6 +2,7 @@
 //! in memory only, sent only as `Authorization: Bearer`. In-app links keep `location.hash`, so a
 //! reload still signs in. Nothing here runs during the server render.
 
+use super::assistant::icon::{icon, Icon};
 use super::ui;
 use leptos::prelude::*;
 use serde_json::Value;
@@ -153,6 +154,73 @@ pub fn copy_text(text: &str) {
     let _ = text;
 }
 
+/// Copies text to the clipboard; whether the browser says that it did (client only).
+pub async fn copy_checked(text: &str) -> bool {
+    #[cfg(feature = "hydrate")]
+    return browser::copy_checked(text).await;
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = text;
+        false
+    }
+}
+
+/// How long a copy button says what came of it.
+const COPY_NOTE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Copies `text`, and says "Copied" only when the browser did. `name` is for a button whose label
+/// does not say what it copies.
+#[component]
+pub fn CopyButton(
+    label: &'static str,
+    #[prop(optional, into)] name: Option<String>,
+    text: String,
+) -> impl IntoView {
+    let copied = RwSignal::new(None::<bool>);
+    let press = StoredValue::new(0_u32);
+    let text = StoredValue::new(text);
+    let copy = move |_| {
+        spawn(async move {
+            let done = copy_checked(&text.get_value()).await;
+            // The reply may be gone by now.
+            let Some(this) = press.try_update_value(|n| {
+                *n += 1;
+                *n
+            }) else {
+                return;
+            };
+            let _ = copied.try_set(Some(done));
+            let forget = move || {
+                if press.try_get_value() == Some(this) {
+                    let _ = copied.try_set(None);
+                }
+            };
+            set_timeout(forget, COPY_NOTE);
+        });
+    };
+    let words = move || {
+        let (sign, words) = match copied.get() {
+            None => (Icon::Copy, label),
+            Some(true) => (Icon::Check, "Copied"),
+            Some(false) => (Icon::Cross, "Not copied"),
+        };
+        ui! { {icon(sign)}{words} }
+    };
+    // What came of it is not hidden behind the name.
+    let name = move || name.clone().filter(|_| copied.get().is_none());
+    let note = move || {
+        match copied.get() {
+        None => ().into_any(),
+        Some(true) => ui! { <span class="sr-only">"Copied"</span> }.into_any(),
+        Some(false) => ui! { <span class="sr-only">"Not copied. "</span>"Select the text and copy it yourself." }.into_any(),
+    }
+    };
+    ui! {
+        <button type="button" class="btn btn-ghost btn-sm" aria-label=name on:click=copy>{words}</button>
+        <span class="text-xs text-muted" role="status">{note}</span>
+    }
+}
+
 /// Returns a function that navigates in the app and keeps `location.hash` (the token).
 pub fn use_navigate_keep_hash() -> impl Fn(&str) + Clone + 'static {
     let navigate = leptos_router::hooks::use_navigate();
@@ -214,11 +282,15 @@ pub fn focus(id: &str) {
 }
 
 /// The id of the element that has the keyboard focus.
-#[cfg(feature = "hydrate")]
 pub fn focused() -> String {
-    let document = web_sys::window().and_then(|w| w.document());
-    let active = document.and_then(|d| d.active_element());
-    active.map(|el| el.id()).unwrap_or_default()
+    #[cfg(feature = "hydrate")]
+    {
+        let document = web_sys::window().and_then(|w| w.document());
+        let active = document.and_then(|d| d.active_element());
+        active.map(|el| el.id()).unwrap_or_default()
+    }
+    #[cfg(not(feature = "hydrate"))]
+    String::new()
 }
 
 /// The element that has the keyboard focus; `None` when it is the page itself.
@@ -449,6 +521,19 @@ mod browser {
         if let Some(w) = web_sys::window() {
             let _ = w.navigator().clipboard().write_text(text);
         }
+    }
+
+    pub async fn copy_checked(text: &str) -> bool {
+        let Some(window) = web_sys::window() else {
+            return false;
+        };
+        // Missing outside a secure context, where calling it would throw.
+        let found = js_sys::Reflect::get(&window.navigator(), &JsValue::from_str("clipboard"));
+        let Some(clipboard) = found.ok().filter(|c| c.is_object()) else {
+            return false;
+        };
+        let clipboard: web_sys::Clipboard = clipboard.unchecked_into();
+        JsFuture::from(clipboard.write_text(text)).await.is_ok()
     }
 
     async fn request(

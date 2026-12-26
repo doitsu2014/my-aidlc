@@ -122,6 +122,33 @@ pub fn fmt(ts: &str, offset_min: i32) -> String {
         .unwrap_or_default()
 }
 
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// A time beside a chat or a message, as short as it is clear at `now`: `14:02`, `Yesterday`,
+/// `22 Dec` or `22 Dec 2025`, in local time (`offset_min` east of UTC).
+pub fn short_time(ms: f64, now: f64, offset_min: i32) -> String {
+    let day = |ms: f64| {
+        let secs = (ms / 1000.0).floor() as i64 + i64::from(offset_min) * 60;
+        secs.div_euclid(86_400)
+    };
+    let (that, today) = (day(ms), day(now));
+    if that == today {
+        return fmt_ms(ms, offset_min)[11..16].to_owned();
+    }
+    if that == today - 1 {
+        return "Yesterday".to_owned();
+    }
+    let ((year, month, date), (this_year, ..)) = (civil_from_days(that), civil_from_days(today));
+    let month = MONTHS[month as usize - 1];
+    if year == this_year {
+        format!("{date} {month}")
+    } else {
+        format!("{date} {month} {year}")
+    }
+}
+
 /// The Monitor's last-load line in local time: `Updated 15:55 · UTC+7` (`UTC+5:30`, `UTC-3:30`,
 /// `UTC+0`: minutes only when not zero).
 pub fn updated_label(ms: f64, offset_min: i32) -> String {
@@ -2209,6 +2236,37 @@ mod tests {
     }
 
     /// AC30
+    #[test]
+    fn short_time_names_the_day_as_a_person_would() {
+        let short = |ts: &str, now: &str, offset| {
+            short_time(parse_ts(ts).unwrap(), parse_ts(now).unwrap(), offset)
+        };
+        let now = "2026-01-02T14:30:00Z";
+        for (ts, want) in [
+            ("2026-01-02T14:02:59Z", "14:02"),
+            ("2026-01-02T00:00:00Z", "00:00"),
+            ("2026-01-01T23:59:59Z", "Yesterday"),
+            ("2026-01-01T00:00:00Z", "Yesterday"),
+            ("2025-12-31T23:59:59Z", "31 Dec 2025"),
+            // The clock of this browser is behind.
+            ("2026-01-03T00:00:00Z", "3 Jan"),
+        ] {
+            assert_eq!(short(ts, now, 0), want, "{ts}");
+        }
+        assert_eq!(
+            short("2026-12-22T09:00:00Z", "2026-12-25T09:00:00Z", 0),
+            "22 Dec"
+        );
+        assert_eq!(
+            short("2025-12-31T09:00:00Z", "2026-01-01T09:00:00Z", 0),
+            "Yesterday"
+        );
+        // 23:30 UTC is the next morning in UTC+7, and still the day before in UTC-3:30.
+        let late = "2026-01-01T23:30:00Z";
+        assert_eq!(short(late, now, 420), "06:30");
+        assert_eq!(short(late, now, -210), "Yesterday");
+    }
+
     #[test]
     fn context_unknown_parts_read_unknown_never_zero() {
         let agent = |tokens: Value, window: Value, percent: Value| {
