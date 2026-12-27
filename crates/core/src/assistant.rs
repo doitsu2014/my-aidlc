@@ -1,7 +1,9 @@
 //! The Assistant's chats, memory and proposals of one hub, in the machine database. The Assistant
 //! can only propose: [`confirm`] is the one place that acts, on the stored proposal, once, after a
-//! person confirmed it. What it can do at most is the closed list of [`ActionKind`]; a gate
-//! decision, a deletion or a setting cannot be expressed.
+//! person confirmed it. What it can do at most is the closed list of [`ActionKind`]: it can answer
+//! an intent's questions, approve or reject a ready stage (a deploy is approved on the intent page,
+//! which checks CI first) and go back to an earlier stage; a deletion or a setting cannot be
+//! expressed.
 
 use crate::ask::{refuse, Refused};
 use crate::audit::{self, Scope, Via};
@@ -50,6 +52,30 @@ pub enum ActionKind {
     Pause {
         intent: String,
     },
+    /// Answers the pending questions (`{<qid>: {choices?, text?}}`) and/or leaves a note.
+    Answer {
+        intent: String,
+        answers: Option<Value>,
+        note: Option<String>,
+    },
+    /// Approves the open, ready stage.
+    Approve {
+        intent: String,
+        stage: String,
+        reason: Option<String>,
+    },
+    /// Sends the open, ready stage back with a note.
+    Reject {
+        intent: String,
+        stage: String,
+        reason: String,
+    },
+    /// Goes back from the open stage to an earlier one, with a note.
+    GoBack {
+        intent: String,
+        to: String,
+        reason: String,
+    },
 }
 
 fn invalid(message: impl Into<String>) -> Refused {
@@ -77,6 +103,22 @@ impl Taken {
     fn task_type(&mut self) -> Result<Option<TaskType>, Refused> {
         let parse = |t: String| TaskType::parse(&t).map_err(|(_, m)| invalid(m));
         self.text("type")?.map(parse).transpose()
+    }
+
+    fn object(&mut self, key: &str) -> Result<Option<Value>, Refused> {
+        match self.0.shift_remove(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v @ Value::Object(_)) => Ok(Some(v)),
+            Some(_) => Err(invalid(format!("{key} must be an object"))),
+        }
+    }
+
+    fn stage(&mut self, key: &str) -> Result<String, Refused> {
+        let s = self.need(key)?;
+        match crate::stages::get(&s) {
+            Some(_) => Ok(s),
+            None => Err(invalid(format!("{key} {s} is not a stage"))),
+        }
     }
 
     fn hints(&mut self) -> Result<Option<Vec<String>>, Refused> {
@@ -120,6 +162,45 @@ impl ActionKind {
             "pause" => ActionKind::Pause {
                 intent: t.need("intent")?,
             },
+            "answer" => {
+                let a = ActionKind::Answer {
+                    intent: t.need("intent")?,
+                    answers: t.object("answers")?,
+                    note: t.text("note")?.filter(|n| !n.trim().is_empty()),
+                };
+                if let ActionKind::Answer {
+                    answers: None,
+                    note: None,
+                    ..
+                } = a
+                {
+                    return Err(invalid("an answer needs answers or a note"));
+                }
+                a
+            }
+            "approve" => {
+                let stage = t.stage("stage")?;
+                if stage == "deploy" {
+                    return Err(invalid(
+                        "approve a deploy on the intent page: it checks CI and the pull request first",
+                    ));
+                }
+                ActionKind::Approve {
+                    intent: t.need("intent")?,
+                    stage,
+                    reason: t.text("reason")?.filter(|r| !r.trim().is_empty()),
+                }
+            }
+            "reject" => ActionKind::Reject {
+                intent: t.need("intent")?,
+                stage: t.stage("stage")?,
+                reason: t.need("reason")?,
+            },
+            "go_back" => ActionKind::GoBack {
+                intent: t.need("intent")?,
+                to: t.stage("to")?,
+                reason: t.need("reason")?,
+            },
             other => return Err(invalid(format!("the Assistant cannot propose {other}"))),
         };
         match t.0.keys().next() {
@@ -136,6 +217,10 @@ impl ActionKind {
             ActionKind::Run { .. } => "run",
             ActionKind::Retry { .. } => "retry",
             ActionKind::Pause { .. } => "pause",
+            ActionKind::Answer { .. } => "answer",
+            ActionKind::Approve { .. } => "approve",
+            ActionKind::Reject { .. } => "reject",
+            ActionKind::GoBack { .. } => "go_back",
         }
     }
 
@@ -180,6 +265,38 @@ impl ActionKind {
             ActionKind::Run { intent }
             | ActionKind::Retry { intent }
             | ActionKind::Pause { intent } => put("intent", Some(json!(intent))),
+            ActionKind::Answer {
+                intent,
+                answers,
+                note,
+            } => {
+                put("intent", Some(json!(intent)));
+                put("answers", answers.clone());
+                put("note", note.as_ref().map(|n| json!(n)));
+            }
+            ActionKind::Approve {
+                intent,
+                stage,
+                reason,
+            } => {
+                put("intent", Some(json!(intent)));
+                put("stage", Some(json!(stage)));
+                put("reason", reason.as_ref().map(|r| json!(r)));
+            }
+            ActionKind::Reject {
+                intent,
+                stage,
+                reason,
+            } => {
+                put("intent", Some(json!(intent)));
+                put("stage", Some(json!(stage)));
+                put("reason", Some(json!(reason)));
+            }
+            ActionKind::GoBack { intent, to, reason } => {
+                put("intent", Some(json!(intent)));
+                put("to", Some(json!(to)));
+                put("reason", Some(json!(reason)));
+            }
         }
         v
     }
@@ -202,14 +319,21 @@ impl ActionKind {
             }
             ActionKind::Run { intent }
             | ActionKind::Retry { intent }
-            | ActionKind::Pause { intent } => {
+            | ActionKind::Pause { intent }
+            | ActionKind::Answer { intent, .. }
+            | ActionKind::Approve { intent, .. }
+            | ActionKind::Reject { intent, .. }
+            | ActionKind::GoBack { intent, .. } => {
                 if !runner::exists(hub, intent) {
                     return Err(refuse(404, "no_intent", format!("no intent {intent}")));
                 }
                 let st = intent::state(hub, intent).map_err(unavailable)?;
                 let run = runner::load_in(c, hub, intent).map_err(unavailable)?;
                 let run = run.map(|r| json!([r.state, r.spawns]));
-                Ok(json!([intent::current(&st), st["model"], run]))
+                let cur = intent::current(&st);
+                // A decision is about the artifact the person saw: its revision is part of it.
+                let revision = intent::gate_revision(&st, cur);
+                Ok(json!([cur, st["model"], run, revision]))
             }
         }
     }
@@ -258,15 +382,74 @@ impl ActionKind {
             ActionKind::Pause { intent } => runner::pause(hub, &intent, now_ms)
                 .map(|_| intent)
                 .map_err(of_runner),
+            ActionKind::Answer {
+                intent,
+                answers,
+                note,
+            } => {
+                let mut body = json!({});
+                if let Some(a) = answers {
+                    body["answers"] = a;
+                }
+                if let Some(n) = note {
+                    body["note"] = json!(n);
+                }
+                runner::answer(hub, &intent, &body, now_ms).map(|_| intent)
+            }
+            ActionKind::Approve {
+                intent,
+                stage,
+                reason,
+            } => decide(hub, &intent, &stage, "approve", reason.as_deref()),
+            ActionKind::Reject {
+                intent,
+                stage,
+                reason,
+            } => decide(hub, &intent, &stage, "reject", Some(&reason)),
+            ActionKind::GoBack { intent, to, reason } => {
+                let from = intent::current_of(hub, &intent).map_err(unavailable)?;
+                runner::go_back(hub, &intent, from, &to, &reason, now_ms).map(|_| intent)
+            }
         }
     }
 
-    fn drives_the_runner(&self) -> bool {
-        matches!(
+    /// Whether it is about an intent: its history then names the person who confirmed it.
+    fn about_an_intent(&self) -> bool {
+        !matches!(
             self,
-            ActionKind::Run { .. } | ActionKind::Retry { .. } | ActionKind::Pause { .. }
+            ActionKind::CreateTask { .. } | ActionKind::EditTask { .. } | ActionKind::Start { .. }
         )
     }
+}
+
+/// The human gate on the stage's current revision, as the board calls it, `via "assistant"`.
+fn decide(
+    hub: &Path,
+    id: &str,
+    stage: &str,
+    decision: &str,
+    reason: Option<&str>,
+) -> Result<String, Refused> {
+    let st = intent::state(hub, id).map_err(unavailable)?;
+    let revision = intent::gate_revision(&st, stage);
+    let Some(revision) = revision.as_deref() else {
+        return Err(refuse(
+            409,
+            "not_ready",
+            format!("stage {stage} of {id} has no reported artifact to decide on"),
+        ));
+    };
+    intent::gate(
+        hub,
+        Via::Assistant.as_str(),
+        id,
+        stage,
+        decision,
+        Some(revision),
+        reason,
+    )
+    .map(|_| id.to_owned())
+    .map_err(|e| refuse(e.status, e.code, e.message))
 }
 
 fn of_task((status, message): task::Error) -> Refused {
@@ -519,7 +702,7 @@ fn not_open() -> Refused {
 /// before it runs: a crash leaves it claimed, and it never runs twice. Returns `{id, result}`.
 pub fn confirm(hub: &Path, id: i64, actor: &str, now_ms: i64) -> Result<Value, Refused> {
     let (chat, action) = claim(hub, id, now_ms)?;
-    let (kind, runs) = (action.name(), action.drives_the_runner());
+    let (kind, runs) = (action.name(), action.about_an_intent());
     let result = action.act(hub, now_ms);
     let (state, key, stored) = match &result {
         Ok(target) => ("done", "$.result", target),
@@ -901,6 +1084,74 @@ mod tests {
         recorded("retry");
     }
 
+    /// The last history entry of an intent is the person's, through the Assistant.
+    fn last_by_ann(hub: &Path, id: &str, kind: &str) {
+        let st = intent::state(hub, id).unwrap();
+        let last = st["history"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(
+            [&last["action"], &last["by"], &last["via"]],
+            [kind, "ann", "assistant"]
+        );
+    }
+
+    #[test]
+    fn confirm_answers_the_pending_questions() {
+        let (hub, chat) = hub("answer");
+        let id = open_intent(&hub);
+        crate::ask::ask(&hub, "cli", &id, &json!({"questions": [
+            {"id": "env", "text": "Install a toolchain?", "options": ["Yes", "No"], "other": false}
+        ]}))
+        .unwrap();
+        runner::run(&hub, &id, NOW).unwrap();
+        runner::update(&hub, &id, |r| -> Result<_, ()> {
+            let mut r = r.unwrap();
+            r.state = "needs_input".into();
+            Ok(r)
+        })
+        .unwrap()
+        .unwrap();
+        let answer = json!({"kind": "answer", "intent": id,
+            "answers": {"env": {"choices": ["Yes"]}}, "note": "Use stable."});
+        confirmed_once(&hub, &chat, answer);
+        assert!(crate::ask::pending(&hub, &id).is_none());
+        let written =
+            std::fs::read_to_string(intent::intent_dir(&hub, &id).join("answers.md")).unwrap();
+        assert!(
+            written.contains("**A:** Yes") && written.contains("Use stable."),
+            "{written}"
+        );
+        last_by_ann(&hub, &id, "answer");
+    }
+
+    #[test]
+    fn confirm_approves_rejects_and_goes_back() {
+        let (hub, chat) = hub("gate");
+        let mut cfg = crate::config::load(&hub).unwrap();
+        for stage in ["plan", "design"] {
+            cfg["gates"][stage] = json!("human");
+        }
+        crate::config::write(&hub, &cfg).unwrap();
+        let started = task::add_intent(&hub, "cli", "t-0001", "Work", None).unwrap();
+        let id = started["id"].as_str().unwrap().to_owned();
+        intent::tests::write_artifact(&hub, &id, "plan");
+        intent::report(&hub, "cli", Some(&id), "plan").unwrap();
+        let reject = json!({"kind": "reject", "intent": id, "stage": "plan", "reason": "Shorter."});
+        confirmed_once(&hub, &chat, reject);
+        assert_eq!(intent::current_of(&hub, &id).unwrap(), "plan");
+        last_by_ann(&hub, &id, "reject");
+
+        intent::report(&hub, "cli", Some(&id), "plan").unwrap();
+        let approve = json!({"kind": "approve", "intent": id, "stage": "plan"});
+        confirmed_once(&hub, &chat, approve);
+        assert_eq!(intent::current_of(&hub, &id).unwrap(), "design");
+        last_by_ann(&hub, &id, "approve");
+
+        let back = json!({"kind": "go_back", "intent": id, "to": "plan", "reason": "Rethink."});
+        confirmed_once(&hub, &chat, back);
+        assert_eq!(intent::current_of(&hub, &id).unwrap(), "plan");
+        last_by_ann(&hub, &id, "go_back");
+    }
+
     /// AC12: an expired proposal, and one whose target changed or is gone, change nothing.
     #[test]
     fn confirm_refuses_expired_and_changed_proposals() {
@@ -981,8 +1232,7 @@ mod tests {
         let (hub, chat) = hub("kinds");
         let id = open_intent(&hub);
         for kind in [
-            "approve", "reject", "back", "skip", "close", "decide", "merge", "delete", "settings",
-            "resume", "other", "",
+            "back", "skip", "close", "decide", "merge", "delete", "settings", "resume", "other", "",
         ] {
             let e = propose(&hub, &chat, &json!({"kind": kind, "intent": id}), NOW).unwrap_err();
             assert_eq!(e.status, 400, "{kind}");
@@ -995,6 +1245,13 @@ mod tests {
             json!({"kind": "create_task", "title": "x", "type": "epic"}),
             json!({"kind": "create_task", "title": "x", "status": "Done"}),
             json!({"kind": "edit_task", "task": "t-0001", "repo_hints": "a"}),
+            json!({"kind": "approve", "intent": id}),
+            json!({"kind": "approve", "intent": id, "stage": "deploy"}),
+            json!({"kind": "approve", "intent": id, "stage": "nope"}),
+            json!({"kind": "reject", "intent": id, "stage": "plan"}),
+            json!({"kind": "go_back", "intent": id, "to": "plan", "reason": " "}),
+            json!({"kind": "answer", "intent": id}),
+            json!({"kind": "answer", "intent": id, "answers": "yes"}),
         ] {
             let e = propose(&hub, &chat, &bad, NOW).unwrap_err();
             assert_eq!(e.status, 400, "{bad}");

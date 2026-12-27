@@ -10,7 +10,7 @@
 
 ## 1. Summary
 
-The hub page "Assistant" is a chat about the hub's tasks and intents. It can propose six kinds of action. Nothing changes until a person confirms. One button shows its memory and the resources of the hub's machine.
+The hub page "Assistant" is a chat about the hub's tasks and intents. It can propose ten kinds of action. Nothing changes until a person confirms. One button shows its memory and the resources of the hub's machine.
 
 ## 2. Problem
 
@@ -21,13 +21,13 @@ To ask what is going on, or to turn an idea into a task, a person had to open a 
 | Goal | Metric | Target |
 |---|---|---|
 | Nothing happens unconfirmed | Changes without a confirmation | 0 |
-| No way around the gates | Gate decisions, merges or deletions by the Assistant | 0 |
+| No way around the gates | Gate decisions, merges or deletions by the Assistant that no person confirmed; deploy approvals by the Assistant | 0 |
 | Chats last | Chats lost by a reload or a hub restart | 0 |
 
 ## 4. Scope
 
 **In:** chats, reading the hub, six kinds of proposal, memory, resources.
-**Out:** gate decisions, merge, delete, resume, settings (the Assistant links to the page), a CLI command, chat on Windows.
+**Out:** approving a deploy (the intent page checks CI and the PR first), merge, delete, resume, settings (the Assistant links to the page), a CLI command, chat on Windows.
 
 ## 5. Users
 
@@ -56,7 +56,7 @@ sequenceDiagram
 | BR-ASK-01 | "Assistant" is a menu item in hub mode only. Text appears while it is written. Chats stay after a reload and a hub restart | M |
 | BR-ASK-02 | One reply at a time per hub, at most 5 minutes; Stop ends it. It uses no runner slot | M |
 | BR-ASK-03 | The Assistant reads tasks, intents, stage documents, the end of run logs, lessons and resources, by id and fixed name, never by path. Known secrets are masked | M |
-| BR-ASK-04 | It can propose: create a task, change a task, start, run, retry or pause an intent. The card shows every field in full | M |
+| BR-ASK-04 | It can propose: create a task, change a task, start, run, retry or pause an intent; answer an intent's pending questions or leave it a note; approve or reject its ready stage (not deploy); go back to an earlier stage with a reason. A decision binds to the revision the person saw: a stage reported again makes the proposal "changed". A stage delegated to the loop is refused, as on the board. The card shows every field in full | M |
 | BR-ASK-05 | Confirm runs the stored proposal once. It is refused after 15 minutes, a second time, or when its task or intent changed. The audit log, and for intents the history, names the person and `assistant` | M |
 | BR-ASK-06 | It has no built-in tools. When `claude` lists other tools than the hub's, the reply is stopped and nothing of it is kept | M |
 | BR-ASK-07 | Memory holds at most 100 entries of 500 characters, each confirmed or written by a person. A change applies from the next message. The page can edit, remove and clear them | M |

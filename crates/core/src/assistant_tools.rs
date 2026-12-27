@@ -66,7 +66,7 @@ pub fn tool_list() -> Value {
         tool(
             "document_read",
             "The document a stage of an intent wrote.",
-            json!({"intent": intent(), "stage": stage}),
+            json!({"intent": intent(), "stage": stage.clone()}),
             &["intent", "stage"]
         ),
         tool(
@@ -89,12 +89,19 @@ pub fn tool_list() -> Value {
         ),
         tool(
             "propose_action",
-            "Propose one change. Nothing happens until a person confirms it in the app. create_task: title, type, description, repo_hints. edit_task: task and the fields to change. start: task, title, repo_hints. run, retry, pause: intent.",
+            "Propose one change. Nothing happens until a person confirms it in the app. create_task: title, type, description, repo_hints. edit_task: task and the fields to change. start: task, title, repo_hints. run, retry, pause: intent. answer: intent, and answers to the pending questions (read their ids and options with intent_get) and/or a note for the next session. approve: intent and its open, ready stage, optional reason (a deploy is approved on the intent page). reject: intent, stage, reason. go_back: intent, to (an earlier stage), reason.",
             json!({
-                "kind": {"type": "string", "enum": ["create_task", "edit_task", "start", "run", "retry", "pause"]},
+                "kind": {"type": "string", "enum": ["create_task", "edit_task", "start", "run", "retry", "pause", "answer", "approve", "reject", "go_back"]},
                 "task": task(), "intent": intent(), "title": text("Title in one line."),
                 "type": {"type": "string", "enum": ["feature", "story", "bug"]},
-                "description": text("The task's text in Markdown."), "repo_hints": hints
+                "description": text("The task's text in Markdown."), "repo_hints": hints,
+                "answers": {"type": "object", "description": "Keyed by question id: {\"choices\": [option texts], \"text\": free text}.",
+                    "additionalProperties": {"type": "object", "properties": {
+                        "choices": {"type": "array", "items": {"type": "string"}}, "text": {"type": "string"}},
+                        "additionalProperties": false}},
+                "note": text("A note for the next session."),
+                "stage": stage.clone(), "to": stage.clone(),
+                "reason": text("Why: required for reject and go_back.")
             }),
             &["kind"]
         ),

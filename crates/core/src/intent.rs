@@ -378,6 +378,15 @@ pub fn status(root: &Path, id: Option<&str>) -> Result<Value, String> {
 
 /// The revision a reviewer decides on (spec D9): Build's `review_revision` (plan plus
 /// implementation), else the stage's reported `revision`.
+/// The revision a gate decision on `stage_id` binds to: the one its row records, if any.
+pub fn gate_revision(st: &Value, stage_id: &str) -> Option<String> {
+    let s = stage(stage_id).ok()?;
+    row_revision(st, s)
+        .as_str()
+        .filter(|r| !r.is_empty())
+        .map(str::to_owned)
+}
+
 fn row_revision<'a>(st: &'a Value, s: &Stage) -> &'a Value {
     let e = &st["stages"][s.id];
     if s.id == "build" {
@@ -1370,7 +1379,7 @@ fn check_policy(root: &Path, via: &str, id: &str, st: &Value, s: &Stage) -> Resu
                     && r.reason.as_deref() == Some(crate::runner::NO_DECISION)
             })
     };
-    if via == "board"
+    if matches!(via, "board" | "assistant")
         && effective_policy(root, st, s.id)
             .map_err(|m| refuse(500, "gate_failed", m))?
             .as_deref()

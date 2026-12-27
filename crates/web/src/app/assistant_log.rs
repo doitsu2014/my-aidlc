@@ -61,23 +61,47 @@ fn action_words(kind: &str) -> (&'static str, &'static str) {
         "run" => ("Run an intent", "Run intent"),
         "retry" => ("Retry an intent", "Retry intent"),
         "pause" => ("Pause an intent", "Pause intent"),
+        "answer" => ("Answer an intent", "Send answer"),
+        "approve" => ("Approve a stage", "Approve"),
+        "reject" => ("Send a stage back", "Send back"),
+        "go_back" => ("Go back to an earlier stage", "Go back"),
         _ => ("Unknown proposal", "Confirm"),
     }
 }
 
 /// Every field of the stored action with its full text; a field that is not named is shown too.
 fn action_fields(action: &Value) -> Vec<(String, String)> {
-    const NAMES: [(&str, &str); 6] = [
+    const NAMES: [(&str, &str); 11] = [
         ("task", "Task"),
         ("intent", "Intent"),
+        ("stage", "Stage"),
+        ("to", "Back to"),
         ("title", "Title"),
         ("type", "Type"),
         ("repo_hints", "Repos"),
         ("description", "Description"),
+        ("answers", "Answers"),
+        ("note", "Note"),
+        ("reason", "Reason"),
     ];
     let shown = |v: &Value| {
         let words = match v {
             Value::Array(all) => all.iter().map(text).collect::<Vec<_>>().join(", "),
+            // Answers: one line per question, its choices then its text.
+            Value::Object(answers) => answers
+                .iter()
+                .map(|(q, a)| {
+                    let mut parts: Vec<String> = a["choices"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(text)
+                        .collect();
+                    parts.extend(a["text"].as_str().map(str::to_owned));
+                    format!("{q}: {}", parts.join("; "))
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
             other => text(other),
         };
         if words.is_empty() {
@@ -147,7 +171,7 @@ fn card_look(state: &str) -> Look {
 fn unknown_link(action: &Value) -> (String, String) {
     let place = match action["kind"].as_str() {
         Some("edit_task" | "start") => "task",
-        Some("run" | "retry" | "pause") => "intent",
+        Some("run" | "retry" | "pause" | "answer" | "approve" | "reject" | "go_back") => "intent",
         _ => "",
     };
     match action[place].as_str().filter(|id| !id.is_empty()) {
@@ -748,6 +772,27 @@ mod tests {
                 ("Description", long.as_str()),
                 ("surprise", "1")
             ]
+        );
+    }
+
+    #[test]
+    fn answer_fields_show_each_question() {
+        let action = json!({"kind": "answer", "intent": "export",
+            "answers": {"env": {"choices": ["Yes"], "text": "stable"}, "why": {"text": "speed"}},
+            "note": "Go on."});
+        let got = action_fields(&action);
+        let got: Vec<(&str, &str)> = got.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                ("Intent", "export"),
+                ("Answers", "env: Yes; stable\nwhy: speed"),
+                ("Note", "Go on.")
+            ]
+        );
+        assert_eq!(
+            action_words("go_back"),
+            ("Go back to an earlier stage", "Go back")
         );
     }
 

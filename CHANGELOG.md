@@ -2,6 +2,18 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.41.0
+
+Restart the hub when no intent session is running. The version in the sidebar must be 2.41.0 or newer. No route, stored data or permission changes.
+
+The Assistant can now propose work on an intent that waits for you. As before, nothing happens until you confirm the card:
+
+- **Answer:** answers to the intent's pending questions, by question id and option, and/or a note for the next session. An intent that waited on them is queued again.
+- **Approve** or **Send back** (reject, with a reason) the intent's open, ready stage. The decision is bound to the revision you saw: if the stage is reported again before you confirm, the card is refused as changed. A stage delegated to the loop is refused, as on the board. A deploy is still approved on the intent page, which checks CI and the pull request first.
+- **Go back** from the open stage to an earlier one, with a reason.
+
+Each confirmed decision is in the intent's history with your name and "via assistant".
+
 ## 2.40.1
 
 Restart the hub when no intent session is running. The version in the sidebar must be 2.40.1 or newer. No route, command, stored data or permission changes.
