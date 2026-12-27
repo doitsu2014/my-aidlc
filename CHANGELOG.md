@@ -2,6 +2,12 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.40.1
+
+Restart the hub when no intent session is running. The version in the sidebar must be 2.40.1 or newer. No route, command, stored data or permission changes.
+
+**Fixed:** an AI profile refused a model id with a context suffix such as `[1m]`, so the DeepSeek Anthropic API setup (`deepseek-flash[1m]` at `https://api.deepseek.com/anthropic`) could not be saved. A model id may now end in one bracketed suffix of letters and digits. This applies to a profile's alias table, its default model and an intent's model.
+
 ## 2.40.0
 
 Restart the hub when no intent session is running. The version in the sidebar must be 2.40.0 or newer. No route, command, stored data or permission changes.

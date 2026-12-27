@@ -116,9 +116,18 @@ fn valid_name(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
+/// A model id of `A-Z a-z 0-9 . _ : / @ -`, with an optional Claude Code context suffix such as
+/// `[1m]` (DeepSeek's documented `deepseek-flash[1m]`).
 pub fn valid_model_id(s: &str) -> bool {
+    let id = match s.strip_suffix(']').and_then(|r| r.rsplit_once('[')) {
+        Some((id, sfx)) if !sfx.is_empty() && sfx.bytes().all(|b| b.is_ascii_alphanumeric()) => id,
+        Some(_) => return false,
+        None => s,
+    };
     (1..=128).contains(&s.len())
-        && s.bytes()
+        && !id.is_empty()
+        && id
+            .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._:/@-".contains(&b))
 }
 
@@ -215,7 +224,7 @@ pub fn validate(v: &Value) -> Result<(), (String, String)> {
                 if !id.as_str().is_some_and(valid_model_id) {
                     return bad(
                         &f(&format!("models.{alias}")),
-                        "must be a model id of A-Z, a-z, 0-9 and ._:/@-",
+                        "must be a model id of A-Z, a-z, 0-9 and ._:/@-, optionally ending in a suffix such as [1m]",
                     );
                 }
             }
@@ -657,6 +666,30 @@ mod tests {
             "corp": {"kind": "endpoint", "base_url": "https://gw.example/anthropic", "auth": "bearer",
                      "models": {"opus": "claude-opus-5-5", "sonnet": "anthropic.claude-sonnet-5-5"}, "default_model": "sonnet"},
             "gwkey": {"kind": "endpoint", "base_url": "http://localhost:4000", "auth": "apikey"}}})
+    }
+
+    #[test]
+    fn model_ids_take_a_context_suffix() {
+        for ok in [
+            "deepseek-flash[1m]",
+            "claude-sonnet-5-5[1m]",
+            "deepseek-v4-pro",
+            "a.b/c:d@e",
+        ] {
+            assert!(valid_model_id(ok), "{ok}");
+        }
+        for bad in ["[1m]", "x[]", "x[1 m]", "x[1m", "x]", "x[a[1m]", "x y", ""] {
+            assert!(!valid_model_id(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn deepseek_endpoint_validates() {
+        let ai = json!({"active": "deepseek", "profiles": {"deepseek": {
+            "kind": "endpoint", "base_url": "https://api.deepseek.com/anthropic", "auth": "bearer",
+            "models": {"opus": "deepseek-flash[1m]", "sonnet": "deepseek-flash[1m]", "haiku": "deepseek-flash"},
+            "default_model": "sonnet"}}});
+        assert_eq!(validate(&ai), Ok(()));
     }
 
     #[test]
