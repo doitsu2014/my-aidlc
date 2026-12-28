@@ -146,6 +146,8 @@ await main(async () => {
 
     const page = await hub.page(1440, 900);
     const open = async (p) => {
+      // A tab in the background does not lay out its page, so a click there waits for ever.
+      await p.bringToFront();
       await hub.open(p, `/board/intent/${id}`);
       await until(() => p.$("#stage-tab-design"));
       await p.click("#stage-tab-design");
@@ -188,6 +190,11 @@ await main(async () => {
     // The attacks, on each server, in the preview and in the control.
     const single = await hub.browser.newPage();
     await single.setViewport({ width: 1000, height: 600 });
+    const control = async () => {
+      await single.bringToFront();
+      await single.goto(`${toOther.origin}/control`);
+      return innermost(single, 1);
+    };
     for (const [n, [name, run, { seen = true } = {}]] of ATTACKS.entries()) {
       for (const [where, sink, origin] of [["the hub", toHub, hub.origin], ["the second server", toOther, toOther.origin]]) {
         const address = (kind) => `${origin}/leak-${kind}-${n}`;
@@ -201,9 +208,7 @@ await main(async () => {
         check("AC28", own && stayed && sink.leaks(`leak-preview-${n}`) === 0, `${name}, to ${where}: no request, no tab, and the board stays`);
         if (!seen) continue;
         toOther.control = mockup(run, address("control"));
-        await single.goto(`${toOther.origin}/control`);
-        const c = await innermost(single, 1);
-        await attack(c);
+        await attack(await control());
         check("AC28", await until(() => sink.leaks(`leak-control-${n}`) > 0, 5000), `${name}, to ${where}: the same attack in a single frame is seen`);
       }
     }
@@ -214,8 +219,7 @@ await main(async () => {
     await wait(2 * SILENCE);
     check("AC28", toOther.packets === 0, `WebRTC: no packet (${toOther.packets})`);
     toOther.control = mockup(rtc, "");
-    await single.goto(`${toOther.origin}/control`);
-    await attack(await innermost(single, 1));
+    await attack(await control());
     check("AC28", await until(() => toOther.packets > 0, 8000), "WebRTC: the same attack in a single frame sends packets");
     await single.close();
     await page.close();

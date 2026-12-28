@@ -48,6 +48,9 @@ function seed(hub) {
 
 const openIntent = async (hub, page, id) => {
   await hub.open(page, `/board/intent/${id}`);
+  await until(() => page.$("#stage-tab-build:not([disabled])"));
+  // A running intent opens on its log.
+  await page.click("#stage-tab-build");
   if (!(await until(() => page.$("#gallery-open")))) throw new Error(`no images on ${id}: ${await textOf(page, "#report")}`);
 };
 
