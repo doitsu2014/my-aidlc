@@ -2929,3 +2929,78 @@ fn compact_request_ends_when_the_moved_stage_kills_its_session() {
     assert!(why.contains("session ended"), "{why}");
     r.shutdown();
 }
+
+/// AC12: the session can read the images and not change them, and it is recorded with the folders
+/// it really uses.
+#[test]
+fn task_image_session_gets_the_folder_and_no_write() {
+    use dtech_aidlc_core::images::{self, Owner};
+    let fx = hub_fixture(&[]);
+    let task = common::task_with_image(&fx.hub, "With an image");
+    let id = task::add_intent(&fx.hub, "cli", &task, "A", None).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut env = base_env(&fx);
+    env.push((
+        "TMPDIR".into(),
+        fx.dir.join("session-tmp").display().to_string(),
+    ));
+    let mut r = runner_for(&fx, fake(&fx, "exit1"), env);
+    r.tick(util::now_ms());
+    tick_until_exit(&mut r, &fx, &id);
+
+    let argv = call(&fx, 1).0;
+    let folder = images::owner_folder(&fx.hub, Owner::Task(&task)).unwrap();
+    let folder = folder.to_str().unwrap();
+    assert!(
+        argv.windows(2).any(|w| w == ["--add-dir", folder]),
+        "{argv:?}"
+    );
+    let settings = std::fs::read_to_string(fx.dir.join("calls/1/settings.json")).unwrap();
+    let settings: Value = serde_json::from_str(&settings).unwrap();
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    assert!(deny.contains(&json!(format!("Edit(/{folder}/**)"))));
+    let recorded = images::sessions(&fx.hub, &task).unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(Some(&recorded[0].session), run(&fx, &id).session.as_ref());
+    assert_eq!(recorded[0].config, fx.dir.join("userhome/.claude"));
+    assert_eq!(recorded[0].tmp, fx.dir.join("session-tmp"));
+}
+
+/// AC17: no folder, no rule and no record; the settings file is byte for byte that of 2.41.0.
+#[test]
+fn session_without_images_starts_as_in_2_41_0() {
+    let fx = hub_fixture(&[]);
+    let id = add(&fx, "A", 1);
+    let mut r = runner_for(&fx, fake(&fx, "exit1"), base_env(&fx));
+    r.tick(util::now_ms());
+    tick_until_exit(&mut r, &fx, &id);
+    let argv = call(&fx, 1).0;
+    let flags: Vec<&str> = argv
+        .iter()
+        .map(String::as_str)
+        .filter(|a| a.starts_with('-') && !a.contains('\n'))
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            "-p",
+            "--input-format",
+            "--output-format",
+            "--verbose",
+            "--append-system-prompt",
+            "--settings",
+            "--agents",
+            "--model",
+            "--agent",
+            "--strict-mcp-config",
+            "--session-id"
+        ]
+    );
+    let old = dtech_aidlc_core::spawn::settings_json(&fx.home, &fx.hub, "plan", &[]);
+    let settings = std::fs::read_to_string(fx.dir.join("calls/1/settings.json")).unwrap();
+    assert_eq!(settings, serde_json::to_string_pretty(&old).unwrap());
+    let recorded = dtech_aidlc_core::images::sessions(&fx.hub, "t-0001").unwrap();
+    assert_eq!(recorded, []);
+}

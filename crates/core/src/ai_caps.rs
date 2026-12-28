@@ -164,6 +164,15 @@ pub fn is_unset(model: &str) -> bool {
     matches!(model, "inherit" | "default")
 }
 
+/// How a text names the model.
+pub fn shown(model: &str) -> &str {
+    if is_unset(model) {
+        "the model Claude Code chooses"
+    } else {
+        model
+    }
+}
+
 /// The model id without its context suffix, such as `[1m]`.
 fn base(model: &str) -> &str {
     match model.strip_suffix(']').and_then(|m| m.rsplit_once('[')) {
@@ -338,15 +347,6 @@ pub fn works(
             yes_or_no(on(row.top_p) && within(value, range))
         }
         _ => Known::Unknown,
-    }
-}
-
-/// The name of a model in a sentence.
-pub fn shown(model: &str) -> &str {
-    if is_unset(model) {
-        "the model Claude Code chooses"
-    } else {
-        model
     }
 }
 

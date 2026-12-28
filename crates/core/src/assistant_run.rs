@@ -2,11 +2,12 @@
 //! without built-in tools. Its text and proposals count only after the program itself said that it
 //! has exactly the hub's tools; otherwise it is killed and what it proposed is deleted.
 
+use crate::ai_caps::Sees;
 use crate::ask::{refuse, Refused};
 use crate::assistant::{self, Mark, MessageState, Role};
 use crate::keychain::{self, Keychain};
 use crate::runner_loop::{classify, kill_group};
-use crate::{assistant_tools, db, session_usage, spawn, util};
+use crate::{ai, ai_caps, assistant_tools, db, images, session_usage, spawn, util};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -29,6 +30,8 @@ const ENDING: Duration = Duration::from_secs(3);
 const SHUTDOWN: Duration = Duration::from_secs(10);
 /// The name of the hub's tool server; `claude` puts it before each tool's name.
 const SERVER: &str = "hub";
+/// The temporary folder of replies with images, in the work folder.
+const TMP: &str = "tmp";
 /// What a reply does not get: the hub's root, and what could log in to GitHub.
 const LEFT_OUT: [&str; 3] = ["DTECH_AIDLC_ROOT", "GH_CONFIG_DIR", "SSH_AUTH_SOCK"];
 
@@ -92,17 +95,19 @@ impl Replies {
         }
     }
 
-    /// Stores the person's message and starts the reply. `chat` `None` starts a new chat. Nothing
-    /// is stored when it is refused, such as for an AI profile without a key. Returns the chat.
+    /// Stores the person's message with its uploaded `images` and starts the reply. `chat` `None`
+    /// starts a new chat. Nothing is stored when it is refused, such as for an AI profile without
+    /// a key or a model that is not known to see images. Returns the chat.
     pub fn send(
         &self,
         setup: &Setup,
         chat: Option<&str>,
         text: &str,
+        images: &[String],
         now_ms: i64,
     ) -> Result<String, Refused> {
         let text = text.trim();
-        if text.is_empty() || text.chars().count() > MESSAGE_CHARS {
+        if (text.is_empty() && images.is_empty()) || text.chars().count() > MESSAGE_CHARS {
             let message = format!("A message has 1 to {MESSAGE_CHARS} characters.");
             return Err(refuse(400, "invalid_message", message));
         }
@@ -115,21 +120,18 @@ impl Replies {
         }
         let hub = setup.hub;
         let mut job = Job::new(setup, text.to_owned(), self.limit)?;
-        let mark = assistant::mark(hub)?;
-        job.chat = match chat {
-            Some(chat) => chat.to_owned(),
-            None => assistant::new_chat(hub, &title(text), now_ms)?,
+        let had_images = match chat {
+            Some(chat) => images::chat_has_images(hub, chat)?,
+            None => false,
         };
-        assistant::add_message(
-            hub,
-            &job.chat,
-            Role::Person,
-            MessageState::Done,
-            text,
-            now_ms,
-        )?;
-        let writing = MessageState::Writing;
-        let message = assistant::add_message(hub, &job.chat, Role::Assistant, writing, "", now_ms)?;
+        job.has_images = had_images || !images.is_empty();
+        if job.has_images {
+            // `claude` sends the older images of a chat again with every message.
+            sees_images(hub, &job.env.profile, had_images)?;
+            images::check_message(hub, chat, images)?;
+        }
+        let mark = assistant::mark(hub)?;
+        let message = job.store(chat, images, now_ms)?;
         let (chat, stop) = (job.chat.clone(), Arc::new(AtomicBool::new(false)));
         state.open = Some(Open {
             chat: chat.clone(),
@@ -183,13 +185,16 @@ impl Replies {
         // The transcript of an unknown id belongs to another session.
         assistant::require_chat(setup.hub, chat)?;
         // First the files: when that fails, the chat is still there to be deleted again.
-        delete_transcript(setup.base_env, chat).map_err(|e| {
-            refuse(
-                500,
-                "transcript_not_deleted",
-                format!("The chat was not deleted: {e}"),
-            )
-        })?;
+        if let Some(config) = claude_config(setup.base_env) {
+            let tmp = work_folder(setup.home, setup.hub).join(TMP);
+            session_usage::delete_session_files(&config, &[tmp], chat).map_err(|e| {
+                refuse(
+                    500,
+                    "transcript_not_deleted",
+                    format!("The chat was not deleted: {e}"),
+                )
+            })?;
+        }
         assistant::delete_chat(setup.hub, chat)
     }
 }
@@ -202,8 +207,25 @@ fn busy() -> Refused {
     )
 }
 
+/// Refused unless the model is known to see images. `in_chat`: the chat already holds some.
+fn sees_images(hub: &Path, p: &ai::Profile, in_chat: bool) -> Result<(), Refused> {
+    let (model, mark) = ai::reply_mark(hub, p);
+    let model = ai_caps::shown(&model);
+    let why = match mark.value {
+        Sees::Yes => return Ok(()),
+        Sees::No => format!("{model} cannot see images."),
+        Sees::Unknown => format!("It is not known whether {model} sees images."),
+    };
+    let what = if in_chat {
+        "This chat holds images, which would be sent again, so nothing was sent."
+    } else {
+        "Nothing was sent."
+    };
+    Err(refuse(409, "images_not_supported", format!("{why} {what}")))
+}
+
 fn title(text: &str) -> String {
-    let line = text.lines().next().unwrap_or_default();
+    let line = text.lines().next().unwrap_or("Image");
     if line.chars().count() <= TITLE_CHARS {
         return line.to_owned();
     }
@@ -211,24 +233,23 @@ fn title(text: &str) -> String {
     format!("{}…", start.trim_end())
 }
 
-/// The transcript of the chat's session, where the replies of this machine's user are.
-fn transcript(base_env: &[(String, String)], chat: &str) -> Option<PathBuf> {
+/// Where Claude Code keeps the replies of this machine's user.
+fn claude_config(base_env: &[(String, String)]) -> Option<PathBuf> {
     // A reply gets no `CLAUDE_CONFIG_DIR`.
     let home = base_env.iter().find(|(k, _)| k == "HOME")?.1.clone();
-    let config = session_usage::claude_config(None, Some(home.into())).ok()?;
-    session_usage::runner_transcript(&config, chat)
+    session_usage::claude_config(None, Some(home.into())).ok()
 }
 
-fn delete_transcript(base_env: &[(String, String)], chat: &str) -> std::io::Result<()> {
-    let Some(file) = transcript(base_env, chat) else {
-        return Ok(());
-    };
-    // Long tool results are in a folder with the same name.
-    let folder = file.with_extension("");
-    if std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
-        std::fs::remove_dir_all(&folder)?;
-    }
-    std::fs::remove_file(&file)
+/// The transcript of the chat's session.
+fn transcript(base_env: &[(String, String)], chat: &str) -> Option<PathBuf> {
+    session_usage::runner_transcript(&claude_config(base_env)?, chat)
+}
+
+/// Empty but for [`TMP`], and the same for every reply of the hub, so that `--resume` finds the
+/// chat.
+fn work_folder(home: &Path, hub: &Path) -> PathBuf {
+    let name = util::fingerprint(db::key(hub).as_bytes()).replace(':', "-");
+    home.join("assistant").join(name)
 }
 
 /// Frees the slot at the end of a reply, also when its thread panics.
@@ -262,11 +283,15 @@ struct Job {
     base_env: Vec<(String, String)>,
     claude: PathBuf,
     server: PathBuf,
-    /// Holds the work folder and the system prompt of the hub's replies.
+    /// The work folder; the system prompt is next to it.
     folder: PathBuf,
     env: spawn::SessionEnv,
     chat: String,
     text: String,
+    /// The images of this message, in their order.
+    images: Vec<images::Image>,
+    /// The message or an older one of the chat has images.
+    has_images: bool,
     limit: Duration,
 }
 
@@ -285,12 +310,61 @@ impl Job {
             base_env: setup.base_env.to_vec(),
             claude: setup.claude.to_owned(),
             server: setup.server.to_owned(),
-            folder: home.join("assistant"),
+            folder: work_folder(home, hub),
             env,
             chat: String::new(),
             text,
+            images: Vec::new(),
+            has_images: false,
             limit,
         })
+    }
+
+    /// Stores the message, its images and the empty reply, all or nothing; the reply's id.
+    fn store(
+        &mut self,
+        chat: Option<&str>,
+        images: &[String],
+        now_ms: i64,
+    ) -> Result<i64, Refused> {
+        let failed = |e: String| refuse(500, "assistant_unavailable", e);
+        let hub = &self.hub;
+        let mut c = db::open_default().map_err(failed)?;
+        let tx = db::immediate(&mut c).map_err(|e| failed(e.to_string()))?;
+        let chat = match chat {
+            Some(chat) => chat.to_owned(),
+            None => assistant::new_chat_in(&tx, hub, &title(&self.text), now_ms)?,
+        };
+        let add = |role, state, text: &str| {
+            assistant::add_message_in(&tx, hub, &chat, role, state, text, now_ms)
+        };
+        let sent = add(Role::Person, MessageState::Done, &self.text)?;
+        let moves = images::bind_message(&tx, hub, &chat, sent, images)?;
+        let reply = add(Role::Assistant, MessageState::Writing, "")?;
+        tx.commit().map_err(|e| failed(e.to_string()))?;
+        moves.keep();
+        self.images = images::of_message(hub, sent)?;
+        self.chat = chat;
+        Ok(reply)
+    }
+
+    /// What goes on stdin: the text alone, or one event with the images first.
+    fn input(&self) -> Result<Vec<u8>, String> {
+        if !self.has_images {
+            return Ok(self.text.clone().into_bytes());
+        }
+        let mut content = Vec::new();
+        for image in &self.images {
+            let bytes = std::fs::read(image.path(&self.hub)?)
+                .map_err(|e| format!("cannot read the image {}: {e}", image.name))?;
+            content.push(json!({"type": "image", "source": {"type": "base64",
+                "media_type": image.media_type, "data": util::base64(&bytes)}}));
+        }
+        if !self.text.is_empty() {
+            content.push(json!({"type": "text", "text": self.text}));
+        }
+        let event = json!({"type": "user", "message": {"role": "user", "content": content}});
+        Ok(format!("{event}\n").into_bytes())
     }
 
     fn write_reply(self, message: i64, mark: Mark, stop: &AtomicBool, release: &Release) {
@@ -336,6 +410,10 @@ impl Job {
             Ok(file) => file,
             Err(e) => return End::Failed(format!("The reply could not start: {e}")),
         };
+        let input = match self.input() {
+            Ok(input) => input,
+            Err(e) => return End::Failed(format!("The reply could not start: {e}")),
+        };
         let mut child = match self.spawn(&system.0) {
             Ok(child) => child,
             Err(e) => {
@@ -343,7 +421,7 @@ impl Job {
                 return End::Failed(format!("The reply could not start: {claude}: {e}"));
             }
         };
-        let (lines, errors) = listen(&mut child, &self.text);
+        let (lines, errors) = listen(&mut child, input);
         let end = follow(&lines, stop, self.limit, said, show);
         kill_group(child.id(), Some(&mut child));
         match end {
@@ -366,11 +444,11 @@ impl Job {
     fn write_system_prompt(&self) -> Result<TempFile, String> {
         let memory = assistant::saved_memory(&self.hub).map_err(|e| e.message)?;
         let write = || {
-            let work = self.work_folder();
+            let work = &self.folder;
             std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
-                .create(&work)?;
+                .create(work)?;
             let path = work.with_extension("prompt");
             // An older file could have other permissions.
             let _ = std::fs::remove_file(&path);
@@ -385,18 +463,12 @@ impl Job {
         write().map_err(|e: std::io::Error| e.to_string())
     }
 
-    /// Empty, and the same for every reply of the hub, so that `--resume` finds the chat.
-    fn work_folder(&self) -> PathBuf {
-        let name = util::fingerprint(db::key(&self.hub).as_bytes()).replace(':', "-");
-        self.folder.join(name)
-    }
-
     fn spawn(&self, system: &Path) -> std::io::Result<Child> {
         let session = match transcript(&self.base_env, &self.chat) {
             Some(_) => spawn::ChatSession::Resume(&self.chat),
             None => spawn::ChatSession::New(&self.chat),
         };
-        let args = spawn::chat_argv(
+        let mut args = spawn::chat_argv(
             &self.env.profile,
             session,
             system,
@@ -404,11 +476,23 @@ impl Job {
             &tool_names(),
             &spawn::chat_profile_env(&self.hub, &self.env.profile),
         );
-        Command::new(&self.claude)
-            .args(args)
-            .current_dir(self.work_folder())
+        let mut command = Command::new(&self.claude);
+        command
             .env_clear()
-            .envs(self.env.vars.iter().map(|(k, v)| (k, v)))
+            .envs(self.env.vars.iter().map(|(k, v)| (k, v)));
+        if self.has_images {
+            args.extend(["--input-format", "stream-json"].map(Into::into));
+            // Claude Code keeps copies of the images there: a folder the hub can empty.
+            let tmp = self.folder.join(TMP);
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&tmp)?;
+            command.env("CLAUDE_CODE_TMPDIR", tmp);
+        }
+        command
+            .args(args)
+            .current_dir(&self.folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -459,13 +543,12 @@ fn tool_names() -> Vec<String> {
 }
 
 /// Sends the message and reads both outputs, each on its own thread: a full pipe blocks nobody.
-fn listen(child: &mut Child, text: &str) -> (Receiver<String>, Receiver<String>) {
+fn listen(child: &mut Child, input: Vec<u8>) -> (Receiver<String>, Receiver<String>) {
     let (line_sender, lines) = mpsc::channel();
     let (error_sender, errors) = mpsc::channel();
     if let Some(mut stdin) = child.stdin.take() {
-        let text = text.to_owned();
         std::thread::spawn(move || {
-            let _ = stdin.write_all(text.as_bytes());
+            let _ = stdin.write_all(&input);
         });
     }
     if let Some(stdout) = child.stdout.take() {
@@ -742,7 +825,41 @@ esac
         }
 
         fn send(&self, chat: Option<&str>, text: &str) -> Result<String, Refused> {
-            self.with_setup(|s| self.replies.send(s, chat, text, NOW))
+            self.send_with(chat, text, &[])
+        }
+
+        fn send_with(
+            &self,
+            chat: Option<&str>,
+            text: &str,
+            images: &[String],
+        ) -> Result<String, Refused> {
+            self.with_setup(|s| self.replies.send(s, chat, text, images, NOW))
+        }
+
+        fn image(&self, bytes: usize) -> String {
+            let png = images::tests::png(3, 2, bytes);
+            images::store_draft(&self.hub, "a.png", &png, NOW)
+                .unwrap()
+                .id
+        }
+
+        /// Makes an endpoint profile with a person's image mark, or none, the active one.
+        fn mark_model(&self, mark: Option<&str>) {
+            let marks = mark.map_or(
+                json!({}),
+                |m| json!({"m-1": {"value": m, "by": "x", "at": "1"}}),
+            );
+            let profile = json!({"kind": "endpoint", "base_url": "http://localhost:1",
+                "auth": "bearer", "default_model": "m-1", "image_marks": marks});
+            let via = crate::audit::Via::Cli;
+            ai::upsert_profile(&self.hub, "gw", &profile, via).unwrap();
+            ai::set_key(&self.hub, &self.keychain, "gw", "sk-test-1234567890", via).unwrap();
+            ai::set_active(&self.hub, "gw", via).unwrap();
+        }
+
+        fn started(&self) -> bool {
+            self.dir.join("args").exists()
         }
 
         /// The last message of the chat, as `(state, text)`.
@@ -919,6 +1036,163 @@ esac
         assert_eq!((e.status, e.code), (409, "profile"));
         assert!(e.message.contains("no key set"), "{}", e.message);
         assert_eq!(assistant::chats(&h.hub).unwrap(), json!([]));
+    }
+
+    /// AC10: nothing is started or stored, and the uploaded image stays to be sent again.
+    #[test]
+    fn image_needs_a_model_marked_yes() {
+        for (mark, why) in [(Some("no"), "cannot see"), (None, "not known")] {
+            let h = Hub::new("blind", "good");
+            h.mark_model(mark);
+            let id = h.image(9);
+            let e = h.send_with(None, "Look", std::slice::from_ref(&id));
+            let e = e.unwrap_err();
+            assert_eq!((e.status, e.code), (409, "images_not_supported"));
+            assert!(
+                e.message.contains("m-1") && e.message.contains(why),
+                "{}",
+                e.message
+            );
+            assert_eq!(assistant::chats(&h.hub).unwrap(), json!([]));
+            assert!(!h.started());
+            assert!(images::read(&h.hub, &id).is_ok());
+        }
+    }
+
+    /// AC11
+    #[test]
+    fn chat_with_images_refuses_text_for_a_blind_model() {
+        let h = Hub::new("old-images", "good");
+        h.write("go", "");
+        h.mark_model(Some("yes"));
+        let chat = h.send_with(None, "Look", &[h.image(9)]).unwrap();
+        h.ended(&chat);
+        h.mark_model(Some("no"));
+        std::fs::remove_file(h.dir.join("args")).unwrap();
+        let e = h.send(Some(&chat), "And now?").unwrap_err();
+        assert_eq!(e.code, "images_not_supported");
+        assert!(
+            e.message.contains("This chat holds images"),
+            "{}",
+            e.message
+        );
+        assert!(!h.started());
+        let all = assistant::messages(&h.hub, &chat, 0).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 2);
+    }
+
+    /// AC10: Claude Code chooses the model, and all of its models see images.
+    #[test]
+    fn hub_without_ai_settings_sends_without_model() {
+        let h = Hub::new("no-ai", "good");
+        h.write("go", "");
+        let ids = [h.image(3), h.image(4)];
+        let chat = h.send_with(None, "", &ids).unwrap();
+        assert_eq!(h.ended(&chat), pair("done", "Hello you"));
+        let args = h.read("args");
+        assert!(!args.contains("--model"), "{args}");
+        assert!(args.contains("--input-format\nstream-json"), "{args}");
+        let sent: Value = serde_json::from_str(&h.read("stdin")).unwrap();
+        let content = sent["message"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        let data = util::base64(&images::read(&h.hub, &ids[0]).unwrap().1);
+        assert_eq!(content[0]["source"]["data"], data);
+        assert_eq!(content[0]["source"]["media_type"], "image/png");
+        let tmp = work_folder(&h.home, &h.hub).join(TMP);
+        let env = h.read("env");
+        assert!(env.contains(&format!("CLAUDE_CODE_TMPDIR={}\n", tmp.display())));
+        // They stay with the message.
+        let all = assistant::messages(&h.hub, &chat, 0).unwrap();
+        assert_eq!(all[0]["images"][1]["id"], ids[1]);
+        assert_eq!(all[1]["images"], json!([]));
+
+        // The next message has text alone, in the same format: the history holds the images.
+        h.send(Some(&chat), "And now?").unwrap();
+        h.ended(&chat);
+        let sent: Value = serde_json::from_str(&h.read("stdin")).unwrap();
+        let text = json!([{"type": "text", "text": "And now?"}]);
+        assert_eq!(sent["message"]["content"], text);
+    }
+
+    /// AC3, AC7
+    #[test]
+    fn chat_limits_name_themselves() {
+        let h = Hub::new("limits", "good");
+        h.write("go", "");
+        let small = |n: usize| (0..n).map(|_| h.image(1)).collect::<Vec<_>>();
+        let e = h.send_with(None, "x", &small(6)).unwrap_err();
+        assert_eq!(e.code, "too_many_images");
+        assert!(e.message.contains("a.png") && e.message.contains("at most 5"));
+        assert_eq!(assistant::chats(&h.hub).unwrap(), json!([]));
+        let chat = h.send_with(None, "x", &small(5)).unwrap();
+        for _ in 0..3 {
+            h.ended(&chat);
+            h.send_with(Some(&chat), "x", &small(5)).unwrap();
+        }
+        h.ended(&chat);
+        let e = h.send_with(Some(&chat), "x", &small(1)).unwrap_err();
+        assert_eq!((e.status, e.code), (409, "chat_full"));
+        assert!(e.message.contains("20 images") && e.message.contains("new chat"));
+
+        let large = || h.image(4_500_000);
+        let chat = h
+            .send_with(None, "x", &[large(), large(), large(), large()])
+            .unwrap();
+        h.ended(&chat);
+        let e = h.send_with(Some(&chat), "x", &[large()]).unwrap_err();
+        assert!(e.message.contains("20 MiB"), "{}", e.message);
+        let all = assistant::messages(&h.hub, &chat, 0).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 2);
+    }
+
+    /// AC17: the arguments, environment names and stdin of 2.41.0, recorded from its code.
+    #[test]
+    fn reply_without_images_is_unchanged() {
+        let h = Hub::new("unchanged", "good");
+        h.write("go", "");
+        let chat = h.send(None, " Hi\nyou ").unwrap();
+        h.ended(&chat);
+        assert_eq!(h.read("stdin"), "Hi\nyou");
+        let args = h.read("args");
+        let args: Vec<&str> = args.lines().collect();
+        let prompt = work_folder(&h.home, &h.hub).with_extension("prompt");
+        let tools = tool_names().join(",");
+        #[rustfmt::skip]
+        let old = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+            "--tools", "", "--strict-mcp-config", "--mcp-config", args[9], "--allowedTools", &tools,
+            "--disable-slash-commands", "--system-prompt-snapshot", "off", "--setting-sources", "user",
+            "--settings", r#"{"disableAllHooks":true}"#, "--system-prompt-file",
+            prompt.to_str().unwrap(), "--session-id", &chat];
+        assert_eq!(args, old);
+        assert!(!h.read("env").contains("CLAUDE_CODE_TMPDIR"));
+        assert!(!prompt.with_extension(TMP).exists());
+    }
+
+    /// AC13: the images, the copies in the transcript folder and the temporary ones.
+    #[test]
+    fn delete_chat_removes_its_images_only() {
+        let h = Hub::new("delete-images", "good");
+        h.write("go", "");
+        let config = h.dir.join("user/.claude");
+        let tmp = work_folder(&h.home, &h.hub).join(TMP);
+        let left = || {
+            let id = h.image(9);
+            let chat = h.send_with(None, "x", std::slice::from_ref(&id)).unwrap();
+            h.ended(&chat);
+            let copies = session_usage::tests::leave_session_files(&config, &tmp, &chat);
+            (chat, id, copies)
+        };
+        let (gone, kept) = (left(), left());
+
+        h.with_setup(|s| h.replies.delete_chat(s, &gone.0)).unwrap();
+
+        assert!(gone.2.iter().all(|f| !f.exists()));
+        assert_eq!(images::read(&h.hub, &gone.1).unwrap_err().status, 404);
+        let folder = |chat: &str| images::owner_folder(&h.hub, images::Owner::Chat(chat)).unwrap();
+        assert!(!folder(&gone.0).exists());
+        assert!(kept.2.iter().all(|f| f.is_file()));
+        assert!(images::read(&h.hub, &kept.1).is_ok());
+        assert!(images::chat_has_images(&h.hub, &kept.0).unwrap());
     }
 
     #[test]

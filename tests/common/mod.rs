@@ -192,3 +192,29 @@ pub fn audit_lines(home: &Path, scope: &str, log: &str) -> Vec<Value> {
         &[scope, log],
     )
 }
+
+/// A complete 2x2 PNG as far as the hub reads it, with `extra` made-up bytes.
+pub fn png(extra: usize) -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let header = vec![0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0];
+    for (kind, data) in [
+        (b"IHDR", header),
+        (b"IDAT", vec![7; extra]),
+        (b"IEND", vec![]),
+    ] {
+        out.extend((data.len() as u32).to_be_bytes());
+        out.extend(kind);
+        out.extend(&data);
+        out.extend([0; 4]);
+    }
+    out
+}
+
+/// A task of `hub` with one image in its description, in this process's home.
+pub fn task_with_image(hub: &Path, title: &str) -> String {
+    use dtech_aidlc_core::{images, task};
+    let image = images::store_draft(hub, "a.png", &png(9), 1).unwrap();
+    let text = format!("![a.png](hub-image:{})", image.id);
+    let t = task::new(hub, title, &text, task::TaskType::Feature, vec![]).unwrap();
+    t["id"].as_str().unwrap().to_owned()
+}

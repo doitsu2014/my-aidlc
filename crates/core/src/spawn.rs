@@ -342,6 +342,13 @@ pub fn chat_profile_env(hub: &Path, p: &ai::Profile) -> ProfileEnv {
     profile_env(p, &[model], &ai::tests_of(hub, p))
 }
 
+/// Adds a rule to `settings` that no session writes in `folder`.
+pub fn deny_writing(settings: &mut Value, folder: &Path) {
+    if let Some(deny) = settings["permissions"]["deny"].as_array_mut() {
+        deny.push(json!(format!("Edit(/{}/**)", folder.display())));
+    }
+}
+
 /// The text after the leading front matter.
 fn body(text: &str) -> &str {
     let Some(fm) = stages::frontmatter(text) else {

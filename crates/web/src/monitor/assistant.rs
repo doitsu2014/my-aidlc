@@ -44,7 +44,7 @@ pub(super) fn get(ctx: &Ctx, h: &home::Root, path: &[&str], q: Option<&str>) -> 
     answer.map_or_else(refused, Response::json)
 }
 
-/// `{available, reason, profile, not_sent, busy, chats, messages, proposals}`; the last two of `chat`.
+/// `{available, reason, profile, not_sent, busy, sees_images: {model, value}, chats, messages, proposals}`; the last two of `chat`.
 fn overview(ctx: &Ctx, h: &home::Root, chat: Option<&str>, after: i64) -> Answer {
     let hub = &h.path;
     // Before the messages: a reply that ends in between is read again.
@@ -67,10 +67,14 @@ fn overview(ctx: &Ctx, h: &home::Root, chat: Option<&str>, after: i64) -> Answer
         .as_ref()
         .map(|p| spawn::chat_profile_env(hub, p).left_out)
         .unwrap_or_default();
+    let sees = active.as_ref().map(|p| {
+        let (model, mark) = ai::reply_mark(hub, p);
+        json!({"model": dtech_aidlc_core::ai_caps::shown(&model), "value": mark.value.as_str()})
+    });
     let profile = active.map(|p| p.name);
     Ok(
         json!({"available": reason().is_none(), "reason": reason(), "profile": profile, "not_sent": not_sent, "busy": busy,
-        "chats": chats, "messages": messages, "proposals": proposals}),
+        "sees_images": sees, "chats": chats, "messages": messages, "proposals": proposals}),
     )
 }
 
@@ -101,9 +105,13 @@ pub(super) fn write(ctx: &Ctx, h: &home::Root, put: bool, path: &[&str], o: &Obj
     let answer = match (put, path) {
         (false, ["messages"]) => {
             let chat = o.get("chat").map(Value::as_str);
-            match (shape(o, &["text"], &["chat"]), text(), chat) {
-                (true, Some(text), None) => send(ctx, h, None, text),
-                (true, Some(text), Some(Some(chat))) => send(ctx, h, Some(chat), text),
+            let images = o.get("images").map_or(Some(Vec::new()), image_ids);
+            let known = shape(o, &["text"], &["chat", "images"]);
+            match (known, text(), chat, images) {
+                (true, Some(text), None, Some(images)) => send(ctx, h, None, text, &images),
+                (true, Some(text), Some(Some(chat)), Some(images)) => {
+                    send(ctx, h, Some(chat), text, &images)
+                }
                 _ => return bad(),
             }
         }
@@ -156,6 +164,13 @@ pub(super) fn write(ctx: &Ctx, h: &home::Root, put: bool, path: &[&str], o: &Obj
         _ => return bad(),
     };
     answer.map_or_else(refused, Response::json)
+}
+
+/// The ids of uploaded images, in the order of the message.
+fn image_ids(list: &Value) -> Option<Vec<String>> {
+    let ids = list.as_array()?.iter();
+    ids.map(|id| id.as_str().filter(|i| util::valid_id(i)).map(str::to_owned))
+        .collect()
 }
 
 fn refuse(status: u16, code: &'static str, message: &str) -> Refused {
@@ -219,9 +234,11 @@ fn with_setup<T>(
 }
 
 #[cfg(unix)]
-fn send(ctx: &Ctx, h: &home::Root, chat: Option<&str>, text: &str) -> Answer {
-    with_setup(ctx, h, |s| ctx.replies.send(s, chat, text, util::now_ms()))
-        .map(|chat| json!({ "chat": chat }))
+fn send(ctx: &Ctx, h: &home::Root, chat: Option<&str>, text: &str, images: &[String]) -> Answer {
+    with_setup(ctx, h, |s| {
+        ctx.replies.send(s, chat, text, images, util::now_ms())
+    })
+    .map(|chat| json!({ "chat": chat }))
 }
 
 #[cfg(unix)]
@@ -248,7 +265,7 @@ fn held(_: &Ctx) -> Option<assistant::Mark> {
 fn stop(_: &Ctx) {}
 
 #[cfg(not(unix))]
-fn send(_: &Ctx, _: &home::Root, _: Option<&str>, _: &str) -> Answer {
+fn send(_: &Ctx, _: &home::Root, _: Option<&str>, _: &str, _: &[String]) -> Answer {
     Err(refuse(501, "not_available", NOT_AVAILABLE))
 }
 
@@ -479,6 +496,10 @@ mod tests {
         let newer = json(&get(&ctx, &format!("{page}&after={last}"), &token));
         assert_eq!(newer["messages"].as_array().unwrap().len(), 1);
 
+        for images in [r#""x""#, r#"["../x"]"#, r#"[1]"#, r#"["0123"]"#] {
+            let body = format!(r#"{{"text":"Hi","images":{images}}}"#);
+            assert_eq!(post(&ctx, &messages, &body, &token).status, 400, "{body}");
+        }
         let unknown = r#"{"text":"Hi","chat":"no-chat"}"#;
         assert_eq!(post(&ctx, &messages, unknown, &token).status, 404);
         assert_eq!(post(&ctx, &messages, r#"{"text":" "}"#, &token).status, 400);

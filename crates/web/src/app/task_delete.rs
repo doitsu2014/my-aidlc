@@ -316,11 +316,16 @@ fn plan_step(deletion: Deletion, plan: Value, changed: Option<String>) -> AnyVie
     let hint = has("losses").then(|| {
         ui! { <div id="task-delete-hint" class="callout warn">"Unsaved work was found. You are asked about it in the next step."</div> }
     });
+    let some = |key: &str| plan[key].as_u64().is_some_and(|n| n > 0);
+    let images = (some("images") || some("transcripts")).then(|| {
+        ui! { <p id="task-delete-images" class="m-0 text-sm">"Its images are deleted too, with the Claude Code transcripts of the sessions that could read them. What the AI provider has cannot be deleted here."</p> }
+    });
     ui! {
         <div class="modal-bd">
         {changed}
         <p class="m-0 text-sm"><strong>{text(&plan["title"])}</strong>". This cannot be undone."{(!has_worktrees).then_some(" No worktree is on disk.")}</p>
         {list}
+        {images}
         <div class="callout info"><div><strong>"Kept: "</strong>"intent folders and pages, local and remote branches, pull requests and telemetry."{hides}</div></div>
         {hint}
         </div>
@@ -578,6 +583,11 @@ mod tests {
         }
         assert!(html.contains("id=\"task-delete-confirm\""));
         assert!(!html.contains("task-delete-plan-changed"));
+        assert!(!html.contains("task-delete-images"));
+        let mut with_images = plan();
+        with_images["images"] = json!(2);
+        let (_, text) = dialog(after_plan("t-1", Ok(with_images), false));
+        assert!(text.contains("Its images are deleted too, with the Claude Code transcripts"));
 
         let none =
             json!({"id": "t-1", "title": "New", "plan": "c", "refused": null, "intents": []});

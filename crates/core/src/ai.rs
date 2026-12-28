@@ -513,6 +513,13 @@ fn last_tests(root: &Path) -> Value {
     Value::Object(m)
 }
 
+/// The model that writes the Assistant's replies, and whether it sees images.
+pub fn reply_mark(root: &Path, p: &Profile) -> (String, ai_caps::ImageMark) {
+    let (_, model, _) = resolve_model(p, "inherit");
+    let mark = ai_caps::image_mark(p, &model, &tests_of(root, p));
+    (model, mark)
+}
+
 /// Stores `profile`'s AI Test result (`{at, results, pictures, tried}`). `results` replaces the
 /// last ones. A picture or a tried value replaces only the one of the same model, address and
 /// format (and key and value), because each costs a call and stays true. In one transaction, so
