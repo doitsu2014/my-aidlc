@@ -1,6 +1,7 @@
 #![cfg(unix)]
 //! Contract with the real `claude`: compaction driven by the real `Runner` (AC3, AC7), and the
-//! Assistant's replies (AC10, AC14), against a scripted model on 127.0.0.1. No login and no real key; HOME is a temp folder. Ignored in CI:
+//! Assistant's replies (AC10, AC14), and images, level and parameters (AC2, AC5, AC13, AC16, AC18
+//! of the image intent), against a scripted model on 127.0.0.1. No login and no real key; HOME is a temp folder. Ignored in CI:
 //! `cargo build && cargo test --test claude_contract -- --ignored --nocapture`.
 mod common;
 
@@ -9,7 +10,10 @@ use dtech_aidlc_core::assistant_run::{Replies, Setup};
 use dtech_aidlc_core::keychain::Keychain;
 use dtech_aidlc_core::runner_loop::Runner;
 use dtech_aidlc_core::spawn::Tools;
-use dtech_aidlc_core::{assistant, home, hub, intent, runner, session_live, task, util};
+use dtech_aidlc_core::{
+    ai, assistant, audit, home, hub, images, intent, runner, session_live, task, task_deletion,
+    util,
+};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -427,6 +431,11 @@ impl Chat {
 
     /// Sends the message and waits for the end of the reply. Returns the chat.
     fn send(&self, chat: Option<&str>, text: &str) -> String {
+        self.send_with(chat, text, &[])
+    }
+
+    /// [`Chat::send`] with images.
+    fn send_with(&self, chat: Option<&str>, text: &str, images: &[String]) -> String {
         let env = [
             ("PATH", std::env::var("PATH").unwrap()),
             ("HOME", self.dir.join("userhome").display().to_string()),
@@ -449,7 +458,7 @@ impl Chat {
         };
         let chat = self
             .replies
-            .send(&setup, chat, text, &[], util::now_ms())
+            .send(&setup, chat, text, images, util::now_ms())
             .unwrap();
         let t = Instant::now();
         while self.replies.busy().is_some() {
@@ -620,4 +629,310 @@ fn assistant_memory_applies_from_the_next_message() {
     let has_fact: Vec<bool> = requests.iter().map(|r| r.contains("SAVED-FACT")).collect();
     assert_eq!(has_fact, [false, true, false]);
     assert!(requests[2].contains("FIRST-MESSAGE"), "the chat goes on");
+}
+
+// ---- Images, level and parameters ----
+
+/// A small picture, and its data as a request holds it.
+fn picture() -> (Vec<u8>, String) {
+    let png = images::bands_png(&[[200, 0, 0], [0, 200, 0], [0, 0, 200]]);
+    let data = util::base64(&png);
+    (png, data)
+}
+
+/// The text of the result of the tool call `id`, once the request holds it.
+fn tool_result(request: &Value, id: &str) -> Option<String> {
+    let messages = request["messages"].as_array()?;
+    let blocks = messages.iter().filter_map(|m| m["content"].as_array());
+    let result = blocks.flatten().find(|b| b["tool_use_id"] == id)?;
+    Some(match &result["content"] {
+        Value::String(text) => text.clone(),
+        content => content
+            .as_array()?
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .collect(),
+    })
+}
+
+/// A throwaway hub with one intent, whose Plan session can be started.
+struct StageHub {
+    dir: PathBuf,
+    hub: PathBuf,
+    id: String,
+    env: Vec<(String, String)>,
+}
+
+impl StageHub {
+    fn new(description: impl FnOnce(&Path) -> String) -> StageHub {
+        let dir = tmp();
+        // The session's own `dtech-aidlc` must open the database of this test process.
+        let (hub, home) = (dir.join("hub"), home::dir().unwrap());
+        hub::init(&home, &hub, Some("Hub")).unwrap();
+        let hub = hub.canonicalize().unwrap();
+        home::token_or_create(&home).unwrap();
+        for folder in ["userhome/.claude", "tmp"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        let text = description(&hub);
+        task::new(&hub, "T", &text, task::TaskType::Feature, vec![]).unwrap();
+        let id = task::add_intent(&hub, "cli", "t-0001", "Work", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let cli = Path::new(env!("CARGO_BIN_EXE_dtech-aidlc"));
+        let path = std::env::var("PATH").unwrap();
+        let env = [
+            (
+                "PATH",
+                format!("{}:{path}", cli.parent().unwrap().display()),
+            ),
+            ("HOME", dir.join("userhome").display().to_string()),
+            ("TMPDIR", dir.join("tmp").display().to_string()),
+            ("DTECH_AIDLC_HOME", home.display().to_string()),
+            (
+                "DTECH_AIDLC_FAKE_KEYCHAIN",
+                dir.join("keychain").display().to_string(),
+            ),
+        ]
+        .map(|(k, v)| (k.to_owned(), v))
+        .to_vec();
+        StageHub { dir, hub, id, env }
+    }
+
+    /// Runs the session to its end with a hub program that just started. Returns its id and every
+    /// request it sent.
+    fn run(
+        &self,
+        mut answer: impl FnMut(&Value) -> Value + Send + 'static,
+    ) -> (String, Vec<Value>) {
+        let requests = Arc::new(Mutex::new(vec![]));
+        let seen = Arc::clone(&requests);
+        let port = serve(move |request| {
+            seen.lock().unwrap().push(request.clone());
+            (answer(request), 1_000)
+        });
+        let tools = Tools {
+            claude: claude_for(&self.dir, port),
+            gh: self.dir.join("missing-gh"),
+            github_url: "file:///nowhere/".into(),
+        };
+        let home = home::dir().unwrap();
+        let mut r = Runner::new(self.hub.clone(), home, tools, self.env.clone());
+        let t = Instant::now();
+        loop {
+            r.tick(util::now_ms());
+            let run = runner::load(&self.hub, &self.id).unwrap().unwrap();
+            if run.exit.is_some() {
+                let session = run.session.expect("the session id is recorded");
+                assert_eq!(run.exit, Some(0), "{:?}\n{}", run.reason, self.log());
+                let all = requests.lock().unwrap().clone();
+                return (session, all);
+            }
+            assert!(t.elapsed() < Duration::from_secs(90), "{}", self.log());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn log(&self) -> String {
+        let path = intent::intent_dir(&self.hub, &self.id).join("runs/plan-1.log");
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+}
+
+/// The requests of an agent, without side requests such as a title: those have no tools.
+fn agent_requests(all: &[Value]) -> Vec<&Value> {
+    let with_tools = |r: &&Value| r["tools"].as_array().is_some_and(|t| !t.is_empty());
+    let found: Vec<&Value> = all.iter().filter(with_tools).collect();
+    assert!(!found.is_empty(), "no request of an agent");
+    found
+}
+
+/// AC2: the image and the text arrive; the next message sends the image again, and not twice.
+#[test]
+#[ignore = "runs the real claude"]
+fn assistant_image_reaches_the_model_once_per_message() {
+    let chat = Chat::new(vec![]);
+    let (png, data) = picture();
+    let image = images::store_draft(&chat.hub, "bands.png", &png, util::now_ms()).unwrap();
+    let id = chat.send_with(None, "WHAT-IS-THIS", &[image.id]);
+    chat.send(Some(&id), "AND-NOW");
+
+    let requests = chat.requests();
+    assert_eq!(requests.len(), 2, "one for each message");
+    let copies: Vec<usize> = requests.iter().map(|r| r.matches(&data).count()).collect();
+    println!("copies of the image in each request: {copies:?}");
+    assert_eq!(copies, [1, 1]);
+    assert!(requests.iter().all(|r| r.contains("WHAT-IS-THIS")));
+    assert!(requests[1].contains("AND-NOW"));
+}
+
+/// AC5, AC13: a subagent opens the image that `next` names. After the task is deleted, nothing of
+/// the session is left where Claude Code keeps its files.
+#[test]
+#[ignore = "runs the real claude"]
+fn stage_session_reads_a_task_image() {
+    let (png, data) = picture();
+    let stage = StageHub::new(|hub| {
+        let image = images::store_draft(hub, "bands.png", &png, util::now_ms()).unwrap();
+        format!("![bands.png](hub-image:{})", image.id)
+    });
+    let next = format!("dtech-aidlc next {} --json", stage.id);
+    let mut path = None;
+    let (session, requests) = stage.run(move |request| {
+        let subagent = request["messages"][0].to_string().contains("SUBWORK");
+        if let Some(brief) = tool_result(request, "toolu_next") {
+            let brief: Value = serde_json::from_str(&brief).unwrap_or_default();
+            path = brief["task"]["images"][0]["path"]
+                .as_str()
+                .map(str::to_owned);
+        }
+        let done = |id: &str| tool_result(request, id).is_some();
+        let text = json!({"type": "text", "text": "Done."});
+        let (id, name, input) = if subagent {
+            if done("toolu_read") {
+                return text;
+            }
+            ("toolu_read", "Read", json!({ "file_path": path }))
+        } else if !done("toolu_next") {
+            (
+                "toolu_next",
+                "Bash",
+                json!({"command": next, "description": "brief"}),
+            )
+        } else if !done("toolu_agent") {
+            let input = json!({"description": "work", "prompt": "SUBWORK go",
+                "subagent_type": "general-purpose", "run_in_background": false});
+            ("toolu_agent", "Agent", input)
+        } else {
+            return text;
+        };
+        json!({"type": "tool_use", "id": id, "name": name, "input": input})
+    });
+    let read = requests
+        .iter()
+        .find(|r| tool_result(r, "toolu_read").is_some());
+    let read = read.unwrap_or_else(|| panic!("nothing was read\n{}", stage.log()));
+    assert!(read.to_string().contains(&data), "{}", stage.log());
+
+    let folders = [stage.dir.join("userhome/.claude"), stage.dir.join("tmp")];
+    let left = || -> Vec<(PathBuf, Vec<u8>)> {
+        let all = folders.iter().flat_map(|f| files(f));
+        all.filter(|(p, _)| p.to_string_lossy().contains(&session))
+            .collect()
+    };
+    let before = left();
+    for (file, bytes) in &before {
+        let shown = file.strip_prefix(&stage.dir).unwrap().display();
+        let copy = bytes == &png || String::from_utf8_lossy(bytes).contains(&data);
+        println!("left by the session: {shown} (holds the image: {copy})");
+    }
+    assert!(!before.is_empty(), "the session left no file to delete");
+
+    let plan = task_deletion::plan(&stage.hub, "t-0001").unwrap();
+    let confirmed = task_deletion::Confirmed {
+        plan: plan["plan"].as_str().unwrap(),
+        losses: None,
+    };
+    let done =
+        task_deletion::delete(&stage.hub, "t-0001", audit::Via::Cli, confirmed).expect("deleted");
+    assert_eq!(done["deleted"], true, "{done}");
+    let after: Vec<PathBuf> = left().into_iter().map(|(p, _)| p).collect();
+    assert_eq!(after, Vec::<PathBuf>::new());
+    for folder in &folders {
+        assert_eq!(folders_named(folder, &session), Vec::<PathBuf>::new());
+    }
+}
+
+/// Every folder below `root` with `name` in its name, also an empty one.
+fn folders_named(root: &Path, name: &str) -> Vec<PathBuf> {
+    let mut found = vec![];
+    for e in std::fs::read_dir(root).unwrap().flatten() {
+        if e.file_type().unwrap().is_dir() {
+            if e.file_name().to_string_lossy().contains(name) {
+                found.push(e.path());
+            }
+            found.extend(folders_named(&e.path(), name));
+        }
+    }
+    found
+}
+
+/// AC16: the level of the profile beats the person's own settings. Without one, theirs is sent.
+#[test]
+#[ignore = "runs the real claude"]
+fn level_beats_personal_settings() {
+    let own = r#"{"env": {"CLAUDE_CODE_EFFORT_LEVEL": "low"}}"#;
+    for (profile, sent) in [
+        (json!({"kind": "machine"}), "low"),
+        (json!({"kind": "machine", "reasoning": "max"}), "max"),
+    ] {
+        let set = |hub: &Path, dir: &Path| {
+            std::fs::write(dir.join("userhome/.claude/settings.json"), own).unwrap();
+            ai::upsert_profile(hub, "machine", &profile, audit::Via::Cli).unwrap();
+        };
+        let stage = StageHub::new(|_| String::new());
+        set(&stage.hub, &stage.dir);
+        let (_, all) = stage.run(|_| json!({"type": "text", "text": "Done."}));
+        let chat = Chat::new(vec![]);
+        set(&chat.hub, &chat.dir);
+        chat.send(None, "Hello");
+        let replies = chat.requests.lock().unwrap().clone();
+        for (who, all) in [("stage session", &all), ("Assistant", &replies)] {
+            let requests = agent_requests(all);
+            for r in requests {
+                println!("{who}, profile {profile}: {}", r["output_config"]);
+                assert_eq!(r["output_config"]["effort"], sent, "{who}");
+            }
+        }
+    }
+}
+
+/// Runs a session on a DeepSeek profile with `options` and returns the requests of its agent.
+fn deepseek_session(options: Value) -> Vec<Value> {
+    let stage = StageHub::new(|_| String::new());
+    let mut profile = json!({"kind": "endpoint", "auth": "bearer",
+        "base_url": "https://api.deepseek.com/anthropic", "default_model": "deepseek-flash",
+        "models": {"opus": "deepseek-flash", "sonnet": "deepseek-flash", "haiku": "deepseek-flash"}});
+    for (key, value) in options.as_object().unwrap() {
+        profile[key] = value.clone();
+    }
+    let keychain = Keychain::from_env(&stage.env);
+    ai::upsert_profile(&stage.hub, "ds", &profile, audit::Via::Cli).unwrap();
+    ai::set_key(
+        &stage.hub,
+        &keychain,
+        "ds",
+        "sk-dummy-0000",
+        audit::Via::Cli,
+    )
+    .unwrap();
+    ai::set_active(&stage.hub, "ds", audit::Via::Cli).unwrap();
+    let (_, all) = stage.run(|_| json!({"type": "text", "text": "Done."}));
+    agent_requests(&all).into_iter().cloned().collect()
+}
+
+/// AC18. The wrapper of the test replaces the address, so nothing reaches DeepSeek.
+#[test]
+#[ignore = "runs the real claude"]
+fn deepseek_thinking_off_and_temperature_are_sent() {
+    for r in deepseek_session(json!({"thinking": "off", "temperature": 0.3})) {
+        let shown = json!({"model": r["model"], "thinking": r["thinking"],
+            "temperature": r["temperature"], "output_config": r["output_config"]});
+        println!("{shown}");
+        assert_eq!(r["model"], "deepseek-flash");
+        assert_eq!(r["thinking"], json!({"type": "disabled"}));
+        assert_eq!(r["temperature"], 0.3);
+        assert!(r["output_config"]["effort"].is_null(), "{shown}");
+    }
+}
+
+/// AC18
+#[test]
+#[ignore = "runs the real claude"]
+fn max_output_tokens_is_sent() {
+    for r in deepseek_session(json!({"max_output_tokens": 64_000})) {
+        println!("max_tokens: {}", r["max_tokens"]);
+        assert_eq!(r["max_tokens"], 64_000);
+    }
 }
