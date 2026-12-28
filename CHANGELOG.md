@@ -9,13 +9,14 @@ Restart the hub when no intent session is running, and every open MCP server and
 Images:
 
 - **Assistant and task descriptions:** add PNG, JPEG or WebP images by file, paste or drop. At most 5 per message, 20 per chat and 10 per description, 5 MiB each. Stage sessions can read the images of their task.
-- Images go to your AI provider and **nothing in them is masked**. They are kept outside git and are deleted with the chat or task, also from Claude Code's own files on this machine.
+- Images go to your AI provider and **nothing in them is masked**. They are kept outside git and are deleted with the chat or task, also from Claude Code's own files on this machine. If `~/.claude/projects` or a folder in it is a link, a chat with files behind it is not deleted, and the error names the link.
 - The Assistant sends images only to a model that is marked as able to see them. Otherwise nothing is sent and your text and images stay.
 
 AI profiles:
 
 - **Reasoning level, thinking off, maximum output tokens, temperature and top_p**, on the page or with `dtech-aidlc ai profile set`. Only values that work on every model of the profile are offered. Without them, sessions start as before.
 - **Test** also shows each model a small picture and can try one value: `dtech-aidlc ai test <profile> --try reasoning=max`. This costs a few more tokens per model.
+- **Profiles with the OpenAI format:** the hub now passes on the reasoning level as `reasoning_effort`, also the one Claude Code picks by itself, and the images a tool reads. Before, both were dropped. Run Test on such a profile after the update: a provider that refuses either one answers with an error.
 
 Intent page:
 

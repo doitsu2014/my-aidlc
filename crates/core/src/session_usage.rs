@@ -708,8 +708,12 @@ fn folders(folder: &Path, errors: &mut Vec<String>) -> Vec<PathBuf> {
 
 /// Deletes the file or folder `path` in the real folder `root`, unless a link is on the way.
 fn delete_plain(path: &Path, root: &Path, errors: &mut Vec<String>) {
-    let Ok(found) = std::fs::symlink_metadata(path) else {
-        return;
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let found = match std::fs::symlink_metadata(path) {
+        Ok(found) => found,
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => return,
+        // It may still be there, so the caller must not forget it.
+        Err(e) => return errors.push(format!("{}: {e}", path.display())),
     };
     let mut on_the_way = path.ancestors().take_while(|p| *p != root);
     let link = on_the_way
@@ -906,6 +910,23 @@ pub(crate) mod tests {
     }
 
     /// A linked root is resolved. Below it a link is not followed, and that is said.
+    #[cfg(unix)]
+    #[test]
+    fn delete_session_files_reports_a_folder_it_cannot_look_into() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = session_dir("closed");
+        let (config, tmp) = (d.join("c"), d.join("t"));
+        leave_session_files(&config, &tmp, "s-1");
+        let closed = config.join("projects/p");
+        let mode = |m| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        // Root may look into every folder.
+        let looked = std::fs::symlink_metadata(closed.join("s-1.jsonl")).is_ok();
+        let deleted = delete_session_files(&config, &[tmp], "s-1");
+        mode(0o700).unwrap();
+        assert!(looked || deleted.is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn delete_session_files_follows_no_symlink() {
