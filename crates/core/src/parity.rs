@@ -422,6 +422,21 @@ pub const ROWS: &[Row] = &[
     ),
     // The screenshots are files in the intent's `proof` folder.
     row("GET", "/api/intents/*/proof/*/*", "", "none", "proof::read"),
+    // Stage files are files in the intent's folder; `report` sends an edited one to its gate.
+    row(
+        "GET",
+        "/api/intents/*/artifacts/*",
+        "",
+        "none",
+        "intent::artifact",
+    ),
+    row(
+        "PUT",
+        "/api/intents/*/artifacts/*",
+        "",
+        "report",
+        "stage_edit::save",
+    ),
     // The CLI reads the same readable log file directly (`tail -f`).
     row("GET", "/api/intents/*/log", "", "none", "runner::live"),
     row(

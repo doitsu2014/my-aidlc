@@ -59,7 +59,7 @@ pub struct Edit<'a> {
 }
 
 fn stage(id: &str) -> Result<&'static Stage, EditError> {
-    stages::get(id).ok_or_else(|| refuse(400, "unknown_stage", format!("unknown stage {id}")))
+    stages::get(id).ok_or_else(|| refuse(404, "unknown_stage", format!("unknown stage {id}")))
 }
 
 /// Why the file of `s` cannot be edited now; `None` when it can.
@@ -243,7 +243,7 @@ fn check(
         return Err(e);
     }
     let extensions =
-        intent::check_text(hub, st, s, edit.text).map_err(|m| refuse(422, "incomplete", m))?;
+        intent::check_text(hub, st, s, edit.text).map_err(|m| refuse(400, "incomplete", m))?;
     if matches!(s.id, "test" | "deploy") {
         let dirty = changes::dirty(hub, st).map_err(|m| refuse(500, "git_failed", m))?;
         if !dirty.is_empty() {
