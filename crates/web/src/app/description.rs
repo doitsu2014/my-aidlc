@@ -42,9 +42,6 @@ pub fn DescriptionField(
         added.update(|all| all.push(image));
     });
     let picker = Picker::telling(adding, Place::Description, there, done);
-    let tab = move |shows: bool, label: &'static str| {
-        ui! { <button type="button" aria-pressed=move || (preview.get() == shows).to_string() on:click=move |_| preview.set(shows)>{label}</button> }
-    };
     let doc = move || {
         preview.get().then(|| {
             let shown = text.get();
@@ -61,7 +58,10 @@ pub fn DescriptionField(
         <div class="desc" on:paste:capture=move |ev| picker.pasted(&ev) on:drop:capture=move |ev| picker.dropped(&ev)
             on:dragover:capture=move |ev| picker.dragged(&ev)>
             <div class="desc-bar">
-                <div class="tabs" role="group" aria-label="Description view">{tab(false, "Write")}{tab(true, "Preview")}</div>
+                // One button for both views: the dialog around has many controls already.
+                <button type="button" id="description-view" class="btn btn-sm" on:click=move |_| preview.update(|p| *p = !*p)>
+                    {move || if preview.get() { "Write" } else { "Preview" }}
+                </button>
                 <div class="grow"></div>
                 <button type="button" id="description-add" class="btn btn-sm" title="PNG, JPEG or WebP. You can also paste or drop them."
                     on:click=move |_| client::click(INPUT)>"Add images"</button>

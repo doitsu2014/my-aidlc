@@ -351,17 +351,28 @@ async function leaving(hub, size, width, height) {
   });
   const here = `/board/intent/${id}`;
   const at = () => new URL(page.url()).pathname;
-  const link = () => page.evaluate(() => [...document.querySelectorAll("main a, header a")].find((a) => a.textContent.trim() === "Board").click());
+  const board = () => page.evaluate(() => [...document.querySelectorAll("main a, header a")].find((a) => a.textContent.trim() === "Board").click());
   const settled = () => new Promise((r) => setTimeout(r, 500));
-  await hub.open(page, "/board");
-  await page.evaluate((to) => document.querySelector(`a[href*="${to}"]`).click(), here);
-  await until(() => at() === here);
-  await until(() => page.$("#stage-tab-build:not([disabled])"));
-  await page.click("#stage-tab-build");
-  await until(() => page.$("#file-edit"));
+  const build = async () => {
+    await until(() => page.$("#stage-tab-build:not([disabled])"));
+    await page.click("#stage-tab-build");
+    await until(() => page.$("#file-edit"));
+  };
+  // From one intent to the other inside the app, with a link as the pages have them.
+  const first = files(hub, `Wrap the orders ${size}`, "test");
+  await openFile(hub, page, first, "build");
+  await page.evaluate((to) => {
+    const a = Object.assign(document.createElement("a"), { href: to + location.hash });
+    document.querySelector("main").append(a);
+    a.click();
+    a.remove();
+  }, here);
+  check("AC32", await until(() => at() === here), `${size}: a link leads to another intent`);
+  await until(async () => (await textOf(page, "main")).includes(`Pack the orders ${size}`));
+  await build();
   await edit(page, "My own line.");
   const kept = async () => at() === here && !!(await written(page, "file-text"))?.includes("My own line.");
-  await link();
+  await board();
   await settled();
   check("AC32", asked.length === 1 && asked[0] === "Drop your changes to plan.md?" && (await kept()), `${size}: a link asks once, and Cancel keeps the text`);
   await page.evaluate(() => history.back());
@@ -370,17 +381,15 @@ async function leaving(hub, size, width, height) {
   check("AC32", asked.length === 2 && (await kept()), `${size}: Back asks once, and Cancel keeps the page and the text`);
   await page.reload({ waitUntil: "networkidle0" });
   check("AC32", page.unloads === 1, `${size}: a reload asks`);
-  await until(() => page.$("#stage-tab-build:not([disabled])"));
-  await page.click("#stage-tab-build");
-  await until(() => page.$("#file-edit"));
+  await build();
   await edit(page, "Another line.");
   answer = "accept";
-  await link();
+  await board();
   check("AC32", (await until(() => at() === "/board")) && asked.length === 3, `${size}: OK drops the text and opens the link`);
   await openFile(hub, page, id, "build");
   await page.click("#file-edit");
   await until(() => page.$("#file-save"));
-  await link();
+  await board();
   check("AC32", (await until(() => at() === "/board")) && asked.length === 3 && page.unloads === 1, `${size}: without a change nothing asks`);
   check("AC41", page.problems.length === 0, `${size}: no script error or policy message on the way ${page.problems[0] ?? ""}`);
   await page.close();
@@ -388,10 +397,10 @@ async function leaving(hub, size, width, height) {
 
 /** Pictures of the editor in each state. */
 async function editorPictures(hub, size, width, height) {
-  const at = async (theme, name, title, before) => {
+  const at = async (theme, name, title, before, stage = "build") => {
     const page = await hub.page(width, height, theme);
     const id = files(hub, title, "test");
-    await openFile(hub, page, id, "build");
+    await openFile(hub, page, id, stage);
     await edit(page, "My own line.");
     await before(page, id);
     await page.$eval(name === "edit-plan" || name === "edit-read-only" ? "#report" : "body", (e) => e.scrollIntoView());
@@ -402,7 +411,7 @@ async function editorPictures(hub, size, width, height) {
   await at("dark", "edit-resets", "Print the invoices", async (page) => {
     await page.click("#file-save");
     await until(() => page.$("#file-consequences"));
-  });
+  }, "design");
   const problem = async (page) => {
     await confirmSave(page);
     await until(() => page.$("#file-problem"));

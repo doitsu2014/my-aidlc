@@ -527,10 +527,14 @@ mod leave {
         window().location().pathname().unwrap_or_default()
     }
 
-    /// Guards the page of the current owner. `unsaved` says whether text would be lost, `may_go`
+    /// Guards the page of the current owner. `own` is its path: the address bar can still show the
+    /// page before while this one is built. `unsaved` says whether text would be lost, `may_go`
     /// asks for it. Another address of the same page is no other page.
-    pub fn guard_page(unsaved: impl Fn() -> bool + 'static, may_go: impl Fn() -> bool + 'static) {
-        let own = path();
+    pub fn guard_page(
+        own: String,
+        unsaved: impl Fn() -> bool + 'static,
+        may_go: impl Fn() -> bool + 'static,
+    ) {
         let may_go: Ask = Rc::new(may_go);
         let number = GUARD.with_borrow_mut(|(number, guard)| {
             *number += 1;

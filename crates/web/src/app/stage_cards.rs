@@ -441,7 +441,7 @@ mod tests {
         let left = |images: u64, ui: Value| {
             render(Mode::Hub, move || {
                 let proof = Signal::stored(proof(images, ui));
-                ui! { <Left id="i".to_owned() stage="test".to_owned() proof/> }
+                ui! { <Left id="i".to_owned() stage="test".to_owned() proof loads=RwSignal::new(0)/> }
             })
         };
         let none = left(0, json!(null));

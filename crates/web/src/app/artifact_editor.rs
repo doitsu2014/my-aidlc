@@ -75,10 +75,13 @@ impl Editing {
             .is_none_or(|stage| confirm(&format!("Drop your changes to {}?", file_of(stage))))
     }
 
-    /// Asks before the page is left with text that is not saved, until the page is gone.
-    pub fn guard(self) {
+    /// Asks before the page `own` (its path) is left with text that is not saved, until it is gone.
+    pub fn guard(self, own: String) {
+        #[cfg(not(feature = "hydrate"))]
+        let _ = own;
         #[cfg(feature = "hydrate")]
         super::client::guard_page(
+            own,
             move || self.unsaved().is_some(),
             move || {
                 let may_go = self.may_drop();
@@ -444,6 +447,12 @@ mod tests {
         assert!(html.contains(" disabled"), "{html}");
         assert!(html.contains("Pause the intent or wait."), "{html}");
         assert!(html.contains("This file changed after its approval."));
+
+        // The hub could not tell what a save does: only that it is not possible, and why.
+        let failed = json!({"allowed": false, "reason": "The gate cannot be read."});
+        let html = pane(failed, false, None, None);
+        assert!(html.contains(" disabled"), "{html}");
+        assert!(html.contains("The gate cannot be read."), "{html}");
     }
 
     #[test]

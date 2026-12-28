@@ -1136,8 +1136,9 @@ const CI_POLL: std::time::Duration = std::time::Duration::from_secs(30);
 /// reload is redrawn inside it.
 #[component]
 fn IntentLoader(id: String) -> impl IntoView {
+    let own = format!("/board/intent/{id}");
     let cx = IntentUi::new(id);
-    cx.editing.guard();
+    cx.editing.guard(own);
     Effect::new(move |_| cx.load(false));
     let ready = Memo::new(move |_| cx.page.with(Option::is_some));
     Effect::new(move |_| {

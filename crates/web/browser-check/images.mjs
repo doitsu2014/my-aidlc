@@ -78,7 +78,12 @@ async function assistant({ hub, page, name, file, shot }) {
   check("AC15", (await textOf(page, "#assistant-notice")) === NOTICE, `${name}: the notice of the Assistant`);
 
   // ---- Add, remove, send ----
-  await page.focus("#assistant-add");
+  // The page moves the focus to the field while it loads: the button has to keep it.
+  await until(async () => {
+    await page.focus("#assistant-add");
+    await new Promise((r) => setTimeout(r, 300));
+    return (await focused(page)) === "assistant-add";
+  });
   const [chooser] = await Promise.all([page.waitForFileChooser(), page.keyboard.press("Enter")]);
   check("AC41", chooser.isMultiple(), `${name}: "Add images" opens the file picker with the keyboard`);
   await chooser.cancel();
