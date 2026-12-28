@@ -54,10 +54,19 @@ CREATE TABLE IF NOT EXISTS assistant_actions(id INTEGER PRIMARY KEY, hub TEXT NO
 CREATE INDEX IF NOT EXISTS assistant_actions_chat ON assistant_actions(hub, chat);
 CREATE TABLE IF NOT EXISTS assistant_memory(id INTEGER PRIMARY KEY, hub TEXT NOT NULL,
   chat TEXT, state TEXT NOT NULL, text TEXT NOT NULL, at_ms INTEGER NOT NULL);
-PRAGMA user_version = 2;";
+CREATE TABLE IF NOT EXISTS images(id TEXT PRIMARY KEY, hub TEXT NOT NULL, kind TEXT NOT NULL,
+  owner TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, bytes INTEGER NOT NULL,
+  width INTEGER NOT NULL, height INTEGER NOT NULL, at_ms INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS images_owner ON images(hub, kind, owner);
+CREATE TABLE IF NOT EXISTS message_images(message INTEGER NOT NULL, image TEXT NOT NULL,
+  position INTEGER NOT NULL, PRIMARY KEY(message, position));
+CREATE TABLE IF NOT EXISTS image_sessions(hub TEXT NOT NULL, task TEXT NOT NULL,
+  session TEXT NOT NULL, config TEXT NOT NULL, tmp TEXT NOT NULL,
+  PRIMARY KEY(hub, task, session));
+PRAGMA user_version = 3;";
 
 /// The version [`SCHEMA`] writes. It only ever adds objects, so an older program still opens the file.
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 /// Serializes opening in this process: concurrent `PRAGMA journal_mode=WAL` calls can race
 /// during setup on Windows. Held for the whole of [`open`]; nothing inside re-enters it.

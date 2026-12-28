@@ -3,7 +3,7 @@
 //! secrets through the core keychain seam.
 
 use crate::keychain::Keychain;
-use crate::{ai, config, github, home, install, intent, stages};
+use crate::{ai, ai_caps, config, github, home, install, intent, stages};
 use serde_json::{json, Map, Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -210,6 +210,145 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
     })
 }
 
+/// What the AI profile's own keys add to a session: the `env` block of its `--settings`, because
+/// the person's Claude Code settings beat process variables, and one sentence per cause for the
+/// values that were not sent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileEnv {
+    pub env: Map<String, Value>,
+    pub left_out: Vec<String>,
+}
+
+impl ProfileEnv {
+    /// Adds the `env` block to `settings`; nothing when there is nothing to send.
+    pub fn add_to(&self, settings: &mut Value) {
+        if !self.env.is_empty() {
+            settings["env"] = Value::Object(self.env.clone());
+        }
+    }
+}
+
+/// The keys a model can answer with an error, sent together or not at all.
+const REQUEST_KEYS: [&str; 3] = ["thinking", "temperature", "top_p"];
+
+fn key_name(key: &str) -> &'static str {
+    match key {
+        "thinking" => "thinking off",
+        "top_p" => "top_p",
+        _ => "temperature",
+    }
+}
+
+/// The [`ProfileEnv`] of `p` for a session that uses `models` (resolved names). An intent can
+/// have its own model, so what was checked when the profile was saved is checked again.
+pub fn profile_env(p: &ai::Profile, models: &[String], tests: &ai_caps::Tests) -> ProfileEnv {
+    let (provider, thinking) = (ai_caps::Provider::of(p), p.thinking());
+    let blocking = |key: &str| {
+        let value = p.options.get(key)?;
+        ai_caps::blocking(key, value, provider, models, thinking, tests)
+    };
+    let mut sent = p.options.clone();
+    let mut left_out = Vec::new();
+    if let Some(level) = p.options.get("reasoning").and_then(Value::as_str) {
+        // Claude Code lowers or drops a level only for the Claude models it knows.
+        let cause = models.iter().find(|m| {
+            let one = std::slice::from_ref(*m);
+            let known =
+                provider == ai_caps::Provider::Claude && ai_caps::row(provider, m).is_some();
+            let level = Value::from(level);
+            !known
+                && ai_caps::blocking("reasoning", &level, provider, one, thinking, tests).is_some()
+        });
+        if let Some(model) = cause {
+            sent.remove("reasoning");
+            left_out.push(format!(
+                "Reasoning level {level} was not sent, because it is not known to work with {}.",
+                ai_caps::shown(model)
+            ));
+        }
+    }
+    let cause = REQUEST_KEYS
+        .iter()
+        .find_map(|k| Some((*k, blocking(k)?.to_owned())));
+    if let Some((key, model)) = cause {
+        let set: Vec<&str> = REQUEST_KEYS
+            .into_iter()
+            .filter(|k| sent.remove(*k).is_some())
+            .map(key_name)
+            .collect();
+        left_out.push(left_out_text(&set, key_name(key), ai_caps::shown(&model)));
+    }
+    ProfileEnv {
+        env: option_env(&sent),
+        left_out,
+    }
+}
+
+/// "Thinking off and temperature were not sent, because temperature is not known to work with m."
+fn left_out_text(set: &[&str], cause: &str, model: &str) -> String {
+    let names = match set {
+        [one] => (*one).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+        [] => String::new(),
+    };
+    let mut chars = names.chars();
+    // `top_p` is a name and keeps its small letter.
+    let names = match chars.next() {
+        Some(c) if !names.starts_with("top_p") => c.to_uppercase().chain(chars).collect(),
+        _ => names,
+    };
+    let (verb, cause) = if set.len() == 1 {
+        ("was", "it")
+    } else {
+        ("were", cause)
+    };
+    format!("{names} {verb} not sent, because {cause} is not known to work with {model}.")
+}
+
+/// The variables that send `options` as they are, without asking whether they work.
+pub fn option_env(options: &Map<String, Value>) -> Map<String, Value> {
+    let mut env = Map::new();
+    if let Some(level) = options.get("reasoning") {
+        env.insert("CLAUDE_CODE_EFFORT_LEVEL".into(), level.clone());
+        env.insert("CLAUDE_CODE_ALWAYS_ENABLE_EFFORT".into(), json!("1"));
+    }
+    if let Some(n) = options.get("max_output_tokens") {
+        env.insert("CLAUDE_CODE_MAX_OUTPUT_TOKENS".into(), json!(n.to_string()));
+    }
+    let mut body = Map::new();
+    if options.contains_key("thinking") {
+        body.insert("thinking".into(), json!({"type": "disabled"}));
+        // `auto` sends no level.
+        env.insert("CLAUDE_CODE_EFFORT_LEVEL".into(), json!("auto"));
+    }
+    for key in ["temperature", "top_p"] {
+        if let Some(v) = options.get(key) {
+            body.insert(key.into(), v.clone());
+        }
+    }
+    if !body.is_empty() {
+        let text = Value::Object(body).to_string();
+        env.insert("CLAUDE_CODE_EXTRA_BODY".into(), json!(text));
+    }
+    env
+}
+
+/// The [`ProfileEnv`] of an Assistant reply, which uses the profile's default model.
+pub fn chat_profile_env(hub: &Path, p: &ai::Profile) -> ProfileEnv {
+    if p.options.is_empty() {
+        return ProfileEnv::default();
+    }
+    let model = ai::resolve_model(p, "inherit").1;
+    profile_env(p, &[model], &ai::tests_of(hub, p))
+}
+
+/// Adds a rule to `settings` that no session writes in `folder`.
+pub fn deny_writing(settings: &mut Value, folder: &Path) {
+    if let Some(deny) = settings["permissions"]["deny"].as_array_mut() {
+        deny.push(json!(format!("Edit(/{}/**)", folder.display())));
+    }
+}
+
 /// The text after the leading front matter.
 fn body(text: &str) -> &str {
     let Some(fm) = stages::frontmatter(text) else {
@@ -370,6 +509,29 @@ pub fn probe_argv(model: Option<&str>, settings: &Path) -> Vec<OsString> {
     a
 }
 
+/// [`probe_argv`] for a message on stdin, which can hold a picture.
+pub fn picture_argv(model: Option<&str>, settings: &Path) -> Vec<OsString> {
+    let mut a: Vec<OsString> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--max-turns",
+        "1",
+        "--strict-mcp-config",
+        "--settings",
+    ]
+    .map(OsString::from)
+    .into();
+    a.push(settings.into());
+    if let Some(m) = model {
+        a.extend(["--model".into(), m.into()]);
+    }
+    a
+}
+
 /// One question without tools, MCP servers, hooks or a saved session. The question itself goes
 /// on stdin, because every user of the machine can read arguments. A `machine` profile may have
 /// its login in the user settings. For every other kind those stay out: their `env` could send
@@ -424,7 +586,10 @@ pub fn chat_argv(
     system: &Path,
     mcp: &Value,
     tools: &[String],
+    options: &ProfileEnv,
 ) -> Vec<OsString> {
+    let mut settings = json!({"disableAllHooks": true});
+    options.add_to(&mut settings);
     let sources = if p.kind == "machine" { "user" } else { "" };
     let mut a: Vec<OsString> = [
         "-p",
@@ -445,7 +610,7 @@ pub fn chat_argv(
         "--setting-sources",
         sources,
         "--settings",
-        &json!({"disableAllHooks": true}).to_string(),
+        &settings.to_string(),
         "--system-prompt-file",
     ]
     .map(OsString::from)
@@ -977,5 +1142,164 @@ mod tests {
         );
         assert!(r.ends_with(WAIT_RULES) && r.contains("never sleep a fixed time"));
         assert!(!r.contains('<') && !r.contains('>'));
+    }
+
+    fn profile(v: Value) -> ai::Profile {
+        ai::Profile::from_json("p", &v)
+    }
+
+    fn deepseek(options: Value) -> ai::Profile {
+        let mut v = json!({"kind": "endpoint", "base_url": "https://api.deepseek.com/anthropic", "auth": "bearer"});
+        for (k, o) in options.as_object().unwrap() {
+            v[k] = o.clone();
+        }
+        profile(v)
+    }
+
+    fn sent(p: &ai::Profile, models: &[&str], tested: Value) -> ProfileEnv {
+        let models: Vec<String> = models.iter().map(|m| (*m).to_owned()).collect();
+        profile_env(p, &models, &ai_caps::Tests::of(p, &tested))
+    }
+
+    #[test]
+    fn no_keys_no_env_block() {
+        let p = profile(json!({"kind": "machine"}));
+        let options = sent(&p, &["inherit"], Value::Null);
+        assert_eq!(options, ProfileEnv::default());
+        let plain = settings_json(Path::new("/h"), Path::new("/w"), "build", &[]);
+        let mut settings = plain.clone();
+        options.add_to(&mut settings);
+        assert_eq!(settings.to_string(), plain.to_string());
+        let args = |o: &ProfileEnv| {
+            let tools = ["t".to_owned()];
+            let session = ChatSession::New("s");
+            strs(&chat_argv(
+                &p,
+                session,
+                Path::new("/p"),
+                &json!({}),
+                &tools,
+                o,
+            ))
+        };
+        assert!(args(&options).contains(&r#"{"disableAllHooks":true}"#.to_owned()));
+        let level =
+            profile(json!({"kind": "machine", "reasoning": "max", "max_output_tokens": 64000}));
+        let with = args(&sent(&level, &["inherit"], Value::Null));
+        let settings = with.iter().position(|a| a == "--settings").unwrap() + 1;
+        let settings: Value = serde_json::from_str(&with[settings]).unwrap();
+        assert_eq!(
+            settings,
+            json!({"disableAllHooks": true, "env": {"CLAUDE_CODE_EFFORT_LEVEL": "max",
+                "CLAUDE_CODE_ALWAYS_ENABLE_EFFORT": "1", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000"}})
+        );
+    }
+
+    /// AC20, N1: Claude Code sends a level unchanged to a model name it does not know.
+    #[test]
+    fn unknown_model_gets_no_level() {
+        let claude = profile(json!({"kind": "machine", "reasoning": "max"}));
+        let gateway = profile(
+            json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "reasoning": "max"}),
+        );
+        for (p, models, model) in [
+            (&claude, ["opus", "my-model"], "my-model"),
+            // The name alone says nothing about another provider's model.
+            (&gateway, ["claude-opus-5-6"; 2], "claude-opus-5-6"),
+        ] {
+            let got = sent(p, &models, Value::Null);
+            assert!(got.env.is_empty(), "{got:?}");
+            assert_eq!(
+                got.left_out,
+                [format!(
+                    "Reasoning level max was not sent, because it is not known to work with {model}."
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_level_is_sent_to_an_unknown_model() {
+        let p = profile(
+            json!({"kind": "endpoint", "base_url": "https://gw.example", "auth": "bearer", "reasoning": "max"}),
+        );
+        let tried = |result: &str, url: &str| {
+            json!({"tried": [{"model": "m", "base_url": url, "format": null, "key": "reasoning",
+                "value": "max", "result": result, "at": "1"}]})
+        };
+        let level = |tested| {
+            sent(&p, &["m"], tested)
+                .env
+                .get("CLAUDE_CODE_EFFORT_LEVEL")
+                .cloned()
+        };
+        assert_eq!(
+            level(tried("accepted", "https://gw.example")),
+            Some(json!("max"))
+        );
+        assert_eq!(level(tried("refused", "https://gw.example")), None);
+        assert_eq!(level(tried("accepted", "https://old.example")), None);
+    }
+
+    /// Claude Code lowers or drops the level itself for a Claude model that lacks it.
+    #[test]
+    fn known_claude_model_always_gets_the_level() {
+        let p = profile(json!({"kind": "apikey", "reasoning": "xhigh"}));
+        let got = sent(
+            &p,
+            &["claude-haiku-4-5", "claude-opus-4-6", "inherit"],
+            Value::Null,
+        );
+        assert_eq!(got.env["CLAUDE_CODE_EFFORT_LEVEL"], "xhigh");
+        assert_eq!(got.env["CLAUDE_CODE_ALWAYS_ENABLE_EFFORT"], "1");
+        assert!(got.left_out.is_empty());
+    }
+
+    /// N2: only values that were set, and the one that caused it.
+    #[test]
+    fn left_out_text_names_only_set_values_and_the_cause() {
+        let left = |options: Value, model: &str| {
+            let got = sent(&deepseek(options), &["deepseek-flash", model], Value::Null);
+            assert!(!got.env.contains_key("CLAUDE_CODE_EXTRA_BODY"), "{got:?}");
+            assert!(!got.env.contains_key("CLAUDE_CODE_EFFORT_LEVEL"), "{got:?}");
+            got.left_out
+        };
+        for (options, model, want) in [
+            (
+                json!({"thinking": "off", "temperature": 0.3}),
+                "other",
+                "Thinking off and temperature were not sent, because thinking off is not known to work with other.",
+            ),
+            (
+                json!({"thinking": "off", "temperature": 0.3, "top_p": 0.5}),
+                "deepseek-v4-pro",
+                "Thinking off, temperature and top_p were not sent, because top_p is not known to work with deepseek-flash.",
+            ),
+            (
+                json!({"temperature": 0.3}),
+                "deepseek-flash",
+                "Temperature was not sent, because it is not known to work with deepseek-flash.",
+            ),
+            (
+                json!({"top_p": 0.97}),
+                "deepseek-v4-pro",
+                "top_p was not sent, because it is not known to work with deepseek-v4-pro.",
+            ),
+        ] {
+            assert_eq!(left(options, model), [want]);
+        }
+    }
+
+    #[test]
+    fn thinking_off_and_temperature_go_together() {
+        let p = deepseek(json!({"thinking": "off", "temperature": 0.3}));
+        let got = sent(&p, &["deepseek-v4-pro", "deepseek-flash"], Value::Null);
+        let body: Value =
+            serde_json::from_str(got.env["CLAUDE_CODE_EXTRA_BODY"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({"thinking": {"type": "disabled"}, "temperature": 0.3})
+        );
+        assert_eq!(got.env["CLAUDE_CODE_EFFORT_LEVEL"], "auto");
     }
 }

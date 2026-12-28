@@ -113,7 +113,12 @@ fn agent_session_cannot_remove() {
     let (_, _, err) = run(&nowhere, &["intent", "remove", "x"], &[("CLAUDECODE", "1")]);
     assert!(err.contains("only a person"), "{err}");
     assert!(wt.join("target/app").is_file());
-    assert!(!hub.join(".dtech-aidlc/worktrees/.trash").exists());
+    // Closing the intent wrote its state, so the state lock is there. Nothing was moved.
+    let allowed = [".gitignore".to_owned(), format!("{id}.state.lock")];
+    for entry in std::fs::read_dir(hub.join(".dtech-aidlc/worktrees/.trash")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        assert!(allowed.contains(&name), "{name}");
+    }
 }
 
 /// AC25

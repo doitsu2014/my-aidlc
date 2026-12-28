@@ -449,9 +449,16 @@ fn image_part(b: &Value) -> Option<Value> {
     Some(json!({"type": "image_url", "image_url": {"url": url}}))
 }
 
-/// One Anthropic user message: tool results as `tool` messages first, then the rest.
+/// One Anthropic user message: tool results as `tool` messages first, then the rest. A `tool`
+/// message holds only text, so the images of a result go first into the user message after it.
 fn user_messages(content: &[Value], out: &mut Vec<Value>) {
-    let mut parts = Vec::new();
+    let of_results = content.iter().filter(|b| b["type"] == "tool_result");
+    let mut parts: Vec<Value> = of_results
+        .filter_map(|b| b["content"].as_array())
+        .flatten()
+        .filter(|b| b["type"] == "image")
+        .filter_map(image_part)
+        .collect();
     for b in content {
         match b["type"].as_str() {
             Some("tool_result") => {
@@ -565,6 +572,14 @@ fn to_openai(req: &Value) -> Value {
         if let Some(v) = req.get(from).filter(|v| !v.is_null()) {
             o.insert(to.into(), v.clone());
         }
+    }
+    if let Some(level) = req["output_config"]["effort"].as_str() {
+        o.insert("reasoning_effort".into(), json!(level));
+    }
+    // Only what a profile sets. Claude Code's own `enabled` and `adaptive` are forms of the
+    // Anthropic format, which another server could refuse.
+    if req["thinking"]["type"] == "disabled" {
+        o.insert("thinking".into(), json!({"type": "disabled"}));
     }
     if req["stream"] == true {
         o.insert("stream".into(), json!(true));
@@ -790,6 +805,33 @@ mod tests {
                 "stop": ["END"],
                 "stream": true,
                 "stream_options": {"include_usage": true}
+            })
+        );
+    }
+
+    /// AC24
+    #[test]
+    fn tool_result_image_and_level_are_translated() {
+        let image = |data: &str| json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}});
+        let url = |data: &str| json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{data}")}});
+        let request = json!({
+            "model": "m", "output_config": {"effort": "max"}, "thinking": {"type": "disabled"},
+            "messages": [{"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "a.png"}, image("AAA")]},
+                {"type": "tool_result", "tool_use_id": "t2", "content": [image("BBB")]},
+                {"type": "text", "text": "next"}]}]
+        });
+        assert_eq!(
+            to_openai(&request),
+            json!({
+                "model": "m",
+                "messages": [
+                    {"role": "tool", "tool_call_id": "t1", "content": "a.png"},
+                    {"role": "tool", "tool_call_id": "t2", "content": ""},
+                    {"role": "user", "content": [url("AAA"), url("BBB"), {"type": "text", "text": "next"}]}
+                ],
+                "reasoning_effort": "max",
+                "thinking": {"type": "disabled"}
             })
         );
     }

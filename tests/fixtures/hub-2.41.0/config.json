@@ -1,0 +1,32 @@
+{
+  "name": "Old",
+  "description": "",
+  "gates": {
+    "plan": "delegated",
+    "design": "delegated",
+    "build": "delegated",
+    "test": "delegated",
+    "deploy": "human",
+    "maintain": "human"
+  },
+  "max_parallel": 1,
+  "stage_timeout": "30m",
+  "ai": {
+    "active": "corp",
+    "profiles": {
+      "machine": {
+        "kind": "machine"
+      },
+      "corp": {
+        "kind": "endpoint",
+        "base_url": "https://api.deepseek.com/anthropic",
+        "auth": "bearer",
+        "default_model": "deepseek-flash[1m]",
+        "models": {
+          "opus": "deepseek-v4-pro",
+          "sonnet": "deepseek-flash"
+        }
+      }
+    }
+  }
+}

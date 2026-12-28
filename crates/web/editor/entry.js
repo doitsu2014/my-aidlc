@@ -1,7 +1,7 @@
 // The dtech-aidlc Markdown editor: CodeMirror 6 + @replit/codemirror-vim, bundled by build.sh into
 // crates/web/src/monitor/assets/editor.min.js and loaded lazily through `window.dtechEditorLoad`.
 // Contract (spec "Bundle contract"): window.DtechEditor = {mount(host, opts)} returns
-// {setVim, setValue, getValue, focus, destroy}.
+// {setVim, setValue, getValue, insert, focus, destroy}.
 import { EditorState, EditorSelection, Compartment } from "@codemirror/state";
 import {
   EditorView, keymap, lineNumbers, gutter, GutterMarker, drawSelection, highlightActiveLine, placeholder,
@@ -216,6 +216,9 @@ function mount(host, opts) {
       }
     },
     getValue: () => view.state.doc.toString(),
+    insert(text) {
+      view.dispatch(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: "input" });
+    },
     focus: () => view.focus(),
     destroy: () => view.destroy(),
   };

@@ -8,7 +8,7 @@ use dtech_aidlc_core::audit::Via;
 use dtech_aidlc_core::keychain::{self, Keychain};
 use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::toolbox::Toolbox;
-use dtech_aidlc_core::{ai, config, github, home, hub, runner, util};
+use dtech_aidlc_core::{ai, config, github, home, hub, images, runner, stage_edit, util};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,6 +17,9 @@ use std::time::Duration;
 /// The body cap of every PUT and POST: above the worst JSON form of every advertised text limit
 /// (a 64 KiB description of control characters is 384 KiB).
 pub(crate) const MAX_BODY: usize = 512 * 1024;
+
+/// How many uploads of an image may run at once.
+pub(crate) const UPLOADS: usize = 2;
 
 pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
@@ -36,6 +39,9 @@ pub(crate) const MERMAID_JS: &str = include_str!("assets/mermaid.min.js");
 
 /// The first-party glue that drives `mermaid.render` inside the frame and talks to the page by `postMessage`.
 pub(crate) const FRAME_JS: &str = include_str!("assets/mermaid-frame.js");
+
+/// The first-party script of `/mockup-frame`, which puts a mockup into its inner frame.
+pub(crate) const MOCKUP_FRAME_JS: &str = include_str!("assets/mockup-frame.js");
 
 /// The Markdown editor: CodeMirror 6 + @replit/codemirror-vim, built from `crates/web/editor/entry.js`.
 /// Pinned: @codemirror/state 6.7.6, view 6.44.3, commands 6.11.2, language 6.13.1, search 6.7.3,
@@ -156,6 +162,8 @@ pub(crate) struct Ctx {
     /// The Assistant's replies: one at a time.
     #[cfg(unix)]
     pub(crate) replies: Arc<dtech_aidlc_core::assistant_run::Replies>,
+    /// The places of running image uploads (`UPLOADS`).
+    pub(crate) uploads: Arc<tokio::sync::Semaphore>,
 }
 
 pub(super) fn bad() -> Response {
@@ -184,19 +192,53 @@ impl Request {
     }
 }
 
+/// The two routes that take one raw image instead of JSON.
+pub(crate) fn is_upload(method: &str, path: &str) -> bool {
+    method == "POST" && matches!(path, "/api/images/chat" | "/api/images/task")
+}
+
+/// Refuses an upload by its `Content-Length`, before its body is read.
+pub(crate) fn check_upload_len(r: &Request) -> Result<(), Response> {
+    let length = match r.all("content-length")[..] {
+        [v] => v.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(bad)?,
+        _ => return Err(bad()),
+    };
+    if length > images::MAX_BYTES as u64 {
+        return Err(Response::err_msg(
+            413,
+            "image_too_large",
+            "The image is larger than 5 MiB, the limit for one image.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn uploads_busy() -> Response {
+    Response::err_msg(
+        429,
+        "uploads_busy",
+        "Two images are being uploaded. Try again in a moment.",
+    )
+}
+
 /// `Some(n)` when the request is a PUT or POST with exactly one `Content-Length` in
-/// `1..=MAX_BODY`. Everything else is left to `route`, the single place for the rules.
-pub(crate) fn body_len(method: &str, headers: &[(String, String)]) -> Option<usize> {
+/// `1..=MAX_BODY`, or up to 5 MiB for an image upload. Everything else is left to `route`, the single place for the rules.
+pub(crate) fn body_len(method: &str, path: &str, headers: &[(String, String)]) -> Option<usize> {
     if method != "PUT" && method != "POST" {
         return None;
     }
+    let max = if is_upload(method, path) {
+        images::MAX_BYTES
+    } else {
+        MAX_BODY
+    };
     let lens: Vec<&str> = headers
         .iter()
         .filter(|(n, _)| n == "content-length")
         .map(|(_, v)| v.as_str())
         .collect();
     match lens[..] {
-        [v] => v.parse().ok().filter(|n| (1..=MAX_BODY).contains(n)),
+        [v] => v.parse().ok().filter(|n| (1..=max).contains(n)),
         _ => None,
     }
 }
@@ -266,10 +308,10 @@ pub(crate) fn check(r: &Request, port: u16) -> Result<(), Response> {
     Ok(())
 }
 
-/// Row 8 (which paths exist), row 9 (the token) and the dispatch, for a request `check` passed.
-pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
-    let (method, path, query) = (r.method.as_str(), r.path.as_str(), r.query.as_deref());
-    let (put, post) = (method == "PUT", method == "POST");
+/// Whether the path exists and the token is right; the token. The only checks that need no body:
+/// `server` asks them before it reads an image.
+pub(crate) fn authorize(r: &Request, ctx: &Ctx) -> Result<String, Response> {
+    let (path, query) = (r.path.as_str(), r.query.as_deref());
     // Row 8 for /api: exact raw target, no percent-decoding, query only on /api/events, /api/usage,
     // /api/intents/<id>/log (`after=<offset>`) and /api/assistant (`chat=<id>&after=<message>`).
     // Pages and assets are served by `server` (no query, this mode only).
@@ -284,12 +326,12 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
         ) => {}
         (p, _) if ext_api(p) => {}
         (p, _) if ctx.hub.is_some() && hub_api(p) => {}
-        _ => return Response::err(404, "not_found"),
+        _ => return Err(Response::err(404, "not_found")),
     }
     // Row 9: exactly one `Authorization: Bearer <token>`, checked against the token file on
     // every request, so a rotate takes effect at once.
     let Ok(token) = home::token(&ctx.home) else {
-        return Response::err(503, "token_unavailable");
+        return Err(Response::err(503, "token_unavailable"));
     };
     let auth = r.all("authorization");
     let presented = match auth[..] {
@@ -297,12 +339,29 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
         _ => None,
     };
     if !presented.is_some_and(|p| ct_eq(p.as_bytes(), token.as_bytes())) {
-        return Response::err(401, "unauthorized");
+        return Err(Response::err(401, "unauthorized"));
     }
     if let Some(h) = ctx.hub.as_ref().filter(|_| hub_api(path)) {
         if !h.path.is_dir() {
-            return Response::err(503, "hub_unavailable");
+            return Err(Response::err(503, "hub_unavailable"));
         }
+    }
+    Ok(token)
+}
+
+/// Row 8 (which paths exist), row 9 (the token) and the dispatch, for a request `check` passed.
+pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
+    let (method, path, query) = (r.method.as_str(), r.path.as_str(), r.query.as_deref());
+    let (put, post) = (method == "PUT", method == "POST");
+    let token = match authorize(r, ctx) {
+        Ok(token) => token,
+        Err(refused) => return refused,
+    };
+    if is_upload(method, path) {
+        return match &ctx.hub {
+            Some(h) => post_image(h, r),
+            None => Response::err(404, "not_found"),
+        };
     }
     if put || post {
         let seg = segments(path);
@@ -352,6 +411,9 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
                 }
                 (Some(h), ["api", "intents", id, "remove"]) if hub_api(p) => {
                     post_remove(h, id, &obj)
+                }
+                (Some(h), ["api", "intents", id, "artifacts", stage]) if hub_api(p) => {
+                    put_artifact(h, id, stage, &obj)
                 }
                 (Some(h), ["api", "assistant", rest @ ..]) if hub_api(p) => {
                     super::assistant::write(ctx, h, put, rest, &obj)
@@ -451,7 +513,11 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/intents/*/remove", "POST"),
     ("/api/intents/*/commits", "GET"),
     ("/api/intents/*/commits/*/*", "GET"),
+    ("/api/intents/*/proof/*", "GET"),
     ("/api/intents/*/proof/*/*", "GET"),
+    ("/api/intents/*/artifacts/*", "GET, PUT"),
+    ("/api/intents/*/mockups", "GET"),
+    ("/api/intents/*/mockups/*", "GET"),
     ("/api/intents/*/retry", "POST"),
     ("/api/intents/*/run", "POST"),
     ("/api/intents/*/pause", "POST"),
@@ -476,6 +542,8 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/assistant/memory/clear", "POST"),
     ("/api/assistant/memory/*", "PUT"),
     ("/api/assistant/memory/*/delete", "POST"),
+    ("/api/images/chat", "POST"),
+    ("/api/images/task", "POST"),
     ("/api/settings/tools", "GET"),
     ("/api/settings/tools/install", "POST"),
 ];
@@ -592,7 +660,8 @@ fn hub_api(path: &str) -> bool {
         | ["api", "assistant", "messages" | "stop" | "memory"]
         | ["api", "tasks" | "intents"] => true,
         ["api", "assistant", "actions" | "memory", id]
-        | ["api", "assistant", "chats" | "memory", id, "delete"] => util::valid_id(id),
+        | ["api", "assistant", "chats" | "memory", id, "delete"]
+        | ["api", "images", id] => util::valid_id(id),
         ["api", "tasks", id]
         | ["api", "tasks", id, "intents" | "done" | "suggest-title" | "deletion" | "delete"]
         | ["api", "intents", id]
@@ -602,6 +671,13 @@ fn hub_api(path: &str) -> bool {
         | ["api", "intents", id, "followup" | "ci-failure" | "ci" | "commits"]
         | ["api", "intents", id, "removal" | "remove"]
         | ["api", "intents", id, "commits", _, _] => util::valid_id(id),
+        ["api", "intents", id, "proof", stage] => {
+            util::valid_id(id) && dtech_aidlc_core::stages::get(stage).is_some()
+        }
+        ["api", "intents", id, "mockups"] => util::valid_id(id),
+        ["api", "intents", id, "mockups", name] => {
+            util::valid_id(id) && dtech_aidlc_core::proof::valid_name(name)
+        }
         ["api", "intents", id, "proof", stage, name] => {
             util::valid_id(id)
                 && dtech_aidlc_core::stages::get(stage).is_some()
@@ -845,7 +921,8 @@ fn task_err((status, message): dtech_aidlc_core::task::Error) -> Response {
     match status {
         404 => Response::err(404, "no_task"),
         409 => Response::err(409, "task_done"),
-        400 if message.starts_with("the description") => {
+        // Its size, or an image it names.
+        400 if message.starts_with("the description") || message.starts_with("The image") => {
             let body = serde_json::json!({"error": "invalid_field", "field": "description",
                 "message": message});
             Response::err_json(400, "invalid_field", body)
@@ -893,13 +970,57 @@ fn opt_strings(o: &Obj, k: &str) -> Option<Option<Vec<String>>> {
     }
 }
 
+/// Stores the raw body as an image that waits for its message or task.
+fn post_image(h: &home::Root, r: &Request) -> Response {
+    if let Err(refused) = check_upload_len(r) {
+        return refused;
+    }
+    if r.all("content-length")[..] != [r.body.len().to_string().as_str()] {
+        return bad();
+    }
+    let name = match r.all("x-image-name")[..] {
+        [] => Some(String::new()),
+        [encoded] => percent_decode(encoded),
+        _ => None,
+    };
+    let Some(name) = name else { return bad() };
+    images::store_draft(&h.path, &name, &r.body, util::now_ms())
+        .map_or_else(refused, |image| Response::json(image.to_json()))
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    let mut bytes = text.bytes();
+    let mut out = Vec::with_capacity(text.len());
+    while let Some(b) = bytes.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let mut digit = || char::from(bytes.next()?).to_digit(16);
+        out.push((digit()? * 16 + digit()?) as u8);
+    }
+    String::from_utf8(out).ok()
+}
+
+fn get_image(h: &home::Root, id: &str) -> Response {
+    images::read(&h.path, id).map_or_else(refused, |(media_type, bytes)| {
+        let content_type = match media_type.as_str() {
+            "image/png" => "image/png",
+            "image/jpeg" => "image/jpeg",
+            _ => "image/webp",
+        };
+        Response::ok(content_type, bytes)
+    })
+}
+
 /// GET of a task or intent route. Only reached in hub mode with valid ids (row 8); `query` only
 /// on the log route.
 fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Response {
-    use dtech_aidlc_core::{changes, intent, proof, removal, stages, task, task_deletion};
+    use dtech_aidlc_core::{changes, intent, mockups, proof, removal, stages, task, task_deletion};
     match segments(path)[..] {
         ["api", "resources"] => Response::json(dtech_aidlc_core::host_stats::read(&h.path)),
         ["api", "assistant", ref rest @ ..] => super::assistant::get(ctx, h, rest, query),
+        ["api", "images", id] => get_image(h, id),
         ["api", "intents"] => intent::status(&h.path, None).map_or_else(intent_err, Response::json),
         ["api", "intents", id, "removal"] => {
             removal::plan(&h.path, id).map_or_else(refused, Response::json)
@@ -926,6 +1047,17 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
                 Err(changes::PatchError::Git(e)) => Response::err_msg(500, "git_failed", &e),
             }
         }
+        ["api", "intents", id, "proof", stage] => intent::state(&h.path, id)
+            .map(|st| proof::list(&h.path, id, &st, stage).json())
+            .map_or_else(intent_err, Response::json),
+        ["api", "intents", id, "mockups"] => intent::state(&h.path, id)
+            .map(|_| mockups::list(&h.path, id))
+            .map(|all| serde_json::json!({"mockups": all.iter().map(mockups::Mockup::json).collect::<Vec<_>>()}))
+            .map_or_else(intent_err, Response::json),
+        ["api", "intents", id, "mockups", name] => mockups::read(&h.path, id, name).map_or_else(
+            || Response::err(404, "not_found"),
+            |html| Response::json(serde_json::json!({"name": name, "html": html})),
+        ),
         ["api", "intents", id, "proof", stage, name] => proof::read(&h.path, id, stage, name)
             .map_or_else(
                 || Response::err(404, "not_found"),
@@ -941,7 +1073,7 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
             Err(e) => intent_err(e),
         },
         ["api", "intents", id, "artifacts", stage] if stages::get(stage).is_some() => {
-            intent::artifact(&h.path, id, stage).map_or_else(intent_err, Response::json)
+            get_artifact(h, id, stage)
         }
         ["api", "intents", id, "extensions", stage] => {
             intent::stage_extensions(&h.path, id, stage).map_or_else(intent_err, Response::json)
@@ -1162,6 +1294,51 @@ fn log_after(query: Option<&str>) -> Option<Option<u64>> {
     n.parse().ok().map(Some)
 }
 
+/// `intent::artifact`, with `edit`: whether a person may edit the file now, and what a save does.
+fn get_artifact(h: &home::Root, id: &str, stage: &str) -> Response {
+    let mut v = match dtech_aidlc_core::intent::artifact(&h.path, id, stage) {
+        Ok(v) => v,
+        Err(e) => return intent_err(e),
+    };
+    // Without a status the file can still be read, only not edited.
+    v["edit"] = stage_edit::status(&h.path, id, stage)
+        .unwrap_or_else(|e| serde_json::json!({"allowed": false, "reason": e.message}));
+    Response::json(v)
+}
+
+/// `{"text": string, "opened": version, "resets": [stage]}` → `stage_edit::save`.
+fn put_artifact(h: &home::Root, id: &str, stage: &str, o: &Obj) -> Response {
+    let s = |k: &str| o.get(k).and_then(|v| v.as_str());
+    let (true, Some(text), Some(opened), Some(Some(resets))) = (
+        shape(o, &["text", "opened", "resets"], &[]),
+        s("text"),
+        s("opened"),
+        opt_strings(o, "resets"),
+    ) else {
+        return bad();
+    };
+    let edit = stage_edit::Edit {
+        text,
+        opened,
+        resets: &resets,
+    };
+    stage_edit::save(&h.path, id, stage, &edit, &util::who(), "board")
+        .map_or_else(edit_err, Response::json)
+}
+
+/// The refusal, with the file's current text or the stages reset now when the page needs them.
+fn edit_err(e: stage_edit::EditError) -> Response {
+    let mut body = serde_json::json!({"error": e.code, "message": e.message});
+    if let Some(text) = e.text {
+        body["opened"] = util::fingerprint(text.as_bytes()).into();
+        body["text"] = text.into();
+    }
+    if let Some(resets) = e.resets {
+        body["resets"] = resets.into();
+    }
+    Response::err_json(e.status, e.code, body)
+}
+
 /// `{"model": "<alias|id|default>"}` → `intent::set_model`; an invalid model is 400 on `model`.
 fn put_intent_model(h: &home::Root, id: &str, o: &Obj) -> Response {
     let model = o.get("model").and_then(|v| v.as_str());
@@ -1286,6 +1463,7 @@ fn ai_err(e: ai::Error) -> Response {
     match e {
         (400, field) => Response::field_err(400, &field),
         (404, _) => Response::err(404, "no_profile"),
+        (422, m) => Response::err_msg(400, "value_refused", &m),
         (409, _) => Response::err(409, "profile_active"),
         (503, _) => Response::err(503, "keychain_unavailable"),
         _ => Response::err(503, "settings_unavailable"),
@@ -1344,7 +1522,7 @@ fn put_ai(ctx: &Ctx, token: &str, o: &Obj) -> Response {
     }
 }
 
-/// `{"profile"}`: the probes through the runner's env, or 409 with the runner's block text.
+/// `{"profile", "try": {key: value}?}`: the probes through the runner's env, or 409 with the runner's block text.
 fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
@@ -1352,9 +1530,14 @@ fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     let Some(p) = o
         .get("profile")
         .and_then(|v| v.as_str())
-        .filter(|_| keys(o, &["profile"]))
+        .filter(|_| shape(o, &["profile"], &["try"]))
     else {
         return bad();
+    };
+    let try_value = match o.get("try").map(serde_json::Value::as_object) {
+        None => None,
+        Some(Some(t)) if t.len() == 1 => t.iter().next().map(|(k, v)| (k.clone(), v.clone())),
+        Some(_) => return bad(),
     };
     #[cfg(unix)]
     {
@@ -1365,6 +1548,8 @@ fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
             &kc(ctx),
             &ctx.tools,
             p,
+            try_value,
+            dtech_aidlc_core::audit::Via::Board,
         ) {
             Ok(res) => Response::json(
                 serde_json::json!({"results": res.iter().map(|r| r.to_json()).collect::<Vec<_>>()}),
@@ -1374,7 +1559,7 @@ fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     }
     #[cfg(not(unix))]
     {
-        let _ = (h, p);
+        let _ = (h, p, try_value);
         Response::err(501, "not_supported")
     }
 }
@@ -1886,11 +2071,15 @@ pub(crate) mod tests {
             | ["api", "intents", _, "compact"]
             | ["api", "settings", "repos", "check"] => "POST",
             ["api", "intents", _, "model"] => "PUT",
+            // PUT was added with the editor of stage files.
+            ["api", "intents", _, "artifacts", _] => "GET, PUT",
             // Added with the Assistant.
             ["api", "assistant", "messages" | "stop"]
             | ["api", "assistant", "actions", _]
             | ["api", "assistant", "memory", "clear"]
-            | ["api", "assistant", "chats" | "memory", _, "delete"] => "POST",
+            | ["api", "assistant", "chats" | "memory", _, "delete"]
+            // Added with the images of messages and tasks.
+            | ["api", "images", "chat" | "task"] => "POST",
             ["api", "assistant", "memory"] => "GET, POST",
             ["api", "assistant", "memory", _] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
@@ -1985,6 +2174,7 @@ pub(crate) mod tests {
                 toolbox: Arc::new(Toolbox::new(Arc::new(RecordingRunner::default()))),
                 #[cfg(unix)]
                 replies: Arc::default(),
+                uploads: Arc::new(tokio::sync::Semaphore::new(UPLOADS)),
             },
             parent,
             token,
@@ -3218,6 +3408,144 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    /// An upload through the router; the body is raw.
+    fn upload(ctx: &Ctx, path: &str, name: &str, bytes: &[u8], token: &str) -> Response {
+        let h = format!(
+            "Authorization: Bearer {token}\r\n{ORIGIN}Content-Type: text/plain\r\nX-Image-Name: {name}\r\nContent-Length: {}\r\n",
+            bytes.len()
+        );
+        request(ctx, "POST", path, "127.0.0.1:12345", &h, bytes)
+    }
+
+    /// The smallest PNG `images::inspect` takes, with `extra` bytes of picture data.
+    pub(crate) fn png(width: u32, height: u32, extra: usize) -> Vec<u8> {
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut header = [width.to_be_bytes(), height.to_be_bytes()].concat();
+        header.extend([8, 2, 0, 0, 0]);
+        for (kind, data) in [
+            (b"IHDR", header),
+            (b"IDAT", vec![0xfe; extra]),
+            (b"IEND", vec![]),
+        ] {
+            out.extend((data.len() as u32).to_be_bytes());
+            out.extend(kind);
+            out.extend(&data);
+            out.extend([0; 4]);
+        }
+        out
+    }
+
+    /// AC8: the stored file equals the raw body, and only the hub's page can read it.
+    #[test]
+    fn upload_stores_the_raw_bytes() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let room = images::MAX_BYTES - png(1, 1, 0).len();
+        for (path, extra) in [("/api/images/chat", 9), ("/api/images/task", room)] {
+            let bytes = png(30, 20, extra);
+            let r = upload(&ctx, path, "L%E1%BB%97i%20A.png", &bytes, &token);
+            assert_eq!(r.status, 200, "{}", r.body);
+            let got = json(&r);
+            assert_eq!(got["name"], "Lỗi A.png");
+            assert_eq!(
+                (&got["type"], &got["width"], &got["height"], &got["bytes"]),
+                (
+                    &"image/png".into(),
+                    &30.into(),
+                    &20.into(),
+                    &bytes.len().into()
+                )
+            );
+            let id = got["id"].as_str().unwrap();
+            let hub = &ctx.hub.as_ref().unwrap().path;
+            assert_eq!(images::read(hub, id).unwrap().1, bytes);
+            let route = format!("/api/images/{id}");
+            let shown = get(&ctx, &route, &token);
+            assert_eq!(
+                (shown.status, shown.content_type.as_str()),
+                (200, "image/png")
+            );
+            assert_eq!(get(&ctx, &route, "wrong").status, 401);
+        }
+        assert_eq!(get(&ctx, "/api/images/0123", &token).status, 404);
+        assert_eq!(get(&ctx, "/api/images/chat", &token).status, 405);
+        let mode1 = Ctx {
+            hub: None,
+            ..ctx.clone()
+        };
+        let refused = upload(&mode1, "/api/images/chat", "a", &png(1, 1, 1), &token);
+        assert_eq!(refused.status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC7: each file is refused by name with its limit, and nothing is stored.
+    #[test]
+    fn upload_refuses_bad_images_and_keeps_nothing() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let whole = png(1, 1, 50);
+        let room = images::MAX_BYTES - png(1, 1, 0).len();
+        for (bytes, status, why) in [
+            (b"<svg xmlns='x'/>".to_vec(), 400, "PNG, JPEG or WebP"),
+            (b"GIF89a....".to_vec(), 400, "PNG, JPEG or WebP"),
+            (b"<html></html>".to_vec(), 400, "PNG, JPEG or WebP"),
+            (whole[..40].to_vec(), 400, "not a complete image"),
+            (png(2_001, 1, 1), 400, "2,000 pixels"),
+            (png(1, 1, room + 1), 413, "5 MiB"),
+        ] {
+            let r = upload(&ctx, "/api/images/chat", "bad.png", &bytes, &token);
+            assert_eq!(r.status, status, "{}", r.body);
+            let message = json(&r)["message"].as_str().unwrap().to_owned();
+            assert!(message.contains(why), "{message}");
+            // Over the limit the name is not known yet: the head alone is refused.
+            assert!(
+                status == 413 || message.starts_with("bad.png "),
+                "{message}"
+            );
+        }
+        let hub = dtech_aidlc_core::db::key(&ctx.hub.as_ref().unwrap().path);
+        let folder = images_folder(&hub);
+        let drafts = home::dir().unwrap().join("images").join(folder);
+        let left = std::fs::read_dir(drafts.join("drafts"));
+        assert_eq!(left.map_or(0, Iterator::count), 0);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    fn images_folder(hub: &str) -> String {
+        util::fingerprint(hub.as_bytes()).replace(':', "-")
+    }
+
+    /// AC7: the page can say which image of a description was refused.
+    #[test]
+    fn task_with_an_unknown_image_names_it() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let body = r#"{"title":"T","description":"![shot](hub-image:0123)"}"#;
+        let r = post(&ctx, "/api/tasks", body, &token);
+        assert_eq!((r.status, &json(&r)["field"]), (400, &"description".into()));
+        let message = json(&r)["message"].as_str().unwrap().to_owned();
+        assert!(message.contains("The image shot"), "{message}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC8: the larger limit is on the two upload routes only.
+    #[test]
+    fn other_routes_keep_512_kib() {
+        let head = |n: usize| vec![("content-length".to_owned(), n.to_string())];
+        for (path, _) in METHODS {
+            let path = path.replace('*', "x");
+            let max = if path.starts_with("/api/images/") {
+                images::MAX_BYTES
+            } else {
+                MAX_BODY
+            };
+            assert_eq!(body_len("POST", &path, &head(max)), Some(max), "{path}");
+            assert_eq!(body_len("POST", &path, &head(max + 1)), None, "{path}");
+        }
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let over = "x".repeat(MAX_BODY + 1);
+        let r = post(&ctx, "/api/assistant/messages", &over, &token);
+        assert_eq!(r.status, 413);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
     #[test]
     fn get_with_body_still_400() {
         let (ctx, parent, token) = fixture_hub(&[]);
@@ -3898,6 +4226,181 @@ pub(crate) mod tests {
             v["history"].as_array().unwrap().last().unwrap()["reason"],
             "Override (commits not pushed, pull request status unknown, release decision not-ready): known gap, tracked"
         );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// The report of a stage as the editor opens it.
+    fn opened(ctx: &Ctx, token: &str, path: &str) -> serde_json::Value {
+        json(&get(ctx, path, token))
+    }
+
+    fn edit_body(text: &str, from: &serde_json::Value) -> String {
+        serde_json::json!({"text": text, "opened": from["opened"], "resets": from["edit"]["resets"]})
+            .to_string()
+    }
+
+    /// AC31, and the save that goes through.
+    #[test]
+    fn put_artifact_names_each_missing_part() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let templates = hub.join(".dtech-aidlc/templates");
+        std::fs::create_dir_all(&templates).unwrap();
+        std::fs::write(templates.join("design.md"), "## Our rules\nWhat applies.\n").unwrap();
+        let id = intent::start(&hub, "cli", "edit", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        pass(&hub, &id, "plan");
+        write_art(&hub, &id, "design");
+        let file = intent::intent_dir(&hub, &id).join("spec.md");
+        let whole = std::fs::read_to_string(&file).unwrap() + "\n## Our rules\nNone.\n";
+        std::fs::write(&file, &whole).unwrap();
+        intent::report(&hub, "cli", Some(&id), "design").unwrap();
+        let path = format!("/api/intents/{id}/artifacts/design");
+        let from = opened(&ctx, &token, &path);
+        assert_eq!(from["edit"]["allowed"], true, "{from}");
+        let before = st_bytes(&ctx, &id);
+        for (gone, named) in [
+            ("## Requirements\n", "## Requirements"),
+            ("## Our rules\n", "## Our rules"),
+            ("## Affected repos\n", "## Affected repos"),
+            ("| app | test | 1 |", "Affected repos"),
+        ] {
+            let text = whole.replace(gone, "");
+            assert_ne!(text, whole, "{gone}");
+            let r = put(&ctx, &path, &edit_body(&text, &from), &token);
+            let v = json(&r);
+            assert_eq!((r.status, &v["error"]), (400, &"incomplete".into()), "{v}");
+            assert!(v["message"].as_str().unwrap().contains(named), "{v}");
+        }
+        for bad in [
+            serde_json::json!({"text": whole, "opened": from["opened"]}),
+            serde_json::json!({"text": 1, "opened": from["opened"], "resets": []}),
+            serde_json::json!({"text": whole, "opened": from["opened"], "resets": "plan"}),
+            serde_json::json!({"text": whole, "opened": from["opened"], "resets": [], "x": 1}),
+        ] {
+            let r = put(&ctx, &path, &bad.to_string(), &token);
+            assert_eq!(r.status, 400, "{bad}");
+        }
+        assert_eq!(st_bytes(&ctx, &id), before);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), whole);
+
+        let text = whole.replace("None.", "One rule.");
+        let r = put(&ctx, &path, &edit_body(&text, &from), &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let now = opened(&ctx, &token, &path);
+        assert_eq!(
+            (&now["text"], &now["opened"], &now["revision"]),
+            (&text.into(), &json(&r)["revision"], &json(&r)["revision"])
+        );
+        for missing in [
+            format!("/api/intents/{id}/artifacts/ship"),
+            "/api/intents/nope/artifacts/plan".into(),
+        ] {
+            let r = put(&ctx, &missing, &edit_body("x", &from), &token);
+            assert_eq!(r.status, 404, "{missing}: {}", r.body);
+        }
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC32
+    #[test]
+    fn put_artifact_refused_while_a_session_runs() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent_at(&ctx, "running", "plan");
+        let path = format!("/api/intents/{id}/artifacts/plan");
+        let from = opened(&ctx, &token, &path);
+        runner::enqueue(&hub, &id, 1).unwrap();
+        runner::update(&hub, &id, |run| -> Result<runner::Run, ()> {
+            let mut run = run.unwrap();
+            run.state = "running".into();
+            Ok(run)
+        })
+        .unwrap()
+        .unwrap();
+        let before = st_bytes(&ctx, &id);
+
+        let shown = opened(&ctx, &token, &path);
+        let text = format!("{}\nMore.\n", from["text"].as_str().unwrap());
+        let r = put(&ctx, &path, &edit_body(&text, &from), &token);
+
+        assert_eq!(shown["edit"]["allowed"], false);
+        let v = json(&r);
+        assert_eq!(
+            (r.status, &v["error"], &v["message"]),
+            (409, &"edit_not_allowed".into(), &shown["edit"]["reason"])
+        );
+        assert!(v["message"].as_str().unwrap().contains("Pause the intent"));
+        assert_eq!(st_bytes(&ctx, &id), before);
+        assert_eq!(opened(&ctx, &token, &path)["text"], from["text"]);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn get_artifact_without_an_edit_status_still_shows_the_text() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent_at(&ctx, "unreadable", "plan");
+        let path = format!("/api/intents/{id}/artifacts/plan");
+        let before = opened(&ctx, &token, &path);
+        runner::enqueue(&hub, &id, 1).unwrap();
+        dtech_aidlc_core::db::open_default()
+            .unwrap()
+            .execute(
+                "UPDATE runner SET json = 'broken' WHERE hub = ?1 AND intent = ?2",
+                [&dtech_aidlc_core::db::key(&hub), &id],
+            )
+            .unwrap();
+
+        let r = get(&ctx, &path, &token);
+
+        assert_eq!(r.status, 200);
+        let v = json(&r);
+        assert!(v["text"].is_string());
+        assert_eq!(v["text"], before["text"]);
+        assert_eq!(v["edit"]["allowed"], false);
+        let reason = v["edit"]["reason"].as_str().unwrap();
+        assert!(reason.contains("runner state"), "{reason}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC32: the page can show both versions.
+    #[test]
+    fn put_artifact_over_a_changed_file_returns_its_text() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent_at(&ctx, "changed", "design");
+        let path = format!("/api/intents/{id}/artifacts/plan");
+        let from = opened(&ctx, &token, &path);
+        assert_eq!(from["edit"]["resets"], serde_json::json!(["design"]));
+        let before = st_bytes(&ctx, &id);
+        let mine = format!("{}\nMine.\n", from["text"].as_str().unwrap());
+
+        let mut other = from.clone();
+        other["edit"]["resets"] = serde_json::json!([]);
+        let r = put(&ctx, &path, &edit_body(&mine, &other), &token);
+        assert_eq!(
+            (r.status, &json(&r)["error"], &json(&r)["resets"]),
+            (
+                409,
+                &"resets_changed".into(),
+                &serde_json::json!(["design"])
+            )
+        );
+
+        let file = intent::intent_dir(&hub, &id).join("intent.md");
+        std::fs::write(&file, "Theirs.\n").unwrap();
+        let r = put(&ctx, &path, &edit_body(&mine, &from), &token);
+
+        assert_eq!(
+            (r.status, &json(&r)["error"], &json(&r)["text"]),
+            (409, &"file_changed".into(), &"Theirs.\n".into())
+        );
+        assert_eq!(st_bytes(&ctx, &id), before);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Theirs.\n");
+        assert_eq!(json(&r)["opened"], opened(&ctx, &token, &path)["opened"]);
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -7617,6 +8120,53 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    #[test]
+    fn ai_test_takes_one_value_to_try() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let test = |body: &str| post(&ctx, "/api/settings/ai/test", body, &token);
+        for bad in [
+            r#"{"profile":"machine","try":{}}"#,
+            r#"{"profile":"machine","try":"max"}"#,
+            r#"{"profile":"machine","try":{"reasoning":"max","top_p":1}}"#,
+            r#"{"profile":"machine","value":1}"#,
+        ] {
+            assert_eq!(test(bad).status, 400, "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            // Refused before any call.
+            let r = test(r#"{"profile":"machine","try":{"reasoning":"extreme"}}"#);
+            assert_eq!(r.status, 409);
+            assert!(json(&r)["message"].as_str().unwrap().contains("xhigh"));
+        }
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC23: the page saves the profile without its marks, and a refusal is a sentence.
+    #[test]
+    fn page_save_keeps_image_marks() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let save = |body: &str| put(&ctx, "/api/settings/ai", body, &token);
+        let marks = || {
+            let cfg = dtech_aidlc_core::config::load(&hub).unwrap();
+            cfg["ai"]["profiles"]["p"]["image_marks"].clone()
+        };
+        let r = save(r#"{"profile":{"name":"p","kind":"machine","image_marks":{"opus":"no"}}}"#);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let row = |r: &Response| json(r)["profiles"][1].clone();
+        assert_eq!(row(&r)["images"][1]["model"], "opus", "{}", r.body);
+        assert_eq!(row(&r)["images"][1]["source"], "person");
+        let stored = marks();
+        let r = save(r#"{"profile":{"name":"p","kind":"machine","reasoning":"max"}}"#);
+        assert_eq!((r.status, marks()), (200, stored));
+        assert_eq!(row(&r)["options"], serde_json::json!({"reasoning": "max"}));
+        let r = save(r#"{"profile":{"name":"p","kind":"machine","temperature":1}}"#);
+        assert_eq!(r.status, 400);
+        assert!(json(&r)["message"].as_str().unwrap().contains("not known"));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
     /// P2d AC1: `POST /api/settings/ai/test` under method B with a PAT, an apikey key and a
     /// bearer key, and a fake claude that prints its env: no raw secret in either body.
     #[cfg(unix)]
@@ -9845,8 +10395,8 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(wt).unwrap();
         let v = json(&get(&ctx, &format!("/api/intents/{id}"), &token));
         assert_eq!(
-            v["stages"][3]["proof"]["screenshots"],
-            serde_json::json!(["page.png"])
+            v["stages"][3]["proof"]["images"],
+            serde_json::json!({"current": 1, "older": 0, "too_large": 0, "stopped": false})
         );
         let r = get(
             &ctx,
@@ -9908,6 +10458,67 @@ pub(crate) mod tests {
         assert_eq!(at("build", "ok.png"), 404);
         let path = format!("/api/intents/{id}/proof/test/ok.png");
         assert_eq!(get(&ctx, &path, "wrong").status, 401);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC27: the gallery's list gives a key for each file, and only a key or a plain name is read.
+    #[cfg(unix)]
+    #[test]
+    fn proof_by_key_never_takes_a_path() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, _) = worked(&ctx, "test");
+        let hub = hub_path(&ctx);
+        dtech_aidlc_core::proof::prepare(&hub, &id, "test").unwrap();
+        let dir = dtech_aidlc_core::proof::dir(&hub, &id, "test");
+        std::fs::create_dir(dir.join("phone")).unwrap();
+        std::fs::write(dir.join("phone/a b.png"), PNG).unwrap();
+        std::fs::write(hub.join("secret.png"), PNG).unwrap();
+        let base = format!("/api/intents/{id}/proof/test");
+
+        let list = json(&get(&ctx, &base, &token));
+
+        assert_eq!(list["current"][0]["path"], "phone/a b.png", "{list}");
+        let key = list["current"][0]["key"].as_str().unwrap();
+        let r = get(&ctx, &format!("{base}/{key}"), &token);
+        assert_eq!((r.status, r.content_type), (200, "image/png".into()));
+        for name in [
+            "phone/a%20b.png",
+            "phone%2fa%20b.png",
+            "phone",
+            "..%2f..%2f..%2fsecret.png",
+            "0000000000000000",
+        ] {
+            assert_eq!(get(&ctx, &format!("{base}/{name}"), &token).status, 404);
+        }
+        let of_build = format!("/api/intents/{id}/proof/build/{key}");
+        assert_eq!(get(&ctx, &of_build, &token).status, 404);
+        assert_eq!(get(&ctx, &base, "wrong").status, 401);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mockups_are_listed_and_read_by_name() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, _) = worked(&ctx, "test");
+        let dir = dtech_aidlc_core::intent::intent_dir(&hub_path(&ctx), &id).join("mockups");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("page.html"), "<h1>Page</h1>").unwrap();
+        let base = format!("/api/intents/{id}/mockups");
+
+        let list = json(&get(&ctx, &base, &token));
+        let page = json(&get(&ctx, &format!("{base}/page.html"), &token));
+
+        assert_eq!(list["mockups"][0]["name"], "page.html");
+        assert_eq!(page["html"], "<h1>Page</h1>");
+        for (path, wanted) in [
+            (format!("{base}/state.json"), 404),
+            (format!("{base}/..%2fstate.json"), 404),
+            ("/api/intents/none/mockups".to_owned(), 404),
+        ] {
+            assert_eq!(get(&ctx, &path, &token).status, wanted, "{path}");
+        }
+        assert_eq!(get(&ctx, &base, "wrong").status, 401);
         std::fs::remove_dir_all(parent).unwrap();
     }
 

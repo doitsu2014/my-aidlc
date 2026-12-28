@@ -116,6 +116,21 @@ impl Session {
         browser::blob(path, &self.bearer()).await
     }
 
+    /// Uploads one image as it is; the answer names it.
+    #[cfg(feature = "hydrate")]
+    pub async fn upload(
+        self,
+        path: &str,
+        name: &str,
+        image: &web_sys::Blob,
+    ) -> Result<Value, ApiError> {
+        let result = browser::upload(path, &self.bearer(), name, image).await;
+        if matches!(result, Err(ApiError::Unauthorized)) {
+            self.conn.set(Conn::Unauthorized);
+        }
+        result
+    }
+
     fn bearer(self) -> String {
         format!("Bearer {}", self.token.get_untracked())
     }
@@ -225,6 +240,10 @@ pub fn CopyButton(
 pub fn use_navigate_keep_hash() -> impl Fn(&str) + Clone + 'static {
     let navigate = leptos_router::hooks::use_navigate();
     move |path: &str| {
+        #[cfg(feature = "hydrate")]
+        if !leave::may_go() {
+            return;
+        }
         let hash = browser::hash();
         navigate(
             &format!("{path}{hash}"),
@@ -459,6 +478,139 @@ pub fn confirm(text: &str) -> bool {
     }
 }
 
+#[cfg(feature = "hydrate")]
+pub use leave::{guard_back, guard_page};
+
+/// Asks before a page is left with text that is not saved: by a link, in code, by Back and
+/// Forward, and by closing or loading the tab.
+#[cfg(feature = "hydrate")]
+mod leave {
+    use super::browser;
+    use leptos::prelude::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use wasm_bindgen::{closure::Closure, JsCast, JsValue};
+    use web_sys::{Event, MouseEvent};
+
+    type Listener = Closure<dyn Fn(Event)>;
+    type Ask = Rc<dyn Fn() -> bool>;
+
+    /// What asks for the page at `own`.
+    #[derive(Clone)]
+    struct Guard {
+        own: String,
+        ask: Ask,
+    }
+
+    thread_local! {
+        /// The guard of the page that is open; the number is the page's own.
+        static GUARD: RefCell<(u32, Option<Guard>)> = const { RefCell::new((0, None)) };
+    }
+
+    /// Whether the app may go to another page now; asks when text would be lost.
+    pub(super) fn may_go() -> bool {
+        // Not borrowed while the person answers.
+        let guard = GUARD.with_borrow(|(_, guard)| guard.clone());
+        guard.is_none_or(|guard| (guard.ask)())
+    }
+
+    /// The path of an app page that a plain click on a link opens in this tab.
+    fn target_of(ev: &Event) -> Option<String> {
+        let click = ev.dyn_ref::<MouseEvent>()?;
+        let is_plain = click.button() == 0
+            && !(click.ctrl_key() || click.meta_key() || click.shift_key() || click.alt_key());
+        let element = ev.target()?.dyn_into::<web_sys::Element>().ok()?;
+        let link = element.closest("a[href]").ok().flatten()?;
+        let stays = link
+            .get_attribute("target")
+            .is_none_or(|t| t.is_empty() || t == "_self");
+        let base = window().location().href().ok()?;
+        let url = web_sys::Url::new_with_base(&link.get_attribute("href")?, &base).ok()?;
+        let is_ours = window().location().origin().ok()? == url.origin();
+        (is_plain && stays && is_ours).then(|| url.pathname())
+    }
+
+    fn path() -> String {
+        window().location().pathname().unwrap_or_default()
+    }
+
+    /// Asks before Back and Forward, for the life of the app. It has to come before the router: the
+    /// window calls its listeners in the order they were added, and after the router's the page is
+    /// gone already.
+    pub fn guard_back() {
+        let back: Listener = Closure::new(move |ev: Event| {
+            let guard = GUARD.with_borrow(|(_, guard)| guard.clone());
+            let Some(guard) = guard.filter(|g| g.own != path()) else {
+                return;
+            };
+            if (guard.ask)() {
+                return;
+            }
+            // The address is the other page's already: put this page's back.
+            ev.stop_immediate_propagation();
+            let here = format!("{}{}", guard.own, browser::hash());
+            if let Ok(history) = window().history() {
+                // By its path: a call as a method looks like a CSS address to the check of the policy.
+                let push = web_sys::History::push_state_with_url;
+                let _ = push(&history, &JsValue::NULL, "", Some(&here));
+            }
+        });
+        let run = back.into_js_value();
+        let _ = window().add_event_listener_with_callback("popstate", run.unchecked_ref());
+    }
+
+    /// Guards the page of the current owner. `own` is its path: the address bar can still show the
+    /// page before while this one is built. `unsaved` says whether text would be lost, `may_go`
+    /// asks for it. Another address of the same page is no other page.
+    pub fn guard_page(
+        own: String,
+        unsaved: impl Fn() -> bool + 'static,
+        may_go: impl Fn() -> bool + 'static,
+    ) {
+        let may_go: Ask = Rc::new(may_go);
+        let number = GUARD.with_borrow_mut(|(number, guard)| {
+            *number += 1;
+            *guard = Some(Guard {
+                own: own.clone(),
+                ask: may_go.clone(),
+            });
+            *number
+        });
+        let click: Listener = Closure::new(move |ev: Event| {
+            if target_of(&ev).is_some_and(|to| to != own) && !may_go() {
+                ev.prevent_default();
+                ev.stop_immediate_propagation();
+            }
+        });
+        let unload: Listener = Closure::new(move |ev: Event| {
+            if unsaved() {
+                ev.prevent_default();
+            }
+        });
+        // In the capture phase: before the link itself and the router.
+        let all = StoredValue::new_local([("click", click), ("beforeunload", unload)]);
+        all.with_value(|all| {
+            for (name, run) in all {
+                let run = run.as_ref().unchecked_ref();
+                let _ = window().add_event_listener_with_callback_and_bool(name, run, true);
+            }
+        });
+        on_cleanup(move || {
+            GUARD.with_borrow_mut(|(now, guard)| {
+                if *now == number {
+                    *guard = None;
+                }
+            });
+            all.try_with_value(|all| {
+                for (name, run) in all {
+                    let run = run.as_ref().unchecked_ref();
+                    let _ = window().remove_event_listener_with_callback_and_bool(name, run, true);
+                }
+            });
+        });
+    }
+}
+
 /// The browser's UTC offset in minutes east (0 on the server).
 pub fn tz_offset_min() -> i32 {
     #[cfg(feature = "hydrate")]
@@ -536,20 +688,34 @@ mod browser {
         JsFuture::from(clipboard.write_text(text)).await.is_ok()
     }
 
+    enum Body<'a> {
+        Json(&'a Value),
+        /// Its name and its bytes.
+        Image(&'a str, &'a web_sys::Blob),
+    }
+
     async fn request(
         method: &str,
         path: &str,
         bearer: &str,
-        body: Option<&Value>,
+        body: Option<Body<'_>>,
     ) -> Result<web_sys::Response, JsValue> {
         let window = web_sys::window().ok_or(JsValue::NULL)?;
         let headers = web_sys::Headers::new()?;
         headers.set("Authorization", bearer)?;
         let init = web_sys::RequestInit::new();
         init.set_method(method);
-        if let Some(b) = body {
-            headers.set("Content-Type", "application/json")?;
-            init.set_body(&JsValue::from_str(&b.to_string()));
+        match body {
+            Some(Body::Json(b)) => {
+                headers.set("Content-Type", "application/json")?;
+                init.set_body(&JsValue::from_str(&b.to_string()));
+            }
+            Some(Body::Image(name, image)) => {
+                let name = String::from(js_sys::encode_uri_component(name));
+                headers.set("X-Image-Name", &name)?;
+                init.set_body(image);
+            }
+            None => {}
         }
         init.set_headers(&headers);
         let request = web_sys::Request::new_with_str_and_init(path, &init)?;
@@ -563,6 +729,24 @@ mod browser {
         path: &str,
         bearer: &str,
         body: Option<&Value>,
+    ) -> Result<Value, ApiError> {
+        answer(method, path, bearer, body.map(Body::Json)).await
+    }
+
+    pub async fn upload(
+        path: &str,
+        bearer: &str,
+        name: &str,
+        image: &web_sys::Blob,
+    ) -> Result<Value, ApiError> {
+        answer("POST", path, bearer, Some(Body::Image(name, image))).await
+    }
+
+    async fn answer(
+        method: &str,
+        path: &str,
+        bearer: &str,
+        body: Option<Body<'_>>,
     ) -> Result<Value, ApiError> {
         let net = |_: JsValue| ApiError::Network;
         let response = request(method, path, bearer, body).await.map_err(net)?;

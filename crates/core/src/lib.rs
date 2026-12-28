@@ -2,6 +2,7 @@
 //! The core library used by `dtech-aidlc` (crates/cli) and `dtech-aidlc-web` (crates/web).
 
 pub mod ai;
+pub mod ai_caps;
 pub mod ai_http;
 pub mod ai_models;
 pub mod ai_proxy;
@@ -22,6 +23,7 @@ pub mod github;
 pub mod home;
 pub mod host_stats;
 pub mod hub;
+pub mod images;
 pub mod install;
 pub mod intent;
 pub mod keychain;
@@ -29,6 +31,7 @@ pub mod live_log;
 mod losses;
 pub mod mcp_protocol;
 mod migrate;
+pub mod mockups;
 pub mod parity;
 pub mod pr_status;
 #[cfg(unix)]
@@ -44,7 +47,9 @@ pub mod session_usage;
 pub mod ship;
 pub mod situation;
 pub mod spawn;
+pub mod stage_edit;
 pub mod stages;
+mod state_file;
 pub mod store;
 pub mod task;
 pub mod task_deletion;

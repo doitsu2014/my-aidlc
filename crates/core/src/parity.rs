@@ -421,7 +421,32 @@ pub const ROWS: &[Row] = &[
         "changes::patch",
     ),
     // The screenshots are files in the intent's `proof` folder.
+    row("GET", "/api/intents/*/proof/*", "", "none", "proof::list"),
     row("GET", "/api/intents/*/proof/*/*", "", "none", "proof::read"),
+    // Stage files are files in the intent's folder; `report` sends an edited one to its gate.
+    row(
+        "GET",
+        "/api/intents/*/artifacts/*",
+        "",
+        "none",
+        "intent::artifact",
+    ),
+    row(
+        "PUT",
+        "/api/intents/*/artifacts/*",
+        "",
+        "report",
+        "stage_edit::save",
+    ),
+    // The mockups are files in the intent's `mockups` folder.
+    row("GET", "/api/intents/*/mockups", "", "none", "mockups::list"),
+    row(
+        "GET",
+        "/api/intents/*/mockups/*",
+        "",
+        "none",
+        "mockups::read",
+    ),
     // The CLI reads the same readable log file directly (`tail -f`).
     row("GET", "/api/intents/*/log", "", "none", "runner::live"),
     row(
@@ -505,6 +530,22 @@ pub const ROWS: &[Row] = &[
         "",
         "none",
         "assistant::clear_memory",
+    ),
+    // Images are added on a page, where a person sees them and the notice.
+    row("GET", "/api/images/*", "", "none", "images::read"),
+    row(
+        "POST",
+        "/api/images/chat",
+        "",
+        "none",
+        "images::store_draft",
+    ),
+    row(
+        "POST",
+        "/api/images/task",
+        "",
+        "none",
+        "images::store_draft",
     ),
     row("GET", "/api/tasks", "", "task list", "task::list"),
     row("GET", "/api/tasks/*", "", "task show", "task::detail"),

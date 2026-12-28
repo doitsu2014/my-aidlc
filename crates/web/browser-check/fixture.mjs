@@ -7,7 +7,9 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 import puppeteer from "puppeteer-core";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -36,6 +38,7 @@ case "$(cat "__DIR__/claude.mode")" in
   slow) sleep 3; printf '%s' "$title" ;;
   junk) printf '%s' '{"is_error":false,"result":"Sure! Here is a title:\\nHide orders"}' ;;
   hang) exec sleep 120 ;;
+  test) printf '%s' '{"type":"result","is_error":false,"result":"OK"}' ;;
   *) echo "API Error: 401 authentication_error" >&2; exit 1 ;;
 esac
 `;
@@ -130,7 +133,7 @@ export class Hub {
     fs.writeFileSync(path.join(this.tools, name), text.replaceAll("__DIR__", this.tmp), { mode: 0o755 });
   }
 
-  /** How the next `claude` calls end: title, slow, junk, hang or fail. */
+  /** How the next `claude` calls end: title, slow, junk, hang, test (it answers a Test of an AI profile) or fail. */
   claude(mode) {
     fs.writeFileSync(path.join(this.tmp, "claude.mode"), mode);
   }
@@ -170,6 +173,44 @@ for f in facts:
   /** No chat, no memory: for a check that starts from nothing. */
   noChats() {
     this.sql("for t in ('chats', 'messages', 'actions', 'memory'): c.execute(f'DELETE FROM assistant_{t} WHERE hub=?', (args[0],))", this.dir);
+    // The number of a message is given again, and its images would show in the new one.
+    this.sql("c.execute('DELETE FROM message_images')");
+  }
+
+  /** Each reply of the Assistant that was started: `{images, text, model}`. */
+  chatCalls() {
+    const log = path.join(this.tmp, "chat.calls");
+    return fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+  }
+
+  /** A PNG of one colour in the temp folder; returns its path. */
+  png(name, width = 600, height = 400) {
+    const part = (type, data) => {
+      const body = Buffer.concat([Buffer.from(type), data]);
+      const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+      size.writeUInt32BE(data.length);
+      sum.writeUInt32BE(crc32(body));
+      return Buffer.concat([size, body, sum]);
+    };
+    const head = Buffer.alloc(13);
+    head.writeUInt32BE(width, 0);
+    head.writeUInt32BE(height, 4);
+    head.set([8, 2], 8);
+    const rows = Buffer.alloc((1 + 3 * width) * height, 0x60);
+    for (let y = 0; y < height; y++) rows[y * (1 + 3 * width)] = 0;
+    const file = path.join(this.tmp, name);
+    fs.writeFileSync(file, Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), part("IHDR", head), part("IDAT", zlib.deflateSync(rows)), part("IEND", Buffer.alloc(0))]));
+    return file;
+  }
+
+  /** Changes the AI settings: `edit` gets the config's `ai` and answers the new one; null removes it. */
+  ai(edit) {
+    const file = path.join(this.aidlc, "config.json");
+    const config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+    const ai = edit(config.ai);
+    if (ai) config.ai = ai;
+    else delete config.ai;
+    fs.writeFileSync(file, JSON.stringify(config, null, 2));
   }
 
   claudeCalls() {
@@ -409,7 +450,8 @@ for i, u in enumerate(args[1]):
   async page(width, height, theme) {
     const page = await this.browser.newPage();
     await page.setViewport({ width, height });
-    if (theme) await page.evaluateOnNewDocument((t) => location.host && localStorage.setItem("dtech-aidlc.theme", t), theme);
+    // Not in a mockup's sandboxed frame, which has no storage.
+    if (theme) await page.evaluateOnNewDocument((t) => window === top && location.host && localStorage.setItem("dtech-aidlc.theme", t), theme);
     page.problems = [];
     page.sent = [];
     page.posts = [];
@@ -418,9 +460,18 @@ for i, u in enumerate(args[1]):
       if (r.request().method() !== "GET") page.answered += 1;
     });
     page.on("request", (r) => {
-      if (r.method() !== "GET") page.posts.push({ method: r.method(), path: new URL(r.url()).pathname, body: JSON.parse(r.postData() || "null") });
+      const at = new URL(r.url()).pathname;
+      // An image is not JSON.
+      if (r.method() !== "GET") page.posts.push({ method: r.method(), path: at, body: at.startsWith("/api/images/") ? null : JSON.parse(r.postData() || "null") });
     });
     intercept(page);
+    // The question before a page with unsaved text is left: answered with yes, and counted.
+    page.unloads = 0;
+    page.on("dialog", (d) => {
+      if (d.type() !== "beforeunload") return;
+      page.unloads += 1;
+      return d.accept();
+    });
     page.on("pageerror", (e) => page.problems.push(String(e)));
     page.on("console", (m) => {
       if (/content security policy|trusted ?type/i.test(m.text())) page.problems.push(m.text());
@@ -501,6 +552,9 @@ function intercept(page) {
     });
 }
 
+/** Chooses files in a file input, as its picker does. */
+export const pick = async (page, input, ...files) => (await page.waitForSelector(input)).uploadFile(...files);
+
 /** Presses the first visible button, link or tab in `root` whose text starts with `label`. */
 export async function press(page, root, label) {
   const found = () =>
@@ -557,3 +611,39 @@ export const focused = (page) => page.evaluate(() => document.activeElement?.id 
 
 /** Whether the page itself scrolls sideways. */
 export const scrollsSideways = (page) => page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+
+/** The checksum of a PNG chunk; `zlib.crc32` needs Node 22.2. */
+function crc32(bytes) {
+  let crc = ~0;
+  for (const b of bytes) {
+    crc ^= b;
+    for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return ~crc >>> 0;
+}
+
+/** A small PNG of a made-up page: a bar and some lines on a colour that `n` picks. */
+export function picture(n, width = 320, height = 200) {
+  const paper = [[238, 242, 255], [236, 253, 245], [255, 247, 237], [250, 245, 255]][n % 4];
+  const ink = [[59, 91, 219], [5, 150, 105], [217, 119, 6], [126, 34, 206]][n % 4];
+  const rows = Array.from({ length: height }, (_, y) => {
+    const row = [0];
+    for (let x = 0; x < width; x++) {
+      const line = y > 50 && y % 24 < 8 && x > 20 && x < 120 + ((n * 37 + y * 3) % 180);
+      row.push(...(y < 30 || line ? ink : paper));
+    }
+    return Buffer.from(row);
+  });
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const [size, crc] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, crc]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", deflateSync(Buffer.concat(rows))), chunk("IEND", Buffer.alloc(0))]);
+}

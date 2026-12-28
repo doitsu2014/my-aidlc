@@ -6,17 +6,21 @@
 //! (`approve`, `reject`, `back`, `skip`, `close`) are CLI only: a human decides. Claude runs a
 //! gate only through `decide`, after the user answered a question; history records `via: ask`.
 
+use crate::ai_caps::{self, Sees};
 use crate::extension::{self, Layer, Source};
 use crate::stages::{self, Stage, STAGES};
-use crate::{artifact, ask, changes, config, github, proof, repos, runner, task, telemetry, util};
+use crate::state_file::{self, file_hash, Change};
+use crate::{
+    artifact, ask, changes, config, github, images, proof, repos, runner, task, telemetry, util,
+};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const PENDING: &str = "pending";
-const READY: &str = "ready";
-const APPROVED: &str = "approved";
-const SKIPPED: &str = "skipped";
+pub(crate) const PENDING: &str = "pending";
+pub(crate) const READY: &str = "ready";
+pub(crate) const APPROVED: &str = "approved";
+pub(crate) const SKIPPED: &str = "skipped";
 pub const DONE: &str = "done";
 pub const CLOSED: &str = "closed";
 
@@ -28,61 +32,19 @@ pub fn intent_dir(root: &Path, id: &str) -> PathBuf {
     intents_dir(root).join(id)
 }
 
-fn load(root: &Path, id: &str) -> Result<Value, String> {
-    if !util::valid_id(id) {
-        return Err(format!("invalid intent id: {id}"));
-    }
-    let p = intent_dir(root, id).join("state.json");
-    let text = std::fs::read_to_string(&p).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => {
-            format!("no intent {id}; run `dtech-aidlc status` to list intents")
-        }
-        _ => format!("cannot read {}: {e}", util::rel(root, &p)),
-    })?;
-    match serde_json::from_str::<Value>(&text) {
-        Ok(v) if v["stages"].is_object() => Ok(v),
-        _ => Err(format!(
-            "{} is not a valid intent state",
-            util::rel(root, &p)
-        )),
-    }
-}
-
-// Known limit: no file lock; two writers racing on one intent can lose an update. Add a lock
-// file if CLI and MCP ever write the same intent at the same moment in practice.
-/// Writes the state. The stage that is current gets its gate policy snapshot (spec D7) once,
-/// when it opens; a later `gates` change never alters it.
-///
-/// New in 2.15.0: `save()` reads config.json whenever the intent stays open, so an invalid
-/// config.json fails the transition with the config error and writes nothing. In 2.14.0,
-/// `approve`, `skip` and agent-review `approve` already failed on it (through `brief()`); the new
-/// failures are `start`, `report`, `reject`, `back`, agent-review `reject` and `plan-accept`.
-/// `close` and the approve that finishes the last stage take no snapshot and do not read it.
-/// Deliberate fail closed (spec D7): a broken config must not drop a human gate.
-fn save(root: &Path, st: &mut Value) -> Result<(), String> {
-    let cur = current(st);
-    if stages::get(cur).is_some() && st["stages"][cur].get("policy").is_none() {
-        if let Some(p) = config::gate_policy(root, cur)? {
-            st["stages"][cur]["policy"] = json!(p);
-        }
-    }
-    st["stage"] = json!(cur);
-    let p = intent_dir(root, &id_of(st)).join("state.json");
-    let text = serde_json::to_string_pretty(st).expect("json") + "\n";
-    util::write_atomic(&p, &text).map_err(|e| format!("cannot write {}: {e}", util::rel(root, &p)))
-}
-
 /// The intent's `state.json`, for the hub runner and HTTP.
 pub fn state(root: &Path, id: &str) -> Result<Value, String> {
-    load(root, id)
+    state_file::read(root, id)
 }
 
 /// Appends the runner's `blocked` entry (`via: runner`, the reason as its note) to the intent's
 /// history, so every block stays visible after a retry clears the runner's reason.
 pub fn record_block(root: &Path, id: &str, stage: &str, reason: &str) -> Result<(), String> {
-    let mut st = load(root, id)?;
-    log(&mut st, "runner", "blocked", stage, Some(reason));
-    save(root, &mut st)
+    state_file::change(root, id, |st| {
+        log(st, "runner", "blocked", stage, Some(reason));
+        Ok(Change::save(()))
+    })
+    .map(|_| ())
 }
 
 /// Appends what `person` confirmed for the runner (`run`, `retry` or `pause`), proposed by the
@@ -93,13 +55,15 @@ pub(crate) fn record_person_action(
     action: &str,
     person: &str,
 ) -> Result<(), String> {
-    let mut st = load(root, id)?;
-    let stage = current(&st);
-    log(&mut st, "assistant", action, stage, None);
-    if let Some(entry) = st["history"].as_array_mut().and_then(|h| h.last_mut()) {
-        entry["by"] = json!(person);
-    }
-    save(root, &mut st)
+    state_file::change(root, id, |st| {
+        let stage = current(st);
+        log(st, "assistant", action, stage, None);
+        if let Some(entry) = st["history"].as_array_mut().and_then(|h| h.last_mut()) {
+            entry["by"] = json!(person);
+        }
+        Ok(Change::save(()))
+    })
+    .map(|_| ())
 }
 
 /// The stage's snapshot policy, else the current config value (an intent from before the hub
@@ -139,7 +103,7 @@ fn stage(id: &str) -> Result<&'static Stage, String> {
     stages::get(id).ok_or_else(|| format!("unknown stage {id}; stages: {}", stages::ids()))
 }
 
-fn log(st: &mut Value, via: &str, action: &str, stage: &str, note: Option<&str>) {
+pub(crate) fn log(st: &mut Value, via: &str, action: &str, stage: &str, note: Option<&str>) {
     let mut e = json!({
         "at": util::now_iso(), "action": action, "stage": stage,
         "by": util::who(), "via": via, "origin": util::origin(),
@@ -155,7 +119,7 @@ fn log(st: &mut Value, via: &str, action: &str, stage: &str, note: Option<&str>)
 
 /// Runs one operation and records its telemetry event. Events carry ids, names and timings
 /// only: never titles, notes or artifact text.
-fn traced(
+pub(crate) fn traced(
     root: &Path,
     via: &str,
     event: &str,
@@ -211,7 +175,7 @@ fn all(root: &Path) -> Vec<Value> {
     };
     let mut v: Vec<Value> = rd
         .flatten()
-        .filter_map(|e| load(root, e.file_name().to_str()?).ok())
+        .filter_map(|e| state_file::read(root, e.file_name().to_str()?).ok())
         .collect();
     v.sort_by(|a, b| a["created"].as_str().cmp(&b["created"].as_str()));
     v
@@ -257,7 +221,7 @@ pub fn start_in_task(
             return Err("a title is required".into());
         }
         if let Some(p) = parent {
-            load(root, p)?;
+            state_file::read(root, p)?;
         }
         let dir = intents_dir(root);
         std::fs::create_dir_all(&dir)
@@ -287,7 +251,7 @@ pub fn start_in_task(
             st["repos"] = json!([]);
         }
         log(&mut st, via, "start", "plan", None);
-        if let Err(e) = save(root, &mut st) {
+        if let Err(e) = state_file::create(root, &id, &mut st) {
             let _ = std::fs::remove_dir(dir.join(&id));
             return Err(e);
         }
@@ -319,7 +283,7 @@ pub fn status(root: &Path, id: Option<&str>) -> Result<Value, String> {
             .collect();
         return Ok(json!({ "intents": intents }));
     };
-    let st = load(root, id)?;
+    let st = state_file::read(root, id)?;
     let dir = intent_dir(root, id);
     let rows: Vec<Value> = STAGES
         .iter()
@@ -396,15 +360,17 @@ fn row_revision<'a>(st: &'a Value, s: &Stage) -> &'a Value {
     }
 }
 
-/// One stage's artifact for the board viewer: `{stage, path, revision, text}`; `text` is null
-/// when the file does not exist.
+/// One stage's artifact for the board viewer: `{stage, path, revision, text, opened}`; `text` and
+/// `opened` (the version of that text) are null when the file does not exist.
 pub fn artifact(root: &Path, id: &str, stage_id: &str) -> Result<Value, String> {
     let s = stage(stage_id)?;
-    let st = load(root, id)?;
+    let st = state_file::read(root, id)?;
     let p = intent_dir(root, id).join(s.artifact);
+    let text = std::fs::read_to_string(&p).ok();
+    let opened = text.as_ref().map(|t| util::fingerprint(t.as_bytes()));
     Ok(
         json!({"stage": s.id, "path": util::rel(root, &p), "revision": row_revision(&st, s),
-              "text": std::fs::read_to_string(&p).ok()}),
+              "text": text, "opened": opened}),
     )
 }
 
@@ -429,25 +395,27 @@ pub fn set_model(root: &Path, via: &str, id: &str, model: &str) -> Result<Value,
             "invalid model {model}; use opus, sonnet, haiku, fable, inherit, a model id such as claude-opus-5-5, or default"
         ));
     }
-    let mut st = load(root, id)?;
     let new = (model != "default").then(|| json!(model));
-    if st.get("model") != new.as_ref() {
+    state_file::change::<_, String>(root, id, |st| {
+        if st.get("model") == new.as_ref() {
+            return Ok(Change::nothing(()));
+        }
         if let Some(o) = st.as_object_mut() {
             match &new {
                 Some(m) => o.insert("model".into(), m.clone()),
                 None => o.remove("model"),
             };
         }
-        let cur = current(&st);
-        log(&mut st, via, "model", cur, Some(model));
-        save(root, &mut st)?;
-    }
+        let cur = current(st);
+        log(st, via, "model", cur, Some(model));
+        Ok(Change::save(()))
+    })?;
     Ok(json!({"id": id, "model": new}))
 }
 
 /// The intent's current stage, `done` or `closed`.
 pub fn current_of(root: &Path, id: &str) -> Result<&'static str, String> {
-    Ok(current(&load(root, id)?))
+    Ok(current(&state_file::read(root, id)?))
 }
 
 /// Ids of the intents whose state names `task`.
@@ -463,7 +431,7 @@ pub fn in_task(root: &Path, task: &str) -> Vec<String> {
 pub fn next(root: &Path, via: &str, id: Option<&str>) -> Result<Value, String> {
     traced(root, via, "stage.next", id, None, || {
         let id = resolve(root, id)?;
-        let st = load(root, &id)?;
+        let st = state_file::read(root, &id)?;
         if hub_rules(root, &st) && takes_screenshots(current(&st)) {
             proof::prepare(root, &id, current(&st))?;
         }
@@ -479,28 +447,31 @@ pub(crate) fn takes_screenshots(stage: &str) -> bool {
 /// Records each frozen repo's base commit (D5) where it is missing; never overwrites one. An
 /// existing base that is not 40-hex blocks the run and is never passed to git.
 pub fn record_bases(root: &Path, id: &str) -> Result<(), String> {
-    let mut st = load(root, id)?;
-    let all = repos::load_hub(root)?;
-    let mut changed = false;
-    for row in st["repos"].as_array_mut().into_iter().flatten() {
-        let name = row["name"].as_str().unwrap_or_default().to_owned();
-        match row_base(row) {
-            Some(b) if extension::valid_base(&b) => {}
-            Some(_) => return Err(format!("repo {name}: invalid base commit in state.json")),
-            None => {
-                let r = all
-                    .iter()
-                    .find(|r| r.name == name)
-                    .ok_or(format!("frozen repo {name} is not in repos.json"))?;
-                row["base"] = json!(crate::worktree::base_commit(root, id, r)?);
-                changed = true;
+    state_file::change(root, id, |st| {
+        let all = repos::load_hub(root)?;
+        let mut changed = false;
+        for row in st["repos"].as_array_mut().into_iter().flatten() {
+            let name = row["name"].as_str().unwrap_or_default().to_owned();
+            match row_base(row) {
+                Some(b) if extension::valid_base(&b) => {}
+                Some(_) => return Err(format!("repo {name}: invalid base commit in state.json")),
+                None => {
+                    let r = all
+                        .iter()
+                        .find(|r| r.name == name)
+                        .ok_or(format!("frozen repo {name} is not in repos.json"))?;
+                    row["base"] = json!(crate::worktree::base_commit(root, id, r)?);
+                    changed = true;
+                }
             }
         }
-    }
-    if changed {
-        save(root, &mut st)?;
-    }
-    Ok(())
+        Ok(if changed {
+            Change::save(())
+        } else {
+            Change::nothing(())
+        })
+    })
+    .map(|_| ())
 }
 
 /// Stores each repo's last commit known to be on its remote branch (`repos[].pushed`), so work
@@ -509,9 +480,11 @@ pub fn record_pushed(root: &Path, id: &str, pushed: &[(String, String)]) -> Resu
     if pushed.is_empty() {
         return Ok(());
     }
-    let mut st = load(root, id)?;
-    set_pushed(&mut st, pushed);
-    save(root, &mut st)
+    state_file::change(root, id, |st| {
+        set_pushed(st, pushed);
+        Ok(Change::save(()))
+    })
+    .map(|_| ())
 }
 
 fn set_pushed(st: &mut Value, pushed: &[(String, String)]) {
@@ -544,7 +517,7 @@ fn ext_stale(root: &Path, st: &Value, s: &Stage) -> bool {
 /// the stage's layers with the recorded bases and the current hub files.
 pub fn stage_extensions(root: &Path, id: &str, stage_id: &str) -> Result<Value, String> {
     let s = stage(stage_id)?;
-    let st = load(root, id)?;
+    let st = state_file::read(root, id)?;
     let ls = layers(root, &st, s);
     let recorded = st["stages"][s.id]
         .get("extensions")
@@ -620,7 +593,7 @@ fn layers(root: &Path, st: &Value, s: &Stage) -> Vec<Layer> {
 /// The current stage's brief builds (extensions resolve); no telemetry. The runner calls it
 /// before every spawn (P2d D9).
 pub fn check_brief(root: &Path, id: &str) -> Result<(), String> {
-    brief(root, &load(root, id)?).map(|_| ())
+    brief(root, &state_file::read(root, id)?).map(|_| ())
 }
 
 fn brief(root: &Path, st: &Value) -> Result<Value, String> {
@@ -741,6 +714,11 @@ fn hub_brief(root: &Path, st: &Value, s: &Stage, out: &mut Value) -> Result<(), 
         Value::Null
     };
     let id = id_of(st);
+    if let Some(seen) = task_images(root, st, s) {
+        out["task"]["images"] = seen.brief(root, st)?;
+        out["task"]["image_support"] = json!(seen.sees.as_str());
+        out["task"]["image_note"] = json!(seen.note(&out["task"]["images"]));
+    }
     let from_build = stages::index(s.id) >= stages::index("build");
     let frozen = frozen_names(st);
     let rows: Vec<Value> = repos::load_hub(root)?
@@ -772,6 +750,87 @@ fn hub_brief(root: &Path, st: &Value, s: &Stage, out: &mut Value) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// The images of an intent's task, and whether the model that works on a stage sees them.
+struct TaskImages {
+    task: String,
+    images: Vec<images::Image>,
+    model: String,
+    sees: Sees,
+}
+
+/// `None` when the task has no images.
+fn task_images(root: &Path, st: &Value, s: &Stage) -> Option<TaskImages> {
+    let task = st["task"].as_str()?;
+    let images = images::of_task(root, task).ok()?;
+    if images.is_empty() {
+        return None;
+    }
+    let (model, sees) = stage_sight(root, st, s).unwrap_or(("unknown".into(), Sees::Unknown));
+    Some(TaskImages {
+        task: task.to_owned(),
+        images,
+        model,
+        sees,
+    })
+}
+
+/// The model of the stage agent, which opens the images, and whether it sees them.
+fn stage_sight(root: &Path, st: &Value, s: &Stage) -> Result<(String, Sees), String> {
+    let profile = crate::ai::load(root)?.active;
+    let mut agent_model = config::model_for(root, s.agent)?.0;
+    if agent_model == "inherit" {
+        // The session's own model, as the runner picks it.
+        let main = match s.id {
+            "deploy" | "maintain" => s.agent,
+            _ => "dtech-aidlc-loop-manager",
+        };
+        agent_model = model_for(root, st, main)?.0;
+    }
+    let (_, model, _) = crate::ai::resolve_model(&profile, &agent_model);
+    let mark = ai_caps::image_mark(&profile, &model, &crate::ai::tests_of(root, &profile));
+    Ok((ai_caps::shown(&model).to_owned(), mark.value))
+}
+
+impl TaskImages {
+    /// `[{name, path}]`. The path is null for a model that sees no images, and for a session that
+    /// is not recorded: its copies of the images could not be deleted with the task.
+    fn brief(&self, root: &Path, st: &Value) -> Result<Value, String> {
+        let readable = self.sees != Sees::No && self.is_recorded(root, &id_of(st))?;
+        let rows = self.images.iter().map(|i| {
+            let path = match readable {
+                true => json!(i.path(root)?.to_string_lossy()),
+                false => Value::Null,
+            };
+            Ok(json!({"name": i.name, "path": path}))
+        });
+        rows.collect::<Result<Vec<_>, String>>().map(Value::Array)
+    }
+
+    /// Whether the session that works now was recorded when it started. One that has just started
+    /// is not `running` yet; Claude Code tells its commands the session's id.
+    fn is_recorded(&self, root: &Path, id: &str) -> Result<bool, String> {
+        let recorded = images::sessions(root, &self.task)?;
+        let session = match runner::load(root, id)? {
+            Some(run) if run.state == "running" => run.session,
+            _ => std::env::var("CLAUDE_CODE_SESSION_ID").ok(),
+        };
+        Ok(recorded
+            .iter()
+            .any(|r| Some(&r.session) == session.as_ref()))
+    }
+
+    /// What the session is told.
+    fn note(&self, brief: &Value) -> String {
+        let model = &self.model;
+        match self.sees {
+            Sees::No => format!("{model} cannot see images, so the images of the task are not seen. Work from the text and say so in the artifact."),
+            _ if brief[0]["path"].is_null() => "These images are not available in this session, because it did not start with them. Say so in the artifact. The next session of the hub gets them.".into(),
+            Sees::Yes => "Give the paths to the stage agent, which opens each image with Read.".into(),
+            Sees::Unknown => format!("It is not known whether {model} sees images. Give the paths to the stage agent, which opens each image with Read, and report it when they cannot be seen."),
+        }
+    }
 }
 
 const AFFECTED: &str = "Affected repos";
@@ -930,11 +989,65 @@ fn review_revision(root: &Path, id: &str, stage: &Stage, state: &Value) -> Resul
     }
 }
 
+/// Checks that `text` holds every heading of the stage, with those its extensions add, and for a
+/// hub's spec the Affected repos table. Returns the revisions of the extensions (hub only).
+pub(crate) fn check_text(
+    root: &Path,
+    st: &Value,
+    s: &Stage,
+    text: &str,
+) -> Result<Option<Value>, String> {
+    let rel = util::rel(root, &intent_dir(root, &id_of(st)).join(s.artifact));
+    let hub = hub_rules(root, st);
+    // Mode 1 keeps 2.17.0's template-only check (the agent file is not read).
+    let (extra, revisions) = if hub {
+        let r = extension::resolve(s, &layers(root, st, s)).map_err(|e| ext_error(true, e))?;
+        (r.added_headings, Some(r.revisions))
+    } else {
+        (
+            extension::template_fragment(
+                s,
+                &Layer {
+                    label: "project",
+                    source: Source::Dir(root.to_path_buf()),
+                },
+            )?
+            .1,
+            None,
+        )
+    };
+    let hub_design = s.id == "design" && hub;
+    let required: Vec<&str> = s
+        .headings()
+        .into_iter()
+        .chain(extra.iter().map(String::as_str))
+        .chain(hub_design.then_some(AFFECTED))
+        .collect();
+    let problems = artifact::check(text, &required);
+    if !problems.is_empty() {
+        let affected = format!("## {AFFECTED}");
+        let hint = if hub_design && problems.iter().any(|p| p.contains(&affected)) {
+            format!("\n{}", repos::REPOS_HINT)
+        } else {
+            String::new()
+        };
+        return Err(format!(
+            "{rel} is incomplete:\n- {}{hint}",
+            problems.join("\n- ")
+        ));
+    }
+    if hub_design {
+        repos::affected(text, &repos::load_hub(root)?)
+            .map_err(|e| format!("spec.md: {AFFECTED}: {e}. {}", repos::REPOS_HINT))?;
+    }
+    Ok(revisions)
+}
+
 /// Check the current stage's artifact and mark it ready for review.
 pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Result<Value, String> {
     traced(root, via, "stage.reported", id, Some(stage_id), || {
         let id = resolve(root, id)?;
-        let mut st = load(root, &id)?;
+        let st = state_file::read(root, &id)?;
         let s = stage(stage_id)?;
         let cur = current(&st);
         if cur != s.id {
@@ -944,103 +1057,116 @@ pub fn report(root: &Path, via: &str, id: Option<&str>, stage_id: &str) -> Resul
         let rel = util::rel(root, &path);
         let text = std::fs::read_to_string(&path)
             .map_err(|_| format!("{rel} does not exist; write it first"))?;
-        let hub = hub_rules(root, &st);
-        // Mode 1 keeps 2.17.0's template-only check (the agent file is not read).
-        let (extra, revisions) = if hub {
-            let r = extension::resolve(s, &layers(root, &st, s)).map_err(|e| ext_error(true, e))?;
-            (r.added_headings, Some(r.revisions))
-        } else {
-            (
-                extension::template_fragment(
-                    s,
-                    &Layer {
-                        label: "project",
-                        source: Source::Dir(root.to_path_buf()),
-                    },
-                )?
-                .1,
-                None,
-            )
-        };
-        let hub_design = s.id == "design" && hub;
-        let required: Vec<&str> = s
-            .headings()
-            .into_iter()
-            .chain(extra.iter().map(String::as_str))
-            .chain(hub_design.then_some(AFFECTED))
-            .collect();
-        let problems = artifact::check(&text, &required);
-        if !problems.is_empty() {
-            let affected = format!("## {AFFECTED}");
-            let hint = if hub_design && problems.iter().any(|p| p.contains(&affected)) {
-                format!("\n{}", repos::REPOS_HINT)
-            } else {
-                String::new()
-            };
-            return Err(format!(
-                "{rel} is incomplete:\n- {}{hint}",
-                problems.join("\n- ")
-            ));
-        }
-        if hub_design {
-            repos::affected(&text, &repos::load_hub(root)?)
-                .map_err(|e| format!("spec.md: {AFFECTED}: {e}. {}", repos::REPOS_HINT))?;
-        }
+        let checked = util::fingerprint(text.as_bytes());
+        check_text(root, &st, s, &text)?;
         // Before any revision is computed: the evidence of a file changes when it is committed.
-        if commits_work(s) {
-            let committed = changes::commit_stage(root, &st, s.id);
-            let heads = (s.id == "deploy").then(|| changes::remote_heads(root, &st));
-            // The repos' hooks can take minutes, and a person may close the intent or go back
-            // meanwhile: go on from the state as it is now, never from the one read before.
-            st = load(root, &id)?;
-            let cur = current(&st);
+        // The repos' hooks can take minutes, so this runs once and never inside the change.
+        let committed = commits_work(s).then(|| changes::commit_stage(root, &st, s.id));
+        let heads = (s.id == "deploy").then(|| changes::remote_heads(root, &st));
+        let commit_error = committed.and_then(Result::err);
+
+        let (outcome, _) = state_file::change(root, &id, |st| {
+            // A person may have closed the intent or gone back meanwhile.
+            let cur = current(st);
+            if cur != s.id && !commits_work(s) {
+                return Err(format!("{id} is at stage {cur}, not {}", s.id));
+            }
             if cur != s.id {
-                let e = committed.err().map(|e| masked(&e));
+                let e = commit_error.as_deref().map(masked);
                 return Err(format!(
                     "{id} changed while the report committed its work: it is at stage {cur} now, not {}. The report changed nothing{}",
                     s.id,
                     e.map(|e| format!("; the commit failed too: {e}")).unwrap_or_default()
                 ));
             }
-            if let Err(e) = committed {
-                return Err(commit_failed(root, via, &mut st, s, &e)?);
+            if let Some(e) = &commit_error {
+                return Ok(Change::save(Err(commit_failed(st, via, s, e))));
             }
-            if let Some(heads) = heads {
-                set_pushed(&mut st, &heads);
+            if file_hash(&path).as_ref() != Some(&checked) {
+                return Err("The file changed. Report again.".into());
             }
-        }
-        st["stages"][s.id]["status"] = json!(READY);
-        if let Some(r) = revisions {
-            st["stages"][s.id]["extensions"] = r;
-        }
-        let artifact_revision = artifact_revision(&path)?;
-        st["stages"][s.id]["artifact_revision"] = json!(artifact_revision);
-        let revision = if s.id == "build" {
-            build_plan_revision(&path)?
-        } else {
-            artifact_revision
-        };
-        st["stages"][s.id]["revision"] = json!(revision);
-        // A plan edited after acceptance needs plan-accept again before implementation review.
-        if s.id == "build" && st["stages"][s.id]["plan_accepted_revision"] == json!(revision) {
-            st["stages"][s.id]["review_revision"] = json!(build_revision(root, &id, &st)?);
-        } else {
-            if s.id == "build" {
-                st["stages"][s.id]["plan_accepted_revision"] = Value::Null;
+            if let Some(heads) = &heads {
+                set_pushed(st, heads);
             }
-            st["stages"][s.id]["review_revision"] = json!(review_revision(root, &id, s, &st)?);
-        }
-        if let Some(e) = st["stages"][s.id].as_object_mut() {
-            e.remove("stale");
-        }
-        log(&mut st, via, "report", s.id, None);
-        save(root, &mut st)?;
+            let extensions = check_text(root, st, s, &text)?;
+            let revision = mark_ready(root, &id, st, s, extensions)?;
+            log(st, via, "report", s.id, None);
+            Ok(Change::save(Ok(revision)).while_same(path.clone(), Some(checked.clone())))
+        })?;
+        let revision = outcome?;
         Ok(json!({
             "id": id, "stage": s.id, "status": READY, "artifact": rel,
             "revision": revision,
             "action": format!("A reviewer checks {rel} at this revision; use agent-review evidence for loop decisions, or the existing human CLI gate."),
         }))
     })
+}
+
+/// Makes the stage `ready` at the version its file has now; the new `revision`.
+fn mark_ready(
+    root: &Path,
+    id: &str,
+    st: &mut Value,
+    s: &Stage,
+    extensions: Option<Value>,
+) -> Result<String, String> {
+    let path = intent_dir(root, id).join(s.artifact);
+    st["stages"][s.id]["status"] = json!(READY);
+    if let Some(r) = extensions {
+        st["stages"][s.id]["extensions"] = r;
+    }
+    let artifact_revision = artifact_revision(&path)?;
+    st["stages"][s.id]["artifact_revision"] = json!(artifact_revision);
+    let revision = if s.id == "build" {
+        build_plan_revision(&path)?
+    } else {
+        artifact_revision
+    };
+    st["stages"][s.id]["revision"] = json!(revision);
+    // A plan edited after acceptance needs plan-accept again before implementation review.
+    if s.id == "build" && st["stages"][s.id]["plan_accepted_revision"] == json!(revision) {
+        st["stages"][s.id]["review_revision"] = json!(build_revision(root, id, st)?);
+    } else {
+        if s.id == "build" {
+            st["stages"][s.id]["plan_accepted_revision"] = Value::Null;
+        }
+        st["stages"][s.id]["review_revision"] = json!(review_revision(root, id, s, st)?);
+    }
+    if let Some(e) = st["stages"][s.id].as_object_mut() {
+        e.remove("stale");
+        e.remove("edited");
+    }
+    Ok(revision)
+}
+
+/// Makes the stage `ready` at the version a person wrote. It is not a [`reset_from`]: the stage
+/// gets no `stale` and no note, so it goes to its gate and is not written again.
+pub(crate) fn set_edited(
+    st: &mut Value,
+    s: &Stage,
+    artifact_revision: &str,
+    extensions: Option<Value>,
+    by: &str,
+) {
+    let revision = if s.id == "build" {
+        format!("plan:{artifact_revision}")
+    } else {
+        artifact_revision.to_owned()
+    };
+    let mut row = json!({
+        "status": READY, "artifact_revision": artifact_revision, "revision": revision,
+        "review_revision": revision, "edited": {"by": by, "at": util::now_iso()},
+    });
+    if let Some(p) = st["stages"][s.id].get("policy") {
+        row["policy"] = p.clone();
+    }
+    if let Some(x) = extensions {
+        row["extensions"] = x;
+    }
+    if s.id == "build" {
+        row["plan_accepted_revision"] = Value::Null;
+    }
+    st["stages"][s.id] = row;
 }
 
 /// The stages that change the worktrees, so their report commits.
@@ -1057,20 +1183,13 @@ fn masked(text: &str) -> String {
 /// Records why a report could not commit; the masked reason, for the caller to return. The stage
 /// is not ready then, also when an earlier report had made it so. (Build that is `ready` on its
 /// accepted plan alone stays so: the runner does not count that as ready.)
-fn commit_failed(
-    root: &Path,
-    via: &str,
-    st: &mut Value,
-    s: &Stage,
-    error: &str,
-) -> Result<String, String> {
+fn commit_failed(st: &mut Value, via: &str, s: &Stage, error: &str) -> String {
     let reason = masked(error);
     if status_of(st, s.id) == READY && !runner::build_pass2_due(st, s.id) {
         st["stages"][s.id]["status"] = json!(PENDING);
     }
     log(st, via, runner::COMMIT_FAILED, s.id, Some(&reason));
-    save(root, st)?;
-    Ok(reason)
+    reason
 }
 
 /// Refuses to approve a stage whose worktrees changed after its report. It commits nothing and
@@ -1216,112 +1335,135 @@ fn gate_inner(
             "the reason is longer than 2000 characters",
         ));
     }
-    let mut st = load(root, id).map_err(|m| {
-        let missing = !util::valid_id(id) || !intent_dir(root, id).join("state.json").exists();
-        if missing {
-            refuse(404, "no_intent", m)
-        } else {
-            refuse(500, "gate_failed", m)
+    // The version of the first read is the one decided on, also when the caller named none.
+    let mut fixed = None;
+    let ((rev, reset, plan_accepted), st) = state_file::change(root, id, |st| {
+        let cur = current(st);
+        if cur == CLOSED {
+            let m = if approving {
+                format!("{id} is at stage closed, not {}", s.id)
+            } else {
+                format!("{id} is closed")
+            };
+            return Err(refuse(409, "intent_closed", m));
         }
+        // Read before the checks, compared again under the lock.
+        let file = intent_dir(root, id).join(s.artifact);
+        let hash = file_hash(&file);
+        let status = status_of(st, s.id).to_owned();
+        let not_current = || format!("{id} is at stage {cur}, not {}", s.id);
+        let not_ready = || format!("{} is {status}; its artifact must be reported first", s.id);
+        let expected = row_revision(st, s).as_str().map(str::to_owned);
+        if *fixed.get_or_insert_with(|| (expected.clone(), hash.clone()))
+            != (expected.clone(), hash.clone())
+        {
+            return Err(stale_revision());
+        }
+        let edited =
+            approving && cur == s.id && status == READY && st["stages"][s.id]["edited"].is_object();
+        // An edited plan: approving it would approve a Build that did not run.
+        let edited_plan = edited
+            && s.id == "build"
+            && expected.as_deref().is_some_and(|r| r.starts_with("plan:"));
+        if edited_plan {
+            if st["stages"]["build"]["plan_accepted_revision"].is_string() {
+                return Err(refuse(
+                    409,
+                    "plan_accepted",
+                    "the plan is accepted already; the next session implements it",
+                ));
+            }
+            let rev = revision
+                .or(expected.as_deref())
+                .unwrap_or_default()
+                .to_owned();
+            check_bound(root, id, st, s, &rev)?;
+            check_policy(root, via, id, st, s)?;
+            // Before `refuse_changed`: a returned Build can have uncommitted files, and accepting
+            // a plan approves no code.
+            st["stages"]["build"]["plan_accepted_revision"] = json!(rev);
+            log(st, via, "plan-accept", s.id, note);
+            log_decision(st, decision, Some(&rev), note, via);
+            return Ok(Change::save((Some(rev), Vec::new(), true)).while_same(file, hash));
+        }
+        if approving && cur == s.id && status == READY {
+            refuse_changed(root, st, s)?;
+        }
+        if let Some(r) = revision {
+            check_bound(root, id, st, s, r)?;
+        }
+        check_policy(root, via, id, st, s)?;
+        let idx = stages::index(s.id).expect("known stage");
+        if revision.is_none() {
+            if approving && cur != s.id {
+                return Err(refuse(409, "gate_refused", not_current()));
+            }
+            if approving && status != READY {
+                return Err(refuse(409, "gate_refused", not_ready()));
+            }
+            if !approving && idx > position(st) {
+                return Err(refuse(
+                    409,
+                    "gate_refused",
+                    format!("{} is not reached yet; {id} is at stage {cur}", s.id),
+                ));
+            }
+            if !approving && status == PENDING {
+                return Err(refuse(
+                    409,
+                    "gate_refused",
+                    format!("{} has nothing to reject yet", s.id),
+                ));
+            }
+            // A commit made after the Build report changes its revision, also for a caller that
+            // names none. So does a crash while an edited file was saved.
+            if approving && (edited || (s.id == "build" && !frozen_names(st).is_empty())) {
+                if let Some(r) = expected.as_deref() {
+                    check_bound(root, id, st, s, r)?;
+                }
+            }
+        }
+        if approving && s.id == "deploy" && note.unwrap_or("").trim().is_empty() {
+            refuse_unpushed(root, st)?;
+        }
+        let rev = revision.map(str::to_owned).or(expected);
+        let origin = decision_origin(via);
+        let mut reset = Vec::new();
+        if approving && s.id == "design" && hub_rules(root, st) {
+            freeze_repos(root, st, rev.as_deref().unwrap_or_default())
+                .map_err(|m| refuse(409, "affected_repos_invalid", m))?;
+        }
+        if approving {
+            let mut entry = json!({"status": APPROVED, "by": util::who(), "origin": origin, "at": util::now_iso()});
+            if let Some(n) = note {
+                entry["note"] = json!(n);
+            }
+            entry["revision"] = json!(rev);
+            for k in ["policy", "extensions"] {
+                if let Some(v) = st["stages"][s.id].get(k) {
+                    entry[k] = v.clone();
+                }
+            }
+            st["stages"][s.id] = entry;
+        } else {
+            reset = reset_from(
+                root,
+                st,
+                &intent_dir(root, id),
+                idx,
+                "rejected",
+                note.unwrap_or(""),
+            );
+        }
+        log(st, via, decision, s.id, note);
+        log_decision(st, decision, rev.as_deref(), note, via);
+        Ok(Change::save((rev, reset, false)).while_same(file, hash))
     })?;
-    let cur = current(&st);
-    if cur == CLOSED {
-        let m = if approving {
-            format!("{id} is at stage closed, not {}", s.id)
-        } else {
-            format!("{id} is closed")
-        };
-        return Err(refuse(409, "intent_closed", m));
-    }
-    let status = status_of(&st, s.id);
-    let not_current = || format!("{id} is at stage {cur}, not {}", s.id);
-    let not_ready = || format!("{} is {status}; its artifact must be reported first", s.id);
-    let expected = row_revision(&st, s).as_str().map(str::to_owned);
-    if approving && cur == s.id && status == READY {
-        refuse_changed(root, &st, s)?;
-    }
-    if let Some(r) = revision {
-        check_bound(root, id, &st, s, r)?;
-    }
-    check_policy(root, via, id, &st, s)?;
-    let idx = stages::index(s.id).expect("known stage");
-    if revision.is_none() {
-        if approving && cur != s.id {
-            return Err(refuse(409, "gate_refused", not_current()));
-        }
-        if approving && status != READY {
-            return Err(refuse(409, "gate_refused", not_ready()));
-        }
-        if !approving && idx > position(&st) {
-            return Err(refuse(
-                409,
-                "gate_refused",
-                format!("{} is not reached yet; {id} is at stage {cur}", s.id),
-            ));
-        }
-        if !approving && status == PENDING {
-            return Err(refuse(
-                409,
-                "gate_refused",
-                format!("{} has nothing to reject yet", s.id),
-            ));
-        }
-        // A commit made after the Build report changes its revision, also for a caller that
-        // names none.
-        if approving && s.id == "build" && !frozen_names(&st).is_empty() {
-            if let Some(r) = expected.as_deref() {
-                check_bound(root, id, &st, s, r)?;
-            }
-        }
-    }
-    if approving && s.id == "deploy" && note.unwrap_or("").trim().is_empty() {
-        refuse_unpushed(root, &st)?;
-    }
-    let rev = revision.map(str::to_owned).or(expected);
-    let origin = if via == "board" {
-        "app"
-    } else {
-        util::origin()
-    };
-    let mut reset = Vec::new();
-    if approving && s.id == "design" && hub_rules(root, &st) {
-        freeze_repos(root, &mut st, rev.as_deref().unwrap_or_default())
-            .map_err(|m| refuse(409, "affected_repos_invalid", m))?;
-    }
-    if approving {
-        let mut entry =
-            json!({"status": APPROVED, "by": util::who(), "origin": origin, "at": util::now_iso()});
-        if let Some(n) = note {
-            entry["note"] = json!(n);
-        }
-        entry["revision"] = json!(rev);
-        for k in ["policy", "extensions"] {
-            if let Some(v) = st["stages"][s.id].get(k) {
-                entry[k] = v.clone();
-            }
-        }
-        st["stages"][s.id] = entry;
-    } else {
-        reset = reset_from(
-            root,
-            &mut st,
-            &intent_dir(root, id),
-            idx,
-            "rejected",
-            note.unwrap_or(""),
+    if plan_accepted {
+        return Ok(
+            json!({"id": id, "stage": s.id, "status": READY, "action": "Plan accepted. The next session implements it.", "revision": rev}),
         );
     }
-    log(&mut st, via, decision, s.id, note);
-    let h = st["history"]
-        .as_array_mut()
-        .and_then(|a| a.last_mut())
-        .expect("logged");
-    h["decision"] = json!(decision);
-    h["actor"] = json!("local");
-    h["revision"] = json!(rev);
-    h["reason"] = json!(note);
-    h["origin"] = json!(origin);
-    save(root, &mut st).map_err(|m| refuse(500, "gate_failed", m))?;
     if approving {
         let next = brief(root, &st).map_err(|m| refuse(500, "gate_failed", m))?;
         Ok(
@@ -1334,6 +1476,39 @@ fn gate_inner(
             "revision": rev,
         }))
     }
+}
+
+fn decision_origin(via: &str) -> &'static str {
+    if via == "board" {
+        "app"
+    } else {
+        util::origin()
+    }
+}
+
+/// Adds what a gate decision binds to, to the history entry just logged.
+fn log_decision(
+    st: &mut Value,
+    decision: &str,
+    revision: Option<&str>,
+    note: Option<&str>,
+    via: &str,
+) {
+    if let Some(h) = st["history"].as_array_mut().and_then(|a| a.last_mut()) {
+        h["decision"] = json!(decision);
+        h["actor"] = json!("local");
+        h["revision"] = json!(revision);
+        h["reason"] = json!(note);
+        h["origin"] = json!(decision_origin(via));
+    }
+}
+
+fn stale_revision() -> GateError {
+    refuse(
+        409,
+        "stale_revision",
+        "the artifact changed since this revision; reload and review the current revision",
+    )
 }
 
 /// The decision is bound to revision `r` of the open, ready stage `s`: refused when `s` is not the
@@ -1358,11 +1533,7 @@ fn check_bound(root: &Path, id: &str, st: &Value, s: &Stage, r: &str) -> Result<
     let expected = row_revision(st, s).as_str();
     let actual = review_revision(root, id, s, st).map_err(|m| refuse(500, "gate_failed", m))?;
     if expected != Some(r) || actual != r || ext_stale(root, st, s) {
-        return Err(refuse(
-            409,
-            "stale_revision",
-            "the artifact changed since this revision; reload and review the current revision",
-        ));
+        return Err(stale_revision());
     }
     Ok(())
 }
@@ -1434,22 +1605,34 @@ pub fn gate_back(
             format!("{} is not before {}; use reject", target.id, s.id),
         ));
     }
-    let st = load(root, id).map_err(|m| {
-        let missing = !util::valid_id(id) || !intent_dir(root, id).join("state.json").exists();
-        if missing {
-            refuse(404, "no_intent", m)
-        } else {
-            refuse(500, "gate_failed", m)
-        }
-    })?;
-    if current(&st) == CLOSED {
-        return Err(refuse(409, "intent_closed", format!("{id} is closed")));
-    }
-    check_bound(root, id, &st, s, revision)?;
-    check_policy(root, via, id, &st, s)?;
     let extra = json!({"from": s.id, "revision": revision, "origin": if via == "board" { "app" } else { util::origin() }});
-    back_with(root, via, id, target.id, note, Some(extra))
-        .map_err(|m| refuse(409, "gate_refused", m))
+    let file = intent_dir(root, id).join(s.artifact);
+    let mut bound = false;
+    let moved = back_change(root, via, id, target.id, note, Some(&extra), |st| {
+        bound = false;
+        let hash = file_hash(&file);
+        if current(st) == CLOSED {
+            return Err(refuse(409, "intent_closed", format!("{id} is closed")));
+        }
+        check_bound(root, id, st, s, revision)?;
+        check_policy(root, via, id, st, s)?;
+        bound = true;
+        Ok(Some((file.clone(), hash)))
+    });
+    // A decision that was refused before the step back is no "back" in the telemetry.
+    match moved {
+        Err(e) if !bound => Err(e),
+        moved => {
+            let mut refused = None;
+            let r = moved.map_err(|e| {
+                let m = e.message.clone();
+                refused = Some(e);
+                m
+            });
+            traced(root, via, "gate.back", Some(id), Some(target.id), || r)
+                .map_err(|m| refused.unwrap_or_else(|| refuse(409, "gate_refused", m)))
+        }
+    }
 }
 
 /// Human gate: accept the current stage's reported artifact.
@@ -1475,58 +1658,72 @@ pub(crate) fn back_via(
     stage_id: &str,
     note: &str,
 ) -> Result<Value, String> {
-    back_with(root, via, id, stage_id, note, None)
+    traced(root, via, "gate.back", Some(id), Some(stage_id), || {
+        Ok(back_change(root, via, id, stage_id, note, None, |_| {
+            Ok(None)
+        })?)
+    })
 }
 
-/// `back`, with `extra` fields merged into its history entry.
-fn back_with(
+/// A stage file and the hash it must still have when the state is saved.
+type SameFile = Option<(PathBuf, Option<String>)>;
+
+/// The one change behind `back` and [`gate_back`]: `check` sees the same state that is reset, and
+/// `extra` fields are merged into the history entry.
+fn back_change(
     root: &Path,
     via: &str,
     id: &str,
     stage_id: &str,
     note: &str,
-    extra: Option<Value>,
-) -> Result<Value, String> {
-    traced(root, via, "gate.back", Some(id), Some(stage_id), || {
-        let note = note.trim();
-        if note.is_empty() {
-            return Err("back needs a note that says what to change".into());
+    extra: Option<&Value>,
+    mut check: impl FnMut(&Value) -> Result<SameFile, GateError>,
+) -> Result<Value, GateError> {
+    let refused = |m: String| refuse(409, "gate_refused", m);
+    let note = note.trim();
+    if note.is_empty() {
+        return Err(refused("back needs a note that says what to change".into()));
+    }
+    let ((s, reset), _) = state_file::change(root, id, |st| {
+        let same = check(st)?;
+        if current(st) == CLOSED {
+            return Err(refused(format!("{id} is closed")));
         }
-        let mut st = load(root, id)?;
-        if current(&st) == CLOSED {
-            return Err(format!("{id} is closed"));
-        }
-        let s = stage(stage_id)?;
+        let s = stage(stage_id).map_err(refused)?;
         let idx = stages::index(s.id).expect("known stage");
-        if idx > position(&st) {
-            return Err(format!(
+        if idx > position(st) {
+            return Err(refused(format!(
                 "{} is not reached yet; {id} is at stage {}",
                 s.id,
-                current(&st)
-            ));
+                current(st)
+            )));
         }
-        if idx == position(&st) {
-            return Err(format!(
+        if idx == position(st) {
+            return Err(refused(format!(
                 "{} is the open stage or not reached; use reject",
                 s.id
-            ));
+            )));
         }
-        let reset = reset_from(root, &mut st, &intent_dir(root, id), idx, "back", note);
-        log(&mut st, via, "back", s.id, Some(note));
+        let reset = reset_from(root, st, &intent_dir(root, id), idx, "back", note);
+        log(st, via, "back", s.id, Some(note));
         if let (Some(Value::Object(x)), Some(h)) = (
             extra,
             st["history"].as_array_mut().and_then(|a| a.last_mut()),
         ) {
             for (k, v) in x {
-                h[k] = v;
+                h[k] = v.clone();
             }
         }
-        save(root, &mut st)?;
-        Ok(json!({
-            "id": id, "stage": s.id, "status": PENDING, "reset": reset,
-            "action": format!("Rerun {} {id}; the agent reads the note and revises {}.", s.command(), s.artifact),
-        }))
-    })
+        let change = Change::save((s, reset));
+        Ok(match same {
+            Some((file, hash)) => change.while_same(file, hash),
+            None => change,
+        })
+    })?;
+    Ok(json!({
+        "id": id, "stage": s.id, "status": PENDING, "reset": reset,
+        "action": format!("Rerun {} {id}; the agent reads the note and revises {}.", s.command(), s.artifact),
+    }))
 }
 
 /// The shared reset for `reject` and `back`: the stage gets a note, every later stage goes
@@ -1544,8 +1741,15 @@ fn reset_from(
     if hub_rules(root, st) && dir.join(STAGES[idx].artifact).is_file() {
         st["stages"][STAGES[idx].id]["stale"] = json!(true);
     }
+    reset_later(st, dir, &STAGES[idx])
+}
+
+/// Sends every stage after `s` to pending; one whose artifact is on disk is marked stale. Returns
+/// those that were not pending.
+pub(crate) fn reset_later(st: &mut Value, dir: &Path, s: &Stage) -> Vec<&'static str> {
+    let after = stages::index(s.id).map_or(STAGES.len(), |i| i + 1);
     let mut reset = Vec::new();
-    for later in &STAGES[idx + 1..] {
+    for later in &STAGES[after..] {
         if status_of(st, later.id) != PENDING {
             reset.push(later.id);
         }
@@ -1575,15 +1779,16 @@ fn skip_via(
         if reason.is_empty() {
             return Err("skip needs a reason".into());
         }
-        let mut st = load(root, id)?;
-        let s = stage(stage_id)?;
-        let cur = current(&st);
-        if cur != s.id {
-            return Err(format!("{id} is at stage {cur}, not {}", s.id));
-        }
-        st["stages"][s.id] = json!({"status": SKIPPED, "reason": reason, "by": util::who(), "origin": util::origin(), "at": util::now_iso()});
-        log(&mut st, via, "skip", s.id, Some(reason));
-        save(root, &mut st)?;
+        let (s, st) = state_file::change::<_, String>(root, id, |st| {
+            let s = stage(stage_id)?;
+            let cur = current(st);
+            if cur != s.id {
+                return Err(format!("{id} is at stage {cur}, not {}", s.id));
+            }
+            st["stages"][s.id] = json!({"status": SKIPPED, "reason": reason, "by": util::who(), "origin": util::origin(), "at": util::now_iso()});
+            log(st, via, "skip", s.id, Some(reason));
+            Ok(Change::save(s))
+        })?;
         let next = brief(root, &st)?;
         Ok(
             json!({"id": id, "stage": s.id, "status": SKIPPED, "next": next["stage"], "action": next["action"]}),
@@ -1603,24 +1808,25 @@ pub(crate) fn close_via(root: &Path, via: &str, id: &str, reason: &str) -> Resul
         if reason.is_empty() {
             return Err("close needs a reason".into());
         }
-        let mut st = load(root, id)?;
-        let cur = current(&st);
-        if cur == CLOSED {
-            return Err(format!("{id} is already closed"));
-        }
-        st["closed"] = json!({"reason": reason, "at_stage": cur, "by": util::who(), "origin": util::origin(), "at": util::now_iso()});
-        // Never a reason to refuse: abandoning work is a valid choice, but it stays visible. A
-        // repo git cannot read counts once its worktree had been made.
-        let unpushed: Vec<String> = changes::summary(root, &st)
-            .into_iter()
-            .filter(changes::Summary::leaves_work)
-            .map(|r| r.name)
-            .collect();
-        if !unpushed.is_empty() {
-            st["closed"]["unpushed"] = json!(unpushed);
-        }
-        log(&mut st, via, "close", cur, Some(reason));
-        save(root, &mut st)?;
+        let ((cur, unpushed), st) = state_file::change::<_, String>(root, id, |st| {
+            let cur = current(st);
+            if cur == CLOSED {
+                return Err(format!("{id} is already closed"));
+            }
+            st["closed"] = json!({"reason": reason, "at_stage": cur, "by": util::who(), "origin": util::origin(), "at": util::now_iso()});
+            // Never a reason to refuse: abandoning work is a valid choice, but it stays visible. A
+            // repo git cannot read counts once its worktree had been made.
+            let unpushed: Vec<String> = changes::summary(root, st)
+                .into_iter()
+                .filter(changes::Summary::leaves_work)
+                .map(|r| r.name)
+                .collect();
+            if !unpushed.is_empty() {
+                st["closed"]["unpushed"] = json!(unpushed);
+            }
+            log(st, via, "close", cur, Some(reason));
+            Ok(Change::save((cur, unpushed)))
+        })?;
         let next = brief(root, &st)?;
         let mut out = json!({"id": id, "stage": CLOSED, "at_stage": cur, "action": next["action"]});
         if !unpushed.is_empty() {
@@ -1656,15 +1862,18 @@ pub fn agent_review(
         Some(id),
         Some(stage_id),
         || {
-            let mut st = load(root, id)?;
-            if current(&st) != s.id {
+            let file = intent_dir(root, id).join(s.artifact);
+            state_file::change::<_, String>(root, id, |st| {
+            let hash = file_hash(&file);
+            let done = |v: Value| Change::save(v).while_same(file.clone(), hash.clone());
+            if current(st) != s.id {
                 return Err(format!(
                     "{} must be the current stage before agent review",
                     s.id
                 ));
             }
             if decision != "plan-accept"
-                && effective_policy(root, &st, s.id)?.as_deref() == Some("human")
+                && effective_policy(root, st, s.id)?.as_deref() == Some("human")
             {
                 return Err(format!("stage {} needs a human decision (gate policy human); approve or reject it on the board or with dtech-aidlc approve|reject", s.id));
             }
@@ -1684,23 +1893,20 @@ pub fn agent_review(
                         "Build plan revision was not reported or changed after report".into(),
                     );
                 }
-                log_agent_review(&mut st, "plan-accept", "build", &actual, None);
+                log_agent_review(st, "plan-accept", "build", &actual, None);
                 st["stages"]["build"]["plan_accepted_revision"] = json!(actual);
-                save(root, &mut st)?;
-                return Ok(
-                    json!({"id": id, "stage": "build", "status": status_of(&st, "build"), "revision": actual, "action": "Plan accepted for this revision. Run Build pass 2."}),
-                );
+                                return Ok(done(json!({"id": id, "stage": "build", "status": status_of(st, "build"), "revision": actual, "action": "Plan accepted for this revision. Run Build pass 2."})));
             }
-            if status_of(&st, s.id) != READY {
+            if status_of(st, s.id) != READY {
                 return Err(format!(
                     "{} must be the current ready stage before agent review",
                     s.id
                 ));
             }
             if decision == "approve" {
-                refuse_changed(root, &st, s)?;
+                refuse_changed(root, st, s)?;
             }
-            let actual = review_revision(root, id, s, &st)?;
+            let actual = review_revision(root, id, s, st)?;
             let expected = if s.id == "build" {
                 &st["stages"][s.id]["review_revision"]
             } else {
@@ -1711,7 +1917,7 @@ pub fn agent_review(
                     "review evidence is missing or stale for the current artifact revision".into(),
                 );
             }
-            if decision == "approve" && ext_stale(root, &st, s) {
+            if decision == "approve" && ext_stale(root, st, s) {
                 return Err("review evidence is stale: extensions changed since report".into());
             }
             let note = note.unwrap_or("").trim();
@@ -1726,8 +1932,8 @@ pub fn agent_review(
                 return Err("Build is not complete: accept the current plan.md revision with plan-accept, implement it, and report before approval".into());
             }
             if decision == "approve" {
-                if s.id == "design" && hub_rules(root, &st) {
-                    freeze_repos(root, &mut st, &actual)?;
+                if s.id == "design" && hub_rules(root, st) {
+                    freeze_repos(root, st, &actual)?;
                 }
                 let policy = st["stages"][s.id].get("policy").cloned();
                 let extensions = st["stages"][s.id].get("extensions").cloned();
@@ -1742,33 +1948,17 @@ pub fn agent_review(
                 if let Some(x) = extensions {
                     st["stages"][s.id]["extensions"] = x;
                 }
-                log_agent_review(&mut st, "approve", s.id, &actual, Some(note));
-                let next = brief(root, &st)?;
-                save(root, &mut st)?;
-                Ok(
-                    json!({"id": id, "stage": s.id, "status": APPROVED, "revision": actual, "next": next["stage"], "action": next["action"]}),
-                )
+                log_agent_review(st, "approve", s.id, &actual, Some(note));
+                let next = brief(root, st)?;
+                                Ok(done(json!({"id": id, "stage": s.id, "status": APPROVED, "revision": actual, "next": next["stage"], "action": next["action"]})))
             } else {
-                let idx = stages::index(s.id).expect("known stage");
                 st["stages"][s.id] = json!({"status": PENDING, "note": format!("rejected: {note}"), "review_revision": actual});
-                let dir = intent_dir(root, id);
-                let mut reset = Vec::new();
-                for later in &STAGES[idx + 1..] {
-                    if status_of(&st, later.id) != PENDING {
-                        reset.push(later.id);
-                    }
-                    st["stages"][later.id] = if dir.join(later.artifact).is_file() {
-                        json!({"status": PENDING, "stale": true})
-                    } else {
-                        json!({"status": PENDING})
-                    };
-                }
-                log_agent_review(&mut st, "reject", s.id, &actual, Some(note));
-                save(root, &mut st)?;
-                Ok(
-                    json!({"id": id, "stage": s.id, "status": PENDING, "reset": reset, "revision": actual, "action": format!("Rerun {} {id}; the agent reads the review note and revises {}.", s.command(), s.artifact)}),
-                )
+                let reset = reset_later(st, &intent_dir(root, id), s);
+                log_agent_review(st, "reject", s.id, &actual, Some(note));
+                                Ok(done(json!({"id": id, "stage": s.id, "status": PENDING, "reset": reset, "revision": actual, "action": format!("Rerun {} {id}; the agent reads the review note and revises {}.", s.command(), s.artifact)})))
             }
+            })
+            .map(|(v, _)| v)
         },
     )
 }
@@ -1811,22 +2001,29 @@ fn plan_accept(root: &Path, id: &str) -> Result<Value, String> {
         Some(id),
         Some("build"),
         || {
-            let mut st = load(root, id)?;
-            let cur = current(&st);
-            if cur != "build" {
-                return Err(format!(
-                    "plan-accept needs the build stage; {id} is at stage {cur}"
-                ));
-            }
             let path = intent_dir(root, id).join("plan.md");
-            if !path.is_file() {
-                return Err(format!(
-                    "{} does not exist; write it first",
-                    util::rel(root, &path)
-                ));
-            }
-            log(&mut st, "ask", "plan-accept", "build", None);
-            save(root, &mut st)?;
+            let mut fixed = None;
+            let (_, st) = state_file::change::<_, String>(root, id, |st| {
+                let cur = current(st);
+                if cur != "build" {
+                    return Err(format!(
+                        "plan-accept needs the build stage; {id} is at stage {cur}"
+                    ));
+                }
+                if !path.is_file() {
+                    return Err(format!(
+                        "{} does not exist; write it first",
+                        util::rel(root, &path)
+                    ));
+                }
+                // The version of the first read is the one the person accepts.
+                let hash = file_hash(&path);
+                if *fixed.get_or_insert_with(|| hash.clone()) != hash {
+                    return Err("plan.md changed meanwhile; read it and accept it again".into());
+                }
+                log(st, "ask", "plan-accept", "build", None);
+                Ok(Change::save(()).while_same(path.clone(), hash))
+            })?;
             Ok(json!({
                 "id": id, "stage": "build", "status": status_of(&st, "build"),
                 "action": "Plan accepted. Run pass 2: the builder implements plan.md.",
@@ -1872,9 +2069,28 @@ fn completed_at<'a>(st: &'a Value, stage: &str) -> Option<&'a str> {
     st["stages"][stage]["at"].as_str().or_else(|| {
         let reports = st["history"].as_array()?.iter().rev();
         reports
-            .filter(|e| e["action"] == "report" && e["stage"] == stage)
+            .filter(|e| {
+                matches!(e["action"].as_str(), Some("report" | "edit")) && e["stage"] == stage
+            })
             .find_map(|e| e["at"].as_str())
     })
+}
+
+/// Whether the file of an approved stage no longer has its approved version. The hub cannot stop a
+/// change on disk, so it is named. An approval from before versions were recorded says nothing.
+fn changed_after_approval(root: &Path, id: &str, st: &Value, s: &Stage) -> bool {
+    let row = &st["stages"][s.id];
+    let Some(approved) = row["revision"]
+        .as_str()
+        .filter(|_| row["status"] == APPROVED)
+    else {
+        return false;
+    };
+    // Build's version is `build:<code>:plan:<file>`.
+    let approved = approved
+        .rsplit_once("plan:")
+        .map_or(approved, |(_, file)| file);
+    file_hash(&intent_dir(root, id).join(s.artifact)).as_deref() != Some(approved)
 }
 
 pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
@@ -1894,6 +2110,8 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
         }
         if let Some(s) = row["stage"].as_str().and_then(stages::get) {
             row["at"] = json!(completed_at(&st, s.id));
+            row["edited"] = st["stages"][s.id]["edited"].clone();
+            row["file_changed"] = json!(changed_after_approval(root, id, &st, s));
             row["proof"] = proof::of(root, id, &st, s);
             if s.id == "build" && row["status"] != PENDING {
                 row["proof"]["work"] = changes::stage_work(root, &st, s.id);
@@ -1918,6 +2136,11 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
         .and_then(|t| release_decision(&t)));
     v["runner"] = crate::runner::view(root, id);
     v["ask"] = crate::ask::view(root, id);
+    // The page warns when the model of the current stage does not see the task's images.
+    if let Some(seen) = stages::get(current(&st)).and_then(|s| task_images(root, &st, s)) {
+        v["task_images"] = json!({"count": seen.images.len(), "model": seen.model,
+            "support": seen.sees.as_str()});
+    }
     v["removal"] = json!(crate::removal::last(root, id).unwrap_or_default());
     Ok(v)
 }
@@ -1925,6 +2148,7 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::state_file::{put as save, read as load};
 
     fn tmp(name: &str) -> PathBuf {
         let d =
@@ -1984,6 +2208,105 @@ pub(crate) mod tests {
             .unwrap()
             .to_owned();
         (id, rev)
+    }
+
+    /// AC12, and no path for a session whose copies could not be deleted later.
+    #[test]
+    fn brief_names_task_images_by_support() {
+        let root = tmp("task-images");
+        std::fs::write(repos::path(&root), r#"{"repos":[]}"#).unwrap();
+        let png = images::tests::png(2, 2, 3);
+        let image = images::store_draft(&root, "a.png", &png, 1).unwrap();
+        let text = format!("![a.png](hub-image:{})", image.id);
+        let t = task::new(&root, "T", &text, task::TaskType::Bug, vec![]).unwrap();
+        let task = t["id"].as_str().unwrap();
+        let id = task::add_intent(&root, "cli", task, "Fix", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mark = |marks: Value| {
+            let mut cfg = config::load(&root).unwrap();
+            cfg.insert(
+                "ai".into(),
+                json!({"active": "gw", "profiles": {"gw": {"kind": "endpoint", "auth": "bearer",
+                    "base_url": "https://gw.example", "default_model": "m-1",
+                    "models": {"opus": "m-1", "sonnet": "m-1"}, "image_marks": marks}}}),
+            );
+            config::write(&root, &cfg).unwrap();
+        };
+        let brief = || next(&root, "cli", Some(&id)).unwrap()["task"].clone();
+        let run = |session: &str| {
+            runner::update(&root, &id, |r| -> Result<runner::Run, ()> {
+                let mut r = r.unwrap();
+                (r.state, r.session) = ("running".into(), Some(session.to_owned()));
+                Ok(r)
+            })
+            .unwrap()
+            .unwrap();
+        };
+        let record = |session: &str| {
+            let s = images::Session {
+                task: task.to_owned(),
+                session: session.to_owned(),
+                config: "/none".into(),
+                tmp: "/none".into(),
+            };
+            images::record_session(&root, &s).unwrap();
+        };
+        mark(json!({}));
+        run("s-1");
+        // Started before the task had images: a later `next` gives no path.
+        let late = brief();
+        assert_eq!(late["images"], json!([{"name": "a.png", "path": null}]));
+        assert!(late["image_note"]
+            .as_str()
+            .unwrap()
+            .contains("did not start with them"));
+
+        record("s-1");
+        let path = task_image_path(&root, task);
+        for (marks, support, path, note) in [
+            (
+                json!({}),
+                "unknown",
+                json!(path),
+                "not known whether m-1 sees images",
+            ),
+            (
+                json!({"m-1": {"value": "yes", "by": "x", "at": "1"}}),
+                "yes",
+                json!(path),
+                "opens each image with Read",
+            ),
+            (
+                json!({"m-1": {"value": "no", "by": "x", "at": "1"}}),
+                "no",
+                Value::Null,
+                "m-1 cannot see images",
+            ),
+        ] {
+            mark(marks);
+            let got = brief();
+            assert_eq!(got["image_support"], support);
+            assert_eq!(got["images"], json!([{"name": "a.png", "path": path}]));
+            assert!(got["image_note"].as_str().unwrap().contains(note), "{got}");
+        }
+        run("s-2");
+        mark(json!({}));
+        assert_eq!(brief()["images"][0]["path"], Value::Null);
+        // Without images the brief is as before.
+        let description = Some(String::new());
+        let edit = task::Edit {
+            description,
+            ..task::Edit::default()
+        };
+        task::update(&root, task, edit).unwrap();
+        assert!(brief().get("images").is_none() && brief().get("image_support").is_none());
+    }
+
+    fn task_image_path(root: &Path, task: &str) -> String {
+        let image = &images::of_task(root, task).unwrap()[0];
+        image.path(root).unwrap().to_string_lossy().into_owned()
     }
 
     #[test]

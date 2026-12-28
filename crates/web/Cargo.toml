@@ -62,6 +62,14 @@ web-sys = { version = "0.3.107", optional = true, features = [
     "NodeList",
     "DomRect",
     "PointerEvent",
+    "File",
+    "FileList",
+    "HtmlInputElement",
+    "DataTransfer",
+    "ClipboardEvent",
+    "DragEvent",
+    "ImageBitmap",
+    "CanvasRenderingContext2d",
 ] }
 js-sys = { version = "0.3.107", optional = true }
 wasm-bindgen-futures = { version = "0.4.80", optional = true }

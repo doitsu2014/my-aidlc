@@ -1,0 +1,73 @@
+{
+  "id": "old-intent",
+  "title": "Old intent",
+  "parent": null,
+  "created": "2026-12-28T11:40:39.201Z",
+  "stage": "design",
+  "stages": {
+    "plan": {
+      "status": "approved",
+      "by": "person",
+      "origin": "terminal",
+      "at": "2026-12-28T11:40:48.590Z",
+      "revision": "fnv1a64:bcc5ffb86d28be05:103",
+      "policy": "delegated",
+      "extensions": {
+        "revision": "ext:fnv1a64:de05e417ddb64241:3",
+        "hub": null,
+        "repo": null,
+        "layers": [],
+        "unprepared": []
+      }
+    },
+    "design": {
+      "status": "pending",
+      "policy": "delegated"
+    },
+    "build": {
+      "status": "pending"
+    },
+    "test": {
+      "status": "pending"
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-28T11:40:39.201Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "person",
+      "via": "cli",
+      "origin": "terminal"
+    },
+    {
+      "at": "2026-12-28T11:40:48.587Z",
+      "action": "report",
+      "stage": "plan",
+      "by": "person",
+      "via": "cli",
+      "origin": "terminal"
+    },
+    {
+      "at": "2026-12-28T11:40:48.590Z",
+      "action": "approve",
+      "stage": "plan",
+      "by": "person",
+      "via": "cli",
+      "origin": "terminal",
+      "decision": "approve",
+      "actor": "local",
+      "revision": "fnv1a64:bcc5ffb86d28be05:103",
+      "reason": null
+    }
+  ],
+  "task": "t-0001",
+  "repo_hints": [],
+  "repos": []
+}

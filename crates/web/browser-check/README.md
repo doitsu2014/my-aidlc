@@ -10,6 +10,10 @@
 | `task-delete.mjs` | deleting a task with its worktrees | yes, job `site` |
 | `board-table.mjs` | the Board's task table | yes, job `site` |
 | `assistant.mjs` | the Assistant: chat, confirm, dismiss, memory, resources, all by keyboard | yes, job `site` |
+| `images.mjs` | images in a message and in a task description, their limits, and models that do not see them | yes, job `site` |
+| `profiles.mjs` | the level, the parameters, the image marks and the Test of an AI profile | yes, job `site` |
+| `mockup.mjs` | the closed frame of a mockup, attacked | yes, job `site` |
+| `artifacts.mjs` | the images of a stage, and its file: edit, resets, refused saves, by keyboard | yes, job `site` |
 | `layout.mjs` | every page and dialog: size, repeats, contrast, sideways scroll, keyboard | yes, job `site` |
 
 Build once, then run any of them:
@@ -28,7 +32,7 @@ session writes. `BIN_DIR` overrides `target/debug`.
 Each prints `ok <AC> <what>` or `FAIL <AC> <what>` per check, ends with `<n> ok, <m> failed`, and runs at
 1440x900 and 375x812. They share `fixture.mjs`: a throwaway hub with two git repos, a fake keychain, a fake `gh` and a
 fake `claude`, served with `--no-run`. The fake `claude` logs each call and ends as `claude.mode` says (`title`,
-`slow`, `junk`, `hang`, `fail`), so no real model, account or key is used. The fixture unsets `CLAUDECODE`,
+`slow`, `junk`, `hang`, `test`, `fail`), so no real model, account or key is used. The fixture unsets `CLAUDECODE`,
 `DTECH_AIDLC_INTENT` and `DTECH_AIDLC_ROOT`, so an agent can run the scripts too. Telemetry stays on, because
 Monitor's rows come from events.
 
@@ -112,6 +116,34 @@ page without the Assistant, and the keyboard.
   "report" gives a table and two code blocks, and "explain" proposes something and then goes on, so that it can be stopped.
 - The clipboard is the real one. The checks of a refused and a missing one replace it in the page.
 - One check waits up to 35 s for a proposal to expire on an idle page, on desktop only.
+
+## images.mjs: images in messages and descriptions
+
+It pastes, picks and removes made-up pictures, sends them, reloads and restarts the hub. It also adds files that are refused
+and pictures that are made smaller, looks at Preview in the form of a new and an old task, and reads what the page says when the model is
+marked "no" or not marked. No model is called.
+
+- `fake-chat.py` reads the `stream-json` input of a chat with images and answers "I see 2 images". `hub.chatCalls()` lists each
+  reply that was started, with its text, model and number of images.
+- `hub.ai(edit)` changes the AI settings in the hub's config, for example the image mark of a model.
+- `hub.png(name, width, height)` makes a picture, and `pick(page, input, ...files)` chooses files.
+
+## profiles.mjs: what an AI profile sends
+
+Claude, DeepSeek with thinking on and off, and a provider the hub knows nothing about: what can be chosen, the reason for the
+rest, what Save sends, and that the other form keeps it. A Test whose fake `claude` accepts a level makes it a choice. The
+picture of that Test is answered wrongly, so its models are marked "no". Its last part changes `config.json` by hand, to see on the
+Assistant page which values a reply does not send. The two provider addresses are only text: no request leaves the machine.
+
+## mockup.mjs and artifacts.mjs: what a stage leaves
+
+- `mockup.mjs`: a mockup tries to move its own frame, to load, to send and to leave, each time to the hub (behind a proxy
+  that writes down every request) and to a second server; then WebRTC, reading the page, storage and cookies. Each attack
+  that the sandbox alone does not stop also runs in a single sandboxed frame, where it must be seen. If such a control
+  fails, the check above it proves nothing.
+- `artifacts.mjs`: a running Build with 64 images, 40 of them in subfolders; images from before a return, one of 26 MB and
+  a symlink. `picture(n)` of the fixture makes the images. Then the editor: each of the six files, the stages a save
+  resets, a session that starts and a file that changes meanwhile. A second argument `images` or `files` runs one half.
 
 ## layout.mjs: how much each page shows
 

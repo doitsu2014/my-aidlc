@@ -73,15 +73,21 @@ Some boundaries are **code checks** that hold no matter what the agent does. Oth
 | Decisions bound to revisions | ✓ | — |
 | Repair limit (max 2 per stage) | — | prompt text only |
 
+## Images and mockups
+
+- **Uploads:** only `POST /api/images/chat` and `/api/images/task` take up to 5 MiB; every other route keeps 512 KiB. Host, Origin and token are checked before the body is read, at most 2 uploads run at once, and each has 30 s. The type comes from the first bytes: PNG, JPEG or WebP.
+- **Mockups** run in two sandboxed frames without the page's origin. The outer page, `/mockup-frame`, allows no address (`default-src 'none'`), so the inner one cannot load, send or move anywhere. It gets no token. `browser-check/mockup.mjs` attacks it with a control that must be caught.
+
 ## Known gaps
 
 - **Permission rules are the only barrier** against an agent editing hub state files and the machine database. A bug or bypass in the harness rules would expose them, and an agent can still change the database through Bash (`sqlite3`): the denies stop mistakes, not a determined agent.
 - **This includes the Assistant's tables.** A stage session with Bash can write a memory entry, or change a proposal before a person confirms it. The card shows the stored text, so read it. The Assistant itself has no Bash.
 - **A confirmed proposal can start a stage session, which does have Bash.** Harmful text that a person confirms reaches it. Human gates stay.
 - **Chat, memory and hub text go to the AI provider.** Your messages and saved memory go out as they are, with nothing masked. In the hub text that the Assistant reads, known secrets are masked; other secrets and personal data are not detected. The page says what is masked. In a stored reply known secrets are masked too, but only after the provider had it. The masked GitHub token is the hub's own; a machine `gh` login is not known to the tools.
+- **Images go to the AI provider unmasked.** Nothing looks for passwords or personal data in them. The Assistant page and the task description say so. Deleting the chat or task deletes the hub's files and Claude Code's local copies, not what the provider holds.
+- **A stage file can still be edited on disk.** The hub cannot stop that. The report then says that the file changed after its approval.
 - **`git push` and `gh pr create` are allowed** for sessions, because Deploy needs them. Only merging is denied. Branch protection on GitHub is the real guard against an unreviewed change landing.
 - **Reviewer identity is not authenticated** (`identity_authenticated: false`). "Separate reviewer" is a process convention.
-- **No lock on an intent's state.** Concurrent writers to one intent can lose an update; only its worktrees have a lock.
 - **The terminal check of `intent remove` and `task delete` stops mistakes,** not an agent that clears its environment. This is the same limit as for `close`.
 - **Suggest title sends task text to the AI provider,** with any secret or personal data in it. The form says so.
 - **The token sits in the URL fragment** of the first-open link, of in-app navigation and of the Board "Review" and "Open Settings" links (`Session::link`, same-origin paths only; visible on hover and in copied link addresses, revoked with `token rotate`), so it can end up in browser history on the local machine (BRD 04 accepts this as minor).

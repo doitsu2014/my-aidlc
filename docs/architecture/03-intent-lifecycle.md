@@ -83,6 +83,7 @@ The loop manager (`/dtech-aidlc-loop`) coordinates plan to test with these revie
 
 - **reject** and **back** both call `reset_from(stage)`: that stage and every later stage return to `pending`, and existing artifacts are marked `stale`. `back` only targets stages before the open one.
 - **skip** and **close** both need a reason.
+- **edit**: a person saves a stage file on the intent page (`stage_edit::save`). The stage is `ready` again at the new version and waits for its gate; later stages are reset as by `back`. An edited `plan.md` must be accepted, then Build runs again. A save is refused while a session may work, for a skipped or stale file, for a finished intent, when the file changed since it was opened, and at Test or Deploy with uncommitted code. Nothing already pushed or merged is undone.
 - People run approve, reject, back, skip and close from the CLI or the Board. Claude Code is denied these commands by permission rules ([06](06-security.md)).
 
 ## Audit trail

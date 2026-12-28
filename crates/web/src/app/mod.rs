@@ -2,23 +2,29 @@
 //! `/api` routes on the client only (`client::Session::req`), so the server render shows the
 //! loading state and never reads the token.
 
+pub mod artifact_editor;
 pub mod assistant;
 pub mod board;
 pub mod changes;
 #[cfg(feature = "hydrate")]
 pub mod chart;
 pub mod client;
+mod description;
 pub mod editor;
 pub mod extensions;
 pub mod format;
+pub mod gallery;
+mod images;
 pub mod intent_state;
 pub mod intent_status;
 pub mod logo;
 pub mod markdown;
 pub mod mermaid;
 pub mod mermaid_link;
+pub mod mockup;
 pub mod monitor;
 pub mod palette;
+pub mod profile_options;
 pub mod resources;
 pub mod session_panel;
 pub mod settings;
@@ -112,6 +118,8 @@ pub fn App() -> impl IntoView {
         reload: RwSignal::new(0),
     });
     provide_context(task_table::BoardState::new());
+    #[cfg(feature = "hydrate")]
+    client::guard_back();
     let palette::OverlaySignal(overlay) = expect_context::<palette::OverlaySignal>();
     // The open drawer is modal: the page behind it takes no focus or clicks.
     let drawer_open = move || (overlay.get() == Some(palette::Overlay::Drawer)).then_some("");

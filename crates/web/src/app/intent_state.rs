@@ -116,6 +116,8 @@ pub struct IntentUi {
     pub tab: RwSignal<IntentTab>,
     /// The stage card the person chose; `None` follows the intent.
     pub stage: RwSignal<Option<usize>>,
+    /// The stage file a person edits.
+    pub editing: super::artifact_editor::Editing,
     pub form: RwSignal<Option<Form>>,
     drafts: [RwSignal<String>; Form::ALL.len()],
     pub back_to: RwSignal<String>,
@@ -172,6 +174,7 @@ impl IntentUi {
             loads: RwSignal::new(0),
             tab: RwSignal::new(IntentTab::Report),
             stage: RwSignal::new(None),
+            editing: super::artifact_editor::Editing::closed(),
             form: RwSignal::new(None),
             drafts: Form::ALL.map(|_| RwSignal::new(String::new())),
             back_to: RwSignal::new(String::new()),

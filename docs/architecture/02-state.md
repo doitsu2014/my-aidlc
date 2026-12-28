@@ -11,10 +11,11 @@ Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPR
 | `dtech-aidlc.db` | The machine database (SQLite, WAL, mode 0600 on Unix; a symlinked file is refused), see below | `db::open` (any command); the first open runs the one-time import |
 | `token` | Board token, 32 hex characters, mode 0600 | first start of `dtech-aidlc-web`; `token rotate` |
 | `assistant/<hub fingerprint>/` | Empty work folder of the Assistant's `claude`, so `--resume` finds a chat. Beside it, while a reply runs, `<hub fingerprint>.prompt` (mode 0600): the system prompt with the saved memory | `assistant_run` |
+| `images/<hub fingerprint>/` | Images of chats and task descriptions, in `drafts/`, `chats/<chat>/` and `tasks/<task>/`. Folders 0700, files 0600. Outside the hub, so git never sees them | `images` |
 
 ### Machine database
 
-`db::open(home)` creates the schema (`PRAGMA user_version = 2`; version 2 only adds tables, so 2.38 still opens the file). No foreign keys: rows of a root are keyed by its canonical path (`db::key`), so `registry remove` never deletes data rows and re-registering the same path shows them again. A moved hub's rows stay under the old path (no relink yet).
+`db::open(home)` creates the schema (`PRAGMA user_version = 3`; versions 2 and 3 only add tables, so an older program still opens the file). No foreign keys: rows of a root are keyed by its canonical path (`db::key`), so `registry remove` never deletes data rows and re-registering the same path shows them again. A moved hub's rows stay under the old path (no relink yet).
 
 | Table | Content | Written by |
 |---|---|---|
@@ -28,6 +29,8 @@ Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPR
 | `ai_tests(hub, profile, json)` | last AI profile test results | `ai::record_test` |
 | `session_live(hub, intent, json)` | what the newest hub session of an intent shows: state, main session and active subagents with their tokens, and the last compaction request | `runner_loop` (the view, on its tick, only when it changed), `session_live::request_compact` (the request) |
 | `assistant_chats`, `assistant_messages`, `assistant_actions`, `assistant_memory` (all with `hub`) | chats, their messages, proposals, and saved or proposed memory | `assistant`, `assistant_run`, `assistant_tools` (proposals only) |
+| `images`, `message_images` | an image (owner, name, type, size, sides) and the images of a message in order | `images` |
+| `image_sessions(hub, task, session, config, tmp)` | sessions that could read the images of a task, with the folders where Claude Code keeps their copies; needed to delete them with the task | `images`, from `runner_loop` before the session starts |
 | `events(id, root, ts, event, trace_id, …, json)` | telemetry events; indexes on `root`, `(root, trace_id)`, `(root, session_id)` | `store::record_event` |
 | `usage_turns(root, session_id, source, turn, owner, …)` | token usage per turn | `store::record_session` |
 
@@ -90,7 +93,8 @@ Telemetry rows live in the machine database, keyed by the repo's path; no per-ro
 ├── repos/<name>/            base clones (unless the repo has its own path)
 ├── worktrees/<id>/<repo>/   one worktree per intent per repo, branch aidlc/<id>
 ├── worktrees/.trash/        worktrees a removal moved aside, and the locks; ignored by git
-│   ├── <id>.lock            lock of a removal or a session start; empty, never deleted
+│   ├── <id>.lock            lock of a removal, a session start or a save of a stage file; empty, never deleted
+│   ├── <id>.state.lock      lock of one write of the intent's state.json; empty, never deleted
 │   └── <id>/checking/       moved, not yet approved for deletion: complete, goes back
 │       <id>/delete-<ms>/    checked twice and recorded: may only be deleted
 └── runner.lock              exclusive lock held by the active runner
@@ -119,6 +123,7 @@ An intent is hidden on Monitor when the `removals` log has a `removed` line for 
 | `stages.<stage>.policy` | `delegated` or `human`, snapshotted once when the stage opens, only when `config.json` defines gates (hubs) |
 | `stages.<stage>.artifact_revision` · `revision` · `review_revision` | hashes recorded by `report`; decisions must name them |
 | `stages.<stage>.stale` | artifact predates a reject or back |
+| `stages.<stage>.edited` | `{by, at}` when a person saved the file on the intent page; removed by the next report, reject or back |
 | `repos` | affected repos, frozen when Design is approved (hub only) |
 | `model` | the model the intent's next runner sessions use (alias, `inherit` or id); absent = the agents' configured models (hub runner only) |
 | `history[]` | `{at, action, stage, by, via, origin, note}`; gate entries add `decision, actor, revision, reason`; a model change is `action: "model"` with the model (or `default`) as `note` |
@@ -145,8 +150,8 @@ Revisions use the format `fnv1a64:<16 hex>:<length>` (`util::fingerprint`). For 
 | `create_dir` reservation | new intent ids | cross-process |
 | SQLite `BEGIN IMMEDIATE` transaction (WAL, busy timeout) | registry add/remove, task id allocation (`MAX(n)+1` + insert), runner `update`, AI test results, audit appends, telemetry | cross-process |
 | `runner.lock` (`try_lock`) | one runner per hub | cross-process |
-| `worktrees/.trash/<id>.lock` (`try_lock`) | a removal, a task deletion and a session start of one intent | cross-process |
+| `worktrees/.trash/<id>.lock` (`try_lock`) | a removal, a task deletion, a session start and a save of a stage file of one intent | cross-process |
+| State lock `worktrees/.trash/<id>.state.lock` | every write of an intent's `state.json`, only in `state_file` | cross-process |
 | `EXT_LOCK` + expected revision (409) | hub extension saves | in-process mutex + optimistic check |
 
-**Not locked:**
-- **One intent:** concurrent writers to the same intent can lose an update (the lock above covers only its worktrees; out of scope per BRD 00 §9).
+**One writer of `state.json`.** `state_file` reads and checks without a lock, then takes the state lock, compares the file byte for byte with what was read, and saves. When it changed, nothing is saved and the writer starts again, at most 5 times. After that, or after 2 s of waiting for the lock, the answer is 409 `state_busy`. Git, hooks, network, database and telemetry never run under this lock. The order is worktree lock first, then state lock. Programs before 2.42.0 do not know it, so restart them all at the update.

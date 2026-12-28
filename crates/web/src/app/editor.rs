@@ -75,6 +75,9 @@ pub fn MarkdownEditor(
     #[prop(optional)] on_quit: Option<Callback<bool>>,
     #[prop(optional)] error: Option<Signal<Option<String>>>,
     #[prop(optional)] large: bool,
+    /// Texts to put at the cursor; the editor takes them out.
+    #[prop(optional)]
+    insert: Option<RwSignal<Vec<String>>>,
 ) -> impl IntoView {
     let rows = rows.unwrap_or(16);
     let expanded = RwSignal::new(false);
@@ -107,9 +110,10 @@ pub fn MarkdownEditor(
         ex,
         on_write,
         on_quit,
+        insert,
     });
     #[cfg(not(feature = "hydrate"))]
-    let _ = (on_write, on_quit);
+    let _ = (on_write, on_quit, insert);
     let shown = move || {
         pill(&if mounted.get() {
             status.mode.get()
@@ -203,6 +207,8 @@ mod bundle {
         #[wasm_bindgen(method, js_name = getValue)]
         fn get_value(this: &Handle) -> String;
         #[wasm_bindgen(method)]
+        fn insert(this: &Handle, text: &str);
+        #[wasm_bindgen(method)]
         fn destroy(this: &Handle);
     }
 
@@ -221,6 +227,7 @@ mod bundle {
         pub ex: Ex,
         pub on_write: Option<Callback<()>>,
         pub on_quit: Option<Callback<bool>>,
+        pub insert: Option<RwSignal<Vec<String>>>,
     }
 
     type StatusFn = dyn Fn(JsValue, JsValue, JsValue, JsValue);
@@ -269,6 +276,21 @@ mod bundle {
             }
             on
         });
+        if let Some(insert) = parts.insert {
+            let area = parts.area;
+            Effect::new(move |_| {
+                if insert.with(Vec::is_empty) {
+                    return;
+                }
+                for text in insert.try_update(std::mem::take).unwrap_or_default() {
+                    let mounted = view
+                        .try_with_value(|m| m.as_ref().map(|m| m.handle.insert(&text)).is_some());
+                    if mounted != Some(true) {
+                        insert_plain(area, value, &text);
+                    }
+                }
+            });
+        }
         let host = parts.host;
         let parts = StoredValue::new_local(Some(parts));
         host.on_load(move |el| {
@@ -287,6 +309,23 @@ mod bundle {
         }
         let from = t.selection_start().ok().flatten()?;
         Some((from, t.selection_end().ok().flatten().unwrap_or(from)))
+    }
+
+    /// Puts `text` at the cursor of the textarea, or at the end when there is none.
+    fn insert_plain(area: NodeRef<leptos::html::Textarea>, value: RwSignal<String>, text: &str) {
+        let at = area
+            .get_untracked()
+            .and_then(|t| t.selection_start().ok().flatten());
+        value.update(|v| {
+            // The browser counts UTF-16 units.
+            let mut units = 0;
+            let at = v.char_indices().find_map(|(byte, c)| {
+                let here = units >= at.unwrap_or(u32::MAX);
+                units += c.len_utf16() as u32;
+                here.then_some(byte)
+            });
+            v.insert_str(at.unwrap_or(v.len()), text);
+        });
     }
 
     fn mount_later(host: JsValue, p: Parts, view: View) {

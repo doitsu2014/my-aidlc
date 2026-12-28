@@ -134,7 +134,7 @@ fn remove_with(hub: &Path, id: &str, via: Via, probes: &Probes) -> Result<Value,
         worktree::LockError::Busy => refuse(
             409,
             "busy",
-            format!("Another removal or a session start is running for `{id}`. Try again in a few seconds."),
+            format!("The files of `{id}` are in use by another removal, a save or a session start. Try again in a few seconds."),
         ),
         worktree::LockError::Io(m) => refuse(500, "lock_failed", m),
     })?;
@@ -3210,7 +3210,10 @@ pub(crate) mod tests {
                 let waiting = run(&hub);
                 assert_eq!(
                     (waiting.state.as_str(), waiting.reason.as_deref()),
-                    ("queued", Some("its worktrees are being removed"))
+                    (
+                        "queued",
+                        Some("its files are in use by a removal or a save")
+                    )
                 );
             }
             drop(held);

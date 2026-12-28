@@ -1362,9 +1362,15 @@ pub fn answer_body(
     Ok(body)
 }
 
+/// A file size as "26 MB" or "20.1 MB".
+pub fn megabytes(bytes: u64) -> String {
+    let n = format!("{:.1}", bytes as f64 / (1024.0 * 1024.0));
+    format!("{} MB", n.strip_suffix(".0").unwrap_or(&n))
+}
+
 /// The row of each stage in order (null when the server sent none), whether its card opens a
 /// report, and the index of the card to open: the current stage's, else the last with a report.
-/// A stage opens once it has a result, or an artifact from before a return.
+/// A stage opens once it has a result, an artifact from before a return, images or mockups.
 pub fn stage_cards(intent: &Value) -> (Vec<(Value, bool)>, Option<usize>) {
     let cards: Vec<(Value, bool)> = STAGES
         .iter()
@@ -1373,7 +1379,14 @@ pub fn stage_cards(intent: &Value) -> (Vec<(Value, bool)>, Option<usize>) {
             let row = row.cloned().unwrap_or(Value::Null);
             let status = row["status"].as_str().unwrap_or("pending");
             let artifact = row["artifact"].as_str().unwrap_or_default();
-            let open = status != "pending" || !matches!(artifact, "" | "-");
+            let left = |count: &Value| count.as_u64().unwrap_or(0) > 0;
+            let images = &row["proof"]["images"];
+            let open = status != "pending"
+                || !matches!(artifact, "" | "-")
+                || left(&row["proof"]["mockups"])
+                || ["current", "older", "too_large"]
+                    .iter()
+                    .any(|k| left(&images[*k]));
             (row, open)
         })
         .collect();
@@ -1791,6 +1804,46 @@ fn offers_ci_back(intent: &Value) -> bool {
             && merged_failing(&intent["repos"]).is_empty())
 }
 
+/// The gate decides on a plan a person edited: approving accepts the plan, and Build runs next.
+fn accepts_plan(intent: &Value) -> bool {
+    decision_row(intent).is_some_and(|r| r["stage"] == "build" && r["edited"].is_object())
+        && bound_revision(intent).is_some_and(|r| r.starts_with("plan:"))
+}
+
+/// The file a stage writes.
+pub fn file_of(stage: &str) -> &'static str {
+    match stage {
+        "plan" => "intent.md",
+        "design" => "spec.md",
+        "build" => "plan.md",
+        "test" => "test-report.md",
+        "deploy" => "review.md",
+        _ => "maintain.md",
+    }
+}
+
+/// `Build, Test` for a JSON list of stage ids.
+pub fn stage_names(stages: &Value) -> String {
+    let names = stages.as_array().into_iter().flatten().filter_map(|s| {
+        let mut letters = s.as_str()?.chars();
+        let first = letters.next()?.to_uppercase();
+        Some(first.chain(letters).collect::<String>())
+    });
+    names.collect::<Vec<_>>().join(", ")
+}
+
+/// What the history says about a stage file a person edited; `None` for any other entry.
+pub fn edit_text(entry: &Value) -> Option<String> {
+    if entry["action"] != "edit" {
+        return None;
+    }
+    let file = file_of(entry["stage"].as_str()?);
+    Some(match stage_names(&entry["reset"]) {
+        reset if reset.is_empty() => format!("{file} edited. No later stage was reset."),
+        reset => format!("{file} edited. Reset: {reset}."),
+    })
+}
+
 /// Every action the intent offers now besides the one that leads, in the order of the menu.
 fn offered(intent: &Value, kind: &str) -> Vec<Action> {
     let runner = intent["runner"]["state"].as_str().unwrap_or_default();
@@ -1809,6 +1862,7 @@ fn offered(intent: &Value, kind: &str) -> Vec<Action> {
         }
     };
     let approve = match bound_revision(intent) {
+        _ if accepts_plan(intent) => "Accept plan".to_owned(),
         _ if risky => "Approve anyway…".to_owned(),
         Some(r) => format!("Approve {}", short(Some(&r))),
         None => "Approve".to_owned(),
@@ -2233,6 +2287,38 @@ mod tests {
         ids.iter()
             .map(|t| t["id"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    /// AC37: the history shows which file was edited and which stages were reset.
+    #[test]
+    fn history_names_edit_and_resets() {
+        let entry = |reset: Value| json!({"action": "edit", "stage": "design", "by": "ann", "via": "board", "reset": reset});
+        assert_eq!(
+            edit_text(&entry(json!(["build", "test"]))).as_deref(),
+            Some("spec.md edited. Reset: Build, Test.")
+        );
+        assert_eq!(
+            edit_text(&entry(json!([]))).as_deref(),
+            Some("spec.md edited. No later stage was reset.")
+        );
+        assert_eq!(
+            edit_text(&json!({"action": "report", "stage": "design"})),
+            None
+        );
+    }
+
+    #[test]
+    fn edited_plan_is_accepted_not_approved() {
+        let label = |revision: &str, edited: Value| {
+            let intent = json!({"stage": "build", "stages": [{"stage": "build", "status": "ready",
+                "policy": "human", "revision": revision, "edited": edited}]});
+            let a = offered(&intent, "waiting_approval");
+            a.into_iter().find(|a| a.act == Act::Approve).unwrap().label
+        };
+        let edited = json!({"by": "ann", "at": "2026-12-28T10:00:00Z"});
+        assert_eq!(label("plan:fnv1a64:1", edited.clone()), "Accept plan");
+        assert!(label("build:1:plan:fnv1a64:1", edited).starts_with("Approve"));
+        assert!(label("plan:fnv1a64:1", Value::Null).starts_with("Approve"));
     }
 
     /// AC30
@@ -2825,6 +2911,32 @@ mod tests {
         assert_eq!(stage_cards(&intent("plan")).1, Some(0));
         assert_eq!(stage_cards(&intent("test")).1, Some(2));
         assert_eq!(stage_cards(&Value::Null).1, None);
+    }
+
+    /// AC26: a running first Build has images and no report yet.
+    #[test]
+    fn card_with_images_opens_without_report() {
+        let intent = |proof: Value| {
+            serde_json::json!({"stage": "build", "stages": [
+                {"stage": "plan", "status": "approved", "artifact": "intent.md"},
+                {"stage": "build", "status": "pending", "artifact": "-", "proof": proof}]})
+        };
+        for proof in [
+            serde_json::json!({"images": {"current": 3, "older": 0, "too_large": 0}, "mockups": 0}),
+            serde_json::json!({"images": {"current": 0, "older": 0, "too_large": 1}, "mockups": 0}),
+            serde_json::json!({"images": {"current": 0, "older": 0, "too_large": 0}, "mockups": 1}),
+        ] {
+            assert_eq!(stage_cards(&intent(proof)).1, Some(2));
+        }
+        let none =
+            serde_json::json!({"images": {"current": 0, "older": 0, "too_large": 0}, "mockups": 0});
+        assert_eq!(stage_cards(&intent(none)).1, Some(0));
+    }
+
+    #[test]
+    fn megabytes_drops_a_zero_and_keeps_a_part() {
+        assert_eq!(megabytes(26 * 1024 * 1024), "26 MB");
+        assert_eq!(megabytes(20 * 1024 * 1024 + 105_000), "20.1 MB");
     }
 
     #[test]

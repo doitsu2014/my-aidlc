@@ -28,6 +28,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 const MAX_CONNECTIONS: usize = 16;
 /// The deadline for the head, and for the body counted from the accept.
 const DEADLINE: Duration = Duration::from_secs(5);
+/// The deadline of an image upload, from the accept.
+const UPLOAD_DEADLINE: Duration = Duration::from_secs(30);
 /// hyper's minimum read buffer, which also caps the head.
 const MAX_HEAD: usize = 8 * 1024;
 /// How long one write or flush may stay blocked on a client that does not read (the old
@@ -82,6 +84,32 @@ fn frame_response() -> axum::response::Response {
     resp
 }
 
+/// The policy of `/mockup-frame`. The inner frame inherits it, and mockups use inline scripts and
+/// styles; with a nonce the browser would ignore `'unsafe-inline'`. `default-src 'none'` is also
+/// what keeps the inner frame from any address.
+pub(crate) const MOCKUP_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+
+/// The outer page of a mockup preview: an empty inner frame and the script that fills it.
+fn mockup_frame_response() -> axum::response::Response {
+    let html = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Mockup</title><style>html,body{{margin:0;height:100%;background:#fff}}iframe{{display:block;width:100%;height:100%;border:0}}</style></head><body><iframe sandbox=\"allow-scripts\" title=\"Mockup\"></iframe><script>{}</script></body></html>",
+        http::MOCKUP_FRAME_JS
+    );
+    let mut resp = axum::response::Response::new(Body::from(html));
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(MOCKUP_CSP),
+    );
+    // No policy directive stops `<link rel="prerender">` and WebRTC; this does.
+    headers.insert("connection-allowlist", HeaderValue::from_static("()"));
+    resp
+}
+
 /// The single seam production and the tests both use.
 pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
     let options = LeptosOptions::builder()
@@ -121,6 +149,7 @@ pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
             get(|| async { asset("text/javascript; charset=utf-8", http::EDITOR_JS.as_bytes()) }),
         )
         .route("/mermaid-frame", get(|| async { frame_response() }))
+        .route("/mockup-frame", get(|| async { mockup_frame_response() }))
         .route("/pkg/{file}", get(site_file))
         .fallback(api)
         .with_state(ctx.clone())
@@ -157,7 +186,7 @@ fn page_or_asset(path: &str, hub: bool) -> Option<bool> {
         "/" | "/monitor" | "/settings" | "/chart.umd.min.js" | "/editor.min.js"
         | "/mermaid-frame" => Some(true),
         "/extensions" => Some(!hub),
-        "/assistant" => Some(hub),
+        "/assistant" | "/mockup-frame" => Some(hub),
         p if p.starts_with("/pkg/") => Some(true),
         p if p == "/board" || p.starts_with("/board/") => Some(hub && http::board_page(p)),
         _ => None,
@@ -243,13 +272,28 @@ async fn api(State(ctx): State<Arc<Ctx>>, req: axum::extract::Request) -> axum::
     let Some(mut r) = parts.extensions.get::<Request>().cloned() else {
         return to_axum(http::Response::err(500, "internal_error"));
     };
-    if let Some(n) = http::body_len(&r.method, &r.headers) {
+    let upload = http::is_upload(&r.method, &r.path);
+    let mut _place = None;
+    if upload {
+        // Everything that can refuse an upload without its body, so that no one can make the hub
+        // read 5 MiB without the token.
+        let allowed = http::authorize(&r, &ctx).and_then(|_| http::check_upload_len(&r));
+        if let Err(refused) = allowed {
+            return to_axum(refused);
+        }
+        match Arc::clone(&ctx.uploads).try_acquire_owned() {
+            Ok(place) => _place = Some(place),
+            Err(_) => return to_axum(http::uploads_busy()),
+        }
+    }
+    let deadline = if upload { UPLOAD_DEADLINE } else { DEADLINE };
+    if let Some(n) = http::body_len(&r.method, &r.path, &r.headers) {
         let accepted = parts
             .extensions
             .get::<Accepted>()
             .map_or_else(Instant::now, |a| a.0);
         match tokio::time::timeout(
-            DEADLINE.saturating_sub(accepted.elapsed()),
+            deadline.saturating_sub(accepted.elapsed()),
             axum::body::to_bytes(body, n),
         )
         .await
@@ -895,6 +939,33 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    /// AC29: the closed frame of a mockup, with exactly the headers and sandboxes of the spec.
+    #[test]
+    fn mockup_frame_policy_is_exact() {
+        let (hub, parent, _) = fixture_hub(&[]);
+        let (repo, parent2, _) = fixture(&[]);
+
+        let (status, h, body) = call(&hub, "GET", "/mockup-frame", &[]);
+
+        assert_eq!(status, 200);
+        assert_eq!(h["content-security-policy"], "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
+        assert_eq!(h.get_all("content-security-policy").iter().count(), 1);
+        assert_eq!(h["connection-allowlist"], "()");
+        assert_eq!(h["content-type"], "text/html; charset=utf-8");
+        assert_eq!(body.matches("<iframe").count(), 1, "{body}");
+        assert!(
+            body.contains("<iframe sandbox=\"allow-scripts\" title"),
+            "{body}"
+        );
+        assert_eq!(body.matches("</script>").count(), 1, "{body}");
+        let (_, h, _) = call(&hub, "GET", "/mermaid-frame", &[]);
+        assert!(!h.contains_key("connection-allowlist"), "only on this page");
+        assert_eq!(call(&hub, "GET", "/mockup-frame?x=1", &[]).0, 404);
+        assert_eq!(call(&repo, "GET", "/mockup-frame", &[]).0, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+        std::fs::remove_dir_all(parent2).unwrap();
+    }
+
     /// Every `.rs` file under `src/app`, as `(path, text)`.
     fn app_sources() -> Vec<(String, String)> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
@@ -1022,6 +1093,52 @@ mod tests {
         let raw = format!("GET http://127.0.0.1:{port}/api/app HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\r\n");
         let out = exchange(port, raw.as_bytes());
         assert!(out.starts_with("HTTP/1.1 400 "), "{out}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// The head of an upload.
+    fn upload_head(port: u16, token: &str, length: usize) -> String {
+        format!("POST /api/images/chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nX-Image-Name: a%20b.png\r\nContent-Length: {length}\r\n\r\n")
+    }
+
+    /// AC8: each answer comes although the body is never sent.
+    #[test]
+    fn upload_refuses_before_reading_the_body() {
+        use dtech_aidlc_core::images::MAX_BYTES;
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let port = spawn_server(&ctx);
+        let good = upload_head(port, &token, MAX_BYTES);
+        let host = format!("Host: 127.0.0.1:{port}");
+        let origin = format!("Origin: http://127.0.0.1:{port}");
+        for (raw, status) in [
+            (upload_head(port, "wrong", MAX_BYTES), 401),
+            (good.replace(&host, "Host: evil.example"), 421),
+            (good.replace(&origin, "Origin: http://evil.example"), 403),
+            (upload_head(port, &token, MAX_BYTES + 1), 413),
+            (
+                good.replace(&format!("Content-Length: {MAX_BYTES}\r\n"), ""),
+                400,
+            ),
+        ] {
+            let out = exchange(port, raw.as_bytes());
+            assert!(
+                out.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{status}: {out}"
+            );
+        }
+        // Two uploads that never send their body take both places.
+        let held: Vec<TcpStream> = (0..2)
+            .map(|_| {
+                let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                s.write_all(good.as_bytes()).unwrap();
+                s
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        while !exchange(port, good.as_bytes()).starts_with("HTTP/1.1 429 ") {
+            assert!(start.elapsed().as_secs() < 5, "a third upload was let in");
+        }
+        drop(held);
         std::fs::remove_dir_all(parent).unwrap();
     }
 

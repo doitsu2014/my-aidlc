@@ -170,6 +170,26 @@ fn loop_command_installs_and_refreshes_without_changing_extensions() {
 }
 
 #[test]
+fn loop_text_names_the_state_lock() {
+    let root = tmp();
+    install::install(&root, "claude").unwrap();
+    for rel in [
+        ".claude/commands/dtech-aidlc-loop.md",
+        ".claude/agents/dtech-aidlc-loop-manager.md",
+    ] {
+        let text = read(&root, rel);
+        assert!(!text.contains("no per-intent lock"), "{rel}");
+        for part in [
+            "Each write of the state is locked, but the work of a stage is not.",
+            "review the file as it is, never rewrite it first",
+            "`task.images`",
+        ] {
+            assert!(text.contains(part), "{rel}: {part}");
+        }
+    }
+}
+
+#[test]
 fn expand_command_installs_and_refreshes_without_changing_extensions() {
     let root = tmp();
     let command_path = ".claude/commands/dtech-aidlc-expand.md";

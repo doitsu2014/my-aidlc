@@ -5,12 +5,13 @@
 
 use super::changes::ChangesPanel;
 use super::client::{confirm, copy_text, local, spawn, use_session, ApiError, NavLink, Session};
+use super::description::{DescriptionField, ADDING};
 use super::editor::MarkdownEditor;
 use super::format::{
-    board_label, ci_checks, ci_rollup, close_warning, description_count, description_error, dur,
-    finished, full, needs_you, page_window, pending_questions, rail_label, rail_state, short,
-    situation, type_chip, type_matches, Act, IntentTab, LiveLog, Need, NeedItem, Situation,
-    EVENTS_PAGE_SIZE, MODEL_CHOICES, STRIP_MAX, TASK_TYPES,
+    board_label, ci_checks, ci_rollup, close_warning, description_error, dur, edit_text, finished,
+    full, needs_you, page_window, pending_questions, rail_label, rail_state, short, situation,
+    type_chip, type_matches, Act, IntentTab, LiveLog, Need, NeedItem, Situation, EVENTS_PAGE_SIZE,
+    MODEL_CHOICES, STRIP_MAX, TASK_TYPES,
 };
 use super::intent_state::{IntentUi, WipRun};
 use super::intent_status::{refreshes, StatusPanel};
@@ -552,18 +553,6 @@ fn TypePicker(kind: RwSignal<&'static str>) -> impl IntoView {
     ui! { <div class="field"><span>"Type"</span><div class="seg normal-case tracking-normal" role="group" aria-label="Type">{buttons}</div></div> }
 }
 
-/// How much of the description limit is used, once it matters.
-#[component]
-fn DescriptionCount(text: RwSignal<String>) -> impl IntoView {
-    let over = move || text.with(|t| description_error(t).is_some());
-    let count = move || text.with(|t| description_count(t));
-    move || {
-        count().map(|c| {
-            ui! { <p class="m-0 text-xs" class:text-err-text=over class:text-muted=move || !over()>{c}</p> }
-        })
-    }
-}
-
 #[component]
 fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
     let session = use_session();
@@ -575,6 +564,8 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
         RwSignal::new(String::new()),
     );
     let kind = RwSignal::new(TASK_TYPES[0].0);
+    let insert = RwSignal::new(Vec::<String>::new());
+    let adding = RwSignal::new(false);
     // The app's own message, not the browser's: the title has no `required` attribute.
     let tried = RwSignal::new(false);
     let invalid = move || tried.get() && title.with(|t| t.trim().is_empty());
@@ -583,6 +574,9 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
         let t = title.get_untracked().trim().to_owned();
         if t.is_empty() {
             return tried.set(true);
+        }
+        if adding.get_untracked() {
+            return msg.set(ADDING.to_owned());
         }
         if let Some(e) = description.with_untracked(|d| description_error(d)) {
             return msg.set(e);
@@ -621,15 +615,16 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
                 {move || invalid().then(|| ui! { <span class="err text-xs normal-case tracking-normal" id="title-error">"Title is required."</span> })}
             </Field>
             <TypePicker kind/>
-            <MarkdownEditor label="Description" value=description large=true placeholder="What should change, and why?"
-                on_write=Callback::new(move |()| create()) on_quit=Callback::new(quit)/>
-            <DescriptionCount text=description/>
+            <DescriptionField text=description insert adding>
+                <MarkdownEditor label="Description" value=description large=true placeholder="What should change, and why?" insert
+                    on_write=Callback::new(move |()| create()) on_quit=Callback::new(quit)/>
+            </DescriptionField>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
             </div>
             <div class="modal-ft">
                 <button type="button" class="btn btn-ghost" on:click=move |_| open.set(false)>"Cancel"</button>
-                <button type="submit" class="btn btn-primary" disabled=invalid>"Create task"</button>
+                <button type="submit" class="btn btn-primary" disabled=move || invalid() || adding.get()>"Create task"</button>
             </div>
         </form>
     }
@@ -934,10 +929,15 @@ fn EditTask(
         RwSignal::new(kind0),
         RwSignal::new(String::new()),
     );
+    let insert = RwSignal::new(Vec::<String>::new());
+    let adding = RwSignal::new(false);
     let invalid = move || title.with(|t| t.trim().is_empty());
     let save = move || {
         if invalid() {
             return;
+        }
+        if adding.get_untracked() {
+            return msg.set(ADDING.to_owned());
         }
         let mut body = serde_json::Map::new();
         let new_title = title.get_untracked().trim().to_owned();
@@ -983,16 +983,17 @@ fn EditTask(
                     aria-invalid=move || invalid().then_some("true")/>
             </Field>
             <TypePicker kind/>
-            <MarkdownEditor label="Description" value=description large=true placeholder="What should change, and why?"
-                on_write=Callback::new(move |()| write()) on_quit=Callback::new(move |_: bool| open.set(false))/>
-            <DescriptionCount text=description/>
+            <DescriptionField text=description insert adding>
+                <MarkdownEditor label="Description" value=description large=true placeholder="What should change, and why?" insert
+                    on_write=Callback::new(move |()| write()) on_quit=Callback::new(move |_: bool| open.set(false))/>
+            </DescriptionField>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-xs text-muted">"New repo hints apply to intents added from now on; started intents keep their repos."</p>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
             </div>
             <div class="modal-ft">
                 <button type="button" class="btn btn-ghost" on:click=move |_| open.set(false)>"Cancel"</button>
-                <button type="submit" class="btn btn-primary" disabled=invalid>"Save"</button>
+                <button type="submit" class="btn btn-primary" disabled=move || invalid() || adding.get()>"Save"</button>
             </div>
         </form>
     }
@@ -1135,7 +1136,9 @@ const CI_POLL: std::time::Duration = std::time::Duration::from_secs(30);
 /// reload is redrawn inside it.
 #[component]
 fn IntentLoader(id: String) -> impl IntoView {
+    let own = format!("/board/intent/{id}");
     let cx = IntentUi::new(id);
+    cx.editing.guard(own);
     Effect::new(move |_| cx.load(false));
     let ready = Memo::new(move |_| cx.page.with(Option::is_some));
     Effect::new(move |_| {
@@ -1219,6 +1222,7 @@ fn IntentPage(cx: IntentUi) -> impl IntoView {
         <div class="page">
             <IntentHeader cx/>
             <StatusPanel cx/>
+            <super::images::UnseenImages intent=cx.intent/>
             <StageCards cx/>
             <section class="card p-0 min-w-0 detail" aria-label="Details">
                 <Tabs label="Details" tabs=vec![report, changes, repos, log, history, telemetry] selected/>
@@ -1336,9 +1340,12 @@ fn Audit(history: Vec<Value>) -> impl IntoView {
                 .as_str()
                 .or(e["note"].as_str())
                 .filter(|n| !n.is_empty())
-                .map(|n| ui! { <div class="text-xs text-muted">{format!("\"{n}\"")}</div> });
+                .map(|n| format!("\"{n}\""))
+                .or_else(|| edit_text(e))
+                .map(|n| ui! { <div class="text-xs text-muted">{n}</div> });
             let revision = e["revision"]
                 .as_str()
+                .or(e["to"].as_str().filter(|_| e["action"] == "edit"))
                 .map(|r| short(Some(r)))
                 .unwrap_or_default();
             let when = joined([local(e["at"].as_str().unwrap_or("")), revision]);
@@ -1379,11 +1386,17 @@ fn ResolvedBrief(b: Value) -> impl IntoView {
     }
 }
 
-/// The brief a stage gets now: a button that opens it, with the revision of each extension layer
-/// in it. That the extensions changed since the stage ran stays in view. Nothing for a stage
-/// without extensions.
+/// Whether a stage's brief holds more than the standard one: only then is there one to open.
+pub fn has_brief(r: &Value) -> bool {
+    let has_layer = |layer: &str| r["extensions"][layer].is_string();
+    has_layer("hub") || has_layer("repo") || r["ext_stale"] == true
+}
+
+/// The dialog of the brief a stage gets now, with the revision of each extension layer in it. That
+/// the extensions changed since the stage ran stays in view. Nothing for a stage without
+/// extensions (`has_brief`).
 #[component]
-pub fn Brief(id: String, r: Value) -> impl IntoView {
+pub fn Brief(id: String, r: Value, open: RwSignal<bool>) -> impl IntoView {
     let session = use_session();
     let layers = [("hub", "ext: hub · "), ("repo", "ext: repo · ")];
     let layers: Vec<(String, String)> = layers
@@ -1394,25 +1407,26 @@ pub fn Brief(id: String, r: Value) -> impl IntoView {
         })
         .collect();
     let stale = r["ext_stale"] == true;
-    let open = RwSignal::new(false);
     let brief = RwSignal::new(None::<Result<Value, ApiError>>);
     let stage = text(&r["stage"]);
     let path = format!("/api/intents/{id}/extensions/{stage}");
-    let show = move |_| {
+    Effect::new(move |_| {
+        if !open.get() {
+            return;
+        }
         let path = path.clone();
-        open.set(true);
         spawn(async move {
             let got = session.get(&path).await;
             brief.try_set(Some(got));
         });
-    };
+    });
     let title = format!("{stage} · resolved brief");
     let body = move || {
         brief
             .get()
             .map(|r| or_error(r, |b| ui! { <ResolvedBrief b/> }))
     };
-    (!layers.is_empty() || stale).then(|| {
+    has_brief(&r).then(|| {
         let layers = StoredValue::new(layers);
         let chips = move || {
             layers
@@ -1422,7 +1436,6 @@ pub fn Brief(id: String, r: Value) -> impl IntoView {
                 .collect_view()
         };
         ui! {
-            <button type="button" id="brief-open" class="btn btn-sm btn-ghost" on:click=show>"Brief"</button>
             {stale.then(|| ui! { <span class="text-xs err">"Extensions changed since this stage reported; refresh the brief and report again."</span> })}
             <Modal title=title open wide=true cancel=move |()| open.set(false)>
                 <div class="modal-bd"><div class="flex flex-wrap gap-2">{chips}</div>{body}</div>
@@ -1511,6 +1524,12 @@ fn runner_facts(run: &Value) -> AnyView {
             Some(ui! { <div><dt>{label}</dt><dd class="font-mono">{model}{source}</dd></div> })
         })
         .collect_view();
+    let not_sent: Vec<_> = ai["not_sent"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| ui! { <p class="m-0 callout warn">{text(t)}</p> })
+        .collect();
     ui! {
         <dl class="facts">
             {fact("Stage".to_owned(), stage)}
@@ -1521,6 +1540,7 @@ fn runner_facts(run: &Value) -> AnyView {
             {profile}
             {models}
         </dl>
+        {not_sent}
     }
     .into_any()
 }
@@ -2331,6 +2351,18 @@ mod tests {
                 "{html}"
             );
         }
+    }
+
+    /// N2: what the AI profile sets but the session did not get.
+    #[test]
+    fn run_facts_say_which_values_were_not_sent() {
+        let text = "Temperature was not sent, because it is not known to work with my-model.";
+        let html = runner_html(
+            json!({"state": "running", "stage": "design",
+                "ai": {"design": {"profile": "ds", "model": "my-model", "not_sent": [text]}}}),
+            "design",
+        );
+        assert!(html.contains(text), "{html}");
     }
 
     #[test]

@@ -1,15 +1,18 @@
 //! The six stage cards (result, time and proof) and the report of the selected one.
 
-use super::board::{file_name, repos_text, Brief};
-use super::client::{copy_text, focus, local, revoke_blob, spawn, use_session, ApiError};
+use super::artifact_editor::ArtifactEditor;
+use super::board::{file_name, has_brief, repos_text, Brief};
+use super::client::{copy_text, focus, local, spawn, use_session, ApiError};
 use super::format::{
     badge_class, ci_rollup, decision_stage, next_tab, short, situation, stage_cards, IntentTab,
     STAGES,
 };
+use super::gallery::{self, Gallery};
 use super::intent_state::IntentUi;
 use super::markdown::{is_markdown, DocBody, ViewToggle};
+use super::mockup::Mockups;
 use super::settings::{rows_of, text};
-use super::ui;
+use super::{ui, Menu, MenuItem};
 use leptos::prelude::*;
 use serde_json::Value;
 
@@ -88,8 +91,13 @@ struct Read {
     error: Option<String>,
 }
 
-/// The report of the chosen stage: its header with the decision note, the text and the
-/// screenshots. The report a decision is about always comes with the page's intent.
+/// Whether a stage has a file, so there is a report to read.
+fn has_report(row: &Value) -> bool {
+    !matches!(row["artifact"].as_str().unwrap_or_default(), "" | "-")
+}
+
+/// The report of the chosen stage: its header with the decision note, the text, the mockups and
+/// the images. The report a decision is about always comes with the page's intent.
 #[component]
 pub fn ReportPane(cx: IntentUi) -> impl IntoView {
     let session = use_session();
@@ -98,11 +106,17 @@ pub fn ReportPane(cx: IntentUi) -> impl IntoView {
         let waits = cx.intent.with(decision_stage);
         waits.is_some() && stage.get().map(|i| STAGES[i]) == waits.as_deref()
     });
+    let row = Memo::new(move |_| {
+        let i = stage.get()?;
+        cx.intent
+            .with(|s| Some((stage_cards(s).0.swap_remove(i).0, proof_time(s, i))))
+    });
+    let reported = Memo::new(move |_| row.with(|r| r.as_ref().is_some_and(|r| has_report(&r.0))));
     let other = RwSignal::new(Read::default());
     let asked = StoredValue::new(0u32);
     Effect::new(move |_| {
         cx.loads.track();
-        let Some(i) = stage.get().filter(|_| !decides.get()) else {
+        let Some(i) = stage.get().filter(|_| !decides.get() && reported.get()) else {
             return;
         };
         // The old text stays until the new one is there, but never under another stage's name.
@@ -140,11 +154,6 @@ pub fn ReportPane(cx: IntentUi) -> impl IntoView {
             .with(|p| p.as_ref().and_then(|p| p.report.as_ref()).map(split))
             .unwrap_or_default()
     });
-    let row = Memo::new(move |_| {
-        let i = stage.get()?;
-        cx.intent
-            .with(|s| Some((stage_cards(s).0.swap_remove(i).0, proof_time(s, i))))
-    });
     let copy = Callback::new(move |()| {
         answer.with_untracked(|(a, _)| {
             copy_text(a.as_ref().and_then(|a| a["text"].as_str()).unwrap_or(""));
@@ -152,9 +161,18 @@ pub fn ReportPane(cx: IntentUi) -> impl IntoView {
     });
     let header = move || {
         row.get()
+            .filter(|(r, _)| has_report(r))
             .map(|(r, when)| ui! { <ReportHeader id=cx.id() r when copy/> })
     };
     let body = move || {
+        if cx.editing.shows(stage.get()) {
+            return None;
+        }
+        if !reported.get() {
+            return stage
+                .get()
+                .map(|_| ui! { <p class="m-0 label">"No report yet."</p> }.into_any());
+        }
         let (a, error) = answer.get();
         let path = row.with(|r| r.as_ref().map(|r| text(&r.0["artifact"])))?;
         let error = error.map(|e| ui! { <p class="m-0 text-sm err" role="alert">{e}</p> });
@@ -164,16 +182,25 @@ pub fn ReportPane(cx: IntentUi) -> impl IntoView {
         });
         let waiting = (text.is_none() && error.is_none())
             .then(|| ui! { <p class="m-0 label">"Loading the report…"</p> });
-        Some(ui! { {error}{text}{waiting} })
+        Some(ui! { {error}{text}{waiting} }.into_any())
     };
-    let shots = move || row.get().map(|(r, _)| ui! { <Screenshots id=cx.id() r/> });
+    // Only another stage makes these anew: an open dialog stays when the counts change.
+    let proof = Memo::new(move |_| {
+        row.with(|r| r.as_ref().map(|r| r.0["proof"].clone()))
+            .unwrap_or_default()
+    });
+    let left = move || {
+        stage
+            .get()
+            .map(|i| ui! { <Left id=cx.id() stage=STAGES[i].to_owned() proof loads=cx.loads/> })
+    };
     let none = move || {
         stage
             .get()
             .is_none()
             .then(|| ui! { <p class="m-0 label">"No reports yet."</p> })
     };
-    ui! { {none}{header}{body}{shots} }.into_any()
+    ui! { {none}{header}<ArtifactEditor cx stage answer/>{body}{left} }.into_any()
 }
 
 /// When a stage reported and what it left, for the report's header.
@@ -205,16 +232,22 @@ fn result_of(s: &Value, stage: &str, row: &Value) -> (String, String) {
     }
 }
 
-fn counted(n: u64, one: &str) -> String {
+pub(super) fn counted(n: u64, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
-/// What a stage left as proof, one line each; nothing for a stage without a result.
+/// The images of this run, for the card; `None` without one.
+fn image_line(proof: &Value) -> Option<String> {
+    let n = proof["images"]["current"].as_u64().filter(|n| *n > 0)?;
+    Some(counted(n, "screenshot"))
+}
+
+/// What a stage left as proof, one line each; for a stage without a result only its images.
 fn proof_lines(s: &Value, stage: &str, row: &Value) -> Vec<String> {
-    if row["status"].as_str().unwrap_or("pending") == "pending" {
-        return Vec::new();
-    }
     let proof = &row["proof"];
+    if row["status"].as_str().unwrap_or("pending") == "pending" {
+        return image_line(proof).into_iter().collect();
+    }
     let mut out = Vec::new();
     let count = |v: &Value| v.as_u64().unwrap_or(0);
     let report = row["artifact"].as_str().filter(|a| !matches!(*a, "" | "-"));
@@ -251,16 +284,13 @@ fn proof_lines(s: &Value, stage: &str, row: &Value) -> Vec<String> {
     if out.is_empty() && report.is_some() {
         out.push(REPORT_AVAILABLE.to_owned());
     }
-    match rows_of(&proof["screenshots"]).len() as u64 {
-        0 if proof["ui_tested"] == true => out.push(NO_SCREENSHOT.to_owned()),
-        0 => {}
-        n => out.push(counted(n, "screenshot")),
-    }
+    let untested = (proof["ui_tested"] == true).then(|| NO_SCREENSHOT.to_owned());
+    out.extend(image_line(proof).or(untested));
     out
 }
 
-/// The open report's file, revision, time and brief, with Preview / Source and Copy; the note of
-/// its decision below.
+/// The open report's file, revision and time, with Preview / Source and a menu that holds the brief
+/// and Copy; the note of its decision below.
 #[component]
 fn ReportHeader(
     id: String,
@@ -277,72 +307,44 @@ fn ReportHeader(
         .find_map(|k| r[*k].as_str().filter(|n| !n.is_empty()))
         .map(|n| ui! { <p id="decision-note" class="m-0 text-xs text-muted whitespace-pre-wrap break-words">{n.to_owned()}</p> });
     let path = text(&r["artifact"]);
+    let brief_open = RwSignal::new(false);
+    let mut more = vec![MenuItem::new("Copy", move || copy.run(()))];
+    if has_brief(&r) {
+        more.insert(
+            0,
+            MenuItem::new("Brief", move || brief_open.set(true)).id("brief-open"),
+        );
+    }
     ui! {
         <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
             <span class="font-mono break-all" title=path.clone()>{file_name(&path).to_owned()}</span>
             {rev}
             <span>{when}</span>
-            <Brief id r=r.clone()/>
+            <Brief id r=r.clone() open=brief_open/>
             <span class="flex-1"></span>
             <ViewToggle/>
-            <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| copy.run(())>"Copy"</button>
+            <Menu id="report-more" label=format!("More for {}", file_name(&path)) items=Signal::stored(more)/>
         </div>
         {note}
     }
 }
 
-/// The stage's screenshots, or that a tested UI has none; nothing for a stage without UI.
+/// What a stage left besides its report: the mockups, the images, or that a tested UI has none.
 #[component]
-fn Screenshots(id: String, r: Value) -> impl IntoView {
-    let proof = &r["proof"];
-    let stage = text(&r["stage"]);
-    let shots = rows_of(&proof["screenshots"]);
-    let missing = (shots.is_empty() && proof["ui_tested"] == true)
-        .then(|| ui! { <p class="m-0 text-sm text-warn">{NO_SCREENSHOT}</p> });
-    let hidden = proof["hidden"].as_u64().filter(|n| *n > 0).map(|n| {
-        ui! { <p class="m-0 text-xs text-muted">{format!("{} not shown: too old, too large, too many or not an image", counted(n, "file"))}</p> }
-    });
-    let figures = shots
-        .iter()
-        .map(|n| {
-            let name = text(n);
-            let path = format!("/api/intents/{id}/proof/{stage}/{name}");
-            ui! { <Shot path name/> }
-        })
-        .collect_view();
-    let title = (!shots.is_empty()).then(|| ui! { <h3 class="card-title m-0">"Screenshots"</h3> });
-    ui! { {title}<div class="shots">{figures}</div>{missing}{hidden} }
-}
-
-/// One screenshot through a Blob URL: an `<img>` cannot send the token.
-#[component]
-fn Shot(path: String, name: String) -> impl IntoView {
-    let session = use_session();
-    let url = RwSignal::new(None::<Result<String, String>>);
-    Effect::new(move |_| {
-        let path = path.clone();
-        spawn(async move {
-            let got = session.blob(&path).await.map_err(|e| e.to_string());
-            // The card was closed meanwhile: nothing shows the picture, so free it.
-            if let Some(Some(Ok(unused))) = url.try_set(Some(got)) {
-                revoke_blob(&unused);
-            }
-        });
-    });
-    on_cleanup(move || {
-        if let Some(Some(Ok(u))) = url.try_get_untracked() {
-            revoke_blob(&u);
-        }
-    });
-    let alt = name.clone();
-    let body = move || match url.get() {
-        None => ui! { <p class="m-0 text-xs text-muted">"Loading…"</p> }.into_any(),
-        Some(Ok(src)) => ui! { <img src=src alt=alt.clone()/> }.into_any(),
-        Some(Err(e)) => {
-            ui! { <p class="m-0 text-xs err">{format!("Could not load: {e}")}</p> }.into_any()
-        }
+fn Left(
+    id: String,
+    stage: String,
+    #[prop(into)] proof: Signal<Value>,
+    loads: RwSignal<u32>,
+) -> impl IntoView {
+    let mockups = Signal::derive(move || proof.with(|p| p["mockups"].as_u64().unwrap_or(0)));
+    let counts = Signal::derive(move || proof.with(|p| p["images"].clone()));
+    let missing = move || {
+        proof
+            .with(|p| p["ui_tested"] == true && gallery::total(&p["images"]) == 0)
+            .then(|| ui! { <p class="m-0 text-sm text-warn">{NO_SCREENSHOT}</p> })
     };
-    ui! { <figure>{body}<figcaption class="font-mono text-xs text-muted">{name.clone()}</figcaption></figure> }
+    ui! { <Mockups id=id.clone() count=mockups loads/><Gallery id stage counts/>{missing} }
 }
 
 #[cfg(all(test, feature = "ssr"))]
@@ -351,8 +353,9 @@ mod tests {
     use crate::app::{render, Mode};
     use serde_json::json;
 
-    fn proof(shots: Value, ui: Value) -> Value {
-        json!({"screenshots": shots, "hidden": 0, "ui_tested": ui, "criteria": null})
+    fn proof(images: u64, ui: Value) -> Value {
+        json!({"images": {"current": images, "older": 0, "too_large": 0, "stopped": false},
+            "mockups": 0, "ui_tested": ui, "criteria": null})
     }
 
     fn intent() -> Value {
@@ -360,20 +363,20 @@ mod tests {
             json!({"stage": stage, "status": status, "artifact": artifact, "at": "2026-12-21T14:02:00Z",
                 "revision": "fnv1a64:3f2a91c0aa", "proof": proof})
         };
-        let mut build = proof(json!([]), json!(true));
+        let mut build = proof(0, json!(true));
         build["work"] = json!({"commits": 4, "files": 1});
-        let mut test = proof(json!(["a.png", "b.png"]), json!(true));
+        let mut test = proof(2, json!(true));
         test["criteria"] = json!({"pass": 18, "fail": 0, "not_checked": 2});
         json!({"id": "i-1", "stage": "deploy", "release_decision": "ready",
             "runner": {"state": "queued"}, "situation": {"kind": "queued", "stage": "maintain"},
             "repos": [{"name": "api", "ci": "pass", "pr": {"number": 12, "state": "open"}}, {"name": "web"}],
             "stages": [
-                row("plan", "approved", "x/intent.md", proof(json!([]), json!(null))),
-                row("design", "skipped", "-", proof(json!([]), json!(null))),
+                row("plan", "approved", "x/intent.md", proof(0, json!(null))),
+                row("design", "skipped", "-", proof(0, json!(null))),
                 row("build", "approved", "x/plan.md", build),
                 row("test", "approved", "x/test-report.md", test),
-                row("deploy", "ready", "x/review.md", proof(json!([]), json!(null))),
-                {"stage": "maintain", "status": "pending", "artifact": "-", "at": null, "proof": proof(json!([]), json!(null))}]})
+                row("deploy", "ready", "x/review.md", proof(0, json!(null))),
+                {"stage": "maintain", "status": "pending", "artifact": "-", "at": null, "proof": proof(0, json!(null))}]})
     }
 
     fn cards(s: Value) -> Vec<String> {
@@ -432,28 +435,43 @@ mod tests {
         );
     }
 
-    /// AC28: no picture without screenshots, and a tested UI without one says so.
+    /// No gallery without images, and a tested UI without one says so.
     #[test]
-    fn screenshots_without_files_render_no_image() {
-        let shots = |shots: Value, ui: Value| {
-            let r = json!({"stage": "test", "proof": proof(shots, ui)});
-            render(
-                Mode::Hub,
-                move || ui! { <Screenshots id="i".to_owned() r/> },
-            )
+    fn stage_without_images_shows_no_gallery() {
+        let left = |images: u64, ui: Value| {
+            render(Mode::Hub, move || {
+                let proof = Signal::stored(proof(images, ui));
+                ui! { <Left id="i".to_owned() stage="test".to_owned() proof loads=RwSignal::new(0)/> }
+            })
         };
-        let none = shots(json!([]), json!(null));
+        let none = left(0, json!(null));
         assert!(
-            !none.contains("<img") && !none.contains("<figure") && !none.contains(NO_SCREENSHOT),
+            !none.contains("<button") && !none.contains(NO_SCREENSHOT),
             "{none}"
         );
-        assert!(shots(json!([]), json!(true)).contains(NO_SCREENSHOT));
-        let two = shots(json!(["a.png", "b.png"]), json!(true));
-        assert_eq!(two.matches("<figure").count(), 2, "{two}");
+        assert!(left(0, json!(true)).contains(NO_SCREENSHOT));
+        let two = left(2, json!(true));
         assert!(
-            two.contains(">a.png</figcaption>") && !two.contains(NO_SCREENSHOT),
+            two.contains("View all 2 images") && !two.contains(NO_SCREENSHOT),
             "{two}"
         );
+    }
+
+    /// AC26: images of a first run, before there is a report.
+    #[test]
+    fn running_stage_with_images_opens_without_a_report() {
+        let html = render(Mode::Hub, || {
+            let mut s = intent();
+            s["stage"] = json!("maintain");
+            s["stages"][5]["proof"] = proof(3, json!(null));
+            let cx = IntentUi::of(s);
+            cx.tab.set(IntentTab::Report);
+            ui! { <StageCards cx/><ReportPane cx/> }
+        });
+        for part in ["3 screenshots", "No report yet.", "View all 3 images"] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+        assert!(!html.contains(">Copy<"), "{html}");
     }
 
     /// AC29: every stage's report is Markdown, opens in Preview and has the switch.
@@ -488,8 +506,8 @@ mod tests {
         let html = render(Mode::Hub, move || {
             ui! { <ReportHeader id="i".to_owned() r copy=Callback::new(|()| ())/> }
         });
-        assert!(html.contains(">Brief</button>"), "{html}");
-        assert!(html.contains(">Copy</button>"), "{html}");
+        assert!(html.contains(">Brief<"), "{html}");
+        assert!(html.contains(">Copy<"), "{html}");
     }
 
     /// AC30: the note of a decision is right under the header of its report.
@@ -502,13 +520,8 @@ mod tests {
             let cx = IntentUi::of(s);
             ui! { <ReportPane cx/> }
         });
-        let order = [
-            "review.md",
-            ">Copy</button>",
-            "Looks &lt;good&gt;",
-            "The report.",
-        ]
-        .map(|n| html.find(n).unwrap_or_else(|| panic!("{n}: {html}")));
+        let order = ["review.md", ">Copy<", "Looks &lt;good&gt;", "The report."]
+            .map(|n| html.find(n).unwrap_or_else(|| panic!("{n}: {html}")));
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{html}");
     }
 }

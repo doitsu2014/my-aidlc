@@ -121,7 +121,6 @@ Done.
 |---|---|
 | The "2 repairs per stage" limit is prompt text in the loop manager, not a code check | Accepted |
 | `review` records `identity_authenticated: false`: a separate reviewer is a convention, not an authenticated identity | Accepted |
-| No per-intent lock; two writers to one intent can lose an update | Out of scope |
 
 ## 12. Risks, dependencies, open questions
 

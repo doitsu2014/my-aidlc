@@ -2,7 +2,7 @@
 
 ## Workspace
 
-A Cargo workspace (`Cargo.toml`) with three members. Workspace version is 2.41.0, edition 2021, `rust-version` 1.100.
+A Cargo workspace (`Cargo.toml`) with three members. Workspace version is 2.42.0, edition 2021, `rust-version` 1.100.
 
 ```mermaid
 flowchart TB
@@ -30,6 +30,11 @@ flowchart TB
 | Module | Responsibility | Key functions |
 |---|---|---|
 | `intent` | Intent state machine | `start`, `status`, `next`, `report`, `gate`, `approve`, `reject`, `back`, `skip`, `close`, `agent_review`, `decide`, `detail` |
+| `state_file` | The only writer of an intent's `state.json`: compare and save under the state lock | `read`, `change`, `create` |
+| `stage_edit` | Saves a stage file that a person edited, and resets the later stages | `status`, `save` |
+| `images` | Images of chats and tasks: checks, files, rows, deletion | `inspect`, `store_draft`, `bind_message`, `bind_task`, `delete_owner`, `sweep` |
+| `mockups` | The HTML mockups of an intent | `list`, `read` |
+| `ai_caps` | Which levels, parameters and images each model takes, with the source of each row | `row`, `works`, `offers`, `image_mark` |
 | `stages` | The 6 stages, 7 agents and 9 commands, embedded from `assets/` | `STAGES`, `AGENTS`, `COMMANDS`, `get`, `index`, `default_model` |
 | `task` | Hub tasks (Task → Intent) | `new`, `list`, `show`, `done`, `add_intent`, `suggest_done`, `detail` |
 | `hub` | Hub creation and hub-wide settings | `init`, `find`, `general`/`set_general`, `workflow`/`set_workflow` |
@@ -62,7 +67,8 @@ flowchart TB
 - UI modules in `crates/web/src/app`:
   - `mod.rs` holds the shared parts, such as `Tabs`, `Menu` and `Modal`; `sidebar.rs`, `palette.rs`, `theme.rs` and `logo.rs` are the shell.
   - `board.rs` holds the Board, task and intent pages; `task_table.rs` and `task_delete.rs` are parts of the first two.
-  - The intent page also uses `intent_state.rs` (what is loaded, open and drafted), `intent_status.rs` (status panel), `stage_cards.rs` (stage row and report) and `changes.rs` (Changes tab).
+  - The intent page also uses `intent_state.rs` (what is loaded, open and drafted), `intent_status.rs` (status panel), `stage_cards.rs` (stage row and report), `gallery.rs` (images of a stage), `mockup.rs` (closed frame), `artifact_editor.rs` (edit a stage file) and `changes.rs` (Changes tab).
+  - `images.rs` adds images to a message or description. `profile_options.rs` holds the level, parameters and image marks of an AI profile.
   - `monitor.rs`, `extensions.rs` and `settings.rs` are the other pages.
   - `format.rs` holds pure rules, for example which actions an intent offers and what a decision may send.
 - The UI is built by **cargo-leptos** into `target/site/pkg` (js, wasm, css). Tailwind v4 runs as cargo-leptos's standalone binary; there is no Node.
@@ -79,7 +85,7 @@ flowchart TB
 
 - **CI** (`.github/workflows/ci.yml`) runs on pull requests only.
   - `build-test` runs on Windows, macOS and Ubuntu.
-  - `site` runs on macOS and Ubuntu. It uses cargo-leptos 0.3.13 and downloads Tailwind, wasm-bindgen and wasm-opt, each checked against a pinned sha256. It also runs a wasm clippy, `cargo test -p dtech-aidlc-web` and a soft size budget (binary 25 MB, wasm 3 MB). It then runs eight browser scripts from `crates/web/browser-check/`: `monitor-remove`, `logo`, `suggest`, `task-delete`, `board-table`, `intent`, `check` and `layout`.
+  - `site` runs on macOS and Ubuntu. It uses cargo-leptos 0.3.13 and downloads Tailwind, wasm-bindgen and wasm-opt, each checked against a pinned sha256. It also runs a wasm clippy, `cargo test -p dtech-aidlc-web` and a soft size budget (binary 25 MB, wasm 3 MB). It then runs thirteen browser scripts from `crates/web/browser-check/`: `monitor-remove`, `logo`, `suggest`, `task-delete`, `board-table`, `intent`, `check`, `assistant`, `layout`, `images`, `profiles`, `mockup` and `artifacts`.
 - **Tests:**
   - Unit tests sit inline.
   - Integration tests live in the root `tests/*.rs` (registered as `[[test]]` in `crates/cli/Cargo.toml`), with shared helpers in `tests/common/` and fake `claude` and `gh` scripts in `tests/fixtures/`.

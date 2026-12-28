@@ -4,8 +4,8 @@
 |---|---|
 | Area | RUN |
 | Component | Hub runner (in `dtech-aidlc-web` or `dtech-aidlc hub run`) |
-| Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.16.0; 2.19.0 (`hub run`, `--no-run`, clean stop); 2.24.0 (live log, intent model); 2.25.0 (pause); 2.27.0 (`needs_input`); 2.29.0 (block reasons); 2.29.1 (session is the loop manager); 2.35.0 (waits for a removal); 2.39.0 (session view, compaction, auto-compact threshold) |
+| Document version | 2.1 · 2026-12-28 |
+| Delivered in | 2.16.0; 2.19.0 (`hub run`, `--no-run`, clean stop); 2.24.0 (live log, intent model); 2.25.0 (pause); 2.27.0 (`needs_input`); 2.29.0 (block reasons); 2.29.1 (session is the loop manager); 2.35.0 (waits for a removal); 2.39.0 (session view, compaction, auto-compact threshold); 2.42.0 (task images, level and parameters of the profile) |
 | Related | [App-05 Gate approval](05-gate-approval.md), [App-07 Affected repos](07-affected-repos.md), [App-09 AI profiles](09-ai-profiles.md), [App-11 Deploy and CI](11-deploy-ci.md) |
 
 ## 1. Summary
@@ -101,6 +101,8 @@ sequenceDiagram
 | BR-RUN-26 | While a hub session runs, the Run log tab and `dtech-aidlc session <id>` show state, model, session id, running time, number of compactions, and tokens, window and percent of the main session and each active subagent. An unknown value reads "unknown", never 0 | M |
 | BR-RUN-27 | A person can ask for a compaction (Compact, or `session <id> --compact`). It is shown as requested, done with the tokens before and after, or failed with the reason. It never ends a turn, tool call or subagent, and a failure never changes the run. Sessions may not run the command | M |
 | BR-RUN-28 | `auto_compact` is `auto` or a whole number from 100000 to 1000000 (`settings workflow --auto-compact`). It applies to sessions started after the change. Claude compacts about 33,000 tokens before it | M |
+| BR-RUN-29 | A session gets the reasoning level and parameters of its AI profile ([App-09](09-ai-profiles.md)). A value that is not known to work with a model of the session is left out; thinking off, temperature and top_p are left out together. The run log and the intent page name the model | M |
+| BR-RUN-30 | A session of a task with images gets the image folder read-only. Its id and folders are recorded before it starts, so that the copies can be deleted with the task | M |
 
 ## 8. Non-functional requirements
 

@@ -180,6 +180,12 @@ fn description(plan: &Value) -> Vec<String> {
             out.push("  no worktrees".into());
         }
     }
+    if plan["images"].as_u64().unwrap_or(0) > 0 || plan["transcripts"].as_u64().unwrap_or(0) > 0 {
+        out.push(format!(
+            "Images of the task: {}. They are deleted, with the Claude Code transcripts of the {} sessions that could read them.",
+            plan["images"], plan["transcripts"]
+        ));
+    }
     out.push(
         "Kept: the intents and their files, their branches and pull requests, their telemetry. Intents whose worktrees are deleted leave the Monitor list."
             .into(),

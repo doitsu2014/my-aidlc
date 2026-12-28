@@ -167,7 +167,7 @@ Build runs in two passes:
 - On a recoverable failure in the current stage it diagnoses, states a fix and retries, at most 2 repairs per stage. Missing, stale or ambiguous evidence still stops it.
 - It never starts Deploy or Maintain. Human workflows outside the loop are unchanged.
 - It is not Claude Code `/loop` and not a recurring job: no interval, no scheduled rerun. Resume it after a decision to re-read state.
-- Do not run concurrent operations on the same intent: there is no per-intent lock.
+- Do not run concurrent operations on the same intent. Each write of the state is locked, but the work of a stage is not.
 
 ### 7.2 Models per agent
 
