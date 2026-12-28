@@ -839,8 +839,15 @@ fn stage_session_reads_a_task_image() {
     assert_eq!(done["deleted"], true, "{done}");
     let after: Vec<PathBuf> = left().into_iter().map(|(p, _)| p).collect();
     assert_eq!(after, Vec::<PathBuf>::new());
-    for folder in &folders {
+    // No file is left anywhere in `.claude`. Folders are checked where copies of an image can be;
+    // Claude Code 2.1.355 also leaves an empty `.claude/session-env/<session>`.
+    let projects = stage.dir.join("userhome/.claude/projects");
+    for folder in [&projects, &folders[1]] {
         assert_eq!(folders_named(folder, &session), Vec::<PathBuf>::new());
+    }
+    for folder in folders_named(&folders[0], &session) {
+        let shown = folder.strip_prefix(&stage.dir).unwrap().display();
+        println!("empty folder left after the deletion: {shown}");
     }
 }
 
