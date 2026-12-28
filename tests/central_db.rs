@@ -600,6 +600,82 @@ fn version_2_database_opens_and_keeps_its_rows() {
     }
 }
 
+/// Every row of the tables 2.41.0 had, except the telemetry of the commands themselves.
+fn rows(home: &Path) -> Vec<String> {
+    let c = rusqlite::Connection::open(db::path(home)).unwrap();
+    let tables = TABLES.iter().filter(|t| **t != "events");
+    let mut out = vec![];
+    for table in tables.chain(&["session_live", "assistant_chats", "assistant_messages"]) {
+        let mut all = c.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = all.column_count();
+        let mut found = all.query([]).unwrap();
+        while let Some(row) = found.next().unwrap() {
+            let values = (0..columns).map(|i| row.get::<_, rusqlite::types::Value>(i).unwrap());
+            out.push(format!("{table}: {:?}", values.collect::<Vec<_>>()));
+        }
+    }
+    out
+}
+
+/// AC40: the config, database and intent in `fixtures/hub-2.41.0` were written by that program.
+/// All of them load, and reading changes no file and no row.
+#[test]
+fn hub_of_2_41_0_opens_and_nothing_is_rewritten() {
+    let t = tmp();
+    let (home, hub) = (t.join("T"), t.join("hub"));
+    let intent = hub.join(".dtech-aidlc/intents/old-intent");
+    std::fs::create_dir_all(&intent).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let hub = hub.canonicalize().unwrap();
+    for (path, text) in [
+        (
+            hub.join(".dtech-aidlc/config.json"),
+            include_str!("fixtures/hub-2.41.0/config.json"),
+        ),
+        (
+            intent.join("state.json"),
+            include_str!("fixtures/hub-2.41.0/state.json"),
+        ),
+        (
+            intent.join("intent.md"),
+            include_str!("fixtures/hub-2.41.0/intent.md"),
+        ),
+    ] {
+        std::fs::write(path, text).unwrap();
+    }
+    let sql = include_str!("fixtures/hub-2.41.0/database.sql");
+    let old = rusqlite::Connection::open(db::path(&home)).unwrap();
+    old.execute_batch(&sql.replace("{HUB}", &db::key(&hub)))
+        .unwrap();
+    drop(old);
+    let (files, stored) = (files_under(&hub), rows(&home));
+    assert_eq!(files.len(), 3);
+    assert!(stored.len() >= 7, "{stored:?}");
+
+    let read = |args: &[&str]| -> Value {
+        let (ok, out, err) = cli_in(&home, &t.join("H"), &hub, args);
+        assert!(ok, "{args:?}: {err}");
+        serde_json::from_str(&out).unwrap()
+    };
+    let status = read(&["status", "old-intent", "--json"]);
+    assert_eq!(status["stage"], "design", "{status}");
+    let next = read(&["next", "old-intent", "--json"]);
+    assert_eq!(next["agent"], "dtech-aidlc-designer", "{next}");
+    let task = &read(&["task", "list", "--json"])[0];
+    assert_eq!(task["title"], "Old task");
+    assert!(
+        task["intents_detail"].to_string().contains("queued"),
+        "{task}"
+    );
+    assert_eq!(read(&["ai", "status", "--json"])["active"], "corp");
+    let dump = one(&home, json!({"op": "dump", "hub": hub}));
+    assert_eq!(dump["settings"].as_array().unwrap().len(), 2, "{dump}");
+
+    assert_eq!(scalar(&home, "PRAGMA user_version").unwrap(), "3");
+    assert_eq!(rows(&home), stored);
+    assert!(files_under(&hub) == files, "a file of the hub was changed");
+}
+
 /// AC18: removing a deleted hub from the registry keeps its tasks; registering the same path
 /// again shows them.
 #[test]

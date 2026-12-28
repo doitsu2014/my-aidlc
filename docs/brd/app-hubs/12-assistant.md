@@ -4,8 +4,8 @@
 |---|---|
 | Area | ASK |
 | Component | Hub web app |
-| Document version | 1.1 · 2026-12-25 |
-| Delivered in | 2.39.0; 2.40.0 (redesign: chat list, copy, Try again, notice) |
+| Document version | 1.2 · 2026-12-28 |
+| Delivered in | 2.39.0; 2.40.0 (redesign: chat list, copy, Try again, notice); 2.42.0 (images in messages) |
 | Related | [App-05 Gate approval](05-gate-approval.md), [App-06 Runner](06-runner.md), [App-09 AI profiles](09-ai-profiles.md), [Security](../../architecture/06-security.md) |
 
 ## 1. Summary
@@ -67,6 +67,9 @@ sequenceDiagram
 | BR-ASK-12 | A finished reply and each of its code blocks can be copied. The page says "Copied" only when the browser did | S |
 | BR-ASK-13 | The newest reply can be asked for again when it failed or was stopped. This is off while a proposal is open, and for good when one of that exchange was, or may have been, carried out. The page reads the chat again before it sends | M |
 | BR-ASK-14 | Each of the six states of a proposal has its own word, icon and frame. An open one shows every field in full | M |
+| BR-ASK-15 | A message can hold up to 5 images (PNG, JPEG, WebP; 5 MiB each), added by file, paste or drop; a chat up to 20 and 20 MiB. The browser makes an image with a side over 2,000 px smaller and says so | M |
+| BR-ASK-16 | Images are sent only to a model marked yes ([BR-AI-20](09-ai-profiles.md)). Otherwise nothing is stored or sent, the page names the model, keeps text and images, and offers "Send without images". In a chat that already holds images it offers a new chat | M |
+| BR-ASK-17 | The page says that images go to the AI provider and that nothing in them is masked. Delete chat also removes its images and Claude Code's copies of them | M |
 
 ## 8. Non-functional requirements
 
@@ -90,7 +93,7 @@ Tables `assistant_*` of the machine database, keyed by hub ([02 · State](../../
 
 | Gap | Impact |
 |---|---|
-| Messages and saved memory are not masked before they go to the provider | Do not type secrets; a fix is planned as its own intent |
+| Messages, images and saved memory are not masked before they go to the provider | Do not send secrets; a fix is planned as its own intent |
 | A second tab shows "Result unknown" while an action still runs | It corrects itself within 30 seconds |
 | A confirmed proposal can start a session that has Bash | Read the card; human gates stay |
 | A stage session with Bash can change the tables | See [Security](../../architecture/06-security.md#known-gaps) |

@@ -89,7 +89,7 @@ All three are thin layers over one Rust core, so the CLI and the web app always 
 
 `/dtech-aidlc-status` shows open intents and the one next action. Models per agent are set with `dtech-aidlc config model` ([models per agent](docs/cli-runbook.md#72-models-per-agent)).
 
-**Optional: let it run to Test.** `/dtech-aidlc-loop <id>` hands one intent to the `dtech-aidlc-loop-manager`, which reports its current stage and stopping reason. In this command only, delegated reviewers decide the Plan, Design, Build and Test gates and the separate Build plan acceptance, each tied to the exact artifact revision; reviewer identity and independence are not a security guarantee. It repairs a failing stage at most twice, stops on missing, stale or ambiguous evidence, and never starts Deploy or Maintain. It is not a recurring job. Do not run concurrent operations on the same intent: there is no per-intent lock.
+**Optional: let it run to Test.** `/dtech-aidlc-loop <id>` hands one intent to the `dtech-aidlc-loop-manager`, which reports its current stage and stopping reason. In this command only, delegated reviewers decide the Plan, Design, Build and Test gates and the separate Build plan acceptance, each tied to the exact artifact revision; reviewer identity and independence are not a security guarantee. It repairs a failing stage at most twice, stops on missing, stale or ambiguous evidence, and never starts Deploy or Maintain. It is not a recurring job. Do not run concurrent operations on the same intent. Each write of the state is locked, but the work of a stage is not.
 
 In a hub, each stage has a gate policy, `human` or `delegated`; Deploy and Maintain default to `human`. See [hub mode](docs/cli-runbook.md#74-hub-mode-from-the-terminal).
 

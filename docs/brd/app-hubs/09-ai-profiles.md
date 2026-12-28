@@ -4,8 +4,8 @@
 |---|---|
 | Area | AI |
 | Component | Hub (web app and CLI) |
-| Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.17.0 (masking fix 2.18.0, CLI parity 2.19.0, `oauth` / OpenAI format / Fetch models / secret dir 2.23.0, sign-in fixes 2.26.0, Suggest title 2.35.0) |
+| Document version | 2.1 · 2026-12-28 |
+| Delivered in | 2.17.0 (masking fix 2.18.0, CLI parity 2.19.0, `oauth` / OpenAI format / Fetch models / secret dir 2.23.0, sign-in fixes 2.26.0, Suggest title 2.35.0); 2.42.0 (reasoning level, parameters, image marks, more in Test) |
 | Related | [App-06 Runner](06-runner.md), [App-01 App shell and settings](01-app-shell-settings.md) |
 
 ## 1. Summary
@@ -75,6 +75,10 @@ flowchart LR
 | BR-AI-15 | With `DTECH_AIDLC_SECRET_DIR` (Unix), secrets are 0600 files in that 0700 folder when there is no keychain (containers) | M |
 | BR-AI-16 | `format: openai` endpoints go through a local proxy (127.0.0.1, random per-route token) translating Anthropic Messages to Chat Completions, streaming and tools included; an unmapped `claude-*` id goes upstream as the default model (was a second BR-AI-14) | M |
 | BR-AI-17 | Suggest title: one click makes one `claude -p` call through the active profile (its `haiku` mapping, else `haiku`, or an endpoint's default model), with no tools, one turn, hooks off and at most 30 s. The task's title, type and first 4,000 description characters go on stdin as data, never in arguments. User settings are read only for a `machine` profile, whose login can be there. The answer is used only as one plain line of at most 200 characters; otherwise the title comes from the task text, with the reason (`profile`, `failed`, `timeout`, `unusable`, `unsupported`). Each click writes one `title.suggested` event without any text. The form is in [BR-BRD-20](04-board.md) | S |
+| BR-AI-18 | A profile can set a reasoning level (`low`, `medium`, `high`, `xhigh`, `max`), thinking off, maximum output tokens (1,000 to 128,000), temperature and top_p. Not set means Default, and then sessions start as before 2.42.0. They beat the person's own Claude Code settings | M |
+| BR-AI-19 | Only values that work on every model of the profile are offered and can be saved; otherwise the page names the model that blocks one. For a model that the hub does not know, a value is offered only after a Test accepted it | M |
+| BR-AI-20 | Each model has an image mark, yes, no or unknown, with its source: a person, a Test, or the hub's table, in this order. Images are only sent to a model marked yes ([App-12](12-assistant.md)) | M |
+| BR-AI-21 | Test also shows each model a small picture and asks for its colours, and can try one value (`ai test <profile> --try reasoning=max`). A result counts only for the same model, address and format. Test runs only when a person starts it, costs tokens and is audited | M |
 
 ## 8. Non-functional requirements
 
@@ -116,10 +120,12 @@ Done, with the gaps below.
 | Real keychain and real `claude -p` against a gateway not yet tried | Manual check |
 | Users relying on an inherited `ANTHROPIC_API_KEY` must log in or add a profile (variable is cleared) | Documented |
 | Suggest title with a `machine` profile still follows the user's `~/.claude/settings.json`, `env` block included; sessions and Test read it for every profile kind | By design: it is part of that login |
+| A program before 2.42.0 refuses a config with the new keys | Set the values back to Default before going back |
+| Images and values with a real provider are checked by a person | Manual check |
 | An older Claude Code may not know `--tools` or `--setting-sources`; Suggest title then uses the task text and shows the error | Update Claude Code |
 | Windows: no keychain; use the machine AI profile and GitHub method A | NFR-COM-01 |
 | OpenAI proxy lives in the process that spawned the session; sessions left running across a hub restart lose it | Restart the stage |
-| OpenAI proxy drops thinking blocks, images inside tool results and `reasoning_content`; `count_tokens` is an estimate | Documented |
+| OpenAI proxy drops thinking blocks and `reasoning_content`; `count_tokens` is an estimate | Documented |
 | Sign in with Claude reads `claude setup-token` screen output; a wording change can break it (paste the token instead) | Manual check per Claude Code upgrade |
 
 ## 12. Risks, dependencies, open questions

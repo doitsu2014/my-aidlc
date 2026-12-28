@@ -125,7 +125,6 @@ Everything above is on `main`. Each BRD's "Status and known gaps" lists only wha
 | Real-machine checks: real `claude -p`, `gh` device login and account switch, OS keychain, a real LLM gateway. Automated tests use fakes for all of these (NFR-TST-01) | app-hubs 06, 08, 09 |
 | `dtech-aidlc hub run` stopped with Ctrl-C leaves its sessions running (`dtech-aidlc-web` stops them) | app-hubs 06 |
 | Windows: no runner and no OS keychain (NFR-COM-01) | app-hubs 06, 09 |
-| No per-intent lock: concurrent writers to one intent can lose an update | all |
 | A moved root's database rows stay under its old path; no relink | cli 03 |
 
 ## 8. Shared core
@@ -222,7 +221,7 @@ flowchart LR
 - Multiple users, login or roles.
 - Amazon Bedrock, Google Vertex, GitHub App, GitHub Enterprise Server.
 - Cost budgets inside the hub (set them in the Console or gateway).
-- Per-intent locks; concurrent operations on one intent.
+- Concurrent work on one intent.
 - The hub merging PRs.
 
 ## 11. Glossary

@@ -4,8 +4,8 @@
 |---|---|
 | Area | BRD |
 | Component | Web app `dtech-aidlc-web` (hub only) |
-| Document version | 2.1 · 2026-12-21 · Final |
-| Delivered in | 2.15.0 (pages) → 2.19.0 (PR and CI); 2.21.0–2.22.0 (v4 intent page, Needs-you inbox); 2.24.0 (live log); 2.27.0 (questions, WIP); 2.29.0 (PR header, block reasons); 2.30.0 (Operations band); 2.31.0 (Markdown and Mermaid); 2.35.0 (title suggestion, removal line); 2.37.0 (table view, delete dialog); 2.38.0 (Needs-you list, capped columns, status panel with menu, intent tabs) |
+| Document version | 2.2 · 2026-12-28 |
+| Delivered in | 2.15.0 (pages) → 2.19.0 (PR and CI); 2.21.0–2.22.0 (v4 intent page, Needs-you inbox); 2.24.0 (live log); 2.27.0 (questions, WIP); 2.29.0 (PR header, block reasons); 2.30.0 (Operations band); 2.31.0 (Markdown and Mermaid); 2.35.0 (title suggestion, removal line); 2.37.0 (table view, delete dialog); 2.38.0 (Needs-you list, capped columns, status panel with menu, intent tabs); 2.42.0 (image gallery, mockups, edit a stage file) |
 | Related | [App-03 Hub and tasks](03-hub-tasks.md), [App-05 Gate approval](05-gate-approval.md), [App-06 Runner](06-runner.md), [App-11 Deploy and CI](11-deploy-ci.md) |
 
 ## 1. Summary
@@ -27,7 +27,7 @@ Without a board, a person must read files and run CLI commands to see where each
 ## 4. Scope
 
 **In:** `/board`, `/board/task/<id>`, `/board/intent/<id>`, Needs-you list, Run / Retry / Pause / Resume, gate decisions, questions survey, Reply on a blocked run, the Commit, PR or close dialog, live log, model for next run.
-**Out:** drag-and-drop between columns, editing artifacts in the browser.
+**Out:** drag-and-drop between columns.
 
 ## 5. Users
 
@@ -79,6 +79,9 @@ flowchart LR
 | BR-BRD-20 | Add intent has a Suggest button: one click asks the hub's AI for a title and shows it below the field with "Use this title". It never fills the field itself, blocks no other button, and says that the task's title and description go to the AI provider. Without a usable answer the title comes from the task text, with the reason ([BR-AI-17](09-ai-profiles.md)) | S |
 | BR-BRD-21 | The page of an intent removed on [Monitor](02-monitor.md) still opens and says "Removed from Monitor by `<name>` on `<date>`. Its worktrees were deleted." | S |
 | BR-BRD-22 | Table view: one row per task with id, title (link), type, status, all repo hints and intent count; 25 per page, newest first; filters for text (id, title, description), status, type and repo hint combine over all tasks; the number of matches and the page show; a filter change shows page 1. View, filters and page stay when a person opens a task and comes back, and reset on a reload. Below 1024 px each row is a compact block, and Status, Type and Repo hint fold under one button | S |
+| BR-BRD-23 | The report shows 4 small images and "View all n images": every PNG, JPEG and WebP of the stage, subfolders included, in the groups this run, before the last return, and too large. An image opens large, with Previous, Next and the arrow keys | M |
+| BR-BRD-24 | The Design card opens the intent's HTML mockups (`mockups/*.html`, at most 2 MiB each) in a closed frame: scripts run, but nothing reaches the hub or the network. The page says so | M |
+| BR-BRD-25 | "Edit" on a stage's report opens its Markdown file. When it is not allowed, the button is off with the reason beside it. Before a save, a dialog names the stages that are reset ([BR-GATE-15](05-gate-approval.md)) | M |
 
 ## 8. Non-functional requirements
 

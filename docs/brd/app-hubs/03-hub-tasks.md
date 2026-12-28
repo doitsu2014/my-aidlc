@@ -4,8 +4,8 @@
 |---|---|
 | Area | HUB |
 | Component | Hub (web app and CLI) |
-| Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.15.0 (empty-hub warning 2.18.0, task type 2.24.0, edit and delete 2.25.0, follow-up intents 2.28.0) |
+| Document version | 2.1 · 2026-12-28 |
+| Delivered in | 2.15.0 (empty-hub warning 2.18.0, task type 2.24.0, edit and delete 2.25.0, follow-up intents 2.28.0); 2.42.0 (images in descriptions) |
 | Related | [App-04 Board](04-board.md), [App-07 Affected repos](07-affected-repos.md), [App-08 GitHub](08-github.md), [Installation § hub](../../installation.md#5-set-up-a-hub-optional) |
 
 ## 1. Summary
@@ -75,6 +75,9 @@ flowchart LR
 | BR-HUB-18 | Only a person can delete a task: the routes need the token and our `Origin`, the command refuses inside an agent session, sessions and installed projects are denied it, and there is no MCP tool. Each deletion records who, when, how, the task, and how much unsaved work was discarded, without file names | M |
 | BR-HUB-13 | "Start follow-up intent" on an intent whose PR merged with failing CI creates a child intent in the same task, queued, with the failure in `ci-failure.md` (see [App-11](11-deploy-ci.md)) | S |
 | BR-HUB-14 | A task description holds up to 65,536 bytes (64 KiB). A longer one is refused with that limit on the Board, over HTTP and in the CLI; the form keeps the text and counts the bytes from three quarters of the limit | M |
+| BR-HUB-19 | A description can hold up to 10 images (PNG, JPEG, WebP; 5 MiB each, 20 MiB together), added by file, paste or drop. Preview shows them and loads no other image. The page says that they go to the AI provider unmasked | M |
+| BR-HUB-20 | Stage sessions of the task's intents get the images as read-only files. For a model marked "no" they get only the names; for "no" and "unknown" the intent page warns | M |
+| BR-HUB-21 | An image that the saved text no longer names is deleted. Deleting the task deletes its images and the copies in Claude Code's transcripts and temporary folders. A failed deletion is reported and tried again at the next start. Images added but never saved go after 24 hours | M |
 
 ## 8. Non-functional requirements
 

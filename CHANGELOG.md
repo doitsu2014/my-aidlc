@@ -2,6 +2,30 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.42.0
+
+Restart the hub when no intent session is running, and every open MCP server and terminal session of dtech-aidlc too: an older program does not know the new lock on an intent's state. The version in the sidebar must be 2.42.0 or newer. The machine database gets new tables; an older program can still open it. **Before you go back to 2.41.0,** set the new values of every AI profile to Default and clear its image marks, because 2.41.0 refuses a config that holds them.
+
+Images:
+
+- **Assistant and task descriptions:** add PNG, JPEG or WebP images by file, paste or drop. At most 5 per message, 20 per chat and 10 per description, 5 MiB each. Stage sessions can read the images of their task.
+- Images go to your AI provider and **nothing in them is masked**. They are kept outside git and are deleted with the chat or task, also from Claude Code's own files on this machine.
+- The Assistant sends images only to a model that is marked as able to see them. Otherwise nothing is sent and your text and images stay.
+
+AI profiles:
+
+- **Reasoning level, thinking off, maximum output tokens, temperature and top_p**, on the page or with `dtech-aidlc ai profile set`. Only values that work on every model of the profile are offered. Without them, sessions start as before.
+- **Test** also shows each model a small picture and can try one value: `dtech-aidlc ai test <profile> --try reasoning=max`. This costs a few more tokens per model.
+
+Intent page:
+
+- **All images** of a stage, subfolders included, and the **HTML mockups** of an intent, in a closed frame without network.
+- **Edit a stage file.** A save sends the stage to its gate again and resets the later stages; a dialog names them first. An edited `plan.md` must be accepted, then Build runs again. Nothing already pushed or merged is undone.
+
+**Fixed:** two programs that wrote the same intent at the same time could lose one of the changes. Each write is now locked and compared. If the state stays busy, the answer is 409 `state_busy` and nothing changed. Still work on an intent in one place at a time.
+
+New routes: `POST /api/images/chat`, `POST /api/images/task`, `GET /api/images/<id>`, `PUT /api/intents/<id>/artifacts/<stage>`, `GET /api/intents/<id>/proof/<stage>`, `GET /api/intents/<id>/mockups`, `GET /api/intents/<id>/mockups/<name>` and `/mockup-frame`. The two upload routes take up to 5 MiB; all others keep 512 KiB.
+
 ## 2.41.0
 
 Restart the hub when no intent session is running. The version in the sidebar must be 2.41.0 or newer. No route, stored data or permission changes.

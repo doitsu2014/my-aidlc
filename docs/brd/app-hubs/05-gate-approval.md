@@ -4,8 +4,8 @@
 |---|---|
 | Area | GATE |
 | Component | Hub (web app and CLI) |
-| Document version | 2.0 · 2026-12-21 · Final |
-| Delivered in | 2.15.0 (Go back and "Approve anyway" 2.28.0; Go back without a decision card 2.32.0; ready-without-decision waits 2.27.0; decisions in the status panel with reason forms 2.38.0) |
+| Document version | 2.1 · 2026-12-28 |
+| Delivered in | 2.15.0 (Go back and "Approve anyway" 2.28.0; Go back without a decision card 2.32.0; ready-without-decision waits 2.27.0; decisions in the status panel with reason forms 2.38.0); 2.42.0 (a person can edit a stage file) |
 | Related | [CLI-01 Workflow](../cli/01-workflow.md), [App-04 Board](04-board.md), [App-06 Runner](06-runner.md), [App-11 Deploy and CI](11-deploy-ci.md) |
 
 ## 1. Summary
@@ -70,6 +70,9 @@ flowchart TD
 | BR-GATE-12 | Approving Design freezes the affected repos (see [App-07](07-affected-repos.md)) | M |
 | BR-GATE-13 | In a hub, approving Build, Test or Deploy is refused with `changed_after_report` while a worktree has uncommitted files; the status panel says so before the click, also while a reason form is open | M |
 | BR-GATE-14 | Approving Deploy with commits that are not pushed needs a note in every channel (Board, CLI, `decide`) | M |
+| BR-GATE-15 | A person can save a stage file on the intent page. The stage waits for its gate at the new version, later stages are reset, and open questions are closed. A delegated stage is reviewed as it is, not rewritten first. An edited `plan.md` shows "Accept plan", and Build runs again after it | M |
+| BR-GATE-16 | A save is refused while a session may work, when the file changed since it was opened (both versions are shown), when a required heading is missing, for a skipped, stale or finished stage, and at Test or Deploy with uncommitted code. The history names the person, both versions and the reset stages | M |
+| BR-GATE-17 | Every write of an intent's state is compared and saved under a lock. A decision never moves to another version. When other writers keep the state busy the answer is 409 `state_busy` and nothing changed | M |
 
 ## 8. Non-functional requirements
 

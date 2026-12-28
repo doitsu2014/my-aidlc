@@ -1,6 +1,6 @@
 # dtech-aidlc architecture
 
-As built in **2.41.0**. The documents describe how the system is put together: crates, state on disk, the intent lifecycle, the runner, the apps and the security boundary. Requirements live in the [BRDs](../brd/README.md); planned changes live in [plans](../plans/); the UI design lives in [design](../design/README.md).
+As built in **2.42.0**. The documents describe how the system is put together: crates, state on disk, the intent lifecycle, the runner, the apps and the security boundary. Requirements live in the [BRDs](../brd/README.md); planned changes live in [plans](../plans/); the UI design lives in [design](../design/README.md).
 
 | Doc | What it covers |
 |---|---|
@@ -68,7 +68,6 @@ flowchart LR
 
 | Gap | Where | Doc |
 |---|---|---|
-| No per-intent lock. Concurrent writers to one intent can lose an update | `intent.rs` | [02](02-state.md#atomic-writes-and-locks) |
 | A moved hub's database rows stay under its old path; no relink yet | `db.rs` | [02](02-state.md#machine-database) |
 | The "max 2 repairs per stage" limit lives only in prompt text, not code | `assets/agents/dtech-aidlc-loop-manager.md` | [03](03-intent-lifecycle.md#delegated-review) |
 | Agents may run `git push` and `gh pr create` (by design for Deploy); only `gh pr merge` is denied | `spawn.rs` | [06](06-security.md#known-gaps) |
