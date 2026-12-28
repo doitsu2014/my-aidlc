@@ -1343,7 +1343,6 @@ fn Audit(history: Vec<Value>) -> impl IntoView {
                 <div data-stage=data_stage data-action=data_action>
                     <b>{action}</b>" "{stage}" · "<span class="text-muted">{who}</span>
                     {said}
-                    {reset}
                     <div class="text-xs text-muted font-mono">{when}</div>
                 </div>
             }
