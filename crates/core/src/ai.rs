@@ -59,10 +59,12 @@ pub struct Profile {
     pub format: Option<String>,
     pub models: Vec<(String, String)>,
     pub default_model: Option<String>,
+    /// `{model: {value: "yes"|"no", by, at}}`: what a person said about images.
+    pub image_marks: Map<String, Value>,
 }
 
 impl Profile {
-    fn from_json(name: &str, v: &Value) -> Profile {
+    pub(crate) fn from_json(name: &str, v: &Value) -> Profile {
         let s = |k: &str| v[k].as_str().map(str::to_owned);
         let models = v["models"]
             .as_object()
@@ -80,6 +82,7 @@ impl Profile {
             format: s("format"),
             models,
             default_model: s("default_model"),
+            image_marks: v["image_marks"].as_object().cloned().unwrap_or_default(),
         }
     }
 
@@ -131,6 +134,15 @@ pub fn valid_model_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._:/@-".contains(&b))
 }
 
+/// An image mark in its stored form.
+fn valid_image_mark(model: &str, mark: &Value) -> bool {
+    valid_model_id(model)
+        && mark.as_object().is_some_and(|m| m.len() == 3)
+        && matches!(mark["value"].as_str(), Some("yes" | "no"))
+        && mark["by"].is_string()
+        && mark["at"].is_string()
+}
+
 pub fn valid_base_url(s: &str) -> bool {
     let local = ["http://localhost", "http://127.0.0.1"].iter().any(|p| {
         s.strip_prefix(p)
@@ -173,6 +185,7 @@ pub fn validate(v: &Value) -> Result<(), (String, String)> {
                 "format",
                 "models",
                 "default_model",
+                "image_marks",
             ]
             .contains(&k.as_str())
         }) {
@@ -232,6 +245,17 @@ pub fn validate(v: &Value) -> Result<(), (String, String)> {
         if let Some(d) = o.get("default_model") {
             if !d.as_str().is_some_and(valid_model_id) {
                 return bad(&f("default_model"), "must be an alias or a model id");
+            }
+        }
+        if let Some(marks) = o.get("image_marks") {
+            let Some(marks) = marks.as_object() else {
+                return bad(&f("image_marks"), "must be an object");
+            };
+            if let Some((model, _)) = marks.iter().find(|(m, v)| !valid_image_mark(m, v)) {
+                return bad(
+                    &f(&format!("image_marks.{model}")),
+                    "must be a model id with value yes or no, by and at",
+                );
             }
         }
     }
@@ -690,6 +714,28 @@ mod tests {
             "models": {"opus": "deepseek-flash[1m]", "sonnet": "deepseek-flash[1m]", "haiku": "deepseek-flash"},
             "default_model": "sonnet"}}});
         assert_eq!(validate(&ai), Ok(()));
+    }
+
+    #[test]
+    fn image_marks_validate_in_their_stored_form() {
+        let ai = |marks: Value| {
+            validate(
+                &json!({"active": "a", "profiles": {"a": {"kind": "machine", "image_marks": marks}}}),
+            )
+        };
+        assert_eq!(
+            ai(json!({"m[1m]": {"value": "yes", "by": "x", "at": "2026-12-28T00:00:00Z"}})),
+            Ok(())
+        );
+        for bad in [
+            json!([]),
+            json!({"m": "yes"}),
+            json!({"m": {"value": "unknown", "by": "x", "at": "y"}}),
+            json!({"m": {"value": "no"}}),
+            json!({"m": {"value": "no", "by": "x", "at": "y", "z": 1}}),
+        ] {
+            assert!(ai(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]
