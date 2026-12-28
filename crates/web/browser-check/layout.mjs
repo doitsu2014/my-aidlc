@@ -150,7 +150,7 @@ function intentScreens(hub) {
     await page.click("#gallery-open");
     await until(() => page.$(`${DIALOG} .gallery button`));
   };
-  add("images", images, { ready: ".strip img", primaries: 0 });
+  add("images", images, { ready: ".thumbs img", primaries: 0 });
   // Plus one button per image.
   add("gallery", images, { dialog: true, extra: 24, open: gallery, ready: `${DIALOG} .gallery img` });
   add("gallery-large", images, { dialog: true, open: async (page) => {

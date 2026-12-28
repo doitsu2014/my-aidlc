@@ -239,7 +239,7 @@ pub fn Gallery(id: String, stage: String, #[prop(into)] counts: Signal<Value>) -
                     <button type="button" id="gallery-open" class="btn btn-sm" on:click=move |_| open.set(true)>{view_all}</button>
                 </div>
                 {failed}
-                <div class="strip"><For each=move || strip.get() key=|i| i.clone() let:image>{picture(image)}</For></div>
+                <div class="thumbs"><For each=move || strip.get() key=|i| i.clone() let:image>{picture(image)}</For></div>
             </section>
         </Show>
         <Modal title open wide=true cancel=close>

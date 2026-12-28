@@ -87,7 +87,7 @@ async function keyboard(hub, id, size, width, height) {
   await openIntent(hub, page, id);
   check("AC26", (await textOf(page, "#report")).includes("No report yet."), `${size}: the card of a running Build opens without a report`);
   check("AC26", (await textOf(page, "#gallery-open")) === "View all 64 images", `${size}: the button names all 64`);
-  check("AC26", (await page.$$(".strip figure")).length === 4 && !!(await until(() => loaded(page, ".strip img"))), `${size}: four small images`);
+  check("AC26", (await page.$$(".thumbs figure")).length === 4 && !!(await until(() => loaded(page, ".thumbs img"))), `${size}: four small images`);
   check("AC41", !(await scrollsSideways(page)), `${size}: no sideways scroll`);
 
   check("AC26", await tabTo(page, "gallery-open"), `${size}: Tab reaches the button`);
