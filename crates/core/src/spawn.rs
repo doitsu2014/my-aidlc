@@ -502,6 +502,29 @@ pub fn probe_argv(model: Option<&str>, settings: &Path) -> Vec<OsString> {
     a
 }
 
+/// [`probe_argv`] for a message on stdin, which can hold a picture.
+pub fn picture_argv(model: Option<&str>, settings: &Path) -> Vec<OsString> {
+    let mut a: Vec<OsString> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--max-turns",
+        "1",
+        "--strict-mcp-config",
+        "--settings",
+    ]
+    .map(OsString::from)
+    .into();
+    a.push(settings.into());
+    if let Some(m) = model {
+        a.extend(["--model".into(), m.into()]);
+    }
+    a
+}
+
 /// One question without tools, MCP servers, hooks or a saved session. The question itself goes
 /// on stdin, because every user of the machine can read arguments. A `machine` profile may have
 /// its login in the user settings. For every other kind those stay out: their `env` could send

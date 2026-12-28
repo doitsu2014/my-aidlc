@@ -10,8 +10,8 @@ use crate::session_live::{
 };
 use crate::spawn::{self, Tools};
 use crate::{
-    ai, changes, config, github, intent, live_log, pr_status, proof, repos, session_usage, stages,
-    store, telemetry, title_suggest, util, worktree,
+    ai, ai_caps, changes, config, github, images, intent, live_log, pr_status, proof, repos,
+    session_usage, stages, store, telemetry, title_suggest, util, worktree,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -1273,6 +1273,21 @@ impl Runner {
 
 // ---- AI Test (P2c D5): one tiny request per model through the runner's own env. ----
 
+/// What a Test learned from one more call.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Learned {
+    /// `yes` or `no` for the picture, `accepted` or `refused` for a tried value; `None` when the
+    /// call failed for another reason, so nothing is recorded.
+    pub value: Option<&'static str>,
+    pub detail: String,
+}
+
+impl Learned {
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({"value": self.value, "detail": self.detail})
+    }
+}
+
 /// One probe result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Probe {
@@ -1280,11 +1295,16 @@ pub struct Probe {
     pub status: &'static str,
     pub ms: u64,
     pub detail: String,
+    /// Whether the model named the colours of the test picture; `None` when it was not asked.
+    pub picture: Option<Learned>,
+    pub tried: Option<Learned>,
 }
 
 impl Probe {
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({"model": self.model, "status": self.status, "ms": self.ms, "detail": self.detail})
+        let learned = |l: &Option<Learned>| l.as_ref().map(Learned::to_json);
+        serde_json::json!({"model": self.model, "status": self.status, "ms": self.ms, "detail": self.detail,
+            "picture": learned(&self.picture), "tried": learned(&self.tried)})
     }
 }
 
@@ -1359,8 +1379,12 @@ fn wait_probe(
     }
 }
 
-/// Runs the probes for `profile` and stores them as its last AI Test (`ai::record_test`). An env
-/// or keychain problem is the same `Err` the runner blocks with.
+/// A value to try: a key of [`ai_caps::KEYS`] and its value.
+pub type TryValue = (String, serde_json::Value);
+
+/// Runs the probes for `profile` and stores them as its last AI Test (`ai::record_test`): per
+/// model a short answer, a picture, and `try_value` when there is one. An env or keychain problem
+/// is the same `Err` the runner blocks with.
 pub fn ai_test(
     hub: &Path,
     home: &Path,
@@ -1368,76 +1392,304 @@ pub fn ai_test(
     kc: &Keychain,
     tools: &Tools,
     profile: &str,
+    try_value: Option<TryValue>,
 ) -> Result<Vec<Probe>, String> {
     // A `session_env` error is the block text and carries no secret value.
     let se = spawn::session_env(hub, home, base, kc, Some(profile))?;
     let secrets = se.secrets();
-    ai_test_inner(hub, tools, profile, se, &secrets).map_err(|e| util::mask_secrets(&e, &secrets))
+    let bands = random_bands().map_err(|e| format!("cannot make the test picture: {e}"))?;
+    let test = AiTest::new(hub, tools, se, &secrets, bands);
+    test.run(try_value)
+        .map_err(|e| util::mask_secrets(&e, &secrets))
 }
 
-fn ai_test_inner(
-    hub: &Path,
-    tools: &Tools,
-    profile: &str,
-    se: spawn::SessionEnv,
-    secrets: &[String],
-) -> Result<Vec<Probe>, String> {
-    let env: Vec<(String, String)> = se
-        .vars
-        .into_iter()
-        .filter(|(k, _)| k != "DTECH_AIDLC_ROOT")
-        .collect();
-    let mut targets: Vec<Option<String>> = Vec::new();
-    let default = se
-        .profile
-        .default_model
-        .as_deref()
-        .map(|d| se.profile.mapped(d).unwrap_or(d).to_owned());
-    for m in se
-        .profile
-        .models
-        .iter()
-        .map(|(_, m)| m.clone())
-        .chain(default)
-    {
-        if !targets.contains(&Some(m.clone())) {
-            targets.push(Some(m));
+/// The colours a test picture is made of. An answer may use no other name for them.
+const COLOURS: [(&str, [u8; 3]); 6] = [
+    ("red", [220, 20, 20]),
+    ("green", [20, 160, 40]),
+    ("blue", [20, 60, 220]),
+    ("yellow", [250, 220, 0]),
+    ("black", [0, 0, 0]),
+    ("white", [255, 255, 255]),
+];
+
+/// Three different places in [`COLOURS`], so that a model cannot guess the answer.
+type Bands = [usize; 3];
+
+fn random_bands() -> std::io::Result<Bands> {
+    let mut left: Vec<usize> = (0..COLOURS.len()).collect();
+    let mut random = [0u8; 3];
+    util::os_random(&mut random)?;
+    Ok(random.map(|r| left.remove(usize::from(r) % left.len())))
+}
+
+/// Whether `answer` names exactly these colours in this order.
+fn names_bands(answer: &str, bands: Bands) -> bool {
+    let lower = answer.to_lowercase();
+    let named = lower
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| COLOURS.iter().any(|(name, _)| name == w));
+    named.eq(bands.map(|b| COLOURS[b].0))
+}
+
+/// The user message with the test picture, as one line of `stream-json`.
+fn picture_message(bands: Bands) -> String {
+    let png = images::bands_png(&bands.map(|b| COLOURS[b].1));
+    let names = COLOURS.map(|(name, _)| name).join(", ");
+    let text = format!(
+        "The picture has three coloured bands. Name their colours from left to right. Use only these words: {names}. Reply with the three words only."
+    );
+    let source = serde_json::json!({"type": "base64", "media_type": "image/png", "data": images::base64(&png)});
+    let content =
+        serde_json::json!([{"type": "image", "source": source}, {"type": "text", "text": text}]);
+    let message =
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": content}});
+    format!("{message}\n")
+}
+
+/// The `result` line of `stream-json` output; what it is when there is none.
+fn result_line(stdout: &str) -> &str {
+    stdout
+        .lines()
+        .rev()
+        .find(|l| serde_json::from_str::<serde_json::Value>(l).is_ok_and(|v| v["type"] == "result"))
+        .unwrap_or(stdout)
+}
+
+/// Whether a failed call says that the provider refused the request itself, and not that it was
+/// busy, out of reach or closed to this key.
+fn is_refusal(status: &str, output: &str) -> bool {
+    let busy = ["API Error: 429", "API Error: 5", "rate_limit", "overloaded"];
+    status == "error" && output.contains("API Error: 4") && !busy.iter().any(|b| output.contains(b))
+}
+
+/// The calls of one Test.
+struct AiTest<'a> {
+    hub: &'a Path,
+    tools: &'a Tools,
+    profile: ai::Profile,
+    env: Vec<(String, String)>,
+    secrets: &'a [String],
+    bands: Bands,
+}
+
+impl<'a> AiTest<'a> {
+    fn new(
+        hub: &'a Path,
+        tools: &'a Tools,
+        se: spawn::SessionEnv,
+        secrets: &'a [String],
+        bands: Bands,
+    ) -> AiTest<'a> {
+        let vars = se.vars.into_iter();
+        AiTest {
+            hub,
+            tools,
+            profile: se.profile,
+            env: vars.filter(|(k, _)| k != "DTECH_AIDLC_ROOT").collect(),
+            secrets,
+            bands,
         }
     }
-    if targets.is_empty() {
-        targets.push(None);
+
+    fn run(&self, try_value: Option<TryValue>) -> Result<Vec<Probe>, String> {
+        let tried = try_value.map(|t| self.checked(t)).transpose()?;
+        let tests = ai::tests_of(self.hub, &self.profile);
+        let mut out = Vec::new();
+        for target in self.targets(tried.is_some())? {
+            let name = target.clone().unwrap_or_else(|| "default".into());
+            let models = [name.clone()];
+            let options = spawn::profile_env(&self.profile, &models, &tests);
+            let settings = self.settings("settings", &options.env)?;
+            let start = Instant::now();
+            let (status, detail, _) = self.call(
+                spawn::probe_argv(target.as_deref(), &settings),
+                None,
+                &settings,
+            )?;
+            let ms = start.elapsed().as_millis() as u64;
+            // A model that does not answer at all says nothing about pictures or values.
+            let answers = status == "ok";
+            let picture = answers
+                .then(|| self.picture(target.as_deref(), &settings))
+                .transpose()?;
+            let tried = tried
+                .as_ref()
+                .filter(|_| answers)
+                .map(|options| self.try_options(target.as_deref(), options))
+                .transpose()?;
+            out.push(Probe {
+                model: name,
+                status,
+                ms,
+                detail,
+                picture,
+                tried,
+            });
+        }
+        self.record(&out, tried.as_ref())?;
+        Ok(out)
     }
-    let deny = serde_json::json!({"permissions": {"deny": NO_TOOLS}});
-    let settings = call_settings(hub, "settings.json", &deny)?;
-    let mut out = Vec::new();
-    for t in targets {
-        let start = Instant::now();
+
+    /// The models to ask, `None` for the one Claude Code chooses. A tried value has to work on
+    /// every model that runs through the profile, so then the agents' models are asked too.
+    fn targets(&self, all: bool) -> Result<Vec<Option<String>>, String> {
+        let p = &self.profile;
+        let default = p.default_model.as_deref();
+        let default = default.map(|d| p.mapped(d).unwrap_or(d).to_owned());
+        let mut out: Vec<Option<String>> = Vec::new();
+        let mut names: Vec<String> = p.models.iter().map(|(_, m)| m.clone()).collect();
+        names.extend(default);
+        if all {
+            names.extend(ai::profile_models(self.hub, p)?);
+        }
+        for name in names {
+            let target = (!ai_caps::is_unset(&name)).then_some(name);
+            if !out.contains(&target) {
+                out.push(target);
+            }
+        }
+        if out.is_empty() {
+            out.push(None);
+        }
+        Ok(out)
+    }
+
+    /// The options of a call that tries a value: only it, and thinking off when the profile has
+    /// it, because temperature and top_p depend on it.
+    fn checked(
+        &self,
+        (key, value): TryValue,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+        if !ai_caps::KEYS.contains(&key.as_str()) {
+            let keys = ai_caps::KEYS.join(", ");
+            return Err(format!("{key} cannot be tried; use one of {keys}"));
+        }
+        let mut options = serde_json::Map::new();
+        if let ("temperature" | "top_p", false) = (key.as_str(), self.profile.thinking()) {
+            options.insert("thinking".into(), "off".into());
+        }
+        options.insert(key, value);
+        ai::check_options(&options).map_err(|(_, m)| m)?;
+        Ok(options)
+    }
+
+    /// The `--settings` file. With an `env` block it has a name of its own, so that Tests of two
+    /// profiles never share one.
+    fn settings(
+        &self,
+        name: &str,
+        env: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<PathBuf, String> {
+        let mut settings = serde_json::json!({"permissions": {"deny": NO_TOOLS}});
+        if env.is_empty() {
+            return call_settings(self.hub, "settings.json", &settings);
+        }
+        settings["env"] = serde_json::Value::Object(env.clone());
+        let file = format!("{name}-{}.json", self.profile.name);
+        call_settings(self.hub, &file, &settings)
+    }
+
+    /// `(status, detail, whole output)` of one call.
+    fn call(
+        &self,
+        args: Vec<std::ffi::OsString>,
+        stdin: Option<String>,
+        settings: &Path,
+    ) -> Result<(&'static str, String, String), String> {
         let call = Call {
-            claude: &tools.claude,
-            args: spawn::probe_argv(t.as_deref(), &settings),
-            env: &env,
-            stdin: None,
+            claude: &self.tools.claude,
+            args,
+            env: &self.env,
+            stdin,
             limit: Duration::from_secs(90),
         };
-        let ended = call.run(&settings, secrets)?;
+        let ended = call.run(settings, self.secrets)?;
+        let result = result_line(&ended.stdout);
         let (status, detail) = match ended.code {
-            Some(c) => classify(c, &ended.stdout, &ended.stderr),
+            Some(c) => classify(c, result, &ended.stderr),
             None => ("error", "timed out after 90 s".to_owned()),
         };
-        out.push(Probe {
-            model: t.unwrap_or_else(|| "default".into()),
-            status,
-            ms: start.elapsed().as_millis() as u64,
-            detail,
-        });
+        Ok((status, detail, format!("{result}\n{}", ended.stderr)))
     }
-    let results: Vec<serde_json::Value> = out.iter().map(Probe::to_json).collect();
-    ai::record_test(
-        hub,
-        profile,
-        &serde_json::json!({"at": util::now_iso(), "results": results}),
-    )?;
-    Ok(out)
+
+    fn picture(&self, model: Option<&str>, settings: &Path) -> Result<Learned, String> {
+        let args = spawn::picture_argv(model, settings);
+        let (status, detail, output) =
+            self.call(args, Some(picture_message(self.bands)), settings)?;
+        if status != "ok" {
+            return Ok(Learned {
+                value: None,
+                detail,
+            });
+        }
+        let json: serde_json::Value =
+            serde_json::from_str(output.lines().next().unwrap_or_default()).unwrap_or_default();
+        let answer = json["result"].as_str().unwrap_or_default();
+        Ok(if names_bands(answer, self.bands) {
+            Learned {
+                value: Some("yes"),
+                detail: String::new(),
+            }
+        } else {
+            Learned {
+                value: Some("no"),
+                detail: format!("It answered: {}", first_line(answer)),
+            }
+        })
+    }
+
+    fn try_options(
+        &self,
+        model: Option<&str>,
+        options: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Learned, String> {
+        let settings = self.settings("try", &spawn::option_env(options))?;
+        let (status, detail, output) =
+            self.call(spawn::probe_argv(model, &settings), None, &settings)?;
+        let value = match status {
+            "ok" => Some("accepted"),
+            status if is_refusal(status, &output) => Some("refused"),
+            _ => None,
+        };
+        Ok(Learned { value, detail })
+    }
+
+    fn record(
+        &self,
+        probes: &[Probe],
+        tried: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<(), String> {
+        let at = util::now_iso();
+        let row = |model: &str| {
+            serde_json::json!({"model": model, "base_url": self.profile.base_url,
+                "format": self.profile.format, "at": at})
+        };
+        let (mut pictures, mut values) = (Vec::new(), Vec::new());
+        for p in probes {
+            if let Some(value) = p.picture.as_ref().and_then(|l| l.value) {
+                let mut r = row(&p.model);
+                r["value"] = value.into();
+                pictures.push(r);
+            }
+            // The tried key is the last one; before it there can only be `thinking`.
+            let key = tried.and_then(|t| t.iter().find(|(k, _)| t.len() == 1 || *k != "thinking"));
+            let learned = p.tried.as_ref();
+            if let (Some((key, value)), Some((result, detail))) =
+                (key, learned.and_then(|l| Some((l.value?, &l.detail))))
+            {
+                let mut r = row(&p.model);
+                r["key"] = key.as_str().into();
+                r["value"] = value.clone();
+                r["result"] = result.into();
+                r["detail"] = detail.as_str().into();
+                values.push(r);
+            }
+        }
+        let results: Vec<serde_json::Value> = probes.iter().map(Probe::to_json).collect();
+        let test = serde_json::json!({"at": at, "results": results, "pictures": pictures, "tried": values});
+        ai::record_test(self.hub, &self.profile.name, &test)
+    }
 }
 
 /// The tools an AI Test and a question may not use.
@@ -2103,5 +2355,116 @@ mod tests {
         };
         assert!(why.contains("no key set"), "{why}");
         assert_eq!(ask.log("calls").lines().count(), 1);
+    }
+
+    impl Ask {
+        /// A Test of `gw` whose picture shows red, blue, white.
+        fn test(&self, try_value: Option<TryValue>) -> Vec<Probe> {
+            let (home, base) = (
+                self.hub.join("home"),
+                [("PATH".to_owned(), "/usr/bin:/bin".to_owned())],
+            );
+            let kc = self.keychain();
+            let se = spawn::session_env(&self.hub, &home, &base, &kc, Some("gw")).unwrap();
+            let secrets = se.secrets();
+            let test = AiTest::new(&self.hub, &self.tools, se, &secrets, [0, 2, 5]);
+            test.run(try_value).unwrap()
+        }
+
+        fn gateway(&self) -> ai::Profile {
+            let mut all = ai::load(&self.hub).unwrap().profiles.into_iter();
+            all.find(|p| p.name == "gw").unwrap()
+        }
+
+        fn sees(&self, model: &str) -> ai_caps::Sees {
+            let p = self.gateway();
+            ai_caps::image_mark(&p, model, &ai::tests_of(&self.hub, &p)).value
+        }
+    }
+
+    /// Answers a text with OK and a picture with `answer`.
+    fn picture_fake(answer: &str) -> String {
+        format!(
+            r#"case " $* " in *" --input-format "*) cat > "$(dirname "$0")/stdin"; {answer} ;; *) echo '{{"is_error":false,"result":"OK"}}' ;; esac"#
+        )
+    }
+
+    /// AC22, and the one more call of AC17.
+    #[test]
+    fn picture_right_wrong_and_error() {
+        let says = |text: &str| {
+            format!(
+                r#"echo '{{"type":"system"}}'; echo '{{"type":"result","is_error":false,"result":"{text}"}}'"#
+            )
+        };
+        let ask = Ask::new("gw", &picture_fake(&says("Red, blue, white.")));
+        let probes = ask.test(None);
+        // Two models, a text and a picture each.
+        assert_eq!((probes.len(), ask.log("calls").lines().count()), (2, 4));
+        let yes = Learned {
+            value: Some("yes"),
+            detail: String::new(),
+        };
+        assert_eq!(probes[0].picture, Some(yes));
+        assert_eq!(probes[0].tried, None);
+        assert_eq!(ask.sees("gw-big"), ai_caps::Sees::Yes);
+        let sent: serde_json::Value = serde_json::from_str(&ask.log("stdin")).unwrap();
+        assert_eq!(
+            sent["message"]["content"][0]["source"]["media_type"],
+            "image/png"
+        );
+        assert!(!ask.argv().iter().any(|a| a.contains("red")));
+        let fake = |answer: &str| {
+            let script = format!("#!/bin/sh\n{}\n", picture_fake(answer));
+            util::write_script(&ask.tools.claude, &script);
+        };
+        // An error changes nothing; wrong colours do, also without an error.
+        fake(r#"echo "API Error: 500 for $ANTHROPIC_AUTH_TOKEN" >&2; exit 1"#);
+        let picture = ask.test(None)[0].picture.clone().unwrap();
+        assert_eq!(picture.value, None);
+        assert!(picture.detail.contains("API Error: 500") && !picture.detail.contains(KEY));
+        assert_eq!(ask.sees("gw-big"), ai_caps::Sees::Yes);
+        for wrong in ["blue, red, white", "red, blue", "I cannot see pictures"] {
+            fake(&says(wrong));
+            assert_eq!(
+                ask.test(None)[0].picture.as_ref().unwrap().value,
+                Some("no")
+            );
+            assert_eq!(ask.sees("gw-big"), ai_caps::Sees::No, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn tried_value_is_recorded_masked() {
+        let fake = |code: &str| {
+            format!(
+                r#"case "$*" in *try-gw.json*) echo "API Error: {code} level max for $ANTHROPIC_AUTH_TOKEN" >&2; exit 1 ;; *) echo '{{"is_error":false,"result":"OK"}}' ;; esac"#
+            )
+        };
+        let max = || Some(("reasoning".to_owned(), json!("max")));
+        let ask = Ask::new("gw", &fake("400"));
+        let probes = ask.test(max());
+        assert!(probes.iter().all(|p| p.status == "ok"), "{probes:?}");
+        let tried = probes[0].tried.clone().unwrap();
+        assert_eq!(tried.value, Some("refused"));
+        assert!(tried.detail.contains("level max") && !tried.detail.contains(KEY));
+        let known = |ask: &Ask| {
+            let p = ask.gateway();
+            let provider = ai_caps::Provider::of(&p);
+            let tests = ai::tests_of(&ask.hub, &p);
+            ai_caps::works("reasoning", &json!("max"), provider, "gw-big", true, &tests)
+        };
+        assert_eq!(known(&ask), ai_caps::Known::No);
+        // A busy provider says nothing about the value.
+        util::write_script(&ask.tools.claude, &format!("#!/bin/sh\n{}\n", fake("529")));
+        assert_eq!(ask.test(max())[0].tried.as_ref().unwrap().value, None);
+        let answers = "#!/bin/sh\necho '{\"is_error\":false,\"result\":\"OK\"}'\n";
+        util::write_script(&ask.tools.claude, answers);
+        ask.test(max());
+        assert!(matches!(known(&ask), ai_caps::Known::Accepted(_)));
+        let settings = ask.hub.join(".dtech-aidlc/ai-test/try-gw.json");
+        let settings: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(settings).unwrap()).unwrap();
+        assert_eq!(settings["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "max");
     }
 }

@@ -293,6 +293,52 @@ fn ai_profile_set_and_delete() {
     );
 }
 
+#[test]
+fn ai_profile_sets_and_tests_the_new_keys() {
+    let fx = fixture();
+    let set = |p: &str| cli_in(&fx, &["ai", "profile", "set", "p"], p);
+    assert_eq!(set(r#"{"kind": "machine"}"#).0, 0);
+    let claude = fx.dir.join("claude");
+    let answers = "#!/bin/sh\ncat > /dev/null\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"OK\"}'\n";
+    std::fs::write(&claude, answers).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let test = |given: &str| {
+        let args = ["ai", "test", "p", "--try", given, "--json"];
+        let out = command(&fx, &args)
+            .env("DTECH_AIDLC_CLAUDE", &claude)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, out, err) = test("reasoning=max");
+    assert_eq!(code, 0, "{err}");
+    let results = json_of(&out)["results"].clone();
+    assert_eq!(results[0]["tried"]["value"], "accepted", "{results}");
+    assert_eq!(results[0]["picture"]["value"], "no", "{results}");
+    assert!(test("max_output_tokens=1").2.contains("1,000 to 128,000"));
+    assert_eq!(test("speed=9").0, 1);
+    assert_eq!(test("reasoning").0, 1);
+    let (code, _, err) =
+        set(r#"{"kind": "machine", "reasoning": "max", "max_output_tokens": 64000}"#);
+    assert_eq!(code, 0, "{err}");
+    let (_, out, _) = cli(&fx, &["ai", "status", "--json"]);
+    let status = json_of(&out);
+    let row = status["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "p");
+    assert_eq!(
+        row.unwrap()["options"],
+        json!({"reasoning": "max", "max_output_tokens": 64000})
+    );
+}
+
 /// AC23: a save that does not name a mark keeps it.
 #[test]
 fn cli_save_keeps_image_marks() {

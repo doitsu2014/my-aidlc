@@ -41,8 +41,9 @@ dtech-aidlc ai set-key <profile> [--hub <name>]
                                          store the profile's key from one stdin line (pipe it; a TTY echoes)
 dtech-aidlc ai remove-key <profile> [--hub <name>]
                                          delete the profile's key from the keychain
-dtech-aidlc ai test <profile> [--json] [--hub <name>]
-                                         one tiny request per model; exit 1 when any probe fails
+dtech-aidlc ai test <profile> [--try <key>=<value>] [--json] [--hub <name>]
+                                         per model one tiny request and one test picture; --try also tries
+                                         a value, such as reasoning=max; exit 1 when a model does not answer
 dtech-aidlc ai models <profile> [--json] [--hub <name>]
                                          list the model ids the profile's endpoint offers, with its stored key";
 
@@ -421,9 +422,20 @@ fn ai_cmd(args: &[&str]) -> Result<u8, String> {
         return ai_profile_cmd(rest);
     }
     let (mut json_out, mut hub_pick, mut profile) = (false, None, None);
+    let mut try_value = None;
     let mut it = rest.iter();
     while let Some(&a) = it.next() {
         match a {
+            "--try" if sub == "test" && try_value.is_none() => {
+                let given = it.next().and_then(|t| t.split_once('='));
+                let (key, value) = given.ok_or("--try needs key=value")?;
+                // A number is a number; anything else is a word.
+                let value = serde_json::from_str(value)
+                    .ok()
+                    .filter(serde_json::Value::is_number)
+                    .unwrap_or_else(|| value.into());
+                try_value = Some((key.to_owned(), value));
+            }
             "--json" if matches!(sub, "status" | "test" | "models") && !json_out => json_out = true,
             "--hub" if hub_pick.is_none() => {
                 hub_pick = Some(*it.next().ok_or("--hub needs a name")?)
@@ -454,7 +466,7 @@ fn ai_cmd(args: &[&str]) -> Result<u8, String> {
             ai::set_key(&hub, &kc, p, &stdin_line("key")?, Via::Cli).map_err(|e| ai_err(p, e))?
         }
         "remove-key" => ai::remove_key(&hub, &kc, p, Via::Cli).map_err(|e| ai_err(p, e))?,
-        "test" => return ai_test_cmd(&hub, &home, &env, &kc, &tools, p, json_out),
+        "test" => return ai_test_cmd(&hub, &home, &env, &kc, &tools, (p, try_value), json_out),
         "models" => {
             use dtech_aidlc_core::ai_models;
             let ids = ai_models::target(&hub, &kc, &serde_json::json!({"profile": p}))
@@ -479,10 +491,10 @@ fn ai_test_cmd(
     env: &[(String, String)],
     kc: &Keychain,
     tools: &spawn::Tools,
-    p: &str,
+    (p, try_value): (&str, Option<(String, serde_json::Value)>),
     json_out: bool,
 ) -> Result<u8, String> {
-    let res = dtech_aidlc_core::runner_loop::ai_test(hub, home, env, kc, tools, p)?;
+    let res = dtech_aidlc_core::runner_loop::ai_test(hub, home, env, kc, tools, p, try_value)?;
     if json_out {
         println!(
             "{}",
@@ -491,6 +503,11 @@ fn ai_test_cmd(
     } else {
         for r in &res {
             println!("{}  {}  {} ms  {}", r.model, r.status, r.ms, r.detail);
+            for (what, learned) in [("sees images", &r.picture), ("tried value", &r.tried)] {
+                if let Some(l) = learned {
+                    println!("  {what}: {}  {}", l.value.unwrap_or("not known"), l.detail);
+                }
+            }
         }
     }
     Ok(if res.iter().all(|r| r.status == "ok") {
@@ -507,7 +524,7 @@ fn ai_test_cmd(
     _: &[(String, String)],
     _: &Keychain,
     _: &spawn::Tools,
-    _: &str,
+    _: (&str, Option<(String, serde_json::Value)>),
     _: bool,
 ) -> Result<u8, String> {
     Err("ai test is not supported on this platform".into())

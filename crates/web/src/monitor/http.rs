@@ -1345,7 +1345,7 @@ fn put_ai(ctx: &Ctx, token: &str, o: &Obj) -> Response {
     }
 }
 
-/// `{"profile"}`: the probes through the runner's env, or 409 with the runner's block text.
+/// `{"profile", "try": {key: value}?}`: the probes through the runner's env, or 409 with the runner's block text.
 fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
@@ -1353,9 +1353,14 @@ fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     let Some(p) = o
         .get("profile")
         .and_then(|v| v.as_str())
-        .filter(|_| keys(o, &["profile"]))
+        .filter(|_| shape(o, &["profile"], &["try"]))
     else {
         return bad();
+    };
+    let try_value = match o.get("try").map(serde_json::Value::as_object) {
+        None => None,
+        Some(Some(t)) if t.len() == 1 => t.iter().next().map(|(k, v)| (k.clone(), v.clone())),
+        Some(_) => return bad(),
     };
     #[cfg(unix)]
     {
@@ -1366,6 +1371,7 @@ fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
             &kc(ctx),
             &ctx.tools,
             p,
+            try_value,
         ) {
             Ok(res) => Response::json(
                 serde_json::json!({"results": res.iter().map(|r| r.to_json()).collect::<Vec<_>>()}),
@@ -1375,7 +1381,7 @@ fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     }
     #[cfg(not(unix))]
     {
-        let _ = (h, p);
+        let _ = (h, p, try_value);
         Response::err(501, "not_supported")
     }
 }
@@ -7615,6 +7621,28 @@ pub(crate) mod tests {
         none_left();
         assert_eq!(json(&get(&ctx, l, &token))["state"], "idle");
         assert_eq!(audit_lines(&ctx).len(), before + 1);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn ai_test_takes_one_value_to_try() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let test = |body: &str| post(&ctx, "/api/settings/ai/test", body, &token);
+        for bad in [
+            r#"{"profile":"machine","try":{}}"#,
+            r#"{"profile":"machine","try":"max"}"#,
+            r#"{"profile":"machine","try":{"reasoning":"max","top_p":1}}"#,
+            r#"{"profile":"machine","value":1}"#,
+        ] {
+            assert_eq!(test(bad).status, 400, "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            // Refused before any call.
+            let r = test(r#"{"profile":"machine","try":{"reasoning":"extreme"}}"#);
+            assert_eq!(r.status, 409);
+            assert!(json(&r)["message"].as_str().unwrap().contains("xhigh"));
+        }
         std::fs::remove_dir_all(parent).unwrap();
     }
 

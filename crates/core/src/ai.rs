@@ -5,6 +5,7 @@
 use crate::audit::{self, Change, Scope, Via};
 use crate::keychain::Keychain;
 use crate::{ai_caps, config, db, util};
+use rusqlite::OptionalExtension;
 use serde_json::{Map, Value};
 use std::path::Path;
 
@@ -512,16 +513,50 @@ fn last_tests(root: &Path) -> Value {
     Value::Object(m)
 }
 
-/// Stores `profile`'s AI Test result (`{at, results}`), replacing its last one. One statement,
-/// so results of different profiles never overwrite each other.
+/// Stores `profile`'s AI Test result (`{at, results, pictures, tried}`). `results` replaces the
+/// last ones. A picture or a tried value replaces only the one of the same model, address and
+/// format (and key and value), because each costs a call and stays true. In one transaction, so
+/// results of different Tests never overwrite each other.
 pub fn record_test(hub: &Path, profile: &str, v: &Value) -> Result<(), String> {
-    db::open_default()?
-        .execute(
-            "INSERT OR REPLACE INTO ai_tests(hub, profile, json) VALUES(?1, ?2, ?3)",
-            rusqlite::params![db::key(hub), profile, v.to_string()],
+    let fail = |e: rusqlite::Error| format!("cannot store the AI test of {profile}: {e}");
+    let mut c = db::open_default()?;
+    let tx = c
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(fail)?;
+    let ids = rusqlite::params![db::key(hub), profile];
+    let old: Option<String> = tx
+        .query_row(
+            "SELECT json FROM ai_tests WHERE hub = ?1 AND profile = ?2",
+            ids,
+            |r| r.get(0),
         )
-        .map_err(|e| format!("cannot store the AI test of {profile}: {e}"))?;
-    Ok(())
+        .optional()
+        .map_err(fail)?;
+    let old: Value = old
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let mut new = v.clone();
+    for (list, same) in [
+        ("pictures", &["model", "base_url", "format"][..]),
+        ("tried", &["model", "base_url", "format", "key", "value"]),
+    ] {
+        let fresh = v[list].as_array().cloned().unwrap_or_default();
+        let stored = old[list].as_array().into_iter().flatten();
+        let mut all: Vec<Value> = stored
+            .filter(|o| !fresh.iter().any(|n| same.iter().all(|k| n[k] == o[k])))
+            .cloned()
+            .collect();
+        all.extend(fresh);
+        if !all.is_empty() {
+            new[list] = Value::from(all);
+        }
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO ai_tests(hub, profile, json) VALUES(?1, ?2, ?3)",
+        rusqlite::params![db::key(hub), profile, new.to_string()],
+    )
+    .map_err(fail)?;
+    tx.commit().map_err(fail)
 }
 
 // ---- Mutations (P2c D3, D9): each returns its audit changes, never a secret. No network. ----
@@ -1620,5 +1655,56 @@ mod tests {
             three(),
             "a save adds no key"
         );
+    }
+
+    /// AC23: a Test counts for the address it was made with, and a later Test keeps it.
+    #[test]
+    fn result_of_another_address_does_not_count() {
+        let root = tmp("address");
+        let p = |url: &str| {
+            json!({"kind": "endpoint", "base_url": url, "auth": "bearer", "default_model": "m",
+            "models": {"opus": "m", "sonnet": "m"}, "reasoning": "high"})
+        };
+        let test = |list: &str, row: Value| {
+            let mut row = row;
+            row["model"] = json!("m");
+            row["base_url"] = json!("https://a.example");
+            row["at"] = json!("2026-12-28T00:00:00Z");
+            record_test(&root, "p", &json!({"at": "x", "results": [], list: [row]})).unwrap();
+        };
+        assert_eq!(
+            upsert_profile(&root, "p", &p("https://a.example"), Via::Cli)
+                .unwrap_err()
+                .0,
+            422
+        );
+        test("pictures", json!({"value": "yes"}));
+        test(
+            "tried",
+            json!({"key": "reasoning", "value": "high", "result": "accepted"}),
+        );
+        test(
+            "tried",
+            json!({"key": "reasoning", "value": "low", "result": "refused"}),
+        );
+        upsert_profile(&root, "p", &p("https://a.example"), Via::Cli).unwrap();
+        let mark = |url: &str| {
+            let profile = Profile::from_json("p", &p(url));
+            ai_caps::image_mark(&profile, "m", &tests_of(&root, &profile)).value
+        };
+        assert_eq!(mark("https://a.example"), ai_caps::Sees::Yes);
+        assert_eq!(mark("https://b.example"), ai_caps::Sees::Unknown);
+        assert_eq!(
+            upsert_profile(&root, "p", &p("https://b.example"), Via::Cli)
+                .unwrap_err()
+                .0,
+            422
+        );
+        // A new result replaces only its own old one.
+        test("pictures", json!({"value": "no"}));
+        let stored = last_tests(&root)["p"].clone();
+        assert_eq!(stored["pictures"].as_array().unwrap().len(), 1);
+        assert_eq!(stored["tried"].as_array().unwrap().len(), 2);
+        assert_eq!(mark("https://a.example"), ai_caps::Sees::No);
     }
 }

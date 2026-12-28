@@ -1930,9 +1930,16 @@ fn ai_test_probes() {
         std::fs::write(fx.dir.join(format!("probe.{m}")), a).unwrap();
     }
     let env = seeded_env(&fx);
-    let res =
-        dtech_aidlc_core::runner_loop::ai_test(&fx.hub, &fx.home, &env, &kc(&fx), &tools, "corp")
-            .unwrap();
+    let res = dtech_aidlc_core::runner_loop::ai_test(
+        &fx.hub,
+        &fx.home,
+        &env,
+        &kc(&fx),
+        &tools,
+        "corp",
+        None,
+    )
+    .unwrap();
     let got: Vec<(&str, &str)> = res.iter().map(|p| (p.model.as_str(), p.status)).collect();
     assert_eq!(
         got,
@@ -2007,6 +2014,7 @@ fn ai_test_error_equals_block() {
         &kc(&fx),
         &tools,
         "corp",
+        None,
     )
     .unwrap_err();
     let mut r = runner_for(&fx, tools, base_env(&fx));
@@ -2304,6 +2312,7 @@ fn ai_test_masks_every_secret() {
             &kc(&fx),
             &tools,
             p,
+            None,
         )
         .unwrap();
         let details: Vec<String> = res.iter().map(|r| r.detail.clone()).collect();
@@ -2324,6 +2333,7 @@ fn ai_test_masks_every_secret() {
         &kc(&fx),
         &tools,
         "corpb",
+        None,
     )
     .unwrap_err();
     assert!(!e.contains("TESTSECRET"), "{e}");
@@ -2363,6 +2373,7 @@ fn ai_tests_json_keeps_concurrent_entries() {
                         &kc(fx),
                         tools,
                         p,
+                        None,
                     )
                     .unwrap();
                 });
