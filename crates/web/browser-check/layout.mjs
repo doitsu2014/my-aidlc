@@ -145,12 +145,18 @@ function intentScreens(hub) {
   for (let i = 1; i <= 30; i++) fs.writeFileSync(path.join(proof, `board-${i}.png`), picture(i));
   fs.mkdirSync(path.join(hub.dirOf(images), "mockups"));
   fs.writeFileSync(path.join(hub.dirOf(images), "mockups/design-preview.html"), "<h1>Export</h1><button>Export CSV</button>");
+  // A running intent opens on its log.
+  const build = async (page) => {
+    await until(() => page.$("#stage-tab-build:not([disabled])"));
+    await page.click("#stage-tab-build");
+  };
   const gallery = async (page) => {
+    await build(page);
     await until(() => page.$("#gallery-open"));
     await page.click("#gallery-open");
     await until(() => page.$(`${DIALOG} .gallery button`));
   };
-  add("images", images, { ready: ".thumbs img", primaries: 0 });
+  add("images", images, { open: build, ready: ".thumbs img", primaries: 0 });
   // Plus one button per image.
   add("gallery", images, { dialog: true, extra: 24, open: gallery, ready: `${DIALOG} .gallery img` });
   add("gallery-large", images, { dialog: true, open: async (page) => {
@@ -158,6 +164,7 @@ function intentScreens(hub) {
     await page.click("#gallery-current-0");
   }, ready: `${DIALOG} .enlarged img` });
   add("mockup", images, { open: async (page) => {
+    await until(() => page.$("#stage-tab-design:not([disabled])"));
     await page.click("#stage-tab-design");
     await press(page, "#report", "Preview design-preview.html");
   }, ready: "iframe.mockup", primaries: 0 });
