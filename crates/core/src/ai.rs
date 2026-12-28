@@ -566,6 +566,22 @@ pub fn record_test(hub: &Path, profile: &str, v: &Value) -> Result<(), String> {
     tx.commit().map_err(fail)
 }
 
+/// One audit line for a Test of `profile`: its models with the result of each call, and what was
+/// tried. `results` are the probes' JSON; their `detail` stays out, because it is text that a
+/// provider wrote.
+pub fn audit_test(root: &Path, profile: &str, results: &[Value], tried: Option<&Value>, via: Via) {
+    let models: Vec<Value> = results
+        .iter()
+        .map(|r| {
+            serde_json::json!({"model": r["model"], "status": r["status"],
+                "picture": r["picture"]["value"], "tried": r["tried"]["value"]})
+        })
+        .collect();
+    let line = serde_json::json!({"models": models, "try": tried});
+    let change = (format!("{profile}.test"), Value::Null, line);
+    audit::record(Scope::Hub(root), "ai", &[change], via);
+}
+
 // ---- Mutations (P2c D3, D9): each returns its audit changes, never a secret. No network. ----
 
 pub type Error = (u16, String);

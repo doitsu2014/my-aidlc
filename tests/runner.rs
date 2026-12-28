@@ -1938,6 +1938,7 @@ fn ai_test_probes() {
         &tools,
         "corp",
         None,
+        dtech_aidlc_core::audit::Via::Cli,
     )
     .unwrap();
     let got: Vec<(&str, &str)> = res.iter().map(|p| (p.model.as_str(), p.status)).collect();
@@ -2015,6 +2016,7 @@ fn ai_test_error_equals_block() {
         &tools,
         "corp",
         None,
+        dtech_aidlc_core::audit::Via::Cli,
     )
     .unwrap_err();
     let mut r = runner_for(&fx, tools, base_env(&fx));
@@ -2313,6 +2315,7 @@ fn ai_test_masks_every_secret() {
             &tools,
             p,
             None,
+            dtech_aidlc_core::audit::Via::Cli,
         )
         .unwrap();
         let details: Vec<String> = res.iter().map(|r| r.detail.clone()).collect();
@@ -2334,6 +2337,7 @@ fn ai_test_masks_every_secret() {
         &tools,
         "corpb",
         None,
+        dtech_aidlc_core::audit::Via::Cli,
     )
     .unwrap_err();
     assert!(!e.contains("TESTSECRET"), "{e}");
@@ -2374,6 +2378,7 @@ fn ai_tests_json_keeps_concurrent_entries() {
                         tools,
                         p,
                         None,
+                        dtech_aidlc_core::audit::Via::Cli,
                     )
                     .unwrap();
                 });

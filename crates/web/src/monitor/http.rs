@@ -1476,6 +1476,7 @@ fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
             &ctx.tools,
             p,
             try_value,
+            dtech_aidlc_core::audit::Via::Board,
         ) {
             Ok(res) => Response::json(
                 serde_json::json!({"results": res.iter().map(|r| r.to_json()).collect::<Vec<_>>()}),

@@ -1402,6 +1402,7 @@ pub type TryValue = (String, serde_json::Value);
 /// Runs the probes for `profile` and stores them as its last AI Test (`ai::record_test`): per
 /// model a short answer, a picture, and `try_value` when there is one. An env or keychain problem
 /// is the same `Err` the runner blocks with.
+#[allow(clippy::too_many_arguments)]
 pub fn ai_test(
     hub: &Path,
     home: &Path,
@@ -1410,13 +1411,14 @@ pub fn ai_test(
     tools: &Tools,
     profile: &str,
     try_value: Option<TryValue>,
+    via: crate::audit::Via,
 ) -> Result<Vec<Probe>, String> {
     // A `session_env` error is the block text and carries no secret value.
     let se = spawn::session_env(hub, home, base, kc, Some(profile))?;
     let secrets = se.secrets();
     let bands = random_bands().map_err(|e| format!("cannot make the test picture: {e}"))?;
     let test = AiTest::new(hub, tools, se, &secrets, bands);
-    test.run(try_value)
+    test.run(try_value, via)
         .map_err(|e| util::mask_secrets(&e, &secrets))
 }
 
@@ -1509,7 +1511,11 @@ impl<'a> AiTest<'a> {
         }
     }
 
-    fn run(&self, try_value: Option<TryValue>) -> Result<Vec<Probe>, String> {
+    fn run(
+        &self,
+        try_value: Option<TryValue>,
+        via: crate::audit::Via,
+    ) -> Result<Vec<Probe>, String> {
         let tried = try_value.map(|t| self.checked(t)).transpose()?;
         let tests = ai::tests_of(self.hub, &self.profile);
         let mut out = Vec::new();
@@ -1544,7 +1550,7 @@ impl<'a> AiTest<'a> {
                 tried,
             });
         }
-        self.record(&out, tried.as_ref())?;
+        self.record(&out, tried.as_ref(), via)?;
         Ok(out)
     }
 
@@ -1676,12 +1682,15 @@ impl<'a> AiTest<'a> {
         &self,
         probes: &[Probe],
         tried: Option<&serde_json::Map<String, serde_json::Value>>,
+        via: crate::audit::Via,
     ) -> Result<(), String> {
         let at = util::now_iso();
         let row = |model: &str| {
             serde_json::json!({"model": model, "base_url": self.profile.base_url,
                 "format": self.profile.format, "at": at})
         };
+        // The tried key is the last one; before it there can only be `thinking`.
+        let one = tried.and_then(|t| t.iter().find(|(k, _)| t.len() == 1 || *k != "thinking"));
         let (mut pictures, mut values) = (Vec::new(), Vec::new());
         for p in probes {
             if let Some(value) = p.picture.as_ref().and_then(|l| l.value) {
@@ -1689,11 +1698,9 @@ impl<'a> AiTest<'a> {
                 r["value"] = value.into();
                 pictures.push(r);
             }
-            // The tried key is the last one; before it there can only be `thinking`.
-            let key = tried.and_then(|t| t.iter().find(|(k, _)| t.len() == 1 || *k != "thinking"));
             let learned = p.tried.as_ref();
             if let (Some((key, value)), Some((result, detail))) =
-                (key, learned.and_then(|l| Some((l.value?, &l.detail))))
+                (one, learned.and_then(|l| Some((l.value?, &l.detail))))
             {
                 let mut r = row(&p.model);
                 r["key"] = key.as_str().into();
@@ -1704,6 +1711,8 @@ impl<'a> AiTest<'a> {
             }
         }
         let results: Vec<serde_json::Value> = probes.iter().map(Probe::to_json).collect();
+        let what = one.map(|(key, value)| serde_json::json!({key: value}));
+        ai::audit_test(self.hub, &self.profile.name, &results, what.as_ref(), via);
         let test = serde_json::json!({"at": at, "results": results, "pictures": pictures, "tried": values});
         ai::record_test(self.hub, &self.profile.name, &test)
     }
@@ -2410,7 +2419,7 @@ mod tests {
             let se = spawn::session_env(&self.hub, &home, &base, &kc, Some("gw")).unwrap();
             let secrets = se.secrets();
             let test = AiTest::new(&self.hub, &self.tools, se, &secrets, [0, 2, 5]);
-            test.run(try_value).unwrap()
+            test.run(try_value, crate::audit::Via::Cli).unwrap()
         }
 
         fn gateway(&self) -> ai::Profile {
@@ -2474,6 +2483,45 @@ mod tests {
             );
             assert_eq!(ask.sees("gw-big"), ai_caps::Sees::No, "{wrong}");
         }
+    }
+
+    /// Who paid for which calls can be read later; what was answered cannot.
+    #[test]
+    fn test_is_audited() {
+        let answer =
+            r#"echo '{"type":"result","is_error":false,"result":"blue, a private answer"}'"#;
+        let ask = Ask::new("gw", &picture_fake(answer));
+        let lines = || {
+            let all = crate::audit::tail(crate::audit::Scope::Hub(&ask.hub), "settings", 50);
+            all.into_iter()
+                .filter(|l| l["key"] == "gw.test")
+                .collect::<Vec<_>>()
+        };
+        ask.test(None);
+        ask.test(Some(("reasoning".to_owned(), json!("max"))));
+        // One line per Test, newest first.
+        let all = lines();
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(
+            (&all[0]["group"], &all[0]["via"]),
+            (&json!("ai"), &json!("cli"))
+        );
+        assert_eq!(all[0]["new"]["try"], json!({"reasoning": "max"}));
+        assert_eq!(all[1]["new"]["try"], json!(null));
+        assert_eq!(
+            all[1]["new"]["models"][0],
+            json!({"model": "gw-big", "status": "ok", "picture": "no", "tried": null})
+        );
+        assert_eq!(all[0]["new"]["models"][0]["tried"], "accepted");
+        // Neither the key nor what a provider wrote, also when a call fails.
+        let fails =
+            "#!/bin/sh\necho \"API Error: 401 private for $ANTHROPIC_AUTH_TOKEN\" >&2; exit 1\n";
+        util::write_script(&ask.tools.claude, fails);
+        ask.test(None);
+        let all = lines();
+        assert_eq!(all[0]["new"]["models"][0]["status"], "no_permission");
+        let text = json!(all).to_string();
+        assert!(!text.contains("private") && !text.contains(KEY), "{text}");
     }
 
     #[test]

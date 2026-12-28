@@ -494,7 +494,8 @@ fn ai_test_cmd(
     (p, try_value): (&str, Option<(String, serde_json::Value)>),
     json_out: bool,
 ) -> Result<u8, String> {
-    let res = dtech_aidlc_core::runner_loop::ai_test(hub, home, env, kc, tools, p, try_value)?;
+    let res =
+        dtech_aidlc_core::runner_loop::ai_test(hub, home, env, kc, tools, p, try_value, Via::Cli)?;
     if json_out {
         println!(
             "{}",
