@@ -17,6 +17,7 @@ pub mod logo;
 pub mod markdown;
 pub mod mermaid;
 pub mod mermaid_link;
+pub mod mockup;
 pub mod monitor;
 pub mod palette;
 pub mod resources;

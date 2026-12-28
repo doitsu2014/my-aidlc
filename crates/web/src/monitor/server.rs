@@ -84,6 +84,32 @@ fn frame_response() -> axum::response::Response {
     resp
 }
 
+/// The policy of `/mockup-frame`. The inner frame inherits it, and mockups use inline scripts and
+/// styles; with a nonce the browser would ignore `'unsafe-inline'`. `default-src 'none'` is also
+/// what keeps the inner frame from any address.
+pub(crate) const MOCKUP_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+
+/// The outer page of a mockup preview: an empty inner frame and the script that fills it.
+fn mockup_frame_response() -> axum::response::Response {
+    let html = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Mockup</title><style>html,body{{margin:0;height:100%;background:#fff}}iframe{{display:block;width:100%;height:100%;border:0}}</style></head><body><iframe sandbox=\"allow-scripts\" title=\"Mockup\"></iframe><script>{}</script></body></html>",
+        http::MOCKUP_FRAME_JS
+    );
+    let mut resp = axum::response::Response::new(Body::from(html));
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(MOCKUP_CSP),
+    );
+    // No policy directive stops `<link rel="prerender">` and WebRTC; this does.
+    headers.insert("connection-allowlist", HeaderValue::from_static("()"));
+    resp
+}
+
 /// The single seam production and the tests both use.
 pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
     let options = LeptosOptions::builder()
@@ -123,6 +149,7 @@ pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
             get(|| async { asset("text/javascript; charset=utf-8", http::EDITOR_JS.as_bytes()) }),
         )
         .route("/mermaid-frame", get(|| async { frame_response() }))
+        .route("/mockup-frame", get(|| async { mockup_frame_response() }))
         .route("/pkg/{file}", get(site_file))
         .fallback(api)
         .with_state(ctx.clone())
@@ -159,7 +186,7 @@ fn page_or_asset(path: &str, hub: bool) -> Option<bool> {
         "/" | "/monitor" | "/settings" | "/chart.umd.min.js" | "/editor.min.js"
         | "/mermaid-frame" => Some(true),
         "/extensions" => Some(!hub),
-        "/assistant" => Some(hub),
+        "/assistant" | "/mockup-frame" => Some(hub),
         p if p.starts_with("/pkg/") => Some(true),
         p if p == "/board" || p.starts_with("/board/") => Some(hub && http::board_page(p)),
         _ => None,
@@ -910,6 +937,33 @@ mod tests {
         let (status, _, _) = call(&ctx, "GET", "/mermaid-frame?x=1", &[]);
         assert_eq!(status, 404);
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC29: the closed frame of a mockup, with exactly the headers and sandboxes of the spec.
+    #[test]
+    fn mockup_frame_policy_is_exact() {
+        let (hub, parent, _) = fixture_hub(&[]);
+        let (repo, parent2, _) = fixture(&[]);
+
+        let (status, h, body) = call(&hub, "GET", "/mockup-frame", &[]);
+
+        assert_eq!(status, 200);
+        assert_eq!(h["content-security-policy"], "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
+        assert_eq!(h.get_all("content-security-policy").iter().count(), 1);
+        assert_eq!(h["connection-allowlist"], "()");
+        assert_eq!(h["content-type"], "text/html; charset=utf-8");
+        assert_eq!(body.matches("<iframe").count(), 1, "{body}");
+        assert!(
+            body.contains("<iframe sandbox=\"allow-scripts\" title"),
+            "{body}"
+        );
+        assert_eq!(body.matches("</script>").count(), 1, "{body}");
+        let (_, h, _) = call(&hub, "GET", "/mermaid-frame", &[]);
+        assert!(!h.contains_key("connection-allowlist"), "only on this page");
+        assert_eq!(call(&hub, "GET", "/mockup-frame?x=1", &[]).0, 404);
+        assert_eq!(call(&repo, "GET", "/mockup-frame", &[]).0, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+        std::fs::remove_dir_all(parent2).unwrap();
     }
 
     /// Every `.rs` file under `src/app`, as `(path, text)`.

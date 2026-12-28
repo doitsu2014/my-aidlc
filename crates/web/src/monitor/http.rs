@@ -40,6 +40,9 @@ pub(crate) const MERMAID_JS: &str = include_str!("assets/mermaid.min.js");
 /// The first-party glue that drives `mermaid.render` inside the frame and talks to the page by `postMessage`.
 pub(crate) const FRAME_JS: &str = include_str!("assets/mermaid-frame.js");
 
+/// The first-party script of `/mockup-frame`, which puts a mockup into its inner frame.
+pub(crate) const MOCKUP_FRAME_JS: &str = include_str!("assets/mockup-frame.js");
+
 /// The Markdown editor: CodeMirror 6 + @replit/codemirror-vim, built from `crates/web/editor/entry.js`.
 /// Pinned: @codemirror/state 6.7.6, view 6.44.3, commands 6.11.2, language 6.13.1, search 6.7.3,
 /// lang-markdown 6.5.3, @lezer/highlight 1.2.5, @replit/codemirror-vim 6.4.0; built with esbuild 0.28.2.
