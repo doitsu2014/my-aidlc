@@ -13,7 +13,7 @@
 | `images.mjs` | images in a message and in a task description, their limits, and models that do not see them | yes, job `site` |
 | `profiles.mjs` | the level, the parameters, the image marks and the Test of an AI profile | yes, job `site` |
 | `mockup.mjs` | the closed frame of a mockup, attacked | yes, job `site` |
-| `artifacts.mjs` | the images of a stage: list, groups, enlarged, all by keyboard | yes, job `site` |
+| `artifacts.mjs` | the images of a stage, and its file: edit, resets, refused saves, by keyboard | yes, job `site` |
 | `layout.mjs` | every page and dialog: size, repeats, contrast, sideways scroll, keyboard | yes, job `site` |
 
 Build once, then run any of them:
@@ -142,7 +142,8 @@ Assistant page which values a reply does not send. The two provider addresses ar
   that the sandbox alone does not stop also runs in a single sandboxed frame, where it must be seen. If such a control
   fails, the check above it proves nothing.
 - `artifacts.mjs`: a running Build with 64 images, 40 of them in subfolders; images from before a return, one of 26 MB and
-  a symlink. `picture(n)` of the fixture makes the images.
+  a symlink. `picture(n)` of the fixture makes the images. Then the editor: each of the six files, the stages a save
+  resets, a session that starts and a file that changes meanwhile. A second argument `images` or `files` runs one half.
 
 ## layout.mjs: how much each page shows
 
