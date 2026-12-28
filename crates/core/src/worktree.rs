@@ -463,14 +463,14 @@ pub enum LockError {
     Io(String),
 }
 
-/// Takes the intent's lock without waiting: an OS file lock on `.trash/<id>.lock`, which is always
-/// empty and never deleted.
-pub fn lock(hub: &Path, id: &str) -> Result<IntentLock, LockError> {
-    let places = Places::of(hub, id).map_err(LockError::Io)?;
-    let trash = places.root.join(".trash");
-    let io = |p: &Path, e: std::io::Error| LockError::Io(format!("{}: {e}", p.display()));
-    std::fs::create_dir_all(&places.root).map_err(|e| io(&places.root, e))?;
-    if !child_dir(&places.root, ".trash").map_err(LockError::Io)? {
+/// Opens `.trash/<name>` for an OS file lock. The file is always empty and never deleted. Creates
+/// `.trash` with its `.gitignore` when it is missing.
+pub(crate) fn open_lock(hub: &Path, name: &str) -> Result<(PathBuf, std::fs::File), String> {
+    let root = hub.join(".dtech-aidlc").join("worktrees");
+    let trash = root.join(".trash");
+    let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    std::fs::create_dir_all(&root).map_err(|e| io(&root, e))?;
+    if !child_dir(&root, ".trash")? {
         match std::fs::create_dir(&trash) {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(io(&trash, e)),
             _ => {}
@@ -487,9 +487,9 @@ pub fn lock(hub: &Path, id: &str) -> Result<IntentLock, LockError> {
             }
         }
     }
-    let path = trash.join(format!("{id}.lock"));
+    let path = trash.join(name);
     if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
-        return Err(LockError::Io(format!("{} is not a file", path.display())));
+        return Err(format!("{} is not a file", path.display()));
     }
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -497,10 +497,21 @@ pub fn lock(hub: &Path, id: &str) -> Result<IntentLock, LockError> {
         .write(true)
         .open(&path)
         .map_err(|e| io(&path, e))?;
+    Ok((path, file))
+}
+
+/// Takes the intent's lock without waiting: an OS file lock on `.trash/<id>.lock`.
+pub fn lock(hub: &Path, id: &str) -> Result<IntentLock, LockError> {
+    if !util::valid_id(id) {
+        return Err(LockError::Io(format!("invalid intent id: {id}")));
+    }
+    let (path, file) = open_lock(hub, &format!("{id}.lock")).map_err(LockError::Io)?;
     match file.try_lock() {
         Ok(()) => Ok(IntentLock(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(LockError::Busy),
-        Err(std::fs::TryLockError::Error(e)) => Err(io(&path, e)),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(LockError::Io(format!("{}: {e}", path.display())))
+        }
     }
 }
 
