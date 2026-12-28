@@ -742,7 +742,7 @@ fn lock(hub: &Path, id: &str) -> Result<IntentLock, Refused> {
         LockError::Busy => refuse(
             409,
             "busy",
-            format!("Another deletion or a session start is running for `{id}`. Nothing was deleted. Try again in a few seconds."),
+            format!("The files of `{id}` are in use by another deletion, a save or a session start. Nothing was deleted. Try again in a few seconds."),
         ),
         LockError::Io(m) => refuse(500, "lock_failed", m),
     })

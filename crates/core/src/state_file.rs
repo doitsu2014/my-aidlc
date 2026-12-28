@@ -88,7 +88,6 @@ impl<T> Change<T> {
     /// Renames `from` to `to` after the state is written and before the lock is released. A crash
     /// between the two leaves the new version in the state and the old text in the file, so an
     /// approval is refused. The order must not be changed.
-    #[allow(dead_code)] // Its caller, the save of a stage file, is the next step.
     pub fn then_rename(mut self, from: PathBuf, to: PathBuf) -> Self {
         self.rename = Some((from, to));
         self
@@ -126,6 +125,11 @@ fn read_text(root: &Path, id: &str) -> Result<(String, Value), StateError> {
 
 /// The state of an intent. It needs no lock, because the file is replaced in one step.
 pub(crate) fn read(root: &Path, id: &str) -> Result<Value, String> {
+    Ok(read_state(root, id)?)
+}
+
+/// [`read`], with the kind of the failure.
+pub(crate) fn read_state(root: &Path, id: &str) -> Result<Value, StateError> {
     Ok(read_text(root, id)?.1)
 }
 

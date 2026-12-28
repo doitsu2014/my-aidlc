@@ -594,6 +594,12 @@ pub fn go_back(
         id,
         &format!("**Not answered: a person sent the intent back to {to}.** {reason}"),
     )?;
+    requeue(hub, id, now_ms).map_err(|_| failed())?;
+    Ok(json!({"stage": to, "runner": view(hub, id)}))
+}
+
+/// Queues an intent that waited on a person; a paused one stays paused, an unmanaged one stays so.
+pub(crate) fn requeue(hub: &Path, id: &str, now_ms: i64) -> Result<(), String> {
     update(hub, id, |cur| -> Result<Run, ()> {
         let mut r = cur.ok_or(())?;
         if matches!(
@@ -605,10 +611,9 @@ pub fn go_back(
             r.queued_at = now_ms;
         }
         Ok(r)
-    })
-    .map_err(|_| failed())?
+    })?
     .ok();
-    Ok(json!({"stage": to, "runner": view(hub, id)}))
+    Ok(())
 }
 
 /// Board Pause: holds a managed, open intent. A running session is stopped by the runner on its

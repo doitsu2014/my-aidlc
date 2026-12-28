@@ -14,10 +14,10 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const PENDING: &str = "pending";
-const READY: &str = "ready";
-const APPROVED: &str = "approved";
-const SKIPPED: &str = "skipped";
+pub(crate) const PENDING: &str = "pending";
+pub(crate) const READY: &str = "ready";
+pub(crate) const APPROVED: &str = "approved";
+pub(crate) const SKIPPED: &str = "skipped";
 pub const DONE: &str = "done";
 pub const CLOSED: &str = "closed";
 
@@ -100,7 +100,7 @@ fn stage(id: &str) -> Result<&'static Stage, String> {
     stages::get(id).ok_or_else(|| format!("unknown stage {id}; stages: {}", stages::ids()))
 }
 
-fn log(st: &mut Value, via: &str, action: &str, stage: &str, note: Option<&str>) {
+pub(crate) fn log(st: &mut Value, via: &str, action: &str, stage: &str, note: Option<&str>) {
     let mut e = json!({
         "at": util::now_iso(), "action": action, "stage": stage,
         "by": util::who(), "via": via, "origin": util::origin(),
@@ -116,7 +116,7 @@ fn log(st: &mut Value, via: &str, action: &str, stage: &str, note: Option<&str>)
 
 /// Runs one operation and records its telemetry event. Events carry ids, names and timings
 /// only: never titles, notes or artifact text.
-fn traced(
+pub(crate) fn traced(
     root: &Path,
     via: &str,
     event: &str,
@@ -357,15 +357,17 @@ fn row_revision<'a>(st: &'a Value, s: &Stage) -> &'a Value {
     }
 }
 
-/// One stage's artifact for the board viewer: `{stage, path, revision, text}`; `text` is null
-/// when the file does not exist.
+/// One stage's artifact for the board viewer: `{stage, path, revision, text, opened}`; `text` and
+/// `opened` (the version of that text) are null when the file does not exist.
 pub fn artifact(root: &Path, id: &str, stage_id: &str) -> Result<Value, String> {
     let s = stage(stage_id)?;
     let st = state_file::read(root, id)?;
     let p = intent_dir(root, id).join(s.artifact);
+    let text = std::fs::read_to_string(&p).ok();
+    let opened = text.as_ref().map(|t| util::fingerprint(t.as_bytes()));
     Ok(
         json!({"stage": s.id, "path": util::rel(root, &p), "revision": row_revision(&st, s),
-              "text": std::fs::read_to_string(&p).ok()}),
+              "text": text, "opened": opened}),
     )
 }
 
@@ -900,7 +902,7 @@ fn review_revision(root: &Path, id: &str, stage: &Stage, state: &Value) -> Resul
 
 /// Checks that `text` holds every heading of the stage, with those its extensions add, and for a
 /// hub's spec the Affected repos table. Returns the revisions of the extensions (hub only).
-fn check_text(root: &Path, st: &Value, s: &Stage, text: &str) -> Result<Option<Value>, String> {
+pub(crate) fn check_text(root: &Path, st: &Value, s: &Stage, text: &str) -> Result<Option<Value>, String> {
     let rel = util::rel(root, &intent_dir(root, &id_of(st)).join(s.artifact));
     let hub = hub_rules(root, st);
     // Mode 1 keeps 2.17.0's template-only check (the agent file is not read).
@@ -1038,8 +1040,39 @@ fn mark_ready(
     }
     if let Some(e) = st["stages"][s.id].as_object_mut() {
         e.remove("stale");
+        e.remove("edited");
     }
     Ok(revision)
+}
+
+/// Makes the stage `ready` at the version a person wrote. It is not a [`reset_from`]: the stage
+/// gets no `stale` and no note, so it goes to its gate and is not written again.
+pub(crate) fn set_edited(
+    st: &mut Value,
+    s: &Stage,
+    artifact_revision: &str,
+    extensions: Option<Value>,
+    by: &str,
+) {
+    let revision = if s.id == "build" {
+        format!("plan:{artifact_revision}")
+    } else {
+        artifact_revision.to_owned()
+    };
+    let mut row = json!({
+        "status": READY, "artifact_revision": artifact_revision, "revision": revision,
+        "review_revision": revision, "edited": {"by": by, "at": util::now_iso()},
+    });
+    if let Some(p) = st["stages"][s.id].get("policy") {
+        row["policy"] = p.clone();
+    }
+    if let Some(x) = extensions {
+        row["extensions"] = x;
+    }
+    if s.id == "build" {
+        row["plan_accepted_revision"] = Value::Null;
+    }
+    st["stages"][s.id] = row;
 }
 
 /// The stages that change the worktrees, so their report commits.
@@ -1210,7 +1243,7 @@ fn gate_inner(
     }
     // The version of the first read is the one decided on, also when the caller named none.
     let mut fixed = None;
-    let ((rev, reset), st) = state_file::change(root, id, |st| {
+    let ((rev, reset, plan_accepted), st) = state_file::change(root, id, |st| {
         let cur = current(st);
         if cur == CLOSED {
             let m = if approving {
@@ -1231,6 +1264,32 @@ fn gate_inner(
             != (expected.clone(), hash.clone())
         {
             return Err(stale_revision());
+        }
+        let edited = approving
+            && cur == s.id
+            && status == READY
+            && st["stages"][s.id]["edited"].is_object();
+        // An edited plan: approving it would approve a Build that did not run.
+        let edited_plan = edited
+            && s.id == "build"
+            && expected.as_deref().is_some_and(|r| r.starts_with("plan:"));
+        if edited_plan {
+            if st["stages"]["build"]["plan_accepted_revision"].is_string() {
+                return Err(refuse(
+                    409,
+                    "plan_accepted",
+                    "the plan is accepted already; the next session implements it",
+                ));
+            }
+            let rev = revision.or(expected.as_deref()).unwrap_or_default().to_owned();
+            check_bound(root, id, st, s, &rev)?;
+            check_policy(root, via, id, st, s)?;
+            // Before `refuse_changed`: a returned Build can have uncommitted files, and accepting
+            // a plan approves no code.
+            st["stages"]["build"]["plan_accepted_revision"] = json!(rev);
+            log(st, via, "plan-accept", s.id, note);
+            log_decision(st, decision, Some(&rev), note, via);
+            return Ok(Change::save((Some(rev), Vec::new(), true)).while_same(file, hash));
         }
         if approving && cur == s.id && status == READY {
             refuse_changed(root, st, s)?;
@@ -1262,8 +1321,8 @@ fn gate_inner(
                 ));
             }
             // A commit made after the Build report changes its revision, also for a caller that
-            // names none.
-            if approving && s.id == "build" && !frozen_names(st).is_empty() {
+            // names none. So does a crash while an edited file was saved.
+            if approving && (edited || (s.id == "build" && !frozen_names(st).is_empty())) {
                 if let Some(r) = expected.as_deref() {
                     check_bound(root, id, st, s, r)?;
                 }
@@ -1273,11 +1332,7 @@ fn gate_inner(
             refuse_unpushed(root, st)?;
         }
         let rev = revision.map(str::to_owned).or(expected);
-        let origin = if via == "board" {
-            "app"
-        } else {
-            util::origin()
-        };
+        let origin = decision_origin(via);
         let mut reset = Vec::new();
         if approving && s.id == "design" && hub_rules(root, st) {
             freeze_repos(root, st, rev.as_deref().unwrap_or_default())
@@ -1306,17 +1361,14 @@ fn gate_inner(
             );
         }
         log(st, via, decision, s.id, note);
-        let h = st["history"]
-            .as_array_mut()
-            .and_then(|a| a.last_mut())
-            .expect("logged");
-        h["decision"] = json!(decision);
-        h["actor"] = json!("local");
-        h["revision"] = json!(rev);
-        h["reason"] = json!(note);
-        h["origin"] = json!(origin);
-        Ok(Change::save((rev, reset)).while_same(file, hash))
+        log_decision(st, decision, rev.as_deref(), note, via);
+        Ok(Change::save((rev, reset, false)).while_same(file, hash))
     })?;
+    if plan_accepted {
+        return Ok(
+            json!({"id": id, "stage": s.id, "status": READY, "action": "Plan accepted. The next session implements it.", "revision": rev}),
+        );
+    }
     if approving {
         let next = brief(root, &st).map_err(|m| refuse(500, "gate_failed", m))?;
         Ok(
@@ -1328,6 +1380,31 @@ fn gate_inner(
             "action": format!("Rerun {} {id}; the agent reads the note and revises {}.", s.command(), s.artifact),
             "revision": rev,
         }))
+    }
+}
+
+fn decision_origin(via: &str) -> &'static str {
+    if via == "board" {
+        "app"
+    } else {
+        util::origin()
+    }
+}
+
+/// Adds what a gate decision binds to, to the history entry just logged.
+fn log_decision(
+    st: &mut Value,
+    decision: &str,
+    revision: Option<&str>,
+    note: Option<&str>,
+    via: &str,
+) {
+    if let Some(h) = st["history"].as_array_mut().and_then(|a| a.last_mut()) {
+        h["decision"] = json!(decision);
+        h["actor"] = json!("local");
+        h["revision"] = json!(revision);
+        h["reason"] = json!(note);
+        h["origin"] = json!(decision_origin(via));
     }
 }
 
@@ -1569,8 +1646,15 @@ fn reset_from(
     if hub_rules(root, st) && dir.join(STAGES[idx].artifact).is_file() {
         st["stages"][STAGES[idx].id]["stale"] = json!(true);
     }
+    reset_later(st, dir, &STAGES[idx])
+}
+
+/// Sends every stage after `s` to pending; one whose artifact is on disk is marked stale. Returns
+/// those that were not pending.
+pub(crate) fn reset_later(st: &mut Value, dir: &Path, s: &Stage) -> Vec<&'static str> {
+    let after = stages::index(s.id).map_or(STAGES.len(), |i| i + 1);
     let mut reset = Vec::new();
-    for later in &STAGES[idx + 1..] {
+    for later in &STAGES[after..] {
         if status_of(st, later.id) != PENDING {
             reset.push(later.id);
         }
@@ -1773,20 +1857,8 @@ pub fn agent_review(
                 let next = brief(root, st)?;
                                 Ok(done(json!({"id": id, "stage": s.id, "status": APPROVED, "revision": actual, "next": next["stage"], "action": next["action"]})))
             } else {
-                let idx = stages::index(s.id).expect("known stage");
                 st["stages"][s.id] = json!({"status": PENDING, "note": format!("rejected: {note}"), "review_revision": actual});
-                let dir = intent_dir(root, id);
-                let mut reset = Vec::new();
-                for later in &STAGES[idx + 1..] {
-                    if status_of(st, later.id) != PENDING {
-                        reset.push(later.id);
-                    }
-                    st["stages"][later.id] = if dir.join(later.artifact).is_file() {
-                        json!({"status": PENDING, "stale": true})
-                    } else {
-                        json!({"status": PENDING})
-                    };
-                }
+                let reset = reset_later(st, &intent_dir(root, id), s);
                 log_agent_review(st, "reject", s.id, &actual, Some(note));
                                 Ok(done(json!({"id": id, "stage": s.id, "status": PENDING, "reset": reset, "revision": actual, "action": format!("Rerun {} {id}; the agent reads the review note and revises {}.", s.command(), s.artifact)})))
             }
@@ -1902,9 +1974,21 @@ fn completed_at<'a>(st: &'a Value, stage: &str) -> Option<&'a str> {
     st["stages"][stage]["at"].as_str().or_else(|| {
         let reports = st["history"].as_array()?.iter().rev();
         reports
-            .filter(|e| e["action"] == "report" && e["stage"] == stage)
+            .filter(|e| matches!(e["action"].as_str(), Some("report" | "edit")) && e["stage"] == stage)
             .find_map(|e| e["at"].as_str())
     })
+}
+
+/// Whether the file of an approved stage no longer has its approved version. The hub cannot stop a
+/// change on disk, so it is named. An approval from before versions were recorded says nothing.
+fn changed_after_approval(root: &Path, id: &str, st: &Value, s: &Stage) -> bool {
+    let row = &st["stages"][s.id];
+    let Some(approved) = row["revision"].as_str().filter(|_| row["status"] == APPROVED) else {
+        return false;
+    };
+    // Build's version is `build:<code>:plan:<file>`.
+    let approved = approved.rsplit_once("plan:").map_or(approved, |(_, file)| file);
+    file_hash(&intent_dir(root, id).join(s.artifact)).as_deref() != Some(approved)
 }
 
 pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
@@ -1924,6 +2008,8 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
         }
         if let Some(s) = row["stage"].as_str().and_then(stages::get) {
             row["at"] = json!(completed_at(&st, s.id));
+            row["edited"] = st["stages"][s.id]["edited"].clone();
+            row["file_changed"] = json!(changed_after_approval(root, id, &st, s));
             row["proof"] = proof::of(root, id, &st, s);
             if s.id == "build" && row["status"] != PENDING {
                 row["proof"]["work"] = changes::stage_work(root, &st, s.id);

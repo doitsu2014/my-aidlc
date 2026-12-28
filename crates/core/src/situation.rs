@@ -263,7 +263,7 @@ fn sent_back(d: &Value, stage: &str) -> bool {
         .filter(|e| e["stage"] == stage)
         .find_map(|e| match e["action"].as_str() {
             Some("back" | "reject") => Some(true),
-            Some("report") => Some(false),
+            Some("report" | "edit") => Some(false),
             _ => None,
         })
         .unwrap_or(false)

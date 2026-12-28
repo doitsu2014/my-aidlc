@@ -33,7 +33,7 @@ const USAGE_EVERY_MS: i64 = 15_000;
 const CI_EVERY_MS: i64 = 60_000;
 
 /// Why a queued run does not start yet.
-const BEING_REMOVED: &str = "its worktrees are being removed";
+const BEING_REMOVED: &str = "its files are in use by a removal or a save";
 const STILL_STOPPING: &str = "its earlier session is still stopping";
 
 /// The runner's side of one running session: what it says, and the messages sent to it.

@@ -236,7 +236,7 @@ mod tests {
             "identity and independence are not authenticated",
             "Never dispatch Deploy or Maintain",
             "Test boundary",
-            "no per-intent lock",
+            "Each write of the state is locked, but the work of a stage is not.",
             "untrusted guidance",
             "ambiguous",
             "dtech-aidlc-loop-manager",

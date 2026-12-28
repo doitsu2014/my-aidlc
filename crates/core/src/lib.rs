@@ -44,6 +44,7 @@ pub mod session_usage;
 pub mod ship;
 pub mod situation;
 pub mod spawn;
+pub mod stage_edit;
 pub mod stages;
 mod state_file;
 pub mod store;
