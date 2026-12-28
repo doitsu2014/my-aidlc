@@ -4,7 +4,9 @@
 //!
 //! A recorded Test (`ai_tests`) is `{at, results, pictures, tried}`:
 //! - `pictures`: `[{model, base_url, format, value: "yes"|"no", at}]`
-//! - `tried`: `[{model, base_url, format, key, value, result: "accepted"|"refused", at}]`
+//! - `tried`: `[{model, base_url, format, key, value, thinking: "on"|"off", result:
+//!   "accepted"|"refused", at}]`. `thinking` is the state the call had. Only temperature and top_p
+//!   have it, because they depend on it; without it their result counts for neither state.
 
 use crate::ai::{Profile, ALIASES};
 use serde_json::{json, Value};
@@ -263,11 +265,12 @@ impl Tests {
         }
     }
 
-    /// The newest result of trying `value`.
-    fn tried(&self, key: &str, value: &Value, model: &str) -> Option<&Value> {
+    /// The newest result of trying `value` in this thinking state.
+    fn tried(&self, key: &str, value: &Value, model: &str, thinking: bool) -> Option<&Value> {
         self.tried
             .iter()
             .filter(|t| t["key"] == key && same_value(&t["value"], value))
+            .filter(|t| !depends_on_thinking(key) || t["thinking"] == thinking_state(thinking))
             .filter(|t| same_model(t["model"].as_str(), model))
             .max_by_key(|t| t["at"].as_str().unwrap_or_default())
     }
@@ -277,6 +280,20 @@ impl Tests {
             .iter()
             .filter(|t| same_model(t["model"].as_str(), model))
             .max_by_key(|t| t["at"].as_str().unwrap_or_default())
+    }
+}
+
+/// Whether a value of `key` can work with thinking on and not with it off, or the other way round.
+pub fn depends_on_thinking(key: &str) -> bool {
+    matches!(key, "temperature" | "top_p")
+}
+
+/// How a recorded Test names the thinking state.
+pub fn thinking_state(on: bool) -> &'static str {
+    if on {
+        "on"
+    } else {
+        "off"
     }
 }
 
@@ -319,7 +336,7 @@ pub fn works(
         return Known::No;
     }
     let Some(row) = row else {
-        return match tests.tried(key, value, model) {
+        return match tests.tried(key, value, model, thinking) {
             Some(t) if t["result"] == "accepted" => {
                 Known::Accepted(t["at"].as_str().unwrap_or_default().to_owned())
             }
@@ -375,7 +392,7 @@ pub fn why_not(key: &str, provider: Provider, model: &str, thinking: bool) -> St
                 .to_owned()
         }
         "temperature" | "top_p" => {
-            let state = if thinking { "on" } else { "off" };
+            let state = thinking_state(thinking);
             format!("Not offered: it has no effect on {shown} while thinking is {state}.")
         }
         _ => format!("Not offered for {shown}."),
@@ -815,8 +832,10 @@ mod tests {
             json!({"model": "m", "key": key, "value": value,
             "result": result, "at": "1", "base_url": "https://gw.example"})
         };
+        let mut temperature = tried("temperature", json!(0.3), "accepted");
+        temperature["thinking"] = json!("on");
         let stored = json!({"tried": [tried("reasoning", json!("high"), "accepted"),
-            tried("reasoning", json!("low"), "refused"), tried("temperature", json!(0.3), "accepted")]});
+            tried("reasoning", json!("low"), "refused"), temperature]});
         let o = offers(&p, &["m".to_owned()], &Tests::of(&p, &stored));
         let on = &o["thinking_on"];
         assert_eq!(on["reasoning"]["values"], json!([]));
@@ -829,6 +848,28 @@ mod tests {
             json!([{"value": 0.3, "at": "1"}])
         );
         assert_eq!(on["temperature"]["range"], Value::Null);
+    }
+
+    /// A record from before the state was stored counts for neither.
+    #[test]
+    fn tried_temperature_counts_only_for_its_thinking_state() {
+        let p = profile(json!({"kind": "endpoint", "base_url": "https://gw.example"}));
+        let accepted = |state: Value| {
+            let mut tried = json!({"model": "m", "key": "temperature", "value": 0.3,
+                "result": "accepted", "at": "1", "base_url": "https://gw.example"});
+            if state != Value::Null {
+                tried["thinking"] = state;
+            }
+            let tests = Tests::of(&p, &json!({"tried": [tried]}));
+            let offers = offers(&p, &["m".to_owned()], &tests);
+            ["thinking_on", "thinking_off"].map(|set| {
+                let accepted = offers[set]["temperature"]["accepted"].as_array();
+                accepted.is_some_and(|a| !a.is_empty())
+            })
+        };
+        assert_eq!(accepted(json!("on")), [true, false]);
+        assert_eq!(accepted(json!("off")), [false, true]);
+        assert_eq!(accepted(Value::Null), [false, false]);
     }
 
     #[test]

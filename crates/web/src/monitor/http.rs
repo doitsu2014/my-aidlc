@@ -1300,10 +1300,9 @@ fn get_artifact(h: &home::Root, id: &str, stage: &str) -> Response {
         Ok(v) => v,
         Err(e) => return intent_err(e),
     };
-    match stage_edit::status(&h.path, id, stage) {
-        Ok(edit) => v["edit"] = edit,
-        Err(e) => return edit_err(e),
-    }
+    // Without a status the file can still be read, only not edited.
+    v["edit"] = stage_edit::status(&h.path, id, stage)
+        .unwrap_or_else(|e| serde_json::json!({"allowed": false, "reason": e.message}));
     Response::json(v)
 }
 
@@ -4336,6 +4335,34 @@ pub(crate) mod tests {
         assert!(v["message"].as_str().unwrap().contains("Pause the intent"));
         assert_eq!(st_bytes(&ctx, &id), before);
         assert_eq!(opened(&ctx, &token, &path)["text"], from["text"]);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn get_artifact_without_an_edit_status_still_shows_the_text() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent_at(&ctx, "unreadable", "plan");
+        let path = format!("/api/intents/{id}/artifacts/plan");
+        let before = opened(&ctx, &token, &path);
+        runner::enqueue(&hub, &id, 1).unwrap();
+        dtech_aidlc_core::db::open_default()
+            .unwrap()
+            .execute(
+                "UPDATE runner SET json = 'broken' WHERE hub = ?1 AND intent = ?2",
+                [&dtech_aidlc_core::db::key(&hub), &id],
+            )
+            .unwrap();
+
+        let r = get(&ctx, &path, &token);
+
+        assert_eq!(r.status, 200);
+        let v = json(&r);
+        assert!(v["text"].is_string());
+        assert_eq!(v["text"], before["text"]);
+        assert_eq!(v["edit"]["allowed"], false);
+        let reason = v["edit"]["reason"].as_str().unwrap();
+        assert!(reason.contains("runner state"), "{reason}");
         std::fs::remove_dir_all(parent).unwrap();
     }
 

@@ -633,8 +633,8 @@ pub(crate) fn runner_transcript(config: &Path, session: &str) -> Option<PathBuf>
     source_path(config, &path, session).ok()
 }
 
-/// Deletes everything Claude Code kept of one session: `<config>/projects/*/<session>/` and
-/// `<session>.jsonl`, the transcript last, so that a failed call can be repeated; and
+/// Deletes everything Claude Code kept of one session: `<config>/session-env/<session>/`,
+/// `<config>/projects/*/<session>/` and `<session>.jsonl`, the transcript last, so that a failed call can be repeated; and
 /// `<tmp>/claude-*/*/<session>/` in each of `tmps`. The roots themselves may be links. Below them no
 /// link is followed: what is behind one stays and is reported, as is every other failure.
 pub fn delete_session_files(config: &Path, tmps: &[PathBuf], session: &str) -> Result<(), String> {
@@ -643,6 +643,7 @@ pub fn delete_session_files(config: &Path, tmps: &[PathBuf], session: &str) -> R
     }
     let mut errors = Vec::new();
     if let Some(root) = existing_root(config, &mut errors) {
+        delete_plain(&root.join("session-env").join(session), &root, &mut errors);
         for project in folders(&root.join("projects"), &mut errors) {
             delete_plain(&project.join(session), &root, &mut errors);
             delete_plain(
@@ -711,10 +712,11 @@ fn delete_plain(path: &Path, root: &Path, errors: &mut Vec<String>) {
         return;
     };
     let mut on_the_way = path.ancestors().take_while(|p| *p != root);
-    let linked = on_the_way
-        .any(|p| std::fs::symlink_metadata(p).map_or(true, |m| m.file_type().is_symlink()));
-    let deleted = if linked {
-        Err("is behind a link, so it was not deleted".to_owned())
+    let link = on_the_way
+        .find(|p| std::fs::symlink_metadata(p).map_or(true, |m| m.file_type().is_symlink()));
+    let deleted = if let Some(link) = link {
+        let link = link.display();
+        Err(format!("is behind a link ({link}), so it was not deleted"))
     } else if found.is_dir() {
         std::fs::remove_dir_all(path).map_err(|e| e.to_string())
     } else {
@@ -868,6 +870,39 @@ pub(crate) mod tests {
         for bad in ["", "..", "a/b", "*"] {
             assert!(delete_session_files(&config, &[], bad).is_err(), "{bad}");
         }
+    }
+
+    /// Claude Code makes this folder for every session and leaves it empty.
+    #[cfg(unix)]
+    #[test]
+    fn delete_session_files_removes_the_empty_session_env_folder() {
+        let d = session_dir("env");
+        let env = d.join("session-env");
+        for session in ["s-1", "s-2"] {
+            std::fs::create_dir_all(env.join(session)).unwrap();
+        }
+
+        delete_session_files(&d, &[], "s-1").unwrap();
+
+        assert!(!env.join("s-1").exists());
+        assert!(env.join("s-2").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_session_files_behind_a_linked_projects_folder_names_the_link() {
+        let d = session_dir("projects-link");
+        let (config, away) = (d.join("c"), d.join("away"));
+        let files = leave_session_files(&away, &d.join("t"), "s-1");
+        std::fs::create_dir_all(&config).unwrap();
+        let link = config.canonicalize().unwrap().join("projects");
+        std::os::unix::fs::symlink(away.join("projects"), &link).unwrap();
+
+        let e = delete_session_files(&config, &[], "s-1").unwrap_err();
+
+        let named = format!("behind a link ({})", link.display());
+        assert!(e.contains(&named), "{e}");
+        assert!(files[0].is_file());
     }
 
     /// A linked root is resolved. Below it a link is not followed, and that is said.

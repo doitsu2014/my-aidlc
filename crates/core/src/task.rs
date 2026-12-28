@@ -109,12 +109,26 @@ fn missing(id: &str) -> Error {
     (404, format!("no task {id}; run dtech-aidlc task list"))
 }
 
-/// Inserts or updates the task's row. An update, not a replace: `UPDATE` triggers see it. A task
-/// that was deleted since the caller read it stays deleted: that is a 404, as for every read.
-fn write(root: &Path, task: &Value) -> Result<(), Error> {
-    write_in(&open()?, root, task)
+/// Loads the task, changes it with `edit` and writes it in one IMMEDIATE transaction, so no change
+/// from any process is lost. `edit` returns the images it moved.
+fn change(
+    root: &Path,
+    id: &str,
+    edit: impl FnOnce(&Connection, &mut Value) -> Result<images::Moves, Error>,
+) -> Result<Value, Error> {
+    let fail = |e: rusqlite::Error| (500, format!("cannot write task {id}: {e}"));
+    let mut c = open()?;
+    let tx = db::immediate(&mut c).map_err(fail)?;
+    let mut t = load_in(&tx, root, id)?;
+    let moves = edit(&tx, &mut t)?;
+    write_in(&tx, root, &t)?;
+    tx.commit().map_err(fail)?;
+    moves.keep();
+    Ok(t)
 }
 
+/// Inserts or updates the task's row. An update, not a replace: `UPDATE` triggers see it. A task
+/// that was deleted since the caller read it stays deleted: that is a 404, as for every read.
 fn write_in(c: &Connection, root: &Path, task: &Value) -> Result<(), Error> {
     let id = task["id"].as_str().unwrap_or_default();
     let written = c
@@ -236,12 +250,10 @@ pub fn show(root: &Path, id: &str) -> Result<Value, Error> {
 
 /// `New`/`Active` → `Done`; a Done task is returned unchanged.
 pub fn done(root: &Path, id: &str) -> Result<Value, Error> {
-    let mut t = load(root, id)?;
-    if t["status"] != "Done" {
+    change(root, id, |_, t| {
         t["status"] = json!("Done");
-        write(root, &t)?;
-    }
-    Ok(t)
+        Ok(images::Moves::default())
+    })
 }
 
 /// The fields of a task a person can change; `None` keeps the stored value.
@@ -256,37 +268,30 @@ pub struct Edit {
 /// Changes the task's title, description, type or repo hints (any status). Hints apply to the
 /// intents added after the change; started intents keep their repos.
 pub fn update(root: &Path, id: &str, edit: Edit) -> Result<Value, Error> {
-    let mut t = load(root, id)?;
-    if let Some(title) = &edit.title {
-        let title = title.trim();
-        if title.is_empty() {
-            return Err((400, "a title is required".into()));
+    change(root, id, |tx, t| {
+        if let Some(title) = &edit.title {
+            let title = title.trim();
+            if title.is_empty() {
+                return Err((400, "a title is required".into()));
+            }
+            t["title"] = json!(title);
         }
-        t["title"] = json!(title);
-    }
-    if let Some(d) = &edit.description {
-        check_description(d)?;
-        t["description"] = json!(d);
-    }
-    if let Some(k) = edit.kind {
-        t["type"] = json!(k.as_str());
-    }
-    if let Some(h) = edit.hints {
-        check_hints(root, &h)?;
-        t["repo_hints"] = json!(h);
-    }
-    let Some(description) = edit.description else {
-        write(root, &t)?;
-        return Ok(t);
-    };
-    let fail = |e: rusqlite::Error| (500, format!("cannot write task {id}: {e}"));
-    let mut c = open()?;
-    let tx = db::immediate(&mut c).map_err(fail)?;
-    let moves = images::bind_task(&tx, root, id, &description).map_err(of_images)?;
-    write_in(&tx, root, &t)?;
-    tx.commit().map_err(fail)?;
-    moves.keep();
-    Ok(t)
+        if let Some(d) = &edit.description {
+            check_description(d)?;
+            t["description"] = json!(d);
+        }
+        if let Some(k) = edit.kind {
+            t["type"] = json!(k.as_str());
+        }
+        if let Some(h) = &edit.hints {
+            check_hints(root, h)?;
+            t["repo_hints"] = json!(h);
+        }
+        match &edit.description {
+            Some(d) => images::bind_task(tx, root, id, d).map_err(of_images),
+            None => Ok(images::Moves::default()),
+        }
+    })
 }
 
 /// Marks the task deleted, unless it has an intent that is not in `seen`: those are returned, and
@@ -387,7 +392,7 @@ fn add_intent_with(
     child: Option<(&str, Option<&str>)>,
     enqueue: fn(&Path, &str, i64) -> Result<runner::Run, String>,
 ) -> Result<Value, Error> {
-    let mut t = load(root, task_id)?;
+    let t = load(root, task_id)?;
     if t["status"] == "Done" {
         return Err((409, format!("task {task_id} is Done")));
     }
@@ -411,14 +416,17 @@ fn add_intent_with(
     let linked = seeded
         .and_then(|_| enqueue(root, &id, util::now_ms()).map_err(|e| (500, e)))
         .and_then(|_| {
-            if !t["intents"].is_array() {
-                t["intents"] = json!([]);
-            }
-            t["intents"].as_array_mut().expect("array").push(json!(id));
-            if t["status"] == "New" {
-                t["status"] = json!("Active");
-            }
-            write(root, &t)
+            // The task as it is now: a person may have changed it since the checks above.
+            change(root, task_id, |_, t| {
+                if !t["intents"].is_array() {
+                    t["intents"] = json!([]);
+                }
+                t["intents"].as_array_mut().expect("array").push(json!(id));
+                if t["status"] == "New" {
+                    t["status"] = json!("Active");
+                }
+                Ok(images::Moves::default())
+            })
         });
     if let Err(e) = linked {
         let _ = std::fs::remove_dir_all(intent::intent_dir(root, &id));
@@ -488,6 +496,10 @@ fn intent_rows(root: &Path, ids: &Value) -> Value {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    fn write(root: &Path, task: &Value) -> Result<(), Error> {
+        write_in(&open()?, root, task)
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d =
@@ -649,6 +661,40 @@ mod tests {
         assert_eq!(
             new(&root, "c", "", TaskType::Feature, vec![]).unwrap()["id"],
             "t-0002"
+        );
+    }
+
+    /// Another process changes the description while the title is saved.
+    #[test]
+    fn update_keeps_a_change_that_was_not_committed_yet() {
+        let root = tmp("lost");
+        new(&root, "a", "old", TaskType::Feature, vec![]).unwrap();
+        let mut c = open().unwrap();
+        let tx = db::immediate(&mut c).unwrap();
+        let mut t = load_in(&tx, &root, "t-0001").unwrap();
+        t["description"] = json!("new");
+        write_in(&tx, &root, &t).unwrap();
+        let title = std::thread::spawn({
+            let root = root.clone();
+            move || {
+                let title = Some("b".to_owned());
+                let edit = Edit {
+                    title,
+                    ..Edit::default()
+                };
+                update(&root, "t-0001", edit)
+            }
+        });
+        // Time for the other thread to read the task too early, which must not happen.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        tx.commit().unwrap();
+
+        title.join().unwrap().unwrap();
+
+        let t = load(&root, "t-0001").unwrap();
+        assert_eq!(
+            (&t["title"], &t["description"]),
+            (&json!("b"), &json!("new"))
         );
     }
 

@@ -278,8 +278,8 @@ fn clean_name(name: &str) -> String {
     }
 }
 
-/// Checks and stores an uploaded image that no message or task names yet. Nothing is kept when it
-/// is refused.
+/// Checks and stores an uploaded image that no message or task names yet, and deletes the expired
+/// ones, which would count toward the limit. Nothing is kept or deleted when it is refused.
 pub fn store_draft(hub: &Path, name: &str, bytes: &[u8], now_ms: i64) -> Result<Image, Refused> {
     let name = clean_name(name);
     let info = inspect(bytes).map_err(|why| {
@@ -306,6 +306,7 @@ pub fn store_draft(hub: &Path, name: &str, bytes: &[u8], now_ms: i64) -> Result<
     // The write lock also keeps `sweep` away from a file whose row is not there yet.
     let tx = db::immediate(&mut c).map_err(unavailable)?;
     let key = db::key(hub);
+    let expired = delete_expired_drafts(&tx, hub, now_ms)?;
     let drafts: i64 = tx
         .query_row(
             "SELECT COUNT(*) FROM images WHERE hub = ?1 AND kind = 'draft'",
@@ -350,7 +351,23 @@ pub fn store_draft(hub: &Path, name: &str, bytes: &[u8], now_ms: i64) -> Result<
         let _ = std::fs::remove_file(&path);
         return Err(e);
     }
+    expired.keep();
     Ok(image)
+}
+
+/// Deletes the rows of the drafts that are too old, in `tx`; their files go with [`Moves::keep`].
+fn delete_expired_drafts(tx: &Connection, hub: &Path, now_ms: i64) -> Result<Moves, Refused> {
+    let mut moves = Moves::default();
+    let expired = select(
+        tx,
+        &format!("SELECT {COLUMNS} FROM images WHERE hub = ?1 AND kind = 'draft' AND at_ms <= ?2"),
+        &[&db::key(hub), &(now_ms - DRAFT_MS)],
+    )?;
+    for image in expired {
+        delete_row(tx, hub, &image.id)?;
+        moves.dropped.push(image.path(hub).map_err(unavailable)?);
+    }
+    Ok(moves)
 }
 
 const COLUMNS: &str =
@@ -565,10 +582,9 @@ pub fn bind_message(
 }
 
 /// The images of one message, in their order.
-pub fn of_message(hub: &Path, message: i64) -> Result<Vec<Image>, Refused> {
-    let c = db::open_default().map_err(unavailable)?;
+pub fn of_message(c: &Connection, hub: &Path, message: i64) -> Result<Vec<Image>, Refused> {
     select(
-        &c,
+        c,
         &format!(
             "SELECT {COLUMNS} FROM message_images u JOIN images ON images.id = u.image
              WHERE images.hub = ?1 AND u.message = ?2 ORDER BY u.position"
@@ -1114,6 +1130,25 @@ pub(crate) mod tests {
         let e = add().unwrap_err();
         assert_eq!(e.code, "too_many_drafts");
         assert!(e.message.contains("100"), "{}", e.message);
+        assert_eq!(stored(&hub), 100);
+    }
+
+    #[test]
+    fn expired_drafts_do_not_count_toward_the_limit() {
+        let hub = hub("expired");
+        let add = |at| store_draft(&hub, "a.png", &png(1, 1, 1), at);
+        let old = add(1).unwrap();
+        for _ in 1..DRAFTS {
+            add(2).unwrap();
+        }
+        // One millisecond too early: refused, and the old one stays.
+        assert_eq!(add(DRAFT_MS).unwrap_err().code, "too_many_drafts");
+        assert!(read(&hub, &old.id).is_ok());
+
+        let new = add(DRAFT_MS + 1).unwrap();
+
+        assert!(read(&hub, &new.id).is_ok());
+        assert_eq!(read(&hub, &old.id).unwrap_err().status, 404);
         assert_eq!(stored(&hub), 100);
     }
 

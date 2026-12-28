@@ -9,6 +9,7 @@ use crate::stages::{self, Stage};
 use crate::state_file::{self, Change, StateError};
 use crate::{ask, changes, runner, util, worktree};
 use serde_json::{json, Value};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// The longest text the app edits.
@@ -122,10 +123,19 @@ struct Draft(PathBuf);
 
 impl Draft {
     fn write(file: &Path, text: &str) -> Result<Draft, EditError> {
-        // One save at a time holds the lock, so a draft that a crash left is written over.
-        let draft = Draft(file.with_extension("edit.tmp"));
-        std::fs::write(&draft.0, text)
-            .map_err(|e| refuse(500, "save_failed", format!("cannot write the file: {e}")))?;
+        let failed =
+            |e: std::io::Error| refuse(500, "save_failed", format!("cannot write the file: {e}"));
+        let mut random = [0u8; 8];
+        util::os_random(&mut random).map_err(failed)?;
+        let path = file.with_extension(format!("edit-{}.tmp", util::hex(&random)));
+        // A new file: never one, or a link, that is already there.
+        let mut new = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(failed)?;
+        let draft = Draft(path);
+        new.write_all(text.as_bytes()).map_err(failed)?;
         Ok(draft)
     }
 }
@@ -573,6 +583,29 @@ mod tests {
         assert_eq!(save_new(&hub, "design").unwrap_err().code, "busy");
         drop(held);
         assert_eq!(all(&hub), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_writes_through_no_link_and_leaves_no_draft() {
+        let hub = at("link", "design", json!({"status": PENDING}), true);
+        let outside = hub.join("outside.md");
+        std::fs::write(&outside, "mine").unwrap();
+        let link = path(&hub, "design").with_extension("edit.tmp");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let names = || {
+            let all = std::fs::read_dir(intent::intent_dir(&hub, "x")).unwrap();
+            let mut names: Vec<_> = all.map(|e| e.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        let before = names();
+
+        save_new(&hub, "design").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine");
+        assert!(path(&hub, "design").symlink_metadata().unwrap().is_file());
+        assert_eq!(names(), before);
     }
 
     #[test]
