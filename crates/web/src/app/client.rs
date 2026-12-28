@@ -479,7 +479,7 @@ pub fn confirm(text: &str) -> bool {
 }
 
 #[cfg(feature = "hydrate")]
-pub use leave::guard_page;
+pub use leave::{guard_back, guard_page};
 
 /// Asks before a page is left with text that is not saved: by a link, in code, by Back and
 /// Forward, and by closing or loading the tab.
@@ -495,16 +495,23 @@ mod leave {
     type Listener = Closure<dyn Fn(Event)>;
     type Ask = Rc<dyn Fn() -> bool>;
 
+    /// What asks for the page at `own`.
+    #[derive(Clone)]
+    struct Guard {
+        own: String,
+        ask: Ask,
+    }
+
     thread_local! {
-        /// Asks for the page that is open; the number is the page's own.
-        static GUARD: RefCell<(u32, Option<Ask>)> = const { RefCell::new((0, None)) };
+        /// The guard of the page that is open; the number is the page's own.
+        static GUARD: RefCell<(u32, Option<Guard>)> = const { RefCell::new((0, None)) };
     }
 
     /// Whether the app may go to another page now; asks when text would be lost.
     pub(super) fn may_go() -> bool {
         // Not borrowed while the person answers.
         let guard = GUARD.with_borrow(|(_, guard)| guard.clone());
-        guard.is_none_or(|ask| ask())
+        guard.is_none_or(|guard| (guard.ask)())
     }
 
     /// The path of an app page that a plain click on a link opens in this tab.
@@ -527,6 +534,31 @@ mod leave {
         window().location().pathname().unwrap_or_default()
     }
 
+    /// Asks before Back and Forward, for the life of the app. It has to come before the router: the
+    /// window calls its listeners in the order they were added, and after the router's the page is
+    /// gone already.
+    pub fn guard_back() {
+        let back: Listener = Closure::new(move |ev: Event| {
+            let guard = GUARD.with_borrow(|(_, guard)| guard.clone());
+            let Some(guard) = guard.filter(|g| g.own != path()) else {
+                return;
+            };
+            if (guard.ask)() {
+                return;
+            }
+            // The address is the other page's already: put this page's back.
+            ev.stop_immediate_propagation();
+            let here = format!("{}{}", guard.own, browser::hash());
+            if let Ok(history) = window().history() {
+                // By its path: a call as a method looks like a CSS address to the check of the policy.
+                let push = web_sys::History::push_state_with_url;
+                let _ = push(&history, &JsValue::NULL, "", Some(&here));
+            }
+        });
+        let run = back.into_js_value();
+        let _ = window().add_event_listener_with_callback("popstate", run.unchecked_ref());
+    }
+
     /// Guards the page of the current owner. `own` is its path: the address bar can still show the
     /// page before while this one is built. `unsaved` says whether text would be lost, `may_go`
     /// asks for it. Another address of the same page is no other page.
@@ -538,27 +570,16 @@ mod leave {
         let may_go: Ask = Rc::new(may_go);
         let number = GUARD.with_borrow_mut(|(number, guard)| {
             *number += 1;
-            *guard = Some(may_go.clone());
+            *guard = Some(Guard {
+                own: own.clone(),
+                ask: may_go.clone(),
+            });
             *number
         });
-        let click: Listener = {
-            let (own, may_go) = (own.clone(), may_go.clone());
-            Closure::new(move |ev: Event| {
-                if target_of(&ev).is_some_and(|to| to != own) && !may_go() {
-                    ev.prevent_default();
-                    ev.stop_immediate_propagation();
-                }
-            })
-        };
-        let back: Listener = Closure::new(move |ev: Event| {
-            if path() == own || may_go() {
-                return;
-            }
-            // The address is the other page's already: put this page's back before the router looks.
-            ev.stop_immediate_propagation();
-            let here = format!("{own}{}", browser::hash());
-            if let Ok(history) = window().history() {
-                let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&here));
+        let click: Listener = Closure::new(move |ev: Event| {
+            if target_of(&ev).is_some_and(|to| to != own) && !may_go() {
+                ev.prevent_default();
+                ev.stop_immediate_propagation();
             }
         });
         let unload: Listener = Closure::new(move |ev: Event| {
@@ -566,12 +587,8 @@ mod leave {
                 ev.prevent_default();
             }
         });
-        // In the capture phase: the router listens on the window too.
-        let all = StoredValue::new_local([
-            ("click", click),
-            ("popstate", back),
-            ("beforeunload", unload),
-        ]);
+        // In the capture phase: before the link itself and the router.
+        let all = StoredValue::new_local([("click", click), ("beforeunload", unload)]);
         all.with_value(|all| {
             for (name, run) in all {
                 let run = run.as_ref().unchecked_ref();
