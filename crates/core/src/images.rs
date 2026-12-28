@@ -852,7 +852,11 @@ pub fn sweep(hub: &Path, now_ms: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// The content of a real folder. A link is not followed: files behind it are not the hub's.
 fn entries(folder: &Path) -> Vec<PathBuf> {
+    if !std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
+        return vec![];
+    }
     let read = std::fs::read_dir(folder).into_iter().flatten().flatten();
     read.map(|e| e.path()).collect()
 }
@@ -1118,6 +1122,22 @@ pub(crate) mod tests {
         );
         assert_eq!(stored(&hub), 2);
         assert!(!stray.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweep_deletes_nothing_behind_a_link() {
+        let hub = hub("sweep-link");
+        let outside = hub.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("mine.txt"), "x").unwrap();
+        let chats = folder(&hub).unwrap().join("chats");
+        std::fs::create_dir_all(&chats).unwrap();
+        std::os::unix::fs::symlink(&outside, chats.join("c-1")).unwrap();
+
+        sweep(&hub, 1).unwrap();
+
+        assert!(outside.join("mine.txt").is_file());
     }
 
     #[test]
