@@ -522,7 +522,7 @@ pub fn reply_mark(root: &Path, p: &Profile) -> (String, ai_caps::ImageMark) {
 
 /// Stores `profile`'s AI Test result (`{at, results, pictures, tried}`). `results` replaces the
 /// last ones. A picture or a tried value replaces only the one of the same model, address and
-/// format (and key and value), because each costs a call and stays true. In one transaction, so
+/// format (and key, value and thinking state), because each costs a call and stays true. In one transaction, so
 /// results of different Tests never overwrite each other.
 pub fn record_test(hub: &Path, profile: &str, v: &Value) -> Result<(), String> {
     let fail = |e: rusqlite::Error| format!("cannot store the AI test of {profile}: {e}");
@@ -545,7 +545,10 @@ pub fn record_test(hub: &Path, profile: &str, v: &Value) -> Result<(), String> {
     let mut new = v.clone();
     for (list, same) in [
         ("pictures", &["model", "base_url", "format"][..]),
-        ("tried", &["model", "base_url", "format", "key", "value"]),
+        (
+            "tried",
+            &["model", "base_url", "format", "key", "value", "thinking"],
+        ),
     ] {
         let fresh = v[list].as_array().cloned().unwrap_or_default();
         let stored = old[list].as_array().into_iter().flatten();

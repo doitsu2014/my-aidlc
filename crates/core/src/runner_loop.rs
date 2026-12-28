@@ -1589,7 +1589,7 @@ impl<'a> AiTest<'a> {
             return Err(format!("{key} cannot be tried; use one of {keys}"));
         }
         let mut options = serde_json::Map::new();
-        if let ("temperature" | "top_p", false) = (key.as_str(), self.profile.thinking()) {
+        if ai_caps::depends_on_thinking(&key) && !self.profile.thinking() {
             options.insert("thinking".into(), "off".into());
         }
         options.insert(key, value);
@@ -1705,6 +1705,9 @@ impl<'a> AiTest<'a> {
                 let mut r = row(&p.model);
                 r["key"] = key.as_str().into();
                 r["value"] = value.clone();
+                if ai_caps::depends_on_thinking(key) {
+                    r["thinking"] = ai_caps::thinking_state(self.profile.thinking()).into();
+                }
                 r["result"] = result.into();
                 r["detail"] = detail.as_str().into();
                 values.push(r);
@@ -2556,5 +2559,32 @@ mod tests {
         let settings: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(settings).unwrap()).unwrap();
         assert_eq!(settings["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "max");
+    }
+
+    /// A value accepted with thinking off says nothing about thinking on, and both results stay.
+    #[test]
+    fn tried_temperature_is_recorded_per_thinking_state() {
+        let ask = Ask::new("gw", r#"echo '{"is_error":false,"result":"OK"}'"#);
+        let works = || {
+            let p = ask.gateway();
+            let provider = ai_caps::Provider::of(&p);
+            let tests = ai::tests_of(&ask.hub, &p);
+            [true, false].map(|thinking| {
+                let value = json!(0.3);
+                ai_caps::works("temperature", &value, provider, "gw-big", thinking, &tests).works()
+            })
+        };
+        let try_it = || ask.test(Some(("temperature".to_owned(), json!(0.3))));
+        let path = ask.hub.join(".dtech-aidlc/config.json");
+        let on = std::fs::read_to_string(&path).unwrap();
+        let mut off: serde_json::Value = serde_json::from_str(&on).unwrap();
+        off["ai"]["profiles"]["gw"]["thinking"] = json!("off");
+
+        std::fs::write(&path, off.to_string()).unwrap();
+        try_it();
+        assert_eq!(works(), [false, true]);
+        std::fs::write(&path, on).unwrap();
+        try_it();
+        assert_eq!(works(), [true, true]);
     }
 }

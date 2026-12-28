@@ -341,9 +341,10 @@ impl Job {
         let sent = add(Role::Person, MessageState::Done, &self.text)?;
         let moves = images::bind_message(&tx, hub, &chat, sent, images)?;
         let reply = add(Role::Assistant, MessageState::Writing, "")?;
+        // Before the commit: an error after it would leave a reply that nobody writes.
+        self.images = images::of_message(&tx, hub, sent)?;
         tx.commit().map_err(|e| failed(e.to_string()))?;
         moves.keep();
-        self.images = images::of_message(hub, sent)?;
         self.chat = chat;
         Ok(reply)
     }
@@ -1057,6 +1058,32 @@ esac
             assert!(!h.started());
             assert!(images::read(&h.hub, &id).is_ok());
         }
+    }
+
+    #[test]
+    fn unreadable_image_row_stores_no_message() {
+        let h = Hub::new("unreadable", "good");
+        h.mark_model(Some("yes"));
+        let id = h.image(9);
+        // The row breaks when the reply is stored, after every check of the image.
+        let trigger = util::uniq().replace('-', "_");
+        let c = db::open_default().unwrap();
+        c.execute_batch(&format!(
+            "CREATE TRIGGER break_{trigger} AFTER INSERT ON assistant_messages
+             WHEN NEW.hub = '{}' AND NEW.state = 'writing'
+             BEGIN UPDATE images SET name = x'ff' WHERE id = '{id}'; END",
+            db::key(&h.hub)
+        ))
+        .unwrap();
+
+        let e = h.send_with(None, "Look", std::slice::from_ref(&id));
+        c.execute_batch(&format!("DROP TRIGGER break_{trigger}"))
+            .unwrap();
+
+        assert_eq!(e.unwrap_err().code, "images_unavailable");
+        assert_eq!(assistant::chats(&h.hub).unwrap(), json!([]));
+        assert!(!h.started() && h.replies.busy().is_none());
+        assert!(images::read(&h.hub, &id).is_ok(), "the draft is back");
     }
 
     /// AC11
