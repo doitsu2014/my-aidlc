@@ -2510,7 +2510,7 @@ mod tests {
         assert_eq!(all[1]["new"]["try"], json!(null));
         assert_eq!(
             all[1]["new"]["models"][0],
-            json!({"model": "gw-big", "status": "ok", "picture": "no", "tried": null})
+            json!({"model": "gw-small", "status": "ok", "picture": "no", "tried": null})
         );
         assert_eq!(all[0]["new"]["models"][0]["tried"], "accepted");
         // Neither the key nor what a provider wrote, also when a call fails.
