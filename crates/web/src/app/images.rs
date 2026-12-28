@@ -181,6 +181,16 @@ pub struct Picker {
 
 impl Picker {
     pub fn new(place: Place, there: Signal<(usize, u64)>, done: Callback<Added>) -> Picker {
+        Picker::telling(RwSignal::new(false), place, there, done)
+    }
+
+    /// A picker that says in `adding`, a signal of the form around it, whether it still works.
+    pub fn telling(
+        adding: RwSignal<bool>,
+        place: Place,
+        there: Signal<(usize, u64)>,
+        done: Callback<Added>,
+    ) -> Picker {
         Picker {
             session: use_session(),
             place,
@@ -188,7 +198,7 @@ impl Picker {
             done,
             refused: RwSignal::new(vec![]),
             notes: RwSignal::new(vec![]),
-            adding: RwSignal::new(false),
+            adding,
             #[cfg(feature = "hydrate")]
             waiting: StoredValue::new_local(Default::default()),
         }

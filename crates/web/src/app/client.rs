@@ -240,6 +240,10 @@ pub fn CopyButton(
 pub fn use_navigate_keep_hash() -> impl Fn(&str) + Clone + 'static {
     let navigate = leptos_router::hooks::use_navigate();
     move |path: &str| {
+        #[cfg(feature = "hydrate")]
+        if !leave::may_go() {
+            return;
+        }
         let hash = browser::hash();
         navigate(
             &format!("{path}{hash}"),
@@ -471,6 +475,118 @@ pub fn confirm(text: &str) -> bool {
     {
         let _ = text;
         false
+    }
+}
+
+#[cfg(feature = "hydrate")]
+pub use leave::guard_page;
+
+/// Asks before a page is left with text that is not saved: by a link, in code, by Back and
+/// Forward, and by closing or loading the tab.
+#[cfg(feature = "hydrate")]
+mod leave {
+    use super::browser;
+    use leptos::prelude::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use wasm_bindgen::{closure::Closure, JsCast, JsValue};
+    use web_sys::{Event, MouseEvent};
+
+    type Listener = Closure<dyn Fn(Event)>;
+    type Ask = Rc<dyn Fn() -> bool>;
+
+    thread_local! {
+        /// Asks for the page that is open; the number is the page's own.
+        static GUARD: RefCell<(u32, Option<Ask>)> = const { RefCell::new((0, None)) };
+    }
+
+    /// Whether the app may go to another page now; asks when text would be lost.
+    pub(super) fn may_go() -> bool {
+        // Not borrowed while the person answers.
+        let guard = GUARD.with_borrow(|(_, guard)| guard.clone());
+        guard.is_none_or(|ask| ask())
+    }
+
+    /// The path of an app page that a plain click on a link opens in this tab.
+    fn target_of(ev: &Event) -> Option<String> {
+        let click = ev.dyn_ref::<MouseEvent>()?;
+        let is_plain = click.button() == 0
+            && !(click.ctrl_key() || click.meta_key() || click.shift_key() || click.alt_key());
+        let element = ev.target()?.dyn_into::<web_sys::Element>().ok()?;
+        let link = element.closest("a[href]").ok().flatten()?;
+        let stays = link
+            .get_attribute("target")
+            .is_none_or(|t| t.is_empty() || t == "_self");
+        let base = window().location().href().ok()?;
+        let url = web_sys::Url::new_with_base(&link.get_attribute("href")?, &base).ok()?;
+        let is_ours = window().location().origin().ok()? == url.origin();
+        (is_plain && stays && is_ours).then(|| url.pathname())
+    }
+
+    fn path() -> String {
+        window().location().pathname().unwrap_or_default()
+    }
+
+    /// Guards the page of the current owner. `unsaved` says whether text would be lost, `may_go`
+    /// asks for it. Another address of the same page is no other page.
+    pub fn guard_page(unsaved: impl Fn() -> bool + 'static, may_go: impl Fn() -> bool + 'static) {
+        let own = path();
+        let may_go: Ask = Rc::new(may_go);
+        let number = GUARD.with_borrow_mut(|(number, guard)| {
+            *number += 1;
+            *guard = Some(may_go.clone());
+            *number
+        });
+        let click: Listener = {
+            let (own, may_go) = (own.clone(), may_go.clone());
+            Closure::new(move |ev: Event| {
+                if target_of(&ev).is_some_and(|to| to != own) && !may_go() {
+                    ev.prevent_default();
+                    ev.stop_immediate_propagation();
+                }
+            })
+        };
+        let back: Listener = Closure::new(move |ev: Event| {
+            if path() == own || may_go() {
+                return;
+            }
+            // The address is the other page's already: put this page's back before the router looks.
+            ev.stop_immediate_propagation();
+            let here = format!("{own}{}", browser::hash());
+            if let Ok(history) = window().history() {
+                let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&here));
+            }
+        });
+        let unload: Listener = Closure::new(move |ev: Event| {
+            if unsaved() {
+                ev.prevent_default();
+            }
+        });
+        // In the capture phase: the router listens on the window too.
+        let all = StoredValue::new_local([
+            ("click", click),
+            ("popstate", back),
+            ("beforeunload", unload),
+        ]);
+        all.with_value(|all| {
+            for (name, run) in all {
+                let run = run.as_ref().unchecked_ref();
+                let _ = window().add_event_listener_with_callback_and_bool(name, run, true);
+            }
+        });
+        on_cleanup(move || {
+            GUARD.with_borrow_mut(|(now, guard)| {
+                if *now == number {
+                    *guard = None;
+                }
+            });
+            all.try_with_value(|all| {
+                for (name, run) in all {
+                    let run = run.as_ref().unchecked_ref();
+                    let _ = window().remove_event_listener_with_callback_and_bool(name, run, true);
+                }
+            });
+        });
     }
 }
 

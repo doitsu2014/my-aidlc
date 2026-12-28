@@ -8,14 +8,18 @@ use super::ui;
 use leptos::prelude::*;
 
 const NOTICE: &str = "The AI sees them when it works on this task. They go to the AI provider unmasked. They are deleted with the task.";
+/// Why a form with a description is not saved yet.
+pub const ADDING: &str = "An image is still being added. Save when it is in the text.";
 const INPUT: &str = "description-images";
 
 /// The editor of a description, which is the child, with its preview and "Add images". The Markdown of
-/// an added image goes through `insert` to the cursor of the editor.
+/// an added image goes through `insert` to the cursor of the editor. `adding` is true until it is
+/// there: the form around must not save before.
 #[component]
 pub fn DescriptionField(
     text: RwSignal<String>,
     insert: RwSignal<Vec<String>>,
+    adding: RwSignal<bool>,
     children: Children,
 ) -> impl IntoView {
     let preview = RwSignal::new(false);
@@ -37,7 +41,7 @@ pub fn DescriptionField(
         insert.update(|all| all.push(format!("{}\n", image.link())));
         added.update(|all| all.push(image));
     });
-    let picker = Picker::new(Place::Description, there, done);
+    let picker = Picker::telling(adding, Place::Description, there, done);
     let tab = move |shows: bool, label: &'static str| {
         ui! { <button type="button" aria-pressed=move || (preview.get() == shows).to_string() on:click=move |_| preview.set(shows)>{label}</button> }
     };
@@ -95,7 +99,7 @@ mod tests {
     fn notice_says_where_the_images_go() {
         let html = render(Mode::Hub, || {
             let text = RwSignal::new("![a](hub-image:7f) ![b](hub-image:8f)".to_owned());
-            ui! { <DescriptionField text insert=RwSignal::new(vec![])>"Editor"</DescriptionField> }
+            ui! { <DescriptionField text insert=RwSignal::new(vec![]) adding=RwSignal::new(false)>"Editor"</DescriptionField> }
         });
         assert!(html.contains("2 of 10 images. The AI sees them when it works on this task. They go to the AI provider unmasked. They are deleted with the task."), "{html}");
     }

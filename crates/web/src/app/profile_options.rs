@@ -120,7 +120,14 @@ fn help(key: &str, offer: &Value, value: &str, deepseek: bool) -> String {
     }
     // On DeepSeek the sentence above already says why levels are missing.
     if !(key == "reasoning" && deepseek && !choices.is_empty()) {
-        out.extend(offer["help"].as_str().map(str::to_owned));
+        let why = offer["help"].as_str();
+        out.extend(why.map(|why| match why.strip_prefix("Not offered") {
+            // An accepted value can be chosen, so the reason is about the rest.
+            Some(rest) if choices.iter().any(|(_, at)| at.is_some()) => {
+                format!("Other values are not offered{rest}")
+            }
+            _ => why.to_owned(),
+        }));
     }
     out.join(" ")
 }
@@ -531,6 +538,23 @@ mod tests {
         assert!(is_offered(&offer, "0.3") && !is_offered(&offer, "0.4"));
         let text = help("temperature", &offer, "0.3", false);
         assert!(text.starts_with("Accepted on 2026-12-28. It may still have no effect."));
+    }
+
+    #[test]
+    fn help_with_an_accepted_value_calls_only_the_others_not_offered() {
+        let reason = "Not offered: the hub does not know whether it works with m.";
+        let offer = json!({"values": [], "range": null, "help": reason,
+            "accepted": [{"value": 0.3, "at": "2026-12-28T10:00:00Z"}]});
+        let others = "Other values are not offered: the hub does not know whether it works with m.";
+        for value in ["", "0.3"] {
+            let text = help("temperature", &offer, value, false);
+            assert!(
+                text.ends_with(others) && !text.contains("Not offered"),
+                "{text}"
+            );
+        }
+        let nothing = json!({"values": [], "range": null, "accepted": [], "help": reason});
+        assert_eq!(help("temperature", &nothing, "", false), reason);
     }
 
     /// A save replaces the profile, so what this form does not show has to be sent back.

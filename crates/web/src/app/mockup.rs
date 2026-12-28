@@ -60,22 +60,52 @@ mod bridge {
     }
 }
 
-/// The mockups of the Design, each opened on request; nothing without one.
+/// The list after it was read again: what a failed read had shown before stays.
+fn reread(
+    before: Option<Result<Value, String>>,
+    got: Result<Value, String>,
+) -> Result<Value, String> {
+    match (before, got) {
+        (Some(Ok(kept)), Err(_)) => Ok(kept),
+        (_, got) => got,
+    }
+}
+
+/// The mockups of the Design, each opened on request; nothing without one. `loads` counts the
+/// loads of the page: a file can be replaced while the count stays the same.
 #[component]
-pub fn Mockups(id: String, #[prop(into)] count: Signal<u64>) -> impl IntoView {
+pub fn Mockups(
+    id: String,
+    #[prop(into)] count: Signal<u64>,
+    loads: RwSignal<u32>,
+) -> impl IntoView {
     let session = use_session();
     let base = StoredValue::new(format!("/api/intents/{id}/mockups"));
     let list = RwSignal::new(None::<Result<Value, String>>);
     // The mockup on the page: its name, then its HTML.
     let shown = RwSignal::new(None::<String>);
     let page = RwSignal::new(None::<Result<String, String>>);
+    // An open mockup starts again when it is drawn again, so not at each change of the count.
+    let has_mockups = Memo::new(move |_| count.get() > 0);
     Effect::new(move |_| {
+        loads.track();
         if count.get() == 0 {
             return;
         }
+        // Read here: another stage may be open before the task starts, and then `base` is gone.
+        let Some(path) = base.try_get_value() else {
+            return;
+        };
         spawn(async move {
-            let got = session.get(&base.get_value()).await;
-            list.try_set(Some(got.map_err(|e| e.to_string())));
+            let got = session.get(&path).await.map_err(|e| e.to_string());
+            let Some(before) = list.try_get_untracked() else {
+                return;
+            };
+            let now = Some(reread(before.clone(), got));
+            // The same buttons stay, with the focus on them.
+            if now != before {
+                list.set(now);
+            }
         });
     });
     let toggle = move |name: String| {
@@ -84,8 +114,8 @@ pub fn Mockups(id: String, #[prop(into)] count: Signal<u64>) -> impl IntoView {
             return shown.set(None);
         }
         shown.set(Some(name.clone()));
+        let path = base.with_value(|b| format!("{b}/{name}"));
         spawn(async move {
-            let path = base.with_value(|b| format!("{b}/{name}"));
             let got = session.get(&path).await;
             if shown.try_get_untracked().flatten() == Some(name) {
                 page.try_set(Some(
@@ -129,7 +159,7 @@ pub fn Mockups(id: String, #[prop(into)] count: Signal<u64>) -> impl IntoView {
         })
     };
     move || {
-        (count.get() > 0).then(|| ui! {
+        has_mockups.get().then(|| ui! {
             <section class="flex flex-col gap-3" aria-label="Mockups">
                 <h3 class="card-title m-0">"Mockups"</h3>
                 <p class="m-0 text-sm text-muted">"A mockup runs in a closed frame. It cannot read this page or reach the hub or the network, so a mockup that needs the network or storage does not work here."</p>
@@ -137,5 +167,20 @@ pub fn Mockups(id: String, #[prop(into)] count: Signal<u64>) -> impl IntoView {
                 {preview}
             </section>
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reread_keeps_the_list_when_the_hub_does_not_answer() {
+        let list = || json!({"mockups": [{"name": "a.html"}]});
+        let failed = || Err("Monitor not reachable".to_owned());
+        assert_eq!(reread(Some(Ok(list())), failed()), Ok(list()));
+        assert_eq!(reread(None, failed()), failed());
+        assert_eq!(reread(Some(failed()), Ok(list())), Ok(list()));
     }
 }

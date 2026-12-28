@@ -40,7 +40,7 @@ pub(super) fn ProblemNote(chat: Chat, id: &'static str) -> impl IntoView {
 }
 
 /// Nothing was sent, because the model is not known to see images. The text and the images are
-/// still in the field.
+/// still in the field, so the link leaves this page open.
 #[component]
 fn NotSeen(chat: Chat, id: &'static str, reason: String, blind: Blind) -> impl IntoView {
     let unknown = chat
@@ -73,7 +73,7 @@ fn NotSeen(chat: Chat, id: &'static str, reason: String, blind: Blind) -> impl I
                 <div><b>"Not sent. "</b>{reason}{what}</div>
                 <div class="flex flex-wrap items-center gap-3">
                     <button type="button" class="btn btn-sm" disabled=off on:click=send>{label}</button>
-                    <a href=chat.session.link("/settings", "ai")>"Open AI Profile"</a>
+                    <a href=chat.session.link("/settings", "ai") target="_blank" rel="noopener" aria-label="Open AI Profile in a new tab">"Open AI Profile"</a>
                 </div>
             </div>
         </div>

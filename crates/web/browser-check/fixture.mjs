@@ -189,7 +189,7 @@ for f in facts:
       const body = Buffer.concat([Buffer.from(type), data]);
       const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
       size.writeUInt32BE(data.length);
-      sum.writeUInt32BE(zlib.crc32(body));
+      sum.writeUInt32BE(crc32(body));
       return Buffer.concat([size, body, sum]);
     };
     const head = Buffer.alloc(13);
@@ -450,7 +450,8 @@ for i, u in enumerate(args[1]):
   async page(width, height, theme) {
     const page = await this.browser.newPage();
     await page.setViewport({ width, height });
-    if (theme) await page.evaluateOnNewDocument((t) => location.host && localStorage.setItem("dtech-aidlc.theme", t), theme);
+    // Not in a mockup's sandboxed frame, which has no storage.
+    if (theme) await page.evaluateOnNewDocument((t) => window === top && location.host && localStorage.setItem("dtech-aidlc.theme", t), theme);
     page.problems = [];
     page.sent = [];
     page.posts = [];
@@ -464,6 +465,13 @@ for i, u in enumerate(args[1]):
       if (r.method() !== "GET") page.posts.push({ method: r.method(), path: at, body: at.startsWith("/api/images/") ? null : JSON.parse(r.postData() || "null") });
     });
     intercept(page);
+    // The question before a page with unsaved text is left: answered with yes, and counted.
+    page.unloads = 0;
+    page.on("dialog", (d) => {
+      if (d.type() !== "beforeunload") return;
+      page.unloads += 1;
+      return d.accept();
+    });
     page.on("pageerror", (e) => page.problems.push(String(e)));
     page.on("console", (m) => {
       if (/content security policy|trusted ?type/i.test(m.text())) page.problems.push(m.text());

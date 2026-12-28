@@ -60,15 +60,34 @@ impl Editing {
         self.stage.get().is_some() && self.stage.get() == stage.map(|i| STAGES[i])
     }
 
-    /// The typed text may go: nothing was typed, or the person says so.
-    fn may_drop(self) -> bool {
-        let Some(stage) = self.stage.get_untracked() else {
-            return true;
-        };
+    /// The stage whose file has typed text that is not saved.
+    fn unsaved(self) -> Option<&'static str> {
+        let stage = self.stage.try_get_untracked().flatten()?;
         let same = self
             .text
             .with_untracked(|t| self.before.with_untracked(|b| t == b));
-        same || confirm(&format!("Drop your changes to {}?", file_of(stage)))
+        (!same).then_some(stage)
+    }
+
+    /// The typed text may go: nothing was typed, or the person says so.
+    fn may_drop(self) -> bool {
+        self.unsaved()
+            .is_none_or(|stage| confirm(&format!("Drop your changes to {}?", file_of(stage))))
+    }
+
+    /// Asks before the page is left with text that is not saved, until the page is gone.
+    pub fn guard(self) {
+        #[cfg(feature = "hydrate")]
+        super::client::guard_page(
+            move || self.unsaved().is_some(),
+            move || {
+                let may_go = self.may_drop();
+                if may_go {
+                    self.clear();
+                }
+                may_go
+            },
+        );
     }
 
     fn open(self, stage: &'static str, answer: &Value) {

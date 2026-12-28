@@ -1224,7 +1224,16 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
     // Closing without Save still shows what a Test stored.
     let close_options = move || {
         options_open.set(false);
-        spawn(async move { state.set(Some(session.get("/api/settings/ai").await)) });
+        spawn(async move {
+            match session.get("/api/settings/ai").await {
+                Ok(v) => {
+                    state.try_set(Some(Ok(v)));
+                }
+                Err(e) => {
+                    msg.try_set(format!("Could not refresh the profiles: {e}"));
+                }
+            }
+        });
     };
     let active = text(&st["active"]);
     let last_test = |t: &Value| {

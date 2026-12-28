@@ -338,6 +338,54 @@ async function refused(hub, size, width, height) {
   await page.close();
 }
 
+/** Typed text is not lost without a question: by a link, by Back, or by a reload. */
+async function leaving(hub, size, width, height) {
+  const page = await hub.page(width, height, "dark");
+  const id = files(hub, `Pack the orders ${size}`, "test");
+  const asked = [];
+  let answer = "dismiss";
+  page.on("dialog", (d) => {
+    if (d.type() !== "confirm") return;
+    asked.push(d.message());
+    return d[answer]();
+  });
+  const here = `/board/intent/${id}`;
+  const at = () => new URL(page.url()).pathname;
+  const link = () => page.evaluate(() => [...document.querySelectorAll("main a, header a")].find((a) => a.textContent.trim() === "Board").click());
+  const settled = () => new Promise((r) => setTimeout(r, 500));
+  await hub.open(page, "/board");
+  await page.evaluate((to) => document.querySelector(`a[href*="${to}"]`).click(), here);
+  await until(() => at() === here);
+  await until(() => page.$("#stage-tab-build:not([disabled])"));
+  await page.click("#stage-tab-build");
+  await until(() => page.$("#file-edit"));
+  await edit(page, "My own line.");
+  const kept = async () => at() === here && !!(await written(page, "file-text"))?.includes("My own line.");
+  await link();
+  await settled();
+  check("AC32", asked.length === 1 && asked[0] === "Drop your changes to plan.md?" && (await kept()), `${size}: a link asks once, and Cancel keeps the text`);
+  await page.evaluate(() => history.back());
+  await until(() => asked.length === 2);
+  await settled();
+  check("AC32", asked.length === 2 && (await kept()), `${size}: Back asks once, and Cancel keeps the page and the text`);
+  await page.reload({ waitUntil: "networkidle0" });
+  check("AC32", page.unloads === 1, `${size}: a reload asks`);
+  await until(() => page.$("#stage-tab-build:not([disabled])"));
+  await page.click("#stage-tab-build");
+  await until(() => page.$("#file-edit"));
+  await edit(page, "Another line.");
+  answer = "accept";
+  await link();
+  check("AC32", (await until(() => at() === "/board")) && asked.length === 3, `${size}: OK drops the text and opens the link`);
+  await openFile(hub, page, id, "build");
+  await page.click("#file-edit");
+  await until(() => page.$("#file-save"));
+  await link();
+  check("AC32", (await until(() => at() === "/board")) && asked.length === 3 && page.unloads === 1, `${size}: without a change nothing asks`);
+  check("AC41", page.problems.length === 0, `${size}: no script error or policy message on the way ${page.problems[0] ?? ""}`);
+  await page.close();
+}
+
 /** Pictures of the editor in each state. */
 async function editorPictures(hub, size, width, height) {
   const at = async (theme, name, title, before) => {
@@ -391,6 +439,7 @@ await main(async () => {
       for (const [size, width, height] of VIEWPORTS) {
         await resets(hub, size, width, height);
         await refused(hub, size, width, height);
+        await leaving(hub, size, width, height);
         await editorPictures(hub, size, width, height);
       }
     }

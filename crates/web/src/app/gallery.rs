@@ -131,9 +131,11 @@ fn Group(
     let limit = RwSignal::new(PAGE);
     let at = RwSignal::new(0usize);
     let loaded = Memo::new(move |_| images.with(|all| all.len().min(limit.get())));
+    // The list can get shorter: one cell stays the stop of the Tab key.
+    let current = move || at.get().min(loaded.get().saturating_sub(1));
     let cell = move |i: usize| format!("gallery-{name}-{i}");
     let on_key = move |ev: leptos::ev::KeyboardEvent| {
-        let now = at.get_untracked();
+        let now = untrack(current);
         let next = next_tab(now, &ev.key(), loaded.get_untracked());
         if next != now {
             ev.prevent_default();
@@ -164,7 +166,7 @@ fn Group(
                     let (key, label) = (image.key, image.path.clone());
                     ui! {
                         <button type="button" id=cell(i) aria-label=format!("Enlarge {label}") title=label.clone()
-                            tabindex=move || if at.get() == i { "0" } else { "-1" }
+                            tabindex=move || if current() == i { "0" } else { "-1" }
                             on:click=move |_| { at.set(i); enlarge.run(key.clone()); }>
                             <span class="pic"><Picture path alt=String::new()/></span>
                             <span class="name">{image.path}</span>
@@ -199,11 +201,17 @@ pub fn Gallery(id: String, stage: String, #[prop(into)] counts: Signal<Value>) -
         if count.get() == 0 {
             return;
         }
-        asked.update_value(|n| *n += 1);
-        let number = asked.get_value();
+        let number = asked.try_update_value(|n| {
+            *n += 1;
+            *n
+        });
+        // Read here: another stage may be open before the task starts, and then `base` is gone.
+        let Some(path) = base.try_get_value() else {
+            return;
+        };
         spawn(async move {
-            let got = session.get(&base.get_value()).await;
-            if asked.try_get_value() != Some(number) {
+            let got = session.get(&path).await;
+            if number.is_none() || asked.try_get_value() != number {
                 return;
             }
             match got {

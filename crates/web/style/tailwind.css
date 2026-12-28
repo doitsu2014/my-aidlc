@@ -572,6 +572,8 @@
   /* A long report scrolls in its tab, so the page stays short. */
   .detail .pane { min-height: 260px; max-height: 60vh; overflow: auto; }
   .detail .term { flex: none; }
+  /* The tab scrolls; its editor keeps its height under a long message. */
+  .detail .pane > .ed { flex: none; }
   /* Tabs over a whole page: their panels hold cards of their own. */
   .views { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
   .views[hidden] { display: none; }

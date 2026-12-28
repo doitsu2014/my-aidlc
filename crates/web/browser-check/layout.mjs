@@ -183,7 +183,10 @@ function intentScreens(hub) {
     await page.click("#file-save");
   }, ready: "#file-consequences" });
   add("wip", clean, { dialog: true, open: (page) => menu(page, "Commit, PR or close…"), ready: "#wip" });
-  add("brief", clean, { dialog: true, open: (page) => page.click("#brief-open"), ready: `${DIALOG} .modal-bd pre` });
+  add("brief", clean, { dialog: true, open: async (page) => {
+    await page.click("#report-more");
+    await page.click("#brief-open");
+  }, ready: `${DIALOG} .modal-bd pre` });
   // Last: the canned answer stays for this intent. A person can still decide without a scroll.
   const unseen = { count: 2, model: "sample-model-1", support: "no" };
   add("images-unseen", clean, { ...person, before: (page) => page.change(`/api/intents/${clean}`, (v) => ({ ...v, task_images: unseen })), ready: "#task-images-unseen" });

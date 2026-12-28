@@ -546,12 +546,13 @@ impl Chat {
         if blind.in_chat {
             self.show(String::new());
         }
+        let mut left_out = vec![];
         if blind.text.is_none() {
             self.draft.set(String::new());
-            self.images.set(vec![]);
+            left_out = self.images.try_update(std::mem::take).unwrap_or_default();
             self.picker.clear();
         }
-        self.post(text, vec![], Source::Field);
+        self.post(text, vec![], left_out, Source::Field);
     }
 
     /// Whether the newest reply can be asked for again, as far as the page knows.
@@ -595,7 +596,7 @@ impl Chat {
                         images,
                     },
                 ) if now == reply => {
-                    self.post(text, images, Source::Reply);
+                    self.post(text, images, vec![], Source::Reply);
                 }
                 // The page shows by now why not.
                 _ => {}
@@ -615,10 +616,12 @@ impl Chat {
         self.draft.set(String::new());
         let images = self.images.try_update(std::mem::take).unwrap_or_default();
         self.picker.clear();
-        self.post(message, images, Source::Field);
+        self.post(message, images, vec![], Source::Field);
     }
 
-    fn post(self, message: String, images: Vec<Added>, from: Source) {
+    /// Sends a message. `left_out` are images of the field that do not go with it: they come back
+    /// with the text when the hub refuses it.
+    fn post(self, message: String, images: Vec<Added>, left_out: Vec<Added>, from: Source) {
         let chat = self.id.get_untracked();
         let mut body = json!({ "text": message });
         if !chat.is_empty() {
@@ -671,9 +674,9 @@ impl Chat {
                     let blind = matches!(&e, client::ApiError::Status(_, body) if body["error"] == "images_not_supported");
                     if from == Source::Field {
                         let _ = self.draft.try_update(|d| *d = put_back(&message, d));
-                        let _ = self
-                            .images
-                            .try_update(|now| *now = [images, std::mem::take(now)].concat());
+                        let _ = self.images.try_update(|now| {
+                            *now = [images, left_out, std::mem::take(now)].concat()
+                        });
                     }
                     match from {
                         Source::Field if blind => self.fail_blind(&e, None),

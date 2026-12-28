@@ -1,7 +1,7 @@
 //! The six stage cards (result, time and proof) and the report of the selected one.
 
 use super::artifact_editor::ArtifactEditor;
-use super::board::{file_name, repos_text, Brief};
+use super::board::{file_name, has_brief, repos_text, Brief};
 use super::client::{copy_text, focus, local, spawn, use_session, ApiError};
 use super::format::{
     badge_class, ci_rollup, decision_stage, next_tab, short, situation, stage_cards, IntentTab,
@@ -12,7 +12,7 @@ use super::intent_state::IntentUi;
 use super::markdown::{is_markdown, DocBody, ViewToggle};
 use super::mockup::Mockups;
 use super::settings::{rows_of, text};
-use super::ui;
+use super::{ui, Menu, MenuItem};
 use leptos::prelude::*;
 use serde_json::Value;
 
@@ -192,7 +192,7 @@ pub fn ReportPane(cx: IntentUi) -> impl IntoView {
     let left = move || {
         stage
             .get()
-            .map(|i| ui! { <Left id=cx.id() stage=STAGES[i].to_owned() proof/> })
+            .map(|i| ui! { <Left id=cx.id() stage=STAGES[i].to_owned() proof loads=cx.loads/> })
     };
     let none = move || {
         stage
@@ -289,8 +289,8 @@ fn proof_lines(s: &Value, stage: &str, row: &Value) -> Vec<String> {
     out
 }
 
-/// The open report's file, revision, time and brief, with Preview / Source and Copy; the note of
-/// its decision below.
+/// The open report's file, revision and time, with Preview / Source and a menu that holds the brief
+/// and Copy; the note of its decision below.
 #[component]
 fn ReportHeader(
     id: String,
@@ -307,15 +307,23 @@ fn ReportHeader(
         .find_map(|k| r[*k].as_str().filter(|n| !n.is_empty()))
         .map(|n| ui! { <p id="decision-note" class="m-0 text-xs text-muted whitespace-pre-wrap break-words">{n.to_owned()}</p> });
     let path = text(&r["artifact"]);
+    let brief_open = RwSignal::new(false);
+    let mut more = vec![MenuItem::new("Copy", move || copy.run(()))];
+    if has_brief(&r) {
+        more.insert(
+            0,
+            MenuItem::new("Brief", move || brief_open.set(true)).id("brief-open"),
+        );
+    }
     ui! {
         <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
             <span class="font-mono break-all" title=path.clone()>{file_name(&path).to_owned()}</span>
             {rev}
             <span>{when}</span>
-            <Brief id r=r.clone()/>
+            <Brief id r=r.clone() open=brief_open/>
             <span class="flex-1"></span>
             <ViewToggle/>
-            <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| copy.run(())>"Copy"</button>
+            <Menu id="report-more" label=format!("More for {}", file_name(&path)) items=Signal::stored(more)/>
         </div>
         {note}
     }
@@ -323,7 +331,12 @@ fn ReportHeader(
 
 /// What a stage left besides its report: the mockups, the images, or that a tested UI has none.
 #[component]
-fn Left(id: String, stage: String, #[prop(into)] proof: Signal<Value>) -> impl IntoView {
+fn Left(
+    id: String,
+    stage: String,
+    #[prop(into)] proof: Signal<Value>,
+    loads: RwSignal<u32>,
+) -> impl IntoView {
     let mockups = Signal::derive(move || proof.with(|p| p["mockups"].as_u64().unwrap_or(0)));
     let counts = Signal::derive(move || proof.with(|p| p["images"].clone()));
     let missing = move || {
@@ -331,7 +344,7 @@ fn Left(id: String, stage: String, #[prop(into)] proof: Signal<Value>) -> impl I
             .with(|p| p["ui_tested"] == true && gallery::total(&p["images"]) == 0)
             .then(|| ui! { <p class="m-0 text-sm text-warn">{NO_SCREENSHOT}</p> })
     };
-    ui! { <Mockups id=id.clone() count=mockups/><Gallery id stage counts/>{missing} }
+    ui! { <Mockups id=id.clone() count=mockups loads/><Gallery id stage counts/>{missing} }
 }
 
 #[cfg(all(test, feature = "ssr"))]
@@ -458,7 +471,7 @@ mod tests {
         for part in ["3 screenshots", "No report yet.", "View all 3 images"] {
             assert!(html.contains(part), "{part}: {html}");
         }
-        assert!(!html.contains(">Copy</button>"), "{html}");
+        assert!(!html.contains(">Copy<"), "{html}");
     }
 
     /// AC29: every stage's report is Markdown, opens in Preview and has the switch.
@@ -493,8 +506,8 @@ mod tests {
         let html = render(Mode::Hub, move || {
             ui! { <ReportHeader id="i".to_owned() r copy=Callback::new(|()| ())/> }
         });
-        assert!(html.contains(">Brief</button>"), "{html}");
-        assert!(html.contains(">Copy</button>"), "{html}");
+        assert!(html.contains(">Brief<"), "{html}");
+        assert!(html.contains(">Copy<"), "{html}");
     }
 
     /// AC30: the note of a decision is right under the header of its report.
@@ -507,13 +520,8 @@ mod tests {
             let cx = IntentUi::of(s);
             ui! { <ReportPane cx/> }
         });
-        let order = [
-            "review.md",
-            ">Copy</button>",
-            "Looks &lt;good&gt;",
-            "The report.",
-        ]
-        .map(|n| html.find(n).unwrap_or_else(|| panic!("{n}: {html}")));
+        let order = ["review.md", ">Copy<", "Looks &lt;good&gt;", "The report."]
+            .map(|n| html.find(n).unwrap_or_else(|| panic!("{n}: {html}")));
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{html}");
     }
 }
