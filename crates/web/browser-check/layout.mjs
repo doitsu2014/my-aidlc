@@ -3,7 +3,7 @@
 // Usage: node layout.mjs <screenshot-dir> [part of a screen name]. See README.md.
 import fs from "node:fs";
 import path from "node:path";
-import { check, Hub, main, outDir, press, reportText, scrollsSideways, textOf, until, VIEWPORTS } from "./fixture.mjs";
+import { check, Hub, main, outDir, pick, press, reportText, scrollsSideways, textOf, until, VIEWPORTS } from "./fixture.mjs";
 
 // The limits. `screens` is the document's height in windows, `controls` counts what can be pressed or filled in the
 // page area on desktop. A new feature that breaks one is regrouped; a higher limit needs the hub operator's approval.
@@ -140,6 +140,9 @@ function intentScreens(hub) {
   add("menu", failed, { limit: undefined, open: (page) => menu(page), ready: "[role=menu]" });
   add("wip", clean, { dialog: true, open: (page) => menu(page, "Commit, PR or close…"), ready: "#wip" });
   add("brief", clean, { dialog: true, open: (page) => page.click("#brief-open"), ready: `${DIALOG} .modal-bd pre` });
+  // Last: the canned answer stays for this intent. A person can still decide without a scroll.
+  const images = { count: 2, model: "sample-model-1", support: "no" };
+  add("images-unseen", clean, { ...person, before: (page) => page.change(`/api/intents/${clean}`, (v) => ({ ...v, task_images: images })), ready: "#task-images-unseen" });
   return all;
 }
 
@@ -374,6 +377,15 @@ function taskScreens(hub) {
     add("menu", open, { limit: undefined, open: (page) => page.click("#task-more"), ready: "[role=menu]" }),
     form("add-intent", { open: (page) => press(page, "main", "+ Add intent") }),
     form("edit", { open: (page) => menu(page, "Edit"), ready: `${DIALOG} .cm-content, ${DIALOG} .ed` }),
+    form("edit-images", {
+      open: async (page) => {
+        await menu(page, "Edit");
+        await pick(page, "#description-images", hub.png("export-phone.png"));
+        await until(async () => (await textOf(page, "#description-notice")).startsWith("1 of 10"));
+        await press(page, ".desc-bar", "Preview");
+      },
+      ready: "#description-preview img",
+    }),
     remove("plan", "#task-delete-confirm", { open: (page) => menu(page, "Delete") }),
     remove("losses", "#task-delete-ack", { open: confirm }),
     // It has no buttons while files are deleted.
@@ -526,6 +538,13 @@ for text in ("Release only when no session runs.", "The export has to stay fast 
     add("decided", ".proposal.unknown", { open: shows("Plan the work") }),
     add("failed", "#retry", { open: shows("Look at the failed run") }),
     add("details", ".memory-row", { open: details, before: (page) => page.change("/api/resources", (v) => ({ ...v, host: "hub-host" })) }),
+    add("images", ".chat-form .img-thumb img", {
+      open: async (page) => {
+        await page.click("#chat-new");
+        await pick(page, "#assistant-images", hub.png("board.png"), hub.png("wide.png", 2400, 600), path.join(hub.tmp, "claude.mode"));
+      },
+      more: async (page, what) => check("AC9", await until(() => page.$("#assistant-refused")), `${what}: the file that is no image is named`),
+    }),
     add("memory", `${DIALOG} textarea`, { limit: undefined, inView: undefined, dialog: true, open: memory("add") }),
     add("clear", `${DIALOG} .btn-danger`, { limit: undefined, inView: undefined, dialog: true, open: memory("clear") }),
   ];

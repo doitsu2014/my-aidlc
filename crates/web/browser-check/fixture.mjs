@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
 
@@ -170,6 +171,44 @@ for f in facts:
   /** No chat, no memory: for a check that starts from nothing. */
   noChats() {
     this.sql("for t in ('chats', 'messages', 'actions', 'memory'): c.execute(f'DELETE FROM assistant_{t} WHERE hub=?', (args[0],))", this.dir);
+    // The number of a message is given again, and its images would show in the new one.
+    this.sql("c.execute('DELETE FROM message_images')");
+  }
+
+  /** Each reply of the Assistant that was started: `{images, text, model}`. */
+  chatCalls() {
+    const log = path.join(this.tmp, "chat.calls");
+    return fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+  }
+
+  /** A PNG of one colour in the temp folder; returns its path. */
+  png(name, width = 600, height = 400) {
+    const part = (type, data) => {
+      const body = Buffer.concat([Buffer.from(type), data]);
+      const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+      size.writeUInt32BE(data.length);
+      sum.writeUInt32BE(zlib.crc32(body));
+      return Buffer.concat([size, body, sum]);
+    };
+    const head = Buffer.alloc(13);
+    head.writeUInt32BE(width, 0);
+    head.writeUInt32BE(height, 4);
+    head.set([8, 2], 8);
+    const rows = Buffer.alloc((1 + 3 * width) * height, 0x60);
+    for (let y = 0; y < height; y++) rows[y * (1 + 3 * width)] = 0;
+    const file = path.join(this.tmp, name);
+    fs.writeFileSync(file, Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), part("IHDR", head), part("IDAT", zlib.deflateSync(rows)), part("IEND", Buffer.alloc(0))]));
+    return file;
+  }
+
+  /** Changes the AI settings: `edit` gets the config's `ai` and answers the new one; null removes it. */
+  ai(edit) {
+    const file = path.join(this.aidlc, "config.json");
+    const config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+    const ai = edit(config.ai);
+    if (ai) config.ai = ai;
+    else delete config.ai;
+    fs.writeFileSync(file, JSON.stringify(config, null, 2));
   }
 
   claudeCalls() {
@@ -418,7 +457,9 @@ for i, u in enumerate(args[1]):
       if (r.request().method() !== "GET") page.answered += 1;
     });
     page.on("request", (r) => {
-      if (r.method() !== "GET") page.posts.push({ method: r.method(), path: new URL(r.url()).pathname, body: JSON.parse(r.postData() || "null") });
+      const at = new URL(r.url()).pathname;
+      // An image is not JSON.
+      if (r.method() !== "GET") page.posts.push({ method: r.method(), path: at, body: at.startsWith("/api/images/") ? null : JSON.parse(r.postData() || "null") });
     });
     intercept(page);
     page.on("pageerror", (e) => page.problems.push(String(e)));
@@ -500,6 +541,9 @@ function intercept(page) {
       await r.respond({ status: real.status, contentType: "application/json", body: JSON.stringify(edit(await real.json())) });
     });
 }
+
+/** Chooses files in a file input, as its picker does. */
+export const pick = async (page, input, ...files) => (await page.waitForSelector(input)).uploadFile(...files);
 
 /** Presses the first visible button, link or tab in `root` whose text starts with `label`. */
 export async function press(page, root, label) {

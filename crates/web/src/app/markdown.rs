@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::iter::Peekable;
 
 use crate::app::client::CopyButton;
+use crate::app::images::{hub_image_id, HubImage};
 use crate::app::mermaid::MermaidBlock;
 use crate::app::ui;
 use leptos::prelude::*;
@@ -81,6 +82,11 @@ pub enum Inline {
     Image {
         alt: String,
         href: Option<SafeHref>,
+    },
+    /// An image that a person added to the hub.
+    HubImage {
+        alt: String,
+        id: String,
     },
     SoftBreak,
     HardBreak,
@@ -331,9 +337,15 @@ impl Walker<'_> {
                 target: dest_url.into_string(),
                 children: self.nested_inlines(depth),
             },
-            Tag::Image { dest_url, .. } => Inline::Image {
-                href: safe_href(&dest_url),
-                alt: self.flatten(),
+            Tag::Image { dest_url, .. } => match hub_image_id(&dest_url) {
+                Some(id) => Inline::HubImage {
+                    id: id.to_owned(),
+                    alt: self.flatten(),
+                },
+                None => Inline::Image {
+                    href: safe_href(&dest_url),
+                    alt: self.flatten(),
+                },
             },
             // `is_inline_event` admits nothing else but strikethrough.
             _ => Inline::Strike(self.nested_inlines(depth)),
@@ -585,7 +597,10 @@ fn inline_view(inline: &Inline) -> AnyView {
             None => ui! { <span class="md-nolink" title=target.clone()>{inlines_view(children)}</span> }
                 .into_any(),
         },
-        // Images are never fetched: the alt text stands in, with the address as a checked link.
+        Inline::HubImage { alt, id } => {
+            ui! { <HubImage id=id.clone() name=alt.clone()/> }.into_any()
+        }
+        // Other images are never fetched: the alt text stands in, with the address as a checked link.
         Inline::Image { alt, href } => {
             let link = href.as_ref().map(|href| {
                 let address = href.as_str();
@@ -945,6 +960,31 @@ mod tests {
         assert!(html.contains("Image: logo"), "{html}");
         assert!(html.contains(&format!("href=\"{logo}\"")), "{html}");
         assert!(html.contains("rel=\"noopener noreferrer\""), "{html}");
+    }
+
+    /// AC4: only the hub's own images are loaded, by a valid id.
+    #[test]
+    fn only_hub_images_are_loaded() {
+        assert_eq!(
+            parse("![a.png](hub-image:7f3a9c21)"),
+            vec![Block::Paragraph(vec![Inline::HubImage {
+                alt: "a.png".to_owned(),
+                id: "7f3a9c21".to_owned()
+            }])]
+        );
+        assert!(render_md("![a.png](hub-image:7f3a9c21)").contains("class=\"hub-img"));
+        for other in [
+            https("example.com/a.png"),
+            "hub-image:../../x".to_owned(),
+            "hub-image:".to_owned(),
+            "HUB-IMAGE:7f3a9c21".to_owned(),
+            "/api/images/7f3a9c21".to_owned(),
+            "data:image/png;base64,AAAA".to_owned(),
+        ] {
+            let html = render_md(&format!("![a.png]({other})"));
+            assert!(!html.contains("hub-img"), "{other}: {html}");
+            assert!(html.contains("Image: a.png"), "{other}: {html}");
+        }
     }
 
     fn render_with(view: MdView, body: impl Fn() -> AnyView + Send + 'static) -> String {

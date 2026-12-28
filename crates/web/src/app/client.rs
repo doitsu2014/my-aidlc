@@ -116,6 +116,21 @@ impl Session {
         browser::blob(path, &self.bearer()).await
     }
 
+    /// Uploads one image as it is; the answer names it.
+    #[cfg(feature = "hydrate")]
+    pub async fn upload(
+        self,
+        path: &str,
+        name: &str,
+        image: &web_sys::Blob,
+    ) -> Result<Value, ApiError> {
+        let result = browser::upload(path, &self.bearer(), name, image).await;
+        if matches!(result, Err(ApiError::Unauthorized)) {
+            self.conn.set(Conn::Unauthorized);
+        }
+        result
+    }
+
     fn bearer(self) -> String {
         format!("Bearer {}", self.token.get_untracked())
     }
@@ -536,20 +551,34 @@ mod browser {
         JsFuture::from(clipboard.write_text(text)).await.is_ok()
     }
 
+    enum Body<'a> {
+        Json(&'a Value),
+        /// Its name and its bytes.
+        Image(&'a str, &'a web_sys::Blob),
+    }
+
     async fn request(
         method: &str,
         path: &str,
         bearer: &str,
-        body: Option<&Value>,
+        body: Option<Body<'_>>,
     ) -> Result<web_sys::Response, JsValue> {
         let window = web_sys::window().ok_or(JsValue::NULL)?;
         let headers = web_sys::Headers::new()?;
         headers.set("Authorization", bearer)?;
         let init = web_sys::RequestInit::new();
         init.set_method(method);
-        if let Some(b) = body {
-            headers.set("Content-Type", "application/json")?;
-            init.set_body(&JsValue::from_str(&b.to_string()));
+        match body {
+            Some(Body::Json(b)) => {
+                headers.set("Content-Type", "application/json")?;
+                init.set_body(&JsValue::from_str(&b.to_string()));
+            }
+            Some(Body::Image(name, image)) => {
+                let name = String::from(js_sys::encode_uri_component(name));
+                headers.set("X-Image-Name", &name)?;
+                init.set_body(image);
+            }
+            None => {}
         }
         init.set_headers(&headers);
         let request = web_sys::Request::new_with_str_and_init(path, &init)?;
@@ -563,6 +592,24 @@ mod browser {
         path: &str,
         bearer: &str,
         body: Option<&Value>,
+    ) -> Result<Value, ApiError> {
+        answer(method, path, bearer, body.map(Body::Json)).await
+    }
+
+    pub async fn upload(
+        path: &str,
+        bearer: &str,
+        name: &str,
+        image: &web_sys::Blob,
+    ) -> Result<Value, ApiError> {
+        answer("POST", path, bearer, Some(Body::Image(name, image))).await
+    }
+
+    async fn answer(
+        method: &str,
+        path: &str,
+        bearer: &str,
+        body: Option<Body<'_>>,
     ) -> Result<Value, ApiError> {
         let net = |_: JsValue| ApiError::Network;
         let response = request(method, path, bearer, body).await.map_err(net)?;

@@ -12,6 +12,7 @@ mod log;
 mod rail;
 
 use super::client::{self, page_hidden, spawn, use_session};
+use super::images::{Added, Picker, Place};
 use super::palette::next_tick;
 use super::settings::{rows_of, text};
 use super::sidebar::Tasks;
@@ -41,6 +42,9 @@ struct Chat {
     messages: RwSignal<Vec<Value>>,
     memory: RwSignal<Vec<Value>>,
     draft: RwSignal<String>,
+    /// The images of the next message, with what adds them.
+    images: RwSignal<Vec<Added>>,
+    picker: Picker,
     /// Why the last press did nothing.
     problem: RwSignal<Option<Problem>>,
     dialog: RwSignal<Option<Dialog>>,
@@ -74,6 +78,7 @@ struct Pending {
     /// Empty until the hub names the new chat.
     chat: String,
     text: String,
+    images: Vec<Added>,
     /// The newest message before it.
     after: i64,
     /// By the clock of this browser; only shown.
@@ -135,6 +140,7 @@ enum Retry {
     Ready {
         reply: i64,
         text: String,
+        images: Vec<Added>,
     },
 }
 
@@ -217,6 +223,7 @@ fn retry(
         None => Retry::Ready {
             reply: id,
             text: text(&asked["text"]),
+            images: images_of(asked),
         },
     }
 }
@@ -253,6 +260,25 @@ struct Problem {
     text: String,
     /// The AI profile is the cause.
     profile: bool,
+    /// The model is not known to see images.
+    blind: Option<Blind>,
+}
+
+/// A message that was not sent because of images.
+#[derive(Clone, Debug, PartialEq)]
+struct Blind {
+    /// The chat holds images already, and every message sends them again.
+    in_chat: bool,
+    /// The text of a message that is not in the field: "Try again" sent it.
+    text: Option<String>,
+}
+
+/// The images of a stored message.
+fn images_of(message: &Value) -> Vec<Added> {
+    rows_of(&message["images"])
+        .iter()
+        .map(Added::stored)
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -281,8 +307,19 @@ fn put_back(message: &str, draft: &str) -> String {
     }
 }
 
+/// The reason of the hub without "Nothing was sent.", which the page says first.
+fn why_blind(message: &str) -> String {
+    let (reason, _) = message.split_once(". ").unwrap_or((message, ""));
+    format!("{}.", reason.trim_end_matches('.'))
+}
+
 impl Chat {
     fn new() -> Chat {
+        let images = RwSignal::new(Vec::<Added>::new());
+        let there = Signal::derive(move || {
+            images.with(|all| (all.len(), all.iter().map(|i| i.bytes).sum::<u64>()))
+        });
+        let done = Callback::new(move |image| images.update(|all| all.push(image)));
         Chat {
             session: use_session(),
             id: RwSignal::new(String::new()),
@@ -290,6 +327,8 @@ impl Chat {
             messages: RwSignal::new(vec![]),
             memory: RwSignal::new(vec![]),
             draft: RwSignal::new(String::new()),
+            images,
+            picker: Picker::new(Place::Message, there, done),
             problem: RwSignal::new(None),
             dialog: RwSignal::new(None),
             side: Side::new(),
@@ -477,7 +516,42 @@ impl Chat {
         let _ = self.problem.try_set(Some(Problem {
             text: format!("{what}: {e}"),
             profile,
+            blind: None,
         }));
+    }
+
+    /// The model does not see images, or it is not known: says why, and what can be done.
+    fn fail_blind(self, e: &client::ApiError, text: Option<String>) {
+        let in_chat = self
+            .messages
+            .try_with_untracked(|all| all.iter().any(|m| !images_of(m).is_empty()));
+        let _ = self.problem.try_set(Some(Problem {
+            text: why_blind(&e.to_string()),
+            profile: false,
+            blind: Some(Blind {
+                in_chat: in_chat == Some(true),
+                text,
+            }),
+        }));
+    }
+
+    /// Sends the text of a message that was not sent, without images; in a new chat when this one
+    /// holds some.
+    fn send_text_only(self, blind: Blind) {
+        let text = blind.text.clone();
+        let text = text.unwrap_or_else(|| self.draft.get_untracked());
+        if text.trim().is_empty() || self.is_busy() {
+            return;
+        }
+        if blind.in_chat {
+            self.show(String::new());
+        }
+        if blind.text.is_none() {
+            self.draft.set(String::new());
+            self.images.set(vec![]);
+            self.picker.clear();
+        }
+        self.post(text, vec![], Source::Field);
     }
 
     /// Whether the newest reply can be asked for again, as far as the page knows.
@@ -513,8 +587,15 @@ impl Chat {
                 // `read` says why itself.
                 _ if !read => {}
                 (Err(e), _) => self.fail("Not updated", &e),
-                (Ok(()), Retry::Ready { reply: now, text }) if now == reply => {
-                    self.post(text, Source::Reply);
+                (
+                    Ok(()),
+                    Retry::Ready {
+                        reply: now,
+                        text,
+                        images,
+                    },
+                ) if now == reply => {
+                    self.post(text, images, Source::Reply);
                 }
                 // The page shows by now why not.
                 _ => {}
@@ -525,19 +606,27 @@ impl Chat {
     /// Sends the draft. It comes back when the hub refuses it.
     fn send(self) {
         let message = self.draft.get_untracked();
-        if message.trim().is_empty() || self.is_busy() {
+        let empty = message.trim().is_empty() && self.images.with_untracked(Vec::is_empty);
+        // An image that is still being added belongs to this message.
+        if empty || self.is_busy() || self.picker.adding.get_untracked() {
             return;
         }
         // At once: a second press sends nothing, and what is typed from now on is the next message.
         self.draft.set(String::new());
-        self.post(message, Source::Field);
+        let images = self.images.try_update(std::mem::take).unwrap_or_default();
+        self.picker.clear();
+        self.post(message, images, Source::Field);
     }
 
-    fn post(self, message: String, from: Source) {
+    fn post(self, message: String, images: Vec<Added>, from: Source) {
         let chat = self.id.get_untracked();
         let mut body = json!({ "text": message });
         if !chat.is_empty() {
             body["chat"] = json!(chat);
+        }
+        if !images.is_empty() {
+            let ids: Vec<&str> = images.iter().map(|i| i.id.as_str()).collect();
+            body["images"] = json!(ids);
         }
         let serial = self.sent.get_value() + 1;
         self.sent.set_value(serial);
@@ -548,6 +637,7 @@ impl Chat {
             serial,
             chat,
             text: message.clone(),
+            images: images.clone(),
             after: last.and_then(|m| m["id"].as_i64()).unwrap_or_default(),
             at_ms: client::now_ms(),
         }));
@@ -578,9 +668,17 @@ impl Chat {
                     if waits {
                         self.pending.set(None);
                     }
+                    let blind = matches!(&e, client::ApiError::Status(_, body) if body["error"] == "images_not_supported");
+                    if from == Source::Field {
+                        let _ = self.draft.try_update(|d| *d = put_back(&message, d));
+                        let _ = self
+                            .images
+                            .try_update(|now| *now = [images, std::mem::take(now)].concat());
+                    }
                     match from {
+                        Source::Field if blind => self.fail_blind(&e, None),
+                        Source::Reply if blind => self.fail_blind(&e, Some(message)),
                         Source::Field => {
-                            let _ = self.draft.try_update(|d| *d = put_back(&message, d));
                             self.fail("No reply. Your message is kept", &e);
                         }
                         // The message is in the chat already.
@@ -912,6 +1010,7 @@ mod tests {
         Retry::Ready {
             reply: 3,
             text: "Make a task".to_owned(),
+            images: vec![],
         }
     }
 
@@ -1055,6 +1154,7 @@ mod tests {
             serial: 1,
             chat: chat.to_owned(),
             text: "Why?".to_owned(),
+            images: vec![],
             after: 0,
             at_ms: 0.0,
         };
@@ -1081,5 +1181,13 @@ mod tests {
     fn put_back_loses_nothing_that_was_typed() {
         assert_eq!(put_back("Why?", ""), "Why?");
         assert_eq!(put_back("Why?", "And"), "Why?\nAnd");
+    }
+
+    #[test]
+    fn why_blind_keeps_the_model_name_whole() {
+        assert_eq!(
+            why_blind("gpt-4.1 cannot see images. Nothing was sent."),
+            "gpt-4.1 cannot see images."
+        );
     }
 }

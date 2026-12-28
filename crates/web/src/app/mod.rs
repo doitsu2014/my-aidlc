@@ -8,9 +8,11 @@ pub mod changes;
 #[cfg(feature = "hydrate")]
 pub mod chart;
 pub mod client;
+mod description;
 pub mod editor;
 pub mod extensions;
 pub mod format;
+mod images;
 pub mod intent_state;
 pub mod intent_status;
 pub mod logo;

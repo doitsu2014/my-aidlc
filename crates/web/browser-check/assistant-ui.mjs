@@ -492,7 +492,7 @@ async function tryAgain({ hub, page, name, shot }) {
   ui("AC9", await off(CARRIED_OUT), `${name}: off after it was saved`);
 }
 
-const NOTICE = 'Your messages and saved memory go to the AI provider of profile "machine" as they are, with nothing masked. Hub text the Assistant reads goes there too, with known secrets masked.';
+const NOTICE = 'Your messages and saved memory go to the AI provider of profile "machine" as they are, with nothing masked. Hub text the Assistant reads goes there too, with known secrets masked. Images go there too, and nothing in them is masked. Check them for passwords, keys and personal data.';
 
 /** AC13, AC14, AC18: the message field, the height of the conversation, and where the text goes. */
 async function messageField({ hub, page, name, phone, shot }) {
@@ -626,8 +626,8 @@ async function keyboard({ hub, page, name, phone }) {
   await page.waitForSelector("#log-latest");
   // The browser moves there step by step; a step that is still to come would move the view away again.
   await until(() => page.$eval(LOG, (e) => e.scrollTop === 0));
-  // Tab through the conversation ends at its end. From the field the button is one step back.
-  await page.focus("#assistant-text");
+  // Tab through the conversation ends at its end. From "Add images" the button is one step back.
+  await page.focus("#assistant-add");
   await page.keyboard.down("Shift");
   await page.keyboard.press("Tab");
   await page.keyboard.up("Shift");

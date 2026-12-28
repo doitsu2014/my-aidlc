@@ -10,6 +10,7 @@
 | `task-delete.mjs` | deleting a task with its worktrees | yes, job `site` |
 | `board-table.mjs` | the Board's task table | yes, job `site` |
 | `assistant.mjs` | the Assistant: chat, confirm, dismiss, memory, resources, all by keyboard | yes, job `site` |
+| `images.mjs` | images in a message and in a task description, their limits, and models that do not see them | yes, job `site` |
 | `layout.mjs` | every page and dialog: size, repeats, contrast, sideways scroll, keyboard | yes, job `site` |
 
 Build once, then run any of them:
@@ -112,6 +113,17 @@ page without the Assistant, and the keyboard.
   "report" gives a table and two code blocks, and "explain" proposes something and then goes on, so that it can be stopped.
 - The clipboard is the real one. The checks of a refused and a missing one replace it in the page.
 - One check waits up to 35 s for a proposal to expire on an idle page, on desktop only.
+
+## images.mjs: images in messages and descriptions
+
+It pastes, picks and removes made-up pictures, sends them, reloads and restarts the hub. It also adds files that are refused
+and pictures that are made smaller, looks at Preview in the form of a new and an old task, and reads what the page says when the model is
+marked "no" or not marked. No model is called.
+
+- `fake-chat.py` reads the `stream-json` input of a chat with images and answers "I see 2 images". `hub.chatCalls()` lists each
+  reply that was started, with its text, model and number of images.
+- `hub.ai(edit)` changes the AI settings in the hub's config, for example the image mark of a model.
+- `hub.png(name, width, height)` makes a picture, and `pick(page, input, ...files)` chooses files.
 
 ## layout.mjs: how much each page shows
 

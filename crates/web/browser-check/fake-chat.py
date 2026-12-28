@@ -10,6 +10,14 @@ import time
 
 folder, args = sys.argv[1], sys.argv[2:]
 message = sys.stdin.read()
+images = 0
+if "--input-format" in args:
+    # One user message: the images first, then the text.
+    content = json.loads(message)["message"]["content"]
+    images = sum(1 for part in content if part["type"] == "image")
+    message = "".join(part["text"] for part in content if part["type"] == "text")
+with open(os.path.join(folder, "chat.calls"), "a") as log:
+    log.write(json.dumps({"images": images, "text": message, "model": args[args.index("--model") + 1] if "--model" in args else None}) + "\n")
 
 
 def say(event):
@@ -88,6 +96,9 @@ SELECT id FROM orders;
 TASK = {"kind": "create_task", "title": "Export times out on large reports", "type": "bug", "repo_hints": ["api"],
         "description": "Export stops after 30 s when a report has more than 10,000 rows."}
 
+if images:
+    write(f"I see {images} image{'s' if images > 1 else ''}. The card covers the second column.")
+    raise SystemExit
 gate = re.search(r"Approve (\S+)", message)
 if gate:
     write(f"I cannot decide gates. The design waits for a person: decide it at `/board/intent/{gate[1]}`.")

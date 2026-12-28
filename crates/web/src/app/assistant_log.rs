@@ -2,9 +2,10 @@
 
 use super::icon::{icon, Icon};
 use super::rail::Time;
-use super::{Chat, Pending, Retry};
+use super::{images_of, Chat, Pending, Retry};
 use crate::app::client::{self, overlay_open, CopyButton, NavLink};
 use crate::app::format::short_time;
+use crate::app::images::{Added, Thumbs};
 use crate::app::logo::Logo;
 use crate::app::markdown::MarkdownDoc;
 use crate::app::palette::next_tick;
@@ -256,6 +257,7 @@ pub(super) fn Log(chat: Chat) -> impl IntoView {
         chat.page.track();
         chat.draft.track();
         chat.problem.track();
+        chat.images.track();
         chat.side.open.track();
         next_tick(move || chat.follow_log());
     });
@@ -456,11 +458,12 @@ fn spoken(name: &'static str, at: Signal<f64>) -> impl Fn() -> String + Send + S
     }
 }
 
-fn person(at: Signal<f64>, words: impl IntoView + 'static) -> AnyView {
+fn person(at: Signal<f64>, images: Vec<Added>, words: impl IntoView + 'static) -> AnyView {
+    let images = (!images.is_empty()).then(|| ui! { <Thumbs images/> });
     ui! {
         <article class="msg msg-me" aria-label=spoken("You", at)>
             {who("You", at)}
-            <div class="msg-body">{words}</div>
+            <div class="msg-body">{images}{words}</div>
         </article>
     }
     .into_any()
@@ -481,10 +484,12 @@ fn reply(at: Signal<f64>, body: impl IntoView + 'static) -> AnyView {
 #[component]
 fn PendingMessage(chat: Chat) -> impl IntoView {
     // Its text stays the same; the last one is kept while the row goes away.
-    let words = chat
-        .pending
-        .with_untracked(|p| p.as_ref().map(|p| p.text.trim().to_owned()));
-    person(sent_at(chat), words)
+    let sent = chat.pending.with_untracked(|p| {
+        p.as_ref()
+            .map(|p| (p.images.clone(), p.text.trim().to_owned()))
+    });
+    let (images, words) = sent.unwrap_or_default();
+    person(sent_at(chat), images, words)
 }
 
 #[component]
@@ -509,7 +514,8 @@ fn Message(chat: Chat, id: i64) -> impl IntoView {
     let at = Signal::derive(move || message.with(|m| m["at_ms"].as_f64().unwrap_or_default()));
     let words = Memo::new(move |_| message.with(|m| text(&m["text"])));
     if message.with_untracked(|m| m["role"] == "person") {
-        return person(at, move || words.get());
+        let images = message.with_untracked(images_of);
+        return person(at, images, move || words.get());
     }
     let state = Memo::new(move |_| message.with(|m| text(&m["state"])));
     let is = move |wanted: &'static str| state.with(|s| s == wanted);
@@ -734,6 +740,7 @@ mod tests {
             serial: 4,
             chat: "c".to_owned(),
             text: "Why? ".to_owned(),
+            images: vec![],
             after: 2,
             at_ms: 0.0,
         };

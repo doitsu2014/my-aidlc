@@ -5,12 +5,13 @@
 
 use super::changes::ChangesPanel;
 use super::client::{confirm, copy_text, local, spawn, use_session, ApiError, NavLink, Session};
+use super::description::DescriptionField;
 use super::editor::MarkdownEditor;
 use super::format::{
-    board_label, ci_checks, ci_rollup, close_warning, description_count, description_error, dur,
-    finished, full, needs_you, page_window, pending_questions, rail_label, rail_state, short,
-    situation, type_chip, type_matches, Act, IntentTab, LiveLog, Need, NeedItem, Situation,
-    EVENTS_PAGE_SIZE, MODEL_CHOICES, STRIP_MAX, TASK_TYPES,
+    board_label, ci_checks, ci_rollup, close_warning, description_error, dur, finished, full,
+    needs_you, page_window, pending_questions, rail_label, rail_state, short, situation, type_chip,
+    type_matches, Act, IntentTab, LiveLog, Need, NeedItem, Situation, EVENTS_PAGE_SIZE,
+    MODEL_CHOICES, STRIP_MAX, TASK_TYPES,
 };
 use super::intent_state::{IntentUi, WipRun};
 use super::intent_status::{refreshes, StatusPanel};
@@ -552,18 +553,6 @@ fn TypePicker(kind: RwSignal<&'static str>) -> impl IntoView {
     ui! { <div class="field"><span>"Type"</span><div class="seg normal-case tracking-normal" role="group" aria-label="Type">{buttons}</div></div> }
 }
 
-/// How much of the description limit is used, once it matters.
-#[component]
-fn DescriptionCount(text: RwSignal<String>) -> impl IntoView {
-    let over = move || text.with(|t| description_error(t).is_some());
-    let count = move || text.with(|t| description_count(t));
-    move || {
-        count().map(|c| {
-            ui! { <p class="m-0 text-xs" class:text-err-text=over class:text-muted=move || !over()>{c}</p> }
-        })
-    }
-}
-
 #[component]
 fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
     let session = use_session();
@@ -575,6 +564,7 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
         RwSignal::new(String::new()),
     );
     let kind = RwSignal::new(TASK_TYPES[0].0);
+    let insert = RwSignal::new(Vec::<String>::new());
     // The app's own message, not the browser's: the title has no `required` attribute.
     let tried = RwSignal::new(false);
     let invalid = move || tried.get() && title.with(|t| t.trim().is_empty());
@@ -621,9 +611,10 @@ fn NewTask(repos: Vec<Value>, open: RwSignal<bool>) -> impl IntoView {
                 {move || invalid().then(|| ui! { <span class="err text-xs normal-case tracking-normal" id="title-error">"Title is required."</span> })}
             </Field>
             <TypePicker kind/>
-            <MarkdownEditor label="Description" value=description large=true placeholder="What should change, and why?"
-                on_write=Callback::new(move |()| create()) on_quit=Callback::new(quit)/>
-            <DescriptionCount text=description/>
+            <DescriptionField text=description insert>
+                <MarkdownEditor label="Description" value=description large=true placeholder="What should change, and why?" insert
+                    on_write=Callback::new(move |()| create()) on_quit=Callback::new(quit)/>
+            </DescriptionField>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
             </div>
@@ -934,6 +925,7 @@ fn EditTask(
         RwSignal::new(kind0),
         RwSignal::new(String::new()),
     );
+    let insert = RwSignal::new(Vec::<String>::new());
     let invalid = move || title.with(|t| t.trim().is_empty());
     let save = move || {
         if invalid() {
@@ -983,9 +975,10 @@ fn EditTask(
                     aria-invalid=move || invalid().then_some("true")/>
             </Field>
             <TypePicker kind/>
-            <MarkdownEditor label="Description" value=description large=true placeholder="What should change, and why?"
-                on_write=Callback::new(move |()| write()) on_quit=Callback::new(move |_: bool| open.set(false))/>
-            <DescriptionCount text=description/>
+            <DescriptionField text=description insert>
+                <MarkdownEditor label="Description" value=description large=true placeholder="What should change, and why?" insert
+                    on_write=Callback::new(move |()| write()) on_quit=Callback::new(move |_: bool| open.set(false))/>
+            </DescriptionField>
             <HintPicker repos picked=hints/>
             <p class="m-0 text-xs text-muted">"New repo hints apply to intents added from now on; started intents keep their repos."</p>
             <p class="m-0 text-sm err" role="alert">{move || msg.get()}</p>
@@ -1219,6 +1212,7 @@ fn IntentPage(cx: IntentUi) -> impl IntoView {
         <div class="page">
             <IntentHeader cx/>
             <StatusPanel cx/>
+            <super::images::UnseenImages intent=cx.intent/>
             <StageCards cx/>
             <section class="card p-0 min-w-0 detail" aria-label="Details">
                 <Tabs label="Details" tabs=vec![report, changes, repos, log, history, telemetry] selected/>
