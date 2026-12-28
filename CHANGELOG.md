@@ -2,6 +2,14 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.42.1
+
+Restart the hub when no intent session is running. The version in the sidebar must be 2.42.1 or newer. No route, command, stored data or permission changes.
+
+**Fixed:** a browser on a slow connection, or one that was busy for more than a second while the page loaded, could get a page that does not work. The hub closed the connection after 1 second without reading. Now up to 8 connections may wait up to 30 seconds. Any further one is still closed after 1 second.
+
+**Know the limit:** clients that never read can now hold up to 8 of the 16 connections for up to 30 seconds. Before, it was 1 second.
+
 ## 2.42.0
 
 Restart the hub when no intent session is running, and every open MCP server and terminal session of dtech-aidlc too: an older program does not know the new lock on an intent's state. The version in the sidebar must be 2.42.0 or newer. The machine database gets new tables; an older program can still open it. **Before you go back to 2.41.0,** set the new values of every AI profile to Default and clear its image marks, because 2.41.0 refuses a config that holds them.
