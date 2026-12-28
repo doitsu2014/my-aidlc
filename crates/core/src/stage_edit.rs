@@ -767,8 +767,7 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-            let questions = json!({"questions": [{"question": "Which one?",
-                "options": [{"label": "A"}, {"label": "B"}]}]});
+            let questions = json!({"questions": [{"text": "Which one?", "options": ["A", "B"]}]});
             ask::ask(&hub, "cli", "x", &questions).unwrap();
             assert_eq!(
                 status(&hub, "x", "design").unwrap()["closes_questions"],
