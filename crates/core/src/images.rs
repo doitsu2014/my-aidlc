@@ -849,6 +849,61 @@ fn remove_unknown(folder: &Path, known: &HashSet<PathBuf>) {
     }
 }
 
+/// A PNG of equally wide bands of these colours, left to right, for the picture of an AI Test. Its
+/// data is not compressed, so no crate is needed.
+pub fn bands_png(colours: &[[u8; 3]]) -> Vec<u8> {
+    const BAND: usize = 64;
+    const HEIGHT: usize = 96;
+    let mut row = vec![0]; // Filter: none.
+    for colour in colours {
+        row.extend(std::iter::repeat_n(colour, BAND).flatten());
+    }
+    let raw = row.repeat(HEIGHT);
+    let mut data = vec![0x78, 0x01];
+    let blocks = raw.chunks(usize::from(u16::MAX));
+    let last = blocks.len() - 1;
+    for (i, block) in blocks.enumerate() {
+        let len = u16::try_from(block.len()).expect("a chunk of at most u16::MAX");
+        data.push(u8::from(i == last));
+        data.extend(len.to_le_bytes());
+        data.extend((!len).to_le_bytes());
+        data.extend(block);
+    }
+    data.extend(adler32(&raw).to_be_bytes());
+    let size = |n: usize| u32::try_from(n).expect("a small picture").to_be_bytes();
+    // 8 bits per channel, RGB.
+    let head = [
+        &size(colours.len() * BAND)[..],
+        &size(HEIGHT),
+        &[8, 2, 0, 0, 0],
+    ]
+    .concat();
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, body) in [(b"IHDR", &head), (b"IDAT", &data), (b"IEND", &vec![])] {
+        let named = [&kind[..], body].concat();
+        png.extend(size(body.len()));
+        png.extend(&named);
+        png.extend(crc32(&named).to_be_bytes());
+    }
+    png
+}
+
+fn adler32(bytes: &[u8]) -> u32 {
+    let (a, b) = bytes.iter().fold((1u32, 0u32), |(a, b), x| {
+        let a = (a + u32::from(*x)) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    b << 16 | a
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(u32::MAX, |crc, x| {
+        (0..8).fold(crc ^ u32::from(*x), |c, _| {
+            (c >> 1) ^ (0xedb8_8320 & (c & 1).wrapping_neg())
+        })
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1078,5 +1133,15 @@ pub(crate) mod tests {
         forget_session(&hub, &s("t-0001")).unwrap();
         assert_eq!(sessions(&hub, "t-0001").unwrap(), []);
         assert_eq!(sessions(&hub, "t-0002").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn bands_png_is_a_whole_picture() {
+        // The check values of both sums.
+        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+        assert_eq!(adler32(b"123456789"), 0x091e_01de);
+        let png = bands_png(&[[255, 0, 0], [0, 255, 0], [0, 0, 255]]);
+        let info = inspect(&png).unwrap();
+        assert_eq!((info.width, info.height), (192, 96));
     }
 }

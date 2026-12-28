@@ -5,7 +5,7 @@
 use super::http::kc;
 use super::http::{bad, refused, shape, Ctx, Obj, Response};
 use dtech_aidlc_core::ask::Refused;
-use dtech_aidlc_core::{ai, assistant, home, util};
+use dtech_aidlc_core::{ai, assistant, home, spawn, util};
 use serde_json::{json, Value};
 
 type Answer = Result<Value, Refused>;
@@ -44,7 +44,7 @@ pub(super) fn get(ctx: &Ctx, h: &home::Root, path: &[&str], q: Option<&str>) -> 
     answer.map_or_else(refused, Response::json)
 }
 
-/// `{available, reason, profile, busy, sees_images: {model, value}, chats, messages, proposals}`; the last two of `chat`.
+/// `{available, reason, profile, not_sent, busy, sees_images: {model, value}, chats, messages, proposals}`; the last two of `chat`.
 fn overview(ctx: &Ctx, h: &home::Root, chat: Option<&str>, after: i64) -> Answer {
     let hub = &h.path;
     // Before the messages: a reply that ends in between is read again.
@@ -63,13 +63,17 @@ fn overview(ctx: &Ctx, h: &home::Root, chat: Option<&str>, after: i64) -> Answer
         hide_held(&mut proposals, held(ctx).map(|m| m.action));
     }
     let active = ai::load(hub).map(|a| a.active).ok();
+    let not_sent = active
+        .as_ref()
+        .map(|p| spawn::chat_profile_env(hub, p).left_out)
+        .unwrap_or_default();
     let sees = active.as_ref().map(|p| {
         let (model, mark) = ai::reply_mark(hub, p);
         json!({"model": dtech_aidlc_core::ai_caps::shown(&model), "value": mark.value.as_str()})
     });
     let profile = active.map(|p| p.name);
     Ok(
-        json!({"available": reason().is_none(), "reason": reason(), "profile": profile, "busy": busy,
+        json!({"available": reason().is_none(), "reason": reason(), "profile": profile, "not_sent": not_sent, "busy": busy,
         "sees_images": sees, "chats": chats, "messages": messages, "proposals": proposals}),
     )
 }

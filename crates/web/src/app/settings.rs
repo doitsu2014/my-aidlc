@@ -4,6 +4,7 @@
 
 use super::client::{confirm, copy_text, local, spawn, use_session, ApiError, Session};
 use super::format::{next_tab, policy_preview, STAGES};
+use super::profile_options::{with_stored_options, ProfileOptions};
 use super::sidebar::HubInfo;
 use super::{or_error, ui, use_mode, Field, Menu, MenuItem, Modal, Mode, PageBar, Status};
 use leptos::prelude::*;
@@ -1185,7 +1186,9 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
         })
     };
     let test = move |name: String| {
-        msg.set(format!("Testing {name} (one small request per model)…"));
+        msg.set(format!(
+            "Testing {name} (a short answer and a picture per model)…"
+        ));
         spawn(async move {
             match session
                 .send("POST", "/api/settings/ai/test", &json!({"profile": name}))
@@ -1211,6 +1214,17 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
     let open = move |p: Option<Value>| {
         editing.set(p);
         dialog_open.set(true);
+    };
+    let options_open = RwSignal::new(false);
+    let optioned = RwSignal::new(Value::Null);
+    let options = move |p: Value| {
+        optioned.set(p);
+        options_open.set(true);
+    };
+    // Closing without Save still shows what a Test stored.
+    let close_options = move || {
+        options_open.set(false);
+        spawn(async move { state.set(Some(session.get("/api/settings/ai").await)) });
     };
     let active = text(&st["active"]);
     let last_test = |t: &Value| {
@@ -1250,7 +1264,11 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
             };
             let (n1, n2, n3) = (name.clone(), name.clone(), name.clone());
             let profile = p.clone();
-            let mut actions = vec![MenuItem::new("Edit…", move || open(Some(profile.clone())))];
+            let with_options = p.clone();
+            let mut actions = vec![
+                MenuItem::new("Edit…", move || open(Some(profile.clone()))),
+                MenuItem::new("Reasoning and images…", move || options(with_options.clone())),
+            ];
             if !is_active {
                 actions.insert(0, MenuItem::new("Set active", move || put(json!({"active": n1.clone()}))));
                 actions.push(
@@ -1267,7 +1285,7 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
                     <td data-label="Profile"><b>{name.clone()}</b>{is_active.then_some(" (active)")}</td>
                     <td data-label="Kind">{text(&p["kind"])}</td><td data-label="Endpoint">{endpoint}</td><td data-label="Key">{key}</td><td data-label="Last test" data-vague="">{last_test(&p["last_test"])}</td>
                     <td><div class="row-acts">
-                        <button type="button" class="btn btn-sm" on:click=move |_| test(n2.clone())>"Test"</button>
+                        <button type="button" class="btn btn-sm" title="Costs a few tokens: a short answer and a picture per model" on:click=move |_| test(n2.clone())>"Test (costs tokens)"</button>
                         <Menu label=format!("More for {name}") items=Signal::stored(actions)/>
                     </div></td>
                 </tr>
@@ -1305,7 +1323,11 @@ fn AiProfiles(st: Value, state: RwSignal<Option<Result<Value, ApiError>>>) -> im
         <Modal title="AI profile" open=dialog_open cancel=move |()| close_profile()>
             {move || ui! { <ProfileForm cur=editing.get() open=dialog_open state cancel=move |()| close_profile()/> }}
         </Modal>
+        <Modal title="Reasoning and images" open=options_open cancel=move |()| close_options()>
+            <ProfileOptions profile=optioned.get_untracked() saved=move |v| { options_open.set(false); state.set(Some(Ok(v))) } cancel=move |()| close_options()/>
+        </Modal>
     }
+    .into_any()
 }
 
 /// `(value, label)` of each profile kind.
@@ -1352,6 +1374,7 @@ fn ProfileForm(
     let msg = RwSignal::new(String::new());
     let c = cur.clone().unwrap_or(Value::Null);
     let editing = cur.is_some();
+    let stored = StoredValue::new(c.clone());
     let name = RwSignal::new(text(&c["name"]));
     let kind = RwSignal::new(c["kind"].as_str().unwrap_or("machine").to_owned());
     let url = RwSignal::new(text(&c["base_url"]));
@@ -1394,7 +1417,7 @@ fn ProfileForm(
         if !default_model.get_untracked().trim().is_empty() {
             p["default_model"] = json!(default_model.get_untracked().trim());
         }
-        p
+        with_stored_options(p, &stored.get_value())
     };
     // Saves the profile, then a typed key; `then` gets the new AI view. With `refresh` the AI
     // panel shows that view at once, which redraws the panel and so closes this dialog: Sign in

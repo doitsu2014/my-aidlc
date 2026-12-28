@@ -404,8 +404,9 @@ pub fn blocking<'a>(
         .find(|m| !works(key, value, provider, m, thinking, tests).works())
 }
 
-/// What the page may offer for `key`: `{values, range, accepted: [{value, at}], help}`. `values` and
-/// `range` come from the table, `accepted` from Tests, `help` says what blocks the rest.
+/// What the page may offer for `key`: `{values, range, accepted: [{value, at}], help, try}`. `values`
+/// and `range` come from the table, `accepted` from Tests, `help` says what blocks the rest, and
+/// `try: {values, range}` is what only a Test can tell.
 fn offer(key: &str, p: &Profile, models: &[String], thinking: bool, tests: &Tests) -> Value {
     let provider = Provider::of(p);
     let known: Vec<Value> = match key {
@@ -471,7 +472,16 @@ fn offer(key: &str, p: &Profile, models: &[String], thinking: bool, tests: &Test
         }
     }
     let help = blocker.map(|m| why_not(key, provider, m, thinking));
-    json!({"values": values, "range": offered_range, "accepted": accepted, "help": help})
+    // Not when a model of the table refuses it: then no Test can make it work on every model.
+    let open = |v: &Value| {
+        let known = |m: &&str| works(key, v, provider, m, thinking, &Tests::default());
+        let all: Vec<Known> = names.iter().map(known).collect();
+        all.contains(&Known::Unknown) && all.iter().all(|k| k.works() || *k == Known::Unknown)
+    };
+    let to_try: Vec<&Value> = known.iter().filter(|v| open(v)).collect();
+    let range_to_try = range.filter(|(_, max)| open(&json!(max)));
+    json!({"values": values, "range": offered_range, "accepted": accepted, "help": help,
+        "try": {"values": to_try, "range": range_to_try.map(|(min, max)| [min, max])}})
 }
 
 /// What the page may offer for a profile whose sessions use `models` (resolved names): per key an
@@ -819,5 +829,36 @@ mod tests {
             json!([{"value": 0.3, "at": "1"}])
         );
         assert_eq!(on["temperature"]["range"], Value::Null);
+    }
+
+    #[test]
+    fn a_test_can_try_only_what_no_known_model_refuses() {
+        let gw = profile(json!({"kind": "endpoint", "base_url": "https://gw.example"}));
+        let unknown = offers(&gw, &["m".to_owned()], &Tests::default());
+        assert_eq!(
+            unknown["thinking_on"]["reasoning"]["try"]["values"],
+            json!(LEVELS)
+        );
+        assert_eq!(
+            unknown["thinking_on"]["temperature"]["try"]["range"],
+            json!([0.0, 2.0])
+        );
+        // N3: only `deepseek-flash` takes it while thinking is on.
+        assert_eq!(unknown["thinking_on"]["top_p"]["try"]["range"], Value::Null);
+        let mixed = ["deepseek-flash", "other"].map(str::to_owned);
+        let mixed = offers(&deepseek(), &mixed, &Tests::default());
+        assert_eq!(
+            mixed["thinking_on"]["reasoning"]["try"]["values"],
+            json!(["low", "high", "max"])
+        );
+        let known = offers(
+            &deepseek(),
+            &["deepseek-flash".to_owned()],
+            &Tests::default(),
+        );
+        assert_eq!(
+            known["thinking_on"]["reasoning"]["try"]["values"],
+            json!([])
+        );
     }
 }

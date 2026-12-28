@@ -1390,6 +1390,7 @@ fn ai_err(e: ai::Error) -> Response {
     match e {
         (400, field) => Response::field_err(400, &field),
         (404, _) => Response::err(404, "no_profile"),
+        (422, m) => Response::err_msg(400, "value_refused", &m),
         (409, _) => Response::err(409, "profile_active"),
         (503, _) => Response::err(503, "keychain_unavailable"),
         _ => Response::err(503, "settings_unavailable"),
@@ -1448,7 +1449,7 @@ fn put_ai(ctx: &Ctx, token: &str, o: &Obj) -> Response {
     }
 }
 
-/// `{"profile"}`: the probes through the runner's env, or 409 with the runner's block text.
+/// `{"profile", "try": {key: value}?}`: the probes through the runner's env, or 409 with the runner's block text.
 fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     let Some(h) = &ctx.hub else {
         return Response::err(404, "not_found");
@@ -1456,9 +1457,14 @@ fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     let Some(p) = o
         .get("profile")
         .and_then(|v| v.as_str())
-        .filter(|_| keys(o, &["profile"]))
+        .filter(|_| shape(o, &["profile"], &["try"]))
     else {
         return bad();
+    };
+    let try_value = match o.get("try").map(serde_json::Value::as_object) {
+        None => None,
+        Some(Some(t)) if t.len() == 1 => t.iter().next().map(|(k, v)| (k.clone(), v.clone())),
+        Some(_) => return bad(),
     };
     #[cfg(unix)]
     {
@@ -1469,6 +1475,8 @@ fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
             &kc(ctx),
             &ctx.tools,
             p,
+            try_value,
+            dtech_aidlc_core::audit::Via::Board,
         ) {
             Ok(res) => Response::json(
                 serde_json::json!({"results": res.iter().map(|r| r.to_json()).collect::<Vec<_>>()}),
@@ -1478,7 +1486,7 @@ fn post_ai_test(ctx: &Ctx, _token: &str, o: &Obj) -> Response {
     }
     #[cfg(not(unix))]
     {
-        let _ = (h, p);
+        let _ = (h, p, try_value);
         Response::err(501, "not_supported")
     }
 }
@@ -7859,6 +7867,53 @@ pub(crate) mod tests {
         none_left();
         assert_eq!(json(&get(&ctx, l, &token))["state"], "idle");
         assert_eq!(audit_lines(&ctx).len(), before + 1);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn ai_test_takes_one_value_to_try() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let test = |body: &str| post(&ctx, "/api/settings/ai/test", body, &token);
+        for bad in [
+            r#"{"profile":"machine","try":{}}"#,
+            r#"{"profile":"machine","try":"max"}"#,
+            r#"{"profile":"machine","try":{"reasoning":"max","top_p":1}}"#,
+            r#"{"profile":"machine","value":1}"#,
+        ] {
+            assert_eq!(test(bad).status, 400, "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            // Refused before any call.
+            let r = test(r#"{"profile":"machine","try":{"reasoning":"extreme"}}"#);
+            assert_eq!(r.status, 409);
+            assert!(json(&r)["message"].as_str().unwrap().contains("xhigh"));
+        }
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC23: the page saves the profile without its marks, and a refusal is a sentence.
+    #[test]
+    fn page_save_keeps_image_marks() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let save = |body: &str| put(&ctx, "/api/settings/ai", body, &token);
+        let marks = || {
+            let cfg = dtech_aidlc_core::config::load(&hub).unwrap();
+            cfg["ai"]["profiles"]["p"]["image_marks"].clone()
+        };
+        let r = save(r#"{"profile":{"name":"p","kind":"machine","image_marks":{"opus":"no"}}}"#);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let row = |r: &Response| json(r)["profiles"][1].clone();
+        assert_eq!(row(&r)["images"][1]["model"], "opus", "{}", r.body);
+        assert_eq!(row(&r)["images"][1]["source"], "person");
+        let stored = marks();
+        let r = save(r#"{"profile":{"name":"p","kind":"machine","reasoning":"max"}}"#);
+        assert_eq!((r.status, marks()), (200, stored));
+        assert_eq!(row(&r)["options"], serde_json::json!({"reasoning": "max"}));
+        let r = save(r#"{"profile":{"name":"p","kind":"machine","temperature":1}}"#);
+        assert_eq!(r.status, 400);
+        assert!(json(&r)["message"].as_str().unwrap().contains("not known"));
         std::fs::remove_dir_all(parent).unwrap();
     }
 

@@ -4,6 +4,7 @@ use super::icon::{icon, Icon};
 use super::{writes_elsewhere, Blind, Chat};
 use crate::app::client;
 use crate::app::images::{PickerNotes, Thumbs, ACCEPT};
+use crate::app::settings::{rows_of, text};
 use crate::app::ui;
 use leptos::prelude::*;
 use serde_json::json;
@@ -77,6 +78,20 @@ fn NotSeen(chat: Chat, id: &'static str, reason: String, blind: Blind) -> impl I
             </div>
         </div>
     }
+}
+
+/// The values of the AI profile that a reply does not send, and the model that is the cause.
+#[component]
+pub(super) fn NotSent(chat: Chat) -> impl IntoView {
+    let texts = Memo::new(move |_| chat.page.with(|p| rows_of(&p["not_sent"])));
+    (move || {
+        let texts = texts.get();
+        (!texts.is_empty()).then(|| {
+            let lines: Vec<_> = texts.iter().map(|t| ui! { <span>{text(t)}</span> }).collect();
+            ui! { <div id="assistant-not-sent" class="callout warn flex-col" role="status">{lines}</div> }
+        })
+    })
+    .into_any()
 }
 
 /// The message field with Send, and Stop while a reply is written.
