@@ -168,6 +168,20 @@ function intentScreens(hub) {
     await page.click("#stage-tab-design");
     await press(page, "#report", "Preview design-preview.html");
   }, ready: "iframe.mockup", primaries: 0 });
+  // The editor in the place of a report, and what a save resets.
+  const paused = at("test", "Edit the plan", { state: "paused" }, works);
+  const editor = async (page) => {
+    await until(() => page.$("#stage-tab-design:not([disabled])"));
+    await page.click("#stage-tab-design");
+    await until(() => page.$("#file-edit"));
+    await page.click("#file-edit");
+    await until(() => page.$eval("#file-text", (e) => !!e.shadowRoot).catch(() => false));
+  };
+  add("edit", paused, { open: editor, ready: "#file-save" });
+  add("edit-resets", paused, { dialog: true, open: async (page) => {
+    await editor(page);
+    await page.click("#file-save");
+  }, ready: "#file-consequences" });
   add("wip", clean, { dialog: true, open: (page) => menu(page, "Commit, PR or close…"), ready: "#wip" });
   add("brief", clean, { dialog: true, open: (page) => page.click("#brief-open"), ready: `${DIALOG} .modal-bd pre` });
   // Last: the canned answer stays for this intent. A person can still decide without a scroll.
