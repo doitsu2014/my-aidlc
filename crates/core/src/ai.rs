@@ -414,6 +414,18 @@ fn last_tests(root: &Path) -> Value {
     Value::Object(m)
 }
 
+/// The recorded Tests that count for `p` as it is now.
+pub fn tests_of(root: &Path, p: &Profile) -> crate::ai_caps::Tests {
+    crate::ai_caps::Tests::of(p, &last_tests(root)[&p.name])
+}
+
+/// The model that writes the Assistant's replies, and whether it sees images.
+pub fn reply_mark(root: &Path, p: &Profile) -> (String, crate::ai_caps::ImageMark) {
+    let (_, model, _) = resolve_model(p, "inherit");
+    let mark = crate::ai_caps::image_mark(p, &model, &tests_of(root, p));
+    (model, mark)
+}
+
 /// Stores `profile`'s AI Test result (`{at, results}`), replacing its last one. One statement,
 /// so results of different profiles never overwrite each other.
 pub fn record_test(hub: &Path, profile: &str, v: &Value) -> Result<(), String> {

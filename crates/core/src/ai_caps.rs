@@ -164,6 +164,15 @@ pub fn is_unset(model: &str) -> bool {
     matches!(model, "inherit" | "default")
 }
 
+/// How a text names the model.
+pub fn shown(model: &str) -> &str {
+    if is_unset(model) {
+        "the model Claude Code chooses"
+    } else {
+        model
+    }
+}
+
 /// The model id without its context suffix, such as `[1m]`.
 fn base(model: &str) -> &str {
     match model.strip_suffix(']').and_then(|m| m.rsplit_once('[')) {
@@ -343,11 +352,7 @@ pub fn works(
 
 /// Why `key` is not offered on `model`, for the page and for a refusal.
 pub fn why_not(key: &str, provider: Provider, model: &str, thinking: bool) -> String {
-    let shown = if is_unset(model) {
-        "the model Claude Code chooses"
-    } else {
-        model
-    };
+    let shown = shown(model);
     let Some(row) = row(provider, model) else {
         if key == "top_p" && thinking {
             return format!(

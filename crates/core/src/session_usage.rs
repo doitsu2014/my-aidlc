@@ -633,6 +633,115 @@ pub(crate) fn runner_transcript(config: &Path, session: &str) -> Option<PathBuf>
     source_path(config, &path, session).ok()
 }
 
+/// Deletes everything Claude Code kept of one session: `<config>/projects/*/<session>/` and
+/// `<session>.jsonl`, the transcript last, so that a failed call can be repeated; and
+/// `<tmp>/claude-*/*/<session>/` in each of `tmps`. The roots themselves may be links. Below them no
+/// link is followed: what is behind one stays and is reported, as is every other failure.
+pub fn delete_session_files(config: &Path, tmps: &[PathBuf], session: &str) -> Result<(), String> {
+    if !valid_session_id(session) {
+        return Err(format!("{session} is not a session id"));
+    }
+    let mut errors = Vec::new();
+    if let Some(root) = existing_root(config, &mut errors) {
+        for project in folders(&root.join("projects"), &mut errors) {
+            delete_plain(&project.join(session), &root, &mut errors);
+            delete_plain(
+                &project.join(format!("{session}.jsonl")),
+                &root,
+                &mut errors,
+            );
+        }
+    }
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for tmp in tmps {
+        let Some(root) = existing_root(tmp, &mut errors) else {
+            continue;
+        };
+        if seen.contains(&root) {
+            continue;
+        }
+        for user in folders(&root, &mut errors) {
+            let name = user.file_name().unwrap_or_default().to_string_lossy();
+            if !name.starts_with("claude-") || !is_own(&user) {
+                continue;
+            }
+            for project in folders(&user, &mut errors) {
+                delete_plain(&project.join(session), &root, &mut errors);
+            }
+        }
+        seen.push(root);
+    }
+    if errors.is_empty() {
+        return Ok(());
+    }
+    Err(errors.join("; "))
+}
+
+/// The real path of a root; `None` when there is none. One that cannot be used is an error, so
+/// nobody believes that its files are gone.
+fn existing_root(root: &Path, errors: &mut Vec<String>) -> Option<PathBuf> {
+    let error = match root.canonicalize() {
+        Ok(real) if real.is_dir() => return Some(real),
+        Ok(_) => "is not a folder".to_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => e.to_string(),
+    };
+    errors.push(format!("{}: {error}", root.display()));
+    None
+}
+
+fn folders(folder: &Path, errors: &mut Vec<String>) -> Vec<PathBuf> {
+    match std::fs::read_dir(folder) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            errors.push(format!("{}: {e}", folder.display()));
+            Vec::new()
+        }
+    }
+}
+
+/// Deletes the file or folder `path` in the real folder `root`, unless a link is on the way.
+fn delete_plain(path: &Path, root: &Path, errors: &mut Vec<String>) {
+    let Ok(found) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    let mut on_the_way = path.ancestors().take_while(|p| *p != root);
+    let linked = on_the_way
+        .any(|p| std::fs::symlink_metadata(p).map_or(true, |m| m.file_type().is_symlink()));
+    let deleted = if linked {
+        Err("is behind a link, so it was not deleted".to_owned())
+    } else if found.is_dir() {
+        std::fs::remove_dir_all(path).map_err(|e| e.to_string())
+    } else {
+        std::fs::remove_file(path).map_err(|e| e.to_string())
+    };
+    if let Err(e) = deleted {
+        errors.push(format!("{}: {e}", path.display()));
+    }
+}
+
+/// Whether the folder belongs to the user of this process: `/tmp` is shared.
+#[cfg(unix)]
+fn is_own(folder: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    extern "C" {
+        fn geteuid() -> u32;
+    }
+    // Reads one number of this process and cannot fail.
+    let me = unsafe { geteuid() };
+    std::fs::metadata(folder).is_ok_and(|m| m.uid() == me)
+}
+
+#[cfg(not(unix))]
+fn is_own(_: &Path) -> bool {
+    true
+}
+
 /// Intent ids: the folder names under the intents folder.
 fn known_ids(root: &Path) -> Vec<String> {
     std::fs::read_dir(intent::intents_dir(root))
@@ -713,8 +822,77 @@ fn subagent_rows(main: &Path, session: &str, checkpoint: &str, ids: &[String]) -
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The files Claude Code keeps of `session`, all with made-up image bytes.
+    #[cfg(unix)]
+    pub(crate) fn leave_session_files(config: &Path, tmp: &Path, session: &str) -> [PathBuf; 4] {
+        let project = config.join("projects/p");
+        let files = [
+            project.join(format!("{session}.jsonl")),
+            project.join(session).join("subagents/agent-1.jsonl"),
+            project.join(session).join("tool-results/1.txt"),
+            tmp.join("claude-1000/x").join(session).join("images/1.png"),
+        ];
+        for f in &files {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "image bytes").unwrap();
+        }
+        files
+    }
+
+    #[cfg(unix)]
+    fn session_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dtech-aidlc-files-{name}-{}", util::uniq()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_session_files_removes_a_folder_without_transcript() {
+        let d = session_dir("bare");
+        let (config, tmp) = (d.join("c"), d.join("t"));
+        let gone = leave_session_files(&config, &tmp, "s-1");
+        let kept = leave_session_files(&config, &tmp, "s-2");
+        std::fs::remove_file(&gone[0]).unwrap();
+
+        delete_session_files(&config, std::slice::from_ref(&tmp), "s-1").unwrap();
+
+        assert!(!config.join("projects/p/s-1").exists());
+        assert!(!tmp.join("claude-1000/x/s-1").exists());
+        assert!(kept.iter().all(|f| f.is_file()));
+        // Again, with nothing left, and with roots that are not there.
+        delete_session_files(&config, &[tmp, d.join("none")], "s-1").unwrap();
+        for bad in ["", "..", "a/b", "*"] {
+            assert!(delete_session_files(&config, &[], bad).is_err(), "{bad}");
+        }
+    }
+
+    /// A linked root is resolved. Below it a link is not followed, and that is said.
+    #[cfg(unix)]
+    #[test]
+    fn delete_session_files_follows_no_symlink() {
+        use std::os::unix::fs::symlink;
+        let d = session_dir("links");
+        let (config, tmp) = (d.join("c"), d.join("t"));
+        let files = leave_session_files(&config, &tmp, "s-1");
+        for (real, link) in [(&config, "c-link"), (&tmp, "t-link")] {
+            symlink(real, d.join(link)).unwrap();
+        }
+        delete_session_files(&d.join("c-link"), &[d.join("t-link")], "s-1").unwrap();
+        assert!(files.iter().all(|f| !f.exists()));
+
+        let outside = d.join("outside");
+        let away = leave_session_files(&outside, &outside, "s-1");
+        std::fs::remove_dir_all(config.join("projects/p")).unwrap();
+        symlink(outside.join("projects/p"), config.join("projects/p")).unwrap();
+        symlink(outside.join("claude-1000/x"), tmp.join("claude-1000/y")).unwrap();
+        let e = delete_session_files(&config, &[tmp], "s-1").unwrap_err();
+        assert_eq!(e.matches("behind a link").count(), 3, "{e}");
+        assert!(away.iter().all(|f| f.is_file()));
+    }
     use serde_json::json;
     use std::io::Cursor;
 
