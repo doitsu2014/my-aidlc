@@ -904,7 +904,8 @@ fn task_err((status, message): dtech_aidlc_core::task::Error) -> Response {
     match status {
         404 => Response::err(404, "no_task"),
         409 => Response::err(409, "task_done"),
-        400 if message.starts_with("the description") => {
+        // Its size, or an image it names.
+        400 if message.starts_with("the description") || message.starts_with("The image") => {
             let body = serde_json::json!({"error": "invalid_field", "field": "description",
                 "message": message});
             Response::err_json(400, "invalid_field", body)
@@ -3427,6 +3428,18 @@ pub(crate) mod tests {
 
     fn images_folder(hub: &str) -> String {
         util::fingerprint(hub.as_bytes()).replace(':', "-")
+    }
+
+    /// AC7: the page can say which image of a description was refused.
+    #[test]
+    fn task_with_an_unknown_image_names_it() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let body = r#"{"title":"T","description":"![shot](hub-image:0123)"}"#;
+        let r = post(&ctx, "/api/tasks", body, &token);
+        assert_eq!((r.status, &json(&r)["field"]), (400, &"description".into()));
+        let message = json(&r)["message"].as_str().unwrap().to_owned();
+        assert!(message.contains("The image shot"), "{message}");
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// AC8: the larger limit is on the two upload routes only.

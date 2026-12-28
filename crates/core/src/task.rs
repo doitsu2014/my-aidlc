@@ -7,7 +7,7 @@
 //! keeps its row with `deleted` set, so its id is never given to a new task (its intents still
 //! name it); every read treats it as missing. Errors are `(HTTP status, message)`.
 
-use crate::{db, intent, repos, runner, situation, util};
+use crate::{db, images, intent, repos, runner, situation, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -112,8 +112,12 @@ fn missing(id: &str) -> Error {
 /// Inserts or updates the task's row. An update, not a replace: `UPDATE` triggers see it. A task
 /// that was deleted since the caller read it stays deleted: that is a 404, as for every read.
 fn write(root: &Path, task: &Value) -> Result<(), Error> {
+    write_in(&open()?, root, task)
+}
+
+fn write_in(c: &Connection, root: &Path, task: &Value) -> Result<(), Error> {
     let id = task["id"].as_str().unwrap_or_default();
-    let written = open()?
+    let written = c
         .execute(
             "INSERT INTO tasks(hub, id, n, json) VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(hub, id) DO UPDATE SET n = excluded.n, json = excluded.json
@@ -176,8 +180,14 @@ pub fn new(
         params![key, id, n, task.to_string()],
     )
     .map_err(fail)?;
+    let moves = images::bind_task(&tx, root, &id, description).map_err(of_images)?;
     tx.commit().map_err(fail)?;
+    moves.keep();
     Ok(task)
+}
+
+fn of_images(e: crate::ask::Refused) -> Error {
+    (e.status, e.message)
 }
 
 /// All tasks by number (other ids last, by id), each with `suggest_done` and `intents_detail`
@@ -254,8 +264,8 @@ pub fn update(root: &Path, id: &str, edit: Edit) -> Result<Value, Error> {
         }
         t["title"] = json!(title);
     }
-    if let Some(d) = edit.description {
-        check_description(&d)?;
+    if let Some(d) = &edit.description {
+        check_description(d)?;
         t["description"] = json!(d);
     }
     if let Some(k) = edit.kind {
@@ -265,7 +275,17 @@ pub fn update(root: &Path, id: &str, edit: Edit) -> Result<Value, Error> {
         check_hints(root, &h)?;
         t["repo_hints"] = json!(h);
     }
-    write(root, &t)?;
+    let Some(description) = edit.description else {
+        write(root, &t)?;
+        return Ok(t);
+    };
+    let fail = |e: rusqlite::Error| (500, format!("cannot write task {id}: {e}"));
+    let mut c = open()?;
+    let tx = db::immediate(&mut c).map_err(fail)?;
+    let moves = images::bind_task(&tx, root, id, &description).map_err(of_images)?;
+    write_in(&tx, root, &t)?;
+    tx.commit().map_err(fail)?;
+    moves.keep();
     Ok(t)
 }
 
@@ -475,6 +495,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(".dtech-aidlc")).unwrap();
         d
+    }
+
+    /// AC7: also the eleventh image is refused, and a refusal changes nothing.
+    #[test]
+    fn images_are_bound_dropped_and_refused_by_name() {
+        let root = tmp("images");
+        let draft = |name: &str| {
+            let png = images::tests::png(2, 2, 3);
+            images::store_draft(&root, name, &png, 1).unwrap().id
+        };
+        let link = |name: &str, id: &str| format!("![{name}](hub-image:{id})");
+        let (a, b) = (draft("a.png"), draft("b.png"));
+        let text = format!("See {} and {}", link("a.png", &a), link("b.png", &b));
+        let t = new(&root, "T", &text, TaskType::Bug, vec![]).unwrap();
+        let id = t["id"].as_str().unwrap();
+        let bound = |task: &str| -> Vec<String> {
+            let all = images::of_task(&root, task).unwrap();
+            all.into_iter().map(|i| i.id).collect()
+        };
+        assert_eq!(bound(id), [a.clone(), b.clone()]);
+        let edit = |id: &str, text: &str| {
+            let description = Some(text.to_owned());
+            update(
+                &root,
+                id,
+                Edit {
+                    description,
+                    ..Edit::default()
+                },
+            )
+        };
+
+        let other = new(&root, "O", "", TaskType::Bug, vec![]).unwrap();
+        let other = other["id"].as_str().unwrap();
+        for text in [link("shot", &a), link("shot", "0123")] {
+            let (status, message) = edit(other, &text).unwrap_err();
+            assert_eq!(status, 400);
+            assert!(message.contains("The image shot is not there"), "{message}");
+        }
+        let many: String = (0..11)
+            .map(|n| link(&format!("n{n}"), &draft("n.png")))
+            .collect();
+        let (_, message) = edit(other, &many).unwrap_err();
+        assert!(
+            message.contains("n10") && message.contains("at most 10"),
+            "{message}"
+        );
+        assert_eq!(bound(other), Vec::<String>::new());
+        assert_eq!(load(&root, other).unwrap()["description"], "");
+
+        edit(id, &link("b.png", &b)).unwrap();
+        assert_eq!(bound(id), std::slice::from_ref(&b));
+        assert_eq!(images::read(&root, &a).unwrap_err().status, 404);
+        // Another change of the task keeps its images.
+        let title = Some("New".to_owned());
+        update(
+            &root,
+            id,
+            Edit {
+                title,
+                ..Edit::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(bound(id), [b]);
     }
 
     #[test]

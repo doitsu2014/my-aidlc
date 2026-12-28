@@ -6,7 +6,7 @@
 //! back when that fails; and [`sweep`] removes at start what has no partner.
 
 use crate::ask::{refuse, Refused};
-use crate::{db, home, util};
+use crate::{db, home, session_usage, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -734,6 +734,44 @@ pub fn forget_session(hub: &Path, s: &Session) -> Result<(), String> {
         .map_err(db::s)
 }
 
+/// Deletes what a deleted task leaves: its images and what Claude Code kept of the sessions that
+/// could read them. What cannot be deleted is named, and [`sweep`] tries it again.
+pub fn forget_task(hub: &Path, task: &str) -> Vec<String> {
+    let mut failed = Vec::new();
+    if let Err(e) = delete_owner(hub, Owner::Task(task)) {
+        failed.push(e.message);
+    }
+    let recorded = sessions(hub, task).unwrap_or_else(|e| {
+        failed.push(e);
+        Vec::new()
+    });
+    for s in &recorded {
+        // Claude Code uses `/tmp` for some files whatever `TMPDIR` says.
+        let tmps = [s.tmp.clone(), PathBuf::from("/tmp")];
+        let gone = session_usage::delete_session_files(&s.config, &tmps, &s.session)
+            .and_then(|()| forget_session(hub, s));
+        if let Err(e) = gone {
+            failed.push(format!("session {}: {e}", s.session));
+        }
+    }
+    failed
+}
+
+/// The tasks with a recorded session that are deleted.
+fn deleted_tasks(hub: &Path) -> Result<Vec<String>, String> {
+    let c = db::open_default()?;
+    let read = || {
+        let mut st = c.prepare(
+            "SELECT DISTINCT s.task FROM image_sessions s JOIN tasks t
+               ON t.hub = s.hub AND t.id = s.task
+             WHERE s.hub = ?1 AND json_valid(t.json) AND json_extract(t.json, '$.deleted') IS 1",
+        )?;
+        let rows = st.query_map([db::key(hub)], |r| r.get(0))?;
+        rows.collect::<Result<Vec<String>, _>>()
+    };
+    read().map_err(db::s)
+}
+
 /// The clean-up at start: old drafts, images whose chat or task is gone (the retry of a failed
 /// deletion), files without a row and rows without a file.
 pub fn sweep(hub: &Path, now_ms: i64) -> Result<(), String> {
@@ -789,7 +827,13 @@ pub fn sweep(hub: &Path, now_ms: i64) -> Result<(), String> {
             let _ = std::fs::remove_dir(&owner);
         }
     }
-    tx.commit().map_err(db::s)
+    tx.commit().map_err(db::s)?;
+    for task in deleted_tasks(hub)? {
+        for e in forget_task(hub, &task) {
+            eprintln!("images: task {task}: {e}");
+        }
+    }
+    Ok(())
 }
 
 fn entries(folder: &Path) -> Vec<PathBuf> {

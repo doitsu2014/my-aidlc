@@ -10,8 +10,8 @@ use crate::session_live::{
 };
 use crate::spawn::{self, Tools};
 use crate::{
-    ai, changes, config, github, intent, live_log, pr_status, proof, repos, session_usage, stages,
-    store, telemetry, title_suggest, util, worktree,
+    ai, changes, config, github, images, intent, live_log, pr_status, proof, repos, session_usage,
+    stages, store, telemetry, title_suggest, util, worktree,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -1075,7 +1075,17 @@ impl Runner {
             .map(|r| worktree::base(&hub, r))
             .filter(|p| p.exists())
             .collect();
-        let dirs = if build {
+        let task_images = match st["task"].as_str() {
+            Some(task)
+                if !images::of_task(&hub, task)
+                    .map_err(|e| e.message)?
+                    .is_empty() =>
+            {
+                Some((task, images::owner_folder(&hub, images::Owner::Task(task))?))
+            }
+            _ => None,
+        };
+        let mut dirs = if build {
             vec![dir.clone()]
         } else {
             clones.clone()
@@ -1084,9 +1094,12 @@ impl Runner {
         std::fs::create_dir_all(&runs)
             .map_err(|e| format!("cannot create {}: {e}", runs.display()))?;
         let settings = runs.join("settings.json");
-        let text =
-            serde_json::to_string_pretty(&spawn::settings_json(&self.home, &hub, stage, &clones))
-                .expect("json");
+        let mut rules = spawn::settings_json(&self.home, &hub, stage, &clones);
+        if let Some((_, folder)) = &task_images {
+            dirs.push(folder.clone());
+            spawn::deny_writing(&mut rules, folder);
+        }
+        let text = serde_json::to_string_pretty(&rules).expect("json");
         std::fs::write(&settings, text)
             .map_err(|e| format!("cannot write {}: {e}", settings.display()))?;
         let agent = match stage {
@@ -1133,6 +1146,9 @@ impl Runner {
             &agents,
             session.as_deref(),
         );
+        if let Some((task, _)) = task_images {
+            record_images(&hub, task, session.as_deref(), &se.vars)?;
+        }
         let mut child = Command::new(&self.tools.claude)
             .args(argv)
             .current_dir(&cwd)
@@ -1594,6 +1610,31 @@ pub fn ask_once(
         profile: Some(se.profile.name),
         answer,
     }
+}
+
+/// Records, before it starts, the session that can read the images of `task`, with the folders its
+/// environment `vars` makes Claude Code use. Without this record its copies could not be found
+/// when the task is deleted, so the session does not start.
+fn record_images(
+    hub: &Path,
+    task: &str,
+    session: Option<&str>,
+    vars: &[(String, String)],
+) -> Result<(), String> {
+    let var = |name: &str| {
+        let found = vars.iter().find(|(k, v)| k == name && !v.is_empty());
+        found.map(|(_, v)| v.clone())
+    };
+    let config = session_usage::claude_config(None, var("HOME").map(Into::into))?;
+    images::record_session(
+        hub,
+        &images::Session {
+            task: task.to_owned(),
+            session: session.ok_or("no session id for the images")?.to_owned(),
+            config,
+            tmp: var("TMPDIR").unwrap_or_else(|| "/tmp".into()).into(),
+        },
+    )
 }
 
 #[cfg(test)]

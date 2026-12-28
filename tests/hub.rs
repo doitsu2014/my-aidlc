@@ -1168,3 +1168,34 @@ fn hub_run_refuses_a_locked_hub() {
     // Not re-locked after drop: a parallel test's fork can hold the descriptor until its exec.
     drop(held);
 }
+
+/// AC14: the images of a chat and a task are nowhere in the hub's folder.
+#[cfg(unix)]
+#[test]
+fn images_never_appear_in_hub_git() {
+    use dtech_aidlc_core::{assistant, images};
+    let dir = tmp();
+    let hub = dir.join("hub");
+    dtech_aidlc_core::hub::init(&dir.join("home"), &hub, Some("Hub")).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&hub)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    let status = || git(&["status", "--porcelain", "--ignored", "-uall"]);
+    let before = status();
+
+    let task = common::task_with_image(&hub, "T");
+    images::store_draft(&hub, "draft.png", &common::png(5), 1).unwrap();
+    assistant::new_chat(&hub, "C", 1).unwrap();
+
+    assert_eq!(status(), before);
+    let stored = images::of_task(&hub, &task).unwrap()[0].path(&hub).unwrap();
+    assert!(stored.is_file() && !stored.starts_with(&hub));
+}

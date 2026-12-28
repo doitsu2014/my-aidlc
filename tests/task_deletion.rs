@@ -378,3 +378,123 @@ fn agent_session_cannot_delete_a_task() {
     }
     assert!(before == standing(&hub));
 }
+
+/// A hub of this process's home, for the tests of images.
+#[cfg(unix)]
+fn image_hub() -> PathBuf {
+    let dir = tmp();
+    let hub = dir.join("hub");
+    dtech_aidlc_core::hub::init(&dir.join("home"), &hub, Some("Hub")).unwrap();
+    hub.canonicalize().unwrap()
+}
+
+/// Everything Claude Code can keep of one session, with made-up image bytes.
+#[cfg(unix)]
+fn leave_copies(dir: &Path, session: &str) -> [PathBuf; 4] {
+    let project = dir.join("claude/projects/p");
+    let files = [
+        project.join(format!("{session}.jsonl")),
+        project.join(session).join("subagents/agent-1.jsonl"),
+        project.join(session).join("tool-results/1.txt"),
+        dir.join("tmp/claude-1000/x")
+            .join(session)
+            .join("images/1.png"),
+    ];
+    for f in &files {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, "image bytes").unwrap();
+    }
+    files
+}
+
+/// A task with an image and one recorded session with its copies. The ids are random.
+#[cfg(unix)]
+fn task_with_session(hub: &Path, dir: &Path) -> (String, [PathBuf; 4]) {
+    use dtech_aidlc_core::{images, util};
+    let task = task_with_image(hub, "With an image");
+    let session = util::uuid_v4().unwrap();
+    let files = leave_copies(dir, &session);
+    let record = images::Session {
+        task: task.clone(),
+        session,
+        config: dir.join("claude"),
+        tmp: dir.join("tmp"),
+    };
+    images::record_session(hub, &record).unwrap();
+    (task, files)
+}
+
+#[cfg(unix)]
+fn delete_now(hub: &Path, task: &str) -> Value {
+    use dtech_aidlc_core::audit::Via;
+    use dtech_aidlc_core::task_deletion::{delete, plan, Confirmed};
+    let shown = plan(hub, task).unwrap();
+    assert_eq!(
+        (&shown["images"], &shown["transcripts"]),
+        (&json!(1), &json!(1))
+    );
+    let confirmed = Confirmed {
+        plan: shown["plan"].as_str().unwrap(),
+        losses: None,
+    };
+    let done = delete(hub, task, Via::Cli, confirmed).unwrap();
+    assert_eq!(done["deleted"], true, "{done}");
+    done
+}
+
+/// AC13: a second task, and a session without images, keep all of theirs.
+#[cfg(unix)]
+#[test]
+fn delete_removes_images_and_their_transcripts_only() {
+    use dtech_aidlc_core::images::{self, Owner};
+    let hub = image_hub();
+    let dir = hub.parent().unwrap().to_owned();
+    let (gone, gone_files) = task_with_session(&hub, &dir);
+    let (kept, kept_files) = task_with_session(&hub, &dir);
+    let plain_files = leave_copies(&dir, &dtech_aidlc_core::util::uuid_v4().unwrap());
+
+    let done = delete_now(&hub, &gone);
+
+    assert_eq!(done["warnings"], json!([]));
+    assert!(gone_files.iter().all(|f| !f.exists()));
+    let folder = |f: &PathBuf| f.with_extension("").exists();
+    assert!(!folder(&gone_files[0]), "the session's folder is left");
+    assert!(!gone_files[3].ancestors().nth(2).unwrap().exists());
+    assert_eq!(images::of_task(&hub, &gone).unwrap(), []);
+    let images_of = |t: &str| images::owner_folder(&hub, Owner::Task(t)).unwrap();
+    assert!(!images_of(&gone).exists());
+    assert_eq!(images::sessions(&hub, &gone).unwrap(), []);
+    assert!(kept_files.iter().chain(&plain_files).all(|f| f.is_file()));
+    assert_eq!(images::of_task(&hub, &kept).unwrap().len(), 1);
+    assert_eq!(std::fs::read_dir(images_of(&kept)).unwrap().count(), 1);
+    assert_eq!(images::sessions(&hub, &kept).unwrap().len(), 1);
+}
+
+/// AC13: what is left is named, its record stays, and the next start deletes it.
+#[cfg(unix)]
+#[test]
+fn failed_transcript_deletion_is_tried_again() {
+    use dtech_aidlc_core::{images, util};
+    use std::os::unix::fs::symlink;
+    let hub = image_hub();
+    let dir = hub.parent().unwrap().to_owned();
+    let (task, files) = task_with_session(&hub, &dir);
+    // A link below the recorded folder is not followed.
+    let (project, away) = (dir.join("claude/projects/p"), dir.join("away"));
+    std::fs::rename(&project, &away).unwrap();
+    symlink(&away, &project).unwrap();
+
+    let done = delete_now(&hub, &task);
+
+    let warning = done["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("next start"), "{warning}");
+    assert_eq!(images::sessions(&hub, &task).unwrap().len(), 1);
+    assert!(files[0].is_file() && files[1].is_file());
+    assert!(!files[3].exists());
+
+    std::fs::remove_file(&project).unwrap();
+    std::fs::rename(&away, &project).unwrap();
+    images::sweep(&hub, util::now_ms()).unwrap();
+    assert!(files.iter().all(|f| !f.exists()));
+    assert_eq!(images::sessions(&hub, &task).unwrap(), []);
+}
