@@ -1,5 +1,6 @@
 //! The six stage cards (result, time and proof) and the report of the selected one.
 
+use super::artifact_editor::ArtifactEditor;
 use super::board::{file_name, repos_text, Brief};
 use super::client::{copy_text, focus, local, revoke_blob, spawn, use_session, ApiError};
 use super::format::{
@@ -155,6 +156,9 @@ pub fn ReportPane(cx: IntentUi) -> impl IntoView {
             .map(|(r, when)| ui! { <ReportHeader id=cx.id() r when copy/> })
     };
     let body = move || {
+        if cx.editing.shows(stage.get()) {
+            return None;
+        }
         let (a, error) = answer.get();
         let path = row.with(|r| r.as_ref().map(|r| text(&r.0["artifact"])))?;
         let error = error.map(|e| ui! { <p class="m-0 text-sm err" role="alert">{e}</p> });
@@ -173,7 +177,7 @@ pub fn ReportPane(cx: IntentUi) -> impl IntoView {
             .is_none()
             .then(|| ui! { <p class="m-0 label">"No reports yet."</p> })
     };
-    ui! { {none}{header}{body}{shots} }.into_any()
+    ui! { {none}{header}<ArtifactEditor cx stage answer/>{body}{shots} }.into_any()
 }
 
 /// When a stage reported and what it left, for the report's header.

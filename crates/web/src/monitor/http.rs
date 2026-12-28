@@ -1307,6 +1307,7 @@ fn put_artifact(h: &home::Root, id: &str, stage: &str, o: &Obj) -> Response {
 fn edit_err(e: stage_edit::EditError) -> Response {
     let mut body = serde_json::json!({"error": e.code, "message": e.message});
     if let Some(text) = e.text {
+        body["opened"] = util::fingerprint(text.as_bytes()).into();
         body["text"] = text.into();
     }
     if let Some(resets) = e.resets {
@@ -4340,6 +4341,7 @@ pub(crate) mod tests {
         );
         assert_eq!(st_bytes(&ctx, &id), before);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "Theirs.\n");
+        assert_eq!(json(&r)["opened"], opened(&ctx, &token, &path)["opened"]);
         std::fs::remove_dir_all(parent).unwrap();
     }
 
