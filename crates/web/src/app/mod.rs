@@ -11,6 +11,7 @@ pub mod client;
 pub mod editor;
 pub mod extensions;
 pub mod format;
+pub mod gallery;
 pub mod intent_state;
 pub mod intent_status;
 pub mod logo;

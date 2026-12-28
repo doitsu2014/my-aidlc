@@ -10,6 +10,8 @@
 | `task-delete.mjs` | deleting a task with its worktrees | yes, job `site` |
 | `board-table.mjs` | the Board's task table | yes, job `site` |
 | `assistant.mjs` | the Assistant: chat, confirm, dismiss, memory, resources, all by keyboard | yes, job `site` |
+| `mockup.mjs` | the closed frame of a mockup, attacked | yes, job `site` |
+| `artifacts.mjs` | the images of a stage: list, groups, enlarged, all by keyboard | yes, job `site` |
 | `layout.mjs` | every page and dialog: size, repeats, contrast, sideways scroll, keyboard | yes, job `site` |
 
 Build once, then run any of them:
@@ -112,6 +114,15 @@ page without the Assistant, and the keyboard.
   "report" gives a table and two code blocks, and "explain" proposes something and then goes on, so that it can be stopped.
 - The clipboard is the real one. The checks of a refused and a missing one replace it in the page.
 - One check waits up to 35 s for a proposal to expire on an idle page, on desktop only.
+
+## mockup.mjs and artifacts.mjs: what a stage leaves
+
+- `mockup.mjs`: a mockup tries to move its own frame, to load, to send and to leave, each time to the hub (behind a proxy
+  that writes down every request) and to a second server; then WebRTC, reading the page, storage and cookies. Each attack
+  that the sandbox alone does not stop also runs in a single sandboxed frame, where it must be seen. If such a control
+  fails, the check above it proves nothing.
+- `artifacts.mjs`: a running Build with 64 images, 40 of them in subfolders; images from before a return, one of 26 MB and
+  a symlink. `picture(n)` of the fixture makes the images.
 
 ## layout.mjs: how much each page shows
 

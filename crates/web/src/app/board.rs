@@ -8,8 +8,8 @@ use super::client::{confirm, copy_text, local, spawn, use_session, ApiError, Nav
 use super::editor::MarkdownEditor;
 use super::format::{
     board_label, ci_checks, ci_rollup, close_warning, description_count, description_error, dur,
-    finished, full, needs_you, page_window, pending_questions, rail_label, rail_state, short,
-    situation, type_chip, type_matches, Act, IntentTab, LiveLog, Need, NeedItem, Situation,
+    edit_note, finished, full, needs_you, page_window, pending_questions, rail_label, rail_state,
+    short, situation, type_chip, type_matches, Act, IntentTab, LiveLog, Need, NeedItem, Situation,
     EVENTS_PAGE_SIZE, MODEL_CHOICES, STRIP_MAX, TASK_TYPES,
 };
 use super::intent_state::{IntentUi, WipRun};
@@ -1337,8 +1337,10 @@ fn Audit(history: Vec<Value>) -> impl IntoView {
                 .or(e["note"].as_str())
                 .filter(|n| !n.is_empty())
                 .map(|n| ui! { <div class="text-xs text-muted">{format!("\"{n}\"")}</div> });
+            let reset = edit_note(e).map(|n| ui! { <div class="text-xs text-muted">{n}</div> });
             let revision = e["revision"]
                 .as_str()
+                .or(e["to"].as_str().filter(|_| e["action"] == "edit"))
                 .map(|r| short(Some(r)))
                 .unwrap_or_default();
             let when = joined([local(e["at"].as_str().unwrap_or("")), revision]);
@@ -1346,6 +1348,7 @@ fn Audit(history: Vec<Value>) -> impl IntoView {
                 <div data-stage=data_stage data-action=data_action>
                     <b>{action}</b>" "{stage}" · "<span class="text-muted">{who}</span>
                     {said}
+                    {reset}
                     <div class="text-xs text-muted font-mono">{when}</div>
                 </div>
             }

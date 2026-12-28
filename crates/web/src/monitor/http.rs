@@ -10114,8 +10114,8 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(wt).unwrap();
         let v = json(&get(&ctx, &format!("/api/intents/{id}"), &token));
         assert_eq!(
-            v["stages"][3]["proof"]["screenshots"],
-            serde_json::json!(["page.png"])
+            v["stages"][3]["proof"]["images"],
+            serde_json::json!({"current": 1, "older": 0, "too_large": 0, "stopped": false})
         );
         let r = get(
             &ctx,

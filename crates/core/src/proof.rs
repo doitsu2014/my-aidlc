@@ -15,7 +15,6 @@ const DISPLAY_MAX: u64 = 20 * 1024 * 1024;
 const LEVELS_MAX: usize = 4;
 /// The most files and folders one list looks at.
 const ENTRIES_MAX: usize = 5_000;
-const PER_STAGE: usize = 20;
 
 /// The folder a stage's screenshots go to.
 pub fn dir(root: &Path, id: &str, stage: &str) -> PathBuf {
@@ -277,23 +276,6 @@ pub fn read(root: &Path, id: &str, stage: &str, name: &str) -> Option<(&'static 
     open(&st, &dir(root, id, stage), stage, name, SIZE_MAX)
 }
 
-/// `(shown names, count of the files not shown)`.
-fn screenshots(root: &Path, id: &str, st: &Value, stage: &str) -> (Vec<String>, usize) {
-    let folder = dir(root, id, stage);
-    let mut names: Vec<String> = std::fs::read_dir(&folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    let all = names.len();
-    names.retain(|n| open(st, &folder, stage, n, 16).is_some());
-    names.truncate(PER_STAGE);
-    let hidden = all - names.len();
-    (names, hidden)
-}
-
 /// `UI tested: yes` or `UI tested: no` of a report; `None` without such a line.
 fn ui_tested(text: &str) -> Option<bool> {
     text.lines().find_map(|l| {
@@ -353,9 +335,8 @@ fn criteria(report: &str) -> Option<Value> {
         .then(|| json!({"pass": pass, "fail": fail, "not_checked": not_checked}))
 }
 
-/// `{screenshots, hidden, images, mockups, ui_tested, criteria}` of one stage for its card.
+/// `{images, mockups, ui_tested, criteria}` of one stage for its card.
 pub fn of(root: &Path, id: &str, st: &Value, stage: &stages::Stage) -> Value {
-    let (shots, hidden) = screenshots(root, id, st, stage.id);
     let text = matches!(stage.id, "build" | "test")
         .then(|| std::fs::read_to_string(intent::intent_dir(root, id).join(stage.artifact)).ok())
         .flatten()
@@ -365,8 +346,7 @@ pub fn of(root: &Path, id: &str, st: &Value, stage: &stages::Stage) -> Value {
     } else {
         0
     };
-    json!({"screenshots": shots, "hidden": hidden,
-           "images": list(root, id, st, stage.id).counts(), "mockups": mockups, "ui_tested": ui_tested(&text),
+    json!({"images": list(root, id, st, stage.id).counts(), "mockups": mockups, "ui_tested": ui_tested(&text),
            "criteria": if stage.id == "test" { criteria(&text) } else { None }})
 }
 
@@ -390,21 +370,19 @@ mod tests {
     }
 
     #[test]
-    fn list_ignores_files_from_before_a_return() {
+    fn read_by_name_ignores_files_from_before_a_return() {
         let (hub, id) = hub("return");
         prepare(&hub, &id, "test").unwrap();
         std::fs::write(dir(&hub, &id, "test").join("a.png"), PNG).unwrap();
+        let folder = dir(&hub, &id, "test");
         let mut st = json!({"history": []});
-        assert_eq!(
-            screenshots(&hub, &id, &st, "test"),
-            (vec!["a.png".into()], 0)
-        );
+        assert!(open(&st, &folder, "test", "a.png", 16).is_some());
         let later = util::iso(util::now_ms() + 60_000);
         // Going back to Build resets Test too; going back to Deploy does not.
         st["history"] = json!([{"action": "back", "stage": "deploy", "at": later}]);
-        assert_eq!(screenshots(&hub, &id, &st, "test").0.len(), 1);
+        assert!(open(&st, &folder, "test", "a.png", 16).is_some());
         st["history"] = json!([{"action": "back", "stage": "build", "at": later}]);
-        assert_eq!(screenshots(&hub, &id, &st, "test"), (vec![], 1));
+        assert!(open(&st, &folder, "test", "a.png", 16).is_none());
     }
 
     fn paths(images: &[Image]) -> Vec<&str> {
@@ -495,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn card_data_has_counts_and_still_names() {
+    fn card_data_has_the_counts() {
         let (hub, id) = hub("card");
         prepare(&hub, &id, "design").unwrap();
         let d = dir(&hub, &id, "design");
@@ -513,11 +491,10 @@ mod tests {
             json!({"current": 2, "older": 0, "too_large": 0, "stopped": false})
         );
         assert_eq!(card["mockups"], 1);
-        assert_eq!(card["screenshots"], json!(["a.png"]));
     }
 
     #[test]
-    fn list_counts_what_it_does_not_show_and_stops_at_twenty() {
+    fn list_counts_what_is_not_an_image() {
         let (hub, id) = hub("list");
         prepare(&hub, &id, "build").unwrap();
         let d = dir(&hub, &id, "build");
@@ -527,9 +504,8 @@ mod tests {
         std::fs::write(d.join("x.svg"), "<svg/>").unwrap();
         std::fs::write(d.join("text.png"), "hello").unwrap();
         std::fs::write(d.join("a b.png"), PNG).unwrap();
-        let (names, hidden) = screenshots(&hub, &id, &json!({}), "build");
-        assert_eq!((names.len(), hidden), (20, 4));
-        assert!(names.iter().all(|n| n.starts_with('s')), "{names:?}");
+        let got = list(&hub, &id, &json!({}), "build");
+        assert_eq!((got.current.len(), got.others), (22, 2));
     }
 
     #[test]

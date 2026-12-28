@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 import puppeteer from "puppeteer-core";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -557,3 +558,39 @@ export const focused = (page) => page.evaluate(() => document.activeElement?.id 
 
 /** Whether the page itself scrolls sideways. */
 export const scrollsSideways = (page) => page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+
+/** The checksum of a PNG chunk; `zlib.crc32` needs Node 22.2. */
+function crc32(bytes) {
+  let crc = ~0;
+  for (const b of bytes) {
+    crc ^= b;
+    for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return ~crc >>> 0;
+}
+
+/** A small PNG of a made-up page: a bar and some lines on a colour that `n` picks. */
+export function picture(n, width = 320, height = 200) {
+  const paper = [[238, 242, 255], [236, 253, 245], [255, 247, 237], [250, 245, 255]][n % 4];
+  const ink = [[59, 91, 219], [5, 150, 105], [217, 119, 6], [126, 34, 206]][n % 4];
+  const rows = Array.from({ length: height }, (_, y) => {
+    const row = [0];
+    for (let x = 0; x < width; x++) {
+      const line = y > 50 && y % 24 < 8 && x > 20 && x < 120 + ((n * 37 + y * 3) % 180);
+      row.push(...(y < 30 || line ? ink : paper));
+    }
+    return Buffer.from(row);
+  });
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const [size, crc] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, crc]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", deflateSync(Buffer.concat(rows))), chunk("IEND", Buffer.alloc(0))]);
+}

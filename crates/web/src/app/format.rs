@@ -1362,9 +1362,29 @@ pub fn answer_body(
     Ok(body)
 }
 
+/// A file size as "26 MB" or "20.1 MB".
+pub fn megabytes(bytes: u64) -> String {
+    let n = format!("{:.1}", bytes as f64 / (1024.0 * 1024.0));
+    format!("{} MB", n.strip_suffix(".0").unwrap_or(&n))
+}
+
+/// What a saved edit of a stage file reset, for its line of the history; `None` for any other
+/// entry.
+pub fn edit_note(entry: &Value) -> Option<String> {
+    if entry["action"] != "edit" {
+        return None;
+    }
+    let reset: Vec<&str> = rows(&entry["reset"]).filter_map(Value::as_str).collect();
+    Some(if reset.is_empty() {
+        "No later stage was reset.".to_owned()
+    } else {
+        format!("Stages reset: {}.", reset.join(", "))
+    })
+}
+
 /// The row of each stage in order (null when the server sent none), whether its card opens a
 /// report, and the index of the card to open: the current stage's, else the last with a report.
-/// A stage opens once it has a result, or an artifact from before a return.
+/// A stage opens once it has a result, an artifact from before a return, images or mockups.
 pub fn stage_cards(intent: &Value) -> (Vec<(Value, bool)>, Option<usize>) {
     let cards: Vec<(Value, bool)> = STAGES
         .iter()
@@ -1373,7 +1393,14 @@ pub fn stage_cards(intent: &Value) -> (Vec<(Value, bool)>, Option<usize>) {
             let row = row.cloned().unwrap_or(Value::Null);
             let status = row["status"].as_str().unwrap_or("pending");
             let artifact = row["artifact"].as_str().unwrap_or_default();
-            let open = status != "pending" || !matches!(artifact, "" | "-");
+            let left = |count: &Value| count.as_u64().unwrap_or(0) > 0;
+            let images = &row["proof"]["images"];
+            let open = status != "pending"
+                || !matches!(artifact, "" | "-")
+                || left(&row["proof"]["mockups"])
+                || ["current", "older", "too_large"]
+                    .iter()
+                    .any(|k| left(&images[*k]));
             (row, open)
         })
         .collect();
@@ -2825,6 +2852,47 @@ mod tests {
         assert_eq!(stage_cards(&intent("plan")).1, Some(0));
         assert_eq!(stage_cards(&intent("test")).1, Some(2));
         assert_eq!(stage_cards(&Value::Null).1, None);
+    }
+
+    /// AC26: a running first Build has images and no report yet.
+    #[test]
+    fn card_with_images_opens_without_report() {
+        let intent = |proof: Value| {
+            serde_json::json!({"stage": "build", "stages": [
+                {"stage": "plan", "status": "approved", "artifact": "intent.md"},
+                {"stage": "build", "status": "pending", "artifact": "-", "proof": proof}]})
+        };
+        for proof in [
+            serde_json::json!({"images": {"current": 3, "older": 0, "too_large": 0}, "mockups": 0}),
+            serde_json::json!({"images": {"current": 0, "older": 0, "too_large": 1}, "mockups": 0}),
+            serde_json::json!({"images": {"current": 0, "older": 0, "too_large": 0}, "mockups": 1}),
+        ] {
+            assert_eq!(stage_cards(&intent(proof)).1, Some(2));
+        }
+        let none =
+            serde_json::json!({"images": {"current": 0, "older": 0, "too_large": 0}, "mockups": 0});
+        assert_eq!(stage_cards(&intent(none)).1, Some(0));
+    }
+
+    #[test]
+    fn history_names_edit_and_resets() {
+        let edit =
+            |reset: Value| serde_json::json!({"action": "edit", "stage": "design", "reset": reset});
+        assert_eq!(
+            edit_note(&edit(serde_json::json!(["build", "test"]))).as_deref(),
+            Some("Stages reset: build, test.")
+        );
+        assert_eq!(
+            edit_note(&edit(serde_json::json!([]))).as_deref(),
+            Some("No later stage was reset.")
+        );
+        assert_eq!(edit_note(&serde_json::json!({"action": "approve"})), None);
+    }
+
+    #[test]
+    fn megabytes_drops_a_zero_and_keeps_a_part() {
+        assert_eq!(megabytes(26 * 1024 * 1024), "26 MB");
+        assert_eq!(megabytes(20 * 1024 * 1024 + 105_000), "20.1 MB");
     }
 
     #[test]

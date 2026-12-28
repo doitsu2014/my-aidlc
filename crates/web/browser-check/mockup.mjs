@@ -115,6 +115,9 @@ async function packetServer(sink) {
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Presses the attack's button. The click of an attack that moves the frame away may never be answered. */
+const attack = (frame) => Promise.race([frame.click("#go").catch(() => {}), wait(SILENCE)]);
+
 /** The frame that runs the mockup: the innermost one. */
 const innermost = (page, depth) =>
   until(async () => {
@@ -192,7 +195,7 @@ await main(async () => {
         put(run, address("preview"));
         const f = await open(page);
         const own = await works(f);
-        await f.click("#go");
+        await attack(f);
         await wait(SILENCE);
         const stayed = (await hub.browser.pages()).length === tabs && page.url().includes(`/board/intent/${id}`) && !!(await page.$("iframe.mockup"));
         check("AC28", own && stayed && sink.leaks(`leak-preview-${n}`) === 0, `${name}, to ${where}: no request, no tab, and the board stays`);
@@ -200,19 +203,19 @@ await main(async () => {
         toOther.control = mockup(run, address("control"));
         await single.goto(`${toOther.origin}/control`);
         const c = await innermost(single, 1);
-        await c.click("#go");
+        await attack(c);
         check("AC28", await until(() => sink.leaks(`leak-control-${n}`) > 0, 5000), `${name}, to ${where}: the same attack in a single frame is seen`);
       }
     }
     const rtc = `const c = new RTCPeerConnection({ iceServers: [{ urls: ${JSON.stringify(toOther.stun)} }] }); c.createDataChannel('x'); c.createOffer().then((o) => c.setLocalDescription(o))`;
     put(rtc, "");
     const f = await open(page);
-    await f.click("#go");
+    await attack(f);
     await wait(2 * SILENCE);
     check("AC28", toOther.packets === 0, `WebRTC: no packet (${toOther.packets})`);
     toOther.control = mockup(rtc, "");
     await single.goto(`${toOther.origin}/control`);
-    await (await innermost(single, 1)).click("#go");
+    await attack(await innermost(single, 1));
     check("AC28", await until(() => toOther.packets > 0, 8000), "WebRTC: the same attack in a single frame sends packets");
     await single.close();
     await page.close();
