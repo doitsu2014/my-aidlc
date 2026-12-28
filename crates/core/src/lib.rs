@@ -23,6 +23,7 @@ pub mod github;
 pub mod home;
 pub mod host_stats;
 pub mod hub;
+pub mod images;
 pub mod install;
 pub mod intent;
 pub mod keychain;

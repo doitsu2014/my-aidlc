@@ -572,6 +572,34 @@ fn second_open_imports_nothing() {
     assert_eq!(counts(), first);
 }
 
+/// AC40: a database of 2.41.0 gets the image tables; its rows stay as they were.
+#[test]
+fn version_2_database_opens_and_keeps_its_rows() {
+    let t = tmp();
+    let home = t.join("T");
+    drop(db::open(&home).unwrap());
+    let old = rusqlite::Connection::open(db::path(&home)).unwrap();
+    old.execute_batch(
+        "DROP TABLE images; DROP TABLE message_images; DROP TABLE image_sessions;
+         INSERT INTO tasks(hub, id, n, json) VALUES('h', 't-0001', 1, '{\"title\":\"Old\"}');
+         INSERT INTO assistant_messages(hub, chat, role, state, text, at_ms)
+           VALUES('h', 'c', 'person', 'done', 'Hi', 1);
+         PRAGMA user_version = 2;",
+    )
+    .unwrap();
+    drop(old);
+
+    drop(db::open(&home).unwrap());
+
+    let one = |sql: &str| scalar(&home, sql).unwrap();
+    assert_eq!(one("PRAGMA user_version"), "3");
+    assert_eq!(one("SELECT json FROM tasks"), r#"{"title":"Old"}"#);
+    assert_eq!(one("SELECT text FROM assistant_messages"), "Hi");
+    for table in ["images", "message_images", "image_sessions"] {
+        assert_eq!(count(&home, table), 0, "{table}");
+    }
+}
+
 /// AC18: removing a deleted hub from the registry keeps its tasks; registering the same path
 /// again shows them.
 #[test]
