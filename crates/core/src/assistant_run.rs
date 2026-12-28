@@ -402,6 +402,7 @@ impl Job {
             system,
             &self.mcp_config(),
             &tool_names(),
+            &spawn::chat_profile_env(&self.hub, &self.env.profile),
         );
         Command::new(&self.claude)
             .args(args)

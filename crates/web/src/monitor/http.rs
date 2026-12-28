@@ -1286,6 +1286,7 @@ fn ai_err(e: ai::Error) -> Response {
     match e {
         (400, field) => Response::field_err(400, &field),
         (404, _) => Response::err(404, "no_profile"),
+        (422, m) => Response::err_msg(400, "value_refused", &m),
         (409, _) => Response::err(409, "profile_active"),
         (503, _) => Response::err(503, "keychain_unavailable"),
         _ => Response::err(503, "settings_unavailable"),
@@ -7614,6 +7615,31 @@ pub(crate) mod tests {
         none_left();
         assert_eq!(json(&get(&ctx, l, &token))["state"], "idle");
         assert_eq!(audit_lines(&ctx).len(), before + 1);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC23: the page saves the profile without its marks, and a refusal is a sentence.
+    #[test]
+    fn page_save_keeps_image_marks() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let save = |body: &str| put(&ctx, "/api/settings/ai", body, &token);
+        let marks = || {
+            let cfg = dtech_aidlc_core::config::load(&hub).unwrap();
+            cfg["ai"]["profiles"]["p"]["image_marks"].clone()
+        };
+        let r = save(r#"{"profile":{"name":"p","kind":"machine","image_marks":{"opus":"no"}}}"#);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let row = |r: &Response| json(r)["profiles"][1].clone();
+        assert_eq!(row(&r)["images"][1]["model"], "opus", "{}", r.body);
+        assert_eq!(row(&r)["images"][1]["source"], "person");
+        let stored = marks();
+        let r = save(r#"{"profile":{"name":"p","kind":"machine","reasoning":"max"}}"#);
+        assert_eq!((r.status, marks()), (200, stored));
+        assert_eq!(row(&r)["options"], serde_json::json!({"reasoning": "max"}));
+        let r = save(r#"{"profile":{"name":"p","kind":"machine","temperature":1}}"#);
+        assert_eq!(r.status, 400);
+        assert!(json(&r)["message"].as_str().unwrap().contains("not known"));
         std::fs::remove_dir_all(parent).unwrap();
     }
 

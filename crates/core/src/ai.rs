@@ -4,7 +4,7 @@
 
 use crate::audit::{self, Change, Scope, Via};
 use crate::keychain::Keychain;
-use crate::{config, db};
+use crate::{ai_caps, config, db, util};
 use serde_json::{Map, Value};
 use std::path::Path;
 
@@ -59,6 +59,8 @@ pub struct Profile {
     pub format: Option<String>,
     pub models: Vec<(String, String)>,
     pub default_model: Option<String>,
+    /// The keys of [`ai_caps::KEYS`] that are set, as stored. A missing key means Default.
+    pub options: Map<String, Value>,
     /// `{model: {value: "yes"|"no", by, at}}`: what a person said about images.
     pub image_marks: Map<String, Value>,
 }
@@ -82,6 +84,7 @@ impl Profile {
             format: s("format"),
             models,
             default_model: s("default_model"),
+            options: options_of(v),
             image_marks: v["image_marks"].as_object().cloned().unwrap_or_default(),
         }
     }
@@ -92,6 +95,11 @@ impl Profile {
             .iter()
             .find(|(a, _)| a == alias)
             .map(|(_, m)| m.as_str())
+    }
+
+    /// Whether the profile lets its models think.
+    pub fn thinking(&self) -> bool {
+        self.options.get("thinking").is_none_or(|t| t != "off")
     }
 
     /// Whether this profile reads a key from the keychain.
@@ -132,6 +140,43 @@ pub fn valid_model_id(s: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._:/@-".contains(&b))
+}
+
+/// The set keys of [`ai_caps::KEYS`] in a stored profile.
+fn options_of(v: &Value) -> Map<String, Value> {
+    ai_caps::KEYS
+        .iter()
+        .filter_map(|k| Some(((*k).to_owned(), v.get(*k)?.clone())))
+        .collect()
+}
+
+/// Type and range of the keys of [`ai_caps::KEYS`]. Whether a value works on a model is another
+/// question: this one also runs on every load. Err is `(key, message)`.
+pub fn check_options(o: &Map<String, Value>) -> Result<(), (&'static str, String)> {
+    let within =
+        |v: &Value, (min, max): (f64, f64)| v.as_f64().is_some_and(|v| (min..=max).contains(&v));
+    let thinking = !o.contains_key("thinking");
+    for key in ai_caps::KEYS {
+        let Some(v) = o.get(key) else { continue };
+        let wrong = match key {
+            "reasoning" if !v.as_str().is_some_and(|v| ai_caps::LEVELS.contains(&v)) => {
+                "must be low, medium, high, xhigh or max"
+            }
+            "reasoning" if !thinking => "cannot be set while thinking is off",
+            "thinking" if v != "off" => "must be off, or missing for Default",
+            "max_output_tokens" if !v.is_u64() || !within(v, ai_caps::OUTPUT_TOKENS) => {
+                "must be a whole number from 1,000 to 128,000"
+            }
+            "temperature" if !within(v, ai_caps::TEMPERATURE) => "must be a number from 0 to 2",
+            "top_p" if thinking && !within(v, ai_caps::TOP_P_THINKING) => {
+                "must be a number from 0.95 to 1.0 while thinking is on"
+            }
+            "top_p" if !within(v, ai_caps::TOP_P) => "must be a number from 0 to 1",
+            _ => continue,
+        };
+        return Err((key, format!("{key} {wrong}")));
+    }
+    Ok(())
 }
 
 /// An image mark in its stored form.
@@ -188,6 +233,7 @@ pub fn validate(v: &Value) -> Result<(), (String, String)> {
                 "image_marks",
             ]
             .contains(&k.as_str())
+                && !ai_caps::KEYS.contains(&k.as_str())
         }) {
             return bad(&f(k), "is not a known key");
         }
@@ -246,6 +292,9 @@ pub fn validate(v: &Value) -> Result<(), (String, String)> {
             if !d.as_str().is_some_and(valid_model_id) {
                 return bad(&f("default_model"), "must be an alias or a model id");
             }
+        }
+        if let Err((key, message)) = check_options(o) {
+            return Err((f(key), format!("ai.profiles.{name}.{message}")));
         }
         if let Some(marks) = o.get("image_marks") {
             let Some(marks) = marks.as_object() else {
@@ -378,6 +427,7 @@ pub fn status(root: &Path, kc: &Keychain) -> Result<Value, String> {
         let mut row = serde_json::json!({"name": name, "kind": p["kind"], "base_url": p["base_url"], "auth": p["auth"], "format": p["format"],
             "models": p.get("models").cloned().unwrap_or_else(|| serde_json::json!({})), "default_model": p["default_model"],
             "key": Value::Null, "last_test": tests[name]});
+        add_options(&mut row, root, name, p, &tests[name])?;
         if p["kind"] != "machine" {
             match key(root, kc, name) {
                 Ok(k) => {
@@ -391,6 +441,54 @@ pub fn status(root: &Path, kc: &Keychain) -> Result<Value, String> {
         rows.push(row);
     }
     Ok(serde_json::json!({"active": v["active"], "keychain": kc.label(), "profiles": rows}))
+}
+
+/// Adds what the profile dialog draws: the set keys, the image mark of each model, what each key
+/// may be set to, and the values a Test can try.
+fn add_options(
+    row: &mut Value,
+    root: &Path,
+    name: &str,
+    stored: &Value,
+    tested: &Value,
+) -> Result<(), String> {
+    let p = Profile::from_json(name, stored);
+    let models = profile_models(root, &p)?;
+    let tests = ai_caps::Tests::of(&p, tested);
+    let images: Vec<Value> = models
+        .iter()
+        .map(|m| {
+            let mut mark = ai_caps::image_mark(&p, m, &tests).to_json();
+            mark["model"] = Value::from(m.as_str());
+            mark
+        })
+        .collect();
+    row["options"] = Value::Object(p.options.clone());
+    row["images"] = Value::from(images);
+    row["offers"] = ai_caps::offers(&p, &models, &tests);
+    row["deepseek"] = Value::from(matches!(
+        ai_caps::Provider::of(&p),
+        ai_caps::Provider::DeepSeek | ai_caps::Provider::DeepSeekOpenAi
+    ));
+    Ok(())
+}
+
+/// The resolved models that sessions with `p` can use: its default (`inherit` when it has none),
+/// its mapped ones and those of the hub's agents.
+pub fn profile_models(root: &Path, p: &Profile) -> Result<Vec<String>, String> {
+    let mut out = vec![resolve_model(p, "inherit").1];
+    out.extend(p.models.iter().map(|(_, id)| id.clone()));
+    for row in config::list(root)?.as_array().into_iter().flatten() {
+        out.push(resolve_model(p, row["model"].as_str().unwrap_or("inherit")).1);
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|m| seen.insert(m.clone()));
+    Ok(out)
+}
+
+/// The recorded Tests that count for `p`.
+pub fn tests_of(root: &Path, p: &Profile) -> ai_caps::Tests {
+    ai_caps::Tests::of(p, &last_tests(root)[&p.name])
 }
 
 /// The stored AI Test result per profile; a store error reads as none (`null` per profile).
@@ -494,12 +592,27 @@ pub fn upsert_profile(
 fn upsert_profile_changes(root: &Path, name: &str, obj: &Value) -> Result<Vec<Change>, Error> {
     let (cfg, mut ai) = cfg_and_ai(root)?;
     let old = ai["profiles"].get(name).cloned();
-    ai["profiles"][name] = obj.clone();
+    let mut new = obj.clone();
+    let marks = merge_marks(name, old.as_ref(), &mut new)?;
+    if let Some(o) = new.as_object() {
+        check_options(o).map_err(|(_, m)| (422, m))?;
+    }
+    ai["profiles"][name] = new.clone();
+    let mut checked = cfg.clone();
+    checked.insert("ai".into(), ai.clone());
+    config::validate(&checked).map_err(|(f, _)| (400, f))?;
+    refuse_unknown_values(root, &Profile::from_json(name, &new))?;
     save(root, cfg, ai)?;
-    let Some(old) = old else {
-        return Ok(vec![(name.into(), Value::Null, obj["kind"].clone())]);
-    };
+    let obj = &new;
     let mut changes = Vec::new();
+    let Some(old) = old else {
+        changes.push((name.into(), Value::Null, obj["kind"].clone()));
+        for (k, v) in options_of(obj) {
+            changes.push((format!("{name}.{k}"), Value::Null, v));
+        }
+        changes.extend(marks);
+        return Ok(changes);
+    };
     for f in ["kind", "base_url", "auth", "format", "default_model"] {
         if old[f] != obj[f] {
             changes.push((format!("{name}.{f}"), old[f].clone(), obj[f].clone()));
@@ -511,7 +624,109 @@ fn upsert_profile_changes(root: &Path, name: &str, obj: &Value) -> Result<Vec<Ch
             changes.push((format!("{name}.models.{a}"), o, n));
         }
     }
+    for k in ai_caps::KEYS {
+        if old[k] != obj[k] {
+            changes.push((format!("{name}.{k}"), old[k].clone(), obj[k].clone()));
+        }
+    }
+    changes.extend(marks);
     Ok(changes)
+}
+
+/// Puts the stored image marks into `new`, changed by the ones it sends: `yes` or `no` (also in
+/// the stored form, of which only `value` counts) sets a mark, `null` removes it, and a mark that
+/// is not sent stays. Returns the audit lines, each with the whole old and new mark.
+fn merge_marks(name: &str, old: Option<&Value>, new: &mut Value) -> Result<Vec<Change>, Error> {
+    let Some(new) = new.as_object_mut() else {
+        return Ok(vec![]);
+    };
+    let sent = match new.remove("image_marks") {
+        None => Map::new(),
+        Some(Value::Object(sent)) => sent,
+        Some(_) => return Err((422, "image_marks must be an object".into())),
+    };
+    let stored = old.and_then(|o| o["image_marks"].as_object());
+    let mut marks = stored.cloned().unwrap_or_default();
+    let mut changes = Vec::new();
+    for (model, mark) in sent {
+        let value = if mark.is_object() {
+            &mark["value"]
+        } else {
+            &mark
+        };
+        let before = marks.get(&model).cloned().unwrap_or(Value::Null);
+        let after = match value.as_str() {
+            _ if mark.is_null() => Value::Null,
+            Some("yes" | "no") if before["value"] == *value => continue,
+            Some("yes" | "no") if valid_model_id(&model) => {
+                serde_json::json!({"value": value, "by": util::who(), "at": util::now_iso()})
+            }
+            _ => {
+                let m = format!("image_marks.{model} must be a model id with yes, no or null");
+                return Err((422, m));
+            }
+        };
+        if after.is_null() {
+            marks.remove(&model);
+        } else {
+            marks.insert(model.clone(), after.clone());
+        }
+        if before != after {
+            changes.push((format!("{name}.image_marks.{model}"), before, after));
+        }
+    }
+    if !marks.is_empty() {
+        new.insert("image_marks".into(), Value::Object(marks));
+    }
+    Ok(changes)
+}
+
+/// Refuses a value that is not known to work on every model of the profile, by the same rule the
+/// page offers values with. The message names the model and the values that work.
+fn refuse_unknown_values(root: &Path, p: &Profile) -> Result<(), Error> {
+    if p.options.is_empty() {
+        return Ok(());
+    }
+    let models = profile_models(root, p).map_err(|e| (500, e))?;
+    let tests = tests_of(root, p);
+    let (provider, thinking) = (ai_caps::Provider::of(p), p.thinking());
+    for (key, value) in &p.options {
+        let Some(model) = ai_caps::blocking(key, value, provider, &models, thinking, &tests) else {
+            continue;
+        };
+        let state = if thinking {
+            "thinking_on"
+        } else {
+            "thinking_off"
+        };
+        let offer = &ai_caps::offers(p, &models, &tests)[state][key];
+        let shown = value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned);
+        return Err((
+            422,
+            format!(
+                "{key} {shown} is not known to work with {}. {} Values that work: {}.",
+                ai_caps::shown(model),
+                ai_caps::why_not(key, provider, model, thinking),
+                offered(offer)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The values of an offer in words; Default always works.
+fn offered(offer: &Value) -> String {
+    let word = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+    let mut out = vec!["Default".to_owned()];
+    out.extend(offer["values"].as_array().into_iter().flatten().map(word));
+    let accepted = offer["accepted"].as_array().into_iter().flatten();
+    out.extend(accepted.map(|a| word(&a["value"])));
+    if let Some([min, max]) = offer["range"].as_array().map(Vec::as_slice) {
+        out.push(format!("{min} to {max}"));
+    }
+    out.join(", ")
 }
 
 pub fn delete_profile(root: &Path, kc: &Keychain, p: &str, via: Via) -> Result<Vec<Change>, Error> {
@@ -1253,6 +1468,157 @@ mod tests {
             json!(inherit),
             json!("anthropic.claude-sonnet-5-5"),
             "inherit takes corp's default model"
+        );
+    }
+
+    fn deepseek(options: Value) -> Value {
+        let mut p = json!({"kind": "endpoint", "base_url": "https://api.deepseek.com/anthropic", "auth": "bearer",
+            "models": {"opus": "deepseek-flash"}, "default_model": "deepseek-flash"});
+        for (k, v) in options.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        p
+    }
+
+    /// AC19, AC20.
+    #[test]
+    fn save_refuses_values_that_do_not_work_and_names_the_model() {
+        let root = tmp("refuse");
+        let save = |p: &Value| upsert_profile(&root, "p", p, Via::Cli);
+        let claude = |model: Option<&str>, key: &str, value: Value| {
+            let mut p = json!({"kind": "apikey", key: value});
+            if let Some(m) = model {
+                p["default_model"] = json!(m);
+            }
+            p
+        };
+        let unset = "the model Claude Code chooses";
+        for (p, names) in [
+            (deepseek(json!({"reasoning": "medium"})), "deepseek-flash"),
+            (deepseek(json!({"temperature": 0.3})), "deepseek-flash"),
+            (
+                claude(Some("claude-opus-4-6"), "reasoning", json!("xhigh")),
+                "claude-opus-4-6",
+            ),
+            (
+                claude(Some("claude-opus-4-5"), "reasoning", json!("max")),
+                "claude-opus-4-5",
+            ),
+            (
+                claude(Some("claude-haiku-4-5"), "reasoning", json!("low")),
+                "claude-haiku-4-5",
+            ),
+            (
+                claude(Some("claude-opus-4-6"), "temperature", json!(1)),
+                "claude-opus-4-6",
+            ),
+            (claude(None, "thinking", json!("off")), unset),
+            (claude(None, "temperature", json!(1)), unset),
+            (claude(None, "top_p", json!(0.99)), unset),
+            (claude(None, "max_output_tokens", json!(128_001)), "128,000"),
+            (
+                deepseek(json!({"thinking": "off", "reasoning": "low"})),
+                "thinking is off",
+            ),
+        ] {
+            let (code, message) = save(&p).unwrap_err();
+            assert!(code == 422 && message.contains(names), "{p}: {message}");
+        }
+        assert!(save(&deepseek(json!({"reasoning": "medium"})))
+            .unwrap_err()
+            .1
+            .contains("Values that work: Default, low, high, max."));
+        assert!(load(&root).unwrap().profiles.iter().all(|p| p.name != "p"));
+        for level in ai_caps::LEVELS {
+            save(&claude(None, "reasoning", json!(level))).unwrap();
+        }
+        let changes = save(&deepseek(json!({"thinking": "off", "temperature": 0.3}))).unwrap();
+        assert!(changes.contains(&("p.temperature".into(), Value::Null, json!(0.3))));
+        assert!(changes.contains(&("p.reasoning".into(), json!("max"), Value::Null)));
+        // An agent's model runs through the profile too.
+        let mut other = deepseek(json!({"reasoning": "low"}));
+        other["models"] = json!({"opus": "my-model"});
+        assert!(save(&other).unwrap_err().1.contains("my-model"));
+    }
+
+    fn marks(root: &Path) -> Value {
+        config::load(root).unwrap()["ai"]["profiles"]["p"]["image_marks"].clone()
+    }
+
+    /// AC23: who and when are the server's, also for a new profile.
+    #[test]
+    fn person_mark_is_audited() {
+        let root = tmp("marks");
+        let save = |marks: Value| {
+            let p = json!({"kind": "machine", "image_marks": marks});
+            upsert_profile(&root, "p", &p, Via::Cli)
+        };
+        let changes = save(json!({"m": "yes", "gone": null})).unwrap();
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert_eq!(changes[0], ("p".into(), Value::Null, json!("machine")));
+        let first = marks(&root)["m"].clone();
+        assert_eq!(
+            changes[1],
+            ("p.image_marks.m".into(), Value::Null, first.clone())
+        );
+        assert_eq!(
+            (&first["value"], &first["by"]),
+            (&json!("yes"), &json!(util::who()))
+        );
+        // The same value keeps its old mark, and a sent `by` and `at` count for nothing.
+        let sent = json!({"m": {"value": "yes", "by": "eve", "at": "1999"}});
+        assert_eq!(save(sent), Ok(vec![]));
+        assert_eq!(marks(&root)["m"], first);
+        let sent = json!({"m": {"value": "no", "by": "eve", "at": "1999"}});
+        let changes = save(sent).unwrap();
+        let second = marks(&root)["m"].clone();
+        assert_eq!(changes, [("p.image_marks.m".into(), first, second.clone())]);
+        assert_eq!(
+            (&second["value"], &second["by"]),
+            (&json!("no"), &json!(util::who()))
+        );
+        assert_ne!(second["at"], "1999");
+        let changes = save(json!({"m": null})).unwrap();
+        assert_eq!(changes, [("p.image_marks.m".into(), second, Value::Null)]);
+        assert_eq!(marks(&root), Value::Null);
+        for bad in [json!("yes"), json!({"m": "maybe"}), json!({"m m": "yes"})] {
+            assert_eq!(save(bad).unwrap_err().0, 422);
+        }
+    }
+
+    #[test]
+    fn save_without_marks_keeps_them() {
+        let root = tmp("keep");
+        let save = |p: Value| upsert_profile(&root, "p", &p, Via::Cli).unwrap();
+        save(json!({"kind": "machine", "default_model": "m", "image_marks": {"m": "no"}}));
+        let before = marks(&root);
+        save(json!({"kind": "machine"}));
+        save(json!({"kind": "machine", "image_marks": {"other": "yes"}}));
+        assert_eq!(marks(&root)["m"], before["m"]);
+        assert_eq!(marks(&root).as_object().unwrap().len(), 2);
+        assert_eq!(
+            load(&root).unwrap().profiles.len(),
+            2,
+            "the stored form loads"
+        );
+    }
+
+    /// AC40: nothing is added to or asked of an old profile.
+    #[test]
+    fn profile_of_2_41_0_loads_unchanged() {
+        let root = tmp("old");
+        with_ai(&root, three());
+        let before = std::fs::read(config::path(&root)).unwrap();
+        for p in load(&root).unwrap().profiles {
+            assert!(p.options.is_empty() && p.image_marks.is_empty() && p.thinking());
+        }
+        assert_eq!(std::fs::read(config::path(&root)).unwrap(), before);
+        let corp = three()["profiles"]["corp"].clone();
+        assert_eq!(upsert_profile(&root, "corp", &corp, Via::Cli), Ok(vec![]));
+        assert_eq!(
+            config::load(&root).unwrap()["ai"],
+            three(),
+            "a save adds no key"
         );
     }
 }

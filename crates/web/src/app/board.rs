@@ -1511,6 +1511,12 @@ fn runner_facts(run: &Value) -> AnyView {
             Some(ui! { <div><dt>{label}</dt><dd class="font-mono">{model}{source}</dd></div> })
         })
         .collect_view();
+    let not_sent: Vec<_> = ai["not_sent"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| ui! { <p class="m-0 callout warn">{text(t)}</p> })
+        .collect();
     ui! {
         <dl class="facts">
             {fact("Stage".to_owned(), stage)}
@@ -1521,6 +1527,7 @@ fn runner_facts(run: &Value) -> AnyView {
             {profile}
             {models}
         </dl>
+        {not_sent}
     }
     .into_any()
 }
@@ -2331,6 +2338,18 @@ mod tests {
                 "{html}"
             );
         }
+    }
+
+    /// N2: what the AI profile sets but the session did not get.
+    #[test]
+    fn run_facts_say_which_values_were_not_sent() {
+        let text = "Temperature was not sent, because it is not known to work with my-model.";
+        let html = runner_html(
+            json!({"state": "running", "stage": "design",
+                "ai": {"design": {"profile": "ds", "model": "my-model", "not_sent": [text]}}}),
+            "design",
+        );
+        assert!(html.contains(text), "{html}");
     }
 
     #[test]

@@ -29,7 +29,10 @@ dtech-aidlc github remove-token [--hub <name>]
 dtech-aidlc ai status [--json] [--hub <name>]
                                          the hub's AI profiles, masked keys and last Test
 dtech-aidlc ai profile set <name> [--hub <name>]
-                                         add or replace a profile from one JSON object on stdin
+                                         add or replace a profile from one JSON object on stdin; optional keys:
+                                         reasoning (low, medium, high, xhigh, max), thinking (off),
+                                         max_output_tokens (1000 to 128000), temperature, top_p,
+                                         image_marks ({model: yes, no or null}; marks not named stay)
 dtech-aidlc ai profile delete <name> [--hub <name>]
                                          delete a profile and its key
 dtech-aidlc ai use <profile> [--hub <name>]
@@ -92,6 +95,7 @@ fn github_cmd(args: &[&str]) -> Result<u8, String> {
     if matches!(sub, "method" | "set-token" | "remove-token" | "test") {
         let hub = hub_root.ok_or("no hub: github method, token and test commands need a hub")?;
         let err = |(code, m): github::Error| match code {
+            // 422: a value the hub refuses, already in words (`_`).
             400 => format!("invalid {m}"),
             503 => dtech_aidlc_core::keychain::MISSING.to_owned(),
             _ => m,

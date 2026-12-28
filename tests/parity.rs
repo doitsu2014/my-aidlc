@@ -293,6 +293,24 @@ fn ai_profile_set_and_delete() {
     );
 }
 
+/// AC23: a save that does not name a mark keeps it.
+#[test]
+fn cli_save_keeps_image_marks() {
+    let fx = fixture();
+    let set = |p: &str| cli_in(&fx, &["ai", "profile", "set", "p"], p);
+    let marks = || config(&fx)["ai"]["profiles"]["p"]["image_marks"].clone();
+    let (code, _, err) = set(r#"{"kind": "machine", "image_marks": {"m": "no"}}"#);
+    assert_eq!(code, 0, "{err}");
+    let stored = marks();
+    assert_eq!(stored["m"]["value"], "no");
+    assert_eq!(set(r#"{"kind": "machine", "reasoning": "max"}"#).0, 0);
+    assert_eq!(marks(), stored);
+    assert!(hub_audit(&fx, "settings").contains("p.image_marks.m"));
+    let (code, _, err) = set(r#"{"kind": "machine", "temperature": 1}"#);
+    assert_eq!(code, 1);
+    assert!(err.contains("not known to work with"), "{err}");
+}
+
 #[test]
 fn github_switch_changes_active() {
     let fx = fixture();

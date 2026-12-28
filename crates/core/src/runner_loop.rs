@@ -1084,11 +1084,6 @@ impl Runner {
         std::fs::create_dir_all(&runs)
             .map_err(|e| format!("cannot create {}: {e}", runs.display()))?;
         let settings = runs.join("settings.json");
-        let text =
-            serde_json::to_string_pretty(&spawn::settings_json(&self.home, &hub, stage, &clones))
-                .expect("json");
-        std::fs::write(&settings, text)
-            .map_err(|e| format!("cannot write {}: {e}", settings.display()))?;
         let agent = match stage {
             "deploy" => "dtech-aidlc-releaser",
             "maintain" => "dtech-aidlc-operator",
@@ -1120,6 +1115,18 @@ impl Runner {
             }
             None => serde_json::Value::Null,
         };
+        let mut used = vec![recorded.clone()];
+        used.extend(stage_agent["model"].as_str().map(str::to_owned));
+        let tests = ai::tests_of(&hub, &se.profile);
+        let options = spawn::profile_env(&se.profile, &used, &tests);
+        let mut session_settings = spawn::settings_json(&self.home, &hub, stage, &clones);
+        options.add_to(&mut session_settings);
+        let text = serde_json::to_string_pretty(&session_settings).expect("json");
+        std::fs::write(&settings, text)
+            .map_err(|e| format!("cannot write {}: {e}", settings.display()))?;
+        for line in &options.left_out {
+            writeln!(&log, "{line}").map_err(|e| format!("cannot write {log_rel}: {e}"))?;
+        }
         // Our own session id: the runner reads the transcript's usage while the session runs.
         let session = util::uuid_v4().ok();
         let argv = spawn::argv(
@@ -1198,8 +1205,11 @@ impl Runner {
             r.exit = None;
             r.reason = None;
             r.session = session.clone();
-            let rec = serde_json::json!({"profile": se.profile.name, "model": recorded, "model_source": source, "at": util::iso(now_ms),
+            let mut rec = serde_json::json!({"profile": se.profile.name, "model": recorded, "model_source": source, "at": util::iso(now_ms),
                 "agent": agent, "stage_agent": stage_agent});
+            if !options.left_out.is_empty() {
+                rec["not_sent"] = serde_json::json!(options.left_out);
+            }
             r.ai.insert(stage.to_owned(), rec);
             Ok(r)
         });

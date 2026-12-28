@@ -1781,6 +1781,62 @@ fn profile_change_mid_stage() {
     assert_eq!(anthropic(&env), vec![]);
 }
 
+/// The settings file of the first session, its log and its AI record, for an intent whose own
+/// model is `model` on a DeepSeek profile with `options`.
+fn session_on_deepseek(options: Value, model: &str) -> (Value, String, Value) {
+    use dtech_aidlc_core::{ai, audit::Via};
+    let fx = hub_fixture(&[]);
+    let mut p = json!({"kind": "endpoint", "base_url": "https://api.deepseek.com/anthropic", "auth": "bearer",
+        "default_model": "deepseek-flash", "models": {"opus": "deepseek-flash"}});
+    for (k, v) in options.as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    ai::upsert_profile(&fx.hub, "ds", &p, Via::Cli).unwrap();
+    ai::set_key(&fx.hub, &kc(&fx), "ds", AI_SECRET, Via::Cli).unwrap();
+    ai::set_active(&fx.hub, "ds", Via::Cli).unwrap();
+    let id = add(&fx, "A", 1);
+    intent::set_model(&fx.hub, "cli", &id, model).unwrap();
+    let mut r = runner_for(&fx, fake(&fx, ""), base_env(&fx));
+    r.tick(util::now_ms());
+    tick_until_exit(&mut r, &fx, &id);
+    let settings = std::fs::read_to_string(fx.dir.join("calls/1/settings.json")).unwrap();
+    let x = run(&fx, &id);
+    let log = intent::intent_dir(&fx.hub, &id).join(x.log.unwrap());
+    (
+        serde_json::from_str(&settings).unwrap(),
+        std::fs::read_to_string(log).unwrap(),
+        x.ai["plan"].clone(),
+    )
+}
+
+/// AC20: the session starts, without the values and with a sentence that names the model.
+#[test]
+fn intent_model_unknown_to_the_table_starts_without_extra_body_and_level() {
+    let off = json!({"thinking": "off", "temperature": 0.3});
+    let (settings, log, record) = session_on_deepseek(off, "my-model");
+    assert_eq!(settings["env"], Value::Null);
+    let text = "Thinking off and temperature were not sent, because thinking off is not known to work with my-model.";
+    assert_eq!(log.lines().next(), Some(text));
+    assert_eq!(record["not_sent"], json!([text]));
+    let (settings, log, _) = session_on_deepseek(json!({"reasoning": "max"}), "my-model");
+    assert_eq!(settings["env"], Value::Null);
+    assert!(log.starts_with("Reasoning level max was not sent"), "{log}");
+}
+
+#[test]
+fn intent_model_v4_pro_gets_both() {
+    let off = json!({"thinking": "off", "temperature": 0.3});
+    let (settings, _, record) = session_on_deepseek(off, "deepseek-v4-pro");
+    let body: Value =
+        serde_json::from_str(settings["env"]["CLAUDE_CODE_EXTRA_BODY"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!({"thinking": {"type": "disabled"}, "temperature": 0.3})
+    );
+    assert_eq!(settings["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "auto");
+    assert_eq!(record.get("not_sent"), None);
+}
+
 /// P2c AC14: profile problems block before any spawn; an auth failure is not respawned.
 #[test]
 fn profile_problems_block_before_spawn() {
