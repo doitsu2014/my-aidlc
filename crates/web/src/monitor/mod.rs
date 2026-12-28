@@ -88,6 +88,9 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
         if let Err(e) = dtech_aidlc_core::assistant::interrupt_messages(&h.path) {
             eprintln!("monitor: {}", e.message);
         }
+        if let Err(e) = dtech_aidlc_core::images::sweep(&h.path, dtech_aidlc_core::util::now_ms()) {
+            eprintln!("monitor: images: {e}");
+        }
     }
     let ctx = http::Ctx {
         home,
@@ -98,6 +101,7 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
         toolbox: Arc::new(Toolbox::new(Arc::new(SystemRunner))),
         #[cfg(unix)]
         replies: Arc::default(),
+        uploads: Arc::new(tokio::sync::Semaphore::new(http::UPLOADS)),
     };
     #[cfg(unix)]
     let replies = Arc::clone(&ctx.replies);
