@@ -12,6 +12,8 @@
 | `assistant.mjs` | the Assistant: chat, confirm, dismiss, memory, resources, all by keyboard | yes, job `site` |
 | `images.mjs` | images in a message and in a task description, their limits, and models that do not see them | yes, job `site` |
 | `profiles.mjs` | the level, the parameters, the image marks and the Test of an AI profile | yes, job `site` |
+| `mockup.mjs` | the closed frame of a mockup, attacked | yes, job `site` |
+| `artifacts.mjs` | the images of a stage: list, groups, enlarged, all by keyboard | yes, job `site` |
 | `layout.mjs` | every page and dialog: size, repeats, contrast, sideways scroll, keyboard | yes, job `site` |
 
 Build once, then run any of them:
@@ -132,6 +134,15 @@ Claude, DeepSeek with thinking on and off, and a provider the hub knows nothing 
 rest, what Save sends, and that the other form keeps it. A Test whose fake `claude` accepts a level makes it a choice. The
 picture of that Test is answered wrongly, so its models are marked "no". Its last part changes `config.json` by hand, to see on the
 Assistant page which values a reply does not send. The two provider addresses are only text: no request leaves the machine.
+
+## mockup.mjs and artifacts.mjs: what a stage leaves
+
+- `mockup.mjs`: a mockup tries to move its own frame, to load, to send and to leave, each time to the hub (behind a proxy
+  that writes down every request) and to a second server; then WebRTC, reading the page, storage and cookies. Each attack
+  that the sandbox alone does not stop also runs in a single sandboxed frame, where it must be seen. If such a control
+  fails, the check above it proves nothing.
+- `artifacts.mjs`: a running Build with 64 images, 40 of them in subfolders; images from before a return, one of 26 MB and
+  a symlink. `picture(n)` of the fixture makes the images.
 
 ## layout.mjs: how much each page shows
 

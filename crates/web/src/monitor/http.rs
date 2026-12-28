@@ -40,6 +40,9 @@ pub(crate) const MERMAID_JS: &str = include_str!("assets/mermaid.min.js");
 /// The first-party glue that drives `mermaid.render` inside the frame and talks to the page by `postMessage`.
 pub(crate) const FRAME_JS: &str = include_str!("assets/mermaid-frame.js");
 
+/// The first-party script of `/mockup-frame`, which puts a mockup into its inner frame.
+pub(crate) const MOCKUP_FRAME_JS: &str = include_str!("assets/mockup-frame.js");
+
 /// The Markdown editor: CodeMirror 6 + @replit/codemirror-vim, built from `crates/web/editor/entry.js`.
 /// Pinned: @codemirror/state 6.7.6, view 6.44.3, commands 6.11.2, language 6.13.1, search 6.7.3,
 /// lang-markdown 6.5.3, @lezer/highlight 1.2.5, @replit/codemirror-vim 6.4.0; built with esbuild 0.28.2.
@@ -510,8 +513,11 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/intents/*/remove", "POST"),
     ("/api/intents/*/commits", "GET"),
     ("/api/intents/*/commits/*/*", "GET"),
+    ("/api/intents/*/proof/*", "GET"),
     ("/api/intents/*/proof/*/*", "GET"),
     ("/api/intents/*/artifacts/*", "GET, PUT"),
+    ("/api/intents/*/mockups", "GET"),
+    ("/api/intents/*/mockups/*", "GET"),
     ("/api/intents/*/retry", "POST"),
     ("/api/intents/*/run", "POST"),
     ("/api/intents/*/pause", "POST"),
@@ -665,6 +671,13 @@ fn hub_api(path: &str) -> bool {
         | ["api", "intents", id, "followup" | "ci-failure" | "ci" | "commits"]
         | ["api", "intents", id, "removal" | "remove"]
         | ["api", "intents", id, "commits", _, _] => util::valid_id(id),
+        ["api", "intents", id, "proof", stage] => {
+            util::valid_id(id) && dtech_aidlc_core::stages::get(stage).is_some()
+        }
+        ["api", "intents", id, "mockups"] => util::valid_id(id),
+        ["api", "intents", id, "mockups", name] => {
+            util::valid_id(id) && dtech_aidlc_core::proof::valid_name(name)
+        }
         ["api", "intents", id, "proof", stage, name] => {
             util::valid_id(id)
                 && dtech_aidlc_core::stages::get(stage).is_some()
@@ -1003,7 +1016,7 @@ fn get_image(h: &home::Root, id: &str) -> Response {
 /// GET of a task or intent route. Only reached in hub mode with valid ids (row 8); `query` only
 /// on the log route.
 fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Response {
-    use dtech_aidlc_core::{changes, intent, proof, removal, stages, task, task_deletion};
+    use dtech_aidlc_core::{changes, intent, mockups, proof, removal, stages, task, task_deletion};
     match segments(path)[..] {
         ["api", "resources"] => Response::json(dtech_aidlc_core::host_stats::read(&h.path)),
         ["api", "assistant", ref rest @ ..] => super::assistant::get(ctx, h, rest, query),
@@ -1034,6 +1047,17 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
                 Err(changes::PatchError::Git(e)) => Response::err_msg(500, "git_failed", &e),
             }
         }
+        ["api", "intents", id, "proof", stage] => intent::state(&h.path, id)
+            .map(|st| proof::list(&h.path, id, &st, stage).json())
+            .map_or_else(intent_err, Response::json),
+        ["api", "intents", id, "mockups"] => intent::state(&h.path, id)
+            .map(|_| mockups::list(&h.path, id))
+            .map(|all| serde_json::json!({"mockups": all.iter().map(mockups::Mockup::json).collect::<Vec<_>>()}))
+            .map_or_else(intent_err, Response::json),
+        ["api", "intents", id, "mockups", name] => mockups::read(&h.path, id, name).map_or_else(
+            || Response::err(404, "not_found"),
+            |html| Response::json(serde_json::json!({"name": name, "html": html})),
+        ),
         ["api", "intents", id, "proof", stage, name] => proof::read(&h.path, id, stage, name)
             .map_or_else(
                 || Response::err(404, "not_found"),
@@ -10344,8 +10368,8 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(wt).unwrap();
         let v = json(&get(&ctx, &format!("/api/intents/{id}"), &token));
         assert_eq!(
-            v["stages"][3]["proof"]["screenshots"],
-            serde_json::json!(["page.png"])
+            v["stages"][3]["proof"]["images"],
+            serde_json::json!({"current": 1, "older": 0, "too_large": 0, "stopped": false})
         );
         let r = get(
             &ctx,
@@ -10407,6 +10431,67 @@ pub(crate) mod tests {
         assert_eq!(at("build", "ok.png"), 404);
         let path = format!("/api/intents/{id}/proof/test/ok.png");
         assert_eq!(get(&ctx, &path, "wrong").status, 401);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC27: the gallery's list gives a key for each file, and only a key or a plain name is read.
+    #[cfg(unix)]
+    #[test]
+    fn proof_by_key_never_takes_a_path() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, _) = worked(&ctx, "test");
+        let hub = hub_path(&ctx);
+        dtech_aidlc_core::proof::prepare(&hub, &id, "test").unwrap();
+        let dir = dtech_aidlc_core::proof::dir(&hub, &id, "test");
+        std::fs::create_dir(dir.join("phone")).unwrap();
+        std::fs::write(dir.join("phone/a b.png"), PNG).unwrap();
+        std::fs::write(hub.join("secret.png"), PNG).unwrap();
+        let base = format!("/api/intents/{id}/proof/test");
+
+        let list = json(&get(&ctx, &base, &token));
+
+        assert_eq!(list["current"][0]["path"], "phone/a b.png", "{list}");
+        let key = list["current"][0]["key"].as_str().unwrap();
+        let r = get(&ctx, &format!("{base}/{key}"), &token);
+        assert_eq!((r.status, r.content_type), (200, "image/png".into()));
+        for name in [
+            "phone/a%20b.png",
+            "phone%2fa%20b.png",
+            "phone",
+            "..%2f..%2f..%2fsecret.png",
+            "0000000000000000",
+        ] {
+            assert_eq!(get(&ctx, &format!("{base}/{name}"), &token).status, 404);
+        }
+        let of_build = format!("/api/intents/{id}/proof/build/{key}");
+        assert_eq!(get(&ctx, &of_build, &token).status, 404);
+        assert_eq!(get(&ctx, &base, "wrong").status, 401);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mockups_are_listed_and_read_by_name() {
+        let (ctx, parent, token) = fixture_gh();
+        let (id, _) = worked(&ctx, "test");
+        let dir = dtech_aidlc_core::intent::intent_dir(&hub_path(&ctx), &id).join("mockups");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("page.html"), "<h1>Page</h1>").unwrap();
+        let base = format!("/api/intents/{id}/mockups");
+
+        let list = json(&get(&ctx, &base, &token));
+        let page = json(&get(&ctx, &format!("{base}/page.html"), &token));
+
+        assert_eq!(list["mockups"][0]["name"], "page.html");
+        assert_eq!(page["html"], "<h1>Page</h1>");
+        for (path, wanted) in [
+            (format!("{base}/state.json"), 404),
+            (format!("{base}/..%2fstate.json"), 404),
+            ("/api/intents/none/mockups".to_owned(), 404),
+        ] {
+            assert_eq!(get(&ctx, &path, &token).status, wanted, "{path}");
+        }
+        assert_eq!(get(&ctx, &base, "wrong").status, 401);
         std::fs::remove_dir_all(parent).unwrap();
     }
 

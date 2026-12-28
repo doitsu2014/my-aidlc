@@ -3,7 +3,7 @@
 // Usage: node layout.mjs <screenshot-dir> [part of a screen name]. See README.md.
 import fs from "node:fs";
 import path from "node:path";
-import { check, Hub, main, outDir, pick, press, reportText, scrollsSideways, textOf, until, VIEWPORTS } from "./fixture.mjs";
+import { check, Hub, main, outDir, pick, picture, press, reportText, scrollsSideways, textOf, until, VIEWPORTS } from "./fixture.mjs";
 
 // The limits. `screens` is the document's height in windows, `controls` counts what can be pressed or filled in the
 // page area on desktop. A new feature that breaks one is regrouped; a higher limit needs the hub operator's approval.
@@ -138,11 +138,41 @@ function intentScreens(hub) {
     if (label) await press(page, "[role=menu]", label);
   };
   add("menu", failed, { limit: undefined, open: (page) => menu(page), ready: "[role=menu]" });
+  // A running Build with images and no report, and a mockup on its Design card.
+  const images = at("build", "Show the images", { state: "running" }, works);
+  const proof = path.join(hub.dirOf(images), "proof/build");
+  fs.mkdirSync(proof, { recursive: true });
+  for (let i = 1; i <= 30; i++) fs.writeFileSync(path.join(proof, `board-${i}.png`), picture(i));
+  fs.mkdirSync(path.join(hub.dirOf(images), "mockups"));
+  fs.writeFileSync(path.join(hub.dirOf(images), "mockups/design-preview.html"), "<h1>Export</h1><button>Export CSV</button>");
+  // A running intent opens on its log.
+  const build = async (page) => {
+    await until(() => page.$("#stage-tab-build:not([disabled])"));
+    await page.click("#stage-tab-build");
+  };
+  const gallery = async (page) => {
+    await build(page);
+    await until(() => page.$("#gallery-open"));
+    await page.click("#gallery-open");
+    await until(() => page.$(`${DIALOG} .gallery button`));
+  };
+  add("images", images, { open: build, ready: ".thumbs img", primaries: 0 });
+  // Plus one button per image.
+  add("gallery", images, { dialog: true, extra: 24, open: gallery, ready: `${DIALOG} .gallery img` });
+  add("gallery-large", images, { dialog: true, open: async (page) => {
+    await gallery(page);
+    await page.click("#gallery-current-0");
+  }, ready: `${DIALOG} .enlarged img` });
+  add("mockup", images, { open: async (page) => {
+    await until(() => page.$("#stage-tab-design:not([disabled])"));
+    await page.click("#stage-tab-design");
+    await press(page, "#report", "Preview design-preview.html");
+  }, ready: "iframe.mockup", primaries: 0 });
   add("wip", clean, { dialog: true, open: (page) => menu(page, "Commit, PR or close…"), ready: "#wip" });
   add("brief", clean, { dialog: true, open: (page) => page.click("#brief-open"), ready: `${DIALOG} .modal-bd pre` });
   // Last: the canned answer stays for this intent. A person can still decide without a scroll.
-  const images = { count: 2, model: "sample-model-1", support: "no" };
-  add("images-unseen", clean, { ...person, before: (page) => page.change(`/api/intents/${clean}`, (v) => ({ ...v, task_images: images })), ready: "#task-images-unseen" });
+  const unseen = { count: 2, model: "sample-model-1", support: "no" };
+  add("images-unseen", clean, { ...person, before: (page) => page.change(`/api/intents/${clean}`, (v) => ({ ...v, task_images: unseen })), ready: "#task-images-unseen" });
   return all;
 }
 

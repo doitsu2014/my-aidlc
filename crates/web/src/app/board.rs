@@ -1335,6 +1335,7 @@ fn Audit(history: Vec<Value>) -> impl IntoView {
                 .map(|n| ui! { <div class="text-xs text-muted">{n}</div> });
             let revision = e["revision"]
                 .as_str()
+                .or(e["to"].as_str().filter(|_| e["action"] == "edit"))
                 .map(|r| short(Some(r)))
                 .unwrap_or_default();
             let when = joined([local(e["at"].as_str().unwrap_or("")), revision]);
@@ -1342,6 +1343,7 @@ fn Audit(history: Vec<Value>) -> impl IntoView {
                 <div data-stage=data_stage data-action=data_action>
                     <b>{action}</b>" "{stage}" · "<span class="text-muted">{who}</span>
                     {said}
+                    {reset}
                     <div class="text-xs text-muted font-mono">{when}</div>
                 </div>
             }
