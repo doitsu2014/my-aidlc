@@ -585,6 +585,11 @@ function settingsScreens() {
       await page.waitForSelector(`${DIALOG} select`);
       await page.select(`${DIALOG} select`, "endpoint");
     } }),
+    form("ai", "ai-options", "#option-images select", { dialog: true, open: async (page) => {
+      await page.waitForSelector("#hub-ai tbody tr");
+      await page.click("#hub-ai .more");
+      await press(page, "#hub-ai [role=menu]:not([hidden])", "Reasoning and images");
+    } }),
   ];
 }
 

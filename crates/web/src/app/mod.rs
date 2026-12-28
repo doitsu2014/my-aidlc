@@ -19,6 +19,7 @@ pub mod mermaid;
 pub mod mermaid_link;
 pub mod monitor;
 pub mod palette;
+pub mod profile_options;
 pub mod resources;
 pub mod session_panel;
 pub mod settings;

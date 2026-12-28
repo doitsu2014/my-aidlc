@@ -16,7 +16,7 @@ use super::palette::next_tick;
 use super::settings::{rows_of, text};
 use super::sidebar::Tasks;
 use super::{ui, Modal, PageBar};
-use composer::{Composer, ProblemNote};
+use composer::{Composer, NotSent, ProblemNote};
 use icon::{icon, Icon};
 use leptos::prelude::*;
 use log::{Entry, Log, ReplyStatus, ToLatest};
@@ -688,6 +688,7 @@ pub fn AssistantView() -> impl IntoView {
                         <div class="chat-composer">
                             <ProblemNote chat id="assistant-problem"/>
                             <Show when=move || available.get() fallback=no_field>
+                                <NotSent chat/>
                                 <Composer chat/>
                             </Show>
                         </div>

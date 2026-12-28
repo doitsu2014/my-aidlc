@@ -36,6 +36,7 @@ case "$(cat "__DIR__/claude.mode")" in
   slow) sleep 3; printf '%s' "$title" ;;
   junk) printf '%s' '{"is_error":false,"result":"Sure! Here is a title:\\nHide orders"}' ;;
   hang) exec sleep 120 ;;
+  test) printf '%s' '{"type":"result","is_error":false,"result":"OK"}' ;;
   *) echo "API Error: 401 authentication_error" >&2; exit 1 ;;
 esac
 `;
@@ -130,7 +131,7 @@ export class Hub {
     fs.writeFileSync(path.join(this.tools, name), text.replaceAll("__DIR__", this.tmp), { mode: 0o755 });
   }
 
-  /** How the next `claude` calls end: title, slow, junk, hang or fail. */
+  /** How the next `claude` calls end: title, slow, junk, hang, test (it answers a Test of an AI profile) or fail. */
   claude(mode) {
     fs.writeFileSync(path.join(this.tmp, "claude.mode"), mode);
   }

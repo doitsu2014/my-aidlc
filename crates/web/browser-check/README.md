@@ -10,6 +10,7 @@
 | `task-delete.mjs` | deleting a task with its worktrees | yes, job `site` |
 | `board-table.mjs` | the Board's task table | yes, job `site` |
 | `assistant.mjs` | the Assistant: chat, confirm, dismiss, memory, resources, all by keyboard | yes, job `site` |
+| `profiles.mjs` | the level, the parameters, the image marks and the Test of an AI profile | yes, job `site` |
 | `layout.mjs` | every page and dialog: size, repeats, contrast, sideways scroll, keyboard | yes, job `site` |
 
 Build once, then run any of them:
@@ -28,7 +29,7 @@ session writes. `BIN_DIR` overrides `target/debug`.
 Each prints `ok <AC> <what>` or `FAIL <AC> <what>` per check, ends with `<n> ok, <m> failed`, and runs at
 1440x900 and 375x812. They share `fixture.mjs`: a throwaway hub with two git repos, a fake keychain, a fake `gh` and a
 fake `claude`, served with `--no-run`. The fake `claude` logs each call and ends as `claude.mode` says (`title`,
-`slow`, `junk`, `hang`, `fail`), so no real model, account or key is used. The fixture unsets `CLAUDECODE`,
+`slow`, `junk`, `hang`, `test`, `fail`), so no real model, account or key is used. The fixture unsets `CLAUDECODE`,
 `DTECH_AIDLC_INTENT` and `DTECH_AIDLC_ROOT`, so an agent can run the scripts too. Telemetry stays on, because
 Monitor's rows come from events.
 
@@ -112,6 +113,13 @@ page without the Assistant, and the keyboard.
   "report" gives a table and two code blocks, and "explain" proposes something and then goes on, so that it can be stopped.
 - The clipboard is the real one. The checks of a refused and a missing one replace it in the page.
 - One check waits up to 35 s for a proposal to expire on an idle page, on desktop only.
+
+## profiles.mjs: what an AI profile sends
+
+Claude, DeepSeek with thinking on and off, and a provider the hub knows nothing about: what can be chosen, the reason for the
+rest, what Save sends, and that the other form keeps it. A Test whose fake `claude` accepts a level makes it a choice. The
+picture of that Test is answered wrongly, so its models are marked "no". Its last part changes `config.json` by hand, to see on the
+Assistant page which values a reply does not send. The two provider addresses are only text: no request leaves the machine.
 
 ## layout.mjs: how much each page shows
 
