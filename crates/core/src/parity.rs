@@ -421,7 +421,17 @@ pub const ROWS: &[Row] = &[
         "changes::patch",
     ),
     // The screenshots are files in the intent's `proof` folder.
+    row("GET", "/api/intents/*/proof/*", "", "none", "proof::list"),
     row("GET", "/api/intents/*/proof/*/*", "", "none", "proof::read"),
+    // The mockups are files in the intent's `mockups` folder.
+    row("GET", "/api/intents/*/mockups", "", "none", "mockups::list"),
+    row(
+        "GET",
+        "/api/intents/*/mockups/*",
+        "",
+        "none",
+        "mockups::read",
+    ),
     // The CLI reads the same readable log file directly (`tail -f`).
     row("GET", "/api/intents/*/log", "", "none", "runner::live"),
     row(

@@ -31,6 +31,7 @@ pub mod live_log;
 mod losses;
 pub mod mcp_protocol;
 mod migrate;
+pub mod mockups;
 pub mod parity;
 pub mod pr_status;
 #[cfg(unix)]
