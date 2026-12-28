@@ -8,9 +8,9 @@ use super::client::{confirm, copy_text, local, spawn, use_session, ApiError, Nav
 use super::description::DescriptionField;
 use super::editor::MarkdownEditor;
 use super::format::{
-    board_label, ci_checks, ci_rollup, close_warning, description_error, dur, finished, full,
-    needs_you, page_window, pending_questions, rail_label, rail_state, short, situation, type_chip,
-    type_matches, Act, IntentTab, LiveLog, Need, NeedItem, Situation, EVENTS_PAGE_SIZE,
+    board_label, ci_checks, ci_rollup, close_warning, description_error, dur, edit_text, finished,
+    full, needs_you, page_window, pending_questions, rail_label, rail_state, short, situation,
+    type_chip, type_matches, Act, IntentTab, LiveLog, Need, NeedItem, Situation, EVENTS_PAGE_SIZE,
     MODEL_CHOICES, STRIP_MAX, TASK_TYPES,
 };
 use super::intent_state::{IntentUi, WipRun};
@@ -1330,7 +1330,9 @@ fn Audit(history: Vec<Value>) -> impl IntoView {
                 .as_str()
                 .or(e["note"].as_str())
                 .filter(|n| !n.is_empty())
-                .map(|n| ui! { <div class="text-xs text-muted">{format!("\"{n}\"")}</div> });
+                .map(|n| format!("\"{n}\""))
+                .or_else(|| edit_text(e))
+                .map(|n| ui! { <div class="text-xs text-muted">{n}</div> });
             let revision = e["revision"]
                 .as_str()
                 .map(|r| short(Some(r)))

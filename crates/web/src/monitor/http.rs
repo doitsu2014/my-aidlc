@@ -8,7 +8,7 @@ use dtech_aidlc_core::audit::Via;
 use dtech_aidlc_core::keychain::{self, Keychain};
 use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::toolbox::Toolbox;
-use dtech_aidlc_core::{ai, config, github, home, hub, images, runner, util};
+use dtech_aidlc_core::{ai, config, github, home, hub, images, runner, stage_edit, util};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -409,6 +409,9 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
                 (Some(h), ["api", "intents", id, "remove"]) if hub_api(p) => {
                     post_remove(h, id, &obj)
                 }
+                (Some(h), ["api", "intents", id, "artifacts", stage]) if hub_api(p) => {
+                    put_artifact(h, id, stage, &obj)
+                }
                 (Some(h), ["api", "assistant", rest @ ..]) if hub_api(p) => {
                     super::assistant::write(ctx, h, put, rest, &obj)
                 }
@@ -508,6 +511,7 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/intents/*/commits", "GET"),
     ("/api/intents/*/commits/*/*", "GET"),
     ("/api/intents/*/proof/*/*", "GET"),
+    ("/api/intents/*/artifacts/*", "GET, PUT"),
     ("/api/intents/*/retry", "POST"),
     ("/api/intents/*/run", "POST"),
     ("/api/intents/*/pause", "POST"),
@@ -1045,7 +1049,7 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
             Err(e) => intent_err(e),
         },
         ["api", "intents", id, "artifacts", stage] if stages::get(stage).is_some() => {
-            intent::artifact(&h.path, id, stage).map_or_else(intent_err, Response::json)
+            get_artifact(h, id, stage)
         }
         ["api", "intents", id, "extensions", stage] => {
             intent::stage_extensions(&h.path, id, stage).map_or_else(intent_err, Response::json)
@@ -1264,6 +1268,52 @@ fn log_after(query: Option<&str>) -> Option<Option<u64>> {
         return None;
     }
     n.parse().ok().map(Some)
+}
+
+/// `intent::artifact`, with `edit`: whether a person may edit the file now, and what a save does.
+fn get_artifact(h: &home::Root, id: &str, stage: &str) -> Response {
+    let mut v = match dtech_aidlc_core::intent::artifact(&h.path, id, stage) {
+        Ok(v) => v,
+        Err(e) => return intent_err(e),
+    };
+    match stage_edit::status(&h.path, id, stage) {
+        Ok(edit) => v["edit"] = edit,
+        Err(e) => return edit_err(e),
+    }
+    Response::json(v)
+}
+
+/// `{"text": string, "opened": version, "resets": [stage]}` → `stage_edit::save`.
+fn put_artifact(h: &home::Root, id: &str, stage: &str, o: &Obj) -> Response {
+    let s = |k: &str| o.get(k).and_then(|v| v.as_str());
+    let (true, Some(text), Some(opened), Some(Some(resets))) = (
+        shape(o, &["text", "opened", "resets"], &[]),
+        s("text"),
+        s("opened"),
+        opt_strings(o, "resets"),
+    ) else {
+        return bad();
+    };
+    let edit = stage_edit::Edit {
+        text,
+        opened,
+        resets: &resets,
+    };
+    stage_edit::save(&h.path, id, stage, &edit, &util::who(), "board")
+        .map_or_else(edit_err, Response::json)
+}
+
+/// The refusal, with the file's current text or the stages reset now when the page needs them.
+fn edit_err(e: stage_edit::EditError) -> Response {
+    let mut body = serde_json::json!({"error": e.code, "message": e.message});
+    if let Some(text) = e.text {
+        body["opened"] = util::fingerprint(text.as_bytes()).into();
+        body["text"] = text.into();
+    }
+    if let Some(resets) = e.resets {
+        body["resets"] = resets.into();
+    }
+    Response::err_json(e.status, e.code, body)
 }
 
 /// `{"model": "<alias|id|default>"}` → `intent::set_model`; an invalid model is 400 on `model`.
@@ -1998,6 +2048,8 @@ pub(crate) mod tests {
             | ["api", "intents", _, "compact"]
             | ["api", "settings", "repos", "check"] => "POST",
             ["api", "intents", _, "model"] => "PUT",
+            // PUT was added with the editor of stage files.
+            ["api", "intents", _, "artifacts", _] => "GET, PUT",
             // Added with the Assistant.
             ["api", "assistant", "messages" | "stop"]
             | ["api", "assistant", "actions", _]
@@ -4151,6 +4203,153 @@ pub(crate) mod tests {
             v["history"].as_array().unwrap().last().unwrap()["reason"],
             "Override (commits not pushed, pull request status unknown, release decision not-ready): known gap, tracked"
         );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// The report of a stage as the editor opens it.
+    fn opened(ctx: &Ctx, token: &str, path: &str) -> serde_json::Value {
+        json(&get(ctx, path, token))
+    }
+
+    fn edit_body(text: &str, from: &serde_json::Value) -> String {
+        serde_json::json!({"text": text, "opened": from["opened"], "resets": from["edit"]["resets"]})
+            .to_string()
+    }
+
+    /// AC31, and the save that goes through.
+    #[test]
+    fn put_artifact_names_each_missing_part() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let templates = hub.join(".dtech-aidlc/templates");
+        std::fs::create_dir_all(&templates).unwrap();
+        std::fs::write(templates.join("design.md"), "## Our rules\nWhat applies.\n").unwrap();
+        let id = intent::start(&hub, "cli", "edit", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        pass(&hub, &id, "plan");
+        write_art(&hub, &id, "design");
+        let file = intent::intent_dir(&hub, &id).join("spec.md");
+        let whole = std::fs::read_to_string(&file).unwrap() + "\n## Our rules\nNone.\n";
+        std::fs::write(&file, &whole).unwrap();
+        intent::report(&hub, "cli", Some(&id), "design").unwrap();
+        let path = format!("/api/intents/{id}/artifacts/design");
+        let from = opened(&ctx, &token, &path);
+        assert_eq!(from["edit"]["allowed"], true, "{from}");
+        let before = st_bytes(&ctx, &id);
+        for (gone, named) in [
+            ("## Requirements\n", "## Requirements"),
+            ("## Our rules\n", "## Our rules"),
+            ("## Affected repos\n", "## Affected repos"),
+            ("| app | test | 1 |", "Affected repos"),
+        ] {
+            let text = whole.replace(gone, "");
+            assert_ne!(text, whole, "{gone}");
+            let r = put(&ctx, &path, &edit_body(&text, &from), &token);
+            let v = json(&r);
+            assert_eq!((r.status, &v["error"]), (400, &"incomplete".into()), "{v}");
+            assert!(v["message"].as_str().unwrap().contains(named), "{v}");
+        }
+        for bad in [
+            serde_json::json!({"text": whole, "opened": from["opened"]}),
+            serde_json::json!({"text": 1, "opened": from["opened"], "resets": []}),
+            serde_json::json!({"text": whole, "opened": from["opened"], "resets": "plan"}),
+            serde_json::json!({"text": whole, "opened": from["opened"], "resets": [], "x": 1}),
+        ] {
+            let r = put(&ctx, &path, &bad.to_string(), &token);
+            assert_eq!(r.status, 400, "{bad}");
+        }
+        assert_eq!(st_bytes(&ctx, &id), before);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), whole);
+
+        let text = whole.replace("None.", "One rule.");
+        let r = put(&ctx, &path, &edit_body(&text, &from), &token);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let now = opened(&ctx, &token, &path);
+        assert_eq!(
+            (&now["text"], &now["opened"], &now["revision"]),
+            (&text.into(), &json(&r)["revision"], &json(&r)["revision"])
+        );
+        for missing in [
+            format!("/api/intents/{id}/artifacts/ship"),
+            "/api/intents/nope/artifacts/plan".into(),
+        ] {
+            let r = put(&ctx, &missing, &edit_body("x", &from), &token);
+            assert_eq!(r.status, 404, "{missing}: {}", r.body);
+        }
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC32
+    #[test]
+    fn put_artifact_refused_while_a_session_runs() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent_at(&ctx, "running", "plan");
+        let path = format!("/api/intents/{id}/artifacts/plan");
+        let from = opened(&ctx, &token, &path);
+        runner::enqueue(&hub, &id, 1).unwrap();
+        runner::update(&hub, &id, |run| -> Result<runner::Run, ()> {
+            let mut run = run.unwrap();
+            run.state = "running".into();
+            Ok(run)
+        })
+        .unwrap()
+        .unwrap();
+        let before = st_bytes(&ctx, &id);
+
+        let shown = opened(&ctx, &token, &path);
+        let text = format!("{}\nMore.\n", from["text"].as_str().unwrap());
+        let r = put(&ctx, &path, &edit_body(&text, &from), &token);
+
+        assert_eq!(shown["edit"]["allowed"], false);
+        let v = json(&r);
+        assert_eq!(
+            (r.status, &v["error"], &v["message"]),
+            (409, &"edit_not_allowed".into(), &shown["edit"]["reason"])
+        );
+        assert!(v["message"].as_str().unwrap().contains("Pause the intent"));
+        assert_eq!(st_bytes(&ctx, &id), before);
+        assert_eq!(opened(&ctx, &token, &path)["text"], from["text"]);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC32: the page can show both versions.
+    #[test]
+    fn put_artifact_over_a_changed_file_returns_its_text() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let hub = hub_path(&ctx);
+        let id = intent_at(&ctx, "changed", "design");
+        let path = format!("/api/intents/{id}/artifacts/plan");
+        let from = opened(&ctx, &token, &path);
+        assert_eq!(from["edit"]["resets"], serde_json::json!(["design"]));
+        let before = st_bytes(&ctx, &id);
+        let mine = format!("{}\nMine.\n", from["text"].as_str().unwrap());
+
+        let mut other = from.clone();
+        other["edit"]["resets"] = serde_json::json!([]);
+        let r = put(&ctx, &path, &edit_body(&mine, &other), &token);
+        assert_eq!(
+            (r.status, &json(&r)["error"], &json(&r)["resets"]),
+            (
+                409,
+                &"resets_changed".into(),
+                &serde_json::json!(["design"])
+            )
+        );
+
+        let file = intent::intent_dir(&hub, &id).join("intent.md");
+        std::fs::write(&file, "Theirs.\n").unwrap();
+        let r = put(&ctx, &path, &edit_body(&mine, &from), &token);
+
+        assert_eq!(
+            (r.status, &json(&r)["error"], &json(&r)["text"]),
+            (409, &"file_changed".into(), &"Theirs.\n".into())
+        );
+        assert_eq!(st_bytes(&ctx, &id), before);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Theirs.\n");
+        assert_eq!(json(&r)["opened"], opened(&ctx, &token, &path)["opened"]);
         std::fs::remove_dir_all(parent).unwrap();
     }
 

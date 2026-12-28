@@ -2,6 +2,7 @@
 //! `/api` routes on the client only (`client::Session::req`), so the server render shows the
 //! loading state and never reads the token.
 
+pub mod artifact_editor;
 pub mod assistant;
 pub mod board;
 pub mod changes;
