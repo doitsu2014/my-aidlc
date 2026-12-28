@@ -3210,7 +3210,10 @@ pub(crate) mod tests {
                 let waiting = run(&hub);
                 assert_eq!(
                     (waiting.state.as_str(), waiting.reason.as_deref()),
-                    ("queued", Some("its files are in use by a removal or a save"))
+                    (
+                        "queued",
+                        Some("its files are in use by a removal or a save")
+                    )
                 );
             }
             drop(held);

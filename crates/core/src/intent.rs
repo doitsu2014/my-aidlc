@@ -6,10 +6,13 @@
 //! (`approve`, `reject`, `back`, `skip`, `close`) are CLI only: a human decides. Claude runs a
 //! gate only through `decide`, after the user answered a question; history records `via: ask`.
 
+use crate::ai_caps::{self, Sees};
 use crate::extension::{self, Layer, Source};
 use crate::stages::{self, Stage, STAGES};
 use crate::state_file::{self, file_hash, Change};
-use crate::{artifact, ask, changes, config, github, proof, repos, runner, task, telemetry, util};
+use crate::{
+    artifact, ask, changes, config, github, images, proof, repos, runner, task, telemetry, util,
+};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -711,6 +714,11 @@ fn hub_brief(root: &Path, st: &Value, s: &Stage, out: &mut Value) -> Result<(), 
         Value::Null
     };
     let id = id_of(st);
+    if let Some(seen) = task_images(root, st, s) {
+        out["task"]["images"] = seen.brief(root, st)?;
+        out["task"]["image_support"] = json!(seen.sees.as_str());
+        out["task"]["image_note"] = json!(seen.note(&out["task"]["images"]));
+    }
     let from_build = stages::index(s.id) >= stages::index("build");
     let frozen = frozen_names(st);
     let rows: Vec<Value> = repos::load_hub(root)?
@@ -742,6 +750,87 @@ fn hub_brief(root: &Path, st: &Value, s: &Stage, out: &mut Value) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// The images of an intent's task, and whether the model that works on a stage sees them.
+struct TaskImages {
+    task: String,
+    images: Vec<images::Image>,
+    model: String,
+    sees: Sees,
+}
+
+/// `None` when the task has no images.
+fn task_images(root: &Path, st: &Value, s: &Stage) -> Option<TaskImages> {
+    let task = st["task"].as_str()?;
+    let images = images::of_task(root, task).ok()?;
+    if images.is_empty() {
+        return None;
+    }
+    let (model, sees) = stage_sight(root, st, s).unwrap_or(("unknown".into(), Sees::Unknown));
+    Some(TaskImages {
+        task: task.to_owned(),
+        images,
+        model,
+        sees,
+    })
+}
+
+/// The model of the stage agent, which opens the images, and whether it sees them.
+fn stage_sight(root: &Path, st: &Value, s: &Stage) -> Result<(String, Sees), String> {
+    let profile = crate::ai::load(root)?.active;
+    let mut agent_model = config::model_for(root, s.agent)?.0;
+    if agent_model == "inherit" {
+        // The session's own model, as the runner picks it.
+        let main = match s.id {
+            "deploy" | "maintain" => s.agent,
+            _ => "dtech-aidlc-loop-manager",
+        };
+        agent_model = model_for(root, st, main)?.0;
+    }
+    let (_, model, _) = crate::ai::resolve_model(&profile, &agent_model);
+    let mark = ai_caps::image_mark(&profile, &model, &crate::ai::tests_of(root, &profile));
+    Ok((ai_caps::shown(&model).to_owned(), mark.value))
+}
+
+impl TaskImages {
+    /// `[{name, path}]`. The path is null for a model that sees no images, and for a session that
+    /// is not recorded: its copies of the images could not be deleted with the task.
+    fn brief(&self, root: &Path, st: &Value) -> Result<Value, String> {
+        let readable = self.sees != Sees::No && self.is_recorded(root, &id_of(st))?;
+        let rows = self.images.iter().map(|i| {
+            let path = match readable {
+                true => json!(i.path(root)?.to_string_lossy()),
+                false => Value::Null,
+            };
+            Ok(json!({"name": i.name, "path": path}))
+        });
+        rows.collect::<Result<Vec<_>, String>>().map(Value::Array)
+    }
+
+    /// Whether the session that works now was recorded when it started. One that has just started
+    /// is not `running` yet; Claude Code tells its commands the session's id.
+    fn is_recorded(&self, root: &Path, id: &str) -> Result<bool, String> {
+        let recorded = images::sessions(root, &self.task)?;
+        let session = match runner::load(root, id)? {
+            Some(run) if run.state == "running" => run.session,
+            _ => std::env::var("CLAUDE_CODE_SESSION_ID").ok(),
+        };
+        Ok(recorded
+            .iter()
+            .any(|r| Some(&r.session) == session.as_ref()))
+    }
+
+    /// What the session is told.
+    fn note(&self, brief: &Value) -> String {
+        let model = &self.model;
+        match self.sees {
+            Sees::No => format!("{model} cannot see images, so the images of the task are not seen. Work from the text and say so in the artifact."),
+            _ if brief[0]["path"].is_null() => "These images are not available in this session, because it did not start with them. Say so in the artifact. The next session of the hub gets them.".into(),
+            Sees::Yes => "Give the paths to the stage agent, which opens each image with Read.".into(),
+            Sees::Unknown => format!("It is not known whether {model} sees images. Give the paths to the stage agent, which opens each image with Read, and report it when they cannot be seen."),
+        }
+    }
 }
 
 const AFFECTED: &str = "Affected repos";
@@ -902,7 +991,12 @@ fn review_revision(root: &Path, id: &str, stage: &Stage, state: &Value) -> Resul
 
 /// Checks that `text` holds every heading of the stage, with those its extensions add, and for a
 /// hub's spec the Affected repos table. Returns the revisions of the extensions (hub only).
-pub(crate) fn check_text(root: &Path, st: &Value, s: &Stage, text: &str) -> Result<Option<Value>, String> {
+pub(crate) fn check_text(
+    root: &Path,
+    st: &Value,
+    s: &Stage,
+    text: &str,
+) -> Result<Option<Value>, String> {
     let rel = util::rel(root, &intent_dir(root, &id_of(st)).join(s.artifact));
     let hub = hub_rules(root, st);
     // Mode 1 keeps 2.17.0's template-only check (the agent file is not read).
@@ -1265,10 +1359,8 @@ fn gate_inner(
         {
             return Err(stale_revision());
         }
-        let edited = approving
-            && cur == s.id
-            && status == READY
-            && st["stages"][s.id]["edited"].is_object();
+        let edited =
+            approving && cur == s.id && status == READY && st["stages"][s.id]["edited"].is_object();
         // An edited plan: approving it would approve a Build that did not run.
         let edited_plan = edited
             && s.id == "build"
@@ -1281,7 +1373,10 @@ fn gate_inner(
                     "the plan is accepted already; the next session implements it",
                 ));
             }
-            let rev = revision.or(expected.as_deref()).unwrap_or_default().to_owned();
+            let rev = revision
+                .or(expected.as_deref())
+                .unwrap_or_default()
+                .to_owned();
             check_bound(root, id, st, s, &rev)?;
             check_policy(root, via, id, st, s)?;
             // Before `refuse_changed`: a returned Build can have uncommitted files, and accepting
@@ -1974,7 +2069,9 @@ fn completed_at<'a>(st: &'a Value, stage: &str) -> Option<&'a str> {
     st["stages"][stage]["at"].as_str().or_else(|| {
         let reports = st["history"].as_array()?.iter().rev();
         reports
-            .filter(|e| matches!(e["action"].as_str(), Some("report" | "edit")) && e["stage"] == stage)
+            .filter(|e| {
+                matches!(e["action"].as_str(), Some("report" | "edit")) && e["stage"] == stage
+            })
             .find_map(|e| e["at"].as_str())
     })
 }
@@ -1983,11 +2080,16 @@ fn completed_at<'a>(st: &'a Value, stage: &str) -> Option<&'a str> {
 /// change on disk, so it is named. An approval from before versions were recorded says nothing.
 fn changed_after_approval(root: &Path, id: &str, st: &Value, s: &Stage) -> bool {
     let row = &st["stages"][s.id];
-    let Some(approved) = row["revision"].as_str().filter(|_| row["status"] == APPROVED) else {
+    let Some(approved) = row["revision"]
+        .as_str()
+        .filter(|_| row["status"] == APPROVED)
+    else {
         return false;
     };
     // Build's version is `build:<code>:plan:<file>`.
-    let approved = approved.rsplit_once("plan:").map_or(approved, |(_, file)| file);
+    let approved = approved
+        .rsplit_once("plan:")
+        .map_or(approved, |(_, file)| file);
     file_hash(&intent_dir(root, id).join(s.artifact)).as_deref() != Some(approved)
 }
 
@@ -2034,6 +2136,11 @@ pub fn detail(root: &Path, id: &str) -> Result<Value, String> {
         .and_then(|t| release_decision(&t)));
     v["runner"] = crate::runner::view(root, id);
     v["ask"] = crate::ask::view(root, id);
+    // The page warns when the model of the current stage does not see the task's images.
+    if let Some(seen) = stages::get(current(&st)).and_then(|s| task_images(root, &st, s)) {
+        v["task_images"] = json!({"count": seen.images.len(), "model": seen.model,
+            "support": seen.sees.as_str()});
+    }
     v["removal"] = json!(crate::removal::last(root, id).unwrap_or_default());
     Ok(v)
 }
@@ -2101,6 +2208,105 @@ pub(crate) mod tests {
             .unwrap()
             .to_owned();
         (id, rev)
+    }
+
+    /// AC12, and no path for a session whose copies could not be deleted later.
+    #[test]
+    fn brief_names_task_images_by_support() {
+        let root = tmp("task-images");
+        std::fs::write(repos::path(&root), r#"{"repos":[]}"#).unwrap();
+        let png = images::tests::png(2, 2, 3);
+        let image = images::store_draft(&root, "a.png", &png, 1).unwrap();
+        let text = format!("![a.png](hub-image:{})", image.id);
+        let t = task::new(&root, "T", &text, task::TaskType::Bug, vec![]).unwrap();
+        let task = t["id"].as_str().unwrap();
+        let id = task::add_intent(&root, "cli", task, "Fix", None).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mark = |marks: Value| {
+            let mut cfg = config::load(&root).unwrap();
+            cfg.insert(
+                "ai".into(),
+                json!({"active": "gw", "profiles": {"gw": {"kind": "endpoint", "auth": "bearer",
+                    "base_url": "https://gw.example", "default_model": "m-1",
+                    "models": {"opus": "m-1", "sonnet": "m-1"}, "image_marks": marks}}}),
+            );
+            config::write(&root, &cfg).unwrap();
+        };
+        let brief = || next(&root, "cli", Some(&id)).unwrap()["task"].clone();
+        let run = |session: &str| {
+            runner::update(&root, &id, |r| -> Result<runner::Run, ()> {
+                let mut r = r.unwrap();
+                (r.state, r.session) = ("running".into(), Some(session.to_owned()));
+                Ok(r)
+            })
+            .unwrap()
+            .unwrap();
+        };
+        let record = |session: &str| {
+            let s = images::Session {
+                task: task.to_owned(),
+                session: session.to_owned(),
+                config: "/none".into(),
+                tmp: "/none".into(),
+            };
+            images::record_session(&root, &s).unwrap();
+        };
+        mark(json!({}));
+        run("s-1");
+        // Started before the task had images: a later `next` gives no path.
+        let late = brief();
+        assert_eq!(late["images"], json!([{"name": "a.png", "path": null}]));
+        assert!(late["image_note"]
+            .as_str()
+            .unwrap()
+            .contains("did not start with them"));
+
+        record("s-1");
+        let path = task_image_path(&root, task);
+        for (marks, support, path, note) in [
+            (
+                json!({}),
+                "unknown",
+                json!(path),
+                "not known whether m-1 sees images",
+            ),
+            (
+                json!({"m-1": {"value": "yes", "by": "x", "at": "1"}}),
+                "yes",
+                json!(path),
+                "opens each image with Read",
+            ),
+            (
+                json!({"m-1": {"value": "no", "by": "x", "at": "1"}}),
+                "no",
+                Value::Null,
+                "m-1 cannot see images",
+            ),
+        ] {
+            mark(marks);
+            let got = brief();
+            assert_eq!(got["image_support"], support);
+            assert_eq!(got["images"], json!([{"name": "a.png", "path": path}]));
+            assert!(got["image_note"].as_str().unwrap().contains(note), "{got}");
+        }
+        run("s-2");
+        mark(json!({}));
+        assert_eq!(brief()["images"][0]["path"], Value::Null);
+        // Without images the brief is as before.
+        let description = Some(String::new());
+        let edit = task::Edit {
+            description,
+            ..task::Edit::default()
+        };
+        task::update(&root, task, edit).unwrap();
+        assert!(brief().get("images").is_none() && brief().get("image_support").is_none());
+    }
+
+    fn task_image_path(root: &Path, task: &str) -> String {
+        let image = &images::of_task(root, task).unwrap()[0];
+        image.path(root).unwrap().to_string_lossy().into_owned()
     }
 
     #[test]

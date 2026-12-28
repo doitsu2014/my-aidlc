@@ -8,7 +8,7 @@
 use crate::ask::{refuse, Refused};
 use crate::audit::{self, Scope, Via};
 use crate::task::{self, Edit, TaskType};
-use crate::{db, intent, runner, util};
+use crate::{db, images, intent, runner, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -468,14 +468,23 @@ fn open() -> Result<Connection, Refused> {
 
 /// Starts a chat; its id is also the id of its `claude` session.
 pub fn new_chat(hub: &Path, title: &str, now_ms: i64) -> Result<String, Refused> {
+    new_chat_in(&open()?, hub, title, now_ms)
+}
+
+/// [`new_chat`] on an open connection, such as a transaction.
+pub(crate) fn new_chat_in(
+    c: &Connection,
+    hub: &Path,
+    title: &str,
+    now_ms: i64,
+) -> Result<String, Refused> {
     let id = util::uuid_v4().map_err(unavailable)?;
-    open()?
-        .execute(
-            "INSERT INTO assistant_chats(hub, id, title, created_ms, updated_ms)
+    c.execute(
+        "INSERT INTO assistant_chats(hub, id, title, created_ms, updated_ms)
              VALUES(?1, ?2, ?3, ?4, ?4)",
-            params![db::key(hub), id, title, now_ms],
-        )
-        .map_err(unavailable)?;
+        params![db::key(hub), id, title, now_ms],
+    )
+    .map_err(unavailable)?;
     Ok(id)
 }
 
@@ -500,8 +509,8 @@ fn rows(sql: &str, values: &[&dyn rusqlite::ToSql]) -> Result<Value, Refused> {
 }
 
 /// Moves the chat to the top of the list.
-fn touch_chat(hub: &Path, chat: &str, now_ms: i64) -> Result<(), Refused> {
-    let changed = open()?
+fn touch_chat(c: &Connection, hub: &Path, chat: &str, now_ms: i64) -> Result<(), Refused> {
+    let changed = c
         .execute(
             "UPDATE assistant_chats SET updated_ms = ?3 WHERE hub = ?1 AND id = ?2",
             params![db::key(hub), chat, now_ms],
@@ -532,8 +541,11 @@ pub fn require_chat(hub: &Path, chat: &str) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Deletes the chat with its messages and proposals. What was confirmed stays in the audit log.
+/// Deletes the chat with its messages, their images and its proposals. What was confirmed stays in the audit log.
 pub fn delete_chat(hub: &Path, chat: &str) -> Result<(), Refused> {
+    require_chat(hub, chat)?;
+    // First, so that the chat is still there to be deleted again when it fails.
+    images::delete_owner(hub, images::Owner::Chat(chat))?;
     let key = db::key(hub);
     let mut c = open()?;
     let tx = db::immediate(&mut c).map_err(unavailable)?;
@@ -597,12 +609,24 @@ pub fn add_message(
     text: &str,
     now_ms: i64,
 ) -> Result<i64, Refused> {
-    touch_chat(hub, chat, now_ms)?;
+    add_message_in(&open()?, hub, chat, role, state, text, now_ms)
+}
+
+/// [`add_message`] on an open connection, such as a transaction.
+pub(crate) fn add_message_in(
+    c: &Connection,
+    hub: &Path,
+    chat: &str,
+    role: Role,
+    state: MessageState,
+    text: &str,
+    now_ms: i64,
+) -> Result<i64, Refused> {
+    touch_chat(c, hub, chat, now_ms)?;
     let role = match role {
         Role::Person => "person",
         Role::Assistant => "assistant",
     };
-    let c = open()?;
     c.execute(
         "INSERT INTO assistant_messages(hub, chat, role, state, text, at_ms)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
@@ -636,11 +660,16 @@ pub fn interrupt_messages(hub: &Path) -> Result<(), Refused> {
         .map_err(unavailable)
 }
 
-/// `[{id, role, state, text, at_ms}]` of the chat from message `after` on, that one included: it
+/// `[{id, role, state, text, at_ms, images: [{id, name, type, width, height}]}]` of the chat from message `after` on, that one included: it
 /// may have been read while it was still being written.
 pub fn messages(hub: &Path, chat: &str, after: i64) -> Result<Value, Refused> {
     rows(
-        "SELECT json_object('id', id, 'role', role, 'state', state, 'text', text, 'at_ms', at_ms)
+        "SELECT json_object('id', id, 'role', role, 'state', state, 'text', text, 'at_ms', at_ms,
+           'images', json((SELECT json_group_array(json(i)) FROM (
+             SELECT json_object('id', images.id, 'name', name, 'type', type,
+                                'width', width, 'height', height) AS i
+             FROM message_images JOIN images ON images.id = image
+             WHERE message = assistant_messages.id ORDER BY position))))
          FROM assistant_messages WHERE hub = ?1 AND chat = ?2 AND id >= ?3 ORDER BY id",
         &[&db::key(hub), &chat, &after],
     )

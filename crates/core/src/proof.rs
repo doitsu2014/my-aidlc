@@ -2,7 +2,7 @@
 //! says it tested UI, and the criteria counts of a test report. The files are written by agent
 //! sessions, so only real images are listed and served, by content and never by name.
 
-use crate::{intent, stages, util};
+use crate::{images, intent, stages, util};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -34,19 +34,6 @@ pub fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-/// The image type of `bytes` by its first bytes. SVG is not one: it can carry script.
-fn image_type(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(b"\xff\xd8\xff") {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        Some("image/webp")
-    } else {
-        None
-    }
 }
 
 /// When a person or the loop last returned `stage` (or a stage before it, which resets it).
@@ -100,7 +87,7 @@ fn open(
         .take(limit)
         .read_to_end(&mut bytes)
         .ok()?;
-    Some((image_type(&bytes)?, bytes))
+    Some((images::image_type(&bytes)?, bytes))
 }
 
 /// The image type and bytes of one screenshot of the intent, to serve.

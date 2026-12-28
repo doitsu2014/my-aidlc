@@ -12,7 +12,7 @@ use crate::removal::{self, Found, Left, Mode, OfTask};
 use crate::ship::{self, Asked};
 use crate::util::{self, Fingerprint};
 use crate::worktree::{self, IntentLock, LockError, Places, Survey, Tree};
-use crate::{intent, runner, task};
+use crate::{images, intent, runner, task};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -140,7 +140,8 @@ fn quoted(ids: &[String]) -> String {
 }
 
 /// What deleting the task would do: `{id, title, plan, refused, intents: [{id, title, stage,
-/// will_close, session, unfinished, worktrees, losses}]}`. `plan` is the code for [`delete`].
+/// will_close, session, unfinished, worktrees, losses}], images, transcripts}`: how many images and
+/// transcripts of sessions that could read them go too. `plan` is the code for [`delete`].
 /// Unsaved work is named, but its code is not given. Changes nothing.
 pub fn plan(hub: &Path, id: &str) -> Result<Value, Refused> {
     Ok(look(hub, id)?.to_json())
@@ -187,6 +188,9 @@ struct Look {
     intents: Vec<Seen>,
     /// The first reason for which nothing may be deleted, whatever is confirmed.
     refused: Option<Refused>,
+    /// Its images, and the sessions whose transcripts go with them.
+    images: usize,
+    sessions: usize,
 }
 
 fn task_error((status, message): task::Error) -> Refused {
@@ -205,6 +209,10 @@ fn look(hub: &Path, id: &str) -> Result<Look, Refused> {
         title: t["title"].clone(),
         intents: Vec::new(),
         refused: None,
+        images: images::of_task(hub, id)?.len(),
+        sessions: images::sessions(hub, id)
+            .map_err(|m| refuse(500, "task_unavailable", m))?
+            .len(),
     };
     for i in intents_of(&t) {
         let (seen, refused) = look_at(hub, &i)?;
@@ -352,7 +360,7 @@ impl Look {
         let intents: Vec<Value> = self.intents.iter().map(Seen::to_json).collect();
         json!({"id": self.task, "title": self.title, "plan": self.code(),
             "refused": refused.map(|e| json!({"code": e.code, "message": e.message})),
-            "intents": intents})
+            "intents": intents, "images": self.images, "transcripts": self.sessions})
     }
 }
 
@@ -665,6 +673,13 @@ impl Deletion<'_> {
                 Err((_, m)) => errors.push(format!("{m}. Delete the task again.")),
             }
             deleted = errors.is_empty();
+        }
+        if deleted {
+            // The task is gone; what stays of its images is tried again at the next start.
+            let failed = images::forget_task(self.hub, self.task);
+            warnings.extend(failed.into_iter().map(|e| {
+                format!("Something of the task's images could not be deleted. The hub tries it again at its next start: {e}")
+            }));
         }
         let mut out = json!({"id": self.task, "deleted": deleted, "closed": self.closed,
             "intents": rows, "warnings": warnings});

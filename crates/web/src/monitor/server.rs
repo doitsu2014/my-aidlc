@@ -28,6 +28,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 const MAX_CONNECTIONS: usize = 16;
 /// The deadline for the head, and for the body counted from the accept.
 const DEADLINE: Duration = Duration::from_secs(5);
+/// The deadline of an image upload, from the accept.
+const UPLOAD_DEADLINE: Duration = Duration::from_secs(30);
 /// hyper's minimum read buffer, which also caps the head.
 const MAX_HEAD: usize = 8 * 1024;
 /// How long one write or flush may stay blocked on a client that does not read (the old
@@ -243,13 +245,28 @@ async fn api(State(ctx): State<Arc<Ctx>>, req: axum::extract::Request) -> axum::
     let Some(mut r) = parts.extensions.get::<Request>().cloned() else {
         return to_axum(http::Response::err(500, "internal_error"));
     };
-    if let Some(n) = http::body_len(&r.method, &r.headers) {
+    let upload = http::is_upload(&r.method, &r.path);
+    let mut _place = None;
+    if upload {
+        // Everything that can refuse an upload without its body, so that no one can make the hub
+        // read 5 MiB without the token.
+        let allowed = http::authorize(&r, &ctx).and_then(|_| http::check_upload_len(&r));
+        if let Err(refused) = allowed {
+            return to_axum(refused);
+        }
+        match Arc::clone(&ctx.uploads).try_acquire_owned() {
+            Ok(place) => _place = Some(place),
+            Err(_) => return to_axum(http::uploads_busy()),
+        }
+    }
+    let deadline = if upload { UPLOAD_DEADLINE } else { DEADLINE };
+    if let Some(n) = http::body_len(&r.method, &r.path, &r.headers) {
         let accepted = parts
             .extensions
             .get::<Accepted>()
             .map_or_else(Instant::now, |a| a.0);
         match tokio::time::timeout(
-            DEADLINE.saturating_sub(accepted.elapsed()),
+            deadline.saturating_sub(accepted.elapsed()),
             axum::body::to_bytes(body, n),
         )
         .await
@@ -1022,6 +1039,52 @@ mod tests {
         let raw = format!("GET http://127.0.0.1:{port}/api/app HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\r\n");
         let out = exchange(port, raw.as_bytes());
         assert!(out.starts_with("HTTP/1.1 400 "), "{out}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// The head of an upload.
+    fn upload_head(port: u16, token: &str, length: usize) -> String {
+        format!("POST /api/images/chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nX-Image-Name: a%20b.png\r\nContent-Length: {length}\r\n\r\n")
+    }
+
+    /// AC8: each answer comes although the body is never sent.
+    #[test]
+    fn upload_refuses_before_reading_the_body() {
+        use dtech_aidlc_core::images::MAX_BYTES;
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let port = spawn_server(&ctx);
+        let good = upload_head(port, &token, MAX_BYTES);
+        let host = format!("Host: 127.0.0.1:{port}");
+        let origin = format!("Origin: http://127.0.0.1:{port}");
+        for (raw, status) in [
+            (upload_head(port, "wrong", MAX_BYTES), 401),
+            (good.replace(&host, "Host: evil.example"), 421),
+            (good.replace(&origin, "Origin: http://evil.example"), 403),
+            (upload_head(port, &token, MAX_BYTES + 1), 413),
+            (
+                good.replace(&format!("Content-Length: {MAX_BYTES}\r\n"), ""),
+                400,
+            ),
+        ] {
+            let out = exchange(port, raw.as_bytes());
+            assert!(
+                out.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{status}: {out}"
+            );
+        }
+        // Two uploads that never send their body take both places.
+        let held: Vec<TcpStream> = (0..2)
+            .map(|_| {
+                let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                s.write_all(good.as_bytes()).unwrap();
+                s
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        while !exchange(port, good.as_bytes()).starts_with("HTTP/1.1 429 ") {
+            assert!(start.elapsed().as_secs() < 5, "a third upload was let in");
+        }
+        drop(held);
         std::fs::remove_dir_all(parent).unwrap();
     }
 

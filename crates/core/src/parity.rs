@@ -506,6 +506,22 @@ pub const ROWS: &[Row] = &[
         "none",
         "assistant::clear_memory",
     ),
+    // Images are added on a page, where a person sees them and the notice.
+    row("GET", "/api/images/*", "", "none", "images::read"),
+    row(
+        "POST",
+        "/api/images/chat",
+        "",
+        "none",
+        "images::store_draft",
+    ),
+    row(
+        "POST",
+        "/api/images/task",
+        "",
+        "none",
+        "images::store_draft",
+    ),
     row("GET", "/api/tasks", "", "task list", "task::list"),
     row("GET", "/api/tasks/*", "", "task show", "task::detail"),
     row("POST", "/api/tasks", "", "task new", "task::new"),

@@ -8,7 +8,7 @@ use dtech_aidlc_core::audit::Via;
 use dtech_aidlc_core::keychain::{self, Keychain};
 use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::toolbox::Toolbox;
-use dtech_aidlc_core::{ai, config, github, home, hub, runner, util};
+use dtech_aidlc_core::{ai, config, github, home, hub, images, runner, util};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,6 +17,9 @@ use std::time::Duration;
 /// The body cap of every PUT and POST: above the worst JSON form of every advertised text limit
 /// (a 64 KiB description of control characters is 384 KiB).
 pub(crate) const MAX_BODY: usize = 512 * 1024;
+
+/// How many uploads of an image may run at once.
+pub(crate) const UPLOADS: usize = 2;
 
 pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
@@ -156,6 +159,8 @@ pub(crate) struct Ctx {
     /// The Assistant's replies: one at a time.
     #[cfg(unix)]
     pub(crate) replies: Arc<dtech_aidlc_core::assistant_run::Replies>,
+    /// The places of running image uploads (`UPLOADS`).
+    pub(crate) uploads: Arc<tokio::sync::Semaphore>,
 }
 
 pub(super) fn bad() -> Response {
@@ -184,19 +189,53 @@ impl Request {
     }
 }
 
+/// The two routes that take one raw image instead of JSON.
+pub(crate) fn is_upload(method: &str, path: &str) -> bool {
+    method == "POST" && matches!(path, "/api/images/chat" | "/api/images/task")
+}
+
+/// Refuses an upload by its `Content-Length`, before its body is read.
+pub(crate) fn check_upload_len(r: &Request) -> Result<(), Response> {
+    let length = match r.all("content-length")[..] {
+        [v] => v.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(bad)?,
+        _ => return Err(bad()),
+    };
+    if length > images::MAX_BYTES as u64 {
+        return Err(Response::err_msg(
+            413,
+            "image_too_large",
+            "The image is larger than 5 MiB, the limit for one image.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn uploads_busy() -> Response {
+    Response::err_msg(
+        429,
+        "uploads_busy",
+        "Two images are being uploaded. Try again in a moment.",
+    )
+}
+
 /// `Some(n)` when the request is a PUT or POST with exactly one `Content-Length` in
-/// `1..=MAX_BODY`. Everything else is left to `route`, the single place for the rules.
-pub(crate) fn body_len(method: &str, headers: &[(String, String)]) -> Option<usize> {
+/// `1..=MAX_BODY`, or up to 5 MiB for an image upload. Everything else is left to `route`, the single place for the rules.
+pub(crate) fn body_len(method: &str, path: &str, headers: &[(String, String)]) -> Option<usize> {
     if method != "PUT" && method != "POST" {
         return None;
     }
+    let max = if is_upload(method, path) {
+        images::MAX_BYTES
+    } else {
+        MAX_BODY
+    };
     let lens: Vec<&str> = headers
         .iter()
         .filter(|(n, _)| n == "content-length")
         .map(|(_, v)| v.as_str())
         .collect();
     match lens[..] {
-        [v] => v.parse().ok().filter(|n| (1..=MAX_BODY).contains(n)),
+        [v] => v.parse().ok().filter(|n| (1..=max).contains(n)),
         _ => None,
     }
 }
@@ -266,10 +305,10 @@ pub(crate) fn check(r: &Request, port: u16) -> Result<(), Response> {
     Ok(())
 }
 
-/// Row 8 (which paths exist), row 9 (the token) and the dispatch, for a request `check` passed.
-pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
-    let (method, path, query) = (r.method.as_str(), r.path.as_str(), r.query.as_deref());
-    let (put, post) = (method == "PUT", method == "POST");
+/// Whether the path exists and the token is right; the token. The only checks that need no body:
+/// `server` asks them before it reads an image.
+pub(crate) fn authorize(r: &Request, ctx: &Ctx) -> Result<String, Response> {
+    let (path, query) = (r.path.as_str(), r.query.as_deref());
     // Row 8 for /api: exact raw target, no percent-decoding, query only on /api/events, /api/usage,
     // /api/intents/<id>/log (`after=<offset>`) and /api/assistant (`chat=<id>&after=<message>`).
     // Pages and assets are served by `server` (no query, this mode only).
@@ -284,12 +323,12 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
         ) => {}
         (p, _) if ext_api(p) => {}
         (p, _) if ctx.hub.is_some() && hub_api(p) => {}
-        _ => return Response::err(404, "not_found"),
+        _ => return Err(Response::err(404, "not_found")),
     }
     // Row 9: exactly one `Authorization: Bearer <token>`, checked against the token file on
     // every request, so a rotate takes effect at once.
     let Ok(token) = home::token(&ctx.home) else {
-        return Response::err(503, "token_unavailable");
+        return Err(Response::err(503, "token_unavailable"));
     };
     let auth = r.all("authorization");
     let presented = match auth[..] {
@@ -297,12 +336,29 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
         _ => None,
     };
     if !presented.is_some_and(|p| ct_eq(p.as_bytes(), token.as_bytes())) {
-        return Response::err(401, "unauthorized");
+        return Err(Response::err(401, "unauthorized"));
     }
     if let Some(h) = ctx.hub.as_ref().filter(|_| hub_api(path)) {
         if !h.path.is_dir() {
-            return Response::err(503, "hub_unavailable");
+            return Err(Response::err(503, "hub_unavailable"));
         }
+    }
+    Ok(token)
+}
+
+/// Row 8 (which paths exist), row 9 (the token) and the dispatch, for a request `check` passed.
+pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
+    let (method, path, query) = (r.method.as_str(), r.path.as_str(), r.query.as_deref());
+    let (put, post) = (method == "PUT", method == "POST");
+    let token = match authorize(r, ctx) {
+        Ok(token) => token,
+        Err(refused) => return refused,
+    };
+    if is_upload(method, path) {
+        return match &ctx.hub {
+            Some(h) => post_image(h, r),
+            None => Response::err(404, "not_found"),
+        };
     }
     if put || post {
         let seg = segments(path);
@@ -476,6 +532,8 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/assistant/memory/clear", "POST"),
     ("/api/assistant/memory/*", "PUT"),
     ("/api/assistant/memory/*/delete", "POST"),
+    ("/api/images/chat", "POST"),
+    ("/api/images/task", "POST"),
     ("/api/settings/tools", "GET"),
     ("/api/settings/tools/install", "POST"),
 ];
@@ -592,7 +650,8 @@ fn hub_api(path: &str) -> bool {
         | ["api", "assistant", "messages" | "stop" | "memory"]
         | ["api", "tasks" | "intents"] => true,
         ["api", "assistant", "actions" | "memory", id]
-        | ["api", "assistant", "chats" | "memory", id, "delete"] => util::valid_id(id),
+        | ["api", "assistant", "chats" | "memory", id, "delete"]
+        | ["api", "images", id] => util::valid_id(id),
         ["api", "tasks", id]
         | ["api", "tasks", id, "intents" | "done" | "suggest-title" | "deletion" | "delete"]
         | ["api", "intents", id]
@@ -845,7 +904,8 @@ fn task_err((status, message): dtech_aidlc_core::task::Error) -> Response {
     match status {
         404 => Response::err(404, "no_task"),
         409 => Response::err(409, "task_done"),
-        400 if message.starts_with("the description") => {
+        // Its size, or an image it names.
+        400 if message.starts_with("the description") || message.starts_with("The image") => {
             let body = serde_json::json!({"error": "invalid_field", "field": "description",
                 "message": message});
             Response::err_json(400, "invalid_field", body)
@@ -893,6 +953,49 @@ fn opt_strings(o: &Obj, k: &str) -> Option<Option<Vec<String>>> {
     }
 }
 
+/// Stores the raw body as an image that waits for its message or task.
+fn post_image(h: &home::Root, r: &Request) -> Response {
+    if let Err(refused) = check_upload_len(r) {
+        return refused;
+    }
+    if r.all("content-length")[..] != [r.body.len().to_string().as_str()] {
+        return bad();
+    }
+    let name = match r.all("x-image-name")[..] {
+        [] => Some(String::new()),
+        [encoded] => percent_decode(encoded),
+        _ => None,
+    };
+    let Some(name) = name else { return bad() };
+    images::store_draft(&h.path, &name, &r.body, util::now_ms())
+        .map_or_else(refused, |image| Response::json(image.to_json()))
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    let mut bytes = text.bytes();
+    let mut out = Vec::with_capacity(text.len());
+    while let Some(b) = bytes.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let mut digit = || char::from(bytes.next()?).to_digit(16);
+        out.push((digit()? * 16 + digit()?) as u8);
+    }
+    String::from_utf8(out).ok()
+}
+
+fn get_image(h: &home::Root, id: &str) -> Response {
+    images::read(&h.path, id).map_or_else(refused, |(media_type, bytes)| {
+        let content_type = match media_type.as_str() {
+            "image/png" => "image/png",
+            "image/jpeg" => "image/jpeg",
+            _ => "image/webp",
+        };
+        Response::ok(content_type, bytes)
+    })
+}
+
 /// GET of a task or intent route. Only reached in hub mode with valid ids (row 8); `query` only
 /// on the log route.
 fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Response {
@@ -900,6 +1003,7 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
     match segments(path)[..] {
         ["api", "resources"] => Response::json(dtech_aidlc_core::host_stats::read(&h.path)),
         ["api", "assistant", ref rest @ ..] => super::assistant::get(ctx, h, rest, query),
+        ["api", "images", id] => get_image(h, id),
         ["api", "intents"] => intent::status(&h.path, None).map_or_else(intent_err, Response::json),
         ["api", "intents", id, "removal"] => {
             removal::plan(&h.path, id).map_or_else(refused, Response::json)
@@ -1890,7 +1994,9 @@ pub(crate) mod tests {
             ["api", "assistant", "messages" | "stop"]
             | ["api", "assistant", "actions", _]
             | ["api", "assistant", "memory", "clear"]
-            | ["api", "assistant", "chats" | "memory", _, "delete"] => "POST",
+            | ["api", "assistant", "chats" | "memory", _, "delete"]
+            // Added with the images of messages and tasks.
+            | ["api", "images", "chat" | "task"] => "POST",
             ["api", "assistant", "memory"] => "GET, POST",
             ["api", "assistant", "memory", _] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
@@ -1985,6 +2091,7 @@ pub(crate) mod tests {
                 toolbox: Arc::new(Toolbox::new(Arc::new(RecordingRunner::default()))),
                 #[cfg(unix)]
                 replies: Arc::default(),
+                uploads: Arc::new(tokio::sync::Semaphore::new(UPLOADS)),
             },
             parent,
             token,
@@ -3215,6 +3322,144 @@ pub(crate) mod tests {
             out.starts_with("HTTP/1.1 200 ") && out.contains("\"t-0001\""),
             "{out}"
         );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// An upload through the router; the body is raw.
+    fn upload(ctx: &Ctx, path: &str, name: &str, bytes: &[u8], token: &str) -> Response {
+        let h = format!(
+            "Authorization: Bearer {token}\r\n{ORIGIN}Content-Type: text/plain\r\nX-Image-Name: {name}\r\nContent-Length: {}\r\n",
+            bytes.len()
+        );
+        request(ctx, "POST", path, "127.0.0.1:12345", &h, bytes)
+    }
+
+    /// The smallest PNG `images::inspect` takes, with `extra` bytes of picture data.
+    pub(crate) fn png(width: u32, height: u32, extra: usize) -> Vec<u8> {
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut header = [width.to_be_bytes(), height.to_be_bytes()].concat();
+        header.extend([8, 2, 0, 0, 0]);
+        for (kind, data) in [
+            (b"IHDR", header),
+            (b"IDAT", vec![0xfe; extra]),
+            (b"IEND", vec![]),
+        ] {
+            out.extend((data.len() as u32).to_be_bytes());
+            out.extend(kind);
+            out.extend(&data);
+            out.extend([0; 4]);
+        }
+        out
+    }
+
+    /// AC8: the stored file equals the raw body, and only the hub's page can read it.
+    #[test]
+    fn upload_stores_the_raw_bytes() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let room = images::MAX_BYTES - png(1, 1, 0).len();
+        for (path, extra) in [("/api/images/chat", 9), ("/api/images/task", room)] {
+            let bytes = png(30, 20, extra);
+            let r = upload(&ctx, path, "L%E1%BB%97i%20A.png", &bytes, &token);
+            assert_eq!(r.status, 200, "{}", r.body);
+            let got = json(&r);
+            assert_eq!(got["name"], "Lỗi A.png");
+            assert_eq!(
+                (&got["type"], &got["width"], &got["height"], &got["bytes"]),
+                (
+                    &"image/png".into(),
+                    &30.into(),
+                    &20.into(),
+                    &bytes.len().into()
+                )
+            );
+            let id = got["id"].as_str().unwrap();
+            let hub = &ctx.hub.as_ref().unwrap().path;
+            assert_eq!(images::read(hub, id).unwrap().1, bytes);
+            let route = format!("/api/images/{id}");
+            let shown = get(&ctx, &route, &token);
+            assert_eq!(
+                (shown.status, shown.content_type.as_str()),
+                (200, "image/png")
+            );
+            assert_eq!(get(&ctx, &route, "wrong").status, 401);
+        }
+        assert_eq!(get(&ctx, "/api/images/0123", &token).status, 404);
+        assert_eq!(get(&ctx, "/api/images/chat", &token).status, 405);
+        let mode1 = Ctx {
+            hub: None,
+            ..ctx.clone()
+        };
+        let refused = upload(&mode1, "/api/images/chat", "a", &png(1, 1, 1), &token);
+        assert_eq!(refused.status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC7: each file is refused by name with its limit, and nothing is stored.
+    #[test]
+    fn upload_refuses_bad_images_and_keeps_nothing() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let whole = png(1, 1, 50);
+        let room = images::MAX_BYTES - png(1, 1, 0).len();
+        for (bytes, status, why) in [
+            (b"<svg xmlns='x'/>".to_vec(), 400, "PNG, JPEG or WebP"),
+            (b"GIF89a....".to_vec(), 400, "PNG, JPEG or WebP"),
+            (b"<html></html>".to_vec(), 400, "PNG, JPEG or WebP"),
+            (whole[..40].to_vec(), 400, "not a complete image"),
+            (png(2_001, 1, 1), 400, "2,000 pixels"),
+            (png(1, 1, room + 1), 413, "5 MiB"),
+        ] {
+            let r = upload(&ctx, "/api/images/chat", "bad.png", &bytes, &token);
+            assert_eq!(r.status, status, "{}", r.body);
+            let message = json(&r)["message"].as_str().unwrap().to_owned();
+            assert!(message.contains(why), "{message}");
+            // Over the limit the name is not known yet: the head alone is refused.
+            assert!(
+                status == 413 || message.starts_with("bad.png "),
+                "{message}"
+            );
+        }
+        let hub = dtech_aidlc_core::db::key(&ctx.hub.as_ref().unwrap().path);
+        let folder = images_folder(&hub);
+        let drafts = home::dir().unwrap().join("images").join(folder);
+        let left = std::fs::read_dir(drafts.join("drafts"));
+        assert_eq!(left.map_or(0, Iterator::count), 0);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    fn images_folder(hub: &str) -> String {
+        util::fingerprint(hub.as_bytes()).replace(':', "-")
+    }
+
+    /// AC7: the page can say which image of a description was refused.
+    #[test]
+    fn task_with_an_unknown_image_names_it() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let body = r#"{"title":"T","description":"![shot](hub-image:0123)"}"#;
+        let r = post(&ctx, "/api/tasks", body, &token);
+        assert_eq!((r.status, &json(&r)["field"]), (400, &"description".into()));
+        let message = json(&r)["message"].as_str().unwrap().to_owned();
+        assert!(message.contains("The image shot"), "{message}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// AC8: the larger limit is on the two upload routes only.
+    #[test]
+    fn other_routes_keep_512_kib() {
+        let head = |n: usize| vec![("content-length".to_owned(), n.to_string())];
+        for (path, _) in METHODS {
+            let path = path.replace('*', "x");
+            let max = if path.starts_with("/api/images/") {
+                images::MAX_BYTES
+            } else {
+                MAX_BODY
+            };
+            assert_eq!(body_len("POST", &path, &head(max)), Some(max), "{path}");
+            assert_eq!(body_len("POST", &path, &head(max + 1)), None, "{path}");
+        }
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let over = "x".repeat(MAX_BODY + 1);
+        let r = post(&ctx, "/api/assistant/messages", &over, &token);
+        assert_eq!(r.status, 413);
         std::fs::remove_dir_all(parent).unwrap();
     }
 

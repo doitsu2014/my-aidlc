@@ -449,7 +449,7 @@ impl Chat {
         };
         let chat = self
             .replies
-            .send(&setup, chat, text, util::now_ms())
+            .send(&setup, chat, text, &[], util::now_ms())
             .unwrap();
         let t = Instant::now();
         while self.replies.busy().is_some() {

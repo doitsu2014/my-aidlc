@@ -122,8 +122,8 @@ struct Draft(PathBuf);
 
 impl Draft {
     fn write(file: &Path, text: &str) -> Result<Draft, EditError> {
-        let path = file.with_extension(format!("{}.tmp", util::uniq()));
-        let draft = Draft(path);
+        // One save at a time holds the lock, so a draft that a crash left is written over.
+        let draft = Draft(file.with_extension("edit.tmp"));
         std::fs::write(&draft.0, text)
             .map_err(|e| refuse(500, "save_failed", format!("cannot write the file: {e}")))?;
         Ok(draft)
@@ -212,7 +212,8 @@ fn save_inner(
             .then_rename(draft.0.clone(), file.clone()))
     })?;
 
-    let mut out = json!({"id": id, "stage": s.id, "status": READY, "revision": revision, "reset": reset});
+    let mut out =
+        json!({"id": id, "stage": s.id, "status": READY, "revision": revision, "reset": reset});
     // The edit is saved: what fails now is said, but it does not undo it.
     if let Err(m) = follow_up(hub, id, s, by, via) {
         out["warning"] = json!(m);
@@ -241,8 +242,8 @@ fn check(
         e.text = std::fs::read_to_string(&file).ok();
         return Err(e);
     }
-    let extensions = intent::check_text(hub, st, s, edit.text)
-        .map_err(|m| refuse(422, "incomplete", m))?;
+    let extensions =
+        intent::check_text(hub, st, s, edit.text).map_err(|m| refuse(422, "incomplete", m))?;
     if matches!(s.id, "test" | "deploy") {
         let dirty = changes::dirty(hub, st).map_err(|m| refuse(500, "git_failed", m))?;
         if !dirty.is_empty() {
@@ -358,7 +359,11 @@ mod tests {
         st
     }
 
-    fn approve(hub: &Path, stage: &str, revision: Option<&str>) -> Result<Value, intent::GateError> {
+    fn approve(
+        hub: &Path,
+        stage: &str,
+        revision: Option<&str>,
+    ) -> Result<Value, intent::GateError> {
         intent::gate(hub, "cli", "x", stage, "approve", revision, None)
     }
 
@@ -459,7 +464,10 @@ mod tests {
         let before = std::fs::read(intent::intent_dir(hub, "x").join("state.json")).unwrap();
         let shown = status(hub, "x", stage).unwrap();
         assert_eq!(shown["allowed"], false, "{shown}");
-        assert!(shown["reason"].as_str().unwrap().contains(reason), "{shown}");
+        assert!(
+            shown["reason"].as_str().unwrap().contains(reason),
+            "{shown}"
+        );
 
         let e = save_new(hub, stage).unwrap_err();
 
@@ -729,7 +737,9 @@ mod tests {
                 "model" => intent::set_model(&hub, "cli", "x", "opus").map(drop),
                 "pushed" => intent::record_pushed(&hub, "x", &[("a".into(), "f".repeat(40))]),
                 "close" => intent::close(&hub, "x", "enough").map(drop),
-                _ => approve(&hub, "design", None).map(drop).map_err(|e| e.code.into()),
+                _ => approve(&hub, "design", None)
+                    .map(drop)
+                    .map_err(|e| e.code.into()),
             };
             hook::clear();
 
