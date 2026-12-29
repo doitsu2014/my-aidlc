@@ -145,6 +145,8 @@ struct Occupied {
     closed: bool,
     /// Markers of processes that could not be ended.
     left: Vec<u64>,
+    /// When all checks passed the last time.
+    checked_ms: Option<i64>,
 }
 
 impl Slot {
@@ -525,7 +527,9 @@ impl Host {
         self.processes.check(&around).map_err(|e| {
             let message = format!("The protection does not work here: {e}");
             refuse(503, "sandbox_failed", message)
-        })
+        })?;
+        self.slot.lock().checked_ms = Some(util::now_ms());
+        Ok(())
     }
 
     /// Turns host control on for the person `by`, once every check passed.
@@ -550,12 +554,13 @@ impl Host {
         host_control::set_folders(&self.hub, folders, &self.places()?, by, util::now_ms())
     }
 
-    /// `{on, available, reason, work_folder, folders, user, machine, shell}` for the page. A
+    /// `{on, available, code, reason, checked_ms, work_folder, folders, user, machine, shell}` for
+    /// the page. A
     /// folder that the rules forbid by now has a `problem`.
     pub fn settings(&self) -> Result<Value, Refused> {
         let places = self.places()?;
         let setting = host_control::load(&self.hub)?;
-        let reason = self.processes.available(&places).err().map(|e| e.message);
+        let not = self.processes.available(&places).err();
         let folders: Vec<Value> = setting
             .folders
             .iter()
@@ -569,8 +574,10 @@ impl Host {
             .collect();
         let mut v = facts();
         v["on"] = json!(setting.on);
-        v["available"] = json!(reason.is_none());
-        v["reason"] = json!(reason);
+        v["available"] = json!(not.is_none());
+        v["code"] = json!(not.as_ref().map(|e| e.code));
+        v["reason"] = json!(not.map(|e| e.message));
+        v["checked_ms"] = json!(self.slot.lock().checked_ms);
         v["work_folder"] = json!(places.work_folder());
         v["folders"] = json!(folders);
         Ok(v)

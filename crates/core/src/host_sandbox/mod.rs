@@ -23,3 +23,9 @@ pub trait HostSandbox: Send + Sync {
     /// from the inside follows before each command.
     fn available(&self, places: &Places) -> Result<(), Refused>;
 }
+
+/// What this system has. None of them is weaker than another: without one, nothing runs.
+#[cfg(unix)]
+pub fn processes() -> Box<dyn crate::host_run::Processes> {
+    Box::new(none::NoSandbox)
+}
