@@ -12,6 +12,9 @@ use std::path::{Component, Path, PathBuf};
 /// The folder in the user's home that every command can write.
 pub const WORK_FOLDER: &str = "dtech-aidlc-files";
 pub const COMMAND_CHARS: usize = 8_000;
+/// The longest a command may take, in seconds, and what it gets when nobody says more.
+pub const LONGEST_S: u64 = 1_800;
+pub const USUAL_S: u64 = 120;
 
 /// What a command may do in a listed folder.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -144,6 +147,30 @@ pub fn check_overlaps(folders: &[Folder]) -> Result<(), Refused> {
         }
     }
     Ok(())
+}
+
+/// Where a command starts: a listed folder or one below it. Only the text is compared, because a
+/// command could have changed what is there; the folder is entered inside the sandbox.
+pub fn check_start(folder: &Path, folders: &[Folder]) -> Result<(), Refused> {
+    let plain = folder
+        .components()
+        .all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
+    if plain && folders.iter().any(|f| folder.starts_with(&f.path)) {
+        return Ok(());
+    }
+    let list: Vec<_> = folders
+        .iter()
+        .map(|f| f.path.display().to_string())
+        .collect();
+    let why = format!(
+        "is not one of the folders for commands: {}.",
+        list.join(", ")
+    );
+    Err(refuse(
+        409,
+        "folder_not_listed",
+        format!("{} {why}", folder.display()),
+    ))
 }
 
 /// Host control needs a hub whose data is outside `readable`, the paths that every command can
@@ -328,10 +355,13 @@ pub struct Setting {
 impl Setting {
     /// The folders of a command: the work folder first, then the listed ones.
     pub fn all_folders(&self, places: &Places) -> Vec<Folder> {
-        let work = Folder {
-            path: places.work_folder(),
-            access: Access::Write,
-        };
+        self.with_work(places.work_folder())
+    }
+
+    /// [`Setting::all_folders`] for a known work folder.
+    pub fn with_work(&self, path: PathBuf) -> Vec<Folder> {
+        let access = Access::Write;
+        let work = Folder { path, access };
         std::iter::once(work)
             .chain(self.folders.iter().cloned())
             .collect()
@@ -366,6 +396,23 @@ pub(crate) fn load_in(c: &Connection, hub: &Path) -> Result<Setting, Refused> {
         on,
         folders: folders.ok_or_else(|| unavailable("the list of folders cannot be read"))?,
     })
+}
+
+/// The setting of `hub`, refused when it is off.
+pub(crate) fn require_on(c: &Connection, hub: &Path) -> Result<Setting, Refused> {
+    let setting = load_in(c, hub)?;
+    if !setting.on {
+        return Err(is_off());
+    }
+    Ok(setting)
+}
+
+pub(crate) fn is_off() -> Refused {
+    refuse(
+        409,
+        "host_control_off",
+        "Host control is off. A person can turn it on in Settings.",
+    )
 }
 
 /// Turns host control on for the person `by`. The caller has checked the protection. Creates the

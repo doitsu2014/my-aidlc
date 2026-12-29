@@ -72,17 +72,27 @@ fn main() -> ExitCode {
 /// The tools of the Assistant's `claude` on stdio, started by the hub itself: not in the usage.
 #[cfg(feature = "ssr")]
 fn assistant_tools(args: &[&str]) -> ExitCode {
-    use dtech_aidlc_core::{assistant_tools, home, hub, keychain::Keychain, spawn};
-    let &["--hub", path, "--chat", chat] = args else {
-        eprintln!("dtech-aidlc-web assistant-tools --hub <path> --chat <id>");
-        return ExitCode::from(2);
+    use dtech_aidlc_core::{assistant_tools, home, host_control, hub, keychain::Keychain, spawn};
+    let (path, chat, work) = match *args {
+        ["--hub", path, "--chat", chat] => (path, chat, None),
+        ["--hub", path, "--chat", chat, "--host", work] => (path, chat, Some(work)),
+        _ => {
+            eprintln!(
+                "dtech-aidlc-web assistant-tools --hub <path> --chat <id> [--host <work folder>]"
+            );
+            return ExitCode::from(2);
+        }
     };
     let found = home::dir().and_then(|home| {
         let hub = hub::find(&home, std::path::Path::new(path));
-        hub.map(|hub| (home, hub))
-            .ok_or_else(|| format!("{path} is not a hub"))
+        let hub = hub.ok_or_else(|| format!("{path} is not a hub"))?;
+        let host = work.map(|work| {
+            let setting = host_control::load(&hub).map_err(|e| e.message)?;
+            Ok::<_, String>(setting.with_work(work.into()))
+        });
+        Ok((home, hub, host.transpose()?))
     });
-    let (home, hub) = match found {
+    let (home, hub, host) = match found {
         Ok(found) => found,
         Err(e) => {
             eprintln!("dtech-aidlc-web: {e}");
@@ -94,6 +104,7 @@ fn assistant_tools(args: &[&str]) -> ExitCode {
         home,
         chat: chat.to_owned(),
         keychain: Keychain::from_env(&spawn::utf8_env(std::env::vars_os())),
+        host,
     };
     let code = assistant_tools::serve(&ctx, std::io::stdin().lock(), std::io::stdout().lock());
     ExitCode::from(u8::from(code != 0))

@@ -21,9 +21,6 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// The longest a command may take, in seconds, and what it gets when nobody says more.
-pub const LONGEST_S: u64 = 1_800;
-pub const USUAL_S: u64 = 120;
 /// How often the output of a running command is stored.
 const STORE_EVERY: Duration = Duration::from_millis(500);
 /// How long the sandbox may take before the command starts.
@@ -182,48 +179,6 @@ fn unavailable(e: impl std::fmt::Display) -> Refused {
     refuse(500, "host_control_unavailable", e.to_string())
 }
 
-fn is_off() -> Refused {
-    refuse(
-        409,
-        "host_control_off",
-        "Host control is off. A person can turn it on in Settings.",
-    )
-}
-
-/// Refused unless host control of `hub` is on.
-pub(crate) fn require_on(c: &Connection, hub: &Path) -> Result<Setting, Refused> {
-    let setting = host_control::load_in(c, hub)?;
-    if !setting.on {
-        return Err(is_off());
-    }
-    Ok(setting)
-}
-
-/// Where a command starts: a listed folder or one below it. Only the text is compared, because a
-/// command could have changed what is there; the folder is entered inside the sandbox.
-pub fn check_start(folder: &Path, folders: &[Folder]) -> Result<(), Refused> {
-    use std::path::Component;
-    let plain = folder
-        .components()
-        .all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
-    if plain && folders.iter().any(|f| folder.starts_with(&f.path)) {
-        return Ok(());
-    }
-    let list: Vec<_> = folders
-        .iter()
-        .map(|f| f.path.display().to_string())
-        .collect();
-    Err(refuse(
-        409,
-        "folder_not_listed",
-        format!(
-            "{} is not one of the folders for commands: {}.",
-            folder.display(),
-            list.join(", ")
-        ),
-    ))
-}
-
 /// Refused when a file that every command can read holds a known secret; names the file.
 fn no_secret_in(searched: &[PathBuf], secrets: &[String]) -> Result<(), Refused> {
     let mut open = searched.to_vec();
@@ -370,7 +325,7 @@ impl Host {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(unavailable)?;
             // Dropped without a commit: nothing is claimed yet.
-            (claim(&look)?, require_on(&look, &self.hub)?)
+            (claim(&look)?, host_control::require_on(&look, &self.hub)?)
         };
         let place = self.take(request.action, false)?;
         let prepared = self.prepare(&request, &setting);
@@ -378,7 +333,7 @@ impl Host {
 
         let tx = db::immediate(&mut c).map_err(unavailable)?;
         let changed = claim(&tx)? != request;
-        if require_on(&tx, &self.hub)? != setting || changed {
+        if host_control::require_on(&tx, &self.hub)? != setting || changed {
             let message = "The folders or the command changed in this moment. Try again.";
             return Err(refuse(409, "changed", message));
         }
@@ -413,10 +368,10 @@ impl Host {
         host_control::check_command(&request.command)?;
         let mut around = self.around(setting)?;
         let folders = setting.all_folders(&self.places()?);
-        check_start(&request.folder, &folders)?;
+        host_control::check_start(&request.folder, &folders)?;
         let secrets = self.secrets()?;
         if secrets.iter().any(|s| request.command.contains(s)) {
-            return Err(secret_in_command());
+            return Err(assistant_tools::secret_in_command());
         }
         no_secret_in(&self.processes.searched(), &secrets)?;
         let marker = self.processes.marker();
@@ -461,14 +416,6 @@ impl Host {
 
     fn secrets(&self) -> Result<Vec<String>, Refused> {
         assistant_tools::known_secrets(&self.home, &Keychain::from_env(&self.env))
-    }
-
-    /// Refuses a command that holds a known secret: it would be stored and shown.
-    pub fn check_no_secret(&self, command: &str) -> Result<(), Refused> {
-        if self.secrets()?.iter().any(|s| command.contains(s)) {
-            return Err(secret_in_command());
-        }
-        Ok(())
     }
 
     fn run(
@@ -527,11 +474,6 @@ impl Host {
             }
             _ => Err(refuse(409, "not_running", "This command does not run.")),
         }
-    }
-
-    /// Whether the chat waits for the end of a command.
-    pub fn is_running_in(&self, chat: &str) -> Result<bool, Refused> {
-        record::is_running_in(&self.hub, chat)
     }
 
     /// Whether a command runs or a check is made.
@@ -638,14 +580,6 @@ impl Host {
 fn ask_to_stop(stop: &Stop, reason: Reason) {
     let mut stop = stop.lock().unwrap_or_else(PoisonError::into_inner);
     stop.get_or_insert(reason);
-}
-
-fn secret_in_command() -> Refused {
-    refuse(
-        409,
-        "secret_in_command",
-        "The command holds a secret of the hub. It was not stored.",
-    )
 }
 
 /// The user a command runs as.

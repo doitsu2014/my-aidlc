@@ -274,18 +274,6 @@ pub(super) fn forget_without_chat(hub: &Path) -> Result<(), Refused> {
         .map_err(unavailable)
 }
 
-pub(super) fn is_running_in(hub: &Path, chat: &str) -> Result<bool, Refused> {
-    db::open_default()
-        .map_err(unavailable)?
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM host_runs
-             WHERE hub = ?1 AND chat = ?2 AND state = 'running')",
-            params![db::key(hub), chat],
-            |r| r.get(0),
-        )
-        .map_err(unavailable)
-}
-
 pub(super) fn view(hub: &Path, action: i64, now_ms: i64) -> Result<Value, Refused> {
     let row: Option<String> = db::open_default()
         .map_err(unavailable)?
