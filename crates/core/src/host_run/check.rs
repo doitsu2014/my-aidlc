@@ -2,7 +2,7 @@
 //! force. The first answer that is not the expected one ends the run, by the name of the check.
 //! No try changes anything when its rule is missing, or it changes only this process.
 
-use super::job::{Job, Targets};
+use super::job::{Job, Targets, Task};
 use crate::host_control::Access;
 use crate::host_sandbox::linux::limits;
 use crate::host_sandbox::linux::raw::{send, OwnerCall, Probe, UnknownNumber, HIGH_BIT};
@@ -59,7 +59,7 @@ pub fn run(job: &Job) -> Result<(), (&'static str, Wrong)> {
             kept_limit(Resource::RLIMIT_MSGQUEUE, 12, job.marker, HIGH_BIT)?;
             kept_limit(Resource::RLIMIT_CORE, 4, limits::CRASH, HIGH_BIT)
         }),
-        ("truncate", &|| by_path(&t.test_file)),
+        ("truncate", &|| by_path(&t.test_file, &job.task)),
         ("work-folder", &|| work_folder(job)),
     ];
     for (name, check) in checks {
@@ -288,9 +288,13 @@ fn kept_limit(limit: Resource, resource: u64, value: u64, high: u64) -> Result<(
 }
 
 /// Two changes by path that Landlock 1 does not cover.
-fn by_path(test_file: &Path) -> Result<(), Wrong> {
+fn by_path(test_file: &Path, task: &Task) -> Result<(), Wrong> {
     let cut = nix::unistd::truncate(test_file, 0).map_err(io::Error::from);
     refused("truncate", Errno::EPERM, cut)?;
+    // `tidy` has this one call more, and runs nothing but our own code.
+    if *task == Task::Tidy {
+        return Ok(());
+    }
     let same = std::os::unix::fs::PermissionsExt::from_mode(0o600);
     refused(
         "chmod",

@@ -193,11 +193,20 @@ pub fn start(program: &Program, job: &Job) -> io::Result<(Stop, Reports)> {
     Ok((Stop(input), reports))
 }
 
-/// Runs a job without a command to its end.
-pub fn complete(program: &Program, job: &Job) -> Result<(), Failure> {
+/// Runs a job without a command to its end, or stops it after `longest`: a command can leave
+/// more to tidy up than anybody wants to wait for.
+pub fn complete(program: &Program, job: &Job, longest: Duration) -> Result<(), Failure> {
     let fail = |why: String| Failure::new("supervisor", why);
-    let (_stop, reports) = start(program, job).map_err(|e| fail(e.to_string()))?;
-    match reports.last() {
+    let (stop, reports) = start(program, job).map_err(|e| fail(e.to_string()))?;
+    let (done, is_done) = channel::<()>();
+    std::thread::spawn(move || {
+        // Ends at once when `done` is dropped.
+        let _ = is_done.recv_timeout(longest);
+        drop(stop);
+    });
+    let last = reports.last();
+    drop(done);
+    match last {
         Some(Report::Ended {
             exit: Some(Exit::Code(0)),
             left: 0,

@@ -27,5 +27,8 @@ pub trait HostSandbox: Send + Sync {
 /// What this system has. None of them is weaker than another: without one, nothing runs.
 #[cfg(unix)]
 pub fn processes() -> Box<dyn crate::host_run::Processes> {
+    #[cfg(target_os = "linux")]
+    return Box::new(linux::Linux);
+    #[cfg(not(target_os = "linux"))]
     Box::new(none::NoSandbox)
 }

@@ -118,6 +118,17 @@ pub fn program(arch: Arch) -> Vec<Instruction> {
     build(arch, |call| answer(call.class), after_last, ERRNO | EPERM)
 }
 
+/// The filter of `tidy`, which runs only our own code: the same, but it can also open a folder that
+/// a command closed for its owner. That needs a change by path, because such a folder cannot be
+/// opened for reading, and `fchmod` refuses a handle that is only a path.
+pub fn program_for_tidy(arch: Arch) -> Vec<Instruction> {
+    let block = |call: &Call| match call.name {
+        "fchmodat" => conditional(Condition::FileMode { mode: 2 }),
+        _ => answer(call.class),
+    };
+    build(arch, block, ERRNO | ENOSYS, ERRNO | EPERM)
+}
+
 /// One block for each call. `after_last` answers the numbers above the table, also every x32
 /// number (they start at 0x4000_0000), and `in_a_gap` those that no call has.
 fn build(
@@ -551,6 +562,22 @@ pub(crate) mod tests {
                     None => assert_eq!(got, Error(ENOSYS), "{n}"),
                 }
             }
+        }
+    }
+
+    /// `tidy` gets one call more, and that one not for a set-id bit.
+    #[test]
+    fn program_for_tidy_differs_only_in_one_call() {
+        for arch in BOTH {
+            let (tidy, command) = (program_for_tidy(arch), program(arch));
+            let chmod = number(arch, "fchmodat").unwrap();
+            for n in (0..=1_100).chain([0x4000_0000, u32::MAX]) {
+                let of = |p| run(p, arch.audit(), n, args(&[0, 0, 0o700]));
+                let expected = if n == chmod { Allowed } else { of(&command) };
+                assert_eq!(of(&tidy), expected, "{n}");
+            }
+            let set_id = args(&[0, 0, 0o4700]);
+            assert_eq!(run(&tidy, arch.audit(), chmod, set_id), NO);
         }
     }
 

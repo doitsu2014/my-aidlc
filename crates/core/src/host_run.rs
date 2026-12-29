@@ -13,6 +13,8 @@ pub mod inner;
 #[cfg(target_os = "linux")]
 pub mod job;
 #[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
 pub mod marker;
 pub mod output;
 #[cfg(target_os = "linux")]
@@ -20,6 +22,8 @@ pub mod protection;
 mod record;
 #[cfg(target_os = "linux")]
 pub mod supervise;
+#[cfg(target_os = "linux")]
+pub mod tidy;
 
 use crate::ask::{refuse, Refused};
 use crate::host_control::{self, Folder, Places, Setting};
