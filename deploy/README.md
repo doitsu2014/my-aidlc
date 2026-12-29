@@ -7,9 +7,11 @@ One image holds all three binaries: `dtech-aidlc` (CLI), `dtech-aidlc-mcp` and `
 | `Dockerfile` | A two-stage build. Stage 1 uses `rust:1.100` and does what the CI `site` job does: it builds the site with cargo-leptos (Tailwind, wasm-bindgen and wasm-opt are pinned and checked by SHA-256), then installs the binaries. Stage 2 is `debian:bookworm-slim` running as the non-root user `aidlc` (uid 10001), with the tools the runner's sessions build and test with: build-essential, Node 18 and npm, Chromium, a Rust toolchain in `/opt/cargo` and the pinned site tools. Build with `--build-arg RUNNER_TOOLCHAIN=0` to leave them out. |
 | `Dockerfile.dockerignore` | Controls what goes into the build context. Only the files the build reads are sent; `target/` and `.git/` stay out. |
 | `entrypoint.sh` | Creates and registers the default hub (see below), starts `socat` on port 7421, then runs `dtech-aidlc-web --port $AIDLC_PORT --hub <hub>` (default port 7420). |
-| `compose.yaml` | Runs the service with a named volume for the home dir and a bind mount for your repos. |
+| `compose.yaml` | Runs the published image `doitsu2014/my-aidlc` with a named volume for the home dir and a bind mount for your repos. |
+| `compose.build.yaml` | Added to `compose.yaml`, builds the image from this checkout instead of pulling it. |
+| `release/` | The scripts of `.github/workflows/release-assets.yml`, which adds the install files to a GitHub Release. Not used by Docker. |
 
-The image builds for `linux/amd64` and `linux/arm64`.
+Published images are `linux/amd64` only. On `arm64` (for example, Apple silicon), build from source as shown below.
 
 ## Why the port mapping looks odd
 
@@ -24,13 +26,34 @@ Rules that follow from this:
 - The host port must equal the server port. To use a port other than 7420 (for example, when a local `dtech-aidlc-web` already holds it), set `AIDLC_PORT=7499` before `compose up`. Compose then passes it to both sides.
 - Do not publish on `0.0.0.0`. The board can start agent sessions, and the token is the only thing guarding it. To reach it on a server, use an SSH tunnel (see below).
 
-## Build and run
+## Run
 
 Run these from the repo root:
 
 ```sh
-docker compose -f deploy/compose.yaml up -d --build
+docker compose -f deploy/compose.yaml up -d
 docker compose -f deploy/compose.yaml logs aidlc      # prints the URL with #token=…
+```
+
+This pulls the newest published image. `AIDLC_VERSION=<version>` picks another one, for example a version from the [releases page](https://github.com/doitsu2014/my-aidlc/releases) without its `v`.
+
+### Keep your settings in `deploy/.env`
+
+Compose reads the `AIDLC_*` values at every `up`. If you leave one out later, the container comes back with the default port, hub or folder, and the board can look empty (nothing is deleted). Write the values you use to `deploy/.env` once; Compose reads that file by itself, and git ignores it:
+
+```sh
+AIDLC_PORT=7499
+AIDLC_REPOS=/srv/repos
+AIDLC_HUB_DIR=/repos/hubs/payments
+AIDLC_HUB_NAME="Payments Hub"
+```
+
+### Build from source
+
+Use both files. Do the same for every later command that starts the container:
+
+```sh
+docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml up -d --build
 ```
 
 The first build takes several minutes because it installs cargo-leptos and compiles the server and the wasm bundle. Rebuilds reuse the BuildKit cache for the cargo registry and `target/`.
@@ -105,8 +128,16 @@ A container has no OS keychain, so the image sets `DTECH_AIDLC_SECRET_DIR=/data/
 
 ## Upgrade
 
+The restart ends running sessions, so upgrade when none runs. Use the same `AIDLC_*` values as before (see `deploy/.env` above).
+
 ```sh
-git pull && docker compose -f deploy/compose.yaml up -d --build
+docker compose -f deploy/compose.yaml up -d --pull always
 ```
 
-The `/data` volume keeps the database and token across upgrades.
+If you build from source:
+
+```sh
+git pull && docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml up -d --build
+```
+
+Up to 2.42.1, `compose.yaml` built the image itself. Run `git pull` once to get the new file, then one of the two commands above. The service and volume names are the same, so the `/data` volume keeps the database and token.

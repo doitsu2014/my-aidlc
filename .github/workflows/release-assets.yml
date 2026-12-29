@@ -48,6 +48,13 @@ jobs:
       - name: Test the release scripts
         run: deploy/release/test.sh
 
+      - name: Check the Compose files
+        run: |
+          set -euo pipefail
+          deploy/test-compose.sh
+          docker compose -f deploy/compose.yaml config --quiet
+          docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml config --quiet
+
   # The UI (wasm, JS and CSS) is the same for every target, so it is built once.
   site:
     name: Site
