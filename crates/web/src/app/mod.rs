@@ -28,6 +28,7 @@ pub mod profile_options;
 pub mod resources;
 pub mod session_panel;
 pub mod settings;
+mod settings_host;
 pub mod sidebar;
 pub mod stage_cards;
 pub mod task_delete;

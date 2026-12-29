@@ -6314,7 +6314,7 @@ pub(crate) mod tests {
         let (hub, parent, _) = fixture_hub(&[]);
         let page = request(&hub, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
         assert_eq!(page.matches("role=\"tablist\"").count(), 1);
-        assert_eq!(page.matches("role=\"tab\"").count(), 9);
+        assert_eq!(page.matches("role=\"tab\"").count(), 10);
         assert_eq!(page.matches("role=\"tabpanel\"").count(), 1);
         assert_eq!(page.matches("aria-selected=\"true\"").count(), 1);
         std::fs::remove_dir_all(parent).unwrap();
