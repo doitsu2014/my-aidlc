@@ -145,6 +145,16 @@ Assistant page which values a reply does not send. The two provider addresses ar
   a symlink. `picture(n)` of the fixture makes the images. Then the editor: each of the six files, the stages a save
   resets, a session that starts and a file that changes meanwhile. A second argument `images` or `files` runs one half.
 
+## updates.mjs: a newer version of the hub
+
+Settings, Updates in each state, at 1280 and 375 px, against a release server in the script. A debug build asks it because of
+`DTECH_AIDLC_UPDATE_SOURCE`; a release build ignores that. The programs are copied into a folder of their own, because the hub
+does not replace a build folder. It presses Update by keyboard, stops and starts the hub during an update, and follows the
+sidebar link.
+
+- "Updated" is a canned answer, and its line says so. For the real one, make the next version first (some minutes):
+  `crates/web/tests/update/build-next.sh <folder> <target>`, then `NEXT_RELEASE=<folder>/release node updates.mjs <screenshot-dir>`.
+
 ## layout.mjs: how much each page shows
 
 `node layout.mjs <screenshot-dir>` opens each screen of its list at 1440x900 and 375x812, in dark and light,

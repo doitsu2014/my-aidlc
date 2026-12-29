@@ -36,6 +36,10 @@ pub fn notes_url(version: Version) -> String {
     format!("https://github.com/{REPO}/releases/tag/v{version}")
 }
 
+/// How a person installs a version by hand.
+pub const MANUAL_STEPS: &str =
+    "https://github.com/doitsu2014/my-aidlc/blob/main/docs/installation.md";
+
 /// Where this program asks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Address {

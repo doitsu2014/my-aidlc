@@ -6200,9 +6200,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// AC7 (R6): hub Settings is one tablist of 9 tabs with exactly one panel and one selected tab.
+    /// AC7 (R6): hub Settings is one tablist of 10 tabs with exactly one panel and one selected tab.
     /// AC12 (R12), AC-C10 (R13): the section list is one vertical tablist grouped Machine, Hub,
-    /// Integrations, with Tools under Machine; Mode 1 shows only Machine without Tools.
+    /// Integrations, with Updates and Tools under Machine; Mode 1 shows only Machine without Tools.
     #[test]
     fn settings_v4_section_list() {
         let (hub, parent, _) = fixture_hub(&[]);
@@ -6223,6 +6223,7 @@ pub(crate) mod tests {
             "{page}"
         );
         assert!(!page.contains(">Tools<"), "{page}");
+        assert!(page.contains("id=\"tab-updates\""), "{page}");
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -6294,13 +6295,13 @@ pub(crate) mod tests {
         let (hub, parent, _) = fixture_hub(&[]);
         let page = request(&hub, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
         assert_eq!(page.matches("role=\"tablist\"").count(), 1);
-        assert_eq!(page.matches("role=\"tab\"").count(), 9);
+        assert_eq!(page.matches("role=\"tab\"").count(), 10);
         assert_eq!(page.matches("role=\"tabpanel\"").count(), 1);
         assert_eq!(page.matches("aria-selected=\"true\"").count(), 1);
         std::fs::remove_dir_all(parent).unwrap();
         let (m1, parent, _) = fixture(&[]);
         let page = request(&m1, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
-        assert_eq!(page.matches("role=\"tab\"").count(), 2);
+        assert_eq!(page.matches("role=\"tab\"").count(), 3);
         std::fs::remove_dir_all(parent).unwrap();
     }
 

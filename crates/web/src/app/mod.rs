@@ -28,6 +28,7 @@ pub mod profile_options;
 pub mod resources;
 pub mod session_panel;
 pub mod settings;
+pub mod settings_update;
 pub mod sidebar;
 pub mod stage_cards;
 pub mod task_delete;
@@ -113,6 +114,7 @@ pub fn App() -> impl IntoView {
     palette::provide_overlays();
     provide_context(sidebar::RepoFilter(RwSignal::new(String::new())));
     provide_context(sidebar::HubInfo(RwSignal::new(None)));
+    provide_context(settings_update::UpdateInfo(RwSignal::new(None)));
     provide_context(sidebar::Tasks {
         list: RwSignal::new(None),
         reload: RwSignal::new(0),

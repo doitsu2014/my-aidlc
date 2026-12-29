@@ -7,7 +7,7 @@ use dtech_aidlc_core::ask::Refused;
 use dtech_aidlc_core::update::kind::{
     docker_command, ComposeValues, Facts, InstallKind, DOCKER_LOOKUP,
 };
-use dtech_aidlc_core::update::source::{notes_url, ReleaseSource};
+use dtech_aidlc_core::update::source::{notes_url, ReleaseSource, MANUAL_STEPS};
 use dtech_aidlc_core::update::{self, News, Version};
 use dtech_aidlc_core::util;
 use serde_json::{json, Value};
@@ -159,6 +159,7 @@ impl Updates {
             "latest": latest.map(|v| v.to_string()),
             "notes": latest.map(notes_url),
             "docker": docker,
+            "manual": MANUAL_STEPS,
             "checking": is_checking,
             "checked_at": checked.at_ms.map(util::iso),
             "good_at": checked.good_at_ms.map(util::iso),

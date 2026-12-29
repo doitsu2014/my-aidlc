@@ -597,7 +597,7 @@ for text in ("Release only when no session runs.", "The export has to stay fast 
   ];
 }
 
-/** The nine sections of Settings, each opened by its link, and the forms that open on demand. */
+/** The ten sections of Settings, each opened by its link, and the forms that open on demand. */
 function settingsScreens() {
   const add = (key, ready, more = {}) => ({
     name: `settings-${key}`, route: "/settings", anchor: key, limit: "settings", ready,
@@ -622,6 +622,7 @@ function settingsScreens() {
   return [
     add("access", "#token-masked"),
     add("registry", "#registry tbody tr"),
+    add("updates", "#update-check"),
     add("tools", "#hub-tools tbody tr", { also: longPaths }),
     add("general", "#settings-panel input"),
     add("repos", "#hub-repos tbody tr td"),
