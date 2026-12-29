@@ -2,6 +2,7 @@
 //! answer and the last error in table `app` of the machine database. It changes no program file:
 //! that happens only when a person presses Update.
 
+pub mod hold;
 pub mod kind;
 pub mod source;
 
