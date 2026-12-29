@@ -98,8 +98,9 @@ export async function until(probe, limit = 15000) {
 }
 
 export class Hub {
-  /** With `ownHome` it also has a `HOME` of its own, for what the hub makes there. Host control closes `/tmp`, so all is in `/var/tmp` then. */
-  constructor({ ownHome = false } = {}) {
+  /** With `ownHome` it also has a `HOME` of its own, for what the hub makes there. Host control closes `/tmp`, so all is in `/var/tmp` then. `bin` is the folder of its programs. */
+  constructor({ ownHome = false, bin = BIN } = {}) {
+    this.bin = bin;
     // The real path: macOS links its temp folder.
     this.tmp = fs.realpathSync(fs.mkdtempSync(ownHome ? "/var/tmp/aidlc-h-browser-" : path.join(os.tmpdir(), "aidlc-browser-check-")));
     this.home = path.join(this.tmp, "home");
@@ -230,7 +231,7 @@ for f in facts:
   }
 
   cli(args, input) {
-    return this.run(path.join(BIN, "dtech-aidlc"), args, this.dir, input);
+    return this.run(path.join(this.bin, "dtech-aidlc"), args, this.dir, input);
   }
 
   git(cwd, ...args) {
@@ -436,16 +437,16 @@ for i, u in enumerate(args[1]):
     return this.git(this.base(repo), "worktree", "list", "--porcelain");
   }
 
-  /** Copies the programs into a folder of their own, as a direct install has them. Returns the folder. */
+  /** Copies the hub's programs into a folder of their own, as a direct install has them. Returns the folder. */
   installed() {
     const dir = path.join(this.tmp, "bin");
     fs.mkdirSync(dir, { recursive: true });
-    for (const name of ["dtech-aidlc", "dtech-aidlc-mcp", "dtech-aidlc-web"]) fs.copyFileSync(path.join(BIN, name), path.join(dir, name));
+    for (const name of ["dtech-aidlc", "dtech-aidlc-mcp", "dtech-aidlc-web"]) fs.copyFileSync(path.join(this.bin, name), path.join(dir, name));
     return dir;
   }
 
   /** Serves the hub without a runner, so no session starts. `bin` is the folder of the programs. */
-  async serve({ bin = BIN, env = {}, port = 20000 + Math.floor(Math.random() * 20000) } = {}) {
+  async serve({ bin = this.bin, env = {}, port = 20000 + Math.floor(Math.random() * 20000) } = {}) {
     const args = ["--no-run", "--port", String(port), "--hub", path.basename(this.dir)];
     this.server = spawn(path.join(bin, "dtech-aidlc-web"), args, { cwd: this.home, env: { ...this.env, ...env }, stdio: ["ignore", "ignore", "pipe"] });
     let log = "";
@@ -560,7 +561,10 @@ function intercept(page) {
   /** Changes the hub's JSON answer to each `GET` whose path ends in `end`. A check that uses it says "(canned answer)". */
   page.change = (end, edit) =>
     rule("GET", end, async (r) => {
-      const real = await fetch(r.url(), { headers: r.headers() });
+      // The hub closes a connection that sends no request for 5 s, and this process can wait longer than that for a
+      // slow disk. The page then gets the network error of a browser, and the check fails with the reason.
+      const real = await fetch(r.url(), { headers: r.headers() }).catch((e) => void page.problems.push(`${r.url()}: ${e.cause ?? e}`));
+      if (!real) return r.abort();
       await r.respond({ status: real.status, contentType: "application/json", body: JSON.stringify(edit(await real.json())) });
     });
 }

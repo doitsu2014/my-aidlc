@@ -11,6 +11,8 @@
 | `board-table.mjs` | the Board's task table | yes, job `site` |
 | `assistant.mjs` | the Assistant: chat, confirm, dismiss, memory, resources, all by keyboard | yes, job `site` |
 | `host-control.mjs` | host control: turned on in Settings, a command confirmed, stopped, ended and listed, all by keyboard | yes, job `site` |
+| `updates.mjs` | Settings, Updates in every state, and the link in the sidebar | yes, job `site` |
+| `old-version.mjs` | an older version on the data of this one, and the upgrade by hand | no, it needs the older programs |
 | `images.mjs` | images in a message and in a task description, their limits, and models that do not see them | yes, job `site` |
 | `profiles.mjs` | the level, the parameters, the image marks and the Test of an AI profile | yes, job `site` |
 | `mockup.mjs` | the closed frame of a mockup, attacked | yes, job `site` |
@@ -162,6 +164,20 @@ sidebar link.
 
 - "Updated" is a canned answer, and its line says so. For the real one, make the next version first (some minutes):
   `crates/web/tests/update/build-next.sh <folder> <target>`, then `NEXT_RELEASE=<folder>/release node updates.mjs <screenshot-dir>`.
+
+## old-version.mjs: an older version of the hub
+
+`OLD_BIN=<folder> node old-version.mjs <screenshot-dir>` needs the debug programs of 2.42.1, with their site inside:
+
+```sh
+git archive 0f4b74e | tar -xf - -C <empty folder>
+cd <that folder> && cargo leptos build --release --frontend-only && cargo build -p dtech-aidlc -p dtech-aidlc-web
+```
+
+- **Going back:** the new version runs real commands to each of their ends and is killed while the last one runs. 2.42.1 then
+  shows every card and refuses to confirm the open one, and the new version shows all of them as before.
+- **The upgrade by hand:** a hub of 2.42.1 gets the new programs as [Installation](../../../docs/installation.md) says. Tasks,
+  intents, chats, memory and settings are compared, and host control is off.
 
 ## layout.mjs: how much each page shows
 
