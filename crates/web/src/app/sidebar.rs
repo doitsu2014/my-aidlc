@@ -5,6 +5,7 @@
 use super::client::{self, use_session, ApiError, Conn, NavLink};
 use super::format::needs_you;
 use super::palette::{self, Overlay, OverlaySignal};
+use super::settings_update::UpdateInfo;
 use super::ui;
 use super::APP_VERSION;
 use super::{use_mode, Mode};
@@ -152,6 +153,14 @@ pub fn Sidebar() -> impl IntoView {
             list.set(Some(session.get("/api/tasks").await));
         });
     });
+    // The hub looks once a day; what it knows is read when a page opens.
+    let updates = expect_context::<UpdateInfo>();
+    Effect::new(move |_| {
+        at.with(|_| ());
+        super::client::spawn(async move {
+            let _ = updates.read(session).await;
+        });
+    });
     let nav = pages(mode)
         .iter()
         .map(|p| {
@@ -209,6 +218,7 @@ pub fn Sidebar() -> impl IntoView {
                     {(mode == Mode::Hub).then(|| ui! { <GitHubBadge/> })}
                     <ConnectionBadge/>
                     <VersionBadge/>
+                    <UpdateLink/>
                 </div>
                 <super::theme::ThemeSwitch/>
             </div>
@@ -286,6 +296,28 @@ fn ConnectionBadge() -> impl IntoView {
 #[component]
 fn VersionBadge() -> impl IntoView {
     ui! { <span id="app-version" class="badge plain" title="Hub build version">{format!("v{APP_VERSION}")}</span> }
+}
+
+/// The way to Settings, Updates, when a newer version can be installed.
+#[component]
+fn UpdateLink() -> impl IntoView {
+    let session = use_session();
+    let updates = expect_context::<UpdateInfo>();
+    let overlays = expect_context::<OverlaySignal>();
+    let navigate = client::use_navigate_keep_hash();
+    let open = Callback::new(move |()| {
+        if overlays.0.get_untracked() == Some(Overlay::Drawer) {
+            palette::leave(overlays);
+        }
+        super::settings::open_section(&navigate, "updates");
+    });
+    move || {
+        updates.offered().map(|version| {
+            let href = session.link("/settings", "updates");
+            ui! { <a id="update-link" class="btn btn-sm" href=href title=format!("Version {version} is available")
+                on:click=move |ev| { ev.prevent_default(); open.run(()); }>"Update"<span class="sr-only">{format!(" to {version}")}</span></a> }
+        })
+    }
 }
 
 fn set_document_title(title: &str) {
@@ -405,7 +437,12 @@ mod version_tests {
     }
 
     fn sidebar_html(mode: Mode) -> String {
-        render(mode, || {
+        sidebar_with(mode, None)
+    }
+
+    /// `update`: what the hub says about newer versions.
+    fn sidebar_with(mode: Mode, update: Option<Value>) -> String {
+        render(mode, move || {
             crate::app::theme::provide_theme();
             crate::app::palette::provide_overlays();
             provide_context(leptos_router::location::RequestUrl::new("/"));
@@ -414,8 +451,24 @@ mod version_tests {
                 list: RwSignal::new(None),
                 reload: RwSignal::new(0),
             });
+            provide_context(UpdateInfo(RwSignal::new(update)));
             ui! { <leptos_router::components::Router><Sidebar/></leptos_router::components::Router> }
         })
+    }
+
+    #[test]
+    fn sidebar_links_to_a_version_that_can_be_installed() {
+        let html = |news: &str| {
+            let update = serde_json::json!({"news": news, "latest": "2.44.0"});
+            sidebar_with(Mode::Hub, Some(update))
+        };
+        let link = html("available");
+        assert!(link.contains("id=\"update-link\""), "{link}");
+        assert!(link.contains("href=\"/settings#updates\""), "{link}");
+        assert!(link.contains(" to 2.44.0"), "{link}");
+        for news in ["up_to_date", "not_ready", "not_checked"] {
+            assert!(!html(news).contains("update-link"), "{news}");
+        }
     }
 
     /// AC7: only Monitor filters by repo.

@@ -8,7 +8,9 @@ const USAGE: &str = "\
 dtech-aidlc-web [--port <n>] [--hub <name>] [--no-run]
     dashboard for all registered repos on 127.0.0.1 (default port 7420);
     --hub picks the registered hub whose board opens and runs its queued intents;
-    --no-run serves the board without running queued intents";
+    --no-run serves the board without running queued intents
+dtech-aidlc-web --version
+    print the version";
 
 /// The parsed flags.
 #[cfg(feature = "ssr")]
@@ -53,6 +55,13 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
+    if args == ["--version"] {
+        println!("dtech-aidlc-web {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    if args == ["self-check"] {
+        return self_check();
+    }
     if let ["assistant-tools", rest @ ..] = &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
     {
         return assistant_tools(rest);
@@ -72,6 +81,18 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("dtech-aidlc-web: {e}");
             ExitCode::from(1)
+        }
+    }
+}
+
+/// Whether this program works here, asked by an update before it installs it: not in the usage.
+#[cfg(feature = "ssr")]
+fn self_check() -> ExitCode {
+    match dtech_aidlc_web::monitor::self_check() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("dtech-aidlc-web: {e}");
+            ExitCode::FAILURE
         }
     }
 }

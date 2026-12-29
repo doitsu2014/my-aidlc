@@ -622,6 +622,7 @@ function settingsScreens() {
   return [
     add("access", "#token-masked"),
     add("registry", "#registry tbody tr"),
+    add("updates", "#update-check"),
     add("tools", "#hub-tools tbody tr", { also: longPaths }),
     add("host-control", "#host-state"),
     add("general", "#settings-panel input"),

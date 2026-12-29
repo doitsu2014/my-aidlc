@@ -7,6 +7,7 @@ use crate::ask::{refuse, Refused};
 use crate::assistant::{self, Mark, MessageState, Role};
 use crate::keychain::{self, Keychain};
 use crate::runner_loop::{classify, kill_group};
+use crate::update::hold;
 use crate::{ai, ai_caps, assistant_tools, db, host_control, images, session_usage, spawn, util};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -21,7 +22,7 @@ use std::time::{Duration, Instant};
 
 pub const MESSAGE_CHARS: usize = 8_000;
 const TITLE_CHARS: usize = 60;
-const LIMIT: Duration = Duration::from_secs(5 * 60);
+const LIMIT: Duration = assistant::REPLY_LIMIT;
 /// How often the text is stored while it is written.
 const STORE_EVERY: Duration = Duration::from_millis(200);
 /// How long the program may take to end by itself after its last event.
@@ -343,6 +344,7 @@ impl Job {
         let hub = &self.hub;
         let mut c = db::open_default().map_err(failed)?;
         let tx = db::immediate(&mut c).map_err(|e| failed(e.to_string()))?;
+        hold::refuse_if_held(&tx, now_ms)?;
         let chat = match chat {
             Some(chat) => chat.to_owned(),
             None => assistant::new_chat_in(&tx, hub, &title(&self.text), now_ms)?,

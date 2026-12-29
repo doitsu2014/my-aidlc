@@ -955,3 +955,49 @@ fn recent_keeps_a_command_whose_number_was_given_again() {
     let exits: Vec<_> = recent.iter().map(|l| l["exit"].clone()).collect();
     assert_eq!(exits, [2, 1]);
 }
+
+/// The tests share one database, so nothing of these two is ever committed.
+#[test]
+fn update_waits_for_a_running_command() {
+    let f = Fixture::new();
+    let request = f.proposal("sleep 9", 60);
+    let mut c = db::open_default().unwrap();
+    let tx = db::immediate(&mut c).unwrap();
+    tx.execute("DELETE FROM host_runs", []).unwrap();
+    tx.execute(
+        "INSERT INTO roots(path, name, hub) VALUES(?1, 'Hub', 1)",
+        [db::key(&f.hub)],
+    )
+    .unwrap();
+    hold::host_action_running(&tx).unwrap();
+    record::begin(&tx, &f.hub, &request, "ann", 7).unwrap();
+
+    let refused = hold::host_action_running(&tx).unwrap_err();
+
+    assert_eq!((refused.status, refused.code), (409, "host_busy"));
+    let hub = f.hub.to_str().unwrap();
+    assert!(refused.message.contains(hub), "{}", refused.message);
+}
+
+#[test]
+fn command_does_not_start_during_an_update() {
+    // The hold is already there, or it comes while the start is prepared.
+    for held_at in [1, 2] {
+        let f = Fixture::new();
+        let request = f.proposal("echo a", 60);
+        let asked = AtomicI64::new(0);
+
+        let refused = f.host.start("ann", &|c| {
+            claim(c, &request)?;
+            if asked.fetch_add(1, Ordering::SeqCst) + 1 == held_at {
+                hold::tests::set(c, util::now_ms() + 60_000);
+            }
+            Ok(request.clone())
+        });
+
+        let refused = refused.unwrap_err();
+        assert_eq!((refused.status, refused.code), (409, "update_running"));
+        assert_eq!(f.stored(&request).0, "open");
+        assert!(f.host.recent(5).is_empty());
+    }
+}

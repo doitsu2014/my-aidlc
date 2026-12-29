@@ -61,7 +61,7 @@ pub fn roots(home: &Path) -> Result<Vec<Root>, String> {
     read_roots(&c).map_err(|e| format!("{}: {e}", db::path(home).display()))
 }
 
-fn read_roots(c: &Connection) -> rusqlite::Result<Vec<Root>> {
+pub(crate) fn read_roots(c: &Connection) -> rusqlite::Result<Vec<Root>> {
     let mut st = c.prepare("SELECT name, path, hub FROM roots ORDER BY id")?;
     let rows = st.query_map([], |r| {
         Ok(Root {

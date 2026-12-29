@@ -139,3 +139,22 @@ fn gate_tools_are_unknown_and_errors_are_tool_errors() {
         .unwrap()
         .contains("title must be a string"));
 }
+
+#[test]
+fn version_flag_prints_the_cargo_version() {
+    for program in [
+        env!("CARGO_BIN_EXE_dtech-aidlc"),
+        env!("CARGO_BIN_EXE_dtech-aidlc-mcp"),
+    ] {
+        let out = std::process::Command::new(program)
+            .arg("--version")
+            .output()
+            .unwrap();
+        let name = std::path::Path::new(program).file_stem().unwrap();
+        assert!(out.status.success(), "{program}: {out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("{} {}\n", name.to_string_lossy(), env!("CARGO_PKG_VERSION"))
+        );
+    }
+}

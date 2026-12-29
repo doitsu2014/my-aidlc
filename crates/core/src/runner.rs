@@ -3,6 +3,7 @@
 //! here; the runner loop (`runner_loop`) acts on [`decide`]. An intent with no runner state is
 //! not managed. Run logs (`runs/`) stay files.
 
+use crate::update::hold;
 use crate::{db, github, intent, session_live, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -380,6 +381,51 @@ pub fn update<E>(
         tx.commit().map_err(fail)?;
     }
     Ok(Ok(new))
+}
+
+/// What became of a queued run whose session is about to start.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) enum Claim {
+    /// It counts as running now, without a process yet.
+    Taken,
+    /// An update of the hub holds new sessions.
+    Held,
+    /// It is not queued any more, such as after a person paused it.
+    Gone,
+}
+
+/// Marks the queued run as running at `stage`, in the transaction that reads the hold of an
+/// update: a session is either seen by the update or not started.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn claim(hub: &Path, id: &str, stage: &str, now_ms: i64) -> Result<Claim, String> {
+    let fail = |e: rusqlite::Error| format!("cannot write {id} runner state: {e}");
+    let mut c = db::open_default()?;
+    let tx = db::immediate(&mut c).map_err(fail)?;
+    if hold::is_held(&tx, now_ms)? {
+        return Ok(Claim::Held);
+    }
+    let queued = load_in(&tx, hub, id)?.filter(|r| r.state == "queued");
+    let Some(mut run) = queued else {
+        return Ok(Claim::Gone);
+    };
+    if run.stage != stage {
+        run.stage = stage.to_owned();
+        run.spawns = 0;
+        run.retries = 0;
+    }
+    run.state = "running".into();
+    run.reason = None;
+    // The caller made sure that the earlier session has ended.
+    run.pid = None;
+    run.ident = None;
+    tx.execute(
+        "UPDATE runner SET json = ?3 WHERE hub = ?1 AND intent = ?2",
+        params![db::key(hub), id, run.to_json().to_string()],
+    )
+    .map_err(fail)?;
+    tx.commit().map_err(fail)?;
+    Ok(Claim::Taken)
 }
 
 /// Drops the intent's runner state and session view (an intent rolled back before it was linked).
@@ -946,6 +992,26 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned()
+    }
+
+    /// The hold ends before 1970, so that it holds no other test on the shared database.
+    #[test]
+    fn claim_reads_the_hold_and_takes_a_queued_run_once() {
+        let (_, hub) = hub("claim");
+        let id = start(&hub, "Claimed");
+        enqueue(&hub, &id, 1).unwrap();
+        let until = |until_ms: i64| {
+            let c = db::open_default().unwrap();
+            hold::tests::set(&c, until_ms);
+        };
+        let claim = |now_ms| claim(&hub, &id, "plan", now_ms).unwrap();
+        let state = || load(&hub, &id).unwrap().unwrap().state;
+
+        until(-5_000);
+        assert_eq!((claim(-5_001), state()), (Claim::Held, "queued".into()));
+        assert_eq!((claim(-5_000), state()), (Claim::Taken, "running".into()));
+        assert!(load(&hub, &id).unwrap().unwrap().is_live());
+        assert_eq!((claim(-5_000), state()), (Claim::Gone, "running".into()));
     }
 
     /// A state whose stages before `stage` are approved and `stage` has `status`.

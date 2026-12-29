@@ -436,10 +436,18 @@ for i, u in enumerate(args[1]):
     return this.git(this.base(repo), "worktree", "list", "--porcelain");
   }
 
-  /** Serves the hub without a runner, so no session starts. */
-  async serve() {
-    const args = ["--no-run", "--port", String(20000 + Math.floor(Math.random() * 20000)), "--hub", path.basename(this.dir)];
-    this.server = spawn(path.join(BIN, "dtech-aidlc-web"), args, { cwd: this.home, env: this.env, stdio: ["ignore", "ignore", "pipe"] });
+  /** Copies the programs into a folder of their own, as a direct install has them. Returns the folder. */
+  installed() {
+    const dir = path.join(this.tmp, "bin");
+    fs.mkdirSync(dir, { recursive: true });
+    for (const name of ["dtech-aidlc", "dtech-aidlc-mcp", "dtech-aidlc-web"]) fs.copyFileSync(path.join(BIN, name), path.join(dir, name));
+    return dir;
+  }
+
+  /** Serves the hub without a runner, so no session starts. `bin` is the folder of the programs. */
+  async serve({ bin = BIN, env = {}, port = 20000 + Math.floor(Math.random() * 20000) } = {}) {
+    const args = ["--no-run", "--port", String(port), "--hub", path.basename(this.dir)];
+    this.server = spawn(path.join(bin, "dtech-aidlc-web"), args, { cwd: this.home, env: { ...this.env, ...env }, stdio: ["ignore", "ignore", "pipe"] });
     let log = "";
     this.server.stderr.on("data", (d) => (log += d));
     const link = await until(() => log.match(/(http:\/\/127\.0\.0\.1:\d+)\/board(#token=\S+)/));

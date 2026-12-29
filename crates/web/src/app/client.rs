@@ -632,6 +632,14 @@ pub fn local(ts: &str) -> String {
     super::format::fmt(ts, tz_offset_min())
 }
 
+/// Loads this page again. The address holds the token, so it signs in again.
+pub fn reload_page() {
+    #[cfg(feature = "hydrate")]
+    if let Some(w) = web_sys::window() {
+        let _ = w.location().reload();
+    }
+}
+
 /// Runs a future on the client (event handlers, effects).
 pub fn spawn(fut: impl std::future::Future<Output = ()> + 'static) {
     leptos::task::spawn_local(fut);

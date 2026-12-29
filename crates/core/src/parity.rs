@@ -191,6 +191,16 @@ pub const ROWS: &[Row] = &[
         "config reload",
         "config::set",
     ),
+    // An agent session must not get a command that starts an update.
+    row("GET", "/api/update", "", "none", "update::checked"),
+    row("POST", "/api/update/check", "", "none", "update::check"),
+    row(
+        "POST",
+        "/api/update/install",
+        "",
+        "none",
+        "update::install::Updater::begin",
+    ),
     row(
         "GET",
         "/api/settings/github",

@@ -4,6 +4,7 @@
 
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 /// A response: status and headers read, the body still streaming.
@@ -210,6 +211,101 @@ pub fn get_json(
     Ok((status, v))
 }
 
+/// Which addresses a download may use, also after a redirect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Only {
+    /// `https`, with up to 5 redirects: GitHub sends release files from another address.
+    Https,
+    /// `http` without redirects, for a test server on this machine.
+    PlainLoopback,
+}
+
+/// Downloads `url` to the new file `to`: at most `max_bytes` and `max_secs`. The user's curl
+/// settings are not read, so the request holds nothing but the address.
+pub fn download(
+    url: &str,
+    only: Only,
+    to: &Path,
+    max_bytes: u64,
+    max_secs: u64,
+) -> Result<(), String> {
+    download_with(&curl_bin(), url, only, to, max_bytes, max_secs)
+}
+
+fn download_with(
+    bin: &str,
+    url: &str,
+    only: Only,
+    to: &Path,
+    max_bytes: u64,
+    max_secs: u64,
+) -> Result<(), String> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+    let rules = match only {
+        Only::Https => [
+            "--location",
+            "--max-redirs",
+            "5",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+        ],
+        Only::PlainLoopback => [
+            "--no-location",
+            "--max-redirs",
+            "0",
+            "--proto",
+            "=http",
+            "--proto-redir",
+            "=http",
+        ],
+    };
+    let mut child = Command::new(bin)
+        // `-q` works only as the first option.
+        .args(["-q", "-sS", "--fail"])
+        .args(rules)
+        .args(["--connect-timeout", "30"])
+        .args(["--max-time", &max_secs.to_string()])
+        .args(["--url", url])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start {bin}: {e}"))?;
+    let copied = match child.stdout.take() {
+        // One byte more than allowed tells a file that is too large from one that just fits.
+        Some(out) => std::io::copy(&mut out.take(max_bytes + 1), &mut file),
+        None => Ok(0),
+    };
+    let is_stored = matches!(copied, Ok(n) if n <= max_bytes);
+    if !is_stored {
+        let _ = child.kill();
+    }
+    let ended = child
+        .wait_with_output()
+        .map_err(|e| format!("{bin}: {e}"))?;
+    match copied {
+        Err(e) => Err(format!("cannot write {}: {e}", to.display())),
+        Ok(n) if n > max_bytes => Err(format!("{url} is larger than {max_bytes} bytes")),
+        Ok(_) if ended.status.success() => file
+            .sync_all()
+            .map_err(|e| format!("cannot write {}: {e}", to.display())),
+        Ok(_) => Err(first_line(&ended.stderr)),
+    }
+}
+
+/// What curl says about its end.
+fn first_line(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty());
+    line.unwrap_or("curl ended without a reason").to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,5 +350,203 @@ mod tests {
         assert!(read_head(&mut r).unwrap().is_none());
         let mut r = std::io::Cursor::new(b"nope\r\n\r\n".to_vec());
         assert!(read_head(&mut r).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    mod downloads {
+        use super::super::*;
+        use crate::util;
+        use std::io::BufRead;
+        use std::path::PathBuf;
+
+        fn folder(name: &str) -> PathBuf {
+            let dir =
+                std::env::temp_dir().join(format!("dtech-aidlc-download-{name}-{}", util::uniq()));
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        /// A server with TLS and a certificate of its own, and one without TLS.
+        const SERVERS: &str = r#"
+import http.server, ssl, sys, threading
+class Plain(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open("plain-asked", "a") as f: f.write(self.path + "\n")
+        self.send_response(200); self.end_headers(); self.wfile.write(b"plain")
+    def log_message(self, *a): pass
+class Tls(Plain):
+    def do_GET(self):
+        to = {"/to-https": "https://127.0.0.1:%d/file" % tls.server_port,
+              "/to-http": "http://127.0.0.1:%d/file" % plain.server_port}.get(self.path)
+        if self.path == "/loop": to = "/loop"
+        self.send_response(302 if to else 200)
+        if to: self.send_header("Location", to)
+        self.end_headers()
+        if not to: self.wfile.write(b"x" * 1000)
+plain = http.server.HTTPServer(("127.0.0.1", 0), Plain)
+tls = http.server.HTTPServer(("127.0.0.1", 0), Tls)
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain("cert.pem", "key.pem")
+tls.socket = c.wrap_socket(tls.socket, server_side=True)
+threading.Thread(target=plain.serve_forever, daemon=True).start()
+print(tls.server_port, plain.server_port, flush=True)
+tls.serve_forever()
+"#;
+
+        struct Servers {
+            dir: PathBuf,
+            child: Child,
+            tls: String,
+            plain: String,
+            curl: String,
+        }
+
+        impl Servers {
+            fn start() -> Servers {
+                let dir = folder("tls");
+                let made = Command::new("openssl")
+                    .args([
+                        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                    ])
+                    .args(["-subj", "/CN=127.0.0.1"])
+                    .args(["-addext", "subjectAltName=IP:127.0.0.1"])
+                    .args(["-keyout", "key.pem", "-out", "cert.pem"])
+                    .current_dir(&dir)
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap();
+                assert!(made.success());
+                let mut child = Command::new("python3")
+                    .args(["-c", SERVERS])
+                    .current_dir(&dir)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let mut ports = String::new();
+                BufReader::new(child.stdout.take().unwrap())
+                    .read_line(&mut ports)
+                    .unwrap();
+                let (tls, plain) = ports.trim().split_once(' ').unwrap();
+                let curl = dir.join("curl");
+                let trusts = format!(
+                    "#!/bin/sh\nexec curl \"$@\" --cacert '{}'\n",
+                    dir.join("cert.pem").display()
+                );
+                util::write_script(&curl, &trusts);
+                Servers {
+                    tls: format!("https://127.0.0.1:{tls}"),
+                    plain: format!("http://127.0.0.1:{plain}"),
+                    curl: curl.display().to_string(),
+                    child,
+                    dir,
+                }
+            }
+
+            fn get(&self, url: &str, only: Only, max_bytes: u64) -> Result<Vec<u8>, String> {
+                let to = self.dir.join(format!("file-{}", util::uniq()));
+                download_with(&self.curl, url, only, &to, max_bytes, 10)?;
+                Ok(std::fs::read(to).unwrap())
+            }
+
+            fn plain_was_asked(&self) -> bool {
+                self.dir.join("plain-asked").exists()
+            }
+        }
+
+        impl Drop for Servers {
+            fn drop(&mut self) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+
+        #[test]
+        fn redirects_stay_on_https() {
+            let s = Servers::start();
+            let get = |path: &str| s.get(&format!("{}{path}", s.tls), Only::Https, 1000);
+            assert_eq!(get("/file").unwrap().len(), 1000);
+            assert_eq!(get("/to-https").unwrap().len(), 1000);
+
+            let refused = get("/to-http").unwrap_err();
+
+            assert!(
+                refused.contains("not supported") || refused.contains("disabled"),
+                "{refused}"
+            );
+            assert!(get("/loop").unwrap_err().contains("redirects"));
+            s.get(&format!("{}/file", s.plain), Only::Https, 1000)
+                .unwrap_err();
+            assert!(!s.plain_was_asked());
+        }
+
+        #[test]
+        fn plain_download_follows_no_redirect() {
+            let s = Servers::start();
+            let plain = format!("{}/file", s.plain);
+            assert_eq!(
+                s.get(&plain, Only::PlainLoopback, 5).unwrap(),
+                b"plain".to_vec()
+            );
+            s.get(&format!("{}/file", s.tls), Only::PlainLoopback, 1000)
+                .unwrap_err();
+        }
+
+        #[test]
+        fn download_over_the_limit_is_refused() {
+            let s = Servers::start();
+            let url = format!("{}/file", s.tls);
+            assert!(s
+                .get(&url, Only::Https, 999)
+                .unwrap_err()
+                .contains("larger"));
+            assert_eq!(s.get(&url, Only::Https, 1000).unwrap().len(), 1000);
+        }
+
+        #[test]
+        fn download_sends_only_the_address() {
+            let dir = folder("options");
+            let curl = dir.join("curl");
+            let seen = dir.join("seen");
+            util::write_script(
+                &curl,
+                &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", seen.display()),
+            );
+            let url = "https://github.com/a/b";
+            let to = dir.join("file");
+            download_with(&curl.display().to_string(), url, Only::Https, &to, 9, 600).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(seen)
+                    .unwrap()
+                    .lines()
+                    .collect::<Vec<_>>(),
+                [
+                    "-q",
+                    "-sS",
+                    "--fail",
+                    "--location",
+                    "--max-redirs",
+                    "5",
+                    "--proto",
+                    "=https",
+                    "--proto-redir",
+                    "=https",
+                    "--connect-timeout",
+                    "30",
+                    "--max-time",
+                    "600",
+                    "--url",
+                    url,
+                ]
+            );
+        }
+
+        #[test]
+        fn download_never_writes_to_a_file_that_is_there() {
+            let dir = folder("there");
+            let to = dir.join("file");
+            std::fs::write(&to, "old").unwrap();
+            download("https://127.0.0.1:1/", Only::Https, &to, 9, 5).unwrap_err();
+            assert_eq!(std::fs::read_to_string(to).unwrap(), "old");
+        }
     }
 }

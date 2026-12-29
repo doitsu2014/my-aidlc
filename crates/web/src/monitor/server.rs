@@ -454,22 +454,16 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for WriteStall<S> {
     }
 }
 
-/// Accept loop, until `shutdown` resolves.
+/// Accept loop, until `shutdown` resolves. An error when it cannot begin.
 pub(crate) async fn serve(
     listener: std::net::TcpListener,
     ctx: Arc<Ctx>,
     shutdown: impl Future<Output = ()>,
-) {
+) -> Result<(), String> {
     let listener = listener
         .set_nonblocking(true)
-        .and_then(|()| tokio::net::TcpListener::from_std(listener));
-    let listener = match listener {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("monitor: cannot serve: {e}");
-            std::process::exit(1)
-        }
-    };
+        .and_then(|()| tokio::net::TcpListener::from_std(listener))
+        .map_err(|e| format!("cannot serve: {e}"))?;
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let patient = Arc::new(Semaphore::new(PATIENT_WRITES));
     let busy_writers = Arc::new(Semaphore::new(BUSY_WRITERS));
@@ -478,7 +472,7 @@ pub(crate) async fn serve(
     tokio::pin!(shutdown);
     loop {
         let accepted = tokio::select! {
-            () = &mut shutdown => return,
+            () = &mut shutdown => return Ok(()),
             a = listener.accept() => a,
         };
         let stream = match accepted {
