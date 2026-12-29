@@ -238,20 +238,57 @@ fn read_end(path: &Path, tail: Option<u64>) -> Result<String, Refused> {
     Ok(text.split_once('\n').map_or("", |(_, t)| t).to_owned())
 }
 
-/// The board token, the key of every AI profile and the hub's GitHub token.
+/// The board token and the secrets of this hub. Those of another hub are not needed here, so a
+/// hub that cannot be read does not stop these tools.
 fn secrets(ctx: &Ctx) -> Result<Vec<String>, Refused> {
-    let unknown = |_| {
+    let read = || {
+        let mut all = vec![home::token(&ctx.home)?];
+        all.extend(hub_secrets(&ctx.hub, &ctx.keychain)?);
+        Ok(all)
+    };
+    read().map_err(|_: String| {
         refuse(
             503,
             "secrets_unavailable",
             "the hub cannot read its secrets, so it cannot mask them",
         )
-    };
-    let mut all = vec![home::token(&ctx.home).map_err(unknown)?];
-    for profile in ai::load(&ctx.hub).map_err(unknown)?.profiles {
-        all.extend(ai::key(&ctx.hub, &ctx.keychain, &profile.name).map_err(unknown)?);
+    })
+}
+
+/// The key of every AI profile and the GitHub token of one hub.
+fn hub_secrets(hub: &Path, keychain: &Keychain) -> Result<Vec<String>, String> {
+    let mut all = Vec::new();
+    for profile in ai::load(hub)?.profiles {
+        all.extend(ai::key(hub, keychain, &profile.name)?);
     }
-    all.extend(github::token(&ctx.hub, &ctx.keychain).map_err(unknown)?);
+    all.extend(github::token(hub, keychain)?);
+    Ok(all)
+}
+
+/// The board token and the secrets of every registered hub: a host command can print any of them.
+/// One hub that cannot be read makes it an error, because its secrets could not be masked.
+pub fn known_secrets(home: &Path, keychain: &Keychain) -> Result<Vec<String>, Refused> {
+    let unknown = |message: String| refuse(503, "secrets_unavailable", message);
+    let token = home::token(home)
+        .map_err(|_| unknown("The hub cannot read its token, so it cannot mask it.".into()))?;
+    let roots = home::roots(home)
+        .map_err(|_| unknown("The list of registered hubs cannot be read.".into()))?;
+    let mut all = vec![token];
+    for hub in roots.iter().filter(|r| r.hub) {
+        // A hub without its settings reads as one without secrets, so it is asked for them first.
+        let found = if hub.path.join(".dtech-aidlc/config.json").is_file() {
+            hub_secrets(&hub.path, keychain).ok()
+        } else {
+            None
+        };
+        all.extend(found.ok_or_else(|| {
+            unknown(format!(
+                "The secrets of the hub {0} cannot be read, so they cannot be masked. If its \
+                 folder is gone, run `dtech-aidlc registry remove {0}`.",
+                hub.name
+            ))
+        })?);
+    }
     Ok(all)
 }
 
@@ -442,5 +479,39 @@ mod tests {
             json!({"intent": id, "stage": "plan"}),
         );
         assert_eq!(read.unwrap_err()["error"], "no_document");
+    }
+
+    /// AC13: the secrets of every registered hub are known; one that cannot be read stops host
+    /// commands and names the hub, but not the tools of this hub.
+    #[test]
+    fn known_secrets_of_every_hub_or_none() {
+        let (ctx, id) = fixture("known");
+        std::fs::write(log_file(&ctx, &id), "text").unwrap();
+        let second = ctx.home.parent().unwrap().join("second");
+        crate::hub::init(&ctx.home, &second, Some("Second")).unwrap();
+        github::set_token(&second, &ctx.keychain, "github_pat_SECOND_1234", Via::Cli).unwrap();
+
+        let all = known_secrets(&ctx.home, &ctx.keychain).unwrap();
+
+        let token = home::token(&ctx.home).unwrap();
+        for secret in [token.as_str(), AI_KEY, PAT, "github_pat_SECOND_1234"] {
+            assert!(all.iter().any(|s| s == secret), "{secret}");
+        }
+        for broken in ["not json", ""] {
+            let config = second.join(".dtech-aidlc/config.json");
+            match broken {
+                "" => std::fs::remove_dir_all(&second).unwrap(),
+                text => std::fs::write(config, text).unwrap(),
+            }
+            let e = known_secrets(&ctx.home, &ctx.keychain).unwrap_err();
+            assert_eq!((e.status, e.code), (503, "secrets_unavailable"));
+            assert!(
+                e.message.contains("registry remove second"),
+                "{}",
+                e.message
+            );
+            let args = json!({"intent": id});
+            assert!(answer(&ctx, "run_log_read", args).is_ok());
+        }
     }
 }
