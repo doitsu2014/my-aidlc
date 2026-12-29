@@ -2,6 +2,29 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.43.0
+
+Upgrade by hand this once, when no intent session is running: see [First upgrade to 2.43.0](docs/installation.md#first-upgrade-to-2430). Restart open Claude Code sessions and run `dtech-aidlc install` in each project. The version in the sidebar must be 2.43.0 or newer. The machine database gets two new tables; 2.42.1 can still open it. It shows host commands as "Unknown proposal" and runs none.
+
+**Docker: `compose.yaml` no longer builds the image, it pulls the published one.** Run `git pull`, then `docker compose -f deploy/compose.yaml up -d --pull always` with the same `AIDLC_*` values as before. To keep building, or on arm64, add `-f deploy/compose.build.yaml`. Published images are `amd64` only. Service and volume names stay, and so does your data. New: keep your values in `deploy/.env`.
+
+Install and update:
+
+- **Install without Rust:** a release has archives for Linux x86_64 and macOS (Apple silicon and Intel) with `SHA256SUMS`.
+- **Settings → Updates** shows a newer release. The hub asks GitHub at its start and once a day and sends no hub data. **Update** downloads and checks it, tries it on a copy of the database, replaces all three programs and restarts. If the new version does not serve, the old one comes back.
+- An update is refused while a session, a reply or a host command runs, and only a person can start one. In Docker the page shows the command to run instead.
+- `dtech-aidlc-web` and `dtech-aidlc-mcp` also answer `--version`.
+
+Host control, **off until you turn it on** in Settings → Host control:
+
+- The Assistant can propose one shell command for the hub's machine. The card shows the exact command, folder, user and time limit. It runs only after you confirm it; you can stop it, and the audit log keeps it.
+- Commands run in a sandbox without network, administrator rights, hub data or your logins. They can write to one new folder, `~/dtech-aidlc-files`, and to folders you add. The hub checks the sandbox before every command; if a check fails, nothing runs.
+- **What does not work there:** `git clone`, `git init`, `chmod`, `kill`, `timeout`, `ps`, `docker`, `ssh` and `gh`, and starting a program that a command built with `./program`.
+- **Know the limit:** a file that a command wrote runs with your full rights when you run it. In a "Read" folder a command can still change the mode, times and group of your files. The output can go to your AI provider with your next message; only secrets the hub knows are masked. [All limits](docs/architecture/06-security.md#host-commands-of-the-assistant).
+- It needs Linux 5.13 or newer with Landlock and a hub that does not run as root. It also stays off when the hard limit for crash files is 0 (`crash_limit`). Host control on macOS is available only when all checks pass on that Mac. This has not been proven on a real Mac yet. Otherwise it stays off, and Settings shows the reason.
+
+New routes: `GET /api/update`, `POST /api/update/check`, `POST /api/update/install`, `GET/PUT /api/settings/host-control`, `POST /api/settings/host-control/check`, `GET /api/assistant/host-actions/<id>` and `POST /api/assistant/host-actions/<id>/stop`. Confirming a host command also needs `shown`, the command, folder and limit of the card.
+
 ## 2.42.1
 
 Restart the hub when no intent session is running. The version in the sidebar must be 2.42.1 or newer. No route, command, stored data or permission changes.

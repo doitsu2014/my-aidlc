@@ -2,7 +2,7 @@
 
 ## Workspace
 
-A Cargo workspace (`Cargo.toml`) with three members. Workspace version is 2.42.1, edition 2021, `rust-version` 1.100.
+A Cargo workspace (`Cargo.toml`) with three members. Workspace version is 2.43.0, edition 2021, `rust-version` 1.100.
 
 ```mermaid
 flowchart TB
@@ -55,6 +55,10 @@ flowchart TB
 | `task_deletion` | Deleting a task with the worktrees of its intents | `plan`, `delete`, `Confirmed`, `Refusal` |
 | `losses` | What a worktree holds besides git's own lists: its folders and the git repositories inside, read without following links | `walk`, `digest_file` |
 | `title_suggest` | Prompt, answer check and fallback of an intent title; no I/O | `prompt`, `clean`, `from_task` |
+| `host_control` | Setting of host control; rules for folders and command text | `check_folder`, `check_command`, `turn_on`, `set_folders` |
+| `host_sandbox` | The port `HostSandbox` and its adapters: `linux` (Landlock, seccomp, limits) and `none`, which refuses everything | `processes` |
+| `host_run` | A confirmed host command: start, supervisor, checks from the inside, output, stop, sweep, `tidy` | `Host` |
+| `update` | Newer releases, kind of install, hold on new work, download, replacement and rollback | `check`, `Updater`, `Hold`, `journal::at_start` |
 | `spawn` · `worktree` · `github` · `pr_status` · `ai` · `keychain` · `device_login` | Session spawn, git worktrees, GitHub access, AI profiles, secrets | see [04](04-runner.md) |
 | `util` | Time, ids, `write_atomic`, `fingerprint`, `os_random`, `mask_secrets` | — |
 
@@ -68,6 +72,7 @@ flowchart TB
   - `mod.rs` holds the shared parts, such as `Tabs`, `Menu` and `Modal`; `sidebar.rs`, `palette.rs`, `theme.rs` and `logo.rs` are the shell.
   - `board.rs` holds the Board, task and intent pages; `task_table.rs` and `task_delete.rs` are parts of the first two.
   - The intent page also uses `intent_state.rs` (what is loaded, open and drafted), `intent_status.rs` (status panel), `stage_cards.rs` (stage row and report), `gallery.rs` (images of a stage), `mockup.rs` (closed frame), `artifact_editor.rs` (edit a stage file) and `changes.rs` (Changes tab).
+  - `host_card.rs` is the card of a host command; `settings_host.rs` and `settings_update.rs` are the tabs Host control and Updates.
   - `images.rs` adds images to a message or description. `profile_options.rs` holds the level, parameters and image marks of an AI profile.
   - `monitor.rs`, `extensions.rs` and `settings.rs` are the other pages.
   - `format.rs` holds pure rules, for example which actions an intent offers and what a decision may send.
@@ -85,14 +90,17 @@ flowchart TB
 
 - **CI** (`.github/workflows/ci.yml`) runs on pull requests only.
   - `build-test` runs on Windows, macOS and Ubuntu.
-  - `site` runs on macOS and Ubuntu. It uses cargo-leptos 0.3.13 and downloads Tailwind, wasm-bindgen and wasm-opt, each checked against a pinned sha256. It also runs a wasm clippy, `cargo test -p dtech-aidlc-web` and a soft size budget (binary 25 MB, wasm 3 MB). It then runs thirteen browser scripts from `crates/web/browser-check/`: `monitor-remove`, `logo`, `suggest`, `task-delete`, `board-table`, `intent`, `check`, `assistant`, `layout`, `images`, `profiles`, `mockup` and `artifacts`.
+  - `host-contract` runs the contract tests of host control, and the update of a real hub, on Linux and macOS. `host-docker` does the same in the image.
+  - `site` runs on macOS and Ubuntu. It uses cargo-leptos 0.3.13 and downloads Tailwind, wasm-bindgen and wasm-opt, each checked against a pinned sha256. It also runs a wasm clippy, `cargo test -p dtech-aidlc-web` and a soft size budget (binary 25 MB, wasm 3 MB). It then runs fifteen browser scripts from `crates/web/browser-check/`: `monitor-remove`, `logo`, `suggest`, `task-delete`, `board-table`, `intent`, `check`, `assistant`, `layout`, `images`, `profiles`, `mockup`, `artifacts`, `updates` and `host-control`.
 - **Tests:**
   - Unit tests sit inline.
   - Integration tests live in the root `tests/*.rs` (registered as `[[test]]` in `crates/cli/Cargo.toml`), with shared helpers in `tests/common/` and fake `claude` and `gh` scripts in `tests/fixtures/`.
-  - `crates/web/tests/serve.rs` starts the real server binary.
+  - `crates/web/tests/serve.rs` starts the real server binary; `update.rs` lets it update itself.
+  - `crates/web/tests/host_*.rs` are contract tests of the sandbox on a real Linux kernel. With `HOST_CONTRACT=1` a missing precondition fails them.
+  - `tests/docs.rs` compares the documents with the code and the release workflow.
   - `crates/web/browser-check/*.mjs` drive Chrome against a throwaway hub from `fixture.mjs`. `layout.mjs` checks size limits, repeated actions, sideways scroll, contrast, dialogs and the keyboard.
   - All tests are hermetic (NFR-TST-01).
-- **Release:** there is no release workflow. Install is `cargo install --path crates/cli` (both CLI binaries) and `cargo install --path crates/web` after the site build.
+- **Release:** a merge publishes nothing. Publishing a GitHub Release runs `release-assets.yml`, which builds three archives (Linux x86_64, macOS on both processors), installs them on clean machines with the steps of the [installation guide](../installation.md#2-install), and uploads them, `SHA256SUMS` last. `docker-release.yml` publishes the image. The tag must be `v` plus the version in `Cargo.toml`.
 
 ## Platform support
 
