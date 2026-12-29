@@ -114,16 +114,95 @@ const FUTEX_INHERITING: [u32; 6] = [6, 7, 8, 11, 12, 13];
 
 /// The filter of a host command.
 pub fn program(arch: Arch) -> Vec<Instruction> {
+    let after_last = ERRNO | ENOSYS;
+    build(arch, |call| answer(call.class), after_last, ERRNO | EPERM)
+}
+
+/// One block for each call. `after_last` answers the numbers above the table, also every x32
+/// number (they start at 0x4000_0000), and `in_a_gap` those that no call has.
+fn build(
+    arch: Arch,
+    block: impl Fn(&Call) -> Program,
+    after_last: u32,
+    in_a_gap: u32,
+) -> Vec<Instruction> {
     let mut p = Program::start(arch);
-    // Also every x32 number: they start at 0x4000_0000.
-    p.refuse_if(GREATER, LAST, ENOSYS);
+    let mut above = Program::default();
+    above.ret(after_last);
+    p.only_if(GREATER, LAST, above);
     for call in CALLS {
         if let Some(number) = arch.number(call) {
-            p.on_number(number, answer(call.class));
+            p.on_number(number, block(call));
         }
     }
-    p.ret(ERRNO | EPERM);
+    p.ret(in_a_gap);
     p.0
+}
+
+/// The filter with one rule less, to see that the check from the inside notices it.
+#[cfg(test)]
+pub(crate) fn program_without(arch: Arch, missing: super::Missing) -> Vec<Instruction> {
+    use super::Missing;
+    let all = |names: &'static [&'static str]| move |call: &Call| names.contains(&call.name);
+    let open: Box<dyn Fn(&Call) -> bool> = match missing {
+        Missing::Sockets => Box::new(all(&["socket", "connect"])),
+        Missing::Kill => Box::new(all(&["kill"])),
+        Missing::FcntlOwner => Box::new(all(&["fcntl"])),
+        Missing::IoctlOwner => Box::new(all(&["ioctl"])),
+        Missing::SocketpairType => Box::new(all(&["socketpair"])),
+        Missing::Futex => Box::new(all(&["futex"])),
+        Missing::OpenFlags => Box::new(all(&["open", "openat"])),
+        Missing::Watching => Box::new(all(&["inotify_init1"])),
+        Missing::SharedIo => Box::new(all(&["io_setup"])),
+        _ => Box::new(|_: &Call| false),
+    };
+    let block = |call: &Call| {
+        let mut p = Program::default();
+        match (missing, call.class) {
+            _ if open(call) => {}
+            // `who` is not looked at.
+            (Missing::PriorityByNumber, Class::If(Condition::OwnPriority)) => {
+                p.need_low(0, PRIO_PROCESS);
+            }
+            // `which` is not looked at.
+            (
+                Missing::PriorityOfUser,
+                Class::If(Condition::OwnPriority | Condition::OwnDiskPriority),
+            ) => {
+                p.need_low(1, 0);
+            }
+            (Missing::Marker | Missing::CrashLimit, Class::If(c))
+                if [Condition::OwnLimits, Condition::OwnLimitsByProcess].contains(&c) =>
+            {
+                let kept = if missing == Missing::Marker {
+                    RLIMIT_CORE
+                } else {
+                    RLIMIT_MSGQUEUE
+                };
+                if c == Condition::OwnLimits {
+                    p.load_low(0);
+                    p.refuse_if(EQUAL, kept, EPERM);
+                } else {
+                    p.load_low(1);
+                    p.unless_equal_to_any(&[kept], |p| p.need_null(2));
+                }
+            }
+            // The whole argument is compared, so a high bit hides the resource.
+            (Missing::LowHalf, Class::If(Condition::OwnLimits)) => {
+                p.load_high(0);
+                p.jump(EQUAL, 0, 1, 0);
+                p.ret(ALLOW);
+                p.0.extend(conditional(Condition::OwnLimits).0);
+            }
+            (_, class) => return answer(class),
+        }
+        p.ret(ALLOW);
+        p
+    };
+    match missing {
+        Missing::UnknownNumbers => build(arch, block, ALLOW, ALLOW),
+        _ => build(arch, block, ERRNO | ENOSYS, ERRNO | EPERM),
+    }
 }
 
 /// Stops the two calls that can slow every process of the user before the kernel acts. The check

@@ -6,6 +6,32 @@ pub mod filter;
 pub mod landlock;
 #[cfg(target_os = "linux")]
 pub mod limits;
+#[cfg(target_os = "linux")]
+pub(crate) mod raw;
+
+/// One rule that a test leaves out. No program outside the tests of this crate can do that.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Missing {
+    Files,
+    Processes,
+    Sockets,
+    Kill,
+    FcntlOwner,
+    IoctlOwner,
+    PriorityByNumber,
+    PriorityOfUser,
+    SocketpairType,
+    Futex,
+    Watching,
+    SharedIo,
+    OpenFlags,
+    Marker,
+    CrashLimit,
+    LowHalf,
+    UnknownNumbers,
+    Filter,
+}
 
 #[cfg(target_os = "linux")]
 mod available {
@@ -216,7 +242,7 @@ mod available {
         /// Run again by [`administrators_are_refused_for_real`], in a namespace.
         #[test]
         fn child_says_whether_it_is_available() {
-            if std::env::var_os("HOST_AVAILABLE_CHILD").is_some() {
+            if std::env::var_os("HOST_TEST_AVAILABLE").is_some() {
                 let places = Places::default();
                 let code = Linux.available(&places).map_or_else(|e| e.code, |()| "ok");
                 println!("available: {code}");
@@ -241,7 +267,7 @@ mod available {
                 let out = std::process::Command::new("bash")
                     .args(["-c", &script])
                     .arg(std::env::current_exe().unwrap())
-                    .env("HOST_AVAILABLE_CHILD", "1")
+                    .env("HOST_TEST_AVAILABLE", "1")
                     .output()
                     .unwrap();
                 let text = String::from_utf8_lossy(&out.stdout);

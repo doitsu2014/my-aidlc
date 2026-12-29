@@ -2,10 +2,24 @@
 //! the run: it decides whether it may start, writes it down before and after, and ends it. What a
 //! system does for it is behind the port [`Processes`].
 
+#[cfg(target_os = "linux")]
+pub mod check;
+#[cfg(target_os = "linux")]
+pub mod ending;
 #[cfg(test)]
 pub(crate) mod fake;
+#[cfg(target_os = "linux")]
+pub mod inner;
+#[cfg(target_os = "linux")]
+pub mod job;
+#[cfg(target_os = "linux")]
+pub mod marker;
 pub mod output;
+#[cfg(target_os = "linux")]
+pub mod protection;
 mod record;
+#[cfg(target_os = "linux")]
+pub mod supervise;
 
 use crate::ask::{refuse, Refused};
 use crate::host_control::{self, Folder, Places, Setting};
