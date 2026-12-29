@@ -16,6 +16,42 @@ impl HostSandbox for NoSandbox {
     }
 }
 
+/// Never asked: nothing is available.
+#[cfg(unix)]
+mod processes {
+    use super::NoSandbox;
+    use crate::host_control::Folder;
+    use crate::host_run::{Around, Order, Processes, Running};
+    use crate::host_sandbox::Checked;
+    use std::path::PathBuf;
+
+    const NOTHING: &str = "there is no sandbox for this system";
+
+    impl Processes for NoSandbox {
+        fn open(&self, _: Folder) -> Result<Checked, String> {
+            Err(NOTHING.into())
+        }
+        fn searched(&self) -> Vec<PathBuf> {
+            Vec::new()
+        }
+        fn marker(&self) -> Result<u64, String> {
+            Err(NOTHING.into())
+        }
+        fn start(&self, _: &Around, _: &Order) -> Result<Box<dyn Running>, String> {
+            Err(NOTHING.into())
+        }
+        fn sweep(&self, _: u64) -> bool {
+            false
+        }
+        fn tidy(&self, _: &Around) -> Result<(), String> {
+            Err(NOTHING.into())
+        }
+        fn check(&self, _: &Around) -> Result<(), String> {
+            Err(NOTHING.into())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

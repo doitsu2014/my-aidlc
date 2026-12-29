@@ -1,5 +1,6 @@
 //! The conversation: messages, proposals and unsaved memory entries, in the order they came.
 
+use super::host_card::HostCard;
 use super::icon::{icon, Icon};
 use super::rail::Time;
 use super::{images_of, Chat, Pending, Retry};
@@ -139,14 +140,14 @@ fn action_state(proposal: &Value) -> String {
 }
 
 /// How the card of a proposal looks: each state has its own word, icon and frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Look {
-    word: &'static str,
-    icon: Icon,
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Look {
+    pub(super) word: String,
+    pub(super) icon: Icon,
     /// Class of the badge.
-    tone: &'static str,
+    pub(super) tone: &'static str,
     /// Class of the card.
-    frame: &'static str,
+    pub(super) frame: &'static str,
 }
 
 fn card_look(state: &str) -> Look {
@@ -160,7 +161,7 @@ fn card_look(state: &str) -> Look {
         _ => ("Result unknown", Icon::Warning, "warn", "unknown"),
     };
     Look {
-        word,
+        word: word.to_owned(),
         icon,
         tone,
         frame,
@@ -226,7 +227,7 @@ const PROMPTS: [(&str, &str); 4] = [
 ];
 
 /// The draft with an example prompt on a line of its own after what was typed.
-fn with_prompt(draft: &str, prompt: &str) -> String {
+pub(super) fn with_prompt(draft: &str, prompt: &str) -> String {
     match draft {
         "" => prompt.to_owned(),
         typed => format!("{typed}\n{prompt}"),
@@ -269,6 +270,7 @@ pub(super) fn Log(chat: Chat) -> impl IntoView {
     let welcome = move || shown.with(Vec::is_empty) && chat.is_new() && !reading();
     let row = move |entry: Entry| match entry {
         Entry::Message(id) => ui! { <Message chat id/> }.into_any(),
+        Entry::Action(id) if is_host_command(chat, id) => ui! { <HostCard chat id/> }.into_any(),
         Entry::Action(id) => ui! { <ActionCard chat id/> }.into_any(),
         Entry::Memory(id) => ui! { <MemoryCard chat id/> }.into_any(),
         Entry::Pending(_) => ui! { <PendingMessage chat/> }.into_any(),
@@ -283,6 +285,11 @@ pub(super) fn Log(chat: Chat) -> impl IntoView {
         </div>
     }
     .into_any()
+}
+
+fn is_host_command(chat: Chat, id: i64) -> bool {
+    let proposals = chat.page.with_untracked(|p| rows_of(&p["proposals"]));
+    row(&proposals, id)["action"]["kind"] == "host_command"
 }
 
 /// A new chat: what the Assistant does, and questions to start with.
@@ -440,7 +447,7 @@ fn card_id(entry: &Entry) -> String {
 }
 
 /// The row with this id, or null when it is gone.
-fn row(rows: &[Value], id: i64) -> Value {
+pub(super) fn row(rows: &[Value], id: i64) -> Value {
     let found = rows.iter().find(|r| r["id"] == id);
     found.cloned().unwrap_or_default()
 }
@@ -668,7 +675,7 @@ fn ActionCard(chat: Chat, id: i64) -> impl IntoView {
     ui! { <article class=move || format!("proposal {}", look.get().frame) id=format!("proposal-{id}") tabindex="-1" aria-label="Proposed change">{card}</article> }.into_any()
 }
 
-fn card_head(heading: impl IntoView + 'static, look: Look) -> impl IntoView {
+pub(super) fn card_head(heading: impl IntoView + 'static, look: Look) -> impl IntoView {
     let badge = format!("badge plain {}", look.tone);
     ui! { <div class="proposal-hd"><h3>{heading}</h3><span class=badge>{icon(look.icon)}{look.word}</span></div> }
 }
@@ -848,7 +855,7 @@ mod tests {
     fn card_look_differs_in_every_state() {
         let states = ["open", "done", "dismissed", "expired", "failed", "claimed"];
         let looks = states.map(card_look);
-        let words = looks.map(|l| l.word);
+        let words = looks.clone().map(|l| l.word);
         assert_eq!(
             words,
             [

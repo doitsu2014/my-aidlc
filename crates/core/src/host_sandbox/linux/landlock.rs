@@ -3,6 +3,7 @@
 //! Everything that no rule here names is closed.
 
 use crate::host_control::{Access, Folder};
+pub use crate::host_sandbox::Checked;
 use landlock::{
     Access as _, AccessFs, BitFlags, CompatLevel, Compatible, PathBeneath, Ruleset, RulesetAttr,
     RulesetCreatedAttr, Scope, ABI,
@@ -10,7 +11,7 @@ use landlock::{
 use nix::errno::Errno;
 use nix::fcntl::{open, OFlag};
 use nix::sys::stat::{fstat, Mode, SFlag};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 /// Read and execute. A `*` at the end of a name stands for the rest of it.
@@ -99,19 +100,20 @@ const DEVICES: &[&str] = &[
     "/dev/urandom",
 ];
 
-/// A listed folder as the hub opened and checked it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Checked {
-    pub folder: Folder,
-    pub device: u64,
-    pub inode: u64,
-}
-
 impl Checked {
     /// Opens the folder without following a last link, and keeps who it is. Nothing below it is
     /// opened.
     pub fn new(folder: Folder) -> Result<Checked, String> {
-        let (_, device, inode) = open_folder(&folder.path)?;
+        let (fd, device, inode) = open_folder(&folder.path)?;
+        let real = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()));
+        let real = real.map_err(|e| format!("{}: {e}", folder.path.display()))?;
+        if real != folder.path {
+            return Err(format!(
+                "{} leads to {} by now",
+                folder.path.display(),
+                real.display()
+            ));
+        }
         Ok(Checked {
             folder,
             device,
@@ -152,6 +154,13 @@ fn starting_with(start: &Path) -> Vec<PathBuf> {
         .filter(|e| e.file_name().to_string_lossy().starts_with(&*name))
         .map(|e| e.path())
         .collect()
+}
+
+/// The files that every command can read and that a person may have put a secret in.
+pub fn searched() -> Vec<PathBuf> {
+    let mut all = existing(SETTINGS);
+    all.extend(existing(&["/usr/local/bin", "/usr/local/sbin"]));
+    all
 }
 
 /// All paths that every command can read, and where they lead when they are links.

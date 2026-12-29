@@ -2,16 +2,33 @@
 //! system. Without an adapter that can prove its protection, no command runs.
 
 use crate::ask::Refused;
-use crate::host_control::Places;
+use crate::host_control::{Folder, Places};
 
 /// The rules of the Linux sandbox. The tables are plain data and are tested on every system.
 #[cfg(any(target_os = "linux", test))]
 pub mod linux;
 pub mod none;
 
+/// A listed folder as the hub opened and checked it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Checked {
+    pub folder: Folder,
+    pub device: u64,
+    pub inode: u64,
+}
+
 /// What keeps a command away from the hub.
 pub trait HostSandbox: Send + Sync {
     /// Whether this machine can protect the hub, as far as can be seen from outside. The check
     /// from the inside follows before each command.
     fn available(&self, places: &Places) -> Result<(), Refused>;
+}
+
+/// What this system has. None of them is weaker than another: without one, nothing runs.
+#[cfg(unix)]
+pub fn processes() -> Box<dyn crate::host_run::Processes> {
+    #[cfg(target_os = "linux")]
+    return Box::new(linux::Linux);
+    #[cfg(not(target_os = "linux"))]
+    Box::new(none::NoSandbox)
 }

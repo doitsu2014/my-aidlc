@@ -1,5 +1,5 @@
 //! Settings: a vertical WAI-ARIA tablist with one panel, in groups. Mode 1: Access and Registry
-//! (Machine). A hub adds Tools to Machine, then General, Repos, Workflow and Agents (Hub), and
+//! (Machine). A hub adds Tools and Host control to Machine, then General, Repos, Workflow and Agents (Hub), and
 //! GitHub and AI profiles (Integrations). Rare forms open on demand.
 
 use super::client::{confirm, copy_text, local, spawn, use_session, ApiError, Session};
@@ -24,10 +24,11 @@ pub const DEFAULT_GATES: [&str; 6] = [
 
 /// The tabs of a mode, in order: `(key, label)`. The palette lists them in the same order.
 pub fn tabs(mode: Mode) -> &'static [(&'static str, &'static str)] {
-    const ALL: [(&str, &str); 9] = [
+    const ALL: [(&str, &str); 10] = [
         ("access", "Access"),
         ("registry", "Registry"),
         ("tools", "Tools"),
+        ("host-control", "Host control"),
         ("general", "General"),
         ("repos", "Repos"),
         ("workflow", "Workflow"),
@@ -36,7 +37,7 @@ pub fn tabs(mode: Mode) -> &'static [(&'static str, &'static str)] {
         ("ai", "AI profiles"),
     ];
     match mode {
-        // Tools needs a hub.
+        // Tools and host control need a hub.
         Mode::Repo => ALL.split_at(2).0,
         Mode::Hub => &ALL,
     }
@@ -164,6 +165,7 @@ pub fn SettingsView(#[prop(optional)] initial: usize) -> impl IntoView {
         "github" => ui! { <GitHubPanel/> }.into_any(),
         "ai" => ui! { <AiPanel/> }.into_any(),
         "tools" => ui! { <ToolsPanel/> }.into_any(),
+        "host-control" => ui! { <super::settings_host::HostPanel/> }.into_any(),
         _ => ui! { <AgentsPanel/> }.into_any(),
     };
     ui! {
@@ -1880,11 +1882,19 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "access", "registry", "tools", "general", "repos", "workflow", "agents", "github",
+                "access",
+                "registry",
+                "tools",
+                "host-control",
+                "general",
+                "repos",
+                "workflow",
+                "agents",
+                "github",
                 "ai"
             ]
         );
-        assert_eq!(tabs(Mode::Hub)[8].1, "AI profiles");
+        assert_eq!(tabs(Mode::Hub)[9].1, "AI profiles");
         let repo: Vec<&str> = tabs(Mode::Repo).iter().map(|t| t.0).collect();
         assert_eq!(repo, ["access", "registry"]);
     }

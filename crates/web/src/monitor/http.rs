@@ -18,6 +18,9 @@ use std::time::Duration;
 /// (a 64 KiB description of control characters is 384 KiB).
 pub(crate) const MAX_BODY: usize = 512 * 1024;
 
+/// The body cap of a decision on a proposal: a host command is confirmed with its whole text.
+const MAX_CONFIRM: usize = 64 * 1024;
+
 /// How many uploads of an image may run at once.
 pub(crate) const UPLOADS: usize = 2;
 
@@ -162,6 +165,9 @@ pub(crate) struct Ctx {
     /// The Assistant's replies: one at a time.
     #[cfg(unix)]
     pub(crate) replies: Arc<dtech_aidlc_core::assistant_run::Replies>,
+    /// The host commands of the hub.
+    #[cfg(unix)]
+    pub(crate) host: Option<Arc<dtech_aidlc_core::host_run::Host>>,
     /// The places of running image uploads (`UPLOADS`).
     pub(crate) uploads: Arc<tokio::sync::Semaphore>,
 }
@@ -415,6 +421,19 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
                 (Some(h), ["api", "intents", id, "artifacts", stage]) if hub_api(p) => {
                     put_artifact(h, id, stage, &obj)
                 }
+                (Some(_), ["api", "assistant", "actions", _]) if r.body.len() > MAX_CONFIRM => {
+                    Response::err_msg(
+                        413,
+                        "body_too_large",
+                        "The text is too long for one confirmation (limit 64 KiB).",
+                    )
+                }
+                (Some(h), ["api", "assistant", "host-actions", id, "stop"]) if hub_api(p) => {
+                    super::host::stop(ctx, h, id, &obj)
+                }
+                (Some(h), ["api", "settings", "host-control", rest @ ..]) if hub_api(p) => {
+                    super::host::write(ctx, h, put, rest, &obj)
+                }
                 (Some(h), ["api", "assistant", rest @ ..]) if hub_api(p) => {
                     super::assistant::write(ctx, h, put, rest, &obj)
                 }
@@ -538,6 +557,10 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/assistant/stop", "POST"),
     ("/api/assistant/actions/*", "POST"),
     ("/api/assistant/chats/*/delete", "POST"),
+    ("/api/assistant/host-actions/*", "GET"),
+    ("/api/assistant/host-actions/*/stop", "POST"),
+    ("/api/settings/host-control", "GET, PUT"),
+    ("/api/settings/host-control/check", "POST"),
     ("/api/assistant/memory", "GET, POST"),
     ("/api/assistant/memory/clear", "POST"),
     ("/api/assistant/memory/*", "PUT"),
@@ -656,10 +679,13 @@ fn hub_api(path: &str) -> bool {
         | ["api", "settings", "tools"]
         | ["api", "settings", "tools", "install"]
         | ["api", "resources"]
+        | ["api", "settings", "host-control"]
+        | ["api", "settings", "host-control", "check"]
         | ["api", "assistant"]
         | ["api", "assistant", "messages" | "stop" | "memory"]
         | ["api", "tasks" | "intents"] => true,
-        ["api", "assistant", "actions" | "memory", id]
+        ["api", "assistant", "actions" | "memory" | "host-actions", id]
+        | ["api", "assistant", "host-actions", id, "stop"]
         | ["api", "assistant", "chats" | "memory", id, "delete"]
         | ["api", "images", id] => util::valid_id(id),
         ["api", "tasks", id]
@@ -1019,6 +1045,8 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
     use dtech_aidlc_core::{changes, intent, mockups, proof, removal, stages, task, task_deletion};
     match segments(path)[..] {
         ["api", "resources"] => Response::json(dtech_aidlc_core::host_stats::read(&h.path)),
+        ["api", "settings", "host-control"] => super::host::settings(ctx),
+        ["api", "assistant", "host-actions", id] => super::host::view(ctx, id),
         ["api", "assistant", ref rest @ ..] => super::assistant::get(ctx, h, rest, query),
         ["api", "images", id] => get_image(h, id),
         ["api", "intents"] => intent::status(&h.path, None).map_or_else(intent_err, Response::json),
@@ -2082,6 +2110,10 @@ pub(crate) mod tests {
             | ["api", "images", "chat" | "task"] => "POST",
             ["api", "assistant", "memory"] => "GET, POST",
             ["api", "assistant", "memory", _] => "PUT",
+            // Added with the host commands.
+            ["api", "assistant", "host-actions", _, "stop"]
+            | ["api", "settings", "host-control", "check"] => "POST",
+            ["api", "settings", "host-control"] => "GET, PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
             // Added with Settings → Admin → Tools.
             ["api", "settings", "tools", "install"] => "POST",
@@ -2174,6 +2206,8 @@ pub(crate) mod tests {
                 toolbox: Arc::new(Toolbox::new(Arc::new(RecordingRunner::default()))),
                 #[cfg(unix)]
                 replies: Arc::default(),
+                #[cfg(unix)]
+                host: None,
                 uploads: Arc::new(tokio::sync::Semaphore::new(UPLOADS)),
             },
             parent,
@@ -6280,7 +6314,7 @@ pub(crate) mod tests {
         let (hub, parent, _) = fixture_hub(&[]);
         let page = request(&hub, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
         assert_eq!(page.matches("role=\"tablist\"").count(), 1);
-        assert_eq!(page.matches("role=\"tab\"").count(), 9);
+        assert_eq!(page.matches("role=\"tab\"").count(), 10);
         assert_eq!(page.matches("role=\"tabpanel\"").count(), 1);
         assert_eq!(page.matches("aria-selected=\"true\"").count(), 1);
         std::fs::remove_dir_all(parent).unwrap();
