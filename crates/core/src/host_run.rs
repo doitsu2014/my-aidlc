@@ -8,6 +8,10 @@ pub mod ending;
 pub mod inner;
 #[cfg(target_os = "linux")]
 pub mod job;
+#[cfg(target_os = "linux")]
+pub mod marker;
 pub mod output;
+#[cfg(target_os = "linux")]
+pub mod protection;
 #[cfg(target_os = "linux")]
 pub mod supervise;

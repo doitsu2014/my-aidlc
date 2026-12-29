@@ -108,6 +108,22 @@ impl Report {
 #[derive(Debug)]
 pub struct Stop(#[allow(dead_code)] ChildStdin);
 
+/// A check that failed, by its name, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    pub check: String,
+    pub why: String,
+}
+
+impl Failure {
+    pub fn new(check: &str, why: impl Into<String>) -> Failure {
+        Failure {
+            check: check.into(),
+            why: why.into(),
+        }
+    }
+}
+
 /// The reports of one supervisor, until its last. Must be read to the end, also after a stop.
 #[derive(Debug)]
 pub struct Reports {
@@ -120,6 +136,13 @@ impl Reports {
     /// The number of the supervisor.
     pub fn supervisor(&self) -> u32 {
         self.child.id()
+    }
+
+    /// Kills the supervisor, as an administrator or the kernel can: the command runs on.
+    pub fn kill_supervisor(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.is_over = true;
     }
 }
 
@@ -168,6 +191,20 @@ pub fn start(program: &Program, job: &Job) -> io::Result<(Stop, Reports)> {
         is_over: false,
     };
     Ok((Stop(input), reports))
+}
+
+/// Runs a job without a command to its end.
+pub fn complete(program: &Program, job: &Job) -> Result<(), Failure> {
+    let fail = |why: String| Failure::new("supervisor", why);
+    let (_stop, reports) = start(program, job).map_err(|e| fail(e.to_string()))?;
+    match reports.last() {
+        Some(Report::Ended {
+            exit: Some(Exit::Code(0)),
+            left: 0,
+        }) => Ok(()),
+        Some(Report::Failed { check, why }) => Err(Failure { check, why }),
+        last => Err(fail(format!("it ended with {last:?}"))),
+    }
 }
 
 /// What happens around the command, each noticed by a thread of its own.
