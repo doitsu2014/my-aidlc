@@ -453,7 +453,7 @@ fn change(
 /// Creates the work folder, only for the user. A link or a file of that name is refused: a command
 /// would write where it leads.
 #[cfg(unix)]
-fn make_work_folder(places: &Places) -> Result<(), Refused> {
+pub(crate) fn make_work_folder(places: &Places) -> Result<(), Refused> {
     use std::os::unix::fs::DirBuilderExt;
     let path = places.work_folder();
     check_folder(&path, Access::Write, places)?;
