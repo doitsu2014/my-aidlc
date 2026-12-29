@@ -2,7 +2,13 @@
 //! is left. A signal goes to a handle of a process that was looked at after the handle was
 //! opened, so it never reaches another process that got the same number.
 
-use rustix::process::{pidfd_open, pidfd_send_signal, Pid, PidfdFlags, Signal};
+#[cfg(target_os = "macos")]
+use crate::host_sandbox::macos::raw;
+#[cfg(target_os = "macos")]
+use rustix::process::kill_process;
+#[cfg(target_os = "linux")]
+use rustix::process::{pidfd_open, pidfd_send_signal, PidfdFlags};
+use rustix::process::{Pid, Signal};
 use std::collections::HashSet;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -63,6 +69,7 @@ fn pause(group: &impl Group) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn signal(group: &impl Group, number: i32, signal: Signal) {
     let handle = Pid::from_raw(number).map(|pid| pidfd_open(pid, PidfdFlags::empty()));
     // No handle or no delivery: it has ended, or the next look finds it again.
@@ -72,7 +79,32 @@ fn signal(group: &impl Group, number: i32, signal: Signal) {
     }
 }
 
+/// macOS has no handle of a process, so it is looked at directly before the signal. Numbers are
+/// given in order there: the same one comes back only after all others.
+#[cfg(target_os = "macos")]
+fn signal(group: &impl Group, number: i32, signal: Signal) {
+    let Some(pid) = Pid::from_raw(number) else {
+        return;
+    };
+    if group.holds(number) {
+        let _ = kill_process(pid, signal);
+    }
+}
+
 /// The numbers of all processes that this user can see.
+#[cfg(target_os = "macos")]
+pub fn all() -> Vec<i32> {
+    raw::processes()
+}
+
+/// The parent of a process that still runs.
+#[cfg(target_os = "macos")]
+pub fn parent(pid: i32) -> Option<i32> {
+    raw::parent(pid).ok()
+}
+
+/// The numbers of all processes that this user can see.
+#[cfg(target_os = "linux")]
 pub fn all() -> Vec<i32> {
     let entries = std::fs::read_dir("/proc").into_iter().flatten().flatten();
     entries
@@ -81,6 +113,7 @@ pub fn all() -> Vec<i32> {
 }
 
 /// The parent of a process that still runs.
+#[cfg(target_os = "linux")]
 pub fn parent(pid: i32) -> Option<i32> {
     let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
     let stat = String::from_utf8_lossy(&stat);
@@ -91,7 +124,7 @@ pub fn parent(pid: i32) -> Option<i32> {
     (!["Z", "X"].contains(&state)).then_some(parent)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::process::{Child, Command};

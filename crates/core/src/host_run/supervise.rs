@@ -7,9 +7,14 @@
 
 use super::ending::{self, Group, LONGEST};
 use super::job::{receive, send, Job, Program};
+#[cfg(target_os = "macos")]
+use super::marker::Marked;
+#[cfg(target_os = "linux")]
 use crate::host_sandbox::linux::landlock;
 use nix::sys::signal::{SigSet, Signal};
-use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
+#[cfg(target_os = "linux")]
+use nix::sys::wait::WaitPidFlag;
+use nix::sys::wait::{waitpid, WaitStatus};
 use nix::unistd::Pid;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, PipeReader, Read, Write};
@@ -251,6 +256,7 @@ fn supervise(inner: &Program, out: &mut io::Stdout) -> io::Result<Report> {
     job.targets.supervisor = std::process::id();
     stand_alone()?;
     // A rule for one of these files fits only as long as the kernel keeps it.
+    #[cfg(target_os = "linux")]
     let _held = landlock::hold_proc();
 
     let (events, happened) = channel();
@@ -268,7 +274,7 @@ fn supervise(inner: &Program, out: &mut io::Stdout) -> io::Result<Report> {
             Ok(Event::Shell(e)) => exit = Some(e),
             Ok(Event::Started) => break true,
             Ok(Event::Failed { check, why }) => {
-                end_all(no_child_left);
+                end_all(no_child_left, &job);
                 return Ok(Report::Failed { check, why });
             }
             Ok(Event::Stop | Event::OutputEnded) | Err(_) => break false,
@@ -289,7 +295,7 @@ fn supervise(inner: &Program, out: &mut io::Stdout) -> io::Result<Report> {
             }
         }
     }
-    let left = end_all(no_child_left);
+    let left = end_all(no_child_left, &job);
     if is_started && left == 0 && !output_ended {
         wait_for_output(&happened, &mut exit);
     }
@@ -301,6 +307,7 @@ fn supervise(inner: &Program, out: &mut io::Stdout) -> io::Result<Report> {
 /// command does not inherit that.
 fn stand_alone() -> io::Result<()> {
     nix::unistd::setsid()?;
+    #[cfg(target_os = "linux")]
     nix::sys::prctl::set_child_subreaper(true)?;
     SigSet::from_iter([Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP]).thread_block()?;
     rustix::process::nice(LOWER_PRIORITY)?;
@@ -341,8 +348,12 @@ fn failure(v: &Value) -> Event {
 /// Collects every process that ends. No child left means that no descendant is left either: all
 /// orphans become children of this process before their parent can be collected.
 fn collect(shell: i32, events: Sender<Event>, no_child_left: Arc<AtomicBool>) {
+    #[cfg(target_os = "linux")]
+    let kinds = Some(WaitPidFlag::__WALL);
+    #[cfg(target_os = "macos")]
+    let kinds = None;
     std::thread::spawn(move || loop {
-        let (pid, exit) = match waitpid(None, Some(WaitPidFlag::__WALL)) {
+        let (pid, exit) = match waitpid(None, kinds) {
             Ok(WaitStatus::Exited(pid, code)) => (pid, Exit::Code(code)),
             Ok(WaitStatus::Signaled(pid, signal, _)) => (pid, Exit::Signal(signal as i32)),
             Ok(_) | Err(nix::errno::Errno::EINTR) => continue,
@@ -393,13 +404,23 @@ fn wait_for_output(happened: &Receiver<Event>, exit: &mut Option<Exit>) {
 }
 
 /// Ends all descendants and returns how many are left.
-fn end_all(no_child_left: Arc<AtomicBool>) -> usize {
-    ending::end(&Descendants { no_child_left }, LONGEST).len()
+fn end_all(no_child_left: Arc<AtomicBool>, job: &Job) -> usize {
+    let all = Descendants {
+        no_child_left,
+        #[cfg(target_os = "macos")]
+        marked: Marked(job.marker),
+    };
+    #[cfg(target_os = "linux")]
+    let _ = job;
+    ending::end(&all, LONGEST).len()
 }
 
-/// All processes below this one.
+/// All processes below this one. On macOS an orphan becomes a child of `launchd` and not of this
+/// one, so there also all processes in the sandbox of the action.
 struct Descendants {
     no_child_left: Arc<AtomicBool>,
+    #[cfg(target_os = "macos")]
+    marked: Marked,
 }
 
 impl Group for Descendants {
@@ -410,6 +431,10 @@ impl Group for Descendants {
     }
 
     fn holds(&self, pid: i32) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.marked.holds(pid) && ending::parent(pid).is_some() {
+            return true;
+        }
         let me = std::process::id() as i32;
         let mut at = pid;
         // A chain that changes while it is read could be endless.
@@ -423,6 +448,13 @@ impl Group for Descendants {
         false
     }
 
+    #[cfg(target_os = "macos")]
+    fn is_over(&self) -> bool {
+        // Both: the children are collected, and three looks find nobody.
+        self.no_child_left.load(Ordering::SeqCst) && self.marked.is_over()
+    }
+
+    #[cfg(target_os = "linux")]
     fn is_over(&self) -> bool {
         std::thread::sleep(Duration::from_millis(5));
         self.no_child_left.load(Ordering::SeqCst)

@@ -7,6 +7,8 @@ use crate::host_control::{Folder, Places};
 /// The rules of the Linux sandbox. The tables are plain data and are tested on every system.
 #[cfg(any(target_os = "linux", test))]
 pub mod linux;
+#[cfg(any(target_os = "macos", test))]
+pub mod macos;
 pub mod none;
 
 /// A listed folder as the hub opened and checked it.
@@ -29,6 +31,11 @@ pub trait HostSandbox: Send + Sync {
 pub fn processes() -> Box<dyn crate::host_run::Processes> {
     #[cfg(target_os = "linux")]
     return Box::new(linux::Linux);
-    #[cfg(not(target_os = "linux"))]
-    Box::new(none::NoSandbox)
+    #[cfg(target_os = "macos")]
+    return match macos::STILL_OPEN {
+        Some(why) => Box::new(none::NoSandbox::because("macos_unproven", why)),
+        None => Box::new(macos::MacOs),
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    Box::new(none::NoSandbox::default())
 }

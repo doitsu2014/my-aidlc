@@ -7,11 +7,15 @@ use super::job::{Job, Program};
 use super::supervise::{complete, Failure};
 use nix::dir::Dir;
 use nix::errno::Errno;
-use nix::fcntl::{open, openat, AtFlags, OFlag, AT_FDCWD};
+use nix::fcntl::{open, AtFlags, OFlag};
+#[cfg(target_os = "linux")]
+use nix::fcntl::{openat, AT_FDCWD};
 use nix::sys::stat::{fchmodat, fstat, fstatat, mkdirat, FchmodatFlags, FileStat, Mode, SFlag};
 use nix::unistd::{unlinkat, UnlinkatFlags};
 use std::ffi::{CStr, CString};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::time::Duration;
 
@@ -112,17 +116,28 @@ fn remove_up_to_a_full_folder(folder: &mut Dir) -> Result<Option<CString>, Errno
 /// owner first, through the handle: so it is this folder and no other.
 fn enter(parent: impl AsFd, name: &CStr) -> Result<Dir, Errno> {
     let folder = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    #[cfg(target_os = "linux")]
     let handle = openat(&parent, name, folder | OFlag::O_PATH, Mode::empty())?;
+    #[cfg(target_os = "linux")]
     let stat = fstat(&handle)?;
+    #[cfg(target_os = "macos")]
+    let stat = fstatat(&parent, name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     if !Mode::from_bits_truncate(stat.st_mode).contains(Mode::S_IRWXU) {
-        let path = format!("/proc/self/fd/{}", handle.as_raw_fd());
-        // The handle of a folder leads to it directly, there is no link that could be changed.
-        fchmodat(
-            AT_FDCWD,
-            path.as_str(),
-            Mode::S_IRWXU,
-            FchmodatFlags::FollowSymlink,
-        )?;
+        #[cfg(target_os = "linux")]
+        {
+            let path = format!("/proc/self/fd/{}", handle.as_raw_fd());
+            // The handle of a folder leads to it directly, there is no link that could be changed.
+            fchmodat(
+                AT_FDCWD,
+                path.as_str(),
+                Mode::S_IRWXU,
+                FchmodatFlags::FollowSymlink,
+            )?;
+        }
+        // There is no such handle. The name itself is changed, never what a link leads to, and
+        // the sandbox holds here too.
+        #[cfg(target_os = "macos")]
+        fchmodat(&parent, name, Mode::S_IRWXU, FchmodatFlags::NoFollowSymlink)?;
     }
     let opened = Dir::openat(&parent, name, folder | OFlag::O_RDONLY, Mode::empty())?;
     if identity(&fstat(&opened)?) != identity(&stat) {

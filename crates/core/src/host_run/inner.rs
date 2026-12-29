@@ -5,19 +5,31 @@
 //! or the check that failed. The channel closes when the shell starts, so a command cannot write
 //! to it, and what a command prints is never a report.
 
+#[cfg(target_os = "linux")]
+use super::check;
 use super::job::{receive, send, Job, Program, Task};
-use super::{check, tidy};
+use super::tidy;
+#[cfg(target_os = "linux")]
 use crate::host_sandbox::linux::filter::{self, Arch};
+#[cfg(target_os = "linux")]
 use crate::host_sandbox::linux::{landlock, limits};
+#[cfg(target_os = "macos")]
+use crate::host_sandbox::macos;
 use serde_json::{json, Value};
 use std::io::{self, BufReader};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(target_os = "linux")]
+use std::process::Stdio;
 
 /// The programs of the system, and nothing of the user.
+#[cfg(target_os = "macos")]
+const PATH: &str = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:\
+                    /sbin";
+#[cfg(target_os = "linux")]
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// In the work folder.
 pub const TEMPORARY: &str = ".tmp";
@@ -64,19 +76,32 @@ fn prepare(channel: &UnixStream, program: &Program) -> Result<Option<Command>, F
         .flatten()
         .and_then(|v| Job::from_json(&v))
         .ok_or(("job", "it cannot be read".to_owned()))?;
+    // On macOS `sandbox-exec` has started this inside the sandbox already.
+    #[cfg(target_os = "macos")]
+    {
+        let _ = program;
+        macos::check::run(&job, channel.as_fd())?;
+    }
+    #[cfg(target_os = "linux")]
     only_own_descriptors(channel)?;
+    #[cfg(target_os = "linux")]
     if job.task == Task::Priority {
         guard()?;
         confine(&job)?;
         check::priority_of_the_user().map_err(|why| ("priority-of-user", why))?;
         return Ok(None);
     }
+    #[cfg(target_os = "linux")]
     limits::set(job.marker).map_err(|e| ("limits", e))?;
     // The first to be ended when memory runs out.
+    #[cfg(target_os = "linux")]
     std::fs::write("/proc/self/oom_score_adj", "1000").map_err(|e| ("limits", e.to_string()))?;
     // This needs the program file, which is closed afterwards.
+    #[cfg(target_os = "linux")]
     ask_guarded_child(&job, program)?;
+    #[cfg(target_os = "linux")]
     confine(&job)?;
+    #[cfg(target_os = "linux")]
     check::run(&job)?;
     match &job.task {
         Task::Check | Task::Priority => Ok(None),
@@ -121,6 +146,7 @@ pub fn shell() -> &'static str {
 
 /// Refuses every open file but input, output, error output and the channel: one that the hub left
 /// open would still be open in the command, past all rules for files.
+#[cfg(target_os = "linux")]
 fn only_own_descriptors(channel: &UnixStream) -> Result<(), Failed> {
     use std::os::fd::AsRawFd;
     let fail = |e: io::Error| ("descriptors", e.to_string());
@@ -140,15 +166,18 @@ fn only_own_descriptors(channel: &UnixStream) -> Result<(), Failed> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn processor() -> Result<Arch, Failed> {
     Arch::current().ok_or(("filter", "this processor has no table".to_owned()))
 }
 
+#[cfg(target_os = "linux")]
 fn guard() -> Result<(), Failed> {
     filter::apply(&filter::priority_guard(processor()?)).map_err(|e| ("guard", e))
 }
 
 /// Applies the rules for good.
+#[cfg(target_os = "linux")]
 fn confine(job: &Job) -> Result<(), Failed> {
     #[cfg(test)]
     if let Some(missing) = tests::missing() {
@@ -164,6 +193,7 @@ fn confine(job: &Job) -> Result<(), Failed> {
 }
 
 /// Starts this program once more for the calls that could not be undone.
+#[cfg(target_os = "linux")]
 fn ask_guarded_child(job: &Job, program: &Program) -> Result<(), Failed> {
     let fail = |why: String| ("priority-of-user", why);
     let job = Job {
@@ -195,7 +225,7 @@ fn empty_input() -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::host_control::{Access, Folder};
