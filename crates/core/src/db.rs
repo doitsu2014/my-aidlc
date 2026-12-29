@@ -1,7 +1,7 @@
 //! The machine database `<home>/dtech-aidlc.db`: one SQLite file (WAL, `0600` on Unix) for all
 //! machine-local state. It holds the registry, the saved port, the settings and extensions
-//! audits, hub tasks, runner state, live session views, the Assistant's chats, AI test results, and
-//! the telemetry of every root. Rows of a
+//! audits, hub tasks, runner state, live session views, the Assistant's chats, its host control and
+//! host commands, AI test results, and the telemetry of every root. Rows of a
 //! root are keyed by its canonical path ([`key`]). The first open imports the old files once
 //! (`registry.json`, `app.json`, `settings-audit.jsonl`, and per registered root its `tasks/`,
 //! `runner.json`, `ai-tests.json`, audits and `telemetry/`; see `migrate`) and renames them to
@@ -63,10 +63,16 @@ CREATE TABLE IF NOT EXISTS message_images(message INTEGER NOT NULL, image TEXT N
 CREATE TABLE IF NOT EXISTS image_sessions(hub TEXT NOT NULL, task TEXT NOT NULL,
   session TEXT NOT NULL, config TEXT NOT NULL, tmp TEXT NOT NULL,
   PRIMARY KEY(hub, task, session));
-PRAGMA user_version = 3;";
+CREATE TABLE IF NOT EXISTS host_control(hub TEXT PRIMARY KEY, is_on INTEGER NOT NULL,
+  folders TEXT NOT NULL, \"by\" TEXT NOT NULL, at_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS host_runs(action INTEGER PRIMARY KEY, hub TEXT NOT NULL,
+  chat TEXT NOT NULL, marker INTEGER NOT NULL, state TEXT NOT NULL, started_ms INTEGER NOT NULL,
+  ended_ms INTEGER, exit INTEGER, output TEXT NOT NULL, cut INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS host_runs_hub ON host_runs(hub, chat);
+PRAGMA user_version = 4;";
 
 /// The version [`SCHEMA`] writes. It only ever adds objects, so an older program still opens the file.
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 /// Serializes opening in this process: concurrent `PRAGMA journal_mode=WAL` calls can race
 /// during setup on Windows. Held for the whole of [`open`]; nothing inside re-enters it.
@@ -234,5 +240,29 @@ mod tests {
         assert_eq!(count("SELECT COUNT(*) FROM runner"), 1);
         assert_eq!(count("SELECT COUNT(*) FROM session_live"), 0);
         assert_eq!(count("SELECT COUNT(*) FROM assistant_memory"), 0);
+    }
+
+    /// AC2: a file of 2.42.1 gets the two new tables, empty: nothing turns host control on.
+    #[test]
+    fn version_3_file_opens_with_host_control_off() {
+        let home = std::env::temp_dir().join(format!("dtech-aidlc-db-v3-{}", util::uniq()));
+        drop(open(&home).unwrap());
+        let old = Connection::open(path(&home)).unwrap();
+        old.execute_batch(
+            "DROP TABLE host_control; DROP TABLE host_runs;
+             INSERT INTO assistant_actions(hub, chat, state, at_ms, json)
+             VALUES('h', 'c', 'done', 1, '{}');
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        drop(old);
+
+        let c = open(&home).unwrap();
+
+        let count = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("PRAGMA user_version"), VERSION);
+        assert_eq!(count("SELECT COUNT(*) FROM host_control"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM host_runs"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM assistant_actions"), 1);
     }
 }

@@ -1,7 +1,12 @@
 //! Host control: whether the Assistant may propose commands for the hub's machine, and which
-//! folders these commands may use. The rules here only compare resolved paths and text.
+//! folders these commands may use. The rules only compare resolved paths and text. The setting is
+//! off until a person turns it on: no row in the database means off.
 
 use crate::ask::{refuse, Refused};
+use crate::audit::{self, Via};
+use crate::{db, home, util};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 
 /// The folder in the user's home that every command can write.
@@ -200,6 +205,273 @@ fn looks_different(c: char) -> bool {
             | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x2800 | 0x3164
             | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFB | 0x1BCA0..=0x1BCA3
             | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+}
+
+impl Access {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Access::Read => "read",
+            Access::Write => "write",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Access> {
+        [Access::Read, Access::Write]
+            .into_iter()
+            .find(|a| a.as_str() == text)
+    }
+}
+
+impl Folder {
+    pub fn to_json(&self) -> Value {
+        json!({"path": self.path, "access": self.access.as_str()})
+    }
+
+    /// Reads what [`Folder::to_json`] wrote.
+    pub fn from_json(v: &Value) -> Option<Folder> {
+        Some(Folder {
+            path: v["path"].as_str()?.into(),
+            access: Access::parse(v["access"].as_str()?)?,
+        })
+    }
+}
+
+impl Places {
+    /// The places of this machine, for the hub home `home` and the environment `env` of the hub.
+    pub fn of(home: &Path, env: &[(String, String)]) -> Result<Places, Refused> {
+        let get = |name: &str| {
+            env.iter()
+                .find(|(n, v)| n == name && !v.is_empty())
+                .map(|(_, v)| PathBuf::from(v))
+        };
+        let mut hub_data = vec![home.to_path_buf()];
+        hub_data.extend(get("DTECH_AIDLC_SECRET_DIR"));
+        hub_data.extend(
+            home::roots(home)
+                .map_err(unavailable)?
+                .into_iter()
+                .map(|r| r.path),
+        );
+        let mut programs: Vec<PathBuf> =
+            get("PATH").iter().flat_map(std::env::split_paths).collect();
+        let found = ["claude", "gh", "git"].map(|name| {
+            let folder = programs.iter().find(|p| p.join(name).is_file())?;
+            Some(folder.join(name))
+        });
+        let chosen = [
+            get("DTECH_AIDLC_CLAUDE"),
+            get("DTECH_AIDLC_GH"),
+            std::env::current_exe().ok(),
+        ];
+        for program in found.into_iter().chain(chosen).flatten() {
+            // Where it is, and where a link to it leads.
+            for path in resolved(&[program]) {
+                programs.extend(path.parent().map(Path::to_path_buf));
+            }
+        }
+        programs.retain(|p| p.is_absolute());
+        let closed: &[&str] = if cfg!(target_os = "macos") {
+            &[
+                "/dev",
+                "/tmp",
+                "/var/run",
+                "/var/log",
+                "/var/spool",
+                "/private/tmp",
+                "/private/var/run",
+                "/private/var/log",
+                "/private/var/spool",
+            ]
+        } else {
+            &["/proc", "/dev", "/run", "/var/log", "/var/spool", "/tmp"]
+        };
+        let user_home = get("HOME").ok_or_else(|| unavailable("the hub has no HOME"))?;
+        Ok(Places {
+            hub_data: resolved(&hub_data),
+            programs: resolved(&programs),
+            closed: resolved(&closed.iter().map(PathBuf::from).collect::<Vec<_>>()),
+            home: user_home.canonicalize().map_err(unavailable)?,
+            wsl: Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists()
+                || Path::new("/run/WSL").exists(),
+        })
+    }
+
+    pub fn work_folder(&self) -> PathBuf {
+        self.home.join(WORK_FOLDER)
+    }
+}
+
+/// Each path as it is and, when a link is on the way, where it leads.
+fn resolved(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        for p in [Some(path.clone()), path.canonicalize().ok()]
+            .into_iter()
+            .flatten()
+        {
+            if !all.contains(&p) {
+                all.push(p);
+            }
+        }
+    }
+    all
+}
+
+/// The choice of the hub's owner.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Setting {
+    pub on: bool,
+    /// The folders a person listed. The work folder is not among them.
+    pub folders: Vec<Folder>,
+}
+
+impl Setting {
+    /// The folders of a command: the work folder first, then the listed ones.
+    pub fn all_folders(&self, places: &Places) -> Vec<Folder> {
+        let work = Folder {
+            path: places.work_folder(),
+            access: Access::Write,
+        };
+        std::iter::once(work)
+            .chain(self.folders.iter().cloned())
+            .collect()
+    }
+}
+
+fn unavailable(e: impl std::fmt::Display) -> Refused {
+    refuse(500, "host_control_unavailable", e.to_string())
+}
+
+/// The setting of `hub`. No row means off.
+pub fn load(hub: &Path) -> Result<Setting, Refused> {
+    load_in(&db::open_default().map_err(unavailable)?, hub)
+}
+
+/// [`load`] on an open connection, such as a transaction.
+pub(crate) fn load_in(c: &Connection, hub: &Path) -> Result<Setting, Refused> {
+    let row: Option<(bool, String)> = c
+        .query_row(
+            "SELECT is_on, folders FROM host_control WHERE hub = ?1",
+            [db::key(hub)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(unavailable)?;
+    let Some((on, folders)) = row else {
+        return Ok(Setting::default());
+    };
+    let folders: Vec<Value> = serde_json::from_str(&folders).map_err(unavailable)?;
+    let folders: Option<Vec<Folder>> = folders.iter().map(Folder::from_json).collect();
+    Ok(Setting {
+        on,
+        folders: folders.ok_or_else(|| unavailable("the list of folders cannot be read"))?,
+    })
+}
+
+/// Turns host control on for the person `by`. The caller has checked the protection. Creates the
+/// work folder.
+#[cfg(unix)]
+pub fn turn_on(hub: &Path, places: &Places, by: &str, now_ms: i64) -> Result<(), Refused> {
+    make_work_folder(places)?;
+    change(hub, by, now_ms, |s| s.on = true)
+}
+
+pub fn turn_off(hub: &Path, by: &str, now_ms: i64) -> Result<(), Refused> {
+    change(hub, by, now_ms, |s| s.on = false)
+}
+
+/// Replaces the listed folders. Each is resolved first, so a link cannot hide where it leads.
+pub fn set_folders(
+    hub: &Path,
+    folders: &[Folder],
+    places: &Places,
+    by: &str,
+    now_ms: i64,
+) -> Result<(), Refused> {
+    let mut list = Vec::new();
+    for folder in folders {
+        let path = folder.path.canonicalize().ok().filter(|p| p.is_dir());
+        let path = path.ok_or_else(|| {
+            let why = "is not a folder the hub can open.";
+            no_folder("folder_missing", &folder.path, why)
+        })?;
+        // The page and the audit show the path as text.
+        let text = path
+            .to_str()
+            .ok_or_else(|| no_folder("folder_name", &path, "has a name that is not text."))?;
+        check_visible(text)?;
+        check_folder(&path, folder.access, places)?;
+        list.push(Folder {
+            path,
+            access: folder.access,
+        });
+    }
+    let setting = Setting {
+        on: false,
+        folders: list,
+    };
+    check_overlaps(&setting.all_folders(places))?;
+    change(hub, by, now_ms, |s| s.folders = setting.folders)
+}
+
+/// Writes the setting and one audit line per change, all or nothing.
+fn change(
+    hub: &Path,
+    by: &str,
+    now_ms: i64,
+    edit: impl FnOnce(&mut Setting),
+) -> Result<(), Refused> {
+    let mut c = db::open_default().map_err(unavailable)?;
+    let tx = db::immediate(&mut c).map_err(unavailable)?;
+    let old = load_in(&tx, hub)?;
+    let mut new = old.clone();
+    edit(&mut new);
+    if new == old {
+        return Ok(());
+    }
+    let list = |s: &Setting| s.folders.iter().map(Folder::to_json).collect::<Value>();
+    let key = db::key(hub);
+    tx.execute(
+        "INSERT INTO host_control(hub, is_on, folders, \"by\", at_ms) VALUES(?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(hub) DO UPDATE SET is_on = ?2, folders = ?3, \"by\" = ?4, at_ms = ?5",
+        params![key, new.on, list(&new).to_string(), by, now_ms],
+    )
+    .map_err(unavailable)?;
+    for (name, from, to) in [
+        ("on", json!(old.on), json!(new.on)),
+        ("folders", list(&old), list(&new)),
+    ] {
+        if from != to {
+            let line = json!({"group": "host_control", "key": name, "old": from, "new": to,
+                "actor": by, "via": Via::Board.as_str(), "at": util::iso(now_ms)});
+            audit::append_in(&tx, &key, "settings", &line).map_err(unavailable)?;
+        }
+    }
+    tx.commit().map_err(unavailable)
+}
+
+/// Creates the work folder, only for the user. A link or a file of that name is refused: a command
+/// would write where it leads.
+#[cfg(unix)]
+fn make_work_folder(places: &Places) -> Result<(), Refused> {
+    use std::os::unix::fs::DirBuilderExt;
+    let path = places.work_folder();
+    check_folder(&path, Access::Write, places)?;
+    match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(unavailable(format!("{}: {e}", path.display()))),
+    }
+    let meta = std::fs::symlink_metadata(&path).map_err(unavailable)?;
+    if !meta.is_dir() {
+        let why = "is a link or a file. Commands need a folder of that name: move it away.";
+        return Err(refuse(
+            409,
+            "work_folder",
+            format!("{} {why}", path.display()),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(all(test, unix))]
@@ -423,5 +695,169 @@ mod tests {
             let name = format!("U+{:04X}", u32::from(c));
             assert!(e.message.contains(&name), "{}", e.message);
         }
+    }
+
+    /// A hub of its own and a user home with nothing in it.
+    fn fixture(name: &str) -> (PathBuf, Places) {
+        let d = std::env::temp_dir().join(format!("dtech-aidlc-host-{name}-{}", util::uniq()));
+        std::fs::create_dir_all(d.join("hub")).unwrap();
+        std::fs::create_dir_all(d.join("me")).unwrap();
+        let d = d.canonicalize().unwrap();
+        let places = Places {
+            hub_data: vec![d.join("hub")],
+            home: d.join("me"),
+            ..Places::default()
+        };
+        (d.join("hub"), places)
+    }
+
+    fn audit_lines(hub: &Path) -> Vec<Value> {
+        audit::lines(audit::Scope::Hub(hub), "settings").unwrap()
+    }
+
+    /// AC2, AC15: off without a row; each choice is stored with its audit line.
+    #[test]
+    fn setting_is_off_until_a_person_turns_it_on() {
+        use std::os::unix::fs::PermissionsExt;
+        let (hub, places) = fixture("on");
+        assert_eq!(load(&hub), Ok(Setting::default()));
+
+        turn_on(&hub, &places, "ana", 1).unwrap();
+
+        assert!(load(&hub).unwrap().on, "each load opens the file again");
+        let mode = places
+            .work_folder()
+            .metadata()
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+        turn_on(&hub, &places, "ana", 2).unwrap();
+        turn_off(&hub, "bo", 3).unwrap();
+        assert!(!load(&hub).unwrap().on);
+        let lines = audit_lines(&hub);
+        let seen: Vec<_> = lines
+            .iter()
+            .map(|l| (&l["group"], &l["key"], &l["new"], &l["actor"]))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    &json!("host_control"),
+                    &json!("on"),
+                    &json!(true),
+                    &json!("ana")
+                ),
+                (
+                    &json!("host_control"),
+                    &json!("on"),
+                    &json!(false),
+                    &json!("bo")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn setting_without_an_audit_line_is_not_changed() {
+        let (hub, places) = fixture("audit");
+        let c = db::open_default().unwrap();
+        c.execute_batch(&format!(
+            "CREATE TRIGGER \"no-{0}\" BEFORE INSERT ON audit WHEN NEW.scope = '{0}'
+             BEGIN SELECT RAISE(ABORT, 'no audit'); END;",
+            db::key(&hub)
+        ))
+        .unwrap();
+
+        let refused = turn_on(&hub, &places, "ana", 1).unwrap_err();
+
+        c.execute_batch(&format!("DROP TRIGGER \"no-{}\";", db::key(&hub)))
+            .unwrap();
+        assert_eq!(refused.status, 500);
+        assert_eq!(load(&hub), Ok(Setting::default()));
+    }
+
+    #[test]
+    fn work_folder_that_is_a_link_or_a_file_is_refused() {
+        let (hub, places) = fixture("link");
+        std::os::unix::fs::symlink(&hub, places.work_folder()).unwrap();
+        let of = || turn_on(&hub, &places, "ana", 1).map_err(|e| e.code);
+        assert_eq!(of(), Err("work_folder"));
+        std::fs::remove_file(places.work_folder()).unwrap();
+        std::fs::write(places.work_folder(), "").unwrap();
+        assert_eq!(of(), Err("work_folder"));
+        assert!(!load(&hub).unwrap().on);
+    }
+
+    /// AC11: a listed folder is stored as what it leads to, and refused by where it leads.
+    #[test]
+    fn folders_are_resolved_before_they_are_checked() {
+        let (hub, places) = fixture("folders");
+        let data = places.home.join("data");
+        std::fs::create_dir(&data).unwrap();
+        let link = |name: &str, to: &Path| {
+            let path = places.home.join(name);
+            std::os::unix::fs::symlink(to, &path).unwrap();
+            path
+        };
+        let set = |path: PathBuf, access| {
+            set_folders(&hub, &[Folder { path, access }], &places, "ana", 1).map_err(|e| e.code)
+        };
+        assert_eq!(set(link("a", &data), Access::Write), Ok(()));
+        let stored = [Folder {
+            path: data.clone(),
+            access: Access::Write,
+        }];
+        assert_eq!(load(&hub).unwrap().folders, stored);
+        assert_eq!(set(link("b", &hub), Access::Read), Err("folder_hub_data"));
+        assert_eq!(
+            set(link("c", Path::new("/etc")), Access::Write),
+            Err("folder_programs")
+        );
+        assert_eq!(
+            set(places.home.join("none"), Access::Read),
+            Err("folder_missing")
+        );
+        let hidden = places.home.join("a\u{202e}b");
+        std::fs::create_dir(&hidden).unwrap();
+        assert_eq!(set(hidden, Access::Read), Err("hidden_character"));
+        let below_work = places.work_folder().join("x");
+        std::fs::create_dir_all(&below_work).unwrap();
+        assert_eq!(set(below_work, Access::Read), Err("already_covered"));
+        assert_eq!(
+            load(&hub).unwrap().folders,
+            stored,
+            "a refusal changes nothing"
+        );
+    }
+
+    #[test]
+    fn places_hold_the_hub_the_programs_and_what_links_lead_to() {
+        let (hub, places) = fixture("places");
+        let root = places.home.parent().unwrap();
+        let machine = root.join("machine");
+        home::register(&machine, &hub, true).unwrap();
+        let bin = root.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(root.join("me/gh-real"), "").unwrap();
+        std::os::unix::fs::symlink(root.join("me/gh-real"), bin.join("gh")).unwrap();
+        let env = [
+            ("HOME", places.home.clone()),
+            ("PATH", bin.clone()),
+            ("DTECH_AIDLC_SECRET_DIR", root.join("secrets")),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_str().unwrap().to_owned()));
+
+        let got = Places::of(&machine, &env).unwrap();
+
+        assert_eq!(got.home, places.home);
+        for data in [&machine, &hub, &root.join("secrets")] {
+            assert!(got.hub_data.contains(data), "{}", data.display());
+        }
+        for folder in [&bin, &places.home] {
+            assert!(got.programs.contains(folder), "{}", folder.display());
+        }
+        assert!(Places::of(&machine, &env[1..]).is_err(), "no HOME");
     }
 }
