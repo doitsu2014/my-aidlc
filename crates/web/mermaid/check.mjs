@@ -8,6 +8,7 @@
 //   touch crates/web/build.rs && cargo build --locked -p dtech-aidlc -p dtech-aidlc-web
 // Env: CHROME (default /usr/bin/google-chrome), BIN_DIR (default ../../../target/debug), SHOTS=<dir> (optional PNGs).
 // Prints one `ok <name>` or `FAIL <name>` line per check, never the token, and exits non-zero on a failure.
+// A `note request_failed <path> <reason> after <n> ms` line says why a page file did not load; it changes no result.
 // CI runs it in the `site` job. Needs Node 22.12 or newer (puppeteer-core); takes about 4 minutes.
 // Waits are measured with the monotonic `performance.now()`: a wall clock that jumps would shift them.
 //
@@ -189,6 +190,16 @@ async function withPage(address, { frame = real, limit = 60000 } = {}, body) {
   try {
     await page.setViewport({ width: 1280, height: 900 });
     page.on("pageerror", (e) => seen.errors.push(reason(e)));
+    // Information only: why a page file did not load. `/mermaid-frame` is left out: its faults are made on purpose.
+    const asked = new Map();
+    const note = (request, why) => {
+      const { pathname } = new URL(request.url());
+      if (pathname === "/mermaid-frame" || why === "net::ERR_ABORTED") return;
+      console.log(redact(`note request_failed ${pathname} ${why} after ${Math.round(performance.now() - asked.get(request))} ms`));
+    };
+    page.on("request", (request) => asked.set(request, performance.now()));
+    page.on("requestfailed", (request) => note(request, request.failure()?.errorText));
+    page.on("response", (response) => { if (response.status() >= 400) note(response.request(), `status ${response.status()}`); });
     await page.exposeFunction("__violation", (v) => violations.push(`${address}: ${v}`));
     await page.evaluateOnNewDocument(() => {
       document.addEventListener("securitypolicyviolation", (e) => window.__violation(`${e.violatedDirective} ${e.blockedURI} ${e.sample}`));

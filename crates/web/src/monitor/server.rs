@@ -1,8 +1,8 @@
 //! The transport: axum on hyper, HTTP/1.1 only, one request per connection. `guard` applies the
 //! `http::check` rules and the security headers to every response; `api` hands `/api` requests
 //! to `http::route` on the blocking pool. Limits: 16 connections (then 503 `busy`, from at most
-//! 16 busy writers), an 8 KiB head, 5 s for the head and the body, 1 s for a blocked write, the
-//! `http::MAX_BODY` caps.
+//! 16 busy writers), an 8 KiB head, 5 s for the head and the body, 1 s for a blocked write (30 s for
+//! at most 8 of them), the `http::MAX_BODY` caps.
 
 use super::http::{self, Ctx, Request};
 use crate::app::{shell, App, Mode};
@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// CFG-010.
 const MAX_CONNECTIONS: usize = 16;
@@ -35,6 +36,13 @@ const MAX_HEAD: usize = 8 * 1024;
 /// How long one write or flush may stay blocked on a client that does not read (the old
 /// server's write timeout).
 const WRITE_STALL: Duration = Duration::from_secs(1);
+/// How long it may stay blocked in all, counted from the start, when it holds one of the
+/// `PATIENT_WRITES` permits.
+const WRITE_STALL_MAX: Duration = Duration::from_secs(30);
+/// The most connections whose write may stay blocked past `WRITE_STALL`: a browser's 6 fit in, and
+/// `MAX_CONNECTIONS` less these and the 2 image uploads leaves 6 slots for another browser. It
+/// counts only after `WRITE_STALL`: before that, clients that do not read can hold every slot.
+const PATIENT_WRITES: usize = 8;
 /// The most `write_busy` tasks at once; past it an over-cap connection is dropped at once.
 const BUSY_WRITERS: usize = 16;
 /// The highest number of concurrent `write_busy` tasks seen (test builds only).
@@ -344,17 +352,31 @@ fn busy_bytes() -> Vec<u8> {
     .into_bytes()
 }
 
-/// Fails a write or flush that stays `Pending` for `WRITE_STALL` with `TimedOut`, so a client
-/// that stops reading frees its connection slot. Reads, and a handler that has not written yet,
-/// are never timed: the timer is armed only by a `Pending` write and cleared by any progress.
+/// Fails a write or flush that stays `Pending` with `TimedOut`, so a client that stops reading
+/// frees its connection slot: after `WRITE_STALL`, or after `max` if one of the `patient` permits
+/// is free at that moment. Any progress clears the timer and gives the permit back. Reads, and a
+/// handler that has not written yet, are never timed: only a `Pending` write arms the timer.
 struct WriteStall<S> {
     inner: S,
-    stall: Option<Pin<Box<tokio::time::Sleep>>>,
+    patient: Arc<Semaphore>,
+    max: Duration,
+    stall: Option<Stall>,
+}
+
+/// One blocked write.
+struct Stall {
+    timer: Pin<Box<tokio::time::Sleep>>,
+    permit: Option<OwnedSemaphorePermit>,
 }
 
 impl<S> WriteStall<S> {
-    fn new(inner: S) -> Self {
-        WriteStall { inner, stall: None }
+    fn new(inner: S, patient: Arc<Semaphore>) -> Self {
+        WriteStall {
+            inner,
+            patient,
+            max: WRITE_STALL_MAX,
+            stall: None,
+        }
     }
 
     fn timed<T>(&mut self, cx: &mut Context<'_>, r: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
@@ -362,15 +384,25 @@ impl<S> WriteStall<S> {
             self.stall = None;
             return r;
         }
-        let stall = self
-            .stall
-            .get_or_insert_with(|| Box::pin(tokio::time::sleep(WRITE_STALL)));
-        if stall.as_mut().poll(cx).is_ready() {
-            self.stall = None;
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "write stalled",
-            )));
+        let stall = self.stall.get_or_insert_with(|| Stall {
+            timer: Box::pin(tokio::time::sleep(WRITE_STALL)),
+            permit: None,
+        });
+        while stall.timer.as_mut().poll(cx).is_ready() {
+            let permit = match stall.permit {
+                None => self.patient.clone().try_acquire_owned().ok(),
+                Some(_) => None,
+            };
+            if permit.is_none() {
+                self.stall = None;
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "write stalled",
+                )));
+            }
+            stall.permit = permit;
+            let end = stall.timer.deadline() + self.max.saturating_sub(WRITE_STALL);
+            stall.timer.as_mut().reset(end);
         }
         Poll::Pending
     }
@@ -438,8 +470,9 @@ pub(crate) async fn serve(
             std::process::exit(1)
         }
     };
-    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
-    let busy_writers = Arc::new(tokio::sync::Semaphore::new(BUSY_WRITERS));
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let patient = Arc::new(Semaphore::new(PATIENT_WRITES));
+    let busy_writers = Arc::new(Semaphore::new(BUSY_WRITERS));
     let busy: Arc<[u8]> = busy_bytes().into();
     let app = router(ctx);
     tokio::pin!(shutdown);
@@ -473,6 +506,7 @@ pub(crate) async fn serve(
                 req.extensions_mut().insert(accepted);
                 hyper::service::Service::call(&svc, req)
             });
+        let stream = WriteStall::new(stream, patient.clone());
         tokio::spawn(async move {
             let _permit = permit;
             let _ = hyper::server::conn::http1::Builder::new()
@@ -481,7 +515,7 @@ pub(crate) async fn serve(
                 .header_read_timeout(DEADLINE)
                 .max_buf_size(MAX_HEAD)
                 .title_case_headers(true)
-                .serve_connection(TokioIo::new(WriteStall::new(stream)), svc)
+                .serve_connection(TokioIo::new(stream), svc)
                 .await;
         });
     }
@@ -1134,6 +1168,8 @@ mod tests {
                 s
             })
             .collect();
+        // Both must be in before the third asks, or it takes a place itself and waits for its body.
+        std::thread::sleep(std::time::Duration::from_millis(300));
         let start = std::time::Instant::now();
         while !exchange(port, good.as_bytes()).starts_with("HTTP/1.1 429 ") {
             assert!(start.elapsed().as_secs() < 5, "a third upload was let in");
@@ -1193,7 +1229,7 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         runtime().block_on(async {
             let (a, _held_reader) = tokio::io::duplex(64);
-            let mut w = super::WriteStall::new(a);
+            let mut w = super::WriteStall::new(a, Arc::new(tokio::sync::Semaphore::new(0)));
             let start = std::time::Instant::now();
             let r = tokio::time::timeout(
                 std::time::Duration::from_secs(5),
@@ -1208,6 +1244,141 @@ mod tests {
                 start.elapsed()
             );
         });
+    }
+
+    /// With a free permit a blocked write outlives `WRITE_STALL`, ends at the limit, and gives
+    /// the permit back; progress gives it back at once.
+    #[test]
+    fn write_stall_with_a_permit_ends_at_the_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let secs = std::time::Duration::from_secs;
+        runtime().block_on(async {
+            let patient = Arc::new(tokio::sync::Semaphore::new(1));
+            let (a, mut reader) = tokio::io::duplex(64);
+            let mut w = super::WriteStall::new(a, patient.clone());
+            w.max = secs(3);
+            let start = std::time::Instant::now();
+            let write = tokio::spawn(async move { w.write_all(&[b'x'; 160]).await.map(|()| w) });
+            tokio::time::sleep(secs(2)).await;
+            assert!(!write.is_finished(), "closed although it holds a permit");
+            assert_eq!(patient.available_permits(), 0);
+            reader.read_exact(&mut [0; 64]).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert_eq!(patient.available_permits(), 1);
+            let r = tokio::time::timeout(secs(10), write)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(r.err().unwrap().kind(), std::io::ErrorKind::TimedOut);
+            // 2 s, then the whole limit again from the progress on.
+            let took = start.elapsed();
+            assert!(took > secs(4) && took < secs(7), "{took:?}");
+            assert_eq!(patient.available_permits(), 1);
+        });
+    }
+
+    /// A connection with a small receive buffer that has asked for nothing yet.
+    async fn quiet(port: u16) -> tokio::net::TcpStream {
+        let s = tokio::net::TcpSocket::new_v4().unwrap();
+        s.set_recv_buffer_size(16 * 1024).unwrap();
+        s.connect(([127, 0, 0, 1], port).into()).await.unwrap()
+    }
+
+    /// Asks for a response (2.6 MB) that does not fit in the socket buffers, and reads none of it.
+    async fn ask(s: &mut tokio::net::TcpStream, port: u16) {
+        use tokio::io::AsyncWriteExt;
+        let raw = format!("GET /mermaid-frame HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        s.write_all(raw.as_bytes()).await.unwrap();
+    }
+
+    /// Reads to the end: the status line, the body bytes read and `Content-Length`.
+    async fn read_all(mut s: tokio::net::TcpStream) -> (String, usize, usize) {
+        use tokio::io::AsyncReadExt;
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out).await;
+        let Some(end) = out.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return ("no answer".into(), 0, 0);
+        };
+        let head = String::from_utf8_lossy(&out[..end]).to_lowercase();
+        let status = head.lines().next().unwrap().to_owned();
+        let length = head.split("content-length: ").nth(1).unwrap();
+        let length = length.lines().next().unwrap().parse().unwrap();
+        (status, out.len() - end - 4, length)
+    }
+
+    /// A 200 with every byte its `Content-Length` promised.
+    fn is_whole((status, n, length): &(String, usize, usize)) -> bool {
+        status.starts_with("http/1.1 200") && n == length
+    }
+
+    /// One browser opens up to 6 connections to a host; each pauses its reading for 3 s.
+    #[test]
+    fn paused_readers_get_the_whole_response() {
+        let (ctx, parent, _) = fixture(&[]);
+        let port = spawn_server(&ctx);
+        runtime().block_on(async {
+            let mut paused = Vec::new();
+            for _ in 0..6 {
+                let mut s = quiet(port).await;
+                ask(&mut s, port).await;
+                paused.push(s);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            let mut got = Vec::new();
+            for s in paused {
+                got.push(read_all(s).await);
+            }
+            assert!(got.iter().all(is_whole), "{got:?}");
+        });
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// `stalled` clients never read. 2.5 s later 6 connections are open at the same time, before
+    /// any of them asks, so each needs its own slot: all 6 are served within 5 s.
+    fn six_are_served_beside(stalled: usize) {
+        let (ctx, parent, _) = fixture(&[]);
+        let port = spawn_server(&ctx);
+        runtime().block_on(async {
+            let mut held = Vec::new();
+            for _ in 0..stalled {
+                let mut s = quiet(port).await;
+                ask(&mut s, port).await;
+                held.push(s);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            let mut six = Vec::new();
+            for _ in 0..6 {
+                six.push(quiet(port).await);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            for s in &mut six {
+                ask(s, port).await;
+            }
+            let six: Vec<_> = six.into_iter().map(|s| tokio::spawn(read_all(s))).collect();
+            let mut got = Vec::new();
+            for s in six {
+                let s = tokio::time::timeout(std::time::Duration::from_secs(5), s);
+                got.push(s.await.expect("served within 5 s").unwrap());
+            }
+            assert!(got.iter().all(is_whole), "{stalled} stalled: {got:?}");
+            drop(held);
+        });
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn six_requests_are_served_beside_16_unread() {
+        six_are_served_beside(16);
+    }
+
+    #[test]
+    fn six_requests_are_served_beside_15_unread() {
+        six_are_served_beside(15);
+    }
+
+    #[test]
+    fn six_requests_are_served_beside_12_unread() {
+        six_are_served_beside(12);
     }
 
     /// P3b AC7: over-cap clients that send a whole request read a headered 503, and the busy
