@@ -94,6 +94,8 @@ jobs:
         os: [ubuntu-22.04, ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
     env:
       HOST_CONTRACT: 1
+      # With debug information the web crate alone takes 17 GB on Linux, more than a runner may have.
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v7
 
@@ -160,6 +162,8 @@ jobs:
     timeout-minutes: 150
     env:
       HOST_CONTRACT: 1
+      # With debug information the web crate alone takes 17 GB on Linux, more than a runner may have.
+      CARGO_PROFILE_DEV_DEBUG: 0
       # The last version before the install files.
       OLD_VERSION: 2.42.1
       OLD_COMMIT: 0f4b74e
