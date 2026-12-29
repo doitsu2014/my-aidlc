@@ -583,3 +583,15 @@ fn assistant_tools_round_trip_over_stdio() {
     let not_a_hub = app(&home, &["assistant-tools", "--hub", "/", "--chat", "c"]);
     assert_eq!(run_bounded(not_a_hub).status.code(), Some(1));
 }
+
+#[test]
+fn version_flag_prints_the_cargo_version() {
+    let home = tmp();
+    let out = run_bounded(app(&home, &["--version"]));
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("dtech-aidlc-web {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(std::fs::read_dir(&home).unwrap().next().is_none());
+}

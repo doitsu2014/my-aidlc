@@ -8,7 +8,9 @@ const USAGE: &str = "\
 dtech-aidlc-web [--port <n>] [--hub <name>] [--no-run]
     dashboard for all registered repos on 127.0.0.1 (default port 7420);
     --hub picks the registered hub whose board opens and runs its queued intents;
-    --no-run serves the board without running queued intents";
+    --no-run serves the board without running queued intents
+dtech-aidlc-web --version
+    print the version";
 
 /// The parsed flags.
 #[cfg(feature = "ssr")]
@@ -51,6 +53,10 @@ fn main() -> ExitCode {
         Some("help" | "--help" | "-h")
     ) {
         println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if args == ["--version"] {
+        println!("dtech-aidlc-web {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     if let ["assistant-tools", rest @ ..] = &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
