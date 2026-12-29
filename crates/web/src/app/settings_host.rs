@@ -121,12 +121,14 @@ pub(super) fn HostPanel() -> impl IntoView {
     };
     let working = move || page.working.get().unwrap_or_default();
     ui! {
-        <div id="host-control" class="flex flex-col gap-4">
+        <div id="host-control" class="flex flex-col gap-2.5 md:gap-4">
             <div class="card-hd -mx-4 -mt-4"><h2 id="host-title" tabindex="-1" class="m-0 text-sm font-semibold">"Host control"</h2><span class="flex-1"></span>{badge}</div>
             <p class="m-0 text-sm">"The Assistant can propose shell commands for this machine. Each one runs only after a person confirms the exact command."</p>
             {body}
-            <p class="m-0 text-sm text-muted" role="status">{working}</p>
-            <p id="host-problem" class="m-0 text-sm err" role="alert">{page.problem}</p>
+            <div>
+                <p class="m-0 text-sm text-muted" role="status">{working}</p>
+                <p id="host-problem" class="m-0 text-sm err" role="alert">{page.problem}</p>
+            </div>
         </div>
     }
 }
@@ -164,7 +166,7 @@ fn HostView(page: Page, view: Value) -> impl IntoView {
         {before}
         {not}
         <Folders page work=text(&view["work_folder"]) folders=rows_of(&view["folders"])/>
-        <p class="m-0 text-xs text-muted">"If you run a file from a \"Read and write\" folder yourself, it runs with your full rights. Look at it first. In a \"Read\" folder a command can still change the mode, the times and the group of your files, but not what is in them."</p>
+        <p class="m-0 text-xs text-muted">"If you run a file from a \"Read and write\" folder yourself, it runs with your full rights. Look at it first. In a \"Read\" folder a command can still change the mode, times and group of your files, but not their content."</p>
         {actions}
         {recent}
     }
