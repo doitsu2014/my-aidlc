@@ -57,6 +57,11 @@ fn main() -> ExitCode {
     {
         return assistant_tools(rest);
     }
+    // The parts of a host command, started by the hub itself: not in the usage.
+    #[cfg(target_os = "linux")]
+    if let [part @ "host-inner"] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        return host_command(part);
+    }
     let Ok(o) = parse(&args) else {
         return usage_error();
     };
@@ -96,6 +101,13 @@ fn assistant_tools(args: &[&str]) -> ExitCode {
         keychain: Keychain::from_env(&spawn::utf8_env(std::env::vars_os())),
     };
     let code = assistant_tools::serve(&ctx, std::io::stdin().lock(), std::io::stdout().lock());
+    ExitCode::from(u8::from(code != 0))
+}
+
+#[cfg(all(feature = "ssr", target_os = "linux"))]
+fn host_command(part: &str) -> ExitCode {
+    use dtech_aidlc_core::host_run::{inner, job::Program};
+    let code = inner::main(&Program::this(part));
     ExitCode::from(u8::from(code != 0))
 }
 
