@@ -119,6 +119,7 @@ pub fn parent(pid: i32) -> Option<i32> {
     parent_in(&String::from_utf8_lossy(&stat))
 }
 
+#[cfg(target_os = "linux")]
 fn parent_in(stat: &str) -> Option<i32> {
     // The name before it can hold spaces and brackets.
     let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
