@@ -98,9 +98,10 @@ export async function until(probe, limit = 15000) {
 }
 
 export class Hub {
-  constructor() {
+  /** With `ownHome` it also has a `HOME` of its own, for what the hub makes there. Host control closes `/tmp`, so all is in `/var/tmp` then. */
+  constructor({ ownHome = false } = {}) {
     // The real path: macOS links its temp folder.
-    this.tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "aidlc-browser-check-")));
+    this.tmp = fs.realpathSync(fs.mkdtempSync(ownHome ? "/var/tmp/aidlc-h-browser-" : path.join(os.tmpdir(), "aidlc-browser-check-")));
     this.home = path.join(this.tmp, "home");
     this.dir = path.join(this.tmp, "sample-hub");
     this.aidlc = path.join(this.dir, ".dtech-aidlc");
@@ -121,6 +122,10 @@ export class Hub {
       DTECH_AIDLC_GH: path.join(this.tools, "gh"),
       DTECH_AIDLC_FAKE_KEYCHAIN: path.join(this.tmp, "keychain"),
     };
+    if (ownHome) {
+      this.env.HOME = path.join(this.tmp, "sam");
+      fs.mkdirSync(this.env.HOME);
+    }
     // An agent may run these scripts: its session must not look like the hub's. Monitor needs telemetry.
     for (const name of ["CLAUDECODE", "DTECH_AIDLC_INTENT", "DTECH_AIDLC_ROOT", "DTECH_AIDLC_TELEMETRY"]) delete this.env[name];
     this.cli(["init", "--hub", this.dir, "--name", "Sample hub"]);
