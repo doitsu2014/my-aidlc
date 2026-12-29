@@ -815,3 +815,113 @@ fn no_action_kind_names_the_setting() {
     let list = assistant_tools::tool_list(true).to_string();
     assert!(!list.contains("host_control"), "{list}");
 }
+
+// ---- After a rollback ----
+
+/// What 2.42.1 reads of a chat: its query, copied from `assistant::proposals` at 0f4b74e.
+fn read_by_2_42_1(f: &Fixture) -> Vec<Value> {
+    let c = db::open_default().unwrap();
+    let mut st = c
+        .prepare(
+            "SELECT json_object('id', id, 'at_ms', at_ms,
+                'state', iif(state = 'open' AND ?3 - at_ms >= ?4, 'expired', state),
+                'action', json_extract(json, '$.action'),
+                'result', json_extract(json, '$.result'), 'error', json_extract(json, '$.error'))
+             FROM assistant_actions WHERE hub = ?1 AND chat = ?2 ORDER BY id",
+        )
+        .unwrap();
+    let values = rusqlite::params![db::key(&f.hub), f.chat, util::now_ms(), 15 * 60_000];
+    let rows = st.query_map(values, |r| r.get::<_, String>(0)).unwrap();
+    rows.map(|t| serde_json::from_str(&t.unwrap()).unwrap())
+        .collect()
+}
+
+/// The words of its card, copied from `action_state` in `assistant_log.rs` at 0f4b74e.
+fn card_of_2_42_1(proposal: &Value) -> String {
+    match proposal["state"].as_str().unwrap_or_default() {
+        "open" => {
+            "Nothing changes until you confirm. Expires 15 minutes after it was proposed.".into()
+        }
+        "expired" => "Expired after 15 minutes. Nothing changed; ask for it again.".into(),
+        "dismissed" => "Dismissed. Nothing changed.".into(),
+        "done" => "Done. Confirmed by a person, through the Assistant.".into(),
+        "failed" => format!("Not done: {}", proposal["error"].as_str().unwrap()),
+        _ => {
+            "Result unknown: the hub stopped while it ran. Look at the board before you ask again."
+                .into()
+        }
+    }
+}
+
+/// AC32, with the queries of 2.42.1: every state has the words of the spec's table, none has a
+/// result, and nothing is lost for the newer version.
+#[test]
+fn older_hub_reads_every_state_without_an_error() {
+    const UNKNOWN: &str = "Result unknown: the hub stopped while it ran.";
+    let f = Fixture::new();
+    let big: Vec<Frame> = std::iter::once(Frame::Ready)
+        .chain((0..65).map(|_| Frame::Output(vec![b'x'; 1024 * 1024])))
+        .collect();
+    let failed = Frame::Failed {
+        check: "sockets".into(),
+        why: "a test".into(),
+    };
+    let cases = [
+        ("done", vec![Frame::Ready, ends(1)], "Done. Confirmed by a person"),
+        ("stopped", vec![Frame::Ready], "Not done: Stopped by a person after 0 seconds. What it had already changed stays."),
+        ("timed_out", vec![Frame::Ready], "Not done: Stopped at its time limit, after 1 second. What it had already changed stays."),
+        ("output_limit", big, "Not done: Stopped after"),
+        ("failed", vec![failed], "Not done: Nothing ran. sockets: a test"),
+        ("interrupted", vec![Frame::Ready, Frame::Lost], UNKNOWN),
+        ("running", vec![Frame::Ready], UNKNOWN),
+    ];
+    let mut expected = Vec::new();
+    for (state, frames, words) in cases {
+        f.fake.set(|s| s.frames = frames);
+        let limit = if state == "timed_out" { 1 } else { 60 };
+        let id = f
+            .propose(json!({"command": "ls", "limit_s": limit}))
+            .unwrap();
+        let _ = f.press(id, &f.shown(id), util::now_ms());
+        if state == "stopped" {
+            f.host.stop(id).unwrap();
+        }
+        if state != "running" {
+            f.until(|| !f.host.is_busy());
+        }
+        assert_eq!(f.host.view(id).unwrap()["state"], state);
+        expected.push(words);
+    }
+    f.propose(json!({"command": "ls"})).unwrap();
+    expected.push("Nothing changes until you confirm.");
+
+    let old = read_by_2_42_1(&f);
+    assert_eq!(old.len(), expected.len());
+    for (proposal, words) in old.iter().zip(expected) {
+        let card = card_of_2_42_1(proposal);
+        assert!(card.starts_with(words), "{card}");
+        assert_eq!(proposal["result"], Value::Null);
+        assert_eq!(proposal["action"]["command"], "ls");
+        // The kinds it can confirm.
+        let kinds = [
+            "create_task",
+            "edit_task",
+            "start",
+            "run",
+            "retry",
+            "pause",
+            "answer",
+            "approve",
+            "reject",
+            "go_back",
+        ];
+        let kind = proposal["action"]["kind"].as_str().unwrap();
+        assert!(!kinds.contains(&kind), "{kind}");
+    }
+    let states: Vec<_> = f
+        .page()
+        .iter()
+        .map(|p| p["host"]["state"].clone())
+        .collect();
+    assert_eq!(states[..2], ["done", "stopped"]);
+}
