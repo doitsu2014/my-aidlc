@@ -75,7 +75,7 @@ js-sys = { version = "0.3.107", optional = true }
 wasm-bindgen-futures = { version = "0.4.80", optional = true }
 
 [dev-dependencies]
-sha2 = "0.10.9"
+sha2 = { workspace = true }
 tower = { version = "0.5.3", features = ["util"] }
 
 [[bin]]

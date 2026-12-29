@@ -1,11 +1,13 @@
 //! Where releases come from: GitHub, or in a debug build a server of a test on this machine.
 
 use super::Version;
-use crate::ai_http;
+use crate::ai_http::{self, Only};
 use serde_json::Value;
+use std::path::Path;
 
 const REPO: &str = "doitsu2014/my-aidlc";
 const CHECK_SECS: u64 = 30;
+const DOWNLOAD_SECS: u64 = 10 * 60;
 
 /// A published release.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,6 +20,15 @@ pub struct Release {
 pub trait ReleaseSource: Send + Sync {
     /// The newest published release. An error is one plain sentence for the page.
     fn latest(&self) -> Result<Release, String>;
+
+    /// Downloads `file` of the release `version` to the new file `to`, at most `max_bytes`.
+    fn download(
+        &self,
+        version: Version,
+        file: &str,
+        to: &Path,
+        max_bytes: u64,
+    ) -> Result<(), String>;
 }
 
 /// The address of the release notes of `version`.
@@ -64,7 +75,24 @@ impl Address {
             Address::Nobody => None,
         }
     }
+
+    /// The address of a release file, and what a download of it may use.
+    fn file_url(self, version: Version, file: &str) -> Option<(String, Only)> {
+        match self {
+            Address::GitHub => Some((
+                format!("https://github.com/{REPO}/releases/download/v{version}/{file}"),
+                Only::Https,
+            )),
+            Address::Loopback(port) => Some((
+                format!("http://127.0.0.1:{port}/download/v{version}/{file}"),
+                Only::PlainLoopback,
+            )),
+            Address::Nobody => None,
+        }
+    }
 }
+
+const NOBODY: &str = "This is a debug build, which asks no release source.";
 
 /// The releases at an [`Address`], asked through `curl`.
 pub struct Published(pub Address);
@@ -72,7 +100,7 @@ pub struct Published(pub Address);
 impl ReleaseSource for Published {
     fn latest(&self) -> Result<Release, String> {
         let Some(url) = self.0.latest_url() else {
-            return Err("This is a debug build, which asks no release source.".into());
+            return Err(NOBODY.into());
         };
         let accept = ("Accept".into(), "application/vnd.github+json".into());
         let (status, body) = ai_http::get_json(&url, &[accept], CHECK_SECS)
@@ -81,6 +109,18 @@ impl ReleaseSource for Published {
             200 => read_release(&body),
             _ => Err(format!("GitHub answered with status {status}.")),
         }
+    }
+
+    fn download(
+        &self,
+        version: Version,
+        file: &str,
+        to: &Path,
+        max_bytes: u64,
+    ) -> Result<(), String> {
+        let (url, only) = self.0.file_url(version, file).ok_or(NOBODY)?;
+        ai_http::download(&url, only, to, max_bytes, DOWNLOAD_SECS)
+            .map_err(|e| format!("The download of {file} failed ({e})."))
     }
 }
 
@@ -135,7 +175,14 @@ mod tests {
             Some("http://127.0.0.1:7499"),
             Some("https://evil.test"),
         ] {
-            assert_eq!(Address::pick(false, set), Address::GitHub, "{set:?}");
+            let address = Address::pick(false, set);
+            assert_eq!(address, Address::GitHub, "{set:?}");
+            let version = Version::parse("2.44.0").unwrap();
+            let expected = "https://github.com/doitsu2014/my-aidlc/releases/download/v2.44.0/a";
+            assert_eq!(
+                address.file_url(version, "a"),
+                Some((expected.into(), Only::Https))
+            );
         }
     }
 

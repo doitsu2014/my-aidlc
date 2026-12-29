@@ -2,6 +2,8 @@
 //! answer and the last error in table `app` of the machine database. It changes no program file:
 //! that happens only when a person presses Update.
 
+#[cfg(unix)]
+pub mod fetch;
 pub mod hold;
 pub mod kind;
 pub mod source;
@@ -208,6 +210,10 @@ pub(crate) mod tests {
     impl ReleaseSource for Fake {
         fn latest(&self) -> Result<Release, String> {
             self.0.lock().unwrap().clone()
+        }
+
+        fn download(&self, _: Version, file: &str, _: &Path, _: u64) -> Result<(), String> {
+            panic!("a check downloads {file}")
         }
     }
 

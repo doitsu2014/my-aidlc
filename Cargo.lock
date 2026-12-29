@@ -396,6 +396,7 @@ version = "2.42.1"
 dependencies = [
  "rusqlite",
  "serde_json",
+ "sha2",
  "sysinfo",
 ]
 
