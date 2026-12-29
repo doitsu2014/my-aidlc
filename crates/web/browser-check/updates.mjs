@@ -160,8 +160,11 @@ await main(async () => {
     });
     const port = new URL(hub.origin).port;
     await hub.stop();
-    check("AC26", await says(pages[1280], "The hub does not answer. This page reconnects by itself."), "1280: the page says that the hub is away");
-    await shot(pages[1280], "reconnecting", 1280);
+    await everySize(async (page, width) => {
+      check("AC26", await says(page, "The hub does not answer. This page reconnects by itself."), `${width}: the page says that the hub is away`);
+      check("AC26", !(await scrollsSideways(page)), `${width} reconnecting: no sideways scroll`);
+      await shot(page, "reconnecting", width);
+    });
     releases.held = null;
     const sent = pages[1280].sent.length;
     await hub.serve({ bin, env, port });
