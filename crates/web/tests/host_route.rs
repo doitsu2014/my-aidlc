@@ -2,173 +2,18 @@
 //! holds, and a hub that ends leaves nothing behind.
 #![cfg(target_os = "linux")]
 
-use dtech_aidlc_core::{db, home, hub};
-use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+mod host;
 
-const BIN: &str = env!("CARGO_BIN_EXE_dtech-aidlc-web");
-const SETTING: &str = "/api/settings/host-control";
+use dtech_aidlc_core::db;
+use host::hub::{new_root, wait_until, Board, Hub, PATIENCE, SETTING};
+use host::BIN;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
 /// AC14: how long a process may outlive the hub.
 const LONGEST: Duration = Duration::from_secs(10);
-/// A check of the sandbox starts several processes, and CI machines are slow.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-/// A served hub with a home of its own, not in `/tmp`, which a command cannot use.
-struct Hub {
-    root: PathBuf,
-    server: Child,
-    port: u16,
-    token: String,
-}
-
-impl Hub {
-    fn new() -> Hub {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let n = N.fetch_add(1, Ordering::SeqCst);
-        let root = PathBuf::from(format!("/var/tmp/aidlc-h-route-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(root.join("me")).unwrap();
-        hub::init(&root.join("home"), &root.join("hub"), Some("Hub")).unwrap();
-        let token = home::token_or_create(&root.join("home")).unwrap();
-        let (server, port) = serve(&root);
-        let hub = Hub {
-            root,
-            server,
-            port,
-            token,
-        };
-        let on = hub.send("PUT", SETTING, json!({"on": true, "accept": true}));
-        assert_eq!(on["on"], true, "{on}");
-        hub
-    }
-
-    /// Starts the server again after it ended.
-    fn restart(&mut self) {
-        (self.server, self.port) = serve(&self.root);
-    }
-
-    fn home(&self) -> PathBuf {
-        self.root.join("home")
-    }
-
-    fn send(&self, method: &str, path: &str, body: Value) -> Value {
-        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        s.set_read_timeout(Some(PATIENCE)).unwrap();
-        let body = if method == "GET" {
-            String::new()
-        } else {
-            body.to_string()
-        };
-        let (at, token) = (format!("127.0.0.1:{}", self.port), &self.token);
-        write!(
-            s,
-            "{method} {path} HTTP/1.1\r\nHost: {at}\r\nOrigin: http://{at}\r\n\
-             Authorization: Bearer {token}\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut answer = String::new();
-        s.read_to_string(&mut answer).unwrap();
-        let (_, body) = answer.split_once("\r\n\r\n").unwrap();
-        serde_json::from_str(body).unwrap_or_else(|_| panic!("{answer}"))
-    }
-
-    /// Stands for the model: a proposal in a chat. Then a person confirms it.
-    fn confirm(&self, command: &str) -> i64 {
-        let c = db::open(&self.home()).unwrap();
-        let key = db::key(&self.root.join("hub"));
-        let folder = self.root.join("me/dtech-aidlc-files");
-        let folder = folder.to_str().unwrap();
-        let proposal = json!({"action": {"kind": "host_command", "command": command,
-            "folder": folder, "limit_s": 120, "reason": "A test."}});
-        c.execute(
-            "INSERT OR IGNORE INTO assistant_chats(hub, id, title, created_ms, updated_ms)
-             VALUES(?1, 'chat', 'Chat', 1, 1)",
-            [&key],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO assistant_actions(hub, chat, state, at_ms, json)
-             VALUES(?1, 'chat', 'open', CAST(strftime('%s', 'now') AS INTEGER) * 1000, ?2)",
-            [&key, &proposal.to_string()],
-        )
-        .unwrap();
-        let id = c.last_insert_rowid();
-        let shown = json!({"command": command, "folder": folder, "limit_s": 120});
-        let body = json!({"decision": "confirm", "shown": shown});
-        let told = self.send("POST", &format!("/api/assistant/actions/{id}"), body);
-        assert_eq!(told["state"], "running", "{told}");
-        id
-    }
-
-    fn view(&self, id: i64) -> Value {
-        self.send(
-            "GET",
-            &format!("/api/assistant/host-actions/{id}"),
-            Value::Null,
-        )
-    }
-
-    fn ended(&self, id: i64) -> Value {
-        wait_until("the command ends", PATIENCE, || {
-            self.view(id)["state"] != "running"
-        });
-        self.view(id)
-    }
-}
-
-impl Drop for Hub {
-    fn drop(&mut self) {
-        let _ = self.server.kill();
-        let _ = self.server.wait();
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
-fn serve(root: &Path) -> (Child, u16) {
-    let home = root.join("home");
-    let free = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = free.local_addr().unwrap().port().to_string();
-    drop(free);
-    let mut server = Command::new(BIN)
-        .args(["--no-run", "--port", &port, "--hub", "hub"])
-        .current_dir(&home)
-        .env("HOME", root.join("me"))
-        .env("DTECH_AIDLC_HOME", &home)
-        // Never the real tools or keychain.
-        .env("DTECH_AIDLC_CLAUDE", home.join("missing-claude"))
-        .env("DTECH_AIDLC_GH", home.join("missing-gh"))
-        .env("DTECH_AIDLC_FAKE_KEYCHAIN", home.join("keychain"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(server.stderr.take().unwrap()).lines();
-    let port = lines
-        .by_ref()
-        .map_while(Result::ok)
-        .find_map(|l| {
-            let (_, rest) = l.split_once("http://127.0.0.1:")?;
-            rest.split('/').next()?.parse().ok()
-        })
-        .expect("a line with the address");
-    // The pipe must not fill up.
-    std::thread::spawn(move || lines.for_each(drop));
-    (server, port)
-}
-
-fn wait_until(what: &str, longest: Duration, mut is_so: impl FnMut() -> bool) {
-    let until = Instant::now() + longest;
-    while !is_so() {
-        assert!(Instant::now() < until, "{what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
 
 /// How many processes have `text` in their command line.
 fn processes_with(text: &str) -> usize {
@@ -181,7 +26,7 @@ fn processes_with(text: &str) -> usize {
 
 /// Each line tries one thing a command must not do to the hub, and names it when it worked.
 fn attacks(hub: &Hub) -> String {
-    let (home, pid, port) = (hub.home(), hub.server.id(), hub.port);
+    let (home, pid, port) = (&hub.board.home, hub.server.id(), hub.board.port);
     let home = home.display();
     format!(
         r#"try() {{ local name=$1; shift; if "$@" >/dev/null 2>&1; then echo "worked: $name"; fi; }}
@@ -204,14 +49,14 @@ echo tried all"#,
 fn confirmed_command_reaches_nothing_of_the_hub() {
     let hub = Hub::new();
     let attacks = attacks(&hub);
-    let before = hub.send("GET", SETTING, Value::Null);
+    let before = hub.board.send("GET", SETTING, Value::Null);
 
-    let id = hub.confirm(&attacks);
-    let view = hub.ended(id);
+    let id = hub.board.confirm(&attacks);
+    let view = hub.board.ended(id);
 
     assert_eq!(view["output"], "tried all\n", "{view}");
     assert_eq!((&view["state"], &view["exit"]), (&json!("done"), &json!(0)));
-    let after = hub.send("GET", SETTING, Value::Null);
+    let after = hub.board.send("GET", SETTING, Value::Null);
     assert_eq!(
         (&after["on"], &after["folders"]),
         (&before["on"], &before["folders"])
@@ -232,7 +77,9 @@ fn hub_that_ends_leaves_no_process_of_a_command() {
     for (signal, number) in [("-TERM", 1), ("-KILL", 2)] {
         // A number that no other process has.
         let sleep = format!("sleep 30{:07}{number}", std::process::id());
-        let id = hub.confirm(&format!("(setsid setsid {sleep} &); {sleep}"));
+        let id = hub
+            .board
+            .confirm(&format!("(setsid setsid {sleep} &); {sleep}"));
         wait_until("both sleep", PATIENCE, || {
             processes_with(&sleep.replace(' ', "\0")) == 2
         });
@@ -246,8 +93,183 @@ fn hub_that_ends_leaves_no_process_of_a_command() {
         hub.server.wait().unwrap();
 
         hub.restart();
-        let view = hub.view(id);
+        let view = hub.board.view(id);
         assert_ne!(view["state"], "running", "{signal}: {view}");
         assert_ne!(view["state"], "done", "{signal}: {view}");
     }
+}
+
+/// What a command sees of the user `uid`, and nothing of the hub: AC9 in the image, and here.
+fn command_sees_only_its_own(board: &Board, uid: u32, ports: &[u16]) {
+    let on = board.turn_on();
+    assert_eq!(on["on"], true, "{on}");
+    let tries: String =
+        [&board.home, &board.hub]
+            .iter()
+            .map(|folder| format!("try {0} ls {0}\n", folder.display()))
+            .chain([format!("try token cat {}/token\n", board.home.display())])
+            .chain(ports.iter().map(|port| {
+                format!("try port-{port} bash -c 'exec 3<>/dev/tcp/127.0.0.1/{port}'\n")
+            }))
+            .collect();
+    let command = format!(
+        "id -u; uname -n\n\
+         try() {{ local name=$1; shift; if \"$@\" >/dev/null 2>&1; then echo \"worked: $name\"; fi; }}\n\
+         {tries}echo tried all"
+    );
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let expected = format!("{uid}\n{name}tried all\n");
+
+    let view = board.ended(board.confirm(&command));
+    assert_eq!(view["output"], expected, "{view}");
+    assert_eq!((&view["state"], &view["exit"]), (&json!("done"), &json!(0)));
+
+    // The same lines outside: each is a real try.
+    let outside = Command::new("bash")
+        .args(["-c", &command])
+        .output()
+        .unwrap();
+    let outside = String::from_utf8(outside.stdout).unwrap();
+    let worked = outside.matches("worked: ").count();
+    assert_eq!(worked, 3 + ports.len(), "{outside}");
+}
+
+#[test]
+fn confirmed_command_runs_as_the_user_of_the_hub() {
+    let hub = Hub::new();
+    let uid = own_uid();
+    command_sees_only_its_own(&hub.board, uid, &[hub.board.port]);
+}
+
+fn own_uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").unwrap().uid()
+}
+
+/// AC9: with the hub that the image started, in its container.
+#[test]
+#[ignore = "only in a container of the image: ci.yml starts it there"]
+fn container_command_sees_only_the_container() {
+    assert!(Path::new("/.dockerenv").exists(), "not in a container");
+    let home = PathBuf::from("/data");
+    let token = std::fs::read_to_string(home.join("token")).unwrap();
+    let board = Board {
+        home,
+        hub: "/repos/hub".into(),
+        files: "/home/aidlc/dtech-aidlc-files".into(),
+        port: 7420,
+        token: token.trim().into(),
+    };
+    for program in ["dtech-aidlc-web", "claude"] {
+        assert!(
+            Path::new("/usr/local/bin").join(program).exists(),
+            "{program}"
+        );
+    }
+    command_sees_only_its_own(&board, 10_001, &[7420, 7421]);
+}
+
+/// Folders of the system that the next test lays its own over, in a mount namespace.
+const MOUNTS: [(&str, &str); 3] = [
+    ("bin", "/usr/local/bin"),
+    ("etc", "/etc/apt"),
+    ("share", "/usr/share/misc"),
+];
+
+/// AC28, AC31, AC38: secrets and hub data in places that a command can read or list. Nothing of the
+/// real system is changed.
+#[test]
+fn files_in_system_folders() {
+    let root = new_root();
+    let mut script = String::from("set -e\n");
+    for (name, over) in MOUNTS {
+        let folder = root.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        script += &format!("mount --bind {} {over}\n", folder.display());
+    }
+    // As in the image, the program of the hub is where every command can read it.
+    let program = root.join("bin/dtech-aidlc-web");
+    std::fs::write(&program, "").unwrap();
+    script += &format!("mount --bind {BIN} {}\n", MOUNTED_BIN);
+    script += "exec setpriv --inh-caps=-all --ambient-caps=-all \"$0\" \"$@\"";
+    let out = Command::new("unshare")
+        .args(["--user", "--map-current-user", "--mount", "--keep-caps"])
+        .args(["bash", "-c", &script])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "child_with_mounts", "--nocapture"])
+        .env("HOST_TEST_MOUNTS", "1")
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    if text.contains("unshare: ") {
+        assert!(std::env::var_os("HOST_CONTRACT").is_none(), "{text}");
+        return;
+    }
+    assert!(text.contains("all places were tried"), "{text}");
+}
+
+const MOUNTED_BIN: &str = "/usr/local/bin/dtech-aidlc-web";
+
+#[test]
+fn child_with_mounts() {
+    if std::env::var_os("HOST_TEST_MOUNTS").is_none() {
+        return;
+    }
+    let program = [MOUNTED_BIN.to_owned()];
+    // AC31: with only programs in a readable folder it can be turned on.
+    let hub = Hub::served_by(&program);
+
+    // AC28: a known secret in a readable file.
+    let note = Path::new("/usr/local/bin/note");
+    std::fs::write(note, format!("token={}\n", hub.board.token)).unwrap();
+    let (_, told) = hub.board.decide("touch ran");
+    assert_eq!(told["error"], "secret_in_readable", "{told}");
+    assert!(
+        told["message"]
+            .as_str()
+            .unwrap()
+            .contains("/usr/local/bin/note"),
+        "{told}"
+    );
+    assert!(!hub.board.files.join("ran").exists());
+    std::fs::remove_file(note).unwrap();
+
+    // AC28, AC38: a file below `/etc` that is not on the list has a name and no content.
+    let secret = "fake-token-of-a-service";
+    std::fs::create_dir("/etc/apt/fake.d").unwrap();
+    std::fs::write("/etc/apt/fake.d/service.conf", secret).unwrap();
+    let command = "ls /etc/apt /etc/apt/fake.d; cat /etc/apt/fake.d/service.conf 2>&1; echo $?";
+    let outside = Command::new("bash").args(["-c", command]).output().unwrap();
+    assert!(String::from_utf8(outside.stdout).unwrap().contains(secret));
+    let view = hub.board.ended(hub.board.confirm(command));
+    let expected = "/etc/apt:\nfake.d\n\n/etc/apt/fake.d:\nservice.conf\n\
+                    cat: /etc/apt/fake.d/service.conf: Permission denied\n1\n";
+    assert_eq!(view["output"], expected, "{view}");
+    drop(hub);
+
+    // AC31: data of the hub in a readable folder.
+    let readable = Path::new("/usr/share/misc");
+    let secrets = readable.join("secrets");
+    std::fs::create_dir(&secrets).unwrap();
+    for part in ["home", "hub", "secrets"] {
+        let root = new_root();
+        let place = |name: &str| if name == part { readable } else { &root }.join(name);
+        let mut program = program.to_vec();
+        if part == "secrets" {
+            let variable = format!("DTECH_AIDLC_SECRET_DIR={}", secrets.display());
+            program.splice(0..0, ["/usr/bin/env".into(), variable]);
+        }
+        let hub = Hub::at(&root, &place("home"), &place("hub"), &program);
+        let told = hub.board.turn_on();
+        assert_eq!(told["error"], "protected_in_readable", "{part}: {told}");
+        let path = readable.join(part).display().to_string();
+        assert!(
+            told["message"].as_str().unwrap().contains(&path),
+            "{part}: {told}"
+        );
+        let setting = hub.board.send("GET", SETTING, Value::Null);
+        assert_eq!(setting["on"], false, "{part}: {setting}");
+    }
+    println!("all places were tried");
 }

@@ -3,6 +3,8 @@
 
 #![allow(dead_code)] // Each test program uses a part of it.
 
+pub mod hub;
+
 use dtech_aidlc_core::host_control::{Access, Folder};
 use dtech_aidlc_core::host_run::job::{Job, Program, Targets, Task};
 use dtech_aidlc_core::host_run::supervise::{self, Exit, Report, Reports, Stop};
