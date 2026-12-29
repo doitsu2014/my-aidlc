@@ -26,7 +26,7 @@
 - ✅ **You hold the gates.** Each stage ends with a question: Approve, Reject, Go back, Skip or close. Claude cannot decide a gate on its own; see [why](docs/cli-runbook.md#why-claude-cannot-approve).
 - 📜 **An audit trail for free.** The artifacts plus the history in `state.json` record who asked, what the agent made and who approved it.
 - 🗂️ **Repo mode or hub mode.** Drive one project from Claude Code, or group tasks across repos in a hub where a runner starts Claude sessions for you.
-- 🔒 **Local-first.** Everything listens on `127.0.0.1` only, behind a token. State is Markdown, JSON and one SQLite file. No CDN, no telemetry leaves the machine.
+- 🔒 **Local-first.** Everything listens on `127.0.0.1` only, behind a token. State is Markdown, JSON and one SQLite file. No CDN, no telemetry leaves the machine. The app asks GitHub once a day for the newest release and sends no hub data.
 
 > [!TIP]
 > New here? [Install](docs/installation.md) it, then read the [CLI runbook](docs/cli-runbook.md) once.
@@ -138,15 +138,22 @@ Deep dive: [architecture docs](docs/architecture/README.md) (crates, state on di
 
 ## 📦 Install
 
-```sh
-git clone https://github.com/doitsu2014/my-aidlc && cd my-aidlc
-cargo install --path crates/cli --locked   # installs dtech-aidlc and dtech-aidlc-mcp (alias)
+No Rust needed on Linux x86_64 and macOS:
 
-# dtech-aidlc-web (dashboard and board): a Leptos app; build the site first, then install
-rustup target add wasm32-unknown-unknown
-cargo install cargo-leptos --locked --version 0.3.13
-LEPTOS_TAILWIND_VERSION=v4.3.5 cargo leptos build --release
-cargo install --path crates/web --locked   # embeds target/site; serves the UI from any directory
+```sh
+VERSION=2.43.0
+TARGET=x86_64-unknown-linux-musl   # macOS: aarch64-apple-darwin (Apple silicon) or x86_64-apple-darwin (Intel)
+archive=dtech-aidlc-$VERSION-$TARGET.tar.gz
+curl -fLO "https://github.com/doitsu2014/my-aidlc/releases/download/v$VERSION/$archive"
+curl -fLO "https://github.com/doitsu2014/my-aidlc/releases/download/v$VERSION/SHA256SUMS"
+grep "  $archive\$" SHA256SUMS | sha256sum -c -   # must say OK; macOS: shasum -a 256 -c -
+```
+
+If it said `OK`:
+
+```sh
+mkdir -p "$HOME/.local/bin"            # must be on your PATH
+tar -xzf "$archive" -C "$HOME/.local/bin" dtech-aidlc dtech-aidlc-web dtech-aidlc-mcp
 
 cd ~/your-project
 dtech-aidlc install                    # Claude Code (default harness); safe to rerun
@@ -154,9 +161,11 @@ dtech-aidlc install                    # Claude Code (default harness); safe to 
 
 `install` adds the subagents, slash commands, gate deny rules and the MCP server to your project; your other settings stay. Restart Claude Code and approve the `dtech-aidlc` server. Rerun it after upgrading.
 
-🐳 **Docker:** `docker compose -f deploy/compose.yaml up -d --build` runs the web app with a hub in a container; see [deploy/README.md](deploy/README.md).
+🔄 **Update:** Settings → Updates shows a newer release. Press the button, and the hub replaces its programs and restarts. Coming from 2.42.1 or older? Do the [first upgrade](docs/installation.md#first-upgrade-to-2430) by hand once.
 
-Toolchain pins, what `install` writes, `repos.json` and hub setup: [installation guide](docs/installation.md).
+🐳 **Docker:** `docker compose -f deploy/compose.yaml up -d` runs the web app with a hub in a container; see [deploy/README.md](deploy/README.md).
+
+Building from source, what `install` writes, `repos.json` and hub setup: [installation guide](docs/installation.md).
 
 ## 🚀 Quick start
 

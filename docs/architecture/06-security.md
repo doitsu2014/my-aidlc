@@ -51,8 +51,10 @@ flowchart LR
 | A removal deletes work or another folder | two full checks in all repos, rename before deletion, one function that may delete (`delete_folder`: one entry of a `delete-<ms>` folder); links are removed, never followed; a failed check always refuses | `removal.rs`, `worktree.rs` |
 | A deleted task loses work that nobody saw | the loss code covers the content of every unsaved file, hidden edits, commits and what makes a loss unlistable; it is computed again after the move, and any difference puts the worktrees back and asks again; links are never followed, only regular files are read. Not covered: the autostash of a stopped rebase or merge, and commits on no branch that are not at `HEAD` ([runbook 7.6](../cli-runbook.md#76-delete-a-task)) | `task_deletion.rs`, `losses.rs`, `changes.rs` |
 | Task text steers the model of Suggest title (prompt injection) | the text is one JSON object the fixed prompt calls data; no tools, one turn, no MCP, no hooks; the answer must be one plain line of at most 200 characters, is shown as text and is used only when a person clicks | `title_suggest.rs`, `runner_loop.rs` |
-| Hostile text in a task, log or document steers the Assistant | its process has no built-in tools, so no Bash and no files; the hub serves a closed list of nine tools that take ids and fixed names; the reply counts only when `claude` reports exactly that list; results are masked and cut at 40,000 characters | `assistant_run.rs`, `assistant_tools.rs` |
-| The Assistant acts by itself | it can only store a proposal of six typed kinds (create or change a task; start, run, retry or pause an intent). A person confirms the stored text once, within 15 minutes and while its target is unchanged, through a route that needs the token and our `Origin`. Gates, merge, delete, resume and settings cannot be expressed | `assistant.rs`, `http.rs` |
+| Hostile text in a task, log or document steers the Assistant | its process has no built-in tools, so no Bash and no files; the hub serves a closed list of nine tools that take ids and fixed names (ten while host control is on, with `host_result_read`); the reply counts only when `claude` reports exactly that list; results are masked and cut at 40,000 characters | `assistant_run.rs`, `assistant_tools.rs` |
+| The Assistant acts by itself | it can only store a proposal of a typed kind (create or change a task; start, run, retry or pause an intent; answer, approve, reject or go back, but never a deploy; while host control is on, a [host command](#host-commands-of-the-assistant)). A person confirms the stored text once, within 15 minutes and while its target is unchanged, through a route that needs the token and our `Origin`. A deploy approval, merge, delete, resume and settings cannot be expressed | `assistant.rs`, `http.rs` |
+| A host command reaches the token, the gates or another process | off by default; a sandbox that is checked from the inside before every command; no way to run without it ([below](#host-commands-of-the-assistant)) | `host_sandbox/`, `host_run.rs`, `host_control.rs` |
+| A bad or broken update | only a person starts it; `https`, checksum, a trial on a copy of the database, and the old programs come back when the new one does not serve ([below](#updates)) | `update/` |
 | A planted lasting instruction | a person confirms each proposed memory entry; at most 100 of 500 characters | `assistant.rs` |
 | Half-written state | atomic writes (tmp + rename) | `util::write_atomic` |
 | Mode 1 interactive sessions run gates | `install` adds `permissions.deny` for approve, reject, back, skip, close, `intent remove` and `task delete` to `.claude/settings.json`; the MCP server exposes no gate tool | `install.rs`, `mcp/mod.rs` |
@@ -70,6 +72,7 @@ Some boundaries are **code checks** that hold no matter what the agent does. Oth
 | Agents can't edit hub state or extensions | — | ✓ |
 | Only people remove intents | ✓ (token; terminal check of the session variables) | ✓ |
 | The Assistant only proposes | ✓ (no tools; typed proposals; token) | — |
+| Host commands stay in their sandbox | ✓ (kernel rules, checked before every command) | — |
 | Decisions bound to revisions | ✓ | — |
 | Repair limit (max 2 per stage) | — | prompt text only |
 
@@ -78,11 +81,93 @@ Some boundaries are **code checks** that hold no matter what the agent does. Oth
 - **Uploads:** only `POST /api/images/chat` and `/api/images/task` take up to 5 MiB; every other route keeps 512 KiB. Host, Origin and token are checked before the body is read, at most 2 uploads run at once, and each has 30 s. The type comes from the first bytes: PNG, JPEG or WebP.
 - **Mockups** run in two sandboxed frames without the page's origin. The outer page, `/mockup-frame`, allows no address (`default-src 'none'`), so the inner one cannot load, send or move anywhere. It gets no token. `browser-check/mockup.mjs` attacks it with a control that must be caught.
 
+## Host commands of the Assistant
+
+Host control lets the Assistant propose one shell command at a time for the hub's machine. It is off on a new install and after the upgrade to 2.43.0; later upgrades keep the choice. Only a person turns it on or off or changes its folders, in Settings → Host control. No CLI command, MCP tool or proposal can.
+
+### From the proposal to the result
+
+1. The Assistant stores a proposal. It is refused when the text holds a character that a person cannot see, or a secret the hub knows.
+2. A person confirms the card. The browser sends the command, folder and time limit that the card showed. If the stored ones differ, the answer is 409 `changed` and nothing runs. The 15 minutes and the single confirmation of the other proposals apply too.
+3. The hub checks the setting, the folders and the machine again, and writes a line to the audit log `host`. Without that line nothing runs. One command runs at a time per machine.
+4. Three processes of `dtech-aidlc-web` follow. `host-supervise` stays outside the sandbox, watches the command and ends all its processes. `host-inner` applies the rules to itself, checks them from the inside and then becomes the third, the shell. The rules cannot be taken off again.
+5. The end is a second line in the audit log. The output reaches the AI provider only when a person sends a later message.
+
+There is no switch to run without the sandbox. If it is missing or one check fails, nothing runs and the page names the reason.
+
+### The sandbox
+
+| Layer (Linux) | What it does | Where |
+|---|---|---|
+| Landlock | A command reads only programs, a short list of system files and the listed folders. It writes only "Read and write" folders and devices such as `/dev/null`. Everything else is closed, such as the hub home, `/tmp`, `/run`, most of `/etc`, the content of `/proc/<pid>`, and the user's home and `/var` outside the listed folders | `host_sandbox/linux/landlock.rs` |
+| seccomp | An allow list of system calls. No socket to the outside, so no network, Docker, D-Bus or hub. No signals, no change of another process, no new rights | `host_sandbox/linux/calls.rs`, `filter.rs` |
+| Limits | A marker by which the hub finds all processes again, no crash helper, low priority, first to be ended when memory runs out | `host_sandbox/linux/limits.rs`, `host_run/supervise.rs` |
+| Check from the inside | Before every command `host-inner` tries what must fail, for example opening the token and signalling the hub | `host_run/check.rs` |
+| Folder rules | Hub data, registered repos, closed system folders, hidden folders of the home and the home itself cannot be listed. Folders with programs, and `/etc`, only as "Read" | `host_control.rs` |
+
+- **Limits of one command:** 1 second to 30 minutes (2 minutes when nothing is said), and 64 MiB of output, of which the first 64 KiB and the last 192 KiB are kept. The board token, and the AI keys and GitHub token of every registered hub, are masked in it. Other secrets are not found.
+- **`.tmp` of the work folder** is emptied before and after each command by `tidy`, in the same sandbox and only after all processes of the command have ended. It never follows a link. It has one system call more than a command, `fchmodat`, to open folders that their mode closes; it cannot set a set-user-id or set-group-id bit with it. `tidy` runs only the hub's own code, never a command.
+- **Unsafe code:** the Linux sandbox has one `unsafe` call, in `host_sandbox/linux/raw.rs`. Only the check from the inside uses it.
+- **Docker:** the same rules inside the container. They depend on the kernel of the Docker host and on Docker's own filter, so the check before each command decides there too.
+- **macOS:** Host control on macOS is available only when all checks pass on that Mac. This has not been proven on a real Mac yet. Otherwise it stays off, and Settings shows the reason.
+- **Windows:** not available.
+
+### When it is not available
+
+| Code | Reason |
+|---|---|
+| `landlock_missing` | Not Linux 5.13 or newer with Landlock, or not x86_64 or aarch64 |
+| `admin_user` | The hub runs as root or holds a capability |
+| `no_marker` | The hard limit for message queues (`ulimit -Hq`) is under 1024 |
+| `crash_limit` | The hard limit for crash files (`ulimit -Hc`) is 0. A limit of 0 does not stop a crash helper, which runs outside the sandbox; 1 does, and it cannot be set any more. Raise the hard limit for the hub (systemd: `LimitCORE=`) |
+| `crash_socket` | The system sends crashes to a socket (`core_pattern` starts with `@`) |
+| `protected_in_readable` | Hub data is inside a folder that every command can read |
+| `no_sandbox` | There is no sandbox for this system |
+
+### What does not work in a command
+
+- **Network and services:** `curl`, `git clone`, `ssh`, `gh`, `docker`, `systemctl`.
+- **Processes:** `ps`, `top`, `pgrep`, `kill`. Signals stay refused on every kernel, also where Landlock could limit them to the sandbox.
+- **`timeout` does not work inside a command:** it cannot send the signal, so the program runs to its own end, and `timeout` still reports 124. Use the time limit of the card.
+- **Rights and times by path:** `chmod`, `chown`, `install`, `git init`. `tar x` and `cp -a` copy the files but end with an error, because they cannot set the times of folders; `tar xm` works.
+- **Other:** `sudo`, `dmesg`, `df` without a folder (`df -h .` works), and process pools of Python. `sync` reports success but does nothing.
+
+### What a command can still do
+
+- **Built programs:** Listed folders have no execute right, so `./program` is refused there, also after the file was marked executable through `fchmod`. This is not a barrier: the system loader (`ld-linux`) or a program held in memory can still run what a command built. Such a program has the same rules as the command. A file built there and later run by a person has the person's full rights.
+- **Read folders:** A command can change the mode, the times and, to another group of the user, the group of the user's own files in a "Read" folder. It cannot change their content or owner. Another person in that group may then be able to read them.
+- **Names:** it can list every folder below `/etc`, `/usr` and `/proc`, and see that a file whose path it knows exists, with its size, owner and times. It cannot read what is closed.
+- **Load:** it can use processor time, memory, processes and disk space until it ends. Disk space is not limited.
+- **Files that are run later:** a file in a "Read and write" folder that a person or a stage session runs, or a folder there that git or an editor opens, has full rights. No sandbox stops that. List folders as "Read" where that is enough.
+
+### Review before a release
+
+A person, not an agent, reviews the sandbox before a release that changes it. The review names its commit. It stays valid for the head of the pull request when this prints nothing, or when the later changes were reviewed too:
+
+```sh
+git diff <reviewed commit>..<PR head> -- \
+  crates/core/src/host_sandbox crates/core/src/host_run crates/core/src/host_run.rs \
+  crates/core/src/host_control.rs crates/core/src/assistant.rs crates/core/src/assistant_tools.rs \
+  crates/core/src/db.rs crates/core/Cargo.toml crates/web/src/main.rs \
+  crates/web/src/monitor/assistant.rs crates/web/src/monitor/host.rs \
+  crates/web/src/monitor/http.rs crates/web/src/monitor/mod.rs Cargo.lock
+```
+
+The two folders are compared as a whole, so files that are added to them later count too.
+
+## Updates
+
+- The hub asks GitHub for the newest release at its start and once a day, with no hub data in the request. That changes no program.
+- Only a person starts an update, with the button in Settings → Updates; the route needs the token and our `Origin`. There is no CLI command, and a host command cannot reach the route or the program folder.
+- The download uses `https` only, also after a redirect, and must match `SHA256SUMS`. The archive must hold exactly the four known plain files. **The sums come from the same release,** so they show damage, not who built it. A person who can publish releases of the repository can publish a bad one.
+- How it runs, and how it goes back after a failure, is in [Installation](../installation.md#6-update).
+
 ## Known gaps
 
 - **Permission rules are the only barrier** against an agent editing hub state files and the machine database. A bug or bypass in the harness rules would expose them, and an agent can still change the database through Bash (`sqlite3`): the denies stop mistakes, not a determined agent.
-- **This includes the Assistant's tables.** A stage session with Bash can write a memory entry, or change a proposal before a person confirms it. The card shows the stored text, so read it. The Assistant itself has no Bash.
+- **This includes the Assistant's tables.** A stage session with Bash can write a memory entry, or change a proposal before a person confirms it. The card shows the stored text, so read it. It can also turn host control on or change its folders there. The hub still applies the folder rules and the sandbox before every command, and a person still confirms each one. The Assistant itself has no Bash; a confirmed host command has one, in the sandbox.
 - **A confirmed proposal can start a stage session, which does have Bash.** Harmful text that a person confirms reaches it. Human gates stay.
+- **Stage sessions are outside the sandbox of host commands.** They have Bash with the user's rights, as before.
 - **Chat, memory and hub text go to the AI provider.** Your messages and saved memory go out as they are, with nothing masked. In the hub text that the Assistant reads, known secrets are masked; other secrets and personal data are not detected. The page says what is masked. In a stored reply known secrets are masked too, but only after the provider had it. The masked GitHub token is the hub's own; a machine `gh` login is not known to the tools.
 - **Images go to the AI provider unmasked.** Nothing looks for passwords or personal data in them. The Assistant page and the task description say so. Deleting the chat or task deletes the hub's files and Claude Code's local copies, not what the provider holds.
 - **A stage file can still be edited on disk.** The hub cannot stop that. The report then says that the file changed after its approval.
