@@ -205,18 +205,28 @@ jobs:
           curl -sS -X PUT http://127.0.0.1:7420/api/settings/host-control -H "Authorization: Bearer $token" \
             -H 'Origin: http://127.0.0.1:7420' -H 'Content-Type: application/json' --data '{"on":true,"accept":true}' | tee "$RUNNER_TEMP/on.json"
           python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("on") is not True)' "$RUNNER_TEMP/on.json"
+          test_program() {
+            cargo test --locked -p dtech-aidlc-web --test "$1" --no-run --message-format=json \
+              | python3 -c 'import json, sys; print(*[m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == sys.argv[1]])' "$1"
+          }
           for name in host_supervise host_marker host_tidy; do
-            program=$(cargo test --locked -p dtech-aidlc-web --test "$name" --no-run --message-format=json \
-              | python3 -c 'import json, sys; print(*[m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == sys.argv[1]])' "$name")
+            program=$(test_program "$name")
             compose exec -T -e HOST_CONTRACT=1 -w "$PWD" aidlc "$program"
           done
+          # AC9: a confirmed command, through the hub that the image serves.
+          program=$(test_program host_route)
+          said=$(compose exec -T -e HOST_CONTRACT=1 -w "$PWD" aidlc "$program" --ignored container 2>&1) || { echo "$said"; exit 1; }
+          echo "$said"
+          grep -q '^test container_.* \.\.\. ok' <<< "$said"
 
       # AC7: the sandbox and a real Docker API.
       - name: Docker is out of reach of a command
+        env:
+          HOST_DOCKER_IMAGE: test-new
         run: |
           set -euo pipefail
           docker ps
-          said=$(cargo test --locked -p dtech-aidlc-web --test host_attack docker 2>&1) || { echo "$said"; exit 1; }
+          said=$(cargo test --locked -p dtech-aidlc-web --test host_attack docker -- --ignored 2>&1) || { echo "$said"; exit 1; }
           echo "$said"
           # A filter that matches no test is a success for cargo.
           grep -q '^test .*docker.* \.\.\. ok' <<< "$said"

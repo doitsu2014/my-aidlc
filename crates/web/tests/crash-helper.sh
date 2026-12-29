@@ -21,7 +21,7 @@ for _ in $(seq 50); do [ -s "$CRASH_FILE" ] && break; sleep 0.1; done
 [ -s "$CRASH_FILE" ] || { echo "FAIL the helper does not run for a plain crash, so the test would prove nothing" >&2; exit 1; }
 sudo rm "$CRASH_FILE"
 
-said=$(cargo test --locked -p dtech-aidlc-web --test 'host_*' crash_helper_writes_nothing 2>&1) || { echo "$said"; exit 1; }
+said=$(cargo test --locked -p dtech-aidlc-web --test host_attack crash_helper_writes_nothing -- --ignored 2>&1) || { echo "$said"; exit 1; }
 echo "$said"
 # A filter that matches no test is a success for cargo.
 grep -q 'test crash_helper_writes_nothing \.\.\. ok' <<<"$said" || { echo "FAIL there is no test crash_helper_writes_nothing" >&2; exit 1; }

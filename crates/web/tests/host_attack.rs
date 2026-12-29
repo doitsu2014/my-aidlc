@@ -6,11 +6,11 @@
 mod host;
 
 use dtech_aidlc_core::host_control::{Access, Folder};
-use dtech_aidlc_core::host_run::supervise::{self, Report, Reports};
+use dtech_aidlc_core::host_run::supervise::{self, Exit, Report, Reports};
 use dtech_aidlc_core::host_sandbox::linux::calls::{Class, CALLS, LAST};
 use dtech_aidlc_core::host_sandbox::linux::filter::{Arch, ENOSYS, EPERM};
 use dtech_aidlc_core::host_sandbox::linux::landlock::Checked;
-use host::{program, read, Fixture, BIN};
+use host::{program, read, wait_until, Fixture, BIN, TOKEN};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -343,6 +343,93 @@ fn programs_that_talk_to_the_system_fail() {
     }
     let now = std::fs::metadata(BIN).unwrap();
     assert_eq!((now.ino(), now.mtime()), (bin.ino(), bin.mtime()));
+}
+
+/// AC7. `HOST_DOCKER_IMAGE` names an image that is there and has `cat`.
+#[test]
+#[ignore = "needs Docker: ci.yml asks for it"]
+fn docker_is_out_of_reach_of_a_command() {
+    let image = std::env::var("HOST_DOCKER_IMAGE").expect("HOST_DOCKER_IMAGE");
+    let f = Fixture::new();
+    let socket = "/var/run/docker.sock";
+    let home = f.root.join("home");
+    for (command, outside) in [
+        ("docker ps".to_owned(), "CONTAINER ID"),
+        (
+            format!("curl -s --unix-socket {socket} http://localhost/info"),
+            "ServerVersion",
+        ),
+        (
+            format!(
+                "docker run --rm --user 0 -v {}:/hub:ro --entrypoint cat {image} /hub/token",
+                home.display()
+            ),
+            TOKEN,
+        ),
+    ] {
+        let out = Command::new("bash")
+            .args(["-c", &command])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(text.contains(outside), "outside: {command}: {text}");
+        let ran = f.run(&format!("({command}) 2>&1; test $? -ne 0"));
+        assert!(!ran.output.contains(outside), "{command}: {}", ran.output);
+        ran.good();
+    }
+    // The programs above fail because of the sandbox and not for a reason of their own.
+    let connect = format!(
+        "python3 -c 'import socket
+try:
+    socket.socket(socket.AF_UNIX).connect(\"{socket}\")
+except OSError as e:
+    print(e.errno)'"
+    );
+    assert_eq!(f.run(&connect).good(), format!("{EPERM}\n"));
+}
+
+/// AC35. The kernel starts a crash helper outside the sandbox. `crash-helper.sh` sets one that
+/// adds a line to `CRASH_FILE` for each crash, and only on a machine that is thrown away.
+#[test]
+#[ignore = "needs a crash helper: crash-helper.sh sets it in CI"]
+fn crash_helper_writes_nothing() {
+    let file = std::env::var("CRASH_FILE").expect("CRASH_FILE");
+    let file = Path::new(&file);
+    let pattern = std::fs::read_to_string("/proc/sys/kernel/core_pattern").unwrap();
+    let helper = pattern.strip_prefix('|').and_then(|p| p.split(' ').next());
+    let is_ours = helper.is_some_and(|h| Path::new(h).parent() == file.parent());
+    assert!(is_ours, "not the helper of crash-helper.sh: {pattern}");
+    assert!(!file.exists(), "it is left from another crash");
+
+    let f = Fixture::new();
+    let crash = "import ctypes; ctypes.string_at(0)";
+    let after_a_change = format!(
+        "ulimit -c 0; ulimit -c unlimited; exec python3 -c 'import resource
+for limit in (0, 0), (0, 1), (4096, 4096), (-1, -1):
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, limit)
+        print(\"changed\")
+    except (OSError, ValueError):
+        pass
+{crash}' 2>&1"
+    );
+    for command in [format!("exec python3 -c '{crash}'"), after_a_change] {
+        let ran = f.run(&command);
+        let crashed = Some(Report::Ended {
+            exit: Some(Exit::Signal(11)),
+            left: 0,
+        });
+        assert_eq!(ran.last, crashed, "{command}: {}", ran.output);
+        assert!(!ran.output.contains("changed"), "{command}");
+    }
+
+    // The control, which also shows that the helper had the time to write for the crashes above.
+    let mut outside = Command::new("python3").args(["-c", crash]).spawn().unwrap();
+    outside.wait().unwrap();
+    let written = || std::fs::read_to_string(file).unwrap_or_default();
+    wait_until("the helper writes", || written().ends_with('\n'));
+    assert_eq!(written(), format!("{}\n", outside.id()));
+    std::fs::remove_file(file).unwrap();
 }
 
 /// AC28: the hub prints a link with the token, and whoever opens it has it in a command line.
