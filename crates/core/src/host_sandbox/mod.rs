@@ -1,5 +1,17 @@
-//! The sandbox around a host command of the Assistant.
+//! The sandbox around a host command of the Assistant: the port, and its adapters for each
+//! system. Without an adapter that can prove its protection, no command runs.
+
+use crate::ask::Refused;
+use crate::host_control::Places;
 
 /// The rules of the Linux sandbox. The tables are plain data and are tested on every system.
 #[cfg(any(target_os = "linux", test))]
 pub mod linux;
+pub mod none;
+
+/// What keeps a command away from the hub.
+pub trait HostSandbox: Send + Sync {
+    /// Whether this machine can protect the hub, as far as can be seen from outside. The check
+    /// from the inside follows before each command.
+    fn available(&self, places: &Places) -> Result<(), Refused>;
+}
