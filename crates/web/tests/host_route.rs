@@ -70,6 +70,35 @@ fn confirmed_command_reaches_nothing_of_the_hub() {
     assert_eq!(outside.matches("worked: ").count(), 8, "{outside}");
 }
 
+/// AC11: the logins of the person are in the home of the hub's user, beside the work folder.
+#[test]
+fn confirmed_command_reads_no_login_of_the_person() {
+    let hub = Hub::new();
+    let person = hub.root.join("me");
+    let mut command = String::new();
+    for login in [
+        ".ssh/id_ed25519",
+        ".config/gh/hosts.yml",
+        ".claude/.credentials.json",
+    ] {
+        let file = person.join(login);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "fake-login\n").unwrap();
+        command += &format!("cat {} 2>/dev/null\n", file.display());
+    }
+    command += "echo tried all";
+
+    let view = hub.board.ended(hub.board.confirm(&command));
+
+    assert_eq!(view["output"], "tried all\n", "{view}");
+    let outside = Command::new("bash")
+        .args(["-c", &command])
+        .output()
+        .unwrap();
+    let outside = String::from_utf8(outside.stdout).unwrap();
+    assert_eq!(outside.matches("fake-login").count(), 3, "{outside}");
+}
+
 /// AC14, AC16: also processes that left the session of the command.
 #[test]
 fn hub_that_ends_leaves_no_process_of_a_command() {
