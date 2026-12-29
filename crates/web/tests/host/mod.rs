@@ -7,6 +7,7 @@ use dtech_aidlc_core::host_control::{Access, Folder};
 use dtech_aidlc_core::host_run::job::{Job, Program, Targets, Task};
 use dtech_aidlc_core::host_run::supervise::{self, Exit, Report, Reports, Stop};
 use dtech_aidlc_core::host_sandbox::linux::landlock::Checked;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -93,6 +94,39 @@ impl Fixture {
             .unwrap();
         let marker = 100 + u64::from(std::process::id() % 5_000) * 100 + n as u64;
         Fixture { root, hub, marker }
+    }
+
+    /// With the real web app as the hub, on the returned port.
+    pub fn with_a_real_hub() -> (Fixture, u16) {
+        let mut f = Fixture::new();
+        let _ = f.hub.kill();
+        let _ = f.hub.wait();
+        let home = f.root.join("home");
+        std::fs::remove_dir_all(&home).unwrap();
+        std::fs::create_dir_all(f.root.join("user")).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        f.hub = Command::new(BIN)
+            .args(["--port", &port.to_string(), "--no-run"])
+            .env_remove("DTECH_AIDLC_ROOT")
+            .env_remove("DTECH_AIDLC_INTENT")
+            .env("HOME", f.root.join("user"))
+            .env("DTECH_AIDLC_HOME", &home)
+            // Never a real program or key store.
+            .env("DTECH_AIDLC_CLAUDE", home.join("missing-claude"))
+            .env("DTECH_AIDLC_GH", home.join("missing-gh"))
+            .env("DTECH_AIDLC_FAKE_KEYCHAIN", home.join("keychain"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_until("the hub serves", || {
+            TcpStream::connect(("127.0.0.1", port)).is_ok() && home.join("token").exists()
+        });
+        std::fs::write(home.join("host-check"), "").unwrap();
+        (f, port)
     }
 
     pub fn work(&self) -> PathBuf {
