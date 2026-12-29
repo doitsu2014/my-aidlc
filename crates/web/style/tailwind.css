@@ -300,6 +300,15 @@
   .proposal.dismissed, .proposal.expired { background: none; }
   .proposal.failed { border-color: color-mix(in srgb, var(--color-err) 45%, transparent); }
   .proposal.unknown { border: 1.5px dashed var(--color-warn); }
+  /* A host command: the whole text, wrapped, in its own frame. */
+  .proposal.running { border: 1.5px solid var(--color-info); }
+  .proposal.ended { border: 1.5px solid var(--color-warn); }
+  .host-cmd, .host-out { margin: 4px 0 0; padding: 10px 12px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface-2); font: 12.5px/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .host-cmd { border-left: 3px solid var(--color-accent); }
+  .host-out { max-height: 320px; overflow-y: auto; }
+  .host-note { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--color-warn) 45%, transparent); border-radius: var(--radius-md); background: var(--color-warn-dim); }
+  .host-note.bad { border-color: color-mix(in srgb, var(--color-err) 45%, transparent); background: var(--color-err-dim); }
+  .host-path, .host-line { white-space: pre-wrap; overflow-wrap: anywhere; }
   .proposal-hd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; }
   .proposal-hd h3 { flex: 1; min-width: 0; margin: 0; font-size: 13.5px; font-weight: 600; }
   .proposal.open .proposal-hd { margin-bottom: 12px; background: var(--color-accent-dim); }
