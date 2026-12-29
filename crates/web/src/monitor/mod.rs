@@ -7,9 +7,13 @@ pub mod http;
 #[cfg(unix)]
 mod restart;
 mod server;
+mod update;
 
 use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::toolbox::{SystemRunner, Toolbox};
+use dtech_aidlc_core::update::kind::{ComposeValues, Facts};
+use dtech_aidlc_core::update::source::{Address, Published};
+use dtech_aidlc_core::update::Version;
 use dtech_aidlc_core::{home, hub};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -17,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedSender;
 
 /// The only address the monitor listens on.
 pub const BIND: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -44,12 +49,22 @@ enum Ending {
 /// takes over the process. Returns the exit code.
 #[cfg(unix)]
 pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, String> {
-    restart::run(|trial| serve(port, hub, no_run, trial))
+    restart::run(program()?, |program, trial| {
+        serve(port, hub, no_run, program, trial)
+    })
 }
 
 #[cfg(not(unix))]
 pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, String> {
-    serve(port, hub, no_run).map(|_| 0)
+    serve(port, hub, no_run, program()?).map(|_| 0)
+}
+
+/// The path of this program, without links. Read at the start: after a replacement Linux gives
+/// another one.
+fn program() -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .and_then(|p| p.canonicalize())
+        .map_err(|e| format!("cannot find the path of this program: {e}"))
 }
 
 /// Opens the machine database, serves a page on a free port, and ends.
@@ -65,7 +80,8 @@ pub fn self_check() -> Result<(), String> {
     let rt = runtime()?;
     let env = dtech_aidlc_core::spawn::utf8_env(std::env::vars_os());
     let tools = Tools::from_env(&home, &env);
-    let ctx = context(home, port, None, tools, env);
+    let (events, _) = tokio::sync::mpsc::unbounded_channel();
+    let ctx = context(home, port, None, tools, env, program()?, events);
     let page = rt.spawn_blocking(move || page_answers(port, Duration::from_secs(30)));
     let mut answer = Err("no page was asked for".to_owned());
     let asked = async {
@@ -124,8 +140,19 @@ fn context(
     hub: Option<home::Root>,
     tools: Tools,
     base_env: Vec<(String, String)>,
+    program: PathBuf,
+    events: UnboundedSender<Event>,
 ) -> http::Ctx {
+    let updates = update::Updates::new(
+        home.clone(),
+        Facts::of_this_machine(program),
+        Version::running(),
+        Arc::new(Published(Address::of_this_build())),
+        ComposeValues::from_env(),
+        events,
+    );
     http::Ctx {
+        updates: Arc::new(updates),
         home,
         port,
         hub,
@@ -147,6 +174,7 @@ fn serve(
     port: Option<&str>,
     hub: Option<&str>,
     no_run: bool,
+    program: PathBuf,
     #[cfg(unix)] trial: Option<Arc<dtech_aidlc_core::update::journal::Trial>>,
 ) -> Result<Ending, String> {
     let flag = port.map(parse_port).transpose()?;
@@ -213,12 +241,11 @@ fn serve(
             eprintln!("monitor: images: {e}");
         }
     }
-    let ctx = context(home, port, active, tools, env);
+    let (events, mut happened) = tokio::sync::mpsc::unbounded_channel::<Event>();
+    let ctx = context(home, port, active, tools, env, program, events.clone());
+    ctx.updates.watch();
     #[cfg(unix)]
     let replies = Arc::clone(&ctx.replies);
-    let (events, mut happened) = tokio::sync::mpsc::unbounded_channel::<Event>();
-    #[cfg(not(unix))]
-    let _events = events;
     #[cfg(unix)]
     if let Some(trial) = trial {
         std::thread::spawn(move || {

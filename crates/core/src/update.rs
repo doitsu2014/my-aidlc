@@ -104,12 +104,6 @@ impl Checked {
         }
     }
 
-    pub fn is_due(&self, now_ms: i64) -> bool {
-        // A clock that was set back must not stop the checks.
-        self.at_ms
-            .is_none_or(|at| now_ms < at || now_ms - at >= CHECK_EVERY_MS)
-    }
-
     fn to_json(&self) -> Value {
         json!({
             "at_ms": self.at_ms,
@@ -131,6 +125,12 @@ impl Checked {
             error: v["error"].as_str().map(str::to_owned),
         }
     }
+}
+
+/// Whether it is time for a check that nobody asked for, after one at `last_ms`.
+pub fn is_due(last_ms: Option<i64>, now_ms: i64) -> bool {
+    // A clock that was set back must not stop the checks.
+    last_ms.is_none_or(|last| now_ms < last || now_ms - last >= CHECK_EVERY_MS)
 }
 
 fn strings(list: &Value) -> Vec<String> {
@@ -319,13 +319,9 @@ pub(crate) mod tests {
 
     #[test]
     fn check_is_due_once_a_day() {
-        let at = |at_ms| Checked {
-            at_ms,
-            ..Checked::default()
-        };
-        assert!(at(None).is_due(0));
-        assert!(!at(Some(1_000)).is_due(1_000 + CHECK_EVERY_MS - 1));
-        assert!(at(Some(1_000)).is_due(1_000 + CHECK_EVERY_MS));
-        assert!(at(Some(1_000)).is_due(999), "the clock was set back");
+        assert!(is_due(None, 0));
+        assert!(!is_due(Some(1_000), 1_000 + CHECK_EVERY_MS - 1));
+        assert!(is_due(Some(1_000), 1_000 + CHECK_EVERY_MS));
+        assert!(is_due(Some(1_000), 999), "the clock was set back");
     }
 }

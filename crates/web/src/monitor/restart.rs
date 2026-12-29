@@ -14,12 +14,13 @@ use std::sync::Arc;
 
 type Served = Result<Ending, String>;
 
-/// Runs `serve` with the trial of a new version, if this is its first start, and then goes on
+/// Runs `serve` with this program and the trial of a new version, if this is its first start, and then goes on
 /// with the version that the end asks for. Returns the exit code.
-pub(super) fn run(serve: impl FnOnce(Option<Arc<Trial>>) -> Served) -> Result<u8, String> {
+pub(super) fn run(
+    program: PathBuf,
+    serve: impl FnOnce(PathBuf, Option<Arc<Trial>>) -> Served,
+) -> Result<u8, String> {
     let home = home::dir()?;
-    // Read now: after a replacement Linux gives another name.
-    let program = program()?;
     let trial = match journal::at_start(&home, &program, Version::running()) {
         AtStart::Serve => None,
         AtStart::Prove(trial) => Some(Arc::new(trial)),
@@ -29,10 +30,12 @@ pub(super) fn run(serve: impl FnOnce(Option<Arc<Trial>>) -> Served) -> Result<u8
         }
     };
     let Some(trial) = trial else {
-        return end(&home, &program, serve(None));
+        return end(&home, &program, serve(program.clone(), None));
     };
-    let served = catch_unwind(AssertUnwindSafe(|| serve(Some(Arc::clone(&trial)))))
-        .unwrap_or_else(|_| Err("it crashed".into()));
+    let served = catch_unwind(AssertUnwindSafe(|| {
+        serve(program.clone(), Some(Arc::clone(&trial)))
+    }))
+    .unwrap_or_else(|_| Err("it crashed".into()));
     match served {
         Err(why) => match trial.failed(&why) {
             Ok(Some(old)) => {
@@ -48,13 +51,6 @@ pub(super) fn run(serve: impl FnOnce(Option<Arc<Trial>>) -> Served) -> Result<u8
         }
         replaced => end(&home, &program, replaced),
     }
-}
-
-/// The path of this program, without links.
-fn program() -> Result<PathBuf, String> {
-    std::env::current_exe()
-        .and_then(|p| p.canonicalize())
-        .map_err(|e| format!("cannot find the path of this program: {e}"))
 }
 
 fn end(home: &Path, program: &Path, served: Served) -> Result<u8, String> {
