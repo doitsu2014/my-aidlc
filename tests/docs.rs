@@ -21,7 +21,7 @@ fn assert_says(path: &str, sentences: &[&str]) {
 #[test]
 fn docs_state_the_sandbox_limits() {
     let both = [
-        "Host control on macOS is available only when all checks pass on that Mac. This has not been proven on a real Mac yet.",
+        "Host control is off on every Mac in this version.",
         "`timeout` does not work inside a command",
         "A file built there and later run by a person has the person's full rights.",
     ];

@@ -109,7 +109,7 @@ There is no switch to run without the sandbox. If it is missing or one check fai
 - **`.tmp` of the work folder** is emptied before and after each command by `tidy`, in the same sandbox and only after all processes of the command have ended. It never follows a link. It has one system call more than a command, `fchmodat`, to open folders that their mode closes; it cannot set a set-user-id or set-group-id bit with it. `tidy` runs only the hub's own code, never a command.
 - **Unsafe code:** the Linux sandbox has one `unsafe` call, in `host_sandbox/linux/raw.rs`. Only the check from the inside uses it.
 - **Docker:** the same rules inside the container. They depend on the kernel of the Docker host and on Docker's own filter, so the check before each command decides there too.
-- **macOS:** Host control on macOS is available only when all checks pass on that Mac. This has not been proven on a real Mac yet. Otherwise it stays off, and Settings shows the reason.
+- **macOS:** Host control is off on every Mac in this version. The sandbox for macOS is written, but it has never run on a real Mac, and macOS writes crash reports outside of it. Settings shows this reason.
 - **Windows:** not available.
 
 ### When it is not available

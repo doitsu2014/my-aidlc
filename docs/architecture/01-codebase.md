@@ -56,7 +56,7 @@ flowchart TB
 | `losses` | What a worktree holds besides git's own lists: its folders and the git repositories inside, read without following links | `walk`, `digest_file` |
 | `title_suggest` | Prompt, answer check and fallback of an intent title; no I/O | `prompt`, `clean`, `from_task` |
 | `host_control` | Setting of host control; rules for folders and command text | `check_folder`, `check_command`, `turn_on`, `set_folders` |
-| `host_sandbox` | The port `HostSandbox` and its adapters: `linux` (Landlock, seccomp, limits) and `none`, which refuses everything | `processes` |
+| `host_sandbox` | The port `HostSandbox` and its adapters: `linux` (Landlock, seccomp, limits), `macos` (`sandbox-exec`, not in use yet) and `none`, which refuses everything | `processes` |
 | `host_run` | A confirmed host command: start, supervisor, checks from the inside, output, stop, sweep, `tidy` | `Host` |
 | `update` | Newer releases, kind of install, hold on new work, download, replacement and rollback | `check`, `Updater`, `Hold`, `journal::at_start` |
 | `spawn` · `worktree` · `github` · `pr_status` · `ai` · `keychain` · `device_login` | Session spawn, git worktrees, GitHub access, AI profiles, secrets | see [04](04-runner.md) |

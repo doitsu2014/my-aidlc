@@ -75,7 +75,7 @@ sequenceDiagram
 
 The full list is in [Security](../../architecture/06-security.md#host-commands-of-the-assistant).
 
-- **Where:** Linux with Landlock, directly or in Docker. Host control on macOS is available only when all checks pass on that Mac. This has not been proven on a real Mac yet. Otherwise it stays off, and Settings shows the reason.
+- **Where:** Linux with Landlock, directly or in Docker. Host control is off on every Mac in this version. The sandbox for macOS is written, but it has never run on a real Mac, and macOS writes crash reports outside of it. Settings shows this reason.
 - **What does not work:** the network, Docker, `git clone`, `git init`, `chmod`, `kill`, `ps` and `top`. `timeout` does not work inside a command; use the time limit of the card.
 - **Built programs:** listed folders have no execute right, so `./program` is refused there. This is not a barrier: the system loader can still run it, with the same rules as the command. A file built there and later run by a person has the person's full rights.
 - **Read folders:** a command can change the mode, the times and the group of the user's own files in a "Read" folder, but not their content or owner.
@@ -106,7 +106,7 @@ Tables `assistant_*` of the machine database, keyed by hub ([02 · State](../../
 |---|---|
 | Messages, images and saved memory are not masked before they go to the provider | Do not send secrets; a fix is planned as its own intent |
 | A second tab shows "Result unknown" while an action still runs | It corrects itself within 30 seconds |
-| Host commands are not proven on a real Mac | They stay off there unless every check passes |
+| Host commands are not proven on a real Mac | They stay off there; the owner decides when to turn the adapter on (`STILL_OPEN` in `host_sandbox/macos.rs`) |
 | A confirmed proposal can start a session that has Bash | Read the card; human gates stay |
 | A stage session with Bash can change the tables | See [Security](../../architecture/06-security.md#known-gaps) |
 | GPU numbers come from `nvidia-smi` only | Others show "not available" |
