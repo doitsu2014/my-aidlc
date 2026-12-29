@@ -1,12 +1,16 @@
 //! What the contract tests of host control share: a fake home with a fake hub, never in `/tmp`
 //! (a command cannot use it) and never the real home.
 
+#![allow(dead_code)] // Each test program uses a part of it.
+
 use dtech_aidlc_core::host_control::{Access, Folder};
 use dtech_aidlc_core::host_run::job::{Job, Program, Targets, Task};
+use dtech_aidlc_core::host_run::supervise::{self, Exit, Report, Reports, Stop};
 use dtech_aidlc_core::host_sandbox::linux::landlock::Checked;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_dtech-aidlc-web");
 pub const TOKEN: &str = "0123456789abcdef0123456789abcdef";
@@ -23,6 +27,51 @@ pub struct Fixture {
     pub root: PathBuf,
     /// Stands for the hub.
     pub hub: Child,
+    /// Its own for each fixture, so tests at the same time do not see each other's processes.
+    pub marker: u64,
+}
+
+/// What one supervised command gave.
+#[derive(Debug)]
+pub struct Ran {
+    pub output: String,
+    pub last: Option<Report>,
+}
+
+impl Ran {
+    /// The output of a command that ended by itself with exit code 0.
+    pub fn good(self) -> String {
+        let good = Report::Ended {
+            exit: Some(Exit::Code(0)),
+            left: 0,
+        };
+        assert_eq!(self.last, Some(good), "{}", self.output);
+        self.output
+    }
+}
+
+/// Reads the reports to the end. The first must be `Ready`.
+pub fn read(reports: &mut Reports) -> Ran {
+    let first = reports.next();
+    assert_eq!(first, Some(Report::Ready));
+    let (mut output, mut last) = (Vec::new(), None);
+    for report in reports {
+        match report {
+            Report::Output(bytes) => output.extend(bytes),
+            other => last = Some(other),
+        }
+    }
+    let output = String::from_utf8_lossy(&output).into_owned();
+    Ran { output, last }
+}
+
+/// Waits until `is_so`, at most 15 seconds.
+pub fn wait_until(what: &str, mut is_so: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(15);
+    while !is_so() {
+        assert!(Instant::now() < until, "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 impl Fixture {
@@ -42,7 +91,8 @@ impl Fixture {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        Fixture { root, hub }
+        let marker = 100 + u64::from(std::process::id() % 5_000) * 100 + n as u64;
+        Fixture { root, hub, marker }
     }
 
     pub fn work(&self) -> PathBuf {
@@ -56,7 +106,7 @@ impl Fixture {
         };
         Job {
             folders: vec![Checked::new(work).unwrap()],
-            marker: 4_711,
+            marker: self.marker,
             targets: Targets {
                 hub_home: self.root.join("home"),
                 hub_state: self.root.join("hub/.dtech-aidlc"),
@@ -67,6 +117,48 @@ impl Fixture {
             },
             task,
         }
+    }
+
+    pub fn command(&self, command: &str) -> Job {
+        self.job(Task::Run {
+            command: command.into(),
+            start: self.work(),
+            user: "me".into(),
+            language: "C.UTF-8".into(),
+        })
+    }
+
+    /// Starts `command` as the hub does.
+    pub fn start(&self, command: &str) -> (Stop, Reports) {
+        supervise::start(&program("host-supervise"), &self.command(command)).unwrap()
+    }
+
+    pub fn run(&self, command: &str) -> Ran {
+        let (_stop, mut reports) = self.start(command);
+        read(&mut reports)
+    }
+
+    pub fn assert_no_process(&self) {
+        let left = self.processes();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// All processes of the fixture's commands, read here and not with the code under test.
+    pub fn processes(&self) -> Vec<i32> {
+        let entries = std::fs::read_dir("/proc").unwrap().flatten();
+        let numbers = entries.filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok());
+        numbers
+            .filter(|pid| {
+                let limits = std::fs::read_to_string(format!("/proc/{pid}/limits"));
+                let line = |l: &str| {
+                    let mut words = l.strip_prefix("Max msgqueue size")?.split_whitespace();
+                    words.next()?.parse::<u64>().ok()
+                };
+                let state = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+                limits.is_ok_and(|l| l.lines().find_map(line) == Some(self.marker))
+                    && state.is_ok_and(|s| !s.contains(") Z "))
+            })
+            .collect()
     }
 }
 
