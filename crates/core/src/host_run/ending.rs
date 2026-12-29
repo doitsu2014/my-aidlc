@@ -83,12 +83,19 @@ pub fn all() -> Vec<i32> {
 /// The parent of a process that still runs.
 pub fn parent(pid: i32) -> Option<i32> {
     let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
-    let stat = String::from_utf8_lossy(&stat);
+    parent_in(&String::from_utf8_lossy(&stat))
+}
+
+fn parent_in(stat: &str) -> Option<i32> {
     // The name before it can hold spaces and brackets.
-    let mut after_name = stat.rsplit_once(')')?.1.split_whitespace();
-    let state = after_name.next()?;
-    let parent = after_name.next()?.parse().ok()?;
-    (!["Z", "X"].contains(&state)).then_some(parent)
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    let (state, parent, threads) = (*fields.first()?, fields.get(1)?, *fields.get(17)?);
+    // The state is the one of the first thread. The others can run on after its end.
+    let is_over = state == "X" || (state == "Z" && threads == "1");
+    if is_over {
+        return None;
+    }
+    parent.parse().ok()
 }
 
 #[cfg(test)]
@@ -148,5 +155,19 @@ mod tests {
         assert_eq!(parent(me), Some(std::os::unix::process::parent_id() as i32));
         assert!(all().contains(&me));
         assert_eq!(parent(-1), None);
+    }
+
+    /// A command could end its first thread to look like a process that is over.
+    #[test]
+    fn process_is_over_only_without_other_threads() {
+        let of = |state: &str, threads: u32| {
+            let between = "0 ".repeat(15);
+            parent_in(&format!("7 (a) Z b) {state} 42 {between}{threads} 0 1"))
+        };
+        assert_eq!(of("S", 1), Some(42));
+        assert_eq!(of("Z", 2), Some(42));
+        assert_eq!(of("Z", 1), None);
+        assert_eq!(of("X", 1), None);
+        assert_eq!(parent_in("7 (a) S 42"), None);
     }
 }

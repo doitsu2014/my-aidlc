@@ -9,8 +9,8 @@ use super::ending::{self, Group, LONGEST};
 use super::job::{receive, send, Job, Program};
 use crate::host_sandbox::linux::landlock;
 use nix::sys::signal::{SigSet, Signal};
-use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
-use nix::unistd::Pid;
+use rustix::io::Errno;
+use rustix::process::{wait, WaitOptions};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, PipeReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -341,17 +341,21 @@ fn failure(v: &Value) -> Event {
 /// Collects every process that ends. No child left means that no descendant is left either: all
 /// orphans become children of this process before their parent can be collected.
 fn collect(shell: i32, events: Sender<Event>, no_child_left: Arc<AtomicBool>) {
+    // Also children that do not announce their end with `SIGCHLD`.
+    let all = WaitOptions::from_bits_retain(nix::libc::__WALL as u32);
     std::thread::spawn(move || loop {
-        let (pid, exit) = match waitpid(None, Some(WaitPidFlag::__WALL)) {
-            Ok(WaitStatus::Exited(pid, code)) => (pid, Exit::Code(code)),
-            Ok(WaitStatus::Signaled(pid, signal, _)) => (pid, Exit::Signal(signal as i32)),
-            Ok(_) | Err(nix::errno::Errno::EINTR) => continue,
+        let (pid, status) = match wait(all) {
+            Ok(Some(ended)) => ended,
+            Ok(None) | Err(Errno::INTR) => continue,
             Err(_) => {
                 no_child_left.store(true, Ordering::SeqCst);
                 return;
             }
         };
-        if pid == Pid::from_raw(shell) {
+        // Not with the names of `nix`: it has none for a real-time signal.
+        let code = status.exit_status().map(Exit::Code);
+        let exit = code.or(status.terminating_signal().map(Exit::Signal));
+        if let Some(exit) = exit.filter(|_| pid.as_raw_nonzero().get() == shell) {
             let _ = events.send(Event::Shell(exit));
         }
     });

@@ -16,6 +16,17 @@ use std::time::{Duration, Instant};
 pub const BIN: &str = env!("CARGO_BIN_EXE_dtech-aidlc-web");
 pub const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
+/// A program whose first thread ends while its second goes on. `/proc` calls it a zombie then.
+pub const WITHOUT_FIRST_THREAD: &str = r#"
+import ctypes, threading, time
+def second():
+    time.sleep(0.1)
+    open("hidden", "w").write("x")
+    time.sleep(30)
+threading.Thread(target=second).start()
+ctypes.CDLL(None).pthread_exit(None)
+"#;
+
 /// The real program with a hidden subcommand.
 pub fn program(subcommand: &str) -> Program {
     Program {
@@ -190,10 +201,17 @@ impl Fixture {
                 };
                 let state = std::fs::read_to_string(format!("/proc/{pid}/stat"));
                 limits.is_ok_and(|l| l.lines().find_map(line) == Some(self.marker))
-                    && state.is_ok_and(|s| !s.contains(") Z "))
+                    && state.is_ok_and(|s| !is_over(&s))
             })
             .collect()
     }
+}
+
+/// A process that has ended has one thread; with more, only its first one is over.
+fn is_over(stat: &str) -> bool {
+    let after_name = stat.rsplit_once(") ").unwrap().1;
+    let fields: Vec<&str> = after_name.split(' ').collect();
+    fields[0] == "Z" && fields[17] == "1"
 }
 
 impl Drop for Fixture {

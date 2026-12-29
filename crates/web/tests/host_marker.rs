@@ -5,7 +5,7 @@ mod host;
 
 use dtech_aidlc_core::host_run::supervise::Report;
 use dtech_aidlc_core::host_run::{marker, protection};
-use host::{program, wait_until, Fixture};
+use host::{program, wait_until, Fixture, WITHOUT_FIRST_THREAD};
 use std::process::Command;
 
 /// Detached children that clear their environment, become the parent of their orphans, hide from
@@ -52,6 +52,24 @@ fn processes_of_a_killed_supervisor_are_found_and_ended() {
     assert!(outside.try_wait().unwrap().is_none(), "the same name");
     outside.kill().unwrap();
     outside.wait().unwrap();
+}
+
+/// AC29, with a process that looks like one that is over.
+#[test]
+fn process_without_its_first_thread_is_found_by_its_marker() {
+    let f = Fixture::new();
+    std::fs::write(f.work().join("hide.py"), WITHOUT_FIRST_THREAD).unwrap();
+    let (_stop, mut reports) = f.start("exec python3 hide.py");
+    assert_eq!(reports.next(), Some(Report::Ready));
+    wait_until("only the second thread is left", || {
+        f.work().join("hidden").exists() && f.processes().len() == 1
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    reports.kill_supervisor();
+    assert_eq!(f.processes().len(), 1, "it outlives the supervisor");
+
+    assert_eq!(marker::sweep(f.marker), Ok(0));
+    f.assert_no_process();
 }
 
 /// AC10, AC14: what turning host control on and "Check protection" run.

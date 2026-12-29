@@ -5,7 +5,7 @@ mod host;
 
 use dtech_aidlc_core::host_run::job::{receive, Task};
 use dtech_aidlc_core::host_run::supervise::{self, Exit, Report};
-use host::{program, read, wait_until, Fixture};
+use host::{program, read, wait_until, Fixture, WITHOUT_FIRST_THREAD};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -153,6 +153,51 @@ fn detached_and_forking_children_are_gone_after_the_shell_ends() {
     let f = Fixture::new();
     assert_eq!(f.run(&format!("{FORKING} sleep 0.5")).good(), "started\n");
     f.assert_no_process();
+}
+
+/// A real-time signal has no name, and the end of such a process is an end like any other. A
+/// command cannot send one by number, but a timer of its own can.
+#[test]
+fn process_that_a_real_time_signal_ends_is_collected() {
+    const TIMER: &str = r#"
+import ctypes, struct, time
+libc = ctypes.CDLL(None, use_errno=True)
+event = ctypes.create_string_buffer(struct.pack("Pii", 0, 40, 0), 64)
+timer = ctypes.c_void_p()
+assert libc.timer_create(1, event, ctypes.byref(timer)) == 0
+soon = struct.pack("qqqq", 0, 0, 0, 100_000_000)
+assert libc.timer_settime(timer, 0, soon, None) == 0
+time.sleep(30)
+"#;
+    let f = Fixture::new();
+    std::fs::write(f.work().join("timer.py"), TIMER).unwrap();
+    let orphan = "(setsid python3 timer.py &); sleep 1";
+    for (command, exit) in [
+        ("exec python3 timer.py", Exit::Signal(40)),
+        (orphan, Exit::Code(0)),
+    ] {
+        let (stop, mut reports) = f.start(command);
+        let (ended, is_ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || ended.send(read(&mut reports)));
+        let ran = is_ended.recv_timeout(Duration::from_secs(5));
+        drop(stop);
+        let ran = ran.expect(command);
+        let exit = Some(exit);
+        let expected = Some(Report::Ended { exit, left: 0 });
+        assert_eq!(ran.last, expected, "{command}: {}", ran.output);
+    }
+}
+
+/// A process whose first thread has ended looks like one that is over, but its other threads run.
+#[test]
+fn process_without_its_first_thread_is_ended() {
+    let f = Fixture::new();
+    std::fs::write(f.work().join("hide.py"), WITHOUT_FIRST_THREAD).unwrap();
+    let command = "setsid python3 hide.py & until [ -s hidden ]; do sleep 0.05; done; sleep 0.2";
+    let start = Instant::now();
+    assert_eq!(f.run(command).good(), "");
+    f.assert_no_process();
+    assert!(start.elapsed() < Duration::from_secs(5));
 }
 
 /// A service manager sends its signal to every process of the hub. The hub decides what follows.
