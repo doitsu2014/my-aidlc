@@ -109,7 +109,7 @@ if command:
     write("I propose one command. It runs only if you confirm it.")
 elif ended:
     result = json.loads(tools.call("host_result_read", {"proposal": int(ended[1])}))
-    write(f"The command ended as {result['state']}. It printed: {result['output'].split()[0]}")
+    write(f"The command ended as {result['state']}. It printed: {result['text'].split()[0]}")
 elif gate:
     write(f"I cannot decide gates. The design waits for a person: decide it at `/board/intent/{gate[1]}`.")
 elif "Fail" in message:

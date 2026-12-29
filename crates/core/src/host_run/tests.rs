@@ -3,6 +3,7 @@ use super::*;
 use crate::audit::{self, Scope};
 use crate::host_control::Access;
 use crate::{assistant, home};
+use rusqlite::params;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 const TOKEN_TEXT: &str = "the hub knows this";
@@ -924,4 +925,33 @@ fn older_hub_reads_every_state_without_an_error() {
         .map(|p| p["host"]["state"].clone())
         .collect();
     assert_eq!(states[..2], ["done", "stopped"]);
+}
+
+/// The database gives the number of a deleted proposal again.
+#[test]
+fn recent_keeps_a_command_whose_number_was_given_again() {
+    let f = Fixture::new();
+    let first = f.proposal("echo a", 5);
+    f.fake.set(|s| s.frames = vec![Frame::Ready, ends(1)]);
+    f.confirm(&first).unwrap();
+    f.ended(&first);
+    assistant::delete_chat(&f.hub, &f.chat).unwrap();
+    let chat = assistant::new_chat(&f.hub, "Chat", 1).unwrap();
+    let c = db::open_default().unwrap();
+    let sql = "INSERT INTO assistant_actions(id, hub, chat, state, at_ms, json)
+               VALUES(?1, ?2, ?3, 'open', 1, '{\"action\":{}}')";
+    c.execute(sql, params![first.action, db::key(&f.hub), chat])
+        .unwrap();
+    let again = Request {
+        chat,
+        command: "echo b".into(),
+        ..first
+    };
+    f.fake.set(|s| s.frames = vec![Frame::Ready, ends(2)]);
+    f.confirm(&again).unwrap();
+    f.ended(&again);
+
+    let recent = f.host.recent(50);
+    let exits: Vec<_> = recent.iter().map(|l| l["exit"].clone()).collect();
+    assert_eq!(exits, [2, 1]);
 }

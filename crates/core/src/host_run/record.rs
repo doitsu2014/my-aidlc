@@ -296,10 +296,16 @@ pub(super) fn view(hub: &Path, action: i64, now_ms: i64) -> Result<Value, Refuse
 
 /// The newest audit line of each command: the first one while it runs.
 pub(super) fn recent(hub: &Path, n: usize) -> Vec<Value> {
-    let mut seen = HashSet::new();
+    let mut ended = HashSet::new();
     let lines = audit::tail(Scope::Hub(hub), LOG, 2 * n);
-    let newest = lines
-        .into_iter()
-        .filter(|l| seen.insert(l["proposal"].as_i64()));
+    // Each end hides only its own start: a number is given again after its chat was deleted.
+    let newest = lines.into_iter().filter(|l| {
+        let proposal = l["proposal"].as_i64();
+        if l["event"] == "finished" {
+            ended.insert(proposal);
+            return true;
+        }
+        !ended.remove(&proposal)
+    });
     newest.take(n).collect()
 }

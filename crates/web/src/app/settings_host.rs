@@ -138,7 +138,7 @@ fn HostView(page: Page, view: Value) -> impl IntoView {
     let user = text(&view["user"]);
     let before = (available && !on).then(|| {
         ui! {
-            <div class="host-note"><b>"Before you turn it on"</b><ul class="m-0 pl-5">
+            <div class="host-note"><b>"Before you turn it on"</b><ul class="m-0 pl-5 list-disc">
                 <li>"Commands run as "<code>{user}</code>", without administrator rights."</li>
                 <li>"They see programs, a few system files and the folders below. The Assistant can read the output in your next message, so it can go to your AI provider."</li>
                 <li>"They cannot use the network, Docker, the hub, or your GitHub, SSH and AI logins. "<code>"git clone"</code>", "<code>"chmod"</code>", "<code>"kill"</code>" and "<code>"ps"</code>" do not work."</li>
@@ -252,7 +252,7 @@ fn Folders(page: Page, work: String, folders: Vec<Value>) -> impl IntoView {
         })
         .collect_view();
     ui! {
-        <table class="tight w-full border-collapse">
+        <table class="stacked tight w-full border-collapse">
             <caption class="text-left text-xs text-muted">"Folders that commands may use"</caption>
             <thead><tr><th>"Folder"</th><th>"Access"</th><th>"Action"</th></tr></thead>
             <tbody>
@@ -291,7 +291,7 @@ fn Recent(lines: Vec<Value>) -> impl IntoView {
             {match none {
                 true => ui! { <p class="m-0 text-sm text-muted">"None yet."</p> }.into_any(),
                 false => ui! {
-                    <table class="tight w-full border-collapse"><thead><tr><th>"Time"</th><th>"Person"</th><th>"Command"</th><th>"Outcome"</th></tr></thead><tbody>{rows}</tbody></table>
+                    <table class="stacked tight w-full border-collapse"><thead><tr><th>"Time"</th><th>"Person"</th><th>"Command"</th><th>"Outcome"</th></tr></thead><tbody>{rows}</tbody></table>
                 }.into_any(),
             }}
         </section>

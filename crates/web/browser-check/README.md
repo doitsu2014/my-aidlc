@@ -10,6 +10,7 @@
 | `task-delete.mjs` | deleting a task with its worktrees | yes, job `site` |
 | `board-table.mjs` | the Board's task table | yes, job `site` |
 | `assistant.mjs` | the Assistant: chat, confirm, dismiss, memory, resources, all by keyboard | yes, job `site` |
+| `host-control.mjs` | host control: turned on in Settings, a command confirmed, stopped, ended and listed, all by keyboard | yes, job `site` |
 | `images.mjs` | images in a message and in a task description, their limits, and models that do not see them | yes, job `site` |
 | `profiles.mjs` | the level, the parameters, the image marks and the Test of an AI profile | yes, job `site` |
 | `mockup.mjs` | the closed frame of a mockup, attacked | yes, job `site` |
@@ -116,6 +117,13 @@ page without the Assistant, and the keyboard.
   "report" gives a table and two code blocks, and "explain" proposes something and then goes on, so that it can be stopped.
 - The clipboard is the real one. The checks of a refused and a missing one replace it in the page.
 - One check waits up to 35 s for a proposal to expire on an idle page, on desktop only.
+
+## host-control.mjs: commands on the hub's machine
+
+The commands really run, in the sandbox, as the user who starts the script. The hub, its `HOME` and all folders are in
+`/var/tmp/aidlc-h-browser-*`, because host control closes `/tmp`; the folder is removed at the end. It runs at 1280 and
+375 px. Without a sandbox for the system it only checks that Settings says "Not available". "Not available" on Linux is a
+canned answer. The user and the machine in the pictures are not real.
 
 ## images.mjs: images in messages and descriptions
 

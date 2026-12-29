@@ -186,7 +186,8 @@ pub(super) fn HostCard(chat: Chat, id: i64) -> impl IntoView {
         let seconds = move || run.with(|r| length(r["seconds"].as_u64().unwrap_or_default()));
         ui! {
             <p class="m-0">"Running for "{seconds}</p>
-            <OutputText run label="Output so far"/>
+            <OutputText run label="Output so far" none="No output to show yet."/>
+            <p class="m-0 text-xs text-muted">"The newest 512 bytes show only when it ends, so that no part of a secret shows."</p>
             <div class="acts"><button type="button" class="btn btn-danger" disabled=stopping on:click=stop>{icon(Icon::Stop)}"Stop"</button></div>
         }
     };
@@ -263,11 +264,11 @@ fn follow(chat: Chat, id: i64, state: Memo<String>, ran: Memo<bool>, run: RwSign
 
 /// The output as text; how much is missing is a line in it.
 #[component]
-fn OutputText(run: RwSignal<Value>, label: &'static str) -> impl IntoView {
+fn OutputText(run: RwSignal<Value>, label: &'static str, none: &'static str) -> impl IntoView {
     let output = Memo::new(move |_| run.with(|r| text(&r["output"])));
     let empty = move || output.with(String::is_empty);
     ui! {
-        <Show when=move || !empty() fallback=|| ui! { <p class="m-0 text-xs text-muted">"No output."</p> }>
+        <Show when=move || !empty() fallback=move || ui! { <p class="m-0 text-xs text-muted">{none}</p> }>
             <pre class="host-out" tabindex="0" aria-label=label>{output}</pre>
         </Show>
     }
@@ -288,7 +289,7 @@ fn Result(chat: Chat, id: i64, run: RwSignal<Value>) -> impl IntoView {
         (!whole.is_empty()).then(|| ui! { <CopyButton label="Copy output" text=whole/> })
     };
     ui! {
-        <OutputText run label="Output"/>
+        <OutputText run label="Output" none="No output."/>
         <p class="m-0 text-xs text-muted">"Took "{took}". Known secrets are masked."</p>
         <div class="acts">{copy}<button type="button" class="btn btn-sm" on:click=ask>"Ask about this result"</button></div>
         <p class="m-0 text-xs text-muted">"The Assistant reads the output only after your next message in this chat. It then goes to your AI provider."</p>

@@ -14,7 +14,7 @@ const LONG = `echo ${"one-long-word-without-a-break-".repeat(12)} && echo ${"som
 
 /** Presses Tab until the focused element fits `test`, which runs in the page with `arg`. */
 async function tabTo(page, test, arg) {
-  for (let i = 0; i < 160; i++) {
+  for (let i = 0; i < 600; i++) {
     if (await page.evaluate(test, arg)) return;
     await page.keyboard.press("Tab");
   }
@@ -74,7 +74,12 @@ await main(async () => {
 
       // ---- Settings: off, a folder, on ----
       await hub.open(page, "/settings", "host-control");
-      check("AC1", (await until(state)) === "Off", `${width}: host control is off at first`);
+      if ((await until(state)) === "Not available") {
+        check("AC1", !(await page.$("#host-on")), `${width}: no sandbox on this system, so it cannot be turned on`);
+        await page.close();
+        continue;
+      }
+      check("AC1", (await state()) === "Off", `${width}: host control is off at first`);
       check("AC26", !(await scrollsSideways(page)), `${width}: Settings does not scroll sideways`);
       await shot("settings-off");
       check("AC1", await page.$eval("#host-on", (b) => b.disabled), `${width}: it cannot be turned on without the checkbox`);
@@ -132,10 +137,10 @@ await main(async () => {
       await shotCard("dismissed");
 
       // ---- Running, a reload, Stop ----
-      await confirmed("Run for 600 s: echo started; sleep 600");
-      check("AC15", (await cardHas("Running for")) && (await cardHas("started")), `${width}: a running command shows its output so far`);
+      await confirmed("Run for 600 s: for i in {1..40}; do echo line $((i+100)) is up; done; sleep 600");
+      check("AC15", (await cardHas("Running for")) && (await cardHas("line 101 is up")), `${width}: a running command shows its output so far`);
       await hub.open(page, "/assistant");
-      check("AC15", (await cardHas("Running for")) && (await cardHas("started")), `${width}: also after a reload`);
+      check("AC15", (await cardHas("Running for")) && (await cardHas("line 101 is up")), `${width}: also after a reload`);
       await cardHas("Running for 3 seconds");
       await shotCard("running");
       await pressButton(page, "Stop");
@@ -157,8 +162,8 @@ await main(async () => {
       await cardHas("Took");
       await shotCard("output-limit");
       if (process.platform === "linux") {
-        await confirmed("Run for 600 s: echo started; sleep 600");
-        await cardHas("started");
+        await confirmed("Run for 600 s: for i in {1..40}; do echo line $((i+100)) is up; done; sleep 600");
+        await cardHas("line 101 is up");
         killSupervisor(hub.server.pid);
         check("AC26", (await cardHas("Interrupted", 30000)) && (await cardHas("supervisor_lost")), `${width}: a lost supervisor`);
         await cardHas("Took");
@@ -176,8 +181,11 @@ await main(async () => {
       await ask("Run for 60 s: echo late");
       hub.sql("c.execute(\"UPDATE assistant_actions SET at_ms = at_ms - 960000 WHERE state='open'\")");
       await hub.open(page, "/assistant");
-      check("AC26", await cardHas("Expired after 15 minutes."), `${width}: an old proposal has expired`);
-      await shotCard("expired");
+      // It is older now than the cards before it.
+      const old = () => page.evaluateHandle((root) => [...document.querySelectorAll(root)].find((e) => e.textContent.includes("Expired after 15 minutes.")), CARD);
+      const expired = await until(async () => (await old()).asElement());
+      check("AC26", !!expired, `${width}: an old proposal has expired`);
+      await expired?.screenshot({ path: path.join(out, `assistant-expired-${width}.png`) });
       await page.screenshot({ path: path.join(out, `assistant-page-${width}.png`) });
 
       // ---- Settings: the list, not available, off ----
@@ -203,6 +211,7 @@ await main(async () => {
       await page.keyboard.press("Enter");
       check("AC11", await until(async () => !(await panel()).includes(reports)), `${width}: Remove takes it from the list`);
       hub.noChats();
+      hub.sql("c.execute('DELETE FROM host_runs')");
       check("AC26", page.problems.length === 0, `${width}: no script error or policy message ${page.problems.join("; ")}`);
       await page.close();
     }
