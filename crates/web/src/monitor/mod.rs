@@ -4,27 +4,151 @@
 
 mod assistant;
 pub mod http;
+#[cfg(unix)]
+mod restart;
 mod server;
 
 use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::toolbox::{SystemRunner, Toolbox};
 use dtech_aidlc_core::{home, hub};
-use std::net::{Ipv4Addr, TcpListener};
-use std::path::Path;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The only address the monitor listens on.
 pub const BIND: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
 pub use dtech_aidlc_core::home::parse_port;
 
-/// Serves until SIGINT or SIGTERM, then stops the runner (killing its sessions) and returns 0. An
+/// Why the server ends, when no person stopped it.
+pub enum Event {
+    /// An update has replaced the programs. Its hold is kept until this process has become the
+    /// new one.
+    #[cfg(unix)]
+    Replaced(dtech_aidlc_core::update::hold::Hold),
+    /// The new version does not answer.
+    Broken(String),
+}
+
+/// How [`serve`] ended.
+enum Ending {
+    Stopped,
+    #[cfg(unix)]
+    Replaced(dtech_aidlc_core::update::hold::Hold),
+}
+
+/// Serves until SIGINT or SIGTERM, or until an update has replaced this program: then the new one
+/// takes over the process. Returns the exit code.
+#[cfg(unix)]
+pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, String> {
+    restart::run(|trial| serve(port, hub, no_run, trial))
+}
+
+#[cfg(not(unix))]
+pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, String> {
+    serve(port, hub, no_run).map(|_| 0)
+}
+
+/// Opens the machine database, serves a page on a free port, and ends.
+pub fn self_check() -> Result<(), String> {
+    let home = home::dir()?;
+    home::roots(&home)?;
+    home::token_or_create(&home)?;
+    let listener = TcpListener::bind((BIND, 0)).map_err(|e| format!("cannot bind a port: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("cannot bind a port: {e}"))?
+        .port();
+    let rt = runtime()?;
+    let env = dtech_aidlc_core::spawn::utf8_env(std::env::vars_os());
+    let tools = Tools::from_env(&home, &env);
+    let ctx = context(home, port, None, tools, env);
+    let page = rt.spawn_blocking(move || page_answers(port, Duration::from_secs(30)));
+    let mut answer = Err("no page was asked for".to_owned());
+    let asked = async {
+        if let Ok(page) = page.await {
+            answer = page;
+        }
+    };
+    rt.block_on(server::serve(listener, Arc::new(ctx), asked))?;
+    rt.shutdown_timeout(Duration::from_secs(1));
+    answer
+}
+
+/// Whether the server on `port` gives a page within `limit`.
+fn page_answers(port: u16, limit: Duration) -> Result<(), String> {
+    let ask = || {
+        let mut stream = TcpStream::connect((BIND, port))?;
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        write!(
+            stream,
+            "GET /monitor HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        )?;
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer)?;
+        Ok(String::from_utf8_lossy(&answer).into_owned())
+    };
+    let begin = Instant::now();
+    loop {
+        let why = match ask() {
+            Ok(answer) if answer.starts_with("HTTP/1.1 200 ") => return Ok(()),
+            Ok(answer) => format!(
+                "the page answers \"{}\"",
+                answer.lines().next().unwrap_or_default()
+            ),
+            Err(e) => {
+                let e: std::io::Error = e;
+                format!("no page answers: {e}")
+            }
+        };
+        if begin.elapsed() >= limit {
+            return Err(why);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start the server runtime: {e}"))
+}
+
+fn context(
+    home: PathBuf,
+    port: u16,
+    hub: Option<home::Root>,
+    tools: Tools,
+    base_env: Vec<(String, String)>,
+) -> http::Ctx {
+    http::Ctx {
+        home,
+        port,
+        hub,
+        tools,
+        base_env,
+        toolbox: Arc::new(Toolbox::new(Arc::new(SystemRunner))),
+        #[cfg(unix)]
+        replies: Arc::default(),
+        uploads: Arc::new(tokio::sync::Semaphore::new(http::UPLOADS)),
+    }
+}
+
+/// Serves until SIGINT or SIGTERM, then stops the runner (killing its sessions). An
 /// unreadable machine database (including an invalid old registry or port file it cannot
 /// import), or a `--hub` that names no registered hub, is a startup error.
 /// The active hub is resolved once, here. `no_run`: the board serves, the queue does not run.
-pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, String> {
+/// `trial`: this is the first start of a new version, which is proven by a page that it gives.
+fn serve(
+    port: Option<&str>,
+    hub: Option<&str>,
+    no_run: bool,
+    #[cfg(unix)] trial: Option<Arc<dtech_aidlc_core::update::journal::Trial>>,
+) -> Result<Ending, String> {
     let flag = port.map(parse_port).transpose()?;
     let home = home::dir()?;
     let roots = home::roots(&home)?;
@@ -36,10 +160,7 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
     })?;
     // The stop handlers go in before the first line is printed: a SIGTERM right after start
     // (a script, `docker stop`) then stops the app cleanly instead of killing it.
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("cannot start the server runtime: {e}"))?;
+    let rt = runtime()?;
     let stop = stop_signal(&rt);
     let env = dtech_aidlc_core::spawn::utf8_env(std::env::vars_os());
     let tools = Tools::from_env(active.as_ref().map_or(&home, |h| &h.path), &env);
@@ -92,20 +213,31 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
             eprintln!("monitor: images: {e}");
         }
     }
-    let ctx = http::Ctx {
-        home,
-        port,
-        hub: active,
-        tools,
-        base_env: env,
-        toolbox: Arc::new(Toolbox::new(Arc::new(SystemRunner))),
-        #[cfg(unix)]
-        replies: Arc::default(),
-        uploads: Arc::new(tokio::sync::Semaphore::new(http::UPLOADS)),
-    };
+    let ctx = context(home, port, active, tools, env);
     #[cfg(unix)]
     let replies = Arc::clone(&ctx.replies);
-    rt.block_on(server::serve(listener, Arc::new(ctx), stop));
+    let (events, mut happened) = tokio::sync::mpsc::unbounded_channel::<Event>();
+    #[cfg(not(unix))]
+    let _events = events;
+    #[cfg(unix)]
+    if let Some(trial) = trial {
+        std::thread::spawn(move || {
+            let answered = page_answers(port, Duration::from_secs(60));
+            match answered.map(|()| trial.prove()) {
+                Ok(Ok(())) => eprintln!("update: this version serves; the update is complete"),
+                Ok(Err(e)) => eprintln!("update: {e}"),
+                Err(e) => drop(events.send(Event::Broken(e))),
+            }
+        });
+    }
+    let mut event = None;
+    let ends = async {
+        tokio::select! {
+            () = stop => {}
+            Some(e) = happened.recv() => event = Some(e),
+        }
+    };
+    let served = rt.block_on(server::serve(listener, Arc::new(ctx), ends));
     #[cfg(unix)]
     replies.shutdown();
     if let Some(r) = runner {
@@ -115,7 +247,13 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
     // In-flight handlers (an AI Test can take 90 s) are not waited for.
     rt.shutdown_timeout(Duration::from_secs(1));
     eprintln!("monitor: stopped");
-    Ok(0)
+    served?;
+    match event {
+        None => Ok(Ending::Stopped),
+        #[cfg(unix)]
+        Some(Event::Replaced(hold)) => Ok(Ending::Replaced(hold)),
+        Some(Event::Broken(why)) => Err(why),
+    }
 }
 
 /// Resolves on Ctrl+C (SIGINT) or, on unix, SIGTERM. On unix both handlers are installed now,

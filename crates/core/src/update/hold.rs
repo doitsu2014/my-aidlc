@@ -44,8 +44,7 @@ pub(super) fn remove(home: &Path) -> Result<(), String> {
 /// The right to update, held by one process at a time. Dropping it removes the hold.
 pub struct Hold {
     home: PathBuf,
-    /// Released at the end of this value, of the process, and at `exec`.
-    lock: std::fs::File,
+    _lock: Lock,
     is_handed_over: bool,
 }
 
@@ -54,7 +53,7 @@ impl Hold {
     pub fn take(home: &Path, now_ms: i64) -> Result<Hold, Refused> {
         let hold = Hold {
             home: home.to_owned(),
-            lock: lock(home)?,
+            _lock: Lock::take(home)?,
             is_handed_over: false,
         };
         hold.look(now_ms)?;
@@ -100,28 +99,39 @@ impl Drop for Hold {
                 eprintln!("update: the hold stays for up to 15 minutes: {e}");
             }
         }
-        // Closing is not enough: a process that starts right now has the open file until its
-        // `exec`, and would keep the lock.
-        let _ = self.lock.unlock();
     }
 }
 
-fn lock(home: &Path) -> Result<std::fs::File, Refused> {
-    home::ensure_dir(home).map_err(unavailable)?;
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(home.join("update.lock"))
-        .map_err(unavailable)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => Err(refuse(
-            409,
-            "update_running",
-            "An update is already being installed.",
-        )),
-        Err(std::fs::TryLockError::Error(e)) => Err(unavailable(e)),
+/// The lock `<home>/update.lock`: one process at a time updates, or proves a new version. It is
+/// released at the end of this value, of the process, and at `exec`.
+pub(super) struct Lock(std::fs::File);
+
+impl Lock {
+    pub(super) fn take(home: &Path) -> Result<Lock, Refused> {
+        home::ensure_dir(home).map_err(unavailable)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(home.join("update.lock"))
+            .map_err(unavailable)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Lock(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Err(refuse(
+                409,
+                "update_running",
+                "An update is already being installed.",
+            )),
+            Err(std::fs::TryLockError::Error(e)) => Err(unavailable(e)),
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Closing is not enough: a process that starts right now has the open file until its
+        // `exec`, and would keep the lock.
+        let _ = self.0.unlock();
     }
 }
 

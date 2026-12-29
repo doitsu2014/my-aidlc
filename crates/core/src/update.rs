@@ -5,6 +5,10 @@
 #[cfg(unix)]
 pub mod fetch;
 pub mod hold;
+#[cfg(unix)]
+pub mod install;
+#[cfg(unix)]
+pub mod journal;
 pub mod kind;
 pub mod source;
 
