@@ -126,6 +126,19 @@ jobs:
       - name: Contract tests with the real programs
         run: cargo test --locked -p dtech-aidlc-web --test 'host_*' --no-fail-fast
 
+      # Host control is off on macOS (`STILL_OPEN` in host_sandbox/macos.rs), and the steps above
+      # test that. These show what its sandbox can do on a real Mac, for the decision to turn it
+      # on. No hub uses it, so a failure here is a result and does not fail the job.
+      - name: What the macOS sandbox can show
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          sw_vers
+          failed=0
+          cargo test --locked -p dtech-aidlc-core --lib host_sandbox::macos --no-fail-fast -- --ignored --test-threads=1 || failed=1
+          cargo test --locked -p dtech-aidlc-web --test host_macos --no-fail-fast -- --ignored --test-threads=1 || failed=1
+          exit "$failed"
+
       - name: Crash helper
         if: runner.os == 'Linux'
         run: crates/web/tests/crash-helper.sh

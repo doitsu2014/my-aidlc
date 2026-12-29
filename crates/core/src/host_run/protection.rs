@@ -4,12 +4,17 @@
 use super::job::{Job, Program, Targets, Task};
 use super::supervise::{self, complete, Failure, Report};
 use super::{ending, marker};
-use crate::host_sandbox::linux::landlock::Checked;
+use crate::host_sandbox::Checked;
 use std::time::{Duration, Instant};
 
 const LONGEST_CHECK: Duration = Duration::from_secs(30);
 /// Its child leaves the session twice and would outlive the shell.
+#[cfg(target_os = "linux")]
 const DETACHING: &str = "(setsid setsid sleep 60 &); echo started; sleep 60";
+/// macOS has no `setsid` program. Only the process that has left says that it started.
+#[cfg(target_os = "macos")]
+const DETACHING: &str = r#"/usr/bin/perl -MPOSIX -e 'fork and exit; POSIX::setsid() > 0 or die;
+fork and exit; $| = 1; print "started\n"; exec "/bin/sleep", "60"' || exit 1; sleep 60"#;
 
 /// Runs all of it. `supervisor` starts `host-supervise`; the work folder is the first of `folders`.
 pub fn check(supervisor: &Program, folders: &[Checked], targets: &Targets) -> Result<(), Failure> {
@@ -51,7 +56,7 @@ fn detach(supervisor: &Program, job: &Job, is_killed: bool) -> Result<(), String
     let is_started = reports
         .by_ref()
         .take_while(|r| matches!(r, Report::Ready | Report::Output(_)))
-        .any(|r| matches!(r, Report::Output(_)));
+        .any(|r| matches!(r, Report::Output(text) if text.windows(7).any(|w| w == b"started")));
     if !is_started || !marker::is_running(job.marker) {
         return Err("the test process did not start".into());
     }

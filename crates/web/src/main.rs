@@ -67,7 +67,7 @@ fn main() -> ExitCode {
         return assistant_tools(rest);
     }
     // The parts of a host command, started by the hub itself: not in the usage.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let [part @ ("host-inner" | "host-supervise")] =
         args.iter().map(String::as_str).collect::<Vec<_>>()[..]
     {
@@ -138,7 +138,7 @@ fn assistant_tools(args: &[&str]) -> ExitCode {
     ExitCode::from(u8::from(code != 0))
 }
 
-#[cfg(all(feature = "ssr", target_os = "linux"))]
+#[cfg(all(feature = "ssr", any(target_os = "linux", target_os = "macos")))]
 fn host_command(part: &str) -> ExitCode {
     use dtech_aidlc_core::host_run::{inner, job::Program, supervise};
     let inner = Program::this("host-inner");

@@ -1,11 +1,13 @@
-//! Linux: each action starts this program again as `host-supervise`.
+//! Linux and macOS: each action starts this program again as `host-supervise`.
 
 use super::job::{Job, Program, Targets, Task};
 use super::supervise::{self, Exit, Failure, Report, Reports, Stop};
 use super::{marker, protection, Around, Frame, Order, Processes, Running};
 use crate::host_control::Folder;
-use crate::host_sandbox::linux::landlock;
-use crate::host_sandbox::linux::Linux;
+#[cfg(target_os = "linux")]
+use crate::host_sandbox::linux::{landlock::searched, Linux as System};
+#[cfg(target_os = "macos")]
+use crate::host_sandbox::macos::{searched, MacOs as System};
 use crate::host_sandbox::Checked;
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
@@ -20,13 +22,13 @@ const WAITING: usize = 16;
 /// What a shell gives for a program that signal 9 ended.
 const KILLED: i32 = 137;
 
-impl Processes for Linux {
+impl Processes for System {
     fn open(&self, folder: Folder) -> Result<Checked, String> {
         Checked::new(folder)
     }
 
     fn searched(&self) -> Vec<PathBuf> {
-        landlock::searched()
+        searched()
     }
 
     fn marker(&self) -> Result<u64, String> {

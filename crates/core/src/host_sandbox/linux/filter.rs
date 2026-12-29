@@ -151,7 +151,7 @@ fn build(
 }
 
 /// The filter with one rule less, to see that the check from the inside notices it.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn program_without(arch: Arch, missing: super::Missing) -> Vec<Instruction> {
     use super::Missing;
     let all = |names: &'static [&'static str]| move |call: &Call| names.contains(&call.name);

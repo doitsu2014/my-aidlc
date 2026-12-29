@@ -2,14 +2,16 @@
 //! the job, and the program that is started again for each of these parts.
 
 use crate::host_control::Folder;
-use crate::host_sandbox::linux::landlock::Checked;
+use crate::host_sandbox::Checked;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::process::Command;
+use std::process::{Child, Stdio};
 
 /// More than any job needs: a command has at most 8,000 characters.
 const LONGEST: u64 = 1024 * 1024;
@@ -153,7 +155,11 @@ impl Program {
     /// has replaced the file.
     pub fn this(subcommand: &str) -> Program {
         Program {
+            #[cfg(target_os = "linux")]
             path: "/proc/self/exe".into(),
+            // Without a path nothing starts.
+            #[cfg(target_os = "macos")]
+            path: std::env::current_exe().unwrap_or_default(),
             args: vec![subcommand.into()],
             env: Vec::new(),
         }
@@ -168,7 +174,11 @@ impl Program {
         error: Stdio,
     ) -> io::Result<(Child, BufReader<UnixStream>)> {
         let (ours, theirs) = UnixStream::pair()?;
-        let child = Command::new(&self.path)
+        #[cfg(target_os = "linux")]
+        let mut command = Command::new(&self.path);
+        #[cfg(target_os = "macos")]
+        let mut command = crate::host_sandbox::macos::confined(&self.path, job)?;
+        let child = command
             .args(&self.args)
             .env_clear()
             .envs(self.env.iter().map(|(k, v)| (k, v)))

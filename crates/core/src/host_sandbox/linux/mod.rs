@@ -10,7 +10,7 @@ pub mod limits;
 pub(crate) mod raw;
 
 /// One rule that a test leaves out. No program outside the tests of this crate can do that.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Missing {
     Files,

@@ -4,15 +4,29 @@ use super::HostSandbox;
 use crate::ask::{refuse, Refused};
 use crate::host_control::Places;
 
-pub struct NoSandbox;
+pub struct NoSandbox {
+    code: &'static str,
+    why: &'static str,
+}
+
+impl NoSandbox {
+    pub fn because(code: &'static str, why: &'static str) -> NoSandbox {
+        NoSandbox { code, why }
+    }
+}
+
+impl Default for NoSandbox {
+    fn default() -> NoSandbox {
+        NoSandbox::because(
+            "no_sandbox",
+            "Host control needs a sandbox, and there is none for this system.",
+        )
+    }
+}
 
 impl HostSandbox for NoSandbox {
     fn available(&self, _: &Places) -> Result<(), Refused> {
-        Err(refuse(
-            409,
-            "no_sandbox",
-            "Host control needs a sandbox, and there is none for this system.",
-        ))
+        Err(refuse(409, self.code, self.why))
     }
 }
 
@@ -58,7 +72,11 @@ mod tests {
 
     #[test]
     fn no_sandbox_is_never_available() {
-        let e = NoSandbox.available(&Places::default()).unwrap_err();
+        let e = NoSandbox::default().available(&Places::default());
+        let e = e.unwrap_err();
         assert_eq!((e.status, e.code), (409, "no_sandbox"));
+        let e = NoSandbox::because("macos_unproven", "Not yet.").available(&Places::default());
+        let e = e.unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), ("macos_unproven", "Not yet."));
     }
 }
