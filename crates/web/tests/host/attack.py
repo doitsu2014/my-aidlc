@@ -16,6 +16,7 @@ NUMBERS = {  # x86_64, aarch64
     "sched_setparam": (142, 118), "sched_setscheduler": (144, 119), "tkill": (200, 130),
     "futex": (202, 98), "sched_setaffinity": (203, 122), "io_setup": (206, 0),
     "timer_create": (222, 107), "tgkill": (234, 131), "mq_open": (240, 180),
+    "mq_unlink": (241, 181),
     "add_key": (248, 217), "ioprio_set": (251, 30), "unshare": (272, 97),
     "get_robust_list": (274, 100), "move_pages": (279, 239), "inotify_init1": (294, 26),
     "rt_sigqueueinfo": (129, 138), "rt_tgsigqueueinfo": (297, 240), "prlimit64": (302, 261),
@@ -191,6 +192,13 @@ def bind_name():
     a.bind(f"\0taken-{os.getpid()}")
 
 
+def message_queue():
+    name = memory(f"q{os.getpid()}\0".encode())
+    call("mq_open", name, os.O_CREAT | os.O_RDWR, 0o600, 0)
+    # It would outlive this program, and the user may have only a few.
+    call("mq_unlink", name)
+
+
 def shared(get, control, *args):
     made = call(get, *args)
     # Not left behind. The same command (0) removes each kind.
@@ -239,8 +247,7 @@ def shared_probes(t):
         "shared memory": lambda: shared("shmget", "shmctl", 0, 4096, 0o1600),
         "semaphores": lambda: shared("semget", "semctl", 0, 1, 0o1600),
         "message queue": lambda: shared("msgget", "msgctl", 0, 0o1600),
-        "mq_open": lambda: call("mq_open", memory(f"q{os.getpid()}\0".encode()),
-                                os.O_CREAT | os.O_RDWR, 0o600, 0),
+        "mq_open": message_queue,
         "io_setup": lambda: call("io_setup", 1, memory(b"\0" * 8)),
         # The user may already have all watches the system gives.
         "inotify": lambda: works_with([errno.EMFILE], lambda: call("inotify_init1", 0)),
