@@ -82,7 +82,7 @@ jobs:
       - name: Clippy core and CLI
         run: cargo clippy --locked -p dtech-aidlc-core -p dtech-aidlc --all-targets -- -D warnings
 
-  # Host control on real kernels: the tests that a developer's machine may skip.
+  # Host control and the update on real kernels: the tests that a developer's machine may skip.
   # HOST_CONTRACT=1 makes a missing precondition a failure.
   host-contract:
     name: host-contract (${{ matrix.os }})
@@ -130,7 +130,16 @@ jobs:
         if: runner.os == 'Linux'
         run: crates/web/tests/crash-helper.sh
 
-  # Host control in the container of the image.
+      # No install files are made for Linux on arm64, so there is no update to test.
+      - name: Update to a real next version
+        if: matrix.os != 'ubuntu-24.04-arm'
+        run: cargo test --locked -p dtech-aidlc-web --test update
+
+      - name: Update under systemd
+        if: matrix.os == 'ubuntu-latest'
+        run: crates/web/tests/update/systemd.sh target/debug target/update-next/release
+
+  # The image: the update by the command that the page shows, and host control in the container.
   host-docker:
     name: host-docker
     # Its C library is older than the one of the image, so test programs built here run there.
@@ -138,11 +147,43 @@ jobs:
     timeout-minutes: 150
     env:
       HOST_CONTRACT: 1
+      # The last version before the install files.
+      OLD_VERSION: 2.42.1
+      OLD_COMMIT: 0f4b74e
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The old version is built from its commit when its image is not there.
+          fetch-depth: 0
+
+      # Pulls of doitsu2014/my-aidlc come from this registry, so nothing is pushed outside.
+      - name: Start a local registry
+        run: |
+          set -euo pipefail
+          echo '{"registry-mirrors": ["http://localhost:5000"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker run -d -p 127.0.0.1:5000:5000 --name registry registry:2
+          for _ in $(seq 50); do curl -fsS -o /dev/null http://localhost:5000/v2/ && break; sleep 0.2; done
+
+      - name: Compose keeps its names
+        run: deploy/test-compose.sh
 
       - name: Build the image
         run: docker build -f deploy/Dockerfile -t test-new .
+
+      - name: Get the image of the old version
+        run: |
+          set -euo pipefail
+          if docker pull "doitsu2014/my-aidlc:$OLD_VERSION"; then
+            docker tag "doitsu2014/my-aidlc:$OLD_VERSION" test-old
+          else
+            mkdir "$RUNNER_TEMP/old"
+            git archive "$OLD_COMMIT" | tar -xf - -C "$RUNNER_TEMP/old"
+            docker build -f "$RUNNER_TEMP/old/deploy/Dockerfile" --build-arg RUNNER_TOOLCHAIN=0 -t test-old "$RUNNER_TEMP/old"
+          fi
+
+      - name: Update by the shown command
+        run: deploy/test-update.sh test-old test-new
 
       - name: Install Rust 1.100
         run: |
