@@ -43,7 +43,8 @@ rm -rf "$source"
 mv "$new" "$source"
 
 cd "$source"
-CARGO_TARGET_DIR=$folder/target CARGO_PROFILE_DEV_DEBUG=0 \
+# Without symbols, as programs of a release are small: the hub refuses a program over 300 MB.
+CARGO_TARGET_DIR=$folder/target CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols \
     cargo build --locked -p dtech-aidlc -p dtech-aidlc-web
 
 rm -rf "$folder/release"

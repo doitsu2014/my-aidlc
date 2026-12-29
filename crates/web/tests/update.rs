@@ -274,7 +274,26 @@ impl Install {
         assert!(child.try_wait().unwrap().is_none(), "the process has ended");
     }
 
+    /// The process ends by itself.
+    fn ended(&mut self) -> std::process::ExitStatus {
+        let begin = Instant::now();
+        loop {
+            if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
+                return status;
+            }
+            assert!(
+                begin.elapsed() < Duration::from_secs(120),
+                "it does not end: {}",
+                self.log()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn assert_old_again(&self, data: &[Value]) {
+        // An update that was refused before the replacement has failed too.
+        let log = self.log();
+        assert!(log.contains("update: starting the new version"), "{log}");
         let view = self.until("the old version", |v| v["running"] == OLD);
         assert_eq!(
             (&view["update"]["state"], &view["update"]["to"]),
@@ -346,7 +365,7 @@ fn new_version_that_is_killed_before_it_serves_goes_back_at_the_next_start() {
     let Some(release) = release() else { return };
     let mut install = Install::new(release, "kill");
     let (_, data) = install.press();
-    let status = install.child.as_mut().unwrap().wait().unwrap();
+    let status = install.ended();
     assert!(!status.success());
     assert_eq!(install.versions()[2], format!("dtech-aidlc-web {NEW}\n"));
 
