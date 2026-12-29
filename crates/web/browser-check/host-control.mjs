@@ -22,8 +22,13 @@ async function tabTo(page, test, arg) {
 }
 
 const toId = (page, id) => tabTo(page, (id) => document.activeElement.id === id, id);
-const toButton = (page, label) =>
-  tabTo(page, ([root, label]) => [...document.querySelectorAll(root)].at(-1)?.contains(document.activeElement) && document.activeElement.textContent.trim() === label, [CARD, label]);
+/** The newest card, by its number: the chat is in the order of the clock, and a clock that is set back puts a new card above older ones. */
+const newest = async (page) => {
+  const ids = await page.$$eval(CARD, (all) => all.map((e) => Number(e.id.replace("proposal-", ""))));
+  return `#proposal-${Math.max(0, ...ids)}`;
+};
+const toButton = async (page, label) =>
+  tabTo(page, ([card, label]) => document.querySelector(card)?.contains(document.activeElement) && document.activeElement.textContent.trim() === label, [await newest(page), label]);
 const pressId = async (page, id) => {
   await toId(page, id);
   await page.keyboard.press("Enter");
@@ -55,10 +60,10 @@ await main(async () => {
       await page.change("/api/resources", (v) => ({ ...v, host: "hub-host", gpus: [] }));
       const state = () => textOf(page, "#host-state");
       const panel = () => textOf(page, "#host-control");
-      const card = () => page.$$eval(CARD, (all) => all.at(-1)?.textContent ?? "");
+      const card = async () => textOf(page, await newest(page));
       const cardHas = (text, limit) => until(async () => (await card()).includes(text), limit);
       /** The card alone, as it is then. */
-      const shotCard = async (what) => (await page.$$(CARD)).at(-1).screenshot({ path: path.join(out, `assistant-${what}-${width}.png`) });
+      const shotCard = async (what) => (await page.$(await newest(page))).screenshot({ path: path.join(out, `assistant-${what}-${width}.png`) });
       const ask = async (text) => {
         const before = (await page.$$(CARD)).length;
         await toId(page, "assistant-text");
@@ -128,7 +133,7 @@ await main(async () => {
 
       // ---- The whole command, however long ----
       await ask(`Run for 60 s: ${LONG}`);
-      check("AC1", (await page.$$eval(`${CARD} .host-cmd`, (all) => all.at(-1).textContent)) === LONG, `${width}: a long command is on the card in full`);
+      check("AC1", (await textOf(page, `${await newest(page)} .host-cmd`)) === LONG, `${width}: a long command is on the card in full`);
       check("AC26", await whole(page, `${CARD} .host-cmd`), `${width}: and nothing of it is cut or scrolled away`);
       check("AC26", !(await scrollsSideways(page)), `${width}: the page does not scroll sideways`);
       await shotCard("waiting-long");
@@ -144,7 +149,7 @@ await main(async () => {
       await cardHas("Running for 3 seconds");
       await shotCard("running");
       await pressButton(page, "Stop");
-      check("AC15", (await cardHas("Stopped by a person")) && (await cardHas("All its processes have ended.")), `${width}: Stop ends it: ${await textOf(page, `${CARD}:last-of-type .host-note`)}`);
+      check("AC15", (await cardHas("Stopped by a person")) && (await cardHas("All its processes have ended.")), `${width}: Stop ends it: ${await textOf(page, `${await newest(page)} .host-note`)}`);
       check("AC26", await until(async () => (await focused(page)).startsWith("proposal-")), `${width}: the focus stays on the card after Stop`);
       await cardHas("Took");
       await shotCard("stopped");

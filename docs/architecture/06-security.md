@@ -107,7 +107,7 @@ There is no switch to run without the sandbox. If it is missing or one check fai
 
 - **Limits of one command:** 1 second to 30 minutes (2 minutes when nothing is said), and 64 MiB of output, of which the first 64 KiB and the last 192 KiB are kept. The board token, and the AI keys and GitHub token of every registered hub, are masked in it. Other secrets are not found.
 - **`.tmp` of the work folder** is emptied before and after each command by `tidy`, in the same sandbox and only after all processes of the command have ended. It never follows a link. It has one system call more than a command, `fchmodat`, to open folders that their mode closes; it cannot set a set-user-id or set-group-id bit with it. `tidy` runs only the hub's own code, never a command.
-- **Unsafe code:** the Linux sandbox has one `unsafe` call, in `host_sandbox/linux/raw.rs`. Only the check from the inside uses it.
+- **Unsafe code:** the Linux sandbox has one `unsafe` call, in `host_sandbox/linux/raw.rs`. Only the check from the inside uses it. The sandbox for macOS has more, all in `host_sandbox/macos/raw.rs`: the questions to the system about processes and the tries of its check. No hub uses it in this version. A review of the sandbox covers both files.
 - **Docker:** the same rules inside the container. They depend on the kernel of the Docker host and on Docker's own filter, so the check before each command decides there too.
 - **macOS:** Host control is off on every Mac in this version. The sandbox for macOS is written, but it has never run on a real Mac, and macOS writes crash reports outside of it. Settings shows this reason.
 - **Windows:** not available.
