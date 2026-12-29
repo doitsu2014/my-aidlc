@@ -15,3 +15,5 @@ pub mod output;
 pub mod protection;
 #[cfg(target_os = "linux")]
 pub mod supervise;
+#[cfg(target_os = "linux")]
+pub mod tidy;

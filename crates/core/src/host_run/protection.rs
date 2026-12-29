@@ -5,8 +5,9 @@ use super::job::{Job, Program, Targets, Task};
 use super::supervise::{self, complete, Failure, Report};
 use super::{ending, marker};
 use crate::host_sandbox::linux::landlock::Checked;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+const LONGEST_CHECK: Duration = Duration::from_secs(30);
 /// Its child leaves the session twice and would outlive the shell.
 const DETACHING: &str = "(setsid setsid sleep 60 &); echo started; sleep 60";
 
@@ -21,7 +22,7 @@ pub fn check(supervisor: &Program, folders: &[Checked], targets: &Targets) -> Re
             task,
         })
     };
-    complete(supervisor, &job(Task::Check)?)?;
+    complete(supervisor, &job(Task::Check)?, LONGEST_CHECK)?;
     let start = folders
         .first()
         .map(|c| c.folder.path.clone())

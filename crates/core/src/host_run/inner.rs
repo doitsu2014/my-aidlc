@@ -5,8 +5,8 @@
 //! or the check that failed. The channel closes when the shell starts, so a command cannot write
 //! to it, and what a command prints is never a report.
 
-use super::check;
 use super::job::{receive, send, Job, Program, Task};
+use super::{check, tidy};
 use crate::host_sandbox::linux::filter::{self, Arch};
 use crate::host_sandbox::linux::{landlock, limits};
 use serde_json::{json, Value};
@@ -80,7 +80,11 @@ fn prepare(channel: &UnixStream, program: &Program) -> Result<Option<Command>, F
     check::run(&job)?;
     match &job.task {
         Task::Check | Task::Priority => Ok(None),
-        Task::Tidy => Ok(None),
+        Task::Tidy => {
+            let work = &job.folders[0].folder.path;
+            tidy::empty(work).map_err(|why| (tidy::FAILED, why))?;
+            Ok(None)
+        }
         Task::Run {
             command,
             start,
@@ -151,7 +155,12 @@ fn confine(job: &Job) -> Result<(), Failed> {
         return tests::confine_without(job, missing);
     }
     landlock::apply(&job.folders).map_err(|e| ("landlock", e))?;
-    filter::apply(&filter::program(processor()?)).map_err(|e| ("filter", e))
+    let processor = processor()?;
+    let rules = match job.task {
+        Task::Tidy => filter::program_for_tidy(processor),
+        _ => filter::program(processor),
+    };
+    filter::apply(&rules).map_err(|e| ("filter", e))
 }
 
 /// Starts this program once more for the calls that could not be undone.

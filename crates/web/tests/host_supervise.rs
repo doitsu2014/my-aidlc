@@ -33,6 +33,16 @@ fn check_through_the_supervisor_runs_no_command() {
     assert_eq!(read(&mut reports).good(), "");
 }
 
+/// A job that takes too long is stopped, here before it could answer.
+#[test]
+fn check_that_takes_too_long_is_stopped() {
+    let f = Fixture::new();
+    let supervisor = program("host-supervise");
+    let ended = supervise::complete(&supervisor, &f.command("sleep 60"), Duration::from_secs(1));
+    assert_eq!(ended.unwrap_err().check, "supervisor");
+    f.assert_no_process();
+}
+
 #[test]
 fn failed_check_is_reported_and_nothing_runs() {
     let f = Fixture::new();
