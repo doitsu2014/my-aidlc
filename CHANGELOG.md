@@ -23,6 +23,11 @@ Host control, **off until you turn it on** in Settings → Host control:
 - **Know the limit:** a file that a command wrote runs with your full rights when you run it. In a "Read" folder a command can still change the mode, times and group of your files. The output can go to your AI provider with your next message; only secrets the hub knows are masked. [All limits](docs/architecture/06-security.md#host-commands-of-the-assistant).
 - It needs Linux 5.13 or newer with Landlock and a hub that does not run as root. It also stays off when the hard limit for crash files is 0 (`crash_limit`). Host control is off on every Mac in this version. The sandbox for macOS is written, but it has never run on a real Mac, and macOS writes crash reports outside of it. Settings shows this reason.
 
+Known defects with more than one hub on a machine:
+
+- **Processes of a host command can survive a restart of their hub.** This needs a hub and its supervisor that were both killed while a command ran, and another hub that runs a command while the first one starts again. The processes stay in the sandbox, but the action stays "Running", and the hub accepts the next command. Restart that hub again when no other hub runs a command: this ends them.
+- **A new host command that nobody confirmed can show "Done, exit code 0".** This can happen after you went back to an older version, deleted a chat with a host command there and updated again. Nothing ran. Ask the Assistant to propose the command again.
+
 New routes: `GET /api/update`, `POST /api/update/check`, `POST /api/update/install`, `GET/PUT /api/settings/host-control`, `POST /api/settings/host-control/check`, `GET /api/assistant/host-actions/<id>` and `POST /api/assistant/host-actions/<id>/stop`. Confirming a host command also needs `shown`, the command, folder and limit of the card.
 
 ## 2.42.1

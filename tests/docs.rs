@@ -51,6 +51,22 @@ fn docs_state_the_sandbox_limits() {
     );
 }
 
+/// A person reads them before turning host control on or going back to an older version.
+#[test]
+fn known_defects_are_in_the_changelog() {
+    let text = read("CHANGELOG.md");
+    let (_, release) = text.split_once("\n## 2.43.0\n").expect("the release");
+    let (release, _) = release.split_once("\n## ").expect("the release before it");
+    for sentence in [
+        "Known defects with more than one hub on a machine:",
+        "Processes of a host command can survive a restart of their hub",
+        "A new host command that nobody confirmed can show \"Done, exit code 0\"",
+        "Host control is off on every Mac in this version.",
+    ] {
+        assert!(release.contains(sentence), "it does not say: {sentence}");
+    }
+}
+
 /// The command that shows whether the reviewed sandbox changed names every part of it.
 #[test]
 fn review_command_names_the_files_of_the_sandbox() {

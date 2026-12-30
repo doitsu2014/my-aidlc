@@ -107,6 +107,8 @@ Tables `assistant_*` of the machine database, keyed by hub ([02 · State](../../
 | Messages, images and saved memory are not masked before they go to the provider | Do not send secrets; a fix is planned as its own intent |
 | A second tab shows "Result unknown" while an action still runs | It corrects itself within 30 seconds |
 | Host commands are not proven on a real Mac | They stay off there; the owner decides when to turn the adapter on (`STILL_OPEN` in `host_sandbox/macos.rs`) |
+| With two hubs on one machine, processes of a host command can survive a restart of their hub, if it and its supervisor were killed while the other hub runs a command | They stay in the sandbox and the action stays "Running"; restart that hub again when no other hub runs a command |
+| After going back to an older version with two hubs, a new host command that nobody confirmed can show "Done, exit code 0" | Nothing ran; let the Assistant propose it again |
 | A confirmed proposal can start a session that has Bash | Read the card; human gates stay |
 | A stage session with Bash can change the tables | See [Security](../../architecture/06-security.md#known-gaps) |
 | GPU numbers come from `nvidia-smi` only | Others show "not available" |
