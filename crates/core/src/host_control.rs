@@ -39,6 +39,8 @@ pub struct Places {
     pub programs: Vec<PathBuf>,
     /// System folders that stay closed.
     pub closed: Vec<PathBuf>,
+    /// The settings of the system: `/etc`, and where it leads.
+    pub settings: Vec<PathBuf>,
     /// The user's home.
     pub home: PathBuf,
     /// Windows drives are below `/mnt`.
@@ -78,7 +80,7 @@ pub fn check_folder(path: &Path, access: Access, places: &Places) -> Result<(), 
         let why = "is where programs keep their settings and logins.";
         return Err(no_folder("folder_private", path, why));
     }
-    if access == Access::Write && (meets(&places.programs) || overlap(path, Path::new("/etc"))) {
+    if access == Access::Write && (meets(&places.programs) || meets(&places.settings)) {
         let why = "holds programs or system settings: it can only be listed as \"Read\".";
         return Err(no_folder("folder_programs", path, why));
     }
@@ -317,6 +319,7 @@ impl Places {
             hub_data: resolved(&hub_data),
             programs: resolved(&programs),
             closed: resolved(&closed.iter().map(PathBuf::from).collect::<Vec<_>>()),
+            settings: system_settings(),
             home: user_home.canonicalize().map_err(unavailable)?,
             wsl: Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists()
                 || Path::new("/run/WSL").exists(),
@@ -326,6 +329,11 @@ impl Places {
     pub fn work_folder(&self) -> PathBuf {
         self.home.join(WORK_FOLDER)
     }
+}
+
+/// On macOS `/etc` is a link into `/private`.
+fn system_settings() -> Vec<PathBuf> {
+    resolved(&["/etc".into()])
 }
 
 /// Each path as it is and, when a link is on the way, where it leads.
@@ -534,6 +542,7 @@ mod tests {
             hub_data: paths(&["/home/me/.dtech-aidlc", "/repos/hub", "/srv/work/api"]),
             programs: paths(&["/usr/bin", "/usr/local/bin", "/home/me/tools/bin"]),
             closed: paths(&["/proc", "/dev", "/run", "/var/log", "/var/spool", "/tmp"]),
+            settings: paths(&["/etc"]),
             home: "/home/me".into(),
             wsl: true,
         }
@@ -544,6 +553,7 @@ mod tests {
             hub_data: paths(&["/Users/me/.dtech-aidlc", "/Users/me/hub"]),
             programs: paths(&["/usr/bin", "/opt/homebrew/bin"]),
             closed: paths(&["/dev", "/tmp", "/private/tmp", "/private/var/log"]),
+            settings: paths(&["/etc", "/private/etc"]),
             home: "/Users/me".into(),
             wsl: false,
         }
@@ -624,6 +634,9 @@ mod tests {
             ("/private", CLOSED, CLOSED),
             ("/private/tmp/x", CLOSED, CLOSED),
             ("/opt/homebrew", "ok", PROGRAMS),
+            // Where `/etc` leads there.
+            ("/private/etc", "ok", PROGRAMS),
+            ("/private/etc/apache2", "ok", PROGRAMS),
             // Only on WSL.
             ("/mnt/c", "ok", "ok"),
         ];
@@ -752,6 +765,7 @@ mod tests {
         let d = d.canonicalize().unwrap();
         let places = Places {
             hub_data: vec![d.join("hub")],
+            settings: system_settings(),
             home: d.join("me"),
             ..Places::default()
         };
