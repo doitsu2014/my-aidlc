@@ -53,7 +53,44 @@ wait_for_page() {
     fail "no page"
 }
 
-data() { for page in tasks tasks/t-0001 intents settings/general settings/workflow "assistant?chat=$chat"; do ask GET "/api/$page"; done; }
+# data: what the hub keeps, as readable JSON. One key is left out: `machine` of `/api/assistant` is
+# the name of the computer, not stored data, and new in 2.43.0.
+data() {
+    local page
+    for page in tasks tasks/t-0001 intents settings/general settings/workflow "assistant?chat=$chat"; do
+        ask GET "/api/$page" | python3 -c '
+import json, sys
+page = sys.argv[1]
+body, status = sys.stdin.read().rstrip("\n").rsplit("\n", 1)
+if status != "200":
+    sys.exit(f"{page}: status {status}")
+value = json.loads(body)
+if page.startswith("assistant?"):
+    value.pop("machine", None)
+print("#", page)
+print(json.dumps(value, indent=1, ensure_ascii=False))' "$page"
+    done
+}
+
+# wait_for_the_runner: until it has taken the intent of the task and is done with it. Before that,
+# the state of the intent changes by itself.
+wait_for_the_runner() {
+    for _ in $(seq 60); do
+        ask GET /api/tasks/t-0001 >"$work/task"
+        if python3 -c '
+import json, sys
+states = [i["runner"] for i in json.loads(open(sys.argv[1]).readline())["intents_detail"]]
+sys.exit(not states or any(s in (None, "queued", "running") for s in states))' "$work/task"; then return; fi
+        sleep 1
+    done
+    fail "an intent is still queued or running after 60 s"
+}
+
+# same_data <what happened>: compares with $work/before.
+same_data() {
+    data >"$work/after"
+    diff "$work/before" "$work/after" >&2 || fail "$1 changed the data"
+}
 
 # offer: writes the answer of a check that found $next, because a release build asks only GitHub.
 offer() {
@@ -89,8 +126,9 @@ case_of() {
             if ask GET /api/assistant | head -n 1 | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["busy"] is not None)'; then break; fi
             sleep 0.2
         done
-        before=$(data)
-        grep -q "Export report" <<<"$before" && grep -q "What is left?" <<<"$before" || fail "the hub has no data"
+        wait_for_the_runner
+        data >"$work/before"
+        grep -q "Export report" "$work/before" && grep -q "What is left?" "$work/before" || fail "the hub has no data"
     fi
 
     # The first upgrade, by the documented command with the same values.
@@ -98,7 +136,7 @@ case_of() {
         "${compose[@]}" up -d --pull always
     wait_for_page
     [ "$(served)" = 99.0.0-a ] || fail "the new image does not run"
-    [ -z "$dir" ] || [ "$(data)" = "$before" ] || fail "the first upgrade changed the data"
+    [ -z "$dir" ] || same_data "the first upgrade"
     echo "ok   '$dir' '$name': the first upgrade keeps tasks, intents, chats and settings"
 
     offer
@@ -110,7 +148,7 @@ case_of() {
     env -u AIDLC_PORT -u AIDLC_HUB_DIR -u AIDLC_HUB_NAME AIDLC_REPOS="$repos" bash -c "$command"
     wait_for_page
     [ "$(served)" = "$next" ] || fail "the command did not start $next"
-    [ -z "$dir" ] || [ "$(data)" = "$before" ] || fail "the update changed the data"
+    [ -z "$dir" ] || same_data "the update"
     [ "$("${compose[@]}" exec -T aidlc sh -c 'printf "%s|%s|%s" "$AIDLC_PORT" "$AIDLC_HUB_DIR" "$AIDLC_HUB_NAME"')" = "$port|$dir|$name" ] ||
         fail "the container has other values"
     [ "$(bash -c "$lookup" | sed -n 's|^\(.*\) -> /repos$|\1|p')" = "$repos" ] || fail "/repos is another folder"
