@@ -21,6 +21,8 @@ impl Fixture {
     fn new() -> Fixture {
         let root = PathBuf::from(format!("/var/tmp/aidlc-h-run-{}", util::uniq()));
         std::fs::create_dir_all(root.join("me")).unwrap();
+        // Folders are listed as resolved paths, and `/var` is a link on macOS.
+        let root = root.canonicalize().unwrap();
         crate::hub::init(&root.join("home"), &root.join("hub"), Some("Hub")).unwrap();
         home::token_or_create(&root.join("home")).unwrap();
         let hub = root.join("hub").canonicalize().unwrap();

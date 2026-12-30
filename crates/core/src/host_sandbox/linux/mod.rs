@@ -253,30 +253,35 @@ mod available {
         #[test]
         fn administrators_are_refused_for_real() {
             let test = "host_sandbox::linux::available::tests::child_says_whether_it_is_available";
-            for (before, expected) in [
-                ("exec", "ok"),
-                ("exec unshare -Ur", "admin_user"),
-                (
-                    "exec unshare --user --map-current-user --keep-caps",
-                    "admin_user",
-                ),
-                ("ulimit -q 1000 && exec", "no_marker"),
-                ("ulimit -Hc 0 && exec", "crash_limit"),
-            ] {
-                let script = format!("{before} \"$0\" --exact {test} --nocapture");
-                let out = std::process::Command::new("bash")
-                    .args(["-c", &script])
+            let shell = |script: &str| {
+                std::process::Command::new("bash")
+                    .args(["-c", script])
                     .arg(std::env::current_exe().unwrap())
                     .env("HOST_TEST_AVAILABLE", "1")
                     .output()
-                    .unwrap();
+                    .unwrap()
+            };
+            let user_0 = "unshare -Ur";
+            let with_capabilities = "unshare --user --map-current-user --keep-caps";
+            for (before, expected) in [
+                ("exec", "ok"),
+                (user_0, "admin_user"),
+                (with_capabilities, "admin_user"),
+                ("ulimit -q 1000 && exec", "no_marker"),
+                ("ulimit -c 0 && exec", "crash_limit"),
+            ] {
+                if before.starts_with("unshare") {
+                    let namespace = shell(&format!("{before} true"));
+                    if !namespace.status.success() {
+                        // Some systems refuse user namespaces; CI must not skip it there.
+                        let error = String::from_utf8_lossy(&namespace.stderr);
+                        assert!(std::env::var_os("HOST_CONTRACT").is_none(), "{error}");
+                        continue;
+                    }
+                }
+                let out = shell(&format!("{before} \"$0\" --exact {test} --nocapture"));
                 let text = String::from_utf8_lossy(&out.stdout);
                 let error = String::from_utf8_lossy(&out.stderr);
-                if before.contains("unshare") && error.contains("unshare failed") {
-                    // Some systems refuse user namespaces; CI must not skip it there.
-                    assert!(std::env::var_os("HOST_CONTRACT").is_none(), "{error}");
-                    continue;
-                }
                 let answer = format!("available: {expected}\n");
                 assert!(text.contains(&answer), "{before}: {text}{error}");
             }
