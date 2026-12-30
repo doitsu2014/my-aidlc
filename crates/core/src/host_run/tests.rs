@@ -935,13 +935,16 @@ fn recent_keeps_a_command_whose_number_was_given_again() {
     f.fake.set(|s| s.frames = vec![Frame::Ready, ends(1)]);
     f.confirm(&first).unwrap();
     f.ended(&first);
-    assistant::delete_chat(&f.hub, &f.chat).unwrap();
     let chat = assistant::new_chat(&f.hub, "Chat", 1).unwrap();
     let c = db::open_default().unwrap();
     let sql = "INSERT INTO assistant_actions(id, hub, chat, state, at_ms, json)
                VALUES(?1, ?2, ?3, 'open', 1, '{\"action\":{}}')";
-    c.execute(sql, params![first.action, db::key(&f.hub), chat])
-        .unwrap();
+    let insert = |id: Option<i64>| c.execute(sql, params![id, db::key(&f.hub), chat]).unwrap();
+    // The tests share one database, and a new row gets the highest number plus one. With this row
+    // above it, the free number is not given to a test that runs beside this one.
+    insert(None);
+    assistant::delete_chat(&f.hub, &f.chat).unwrap();
+    insert(Some(first.action));
     let again = Request {
         chat,
         command: "echo b".into(),
