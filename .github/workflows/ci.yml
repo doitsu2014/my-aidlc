@@ -108,7 +108,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # The attack suite tries some probes in namespaces of its own, which Ubuntu 24.04 refuses.
+      # The attack suite tries some probes in namespaces of its own, which Ubuntu 24.04 refuses. It
+      # also shows that each probe works outside the sandbox. Ubuntu's Yama refuses `ptrace` there
+      # too; without it, a refusal inside is the work of our sandbox alone.
       - name: Prepare Linux
         if: runner.os == 'Linux'
         run: |
@@ -117,6 +119,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends strace
           limit=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
           if [ -e "$limit" ]; then echo 0 | sudo tee "$limit"; fi
+          yama=/proc/sys/kernel/yama/ptrace_scope
+          if [ -e "$yama" ]; then echo 0 | sudo tee "$yama"; fi
           unshare --user --map-current-user --pid --fork --mount-proc true
           uname -rm
           # landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)
@@ -226,9 +230,11 @@ jobs:
             cargo test --locked -p dtech-aidlc-web --test "$1" --no-run --message-format=json \
               | python3 -c 'import json, sys; print(*[m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == sys.argv[1]])' "$1"
           }
+          # One test makes a namespace of its own, which Docker's filter refuses. The job
+          # host-contract runs it on each Linux system.
           for name in host_supervise host_marker host_tidy; do
             program=$(test_program "$name")
-            compose exec -T -e HOST_CONTRACT=1 -w "$PWD" aidlc "$program"
+            compose exec -T -e HOST_CONTRACT=1 -w "$PWD" aidlc "$program" --skip tidy_that_cannot_finish_says_so
           done
           # AC9: a confirmed command, through the hub that the image serves.
           program=$(test_program host_route)
