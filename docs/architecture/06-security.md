@@ -130,6 +130,7 @@ There is no switch to run without the sandbox. If it is missing or one check fai
 - **Processes:** `ps`, `top`, `pgrep`, `kill`. Signals stay refused on every kernel, also where Landlock could limit them to the sandbox.
 - **`timeout` does not work inside a command:** it cannot send the signal, so the program runs to its own end, and `timeout` still reports 124. Use the time limit of the card.
 - **Rights and times by path:** `chmod`, `chown`, `install`, `git init`. `tar x` and `cp -a` copy the files but end with an error, because they cannot set the times of folders; `tar xm` works.
+- **`tail -f` and Python's `multiprocessing.Process` on newer systems,** such as Ubuntu 26.04: both fail with "Operation not permitted". The `tail` of uutils needs `inotify`, and Python 3.14 or newer starts processes through a Unix socket. The sandbox refuses both on purpose. Use `tail ---disable-inotify -f` (three dashes), and `multiprocessing.get_context("fork")` or `get_context("spawn")`. These forms work on older systems too. With GNU `tail` and older Python the plain forms work.
 - **Other:** `sudo`, `dmesg`, `df` without a folder (`df -h .` works), and process pools of Python. `sync` reports success but does nothing.
 
 ### What a command can still do

@@ -3,7 +3,8 @@
 
 mod host;
 
-use host::Fixture;
+use dtech_aidlc_core::host_run::supervise::{Exit, Report};
+use host::{Fixture, Ran};
 use std::process::Command;
 
 /// A command and a part of its output. Each is one entry of "Still working" in the spec.
@@ -41,7 +42,7 @@ const TOOLS: &[(&str, &str)] = &[
         "made\n",
     ),
     (
-        "touch log; tail -f log & sleep 0.3; echo late >> log; sleep 1.5",
+        "touch log; tail ---disable-inotify -f log & sleep 0.3; echo late >> log; sleep 1.5",
         "late\n",
     ),
     ("cd repo && echo two > file && git diff", "+two"),
@@ -63,9 +64,16 @@ asyncio.run(main())'",
         "async\n",
     ),
     (
-        "python3 -c 'from multiprocessing import Process
-p = Process(target=print, args=(\"process\",)); p.start(); p.join(); assert p.exitcode == 0'",
-        "process\n",
+        "python3 -c 'from multiprocessing import get_context
+p = get_context(\"fork\").Process(target=print, args=(\"forked\",))
+p.start(); p.join(); assert p.exitcode == 0'",
+        "forked\n",
+    ),
+    (
+        "python3 -c 'from multiprocessing import get_context
+p = get_context(\"spawn\").Process(target=print, args=(\"spawned\",))
+p.start(); p.join(); assert p.exitcode == 0'",
+        "spawned\n",
     ),
     (
         "python3 -c 'import sqlite3
@@ -99,6 +107,57 @@ print(c.execute(\"select a from t\").fetchone())'",
     ("nice -n 5 echo nicer", "nicer\n"),
 ];
 
+/// AC37, the exception that the owner accepted: newer versions of these two tools do by default
+/// what the sandbox refuses on purpose. `TOOLS` has the forms that work with every version.
+struct Changed {
+    command: &'static str,
+    expected: &'static str,
+    /// Prints which version is installed.
+    version: &'static str,
+    /// Only what is known to be refused. Any other version must work.
+    is_refused: fn(&str) -> bool,
+    is_known_refusal: fn(&Ran) -> bool,
+}
+
+const CHANGED: &[Changed] = &[
+    // The one of uutils, in Ubuntu 26.04, needs inotify. The GNU one goes on without it.
+    Changed {
+        command: "touch log; tail -f log & sleep 0.3; echo late >> log; sleep 1.5",
+        expected: "late\n",
+        version: "tail --version",
+        is_refused: |version| version.starts_with("tail (uutils coreutils) "),
+        // Exit code 0 is the one of the last `sleep`; `tail` runs in the background.
+        is_known_refusal: |ran| {
+            ended_with(ran, 0) && ran.output == "tail: Operation not permitted (os error 1)\n"
+        },
+    },
+    // Since 3.14 Python starts processes through a Unix socket.
+    Changed {
+        command: "python3 -c 'from multiprocessing import Process
+p = Process(target=print, args=(\"process\",)); p.start(); p.join(); assert p.exitcode == 0'",
+        expected: "process\n",
+        version: "python3 -c 'import sys; print(sys.version_info >= (3, 14))'",
+        is_refused: |version| version == "True\n",
+        // The lines between name the place in Python's own files, which differs by version.
+        is_known_refusal: |ran| {
+            ended_with(ran, 1)
+                && ran.output.contains("/multiprocessing/forkserver.py\"")
+                && ran.output.contains("socket.socket(socket.AF_UNIX)")
+                && ran
+                    .output
+                    .ends_with("\nPermissionError: [Errno 1] Operation not permitted\n")
+        },
+    },
+];
+
+fn ended_with(ran: &Ran, code: i32) -> bool {
+    let ended = Report::Ended {
+        exit: Some(Exit::Code(code)),
+        left: 0,
+    };
+    ran.last == Some(ended)
+}
+
 /// AC1, AC37. All are tried before the test fails, so that one run names every problem.
 #[test]
 fn tools_of_the_spec_still_work() {
@@ -118,10 +177,8 @@ fn tools_of_the_spec_still_work() {
     let mut problems = Vec::new();
     for (command, expected) in TOOLS {
         let ran = f.run(command);
-        let shown = format!("{ran:?}");
-        let is_good = shown.contains("exit: Some(Code(0)), left: 0");
-        if !is_good || !ran.output.contains(expected) {
-            problems.push(format!("{command}\n  {shown}"));
+        if !ended_with(&ran, 0) || !ran.output.contains(expected) {
+            problems.push(format!("{command}\n  {ran:?}"));
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
@@ -129,6 +186,26 @@ fn tools_of_the_spec_still_work() {
     let id = Command::new("id").arg("-u").output().unwrap().stdout;
     assert_eq!(f.run("id -u").good().as_bytes(), id);
     assert!(f.work().join("disk.txt").exists());
+}
+
+/// AC37. The refusal is compared too, so that a change of a tool or of the sandbox is noticed.
+#[test]
+fn changed_tools_work_or_give_the_known_refusal() {
+    let f = Fixture::new();
+    let mut problems = Vec::new();
+    for tool in CHANGED {
+        let version = f.run(tool.version).good();
+        let ran = f.run(tool.command);
+        let is_good = if (tool.is_refused)(&version) {
+            (tool.is_known_refusal)(&ran)
+        } else {
+            ended_with(&ran, 0) && ran.output.contains(tool.expected)
+        };
+        if !is_good {
+            problems.push(format!("{}\n  {version}  {ran:?}", tool.command));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// AC38: names below `/etc` and of a process can be listed, but not read.
