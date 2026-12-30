@@ -43,6 +43,11 @@ The fake `gh` and `claude` are in a deep folder, so the path of each has at leas
 rows in Settings must hold a long path. That length is not in `TMPDIR`, because Chrome does not start with a long one.
 Both answer `--version` as the real tools do.
 
+A script error on a page fails its check. The FAIL line has the stack, the places of panics, the page, the time, the
+check printed before it and the version of Chrome. The token is cut out. After a trap of the wasm, which says only
+"unreachable", `panic at <file>:<line>:<column>` names the place in the Rust code; "no panic" means that the trap is not
+a Rust panic. The page writes only the place to the console, never the message of a panic.
+
 `clear(page, id)` empties a Markdown editor. It selects all with Meta on a Mac and Control elsewhere, as CodeMirror
 does, and throws if text is left. Use it instead of pressing Ctrl+A, which only moves the cursor on a Mac.
 

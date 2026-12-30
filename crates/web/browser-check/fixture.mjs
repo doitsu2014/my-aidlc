@@ -67,10 +67,12 @@ export function outDir() {
 }
 
 const results = { ok: 0, failed: 0 };
+let lastCheck = "no check yet";
 
 /** Prints one result line: `ok <AC> <what>` or `FAIL <AC> <what>`. */
 export function check(ac, ok, what) {
   results[ok ? "ok" : "failed"] += 1;
+  lastCheck = `${ac} ${what}`.slice(0, 120);
   console.log(`${ok ? "ok" : "FAIL"} ${ac} ${what}`);
 }
 
@@ -455,10 +457,11 @@ for i, u in enumerate(args[1]):
     if (!link) throw new Error(`no startup line: ${log}`);
     [, this.origin, this.fragment] = link;
     this.browser ??= await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-first-run", "--no-sandbox", `--user-data-dir=${path.join(this.tmp, "profile")}`] });
+    this.chrome = await this.browser.version();
   }
 
   /**
-   * A tab. `page.problems` collects script errors and policy messages, `page.sent` each API request, `page.posts` each
+   * A tab. `page.problems` collects script errors (see `scriptError`) and policy messages, `page.sent` each API request, `page.posts` each
    * write with its JSON body and `page.answered` counts their answers. `page.hold` and `page.change` step into an answer. `theme` is dark or light.
    */
   async page(width, height, theme) {
@@ -486,12 +489,25 @@ for i, u in enumerate(args[1]):
       page.unloads += 1;
       return d.accept();
     });
-    page.on("pageerror", (e) => page.problems.push(String(e)));
+    const panics = [];
+    page.on("pageerror", (e) => page.problems.push(this.scriptError(page, e, panics.splice(0))));
     page.on("console", (m) => {
+      if (m.text().startsWith("panic at ")) panics.push(m.text());
       if (/content security policy|trusted ?type/i.test(m.text())) page.problems.push(m.text());
     });
     page.on("request", (r) => page.sent.push(`${r.method()} ${new URL(r.url()).pathname}`));
     return page;
+  }
+
+  /**
+   * One line for a script error: what, when, where and after which check. A wasm trap says only "unreachable"; `panics`
+   * are the places that the page wrote just before it. Never the token, which the address holds after `#`.
+   */
+  scriptError(page, error, panics) {
+    const stack = String(error?.stack ?? error).split("\n").map((l) => l.trim()).join(" < ");
+    const at = page.url().replace(/#.*/s, "").replace(this.origin, "");
+    const line = `${stack} [${panics.join(", ") || "no panic"}; page ${at}; ${new Date().toISOString()}; after "${lastCheck}"; ${this.chrome}]`;
+    return line.replaceAll(this.fragment.replace("#token=", ""), "...");
   }
 
   /** Opens a page, signed in; `anchor` is the part of the address that names a target on it. */
