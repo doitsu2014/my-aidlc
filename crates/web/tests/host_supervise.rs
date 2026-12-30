@@ -3,9 +3,10 @@
 
 mod host;
 
-use dtech_aidlc_core::host_run::job::{receive, Task};
+use dtech_aidlc_core::host_run::job::{receive, Program, Task};
 use dtech_aidlc_core::host_run::supervise::{self, Exit, Report};
 use host::{program, read, wait_until, Fixture, WITHOUT_FIRST_THREAD};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -128,6 +129,35 @@ fn command_holds_no_supervisor_descriptor() {
     }
     drop(stop);
     assert_eq!(reports.count(), 1);
+}
+
+/// What the parent of the hub left open is not the hub's: it reaches no command and stops none.
+#[test]
+fn descriptor_from_the_parent_of_the_hub_does_not_reach_a_command() {
+    let f = Fixture::new();
+    let supervisor = program("host-supervise");
+    let mut args = vec![
+        "-c".into(),
+        "exec 142</dev/zero; exec \"$0\" \"$@\"".into(),
+        supervisor.path.into_os_string(),
+    ];
+    args.extend(supervisor.args);
+    let leaking = Program {
+        path: "/bin/bash".into(),
+        args,
+        env: supervisor.env,
+    };
+    let command = "until [ -e go ]; do sleep 0.02; done; ls /proc/$$/fd; true";
+
+    let (_stop, mut reports) = supervise::start(&leaking, &f.command(command)).unwrap();
+    assert_eq!(reports.next(), Some(Report::Ready));
+    let supervisor = reports.supervisor();
+    let reached_the_supervisor = std::fs::read_link(format!("/proc/{supervisor}/fd/142"));
+    std::fs::write(f.work().join("go"), "").unwrap();
+
+    let output = reports.next();
+    assert_eq!(output, Some(Report::Output(b"0\n1\n2\n".to_vec())));
+    assert_eq!(reached_the_supervisor.unwrap(), Path::new("/dev/zero"));
 }
 
 /// AC14: closing the input is what the hub does for a stop and at the time limit, and what

@@ -3,6 +3,9 @@
 //!
 //! No hub picks this adapter yet: see [`STILL_OPEN`]. The profile is plain text and is tested on
 //! every system; whether the kernel keeps to it is asked by [`check`], before each command.
+//!
+//! Turning it on includes keeping descriptors from the parent of the hub away from `host-inner`.
+//! Linux does that with `close_range`, which macOS does not have; here the check only refuses them.
 
 #[cfg(target_os = "macos")]
 mod adapter;

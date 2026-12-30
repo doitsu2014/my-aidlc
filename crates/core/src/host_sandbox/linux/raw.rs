@@ -1,11 +1,15 @@
 //! The probes of the check from the inside that no safe interface can send: a high bit in a 32-bit
 //! argument, a number the kernel does not know, an x32 number, an owner that is not a descriptor.
-//! They are just what a command could send, so the check must try them.
+//! They are just what a command could send, so the check must try them. And one call that no safe
+//! interface offers for descriptors that this program did not open itself:
+//! [`keep_descriptors_to_this_process`].
 //!
-//! This is the only `unsafe` code of the Linux sandbox. A caller can only choose one of the probes
-//! below. Every argument is an integer, null, or a pointer to a buffer of this module that lives
-//! until the call returns. None of the probes changes anything when a rule is missing, or it
-//! changes only the caller. Product code outside the check does not use it.
+//! This is the only `unsafe` code of the Linux sandbox: two calls. The first sends the probes. A
+//! caller can only choose one of the probes below. Every argument is an integer, null, or a
+//! pointer to a buffer of this module that lives until the call returns. None of the probes
+//! changes anything when a rule is missing, or it changes only the caller. Product code outside
+//! the check does not use them. The second call has fixed arguments and is made before each start
+//! of `host-inner`.
 
 use nix::errno::Errno;
 use nix::libc;
@@ -173,6 +177,25 @@ pub fn send(probe: Probe) -> Result<i64, Errno> {
             }
         }
     }
+}
+
+/// Marks every descriptor above 2 to close at the next `exec`, so that a program started from here
+/// gets only what it is given. What the parent of the hub left open is in no list of the hub.
+pub fn keep_descriptors_to_this_process() -> Result<(), Errno> {
+    const FIRST: libc::c_uint = 3;
+    const LAST: libc::c_uint = libc::c_uint::MAX;
+    // SAFETY: `close_range` takes three integers and touches no memory. With this flag it closes
+    // nothing: every descriptor that is open stays open and usable in this process, whoever owns
+    // it. Only a later `exec` closes them, in the process that calls it.
+    let answer = unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            FIRST,
+            LAST,
+            libc::CLOSE_RANGE_CLOEXEC,
+        )
+    };
+    Errno::result(answer).map(drop)
 }
 
 /// The address of a buffer of the caller, which outlives the call it is for.

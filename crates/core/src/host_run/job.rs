@@ -2,6 +2,8 @@
 //! the job, and the program that is started again for each of these parts.
 
 use crate::host_control::Folder;
+#[cfg(target_os = "linux")]
+use crate::host_sandbox::linux::raw;
 use crate::host_sandbox::Checked;
 use serde_json::{json, Value};
 use std::ffi::OsString;
@@ -173,6 +175,13 @@ impl Program {
         output: Stdio,
         error: Stdio,
     ) -> io::Result<(Child, BufReader<UnixStream>)> {
+        // This is the one place that starts `host-inner`, from the supervisor and from
+        // `host-inner` itself for its guarded child. The hub never calls it. An error refuses the
+        // command.
+        #[cfg(target_os = "linux")]
+        raw::keep_descriptors_to_this_process().map_err(|e| {
+            io::Error::other(format!("inherited descriptors cannot be kept back: {e}"))
+        })?;
         let (ours, theirs) = UnixStream::pair()?;
         #[cfg(target_os = "linux")]
         let mut command = Command::new(&self.path);
