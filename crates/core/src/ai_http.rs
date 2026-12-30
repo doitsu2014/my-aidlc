@@ -370,19 +370,22 @@ mod tests {
         const SERVERS: &str = r#"
 import http.server, ssl, sys, threading
 class Plain(http.server.BaseHTTPRequestHandler):
+    # Python ends TLS without a closing message, so only the length says that an answer is whole.
+    def answer(self, status, body, to=None):
+        self.send_response(status)
+        if to: self.send_header("Location", to)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         with open("plain-asked", "a") as f: f.write(self.path + "\n")
-        self.send_response(200); self.end_headers(); self.wfile.write(b"plain")
+        self.answer(200, b"plain")
     def log_message(self, *a): pass
 class Tls(Plain):
     def do_GET(self):
         to = {"/to-https": "https://127.0.0.1:%d/file" % tls.server_port,
               "/to-http": "http://127.0.0.1:%d/file" % plain.server_port}.get(self.path)
         if self.path == "/loop": to = "/loop"
-        self.send_response(302 if to else 200)
-        if to: self.send_header("Location", to)
-        self.end_headers()
-        if not to: self.wfile.write(b"x" * 1000)
+        self.answer(302, b"", to) if to else self.answer(200, b"x" * 1000)
 plain = http.server.HTTPServer(("127.0.0.1", 0), Plain)
 tls = http.server.HTTPServer(("127.0.0.1", 0), Tls)
 c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain("cert.pem", "key.pem")
@@ -469,10 +472,8 @@ tls.serve_forever()
 
             let refused = get("/to-http").unwrap_err();
 
-            assert!(
-                refused.contains("not supported") || refused.contains("disabled"),
-                "{refused}"
-            );
+            // Its exit code for a protocol that is not allowed; the words differ by version.
+            assert!(refused.contains("curl: (1)"), "{refused}");
             assert!(get("/loop").unwrap_err().contains("redirects"));
             s.get(&format!("{}/file", s.plain), Only::Https, 1000)
                 .unwrap_err();
