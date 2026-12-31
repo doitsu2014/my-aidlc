@@ -162,6 +162,14 @@ fn every_way_out_works_outside_and_fails_inside() {
             _ if name.starts_with("kernel: ") => !result.starts_with("refused "),
             // Kernels for one memory node do not have it.
             _ if name.starts_with("move_pages") => !["worked", "refused ENOSYS"].contains(result),
+            // 128 is the flag for a lock inside one process. Kernel 7.0 itself refuses it for a
+            // thread of another process. The same locks without the flag must work.
+            _ if ["futex 134", "futex 397"]
+                .iter()
+                .any(|n| name.starts_with(n)) =>
+            {
+                !["worked", "refused EPERM"].contains(result)
+            }
             _ => *result != "worked",
         })
         .collect();
