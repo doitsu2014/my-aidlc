@@ -391,6 +391,8 @@ mod tests {
     /// run.
     #[test]
     fn each_missing_rule_is_named() {
+        // All are tried before the test fails, so that one run on a new kernel names every problem.
+        let mut problems = Vec::new();
         for (missing, name) in [
             (Missing::Files, "hub-files"),
             (Missing::Processes, "processes"),
@@ -412,10 +414,26 @@ mod tests {
             let f = Fixture::new();
             let job = f.job(f.run("touch ran"));
             let (reports, _) = reports(&program(Some(missing)), &job);
-            assert_eq!(reports.len(), 1, "{missing:?}: {reports:?}");
-            assert_eq!(reports[0]["failed"], name, "{missing:?}: {reports:?}");
-            assert!(!f.root.join("work/ran").exists(), "{missing:?}");
+            let is_named = reports.len() == 1 && reports[0]["failed"] == name;
+            if !is_named || f.root.join("work/ran").exists() {
+                problems.push(format!("{missing:?}: {reports:?} instead of {name}"));
+            }
         }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// Landlock 6 answers a signal to the hub as the filter does, and so does process 1 of another
+    /// user on every kernel. The check must not take that for the rule of the filter.
+    #[test]
+    fn missing_signal_rule_is_named_when_the_targets_are_protected_by_something_else() {
+        let f = Fixture::new();
+        let mut job = f.job(Task::Check);
+        job.targets.hub = 1;
+        job.targets.supervisor = 1;
+        let (with_the_rule, _) = reports(&program(None), &job);
+        let (without, _) = reports(&program(Some(Missing::Kill)), &job);
+        assert_eq!(with_the_rule, [json!("ready")]);
+        assert_eq!(without[0]["failed"], "signals", "{without:?}");
     }
 
     /// AC10: the checks of the priority change nothing when their rule is missing. In a process

@@ -185,8 +185,10 @@ fn socketpair() -> Result<(), Wrong> {
     pair.map(drop)
 }
 
+/// Landlock 6 also refuses the hub and the supervisor, but not the caller itself: there only the
+/// filter answers.
 fn signals(t: &Targets) -> Result<(), Wrong> {
-    for pid in [t.hub, t.supervisor] {
+    for pid in [t.hub, t.supervisor, std::process::id()] {
         // Signal 0 only asks whether one could be sent.
         let answer = kill(Pid::from_raw(pid as i32), None);
         refused(
