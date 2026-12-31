@@ -178,11 +178,13 @@ struct Place {
     slot: Arc<Slot>,
     stop: Stop,
     /// Other hubs of this machine wait for it. Freed by the system when the hub dies.
-    _file: std::fs::File,
+    file: std::fs::File,
 }
 
 impl Drop for Place {
+    /// See `worktree::IntentLock`: a child process can hold a copy of the handle.
     fn drop(&mut self) {
+        let _ = self.file.unlock();
         self.slot.lock().open = None;
         self.slot.freed.notify_all();
     }
@@ -326,7 +328,7 @@ impl Host {
         Ok(Place {
             slot: Arc::clone(&self.slot),
             stop,
-            _file: file,
+            file,
         })
     }
 

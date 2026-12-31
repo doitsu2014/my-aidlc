@@ -282,6 +282,20 @@ fn second_action_is_refused_and_stays_open() {
     assert_eq!(f.fake.starts(), 1);
 }
 
+/// A program that the hub starts at this moment can hold a copy of the handle.
+#[test]
+fn place_is_free_after_drop_although_a_copy_of_its_handle_is_open() {
+    let f = Fixture::new();
+    let place = f.host.take(1, false).ok().unwrap();
+    let copy = place.file.try_clone().unwrap();
+
+    drop(place);
+
+    let next = f.host.take(2, false);
+    assert_eq!(next.err().map(|e| e.code), None);
+    drop(copy);
+}
+
 /// What the hub decides before the start: nothing runs, the answer has the reason, and both audit
 /// lines are there.
 #[test]
