@@ -280,6 +280,50 @@ jobs:
           mkdir "$RUNNER_TEMP/home"
           HOME="$RUNNER_TEMP/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin bash -c "$INSTALL"
 
+  # AC41, AC42: the program that is released asks nobody for another version. Only a release build
+  # can show that, and the script waits 10 minutes.
+  no-update:
+    name: No look for another version
+    needs: checksums
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: release-files
+
+      # puppeteer-core needs Node 22.12 or newer.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run the released programs for 10 minutes
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/programs"
+          tar -xzf release-files/dtech-aidlc-*-x86_64-unknown-linux-musl.tar.gz -C "$RUNNER_TEMP/programs"
+          cd crates/web/browser-check
+          node --version
+          # The fixture seeds rows with it.
+          python3 --version
+          npm ci
+          node no-update.mjs "$RUNNER_TEMP/no-update" "$RUNNER_TEMP/programs"
+
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: no-update
+          path: ${{ runner.temp }}/no-update
+          if-no-files-found: ignore
+
   upload:
     name: Upload to the release
     if: github.event_name == 'release'
@@ -295,7 +339,7 @@ jobs:
           name: release-files
           path: release-files
 
-      # SHA256SUMS goes last: it marks a complete release, and the updater waits for it. A second
+      # SHA256SUMS goes last: it marks a complete release. A second
       # run may replace the archives of an unfinished upload, never those of a complete release.
       - name: Upload the archives, then SHA256SUMS
         working-directory: release-files

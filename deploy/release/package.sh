@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # package.sh <target> <program folder> <output folder>: writes
-# dtech-aidlc-<version>-<target>.tar.gz and prints its path. The updater accepts only an archive
-# with exactly these four plain files at the top level.
+# dtech-aidlc-<version>-<target>.tar.gz and prints its path. The archive has
+# exactly these four plain files at the top level.
 set -euo pipefail
 [ "$#" -eq 3 ] || { echo "usage: package.sh <target> <program folder> <output folder>" >&2; exit 2; }
 target=$1 programs=$2 out=$3

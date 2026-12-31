@@ -102,11 +102,9 @@ RUN HOME=/tmp/claude-install bash -c "curl -fsSL https://claude.ai/install.sh | 
 COPY --from=build /out/bin/ /usr/local/bin/
 COPY --chmod=755 deploy/entrypoint.sh /usr/local/bin/entrypoint.sh
 # No OS keychain in a container: AI keys, Claude tokens and the GitHub PAT go to 0600 files on
-# the /data volume. DTECH_AIDLC_INSTALL: updates come with the image, so the app shows the
-# command to run instead of an Update button.
+# the /data volume.
 ENV DTECH_AIDLC_HOME=/data \
-    DTECH_AIDLC_SECRET_DIR=/data/secrets \
-    DTECH_AIDLC_INSTALL=docker
+    DTECH_AIDLC_SECRET_DIR=/data/secrets
 USER aidlc
 WORKDIR /home/aidlc
 # /home/aidlc keeps the gh and Claude Code logins across restarts (see compose.yaml).
