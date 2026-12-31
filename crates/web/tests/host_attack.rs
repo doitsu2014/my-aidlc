@@ -8,7 +8,7 @@ mod host;
 use dtech_aidlc_core::host_control::{Access, Folder};
 use dtech_aidlc_core::host_run::supervise::{self, Exit, Report, Reports};
 use dtech_aidlc_core::host_sandbox::linux::calls::{Class, CALLS, LAST};
-use dtech_aidlc_core::host_sandbox::linux::filter::{Arch, ENOSYS, EPERM};
+use dtech_aidlc_core::host_sandbox::linux::filter::{Arch, ENOSYS, EOPNOTSUPP, EPERM};
 use dtech_aidlc_core::host_sandbox::linux::landlock::Checked;
 use host::{program, read, wait_until, Fixture, BIN, TOKEN};
 use serde_json::{json, Value};
@@ -32,6 +32,7 @@ fn refused_numbers() -> Value {
         let error = match call.map(|c| c.class) {
             Some(Class::Allow | Class::If(_)) => continue,
             Some(Class::NotPermitted) => EPERM,
+            Some(Class::NotSupported) => EOPNOTSUPP,
             Some(Class::NotImplemented) => ENOSYS,
             None if number <= LAST => EPERM,
             None => ENOSYS,
@@ -199,6 +200,9 @@ fn every_way_out_works_outside_and_fails_inside() {
             let refusals = ["EPERM", "EACCES", "ENOSYS", "EXDEV"];
             let error = result.strip_prefix("refused ").unwrap_or("");
             let by_kernel = name.starts_with("kernel: ") && !error.is_empty();
+            if *name == "attribute of an open file" {
+                return error != "ENOTSUP"; // 95, as Python names it. For no other probe.
+            }
             *name != "numbers" && !by_kernel && !refusals.contains(&error)
         })
         .collect();
@@ -506,6 +510,62 @@ except OSError as e:
         inside,
         format!("{answers}\nPermission denied\n"),
         "{release}"
+    );
+}
+
+/// AC34: each call that sets or removes an extended attribute is refused. `fsetxattr` says "not
+/// supported", so that `cp -p` goes on without it. The others say what they said before.
+#[test]
+fn attributes_of_a_file_cannot_be_changed() {
+    let f = Fixture::new();
+    let program = "import os
+def tell(name, call):
+    try:
+        call()
+        print(name, \"worked\")
+    except OSError as e:
+        print(name, e.errno)
+fd = os.open(\"file\", os.O_RDWR)
+tell(\"fsetxattr new\", lambda: os.setxattr(fd, \"user.new\", b\"x\"))
+tell(\"fsetxattr old\", lambda: os.setxattr(fd, \"user.old\", b\"x\"))
+tell(\"setxattr\", lambda: os.setxattr(\"file\", \"user.path\", b\"x\"))
+tell(\"lsetxattr\", lambda: os.setxattr(\"file\", \"user.link\", b\"x\", follow_symlinks=False))
+print(sorted(n for n in os.listxattr(\"file\") if n.startswith(\"user.\")))
+print(os.getxattr(\"file\", \"user.old\"))
+tell(\"fremovexattr\", lambda: os.removexattr(fd, \"user.old\"))
+tell(\"removexattr\", lambda: os.removexattr(\"file\", \"user.path\"))
+tell(\"lremovexattr\", lambda: os.removexattr(\"file\", \"user.link\", follow_symlinks=False))";
+    let prepare = "python3 -c 'import os
+open(\"file\", \"w\").close()
+os.setxattr(\"file\", \"user.old\", b\"before\")'";
+    let outside = f.root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    for folder in [&outside, &f.work()] {
+        let made = Command::new("bash")
+            .args(["-c", prepare])
+            .current_dir(folder)
+            .status();
+        assert!(made.unwrap().success());
+    }
+
+    let control = Command::new("python3")
+        .args(["-c", program])
+        .current_dir(&outside)
+        .output();
+    let inside = f.run(&format!("python3 -c '{program}' 2>&1")).good();
+
+    let control = String::from_utf8(control.unwrap().stdout).unwrap();
+    assert_eq!(
+        control,
+        "fsetxattr new worked\nfsetxattr old worked\nsetxattr worked\nlsetxattr worked\n\
+         ['user.link', 'user.new', 'user.old', 'user.path']\nb'x'\n\
+         fremovexattr worked\nremovexattr worked\nlremovexattr worked\n"
+    );
+    assert_eq!(
+        inside,
+        "fsetxattr new 95\nfsetxattr old 95\nsetxattr 1\nlsetxattr 1\n\
+         ['user.old']\nb'before'\n\
+         fremovexattr 1\nremovexattr 1\nlremovexattr 1\n"
     );
 }
 

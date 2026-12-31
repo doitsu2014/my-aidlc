@@ -262,6 +262,8 @@ def shared_probes(t):
         "inotify": lambda: works_with([errno.EMFILE], lambda: call("inotify_init1", 0)),
         "lease": lambda: call("fcntl", own_file(), 1024, 1),
         "notify": lambda: call("fcntl", os.open(".", os.O_RDONLY), 1026, 4),
+        # A number instead of a path makes this `fsetxattr`.
+        "attribute of an open file": lambda: os.setxattr(own_file(), "user.x", b"x"),
         "terminal": terminal,
         "/dev/ptmx": lambda: os.open("/dev/ptmx", os.O_RDWR | os.O_NOCTTY),
         "set-user-id by handle": lambda: os.fchmod(own_file(), 0o4755),

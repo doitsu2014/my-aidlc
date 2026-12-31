@@ -41,6 +41,7 @@ fn docs_state_the_sandbox_limits() {
             "A command can change the mode, the times and, to another group of the user, the group of the user's own files in a \"Read\" folder. It cannot change their content or owner. Another person in that group may then be able to read them.",
             "Signals stay refused on every kernel",
             "one system call more than a command, `fchmodat`",
+            "A command cannot set or remove them. The call `fsetxattr` is refused with \"not supported\", all others with \"not permitted\" or \"not implemented\"",
             "`crash_limit`",
         ],
     );

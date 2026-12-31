@@ -2,7 +2,7 @@
 //! filter (`filter`) is built from this table and nothing else. It is plain data: a call that is
 //! not here is refused, so one that a newer kernel adds stays closed until a person has judged it.
 
-use Class::{Allow, If, NotImplemented, NotPermitted};
+use Class::{Allow, If, NotImplemented, NotPermitted, NotSupported};
 
 /// The highest number that was judged.
 pub const LAST: u32 = 472;
@@ -15,6 +15,8 @@ pub enum Class {
     If(Condition),
     /// `EPERM`.
     NotPermitted,
+    /// `EOPNOTSUPP`: also refused, but a program that can do without the call then goes on.
+    NotSupported,
     /// `ENOSYS`: libc then uses the older call, which the filter can judge.
     NotImplemented,
 }
@@ -396,7 +398,7 @@ pub const CALLS: &[Call] = &[
     call("readahead", 187, Some(213), Allow, "only a descriptor the caller holds"),
     call("setxattr", 188, Some(5), NotPermitted, "changes a file by path, which Landlock 1 does not cover"),
     call("lsetxattr", 189, Some(6), NotPermitted, "changes a file by path, which Landlock 1 does not cover"),
-    call("fsetxattr", 190, Some(7), NotPermitted, "changes attributes, also through a file that is open for reading"),
+    call("fsetxattr", 190, Some(7), NotSupported, "changes attributes, also through a file that is open for reading; `cp -p` of coreutils 8.32 goes on only after this answer"),
     call("getxattr", 191, Some(8), Allow, "shows only facts about a path, which the spec accepts"),
     call("lgetxattr", 192, Some(9), Allow, "shows only facts about a path, which the spec accepts"),
     call("fgetxattr", 193, Some(10), Allow, "shows only facts about a path, which the spec accepts"),
@@ -611,15 +613,16 @@ mod tests {
             .collect()
     }
 
-    /// `[allowed, with a condition, not permitted, not implemented]`.
-    fn counts<'a>(calls: impl Iterator<Item = &'a Call>) -> [usize; 4] {
-        let mut n = [0; 4];
+    /// `[allowed, with a condition, not permitted, not supported, not implemented]`.
+    fn counts<'a>(calls: impl Iterator<Item = &'a Call>) -> [usize; 5] {
+        let mut n = [0; 5];
         for c in calls {
             n[match c.class {
                 Allow => 0,
                 If(_) => 1,
                 NotPermitted => 2,
-                NotImplemented => 3,
+                NotSupported => 3,
+                NotImplemented => 4,
             }] += 1;
         }
         n
@@ -640,10 +643,10 @@ mod tests {
     #[test]
     fn calls_count_matches_the_spec() {
         assert_eq!(CALLS.len(), 386);
-        assert_eq!(counts(CALLS.iter()), [196, 22, 126, 42]);
+        assert_eq!(counts(CALLS.iter()), [196, 22, 125, 1, 42]);
         let aarch64: Vec<&Call> = CALLS.iter().filter(|c| c.aarch64.is_some()).collect();
         assert_eq!(aarch64.len(), 328);
-        assert_eq!(counts(aarch64.into_iter()), [170, 19, 97, 42]);
+        assert_eq!(counts(aarch64.into_iter()), [170, 19, 96, 1, 42]);
     }
 
     #[test]

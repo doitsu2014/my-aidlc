@@ -72,6 +72,8 @@ pub const EPERM: u32 = 1;
 pub const EINVAL: u32 = 22;
 /// "Not implemented".
 pub const ENOSYS: u32 = 38;
+/// "Operation not supported".
+pub const EOPNOTSUPP: u32 = 95;
 
 // Offsets in `struct seccomp_data`. Both architectures store the low half of an argument first.
 const NUMBER: u32 = 0;
@@ -260,6 +262,7 @@ fn answer(class: Class) -> Program {
         }
         Class::If(condition) => conditional(condition),
         Class::NotPermitted => refused(EPERM),
+        Class::NotSupported => refused(EOPNOTSUPP),
         Class::NotImplemented => refused(ENOSYS),
     }
 }
@@ -555,6 +558,7 @@ pub(crate) mod tests {
                 match call.map(|c| c.class) {
                     Some(Class::Allow) => assert_eq!(got, Allowed, "{n}"),
                     Some(Class::NotPermitted) => assert_eq!(got, NO, "{n}"),
+                    Some(Class::NotSupported) => assert_eq!(got, Error(EOPNOTSUPP), "{n}"),
                     Some(Class::NotImplemented) => assert_eq!(got, Error(ENOSYS), "{n}"),
                     // Its own test tells what it answers.
                     Some(Class::If(_)) => {}
@@ -578,6 +582,38 @@ pub(crate) mod tests {
             }
             let set_id = args(&[0, 0, 0o4700]);
             assert_eq!(run(&tidy, arch.audit(), chmod, set_id), NO);
+        }
+    }
+
+    /// It stays refused, for `tidy` too; only the reason that the program hears differs.
+    #[test]
+    fn only_fsetxattr_is_refused_as_not_supported() {
+        let cases = [[0; 6], [3, 0x1000, 0x2000, 28, 0, 0], [MINUS_ONE; 6]];
+        for arch in BOTH {
+            for p in [program(arch), program_for_tidy(arch)] {
+                let ask = |n, case| run(&p, arch.audit(), n, case);
+                for case in cases {
+                    let of = |name| ask(number(arch, name).unwrap(), case);
+                    assert_eq!(of("fsetxattr"), Error(EOPNOTSUPP));
+                    for name in [
+                        "setxattr",
+                        "lsetxattr",
+                        "removexattr",
+                        "lremovexattr",
+                        "fremovexattr",
+                    ] {
+                        assert_eq!(of(name), NO, "{name}");
+                    }
+                    for name in ["setxattrat", "removexattrat", "file_setattr"] {
+                        assert_eq!(of(name), Error(ENOSYS), "{name}");
+                    }
+                    let same: Vec<u32> = (0..=1_100)
+                        .chain(0x4000_0000..=0x4000_0400)
+                        .filter(|n| ask(*n, case) == Error(EOPNOTSUPP))
+                        .collect();
+                    assert_eq!(same, [number(arch, "fsetxattr").unwrap()]);
+                }
+            }
         }
     }
 
