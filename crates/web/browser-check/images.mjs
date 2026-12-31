@@ -84,8 +84,12 @@ async function assistant({ hub, page, name, file, shot }) {
     await new Promise((r) => setTimeout(r, 300));
     return (await focused(page)) === "assistant-add";
   });
-  const [chooser] = await Promise.all([page.waitForFileChooser(), page.keyboard.press("Enter")]);
-  check("AC41", chooser.isMultiple(), `${name}: "Add images" opens the file picker with the keyboard`);
+  // Chrome reports a file picker only once it was told to, and a busy page can take a key before that. It answers this
+  // session in order, so after the question it was told.
+  const opened = page.waitForFileChooser();
+  const onButton = (await focused(page)) === "assistant-add";
+  const [chooser] = await Promise.all([opened, page.keyboard.press("Enter")]);
+  check("AC41", onButton && chooser.isMultiple(), `${name}: "Add images" opens the file picker with the keyboard`);
   await chooser.cancel();
   await page.focus("#assistant-text");
   await page.keyboard.type("What is wrong with this board?");
