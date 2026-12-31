@@ -91,14 +91,15 @@ for p in [\"full/below\", \"full\", \"a/b/c\"]:
     assert_is_new(&temporary);
 }
 
-/// Deeper than a path can be, and than one process can hold open folders.
+/// Deeper than a path can be (4096 bytes), and than one process can usually hold open folders (1024).
+/// Not over 8192 bytes: in a container AppArmor most likely refuses to make more.
 #[test]
 fn deep_and_wide_trees_are_removed() {
     let f = Fixture::new();
     let command = "cd .tmp && python3 -c 'import os
 for n in range(1000):
     os.makedirs(\"wide/%d/x\" % n)
-for n in range(3000):
+for n in range(1100):
     os.mkdir(\"deeper\"); os.chdir(\"deeper\")
 print(\"made\")'";
     assert_eq!(f.run(command).good(), "made\n");

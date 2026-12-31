@@ -228,9 +228,7 @@ jobs:
           set -euo pipefail
           docker tag test-new doitsu2014/my-aidlc:latest
           mkdir -p deploy/repos && chmod 777 deploy/repos
-          # The tests work in /var/tmp. It is a volume here, as the folders of a person are: the layers
-          # of the image refuse a tree as deep as the one of host_tidy.
-          printf 'services:\n  aidlc:\n    volumes:\n      - %s:%s:ro\n      - /var/tmp\n' "$PWD" "$PWD" > "$RUNNER_TEMP/tests.yaml"
+          printf 'services:\n  aidlc:\n    volumes:\n      - %s:%s:ro\n' "$PWD" "$PWD" > "$RUNNER_TEMP/tests.yaml"
           compose() { docker compose -f deploy/compose.yaml -f "$RUNNER_TEMP/tests.yaml" "$@"; }
           compose up -d
           for _ in $(seq 150); do curl -fsS -o /dev/null http://127.0.0.1:7420/ && break; sleep 0.2; done
