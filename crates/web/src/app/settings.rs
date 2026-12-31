@@ -1,5 +1,5 @@
-//! Settings: a vertical WAI-ARIA tablist with one panel, in groups. Mode 1: Access, Registry and
-//! Updates (Machine). A hub adds Tools and Host control to Machine, then General, Repos, Workflow and Agents (Hub), and
+//! Settings: a vertical WAI-ARIA tablist with one panel, in groups. Mode 1: Access and Registry
+//! (Machine). A hub adds Tools and Host control to Machine, then General, Repos, Workflow and Agents (Hub), and
 //! GitHub and AI profiles (Integrations). Rare forms open on demand.
 
 use super::client::{confirm, copy_text, local, spawn, use_session, ApiError, Session};
@@ -24,10 +24,9 @@ pub const DEFAULT_GATES: [&str; 6] = [
 
 /// The tabs of a mode, in order: `(key, label)`. The palette lists them in the same order.
 pub fn tabs(mode: Mode) -> &'static [(&'static str, &'static str)] {
-    const ALL: [(&str, &str); 11] = [
+    const ALL: [(&str, &str); 10] = [
         ("access", "Access"),
         ("registry", "Registry"),
-        ("updates", "Updates"),
         ("tools", "Tools"),
         ("host-control", "Host control"),
         ("general", "General"),
@@ -39,7 +38,7 @@ pub fn tabs(mode: Mode) -> &'static [(&'static str, &'static str)] {
     ];
     match mode {
         // Tools and host control need a hub.
-        Mode::Repo => ALL.split_at(3).0,
+        Mode::Repo => ALL.split_at(2).0,
         Mode::Hub => &ALL,
     }
 }
@@ -61,16 +60,6 @@ pub fn section_from_hash(hash: &str, mode: Mode) -> Option<usize> {
         .filter(|p| !p.starts_with("token="))
         .map(|p| p.strip_prefix("hub-").unwrap_or(p))
         .find_map(|p| tabs.iter().position(|(k, _)| *k == p))
-}
-
-/// Goes to `/settings` and opens the section `key`, also when Settings is open already.
-pub fn open_section(navigate: &impl Fn(&str), key: &'static str) {
-    navigate("/settings");
-    super::palette::next_tick(move || {
-        let tab = format!("tab-{key}");
-        super::client::click(&tab);
-        super::client::focus(&tab);
-    });
 }
 
 /// Whether GitHub access works for the configured method (the GitHub section's ✓).
@@ -170,7 +159,6 @@ pub fn SettingsView(#[prop(optional)] initial: usize) -> impl IntoView {
     let panel = move || match tabs[selected.get()].0 {
         "access" => ui! { <AccessPanel/> }.into_any(),
         "registry" => ui! { <RegistryPanel/> }.into_any(),
-        "updates" => ui! { <super::settings_update::UpdatesPanel/> }.into_any(),
         "general" => ui! { <GeneralPanel/> }.into_any(),
         "repos" => ui! { <ReposPanel/> }.into_any(),
         "workflow" => ui! { <WorkflowPanel/> }.into_any(),
@@ -230,7 +218,7 @@ fn heading(text: &'static str) -> impl IntoView {
 }
 
 /// A section's title with its action at the end.
-pub(super) fn heading_with(text: &'static str, action: impl IntoView) -> impl IntoView {
+fn heading_with(text: &'static str, action: impl IntoView) -> impl IntoView {
     ui! { <div class="card-hd -mx-4 -mt-4"><h2 class="m-0 text-sm font-semibold">{text}</h2><span class="flex-1"></span>{action}</div> }
 }
 
@@ -1866,7 +1854,7 @@ mod tests {
     /// R5: Tools is a section of the machine that only a hub has.
     #[test]
     fn tabs_hub_has_tools_under_machine_and_repo_has_none() {
-        assert_eq!(tabs(Mode::Hub)[3], ("tools", "Tools"));
+        assert_eq!(tabs(Mode::Hub)[2], ("tools", "Tools"));
         assert!(at(Mode::Repo, "tools").is_none());
     }
 
@@ -1896,7 +1884,6 @@ mod tests {
             [
                 "access",
                 "registry",
-                "updates",
                 "tools",
                 "host-control",
                 "general",
@@ -1907,9 +1894,9 @@ mod tests {
                 "ai"
             ]
         );
-        assert_eq!(tabs(Mode::Hub)[10].1, "AI profiles");
+        assert_eq!(tabs(Mode::Hub)[9].1, "AI profiles");
         let repo: Vec<&str> = tabs(Mode::Repo).iter().map(|t| t.0).collect();
-        assert_eq!(repo, ["access", "registry", "updates"]);
+        assert_eq!(repo, ["access", "registry"]);
     }
 }
 

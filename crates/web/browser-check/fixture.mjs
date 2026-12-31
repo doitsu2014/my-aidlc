@@ -448,7 +448,8 @@ for i, u in enumerate(args[1]):
   }
 
   /** Serves the hub without a runner, so no session starts; with `run` queued intents start. `bin` is the folder of the programs. */
-  async serve({ bin = this.bin, env = {}, run = false, port = 20000 + Math.floor(Math.random() * 20000) } = {}) {
+  async serve({ bin = this.bin, env = {}, run = false } = {}) {
+    const port = 20000 + Math.floor(Math.random() * 20000);
     const args = [...(run ? [] : ["--no-run"]), "--port", String(port), "--hub", path.basename(this.dir)];
     this.server = spawn(path.join(bin, "dtech-aidlc-web"), args, { cwd: this.home, env: { ...this.env, ...env }, stdio: ["ignore", "ignore", "pipe"] });
     let log = "";

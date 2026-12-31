@@ -20,8 +20,7 @@ const LIMITS = {
   task: { desktop: 1, narrow: 1.4, controls: 10 },
   assistant: { desktop: 1, narrow: 2.5, controls: 20 },
   extensions: { desktop: 1, narrow: 1.5, controls: 20 },
-  // One more for the tabs Updates and Host control, approved by the hub operator on 2026-12-30.
-  settings: { desktop: 1, narrow: 1.1, controls: 21 },
+  settings: { desktop: 1, narrow: 1.1, controls: 20 },
   dialog: { controls: 13 },
 };
 
@@ -623,7 +622,6 @@ function settingsScreens() {
   return [
     add("access", "#token-masked"),
     add("registry", "#registry tbody tr"),
-    add("updates", "#update-check"),
     add("tools", "#hub-tools tbody tr", { also: longPaths }),
     add("host-control", "#host-state"),
     add("general", "#settings-panel input"),

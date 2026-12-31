@@ -358,7 +358,12 @@ fn Palette() -> impl IntoView {
         }
         Target::SettingsTab(key) => {
             leave(overlays);
-            settings::open_section(&navigate, key);
+            navigate("/settings");
+            next_tick(move || {
+                let tab = format!("tab-{key}");
+                client::click(&tab);
+                client::focus(&tab);
+            });
         }
         Target::Repo(name) => {
             repo.set(name);
@@ -712,7 +717,7 @@ mod tests {
     }
 
     #[test]
-    fn items_repo_mode_settings_are_access_registry_and_updates() {
+    fn items_repo_mode_settings_are_access_and_registry() {
         let tabs: Vec<Target> = items(Mode::Repo, None, None)
             .into_iter()
             .filter(|i| i.section == Section::Settings)
@@ -722,8 +727,7 @@ mod tests {
             tabs,
             [
                 Target::SettingsTab("access"),
-                Target::SettingsTab("registry"),
-                Target::SettingsTab("updates")
+                Target::SettingsTab("registry")
             ]
         );
     }

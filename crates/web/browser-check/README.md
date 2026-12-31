@@ -11,7 +11,7 @@
 | `board-table.mjs` | the Board's task table | yes, job `site` |
 | `assistant.mjs` | the Assistant: chat, confirm, dismiss, memory, resources, all by keyboard | yes, job `site` |
 | `host-control.mjs` | host control: turned on in Settings, a command confirmed, stopped, ended and listed, all by keyboard | yes, job `site` |
-| `updates.mjs` | Settings, Updates in every state, and the link in the sidebar | yes, job `site` |
+| `no-update.mjs` | a release build looks for no other version, and ignores what an update of a branch build left | yes, job `no-update` of `release-assets.yml` |
 | `old-version.mjs` | an older version on the data of this one, and the upgrade by hand | no, it needs the older programs |
 | `images.mjs` | images in a message and in a task description, their limits, and models that do not see them | yes, job `site` |
 | `profiles.mjs` | the level, the parameters, the image marks and the Test of an AI profile | yes, job `site` |
@@ -160,15 +160,17 @@ Assistant page which values a reply does not send. The two provider addresses ar
   a symlink. `picture(n)` of the fixture makes the images. Then the editor: each of the six files, the stages a save
   resets, a session that starts and a file that changes meanwhile. A second argument `images` or `files` runs one half.
 
-## updates.mjs: a newer version of the hub
+## no-update.mjs: no look for another version
 
-Settings, Updates in each state, at 1280 and 375 px, against a release server in the script. A debug build asks it because of
-`DTECH_AIDLC_UPDATE_SOURCE`; a release build ignores that. The programs are copied into a folder of their own, because the hub
-does not replace a build folder. It presses Update by keyboard, stops and starts the hub during an update, and follows the
-sidebar link.
+`node no-update.mjs <screenshot-dir> <folder with the programs>` needs a **release build** with its site inside, and takes 10
+minutes: the time in which nobody may be asked.
 
-- "Updated" is a canned answer, and its line says so. For the real one, make the next version first (some minutes):
-  `crates/web/tests/update/build-next.sh <folder> <target>`, then `NEXT_RELEASE=<folder>/release node updates.mjs <screenshot-dir>`.
+- **No look-up:** a recorder stands in for `curl` and would answer with version 99.0.0. The script opens every page and tab at 1280
+  and 375 px, and reads the record at the end. The own version stays in the sidebar.
+- **What a branch build left:** a hub starts on a home with the rows and files of an unfinished update. A session, a reply and
+  a host command run as usual. It starts the hub with its runner (`serve({ run: true })`).
+- **Keys:** a release build ignores the fake keychain of the fixture, so the script sets `DTECH_AIDLC_SECRET_DIR` to a folder
+  of its own.
 
 ## old-version.mjs: an older version of the hub
 

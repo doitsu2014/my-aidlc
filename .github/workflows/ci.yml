@@ -367,7 +367,7 @@ jobs:
           python3 --version
           npm ci
           failed=0
-          for script in monitor-remove logo suggest task-delete board-table intent check assistant layout images profiles mockup artifacts updates host-control; do
+          for script in monitor-remove logo suggest task-delete board-table intent check assistant layout images profiles mockup artifacts host-control; do
             node "$script.mjs" "$out" || failed=1
           done
           exit "$failed"

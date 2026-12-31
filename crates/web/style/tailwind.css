@@ -157,16 +157,10 @@
   .card-hd { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--color-border); }
   .card-ft { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 16px; border-top: 1px solid var(--color-border); background: var(--color-surface-2); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
   .callout { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--radius-md); font-size: 13px; border: 1px solid; }
-  .callout.ok { background: var(--color-ok-dim); border-color: color-mix(in srgb, var(--color-ok) 30%, transparent); }
   .callout.warn { background: var(--color-warn-dim); border-color: color-mix(in srgb, var(--color-warn) 30%, transparent); }
   .callout.err { background: var(--color-err-dim); border-color: color-mix(in srgb, var(--color-err) 30%, transparent); }
   .callout.info { background: var(--color-info-dim); border-color: color-mix(in srgb, var(--color-info) 30%, transparent); }
   .callout.accent { background: var(--color-accent-dim); border-color: color-mix(in srgb, var(--color-accent) 35%, transparent); }
-  .command { margin: 0; max-width: 100%; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-2); font-family: var(--font-mono); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .update-progress { appearance: none; width: 100%; max-width: 360px; height: 8px; border: 0; border-radius: 99px; overflow: hidden; background: var(--color-surface-3); }
-  .update-progress::-webkit-progress-bar { background: var(--color-surface-3); }
-  .update-progress::-webkit-progress-value { background: var(--color-accent); }
-  .update-progress::-moz-progress-bar { background: var(--color-accent); }
   .badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 99px; font-size: 11.5px; font-weight: 600; background: var(--color-surface-3); color: var(--color-muted); white-space: nowrap; }
   .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .badge.plain::before { display: none; }
