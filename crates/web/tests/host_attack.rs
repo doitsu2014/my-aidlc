@@ -462,7 +462,6 @@ fn token_in_a_command_line_or_a_closed_file_of_etc_is_not_readable() {
     assert_eq!(output, "0\nfinished\n");
 }
 
-/// What a command builds has the rules of the command, however it is started.
 /// AC34: a command may copy its own start data with `prctl(PR_GET_AUXV)`, which Linux has since 6.4.
 /// The two values beside it, and the same data in `/proc`, stay closed.
 #[test]
@@ -502,6 +501,7 @@ except OSError as e:
     );
 }
 
+/// What a command builds has the rules of the command, however it is started.
 #[test]
 fn built_program_in_a_listed_folder() {
     let f = Fixture::new();
