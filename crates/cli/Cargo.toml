@@ -99,9 +99,5 @@ name = "claude_contract"
 path = "../../tests/claude_contract.rs"
 
 [[test]]
-name = "update_hold"
-path = "../../tests/update_hold.rs"
-
-[[test]]
 name = "docs"
 path = "../../tests/docs.rs"

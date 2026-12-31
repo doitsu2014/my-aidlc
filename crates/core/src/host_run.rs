@@ -29,7 +29,6 @@ use crate::ask::{refuse, Refused};
 use crate::host_control::{self, Folder, Places, Setting};
 use crate::host_sandbox::{Checked, HostSandbox};
 use crate::keychain::Keychain;
-use crate::update::hold;
 use crate::{assistant_tools, db, util};
 use output::Output;
 use record::{End, State};
@@ -347,7 +346,6 @@ impl Host {
                 .map_err(unavailable)?;
             // Dropped without a commit: nothing is claimed yet.
             let request = claim(&look)?;
-            hold::refuse_if_held(&look, util::now_ms())?;
             (request, host_control::require_on(&look, &self.hub)?)
         };
         let place = self.take(request.action, false)?;
@@ -356,7 +354,6 @@ impl Host {
 
         let tx = db::immediate(&mut c).map_err(unavailable)?;
         let changed = claim(&tx)? != request;
-        hold::refuse_if_held(&tx, util::now_ms())?;
         if host_control::require_on(&tx, &self.hub)? != setting || changed {
             let message = "The folders or the command changed in this moment. Try again.";
             return Err(refuse(409, "changed", message));

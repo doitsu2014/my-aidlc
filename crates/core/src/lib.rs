@@ -60,6 +60,5 @@ pub mod task_deletion;
 pub mod telemetry;
 pub mod title_suggest;
 pub mod toolbox;
-pub mod update;
 pub mod util;
 pub mod worktree;

@@ -679,9 +679,6 @@ pub enum Role {
     Assistant,
 }
 
-/// How long the Assistant may take for one reply.
-pub(crate) const REPLY_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-
 /// How far a message is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MessageState {

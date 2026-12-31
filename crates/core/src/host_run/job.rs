@@ -153,8 +153,7 @@ pub struct Program {
 }
 
 impl Program {
-    /// The running program with a hidden subcommand. The link leads to it also after an update
-    /// has replaced the file.
+    /// The running program with a hidden subcommand.
     pub fn this(subcommand: &str) -> Program {
         Program {
             #[cfg(target_os = "linux")]

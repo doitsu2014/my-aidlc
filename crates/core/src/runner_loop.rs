@@ -4,14 +4,13 @@
 
 use crate::keychain::Keychain;
 use crate::process::{self, Found};
-use crate::runner::{self, Claim, Ident, Next, Run, Session, Shown};
+use crate::runner::{self, Ident, Next, Run, Session, Shown};
 use crate::session_live::{
     self, Action, Closing, Compaction, Facts, Live, Outcome, Reader, Refusal, Reply, Started,
 };
 use crate::spawn::{self, Tools};
-use crate::update::hold;
 use crate::{
-    ai, ai_caps, changes, config, db, github, images, intent, live_log, pr_status, proof, repos,
+    ai, ai_caps, changes, config, github, images, intent, live_log, pr_status, proof, repos,
     session_usage, stages, store, telemetry, title_suggest, util, worktree,
 };
 use serde_json::{json, Value};
@@ -36,7 +35,6 @@ const CI_EVERY_MS: i64 = 60_000;
 /// Why a queued run does not start yet.
 const BEING_REMOVED: &str = "its files are in use by a removal or a save";
 const STILL_STOPPING: &str = "its earlier session is still stopping";
-const UPDATING: &str = "waits until the update of the hub has ended";
 
 /// The runner's side of one running session: what it says, and the messages sent to it.
 struct SessionLink {
@@ -935,18 +933,6 @@ impl Runner {
     /// could not see that a session starts. The run records one process, so none is spawned before
     /// the earlier one has surely ended: it would be forgotten, and its worktrees deleted.
     fn start(&mut self, id: &str, now_ms: i64, timeout_ms: i64) -> bool {
-        // Read again by `runner::claim`; here so that nothing is prepared or pushed meanwhile.
-        match db::open_default().and_then(|c| hold::is_held(&c, now_ms)) {
-            Ok(false) => {}
-            Ok(true) => {
-                self.set(id, |r| r.reason = Some(UPDATING.into()));
-                return false;
-            }
-            Err(e) => {
-                eprintln!("runner: {id}: {e}");
-                return false;
-            }
-        }
         let _lock = match worktree::lock(&self.hub, id) {
             Ok(l) => l,
             Err(worktree::LockError::Busy) => {
@@ -986,7 +972,7 @@ impl Runner {
             None => self.try_start(id, &run, now_ms, timeout_ms),
         };
         match started {
-            Ok(is_running) => is_running,
+            Ok(()) => true,
             Err(reason) => {
                 // The run is blocked at the stage it was about to start, not at its last one.
                 if let Ok(stage) = intent::current_of(&self.hub, id) {
@@ -1027,14 +1013,13 @@ impl Runner {
         now
     }
 
-    /// True when the session runs; false when it was held back and stays as it is.
     fn try_start(
         &mut self,
         id: &str,
         run: &Run,
         now_ms: i64,
         timeout_ms: i64,
-    ) -> Result<bool, String> {
+    ) -> Result<(), String> {
         let hub = self.hub.clone();
         let st = intent::state(&hub, id)?;
         let stage = intent::current(&st);
@@ -1172,10 +1157,6 @@ impl Runner {
         if let Some((task, _)) = task_images {
             record_images(&hub, task, session.as_deref(), &se.vars)?;
         }
-        match runner::claim(&hub, id, stage, now_ms)? {
-            Claim::Taken => {}
-            Claim::Held | Claim::Gone => return Ok(false),
-        }
         let mut child = Command::new(&self.tools.claude)
             .args(argv)
             .current_dir(&cwd)
@@ -1257,7 +1238,7 @@ impl Runner {
             return Err(format!("cannot record the session: {wrote:?}"));
         }
         self.follow(id, now_ms);
-        Ok(true)
+        Ok(())
     }
 
     /// After a restart (spec D5): each `running` entry has no handle. A group whose leader is
