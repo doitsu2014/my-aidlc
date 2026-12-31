@@ -127,9 +127,13 @@ jobs:
           python3 -c 'import ctypes; print("Landlock", ctypes.CDLL(None).syscall(444, None, ctypes.c_size_t(0), 1))'
 
       - name: Rules, checks and adapters
+        id: rules
         run: cargo test --locked -p dtech-aidlc-core --lib host_ --no-fail-fast
 
+      # Also after a failure above, so that one run shows every result; the job stays failed. Not when
+      # the step above was skipped: then the machine is not prepared.
       - name: Contract tests with the real programs
+        if: ${{ !cancelled() && steps.rules.outcome != 'skipped' }}
         run: cargo test --locked -p dtech-aidlc-web --test 'host_*' --no-fail-fast
 
       # AC37 with the tools that people have before their first update. Also after a failure above, so
@@ -151,8 +155,9 @@ jobs:
           cargo test --locked -p dtech-aidlc-web --test host_macos --no-fail-fast -- --ignored --test-threads=1 || failed=1
           exit "$failed"
 
+      # The same as for the contract tests.
       - name: Crash helper
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.rules.outcome != 'skipped' && runner.os == 'Linux' }}
         run: crates/web/tests/crash-helper.sh
 
   # The image: the manual upgrade from two older versions, and host control in the container.
