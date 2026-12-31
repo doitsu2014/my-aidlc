@@ -22,9 +22,9 @@ build_tests() {
         python3 -c 'import json, sys; print(*[m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "host_tools"])'
 }
 
-# check_result <file>: all three tests ran and passed. A skipped one proves nothing.
+# check_result <file>: all four tests ran and passed. A skipped one proves nothing.
 check_result() {
-    grep -q '^test result: ok\. 3 passed; 0 failed; 0 ignored;' "$1" || fail "not all three tests of host_tools ran and passed"
+    grep -q '^test result: ok\. 4 passed; 0 failed; 0 ignored;' "$1" || fail "not all four tests of host_tools ran and passed"
 }
 
 # The tools of `TOOLS` in host_tools.rs, a person without administrator rights, and what the test

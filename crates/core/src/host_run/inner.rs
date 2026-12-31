@@ -130,7 +130,9 @@ fn prepare(channel: &UnixStream, program: &Program) -> Result<Option<Command>, F
                 .env("TMPDIR", home.join(TEMPORARY))
                 .env("LANG", language)
                 .env("USER", user)
-                .env("TERM", "dumb");
+                .env("TERM", "dumb")
+                // `git` ends when `/etc/gitconfig` is there and closed, which it is for a command.
+                .env("GIT_CONFIG_NOSYSTEM", "1");
             Ok(Some(shell))
         }
     }
@@ -509,6 +511,7 @@ mod tests {
             format!("TMPDIR={work}/.tmp"),
             "TERM=dumb".into(),
             "USER=me".into(),
+            "GIT_CONFIG_NOSYSTEM=1".into(),
             format!("{work}"),
             "end".into(),
         ] {

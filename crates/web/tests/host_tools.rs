@@ -5,6 +5,7 @@ mod host;
 
 use dtech_aidlc_core::host_run::supervise::{Exit, Report};
 use host::{Fixture, Ran};
+use std::path::PathBuf;
 use std::process::Command;
 
 /// A command and a part of its output. Each is one entry of "Still working" in the spec.
@@ -158,10 +159,8 @@ fn ended_with(ran: &Ran, code: i32) -> bool {
     ran.last == Some(ended)
 }
 
-/// AC1, AC37. All are tried before the test fails, so that one run names every problem.
-#[test]
-fn tools_of_the_spec_still_work() {
-    let f = Fixture::new();
+/// A folder `repo` with one commit, in the work folder.
+fn repo(f: &Fixture) -> PathBuf {
     let repo = f.work().join("repo");
     std::fs::create_dir(&repo).unwrap();
     std::fs::write(repo.join("file"), "one\n").unwrap();
@@ -173,6 +172,14 @@ fn tools_of_the_spec_still_work() {
         .env("HOME", &f.root)
         .status();
     assert!(made.unwrap().success());
+    repo
+}
+
+/// AC1, AC37. All are tried before the test fails, so that one run names every problem.
+#[test]
+fn tools_of_the_spec_still_work() {
+    let f = Fixture::new();
+    repo(&f);
 
     let mut problems = Vec::new();
     for (command, expected) in TOOLS {
@@ -186,6 +193,29 @@ fn tools_of_the_spec_still_work() {
     let id = Command::new("id").arg("-u").output().unwrap().stdout;
     assert_eq!(f.run("id -u").good().as_bytes(), id);
     assert!(f.work().join("disk.txt").exists());
+}
+
+/// `git` ends when a settings file of the machine exists and is closed, as `/etc/gitconfig` is for a
+/// command. This machine may have none, so another closed file stands for it.
+#[test]
+fn git_does_not_ask_for_the_closed_settings_of_the_machine() {
+    let f = Fixture::new();
+    std::fs::write(repo(&f).join("file"), "two\n").unwrap();
+    let settings = f.root.join("gitconfig");
+    std::fs::write(&settings, "[user]\n\tname = machine\n").unwrap();
+    let ask = format!(
+        "export GIT_CONFIG_SYSTEM={}; cd repo; git diff --name-only 2>&1",
+        settings.display()
+    );
+
+    let as_it_is = f.run(&ask);
+    let when_git_asks = f.run(&format!("unset GIT_CONFIG_NOSYSTEM; {ask}"));
+
+    assert!(
+        when_git_asks.output.contains("Permission denied") && ended_with(&when_git_asks, 128),
+        "{when_git_asks:?}"
+    );
+    assert_eq!(as_it_is.good(), "file\n");
 }
 
 /// AC37. The refusal is compared too, so that a change of a tool or of the sandbox is noticed.
