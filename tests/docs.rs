@@ -42,6 +42,7 @@ fn docs_state_the_sandbox_limits() {
             "Signals stay refused on every kernel",
             "one system call more than a command, `fchmodat`",
             "A command cannot set or remove them. The call `fsetxattr` is refused with \"not supported\", all others with \"not permitted\" or \"not implemented\"",
+            "newer kernels let `uretprobe` (335) and `uprobe` (336) pass every seccomp filter",
             "`crash_limit`",
         ],
     );

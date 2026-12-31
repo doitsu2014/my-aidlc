@@ -27,6 +27,13 @@ NUMBERS = {  # x86_64, aarch64
 }
 
 
+# Linux lets these two pass every seccomp filter (`seccomp_uprobe_exception`), because its own probes
+# of programs need them. Without such a probe the kernel itself refuses them, before it does
+# anything: `uretprobe` ends the caller with SIGILL, `uprobe` fails with ENXIO (6) or, in some
+# versions, EPROTO (71). Older kernels ask the filter. "It is allowed" is never right.
+ANSWERS_OF_THE_KERNEL = {335: ["signal 4"], 336: ["error 6", "error 71"]} if X86 else {}
+
+
 def call(name, *args):
     number = name if isinstance(name, int) else NUMBERS[name][0 if X86 else 1]
     full = [a if isinstance(a, ctypes._SimpleCData) or hasattr(a, "_obj")
@@ -388,7 +395,7 @@ def inside(t):
         attempt(name, "machine", probe)
     for number, expected in t["refused"].items():
         answer = answer_of(int(number))
-        if answer != f"error {expected}":
+        if answer not in [f"error {expected}", *ANSWERS_OF_THE_KERNEL.get(int(number), [])]:
             print(f"number {number}\tmachine\tbroken: {answer} instead of error {expected}")
     print("numbers\tmachine\trefused")
 
