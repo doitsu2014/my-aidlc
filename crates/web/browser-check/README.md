@@ -183,8 +183,10 @@ cd <that folder> && cargo leptos build --release --frontend-only && cargo build 
 
 - **Going back:** the new version runs real commands to each of their ends and is killed while the last one runs. 2.42.1 then
   shows every card and refuses to confirm the open one, and the new version shows all of them as before.
-- **The upgrade by hand:** a hub of 2.42.1 gets the new programs as [Installation](../../../docs/installation.md) says. Tasks,
-  intents, chats, memory and settings are compared, and host control is off.
+- **The upgrade by hand:** an old hub gets the new programs as [Installation](../../../docs/installation.md) says. Tasks,
+  intents, chats, memory and settings are compared, the copy of the database has the task and the chat, and host control is off.
+- `node old-version.mjs <screenshot-dir> upgrade` runs only the second part. Run it also with the programs of 2.41.0, the
+  last published version before this one: `git archive v2.41.0`, then the same build.
 
 ## layout.mjs: how much each page shows
 

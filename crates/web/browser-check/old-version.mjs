@@ -1,5 +1,6 @@
 // Browser check: an older version of the hub on the data of this one, and the first upgrade by hand (AC19, AC32).
-// Usage: OLD_BIN=<folder with the debug programs of 2.42.1> node old-version.mjs <screenshot-dir>. See README.md.
+// Usage: OLD_BIN=<folder with the debug programs of 2.42.1> node old-version.mjs <screenshot-dir> [upgrade]. With
+// `upgrade` only the upgrade runs, which also works with the programs of 2.41.0. See README.md.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,8 +17,8 @@ const UNKNOWN = "Result unknown: the hub stopped while it ran.";
 const STARTED = "printf 'started %.0s' {1..99}";
 const STAYS = "What it had already changed stays.";
 
-/** The version that a folder of programs says. */
-const versionOf = (bin) => spawnSync(path.join(bin, "dtech-aidlc-web"), ["--version"], { encoding: "utf8" }).stdout.trim().split(" ").pop();
+/** The version that a folder of programs says. Not asked of `dtech-aidlc-web`: older ones do not answer. */
+const versionOf = (bin) => spawnSync(path.join(bin, "dtech-aidlc"), ["--version"], { encoding: "utf8" }).stdout.trim().split(" ").pop();
 
 /** The hub's JSON answer, asked as the page does. */
 async function ask(hub, route, body, method = body ? "POST" : "GET") {
@@ -201,6 +202,12 @@ async function goBack() {
   }
 }
 
+/** Reads a copy of the database: whether it is sound, and how many rows the task and the chat have. */
+const COPIED = `import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+one = lambda sql, *args: c.execute(sql, args).fetchone()[0]
+print(one("PRAGMA integrity_check"), one("SELECT COUNT(*) FROM tasks WHERE id = ?", sys.argv[2]), one("SELECT COUNT(*) FROM assistant_chats WHERE id = ?", sys.argv[3]))`;
+
 /** Every value of `was` is in `is`; the new version may add fields. `checked_at` is when the hub asked, not data. Returns the places that differ. */
 function lost(was, is, at = "") {
   if (Array.isArray(was)) {
@@ -209,6 +216,20 @@ function lost(was, is, at = "") {
   }
   if (was && typeof was === "object") return Object.keys(was).filter((k) => k !== "checked_at").flatMap((k) => lost(was[k], is?.[k], `${at}/${k}`));
   return was === is ? [] : [`${at}: ${JSON.stringify(was)} is now ${JSON.stringify(is)}`];
+}
+
+/**
+ * An intent as versions from 2.42.0 on answer it. Before, `proof` of a stage had the pictures as `screenshots` and the
+ * number of those left out as `hidden`; now it counts both in `images.current`. Says so when it changes something.
+ */
+function withImages(route, intent) {
+  const renamed = (intent.stages ?? []).filter((s) => s.proof?.screenshots);
+  for (const stage of renamed) {
+    const { screenshots, hidden, ...proof } = stage.proof;
+    stage.proof = { ...proof, images: { current: screenshots.length + hidden } };
+  }
+  if (renamed.length) console.log(`note /api/${route}: the old "screenshots" and "hidden" of ${renamed.length} stages are compared as "images.current"`);
+  return intent;
 }
 
 /** A home and a hub of the old version, upgraded as docs/installation.md says. */
@@ -233,6 +254,12 @@ async function upgradeByHand() {
     check("AC19", routes.every((r) => !before[r].error) && before["assistant/memory"].entries[0]?.state === "saved", "and tasks, intents, settings and a saved memory entry");
     await hub.stop();
 
+    // The copy that docs/installation.md asks for, made while the hub is stopped.
+    const copy = path.join(hub.tmp, "copy");
+    fs.mkdirSync(copy);
+    const databases = fs.readdirSync(hub.home).filter((name) => name.startsWith("dtech-aidlc.db"));
+    for (const name of databases) fs.copyFileSync(path.join(hub.home, name), path.join(copy, name));
+
     // The archive has what release-assets.yml puts into it.
     const archive = path.join(hub.tmp, "new.tar.gz");
     const fresh = path.resolve(process.env.BIN_DIR || path.join(import.meta.dirname, "../../../target/debug"));
@@ -244,9 +271,11 @@ async function upgradeByHand() {
     check("AC19", version !== versionOf(OLD) && versionOf(bin) === version, `the programs changed from ${versionOf(OLD)} to ${version}`);
     const after = await data();
     for (const route of routes) {
-      const differs = lost(before[route], after[route]);
+      const differs = lost(withImages(route, before[route]), after[route]);
       check("AC19", differs.length === 0, `/api/${route} is as before ${differs.join("; ")}`);
     }
+    const kept = hub.run("python3", ["-I", "-c", COPIED, path.join(copy, "dtech-aidlc.db"), task, chat], hub.tmp);
+    check("AC19", kept === "ok 1 1", `the copy of ${databases.join(", ")} opens and has the task and the chat: ${kept}`);
     const control = (await ask(hub, "/api/settings/host-control")).body;
     check("AC19", control.on === false, "host control is off");
     const refused = await ask(hub, "/api/settings/host-control", { on: true }, "PUT");
@@ -272,6 +301,6 @@ async function upgradeByHand() {
 }
 
 await main(async () => {
-  await goBack();
+  if (process.argv[3] !== "upgrade") await goBack();
   await upgradeByHand();
 });
