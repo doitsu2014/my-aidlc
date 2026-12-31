@@ -130,6 +130,30 @@ fn installation_has_the_commands_of_the_release_workflow() {
     );
 }
 
+/// AC17: a tag that differs from Cargo.toml stops both workflows before anything is built or sent.
+#[test]
+fn both_release_workflows_check_the_tag_first() {
+    for path in [
+        ".github/workflows/release-assets.yml",
+        ".github/workflows/docker-release.yml",
+    ] {
+        let text = read(path);
+        let mut steps = text.split("\n      - ");
+        steps
+            .find(|step| step.contains("uses: actions/checkout@"))
+            .expect("a checkout");
+        let next = steps.next().expect("a step after the checkout");
+        assert!(
+            next.contains("deploy/release/check-version.sh \"$TAG\"")
+                && next.contains("TAG: ${{ github.event.release.tag_name }}"),
+            "{path}: the first step after the checkout is: {next}"
+        );
+    }
+    let assets = read(".github/workflows/release-assets.yml");
+    let (_, upload) = assets.split_once("\n  upload:\n").expect("the upload");
+    assert!(upload.contains("needs: [guard, install]"));
+}
+
 /// AC27.
 #[test]
 fn deploy_readme_promises_no_arm64_image() {
