@@ -75,6 +75,17 @@ fn known_defects_exceptions_and_risks_are_in_the_changelog() {
     }
 }
 
+/// D3: the sandbox allows what `rust-coreutils` 0.8.0 asks for, but only newer kernels answer it.
+#[test]
+fn kernel_limit_of_the_first_tools_of_ubuntu_26_04_is_documented() {
+    for path in ["docs/architecture/06-security.md", "CHANGELOG.md"] {
+        assert_says(
+            path,
+            &["On a kernel older than Linux 6.4, `ls`, `cat`, `cp` and other basic tools crash with it: update `rust-coreutils` to 0.10.0 or newer."],
+        );
+    }
+}
+
 #[test]
 fn documents_ask_for_a_login_in_front_of_a_hub_that_others_can_reach() {
     for path in ["docs/architecture/06-security.md", "docs/installation.md"] {

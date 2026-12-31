@@ -142,6 +142,11 @@ pub const PRCTL_OPTIONS: &[Named] = &[
         0x5356_4d41,
         "a name for the caller's own memory",
     ),
+    (
+        "PR_GET_AUXV",
+        0x4155_5856,
+        "copies the caller's own start data",
+    ),
 ];
 
 /// The `fcntl` commands a command may use. None of them sets an owner, a signal, a lease or a
@@ -666,7 +671,7 @@ mod tests {
                 "{refused}"
             );
         }
-        assert_eq!(PRCTL_OPTIONS.len(), 21);
+        assert_eq!(PRCTL_OPTIONS.len(), 22);
     }
 
     #[test]

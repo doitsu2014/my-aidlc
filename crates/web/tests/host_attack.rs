@@ -463,6 +463,45 @@ fn token_in_a_command_line_or_a_closed_file_of_etc_is_not_readable() {
 }
 
 /// What a command builds has the rules of the command, however it is started.
+/// AC34: a command may copy its own start data with `prctl(PR_GET_AUXV)`, which Linux has since 6.4.
+/// The two values beside it, and the same data in `/proc`, stay closed.
+#[test]
+fn only_its_own_start_data_can_be_copied_with_prctl() {
+    let f = Fixture::new();
+    let program = "import ctypes, os
+libc = ctypes.CDLL(None, use_errno=True)
+data = ctypes.create_string_buffer(4096)
+def ask(option):
+    size = libc.prctl(option, data, ctypes.c_ulong(4096), ctypes.c_ulong(0), ctypes.c_ulong(0))
+    return \"copied\" if size > 0 else os.strerror(ctypes.get_errno())
+print(ask(0x41555856), ask(0x41555855), ask(0x41555857), sep=\", \")
+try:
+    print(\"read\", len(open(\"/proc/self/auxv\", \"rb\").read()) > 0)
+except OSError as e:
+    print(e.strerror)";
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
+    let mut numbers = release.split(['.', '-']).map(|n| n.trim().parse::<u32>());
+    let mut number = || numbers.next().unwrap().unwrap();
+    let has_the_option = (number(), number()) >= (6, 4);
+    let own = if has_the_option {
+        "copied"
+    } else {
+        "Invalid argument"
+    };
+
+    let outside = Command::new("python3").args(["-c", program]).output();
+    let inside = f.run(&format!("python3 -c '{program}' 2>&1")).good();
+
+    let outside = String::from_utf8(outside.unwrap().stdout).unwrap();
+    let answers = format!("{own}, Invalid argument, Invalid argument");
+    assert_eq!(outside, format!("{answers}\nread True\n"), "{release}");
+    assert_eq!(
+        inside,
+        format!("{answers}\nPermission denied\n"),
+        "{release}"
+    );
+}
+
 #[test]
 fn built_program_in_a_listed_folder() {
     let f = Fixture::new();

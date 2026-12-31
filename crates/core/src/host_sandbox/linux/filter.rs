@@ -890,7 +890,9 @@ pub(crate) mod tests {
             0x4020_6601,
         ];
         only_the_list("ioctl", 1, IOCTL_REQUESTS, &requests, EPERM);
-        only_the_list("prctl", 0, PRCTL_OPTIONS, &[0x5961_6d61], EINVAL);
+        // PR_SET_PTRACER, and the neighbours of PR_GET_AUXV.
+        let options = [0x5961_6d61, 0x4155_5855, 0x4155_5857];
+        only_the_list("prctl", 0, PRCTL_OPTIONS, &options, EINVAL);
     }
 
     #[test]
