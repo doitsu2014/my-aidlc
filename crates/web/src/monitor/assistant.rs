@@ -226,14 +226,21 @@ fn with_setup<T>(
     h: &home::Root,
     f: impl FnOnce(&dtech_aidlc_core::assistant_run::Setup) -> Result<T, Refused>,
 ) -> Result<T, Refused> {
+    // This program also serves the Assistant's tools.
+    let server = std::env::current_exe().map_err(|e| {
+        refuse(
+            500,
+            "no_tool_server",
+            &format!("Cannot find the hub's program: {e}"),
+        )
+    })?;
     f(&dtech_aidlc_core::assistant_run::Setup {
         hub: &h.path,
         home: &ctx.home,
         base_env: &ctx.base_env,
         keychain: &kc(ctx),
         claude: &ctx.tools.claude,
-        // This program also serves the Assistant's tools.
-        server: ctx.updates.program(),
+        server: &server,
     })
 }
 

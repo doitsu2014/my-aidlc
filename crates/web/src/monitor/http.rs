@@ -168,8 +168,6 @@ pub(crate) struct Ctx {
     /// The host commands of the hub.
     #[cfg(unix)]
     pub(crate) host: Option<Arc<dtech_aidlc_core::host_run::Host>>,
-    /// Newer releases, and the update to one.
-    pub(crate) updates: Arc<super::update::Updates>,
     /// The places of running image uploads (`UPLOADS`).
     pub(crate) uploads: Arc<tokio::sync::Semaphore>,
 }
@@ -329,10 +327,7 @@ pub(crate) fn authorize(r: &Request, ctx: &Ctx) -> Result<String, Response> {
             | "/api/usage"
             | "/api/settings/access"
             | "/api/settings/registry"
-            | "/api/app"
-            | "/api/update"
-            | "/api/update/check"
-            | "/api/update/install",
+            | "/api/app",
             _,
         ) => {}
         (p, _) if ext_api(p) => {}
@@ -386,8 +381,6 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
                 Some(h) => put_extension(h, seg[3], seg[4], &obj),
                 None => Response::err(404, "not_found"),
             },
-            ("/api/update/check", Ok(obj)) => super::update::post_check(ctx, &obj),
-            ("/api/update/install", Ok(obj)) => super::update::post_install(ctx, &obj),
             ("/api/settings/access", Ok(obj)) => put_access(ctx, &token, &obj),
             ("/api/settings/registry", Ok(obj)) => put_registry(ctx, &obj),
             ("/api/settings/general", Ok(obj)) => put_general(ctx, &obj),
@@ -470,7 +463,6 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
             "/api/settings/access" => get_access(ctx, &token),
             "/api/settings/registry" => get_registry(ctx),
             "/api/app" => get_app(ctx),
-            "/api/update" => super::update::get(ctx),
             "/api/settings/general" | "/api/settings/repos" | "/api/settings/workflow" => {
                 get_hub_settings(ctx, path)
             }
@@ -514,8 +506,6 @@ fn segments(path: &str) -> Vec<&str> {
 pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/settings/access", "GET, PUT"),
     ("/api/settings/registry", "GET, PUT"),
-    ("/api/update/check", "POST"),
-    ("/api/update/install", "POST"),
     ("/api/settings/general", "GET, PUT"),
     ("/api/settings/repos", "GET, PUT"),
     ("/api/settings/workflow", "GET, PUT"),
@@ -2125,7 +2115,6 @@ pub(crate) mod tests {
             | ["api", "settings", "host-control", "check"] => "POST",
             ["api", "settings", "host-control"] => "GET, PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
-            ["api", "update", "check" | "install"] => "POST",
             // Added with Settings → Admin → Tools.
             ["api", "settings", "tools", "install"] => "POST",
             _ => "GET",
@@ -2207,11 +2196,8 @@ pub(crate) mod tests {
             "DTECH_AIDLC_FAKE_KEYCHAIN".into(),
             parent.join("keychain").display().to_string(),
         )];
-        let source = Arc::new(super::super::update::tests::Fake::new(Err("offline")));
-        let updates = super::super::update::tests::updates(&home, source, None);
         (
             Ctx {
-                updates,
                 home,
                 port: 12345,
                 hub: None,

@@ -59,9 +59,6 @@ fn main() -> ExitCode {
         println!("dtech-aidlc-web {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    if args == ["self-check"] {
-        return self_check();
-    }
     if let ["assistant-tools", rest @ ..] = &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
     {
         return assistant_tools(rest);
@@ -81,18 +78,6 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("dtech-aidlc-web: {e}");
             ExitCode::from(1)
-        }
-    }
-}
-
-/// Whether this program works here, asked by an update before it installs it: not in the usage.
-#[cfg(feature = "ssr")]
-fn self_check() -> ExitCode {
-    match dtech_aidlc_web::monitor::self_check() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("dtech-aidlc-web: {e}");
-            ExitCode::FAILURE
         }
     }
 }

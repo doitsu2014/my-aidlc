@@ -191,16 +191,6 @@ pub const ROWS: &[Row] = &[
         "config reload",
         "config::set",
     ),
-    // An agent session must not get a command that starts an update.
-    row("GET", "/api/update", "", "none", "update::checked"),
-    row("POST", "/api/update/check", "", "none", "update::check"),
-    row(
-        "POST",
-        "/api/update/install",
-        "",
-        "none",
-        "update::install::Updater::begin",
-    ),
     row(
         "GET",
         "/api/settings/github",
@@ -506,7 +496,7 @@ pub const ROWS: &[Row] = &[
         "none",
         "assistant_run::Replies::delete_chat",
     ),
-    // The same for host commands: no command turns them on, runs or stops one.
+    // An agent session must not get a command that turns host commands on, runs or stops one.
     row(
         "GET",
         "/api/settings/host-control",

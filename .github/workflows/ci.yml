@@ -82,7 +82,7 @@ jobs:
       - name: Clippy core and CLI
         run: cargo clippy --locked -p dtech-aidlc-core -p dtech-aidlc --all-targets -- -D warnings
 
-  # Host control and the update on real kernels: the tests that a developer's machine may skip.
+  # Host control on real kernels: the tests that a developer's machine may skip.
   # HOST_CONTRACT=1 makes a missing precondition a failure.
   host-contract:
     name: host-contract (${{ matrix.os }})
@@ -148,15 +148,6 @@ jobs:
       - name: Crash helper
         if: runner.os == 'Linux'
         run: crates/web/tests/crash-helper.sh
-
-      # No install files are made for Linux on arm64, so there is no update to test.
-      - name: Update to a real next version
-        if: matrix.os != 'ubuntu-24.04-arm'
-        run: cargo test --locked -p dtech-aidlc-web --test update
-
-      - name: Update under systemd
-        if: matrix.os == 'ubuntu-latest'
-        run: crates/web/tests/update/systemd.sh target/debug target/update-next/release
 
   # The image: the update by the command that the page shows, and host control in the container.
   host-docker:
