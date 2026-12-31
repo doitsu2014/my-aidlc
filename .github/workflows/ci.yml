@@ -132,6 +132,12 @@ jobs:
       - name: Contract tests with the real programs
         run: cargo test --locked -p dtech-aidlc-web --test 'host_*' --no-fail-fast
 
+      # AC37 with the tools that people have before their first update. Also after a failure above, so
+      # that it does not hide this result.
+      - name: Tools of Ubuntu 26.04 as first released
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
+        run: crates/web/tests/old-coreutils.sh
+
       # Host control is off on macOS (`STILL_OPEN` in host_sandbox/macos.rs), and the steps above
       # test that. These show what its sandbox can do on a real Mac, for the decision to turn it
       # on. No hub uses it, so a failure here is a result and does not fail the job.
