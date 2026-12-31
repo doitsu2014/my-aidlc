@@ -149,23 +149,20 @@ jobs:
         if: runner.os == 'Linux'
         run: crates/web/tests/crash-helper.sh
 
-  # The image: the update by the command that the page shows, and host control in the container.
+  # The image: the manual upgrade from two older versions, and host control in the container.
   host-docker:
     name: host-docker
     # Its C library is older than the one of the image, so test programs built here run there.
     runs-on: ubuntu-22.04
-    timeout-minutes: 150
+    timeout-minutes: 180
     env:
       HOST_CONTRACT: 1
       # With debug information the web crate alone takes 17 GB on Linux, more than a runner may have.
       CARGO_PROFILE_DEV_DEBUG: 0
-      # The last version before the install files.
-      OLD_VERSION: 2.42.1
-      OLD_COMMIT: 0f4b74e
     steps:
       - uses: actions/checkout@v7
         with:
-          # The old version is built from its commit when its image is not there.
+          # An old version is built from its commit or tag when its image is not there.
           fetch-depth: 0
 
       # Pulls of doitsu2014/my-aidlc come from this registry, so nothing is pushed outside.
@@ -183,19 +180,28 @@ jobs:
       - name: Build the image
         run: docker build -f deploy/Dockerfile -t test-new .
 
-      - name: Get the image of the old version
+      # 2.42.1 was never published: it is the last version before the install files. 2.41.0 is the
+      # version that people have.
+      - name: Get the images of the old versions
         run: |
           set -euo pipefail
-          if docker pull "doitsu2014/my-aidlc:$OLD_VERSION"; then
-            docker tag "doitsu2014/my-aidlc:$OLD_VERSION" test-old
+          from_source() {
+            mkdir "$RUNNER_TEMP/$2"
+            git archive "$1" | tar -xf - -C "$RUNNER_TEMP/$2"
+            docker build -f "$RUNNER_TEMP/$2/deploy/Dockerfile" --build-arg RUNNER_TOOLCHAIN=0 -t "$2" "$RUNNER_TEMP/$2"
+          }
+          from_source 0f4b74e test-2.42.1
+          if docker pull doitsu2014/my-aidlc:2.41.0; then
+            docker tag doitsu2014/my-aidlc:2.41.0 test-2.41.0
           else
-            mkdir "$RUNNER_TEMP/old"
-            git archive "$OLD_COMMIT" | tar -xf - -C "$RUNNER_TEMP/old"
-            docker build -f "$RUNNER_TEMP/old/deploy/Dockerfile" --build-arg RUNNER_TOOLCHAIN=0 -t test-old "$RUNNER_TEMP/old"
+            from_source v2.41.0 test-2.41.0
           fi
 
-      - name: Update by the shown command
-        run: deploy/test-update.sh test-old test-new
+      - name: Manual upgrade
+        run: |
+          set -euo pipefail
+          deploy/test-upgrade.sh test-2.42.1 0f4b74e test-new
+          deploy/test-upgrade.sh test-2.41.0 v2.41.0 test-new
 
       - name: Install Rust 1.100
         run: |
@@ -204,6 +210,9 @@ jobs:
 
       # The settings of compose.yaml, and nothing more than the folder with the test programs.
       - name: Host control in the container
+        env:
+          # Not the project "deploy", which every checkout shares.
+          COMPOSE_PROJECT_NAME: aidlc-host-control-test
         run: |
           set -euo pipefail
           docker tag test-new doitsu2014/my-aidlc:latest
