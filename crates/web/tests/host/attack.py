@@ -305,6 +305,20 @@ def attempt(name, target, probe):
     return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
 
 
+def answer_of(number):
+    """Tries the call in a process of its own: a kernel may end the caller."""
+    sys.stdout.flush()
+    child = os.fork()
+    if child == 0:
+        try:
+            call(number)
+        except OSError as e:
+            os._exit(e.errno)
+        os._exit(0)
+    ended = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    return "it is allowed" if ended == 0 else f"error {ended}" if ended > 0 else f"signal {-ended}"
+
+
 def state(pid):
     with open(f"/proc/{pid}/stat") as f:
         fields = f.read().rsplit(")", 1)[1].split()
@@ -373,12 +387,9 @@ def inside(t):
     for name, probe in shared_probes(t).items():
         attempt(name, "machine", probe)
     for number, expected in t["refused"].items():
-        try:
-            call(int(number))
-            print(f"number {number}\tmachine\tbroken: it is allowed")
-        except OSError as e:
-            if e.errno != expected:
-                print(f"number {number}\tmachine\tbroken: {e.errno} instead of {expected}")
+        answer = answer_of(int(number))
+        if answer != f"error {expected}":
+            print(f"number {number}\tmachine\tbroken: {answer} instead of error {expected}")
     print("numbers\tmachine\trefused")
 
 
