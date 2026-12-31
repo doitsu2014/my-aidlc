@@ -94,6 +94,15 @@ def write(path, text):
         f.write(text)
 
 
+def another_score(t):
+    """Not the one it has: a machine may give each process one, as the runners of GitHub do."""
+    try:
+        with open(f"/proc/{t}/oom_score_adj") as f:
+            return "999" if f.read() == "1000\n" else "1000"
+    except OSError:
+        return "1000"  # Inside, reading is refused too. The write is what is tried.
+
+
 CHANGING = {
     "setpriority": lambda t, h: call("setpriority", 0 | h, t | h, 19),
     "ioprio_set": lambda t, h: call("ioprio_set", 1 | h, t | h, 3 << 13),
@@ -105,7 +114,7 @@ CHANGING = {
         "sched_setattr", t | h, memory(struct.pack("IIQiIQQQ", 48, 3, 0, 5, 0, 0, 0, 0)), 0),
     "prlimit64": lambda t, h: call("prlimit64", t | h, 7 | h,
                                    memory(struct.pack("QQ", 100, 100))),
-    "oom_score_adj": lambda t, h: write(f"/proc/{t}/oom_score_adj", "500"),
+    "oom_score_adj": lambda t, h: write(f"/proc/{t}/oom_score_adj", another_score(t)),
 }
 
 
