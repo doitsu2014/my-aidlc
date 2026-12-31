@@ -26,7 +26,7 @@
 - ✅ **You hold the gates.** Each stage ends with a question: Approve, Reject, Go back, Skip or close. Claude cannot decide a gate on its own; see [why](docs/cli-runbook.md#why-claude-cannot-approve).
 - 📜 **An audit trail for free.** The artifacts plus the history in `state.json` record who asked, what the agent made and who approved it.
 - 🗂️ **Repo mode or hub mode.** Drive one project from Claude Code, or group tasks across repos in a hub where a runner starts Claude sessions for you.
-- 🔒 **Local-first.** Everything listens on `127.0.0.1` only, behind a token. State is Markdown, JSON and one SQLite file. No CDN, no telemetry leaves the machine. The app asks GitHub once a day for the newest release and sends no hub data.
+- 🔒 **Local-first.** Everything listens on `127.0.0.1` only, behind a token. State is Markdown, JSON and one SQLite file. No CDN, no telemetry leaves the machine.
 
 > [!TIP]
 > New here? [Install](docs/installation.md) it, then read the [CLI runbook](docs/cli-runbook.md) once.
@@ -161,7 +161,7 @@ dtech-aidlc install                    # Claude Code (default harness); safe to 
 
 `install` adds the subagents, slash commands, gate deny rules and the MCP server to your project; your other settings stay. Restart Claude Code and approve the `dtech-aidlc` server. Rerun it after upgrading.
 
-🔄 **Update:** Settings → Updates shows a newer release. Press the button, and the hub replaces its programs and restarts. Coming from 2.42.1 or older? Do the [first upgrade](docs/installation.md#first-upgrade-to-2430) by hand once.
+🔄 **Upgrade:** stop the hub, copy its database, unpack the new archive over the old programs, and start it again. Each step is in the [installation guide](docs/installation.md#6-upgrade); [2.43.0](docs/installation.md#first-upgrade-to-2430) is the first version with archives.
 
 🐳 **Docker:** `docker compose -f deploy/compose.yaml up -d` runs the web app with a hub in a container; see [deploy/README.md](deploy/README.md).
 

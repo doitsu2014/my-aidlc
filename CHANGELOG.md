@@ -4,15 +4,16 @@ Each release lists the behaviour changes a user or a script can notice.
 
 ## 2.43.0
 
-Upgrade by hand this once, when no intent session is running: see [First upgrade to 2.43.0](docs/installation.md#first-upgrade-to-2430). Restart open Claude Code sessions and run `dtech-aidlc install` in each project. The version in the sidebar must be 2.43.0 or newer. The machine database gets two new tables; 2.42.1 can still open it. It shows host commands as "Unknown proposal" and runs none.
+Upgrade when no intent session is running: see [First upgrade to 2.43.0](docs/installation.md#first-upgrade-to-2430). Restart open Claude Code sessions and run `dtech-aidlc install` in each project. The version in the sidebar must be 2.43.0. The machine database gets two new tables; 2.42.1 can still open it. It shows host commands as "Unknown proposal" and runs none.
 
-**Docker: `compose.yaml` no longer builds the image, it pulls the published one.** Run `git pull`, then `docker compose -f deploy/compose.yaml up -d --pull always` with the same `AIDLC_*` values as before. To keep building, or on arm64, add `-f deploy/compose.build.yaml`. Published images are `amd64` only. Service and volume names stay, and so does your data. New: keep your values in `deploy/.env`.
+**Coming from 2.41.0?** Read the notes of 2.42.0 and 2.42.1 below too: those versions were not published.
 
-Install and update:
+**Docker: `compose.yaml` no longer builds the image, it pulls the published one.** Run `git pull`, set `AIDLC_VERSION=2.43.0` in `deploy/.env`, then run `docker compose -f deploy/compose.yaml up -d` with the same other `AIDLC_*` values as before. Name the version: until 2.43.0 is published, `latest` is an older one. If the image is not there yet, the command fails and the old container keeps running. To keep building, or on arm64, add `-f deploy/compose.build.yaml`. Published images are `amd64` only. Service and volume names stay, and so does your data. New: keep your values in `deploy/.env`.
+
+Install and upgrade:
 
 - **Install without Rust:** a release has archives for Linux x86_64 and macOS (Apple silicon and Intel) with `SHA256SUMS`.
-- **Settings → Updates** shows a newer release. The hub asks GitHub at its start and once a day and sends no hub data. **Update** downloads and checks it, tries it on a copy of the database, replaces all three programs and restarts. If the new version does not serve, the old one comes back.
-- An update is refused while a session, a reply or a host command runs, and only a person can start one. In Docker the page shows the command to run instead.
+- **Upgrade by hand:** stop the hub, copy its database, and unpack the new archive over the old programs. Each step is in the [installation guide](docs/installation.md#6-upgrade).
 - `dtech-aidlc-web` and `dtech-aidlc-mcp` also answer `--version`.
 
 Host control, **off until you turn it on** in Settings → Host control:
@@ -21,15 +22,16 @@ Host control, **off until you turn it on** in Settings → Host control:
 - Commands run in a sandbox without network, administrator rights, hub data or your logins. They can write to one new folder, `~/dtech-aidlc-files`, and to folders you add. The hub checks the sandbox before every command; if a check fails, nothing runs.
 - **What does not work there:** `git clone`, `git init`, `chmod`, `kill`, `timeout`, `ps`, `docker`, `ssh` and `gh`, and starting a program that a command built with `./program`.
 - **On newer systems, such as Ubuntu 26.04,** `tail -f` and Python's `multiprocessing.Process` fail there too. Use `tail ---disable-inotify -f` and `multiprocessing.get_context("fork")`. [Why](docs/architecture/06-security.md#what-does-not-work-in-a-command).
-- **Know the limit:** a file that a command wrote runs with your full rights when you run it. In a "Read" folder a command can still change the mode, times and group of your files. The output can go to your AI provider with your next message; only secrets the hub knows are masked. [All limits](docs/architecture/06-security.md#host-commands-of-the-assistant).
+- **Know the limit:** a file that a command wrote runs with your full rights if you, a stage session, git or an editor runs it later. Look at it first. In a "Read" folder a command can still change the mode, times and group of your files. The output can go to your AI provider with your next message; only secrets the hub knows are masked. [All limits](docs/architecture/06-security.md#host-commands-of-the-assistant).
 - It needs Linux 5.13 or newer with Landlock and a hub that does not run as root. It also stays off when the hard limit for crash files is 0 (`crash_limit`). Host control is off on every Mac in this version. The sandbox for macOS is written, but it has never run on a real Mac, and macOS writes crash reports outside of it. Settings shows this reason.
+- **If others can reach your hub, for example through a tunnel or a proxy, put a login in front of it before you turn host control on.** Without one, the token of the hub is the only thing that guards it.
 
 Known defects with more than one hub on a machine:
 
 - **Processes of a host command can survive a restart of their hub.** This needs a hub and its supervisor that were both killed while a command ran, and another hub that runs a command while the first one starts again. The processes stay in the sandbox, but the action stays "Running", and the hub accepts the next command. Restart that hub again when no other hub runs a command: this ends them.
-- **A new host command that nobody confirmed can show "Done, exit code 0".** This can happen after you went back to an older version, deleted a chat with a host command there and updated again. Nothing ran. Ask the Assistant to propose the command again.
+- **A new host command that nobody confirmed can show "Done, exit code 0".** This can happen after you went back to an older version, deleted a chat with a host command there and upgraded again. Nothing ran. Ask the Assistant to propose the command again.
 
-New routes: `GET /api/update`, `POST /api/update/check`, `POST /api/update/install`, `GET/PUT /api/settings/host-control`, `POST /api/settings/host-control/check`, `GET /api/assistant/host-actions/<id>` and `POST /api/assistant/host-actions/<id>/stop`. Confirming a host command also needs `shown`, the command, folder and limit of the card.
+New routes: `GET/PUT /api/settings/host-control`, `POST /api/settings/host-control/check`, `GET /api/assistant/host-actions/<id>` and `POST /api/assistant/host-actions/<id>/stop`. Confirming a host command also needs `shown`, the command, folder and limit of the card.
 
 ## 2.42.1
 

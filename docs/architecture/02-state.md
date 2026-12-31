@@ -14,8 +14,6 @@ Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPR
 | `images/<hub fingerprint>/` | Images of chats and task descriptions, in `drafts/`, `chats/<chat>/` and `tasks/<task>/`. Folders 0700, files 0600. Outside the hub, so git never sees them | `images` |
 | `host.lock` | Lock of the one host command that runs on this machine | `host_run` |
 | `host-check` | Empty test file that a host command must not be able to open | `host_run` |
-| `update.lock`, `update.json` | Lock and journal of an update of the programs | `update` |
-| `backups/` | Copies of the database made before an update, the last two, mode 0600 | `update` |
 
 ### Machine database
 
@@ -26,7 +24,7 @@ Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPR
 | `meta(key, value)` | `machine_imported` marker | migration |
 | `imported_roots(path, at)` | roots already imported | migration |
 | `roots(id, path UNIQUE, name UNIQUE, hub)` | the registry; order = `id` | `install` (repo), `init --hub` (hub), Settings → Registry |
-| `app(key, value)` | saved port (default 7420); the last check for a release (`update_check`); the hold of an update (`update_hold`) | Settings → Access, `dtech-aidlc port`; `update` |
+| `app(key, value)` | saved port (default 7420) | Settings → Access, `dtech-aidlc port` |
 | `audit(id, scope, log, json)` | `scope` `machine` or the hub's key; `log` `settings`, `extensions`, `assistant` (confirmed proposals: the person, `via` `assistant`), `host` (each host command, a line before and one after it) or `removals` (`{id, outcome, by, origin, via, started_at, at, repos}`, `outcome` `started`, `removed` or `partial`; a task deletion adds `task`, `discarded_unsaved` and `discarded`) | `audit::record`, extension saves, `removal::remove`, `task_deletion::delete`, `assistant::confirm` |
 | `tasks(hub, id, n, json)` | hub tasks `{id, title, description, type, status, repo_hints, intents}` (`type` absent on older rows) | `task` |
 | `runner(hub, intent, json)` | runner state per intent | `runner::update` |
@@ -159,7 +157,6 @@ Revisions use the format `fnv1a64:<16 hex>:<length>` (`util::fingerprint`). For 
 | `worktrees/.trash/<id>.lock` (`try_lock`) | a removal, a task deletion, a session start and a save of a stage file of one intent | cross-process |
 | State lock `worktrees/.trash/<id>.state.lock` | every write of an intent's `state.json`, only in `state_file` | cross-process |
 | `host.lock` (`try_lock`) | one host command per machine | cross-process |
-| `update.lock` (`try_lock`) and the row `update_hold` | one update per machine; no session, reply or host command starts meanwhile, for at most 15 minutes | cross-process |
 | `EXT_LOCK` + expected revision (409) | hub extension saves | in-process mutex + optimistic check |
 
 **One writer of `state.json`.** `state_file` reads and checks without a lock, then takes the state lock, compares the file byte for byte with what was read, and saves. When it changed, nothing is saved and the writer starts again, at most 5 times. After that, or after 2 s of waiting for the lock, the answer is 409 `state_busy`. Git, hooks, network, database and telemetry never run under this lock. The order is worktree lock first, then state lock. Programs before 2.42.0 do not know it, so restart them all at the update.

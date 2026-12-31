@@ -134,16 +134,25 @@ The Assistant's [host commands](../docs/architecture/06-security.md#host-command
 
 The restart ends running sessions, so upgrade when none runs. Use the same `AIDLC_*` values as before (see `deploy/.env` above).
 
-```sh
-docker compose -f deploy/compose.yaml up -d --pull always
-```
+1. Get the new `compose.yaml`: `git pull`.
+2. Name the new version in `deploy/.env`, for example:
 
-If you build from source:
+   ```sh
+   AIDLC_VERSION=2.43.0
+   ```
+
+3. Start it:
+
+   ```sh
+   docker compose -f deploy/compose.yaml up -d
+   ```
+
+Always name the version. `latest` is the last one that was published, which can be older than the one you run. If the image of the version is not published, the command fails and the old container keeps running.
+
+On `arm64`, or if you want to, build from source with both files. The version is then the one of the checkout, not the one in `deploy/.env`:
 
 ```sh
 git pull && docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml up -d --build
 ```
 
-Settings → Updates shows a newer version and the command for it, with the port, hub folder and hub name of this container filled in. It cannot see `AIDLC_REPOS`: if you started the hub with it, put the same value in front. There is no Update button, because the image is replaced on the Docker host.
-
-**First upgrade to 2.43.0:** up to 2.42.1, `compose.yaml` built the image itself. Run `git pull` once to get the new file, then one of the two commands above. The service and volume names are the same, so the `/data` volume keeps the database and token.
+**First upgrade to 2.43.0:** up to 2.42.1, `compose.yaml` built the image itself. Now it pulls the published one. The service and volume names are the same, so the `/data` volume keeps the database and token. Host control is new, and off after the upgrade.

@@ -73,7 +73,7 @@ flowchart LR
 | Agents may run `git push` and `gh pr create` (by design for Deploy); only `gh pr merge` is denied | `spawn.rs` | [06](06-security.md#known-gaps) |
 | `dtech-aidlc hub run` stopped with Ctrl-C leaves sessions running | BRD 08 | [04](04-runner.md) |
 | No runner and no keychain on Windows | `#[cfg(unix)]` | [01](01-codebase.md) |
-| Releases are not signed; the checksums come from the same release | `release-assets.yml` | [06](06-security.md#updates) |
+| Releases are not signed; the checksums come from the same release | `release-assets.yml` | [06](06-security.md#install-files) |
 | Host control is not proven on a real Mac | `host_sandbox` | [06](06-security.md#host-commands-of-the-assistant) |
 
 ## Changes in flight

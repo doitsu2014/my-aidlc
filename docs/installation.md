@@ -7,7 +7,7 @@ How to install the binaries, add dtech-aidlc to a project, and set up a hub. How
 | Need | For |
 |---|---|
 | Linux x86_64, or macOS (Apple silicon or Intel) | the install files of a release; other systems build from source |
-| `curl` and `tar` | the install, and updates from the app |
+| `curl` and `tar` | the install and an upgrade |
 | [Claude Code](https://code.claude.com) | running the stages (slash commands, subagents, MCP server) |
 | `git` (2.31+ for hub GitHub method B) | intents, worktrees |
 | `gh` (2.40+ to switch accounts) | hubs only: PRs, CI, repo access checks |
@@ -49,7 +49,7 @@ PATH="$HOME/.local/bin:$PATH"
 dtech-aidlc --version
 ```
 
-If `~/.local/bin` is not on your `PATH` yet, add the `PATH` line to your shell profile. Keep the three programs in one folder that you can write: the [Update button](#update-from-the-app) needs that.
+If `~/.local/bin` is not on your `PATH` yet, add the `PATH` line to your shell profile. Keep the three programs in one folder.
 
 **Docker instead:** `docker compose -f deploy/compose.yaml up -d` runs the web app with a hub in a container. See [deploy/README.md](../deploy/README.md).
 
@@ -129,64 +129,50 @@ A hub with no repos cannot pass Design. Keys and the PAT live only in the OS key
 
 If you keep a hub in git, ignore `.dtech-aidlc/intents/*/runs/`, `.dtech-aidlc/worktrees/`, `.dtech-aidlc/repos/`, `.dtech-aidlc/gh-b/` and `.dtech-aidlc/ai-test/`.
 
-## 6. Update
+## 6. Upgrade
 
-Always update when no intent session runs. Afterwards restart your open Claude Code sessions, and run this in each project:
+Upgrade when no intent session runs. The app does not look for new versions: see the [releases page](https://github.com/doitsu2014/my-aidlc/releases) and the [changelog](../CHANGELOG.md). For Docker, see [Upgrade in deploy/README.md](../deploy/README.md#upgrade).
 
-```sh
-dtech-aidlc install          # refreshes agents, commands, deny rules and hooks
-```
-
-Project extensions in `.dtech-aidlc/agents/` and `.dtech-aidlc/templates/` stay in the project and are not touched.
-
-### First upgrade to 2.43.0
-
-Versions up to 2.42.1 have no Update button, so this one upgrade is by hand. For Docker, see [Upgrade in deploy/README.md](../deploy/README.md#upgrade).
-
-1. Find the folder of the programs that you, or your service, start. After `cargo install` it is `~/.cargo/bin`:
+1. Find the folder of the programs that you, or your service, start:
 
    ```sh
    command -v dtech-aidlc-web
    ```
 
-2. Download the archive of 2.43.0 and compare its checksum, as in [step 2](#2-install).
+2. Download the archive of the new version and compare its checksum, as in [step 2](#2-install).
 3. Stop the hub the way you started it: Ctrl-C, or your service manager.
-4. Unpack over the old programs, into the folder of step 1. Do not leave a second copy in another folder: the first one on your `PATH` would run.
+4. While it is stopped, copy its database. Take all files `dtech-aidlc.db*`, because new data can be in the one that ends in `-wal`. With `DTECH_AIDLC_HOME` set, they are in that folder.
 
    ```sh
-   tar -xzf "$archive" -C "$HOME/.cargo/bin" dtech-aidlc dtech-aidlc-web dtech-aidlc-mcp
+   mkdir -p -m 700 ~/dtech-aidlc-copy
+   cp ~/.dtech-aidlc/dtech-aidlc.db* ~/dtech-aidlc-copy/
    ```
 
-5. Start the hub again. The version in the sidebar must be 2.43.0.
+5. Unpack over the old programs, into the folder of step 1, here `~/.local/bin`. Do not leave a second copy in another folder: the first one on your `PATH` would run.
 
-Tasks, intents, chats and settings stay, and host control is off. The machine database gets two new tables; 2.42.1 can still open it.
+   ```sh
+   tar -xzf "$archive" -C "$HOME/.local/bin" dtech-aidlc dtech-aidlc-web dtech-aidlc-mcp
+   ```
 
-### Update from the app
+6. Start the hub again. The sidebar shows the new version.
+7. Restart your open Claude Code sessions, and run this in each project:
 
-Settings → Updates shows whether a newer release exists. The hub asks GitHub at its start and once a day, or when you press **Check now**, and sends no hub data. A failed check changes nothing.
+   ```sh
+   dtech-aidlc install          # refreshes agents, commands, deny rules and hooks
+   ```
 
-When you press **Update to …**, the hub:
+Tasks, intents, chats and settings stay. Project extensions in `.dtech-aidlc/agents/` and `.dtech-aidlc/templates/` stay in the project and are not touched.
 
-1. refuses, with the reason, while a session, a reply or a host command runs in any registered hub, and holds new ones until it is done;
-2. downloads the archive and compares its checksum;
-3. tries the new programs on a copy of the database;
-4. saves a copy of the database in `~/.dtech-aidlc/backups/` (the last two are kept), keeps each old program as `<name>.previous`, and puts the new ones in place;
-5. restarts itself in the same process, with the same options. A service manager notices nothing, and the page reconnects.
+### First upgrade to 2.43.0
 
-If a step fails, or the new version ends before it serves, the old programs come back and the page says why. If a new version does not even start, stop the hub and put them back by hand, in their folder:
+Take the steps above. Two things are special:
 
-```sh
-for name in dtech-aidlc dtech-aidlc-mcp dtech-aidlc-web; do mv "$name.previous" "$name"; done
-```
+- 2.43.0 is the first version with archives, so your programs are probably from `cargo install`. Then the folder of steps 1 and 5 is `~/.cargo/bin`.
+- Host control is new, and off after the upgrade. The machine database gets two new tables; 2.42.1 can still open it.
 
-There is no command for updates, on purpose: an agent session must not start one. Where the hub cannot update itself, the page says so:
+### Upgrade a build from source
 
-| Install | What the page shows |
-|---|---|
-| Docker | the version and the command to run on the Docker host |
-| Windows, other processors, a folder the hub cannot write, a build folder | the reason, and a link to this guide |
-
-### Update a build from source
+Stop the hub and copy its database as above, then:
 
 ```sh
 git pull
@@ -197,3 +183,5 @@ cargo install --path crates/cli --locked
 ## 7. Web app access
 
 `dtech-aidlc-web` listens on `127.0.0.1` only, port `--port <n>`, else the saved port (`dtech-aidlc port <n>`), else 7420. It prints the URL with the access token once; `dtech-aidlc token show` prints it again. `DTECH_AIDLC_HOME=<absolute path>` moves `~/.dtech-aidlc`, useful to try things without touching your real registry.
+
+Only the token guards the app. If others can reach your hub, for example through a tunnel or a proxy, put a login in front of it before you turn host control on.

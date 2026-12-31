@@ -54,7 +54,7 @@ flowchart LR
 | Hostile text in a task, log or document steers the Assistant | its process has no built-in tools, so no Bash and no files; the hub serves a closed list of nine tools that take ids and fixed names (ten while host control is on, with `host_result_read`); the reply counts only when `claude` reports exactly that list; results are masked and cut at 40,000 characters | `assistant_run.rs`, `assistant_tools.rs` |
 | The Assistant acts by itself | it can only store a proposal of a typed kind (create or change a task; start, run, retry or pause an intent; answer, approve, reject or go back, but never a deploy; while host control is on, a [host command](#host-commands-of-the-assistant)). A person confirms the stored text once, within 15 minutes and while its target is unchanged, through a route that needs the token and our `Origin`. A deploy approval, merge, delete, resume and settings cannot be expressed | `assistant.rs`, `http.rs` |
 | A host command reaches the token, the gates or another process | off by default; a sandbox that is checked from the inside before every command; no way to run without it ([below](#host-commands-of-the-assistant)) | `host_sandbox/`, `host_run.rs`, `host_control.rs` |
-| A bad or broken update | only a person starts it; `https`, checksum, a trial on a copy of the database, and the old programs come back when the new one does not serve ([below](#updates)) | `update/` |
+| A damaged or bad install file | `https` and a checksum that the person compares; a published file that is bad is not noticed ([below](#install-files)) | `release-assets.yml` |
 | A planted lasting instruction | a person confirms each proposed memory entry; at most 100 of 500 characters | `assistant.rs` |
 | Half-written state | atomic writes (tmp + rename) | `util::write_atomic` |
 | Mode 1 interactive sessions run gates | `install` adds `permissions.deny` for approve, reject, back, skip, close, `intent remove` and `task delete` to `.claude/settings.json`; the MCP server exposes no gate tool | `install.rs`, `mcp/mod.rs` |
@@ -84,6 +84,8 @@ Some boundaries are **code checks** that hold no matter what the agent does. Oth
 ## Host commands of the Assistant
 
 Host control lets the Assistant propose one shell command at a time for the hub's machine. It is off on a new install and after the upgrade to 2.43.0; later upgrades keep the choice. Only a person turns it on or off or changes its folders, in Settings → Host control. No CLI command, MCP tool or proposal can.
+
+If others can reach your hub, for example through a tunnel or a proxy, put a login in front of it before you turn host control on. Otherwise the token alone guards it: a proxy that makes the hub public has to rewrite `Host` and `Origin`, so the checks of both do not help there.
 
 ### From the proposal to the result
 
@@ -156,12 +158,9 @@ git diff <reviewed commit>..<PR head> -- \
 
 The two folders are compared as a whole, so files that are added to them later count too.
 
-## Updates
+## Install files
 
-- The hub asks GitHub for the newest release at its start and once a day, with no hub data in the request. That changes no program.
-- Only a person starts an update, with the button in Settings → Updates; the route needs the token and our `Origin`. There is no CLI command, and a host command cannot reach the route or the program folder.
-- The download uses `https` only, also after a redirect, and must match `SHA256SUMS`. The archive must hold exactly the four known plain files. **The sums come from the same release,** so they show damage, not who built it. A person who can publish releases of the repository can publish a bad one.
-- How it runs, and how it goes back after a failure, is in [Installation](../installation.md#6-update).
+A release has archives and `SHA256SUMS`, and the [installation guide](../installation.md#2-install) compares them. **The sums come from the same release,** so they show damage, not who built the file. A person who can publish releases of the repository can publish a bad one.
 
 ## Known gaps
 
