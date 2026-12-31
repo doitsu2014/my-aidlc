@@ -378,6 +378,21 @@ mod ssr_tests {
         assert!(!not.contains("host-on") && !not.contains("host-off"));
     }
 
+    /// AC44: a file that a command wrote is outside the sandbox when a person runs it.
+    #[test]
+    fn view_warns_about_a_file_that_is_run_later_in_every_state() {
+        let warning =
+            "If you run a file from a \"Read and write\" folder yourself, it runs with your full rights.";
+        for (state, page) in [
+            ("off", html(|_| {})),
+            ("on", html(|v| v["on"] = json!(true))),
+            ("not available", html(|v| v["available"] = json!(false))),
+        ] {
+            let page = page.replace("&quot;", "\"");
+            assert!(page.contains(warning), "{state}: {page}");
+        }
+    }
+
     /// Host control that was on when the protection went away can still be turned off.
     #[test]
     fn view_can_turn_off_what_is_not_available_any_more() {
