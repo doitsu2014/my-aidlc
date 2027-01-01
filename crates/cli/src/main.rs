@@ -852,17 +852,6 @@ mod tests {
         Args::parse(raw.iter().map(|s| s.to_string()).collect()).unwrap()
     }
 
-    /// An agent session has this program: it must not learn of a way to turn host control on.
-    #[test]
-    fn help_does_not_name_host_control() {
-        for text in [HELP, admin::USAGE, settings::USAGE] {
-            let text = text.to_lowercase();
-            for word in ["host control", "host-control", "host_control"] {
-                assert!(!text.contains(word), "{word}");
-            }
-        }
-    }
-
     #[test]
     fn task_new_type_flag_parses() {
         let a = args(&["task", "new", "Crash", "--type", "bug"]);

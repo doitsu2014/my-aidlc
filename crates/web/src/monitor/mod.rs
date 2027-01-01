@@ -3,7 +3,6 @@
 //! home dir (`home::token`). Port: `--port`, else the saved port, else 7420; a busy port is an error.
 
 mod assistant;
-mod host;
 pub mod http;
 mod server;
 
@@ -93,10 +92,6 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
             eprintln!("monitor: images: {e}");
         }
     }
-    #[cfg(unix)]
-    let host = active
-        .as_ref()
-        .map(|h| host::open(&h.path, &home, &env, port));
     let ctx = http::Ctx {
         home,
         port,
@@ -106,19 +101,13 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
         toolbox: Arc::new(Toolbox::new(Arc::new(SystemRunner))),
         #[cfg(unix)]
         replies: Arc::default(),
-        #[cfg(unix)]
-        host: host.clone(),
         uploads: Arc::new(tokio::sync::Semaphore::new(http::UPLOADS)),
     };
     #[cfg(unix)]
     let replies = Arc::clone(&ctx.replies);
     rt.block_on(server::serve(listener, Arc::new(ctx), stop));
     #[cfg(unix)]
-    {
-        // First: a stopped hub leaves no process of a command behind.
-        host.iter().for_each(|h| h.shutdown());
-        replies.shutdown();
-    }
+    replies.shutdown();
     if let Some(r) = runner {
         r.stop.store(true, Ordering::SeqCst);
         let _ = r.thread.join();

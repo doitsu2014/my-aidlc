@@ -4,8 +4,6 @@
 // Beside this file and not in a folder: the source checks in `src/monitor` read `src/app` file by file.
 #[path = "assistant_composer.rs"]
 mod composer;
-#[path = "host_card.rs"]
-mod host_card;
 #[path = "assistant_icon.rs"]
 pub(super) mod icon;
 #[path = "assistant_log.rs"]

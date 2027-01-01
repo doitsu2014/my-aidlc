@@ -179,7 +179,6 @@ fn review_command_names_the_files_of_the_sandbox() {
         "crates/core/Cargo.toml",
         "crates/web/src/main.rs",
         "crates/web/src/monitor/assistant.rs",
-        "crates/web/src/monitor/host.rs",
         "crates/web/src/monitor/http.rs",
         "crates/web/src/monitor/mod.rs",
         "Cargo.lock",

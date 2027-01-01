@@ -44,7 +44,6 @@ class Tools:
         result = self.ask("tools/call", {"name": name, "arguments": arguments})
         if result.get("isError"):
             raise SystemExit(f"{name}: {result}")
-        return result["content"][0]["text"]
 
 
 def wait_for(name):
@@ -100,17 +99,8 @@ TASK = {"kind": "create_task", "title": "Export times out on large reports", "ty
 if images:
     write(f"I see {images} image{'s' if images > 1 else ''}. The card covers the second column.")
     raise SystemExit
-# "Run for 2 s: <command>": a command for the hub's machine with this time limit.
-command = re.search(r"Run for (\d+) s: (.+)", message)
-ended = re.search(r"Read the result of host command (\d+)", message)
 gate = re.search(r"Approve (\S+)", message)
-if command:
-    tools.call("propose_action", {"kind": "host_command", "command": command[2].strip(), "limit_s": int(command[1]), "reason": "Shows what you asked for."})
-    write("I propose one command. It runs only if you confirm it.")
-elif ended:
-    result = json.loads(tools.call("host_result_read", {"proposal": int(ended[1])}))
-    write(f"The command ended as {result['state']}. It printed: {result['text'].split()[0]}")
-elif gate:
+if gate:
     write(f"I cannot decide gates. The design waits for a person: decide it at `/board/intent/{gate[1]}`.")
 elif "Fail" in message:
     if "after" in message:

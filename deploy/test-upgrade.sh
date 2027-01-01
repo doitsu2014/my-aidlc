@@ -176,5 +176,5 @@ wait_for_page
 grep -q "id=\"app-version\"[^>]*>v$version<" <<< "$(curl -fsS "http://127.0.0.1:$port/board")" || fail "the sidebar does not say v$version"
 save after
 compare before after || fail "the upgrade changed the data"
-api settings/host-control | check_json 'v["on"] is False' || fail "host control is not off"
-echo "ok   the upgrade from $old_source shows v$version, keeps the data, and host control is off"
+api assistant | check_json 'v["chats"]' || fail "the Assistant does not answer"
+echo "ok   the upgrade from $old_source shows v$version and keeps the data"

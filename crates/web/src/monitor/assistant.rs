@@ -8,7 +8,7 @@ use dtech_aidlc_core::ask::Refused;
 use dtech_aidlc_core::{ai, assistant, home, spawn, util};
 use serde_json::{json, Value};
 
-pub(super) type Answer = Result<Value, Refused>;
+type Answer = Result<Value, Refused>;
 
 #[cfg(not(unix))]
 const NOT_AVAILABLE: &str = "The Assistant is not available on Windows.";
@@ -27,7 +27,7 @@ fn query(q: Option<&str>) -> Option<(Option<&str>, i64)> {
     Some((Some(chat), after))
 }
 
-pub(super) fn number(text: &str) -> Option<i64> {
+fn number(text: &str) -> Option<i64> {
     let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     text.parse().ok().filter(|_| digits)
 }
@@ -44,7 +44,7 @@ pub(super) fn get(ctx: &Ctx, h: &home::Root, path: &[&str], q: Option<&str>) -> 
     answer.map_or_else(refused, Response::json)
 }
 
-/// `{available, reason, profile, not_sent, busy, sees_images: {model, value}, chats, messages, proposals, machine}`; messages and proposals of `chat`, `machine` is what a host command runs as.
+/// `{available, reason, profile, not_sent, busy, sees_images: {model, value}, chats, messages, proposals}`; the last two of `chat`.
 fn overview(ctx: &Ctx, h: &home::Root, chat: Option<&str>, after: i64) -> Answer {
     let hub = &h.path;
     // Before the messages: a reply that ends in between is read again.
@@ -74,8 +74,7 @@ fn overview(ctx: &Ctx, h: &home::Root, chat: Option<&str>, after: i64) -> Answer
     let profile = active.map(|p| p.name);
     Ok(
         json!({"available": reason().is_none(), "reason": reason(), "profile": profile, "not_sent": not_sent, "busy": busy,
-        "sees_images": sees, "chats": chats, "messages": messages, "proposals": proposals,
-        "machine": super::host::facts()}),
+        "sees_images": sees, "chats": chats, "messages": messages, "proposals": proposals}),
     )
 }
 
@@ -120,7 +119,23 @@ pub(super) fn write(ctx: &Ctx, h: &home::Root, put: bool, path: &[&str], o: &Obj
             stop(ctx);
             Ok(done(()))
         }
-        (false, ["actions", id]) => return decide(ctx, h, id, o, held(ctx)),
+        (false, ["actions", id]) => {
+            let id = number(id);
+            match (
+                shape(o, &["decision"], &[]),
+                id,
+                o.get("decision").and_then(Value::as_str),
+            ) {
+                (true, Some(_), Some("confirm")) if is_held(id, held(ctx).map(|m| m.action)) => {
+                    Err(unchecked())
+                }
+                (true, Some(id), Some("confirm")) => {
+                    assistant::confirm(hub, id, &util::who(), util::now_ms())
+                }
+                (true, Some(id), Some("dismiss")) => assistant::dismiss(hub, id).map(done),
+                _ => return bad(),
+            }
+        }
         (false, ["chats", chat, "delete"]) if o.is_empty() => delete_chat(ctx, h, chat).map(done),
         (false, ["memory"]) => {
             let proposal = o.get("proposal").and_then(Value::as_i64);
@@ -151,32 +166,6 @@ pub(super) fn write(ctx: &Ctx, h: &home::Root, put: bool, path: &[&str], o: &Obj
     answer.map_or_else(refused, Response::json)
 }
 
-/// `{decision}`, and for a host command also `shown`. `held`: proposals after it are not checked.
-pub(super) fn decide(
-    ctx: &Ctx,
-    h: &home::Root,
-    id: &str,
-    o: &Obj,
-    held: Option<assistant::Mark>,
-) -> Response {
-    let (hub, decision) = (&h.path, o.get("decision").and_then(Value::as_str));
-    let (true, Some(id)) = (shape(o, &["decision"], &["shown"]), number(id)) else {
-        return bad();
-    };
-    let shown = match o.get("shown").map(super::host::shown) {
-        Some(None) => return bad(),
-        shown => shown.flatten(),
-    };
-    let answer = match (decision, shown) {
-        (Some("confirm"), _) if is_held(Some(id), held.map(|m| m.action)) => Err(unchecked()),
-        (Some("confirm"), None) => assistant::confirm(hub, id, &util::who(), util::now_ms()),
-        (Some("confirm"), Some(shown)) => super::host::confirm(ctx, h, id, &shown),
-        (Some("dismiss"), None) => assistant::dismiss(hub, id).map(|()| json!({"ok": true})),
-        _ => return bad(),
-    };
-    answer.map_or_else(refused, Response::json)
-}
-
 /// The ids of uploaded images, in the order of the message.
 fn image_ids(list: &Value) -> Option<Vec<String>> {
     let ids = list.as_array()?.iter();
@@ -184,7 +173,7 @@ fn image_ids(list: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
-pub(super) fn refuse(status: u16, code: &'static str, message: &str) -> Refused {
+fn refuse(status: u16, code: &'static str, message: &str) -> Refused {
     Refused {
         status,
         code,

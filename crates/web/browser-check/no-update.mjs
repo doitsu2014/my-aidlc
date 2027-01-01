@@ -171,21 +171,6 @@ async function leftovers() {
     }));
     check("AC42", !!replied, `a reply of the Assistant ends ${sent.body.message ?? ""}`);
 
-    const on = await ask(hub, "/api/settings/host-control", { on: true, accept: true }, "PUT");
-    check("AC42", on.body.on === true, `host control can be turned on ${on.body.message ?? ""}`);
-    const wanted = await ask(hub, "/api/assistant/messages", { text: "Run for 60 s: echo still works" });
-    const proposal = wanted.body.chat && (await until(async () => {
-      const now = await overview(wanted.body.chat);
-      return !now.busy && now.proposals[0];
-    }));
-    if (!proposal) return check("AC42", false, `a host command is proposed ${wanted.body.message ?? ""}`);
-    const { command, folder, limit_s } = proposal.action;
-    const told = await ask(hub, `/api/assistant/actions/${proposal.id}`, { decision: "confirm", shown: { command, folder, limit_s } });
-    const view = await until(async () => {
-      const now = (await ask(hub, `/api/assistant/host-actions/${proposal.id}`)).body;
-      return now.state === "done" && now;
-    }, 30000);
-    check("AC42", !!view && view.output.includes("still works"), `a confirmed host command ends as done ${told.body.message ?? ""}`);
     check("AC42", contents() === before, "the files of the update are as before");
   } finally {
     await hub.close();

@@ -100,11 +100,11 @@ export async function until(probe, limit = 15000) {
 }
 
 export class Hub {
-  /** With `ownHome` it also has a `HOME` of its own, for what the hub makes there. Host control closes `/tmp`, so all is in `/var/tmp` then. `bin` is the folder of its programs. */
+  /** With `ownHome` it also has a `HOME` of its own, so nothing of the person's is read. `bin` is the folder of its programs. */
   constructor({ ownHome = false, bin = BIN } = {}) {
     this.bin = bin;
     // The real path: macOS links its temp folder.
-    this.tmp = fs.realpathSync(fs.mkdtempSync(ownHome ? "/var/tmp/aidlc-h-browser-" : path.join(os.tmpdir(), "aidlc-browser-check-")));
+    this.tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "aidlc-browser-check-")));
     this.home = path.join(this.tmp, "home");
     this.dir = path.join(this.tmp, "sample-hub");
     this.aidlc = path.join(this.dir, ".dtech-aidlc");
