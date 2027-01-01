@@ -2,7 +2,8 @@
 //! and the board audit the same way. Rows live in the machine database (`db`), table `audit`:
 //! `scope` is `machine` (registry, port, token) or the hub's `db::key`, `log` is `settings`,
 //! `extensions`, `removals` (who deleted an intent's worktrees, alone or with its task, see
-//! `removal` and `task_deletion`) or `assistant` (the proposals a person confirmed), `json` is one line. Values are never secrets: setters pass `"set"`, `"replaced"` or `"removed"` for keys
+//! `removal` and `task_deletion`), `assistant` (the proposals a person confirmed) or `host` (each host
+//! command, before and after it ran), `json` is one line. Values are never secrets: setters pass `"set"`, `"replaced"` or `"removed"` for keys
 //! and tokens.
 
 use crate::{db, util};
@@ -73,13 +74,20 @@ pub(crate) fn append_all(scope: Scope, log: &str, lines: &[Value]) -> Result<(),
     let (mut c, key) = open(scope)?;
     let tx = db::immediate(&mut c).map_err(db::s)?;
     for l in lines {
-        tx.execute(
-            "INSERT INTO audit(scope, log, json) VALUES(?1, ?2, ?3)",
-            params![key, log, l.to_string()],
-        )
-        .map_err(db::s)?;
+        append_in(&tx, &key, log, l)?;
     }
     tx.commit().map_err(db::s)
+}
+
+/// Adds one line on the given connection, for the scope column `key`: in a transaction it is there
+/// only if what it tells about is.
+pub(crate) fn append_in(c: &Connection, key: &str, log: &str, line: &Value) -> Result<(), String> {
+    c.execute(
+        "INSERT INTO audit(scope, log, json) VALUES(?1, ?2, ?3)",
+        params![key, log, line.to_string()],
+    )
+    .map(drop)
+    .map_err(db::s)
 }
 
 /// The last `n` lines of `log`, newest first; a database error reads as none.

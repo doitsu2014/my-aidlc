@@ -2,6 +2,39 @@
 
 Each release lists the behaviour changes a user or a script can notice.
 
+## 2.43.0
+
+Upgrade when no intent session is running: see [First upgrade to 2.43.0](docs/installation.md#first-upgrade-to-2430). Restart open Claude Code sessions and run `dtech-aidlc install` in each project. The version in the sidebar must be 2.43.0. The machine database gets two new tables; 2.42.1 can still open it. It shows host commands as "Unknown proposal" and runs none.
+
+**Coming from 2.41.0?** Read the notes of 2.42.0 and 2.42.1 below too: those versions were not published.
+
+**Docker: `compose.yaml` no longer builds the image, it pulls the published one.** Run `git pull`, set `AIDLC_VERSION=2.43.0` in `deploy/.env`, then run `docker compose -f deploy/compose.yaml up -d` with the same other `AIDLC_*` values as before. Name the version: until 2.43.0 is published, `latest` is an older one. If the image is not there yet, the command fails and the old container keeps running. To keep building, or on arm64, add `-f deploy/compose.build.yaml`. Published images are `amd64` only. Service and volume names stay, and so does your data. New: keep your values in `deploy/.env`.
+
+Install and upgrade:
+
+- **Install without Rust:** a release has archives for Linux x86_64 and macOS (Apple silicon and Intel) with `SHA256SUMS`.
+- **Upgrade by hand:** stop the hub, copy its database, and unpack the new archive over the old programs. Each step is in the [installation guide](docs/installation.md#6-upgrade).
+- `dtech-aidlc-web` and `dtech-aidlc-mcp` also answer `--version`.
+
+Host control, **off until you turn it on** in Settings → Host control:
+
+- The Assistant can propose one shell command for the hub's machine. The card shows the exact command, folder, user and time limit. It runs only after you confirm it; you can stop it, and the audit log keeps it.
+- Commands run in a sandbox without network, administrator rights, hub data or your logins. They can write to one new folder, `~/dtech-aidlc-files`, and to folders you add. The hub checks the sandbox before every command; if a check fails, nothing runs.
+- **What does not work there:** `git clone`, `git init`, `chmod`, `kill`, `timeout`, `ps`, `docker`, `ssh` and `gh`, and starting a program that a command built with `./program`.
+- **Access lists and extended attributes of files are not copied.** `cp -p` works, but does not always say that they are missing.
+- **On newer systems, such as Ubuntu 26.04,** `tail -f` and Python's `multiprocessing.Process` fail there too. Use `tail ---disable-inotify -f` and `multiprocessing.get_context("fork")`. [Why](docs/architecture/06-security.md#what-does-not-work-in-a-command).
+- **Basic tools also work with the `rust-coreutils` 0.8.0** of Ubuntu 26.04, on Linux 6.4 or newer. On a kernel older than Linux 6.4, `ls`, `cat`, `cp` and other basic tools crash with it: update `rust-coreutils` to 0.10.0 or newer.
+- **Know the limit:** a file that a command wrote runs with your full rights if you, a stage session, git or an editor runs it later. Look at it first. In a "Read" folder a command can still change the mode, times and group of your files. The output can go to your AI provider with your next message; only secrets the hub knows are masked. [All limits](docs/architecture/06-security.md#host-commands-of-the-assistant).
+- It needs Linux 5.13 or newer with Landlock and a hub that does not run as root. It also stays off when the hard limit for crash files is 0 (`crash_limit`). Host control is off on every Mac in this version. The sandbox for macOS is written, but it has never run on a real Mac, and macOS writes crash reports outside of it. Settings shows this reason.
+- **If others can reach your hub, for example through a tunnel or a proxy, put a login in front of it before you turn host control on.** Without one, the token of the hub is the only thing that guards it.
+
+Known defects with more than one hub on a machine:
+
+- **Processes of a host command can survive a restart of their hub.** This needs a hub and its supervisor that were both killed while a command ran, and another hub that runs a command while the first one starts again. The processes stay in the sandbox, but the action stays "Running", and the hub accepts the next command. Restart that hub again when no other hub runs a command: this ends them.
+- **A new host command that nobody confirmed can show "Done, exit code 0".** This can happen after you went back to an older version, deleted a chat with a host command there and upgraded again. Nothing ran. Ask the Assistant to propose the command again.
+
+New routes: `GET/PUT /api/settings/host-control`, `POST /api/settings/host-control/check`, `GET /api/assistant/host-actions/<id>` and `POST /api/assistant/host-actions/<id>/stop`. Confirming a host command also needs `shown`, the command, folder and limit of the card.
+
 ## 2.42.1
 
 Restart the hub when no intent session is running. The version in the sidebar must be 2.42.1 or newer. No route, command, stored data or permission changes.

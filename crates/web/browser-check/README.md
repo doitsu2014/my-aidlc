@@ -10,6 +10,9 @@
 | `task-delete.mjs` | deleting a task with its worktrees | yes, job `site` |
 | `board-table.mjs` | the Board's task table | yes, job `site` |
 | `assistant.mjs` | the Assistant: chat, confirm, dismiss, memory, resources, all by keyboard | yes, job `site` |
+| `host-control.mjs` | host control: turned on in Settings, a command confirmed, stopped, ended and listed, all by keyboard | yes, job `site` |
+| `no-update.mjs` | a release build looks for no other version, and ignores what an update of a branch build left | yes, job `no-update` of `release-assets.yml` |
+| `old-version.mjs` | an older version on the data of this one, and the upgrade by hand | no, it needs the older programs |
 | `images.mjs` | images in a message and in a task description, their limits, and models that do not see them | yes, job `site` |
 | `profiles.mjs` | the level, the parameters, the image marks and the Test of an AI profile | yes, job `site` |
 | `mockup.mjs` | the closed frame of a mockup, attacked | yes, job `site` |
@@ -39,6 +42,11 @@ Monitor's rows come from events.
 The fake `gh` and `claude` are in a deep folder, so the path of each has at least 150 characters on every OS: the Tools
 rows in Settings must hold a long path. That length is not in `TMPDIR`, because Chrome does not start with a long one.
 Both answer `--version` as the real tools do.
+
+A script error on a page fails its check. The FAIL line has the stack, the places of panics, the page, the time, the
+check printed before it and the version of Chrome. The token is cut out. After a trap of the wasm, which says only
+"unreachable", `panic at <file>:<line>:<column>` names the place in the Rust code; "no panic" means that the trap is not
+a Rust panic. The page writes only the place to the console, never the message of a panic.
 
 `clear(page, id)` empties a Markdown editor. It selects all with Meta on a Mac and Control elsewhere, as CodeMirror
 does, and throws if text is left. Use it instead of pressing Ctrl+A, which only moves the cursor on a Mac.
@@ -117,6 +125,13 @@ page without the Assistant, and the keyboard.
 - The clipboard is the real one. The checks of a refused and a missing one replace it in the page.
 - One check waits up to 35 s for a proposal to expire on an idle page, on desktop only.
 
+## host-control.mjs: commands on the hub's machine
+
+The commands really run, in the sandbox, as the user who starts the script. The hub, its `HOME` and all folders are in
+`/var/tmp/aidlc-h-browser-*`, because host control closes `/tmp`; the folder is removed at the end. It runs at 1280 and
+375 px. Without a sandbox for the system it only checks that Settings says "Not available". "Not available" on Linux is a
+canned answer. The user and the machine in the pictures are not real.
+
 ## images.mjs: images in messages and descriptions
 
 It pastes, picks and removes made-up pictures, sends them, reloads and restarts the hub. It also adds files that are refused
@@ -144,6 +159,34 @@ Assistant page which values a reply does not send. The two provider addresses ar
 - `artifacts.mjs`: a running Build with 64 images, 40 of them in subfolders; images from before a return, one of 26 MB and
   a symlink. `picture(n)` of the fixture makes the images. Then the editor: each of the six files, the stages a save
   resets, a session that starts and a file that changes meanwhile. A second argument `images` or `files` runs one half.
+
+## no-update.mjs: no look for another version
+
+`node no-update.mjs <screenshot-dir> <folder with the programs>` needs a **release build** with its site inside, and takes 10
+minutes: the time in which nobody may be asked.
+
+- **No look-up:** a recorder stands in for `curl` and would answer with version 99.0.0. The script opens every page and tab at 1280
+  and 375 px, and reads the record at the end. The own version stays in the sidebar.
+- **What a branch build left:** a hub starts on a home with the rows and files of an unfinished update. A session, a reply and
+  a host command run as usual. It starts the hub with its runner (`serve({ run: true })`).
+- **Keys:** a release build ignores the fake keychain of the fixture, so the script sets `DTECH_AIDLC_SECRET_DIR` to a folder
+  of its own.
+
+## old-version.mjs: an older version of the hub
+
+`OLD_BIN=<folder> node old-version.mjs <screenshot-dir>` needs the debug programs of 2.42.1, with their site inside:
+
+```sh
+git archive 0f4b74e | tar -xf - -C <empty folder>
+cd <that folder> && cargo leptos build --release --frontend-only && cargo build -p dtech-aidlc -p dtech-aidlc-web
+```
+
+- **Going back:** the new version runs real commands to each of their ends and is killed while the last one runs. 2.42.1 then
+  shows every card and refuses to confirm the open one, and the new version shows all of them as before.
+- **The upgrade by hand:** an old hub gets the new programs as [Installation](../../../docs/installation.md) says. Tasks,
+  intents, chats, memory and settings are compared, the copy of the database has the task and the chat, and host control is off.
+- `node old-version.mjs <screenshot-dir> upgrade` runs only the second part. Run it also with the programs of 2.41.0, the
+  last published version before this one: `git archive v2.41.0`, then the same build.
 
 ## layout.mjs: how much each page shows
 

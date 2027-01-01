@@ -16,6 +16,8 @@ coverage/
 
 # Default repos mount of deploy/compose.yaml
 deploy/repos/
+# Local AIDLC_* values of deploy/compose.yaml
+deploy/.env
 crates/web/editor/node_modules/
 crates/web/mermaid/node_modules/
 crates/web/browser-check/node_modules/

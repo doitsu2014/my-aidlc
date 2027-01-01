@@ -1,10 +1,9 @@
-# docker compose -f deploy/compose.yaml up -d --build
+# docker compose -f deploy/compose.yaml up -d
+# Runs the published image (linux/amd64). To build from source, add compose.build.yaml.
+# Keep your AIDLC_* values in deploy/.env: Compose reads it at every `up`.
 services:
   aidlc:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-    image: dtech-aidlc:latest
+    image: doitsu2014/my-aidlc:${AIDLC_VERSION:-latest}
     init: true
     restart: unless-stopped
     # Host side must be 127.0.0.1:$AIDLC_PORT: the server rejects any other Host/Origin.

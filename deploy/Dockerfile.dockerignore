@@ -9,3 +9,5 @@
 !tests/
 !README.md
 !deploy/entrypoint.sh
+# Local settings of deploy/compose.yaml: never in an image, whatever is allowed above.
+deploy/.env

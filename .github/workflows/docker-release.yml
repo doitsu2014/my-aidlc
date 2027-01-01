@@ -18,6 +18,12 @@ jobs:
         with:
           ref: ${{ github.event.release.tag_name }}
 
+      # First: a wrong tag must not push an image or move `latest`.
+      - name: Tag matches Cargo.toml
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: deploy/release/check-version.sh "$TAG"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 

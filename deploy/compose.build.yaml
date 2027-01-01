@@ -1,0 +1,9 @@
+# Builds the image from this checkout instead of pulling it; needed on arm64. Use both files:
+# docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml up -d --build
+services:
+  aidlc:
+    # Its own name, so a local build never looks like a published version.
+    image: dtech-aidlc:latest
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile

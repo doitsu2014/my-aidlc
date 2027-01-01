@@ -1,6 +1,6 @@
 # dtech-aidlc architecture
 
-As built in **2.42.1**. The documents describe how the system is put together: crates, state on disk, the intent lifecycle, the runner, the apps and the security boundary. Requirements live in the [BRDs](../brd/README.md); planned changes live in [plans](../plans/); the UI design lives in [design](../design/README.md).
+As built in **2.43.0**. The documents describe how the system is put together: crates, state on disk, the intent lifecycle, the runner, the apps and the security boundary. Requirements live in the [BRDs](../brd/README.md); planned changes live in [plans](../plans/); the UI design lives in [design](../design/README.md).
 
 | Doc | What it covers |
 |---|---|
@@ -73,7 +73,8 @@ flowchart LR
 | Agents may run `git push` and `gh pr create` (by design for Deploy); only `gh pr merge` is denied | `spawn.rs` | [06](06-security.md#known-gaps) |
 | `dtech-aidlc hub run` stopped with Ctrl-C leaves sessions running | BRD 08 | [04](04-runner.md) |
 | No runner and no keychain on Windows | `#[cfg(unix)]` | [01](01-codebase.md) |
-| No release workflow; install is from source | CI | [01](01-codebase.md#build-test-and-ci) |
+| Releases are not signed; the checksums come from the same release | `release-assets.yml` | [06](06-security.md#install-files) |
+| Host control is not proven on a real Mac | `host_sandbox` | [06](06-security.md#host-commands-of-the-assistant) |
 
 ## Changes in flight
 

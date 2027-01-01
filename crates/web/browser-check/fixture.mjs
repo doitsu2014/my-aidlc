@@ -67,10 +67,12 @@ export function outDir() {
 }
 
 const results = { ok: 0, failed: 0 };
+let lastCheck = "no check yet";
 
 /** Prints one result line: `ok <AC> <what>` or `FAIL <AC> <what>`. */
 export function check(ac, ok, what) {
   results[ok ? "ok" : "failed"] += 1;
+  lastCheck = `${ac} ${what}`.slice(0, 120);
   console.log(`${ok ? "ok" : "FAIL"} ${ac} ${what}`);
 }
 
@@ -98,9 +100,11 @@ export async function until(probe, limit = 15000) {
 }
 
 export class Hub {
-  constructor() {
+  /** With `ownHome` it also has a `HOME` of its own, for what the hub makes there. Host control closes `/tmp`, so all is in `/var/tmp` then. `bin` is the folder of its programs. */
+  constructor({ ownHome = false, bin = BIN } = {}) {
+    this.bin = bin;
     // The real path: macOS links its temp folder.
-    this.tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "aidlc-browser-check-")));
+    this.tmp = fs.realpathSync(fs.mkdtempSync(ownHome ? "/var/tmp/aidlc-h-browser-" : path.join(os.tmpdir(), "aidlc-browser-check-")));
     this.home = path.join(this.tmp, "home");
     this.dir = path.join(this.tmp, "sample-hub");
     this.aidlc = path.join(this.dir, ".dtech-aidlc");
@@ -121,6 +125,10 @@ export class Hub {
       DTECH_AIDLC_GH: path.join(this.tools, "gh"),
       DTECH_AIDLC_FAKE_KEYCHAIN: path.join(this.tmp, "keychain"),
     };
+    if (ownHome) {
+      this.env.HOME = path.join(this.tmp, "sam");
+      fs.mkdirSync(this.env.HOME);
+    }
     // An agent may run these scripts: its session must not look like the hub's. Monitor needs telemetry.
     for (const name of ["CLAUDECODE", "DTECH_AIDLC_INTENT", "DTECH_AIDLC_ROOT", "DTECH_AIDLC_TELEMETRY"]) delete this.env[name];
     this.cli(["init", "--hub", this.dir, "--name", "Sample hub"]);
@@ -225,7 +233,7 @@ for f in facts:
   }
 
   cli(args, input) {
-    return this.run(path.join(BIN, "dtech-aidlc"), args, this.dir, input);
+    return this.run(path.join(this.bin, "dtech-aidlc"), args, this.dir, input);
   }
 
   git(cwd, ...args) {
@@ -431,20 +439,30 @@ for i, u in enumerate(args[1]):
     return this.git(this.base(repo), "worktree", "list", "--porcelain");
   }
 
-  /** Serves the hub without a runner, so no session starts. */
-  async serve() {
-    const args = ["--no-run", "--port", String(20000 + Math.floor(Math.random() * 20000)), "--hub", path.basename(this.dir)];
-    this.server = spawn(path.join(BIN, "dtech-aidlc-web"), args, { cwd: this.home, env: this.env, stdio: ["ignore", "ignore", "pipe"] });
+  /** Copies the hub's programs into a folder of their own, as a direct install has them. Returns the folder. */
+  installed() {
+    const dir = path.join(this.tmp, "bin");
+    fs.mkdirSync(dir, { recursive: true });
+    for (const name of ["dtech-aidlc", "dtech-aidlc-mcp", "dtech-aidlc-web"]) fs.copyFileSync(path.join(this.bin, name), path.join(dir, name));
+    return dir;
+  }
+
+  /** Serves the hub without a runner, so no session starts; with `run` queued intents start. `bin` is the folder of the programs. */
+  async serve({ bin = this.bin, env = {}, run = false } = {}) {
+    const port = 20000 + Math.floor(Math.random() * 20000);
+    const args = [...(run ? [] : ["--no-run"]), "--port", String(port), "--hub", path.basename(this.dir)];
+    this.server = spawn(path.join(bin, "dtech-aidlc-web"), args, { cwd: this.home, env: { ...this.env, ...env }, stdio: ["ignore", "ignore", "pipe"] });
     let log = "";
     this.server.stderr.on("data", (d) => (log += d));
     const link = await until(() => log.match(/(http:\/\/127\.0\.0\.1:\d+)\/board(#token=\S+)/));
     if (!link) throw new Error(`no startup line: ${log}`);
     [, this.origin, this.fragment] = link;
     this.browser ??= await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-first-run", "--no-sandbox", `--user-data-dir=${path.join(this.tmp, "profile")}`] });
+    this.chrome = await this.browser.version();
   }
 
   /**
-   * A tab. `page.problems` collects script errors and policy messages, `page.sent` each API request, `page.posts` each
+   * A tab. `page.problems` collects script errors (see `scriptError`) and policy messages, `page.sent` each API request, `page.posts` each
    * write with its JSON body and `page.answered` counts their answers. `page.hold` and `page.change` step into an answer. `theme` is dark or light.
    */
   async page(width, height, theme) {
@@ -472,12 +490,25 @@ for i, u in enumerate(args[1]):
       page.unloads += 1;
       return d.accept();
     });
-    page.on("pageerror", (e) => page.problems.push(String(e)));
+    const panics = [];
+    page.on("pageerror", (e) => page.problems.push(this.scriptError(page, e, panics.splice(0))));
     page.on("console", (m) => {
+      if (m.text().startsWith("panic at ")) panics.push(m.text());
       if (/content security policy|trusted ?type/i.test(m.text())) page.problems.push(m.text());
     });
     page.on("request", (r) => page.sent.push(`${r.method()} ${new URL(r.url()).pathname}`));
     return page;
+  }
+
+  /**
+   * One line for a script error: what, when, where and after which check. A wasm trap says only "unreachable"; `panics`
+   * are the places that the page wrote just before it. Never the token, which the address holds after `#`.
+   */
+  scriptError(page, error, panics) {
+    const stack = String(error?.stack ?? error).split("\n").map((l) => l.trim()).join(" < ");
+    const at = page.url().replace(/#.*/s, "").replace(this.origin, "");
+    const line = `${stack} [${panics.join(", ") || "no panic"}; page ${at}; ${new Date().toISOString()}; after "${lastCheck}"; ${this.chrome}]`;
+    return line.replaceAll(this.fragment.replace("#token=", ""), "...");
   }
 
   /** Opens a page, signed in; `anchor` is the part of the address that names a target on it. */
@@ -547,7 +578,10 @@ function intercept(page) {
   /** Changes the hub's JSON answer to each `GET` whose path ends in `end`. A check that uses it says "(canned answer)". */
   page.change = (end, edit) =>
     rule("GET", end, async (r) => {
-      const real = await fetch(r.url(), { headers: r.headers() });
+      // The hub closes a connection that sends no request for 5 s, and this process can wait longer than that for a
+      // slow disk. The page then gets the network error of a browser, and the check fails with the reason.
+      const real = await fetch(r.url(), { headers: r.headers() }).catch((e) => void page.problems.push(`${r.url()}: ${e.cause ?? e}`));
+      if (!real) return r.abort();
       await r.respond({ status: real.status, contentType: "application/json", body: JSON.stringify(edit(await real.json())) });
     });
 }

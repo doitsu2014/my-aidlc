@@ -592,7 +592,7 @@ fn version_2_database_opens_and_keeps_its_rows() {
     drop(db::open(&home).unwrap());
 
     let one = |sql: &str| scalar(&home, sql).unwrap();
-    assert_eq!(one("PRAGMA user_version"), "3");
+    assert_eq!(one("PRAGMA user_version"), "4");
     assert_eq!(one("SELECT json FROM tasks"), r#"{"title":"Old"}"#);
     assert_eq!(one("SELECT text FROM assistant_messages"), "Hi");
     for table in ["images", "message_images", "image_sessions"] {
@@ -671,7 +671,7 @@ fn hub_of_2_41_0_opens_and_nothing_is_rewritten() {
     let dump = one(&home, json!({"op": "dump", "hub": hub}));
     assert_eq!(dump["settings"].as_array().unwrap().len(), 2, "{dump}");
 
-    assert_eq!(scalar(&home, "PRAGMA user_version").unwrap(), "3");
+    assert_eq!(scalar(&home, "PRAGMA user_version").unwrap(), "4");
     assert_eq!(rows(&home), stored);
     assert!(files_under(&hub) == files, "a file of the hub was changed");
 }

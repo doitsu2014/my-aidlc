@@ -1,0 +1,359 @@
+name: Release assets
+
+# Publishing a GitHub Release adds the install files to it. A pull request that changes this file,
+# deploy/ or Cargo.toml runs the same build and tests without the upload. A merge publishes nothing.
+on:
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - .github/workflows/release-assets.yml
+      - deploy/**
+      - Cargo.toml
+
+concurrency:
+  group: release-assets-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# No Rust or tool cache here: what is released is built only from the tagged source, the locked
+# crates and the pinned tools.
+jobs:
+  guard:
+    name: Tag matches Cargo.toml
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check the version
+        id: version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            version=$(deploy/release/check-version.sh "$TAG")
+          else
+            version=$(deploy/release/check-version.sh)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Test the release scripts
+        run: deploy/release/test.sh
+
+      - name: Check the Compose files
+        run: |
+          set -euo pipefail
+          deploy/test-compose.sh
+          docker compose -f deploy/compose.yaml config --quiet
+          docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml config --quiet
+
+  # The UI (wasm, JS and CSS) is the same for every target, so it is built once.
+  site:
+    name: Site
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_LEPTOS_VERSION: 0.3.13
+      LEPTOS_TAILWIND_VERSION: v4.3.5
+      WASM_BINDGEN_VERSION: 0.2.130
+      WASM_OPT_VERSION: version_123
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.100 with wasm32
+        run: |
+          rustup toolchain install 1.100 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.100
+
+      # Without LTO: it saves time and memory, and changes only the build tool.
+      - name: Install cargo-leptos
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: cargo install cargo-leptos --locked --version "$CARGO_LEPTOS_VERSION"
+
+      # The same pins as the `site` job in ci.yml; keep them in step with it.
+      - name: Fetch site tools (checksummed)
+        run: |
+          set -euo pipefail
+          grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | grep -q "^version = \"$WASM_BINDGEN_VERSION\"$" \
+            || { echo "Cargo.lock wasm-bindgen is not $WASM_BINDGEN_VERSION: update the pins"; exit 1; }
+          tw=tailwindcss-linux-x64; tw_sha=e47695cee3f0d90623a91f3939b08bdee610eb5ad99340adff9d4145b284d6cc
+          wb=wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl; wb_sha=9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
+          bn=binaryen-$WASM_OPT_VERSION-x86_64-linux; bn_sha=e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe
+          d="$RUNNER_TEMP/site-tools"
+          mkdir -p "$d/bin"
+          cd "$d"
+          curl -fsSLo tailwindcss "https://github.com/tailwindlabs/tailwindcss/releases/download/$LEPTOS_TAILWIND_VERSION/$tw"
+          curl -fsSLo wb.tar.gz "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN_VERSION/$wb.tar.gz"
+          curl -fsSLo bn.tar.gz "https://github.com/WebAssembly/binaryen/releases/download/$WASM_OPT_VERSION/$bn.tar.gz"
+          printf '%s  %s\n' "$tw_sha" tailwindcss "$wb_sha" wb.tar.gz "$bn_sha" bn.tar.gz | sha256sum -c -
+          chmod +x tailwindcss
+          mv tailwindcss bin/
+          tar -xzf wb.tar.gz
+          mv "$wb/wasm-bindgen" bin/
+          tar -xzf bn.tar.gz
+          echo "$d/bin" >> "$GITHUB_PATH"
+          echo "$d/binaryen-$WASM_OPT_VERSION/bin" >> "$GITHUB_PATH"
+
+      - name: Build the site
+        run: cargo leptos build --release --frontend-only
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: target/site
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: [guard, site]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Static, so it does not depend on the C library of the distribution.
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.guard.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.100
+        run: |
+          rustup toolchain install 1.100 --profile minimal --target "$TARGET"
+          rustup default 1.100
+
+      - name: Install the musl C compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      # Before the build: build.rs of the web crate puts target/site into the program.
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: target/site
+
+      - name: Build the three programs
+        run: cargo build --release --locked --target "$TARGET" -p dtech-aidlc -p dtech-aidlc-web
+
+      - name: Run the programs and load a page
+        run: deploy/release/smoke.sh "target/$TARGET/release" "$VERSION"
+
+      - name: Package
+        run: deploy/release/package.sh "$TARGET" "target/$TARGET/release" dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  checksums:
+    name: Checksums
+    needs: [guard, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.guard.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: archive-*
+          path: files
+          merge-multiple: true
+
+      # Names each archive, so a missing one stops the release here.
+      - name: Write SHA256SUMS
+        working-directory: files
+        run: |
+          set -euo pipefail
+          sha256sum \
+            "dtech-aidlc-$VERSION-x86_64-unknown-linux-musl.tar.gz" \
+            "dtech-aidlc-$VERSION-aarch64-apple-darwin.tar.gz" \
+            "dtech-aidlc-$VERSION-x86_64-apple-darwin.tar.gz" > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: files
+          if-no-files-found: error
+          retention-days: 7
+
+  # The install steps of docs/installation.md, on machines without Rust and without anything added.
+  install:
+    name: Install (${{ matrix.name }})
+    needs: [guard, checksums]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debian 11
+            os: ubuntu-latest
+            image: debian:11
+            target: x86_64-unknown-linux-musl
+          - name: ubuntu 24.04
+            os: ubuntu-latest
+            image: ubuntu:24.04
+            target: x86_64-unknown-linux-musl
+          - name: macOS, Apple silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: macOS, Intel
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.guard.outputs.version }}
+      IMAGE: ${{ matrix.image }}
+      # FILES is the folder with the downloads, SCRIPTS the one with smoke.sh.
+      INSTALL: |
+        set -euo pipefail
+        archive=dtech-aidlc-$VERSION-$TARGET.tar.gz
+        if command -v cargo || command -v rustc; then echo "Rust is on PATH"; exit 1; fi
+        cd "$FILES"
+        if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
+        grep "  $archive\$" SHA256SUMS | $sum -c -
+        # The same check of a copy with one other byte has to fail.
+        damaged=$(mktemp -d)
+        cp SHA256SUMS "$archive" "$damaged"
+        byte=$(dd if="$archive" bs=1 skip=1000 count=1 2>/dev/null | od -An -tu1)
+        printf "\\$(printf %03o $((255 - byte)))" | dd of="$damaged/$archive" bs=1 seek=1000 conv=notrunc 2>/dev/null
+        if cmp -s "$archive" "$damaged/$archive"; then echo "the copy has no other byte"; exit 1; fi
+        if (cd "$damaged" && grep "  $archive\$" SHA256SUMS | $sum -c -); then echo "the check passes a damaged archive"; exit 1; fi
+        mkdir -p "$HOME/.local/bin"
+        tar -xzf "$archive" -C "$HOME/.local/bin" dtech-aidlc dtech-aidlc-web dtech-aidlc-mcp
+        PATH="$HOME/.local/bin:$PATH"
+        [ "$(dtech-aidlc --version)" = "dtech-aidlc $VERSION" ]
+        bash "$SCRIPTS/smoke.sh" "$HOME/.local/bin" "$VERSION"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: release-files
+
+      - name: Install in a clean container
+        if: runner.os == 'Linux'
+        run: >-
+          docker run --rm
+          -e TARGET -e VERSION -e FILES=/files -e SCRIPTS=/scripts
+          -v "$PWD/release-files:/files:ro" -v "$PWD/deploy/release:/scripts:ro"
+          "$IMAGE" bash -c "$INSTALL"
+
+      # The runner image has Rust, so PATH is cut down to what every Mac has.
+      - name: Install on the Mac
+        if: runner.os == 'macOS'
+        run: |
+          export FILES="$PWD/release-files" SCRIPTS="$PWD/deploy/release"
+          mkdir "$RUNNER_TEMP/home"
+          HOME="$RUNNER_TEMP/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin bash -c "$INSTALL"
+
+  # AC41, AC42: the program that is released asks nobody for another version. Only a release build
+  # can show that, and the script waits 10 minutes.
+  no-update:
+    name: No look for another version
+    needs: checksums
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: release-files
+
+      # puppeteer-core needs Node 22.12 or newer.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run the released programs for 10 minutes
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/programs"
+          tar -xzf release-files/dtech-aidlc-*-x86_64-unknown-linux-musl.tar.gz -C "$RUNNER_TEMP/programs"
+          cd crates/web/browser-check
+          node --version
+          # The fixture seeds rows with it.
+          python3 --version
+          npm ci
+          node no-update.mjs "$RUNNER_TEMP/no-update" "$RUNNER_TEMP/programs"
+
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: no-update
+          path: ${{ runner.temp }}/no-update
+          if-no-files-found: ignore
+
+  upload:
+    name: Upload to the release
+    if: github.event_name == 'release'
+    needs: [guard, install]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The only job that can write to the repository.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: release-files
+
+      # SHA256SUMS goes last: it marks a complete release. A second
+      # run may replace the archives of an unfinished upload, never those of a complete release.
+      - name: Upload the archives, then SHA256SUMS
+        working-directory: release-files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if grep -qx SHA256SUMS <<< "$assets"; then
+            echo "$TAG already has SHA256SUMS: its files are complete and stay as they are"
+            exit 1
+          fi
+          gh release upload "$TAG" dtech-aidlc-*.tar.gz --clobber
+          gh release upload "$TAG" SHA256SUMS
