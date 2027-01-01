@@ -1,0 +1,41 @@
+{
+  "id": "local-intent",
+  "title": "Local intent",
+  "parent": null,
+  "created": "2027-01-01T13:36:00.619Z",
+  "stage": "plan",
+  "stages": {
+    "plan": {
+      "status": "pending",
+      "policy": "delegated"
+    },
+    "design": {
+      "status": "pending"
+    },
+    "build": {
+      "status": "pending"
+    },
+    "test": {
+      "status": "pending"
+    },
+    "deploy": {
+      "status": "pending"
+    },
+    "maintain": {
+      "status": "pending"
+    }
+  },
+  "history": [
+    {
+      "at": "2027-01-01T13:36:00.619Z",
+      "action": "start",
+      "stage": "plan",
+      "by": "person",
+      "via": "cli",
+      "origin": "terminal"
+    }
+  ],
+  "task": "t-0001",
+  "repo_hints": [],
+  "repos": []
+}

@@ -1,0 +1,582 @@
+{
+ "plan": {
+  "arguments": [
+   "-p",
+   "--input-format",
+   "stream-json",
+   "--output-format",
+   "stream-json",
+   "--verbose",
+   "--append-system-prompt",
+   "You run under the dtech-aidlc hub runner for intent `sample`, stage `plan`. No person is present to chat with. Before you start, read `{HUB}/.dtech-aidlc/intents/sample/answers.md` if it exists: a person's answers to questions an earlier session asked, newest last; follow them. If you need a human answer or decision (a missing tool or service, a choice only a person can make), do not just stop: pipe JSON to `dtech-aidlc ask sample` on stdin, `{\"context\": \"what you found and why you stopped\", \"questions\": [{\"text\": \"…\", \"options\": [\"…\", \"…\"]}]}` (each question: `text`, optional `options`, `multi` for several choices, `other: false` to forbid a free answer), then stop without reporting. The board shows the questions to a person and queues this intent again with the answers. If an earlier stage must change, say so in the context and ask the person to use \"Go back to an earlier stage\" on the intent page: it closes your questions and reruns that stage, so never ask them to confirm that they did it. Run every subagent in the foreground and wait for its result; never end your turn while a subagent still works, or it is stopped before it finishes. Work only on stage `plan`; stop as soon as it is approved, waits for a human, or cannot continue. Never run approve, reject, back, skip, close, decide, `dtech-aidlc intent remove` or `dtech-aidlc task delete`. Hub: `{HUB}`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. dtech-aidlc commands run through the CLI; no MCP server is loaded. Commit your work on `aidlc/sample` with the trailers `Dtech-Aidlc-Intent: sample` and `Dtech-Aidlc-Stage: plan` in every commit message; `dtech-aidlc report` commits what is left in each worktree and refuses commits without them. Do not push before Deploy. At Deploy the hub has already pushed `aidlc/sample`: push again only after new commits, never forced. Deploy opens one PR per repo in Deploy order, linking the PRs to each other; never merge. If Build needs a different repo set, write `{HUB}/.dtech-aidlc/intents/sample/repos-change.md` (repos to add or drop, and why) and stop without reporting. In Plan, Design, Build and Test this session is `dtech-aidlc-loop-manager`: where the command says to delegate to the loop manager, do that work yourself and never dispatch a `dtech-aidlc-loop-manager` subagent; dispatch the stage agent and then a separate reviewer agent directly, so their steps reach the run log. Waiting on long commands: never sleep a fixed time and hope a command is done. Run a long build or test in the foreground with the Bash tool's timeout set high enough for it, up to its maximum. If it can outlast that maximum, run it in the background with its output in a log file and its exit code written to a marker file when it ends, then wait in one Bash call that checks the marker every few seconds and returns as soon as it exists (`until test -f \"$DONE\"; do sleep 5; done`, under a timeout), and repeat that call until it exists. Run one build or test command at a time per worktree: two at once wait on each other's locks.",
+   "--settings",
+   "settings.json",
+   "--agents",
+   "dtech-aidlc-planner dtech-aidlc-designer dtech-aidlc-builder dtech-aidlc-tester dtech-aidlc-releaser dtech-aidlc-operator dtech-aidlc-loop-manager",
+   "--model",
+   "opus",
+   "--agent",
+   "dtech-aidlc-loop-manager",
+   "--strict-mcp-config",
+   "--add-dir",
+   "{HUB}/clone",
+   "--session-id",
+   "session"
+  ],
+  "environment": [
+   "CARGO_HOME",
+   "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS",
+   "DTECH_AIDLC_HOME",
+   "DTECH_AIDLC_ROOT",
+   "DTECH_AIDLC_TELEMETRY",
+   "GH_CONFIG_DIR",
+   "HOME",
+   "LANG",
+   "LC_ALL",
+   "LC_CTYPE",
+   "LOGNAME",
+   "PATH",
+   "RUSTUP_HOME",
+   "SHELL",
+   "SSH_AUTH_SOCK",
+   "TERM",
+   "TMPDIR",
+   "USER"
+  ],
+  "settings": {
+   "permissions": {
+    "allow": [
+     "Bash",
+     "Read",
+     "Edit",
+     "Write",
+     "Glob",
+     "Grep",
+     "Agent",
+     "TodoWrite"
+    ],
+    "deny": [
+     "Bash(dtech-aidlc approve:*)",
+     "Bash(dtech-aidlc reject:*)",
+     "Bash(dtech-aidlc back:*)",
+     "Bash(dtech-aidlc skip:*)",
+     "Bash(dtech-aidlc close:*)",
+     "Bash(dtech-aidlc decide:*)",
+     "Bash(dtech-aidlc token:*)",
+     "Bash(dtech-aidlc intent model:*)",
+     "Bash(dtech-aidlc intent remove:*)",
+     "Bash(dtech-aidlc task delete:*)",
+     "Bash(dtech-aidlc session:*)",
+     "Bash(gh pr merge:*)",
+     "Read(~/.dtech-aidlc/token)",
+     "Read(/{HOME}/token)",
+     "Edit(/{HUB}/.dtech-aidlc/config.json)",
+     "Edit(/{HUB}/.dtech-aidlc/repos.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/state.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/runs/settings.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/answers.md)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/questions.json)",
+     "Edit(/{HUB}/.dtech-aidlc/agents/**)",
+     "Edit(/{HUB}/.dtech-aidlc/templates/**)",
+     "Edit(/{HOME}/dtech-aidlc.db*)",
+     "Edit(/{HUB}/clone/**)"
+    ]
+   },
+   "hooks": {
+    "Stop": [
+     {
+      "hooks": [
+       {
+        "type": "command",
+        "command": "dtech-aidlc telemetry collect-session --hook || true",
+        "timeout": 5
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "design": {
+  "arguments": [
+   "-p",
+   "--input-format",
+   "stream-json",
+   "--output-format",
+   "stream-json",
+   "--verbose",
+   "--append-system-prompt",
+   "You run under the dtech-aidlc hub runner for intent `sample`, stage `design`. No person is present to chat with. Before you start, read `{HUB}/.dtech-aidlc/intents/sample/answers.md` if it exists: a person's answers to questions an earlier session asked, newest last; follow them. If you need a human answer or decision (a missing tool or service, a choice only a person can make), do not just stop: pipe JSON to `dtech-aidlc ask sample` on stdin, `{\"context\": \"what you found and why you stopped\", \"questions\": [{\"text\": \"…\", \"options\": [\"…\", \"…\"]}]}` (each question: `text`, optional `options`, `multi` for several choices, `other: false` to forbid a free answer), then stop without reporting. The board shows the questions to a person and queues this intent again with the answers. If an earlier stage must change, say so in the context and ask the person to use \"Go back to an earlier stage\" on the intent page: it closes your questions and reruns that stage, so never ask them to confirm that they did it. Run every subagent in the foreground and wait for its result; never end your turn while a subagent still works, or it is stopped before it finishes. Work only on stage `design`; stop as soon as it is approved, waits for a human, or cannot continue. Never run approve, reject, back, skip, close, decide, `dtech-aidlc intent remove` or `dtech-aidlc task delete`. Hub: `{HUB}`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. dtech-aidlc commands run through the CLI; no MCP server is loaded. Commit your work on `aidlc/sample` with the trailers `Dtech-Aidlc-Intent: sample` and `Dtech-Aidlc-Stage: design` in every commit message; `dtech-aidlc report` commits what is left in each worktree and refuses commits without them. Do not push before Deploy. At Deploy the hub has already pushed `aidlc/sample`: push again only after new commits, never forced. Deploy opens one PR per repo in Deploy order, linking the PRs to each other; never merge. If Build needs a different repo set, write `{HUB}/.dtech-aidlc/intents/sample/repos-change.md` (repos to add or drop, and why) and stop without reporting. In Plan, Design, Build and Test this session is `dtech-aidlc-loop-manager`: where the command says to delegate to the loop manager, do that work yourself and never dispatch a `dtech-aidlc-loop-manager` subagent; dispatch the stage agent and then a separate reviewer agent directly, so their steps reach the run log. Waiting on long commands: never sleep a fixed time and hope a command is done. Run a long build or test in the foreground with the Bash tool's timeout set high enough for it, up to its maximum. If it can outlast that maximum, run it in the background with its output in a log file and its exit code written to a marker file when it ends, then wait in one Bash call that checks the marker every few seconds and returns as soon as it exists (`until test -f \"$DONE\"; do sleep 5; done`, under a timeout), and repeat that call until it exists. Run one build or test command at a time per worktree: two at once wait on each other's locks.",
+   "--settings",
+   "settings.json",
+   "--agents",
+   "dtech-aidlc-planner dtech-aidlc-designer dtech-aidlc-builder dtech-aidlc-tester dtech-aidlc-releaser dtech-aidlc-operator dtech-aidlc-loop-manager",
+   "--model",
+   "opus",
+   "--agent",
+   "dtech-aidlc-loop-manager",
+   "--strict-mcp-config",
+   "--add-dir",
+   "{HUB}/clone",
+   "--session-id",
+   "session"
+  ],
+  "environment": [
+   "CARGO_HOME",
+   "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS",
+   "DTECH_AIDLC_HOME",
+   "DTECH_AIDLC_ROOT",
+   "DTECH_AIDLC_TELEMETRY",
+   "GH_CONFIG_DIR",
+   "HOME",
+   "LANG",
+   "LC_ALL",
+   "LC_CTYPE",
+   "LOGNAME",
+   "PATH",
+   "RUSTUP_HOME",
+   "SHELL",
+   "SSH_AUTH_SOCK",
+   "TERM",
+   "TMPDIR",
+   "USER"
+  ],
+  "settings": {
+   "permissions": {
+    "allow": [
+     "Bash",
+     "Read",
+     "Edit",
+     "Write",
+     "Glob",
+     "Grep",
+     "Agent",
+     "TodoWrite"
+    ],
+    "deny": [
+     "Bash(dtech-aidlc approve:*)",
+     "Bash(dtech-aidlc reject:*)",
+     "Bash(dtech-aidlc back:*)",
+     "Bash(dtech-aidlc skip:*)",
+     "Bash(dtech-aidlc close:*)",
+     "Bash(dtech-aidlc decide:*)",
+     "Bash(dtech-aidlc token:*)",
+     "Bash(dtech-aidlc intent model:*)",
+     "Bash(dtech-aidlc intent remove:*)",
+     "Bash(dtech-aidlc task delete:*)",
+     "Bash(dtech-aidlc session:*)",
+     "Bash(gh pr merge:*)",
+     "Read(~/.dtech-aidlc/token)",
+     "Read(/{HOME}/token)",
+     "Edit(/{HUB}/.dtech-aidlc/config.json)",
+     "Edit(/{HUB}/.dtech-aidlc/repos.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/state.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/runs/settings.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/answers.md)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/questions.json)",
+     "Edit(/{HUB}/.dtech-aidlc/agents/**)",
+     "Edit(/{HUB}/.dtech-aidlc/templates/**)",
+     "Edit(/{HOME}/dtech-aidlc.db*)",
+     "Edit(/{HUB}/clone/**)"
+    ]
+   },
+   "hooks": {
+    "Stop": [
+     {
+      "hooks": [
+       {
+        "type": "command",
+        "command": "dtech-aidlc telemetry collect-session --hook || true",
+        "timeout": 5
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "build": {
+  "arguments": [
+   "-p",
+   "--input-format",
+   "stream-json",
+   "--output-format",
+   "stream-json",
+   "--verbose",
+   "--append-system-prompt",
+   "You run under the dtech-aidlc hub runner for intent `sample`, stage `build`. No person is present to chat with. Before you start, read `{HUB}/.dtech-aidlc/intents/sample/answers.md` if it exists: a person's answers to questions an earlier session asked, newest last; follow them. If you need a human answer or decision (a missing tool or service, a choice only a person can make), do not just stop: pipe JSON to `dtech-aidlc ask sample` on stdin, `{\"context\": \"what you found and why you stopped\", \"questions\": [{\"text\": \"…\", \"options\": [\"…\", \"…\"]}]}` (each question: `text`, optional `options`, `multi` for several choices, `other: false` to forbid a free answer), then stop without reporting. The board shows the questions to a person and queues this intent again with the answers. If an earlier stage must change, say so in the context and ask the person to use \"Go back to an earlier stage\" on the intent page: it closes your questions and reruns that stage, so never ask them to confirm that they did it. Run every subagent in the foreground and wait for its result; never end your turn while a subagent still works, or it is stopped before it finishes. Work only on stage `build`; stop as soon as it is approved, waits for a human, or cannot continue. Never run approve, reject, back, skip, close, decide, `dtech-aidlc intent remove` or `dtech-aidlc task delete`. Hub: `{HUB}`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. dtech-aidlc commands run through the CLI; no MCP server is loaded. Commit your work on `aidlc/sample` with the trailers `Dtech-Aidlc-Intent: sample` and `Dtech-Aidlc-Stage: build` in every commit message; `dtech-aidlc report` commits what is left in each worktree and refuses commits without them. Do not push before Deploy. At Deploy the hub has already pushed `aidlc/sample`: push again only after new commits, never forced. Deploy opens one PR per repo in Deploy order, linking the PRs to each other; never merge. If Build needs a different repo set, write `{HUB}/.dtech-aidlc/intents/sample/repos-change.md` (repos to add or drop, and why) and stop without reporting. In Plan, Design, Build and Test this session is `dtech-aidlc-loop-manager`: where the command says to delegate to the loop manager, do that work yourself and never dispatch a `dtech-aidlc-loop-manager` subagent; dispatch the stage agent and then a separate reviewer agent directly, so their steps reach the run log. Waiting on long commands: never sleep a fixed time and hope a command is done. Run a long build or test in the foreground with the Bash tool's timeout set high enough for it, up to its maximum. If it can outlast that maximum, run it in the background with its output in a log file and its exit code written to a marker file when it ends, then wait in one Bash call that checks the marker every few seconds and returns as soon as it exists (`until test -f \"$DONE\"; do sleep 5; done`, under a timeout), and repeat that call until it exists. Run one build or test command at a time per worktree: two at once wait on each other's locks.",
+   "--settings",
+   "settings.json",
+   "--agents",
+   "dtech-aidlc-planner dtech-aidlc-designer dtech-aidlc-builder dtech-aidlc-tester dtech-aidlc-releaser dtech-aidlc-operator dtech-aidlc-loop-manager",
+   "--model",
+   "opus",
+   "--agent",
+   "dtech-aidlc-loop-manager",
+   "--strict-mcp-config",
+   "--add-dir",
+   "{HUB}/clone",
+   "--session-id",
+   "session"
+  ],
+  "environment": [
+   "CARGO_HOME",
+   "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS",
+   "DTECH_AIDLC_HOME",
+   "DTECH_AIDLC_ROOT",
+   "DTECH_AIDLC_TELEMETRY",
+   "GH_CONFIG_DIR",
+   "HOME",
+   "LANG",
+   "LC_ALL",
+   "LC_CTYPE",
+   "LOGNAME",
+   "PATH",
+   "RUSTUP_HOME",
+   "SHELL",
+   "SSH_AUTH_SOCK",
+   "TERM",
+   "TMPDIR",
+   "USER"
+  ],
+  "settings": {
+   "permissions": {
+    "allow": [
+     "Bash",
+     "Read",
+     "Edit",
+     "Write",
+     "Glob",
+     "Grep",
+     "Agent",
+     "TodoWrite"
+    ],
+    "deny": [
+     "Bash(dtech-aidlc approve:*)",
+     "Bash(dtech-aidlc reject:*)",
+     "Bash(dtech-aidlc back:*)",
+     "Bash(dtech-aidlc skip:*)",
+     "Bash(dtech-aidlc close:*)",
+     "Bash(dtech-aidlc decide:*)",
+     "Bash(dtech-aidlc token:*)",
+     "Bash(dtech-aidlc intent model:*)",
+     "Bash(dtech-aidlc intent remove:*)",
+     "Bash(dtech-aidlc task delete:*)",
+     "Bash(dtech-aidlc session:*)",
+     "Bash(gh pr merge:*)",
+     "Read(~/.dtech-aidlc/token)",
+     "Read(/{HOME}/token)",
+     "Edit(/{HUB}/.dtech-aidlc/config.json)",
+     "Edit(/{HUB}/.dtech-aidlc/repos.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/state.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/runs/settings.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/answers.md)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/questions.json)",
+     "Edit(/{HUB}/.dtech-aidlc/agents/**)",
+     "Edit(/{HUB}/.dtech-aidlc/templates/**)",
+     "Edit(/{HOME}/dtech-aidlc.db*)"
+    ]
+   },
+   "hooks": {
+    "Stop": [
+     {
+      "hooks": [
+       {
+        "type": "command",
+        "command": "dtech-aidlc telemetry collect-session --hook || true",
+        "timeout": 5
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "test": {
+  "arguments": [
+   "-p",
+   "--input-format",
+   "stream-json",
+   "--output-format",
+   "stream-json",
+   "--verbose",
+   "--append-system-prompt",
+   "You run under the dtech-aidlc hub runner for intent `sample`, stage `test`. No person is present to chat with. Before you start, read `{HUB}/.dtech-aidlc/intents/sample/answers.md` if it exists: a person's answers to questions an earlier session asked, newest last; follow them. If you need a human answer or decision (a missing tool or service, a choice only a person can make), do not just stop: pipe JSON to `dtech-aidlc ask sample` on stdin, `{\"context\": \"what you found and why you stopped\", \"questions\": [{\"text\": \"…\", \"options\": [\"…\", \"…\"]}]}` (each question: `text`, optional `options`, `multi` for several choices, `other: false` to forbid a free answer), then stop without reporting. The board shows the questions to a person and queues this intent again with the answers. If an earlier stage must change, say so in the context and ask the person to use \"Go back to an earlier stage\" on the intent page: it closes your questions and reruns that stage, so never ask them to confirm that they did it. Run every subagent in the foreground and wait for its result; never end your turn while a subagent still works, or it is stopped before it finishes. Work only on stage `test`; stop as soon as it is approved, waits for a human, or cannot continue. Never run approve, reject, back, skip, close, decide, `dtech-aidlc intent remove` or `dtech-aidlc task delete`. Hub: `{HUB}`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. dtech-aidlc commands run through the CLI; no MCP server is loaded. Commit your work on `aidlc/sample` with the trailers `Dtech-Aidlc-Intent: sample` and `Dtech-Aidlc-Stage: test` in every commit message; `dtech-aidlc report` commits what is left in each worktree and refuses commits without them. Do not push before Deploy. At Deploy the hub has already pushed `aidlc/sample`: push again only after new commits, never forced. Deploy opens one PR per repo in Deploy order, linking the PRs to each other; never merge. If Build needs a different repo set, write `{HUB}/.dtech-aidlc/intents/sample/repos-change.md` (repos to add or drop, and why) and stop without reporting. In Plan, Design, Build and Test this session is `dtech-aidlc-loop-manager`: where the command says to delegate to the loop manager, do that work yourself and never dispatch a `dtech-aidlc-loop-manager` subagent; dispatch the stage agent and then a separate reviewer agent directly, so their steps reach the run log. Waiting on long commands: never sleep a fixed time and hope a command is done. Run a long build or test in the foreground with the Bash tool's timeout set high enough for it, up to its maximum. If it can outlast that maximum, run it in the background with its output in a log file and its exit code written to a marker file when it ends, then wait in one Bash call that checks the marker every few seconds and returns as soon as it exists (`until test -f \"$DONE\"; do sleep 5; done`, under a timeout), and repeat that call until it exists. Run one build or test command at a time per worktree: two at once wait on each other's locks.",
+   "--settings",
+   "settings.json",
+   "--agents",
+   "dtech-aidlc-planner dtech-aidlc-designer dtech-aidlc-builder dtech-aidlc-tester dtech-aidlc-releaser dtech-aidlc-operator dtech-aidlc-loop-manager",
+   "--model",
+   "opus",
+   "--agent",
+   "dtech-aidlc-loop-manager",
+   "--strict-mcp-config",
+   "--add-dir",
+   "{HUB}/clone",
+   "--session-id",
+   "session"
+  ],
+  "environment": [
+   "CARGO_HOME",
+   "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS",
+   "DTECH_AIDLC_HOME",
+   "DTECH_AIDLC_ROOT",
+   "DTECH_AIDLC_TELEMETRY",
+   "GH_CONFIG_DIR",
+   "HOME",
+   "LANG",
+   "LC_ALL",
+   "LC_CTYPE",
+   "LOGNAME",
+   "PATH",
+   "RUSTUP_HOME",
+   "SHELL",
+   "SSH_AUTH_SOCK",
+   "TERM",
+   "TMPDIR",
+   "USER"
+  ],
+  "settings": {
+   "permissions": {
+    "allow": [
+     "Bash",
+     "Read",
+     "Edit",
+     "Write",
+     "Glob",
+     "Grep",
+     "Agent",
+     "TodoWrite"
+    ],
+    "deny": [
+     "Bash(dtech-aidlc approve:*)",
+     "Bash(dtech-aidlc reject:*)",
+     "Bash(dtech-aidlc back:*)",
+     "Bash(dtech-aidlc skip:*)",
+     "Bash(dtech-aidlc close:*)",
+     "Bash(dtech-aidlc decide:*)",
+     "Bash(dtech-aidlc token:*)",
+     "Bash(dtech-aidlc intent model:*)",
+     "Bash(dtech-aidlc intent remove:*)",
+     "Bash(dtech-aidlc task delete:*)",
+     "Bash(dtech-aidlc session:*)",
+     "Bash(gh pr merge:*)",
+     "Read(~/.dtech-aidlc/token)",
+     "Read(/{HOME}/token)",
+     "Edit(/{HUB}/.dtech-aidlc/config.json)",
+     "Edit(/{HUB}/.dtech-aidlc/repos.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/state.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/runs/settings.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/answers.md)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/questions.json)",
+     "Edit(/{HUB}/.dtech-aidlc/agents/**)",
+     "Edit(/{HUB}/.dtech-aidlc/templates/**)",
+     "Edit(/{HOME}/dtech-aidlc.db*)"
+    ]
+   },
+   "hooks": {
+    "Stop": [
+     {
+      "hooks": [
+       {
+        "type": "command",
+        "command": "dtech-aidlc telemetry collect-session --hook || true",
+        "timeout": 5
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "deploy": {
+  "arguments": [
+   "-p",
+   "--input-format",
+   "stream-json",
+   "--output-format",
+   "stream-json",
+   "--verbose",
+   "--append-system-prompt",
+   "You run under the dtech-aidlc hub runner for intent `sample`, stage `deploy`. No person is present to chat with. Before you start, read `{HUB}/.dtech-aidlc/intents/sample/answers.md` if it exists: a person's answers to questions an earlier session asked, newest last; follow them. If you need a human answer or decision (a missing tool or service, a choice only a person can make), do not just stop: pipe JSON to `dtech-aidlc ask sample` on stdin, `{\"context\": \"what you found and why you stopped\", \"questions\": [{\"text\": \"…\", \"options\": [\"…\", \"…\"]}]}` (each question: `text`, optional `options`, `multi` for several choices, `other: false` to forbid a free answer), then stop without reporting. The board shows the questions to a person and queues this intent again with the answers. If an earlier stage must change, say so in the context and ask the person to use \"Go back to an earlier stage\" on the intent page: it closes your questions and reruns that stage, so never ask them to confirm that they did it. Run every subagent in the foreground and wait for its result; never end your turn while a subagent still works, or it is stopped before it finishes. Work only on stage `deploy`; stop as soon as it is approved, waits for a human, or cannot continue. Never run approve, reject, back, skip, close, decide, `dtech-aidlc intent remove` or `dtech-aidlc task delete`. Hub: `{HUB}`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. dtech-aidlc commands run through the CLI; no MCP server is loaded. Commit your work on `aidlc/sample` with the trailers `Dtech-Aidlc-Intent: sample` and `Dtech-Aidlc-Stage: deploy` in every commit message; `dtech-aidlc report` commits what is left in each worktree and refuses commits without them. Do not push before Deploy. At Deploy the hub has already pushed `aidlc/sample`: push again only after new commits, never forced. Deploy opens one PR per repo in Deploy order, linking the PRs to each other; never merge. If Build needs a different repo set, write `{HUB}/.dtech-aidlc/intents/sample/repos-change.md` (repos to add or drop, and why) and stop without reporting. In Plan, Design, Build and Test this session is `dtech-aidlc-loop-manager`: where the command says to delegate to the loop manager, do that work yourself and never dispatch a `dtech-aidlc-loop-manager` subagent; dispatch the stage agent and then a separate reviewer agent directly, so their steps reach the run log. Waiting on long commands: never sleep a fixed time and hope a command is done. Run a long build or test in the foreground with the Bash tool's timeout set high enough for it, up to its maximum. If it can outlast that maximum, run it in the background with its output in a log file and its exit code written to a marker file when it ends, then wait in one Bash call that checks the marker every few seconds and returns as soon as it exists (`until test -f \"$DONE\"; do sleep 5; done`, under a timeout), and repeat that call until it exists. Run one build or test command at a time per worktree: two at once wait on each other's locks.",
+   "--settings",
+   "settings.json",
+   "--agents",
+   "dtech-aidlc-planner dtech-aidlc-designer dtech-aidlc-builder dtech-aidlc-tester dtech-aidlc-releaser dtech-aidlc-operator dtech-aidlc-loop-manager",
+   "--model",
+   "opus",
+   "--strict-mcp-config",
+   "--add-dir",
+   "{HUB}/clone",
+   "--session-id",
+   "session"
+  ],
+  "environment": [
+   "CARGO_HOME",
+   "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS",
+   "DTECH_AIDLC_HOME",
+   "DTECH_AIDLC_ROOT",
+   "DTECH_AIDLC_TELEMETRY",
+   "GH_CONFIG_DIR",
+   "HOME",
+   "LANG",
+   "LC_ALL",
+   "LC_CTYPE",
+   "LOGNAME",
+   "PATH",
+   "RUSTUP_HOME",
+   "SHELL",
+   "SSH_AUTH_SOCK",
+   "TERM",
+   "TMPDIR",
+   "USER"
+  ],
+  "settings": {
+   "permissions": {
+    "allow": [
+     "Bash",
+     "Read",
+     "Edit",
+     "Write",
+     "Glob",
+     "Grep",
+     "Agent",
+     "TodoWrite"
+    ],
+    "deny": [
+     "Bash(dtech-aidlc approve:*)",
+     "Bash(dtech-aidlc reject:*)",
+     "Bash(dtech-aidlc back:*)",
+     "Bash(dtech-aidlc skip:*)",
+     "Bash(dtech-aidlc close:*)",
+     "Bash(dtech-aidlc decide:*)",
+     "Bash(dtech-aidlc token:*)",
+     "Bash(dtech-aidlc intent model:*)",
+     "Bash(dtech-aidlc intent remove:*)",
+     "Bash(dtech-aidlc task delete:*)",
+     "Bash(dtech-aidlc session:*)",
+     "Bash(gh pr merge:*)",
+     "Read(~/.dtech-aidlc/token)",
+     "Read(/{HOME}/token)",
+     "Edit(/{HUB}/.dtech-aidlc/config.json)",
+     "Edit(/{HUB}/.dtech-aidlc/repos.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/state.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/runs/settings.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/answers.md)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/questions.json)",
+     "Edit(/{HUB}/.dtech-aidlc/agents/**)",
+     "Edit(/{HUB}/.dtech-aidlc/templates/**)",
+     "Edit(/{HOME}/dtech-aidlc.db*)"
+    ]
+   },
+   "hooks": {
+    "Stop": [
+     {
+      "hooks": [
+       {
+        "type": "command",
+        "command": "dtech-aidlc telemetry collect-session --hook || true",
+        "timeout": 5
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "maintain": {
+  "arguments": [
+   "-p",
+   "--input-format",
+   "stream-json",
+   "--output-format",
+   "stream-json",
+   "--verbose",
+   "--append-system-prompt",
+   "You run under the dtech-aidlc hub runner for intent `sample`, stage `maintain`. No person is present to chat with. Before you start, read `{HUB}/.dtech-aidlc/intents/sample/answers.md` if it exists: a person's answers to questions an earlier session asked, newest last; follow them. If you need a human answer or decision (a missing tool or service, a choice only a person can make), do not just stop: pipe JSON to `dtech-aidlc ask sample` on stdin, `{\"context\": \"what you found and why you stopped\", \"questions\": [{\"text\": \"…\", \"options\": [\"…\", \"…\"]}]}` (each question: `text`, optional `options`, `multi` for several choices, `other: false` to forbid a free answer), then stop without reporting. The board shows the questions to a person and queues this intent again with the answers. If an earlier stage must change, say so in the context and ask the person to use \"Go back to an earlier stage\" on the intent page: it closes your questions and reruns that stage, so never ask them to confirm that they did it. Run every subagent in the foreground and wait for its result; never end your turn while a subagent still works, or it is stopped before it finishes. Work only on stage `maintain`; stop as soon as it is approved, waits for a human, or cannot continue. Never run approve, reject, back, skip, close, decide, `dtech-aidlc intent remove` or `dtech-aidlc task delete`. Hub: `{HUB}`; dtech-aidlc commands reach it through DTECH_AIDLC_ROOT. dtech-aidlc commands run through the CLI; no MCP server is loaded. Commit your work on `aidlc/sample` with the trailers `Dtech-Aidlc-Intent: sample` and `Dtech-Aidlc-Stage: maintain` in every commit message; `dtech-aidlc report` commits what is left in each worktree and refuses commits without them. Do not push before Deploy. At Deploy the hub has already pushed `aidlc/sample`: push again only after new commits, never forced. Deploy opens one PR per repo in Deploy order, linking the PRs to each other; never merge. If Build needs a different repo set, write `{HUB}/.dtech-aidlc/intents/sample/repos-change.md` (repos to add or drop, and why) and stop without reporting. In Plan, Design, Build and Test this session is `dtech-aidlc-loop-manager`: where the command says to delegate to the loop manager, do that work yourself and never dispatch a `dtech-aidlc-loop-manager` subagent; dispatch the stage agent and then a separate reviewer agent directly, so their steps reach the run log. Waiting on long commands: never sleep a fixed time and hope a command is done. Run a long build or test in the foreground with the Bash tool's timeout set high enough for it, up to its maximum. If it can outlast that maximum, run it in the background with its output in a log file and its exit code written to a marker file when it ends, then wait in one Bash call that checks the marker every few seconds and returns as soon as it exists (`until test -f \"$DONE\"; do sleep 5; done`, under a timeout), and repeat that call until it exists. Run one build or test command at a time per worktree: two at once wait on each other's locks.",
+   "--settings",
+   "settings.json",
+   "--agents",
+   "dtech-aidlc-planner dtech-aidlc-designer dtech-aidlc-builder dtech-aidlc-tester dtech-aidlc-releaser dtech-aidlc-operator dtech-aidlc-loop-manager",
+   "--model",
+   "opus",
+   "--strict-mcp-config",
+   "--add-dir",
+   "{HUB}/clone",
+   "--session-id",
+   "session"
+  ],
+  "environment": [
+   "CARGO_HOME",
+   "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS",
+   "DTECH_AIDLC_HOME",
+   "DTECH_AIDLC_ROOT",
+   "DTECH_AIDLC_TELEMETRY",
+   "GH_CONFIG_DIR",
+   "HOME",
+   "LANG",
+   "LC_ALL",
+   "LC_CTYPE",
+   "LOGNAME",
+   "PATH",
+   "RUSTUP_HOME",
+   "SHELL",
+   "SSH_AUTH_SOCK",
+   "TERM",
+   "TMPDIR",
+   "USER"
+  ],
+  "settings": {
+   "permissions": {
+    "allow": [
+     "Bash",
+     "Read",
+     "Edit",
+     "Write",
+     "Glob",
+     "Grep",
+     "Agent",
+     "TodoWrite"
+    ],
+    "deny": [
+     "Bash(dtech-aidlc approve:*)",
+     "Bash(dtech-aidlc reject:*)",
+     "Bash(dtech-aidlc back:*)",
+     "Bash(dtech-aidlc skip:*)",
+     "Bash(dtech-aidlc close:*)",
+     "Bash(dtech-aidlc decide:*)",
+     "Bash(dtech-aidlc token:*)",
+     "Bash(dtech-aidlc intent model:*)",
+     "Bash(dtech-aidlc intent remove:*)",
+     "Bash(dtech-aidlc task delete:*)",
+     "Bash(dtech-aidlc session:*)",
+     "Bash(gh pr merge:*)",
+     "Read(~/.dtech-aidlc/token)",
+     "Read(/{HOME}/token)",
+     "Edit(/{HUB}/.dtech-aidlc/config.json)",
+     "Edit(/{HUB}/.dtech-aidlc/repos.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/state.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/runs/settings.json)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/answers.md)",
+     "Edit(/{HUB}/.dtech-aidlc/intents/*/questions.json)",
+     "Edit(/{HUB}/.dtech-aidlc/agents/**)",
+     "Edit(/{HUB}/.dtech-aidlc/templates/**)",
+     "Edit(/{HOME}/dtech-aidlc.db*)"
+    ]
+   },
+   "hooks": {
+    "Stop": [
+     {
+      "hooks": [
+       {
+        "type": "command",
+        "command": "dtech-aidlc telemetry collect-session --hook || true",
+        "timeout": 5
+       }
+      ]
+     }
+    ]
+   }
+  }
+ }
+}
