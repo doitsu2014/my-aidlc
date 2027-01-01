@@ -1,4 +1,4 @@
-//! What the documents promise about host control, the install and the images.
+//! What the documents promise about the login in front, the install and the images.
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +11,7 @@ fn read(path: &str) -> String {
 }
 
 /// For a hub that others can reach: the token alone guards it.
-const LOGIN_FIRST: &str = "If others can reach your hub, for example through a tunnel or a proxy, put a login in front of it before you turn host control on.";
+const LOGIN_FIRST: &str = "If others can reach your hub, for example through a tunnel or a proxy, put a login in front of it.";
 
 fn assert_says(path: &str, sentences: &[&str]) {
     let text = read(path);
@@ -20,71 +20,17 @@ fn assert_says(path: &str, sentences: &[&str]) {
     }
 }
 
-/// On a page a person decides by: what the sandbox does not stop, and what fails in it.
+/// A person reads them before an upgrade (AC43).
 #[test]
-fn docs_state_the_sandbox_limits() {
-    let both = [
-        "Host control is off on every Mac in this version.",
-        "`timeout` does not work inside a command",
-        "A file built there and later run by a person has the person's full rights.",
-    ];
-    for path in [
-        "docs/architecture/06-security.md",
-        "docs/brd/app-hubs/12-assistant.md",
-    ] {
-        assert_says(path, &both);
-    }
-    assert_says(
-        "docs/architecture/06-security.md",
-        &[
-            "Listed folders have no execute right, so `./program` is refused there, also after the file was marked executable through `fchmod`. This is not a barrier: the system loader (`ld-linux`) or a program held in memory can still run what a command built. Such a program has the same rules as the command.",
-            "A command can change the mode, the times and, to another group of the user, the group of the user's own files in a \"Read\" folder. It cannot change their content or owner. Another person in that group may then be able to read them.",
-            "Signals stay refused on every kernel",
-            "one system call more than a command, `fchmodat`",
-            "A command cannot set or remove them. The call `fsetxattr` is refused with \"not supported\", all others with \"not permitted\" or \"not implemented\"",
-            "newer kernels let `uretprobe` (335) and `uprobe` (336) pass every seccomp filter",
-            "`crash_limit`",
-        ],
-    );
-    assert_says(
-        "docs/brd/app-hubs/12-assistant.md",
-        &[
-            "listed folders have no execute right",
-            "This is not a barrier",
-            "a command can change the mode, the times and the group of the user's own files in a \"Read\" folder, but not their content or owner",
-        ],
-    );
-}
-
-/// A person reads them before turning host control on or going back to an older version (AC43).
-#[test]
-fn known_defects_exceptions_and_risks_are_in_the_changelog() {
+fn upgrade_steps_are_in_the_changelog() {
     let text = read("CHANGELOG.md");
     let (_, release) = text.split_once("\n## 2.43.0\n").expect("the release");
     let (release, _) = release.split_once("\n## ").expect("the release before it");
     for sentence in [
-        "Known defects with more than one hub on a machine:",
-        "Processes of a host command can survive a restart of their hub",
-        "A new host command that nobody confirmed can show \"Done, exit code 0\"",
-        "Host control is off on every Mac in this version.",
-        "**On newer systems, such as Ubuntu 26.04,** `tail -f` and Python's `multiprocessing.Process` fail there too.",
-        "a file that a command wrote runs with your full rights if you, a stage session, git or an editor runs it later",
-        LOGIN_FIRST,
         "set `AIDLC_VERSION=2.43.0` in `deploy/.env`",
         "Coming from 2.41.0?",
     ] {
         assert!(release.contains(sentence), "it does not say: {sentence}");
-    }
-}
-
-/// D3: the sandbox allows what `rust-coreutils` 0.8.0 asks for, but only newer kernels answer it.
-#[test]
-fn kernel_limit_of_the_first_tools_of_ubuntu_26_04_is_documented() {
-    for path in ["docs/architecture/06-security.md", "CHANGELOG.md"] {
-        assert_says(
-            path,
-            &["On a kernel older than Linux 6.4, `ls`, `cat`, `cp` and other basic tools crash with it: update `rust-coreutils` to 0.10.0 or newer."],
-        );
     }
 }
 
@@ -159,9 +105,9 @@ fn documents_name_no_update_from_the_app() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-/// The command that shows whether the reviewed sandbox changed names every part of it.
+/// The command that shows whether the reviewed guards changed names every part of them.
 #[test]
-fn review_command_names_the_files_of_the_sandbox() {
+fn review_command_names_the_reviewed_files() {
     let text = read("docs/architecture/06-security.md");
     let (_, command) = text
         .split_once("git diff <reviewed commit>..<PR head> -- ")

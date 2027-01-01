@@ -126,10 +126,6 @@ The `aidlc-user` volume on `/home/aidlc` keeps the gh and Claude Code logins acr
 
 A container has no OS keychain, so the image sets `DTECH_AIDLC_SECRET_DIR=/data/secrets`: AI keys, Claude tokens and the PAT are 0600 files on the `aidlc-home` volume. Treat that volume, and its backups, as secret.
 
-## Host control
-
-The Assistant's [host commands](../docs/architecture/06-security.md#host-commands-of-the-assistant) run inside the container, as user `aidlc`, with the same sandbox as a direct install. `compose.yaml` gives the container no extra rights for it. The kernel of the Docker host needs Landlock; if it lacks it, Settings → Host control says so and nothing runs. The work folder is on the `aidlc-user` volume.
-
 ## Upgrade
 
 The restart ends running sessions, so upgrade when none runs. Use the same `AIDLC_*` values as before (see `deploy/.env` above).
@@ -155,4 +151,4 @@ On `arm64`, or if you want to, build from source with both files. The version is
 git pull && docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml up -d --build
 ```
 
-**First upgrade to 2.43.0:** up to 2.42.1, `compose.yaml` built the image itself. Now it pulls the published one. The service and volume names are the same, so the `/data` volume keeps the database and token. Host control is new, and off after the upgrade.
+**First upgrade to 2.43.0:** up to 2.42.1, `compose.yaml` built the image itself. Now it pulls the published one. The service and volume names are the same, so the `/data` volume keeps the database and token.

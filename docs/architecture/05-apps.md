@@ -51,7 +51,6 @@ flowchart LR
 | App | `GET /api/app` | both |
 | Telemetry | `GET /api/events` (with `removed`, the intents Monitor hides), `GET /api/usage` (with `GET /api/assistant` the only routes that take a query string) | both |
 | Machine settings | `GET/PUT /api/settings/access`, `/api/settings/registry` | both |
-| Host control | `GET/PUT /api/settings/host-control`, `POST /api/settings/host-control/check`; `GET /api/assistant/host-actions/{id}`, `POST …/{id}/stop` | hub |
 | Extensions | `GET /api/extensions[/<kind>/<name>]`; `PUT /api/extensions/hub/<kind>/<name>` (repo layer: 403) | both / hub |
 | Hub settings | `GET/PUT general · repos · workflow · github · ai`; `GET agents`; `POST repos/check · ai/test · github/test`; `GET/POST/DELETE github/login` | hub |
 | Tasks | `GET/POST /api/tasks`; `GET/PUT /api/tasks/{id}`; `GET /api/tasks/{id}/deletion` (the plan of a deletion); `POST /api/tasks/{id}/delete` (`{plan, losses?}`, the codes of what was shown; 409 `plan_changed` and `unsaved_work` carry the new plan), `/api/tasks/{id}/intents`, `/api/tasks/{id}/done`, `/api/tasks/{id}/suggest-title` | hub |
@@ -81,7 +80,6 @@ Leptos with SSR plus WASM hydrate. The server render never reads the token, so a
 | `extensions.rs` · `settings.rs` | Extension layers and wizard · settings panels in an ARIA tablist |
 | `session_panel.rs` | The Session part of the Run log tab, with Compact |
 | `assistant.rs`, `assistant_{rail,log,composer,icon}.rs` · `resources.rs` | The Assistant page: its state and the rule of "Try again"; the side column with chats and memory, the conversation with the proposal cards, the message field, the icons · its resource numbers |
-| `host_card.rs` · `settings_host.rs` | The card of a host command with its output and Stop · the tab Host control |
 | `chart.rs` | Chart.js through a `wasm_bindgen` extern; configs go through `JSON.parse` (no eval); callbacks are Rust closures |
 | `format.rs` | Presentation helpers |
 
@@ -89,7 +87,7 @@ Styling is Tailwind v4 compiled by cargo-leptos from `crates/web/style/tailwind.
 
 ## CLI ↔ web parity
 
-`core::parity::ROWS` maps each web route (method, route, body) to its CLI command and to the core function both call. `parity::missing` is checked against the web's `METHODS` table and in `tests/parity.rs`, so a new route without a CLI command (or the reverse) fails the build's tests. The routes of the Assistant and of host control, and `GET /api/resources`, have the command `none` on purpose: the CLI must not offer agents a way to confirm a proposal or turn on host control.
+`core::parity::ROWS` maps each web route (method, route, body) to its CLI command and to the core function both call. `parity::missing` is checked against the web's `METHODS` table and in `tests/parity.rs`, so a new route without a CLI command (or the reverse) fails the build's tests. The routes of the Assistant and `GET /api/resources` have the command `none` on purpose: the CLI must not offer agents a way to confirm a proposal.
 
 ## v4 UI impact
 

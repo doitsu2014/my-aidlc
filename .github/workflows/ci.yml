@@ -83,8 +83,8 @@ jobs:
         run: cargo clippy --locked -p dtech-aidlc-core -p dtech-aidlc --all-targets -- -D warnings
 
   # The image: the manual upgrade from two older versions.
-  host-docker:
-    name: host-docker
+  docker-upgrade:
+    name: docker-upgrade
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     env:

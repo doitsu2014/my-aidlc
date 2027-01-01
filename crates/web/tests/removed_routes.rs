@@ -4,7 +4,7 @@ use dtech_aidlc_core::{home, hub};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -141,5 +141,74 @@ fn tool_list_has_no_removed_tool() {
     assert_eq!(list.as_array().unwrap().len(), 9);
     for removed in ["host_command", "host_result_read", "shell command"] {
         assert!(!text.contains(removed), "{removed}: {text}");
+    }
+}
+
+/// What the search of AC18 may find: the history, the step that drops the two tables with its test
+/// and its data, and this file.
+const MAY_NAME_IT: [&str; 5] = [
+    "CHANGELOG.md",
+    "crates/core/src/db.rs",
+    "crates/web/tests/removed_routes.rs",
+    "tests/central_db.rs",
+    "tests/fixtures/hub-2.43.0/",
+];
+
+/// Files and folders of the repository that the removal deleted.
+const DELETED: [&str; 11] = [
+    "crates/core/src/host_control.rs",
+    "crates/core/src/host_run.rs",
+    "crates/core/src/host_run",
+    "crates/core/src/host_sandbox",
+    "crates/web/src/monitor/host.rs",
+    "crates/web/src/app/host_card.rs",
+    "crates/web/src/app/settings_host.rs",
+    "crates/web/browser-check/host-control.mjs",
+    "crates/web/tests/host",
+    "crates/web/tests/crash-helper.sh",
+    "crates/web/tests/old-coreutils.sh",
+];
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// AC18.
+#[test]
+fn repository_names_host_control_only_where_allowed() {
+    let pattern =
+        "host[-_ ](control|run|sandbox|command|supervise|inner|card|action|tidy)|landlock|seccomp";
+
+    let found = Command::new("git")
+        .args(["grep", "-liE", pattern, "--", ":/"])
+        .current_dir(repository())
+        .output()
+        .expect("git");
+
+    assert!(found.status.success(), "{found:?}");
+    let found = String::from_utf8(found.stdout).unwrap();
+    let names: Vec<&str> = found
+        .lines()
+        .map(|l| l.trim_start_matches("../"))
+        .filter(|l| !MAY_NAME_IT.iter().any(|allowed| l.starts_with(allowed)))
+        .collect();
+    assert!(names.is_empty(), "{names:?}");
+}
+
+/// AC18.
+#[test]
+fn deleted_files_and_crates_do_not_exist() {
+    let root = repository();
+    for path in DELETED {
+        assert!(!root.join(path).exists(), "{path}");
+    }
+    let tests = std::fs::read_dir(root.join("crates/web/tests")).unwrap();
+    for file in tests.map(|f| f.unwrap().file_name()) {
+        let name = file.to_string_lossy();
+        assert!(!name.starts_with("host_"), "{name}");
+    }
+    let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
+    for name in ["seccompiler", "landlock", "nix"] {
+        assert!(!lock.contains(&format!("name = \"{name}\"\n")), "{name}");
     }
 }

@@ -125,8 +125,6 @@ Then, on the web app's Settings (or with the CLI):
 
 A hub with no repos cannot pass Design. Keys and the PAT live only in the OS keychain (or in 0600 files under `DTECH_AIDLC_SECRET_DIR`); without one, only the `machine` profile and method A work.
 
-**Host control** is off. Turned on in Settings → Host control, it lets the Assistant propose shell commands for this machine; you confirm each one. Read [what a command can and cannot do](architecture/06-security.md#host-commands-of-the-assistant) first.
-
 If you keep a hub in git, ignore `.dtech-aidlc/intents/*/runs/`, `.dtech-aidlc/worktrees/`, `.dtech-aidlc/repos/`, `.dtech-aidlc/gh-b/` and `.dtech-aidlc/ai-test/`.
 
 ## 6. Upgrade
@@ -168,7 +166,7 @@ Tasks, intents, chats and settings stay. Project extensions in `.dtech-aidlc/age
 Take the steps above. Two things are special:
 
 - 2.43.0 is the first version with archives, so your programs are probably from `cargo install`. Then the folder of steps 1 and 5 is `~/.cargo/bin`.
-- Host control is new, and off after the upgrade. The machine database gets two new tables; 2.42.1 can still open it.
+- To go back to an older version, put the copy of step 4 back.
 
 ### Upgrade a build from source
 
@@ -184,4 +182,4 @@ cargo install --path crates/cli --locked
 
 `dtech-aidlc-web` listens on `127.0.0.1` only, port `--port <n>`, else the saved port (`dtech-aidlc port <n>`), else 7420. It prints the URL with the access token once; `dtech-aidlc token show` prints it again. `DTECH_AIDLC_HOME=<absolute path>` moves `~/.dtech-aidlc`, useful to try things without touching your real registry.
 
-Only the token guards the app. If others can reach your hub, for example through a tunnel or a proxy, put a login in front of it before you turn host control on.
+Only the token guards the app. If others can reach your hub, for example through a tunnel or a proxy, put a login in front of it.
