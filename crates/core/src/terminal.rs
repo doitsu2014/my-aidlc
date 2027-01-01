@@ -638,7 +638,7 @@ impl Clock for SystemClock {
 }
 
 /// Whether a terminal had neither input nor output since `last_ms` for so long that it closes.
-pub fn is_idle(clock: &impl Clock, last_ms: i64) -> bool {
+pub fn is_idle(clock: &(impl Clock + ?Sized), last_ms: i64) -> bool {
     clock.now_ms() - last_ms >= IDLE_MS
 }
 
@@ -798,6 +798,16 @@ fn withdraw(home: &Path, key: &str, event: &str, via: Via) -> Result<(), String>
         eprintln!("audit: append failed for terminal {event}");
     }
     Ok(())
+}
+
+/// Writes that a terminal opened or closed, with `details` such as the reason. Never what was typed
+/// or shown.
+pub fn record(home: &Path, event: &str, details: &[(&str, &str)]) -> Result<(), String> {
+    let mut line = audit_line(event, Via::Board);
+    for (name, value) in details {
+        line[*name] = json!(value);
+    }
+    audit::append(Scope::Machine(home), AUDIT_LOG, &line)
 }
 
 fn audit_line(event: &str, via: Via) -> Value {

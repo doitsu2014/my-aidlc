@@ -531,6 +531,63 @@ pub const ROWS: &[Row] = &[
         "none",
         "assistant::clear_memory",
     ),
+    // Terminal view. Only `dtech-aidlc terminal on` turns it on; the route refuses that.
+    row(
+        "GET",
+        "/api/assistant/terminal",
+        "",
+        "terminal",
+        "terminal::settings",
+    ),
+    row(
+        "PUT",
+        "/api/assistant/terminal",
+        "on",
+        "terminal",
+        "terminal::turn_off",
+    ),
+    row(
+        "PUT",
+        "/api/assistant/terminal",
+        "skip_permissions",
+        "none",
+        "terminal::set_skip",
+    ),
+    row(
+        "POST",
+        "/api/assistant/terminal/open",
+        "",
+        "none",
+        "terminal_pty::Shell::open",
+    ),
+    row(
+        "POST",
+        "/api/assistant/terminal/close",
+        "",
+        "none",
+        "terminal_pty::Shell::close",
+    ),
+    row(
+        "POST",
+        "/api/assistant/terminal/input",
+        "",
+        "none",
+        "terminal_pty::Shell::write",
+    ),
+    row(
+        "POST",
+        "/api/assistant/terminal/claude",
+        "",
+        "none",
+        "terminal::enter",
+    ),
+    row(
+        "GET",
+        "/api/assistant/terminal/stream",
+        "",
+        "none",
+        "terminal_pty::Shell::output",
+    ),
     // Images are added on a page, where a person sees them and the notice.
     row("GET", "/api/images/*", "", "none", "images::read"),
     row(

@@ -280,6 +280,13 @@ async fn api(State(ctx): State<Arc<Ctx>>, req: axum::extract::Request) -> axum::
     let Some(mut r) = parts.extensions.get::<Request>().cloned() else {
         return to_axum(http::Response::err(500, "internal_error"));
     };
+    if r.path == super::terminal::STREAM {
+        // `guard` has checked method, host and origin.
+        return match http::authorize(&r, &ctx) {
+            Ok(token) => super::terminal::stream(&ctx, r.query.as_deref(), token).await,
+            Err(refused) => to_axum(refused),
+        };
+    }
     let upload = http::is_upload(&r.method, &r.path);
     let mut _place = None;
     if upload {

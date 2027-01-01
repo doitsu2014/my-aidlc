@@ -1,0 +1,671 @@
+//! The one terminal of a hub while it is open: who may use it, who looks at it and what ends it.
+//! It follows the switch, which the command line changes from another process.
+
+use super::http::ct_eq;
+use axum::body::{Body, Bytes};
+use dtech_aidlc_core::terminal::{
+    self, Clock, Event, Input, Pty, Session, Settings, State, SystemClock, MAX_VIEWERS,
+};
+use dtech_aidlc_core::terminal_pty::{Output, Shell, Size};
+use dtech_aidlc_core::{home, util};
+use hyper::body::Frame;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::task::{Context, Poll};
+use std::time::Duration;
+use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
+
+/// How often an open terminal and a stream look whether they may go on.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// Of the looks of a stream, every so many send a comment that keeps the connection open.
+const KEEP_ALIVE: u32 = 10;
+/// The output of one event.
+const EVENT_BYTES: usize = 32 * 1024;
+
+/// Why a request is refused.
+#[derive(Debug)]
+pub(crate) enum Refused {
+    NotAvailable,
+    Off,
+    NoTerminal,
+    /// The program in the terminal does not read.
+    InputWaits,
+    TooManyViewers,
+    Settings,
+    Audit,
+    Stopping,
+    NotStarted(io::Error),
+}
+
+pub(crate) struct Service {
+    home: PathBuf,
+    clock: Arc<dyn Clock + Send + Sync>,
+    /// Held while a terminal opens or closes, which can take seconds. Taken before `inner`.
+    life: Mutex<Life>,
+    /// Held for moments only.
+    inner: Mutex<Inner>,
+    viewers: Arc<Semaphore>,
+    /// Tells the streams about new output and a new state.
+    news: Arc<watch::Sender<()>>,
+}
+
+#[derive(Default)]
+struct Life {
+    /// The hub stops: no terminal opens any more.
+    stopping: bool,
+}
+
+struct Inner {
+    session: Session,
+    open: Option<Open>,
+    /// Where the output of the next terminal starts. Positions never repeat while the hub runs, so
+    /// a page cannot go on in another terminal by mistake.
+    next_start: u64,
+}
+
+#[derive(Clone)]
+struct Open {
+    shell: Arc<Shell>,
+    start: u64,
+    last_use_ms: Arc<AtomicI64>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Service {
+    pub(crate) fn new(home: &Path) -> Arc<Service> {
+        Service::with(home, Arc::new(SystemClock), State::at_start(false))
+    }
+
+    /// As on a system without Terminal view.
+    #[cfg(test)]
+    pub(crate) fn not_available(home: &Path) -> Arc<Service> {
+        Service::with(home, Arc::new(SystemClock), State::NotAvailable)
+    }
+
+    fn with(home: &Path, clock: Arc<dyn Clock + Send + Sync>, state: State) -> Arc<Service> {
+        Arc::new(Service {
+            home: home.to_owned(),
+            clock,
+            life: Mutex::default(),
+            inner: Mutex::new(Inner {
+                session: Session::new(state),
+                open: None,
+                next_start: 0,
+            }),
+            viewers: Arc::new(Semaphore::new(MAX_VIEWERS)),
+            news: Arc::new(watch::channel(()).0),
+        })
+    }
+
+    pub(crate) fn available(&self) -> bool {
+        lock(&self.inner).session.state() != State::NotAvailable
+    }
+
+    /// Reads the switch and takes it over. A terminal that is open closes soon after "off", but
+    /// from here on nothing more is let in.
+    fn read_switch(&self) -> Result<Settings, Refused> {
+        let settings = terminal::settings(&self.home).map_err(|_| Refused::Settings)?;
+        let event = if settings.on {
+            Event::TurnedOn
+        } else {
+            Event::TurnedOff
+        };
+        self.happened(event);
+        Ok(settings)
+    }
+
+    fn happened(&self, event: Event) {
+        let mut inner = lock(&self.inner);
+        let before = inner.session.state();
+        inner.session.handle(Input::Terminal(event));
+        if inner.session.state() != before {
+            self.news.send_replace(());
+        }
+    }
+
+    pub(crate) fn require_on(&self) -> Result<(), Refused> {
+        if !self.available() {
+            Err(Refused::NotAvailable)
+        } else if self.read_switch()?.on {
+            Ok(())
+        } else {
+            Err(Refused::Off)
+        }
+    }
+
+    /// Takes the switch over and closes the terminal if it does not allow it any more.
+    pub(crate) fn follow_switch(&self) {
+        // When the switch cannot be read, the terminal stays; its streams end.
+        let _ = self.read_switch();
+        if lock(&self.inner).is_left_open() {
+            self.close_if("turned_off", Inner::is_left_open);
+        }
+    }
+
+    /// Opens the terminal, or keeps the one that is open.
+    pub(crate) fn open(
+        self: &Arc<Self>,
+        folder: &Path,
+        env: &[(String, String)],
+        size: Size,
+    ) -> Result<(), Refused> {
+        let life = lock(&self.life);
+        if life.stopping {
+            return Err(Refused::Stopping);
+        }
+        self.require_on()?;
+        if lock(&self.inner).is_left_open() {
+            self.close_now("turned_off");
+        }
+        if lock(&self.inner).open.is_some() {
+            return Ok(());
+        }
+        terminal::record(&self.home, "open", &[]).map_err(|_| Refused::Audit)?;
+        let last_use_ms = Arc::new(AtomicI64::new(self.clock.now_ms()));
+        let (clock, used, news) = (
+            Arc::clone(&self.clock),
+            Arc::clone(&last_use_ms),
+            Arc::clone(&self.news),
+        );
+        let started = Shell::open(env, folder, size, move || {
+            used.store(clock.now_ms(), Ordering::Relaxed);
+            news.send_replace(());
+        });
+        let shell = match started {
+            Ok(shell) => Arc::new(shell),
+            Err(e) => {
+                self.record_close("not_started");
+                return Err(Refused::NotStarted(e));
+            }
+        };
+        {
+            let mut inner = lock(&self.inner);
+            inner.open = Some(Open {
+                shell: Arc::clone(&shell),
+                start: inner.next_start,
+                last_use_ms,
+            });
+            inner.session.handle(Input::Terminal(Event::TerminalOpened));
+        }
+        self.news.send_replace(());
+        let (service, shell) = (Arc::downgrade(self), Arc::downgrade(&shell));
+        std::thread::spawn(move || watch_over(&service, &shell));
+        Ok(())
+    }
+
+    /// Ends the terminal with its programs; nothing when none is open. Waits for the end.
+    pub(crate) fn close(&self, reason: &str) {
+        self.close_if(reason, |_| true);
+    }
+
+    /// Another terminal may be open by the time that `life` is free, so `applies` is asked then.
+    fn close_if(&self, reason: &str, applies: impl FnOnce(&Inner) -> bool) {
+        let _life = lock(&self.life);
+        let applies = applies(&lock(&self.inner));
+        if applies {
+            self.close_now(reason);
+        }
+    }
+
+    /// For a hub that stops: closes the terminal and opens no other one.
+    pub(crate) fn shutdown(&self) {
+        let mut life = lock(&self.life);
+        life.stopping = true;
+        self.close_now("hub_stopped");
+    }
+
+    /// The caller holds `life`.
+    fn close_now(&self, reason: &str) {
+        let open = {
+            let mut inner = lock(&self.inner);
+            let Some(open) = inner.open.take() else {
+                return;
+            };
+            inner.session.handle(Input::Terminal(Event::TerminalClosed));
+            open
+        };
+        self.news.send_replace(());
+        open.shell.close();
+        lock(&self.inner).next_start = open.start + open.shell.position() + 1;
+        self.record_close(reason);
+    }
+
+    fn record_close(&self, reason: &str) {
+        if terminal::record(&self.home, "close", &[("reason", reason)]).is_err() {
+            eprintln!("audit: append failed for terminal close");
+        }
+    }
+
+    fn current(&self) -> Result<Open, Refused> {
+        self.require_on()?;
+        let inner = lock(&self.inner);
+        if inner.is_left_open() {
+            return Err(Refused::NoTerminal);
+        }
+        inner.open.clone().ok_or(Refused::NoTerminal)
+    }
+
+    pub(crate) fn input(&self, text: &str) -> Result<(), Refused> {
+        let open = self.current()?;
+        open.last_use_ms
+            .store(self.clock.now_ms(), Ordering::Relaxed);
+        open.shell
+            .write(text.as_bytes())
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::WouldBlock => Refused::InputWaits,
+                _ => Refused::NoTerminal,
+            })
+    }
+
+    pub(crate) fn resize(&self, size: Size) -> Result<(), Refused> {
+        let open = self.current()?;
+        open.shell.resize(size).map_err(|_| Refused::NoTerminal)
+    }
+
+    /// `{on, available, state, lock, session, mode, skip_permissions, position, viewers}`.
+    pub(crate) fn view(&self) -> Result<Value, Refused> {
+        let settings = self.read_switch()?;
+        let mut view = self.state(settings);
+        let inner = lock(&self.inner);
+        view["position"] = json!(inner
+            .open
+            .as_ref()
+            .map_or(inner.next_start, |o| o.start + o.shell.position()));
+        Ok(view)
+    }
+
+    /// The view without the position, which changes with every output.
+    fn state(&self, settings: Settings) -> Value {
+        let inner = lock(&self.inner);
+        let state = inner.session.state();
+        let locked = inner
+            .session
+            .lock()
+            .map(|why| json!({"reason": why.as_str(), "message": why.sentence()}));
+        json!({
+            "on": !matches!(state, State::Off | State::NotAvailable),
+            "available": state != State::NotAvailable,
+            "state": state.as_str(),
+            "lock": locked,
+            "session": null,
+            "mode": null,
+            "skip_permissions": settings.skip_permissions,
+            "viewers": MAX_VIEWERS - self.viewers.available_permits(),
+        })
+    }
+
+    /// Once a second while `shell` is open. Whether it still is.
+    fn look(&self, shell: &Shell) -> bool {
+        self.follow_switch();
+        let last_use_ms = match &lock(&self.inner).open {
+            Some(open) if open.is(shell) => open.last_use_ms.load(Ordering::Relaxed),
+            _ => return false,
+        };
+        let reason = if shell.has_ended() {
+            "shell_ended"
+        } else if terminal::is_idle(&*self.clock, last_use_ms) {
+            "idle"
+        } else {
+            return true;
+        };
+        self.close_if(reason, |inner| {
+            inner.open.as_ref().is_some_and(|o| o.is(shell))
+        });
+        false
+    }
+
+    /// The output from `from` on as server-sent events, until the terminal closes, Terminal view
+    /// is turned off or `token` is not the token of the hub any more.
+    pub(crate) async fn stream(
+        self: &Arc<Self>,
+        from: u64,
+        token: String,
+    ) -> Result<Body, Refused> {
+        let service = Arc::clone(self);
+        let (open, settings) = blocking(move || {
+            let open = service.current()?;
+            Ok((open, service.read_switch()?))
+        })
+        .await
+        .unwrap_or(Err(Refused::Settings))?;
+        let place = Arc::clone(&self.viewers)
+            .try_acquire_owned()
+            .map_err(|_| Refused::TooManyViewers)?;
+        let (events, body) = mpsc::channel(1);
+        let viewer = Viewer {
+            service: Arc::clone(self),
+            open,
+            position: from,
+            token,
+            settings,
+            shown: Value::Null,
+            _place: place,
+        };
+        tokio::spawn(viewer.run(events));
+        Ok(Body::new(Events(body)))
+    }
+
+    /// The settings, as long as `token` is the token of the hub and Terminal view is on.
+    fn still_allowed(&self, token: &str) -> Option<Settings> {
+        let now = home::token(&self.home).ok()?;
+        let settings = self.read_switch().ok()?;
+        (ct_eq(now.as_bytes(), token.as_bytes()) && settings.on).then_some(settings)
+    }
+}
+
+impl Open {
+    fn is(&self, shell: &Shell) -> bool {
+        std::ptr::eq(Arc::as_ptr(&self.shell), shell)
+    }
+}
+
+impl Inner {
+    /// Whether the terminal is open although the rules say that it is closed: it was turned off.
+    fn is_left_open(&self) -> bool {
+        self.open.is_some() && matches!(self.session.state(), State::Off | State::Closed)
+    }
+}
+
+/// Runs on a thread of its own while the terminal is open. It keeps neither of them alive.
+fn watch_over(service: &Weak<Service>, shell: &Weak<Shell>) {
+    loop {
+        std::thread::sleep(LOOK_EVERY);
+        let (Some(service), Some(shell)) = (service.upgrade(), shell.upgrade()) else {
+            return;
+        };
+        if !service.look(&shell) {
+            return;
+        }
+    }
+}
+
+/// `None` when it panicked or the hub stops.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(f).await.ok()
+}
+
+// The stream
+
+/// One page that looks at the terminal.
+struct Viewer {
+    service: Arc<Service>,
+    open: Open,
+    position: u64,
+    token: String,
+    settings: Settings,
+    /// The state that the page knows.
+    shown: Value,
+    _place: OwnedSemaphorePermit,
+}
+
+impl Viewer {
+    /// Ends when the page is gone, also one that does not read: `server` cuts its connection.
+    async fn run(mut self, events: mpsc::Sender<Bytes>) {
+        let mut news = self.service.news.subscribe();
+        let mut looks = tokio::time::interval(LOOK_EVERY);
+        let mut looked = 0;
+        let mut waiting = VecDeque::new();
+        loop {
+            news.borrow_and_update();
+            if waiting.is_empty() {
+                let is_last = self.collect(&mut waiting);
+                if is_last {
+                    for event in waiting {
+                        if events.send(event).await.is_err() {
+                            return;
+                        }
+                    }
+                    return;
+                }
+            }
+            tokio::select! {
+                // The look comes first, so that much output cannot put it off.
+                biased;
+                _ = looks.tick() => {
+                    let (service, token) = (Arc::clone(&self.service), self.token.clone());
+                    match blocking(move || service.still_allowed(&token)).await.flatten() {
+                        Some(settings) => self.settings = settings,
+                        None => return,
+                    }
+                    looked += 1;
+                    if looked % KEEP_ALIVE == 0 {
+                        waiting.push_back(Bytes::from_static(b":\n\n"));
+                    }
+                }
+                () = events.closed() => return,
+                place = events.reserve(), if !waiting.is_empty() => match (place, waiting.pop_front()) {
+                    (Ok(place), Some(event)) => place.send(event),
+                    _ => return,
+                },
+                heard = news.changed(), if waiting.is_empty() => if heard.is_err() {
+                    return;
+                },
+            }
+        }
+    }
+
+    /// Puts what the page does not know yet into `events`. Whether nothing can follow.
+    fn collect(&mut self, events: &mut VecDeque<Bytes>) -> bool {
+        let is_open = {
+            let inner = lock(&self.service.inner);
+            let same = inner.open.as_ref().is_some_and(|o| o.is(&self.open.shell));
+            same && !inner.is_left_open()
+        };
+        let state = self.service.state(self.settings);
+        if state != self.shown {
+            events.push_back(event("state", None, &state.to_string()));
+            self.shown = state;
+        }
+        if !is_open {
+            return true;
+        }
+        let start = self.open.start;
+        let read = |from: u64| match from.checked_sub(start) {
+            Some(from) => self.open.shell.output(from, EVENT_BYTES),
+            None => Output::Gone { start: 0 },
+        };
+        let mut output = read(self.position);
+        if let Output::Gone { start: kept } = output {
+            self.position = start + kept;
+            let data = json!({"position": self.position}).to_string();
+            events.push_back(event("reset", Some(self.position), &data));
+            output = read(self.position);
+        }
+        match output {
+            Output::Bytes { bytes, position } if !bytes.is_empty() => {
+                self.position = start + position;
+                let data = util::base64(&bytes);
+                events.push_back(event("output", Some(self.position), &data));
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+/// `data` has no line break.
+fn event(name: &str, id: Option<u64>, data: &str) -> Bytes {
+    let id = id.map_or_else(String::new, |id| format!("id: {id}\n"));
+    format!("event: {name}\n{id}data: {data}\n\n").into()
+}
+
+/// The body of the answer: what the viewer sends, until it ends.
+struct Events(mpsc::Receiver<Bytes>);
+
+impl hyper::body::Body for Events {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0
+            .poll_recv(cx)
+            .map(|next| next.map(|b| Ok(Frame::data(b))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dtech_aidlc_core::audit::{self, Scope, Via};
+    use dtech_aidlc_core::terminal::{AUDIT_LOG, IDLE_MS};
+
+    const SIZE: Size = Size { cols: 80, rows: 24 };
+
+    /// A folder name that no other test has.
+    fn unique() -> String {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("{}-{}-{n}", std::process::id(), util::now_ms())
+    }
+
+    #[derive(Default)]
+    struct FakeClock(AtomicI64);
+
+    impl Clock for FakeClock {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    struct Fixture {
+        home: PathBuf,
+        clock: Arc<FakeClock>,
+        service: Arc<Service>,
+    }
+
+    impl Fixture {
+        /// A hub with Terminal view on.
+        fn new() -> Fixture {
+            let home = std::env::temp_dir().join(format!("dtech-terminal-{}", unique()));
+            std::fs::create_dir_all(&home).unwrap();
+            terminal::turn_on(&home, Via::Cli).unwrap();
+            let clock = Arc::<FakeClock>::default();
+            let service = Service::with(&home, clock.clone(), State::at_start(false));
+            Fixture {
+                home,
+                clock,
+                service,
+            }
+        }
+
+        fn open(&self) -> Result<Arc<Shell>, Refused> {
+            self.service.open(&self.home, &[], SIZE)?;
+            Ok(self.service.current()?.shell)
+        }
+
+        fn state(&self) -> Value {
+            self.service.view().unwrap()["state"].clone()
+        }
+
+        fn audit(&self) -> Vec<(String, Value)> {
+            audit::lines(Scope::Machine(&self.home), AUDIT_LOG)
+                .unwrap()
+                .iter()
+                .map(|l| (l["event"].as_str().unwrap().into(), l["reason"].clone()))
+                .collect()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.service.shutdown();
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
+    }
+
+    #[test]
+    fn open_without_audit_line_starts_no_shell() {
+        let f = Fixture::new();
+        dtech_aidlc_core::db::open(&f.home)
+            .unwrap()
+            .execute_batch("DROP TABLE audit")
+            .unwrap();
+
+        assert!(matches!(f.open(), Err(Refused::Audit)));
+
+        assert!(lock(&f.service.inner).open.is_none());
+        assert_eq!(f.state(), "closed");
+    }
+
+    #[test]
+    fn second_open_returns_the_same_terminal() {
+        let f = Fixture::new();
+
+        let (first, second) = (f.open().unwrap(), f.open().unwrap());
+
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(f.audit().len(), 2);
+    }
+
+    #[test]
+    fn idle_terminal_closes_after_12_hours() {
+        let f = Fixture::new();
+        let shell = f.open().unwrap();
+        // The prompt counts as output; after it the terminal is quiet.
+        while shell.position() == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        f.clock.0.store(IDLE_MS - 1, Ordering::Relaxed);
+        assert!(f.service.look(&shell));
+        assert_eq!(f.state(), "shell");
+
+        f.clock.0.store(2 * IDLE_MS, Ordering::Relaxed);
+        f.service.look(&shell);
+
+        assert_eq!(f.state(), "closed");
+        assert!(shell.has_ended());
+        assert_eq!(f.audit().last().unwrap(), &("close".into(), "idle".into()));
+    }
+
+    #[test]
+    fn terminal_closes_when_the_shell_ends() {
+        let f = Fixture::new();
+        let shell = f.open().unwrap();
+
+        f.service.input("exit\r").unwrap();
+        let start = std::time::Instant::now();
+        while f.state() != "closed" {
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        assert!(shell.has_ended());
+        drop(f.service.life.lock());
+        assert_eq!(
+            f.audit().last().unwrap(),
+            &("close".into(), "shell_ended".into())
+        );
+    }
+
+    #[test]
+    fn positions_of_the_next_terminal_are_new() {
+        let f = Fixture::new();
+        f.open().unwrap();
+        f.service.close("closed");
+        let end = f.service.view().unwrap()["position"].as_u64().unwrap();
+
+        f.open().unwrap();
+
+        assert!(f.service.current().unwrap().start >= end);
+    }
+
+    #[test]
+    fn open_after_shutdown_is_refused() {
+        let f = Fixture::new();
+        f.service.shutdown();
+
+        assert!(matches!(f.open(), Err(Refused::Stopping)));
+    }
+}

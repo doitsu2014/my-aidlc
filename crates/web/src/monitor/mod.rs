@@ -5,6 +5,9 @@
 mod assistant;
 pub mod http;
 mod server;
+mod terminal;
+#[cfg(unix)]
+mod terminal_service;
 
 use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::toolbox::{SystemRunner, Toolbox};
@@ -92,6 +95,8 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
             eprintln!("monitor: images: {e}");
         }
     }
+    #[cfg(unix)]
+    let terminal = terminal_service::Service::new(&home);
     let ctx = http::Ctx {
         home,
         port,
@@ -101,11 +106,16 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
         toolbox: Arc::new(Toolbox::new(Arc::new(SystemRunner))),
         #[cfg(unix)]
         replies: Arc::default(),
+        #[cfg(unix)]
+        terminal: Arc::clone(&terminal),
         uploads: Arc::new(tokio::sync::Semaphore::new(http::UPLOADS)),
     };
     #[cfg(unix)]
     let replies = Arc::clone(&ctx.replies);
     rt.block_on(server::serve(listener, Arc::new(ctx), stop));
+    // First what runs with the person's rights.
+    #[cfg(unix)]
+    terminal.shutdown();
     #[cfg(unix)]
     replies.shutdown();
     if let Some(r) = runner {

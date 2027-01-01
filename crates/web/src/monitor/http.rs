@@ -93,7 +93,7 @@ impl Response {
     }
 
     /// `{"error": code, "message": message}` (502 `gh_failed` carries gh's first stderr line).
-    fn err_msg(status: u16, code: &str, message: &str) -> Response {
+    pub(super) fn err_msg(status: u16, code: &str, message: &str) -> Response {
         let body = serde_json::json!({"error": code, "message": message});
         Response::err_json(status, code, body)
     }
@@ -124,6 +124,7 @@ pub(crate) fn reason(status: u16) -> &'static str {
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
         421 => "Misdirected Request",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
@@ -162,6 +163,9 @@ pub(crate) struct Ctx {
     /// The Assistant's replies: one at a time.
     #[cfg(unix)]
     pub(crate) replies: Arc<dtech_aidlc_core::assistant_run::Replies>,
+    /// Terminal view: one terminal per hub.
+    #[cfg(unix)]
+    pub(crate) terminal: Arc<super::terminal_service::Service>,
     /// The places of running image uploads (`UPLOADS`).
     pub(crate) uploads: Arc<tokio::sync::Semaphore>,
 }
@@ -415,6 +419,9 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
                 (Some(h), ["api", "intents", id, "artifacts", stage]) if hub_api(p) => {
                     put_artifact(h, id, stage, &obj)
                 }
+                (Some(h), ["api", "assistant", "terminal", rest @ ..]) if hub_api(p) => {
+                    super::terminal::write(ctx, h, rest, &obj)
+                }
                 (Some(h), ["api", "assistant", rest @ ..]) if hub_api(p) => {
                     super::assistant::write(ctx, h, put, rest, &obj)
                 }
@@ -542,6 +549,12 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/assistant/memory/clear", "POST"),
     ("/api/assistant/memory/*", "PUT"),
     ("/api/assistant/memory/*/delete", "POST"),
+    ("/api/assistant/terminal", "GET, PUT"),
+    ("/api/assistant/terminal/open", "POST"),
+    ("/api/assistant/terminal/close", "POST"),
+    ("/api/assistant/terminal/input", "POST"),
+    ("/api/assistant/terminal/claude", "POST"),
+    ("/api/assistant/terminal/stream", "GET"),
     ("/api/images/chat", "POST"),
     ("/api/images/task", "POST"),
     ("/api/settings/tools", "GET"),
@@ -657,7 +670,8 @@ fn hub_api(path: &str) -> bool {
         | ["api", "settings", "tools", "install"]
         | ["api", "resources"]
         | ["api", "assistant"]
-        | ["api", "assistant", "messages" | "stop" | "memory"]
+        | ["api", "assistant", "messages" | "stop" | "memory" | "terminal"]
+        | ["api", "assistant", "terminal", "open" | "close" | "input" | "claude" | "stream"]
         | ["api", "tasks" | "intents"] => true,
         ["api", "assistant", "actions" | "memory", id]
         | ["api", "assistant", "chats" | "memory", id, "delete"]
@@ -1019,6 +1033,7 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
     use dtech_aidlc_core::{changes, intent, mockups, proof, removal, stages, task, task_deletion};
     match segments(path)[..] {
         ["api", "resources"] => Response::json(dtech_aidlc_core::host_stats::read(&h.path)),
+        ["api", "assistant", "terminal"] => super::terminal::get(ctx),
         ["api", "assistant", ref rest @ ..] => super::assistant::get(ctx, h, rest, query),
         ["api", "images", id] => get_image(h, id),
         ["api", "intents"] => intent::status(&h.path, None).map_or_else(intent_err, Response::json),
@@ -2080,6 +2095,9 @@ pub(crate) mod tests {
             | ["api", "assistant", "chats" | "memory", _, "delete"]
             // Added with the images of messages and tasks.
             | ["api", "images", "chat" | "task"] => "POST",
+            // Added with Terminal view.
+            ["api", "assistant", "terminal"] => "GET, PUT",
+            ["api", "assistant", "terminal", "open" | "close" | "input" | "claude"] => "POST",
             ["api", "assistant", "memory"] => "GET, POST",
             ["api", "assistant", "memory", _] => "PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
@@ -2164,6 +2182,8 @@ pub(crate) mod tests {
             "DTECH_AIDLC_FAKE_KEYCHAIN".into(),
             parent.join("keychain").display().to_string(),
         )];
+        #[cfg(unix)]
+        let terminal = super::super::terminal_service::Service::new(&home);
         (
             Ctx {
                 home,
@@ -2174,6 +2194,8 @@ pub(crate) mod tests {
                 toolbox: Arc::new(Toolbox::new(Arc::new(RecordingRunner::default()))),
                 #[cfg(unix)]
                 replies: Arc::default(),
+                #[cfg(unix)]
+                terminal,
                 uploads: Arc::new(tokio::sync::Semaphore::new(UPLOADS)),
             },
             parent,
