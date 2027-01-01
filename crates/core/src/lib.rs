@@ -54,6 +54,7 @@ pub mod store;
 pub mod task;
 pub mod task_deletion;
 pub mod telemetry;
+pub mod terminal;
 pub mod title_suggest;
 pub mod toolbox;
 pub mod util;

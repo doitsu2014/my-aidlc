@@ -22,7 +22,7 @@ Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPR
 | `meta(key, value)` | `machine_imported` marker | migration |
 | `imported_roots(path, at)` | roots already imported | migration |
 | `roots(id, path UNIQUE, name UNIQUE, hub)` | the registry; order = `id` | `install` (repo), `init --hub` (hub), Settings → Registry |
-| `app(key, value)` | saved port (default 7420) | Settings → Access, `dtech-aidlc port` |
+| `app(key, value)` | saved port (default 7420); `terminal.on` and `terminal.skip_permissions`, `1` or no row (off) | Settings → Access, `dtech-aidlc port`, `dtech-aidlc terminal` |
 | `audit(id, scope, log, json)` | `scope` `machine` or the hub's key; `log` `settings`, `extensions`, `assistant` (confirmed proposals: the person, `via` `assistant`) or `removals` (`{id, outcome, by, origin, via, started_at, at, repos}`, `outcome` `started`, `removed` or `partial`; a task deletion adds `task`, `discarded_unsaved` and `discarded`) | `audit::record`, extension saves, `removal::remove`, `task_deletion::delete`, `assistant::confirm` |
 | `tasks(hub, id, n, json)` | hub tasks `{id, title, description, type, status, repo_hints, intents}` (`type` absent on older rows) | `task` |
 | `runner(hub, intent, json)` | runner state per intent | `runner::update` |

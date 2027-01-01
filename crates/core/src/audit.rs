@@ -2,8 +2,8 @@
 //! and the board audit the same way. Rows live in the machine database (`db`), table `audit`:
 //! `scope` is `machine` (registry, port, token) or the hub's `db::key`, `log` is `settings`,
 //! `extensions`, `removals` (who deleted an intent's worktrees, alone or with its task, see
-//! `removal` and `task_deletion`) or `assistant` (the proposals a person confirmed),
-//! `json` is one line. Values are never secrets: setters pass `"set"`, `"replaced"` or `"removed"` for keys
+//! `removal` and `task_deletion`), `assistant` (the proposals a person confirmed) or `terminal`
+//! (machine scope, see `terminal`), `json` is one line. Values are never secrets: setters pass `"set"`, `"replaced"` or `"removed"` for keys
 //! and tokens.
 
 use crate::{db, util};
@@ -64,7 +64,7 @@ pub fn record(scope: Scope, group: &str, changes: &[Change], via: Via) {
     }
 }
 
-/// Appends one line to `log` (`settings`, `extensions`, `removals` or `assistant`).
+/// Appends one line to `log` (`settings`, `extensions`, `removals`, `assistant` or `terminal`).
 pub fn append(scope: Scope, log: &str, line: &Value) -> Result<(), String> {
     append_all(scope, log, std::slice::from_ref(line))
 }

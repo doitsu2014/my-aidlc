@@ -4,8 +4,9 @@
 mod common;
 
 use common::tmp;
+use dtech_aidlc_core::audit::Via;
 use dtech_aidlc_core::keychain::Keychain;
-use dtech_aidlc_core::{spawn, stages};
+use dtech_aidlc_core::{spawn, stages, terminal};
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -125,6 +126,16 @@ fn baseline() -> Value {
 #[test]
 fn stage_session_at_any_time_equals_the_baseline() {
     let now = sessions(&Places::new());
+
+    assert!(now == baseline(), "{now:#}");
+}
+
+#[test]
+fn stage_session_with_permission_prompts_skipped_for_the_assistant_equals_the_baseline() {
+    let places = Places::new();
+    terminal::set_skip(&places.home, true, Via::Cli).unwrap();
+
+    let now = sessions(&places);
 
     assert!(now == baseline(), "{now:#}");
 }

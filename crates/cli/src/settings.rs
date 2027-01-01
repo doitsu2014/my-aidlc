@@ -5,7 +5,9 @@
 use crate::Args;
 use dtech_aidlc_core::audit::Via;
 use dtech_aidlc_core::keychain::Keychain;
-use dtech_aidlc_core::{config, extension, home, hub, intent, removal, repos, runner, spawn, util};
+use dtech_aidlc_core::{
+    config, extension, home, hub, intent, removal, repos, runner, spawn, terminal, util,
+};
 use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::path::PathBuf;
@@ -47,7 +49,10 @@ dtech-aidlc intent model <id> <model|default>
 dtech-aidlc registry                     the registered repos and hubs
 dtech-aidlc registry remove <name>       drop a registered folder that no longer exists
 dtech-aidlc port                         the saved dtech-aidlc-web port
-dtech-aidlc port <n> | port default      save the port (or go back to 7420) for the next start";
+dtech-aidlc port <n> | port default      save the port (or go back to 7420) for the next start
+dtech-aidlc terminal on | off | status   Terminal view of the Assistant: a shell in the browser with your rights on
+                                         this machine. Off by default. `on` is for people only: refused inside
+                                         an agent session, and not available on Windows";
 
 /// Why a command failed: bad usage (exit 2), a refusal from core (exit 1), or a result that is not
 /// complete, to print before exit 1.
@@ -71,10 +76,10 @@ fn usage<T>(msg: &str) -> Result<T, Fail> {
 }
 
 /// The commands this module owns: `settings`, `repos <sub>`, `extensions`, `intent`,
-/// `registry`, `port`.
+/// `registry`, `port`, `terminal`.
 pub fn owns(pos: &[String]) -> bool {
     match pos.first().map(String::as_str) {
-        Some("settings" | "extensions" | "intent" | "registry" | "port") => true,
+        Some("settings" | "extensions" | "intent" | "registry" | "port" | "terminal") => true,
         Some("repos") => pos.len() > 1,
         _ => false,
     }
@@ -167,6 +172,10 @@ pub fn run(a: &Args) -> Result<Value, Fail> {
             home::set_port(&home::dir()?, port, Via::Cli)?;
             Ok(json!({"port_saved": port, "restart_required": true}))
         }
+        ["terminal", verb @ ("on" | "off" | "status")] => {
+            only(a, &[])?;
+            terminal_switch(verb)
+        }
         _ => usage(&format!(
             "unknown command or wrong arguments: {}",
             p.join(" ")
@@ -197,6 +206,27 @@ fn ship(a: &Args, verb: &str, id: &str) -> Result<Value, Fail> {
         }
     };
     r.map_err(|e| Fail::Refused(e.message))
+}
+
+/// `terminal on|off|status`: the switch after the command, and the choice about permission prompts.
+fn terminal_switch(verb: &str) -> Result<Value, Fail> {
+    if verb == "on" && agent_session() {
+        return Err(Fail::Refused(
+            "only a person can turn on Terminal view, and this is an agent session. Run it in a plain terminal.".into(),
+        ));
+    }
+    let home = home::dir()?;
+    match verb {
+        "on" => terminal::turn_on(&home, Via::Cli)?,
+        "off" => terminal::turn_off(&home, Via::Cli)?,
+        _ => {}
+    }
+    let now = terminal::settings(&home)?;
+    Ok(json!({
+        "terminal": if now.on { "on" } else { "off" },
+        "available": terminal::AVAILABLE,
+        "skip_permissions": now.skip_permissions,
+    }))
 }
 
 /// Whether an agent runs this command: a Claude Code session, or one that the hub started.

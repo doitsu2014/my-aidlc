@@ -445,6 +445,7 @@ Add `--json` to any command. `dtech-aidlc help` prints the full list.
 | `dtech-aidlc init --hub <dir> [--name "<n>"]` | create and register a hub |
 | `dtech-aidlc registry` / `registry remove <name>` | registered repos and hubs / drop a missing one |
 | `dtech-aidlc port [<n>\|default]` / `token show\|rotate` | web app port / access token |
+| `dtech-aidlc terminal on\|off\|status` | Terminal view of the Assistant, off by default. `on` is for **you only** and is refused inside an agent session; not available on Windows |
 
 **Hub** (add `--hub <name>` when several hubs are registered)
 
