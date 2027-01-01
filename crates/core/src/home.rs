@@ -10,6 +10,16 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// Whether the variable `name` says where the programs of this machine keep their files: the hub,
+/// Claude Code and the Rust toolchain of the image. Only Terminal view asks, and it needs Unix.
+#[cfg(unix)]
+pub(crate) fn is_place(name: &str) -> bool {
+    matches!(
+        name,
+        "DTECH_AIDLC_HOME" | "CLAUDE_CONFIG_DIR" | "CARGO_HOME" | "RUSTUP_HOME"
+    )
+}
+
 pub const DEFAULT_PORT: u16 = 7420;
 
 /// Pure override rules; `dir()` feeds it the environment.
