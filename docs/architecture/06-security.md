@@ -153,8 +153,7 @@ A person, not an agent, reviews the sandbox before a release that changes it. Th
 
 ```sh
 git diff <reviewed commit>..<PR head> -- \
-  crates/core/src/host_sandbox crates/core/src/host_run crates/core/src/host_run.rs \
-  crates/core/src/host_control.rs crates/core/src/assistant.rs crates/core/src/assistant_tools.rs \
+  crates/core/src/assistant.rs crates/core/src/assistant_tools.rs \
   crates/core/src/db.rs crates/core/Cargo.toml crates/web/src/main.rs \
   crates/web/src/monitor/assistant.rs \
   crates/web/src/monitor/http.rs crates/web/src/monitor/mod.rs Cargo.lock

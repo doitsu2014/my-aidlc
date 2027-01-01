@@ -129,6 +129,7 @@ fn action_state(proposal: &Value) -> String {
         }
         "expired" => "Expired after 15 minutes. Nothing changed; ask for it again.".into(),
         "dismissed" => "Dismissed. Nothing changed.".into(),
+        "unavailable" => "No longer available: this version does not know this proposal.".into(),
         "done" => "Done. Confirmed by a person, through the Assistant.".into(),
         "failed" => format!("Not done: {}", text(&proposal["error"])),
         _ => {
@@ -155,6 +156,7 @@ fn card_look(state: &str) -> Look {
         "done" => ("Done", Icon::Check, "ok", "done"),
         "dismissed" => ("Dismissed", Icon::Minus, "", "dismissed"),
         "expired" => ("Expired", Icon::Clock, "", "expired"),
+        "unavailable" => ("No longer available", Icon::Minus, "", "expired"),
         "failed" => ("Not done", Icon::Cross, "err", "failed"),
         // `claimed`, and any state this page does not know.
         _ => ("Result unknown", Icon::Warning, "warn", "unknown"),
@@ -902,6 +904,7 @@ mod tests {
         for (state, want) in [
             ("open", "Nothing changes until you confirm."),
             ("expired", "Expired"),
+            ("unavailable", "No longer available"),
             ("dismissed", "Dismissed. Nothing changed."),
             (
                 "done",

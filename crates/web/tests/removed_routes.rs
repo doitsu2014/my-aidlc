@@ -130,3 +130,16 @@ fn settings_page_has_no_removed_tab() {
     assert!(!page.to_lowercase().contains("host-control"), "{page}");
     assert!(!page.to_lowercase().contains("host control"), "{page}");
 }
+
+/// AC19: the whole list, with its descriptions, says nothing about a command for the machine.
+#[test]
+fn tool_list_has_no_removed_tool() {
+    let list = dtech_aidlc_core::assistant_tools::tool_list();
+
+    let text = list.to_string();
+
+    assert_eq!(list.as_array().unwrap().len(), 9);
+    for removed in ["host_command", "host_result_read", "shell command"] {
+        assert!(!text.contains(removed), "{removed}: {text}");
+    }
+}

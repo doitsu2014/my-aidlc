@@ -169,10 +169,6 @@ fn review_command_names_the_files_of_the_sandbox() {
     let (command, _) = command.split_once("```").expect("the end of the command");
     let named: Vec<&str> = command.split_whitespace().filter(|w| *w != "\\").collect();
     for path in [
-        "crates/core/src/host_sandbox",
-        "crates/core/src/host_run",
-        "crates/core/src/host_run.rs",
-        "crates/core/src/host_control.rs",
         "crates/core/src/assistant.rs",
         "crates/core/src/assistant_tools.rs",
         "crates/core/src/db.rs",

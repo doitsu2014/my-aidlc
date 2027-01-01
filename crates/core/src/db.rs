@@ -241,28 +241,4 @@ mod tests {
         assert_eq!(count("SELECT COUNT(*) FROM session_live"), 0);
         assert_eq!(count("SELECT COUNT(*) FROM assistant_memory"), 0);
     }
-
-    /// AC2: a file of 2.42.1 gets the two new tables, empty: nothing turns host control on.
-    #[test]
-    fn version_3_file_opens_with_host_control_off() {
-        let home = std::env::temp_dir().join(format!("dtech-aidlc-db-v3-{}", util::uniq()));
-        drop(open(&home).unwrap());
-        let old = Connection::open(path(&home)).unwrap();
-        old.execute_batch(
-            "DROP TABLE host_control; DROP TABLE host_runs;
-             INSERT INTO assistant_actions(hub, chat, state, at_ms, json)
-             VALUES('h', 'c', 'done', 1, '{}');
-             PRAGMA user_version = 3;",
-        )
-        .unwrap();
-        drop(old);
-
-        let c = open(&home).unwrap();
-
-        let count = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
-        assert_eq!(count("PRAGMA user_version"), VERSION);
-        assert_eq!(count("SELECT COUNT(*) FROM host_control"), 0);
-        assert_eq!(count("SELECT COUNT(*) FROM host_runs"), 0);
-        assert_eq!(count("SELECT COUNT(*) FROM assistant_actions"), 1);
-    }
 }

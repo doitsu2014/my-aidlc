@@ -2,8 +2,8 @@
 //! and the board audit the same way. Rows live in the machine database (`db`), table `audit`:
 //! `scope` is `machine` (registry, port, token) or the hub's `db::key`, `log` is `settings`,
 //! `extensions`, `removals` (who deleted an intent's worktrees, alone or with its task, see
-//! `removal` and `task_deletion`), `assistant` (the proposals a person confirmed) or `host` (each host
-//! command, before and after it ran), `json` is one line. Values are never secrets: setters pass `"set"`, `"replaced"` or `"removed"` for keys
+//! `removal` and `task_deletion`) or `assistant` (the proposals a person confirmed),
+//! `json` is one line. Values are never secrets: setters pass `"set"`, `"replaced"` or `"removed"` for keys
 //! and tokens.
 
 use crate::{db, util};

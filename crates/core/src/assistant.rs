@@ -3,13 +3,12 @@
 //! person confirmed it. What it can do at most is the closed list of [`ActionKind`]: it can answer
 //! an intent's questions, approve or reject a ready stage (a deploy is approved on the intent page,
 //! which checks CI first) and go back to an earlier stage; a deletion or a setting cannot be
-//! expressed. A command for the hub's machine ([`ActionKind::HostCommand`]) is run by `host_run`,
-//! and only when a person turned host control on.
+//! expressed.
 
 use crate::ask::{refuse, Refused};
 use crate::audit::{self, Scope, Via};
 use crate::task::{self, Edit, TaskType};
-use crate::{db, host_control, images, intent, runner, util};
+use crate::{db, images, intent, runner, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -77,21 +76,6 @@ pub enum ActionKind {
         to: String,
         reason: String,
     },
-    /// Runs a shell command on the hub's machine, inside the sandbox.
-    HostCommand {
-        command: String,
-        folder: String,
-        limit_s: u64,
-        reason: String,
-    },
-}
-
-/// What a card showed of a host command when the person confirmed it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Shown {
-    pub command: String,
-    pub folder: String,
-    pub limit_s: u64,
 }
 
 fn invalid(message: impl Into<String>) -> Refused {
@@ -121,17 +105,6 @@ impl Taken {
         self.text("type")?.map(parse).transpose()
     }
 
-    fn seconds(&mut self, key: &str) -> Result<Option<u64>, Refused> {
-        let most = host_control::LONGEST_S;
-        match self.0.shift_remove(key) {
-            None => Ok(None),
-            Some(v) => match v.as_u64().filter(|n| (1..=most).contains(n)) {
-                None => Err(invalid(format!("{key} is a number from 1 to {most}"))),
-                n => Ok(n),
-            },
-        }
-    }
-
     fn object(&mut self, key: &str) -> Result<Option<Value>, Refused> {
         match self.0.shift_remove(key) {
             None | Some(Value::Null) => Ok(None),
@@ -152,6 +125,25 @@ impl Taken {
         let read = |v| serde_json::from_value(v).map_err(|_| invalid("repo_hints must be names"));
         self.0.shift_remove("repo_hints").map(read).transpose()
     }
+}
+
+/// The names of the kinds of [`ActionKind`].
+pub const KINDS: [&str; 10] = [
+    "create_task",
+    "edit_task",
+    "start",
+    "run",
+    "retry",
+    "pause",
+    "answer",
+    "approve",
+    "reject",
+    "go_back",
+];
+
+/// Whether this version can read the stored proposal: an older one could make other kinds.
+fn is_known(action: &Value) -> bool {
+    action["kind"].as_str().is_some_and(|k| KINDS.contains(&k))
 }
 
 impl ActionKind {
@@ -228,20 +220,6 @@ impl ActionKind {
                 to: t.stage("to")?,
                 reason: t.need("reason")?,
             },
-            "host_command" => {
-                let (command, folder) = (t.need("command")?, t.need("folder")?);
-                let reason = t.need("reason")?;
-                host_control::check_command(&command)?;
-                for text in [&folder, &reason] {
-                    host_control::check_visible(text)?;
-                }
-                ActionKind::HostCommand {
-                    command,
-                    folder,
-                    limit_s: t.seconds("limit_s")?.unwrap_or(host_control::USUAL_S),
-                    reason,
-                }
-            }
             other => return Err(invalid(format!("the Assistant cannot propose {other}"))),
         };
         match t.0.keys().next() {
@@ -262,7 +240,6 @@ impl ActionKind {
             ActionKind::Approve { .. } => "approve",
             ActionKind::Reject { .. } => "reject",
             ActionKind::GoBack { .. } => "go_back",
-            ActionKind::HostCommand { .. } => "host_command",
         }
     }
 
@@ -339,17 +316,6 @@ impl ActionKind {
                 put("to", Some(json!(to)));
                 put("reason", Some(json!(reason)));
             }
-            ActionKind::HostCommand {
-                command,
-                folder,
-                limit_s,
-                reason,
-            } => {
-                put("command", Some(json!(command)));
-                put("folder", Some(json!(folder)));
-                put("limit_s", Some(json!(limit_s)));
-                put("reason", Some(json!(reason)));
-            }
         }
         v
     }
@@ -357,7 +323,7 @@ impl ActionKind {
     /// What the proposal is about, as it is now: the proposal is refused once this changed.
     fn target(&self, c: &Connection, hub: &Path) -> Result<Value, Refused> {
         match self {
-            ActionKind::CreateTask { .. } | ActionKind::HostCommand { .. } => Ok(Value::Null),
+            ActionKind::CreateTask { .. } => Ok(Value::Null),
             ActionKind::EditTask { task, .. } | ActionKind::Start { task, .. } => {
                 let t = task::load_in(c, hub, task).map_err(of_task)?;
                 let kept = [
@@ -463,8 +429,6 @@ impl ActionKind {
                 let from = intent::current_of(hub, &intent).map_err(unavailable)?;
                 runner::go_back(hub, &intent, from, &to, &reason, now_ms).map(|_| intent)
             }
-            // `claim` never gives one without what the card showed.
-            ActionKind::HostCommand { .. } => Err(not_as_shown()),
         }
     }
 
@@ -472,10 +436,7 @@ impl ActionKind {
     fn about_an_intent(&self) -> bool {
         !matches!(
             self,
-            ActionKind::CreateTask { .. }
-                | ActionKind::EditTask { .. }
-                | ActionKind::Start { .. }
-                | ActionKind::HostCommand { .. }
+            ActionKind::CreateTask { .. } | ActionKind::EditTask { .. } | ActionKind::Start { .. }
         )
     }
 }
@@ -599,56 +560,15 @@ pub fn require_chat(hub: &Path, chat: &str) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Refused while a host command of the chat runs.
-pub fn require_no_host_run(hub: &Path, chat: &str) -> Result<(), Refused> {
-    no_host_run_in(&open()?, hub, chat)
-}
-
-fn no_host_run_in(c: &Connection, hub: &Path, chat: &str) -> Result<(), Refused> {
-    let runs: bool = c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM host_runs
-             WHERE hub = ?1 AND chat = ?2 AND state = 'running')",
-            params![db::key(hub), chat],
-            |r| r.get(0),
-        )
-        .map_err(unavailable)?;
-    if runs {
-        return Err(refuse(
-            409,
-            "host_running",
-            "A command of this chat is running. Wait for it or stop it.",
-        ));
-    }
-    Ok(())
-}
-
-/// `{state, exit, seconds, cut, error, text}` of a host command of this chat; `text` is its output.
-pub fn host_result(hub: &Path, chat: &str, id: i64, now_ms: i64) -> Result<Value, Refused> {
-    let found = rows(
-        "SELECT json_object('state', r.state, 'exit', r.exit, 'cut_bytes', r.cut, 'text', r.output,
-                'seconds', MAX(0, COALESCE(r.ended_ms, ?4) - r.started_ms) / 1000,
-                'error', json_extract(a.json, '$.error'))
-         FROM host_runs r JOIN assistant_actions a ON a.id = r.action AND a.hub = r.hub
-         WHERE r.hub = ?1 AND r.chat = ?2 AND r.action = ?3",
-        &[&db::key(hub), &chat, &id, &now_ms],
-    )?;
-    let first = found.get(0).cloned();
-    first.ok_or_else(|| refuse(404, "no_result", "no confirmed command of this chat"))
-}
-
-/// Deletes the chat with its messages, their images, its proposals and the output of its host
-/// commands. What was confirmed stays in the audit log.
+/// Deletes the chat with its messages, their images and its proposals. What was confirmed stays in the audit log.
 pub fn delete_chat(hub: &Path, chat: &str) -> Result<(), Refused> {
     require_chat(hub, chat)?;
-    require_no_host_run(hub, chat)?;
     // First, so that the chat is still there to be deleted again when it fails.
     images::delete_owner(hub, images::Owner::Chat(chat))?;
     let key = db::key(hub);
     let mut c = open()?;
     let tx = db::immediate(&mut c).map_err(unavailable)?;
-    no_host_run_in(&tx, hub, chat)?;
-    for table in ["assistant_messages", "assistant_actions", "host_runs"] {
+    for table in ["assistant_messages", "assistant_actions"] {
         let sql = format!("DELETE FROM {table} WHERE hub = ?1 AND chat = ?2");
         tx.execute(&sql, params![key, chat]).map_err(unavailable)?;
     }
@@ -780,9 +700,6 @@ pub fn messages(hub: &Path, chat: &str, after: i64) -> Result<Value, Refused> {
 pub fn propose(hub: &Path, chat: &str, input: &Value, now_ms: i64) -> Result<i64, Refused> {
     let action = ActionKind::parse(input)?;
     let c = open()?;
-    if let ActionKind::HostCommand { .. } = action {
-        host_control::require_on(&c, hub)?;
-    }
     let target = action.target(&c, hub)?;
     let stored = json!({"action": action.to_json(), "target": target});
     let known = c
@@ -798,23 +715,23 @@ pub fn propose(hub: &Path, chat: &str, input: &Value, now_ms: i64) -> Result<i64
     Ok(c.last_insert_rowid())
 }
 
-/// `[{id, state, at_ms, action, result, error, reason, host}]` of the chat. `state` is open,
-/// expired, dismissed, done, failed, or claimed: confirmed, but the hub stopped before the result
-/// was stored. `host` is `{state, exit, seconds}` of a host command that was confirmed; its own
-/// state counts.
+/// `[{id, state, at_ms, action, result, error}]` of the chat. `state` is open, expired, dismissed,
+/// done, failed, claimed: confirmed, but the hub stopped before the result was stored, or
+/// unavailable: this version does not know its kind.
 pub fn proposals(hub: &Path, chat: &str, now_ms: i64) -> Result<Value, Refused> {
-    rows(
+    let mut all = rows(
         "SELECT json_object('id', id, 'at_ms', at_ms,
                 'state', iif(state = 'open' AND ?3 - at_ms >= ?4, 'expired', state),
                 'action', json_extract(json, '$.action'),
-                'result', json_extract(json, '$.result'), 'error', json_extract(json, '$.error'),
-                'reason', json_extract(json, '$.reason'),
-                'host', json((SELECT json_object('state', r.state, 'exit', r.exit, 'seconds',
-                    MAX(0, COALESCE(r.ended_ms, ?3) - r.started_ms) / 1000)
-                    FROM host_runs r WHERE r.action = assistant_actions.id)))
+                'result', json_extract(json, '$.result'), 'error', json_extract(json, '$.error'))
          FROM assistant_actions WHERE hub = ?1 AND chat = ?2 ORDER BY id",
         &[&db::key(hub), &chat, &now_ms, &EXPIRES_MS],
-    )
+    )?;
+    let rows = all.as_array_mut().into_iter().flatten();
+    for row in rows.filter(|r| !is_known(&r["action"])) {
+        row["state"] = json!("unavailable");
+    }
+    Ok(all)
 }
 
 pub fn dismiss(hub: &Path, id: i64) -> Result<(), Refused> {
@@ -867,66 +784,11 @@ pub fn confirm(hub: &Path, id: i64, actor: &str, now_ms: i64) -> Result<Value, R
     Ok(json!({"id": id, "result": target}))
 }
 
-fn not_as_shown() -> Refused {
-    refuse(
-        409,
-        "changed",
-        "This is not the command that was shown. Read it again before you confirm it.",
-    )
-}
-
-/// Starts the host command `id` for the person `actor`, if it is the one the card showed. Returns
-/// `{id, state}` once it runs; its end is written later.
-#[cfg(unix)]
-pub fn confirm_host(
-    host: &std::sync::Arc<crate::host_run::Host>,
-    hub: &Path,
-    id: i64,
-    shown: &Shown,
-    actor: &str,
-    now_ms: i64,
-) -> Result<Value, Refused> {
-    host.start(actor, &|c| {
-        let (chat, action) = claim_in(c, hub, id, Some(shown), now_ms)?;
-        let ActionKind::HostCommand {
-            command,
-            folder,
-            limit_s,
-            ..
-        } = action
-        else {
-            return Err(not_as_shown());
-        };
-        Ok(crate::host_run::Request {
-            action: id,
-            chat,
-            command,
-            folder: folder.into(),
-            limit_s,
-        })
-    })?;
-    Ok(json!({"id": id, "state": "running"}))
-}
-
 /// Takes the proposal if it is open, in time, and still about what the person saw.
 fn claim(hub: &Path, id: i64, now_ms: i64) -> Result<(String, ActionKind), Refused> {
+    let key = db::key(hub);
     let mut c = open()?;
     let tx = db::immediate(&mut c).map_err(unavailable)?;
-    let claimed = claim_in(&tx, hub, id, None, now_ms)?;
-    tx.commit().map_err(unavailable)?;
-    Ok(claimed)
-}
-
-/// [`claim`] in a transaction. A host command also needs what the card `shown`, so that a row that
-/// changed after the person read it does not run.
-fn claim_in(
-    tx: &Connection,
-    hub: &Path,
-    id: i64,
-    shown: Option<&Shown>,
-    now_ms: i64,
-) -> Result<(String, ActionKind), Refused> {
-    let key = db::key(hub);
     let row: Option<(String, String, i64, String)> = tx
         .query_row(
             "SELECT chat, state, at_ms, json FROM assistant_actions WHERE hub = ?1 AND id = ?2",
@@ -948,26 +810,14 @@ fn claim_in(
         ));
     }
     let stored: Value = serde_json::from_str(&text).map_err(unavailable)?;
-    let action = ActionKind::parse(&stored["action"])?;
-    let stored_command = match &action {
-        ActionKind::HostCommand {
-            command,
-            folder,
-            limit_s,
-            ..
-        } => {
-            host_control::require_on(tx, hub)?;
-            Some(Shown {
-                command: command.clone(),
-                folder: folder.clone(),
-                limit_s: *limit_s,
-            })
-        }
-        _ => None,
-    };
-    if stored_command.as_ref() != shown {
-        return Err(not_as_shown());
+    if !is_known(&stored["action"]) {
+        return Err(refuse(
+            409,
+            "no_longer_available",
+            "This proposal is no longer available.",
+        ));
     }
+    let action = ActionKind::parse(&stored["action"])?;
     let changed = || {
         refuse(
             409,
@@ -976,7 +826,7 @@ fn claim_in(
         )
     };
     // A target that is gone changed too.
-    let target = action.target(tx, hub).map_err(|e| match e.status {
+    let target = action.target(&tx, hub).map_err(|e| match e.status {
         404 => changed(),
         _ => e,
     })?;
@@ -988,6 +838,7 @@ fn claim_in(
         params![key, id],
     )
     .map_err(unavailable)?;
+    tx.commit().map_err(unavailable)?;
     Ok((chat, action))
 }
 
@@ -1437,6 +1288,28 @@ mod tests {
     }
 
     /// AC13: everything else is refused and stores nothing.
+    #[test]
+    fn proposal_of_unknown_kind_is_listed_and_cannot_be_confirmed() {
+        let (hub, chat) = hub("unknown");
+        let old = json!({"action": {"kind": "old_kind", "text": "x"}, "target": null});
+        let c = open().unwrap();
+        c.execute(
+            "INSERT INTO assistant_actions(hub, chat, state, at_ms, json)
+             VALUES(?1, ?2, 'open', ?3, ?4)",
+            params![db::key(&hub), chat, NOW, old.to_string()],
+        )
+        .unwrap();
+        let id = c.last_insert_rowid();
+
+        let refused = confirm(&hub, id, "ann", NOW).unwrap_err();
+
+        assert_eq!((refused.status, refused.code), (409, "no_longer_available"));
+        let listed = proposals(&hub, &chat, NOW).unwrap();
+        assert_eq!(listed[0]["state"], "unavailable", "{listed}");
+        assert_eq!(listed[0]["action"]["kind"], "old_kind");
+        assert!(audit_lines(&hub).is_empty());
+    }
+
     #[test]
     fn propose_refuses_other_kinds_and_unknown_fields() {
         let (hub, chat) = hub("kinds");
