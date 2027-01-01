@@ -15,7 +15,7 @@ Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPR
 
 ### Machine database
 
-`db::open(home)` creates the schema (`PRAGMA user_version = 4`; versions 2 to 4 only add tables, so an older program still opens the file). No foreign keys: rows of a root are keyed by its canonical path (`db::key`), so `registry remove` never deletes data rows and re-registering the same path shows them again. A moved hub's rows stay under the old path (no relink yet).
+`db::open(home)` creates the schema (`PRAGMA user_version = 5`; versions 2 to 4 only add tables. Version 5 adds two, drops the two that only 2.43.0 had, and expires the open proposals, in one transaction. To go back to an older version, put the copy of the file back). No foreign keys: rows of a root are keyed by its canonical path (`db::key`), so `registry remove` never deletes data rows and re-registering the same path shows them again. A moved hub's rows stay under the old path (no relink yet).
 
 | Table | Content | Written by |
 |---|---|---|
@@ -29,6 +29,8 @@ Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPR
 | `ai_tests(hub, profile, json)` | last AI profile test results | `ai::record_test` |
 | `session_live(hub, intent, json)` | what the newest hub session of an intent shows: state, main session and active subagents with their tokens, and the last compaction request | `runner_loop` (the view, on its tick, only when it changed), `session_live::request_compact` (the request) |
 | `assistant_chats`, `assistant_messages`, `assistant_actions`, `assistant_memory` (all with `hub`) | chats, their messages, proposals, and saved or proposed memory | `assistant`, `assistant_run`, `assistant_tools` (proposals only) |
+| `assistant_sessions(hub, chat, config, mode, ended_ms, reason, stopped_ms)` | the Claude Code session of a chat: its configuration folder, permission mode, end and a Stop that Claude does not know of yet. A chat without a row is from an older version | `assistant` |
+| `assistant_deliveries(message, line)` | the transcript line of a message sent from the chat | `assistant` |
 | `images`, `message_images` | an image (owner, name, type, size, sides) and the images of a message in order | `images` |
 | `image_sessions(hub, task, session, config, tmp)` | sessions that could read the images of a task, with the folders where Claude Code keeps their copies; needed to delete them with the task | `images`, from `runner_loop` before the session starts |
 | `events(id, root, ts, event, trace_id, …, json)` | telemetry events; indexes on `root`, `(root, trace_id)`, `(root, session_id)` | `store::record_event` |

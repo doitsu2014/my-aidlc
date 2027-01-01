@@ -592,7 +592,7 @@ fn version_2_database_opens_and_keeps_its_rows() {
     drop(db::open(&home).unwrap());
 
     let one = |sql: &str| scalar(&home, sql).unwrap();
-    assert_eq!(one("PRAGMA user_version"), "4");
+    assert_eq!(one("PRAGMA user_version"), "5");
     assert_eq!(one("SELECT json FROM tasks"), r#"{"title":"Old"}"#);
     assert_eq!(one("SELECT text FROM assistant_messages"), "Hi");
     for table in ["images", "message_images", "image_sessions"] {
@@ -602,10 +602,16 @@ fn version_2_database_opens_and_keeps_its_rows() {
 
 /// Every row of the tables 2.41.0 had, except the telemetry of the commands themselves.
 fn rows(home: &Path) -> Vec<String> {
-    let c = rusqlite::Connection::open(db::path(home)).unwrap();
     let tables = TABLES.iter().filter(|t| **t != "events");
+    let chats = ["session_live", "assistant_chats", "assistant_messages"];
+    rows_of(home, &tables.copied().chain(chats).collect::<Vec<_>>())
+}
+
+/// Every row of these tables.
+fn rows_of(home: &Path, tables: &[&str]) -> Vec<String> {
+    let c = rusqlite::Connection::open(db::path(home)).unwrap();
     let mut out = vec![];
-    for table in tables.chain(&["session_live", "assistant_chats", "assistant_messages"]) {
+    for table in tables {
         let mut all = c.prepare(&format!("SELECT * FROM {table}")).unwrap();
         let columns = all.column_count();
         let mut found = all.query([]).unwrap();
@@ -617,37 +623,186 @@ fn rows(home: &Path) -> Vec<String> {
     out
 }
 
+/// What a program of an older version left: its database and the files of its hub.
+struct Left {
+    intent: &'static str,
+    database: &'static str,
+    config: &'static str,
+    state: &'static str,
+    text: &'static str,
+}
+
+const LEFT_BY_2_41_0: Left = Left {
+    intent: "old-intent",
+    database: include_str!("fixtures/hub-2.41.0/database.sql"),
+    config: include_str!("fixtures/hub-2.41.0/config.json"),
+    state: include_str!("fixtures/hub-2.41.0/state.json"),
+    text: include_str!("fixtures/hub-2.41.0/intent.md"),
+};
+
+const LEFT_BY_2_43_0: Left = Left {
+    intent: "local-intent",
+    database: include_str!("fixtures/hub-2.43.0/database.sql"),
+    config: include_str!("fixtures/hub-2.43.0/config.json"),
+    state: include_str!("fixtures/hub-2.43.0/state.json"),
+    text: include_str!("fixtures/hub-2.43.0/intent.md"),
+};
+
+/// Puts it into `<t>/T` and `<t>/hub`. Returns the home and the hub; nothing has opened them yet.
+fn put(t: &Path, left: &Left) -> (PathBuf, PathBuf) {
+    let (home, hub) = (t.join("T"), t.join("hub"));
+    let intent = hub.join(".dtech-aidlc/intents").join(left.intent);
+    std::fs::create_dir_all(&intent).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let hub = hub.canonicalize().unwrap();
+    for (path, text) in [
+        (hub.join(".dtech-aidlc/config.json"), left.config),
+        (intent.join("state.json"), left.state),
+        (intent.join("intent.md"), left.text),
+    ] {
+        std::fs::write(path, text).unwrap();
+    }
+    let old = rusqlite::Connection::open(db::path(&home)).unwrap();
+    old.execute_batch(&left.database.replace("{HUB}", &db::key(&hub)))
+        .unwrap();
+    (home, hub)
+}
+
+/// The names of all tables, without opening the file as the program does.
+fn table_names(home: &Path) -> Vec<String> {
+    let c = rusqlite::Connection::open(db::path(home)).unwrap();
+    let mut all = c
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap();
+    let names = all.query_map([], |r| r.get(0)).unwrap();
+    names.map(Result::unwrap).collect()
+}
+
+#[test]
+fn open_database_of_2_41_0_keeps_everything_and_adds_the_session_tables() {
+    let t = tmp();
+    let (home, _) = put(&t, &LEFT_BY_2_41_0);
+    let before: Vec<(String, Vec<String>)> = table_names(&home)
+        .into_iter()
+        .map(|table| (table.clone(), rows_of(&home, &[&table])))
+        .collect();
+
+    drop(db::open(&home).unwrap());
+
+    for (table, was) in before {
+        assert_eq!(rows_of(&home, &[&table]), was, "{table}");
+    }
+    assert_eq!(count(&home, "assistant_sessions"), 0);
+    assert_eq!(count(&home, "assistant_deliveries"), 0);
+    assert_eq!(scalar(&home, "PRAGMA user_version").unwrap(), "5");
+}
+
+/// AC21: tasks, intents, settings, chats and every audit line stay, also those about commands.
+#[test]
+fn open_database_of_2_43_0_drops_two_tables_and_keeps_audit_lines() {
+    let t = tmp();
+    let (home, hub) = put(&t, &LEFT_BY_2_43_0);
+    let was_there = table_names(&home);
+    let (dropped, changed) = (["host_control", "host_runs"], "assistant_actions");
+    for table in dropped {
+        assert!(count(&home, table) > 0, "{table}");
+    }
+    let kept: Vec<&str> = was_there
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !dropped.contains(name) && *name != changed)
+        .collect();
+    let (files, before) = (files_under(&hub), rows_of(&home, &kept));
+
+    drop(db::open(&home).unwrap());
+
+    assert_eq!(rows_of(&home, &kept), before);
+    assert!(table_names(&home)
+        .iter()
+        .all(|n| !dropped.contains(&n.as_str())));
+    let host = "SELECT COUNT(*) FROM audit WHERE log = 'host'";
+    assert_eq!(scalar(&home, host).unwrap(), "4");
+    let index = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'host_runs_hub'";
+    assert_eq!(scalar(&home, index).unwrap(), "0");
+    for args in [
+        &["status", "local-intent", "--json"][..],
+        &["task", "show", "t-0001", "--json"],
+        &["settings", "general", "--json"],
+    ] {
+        let (ok, out, err) = cli_in(&home, &t.join("H"), &hub, args);
+        assert!(
+            ok && ["Local", "Sample hub"].iter().any(|w| out.contains(w)),
+            "{args:?}: {out} {err}"
+        );
+    }
+    assert!(files_under(&hub) == files, "a file of the hub was changed");
+}
+
+#[test]
+fn open_twice_changes_nothing() {
+    for left in [LEFT_BY_2_41_0, LEFT_BY_2_43_0] {
+        let t = tmp();
+        let (home, _) = put(&t, &left);
+        drop(db::open(&home).unwrap());
+        let names = table_names(&home);
+        let all: Vec<&str> = names.iter().map(String::as_str).collect();
+        let before = rows_of(&home, &all);
+
+        drop(db::open(&home).unwrap());
+
+        assert_eq!(table_names(&home), names);
+        assert_eq!(rows_of(&home, &all), before);
+    }
+}
+
+/// AC22: the two open proposals, one of them of a kind that is gone.
+#[test]
+fn open_expires_open_proposals_and_keeps_proposed_memory() {
+    let t = tmp();
+    let (home, _) = put(&t, &LEFT_BY_2_43_0);
+    let states = || {
+        rows_by(
+            &home,
+            "SELECT id || ' ' || state FROM assistant_actions ORDER BY id",
+        )
+    };
+    let memory = || {
+        rows_by(
+            &home,
+            "SELECT text || ': ' || state FROM assistant_memory ORDER BY id",
+        )
+    };
+    assert_eq!(states(), ["1 done", "2 open", "3 done", "4 done", "5 open"]);
+
+    drop(db::open(&home).unwrap());
+
+    assert_eq!(
+        states(),
+        ["1 done", "2 expired", "3 done", "4 done", "5 expired"]
+    );
+    assert_eq!(
+        memory(),
+        [
+            "Saved sample entry: saved",
+            "Proposed sample entry: proposed"
+        ]
+    );
+}
+
+/// The one text column of a query.
+fn rows_by(home: &Path, sql: &str) -> Vec<String> {
+    let c = rusqlite::Connection::open(db::path(home)).unwrap();
+    let mut all = c.prepare(sql).unwrap();
+    let found = all.query_map([], |r| r.get(0)).unwrap();
+    found.map(Result::unwrap).collect()
+}
+
 /// AC40: the config, database and intent in `fixtures/hub-2.41.0` were written by that program.
 /// All of them load, and reading changes no file and no row.
 #[test]
 fn hub_of_2_41_0_opens_and_nothing_is_rewritten() {
     let t = tmp();
-    let (home, hub) = (t.join("T"), t.join("hub"));
-    let intent = hub.join(".dtech-aidlc/intents/old-intent");
-    std::fs::create_dir_all(&intent).unwrap();
-    std::fs::create_dir_all(&home).unwrap();
-    let hub = hub.canonicalize().unwrap();
-    for (path, text) in [
-        (
-            hub.join(".dtech-aidlc/config.json"),
-            include_str!("fixtures/hub-2.41.0/config.json"),
-        ),
-        (
-            intent.join("state.json"),
-            include_str!("fixtures/hub-2.41.0/state.json"),
-        ),
-        (
-            intent.join("intent.md"),
-            include_str!("fixtures/hub-2.41.0/intent.md"),
-        ),
-    ] {
-        std::fs::write(path, text).unwrap();
-    }
-    let sql = include_str!("fixtures/hub-2.41.0/database.sql");
-    let old = rusqlite::Connection::open(db::path(&home)).unwrap();
-    old.execute_batch(&sql.replace("{HUB}", &db::key(&hub)))
-        .unwrap();
-    drop(old);
+    let (home, hub) = put(&t, &LEFT_BY_2_41_0);
     let (files, stored) = (files_under(&hub), rows(&home));
     assert_eq!(files.len(), 3);
     assert!(stored.len() >= 7, "{stored:?}");
@@ -671,7 +826,7 @@ fn hub_of_2_41_0_opens_and_nothing_is_rewritten() {
     let dump = one(&home, json!({"op": "dump", "hub": hub}));
     assert_eq!(dump["settings"].as_array().unwrap().len(), 2, "{dump}");
 
-    assert_eq!(scalar(&home, "PRAGMA user_version").unwrap(), "4");
+    assert_eq!(scalar(&home, "PRAGMA user_version").unwrap(), "5");
     assert_eq!(rows(&home), stored);
     assert!(files_under(&hub) == files, "a file of the hub was changed");
 }
