@@ -634,9 +634,10 @@ fn start_shows_session_and_mode_and_writes_audit_lines() {
     assert_eq!(view["mode"], "manual");
     assert!(has(&arguments, &["--session-id", session]));
     let ended = hub.view();
+    // This fake reports no session, so nothing was kept that can be reopened.
     assert_eq!(
         (&ended["session"], &ended["mode"]),
-        (&view["session"], &json!(null))
+        (&json!(null), &json!(null))
     );
     let events = hub.events();
     let names: Vec<&Value> = events.iter().map(|e| &e["event"]).collect();
