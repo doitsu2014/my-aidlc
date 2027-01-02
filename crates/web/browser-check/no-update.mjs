@@ -106,7 +106,7 @@ async function everyPage(hub, routes) {
 
 /** The old routes answer as routes that never existed. */
 async function oldRoutes(hub) {
-  const pairs = [["GET", "/api/update", "/api/made-up", 404], ["POST", "/api/update/check", "/api/made-up/check", 405], ["POST", "/api/update/install", "/api/made-up/install", 405]];
+  const pairs = [["GET", "/api/update", "/api/made-up", 404], ["POST", "/api/update/check", "/api/made-up/check", 404], ["POST", "/api/update/install", "/api/made-up/install", 404]];
   for (const [method, old, madeUp, status] of pairs) {
     const body = method === "POST" ? {} : undefined;
     const [a, b] = [await ask(hub, old, body), await ask(hub, madeUp, body)];

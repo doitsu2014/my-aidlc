@@ -96,27 +96,24 @@ impl Drop for Hub {
     }
 }
 
-/// AC19. The hub takes only `GET` on a path that it does not know, so a write gets the same 405
-/// there as on a path that never existed.
+/// AC19. The same answer as on a path that never existed.
 #[test]
 fn removed_routes_with_a_valid_token_answer_404() {
     let hub = Hub::new("removed");
 
     for (path, methods) in REMOVED {
-        let (status, _, body) = hub.ask("GET", path);
-        let body: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(
-            (status, body),
-            (404, json!({"error": "not_found"})),
-            "{path}"
-        );
-        for method in methods.iter().filter(|m| **m != "GET") {
-            let (status, head, body) = hub.ask(method, path);
-            let (_, _, made_up) = hub.ask(method, "/api/made-up");
-            assert_eq!((status, body), (405, made_up), "{method} {path}");
-            assert!(head.to_lowercase().contains("allow: get\r\n"), "{head}");
+        for method in ["GET", "PUT", "POST", "DELETE"].iter().chain(methods) {
+            let (status, _, body) = hub.ask(method, path);
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                (status, body),
+                (404, json!({"error": "not_found"})),
+                "{method} {path}"
+            );
         }
     }
+    assert_eq!(hub.ask("POST", "/api/made-up").0, 404);
+    assert_eq!(hub.ask("POST", "/api/app").0, 405);
 }
 
 #[test]

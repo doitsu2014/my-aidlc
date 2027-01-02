@@ -275,9 +275,10 @@ pub(crate) fn check(r: &Request, port: u16) -> Result<(), Response> {
         return Err(bad());
     }
     // Row 4: the method table; anything else is 405 with `Allow`. Only a PUT or POST body is
-    // read.
+    // read. An unknown API path has no methods: it is refused last, so that Host and Origin come
+    // first there too.
     let allow = allowed(&r.path);
-    if !allow.split(", ").any(|m| m == method) {
+    if let Some(allow) = allow.filter(|a| !a.split(", ").any(|m| m == method)) {
         return Err(not_allowed(allow));
     }
     let (put, post) = (method == "PUT", method == "POST");
@@ -309,28 +310,21 @@ pub(crate) fn check(r: &Request, port: u16) -> Result<(), Response> {
     if (put || post || method == "DELETE") && origins[..] != [origin.as_str()] {
         return Err(Response::err(403, "origin_rejected"));
     }
+    if allow.is_none() {
+        return Err(Response::err(404, "not_found"));
+    }
     Ok(())
 }
 
 /// Whether the path exists and the token is right; the token. The only checks that need no body:
 /// `server` asks them before it reads an image.
 pub(crate) fn authorize(r: &Request, ctx: &Ctx) -> Result<String, Response> {
-    let (path, query) = (r.path.as_str(), r.query.as_deref());
+    let path = r.path.as_str();
     // Row 8 for /api: exact raw target, no percent-decoding, query only on /api/events, /api/usage,
     // /api/intents/<id>/log (`after=<offset>`) and /api/assistant (`chat=<id>&after=<message>`).
     // Pages and assets are served by `server` (no query, this mode only).
-    match (path, query) {
-        (
-            "/api/events"
-            | "/api/usage"
-            | "/api/settings/access"
-            | "/api/settings/registry"
-            | "/api/app",
-            _,
-        ) => {}
-        (p, _) if ext_api(p) => {}
-        (p, _) if ctx.hub.is_some() && hub_api(p) => {}
-        _ => return Err(Response::err(404, "not_found")),
+    if !(app_api(path) || ext_api(path) || (ctx.hub.is_some() && hub_api(path))) {
+        return Err(Response::err(404, "not_found"));
     }
     // Row 9: exactly one `Authorization: Bearer <token>`, checked against the token file on
     // every request, so a rotate takes effect at once.
@@ -561,17 +555,31 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/settings/tools/install", "POST"),
 ];
 
-/// The `Allow` value of `path` from `METHODS`; an unknown path answers GET only (P1 rule).
-fn allowed(path: &str) -> &'static str {
+/// The `Allow` value of `path`: from `METHODS`, or `GET` for pages, assets and the other API paths.
+/// `None` is an API path that does not exist, whatever the method.
+fn allowed(path: &str) -> Option<&'static str> {
     let segs = segments(path);
     let fits = |pattern: &str| {
         let parts: Vec<&str> = pattern.trim_start_matches('/').split('/').collect();
         parts.len() == segs.len() && parts.iter().zip(&segs).all(|(p, s)| *p == "*" || p == s)
     };
-    METHODS
-        .iter()
-        .find(|(p, _)| fits(p))
-        .map_or("GET", |(_, allow)| allow)
+    if let Some((_, allow)) = METHODS.iter().find(|(p, _)| fits(p)) {
+        return Some(allow);
+    }
+    let exists = segs[..1] != ["api"] || app_api(path) || ext_api(path) || hub_api(path);
+    exists.then_some("GET")
+}
+
+/// The API paths of the app itself, which exist without a hub.
+fn app_api(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/events"
+            | "/api/usage"
+            | "/api/settings/access"
+            | "/api/settings/registry"
+            | "/api/app"
+    )
 }
 
 /// `/board`, `/board/task/<id>`, `/board/intent/<id>` with a valid id.
@@ -2139,8 +2147,46 @@ pub(crate) mod tests {
             paths.push(p.into());
         }
         for p in &paths {
-            assert_eq!(allowed(p), old_allowed(p), "{p}");
+            assert_eq!(allowed(p).unwrap_or("GET"), old_allowed(p), "{p}");
         }
+    }
+
+    #[test]
+    fn allowed_on_an_unknown_api_path_is_none() {
+        for unknown in [
+            "/api",
+            "/api/",
+            "/api/made-up",
+            "/api/settings/other",
+            "/api/extensions/hub/template/../config",
+            "/api/tasks/t-0001/other",
+        ] {
+            assert_eq!(allowed(unknown), None, "{unknown}");
+        }
+        for known in ["/", "/board", "/api/app", "/api/events", "/api/resources"] {
+            assert_eq!(allowed(known), Some("GET"), "{known}");
+        }
+    }
+
+    /// A foreign page or a wrong host learns nothing more on an unknown path than on a known one.
+    #[test]
+    fn check_on_an_unknown_api_path_refuses_host_and_origin_first() {
+        let request = |host: &str, origin: &str| Request {
+            method: "POST".into(),
+            path: "/api/made-up".into(),
+            query: None,
+            headers: vec![
+                ("host".into(), host.into()),
+                ("origin".into(), origin.into()),
+            ],
+            body: Vec::new(),
+        };
+        let (host, origin) = ("127.0.0.1:7420", "http://127.0.0.1:7420");
+        let status = |r: Request| check(&r, 7420).unwrap_err().status;
+
+        assert_eq!(status(request("localhost:7420", origin)), 421);
+        assert_eq!(status(request(host, "https://invalid.example")), 403);
+        assert_eq!(status(request(host, origin)), 404);
     }
 
     /// P3b AC22: every web write route has a CLI parity row.
@@ -2683,8 +2729,8 @@ pub(crate) mod tests {
                 "127.0.0.1:12345",
                 h(&[auth, ORIGIN, CT, cl]),
                 body,
-                405,
-                Some("GET"),
+                404,
+                None,
             ),
             (
                 "GET",
@@ -9025,7 +9071,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             (r.status, json(&r)),
-            (405, serde_json::json!({"error": "method_not_allowed"}))
+            (404, serde_json::json!({"error": "not_found"}))
         );
         assert_eq!(hub_tree(&ctx), before);
         assert!(ext_audit(&ctx).is_empty());
