@@ -82,9 +82,97 @@ jobs:
       - name: Clippy core and CLI
         run: cargo clippy --locked -p dtech-aidlc-core -p dtech-aidlc --all-targets -- -D warnings
 
-  # The image: the manual upgrade from two older versions.
+      # The web crate on Windows. Its library (`cdylib`) and its program would both write
+      # `dtech_aidlc_web.pdb`, so the first step links neither and the second only a test program.
+      - name: Clippy web (Windows)
+        if: runner.os == 'Windows'
+        run: cargo clippy --locked -p dtech-aidlc-web --lib --bins -- -D warnings
+
+      # There is no terminal there: the page says so, and chats from before it can be read.
+      - name: Test old chats and "not available" (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          cargo test --locked -p dtech-aidlc-web --lib -- old_chat_ not_available 2>&1 | tee "$RUNNER_TEMP/windows.log"
+          # A filter that matches no test is a success for cargo.
+          grep -Eq '^test .*old_chat_.* \.\.\. ok' "$RUNNER_TEMP/windows.log"
+          grep -Eq '^test .*not_available.* \.\.\. ok' "$RUNNER_TEMP/windows.log"
+
+      # The program gets a file name of its own for its debug information. PowerShell, because bash
+      # on Windows changes an argument that starts with a slash.
+      - name: Link and start the web program (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo rustc --locked -p dtech-aidlc-web --bin dtech-aidlc-web -- -C 'link-arg=/PDB:target\web-program.pdb'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & target\debug\dtech-aidlc-web.exe --version
+          exit $LASTEXITCODE
+
+  # The real Claude Code against a scripted model on this machine: no login, no key, no secret.
+  claude-contract:
+    name: claude-contract (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      CLAUDE_CONTRACT: 1
+      # The oldest version that the Assistant accepts.
+      CLAUDE_CODE_VERSION: 2.1.352
+      # With debug information the web crate alone takes 17 GB on Linux, more than a runner may have.
+      CARGO_PROFILE_DEV_DEBUG: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust 1.100
+        run: |
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Prepare macOS environment
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p /private/tmp/aidlc-test
+          echo "TMPDIR=/private/tmp/aidlc-test" >> "$GITHUB_ENV"
+
+      # As deploy/Dockerfile does, but in a fixed version.
+      - name: Install Claude Code
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://claude.ai/install.sh | bash -s -- "$CLAUDE_CODE_VERSION"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/claude" --version | tee "$RUNNER_TEMP/claude-version"
+          grep -qF "$CLAUDE_CODE_VERSION " "$RUNNER_TEMP/claude-version"
+
+      # The contract tests start `dtech-aidlc-web` from target/debug.
+      - name: Build
+        run: cargo build --locked
+
+      - name: Terminal tests
+        run: cargo test --locked -p dtech-aidlc-web --test terminal --no-fail-fast
+
+      # Each test runs Claude Code, a hub and a shell, and measures seconds: two at a time.
+      - name: Contract tests
+        run: |
+          set -euo pipefail
+          mkdir -p target/test-home
+          cargo test --locked -p dtech-aidlc --test claude_contract --no-fail-fast -- --ignored --test-threads=2 2>&1 | tee "$RUNNER_TEMP/contract.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/contract.log"
+
+  # The image: the manual upgrade from two older versions, Terminal view, and its own Claude Code.
   docker-upgrade:
     name: docker-upgrade
+    # Its C library is older than the one of the image, so a test program built here runs there.
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     env:
@@ -133,6 +221,28 @@ jobs:
           set -euo pipefail
           deploy/test-upgrade.sh test-2.42.1 0f4b74e test-new
           deploy/test-upgrade.sh test-2.41.0 v2.41.0 test-new
+
+      - name: Terminal view in the container
+        run: deploy/test-terminal.sh test-new
+
+      - name: Install Rust 1.100
+        run: |
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
+
+      # The test program looks for the others where cargo puts them. In the container that folder has
+      # links to the programs of the image.
+      - name: Contract tests in the image
+        run: |
+          set -euo pipefail
+          program=$(cargo test --locked -p dtech-aidlc --test claude_contract --no-run --message-format=json \
+            | python3 -c 'import json, sys; print(*[m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "claude_contract"])')
+          links="$RUNNER_TEMP/programs"
+          mkdir "$links"
+          ln -s /usr/local/bin/dtech-aidlc /usr/local/bin/dtech-aidlc-web /usr/local/bin/dtech-aidlc-mcp "$links"
+          docker run --rm --init -e CLAUDE_CONTRACT=1 -v "$program:/contract:ro" -v "$links:$PWD/target/debug:ro" \
+            --entrypoint /contract test-new --ignored --test-threads=2 2>&1 | tee "$RUNNER_TEMP/contract.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/contract.log"
 
   # The web UI: the hydrate lib to wasm, Tailwind, and the ssr server with the site embedded.
   # macOS only: the site output is the same on every OS, and the Linux build runs in the

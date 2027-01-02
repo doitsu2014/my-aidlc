@@ -2,7 +2,8 @@
 //! Contract with the real `claude`: compaction driven by the real `Runner` (AC3, AC7), and images,
 //! level and parameters of stage sessions (AC5, AC13, AC16, AC18 of the image intent), against a
 //! scripted model on 127.0.0.1. The Assistant's session is in `terminal_contract`. No login and no
-//! real key; HOME is a temp folder. Ignored in CI:
+//! real key; HOME is a temp folder. The CI jobs `claude-contract` and
+//! `docker-upgrade` run them with `CLAUDE_CONTRACT=1`. By hand:
 //! `cargo build && cargo test --test claude_contract -- --ignored --nocapture`.
 mod common;
 mod terminal_contract;
@@ -695,4 +696,48 @@ fn plain(base64: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+/// CI sets `CLAUDE_CONTRACT=1`. Without `claude`, some of these tests would show nothing, because a
+/// model that never runs changes nothing either.
+#[test]
+#[ignore = "runs the real claude"]
+fn claude_of_the_contract_can_be_started() {
+    let asked = std::process::Command::new("claude")
+        .arg("--version")
+        .output();
+
+    match asked {
+        Ok(said) if said.status.success() => {
+            println!("{}", String::from_utf8_lossy(&said.stdout).trim());
+        }
+        other if std::env::var("CLAUDE_CONTRACT").is_ok_and(|v| v == "1") => {
+            panic!("CLAUDE_CONTRACT=1, and `claude` cannot be started: {other:?}")
+        }
+        other => eprintln!("`claude` cannot be started: {other:?}"),
+    }
+}
+
+#[test]
+fn contract_without_claude_fails_when_required() {
+    let empty = tmp();
+
+    let run = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "claude_of_the_contract_can_be_started",
+        ])
+        .env("PATH", &empty)
+        .env("CLAUDE_CONTRACT", "1")
+        .output()
+        .unwrap();
+
+    let said = String::from_utf8_lossy(&run.stdout).into_owned();
+    assert!(!run.status.success(), "{said}");
+    assert!(
+        said.contains("CLAUDE_CONTRACT=1, and `claude` cannot be started"),
+        "{said}"
+    );
+    std::fs::remove_dir_all(empty).unwrap();
 }

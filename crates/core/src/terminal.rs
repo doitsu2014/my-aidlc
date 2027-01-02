@@ -1768,6 +1768,7 @@ mod tests {
     }
 
     /// From now on no audit line can be written.
+    #[cfg(unix)]
     fn break_audit(home: &Path) {
         db::open(home)
             .unwrap()

@@ -154,6 +154,8 @@ impl Places {
                 "DTECH_AIDLC_FAKE_KEYCHAIN",
                 show(self.root.join("keychain")),
             ),
+            // The same files for a release build, as in the Docker image.
+            ("DTECH_AIDLC_SECRET_DIR", show(self.root.join("keychain"))),
         ]
         .map(|(k, v)| (k.to_owned(), v))
         .into_iter()

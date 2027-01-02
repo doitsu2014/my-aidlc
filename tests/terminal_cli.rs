@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{audit_lines, tmp};
+use common::tmp;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::{Command, Output};
@@ -47,7 +47,7 @@ fn terminal_on_and_off_change_the_status_and_are_in_the_audit_log() {
     assert!(run(&home, &["off"]).status.success());
 
     assert_eq!(status(&home)["terminal"], "off");
-    let lines = audit_lines(&home, "machine", "terminal");
+    let lines = common::audit_lines(&home, "machine", "terminal");
     let events: Vec<&Value> = lines.iter().map(|l| &l["event"]).collect();
     assert_eq!(events, ["on", "off"]);
     assert!(lines.iter().all(|l| l["via"] == "cli"));
