@@ -34,7 +34,7 @@ flowchart LR
 
 ### Server
 
-- **Startup:** `dtech-aidlc-web [--port n] [--hub name] [--no-run]`. The port comes from `--port`, else the port saved in `dtech-aidlc.db` (`app` table), else 7420; a busy port is an error. The server binds **`127.0.0.1` only**. It prints a one-time URL `…/board#token=…` (or `/monitor`) to the terminal.
+- **Startup:** `dtech-aidlc-web [--port n] [--hub name] [--no-run]`. The port comes from `--port`, else the port saved in `dtech-aidlc.db` (`app` table), else 7420; a busy port is an error. The server binds **`127.0.0.1` only**. It prints a one-time URL `…/board#token=…` (or `/monitor`) to the terminal. Hidden commands for the Assistant: `claude` (the launcher), `assistant-hook`, `assistant-link` and `assistant-tools`; they work only inside Terminal view.
 - **Stack:** axum 0.8 over hyper 1 with a custom `http1` accept loop. Limits are 16 connections (a raw 503 beyond that), an 8 KiB request head, a 5 s deadline for head and body, and a limit for blocked writes: a write that stays blocked for 1 s ends the connection, unless one of 8 permits is free; then it may stay blocked for 30 s in all. Any progress gives the permit back.
 - **Request checks** (`http::check`):
   - `Host` must be exactly `127.0.0.1:{port}`, else 421.
@@ -49,13 +49,14 @@ flowchart LR
 | Area | Routes | Mode |
 |---|---|---|
 | App | `GET /api/app` | both |
-| Telemetry | `GET /api/events` (with `removed`, the intents Monitor hides), `GET /api/usage` (with `GET /api/assistant` the only routes that take a query string) | both |
+| Telemetry | `GET /api/events` (with `removed`, the intents Monitor hides), `GET /api/usage` (with `GET /api/assistant` and the terminal's output the only routes that take a query string) | both |
 | Machine settings | `GET/PUT /api/settings/access`, `/api/settings/registry` | both |
 | Extensions | `GET /api/extensions[/<kind>/<name>]`; `PUT /api/extensions/hub/<kind>/<name>` (repo layer: 403) | both / hub |
 | Hub settings | `GET/PUT general · repos · workflow · github · ai`; `GET agents`; `POST repos/check · ai/test · github/test`; `GET/POST/DELETE github/login` | hub |
 | Tasks | `GET/POST /api/tasks`; `GET/PUT /api/tasks/{id}`; `GET /api/tasks/{id}/deletion` (the plan of a deletion); `POST /api/tasks/{id}/delete` (`{plan, losses?}`, the codes of what was shown; 409 `plan_changed` and `unsaved_work` carry the new plan), `/api/tasks/{id}/intents`, `/api/tasks/{id}/done`, `/api/tasks/{id}/suggest-title` | hub |
 | Session | `GET /api/intents/{id}/session`; `POST /api/intents/{id}/compact` | hub |
-| Assistant | `GET /api/assistant` (chats, messages, proposals; takes a query string); `POST /api/assistant/messages`, `/stop`, `/actions/{id}` (confirm or dismiss), `/chats/{id}/delete`; `GET/POST /api/assistant/memory`, `PUT …/memory/{id}`, `POST …/memory/{id}/delete`, `…/memory/clear` | hub |
+| Assistant | `GET /api/assistant` (chats, messages, proposals, and why the chat is locked; takes a query string); `POST /api/assistant/messages`, `/stop`, `/actions/{id}` (confirm or dismiss), `/chats/{id}/delete`; `GET/POST /api/assistant/memory`, `PUT …/memory/{id}`, `POST …/memory/{id}/delete`, `…/memory/clear`; `POST /api/assistant/permissions/{id}` (answer a permission prompt or a question) | hub |
+| Terminal view | `GET /api/assistant/terminal` (state), `PUT` (turn off; the choice about permission prompts); `POST …/terminal/open`, `/close`, `/input` (type or resize), `/claude` (start or reopen); `GET …/terminal/stream?from=<n>` (output as an event stream, without an end) | hub |
 | Resources | `GET /api/resources` (CPU, memory, disk, GPU of the hub's machine; one sample is shared for 2 s) | hub |
 | Intents | `GET /api/intents`, `/api/intents/{id}`, `…/artifacts/{stage}`, `…/extensions/{stage}`, `…/removal` (what a removal would delete, or why not); `POST …/gate`, `…/retry`, `…/run`, `…/remove` (one intent; runs on its own thread and goes on without the browser) | hub |
 
@@ -79,7 +80,8 @@ Leptos with SSR plus WASM hydrate. The server render never reads the token, so a
 | `monitor.rs` | Four tabs (tiles and charts, intents, events, sessions) under one repo filter; refreshes every 5 s; charts redraw when the theme changes; selecting and removing finished intents |
 | `extensions.rs` · `settings.rs` | Extension layers and wizard · settings panels in an ARIA tablist |
 | `session_panel.rs` | The Session part of the Run log tab, with Compact |
-| `assistant.rs`, `assistant_{rail,log,composer,icon}.rs` · `resources.rs` | The Assistant page: its state and the rule of "Try again"; the side column with chats and memory, the conversation with the proposal cards, the message field, the icons · its resource numbers |
+| `assistant.rs`, `assistant_{rail,log,composer,icon}.rs` · `resources.rs` | The chat of the Assistant page: its state and the rule of "Try again"; the side column with chats and memory, the conversation with the cards of proposals, permission prompts and questions, the message field, the icons · its resource numbers |
+| `terminal.rs` | Terminal view: its states, the switch between the two views, and the closed frame with `xterm.js` (`/terminal-frame`) |
 | `chart.rs` | Chart.js through a `wasm_bindgen` extern; configs go through `JSON.parse` (no eval); callbacks are Rust closures |
 | `format.rs` | Presentation helpers |
 
@@ -87,7 +89,7 @@ Styling is Tailwind v4 compiled by cargo-leptos from `crates/web/style/tailwind.
 
 ## CLI ↔ web parity
 
-`core::parity::ROWS` maps each web route (method, route, body) to its CLI command and to the core function both call. `parity::missing` is checked against the web's `METHODS` table and in `tests/parity.rs`, so a new route without a CLI command (or the reverse) fails the build's tests. The routes of the Assistant and `GET /api/resources` have the command `none` on purpose: the CLI must not offer agents a way to confirm a proposal.
+`core::parity::ROWS` maps each web route (method, route, body) to its CLI command and to the core function both call. `parity::missing` is checked against the web's `METHODS` table and in `tests/parity.rs`, so a new route without a CLI command (or the reverse) fails the build's tests. The routes of the Assistant and `GET /api/resources` have the command `none` on purpose: the CLI must not offer agents a way to confirm a proposal. Terminal view has `dtech-aidlc terminal on`, `off` and `status`; only the command can turn it on.
 
 ## v4 UI impact
 

@@ -150,7 +150,7 @@ async function leftovers() {
     const bin = hub.installed();
     const files = [path.join(hub.home, "update.lock"), path.join(hub.home, "update.json"), path.join(hub.home, "backups", "dtech-aidlc.db"), ...PROGRAMS.map((name) => path.join(bin, `${name}.previous`))];
     fs.mkdirSync(path.join(hub.home, "backups"));
-    for (const file of files) fs.writeFileSync(file, file.endsWith(".json") ? JSON.stringify({ state: "done", from: "2.42.1", to: "2.43.0" }) : "");
+    for (const file of files) fs.writeFileSync(file, file.endsWith(".json") ? JSON.stringify({ state: "done", from: "2.42.1", to: "2.44.0" }) : "");
     const contents = () => files.map((file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null)).join("\n");
     const before = contents();
     const id = hub.intent("Export report", "plan");

@@ -24,7 +24,7 @@ Rules that follow from this:
 
 - Open **`http://127.0.0.1:7420`**. `localhost:7420` returns `421 host_rejected`.
 - The host port must equal the server port. To use a port other than 7420 (for example, when a local `dtech-aidlc-web` already holds it), set `AIDLC_PORT=7499` before `compose up`. Compose then passes it to both sides.
-- Do not publish on `0.0.0.0`. The board can start agent sessions, and the token is the only thing guarding it. To reach it on a server, use an SSH tunnel (see below).
+- Do not publish on `0.0.0.0`. The board can start agent sessions and, when you turn it on, open a terminal. The token is the only thing guarding it. To reach it on a server, use an SSH tunnel (see below).
 
 ## Run
 
@@ -126,6 +126,18 @@ The `aidlc-user` volume on `/home/aidlc` keeps the gh and Claude Code logins acr
 
 A container has no OS keychain, so the image sets `DTECH_AIDLC_SECRET_DIR=/data/secrets`: AI keys, Claude tokens and the PAT are 0600 files on the `aidlc-home` volume. Treat that volume, and its backups, as secret.
 
+## Terminal view and the Assistant
+
+The Assistant's chat runs on a Claude Code session in Terminal view, a shell in the browser. Terminal view is off until you turn it on with a command on the machine that runs the container:
+
+```sh
+docker compose -f deploy/compose.yaml exec aidlc dtech-aidlc terminal on      # also: off, status
+```
+
+- The shell runs **inside the container** as the user `aidlc`. Claude Code can change only what the container can reach: `/data`, `/home/aidlc` and `/repos`. `/data` holds the hub's token and secrets, so this is no protection for them.
+- A restart of the container ends the terminal and what runs in it. The Assistant page then offers to reopen the session.
+- If others can reach your hub, put a login in front of it first. What that login needs is in the [installation guide](../docs/installation.md#8-the-assistant-and-terminal-view).
+
 ## Upgrade
 
 The restart ends running sessions, so upgrade when none runs. Use the same `AIDLC_*` values as before (see `deploy/.env` above).
@@ -134,7 +146,7 @@ The restart ends running sessions, so upgrade when none runs. Use the same `AIDL
 2. Name the new version in `deploy/.env`, for example:
 
    ```sh
-   AIDLC_VERSION=2.43.0
+   AIDLC_VERSION=2.44.0
    ```
 
 3. Start it:
@@ -151,4 +163,4 @@ On `arm64`, or if you want to, build from source with both files. The version is
 git pull && docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml up -d --build
 ```
 
-**First upgrade to 2.43.0:** up to 2.42.1, `compose.yaml` built the image itself. Now it pulls the published one. The service and volume names are the same, so the `/data` volume keeps the database and token.
+**First upgrade to 2.44.0:** 2.43.0 was not released. Up to 2.42.1, `compose.yaml` built the image itself. Now it pulls the published one. The service and volume names are the same, so the `/data` volume keeps the database and token.

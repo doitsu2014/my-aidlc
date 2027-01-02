@@ -20,24 +20,61 @@ fn assert_says(path: &str, sentences: &[&str]) {
     }
 }
 
+const SECURITY: &str = "docs/architecture/06-security.md";
+const INSTALLATION: &str = "docs/installation.md";
+
+/// What the changelog says about this release.
+fn release_notes() -> String {
+    let text = read("CHANGELOG.md");
+    let (_, release) = text.split_once("\n## 2.44.0\n").expect("the release");
+    let (release, _) = release.split_once("\n## ").expect("the release before it");
+    release.to_owned()
+}
+
 /// A person reads them before an upgrade (AC43).
 #[test]
 fn upgrade_steps_are_in_the_changelog() {
-    let text = read("CHANGELOG.md");
-    let (_, release) = text.split_once("\n## 2.43.0\n").expect("the release");
-    let (release, _) = release.split_once("\n## ").expect("the release before it");
+    let release = release_notes();
     for sentence in [
-        "set `AIDLC_VERSION=2.43.0` in `deploy/.env`",
+        "set `AIDLC_VERSION=2.44.0` in `deploy/.env`",
         "Coming from 2.41.0?",
     ] {
         assert!(release.contains(sentence), "it does not say: {sentence}");
     }
 }
 
+/// AC29: what a person must know before Terminal view is turned on.
 #[test]
-fn documents_ask_for_a_login_in_front_of_a_hub_that_others_can_reach() {
-    for path in ["docs/architecture/06-security.md", "docs/installation.md"] {
-        assert_says(path, &[LOGIN_FIRST]);
+fn documents_state_rights_default_login_and_skipping() {
+    let statements = [
+        "Terminal view is a real shell with all rights of the user who runs the hub. There is no sandbox.",
+        "It is off until someone turns it on with a command on the machine that runs the hub.",
+        LOGIN_FIRST,
+        "Skipping permission prompts means that Claude Code runs any command and changes any file of that user without asking.",
+    ];
+    for path in [SECURITY, INSTALLATION] {
+        // Bold letters are no part of a statement.
+        let text = read(path).replace("**", "");
+        for statement in statements {
+            assert!(text.contains(statement), "{path} does not say: {statement}");
+        }
+    }
+    let release = release_notes().replace("**", "");
+    for statement in statements {
+        assert!(
+            release.contains(statement),
+            "the release notes do not say: {statement}"
+        );
+    }
+}
+
+/// AC29: nobody should count on these checks for a public hub.
+#[test]
+fn documents_say_that_a_proxy_rewrites_host_and_origin() {
+    for path in [SECURITY, INSTALLATION] {
+        let text = read(path).replace("A proxy", "a proxy");
+        let sentence = "a proxy that makes the hub public has to rewrite `Host` and `Origin`, so the checks of both do not help there.";
+        assert!(text.contains(sentence), "{path} does not say: {sentence}");
     }
 }
 
@@ -105,23 +142,46 @@ fn documents_name_no_update_from_the_app() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-/// The command that shows whether the reviewed guards changed names every part of them.
+/// AC28: the command that shows whether the reviewed guards changed names every part of them.
 #[test]
-fn review_command_names_the_reviewed_files() {
-    let text = read("docs/architecture/06-security.md");
+fn review_command_names_the_files_of_the_terminal() {
+    let text = read(SECURITY);
     let (_, command) = text
         .split_once("git diff <reviewed commit>..<PR head> -- ")
         .expect("the command");
     let (command, _) = command.split_once("```").expect("the end of the command");
     let named: Vec<&str> = command.split_whitespace().filter(|w| *w != "\\").collect();
     for path in [
+        "crates/core/src/terminal.rs",
+        "crates/core/src/terminal_pty.rs",
+        "crates/core/src/terminal_launcher.rs",
+        "crates/core/src/terminal_link.rs",
+        "crates/core/src/terminal_mod",
+        "crates/core/src/visible.rs",
         "crates/core/src/assistant.rs",
+        "crates/core/src/assistant_run.rs",
+        "crates/core/src/assistant_history.rs",
         "crates/core/src/assistant_tools.rs",
+        "crates/core/src/images.rs",
+        "crates/core/src/session_live.rs",
+        "crates/core/src/spawn.rs",
+        "crates/core/src/keychain.rs",
+        "crates/core/src/home.rs",
+        "crates/core/src/audit.rs",
         "crates/core/src/db.rs",
         "crates/core/Cargo.toml",
+        "crates/cli/src/settings.rs",
         "crates/web/src/main.rs",
+        "crates/web/src/app/terminal.rs",
         "crates/web/src/monitor/assistant.rs",
+        "crates/web/src/monitor/terminal.rs",
+        "crates/web/src/monitor/terminal_service.rs",
+        "crates/web/src/monitor/terminal_chat.rs",
+        "crates/web/src/monitor/terminal_prompts.rs",
+        "crates/web/src/monitor/terminal_link.rs",
+        "crates/web/src/monitor/assets/terminal-frame.js",
         "crates/web/src/monitor/http.rs",
+        "crates/web/src/monitor/server.rs",
         "crates/web/src/monitor/mod.rs",
         "Cargo.lock",
     ] {
@@ -152,12 +212,12 @@ fn installation_has_the_commands_of_the_release_workflow() {
         .filter(|l| starts.iter().any(|s| l.starts_with(s)))
         .collect();
     assert_eq!(commands.len(), starts.len(), "{commands:?}");
-    assert_says("docs/installation.md", &commands);
+    assert_says(INSTALLATION, &commands);
     assert_says(
-        "docs/installation.md",
+        INSTALLATION,
         &[
             "\n## 2. Install\n",
-            "\n### First upgrade to 2.43.0\n",
+            "\n### First upgrade to 2.44.0\n",
             "\n## 6. Upgrade\n",
             "`dtech-aidlc.db*`",
             "cp ~/.dtech-aidlc/dtech-aidlc.db* ",
@@ -194,8 +254,8 @@ fn both_release_workflows_check_the_tag_first() {
 fn deploy_readme_names_the_version_and_promises_no_arm64_image() {
     let text = read("deploy/README.md");
     assert!(text.contains("Published images are `linux/amd64` only."));
-    // Until 2.43.0 is published, `latest` is older than the last version of this repository.
-    assert!(text.contains("AIDLC_VERSION=2.43.0"));
+    // Until 2.44.0 is published, `latest` is older than the last version of this repository.
+    assert!(text.contains("AIDLC_VERSION=2.44.0"));
     assert!(!text.contains("--pull always"));
     assert!(text.contains(
         "docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml up -d --build"

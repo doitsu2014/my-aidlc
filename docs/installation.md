@@ -16,12 +16,12 @@ How to install the binaries, add dtech-aidlc to a project, and set up a hub. How
 
 ## 2. Install
 
-Each [release](https://github.com/doitsu2014/my-aidlc/releases) from 2.43.0 on has one archive per system with all three programs: `dtech-aidlc` (CLI), `dtech-aidlc-mcp` (MCP server) and `dtech-aidlc-web` (Monitor, Settings and, in a hub, the Board and runner). You need no Rust.
+Each [release](https://github.com/doitsu2014/my-aidlc/releases) from 2.44.0 on has one archive per system with all three programs: `dtech-aidlc` (CLI), `dtech-aidlc-mcp` (MCP server) and `dtech-aidlc-web` (Monitor, Settings and, in a hub, the Board and runner). You need no Rust.
 
 Choose the version and your system:
 
 ```sh
-VERSION=2.43.0
+VERSION=2.44.0
 TARGET=x86_64-unknown-linux-musl   # macOS: aarch64-apple-darwin (Apple silicon) or x86_64-apple-darwin (Intel)
 ```
 
@@ -161,12 +161,14 @@ Upgrade when no intent session runs. The app does not look for new versions: see
 
 Tasks, intents, chats and settings stay. Project extensions in `.dtech-aidlc/agents/` and `.dtech-aidlc/templates/` stay in the project and are not touched.
 
-### First upgrade to 2.43.0
+### First upgrade to 2.44.0
 
-Take the steps above. Two things are special:
+Take the steps above. 2.43.0 was not released; some machines run a local build of it. These things are special:
 
-- 2.43.0 is the first version with archives, so your programs are probably from `cargo install`. Then the folder of steps 1 and 5 is `~/.cargo/bin`.
-- To go back to an older version, put the copy of step 4 back.
+- **Programs:** 2.44.0 is the first version with archives, so yours are probably from `cargo install`. Then the folder of steps 1 and 5 is `~/.cargo/bin`.
+- **The copy of step 4 is the only way back.** The first start changes the database to version 5. It adds two tables and deletes the two that only 2.43.0 had. To go back to an older version, stop the hub and put the copy back: an older program may open the new file, but misses what was deleted.
+- **Assistant:** chats from before are kept, and you can read and delete them, but not continue them. Their open proposals expire. Proposed memory entries stay, and you can still save or remove them. New chats need [Terminal view](#8-the-assistant-and-terminal-view), which is off after the upgrade.
+- **From a local 2.43.0:** the folder `~/dtech-aidlc-files` is not deleted, because it can hold your files. Delete it yourself when you do not need it. The audit log keeps all its lines.
 
 ### Upgrade a build from source
 
@@ -183,3 +185,62 @@ cargo install --path crates/cli --locked
 `dtech-aidlc-web` listens on `127.0.0.1` only, port `--port <n>`, else the saved port (`dtech-aidlc port <n>`), else 7420. It prints the URL with the access token once; `dtech-aidlc token show` prints it again. `DTECH_AIDLC_HOME=<absolute path>` moves `~/.dtech-aidlc`, useful to try things without touching your real registry.
 
 Only the token guards the app. If others can reach your hub, for example through a tunnel or a proxy, put a login in front of it.
+
+## 8. The Assistant and Terminal view
+
+The Assistant of a hub has two views of one Claude Code session: a chat, and the terminal in which that session runs. The chat is locked until you turn Terminal view on.
+
+### Know what you turn on
+
+- **Terminal view is a real shell with all rights of the user who runs the hub. There is no sandbox.** On Docker it runs inside the container, as the user `aidlc`.
+- **It is off until someone turns it on with a command on the machine that runs the hub.** The page can only turn it off.
+- **While it is on, the token of the hub is enough to use this shell.** Do not turn it on for a hub that others can reach before a login stands in front of it.
+- **Terminal view hides nothing.** It shows keys and passwords as programs print them. The chat hides the secrets that the hub knows, and no others.
+
+### Turn it on and off
+
+Run this on the machine, in a plain terminal:
+
+```sh
+dtech-aidlc terminal on          # also: off, status
+docker compose -f deploy/compose.yaml exec aidlc dtech-aidlc terminal on     # Docker
+```
+
+The command is refused inside an agent session. An open page follows within a second or two. "Turn off Terminal view" on the page, or `dtech-aidlc terminal off`, closes the terminal, ends the programs in it and locks the chat.
+
+### Use it
+
+1. Open **Assistant**, **Terminal view**, and then a terminal. It needs Claude Code 2.1.352 or newer.
+2. Press **Start Claude Code**. The first time, Claude Code asks whether you trust its work folder. Answer in the terminal.
+3. Use either view. Both show the same session. When Claude Code ends, the chat locks and offers to reopen that session.
+
+In the terminal, Tab goes to the shell. **F6 leaves the terminal** and goes to the buttons above it.
+
+A session follows the chat only when it was started with the button, or with the same command: `dtech-aidlc-web claude`. A `claude` that you type yourself runs, but the chat stays locked.
+
+A hub has one terminal, and at most 3 pages can show it. It goes on when you close the page. It ends after 12 hours without input or output, and when the hub stops. Two things can go on after that: a program that you detached on purpose, for example with `setsid`, and a command that was running when Claude Code itself was ended with `kill -9`. Stop in the chat ends the reply and its running command, but not subagents and commands that Claude had started in the background.
+
+### Permission prompts
+
+Claude Code asks before it runs a command or changes a file. You can answer in both views; the first answer counts. In the chat you can answer for 9 minutes and 50 seconds, later only in the terminal. "Always allow" is offered only in the terminal. It counts for all later chats of this hub; `/permissions` in the terminal takes it back.
+
+"Skip permission prompts" in Terminal view is one choice for the whole machine, and it is off by default. **Skipping permission prompts means that Claude Code runs any command and changes any file of that user without asking.** Text in a web page, a log or a task can then trick it into harmful commands. The choice counts from the next start of Claude Code. Sessions of stages never use it.
+
+Changes to the hub, such as a new task or an approval, are still proposals that you confirm on the card.
+
+### What it loads
+
+- Your own Claude Code settings, hooks included, load only with an AI profile of the kind `machine`. With every other kind Claude Code also shows its warning about skipped prompts at each start.
+- Claude Code's own memory, `CLAUDE.md` files and `@file` stay off in the Assistant, as before. Claude can still open a file when you name it.
+- New chats are kept in Claude Code's configuration folder: `CLAUDE_CONFIG_DIR` of the hub, else `~/.claude`. Before 2.44.0 it was always `~/.claude`.
+
+### A login in front of the hub
+
+If the hub has a public address, the login is the real protection. In such a setup a proxy that makes the hub public has to rewrite `Host` and `Origin`, so the checks of both do not help there.
+
+- **Use a login with a cookie,** for example an access service or an OAuth proxy, and not HTTP Basic. This is a technical condition: Basic uses the same `Authorization` header as the hub token.
+- **It must answer before the hub, for every path.**
+- **Rewrite** `Host` to `127.0.0.1:<port>`, and `Origin` to `http://127.0.0.1:<port>` only when it is the public address itself. Leave `Sec-Fetch-Site` as it is. Then a foreign page is still refused.
+- **Pass long responses on without buffering.** The output of the terminal is one response without an end. The hub sends `X-Accel-Buffering: no`.
+
+More about the limits of this protection: [Security](architecture/06-security.md#terminal-view).

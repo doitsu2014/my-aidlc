@@ -1,11 +1,11 @@
 # dtech-aidlc — Business Requirements
 
-As built in 2.43.0 (2026-12-29). Start with the [overview](00-overview.md) (vision, modes, personas, shared core and rules, glossary), then open the component you need. Each component folder has its own index. How to install is in the [installation guide](../installation.md); how to use the CLI is in the [CLI runbook](../cli-runbook.md); how it is built is in [architecture](../architecture/README.md).
+As built in 2.44.0 (2027-01-02). Start with the [overview](00-overview.md) (vision, modes, personas, shared core and rules, glossary), then open the component you need. Each component folder has its own index. How to install is in the [installation guide](../installation.md); how to use the CLI is in the [CLI runbook](../cli-runbook.md); how it is built is in [architecture](../architecture/README.md).
 
 | Folder | Component | BRDs |
 |---|---|---|
 | [cli/](cli/README.md) | CLI `dtech-aidlc` | [01 Intent workflow and gates](cli/01-workflow.md) · [02 Install and project configuration](cli/02-install-config.md) · [03 Machine registry and database](cli/03-machine-registry.md) · [04 Telemetry, usage and the text monitor](cli/04-telemetry.md) · [05 Project extensions](cli/05-project-extensions.md) · [06 Hub commands and CLI ↔ web parity](cli/06-hub-commands-parity.md) |
-| [app-hubs/](app-hubs/README.md) | Web app `dtech-aidlc-web` and hubs | [01 App shell, access and settings](app-hubs/01-app-shell-settings.md) · [02 Monitor](app-hubs/02-monitor.md) · [03 Hub and tasks](app-hubs/03-hub-tasks.md) · [04 Board](app-hubs/04-board.md) · [05 Gate policy and approval](app-hubs/05-gate-approval.md) · [06 Runner](app-hubs/06-runner.md) · [07 Affected repos](app-hubs/07-affected-repos.md) · [08 GitHub repos and auth](app-hubs/08-github.md) · [09 AI profiles](app-hubs/09-ai-profiles.md) · [10 Hub extensions](app-hubs/10-extensions.md) · [11 CI at the deploy gate](app-hubs/11-deploy-ci.md) |
+| [app-hubs/](app-hubs/README.md) | Web app `dtech-aidlc-web` and hubs | [01 App shell, access and settings](app-hubs/01-app-shell-settings.md) · [02 Monitor](app-hubs/02-monitor.md) · [03 Hub and tasks](app-hubs/03-hub-tasks.md) · [04 Board](app-hubs/04-board.md) · [05 Gate policy and approval](app-hubs/05-gate-approval.md) · [06 Runner](app-hubs/06-runner.md) · [07 Affected repos](app-hubs/07-affected-repos.md) · [08 GitHub repos and auth](app-hubs/08-github.md) · [09 AI profiles](app-hubs/09-ai-profiles.md) · [10 Hub extensions](app-hubs/10-extensions.md) · [11 CI at the deploy gate](app-hubs/11-deploy-ci.md) · [12 Assistant](app-hubs/12-assistant.md) |
 | [mcp/](mcp/README.md) | MCP server `dtech-aidlc-mcp` | [01 MCP server](mcp/01-mcp-server.md) |
 
 ## Where the old BRDs went

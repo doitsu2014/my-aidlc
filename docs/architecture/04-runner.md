@@ -122,15 +122,34 @@ Keys are read from the OS keychain with `/usr/bin/security` on macOS or `secret-
 
 ## The Assistant's process
 
-`core::assistant_run` starts one `claude -p` per reply, outside the queue and without a runner slot. One reply runs at a time per hub, in its own process group, for at most 5 minutes; Stop and the end of the app kill the group.
+The Assistant does not use the runner, its queue or its slots. Its Claude Code runs in the terminal of the Assistant page, as an interactive session, and the chat uses the same session.
+
+```mermaid
+flowchart LR
+    TV["Terminal view"] -->|"input, output"| HUB["terminal_service.rs"]
+    CV["Chat box view"] -->|"messages, answers"| HUB
+    HUB --> SHELL["Shell in the PTY"]
+    SHELL --> LAUNCH["dtech-aidlc-web claude"]
+    LAUNCH --> CLAUDE["claude in the same PTY"]
+    HUB -->|"chat text, Stop, private socket"| MOD["chat mod inside claude"]
+    CLAUDE -->|"hooks"| HUB
+    CLAUDE -->|"writes"| LOG["Transcript"]
+    LOG -->|"history, masked"| HUB
+```
 
 | Part | Value |
 |---|---|
-| Tools | `--tools ""`, `--strict-mcp-config`, one tool server: `dtech-aidlc-web assistant-tools --hub <path> --chat <id>` (stdio, hidden command) |
-| Chat | `--session-id` for the first message, `--resume` once its transcript exists |
-| Prompt | the message on stdin; the system prompt with the saved memory from a 0600 file, never in argv |
-| Env | `spawn::ai_env` without the hub root, GitHub login or board token; `CLAUDE.md`, auto-memory and `@file` are off |
-| Fail closed | text and proposals count only after `system/init` lists exactly the hub's tools and one connected server; otherwise the process is killed and what it proposed is deleted |
+| Start | "Start Claude Code" enters `'<path>/dtech-aidlc-web' claude` into the shell, and ` --resume <id>` for Reopen. This launcher refuses a `claude` older than 2.1.352, writes the files of the session and waits for the end of `claude` |
+| Session | `--session-id` for a new chat, `--resume` for one that has a transcript |
+| Permission mode | `--permission-mode manual`, or `--dangerously-skip-permissions` when a person chose it |
+| Settings | `--settings` with the hooks, the [deny rules](06-security.md#what-the-assistant-may-do) and a read rule for the images of the hub's chats; `--setting-sources user,local` for an AI profile of the kind `machine`, `local` for the others |
+| Tools | Claude Code's own, and one tool server of the hub: `--mcp-config`, `--strict-mcp-config`, `--allowedTools mcp__hub` |
+| Prompt | `--append-system-prompt-file` with the instructions and the saved memory, also after a reopen |
+| Env | `spawn::child_env` and the profile's variables, without the hub root, GitHub login or board token; `CLAUDE.md`, auto-memory and `@file` are off |
+| Chat to Claude | the chat mod calls `$.prompt.submit`; nothing is typed into the terminal. A message counts as delivered when the mod and the `UserPromptSubmit` hook both name its exact text |
+| Claude to chat | `MessageDisplay` hooks while a reply runs, then the transcript |
+
+The chat is open only while the hub has both the session's hooks and the mod. They have 20 seconds; after that the page says so, and a late answer still opens the chat.
 
 ## Worktrees and repos
 
