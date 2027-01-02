@@ -343,7 +343,7 @@ fn badges(known: &Known, link: Link, work: Work) -> Vec<(&'static str, &'static 
 }
 
 /// ` at 09:16`, with the day when it was not today; empty without a time.
-fn at_clock(at_ms: Option<f64>, now_ms: f64, offset_min: i32) -> String {
+pub(super) fn at_clock(at_ms: Option<f64>, now_ms: f64, offset_min: i32) -> String {
     let Some(at_ms) = at_ms else {
         return String::new();
     };
@@ -361,7 +361,7 @@ fn as_sentence(why: &str) -> String {
 }
 
 /// The first part of a session id: enough to tell two apart.
-fn short(session: &str) -> String {
+pub(super) fn short(session: &str) -> String {
     session.chars().take(8).collect()
 }
 
@@ -872,7 +872,7 @@ fn waits(words: &'static str) -> AnyView {
         .into_any()
 }
 
-fn dots() -> AnyView {
+pub(super) fn dots() -> AnyView {
     ui! { <span class="chat-dots" aria-hidden="true"><i></i><i></i><i></i></span> }.into_any()
 }
 

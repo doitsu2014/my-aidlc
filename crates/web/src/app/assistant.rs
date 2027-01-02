@@ -1,5 +1,5 @@
-//! The Assistant: a chat about the hub whose proposals act only after a person confirms them, its
-//! memory, and how busy the machine is.
+//! The Assistant: a chat on the Claude Code session that runs in Terminal view. Its proposals act
+//! only after a person confirms them. Beside it: its memory, and how busy the machine is.
 
 // Beside this file and not in a folder: the source checks in `src/monitor` read `src/app` file by file.
 #[path = "assistant_composer.rs"]
@@ -8,6 +8,10 @@ mod composer;
 pub(super) mod icon;
 #[path = "assistant_log.rs"]
 mod log;
+#[path = "assistant_notice.rs"]
+mod notice;
+#[path = "assistant_prompt.rs"]
+mod prompt;
 #[path = "assistant_rail.rs"]
 mod rail;
 
@@ -22,27 +26,43 @@ use composer::{Composer, NotSent, ProblemNote};
 use icon::{icon, Icon};
 use leptos::prelude::*;
 use log::{Entry, Log, ReplyStatus, ToLatest};
+use notice::{NoticeCard, Opening, SessionLine};
 use rail::{MemoryForm, Rail, Side};
 use serde_json::{json, Value};
 
+/// While Claude works, or a message is on its way.
 const POLL: std::time::Duration = std::time::Duration::from_millis(700);
+/// Otherwise: a message from the terminal, or the end of the session, shows without a reload.
+const LOOK: std::time::Duration = std::time::Duration::from_secs(2);
 /// After a memory read that failed.
 const MEMORY_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
-/// While a proposal can expire, or its result can become known.
-const PROPOSALS: std::time::Duration = std::time::Duration::from_secs(30);
-/// While Terminal view is open, which shows what Claude does.
-const WORK: std::time::Duration = std::time::Duration::from_secs(2);
 const API: &str = "/api/assistant";
 
 /// The state of the page.
 #[derive(Clone, Copy)]
 struct Chat {
     session: client::Session,
-    /// The chat that is shown; empty is a new one.
+    view: RwSignal<View>,
+    /// The chat that is shown; empty while there is none.
     id: RwSignal<String>,
     /// The newest answer of [`API`].
     page: RwSignal<Value>,
+    /// The chat that `page` was asked about.
+    of_chat: RwSignal<String>,
+    /// Why the newest read failed.
+    lost: RwSignal<Option<String>>,
+    /// The session that the page saw last: the page follows it to another chat.
+    followed: StoredValue<String>,
+    /// The session that is being started for a press on this page.
+    opening: RwSignal<Option<Opening>>,
+    /// The session that a person is asked about before it is started.
+    asked: RwSignal<Option<Opening>>,
+    /// The history, without the message that came back.
     messages: RwSignal<Vec<Value>>,
+    /// The message that Claude did not get. Its text is in the field again.
+    returned: RwSignal<Option<Value>>,
+    /// The messages whose text was put back into the field.
+    given_back: StoredValue<Vec<i64>>,
     memory: RwSignal<Vec<Value>>,
     draft: RwSignal<String>,
     /// The images of the next message, with what adds them.
@@ -67,7 +87,7 @@ struct Chat {
     log: NodeRef<leptos::html::Div>,
     /// Whether the end of the conversation is in view, so new text is followed.
     at_end: RwSignal<bool>,
-    /// A proposal came while the person looked at an older part.
+    /// A card came while the person looked at an older part.
     new_card: RwSignal<bool>,
     /// How far the conversation was scrolled when it was last looked at.
     top: StoredValue<i32>,
@@ -78,12 +98,10 @@ struct Chat {
 struct Pending {
     /// Tells it from the next one.
     serial: u32,
-    /// Empty until the hub names the new chat.
-    chat: String,
     text: String,
     images: Vec<Added>,
-    /// The newest message before it.
-    after: i64,
+    /// The messages that were there before it.
+    known: Vec<i64>,
     /// By the clock of this browser; only shown.
     at_ms: f64,
 }
@@ -91,10 +109,11 @@ struct Pending {
 impl Pending {
     /// Whether it is one of the hub's messages now.
     fn arrived(&self, messages: &[Value]) -> bool {
-        // The text too: the older messages of a chat that was just opened may come after the press.
         messages.iter().any(|m| {
-            let newer = m["id"].as_i64().is_some_and(|id| id > self.after);
-            newer && m["role"] == "person" && m["text"] == self.text.trim()
+            let is_new = m["id"].as_i64().is_some_and(|id| !self.known.contains(&id));
+            // Without words the hub writes its own.
+            let same = self.text.trim().is_empty() || m["text"] == self.text.trim();
+            is_new && m["role"] == "person" && same
         })
     }
 }
@@ -251,13 +270,6 @@ fn outcome(state: &Value) -> Outcome {
     }
 }
 
-/// Whether to say that a reply is written in another chat. Until the hub names a new chat, the
-/// reply that is written may be the one of this chat.
-fn writes_elsewhere(busy: Option<&str>, id: &str, pending: Option<&Pending>) -> bool {
-    let unnamed = pending.is_some_and(|p| p.chat.is_empty());
-    !unnamed && busy.is_some_and(|b| b != id)
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct Problem {
     text: String,
@@ -267,11 +279,9 @@ struct Problem {
     blind: Option<Blind>,
 }
 
-/// A message that was not sent because of images.
+/// A message that was not sent because of its images.
 #[derive(Clone, Debug, PartialEq)]
 struct Blind {
-    /// The chat holds images already, and every message sends them again.
-    in_chat: bool,
     /// The text of a message that is not in the field: "Try again" sent it.
     text: Option<String>,
 }
@@ -293,13 +303,31 @@ enum Dialog {
     EditMemory(i64, String),
 }
 
-/// `known` with `newer`, which starts at a message that may be known already.
-fn merged(mut known: Vec<Value>, newer: Vec<Value>) -> Vec<Value> {
-    if let Some(first) = newer.first().and_then(|m| m["id"].as_i64()) {
-        known.retain(|m| m["id"].as_i64().is_some_and(|id| id < first));
-    }
-    known.extend(newer);
-    known
+/// The history, and the newest message of it that Claude did not get.
+fn without_returned(messages: Vec<Value>) -> (Vec<Value>, Option<Value>) {
+    let (mut returned, shown): (Vec<Value>, Vec<Value>) = messages
+        .into_iter()
+        .partition(|m| m["delivery"] == "not_sent");
+    (shown, returned.pop())
+}
+
+/// The chat that the page moves to when the session changed: a reload, `/clear` in the terminal
+/// and a new session lead to the chat of the session. A person who reads another chat stays there.
+fn follows(shown: &str, before: &str, page: &Value) -> Option<String> {
+    let session = page["session"].as_str().filter(|s| *s != shown)?;
+    let runs = page["mode"].is_string();
+    let is_listed = rows_of(&page["chats"]).iter().any(|c| c["id"] == session);
+    let was_there = shown.is_empty() || shown == before;
+    (runs && is_listed && was_there).then(|| session.to_owned())
+}
+
+/// The chat to open first: the one of the session, else the newest that is not read-only.
+fn first_chat(page: &Value) -> String {
+    let chats = rows_of(&page["chats"]);
+    let session = chats.iter().find(|c| c["id"] == page["session"]);
+    let newest = || chats.iter().find(|c| c["read_only"] != true);
+    let first = session.or_else(newest);
+    first.map(|c| text(&c["id"])).unwrap_or_default()
 }
 
 /// The draft with the message that was not sent before what was typed since.
@@ -317,7 +345,7 @@ fn why_blind(message: &str) -> String {
 }
 
 impl Chat {
-    fn new() -> Chat {
+    fn new(view: RwSignal<View>) -> Chat {
         let images = RwSignal::new(Vec::<Added>::new());
         let there = Signal::derive(move || {
             images.with(|all| (all.len(), all.iter().map(|i| i.bytes).sum::<u64>()))
@@ -325,9 +353,17 @@ impl Chat {
         let done = Callback::new(move |image| images.update(|all| all.push(image)));
         Chat {
             session: use_session(),
+            view,
             id: RwSignal::new(String::new()),
             page: RwSignal::new(Value::Null),
+            of_chat: RwSignal::new(String::new()),
+            lost: RwSignal::new(None),
+            followed: StoredValue::default(),
+            opening: RwSignal::new(None),
+            asked: RwSignal::new(None),
             messages: RwSignal::new(vec![]),
+            returned: RwSignal::new(None),
+            given_back: StoredValue::default(),
             memory: RwSignal::new(vec![]),
             draft: RwSignal::new(String::new()),
             images,
@@ -349,9 +385,13 @@ impl Chat {
         }
     }
 
-    /// Whether no chat is open: the next message starts one.
+    /// Whether no chat is open.
     fn is_new(self) -> bool {
         self.id.with(String::is_empty)
+    }
+
+    fn is_loading(self) -> bool {
+        self.page.with(Value::is_null)
     }
 
     /// The title of the shown chat.
@@ -365,18 +405,62 @@ impl Chat {
                     .map(|c| text(&c["title"]))
             })
         });
-        title.unwrap_or_else(|| "New chat".to_owned())
+        let none = if self.is_loading() {
+            "Assistant"
+        } else {
+            "New chat"
+        };
+        title.unwrap_or_else(|| none.to_owned())
     }
 
-    /// The chat that was used last; empty without one.
+    /// The chat whose session can be reopened; empty without one.
     fn last(self) -> String {
-        self.page.with(|p| text(&p["chats"][0]["id"]))
+        self.page.with(first_chat)
     }
 
-    /// Whether a reply is being written, in this chat or in another one.
+    /// Whether the running session is the one of the shown chat.
+    fn is_session(self) -> bool {
+        self.page
+            .with(|p| self.id.with(|id| !id.is_empty() && p["session"] == *id))
+    }
+
+    /// Whether a session runs or starts, in this chat or in another one.
+    fn runs(self) -> bool {
+        self.page.with(|p| p["mode"].is_string())
+    }
+
+    /// Whether the newest answer is about the shown chat.
+    fn is_read(self) -> bool {
+        self.of_chat.with(|of| self.id.with(|id| of == id))
+    }
+
+    /// Why nobody can write here; empty when the chat is open.
+    fn lock(self) -> String {
+        self.page.with(|p| text(&p["lock"]["reason"]))
+    }
+
+    /// Whether a person can write here.
+    fn is_open(self) -> bool {
+        !self.is_loading()
+            && self.is_read()
+            && self.lock().is_empty()
+            && self.page.with(|p| p["available"] != false)
+    }
+
+    /// Whether Claude works in this chat, or a message is on its way to the hub.
     fn is_busy(self) -> bool {
-        // A read can overtake the message that is being sent.
-        self.pending.with(Option::is_some) || self.page.with(|p| p["busy"].is_string())
+        self.pending.with(Option::is_some)
+            || (self.is_session() && self.page.with(|p| p["busy"].is_string()))
+    }
+
+    /// Whether Claude waits for an answer that can only come from a person.
+    fn has_prompt(self) -> bool {
+        self.is_session() && self.page.with(|p| prompt::open_one(p).is_some())
+    }
+
+    fn open_terminal(self) {
+        terminal::show_view(self.view, View::Terminal);
+        next_tick(|| client::focus("terminal-view"));
     }
 
     /// Reads what is new in the chat. Whether the page now has this answer or a newer one.
@@ -387,17 +471,14 @@ impl Chat {
         let Some(number) = self.reads.try_update_value(Order::ask) else {
             return false;
         };
-        let last = self
-            .messages
-            .with_untracked(|m| m.last().and_then(|m| m["id"].as_i64()));
-        let path = match (id.is_empty(), last) {
-            (true, _) => API.to_owned(),
-            (false, None) => format!("{API}?chat={id}"),
-            (false, Some(last)) => format!("{API}?chat={id}&after={last}"),
+        let path = if id.is_empty() {
+            API.to_owned()
+        } else {
+            format!("{API}?chat={id}")
         };
         let got = self.session.get(&path).await;
         // The page may be gone, or show another chat by now.
-        if self.id.try_get_untracked() != Some(id) {
+        if self.id.try_get_untracked().as_ref() != Some(&id) {
             return false;
         }
         if self.reads.with_value(|r| r.is_late(number)) {
@@ -408,24 +489,69 @@ impl Chat {
                 self.reads.update_value(|r| {
                     r.store(number);
                 });
-                let newer = rows_of(&page["messages"]);
-                // In one go, so nothing shows twice or goes away for a moment.
-                self.messages
-                    .update(|m| *m = merged(std::mem::take(m), newer));
-                self.page.set(page);
-                let arrived = |p: &Pending| self.messages.with_untracked(|m| p.arrived(m));
-                if self
-                    .pending
-                    .with_untracked(|p| p.as_ref().is_some_and(arrived))
-                {
-                    self.pending.set(None);
-                }
+                self.lost.set(None);
+                self.take(page);
                 return true;
             }
             Err(client::ApiError::Status(404, _)) => self.show(String::new()),
-            Err(e) => self.fail("Not updated", &e),
+            Err(e) => {
+                let _ = self.lost.try_set(Some(e.to_string()));
+            }
         }
         false
+    }
+
+    /// Shows a newer answer of the hub.
+    fn take(self, page: Value) {
+        let is_first = self.page.with_untracked(Value::is_null);
+        let (shown, returned) = without_returned(rows_of(&page["messages"]));
+        // In one go, so nothing shows twice or goes away for a moment.
+        if self.messages.with_untracked(|m| *m != shown) {
+            self.messages.set(shown);
+        }
+        if self.page.with_untracked(|p| *p != page) {
+            self.page.set(page);
+        }
+        let arrived = |p: &Pending| self.messages.with_untracked(|m| p.arrived(m));
+        if self
+            .pending
+            .with_untracked(|p| p.as_ref().is_some_and(arrived))
+        {
+            self.pending.set(None);
+        }
+        let id = self.id.get_untracked();
+        if self.of_chat.with_untracked(|of| *of != id) {
+            self.of_chat.set(id);
+        }
+        self.take_back(returned);
+        let to = self.page.with_untracked(|p| {
+            let before = self.followed.get_value();
+            self.followed.set_value(text(&p["session"]));
+            match is_first {
+                // A reload goes on with the chat that was used last.
+                true => Some(first_chat(p)).filter(|id| !id.is_empty()),
+                false => self.id.with_untracked(|id| follows(id, &before, p)),
+            }
+        });
+        if let Some(to) = to {
+            self.show(to);
+        }
+    }
+
+    /// Puts a message that Claude did not get back into the field, once.
+    fn take_back(self, message: Option<Value>) {
+        if let Some((m, id)) = message.as_ref().and_then(|m| Some((m, m["id"].as_i64()?))) {
+            if !self.given_back.with_value(|all| all.contains(&id)) {
+                self.given_back.update_value(|all| all.push(id));
+                let words = text(&m["text"]);
+                self.draft.update(|d| *d = put_back(&words, d));
+                self.images
+                    .update(|now| *now = [images_of(m), std::mem::take(now)].concat());
+            }
+        }
+        if self.returned.with_untracked(|r| *r != message) {
+            self.returned.set(message);
+        }
     }
 
     /// Whether the page now has the memory of this answer or of a newer one.
@@ -497,11 +623,75 @@ impl Chat {
         self.follow_log();
     }
 
-    /// Shows an empty chat, ready to type.
+    /// "New chat": asks first when that ends a session.
     fn start_new(self) {
         self.side.close();
-        self.show(String::new());
-        focus_field();
+        self.start_or_ask(Opening::New);
+    }
+
+    /// Starts a session, and asks first when another one runs.
+    fn start_or_ask(self, which: Opening) {
+        let (runs, is_session) = untrack(move || (self.runs(), self.is_session()));
+        let ends_another = runs && (which == Opening::New || !is_session);
+        if ends_another {
+            self.asked.set(Some(which));
+        } else {
+            self.start(which, runs);
+        }
+        next_tick(|| client::focus("chat-notice"));
+    }
+
+    /// Starts Claude Code for a new chat or for the history of one, in the terminal that is open
+    /// or in a new one. With `end_running` the session that runs ends first: a person agreed.
+    fn start(self, which: Opening, end_running: bool) {
+        if self.opening.with_untracked(Option::is_some) {
+            return;
+        }
+        self.asked.set(None);
+        self.problem.set(None);
+        self.opening.set(Some(which.clone()));
+        spawn(async move {
+            let started = self.open_and_start(&which, end_running).await;
+            let is_here = self.id.try_get_untracked().is_some();
+            if !is_here {
+                return;
+            }
+            match started {
+                Ok(()) if which == Opening::New => self.show(String::new()),
+                Ok(()) => {}
+                Err(e) => self.fail("Claude Code was not started", &e),
+            }
+            self.read().await;
+            let _ = self.opening.try_set(None);
+        });
+    }
+
+    async fn open_and_start(
+        self,
+        which: &Opening,
+        end_running: bool,
+    ) -> Result<(), client::ApiError> {
+        let terminal = format!("{API}/terminal");
+        let now = self.session.get(&terminal).await?;
+        if now["state"] == "closed" {
+            // Its frame tells the real size once somebody looks at it.
+            let size = json!({"cols": 80, "rows": 24});
+            self.session
+                .send("POST", &format!("{terminal}/open"), &size)
+                .await?;
+        }
+        let mut body = json!({});
+        if let Opening::Reopen(chat) = which {
+            body["chat"] = json!(chat);
+        }
+        if end_running {
+            body["end_running"] = json!(true);
+        }
+        let started = self
+            .session
+            .send("POST", &format!("{terminal}/claude"), &body)
+            .await;
+        started.map(|_| ())
     }
 
     /// Shows another chat, or a new one.
@@ -509,8 +699,14 @@ impl Chat {
         self.reads.update_value(Order::forget);
         self.messages.set(vec![]);
         self.pending.set(None);
+        self.returned.set(None);
+        self.asked.set(None);
         self.settled.set(None);
-        self.page.update(|p| p["proposals"] = json!([]));
+        self.page.update(|p| {
+            if !p.is_null() {
+                p["proposals"] = json!([]);
+            }
+        });
         self.problem.set(None);
         self.to_end();
         self.id.set(id);
@@ -530,29 +726,19 @@ impl Chat {
 
     /// The model does not see images, or it is not known: says why, and what can be done.
     fn fail_blind(self, e: &client::ApiError, text: Option<String>) {
-        let in_chat = self
-            .messages
-            .try_with_untracked(|all| all.iter().any(|m| !images_of(m).is_empty()));
         let _ = self.problem.try_set(Some(Problem {
             text: why_blind(&e.to_string()),
             profile: false,
-            blind: Some(Blind {
-                in_chat: in_chat == Some(true),
-                text,
-            }),
+            blind: Some(Blind { text }),
         }));
     }
 
-    /// Sends the text of a message that was not sent, without images; in a new chat when this one
-    /// holds some.
+    /// Sends the text of a message that was not sent, without images.
     fn send_text_only(self, blind: Blind) {
         let text = blind.text.clone();
         let text = text.unwrap_or_else(|| self.draft.get_untracked());
-        if text.trim().is_empty() || self.is_busy() {
+        if text.trim().is_empty() || !self.can_send() {
             return;
-        }
-        if blind.in_chat {
-            self.show(String::new());
         }
         let mut left_out = vec![];
         if blind.text.is_none() {
@@ -565,7 +751,7 @@ impl Chat {
 
     /// Whether the newest reply can be asked for again, as far as the page knows.
     fn retry(self) -> Retry {
-        let (busy, settled) = (self.is_busy(), self.settled.get());
+        let (busy, settled) = (self.is_busy() || !self.is_open(), self.settled.get());
         self.id.with(|id| {
             let deciding = self.deciding.with(|all| all.iter().any(|(c, _)| c == id));
             let proposals = self.page.with(|p| rows_of(&p["proposals"]));
@@ -612,12 +798,17 @@ impl Chat {
         });
     }
 
+    /// Whether a message can go out now. Claude may work: then the message waits.
+    fn can_send(self) -> bool {
+        untrack(move || self.is_open() && !self.has_prompt() && self.pending.with(Option::is_none))
+    }
+
     /// Sends the draft. It comes back when the hub refuses it.
     fn send(self) {
         let message = self.draft.get_untracked();
         let empty = message.trim().is_empty() && self.images.with_untracked(Vec::is_empty);
         // An image that is still being added belongs to this message.
-        if empty || self.is_busy() || self.picker.adding.get_untracked() {
+        if empty || !self.can_send() || self.picker.adding.get_untracked() {
             return;
         }
         // At once: a second press sends nothing, and what is typed from now on is the next message.
@@ -643,13 +834,14 @@ impl Chat {
         self.sent.set_value(serial);
         self.problem.set(None);
         self.to_end();
-        let last = self.messages.with_untracked(|m| m.last().cloned());
+        let known = self
+            .messages
+            .with_untracked(|m| m.iter().filter_map(|m| m["id"].as_i64()).collect());
         self.pending.set(Some(Pending {
             serial,
-            chat,
             text: message.clone(),
             images: images.clone(),
-            after: last.and_then(|m| m["id"].as_i64()).unwrap_or_default(),
+            known,
             at_ms: client::now_ms(),
         }));
         spawn(async move {
@@ -658,23 +850,15 @@ impl Chat {
                 .send("POST", &format!("{API}/messages"), &body)
                 .await;
             // Not when it arrived already, or another chat is shown by now.
-            let waits = self
-                .pending
-                .try_with_untracked(|p| p.as_ref().is_some_and(|p| p.serial == serial));
-            let waits = waits == Some(true);
+            let waits = self.is_pending(serial);
             match sent {
-                Ok(got) if waits => {
-                    // Only the name changes, so all of it at once and without `show`.
-                    let chat = text(&got["chat"]);
-                    self.page.update(|p| p["busy"] = json!(chat));
-                    self.pending.update(|p| {
-                        if let Some(p) = p {
-                            p.chat = chat.clone();
-                        }
-                    });
-                    self.id.set(chat);
+                Ok(_) => {
+                    // The hub has it: it is in the next answer.
+                    if self.read().await && self.is_pending(serial) {
+                        self.pending.set(None);
+                    }
+                    return;
                 }
-                Ok(_) => {}
                 Err(e) => {
                     if waits {
                         self.pending.set(None);
@@ -690,15 +874,20 @@ impl Chat {
                         Source::Field if blind => self.fail_blind(&e, None),
                         Source::Reply if blind => self.fail_blind(&e, Some(message)),
                         Source::Field => {
-                            self.fail("No reply. Your message is kept", &e);
+                            self.fail("Not sent. Your message is still here", &e);
                         }
                         // The message is in the chat already.
-                        Source::Reply => self.fail("No reply", &e),
+                        Source::Reply => self.fail("Not sent", &e),
                     }
                 }
             }
             self.read().await;
         });
+    }
+
+    fn is_pending(self, serial: u32) -> bool {
+        let is = |p: &Option<Pending>| p.as_ref().is_some_and(|p| p.serial == serial);
+        self.pending.try_with_untracked(is) == Some(true)
     }
 
     /// Whether a decision on this card is under way.
@@ -760,26 +949,18 @@ impl Chat {
 
 #[component]
 pub fn AssistantView() -> impl IntoView {
-    let chat = Chat::new();
     let view = RwSignal::new(View::Chat);
+    let chat = Chat::new(view);
     Effect::new(move |_| {
         view.set(terminal::view_of_address());
         spawn(async move {
             chat.read_memory().await;
             chat.read().await;
-            // A reload goes on with the chat that was used last.
-            if chat.id.try_with_untracked(String::is_empty) == Some(true) {
-                let last = untrack(move || chat.last());
-                if !last.is_empty() {
-                    chat.show(last);
-                }
-            }
         });
     });
-    follow_reply(chat);
-    follow_proposals(chat);
+    follow_session(chat);
+    focus_when_open(chat);
     settle(chat);
-    follow_work(chat, view);
     let is_terminal = move || view.get() == View::Terminal;
     let terminal = move || {
         ui! {
@@ -788,12 +969,7 @@ pub fn AssistantView() -> impl IntoView {
                 open_chat=move |()| terminal::show_view(view, View::Chat)/>
         }
     };
-    let available = Memo::new(move |_| chat.page.with(|p| p["available"] != false));
-    let reason = move || chat.page.with(|p| text(&p["reason"]));
     let side_open = move || chat.side.open.get().then_some("");
-    let no_field = move || {
-        ui! { <p class="m-0 chat-note" role="status">{reason}</p> }
-    };
     ui! {
         <main id="view-assistant">
             <PageBar title="Assistant" beside=move || ui! { <ViewSwitch view/> }/>
@@ -802,16 +978,16 @@ pub fn AssistantView() -> impl IntoView {
                 <Rail chat/>
                 <section class="chat" aria-label="Chat">
                     <ChatHeader chat/>
+                    <SessionLine chat/>
                     <Log chat/>
                     <ReplyStatus chat/>
                     <div class="chat-foot">
                         <ToLatest chat/>
                         <div class="chat-composer">
                             <ProblemNote chat id="assistant-problem"/>
-                            <Show when=move || available.get() fallback=no_field>
-                                <NotSent chat/>
-                                <Composer chat/>
-                            </Show>
+                            <NoticeCard chat/>
+                            <NotSent chat/>
+                            <Composer chat/>
                         </div>
                     </div>
                 </section>
@@ -827,69 +1003,46 @@ fn focus_field() {
     next_tick(|| client::focus_first_of(&["assistant-text", "chat-new"]));
 }
 
-/// Reads often while a reply is written.
-fn follow_reply(chat: Chat) {
-    let busy = Memo::new(move |_| chat.is_busy());
+/// Reads the chat again and again: often while Claude works, and else now and then, because a person
+/// can write in the terminal, and Claude Code can end there.
+fn follow_session(chat: Chat) {
+    let pace = Memo::new(move |_| {
+        let is_soon = chat.is_busy() || chat.opening.with(Option::is_some);
+        if is_soon {
+            POLL
+        } else {
+            LOOK
+        }
+    });
     let reading = StoredValue::new(false);
     Effect::new(move |_| {
-        if busy.get() {
-            let poll = move || {
-                if page_hidden() || reading.get_value() {
-                    return;
-                }
-                reading.set_value(true);
-                spawn(async move {
-                    chat.read().await;
-                    let _ = reading.try_set_value(false);
-                });
-            };
-            if let Ok(h) = set_interval_with_handle(poll, POLL) {
-                on_cleanup(move || h.clear());
+        let look = move || {
+            if page_hidden() || reading.get_value() {
+                return;
             }
+            reading.set_value(true);
+            spawn(async move {
+                chat.read().await;
+                let _ = reading.try_set_value(false);
+            });
+        };
+        if let Ok(h) = set_interval_with_handle(look, pace.get()) {
+            on_cleanup(move || h.clear());
         }
     });
 }
 
-/// Reads now and then while a proposal waits: it expires, and another tab may decide it.
-fn follow_proposals(chat: Chat) {
-    let waits = Memo::new(move |_| {
-        chat.page.with(|p| {
-            let all = p["proposals"].as_array().into_iter().flatten();
-            let mut states = all.map(|p| outcome(&p["state"]));
-            states.any(|o| matches!(o, Outcome::Open | Outcome::Unknown))
-        })
-    });
-    Effect::new(move |_| {
-        if waits.get() {
-            let look = move || {
-                if !page_hidden() {
-                    spawn(async move {
-                        chat.read().await;
-                    });
-                }
-            };
-            if let Ok(h) = set_interval_with_handle(look, PROPOSALS) {
-                on_cleanup(move || h.clear());
-            }
+/// When the chat opens for a person who waited at the notice, the message field is next.
+fn focus_when_open(chat: Chat) {
+    let is_open = Memo::new(move |_| (!chat.is_loading()).then(|| chat.is_open()));
+    Effect::new(move |before: Option<Option<bool>>| {
+        let now = is_open.get();
+        let waited = ["", "chat-notice"].contains(&client::focused().as_str());
+        let shows = chat.view.get_untracked() == View::Chat;
+        if before == Some(Some(false)) && now == Some(true) && waited && shows {
+            focus_field();
         }
-    });
-}
-
-/// Reads now and then while Terminal view is open: the work there changes without this page.
-fn follow_work(chat: Chat, view: RwSignal<View>) {
-    Effect::new(move |_| {
-        if view.get() == View::Terminal {
-            let look = move || {
-                if !page_hidden() {
-                    spawn(async move {
-                        chat.read().await;
-                    });
-                }
-            };
-            if let Ok(h) = set_interval_with_handle(look, WORK) {
-                on_cleanup(move || h.clear());
-            }
-        }
+        now
     });
 }
 
@@ -946,9 +1099,15 @@ fn ChatHeader(chat: Chat) -> impl IntoView {
             chat.side.show_details();
         }
     };
+    // The hub refuses it as long as the session runs.
+    let in_use = move || chat.is_session() && chat.runs();
     let delete = move || {
+        let title = move || match in_use() {
+            true => "Delete chat: possible when its session has ended",
+            false => "Delete chat",
+        };
         ui! {
-            <button type="button" id="chat-delete" class="btn btn-ghost" aria-label="Delete chat" title="Delete chat"
+            <button type="button" id="chat-delete" class="btn btn-ghost" aria-label="Delete chat" title=title disabled=in_use
                 on:click=move |_| chat.dialog.set(Some(Dialog::DeleteChat))>{icon(Icon::Bin)}</button>
         }
     };
@@ -957,7 +1116,7 @@ fn ChatHeader(chat: Chat) -> impl IntoView {
             <button type="button" id="chat-list-open" class="btn phone-only" aria-label="Chats" title="Chats"
                 on:click=move |_| chat.side.show_chats(false)>{icon(Icon::Chats)}</button>
             <h2 title=move || chat.title()>{move || chat.title()}</h2>
-            <button type="button" id="chat-new" class="btn" aria-label="New chat" title="New chat" on:click=move |_| chat.start_new()>
+            <button type="button" id="chat-new" class="btn" aria-label="New chat" title="New chat" disabled=move || !notice::can_start_new(chat) on:click=move |_| chat.start_new()>
                 {icon(Icon::Plus)}<span class="desk-only">"New chat"</span>
             </button>
             <button type="button" id="chat-details" class="btn" aria-label="Memory and resources" title="Memory and resources"
@@ -1191,36 +1350,44 @@ mod tests {
     }
 
     #[test]
-    fn writes_elsewhere_is_silent_until_the_new_chat_has_an_id() {
-        let pending = |chat: &str| Pending {
-            serial: 1,
-            chat: chat.to_owned(),
-            text: "Why?".to_owned(),
-            images: vec![],
-            after: 0,
-            at_ms: 0.0,
-        };
-        assert!(!writes_elsewhere(Some("new"), "", Some(&pending(""))));
-        assert!(!writes_elsewhere(Some("new"), "new", Some(&pending("new"))));
-        assert!(!writes_elsewhere(None, "old", None));
-        assert!(writes_elsewhere(Some("other"), "", None));
-        assert!(writes_elsewhere(Some("other"), "old", None));
-    }
-
-    #[test]
-    fn merged_replaces_the_message_that_was_being_written() {
-        let m = |id: i64, text: &str| json!({"id": id, "text": text});
-        let known = vec![m(1, "Why?"), m(2, "Bec")];
-        let newer = vec![m(2, "Because"), m(3, "More")];
+    fn page_follows_the_session_unless_another_chat_is_read() {
+        let page = |mode: Value| json!({"session": "new", "mode": mode, "chats": [{"id": "new"}, {"id": "old"}]});
+        let runs = page(json!("manual"));
+        let to_new = Some("new".to_owned());
+        assert_eq!(follows("", "", &runs), to_new, "nothing is shown yet");
         assert_eq!(
-            merged(known.clone(), newer),
-            [m(1, "Why?"), m(2, "Because"), m(3, "More")]
+            follows("old", "old", &runs),
+            to_new,
+            "/clear in the terminal"
         );
-        assert_eq!(merged(known.clone(), vec![]), known);
+        assert_eq!(follows("other", "old", &runs), None, "another chat is read");
+        assert_eq!(follows("new", "new", &runs), None, "it is there");
+        assert_eq!(follows("", "", &page(Value::Null)), None, "it has ended");
+        let unlisted = json!({"session": "new", "mode": "manual", "chats": []});
+        assert_eq!(follows("", "", &unlisted), None, "it has no chat yet");
     }
 
     #[test]
-    fn put_back_loses_nothing_that_was_typed() {
+    fn first_chat_is_the_one_of_the_session_and_never_a_read_only_one() {
+        let old = json!({"id": "old", "read_only": true});
+        let (a, b) = (json!({"id": "a", "read_only": false}), json!({"id": "b"}));
+        let of =
+            |session: Value, chats: Value| first_chat(&json!({"session": session, "chats": chats}));
+        assert_eq!(of(json!("b"), json!([old, a, b])), "b");
+        assert_eq!(of(Value::Null, json!([old, a, b])), "a");
+        assert_eq!(of(Value::Null, json!([old])), "");
+    }
+
+    #[test]
+    fn message_that_came_back_is_not_in_the_history() {
+        let sent = json!({"id": 1, "delivery": "delivered"});
+        let back = json!({"id": 2, "delivery": "not_sent", "text": "Why?"});
+        let got = without_returned(vec![sent.clone(), back.clone()]);
+        assert_eq!(got, (vec![sent], Some(back)));
+    }
+
+    #[test]
+    fn box_with_new_text_keeps_it_when_a_message_comes_back() {
         assert_eq!(put_back("Why?", ""), "Why?");
         assert_eq!(put_back("Why?", "And"), "Why?\nAnd");
     }

@@ -247,6 +247,8 @@
   .chat-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 0 10px; border: 0; border-radius: var(--radius-md); background: none; text-align: left; font-size: 13px; font-weight: 400; }
   .chat-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chat-row time { font-size: 11.5px; color: var(--color-muted); }
+  .chat-row:has(small) { padding-top: 8px; }
+  .chat-row small { grid-column: 1 / -1; padding-bottom: 6px; font-size: 11.5px; font-weight: 400; color: var(--color-muted); }
   .chat-row:hover { background: var(--color-surface-2); }
   .chat-row[aria-current="true"] { background: var(--color-surface-3); font-weight: 600; box-shadow: inset 2px 0 0 var(--color-accent); }
   .chat-block { display: flex; flex-direction: column; gap: 10px; padding: 4px 8px 16px; }
@@ -275,10 +277,19 @@
   .chat-composer .callout, .chat-rail .callout { font-weight: 400; color: var(--color-text); overflow-wrap: anywhere; }
   .callout .icon { margin-top: 2px; color: var(--color-err-text); }
   .chat-rail .callout { display: none; margin: 0 0 10px; }
-  .chat-note { padding: 12px 14px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-surface-2); font-size: 13.5px; }
+  .callout.warn .icon { color: var(--color-warn); }
+  .callout.info .icon { color: var(--color-info); }
+  .chat-session { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 24px 8px; font-size: 12px; color: var(--color-muted); }
+  .chat-session:empty { display: none; }
+  .chat-notice:empty { display: none; }
+  .chat-notice:focus { outline: 0; }
+  .chat-notice .callout { border-color: var(--color-border-strong); }
+  .chat-wait { display: grid; place-items: center; min-height: 100%; padding: 24px; }
+  .chat-wait .callout { font-weight: 400; color: var(--color-text); }
   .chat-form { display: flex; flex-direction: column; gap: 6px; }
   .chat-box { display: flex; align-items: flex-end; gap: 8px; padding: 6px; border: 1px solid var(--color-border-strong); border-radius: 16px; background: var(--color-surface); box-shadow: var(--shadow-1); }
   .chat-box:focus-within { border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-ring); }
+  .chat-box.is-off { background: var(--color-surface-2); box-shadow: none; }
   .chat-grow { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
   .chat-grow::after, .chat-grow textarea { grid-area: 1 / 1; box-sizing: border-box; min-height: 36px; max-height: 200px; padding: 8px 0; font: 14.5px/20px var(--font-sans); }
   .chat-grow::after { content: attr(data-value) " "; visibility: hidden; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -318,6 +329,18 @@
   .msg-body > .acts { margin-top: 8px; }
   .msg-me { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
   .msg-me .msg-body { max-width: 85%; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--color-accent) 28%, transparent); border-radius: 16px 16px 4px 16px; background: var(--color-accent-dim); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.55; }
+  .msg-me .msg-body.unsure { border-style: dashed; border-color: var(--color-warn); }
+  .msg-state { display: flex; align-items: flex-start; justify-content: flex-end; gap: 6px; max-width: 85%; margin-top: 2px; text-align: right; font-size: 12px; color: var(--color-muted); }
+  .msg-state .icon { width: 14px; height: 14px; margin-top: 2px; }
+  .chat-step { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 4px 0; font-size: 12.5px; color: var(--color-muted); overflow-wrap: anywhere; }
+  .chat-step > span { min-width: 0; }
+  .chat-step .icon { width: 14px; height: 14px; }
+  .chat-cmd { margin: 0; max-height: 320px; padding: 10px 12px; overflow: auto; border-left: 3px solid var(--color-accent); border-radius: var(--radius-md); background: var(--color-surface-2); font: 13px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .chat-options { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+  .chat-options legend { margin-bottom: 8px; padding: 0; font-weight: 600; }
+  .chat-options label { display: flex; align-items: flex-start; gap: 8px; min-height: 28px; }
+  .chat-options small { display: block; color: var(--color-muted); }
+  .chat-log .callout { font-weight: 400; color: var(--color-text); }
   .msg-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0 0 -9px; }
   .msg-end { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--color-border-strong); border-radius: 10px; background: var(--color-surface-2); font-size: 13px; overflow-wrap: anywhere; }
   .msg-failed { background: var(--color-err-dim); border-color: color-mix(in srgb, var(--color-err) 30%, transparent); }
@@ -336,8 +359,6 @@
   .proposal-hd h3 { flex: 1; min-width: 0; margin: 0; font-size: 13.5px; font-weight: 600; }
   .proposal.open .proposal-hd { margin-bottom: 12px; background: var(--color-accent-dim); }
   .proposal-bd { display: flex; flex-direction: column; gap: 10px; padding: 0 14px 12px; overflow-wrap: anywhere; }
-  .proposal summary { padding: 2px 0; cursor: pointer; font-size: 12.5px; color: var(--color-muted); }
-  .proposal details dl { margin-top: 8px; }
   .proposal-fields { display: flex; flex-direction: column; gap: 4px; margin: 0; font-size: 13px; }
   .proposal-fields > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 8px; }
   .proposal-fields dt { color: var(--color-muted); }
@@ -742,7 +763,6 @@
     .msg-logo .logo { width: 19px; height: 19px; }
     .msg-body { grid-column: 1 / -1; }
     .proposal { margin-left: 0; }
-    .proposal summary { padding: 12px 0; }
     .chat-foot { padding: 0 10px 8px; }
     .chat-box { padding: 4px; gap: 4px; }
     .chat-form .img-strip { padding: 14px 14px 0 0; gap: 16px; }

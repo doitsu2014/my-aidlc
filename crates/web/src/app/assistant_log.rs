@@ -1,6 +1,8 @@
 //! The conversation: messages, proposals and unsaved memory entries, in the order they came.
 
 use super::icon::{icon, Icon};
+use super::notice::welcome_words;
+use super::prompt::{self, PromptCard};
 use super::rail::Time;
 use super::{images_of, Chat, Pending, Retry};
 use crate::app::client::{self, overlay_open, CopyButton, NavLink};
@@ -20,53 +22,146 @@ pub(super) enum Entry {
     Message(i64),
     Action(i64),
     Memory(i64),
-    /// The message that is being sent, by its serial number, and the reply to it.
+    /// A permission prompt or a question of Claude Code.
+    Prompt(String),
+    /// Stop could not end a command, by its time.
+    StopProblem(i64),
+    /// The message that is being sent, by its serial number.
     Pending(u32),
-    Thinking(u32),
+    /// Claude works, and no part of its reply is there yet.
+    Working,
 }
 
-/// The messages, proposals and unsaved memory entries of `chat`, oldest first.
-fn entries(chat: &str, messages: &[Value], proposals: &[Value], memory: &[Value]) -> Vec<Entry> {
+/// The conversation of `chat` in the order of `messages`, with what belongs between them: the
+/// proposals, the unsaved memory entries, the last prompt that was answered, and the line of a Stop
+/// that could not end a command.
+fn entries(chat: &str, messages: &[Value], page: &Value, memory: &[Value]) -> Vec<Entry> {
     let id = |v: &Value| v["id"].as_i64().unwrap_or_default();
     let at = |v: &Value| v["at_ms"].as_i64().unwrap_or_default();
+    let mut between: Vec<(i64, Entry)> = Vec::new();
+    let proposals = rows_of(&page["proposals"]);
+    between.extend(proposals.iter().map(|p| (at(p), Entry::Action(id(p)))));
     let unsaved = memory
         .iter()
         .filter(|m| m["state"] == "proposed" && m["chat"] == chat);
-    let mut all: Vec<(i64, u8, Entry)> = Vec::new();
-    all.extend(messages.iter().map(|m| (at(m), 0, Entry::Message(id(m)))));
-    all.extend(proposals.iter().map(|p| (at(p), 1, Entry::Action(id(p)))));
-    all.extend(unsaved.map(|m| (at(m), 1, Entry::Memory(id(m)))));
-    // Stable: a question and its answer have the same time.
-    all.sort_by_key(|(at, kind, _)| (*at, *kind));
-    all.into_iter().map(|(_, _, entry)| entry).collect()
+    between.extend(unsaved.map(|m| (at(m), Entry::Memory(id(m)))));
+    if page["session"] == chat {
+        let answered = Some(&page["answered"]).filter(|a| a.is_object());
+        between.extend(answered.map(|a| (at(a), Entry::Prompt(text(&a["id"])))));
+        let problem = Some(&page["stop_problem"]).filter(|p| p.is_object());
+        between.extend(problem.map(|p| (at(p), Entry::StopProblem(at(p)))));
+    }
+    between.sort_by_key(|(at, _)| *at);
+    let mut between = between.into_iter().peekable();
+    let mut all = Vec::new();
+    for message in messages {
+        // The reply that is being written is the newest thing, whatever its time.
+        let is_written = message["state"] == "writing";
+        while let Some((_, entry)) = between.next_if(|(t, _)| *t < at(message) || is_written) {
+            all.push(entry);
+        }
+        all.push(Entry::Message(id(message)));
+    }
+    all.extend(between.map(|(_, entry)| entry));
+    all
 }
 
-/// `entries` with the message that is being sent at the end, until it is one of `messages`.
-fn with_pending(
+/// `entries` with what happens now: the open prompt, the message that is being sent, and the line
+/// that Claude works while nothing of its reply is there.
+fn with_now(
     mut entries: Vec<Entry>,
     messages: &[Value],
+    page: &Value,
+    chat: &str,
     pending: Option<&Pending>,
 ) -> Vec<Entry> {
+    let is_session = page["session"] == chat;
+    let open = prompt::open_one(page).filter(|_| is_session);
+    let works = is_session && page["busy"].is_string();
+    let writes = messages.iter().any(|m| m["state"] == "writing");
+    // A message that waits comes after the reply that is being written.
+    let waits = |e: &Entry| {
+        let Entry::Message(id) = e else { return false };
+        let on_its_way = |m: &Value| m["delivery"] == "waiting" && m["id"] == *id;
+        messages.iter().any(on_its_way)
+    };
+    let end = entries.iter().position(waits).unwrap_or(entries.len());
+    if let Some(open) = open {
+        let id = text(&open["id"]);
+        entries.insert(end, Entry::Prompt(id));
+    } else if works && !writes {
+        entries.insert(end, Entry::Working);
+    }
     if let Some(p) = pending.filter(|p| !p.arrived(messages)) {
-        entries.extend([Entry::Pending(p.serial), Entry::Thinking(p.serial)]);
+        entries.push(Entry::Pending(p.serial));
+        if !works {
+            entries.push(Entry::Working);
+        }
     }
     entries
 }
 
-/// What the card of a proposal says: its heading and the label of its button.
-fn action_words(kind: &str) -> (&'static str, &'static str) {
+/// What the page says under a message of the person.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Line {
+    words: String,
+    icon: Option<Icon>,
+    /// It may not have arrived: its frame is another one.
+    is_unsure: bool,
+    /// Offers the text, which is not in the field again.
+    can_copy: bool,
+}
+
+/// Only a message that Claude has looks like a normal one.
+fn line_of(message: &Value) -> Option<Line> {
+    let why = text(&message["reason"]["message"]);
+    let line = |words: &str, icon| Line {
+        words: words.to_owned(),
+        icon: Some(icon),
+        ..Line::default()
+    };
+    match message["delivery"].as_str() {
+        Some("sending") => Some(line("Sending…", Icon::Clock)),
+        Some("waiting") => Some(line(&why, Icon::Clock)),
+        Some("not_confirmed") => Some(Line {
+            is_unsure: true,
+            ..line(&format!("Not confirmed. {why}"), Icon::Warning)
+        }),
+        Some("not_taken") => Some(Line {
+            is_unsure: true,
+            can_copy: true,
+            ..line(&format!("Not taken. {why}"), Icon::Warning)
+        }),
+        _ if message["late_stop"] == true => Some(line(&why, Icon::Warning)),
+        _ => None,
+    }
+}
+
+/// Whether Claude opened the images of a message.
+fn images_line(message: &Value) -> Option<&'static str> {
+    let is_one = rows_of(&message["images"]).len() == 1;
+    Some(match (message["image_opened"].as_bool()?, is_one) {
+        (true, true) => "Claude opened the image.",
+        (true, false) => "Claude opened the images.",
+        (false, true) => "Claude did not open the image.",
+        (false, false) => "Claude did not open all images.",
+    })
+}
+
+/// The heading of the card of a proposal.
+fn action_words(kind: &str) -> &'static str {
     match kind {
-        "create_task" => ("Create a task", "Create task"),
-        "edit_task" => ("Change a task", "Change task"),
-        "start" => ("Start an intent", "Start intent"),
-        "run" => ("Run an intent", "Run intent"),
-        "retry" => ("Retry an intent", "Retry intent"),
-        "pause" => ("Pause an intent", "Pause intent"),
-        "answer" => ("Answer an intent", "Send answer"),
-        "approve" => ("Approve a stage", "Approve"),
-        "reject" => ("Send a stage back", "Send back"),
-        "go_back" => ("Go back to an earlier stage", "Go back"),
-        _ => ("Unknown proposal", "Confirm"),
+        "create_task" => "Create a task",
+        "edit_task" => "Change a task",
+        "start" => "Start an intent",
+        "run" => "Run an intent",
+        "retry" => "Retry an intent",
+        "pause" => "Pause an intent",
+        "answer" => "Answer an intent",
+        "approve" => "Approve a stage",
+        "reject" => "Send a stage back",
+        "go_back" => "Go back to an earlier stage",
+        _ => "Unknown proposal",
     }
 }
 
@@ -121,12 +216,13 @@ fn action_fields(action: &Value) -> Vec<(String, String)> {
     named.chain(other).collect()
 }
 
-/// What happened with a proposal, for the person.
-fn action_state(proposal: &Value) -> String {
+/// What happened with a proposal, for the person. In an old chat nobody can ask for it again.
+fn action_state(proposal: &Value, is_old: bool) -> String {
     match proposal["state"].as_str().unwrap_or_default() {
         "open" => {
             "Nothing changes until you confirm. Expires 15 minutes after it was proposed.".into()
         }
+        "expired" if is_old => "Nobody confirmed it, and now it cannot be confirmed any more. Nothing was changed. Ask for it again in a new chat.".into(),
         "expired" => "Expired after 15 minutes. Nothing changed; ask for it again.".into(),
         "dismissed" => "Dismissed. Nothing changed.".into(),
         "unavailable" => "No longer available: this version does not know this proposal.".into(),
@@ -152,7 +248,7 @@ struct Look {
 
 fn card_look(state: &str) -> Look {
     let (word, icon, tone, frame) = match state {
-        "open" => ("Needs your decision", Icon::Ask, "warn", "open"),
+        "open" => ("Waiting for you", Icon::Ask, "warn", "open"),
         "done" => ("Done", Icon::Check, "ok", "done"),
         "dismissed" => ("Dismissed", Icon::Minus, "", "dismissed"),
         "expired" => ("Expired", Icon::Clock, "", "expired"),
@@ -218,13 +314,16 @@ fn split_reason(words: &str) -> (&str, &str) {
 
 /// The example prompts of a new chat: what the button says, and the text it puts in the field.
 const PROMPTS: [(&str, &str); 4] = [
-    ("What waits for me?", "What waits for me?"),
-    ("Why is an intent blocked?", "Why is an intent blocked?"),
+    ("Which intents wait for me?", "Which intents wait for me?"),
     (
-        "What went wrong in the last failed run?",
-        "What went wrong in the last failed run?",
+        "Why did the last build stop?",
+        "Why did the last build stop?",
     ),
-    ("Make a task for…", "Make a task for: "),
+    ("Make a task from an idea", "Make a task from this idea: "),
+    (
+        "How much disk space is free?",
+        "How much disk space is free?",
+    ),
 ];
 
 /// The draft with an example prompt on a line of its own after what was typed.
@@ -242,10 +341,11 @@ pub(super) fn Log(chat: Chat) -> impl IntoView {
         chat.id.with(|id| {
             chat.messages.with(|messages| {
                 chat.memory.with(|memory| {
-                    let proposals = chat.page.with(|p| rows_of(&p["proposals"]));
-                    let known = entries(id, messages, &proposals, memory);
-                    chat.pending
-                        .with(|p| with_pending(known, messages, p.as_ref()))
+                    chat.page.with(|page| {
+                        let known = entries(id, messages, page, memory);
+                        chat.pending
+                            .with(|p| with_now(known, messages, page, id, p.as_ref()))
+                    })
                 })
             })
         })
@@ -263,23 +363,36 @@ pub(super) fn Log(chat: Chat) -> impl IntoView {
         chat.side.open.track();
         next_tick(move || chat.follow_log());
     });
-    // An error ends it: the page may never know more.
+    // The chat of an answer that is not here yet.
     let reading = move || {
-        let waits = !chat.is_new() || chat.page.with(Value::is_null);
-        shown.with(Vec::is_empty) && waits && chat.problem.with(Option::is_none)
+        let waits = !chat.is_new() && chat.messages.with(Vec::is_empty) && !chat.is_read();
+        (waits || chat.is_loading()) && chat.lost.with(Option::is_none)
     };
-    let welcome = move || shown.with(Vec::is_empty) && chat.is_new() && !reading();
-    let row = move |entry: Entry| match entry {
+    let unreachable = move || chat.is_loading() && chat.lost.with(Option::is_some);
+    let welcome = move || shown.with(Vec::is_empty) && !chat.is_loading() && !reading();
+    let no_history = move || {
+        let why = chat
+            .page
+            .with(|p| p["history_error"].as_str().map(str::to_owned));
+        why.map(|why| ui! { <p class="chat-col callout warn" role="status">{icon(Icon::Warning)}{why}</p> })
+    };
+    let row = move |entry: Entry| {
+        match entry {
         Entry::Message(id) => ui! { <Message chat id/> }.into_any(),
         Entry::Action(id) => ui! { <ActionCard chat id/> }.into_any(),
         Entry::Memory(id) => ui! { <MemoryCard chat id/> }.into_any(),
+        Entry::Prompt(id) => ui! { <PromptCard chat id/> }.into_any(),
+        Entry::StopProblem(_) => stop_problem(chat),
         Entry::Pending(_) => ui! { <PendingMessage chat/> }.into_any(),
-        Entry::Thinking(_) => ui! { <Thinking chat/> }.into_any(),
+        Entry::Working => ui! { <div class="msg"><span class="msg-logo"><Logo/></span><div class="msg-body">{working(chat)}</div></div> }.into_any(),
+    }
     };
     ui! {
         <div class="chat-log" role="log" aria-label="Conversation" tabindex="0" node_ref=chat.log aria-busy=move || chat.is_busy().to_string()
             on:scroll=move |_| chat.scrolled()>
-            <Show when=reading><p class="chat-col m-0 text-sm text-muted">"Reading…"</p></Show>
+            <Show when=reading><div class="chat-wait">{live("Loading the chat")}</div></Show>
+            <Show when=unreachable>{no_answer(chat)}</Show>
+            {no_history}
             <Show when=welcome><Welcome chat/></Show>
             <div class="chat-col"><For each=move || shown.get() key=Entry::clone children=row/></div>
         </div>
@@ -287,10 +400,44 @@ pub(super) fn Log(chat: Chat) -> impl IntoView {
     .into_any()
 }
 
-/// A new chat: what the Assistant does, and questions to start with.
+/// The first read failed; the page goes on trying.
+fn no_answer(chat: Chat) -> AnyView {
+    let again = move |_| {
+        client::spawn(async move {
+            chat.read().await;
+        });
+    };
+    ui! {
+        <div class="chat-wait">
+            <div class="callout err" role="alert">{icon(Icon::Warning)}
+                <div class="cbody"><b>"The hub did not answer."</b>" Nothing was sent."
+                    <div class="acts"><button type="button" class="btn btn-sm" on:click=again>"Try again"</button></div>
+                </div>
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
+/// Stop ended the reply, but not its command.
+fn stop_problem(chat: Chat) -> AnyView {
+    let why = chat
+        .page
+        .with_untracked(|p| text(&p["stop_problem"]["message"]));
+    ui! {
+        <div class="callout warn" role="status">{icon(Icon::Warning)}
+            <div class="cbody">{why}
+                <div class="acts"><button type="button" class="btn btn-sm" on:click=move |_| chat.open_terminal()>"Open Terminal view"</button></div>
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
+/// A chat without messages: what it is for and questions to start with, or why it is locked.
 #[component]
 fn Welcome(chat: Chat) -> impl IntoView {
-    let available = move || chat.page.with(|p| p["available"] != false);
+    let words = Memo::new(move |_| chat.page.with(welcome_words));
     let prompts = move || {
         let all = PROMPTS.map(|(label, prompt)| {
             let fill = move |_| {
@@ -304,9 +451,9 @@ fn Welcome(chat: Chat) -> impl IntoView {
     ui! {
         <div class="chat-welcome">
             <Logo/>
-            <h3>"What do you want to know about this hub?"</h3>
-            <p>"Ask why an intent is blocked, what waits for you, or ask for a task. The Assistant reads this hub and proposes changes; you confirm each one. It cannot decide gates, merge, delete or change settings."</p>
-            <Show when=available>{prompts}</Show>
+            <h3>{move || words.get().0}</h3>
+            <p>{move || words.get().1}</p>
+            <Show when=move || chat.is_open()>{prompts}</Show>
         </div>
     }
     .into_any()
@@ -339,12 +486,12 @@ pub(super) fn ToLatest(chat: Chat) -> impl IntoView {
 #[component]
 pub(super) fn ReplyStatus(chat: Chat) -> impl IntoView {
     let now = Memo::new(move |_| {
-        let sent = chat.pending.with(Option::is_some);
+        let works = chat.is_busy();
         let newest = chat.messages.with(|m| {
-            let reply = m.last().filter(|m| m["role"] == "assistant")?;
+            let reply = m.iter().rfind(|m| m["role"] == "assistant")?;
             Some((reply["id"].as_i64()?, text(&reply["state"])))
         });
-        (sent, newest)
+        (works, newest)
     });
     let words = RwSignal::new("");
     Effect::new(move |before: Option<(String, Heard)>| {
@@ -409,7 +556,8 @@ fn focus_new_card(chat: Chat, shown: Memo<Vec<Entry>>) {
     Effect::new(move |before: Option<(String, Vec<Entry>)>| {
         let id = chat.id.get_untracked();
         let cards: Vec<Entry> = shown.with(|all| {
-            let is_card = |e: &&Entry| matches!(e, Entry::Action(_) | Entry::Memory(_));
+            let is_card =
+                |e: &&Entry| matches!(e, Entry::Action(_) | Entry::Memory(_) | Entry::Prompt(_));
             let cards = all.iter().filter(is_card);
             cards.cloned().collect()
         });
@@ -418,7 +566,9 @@ fn focus_new_card(chat: Chat, shown: Memo<Vec<Entry>>) {
         let new = cards
             .iter()
             .rfind(|c| before.as_ref().is_some_and(|(_, known)| !known.contains(c)));
-        let writes = chat.draft.with_untracked(|d| !d.trim().is_empty());
+        // A prompt closes the field, so nobody can go on typing there.
+        let writes = chat.draft.with_untracked(|d| !d.trim().is_empty())
+            && !matches!(new, Some(Entry::Prompt(_)));
         let new = new.filter(|_| same_chat);
         // Focus scrolls, and nothing may move the view of a person who reads an older part.
         if new.is_some() && !chat.at_end.get_untracked() {
@@ -436,8 +586,10 @@ fn card_id(entry: &Entry) -> String {
         Entry::Message(id) => format!("message-{id}"),
         Entry::Action(id) => format!("proposal-{id}"),
         Entry::Memory(id) => format!("fact-{id}"),
+        Entry::Prompt(id) => prompt::card_id(id),
+        Entry::StopProblem(at) => format!("stop-problem-{at}"),
         Entry::Pending(serial) => format!("pending-{serial}"),
-        Entry::Thinking(serial) => format!("thinking-{serial}"),
+        Entry::Working => "working".to_owned(),
     }
 }
 
@@ -460,15 +612,32 @@ fn spoken(name: &'static str, at: Signal<f64>) -> impl Fn() -> String + Send + S
     }
 }
 
-fn person(at: Signal<f64>, images: Vec<Added>, words: impl IntoView + 'static) -> AnyView {
+/// A message of the person; `below` is what the page says about it.
+fn person(
+    at: Signal<f64>,
+    images: Vec<Added>,
+    words: impl IntoView + 'static,
+    is_unsure: impl Fn() -> bool + Send + Sync + 'static,
+    below: impl IntoView + 'static,
+) -> AnyView {
     let images = (!images.is_empty()).then(|| ui! { <Thumbs images/> });
     ui! {
         <article class="msg msg-me" aria-label=spoken("You", at)>
             {who("You", at)}
-            <div class="msg-body">{images}{words}</div>
+            <div class="msg-body" class:unsure=is_unsure>{images}{words}</div>
+            {below}
         </article>
     }
     .into_any()
+}
+
+/// The line under a message, with what the person can do about it.
+fn line_view(line: Line, message: &str) -> AnyView {
+    let copy = line
+        .can_copy
+        .then(|| ui! { <CopyButton label="Copy text" text=message.to_owned()/> });
+    ui! { <div class="msg-state">{line.icon.map(icon)}<span>{line.words}</span>{copy}</div> }
+        .into_any()
 }
 
 fn reply(at: Signal<f64>, body: impl IntoView + 'static) -> AnyView {
@@ -491,12 +660,32 @@ fn PendingMessage(chat: Chat) -> impl IntoView {
             .map(|p| (p.images.clone(), p.text.trim().to_owned()))
     });
     let (images, words) = sent.unwrap_or_default();
-    person(sent_at(chat), images, words)
+    let sending = Line {
+        words: "Sending…".to_owned(),
+        icon: Some(Icon::Clock),
+        ..Line::default()
+    };
+    person(
+        sent_at(chat),
+        images,
+        words,
+        || false,
+        line_view(sending, ""),
+    )
 }
 
-#[component]
-fn Thinking(chat: Chat) -> impl IntoView {
-    reply(sent_at(chat), live("Thinking…"))
+/// What Claude does now: the tool that runs, and that it works.
+fn working(chat: Chat) -> AnyView {
+    let doing = Memo::new(move |_| chat.page.with(|p| p["doing"].clone()));
+    let step = move || {
+        let doing = doing.get();
+        doing["tool"].is_string().then(|| {
+            let detail = text(&doing["detail"]);
+            let detail = (!detail.is_empty()).then(|| ui! { ": "<code>{detail}</code> });
+            ui! { <div class="chat-step">{icon(Icon::Chip)}<span>{text(&doing["tool"])}{detail}</span></div> }
+        })
+    };
+    ui! { {step}{live("Claude is working")} }.into_any()
 }
 
 /// When the message that is being sent was sent, by the clock of this browser.
@@ -507,7 +696,7 @@ fn sent_at(chat: Chat) -> Signal<f64> {
 
 /// A sign that something is being done.
 fn live(words: &'static str) -> impl IntoView {
-    ui! { <p class="chat-live"><span class="chat-dots" aria-hidden="true"><i></i><i></i><i></i></span>{words}</p> }
+    ui! { <p class="chat-live" role="status"><span class="chat-dots" aria-hidden="true"><i></i><i></i><i></i></span>{words}</p> }
 }
 
 #[component]
@@ -517,7 +706,17 @@ fn Message(chat: Chat, id: i64) -> impl IntoView {
     let words = Memo::new(move |_| message.with(|m| text(&m["text"])));
     if message.with_untracked(|m| m["role"] == "person") {
         let images = message.with_untracked(images_of);
-        return person(at, images, move || words.get());
+        let line = Memo::new(move |_| message.with(line_of));
+        let is_unsure = move || line.with(|l| l.as_ref().is_some_and(|l| l.is_unsure));
+        let opened = move || message.with(images_line);
+        let below = move || {
+            let from_terminal = message.with(|m| m["from_terminal"] == true);
+            let more = from_terminal.then_some("Typed in Terminal view");
+            let more = opened().into_iter().chain(more);
+            let more = more.map(|words| ui! { <div class="msg-state">{words}</div> });
+            ui! { {line.get().map(|l| line_view(l, &words.get()))}{more.collect_view()} }
+        };
+        return person(at, images, move || words.get(), is_unsure, below);
     }
     let state = Memo::new(move |_| message.with(|m| text(&m["state"])));
     let is = move |wanted: &'static str| state.with(|s| s == wanted);
@@ -536,13 +735,8 @@ fn Message(chat: Chat, id: i64) -> impl IntoView {
             .collect_view();
         ui! { <div class="acts">{links}</div> }
     };
-    let empty = Memo::new(move |_| words.with(String::is_empty));
-    let writes = move || {
-        is("writing").then(|| match empty.get() {
-            true => live("Thinking…"),
-            false => live("Writing…"),
-        })
-    };
+    // While a prompt is open, Claude waits.
+    let writes = move || (is("writing") && !chat.has_prompt()).then(|| working(chat));
     let copy = move || {
         ui! { <div class="msg-tools"><CopyButton label="Copy reply" text=words.get()/></div> }
     };
@@ -556,7 +750,7 @@ fn Message(chat: Chat, id: i64) -> impl IntoView {
         }
     };
     let stopped = move || {
-        ui! { <div class="msg-end"><span class="badge plain">{icon(Icon::Stop)}"Stopped before the end."</span><TryAgain chat reply=id/></div> }
+        ui! { <div class="acts"><span class="text-muted">"Stopped by you."</span><TryAgain chat reply=id/></div> }
     };
     let body = ui! {
         {doc}
@@ -622,29 +816,23 @@ fn ActionCard(chat: Chat, id: i64) -> impl IntoView {
     });
     let card = move || {
         let p = proposal.get();
-        let (words, label) = action_words(p["action"]["kind"].as_str().unwrap_or_default());
+        let heading = action_words(p["action"]["kind"].as_str().unwrap_or_default());
         let open = look.get() == card_look("open");
-        let heading = match open {
-            true => format!("Confirm: {}", words.to_lowercase()),
-            false => words.to_owned(),
-        };
-        let all = action_fields(&p["action"]);
-        let about = all.first().map(|(_, value)| value.clone());
-        let fields = all
+        let fields = action_fields(&p["action"])
             .into_iter()
             .map(|(name, value)| ui! { <div><dt>{name}</dt><dd>{value}</dd></div> })
             .collect_view();
         let fields = ui! { <dl class="proposal-fields">{fields}</dl> };
         let says = match decides.get() {
             true => "Working…".to_owned(),
-            false => action_state(&p),
+            false => action_state(&p, chat.lock() == "old_chat"),
         };
         let body = if open {
             ui! {
                 {fields}
                 <p class="m-0 text-xs text-muted">{says}</p>
                 <div class="acts">
-                    <button type="button" class="btn btn-primary" disabled=decides on:click=move |_| decide("confirm", "Not done")>{label}</button>
+                    <button type="button" class="btn btn-primary" disabled=decides on:click=move |_| decide("confirm", "Not done")>"Confirm"</button>
                     <button type="button" class="btn" disabled=decides on:click=move |_| decide("dismiss", "Not dismissed")>"Do not"</button>
                 </div>
             }
@@ -658,9 +846,8 @@ fn ActionCard(chat: Chat, id: i64) -> impl IntoView {
                 |(href, label)| ui! { <NavLink class="btn btn-sm" href=href>{label}</NavLink> },
             );
             ui! {
-                <p class="m-0">{about}</p>
+                {fields}
                 <p class="m-0 text-xs text-muted">{says}</p>
-                <details><summary>"What was proposed"</summary>{fields}</details>
                 <div class="acts">{link}</div>
             }
             .into_any()
@@ -682,7 +869,7 @@ fn MemoryCard(chat: Chat, id: i64) -> impl IntoView {
     let decides = Memo::new(move |_| chat.decides(&Entry::Memory(id)));
     let says = move || match decides.get() {
         true => "Working…",
-        false => "Once saved, it is part of every new reply.",
+        false => "Once saved, it is used from the next start of Claude Code.",
     };
     let decide = move |path: String, body: Value, what: &'static str| {
         chat.decide(Entry::Memory(id), path, body, what);
@@ -692,7 +879,7 @@ fn MemoryCard(chat: Chat, id: i64) -> impl IntoView {
     let refuse = move |_| decide(format!("memory/{id}/delete"), json!({}), "Not removed");
     ui! {
         <article class="proposal open" id=format!("fact-{id}") tabindex="-1" aria-label="Proposed memory entry">
-            {card_head("Confirm: remember this", card_look("open"))}
+            {card_head("Remember this", card_look("open"))}
             <div class="proposal-bd">
                 <p class="m-0 whitespace-pre-wrap">{words}</p>
                 <p class="m-0 text-xs text-muted">{says}</p>
@@ -717,20 +904,47 @@ mod tests {
             json!({"id": 2, "at_ms": 10}),
             json!({"id": 3, "at_ms": 30}),
         ];
-        let proposals = [json!({"id": 7, "at_ms": 20})];
+        let page = json!({
+            "session": "c",
+            "proposals": [{"id": 7, "at_ms": 20}],
+            "answered": {"id": "p", "at_ms": 27},
+            "stop_problem": {"message": "Look.", "at_ms": 40},
+        });
         let memory = [
             json!({"id": 4, "at_ms": 25, "chat": "c", "state": "proposed"}),
             json!({"id": 5, "at_ms": 25, "chat": "other", "state": "proposed"}),
             json!({"id": 6, "at_ms": 25, "chat": "c", "state": "saved"}),
         ];
         assert_eq!(
-            entries("c", &messages, &proposals, &memory),
+            entries("c", &messages, &page, &memory),
             [
                 Entry::Message(1),
                 Entry::Message(2),
                 Entry::Action(7),
                 Entry::Memory(4),
-                Entry::Message(3)
+                Entry::Prompt("p".into()),
+                Entry::Message(3),
+                Entry::StopProblem(40),
+            ]
+        );
+    }
+
+    /// The hub gives the order; its numbers and times do not.
+    #[test]
+    fn entries_keep_the_order_of_the_messages() {
+        let messages = [
+            json!({"id": 9, "at_ms": 50}),
+            json!({"id": -3, "at_ms": 40}),
+            json!({"id": 0, "at_ms": 1, "state": "writing"}),
+        ];
+        let page = json!({"proposals": [{"id": 7, "at_ms": 60}]});
+        assert_eq!(
+            entries("c", &messages, &page, &[]),
+            [
+                Entry::Message(9),
+                Entry::Message(-3),
+                Entry::Action(7),
+                Entry::Message(0)
             ]
         );
     }
@@ -740,27 +954,112 @@ mod tests {
     fn entries_show_a_pending_message_once() {
         let pending = Pending {
             serial: 4,
-            chat: "c".to_owned(),
             text: "Why? ".to_owned(),
             images: vec![],
-            after: 2,
+            known: vec![1],
             at_ms: 0.0,
         };
         let person = |id: i64| json!({"id": id, "at_ms": id, "role": "person", "text": "Why?"});
         let shown = |messages: &[Value]| {
-            with_pending(entries("c", messages, &[], &[]), messages, Some(&pending))
+            let page = json!({"session": "c", "busy": null});
+            let known = entries("c", messages, &page, &[]);
+            with_now(known, messages, &page, "c", Some(&pending))
         };
         assert_eq!(
             shown(&[person(1)]),
-            [Entry::Message(1), Entry::Pending(4), Entry::Thinking(4)],
+            [Entry::Message(1), Entry::Pending(4), Entry::Working],
             "the same text in an older message is another one"
         );
         assert_eq!(
-            shown(&[person(1), person(3)]),
-            [Entry::Message(1), Entry::Message(3)]
+            shown(&[person(1), person(-3)]),
+            [Entry::Message(1), Entry::Message(-3)]
         );
         let other = json!({"id": 3, "at_ms": 3, "role": "person", "text": "Older"});
-        assert_eq!(shown(&[other]).len(), 3, "not this message");
+        assert_eq!(shown(&[person(1), other]).len(), 4, "not this message");
+    }
+
+    #[test]
+    fn entries_show_what_claude_does_before_a_message_that_waits() {
+        let asked = json!({"id": 1, "role": "person", "delivery": "delivered"});
+        let waits = json!({"id": 2, "role": "person", "delivery": "waiting"});
+        let writes = json!({"id": 0, "role": "assistant", "state": "writing"});
+        let shown = |messages: &[Value], page: Value| {
+            let known = entries("c", messages, &page, &[]);
+            with_now(known, messages, &page, "c", None)
+        };
+        let works = json!({"session": "c", "busy": "c"});
+        let both = [asked.clone(), waits.clone()];
+        assert_eq!(
+            shown(&both, works.clone()),
+            [Entry::Message(1), Entry::Working, Entry::Message(2)]
+        );
+        let prompt = json!({"session": "c", "busy": "c", "permission": {"id": "p"}});
+        assert_eq!(
+            shown(&both, prompt),
+            [
+                Entry::Message(1),
+                Entry::Prompt("p".into()),
+                Entry::Message(2)
+            ]
+        );
+        let other = json!({"session": "b", "busy": "b", "permission": {"id": "p"}});
+        assert_eq!(
+            shown(std::slice::from_ref(&asked), other),
+            [Entry::Message(1)]
+        );
+        assert_eq!(
+            shown(&[asked, writes], works),
+            [Entry::Message(1), Entry::Message(0)]
+        );
+    }
+
+    /// AC7, AC8: only `delivered` looks like a normal message.
+    #[test]
+    fn log_row_for_each_delivery_state() {
+        for (delivery, why, words, is_unsure, can_copy) in [
+            ("sending", "", "Sending…", false, false),
+            ("waiting", "Waiting.", "Waiting.", false, false),
+            (
+                "not_confirmed",
+                "Look.",
+                "Not confirmed. Look.",
+                true,
+                false,
+            ),
+            (
+                "not_taken",
+                "Claude Code ended first.",
+                "Not taken. Claude Code ended first.",
+                true,
+                true,
+            ),
+        ] {
+            let row = json!({"delivery": delivery, "reason": {"message": why}, "late_stop": false});
+            let line = line_of(&row).unwrap();
+            assert_eq!(
+                (line.words.as_str(), line.is_unsure, line.can_copy),
+                (words, is_unsure, can_copy),
+                "{delivery}"
+            );
+        }
+        assert_eq!(
+            line_of(&json!({"delivery": "delivered", "reason": null})),
+            None
+        );
+        assert_eq!(line_of(&json!({"delivery": null})), None);
+        let late = json!({"delivery": "delivered", "late_stop": true, "reason": {"message": "Stop came too late."}});
+        assert_eq!(line_of(&late).unwrap().words, "Stop came too late.");
+    }
+
+    #[test]
+    fn images_line_says_whether_claude_opened_them() {
+        let of = |opened: Value, n: usize| {
+            images_line(&json!({"image_opened": opened, "images": vec![json!({}); n]}))
+        };
+        assert_eq!(of(json!(true), 1), Some("Claude opened the image."));
+        assert_eq!(of(json!(false), 1), Some("Claude did not open the image."));
+        assert_eq!(of(json!(true), 2), Some("Claude opened the images."));
+        assert_eq!(of(Value::Null, 1), None);
     }
 
     /// The person confirms what is stored, so nothing of it may be hidden.
@@ -799,10 +1098,7 @@ mod tests {
                 ("Note", "Go on.")
             ]
         );
-        assert_eq!(
-            action_words("go_back"),
-            ("Go back to an earlier stage", "Go back")
-        );
+        assert_eq!(action_words("go_back"), "Go back to an earlier stage");
     }
 
     #[test]
@@ -854,7 +1150,7 @@ mod tests {
         assert_eq!(
             words,
             [
-                "Needs your decision",
+                "Waiting for you",
                 "Done",
                 "Dismissed",
                 "Expired",
@@ -914,8 +1210,10 @@ mod tests {
             ("claimed", "Result unknown"),
         ] {
             let p = json!({"state": state, "error": "already running"});
-            assert!(action_state(&p).starts_with(want), "{state}");
+            assert!(action_state(&p, false).starts_with(want), "{state}");
         }
+        let old = action_state(&json!({"state": "expired"}), true);
+        assert!(old.ends_with("Ask for it again in a new chat."));
         let done = json!({"result": "t-0002", "action": {"kind": "create_task"}});
         assert_eq!(result_link(&done).unwrap().0, "/board/task/t-0002");
         let run = json!({"result": "export", "action": {"kind": "run"}});
