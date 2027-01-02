@@ -214,6 +214,8 @@ fn allow_or_deny(decides: Memo<bool>, answer: Callback<Value>) -> AnyView {
             <button type="button" class="btn" disabled=decides on:click=move |_| answer.run(json!({"answer": "deny"}))>"Deny"</button>
         </div>
         <p class="m-0 text-xs text-muted">"The same question is open in Terminal view. The first answer counts. \"Always allow\" is only there."</p>
+        // Claude Code does not tell the hub about an answer in the terminal before the tool ends.
+        <p class="m-0 text-xs text-muted">"If it was already answered in Terminal view, the buttons here have no effect. To stop the command, press Stop."</p>
     }
     .into_any()
 }

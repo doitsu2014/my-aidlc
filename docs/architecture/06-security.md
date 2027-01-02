@@ -111,6 +111,10 @@ When the terminal closes, its programs get SIGHUP, and SIGKILL after 5 seconds. 
 
 Stop ends the reply and its running command. Subagents and commands that Claude had started in the background go on. When Stop could not end the command, the chat says that it may still run. Claude is told that a person pressed Stop; that is an instruction to the model, not a barrier.
 
+### An answer in the terminal and the card in the chat
+
+Claude Code does not end the waiting hook of a permission prompt when a person answers in the terminal. So after "allow" there, the card in the chat stays open until the tool ends. A "Deny" on that card gets its line in the audit log, but it stops nothing. The card says so. Stop is the way to end the command.
+
 ### What is not masked
 
 Terminal view shows what programs print, keys and passwords included. The hub stores none of it; it keeps the last 1 MiB in memory. The chat and the hub's tools mask the secrets that the hub knows, in live text and in the history. Claude Code's transcript file holds everything as it was.

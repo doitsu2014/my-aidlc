@@ -40,6 +40,7 @@ Know the limits:
 
 - A restart of the hub ends the terminal and what runs in it.
 - After Stop, subagents and commands that Claude had started in the background go on. When Stop could not end a running command, the chat says so: look in Terminal view.
+- After you answer a permission prompt in the terminal, its card in the chat can stay open until the command ends. Its buttons have no effect then; press Stop to end the command.
 - The chat needs Claude Code 2.1.352 or newer, with hooks and mods allowed. If an organization or your settings switch them off, the chat stays locked and Terminal view goes on working.
 - [All limits](docs/architecture/06-security.md#terminal-view).
 

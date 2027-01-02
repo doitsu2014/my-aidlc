@@ -79,7 +79,7 @@ sequenceDiagram
 | BR-ASK-17 | The page says that images go to the AI provider and that nothing in them is masked. Delete chat also removes its images and Claude Code's copies of them | M |
 | BR-ASK-18 | The chat is open only while a session runs that the hub can follow. Otherwise it is locked and says why, and the server refuses messages. The history stays readable. After an end, Reopen starts the same session again | M |
 | BR-ASK-19 | A message reaches Claude exactly as written, up to 8,000 characters, or is shown as not sent, not confirmed or not taken. Nothing is sent again by itself. One message can wait while Claude works. Text that starts with `/` is refused | M |
-| BR-ASK-20 | A permission prompt or a question of Claude can be answered in both views; the first answer counts. The card shows the tool and the exact command or file. The chat offers "Allow once" and "Deny", for 9 minutes 50 seconds. Without an answer nothing is allowed | M |
+| BR-ASK-20 | A permission prompt or a question of Claude can be answered in both views; the first answer counts. The card shows the tool and the exact command or file. The chat offers "Allow once" and "Deny", for 9 minutes 50 seconds. Without an answer nothing is allowed. The card says that its buttons have no effect after an answer in the terminal, and that Stop stops the command | M |
 | BR-ASK-21 | Terminal view is a shell of the hub's user. It is off by default and is turned on only with `dtech-aidlc terminal on` at the machine. The page can turn it off. Limits, end and audit lines are in [Security](../../architecture/06-security.md#terminal-view) | M |
 | BR-ASK-22 | "Skip permission prompts" is one choice per machine, off by default, with a confirmation that names the risk. It counts from the next start, and never for stages. Both views show the mode of the session that runs | M |
 | BR-ASK-23 | A chat from before 2.44.0 can be read and deleted, not continued. Its open proposals are expired. Its proposed memory can still be saved or removed | M |
@@ -110,6 +110,7 @@ Tables `assistant_*` of the machine database, keyed by hub ([02 · State](../../
 |---|---|
 | Messages, images, saved memory and what Claude reads are not masked before they go to the provider | Do not send secrets; a fix is planned as its own intent |
 | The chat depends on hooks and mods of Claude Code, which an organization or a setting can switch off | The chat locks with the reason; Terminal view goes on working |
+| After an answer in the terminal, the card in the chat stays open until the tool ends, and its buttons have no effect. Claude Code does not end the waiting hook earlier | The card says so; Stop stops the command |
 | Subagents and background commands go on after Stop | The page says so; look in Terminal view |
 | A second tab shows "Result unknown" while an action still runs | It corrects itself within 30 seconds |
 | A confirmed proposal can start a session that has Bash | Read the card; human gates stay |

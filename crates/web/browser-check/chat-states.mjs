@@ -164,7 +164,8 @@ async function prompts({ hub, page, state, say, ready, fresh, button, width, has
   await fresh();
   const card = '[id^="prompt-"]';
   await say("Delete the old logs in ~/app/logs, please.");
-  await state("permission", CHAT, ["Claude Code: waiting for you", "Claude Code asks for permission", "It wants to use Bash", "find ~/app/logs", "Allow once", "Deny"]);
+  await state("permission", CHAT, ["Claude Code: waiting for you", "Claude Code asks for permission", "It wants to use Bash", "find ~/app/logs", "Allow once", "Deny",
+    "If it was already answered in Terminal view, the buttons here have no effect. To stop the command, press Stop."]);
   check("AC32", await until(async () => (await focused(page)).startsWith("prompt-")), `${width}: the card takes the focus`);
   // The command comes first: a long one scrolls with the keyboard.
   await page.keyboard.press("Tab");
