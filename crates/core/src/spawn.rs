@@ -217,12 +217,89 @@ const ASSISTANT_DENIED: [&str; 15] = [
     "terminal",
 ];
 
-/// What the Assistant may not do, so that a change goes through a proposal. It prevents mistakes;
-/// it does not stop a program that wants to get around it.
+/// The commands that change settings, or store the result of a check in them. Settings are for a
+/// person. [`changing_arguments`] covers the commands that only print without an argument.
+const SETTINGS_DENIED: [&str; 21] = [
+    "install",
+    "init",
+    "config reload",
+    "repos add",
+    "repos edit",
+    "repos delete",
+    "repos check",
+    "extensions save",
+    "registry remove",
+    "github login",
+    "github switch",
+    "github test",
+    "github logout",
+    "github method",
+    "github set-token",
+    "github remove-token",
+    "ai profile",
+    "ai use",
+    "ai set-key",
+    "ai remove-key",
+    "ai test",
+];
+
+/// The options with which `settings general` and `settings workflow` change something.
+const SETTINGS_OPTIONS: [&str; 6] = [
+    "--name",
+    "--description",
+    "--gates",
+    "--max-parallel",
+    "--stage-timeout",
+    "--auto-compact",
+];
+
+/// What the Assistant may not do, so that a change goes through a proposal or a person. It prevents
+/// mistakes; it does not stop a program that wants to get around it.
 fn assistant_deny(home: &Path, hub: &Path) -> Vec<String> {
     let mut deny = shared_deny(home, hub);
-    deny.extend(ASSISTANT_DENIED.map(|c| format!("Bash(dtech-aidlc {c}:*)")));
+    let own = ASSISTANT_DENIED.iter().chain(&SETTINGS_DENIED);
+    deny.extend(own.map(|c| format!("Bash(dtech-aidlc {c}:*)")));
+    let with_options: Vec<String> = deny.iter().flat_map(|r| option_before(r)).collect();
+    deny.extend(with_options);
+    deny.extend(changing_arguments());
     deny
+}
+
+/// `rule` for the same command with an option before one of its words, such as `--json`: the
+/// program takes options in any place. Nothing for a rule of another kind.
+fn option_before(rule: &str) -> Vec<String> {
+    let command = rule
+        .strip_prefix("Bash(dtech-aidlc ")
+        .and_then(|r| r.strip_suffix(":*)"));
+    let Some(command) = command else {
+        return vec![];
+    };
+    let mut forms = vec![format!("--* {command}")];
+    if let Some((group, verb)) = command.split_once(' ') {
+        forms.push(format!("{group} --* {verb}"));
+    }
+    forms
+        .iter()
+        .flat_map(|f| ["", " *"].map(|end| format!("Bash(dtech-aidlc {f}{end})")))
+        .collect()
+}
+
+/// The commands that print settings, in the forms that change them. A single ` *` at the end of a
+/// rule would also match the command without an argument.
+fn changing_arguments() -> Vec<String> {
+    let mut forms: Vec<String> = SETTINGS_OPTIONS
+        .iter()
+        .flat_map(|o| [format!("settings *{o} *"), format!("*{o} * settings *")])
+        .collect();
+    forms.extend(["", "--* "].map(|before| format!("{before}config model * *")));
+    forms.push("config --* model * *".into());
+    for value in ["default", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"] {
+        forms.extend(["port ", "port --json ", "--json port "].map(|p| format!("{p}{value}*")));
+    }
+    forms
+        .iter()
+        .map(|f| format!("Bash(dtech-aidlc {f})"))
+        .collect()
 }
 
 /// What no session may do, whatever its mode.
@@ -1520,11 +1597,130 @@ mod tests {
         }
     }
 
+    /// Whether Claude Code stops `command` by `rule`, as its documentation of Bash rules says. The
+    /// contract tests ask the real one.
+    fn stops(rule: &str, command: &str) -> bool {
+        let Some(pattern) = rule.strip_prefix("Bash(").and_then(|r| r.strip_suffix(')')) else {
+            return false;
+        };
+        if let Some(start) = pattern.strip_suffix(":*") {
+            return format!("{command} ").starts_with(&format!("{start} "));
+        }
+        let parts: Vec<&str> = pattern.split('*').collect();
+        // One ` *` at the end also stands for nothing.
+        if let [start, ""] = parts[..] {
+            if start.strip_suffix(' ') == Some(command) {
+                return true;
+            }
+        }
+        let (first, rest) = parts.split_first().unwrap();
+        let Some(mut left) = command.strip_prefix(first) else {
+            return false;
+        };
+        let Some((last, middle)) = rest.split_last() else {
+            return left.is_empty();
+        };
+        for part in middle {
+            let Some(at) = left.find(part) else {
+                return false;
+            };
+            left = &left[at + part.len()..];
+        }
+        left.ends_with(last)
+    }
+
+    #[test]
+    fn assistant_rules_deny_what_changes_settings_and_allow_what_reads() {
+        let settings = assistant_settings(
+            Path::new("/home"),
+            Path::new("/hub"),
+            json!({}),
+            &ProfileEnv::default(),
+        );
+        let rules = denied(&settings);
+        let is_denied = |command: &str| {
+            let command = format!("dtech-aidlc {command}");
+            rules.iter().any(|rule| stops(rule, &command))
+        };
+
+        for command in [
+            "install",
+            "--json install",
+            "--harness claude install",
+            "init --hub /x",
+            "--hub /x init",
+            "config model builder opus",
+            "--json config model builder opus",
+            "config --json model builder opus",
+            "config reload builder",
+            "repos add web --github o/r --description d",
+            "--hub h repos delete web",
+            "repos --hub h edit web",
+            "repos check web",
+            "settings general --name New",
+            "settings --name New general",
+            "--name New settings general",
+            "--json --description d settings general --hub h",
+            "settings workflow --gates plan=auto",
+            "settings workflow --hub h --max-parallel 3",
+            "settings workflow --stage-timeout 2h",
+            "settings workflow --auto-compact auto",
+            "extensions save agent builder --revision none",
+            "registry remove old",
+            "port 8000",
+            "port default",
+            "--json port 8000",
+            "port --json 8000",
+            "github login --device",
+            "github test",
+            "github set-token --hub h",
+            "ai profile set new",
+            "ai use new",
+            "ai test new --try reasoning=max",
+            "--json task new Bad",
+            "task --hints a new Bad",
+            "--note x approve i design",
+            "--hub h hub run",
+        ] {
+            assert!(is_denied(command), "{command} is allowed");
+        }
+        for command in [
+            "config model",
+            "config model --json",
+            "--json config model",
+            "repos",
+            "--json repos",
+            "settings general",
+            "settings general --hub h --json",
+            "--json settings workflow",
+            "--hub h settings workflow",
+            "extensions list",
+            "extensions show agent builder --hub h",
+            "registry",
+            "--json registry",
+            "port",
+            "port --json",
+            "--json port",
+            "github status --json",
+            "ai status",
+            "ai models new",
+            "status",
+            "--json status install-the-port",
+            "task list",
+            "task show t-0001 --json",
+            "monitor --limit 5",
+            "usage i",
+            "help",
+        ] {
+            assert!(!is_denied(command), "{command} is denied");
+        }
+    }
+
     #[test]
     fn stage_rules_still_allow_review() {
         for stage in stages::STAGES.iter().map(|s| s.id) {
             let settings = settings_json(Path::new("/home"), Path::new("/hub"), stage, &[]);
-            for command in ASSISTANT_DENIED {
+            for command in ASSISTANT_DENIED.iter().chain(&SETTINGS_DENIED) {
                 let rule = format!("Bash(dtech-aidlc {command}:*)");
                 assert!(
                     !denied(&settings).contains(&rule.as_str()),

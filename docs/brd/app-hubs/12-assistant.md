@@ -65,7 +65,7 @@ sequenceDiagram
 | BR-ASK-03 | The hub's tools read tasks, intents, stage documents, the end of run logs, lessons and resources, by id and fixed name, never by path. Known secrets are masked in them and in the chat | M |
 | BR-ASK-04 | It can propose: create a task, change a task, start, run, retry or pause an intent; answer an intent's pending questions or leave it a note; approve or reject its ready stage (not deploy); go back to an earlier stage with a reason. A decision binds to the revision the person saw: a stage reported again makes the proposal "changed". A stage delegated to the loop is refused, as on the board. The card shows every field in full. | M |
 | BR-ASK-05 | Confirm runs the stored proposal once. It is refused after 15 minutes, a second time, or when its task or intent changed. The audit log, and for intents the history, names the person and `assistant`. | M |
-| BR-ASK-06 | It has Claude Code's own tools. Deny rules refuse the commands that do the same as a proposal, also when prompts are skipped. They prevent mistakes and are no barrier. | M |
+| BR-ASK-06 | It has Claude Code's own tools. Deny rules refuse the `dtech-aidlc` commands that do the same as a proposal or change settings, also when prompts are skipped; those that read stay allowed. They prevent mistakes and are no barrier. | M |
 | BR-ASK-07 | Memory holds at most 100 entries of 500 characters, each confirmed or written by a person. A change applies from the next start of Claude Code. The page can edit, remove and clear them | M |
 | BR-ASK-08 | Delete chat removes its messages, its images and Claude Code's files of it; the audit lines stay. It is refused while its session runs. A cleared fact can still be in an older chat, and the page says so | M |
 | BR-ASK-09 | CPU, memory, disk and GPU are refreshed at least every 5 seconds while the page is open. A part that cannot be read shows "not available" | S |
@@ -97,7 +97,7 @@ Tables `assistant_*` of the machine database, keyed by hub ([02 · State](../../
 | ID | Criterion |
 |---|---|
 | AC-ASK-01 | A proposal changes nothing before Confirm; a second, late or outdated Confirm is refused with 409 |
-| AC-ASK-02 | The commands that do the same as a proposal are refused through Bash, with prompts on and skipped (contract test with the real `claude`) |
+| AC-ASK-02 | The commands that do the same as a proposal or change settings are refused through Bash, and those that read settings are not, with prompts on and skipped (contract test with the real `claude`) |
 | AC-ASK-03 | A saved entry is in the system prompt of the next start; after Clear it is not |
 | AC-ASK-04 | Send, confirm, dismiss and clear work by keyboard only (`assistant.mjs`) |
 | AC-ASK-05 | "Try again" sends the same message once, and nothing when an action could happen twice (`assistant-ui.mjs`) |

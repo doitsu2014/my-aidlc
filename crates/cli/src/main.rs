@@ -855,18 +855,11 @@ mod tests {
         Args::parse(raw.iter().map(|s| s.to_string()).collect()).unwrap()
     }
 
-    /// What the Assistant may run through Bash. They read, belong to the agents of a stage, or
-    /// change settings that no proposal changes; for those Claude Code asks in its manual mode.
-    const ALLOWED_TO_THE_ASSISTANT: [&str; 42] = [
-        "install",
+    /// What the Assistant may run through Bash: what reads, and the work of a stage's agents. A
+    /// command that changes something only with an argument also needs its rules in `core::spawn`.
+    const ALLOWED_TO_THE_ASSISTANT: [&str; 20] = [
         "config model",
-        "config reload",
         "repos",
-        "repos add",
-        "repos edit",
-        "repos delete",
-        "repos check",
-        "init",
         "status",
         "next",
         "report",
@@ -880,25 +873,10 @@ mod tests {
         "settings workflow",
         "extensions list",
         "extensions show",
-        "extensions save",
         "registry",
-        "registry remove",
         "port",
         "github status",
-        "github login",
-        "github switch",
-        "github test",
-        "github logout",
-        "github method",
-        "github set-token",
-        "github remove-token",
         "ai status",
-        "ai profile set",
-        "ai profile delete",
-        "ai use",
-        "ai set-key",
-        "ai remove-key",
-        "ai test",
         "ai models",
     ];
 
@@ -938,6 +916,30 @@ mod tests {
         for listed in denied.iter().chain(&ALLOWED_TO_THE_ASSISTANT) {
             let is_it = |c: &String| format!("{c} ").starts_with(&format!("{listed} "));
             assert!(commands.iter().any(is_it), "{listed} is no command");
+        }
+    }
+
+    /// `settings` prints without an option and changes with one, so each option needs its rules.
+    #[test]
+    fn every_option_of_settings_has_a_deny_rule_for_the_assistant() {
+        let (home, hub) = (Path::new("/home"), Path::new("/hub"));
+        let settings = dtech_aidlc_core::spawn::assistant_settings(
+            home,
+            hub,
+            Value::Null,
+            &Default::default(),
+        );
+        let rules = settings["permissions"]["deny"].as_array().unwrap();
+        let help = help();
+        let usage = help
+            .lines()
+            .filter(|l| l.trim_start().starts_with("dtech-aidlc settings "));
+        let options = usage.flat_map(|l| l.split('[').skip(1));
+        let options = options.map(|o| o.split(' ').next().unwrap());
+
+        for option in options.filter(|o| *o != "--hub") {
+            let rule = format!("Bash(dtech-aidlc settings *{option} *)");
+            assert!(rules.contains(&rule.clone().into()), "{rule}");
         }
     }
 

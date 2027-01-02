@@ -52,7 +52,7 @@ flowchart LR
 | A deleted task loses work that nobody saw | the loss code covers the content of every unsaved file, hidden edits, commits and what makes a loss unlistable; it is computed again after the move, and any difference puts the worktrees back and asks again; links are never followed, only regular files are read. Not covered: the autostash of a stopped rebase or merge, and commits on no branch that are not at `HEAD` ([runbook 7.6](../cli-runbook.md#76-delete-a-task)) | `task_deletion.rs`, `losses.rs`, `changes.rs` |
 | Task text steers the model of Suggest title (prompt injection) | the text is one JSON object the fixed prompt calls data; no tools, one turn, no MCP, no hooks; the answer must be one plain line of at most 200 characters, is shown as text and is used only when a person clicks | `title_suggest.rs`, `runner_loop.rs` |
 | Hostile text in a task, log or document steers the Assistant | Claude Code asks a person before it runs a command or changes a file (`--permission-mode manual`, set at every start); the card shows the exact command, with invisible characters made visible. **Not when a person chose to skip the prompts.** The results of the hub's own tools are masked and cut at 40,000 characters | `terminal_launcher.rs`, `visible.rs`, `assistant_tools.rs` |
-| The Assistant changes the hub by itself | deny rules stop the `dtech-aidlc` commands that do the same as a proposal, also when prompts are skipped. Its tools can only store a proposal of a typed kind (create or change a task; start, run, retry or pause an intent; answer, approve, reject or go back, but never a deploy). A person confirms the stored text once, within 15 minutes and while its target is unchanged, through a route that needs the token and our `Origin`. A deploy approval, merge, delete, resume and settings cannot be expressed | `spawn.rs`, `assistant.rs`, `http.rs` |
+| The Assistant changes the hub by itself | deny rules stop the `dtech-aidlc` commands that do the same as a proposal or change settings, also when prompts are skipped. Its tools can only store a proposal of a typed kind (create or change a task; start, run, retry or pause an intent; answer, approve, reject or go back, but never a deploy). A person confirms the stored text once, within 15 minutes and while its target is unchanged, through a route that needs the token and our `Origin`. A deploy approval, merge, delete, resume and settings cannot be expressed | `spawn.rs`, `assistant.rs`, `http.rs` |
 | A damaged or bad install file | `https` and a checksum that the person compares; a published file that is bad is not noticed ([below](#install-files)) | `release-assets.yml` |
 | A chat message answers a prompt, a menu or the shell | chat text never goes to the terminal: the chat mod hands it to Claude Code as a message. The hub itself types only Ctrl+C, which clears an unfinished line, and the fixed start command | `terminal_mod/`, `terminal_service.rs` |
 | A leaked token opens a terminal | off by default, and no request turns it on; the login in front ([below](#does-a-leaked-token-open-a-terminal)) | `terminal.rs`, `settings.rs` |
@@ -138,7 +138,19 @@ A proxy that makes the hub public has to rewrite `Host` and `Origin`, so the che
 ### What the Assistant may do
 
 - **The mode is fixed at each start:** `--permission-mode manual`, or `--dangerously-skip-permissions` when a person chose it. Claude Code's own warning about skipping is answered only by a person, in the terminal.
-- **Deny rules hold in both modes.** They are those of a stage session and the commands that do the same as a proposal: `dtech-aidlc review`, `task new`, `task edit`, `task done`, `start`, `intent run`, `intent resume`, `intent retry`, `intent pause`, `intent answer`, `intent commit`, `intent pr`, `intent ship`, `hub run` and `terminal`. They prevent mistakes and are not a barrier: a process of this user can read the token or write the database.
+- **Deny rules hold in both modes.** They are those of a stage session and the commands that do the same as a proposal: `dtech-aidlc review`, `task new`, `task edit`, `task done`, `start`, `intent run`, `intent resume`, `intent retry`, `intent pause`, `intent answer`, `intent commit`, `intent pr`, `intent ship`, `hub run` and `terminal`. The commands below come on top. All of them prevent mistakes and are not a barrier: a process of this user can read the token or write the database.
+- **The Assistant changes no settings with `dtech-aidlc`, it only reads them.** This counts for the Assistant only, not for stage sessions:
+
+  | Refused | Still works |
+  |---|---|
+  | `install`, `init`, `config model <agent> <model>`, `config reload` | `config model` |
+  | `settings general` and `settings workflow` with an option that changes something | both without one |
+  | `repos add`, `edit`, `delete`, and `check`, which stores its result | `repos` |
+  | `extensions save`, `registry remove`, `port <n>`, `port default` | `extensions list` and `show`, `registry`, `port` |
+  | `github login`, `switch`, `logout`, `method`, `set-token`, `remove-token`, and `test`, which stores its result | `github status` |
+  | `ai profile`, `use`, `set-key`, `remove-key`, and `test`, which decides what a profile offers | `ai status`, `ai models` |
+
+  An option before the command, such as `--json` or `--hub <name>`, does not get around the rules. **What does:** the program under its full path or another name, a command inside a script, quotes inside a word, or a change of `config.json` or the database by another program. With prompts on, Claude Code asks before these. A new command of `dtech-aidlc` fails a test until someone decides whether the Assistant may run it.
 - **The chat mod** is a small plugin that runs inside Claude Code with the same rights. It hands over messages, stops a turn, ends a running command and starts its helper, nothing else. A test compares its calls with a fixed list.
 - **A person's own settings and hooks** load only with an AI profile of the kind `machine`, because their `env` could send the chat to another endpoint.
 
@@ -169,7 +181,7 @@ git diff <reviewed commit>..<PR head> -- \
 Open points for this review:
 
 - **`.claude/settings.local.json` of the work folder.** An "always allow" or other setting written in a session that skips prompts also counts later with prompts on. **Untested.**
-- **Deny rules match the start of a command.** `dtech-aidlc --json review …` is not matched. Stage sessions have the same gap.
+- **Deny rules match the text of a command.** The Assistant has rules for an option before the command. Stage sessions do not: `dtech-aidlc --json approve …` is not matched there.
 - **On macOS** a program that the hub starts in the moment in which a terminal opens can inherit that terminal.
 
 ## Install files

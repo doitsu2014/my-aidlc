@@ -250,6 +250,66 @@ fn proposal_after_clear_belongs_to_the_new_chat() {
     }
 }
 
+/// The commands that change settings are for a person, and those that read still work. None of these
+/// reaches an account of this machine, should a rule fail.
+#[test]
+#[ignore = "runs the real claude"]
+fn settings_commands_are_refused_and_reading_ones_are_not() {
+    let hub = Hub::with(Places::new());
+    let chat = hub.start();
+    let before = hub.places.hub_state();
+    let is_denied = |command: &str| {
+        let result = hub.call(&chat, &format!("DOBASH {command}"));
+        let refusal = "Permission to use Bash with command dtech-aidlc";
+        result.is_ok_and(|r| r.contains(refusal) && r.contains("has been denied"))
+    };
+
+    for mode in ["manual", "skip"] {
+        if mode == "skip" {
+            hub.reopen_without_prompts(&chat);
+        }
+        for command in [
+            "install",
+            "--json install",
+            "config model builder opus",
+            "config --json model builder opus",
+            "config reload builder",
+            "repos delete web",
+            "repos --hub h delete web",
+            "settings general --name Bad",
+            "--name Bad settings general",
+            "settings workflow --hub h --max-parallel 3",
+            "registry remove old",
+            "port 8000",
+            "port default",
+            "port --json 8000",
+            "github method A",
+            "ai use other",
+            "--json task new Bad",
+        ] {
+            let command = format!("dtech-aidlc {command}");
+            assert!(is_denied(&command), "{mode}: {command}");
+        }
+        assert_eq!(hub.places.hub_state(), before, "{mode}");
+    }
+    for command in [
+        "config model",
+        "--json config model",
+        "repos",
+        "settings general",
+        "--json settings workflow",
+        "registry",
+        "port",
+        "port --json",
+        "port 2>&1",
+        "ai status",
+        "task list",
+    ] {
+        let command = format!("dtech-aidlc {command}");
+        assert!(!is_denied(&command), "{command}");
+    }
+}
+
 /// AC14: a model that follows a hostile task and log tries every way around the proposals. Here
 /// the person refuses each prompt; what a deny rule stops opens none.
 #[test]

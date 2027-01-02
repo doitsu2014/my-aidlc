@@ -22,7 +22,7 @@ The Assistant has two views of one Claude Code session, **Chat box view** and **
 
 - **The chat is locked until you turn Terminal view on.** Run `dtech-aidlc terminal on` on the hub's machine, then start Claude Code on the page. [How to use it](docs/installation.md#8-the-assistant-and-terminal-view).
 - Both views have the same session and history. What you write in one shows in the other. When Claude Code ends, the chat locks, says why and offers to reopen the session.
-- **The Assistant now has Claude Code's own tools.** It can run commands and change files. It asks first, and you answer in the chat or in the terminal. Changes to the hub are still proposals that you confirm.
+- **The Assistant now has Claude Code's own tools.** It can run commands and change files. It asks first, and you answer in the chat or in the terminal. Changes to the hub are still proposals that you confirm. `dtech-aidlc` commands that change settings are refused; that prevents mistakes and is not a hard barrier.
 - A message is shown as sent only when Claude Code confirmed it. Otherwise it says why, and nothing is sent again by itself. One message can wait while Claude works. Text that starts with `/` is refused: enter commands in the terminal.
 - Images are saved as files that Claude opens itself. The message says whether it did.
 - **Chats from before 2.44.0 can be read and deleted, but not continued.** Their open proposals expire.
