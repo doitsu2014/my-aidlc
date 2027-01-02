@@ -916,13 +916,14 @@ fn wait_until_quiet(shell: &Shell) {
     }
 }
 
-/// Ctrl+C while the shell reads its start files would break them off. A shell without a line editor
-/// is ready when it has shown something and nothing follows.
+/// Ctrl+C while the shell reads its start files would break them off, and they can work for a while
+/// without output. Only a shell without a line editor counts as ready when it has shown something and
+/// nothing follows.
 fn wait_for_prompt(shell: &Shell) {
     let start = Instant::now();
     let (mut position, mut since) = (shell.position(), start);
     while start.elapsed() < PROMPT_LIMIT && !shell.edits_a_line() {
-        if position > 0 && since.elapsed() >= QUIET_LIMIT {
+        if !shell.has_line_editor() && position > 0 && since.elapsed() >= QUIET_LIMIT {
             return;
         }
         std::thread::sleep(Duration::from_millis(10));

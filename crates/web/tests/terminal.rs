@@ -898,7 +898,7 @@ fn start_right_after_opening_waits_for_slow_start_files_of_bash() {
     let hub = Hub::with(&[("SHELL", "/bin/bash")]);
     let marker = hub.root.join("read-to-the-end");
     let slow = format!(
-        "echo hello\nif true; then sleep 1; touch '{}'; fi\n",
+        "echo hello\nif true; then sleep 2; touch '{}'; fi\n",
         marker.display()
     );
     for name in [".bashrc", ".bash_profile"] {

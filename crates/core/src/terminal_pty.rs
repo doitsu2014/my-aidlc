@@ -124,6 +124,7 @@ pub struct Shell {
     child: Mutex<Option<Child>>,
     input: SyncSender<Vec<u8>>,
     ring: Arc<Mutex<Ring>>,
+    has_line_editor: bool,
 }
 
 impl Shell {
@@ -152,6 +153,7 @@ impl Shell {
             master: Arc::clone(&master),
             input,
             ring: Arc::clone(&ring),
+            has_line_editor: has_line_editor(program(env)),
         };
         let reader = Arc::clone(&master);
         std::thread::Builder::new()
@@ -175,6 +177,11 @@ impl Shell {
     /// The position after the newest output.
     pub fn position(&self) -> u64 {
         lock(&self.ring).end
+    }
+
+    /// Whether the shell is one that always comes to [`edits_a_line`](Self::edits_a_line).
+    pub fn has_line_editor(&self) -> bool {
+        self.has_line_editor
     }
 
     /// Whether the shell edits a line at its prompt, as bash, zsh and fish do. A shell that still
@@ -326,6 +333,18 @@ fn open_master() -> io::Result<OwnedFd> {
     Ok(master)
 }
 
+/// The shell of a terminal with the variables `env`.
+fn program(env: &[(String, String)]) -> &str {
+    env.iter()
+        .find(|(name, value)| name == "SHELL" && !value.is_empty())
+        .map_or("/bin/sh", |(_, value)| value)
+}
+
+fn has_line_editor(shell: &str) -> bool {
+    let name = Path::new(shell).file_name().and_then(OsStr::to_str);
+    matches!(name, Some("bash" | "zsh" | "fish"))
+}
+
 fn start(env: &[(String, String)], folder: &Path, master: &OwnedFd) -> io::Result<Child> {
     const NO_CONTROLLING_TERMINAL: i32 = rustix::fs::OFlags::NOCTTY.bits() as i32;
     let name = ptsname(master, Vec::new())?;
@@ -334,11 +353,7 @@ fn start(env: &[(String, String)], folder: &Path, master: &OwnedFd) -> io::Resul
         .write(true)
         .custom_flags(NO_CONTROLLING_TERMINAL)
         .open(OsStr::from_bytes(name.as_bytes()))?;
-    let shell = env
-        .iter()
-        .find(|(name, value)| name == "SHELL" && !value.is_empty())
-        .map_or("/bin/sh", |(_, value)| value);
-    let mut command = Command::new(shell);
+    let mut command = Command::new(program(env));
     command
         .arg("-i")
         .env_clear()
