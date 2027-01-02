@@ -42,12 +42,13 @@ pub(super) async fn stream(_: &Ctx, _: Option<&str>, _: String) -> axum::respons
 mod on_unix {
     use super::super::http::{bad, shape};
     use super::super::server::to_axum;
-    use super::super::terminal_service::Refused;
+    use super::super::terminal_service::{Place, Refused};
     use super::*;
     use axum::http::{header, HeaderValue};
     use dtech_aidlc_core::audit::Via;
     use dtech_aidlc_core::terminal::{self, LockReason, MAX_INPUT_BYTES, MAX_VIEWERS};
-    use dtech_aidlc_core::terminal_pty::{shell_env, Size};
+    use dtech_aidlc_core::terminal_pty::Size;
+    use dtech_aidlc_core::util;
     use serde_json::Value;
 
     const MAX_SIDE: u64 = 1_000;
@@ -58,6 +59,11 @@ mod on_unix {
             Refused::NotAvailable => not_available(),
             Refused::Off => err(403, "terminal_off", LockReason::Off.sentence()),
             Refused::NoTerminal => err(409, "no_terminal", LockReason::NoTerminal.sentence()),
+            Refused::Busy => err(
+                409,
+                "terminal_busy",
+                "A program runs in the terminal. End it there first.",
+            ),
             Refused::InputWaits => err(
                 409,
                 "input_waits",
@@ -104,7 +110,14 @@ mod on_unix {
         let done = match path {
             [] => return change(ctx, o),
             ["open"] => match size(o) {
-                Some(size) => service.open(&h.path, &shell_env(&ctx.base_env), size),
+                Some(size) => {
+                    let place = Place {
+                        hub: h.path.clone(),
+                        claude: ctx.tools.claude.clone(),
+                        env: ctx.base_env.clone(),
+                    };
+                    service.open(place, size)
+                }
                 None => return bad(),
             },
             ["close"] if o.is_empty() => {
@@ -125,9 +138,12 @@ mod on_unix {
                 }
                 _ => return bad(),
             },
-            ["claude"] => match service.require_on() {
-                Ok(()) => return Response::err(501, "not_implemented"),
-                Err(why) => Err(why),
+            ["claude"] => match o.get("chat").map(Value::as_str) {
+                None if o.is_empty() => service.start_claude(None),
+                Some(Some(chat)) if shape(o, &["chat"], &[]) && util::valid_id(chat) => {
+                    service.start_claude(Some(chat))
+                }
+                _ => return bad(),
             },
             _ => return bad(),
         };
@@ -383,6 +399,8 @@ mod tests {
                 ("/input", r#"{"text":1}"#),
                 ("/input", r#"{"text":"x","cols":1}"#),
                 ("/close", r#"{"x":1}"#),
+                ("/claude", r#"{"chat":1}"#),
+                ("/claude", r#"{"chat":"a b"}"#),
             ] {
                 assert_eq!(
                     send(&ctx, route, body, &token).status,

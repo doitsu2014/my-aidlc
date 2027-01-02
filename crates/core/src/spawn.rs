@@ -3,6 +3,7 @@
 //! secrets through the core keychain seam.
 
 use crate::keychain::Keychain;
+use crate::terminal::Mode;
 use crate::{ai, ai_caps, config, github, home, install, intent, stages};
 use serde_json::{json, Map, Value};
 use std::ffi::OsString;
@@ -157,10 +158,34 @@ pub fn ai_env(
     })
 }
 
+/// Where `program` is, as a program with this `PATH` would find it.
+pub fn resolved(program: &Path, env: &[(String, String)]) -> PathBuf {
+    if program.components().count() > 1 {
+        return std::path::absolute(program).unwrap_or_else(|_| program.to_owned());
+    }
+    let path = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v);
+    path.into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|folder| folder.join(program))
+        .find(|file| file.is_file())
+        .unwrap_or_else(|| program.to_owned())
+}
+
 /// `runs/settings.json` for a session: allowed tools, denies (gate commands, the token, hub
 /// state files, the machine database, and base clones for Plan and Design) and the telemetry
 /// Stop hook.
 pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBuf]) -> Value {
+    json!({
+        "permissions": {
+            "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TodoWrite"],
+            "deny": deny_rules(home, hub, stage, base_clones),
+        },
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": install::HOOK, "timeout": 5}]}]},
+    })
+}
+
+/// What no session may do, whatever its mode.
+fn deny_rules(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBuf]) -> Vec<String> {
     let mut deny: Vec<String> = ["approve", "reject", "back", "skip", "close", "decide"]
         .iter()
         .map(|c| format!("Bash(dtech-aidlc {c}:*)"))
@@ -201,13 +226,15 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
     // Claude Code matches file-permission denies only on `Edit(path)`, which covers every
     // file-editing tool; a `Write(path)` rule is rejected as "not matched by file permission checks".
     deny.extend(paths.iter().map(|p| format!("Edit({p})")));
-    json!({
-        "permissions": {
-            "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TodoWrite"],
-            "deny": deny,
-        },
-        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": install::HOOK, "timeout": 5}]}]},
-    })
+    deny
+}
+
+/// The settings of the Assistant's live session: the deny rules of every session. It allows
+/// nothing in advance, so that Claude Code asks in its manual mode.
+pub fn assistant_settings(home: &Path, hub: &Path, options: &ProfileEnv) -> Value {
+    let mut settings = json!({"permissions": {"deny": deny_rules(home, hub, "assistant", &[])}});
+    options.add_to(&mut settings);
+    settings
 }
 
 /// What the AI profile's own keys add to a session: the `env` block of its `--settings`, because
@@ -577,6 +604,15 @@ pub enum ChatSession<'a> {
     Resume(&'a str),
 }
 
+impl<'a> ChatSession<'a> {
+    fn flag(&self) -> (&'static str, &'a str) {
+        match self {
+            ChatSession::New(id) => ("--session-id", id),
+            ChatSession::Resume(id) => ("--resume", id),
+        }
+    }
+}
+
 /// One reply of a chat (the message goes on stdin): no built-in tools, only `tools` of the one
 /// server in `mcp`. The system prompt is a file, because every user of the machine can read
 /// arguments. Setting sources as in [`ask_argv`].
@@ -616,11 +652,47 @@ pub fn chat_argv(
     .map(OsString::from)
     .into();
     a.push(system.into());
-    let (flag, id) = match session {
-        ChatSession::New(id) => ("--session-id", id),
-        ChatSession::Resume(id) => ("--resume", id),
-    };
+    let (flag, id) = session.flag();
     a.extend([flag.into(), id.into()]);
+    if let (Some(model), _, _) = ai::resolve_model(p, "inherit") {
+        a.extend(["--model".into(), model.into()]);
+    }
+    a
+}
+
+/// The files that the launcher writes for a live session.
+pub struct SessionFiles<'a> {
+    pub settings: &'a Path,
+    pub mcp: &'a Path,
+    pub system: &'a Path,
+}
+
+/// The Assistant's live session in the terminal. The settings of the work folder keep an "always
+/// allow" for the next start. The person's own settings load only for a `machine` profile: their
+/// `env` could send the chat to another endpoint.
+pub fn session_argv(
+    p: &ai::Profile,
+    session: ChatSession,
+    mode: Mode,
+    files: &SessionFiles,
+) -> Vec<OsString> {
+    let (flag, id) = session.flag();
+    let mut a: Vec<OsString> = vec![flag.into(), id.into()];
+    match mode {
+        Mode::Manual => a.extend(["--permission-mode".into(), "manual".into()]),
+        Mode::Skip => a.push("--dangerously-skip-permissions".into()),
+    }
+    let sources = if p.kind == "machine" {
+        "user,local"
+    } else {
+        "local"
+    };
+    a.extend(["--setting-sources".into(), sources.into()]);
+    a.extend(["--settings".into(), files.settings.into()]);
+    a.extend(["--mcp-config".into(), files.mcp.into()]);
+    a.extend(["--strict-mcp-config", "--allowedTools", "mcp__hub"].map(OsString::from));
+    a.extend(["--append-system-prompt-file".into(), files.system.into()]);
+    a.extend(["--system-prompt-snapshot", "off"].map(OsString::from));
     if let (Some(model), _, _) = ai::resolve_model(p, "inherit") {
         a.extend(["--model".into(), model.into()]);
     }
@@ -1301,5 +1373,109 @@ mod tests {
             json!({"thinking": {"type": "disabled"}, "temperature": 0.3})
         );
         assert_eq!(got.env["CLAUDE_CODE_EFFORT_LEVEL"], "auto");
+    }
+
+    // The live session
+
+    fn live(kind: &str, session: ChatSession, mode: Mode) -> Vec<String> {
+        let files = SessionFiles {
+            settings: Path::new("/p/settings.json"),
+            mcp: Path::new("/p/mcp.json"),
+            system: Path::new("/p/system.md"),
+        };
+        let profile = ai::Profile::from_json("p", &json!({ "kind": kind }));
+        strs(&session_argv(&profile, session, mode, &files))
+    }
+
+    /// AC40: the person's own settings count only with the login that they belong to.
+    #[test]
+    fn session_argv_of_each_profile_kind_has_its_setting_sources() {
+        for (kind, sources) in [
+            ("machine", "user,local"),
+            ("oauth", "local"),
+            ("api_key", "local"),
+            ("endpoint", "local"),
+        ] {
+            let args = live(kind, ChatSession::New("a-1"), Mode::Manual);
+            let at = args.iter().position(|a| a == "--setting-sources").unwrap();
+            assert_eq!(args[at + 1], sources, "{kind}");
+        }
+    }
+
+    /// AC15.
+    #[test]
+    fn session_argv_skips_prompts_only_when_chosen() {
+        for session in [|| ChatSession::New("a-1"), || ChatSession::Resume("a-1")] {
+            let manual = live("machine", session(), Mode::Manual);
+            let skip = live("machine", session(), Mode::Skip);
+
+            let at = manual
+                .iter()
+                .position(|a| a == "--permission-mode")
+                .unwrap();
+            assert_eq!(manual[at + 1], "manual");
+            let flag = "--dangerously-skip-permissions".to_owned();
+            assert!(!manual.contains(&flag) && skip.contains(&flag));
+            assert!(!skip.contains(&"--permission-mode".to_owned()));
+        }
+    }
+
+    #[test]
+    fn session_argv_new_and_resumed() {
+        let new = live("machine", ChatSession::New("a-1"), Mode::Manual);
+        let resumed = live("machine", ChatSession::Resume("a-1"), Mode::Manual);
+
+        assert_eq!(new[..2], ["--session-id", "a-1"]);
+        assert_eq!(resumed[..2], ["--resume", "a-1"]);
+        assert_eq!(new[2..], resumed[2..]);
+        assert_eq!(
+            new[2..],
+            [
+                "--permission-mode",
+                "manual",
+                "--setting-sources",
+                "user,local",
+                "--settings",
+                "/p/settings.json",
+                "--mcp-config",
+                "/p/mcp.json",
+                "--strict-mcp-config",
+                "--allowedTools",
+                "mcp__hub",
+                "--append-system-prompt-file",
+                "/p/system.md",
+                "--system-prompt-snapshot",
+                "off",
+            ]
+        );
+    }
+
+    /// Else manual mode would not ask.
+    #[test]
+    fn session_argv_settings_allow_nothing_and_deny_like_a_stage() {
+        let (home, hub) = (Path::new("/home"), Path::new("/hub"));
+        let stage = settings_json(home, hub, "build", &[]);
+
+        let settings = assistant_settings(home, hub, &ProfileEnv::default());
+
+        assert!(settings["permissions"]["allow"].is_null());
+        assert_eq!(
+            settings["permissions"]["deny"],
+            stage["permissions"]["deny"]
+        );
+    }
+
+    #[test]
+    fn resolved_program_is_the_first_on_the_path() {
+        let folder = tmp("resolved");
+        std::fs::write(folder.join("claude"), "").unwrap();
+        let env = env(&[("PATH", &format!("/nowhere:{}", folder.display()))]);
+
+        assert_eq!(resolved(Path::new("claude"), &env), folder.join("claude"));
+        assert_eq!(resolved(Path::new("other"), &env), Path::new("other"));
+        assert_eq!(
+            resolved(Path::new("/a/claude"), &env),
+            Path::new("/a/claude")
+        );
     }
 }

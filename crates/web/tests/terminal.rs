@@ -6,6 +6,7 @@ use dtech_aidlc_core::{home, hub, terminal, util};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -13,6 +14,23 @@ use std::time::{Duration, Instant};
 
 const PAGE: &str = "/api/assistant/terminal";
 const SIZE: &str = r#"{"cols":80,"rows":24}"#;
+
+/// Says what it was started with, and answers each line that is typed. It ends with `/exit`.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+if [ "$1" = --version ]; then
+  if [ -e '{ROOT}/old' ]; then echo '2.1.351 (Claude Code)'; else echo '2.1.352 (Claude Code)'; fi
+  exit
+fi
+env > '{ROOT}/fake-env'
+printf '%s\n' "$@" > '{ROOT}/fake-arguments'
+stty -echo
+echo $$ > '{ROOT}/fake-ready.new'
+mv '{ROOT}/fake-ready.new' '{ROOT}/fake-ready'
+while read -r line; do
+  if [ "$line" = /exit ]; then exit; fi
+  echo "claude heard $line"
+done
+"#;
 
 /// A folder name that no other test has.
 fn unique() -> String {
@@ -34,11 +52,21 @@ struct Hub {
 impl Hub {
     /// With Terminal view on.
     fn new() -> Hub {
+        Hub::with(&[])
+    }
+
+    /// Also with these variables, and with [`FAKE_CLAUDE`] as the hub's `claude`.
+    fn with(variables: &[(&str, &str)]) -> Hub {
         let root = std::env::temp_dir().join(format!("dtech-term-{}", unique()));
         let home = root.join("home");
         hub::init(&home, &root.join("hub"), Some("Hub")).unwrap();
         terminal::turn_on(&home, Via::Cli).unwrap();
         let token = home::token_or_create(&home).unwrap();
+        let claude = root.join("bin/claude");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let script = FAKE_CLAUDE.replace("{ROOT}", &root.display().to_string());
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         let free = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = free.local_addr().unwrap().port();
         drop(free);
@@ -48,9 +76,11 @@ impl Hub {
             .env("HOME", &root)
             .env("SHELL", "/bin/sh")
             .env("DTECH_AIDLC_HOME", &home)
-            .env("DTECH_AIDLC_CLAUDE", home.join("missing-claude"))
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env("DTECH_AIDLC_CLAUDE", &claude)
             .env("DTECH_AIDLC_GH", home.join("missing-gh"))
             .env("DTECH_AIDLC_FAKE_KEYCHAIN", home.join("keychain"))
+            .envs(variables.iter().copied())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -158,6 +188,41 @@ impl Hub {
         pid.trim().parse().unwrap()
     }
 
+    /// Starts Claude Code with the button; the arguments that it got.
+    fn start_claude(&self, body: &str) -> Vec<String> {
+        let _ = std::fs::remove_file(self.fake("ready"));
+        self.post("/claude", body);
+        self.claude_arguments()
+    }
+
+    /// Of the Claude Code that starts now.
+    fn claude_arguments(&self) -> Vec<String> {
+        wait_for("start of claude", || self.fake("ready").exists());
+        let text = std::fs::read_to_string(self.fake("arguments")).unwrap();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// A file that the fake Claude Code writes.
+    fn fake(&self, name: &str) -> PathBuf {
+        self.root.join(format!("fake-{name}"))
+    }
+
+    fn claude_pid(&self) -> u32 {
+        let pid = std::fs::read_to_string(self.fake("ready")).unwrap();
+        pid.trim().parse().unwrap()
+    }
+
+    /// The value that the fake Claude Code had for the variable `name`.
+    fn claude_variable(&self, name: &str) -> Option<String> {
+        let env = std::fs::read_to_string(self.fake("env")).unwrap();
+        env.lines()
+            .find_map(|l| l.strip_prefix(&format!("{name}=")).map(str::to_owned))
+    }
+
+    fn lock_reason(&self) -> Value {
+        self.view()["lock"]["reason"].clone()
+    }
+
     fn events(&self) -> Vec<Value> {
         audit::lines(Scope::Machine(&self.home()), terminal::AUDIT_LOG).unwrap()
     }
@@ -185,10 +250,11 @@ struct Event {
 }
 
 impl Stream {
-    /// The next event; none when the stream ended.
+    /// The next event; none when the stream ended, or sent nothing but comments for 30 seconds.
     fn next(&mut self) -> Option<Event> {
         let mut event = Event::default();
-        loop {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
             let line = self.lines.next()?.ok()?;
             if let Some(name) = line.strip_prefix("event: ") {
                 event.name = name.into();
@@ -200,6 +266,7 @@ impl Stream {
                 return Some(event);
             }
         }
+        None
     }
 
     /// The output until it holds `text`, and the position after it.
@@ -460,5 +527,287 @@ fn audit_and_output_hold_no_typed_text() {
         let bytes = std::fs::read(&file).unwrap_or_default();
         let holds = bytes.windows(12).any(|w| w == b"typed-secret");
         assert!(!holds, "{}", file.display());
+    }
+}
+
+// Claude Code, played by a script
+
+fn program() -> String {
+    format!("'{}' claude", env!("CARGO_BIN_EXE_dtech-aidlc-web"))
+}
+
+/// Whether `arguments` has `words` one after the other.
+fn has(arguments: &[String], words: &[&str]) -> bool {
+    arguments.windows(words.len()).any(|w| w == words)
+}
+
+fn signal(name: &str, pid: u32) {
+    let sent = Command::new("kill")
+        .args([&format!("-{name}"), &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+}
+
+/// The launcher is the parent of Claude Code.
+fn parent_of(pid: u32) -> u32 {
+    let asked = Command::new("ps")
+        .args(["-o", "ppid=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let parent = String::from_utf8_lossy(&asked.stdout).trim().to_owned();
+    parent.parse().unwrap()
+}
+
+#[test]
+fn start_with_a_program_in_the_foreground_answers_terminal_busy() {
+    let hub = Hub::new();
+    hub.open();
+    let mut stream = hub.stream(0);
+    hub.type_line("cat");
+    hub.type_line("cat-reads");
+    stream.until("cat-reads\r\ncat-reads");
+
+    let path = format!("{PAGE}/claude");
+    let (status, answer) = hub.ask_with("POST", &path, &hub.headers(), "{}");
+
+    assert_eq!((status, &answer["error"]), (409, &json!("terminal_busy")));
+    assert!(!hub.fake("ready").exists());
+}
+
+#[test]
+fn start_with_unfinished_text_runs_only_the_command() {
+    for shell in ["/bin/bash", "/bin/dash", "/bin/zsh"] {
+        if !Path::new(shell).exists() {
+            eprintln!("{shell} is not installed");
+            continue;
+        }
+        let hub = Hub::with(&[("SHELL", shell)]);
+        let made = hub.root.join("made");
+        let (touch, unfinished) = (format!("touch '{}'", made.display()), "echo 'a\r");
+        for text in [format!("{touch} "), format!("{unfinished}{touch}")] {
+            hub.open();
+            hub.post("/input", &json!({ "text": text }).to_string());
+
+            hub.start_claude("{}");
+
+            assert_eq!(hub.view()["state"], "starting", "{shell}");
+            assert!(!made.exists(), "{shell}");
+            hub.post("/close", "{}");
+        }
+    }
+}
+
+#[test]
+fn start_shows_session_and_mode_and_writes_audit_lines() {
+    let hub = Hub::new();
+    hub.open();
+
+    let arguments = hub.start_claude("{}");
+    let view = hub.view();
+    hub.type_line("/exit");
+    wait_for("end", || hub.view()["state"] == "shell");
+
+    let session = view["session"].as_str().unwrap();
+    assert_eq!(view["mode"], "manual");
+    assert!(has(&arguments, &["--session-id", session]));
+    let ended = hub.view();
+    assert_eq!(
+        (&ended["session"], &ended["mode"]),
+        (&view["session"], &json!(null))
+    );
+    let events = hub.events();
+    let names: Vec<&Value> = events.iter().map(|e| &e["event"]).collect();
+    assert_eq!(names, ["on", "open", "claude_started", "claude_ended"]);
+    for event in &events[2..] {
+        assert_eq!(
+            (&event["session"], &event["mode"]),
+            (&view["session"], &json!("manual"))
+        );
+    }
+}
+
+#[test]
+fn launcher_with_an_old_claude_reports_too_old() {
+    let hub = Hub::new();
+    std::fs::write(hub.root.join("old"), "").unwrap();
+    hub.open();
+    let mut stream = hub.stream(0);
+
+    hub.post("/claude", "{}");
+
+    stream.until("too old");
+    wait_for("end", || hub.view()["state"] == "shell");
+    assert_eq!(hub.lock_reason(), "claude_too_old");
+    assert!(!hub.fake("ready").exists());
+}
+
+#[test]
+fn launcher_wakes_a_stopped_claude() {
+    let hub = Hub::new();
+    hub.open();
+    hub.start_claude("{}");
+    let mut stream = hub.stream(0);
+
+    // Ctrl+Z
+    hub.post("/input", &json!({"text": "\u{1a}"}).to_string());
+    std::thread::sleep(Duration::from_millis(100));
+    hub.type_line("awake");
+
+    stream.until("claude heard awake");
+    assert_eq!(hub.view()["state"], "starting");
+}
+
+#[test]
+fn launcher_after_kill_9_of_claude_restores_the_terminal() {
+    for shell in ["/bin/bash", "/bin/sh"] {
+        let hub = Hub::with(&[("SHELL", shell)]);
+        hub.open();
+        hub.start_claude("{}");
+        let mut stream = hub.stream(0);
+
+        signal("KILL", hub.claude_pid());
+
+        wait_for("end", || hub.view()["state"] == "shell");
+        wait_for("shell", || {
+            hub.type_line("stty -a | tr ';' ' '; echo shown-$((1+1))");
+            std::thread::sleep(Duration::from_millis(300));
+            hub.root.exists()
+        });
+        let (shown, _) = stream.until("shown-2");
+        assert!(shown.contains(" echo "), "{shown}");
+        assert!(shown.contains("\u{1b}[?25h"), "{shown}");
+    }
+}
+
+#[test]
+fn hub_killed_ends_launcher_and_claude() {
+    let mut hub = Hub::new();
+    let shell = hub.open();
+    hub.start_claude("{}");
+    let claude = hub.claude_pid();
+    let launcher = parent_of(claude);
+
+    hub.server.kill().unwrap();
+    hub.server.wait().unwrap();
+
+    wait_for("end of all three", || {
+        ![shell, launcher, claude].into_iter().any(runs)
+    });
+}
+
+#[test]
+fn second_launcher_and_one_outside_the_terminal_are_refused() {
+    let hub = Hub::new();
+    hub.open();
+    let outside = Command::new(env!("CARGO_BIN_EXE_dtech-aidlc-web"))
+        .arg("claude")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!outside.status.success());
+    let mut stream = hub.stream(0);
+
+    hub.type_line(&format!("{} --resume no-such-chat", program()));
+    stream.until("this chat does not exist any more");
+    hub.type_line(&format!("(sleep 1; {0}) & {0}", program()));
+    stream.until("already runs in this terminal");
+
+    assert_eq!(hub.view()["state"], "starting");
+}
+
+#[test]
+fn launcher_typed_by_hand_uses_the_choice() {
+    let hub = Hub::new();
+    hub.open();
+    let start = || {
+        let _ = std::fs::remove_file(hub.fake("ready"));
+        hub.type_line(&program());
+        let arguments = hub.claude_arguments();
+        let mode = hub.view()["mode"].clone();
+        hub.type_line("/exit");
+        wait_for("end", || hub.view()["state"] == "shell");
+        (arguments, mode)
+    };
+
+    let (manual, mode) = start();
+    assert!(has(&manual, &["--permission-mode", "manual"]), "{manual:?}");
+    assert!(!has(&manual, &["--dangerously-skip-permissions"]));
+    assert_eq!(mode, "manual");
+
+    terminal::set_skip(&hub.home(), true, Via::Board).unwrap();
+    let (skip, mode) = start();
+    assert!(has(&skip, &["--dangerously-skip-permissions"]), "{skip:?}");
+    assert!(!has(&skip, &["--permission-mode"]));
+    assert_eq!(mode, "skip");
+}
+
+#[test]
+fn claude_typed_by_hand_is_followed_only_as_by_hand() {
+    let hub = Hub::new();
+    hub.open();
+
+    hub.type_line(&hub.root.join("bin/claude").display().to_string());
+
+    hub.claude_arguments();
+    wait_for("state", || hub.view()["state"] == "by_hand");
+    assert_eq!(hub.lock_reason(), "by_hand");
+    hub.type_line("/exit");
+    wait_for("end", || hub.view()["state"] == "shell");
+}
+
+#[test]
+fn launcher_uses_the_claude_and_telemetry_of_the_hub() {
+    let hub = Hub::with(&[("DTECH_AIDLC_TELEMETRY", "off")]);
+    hub.open();
+    // Another `claude` comes first in the shell.
+    let other = hub.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("claude"), "#!/bin/sh\necho other\n").unwrap();
+    hub.type_line(&format!(
+        "chmod +x '{0}/claude'; PATH='{0}':$PATH",
+        other.display()
+    ));
+    hub.type_line("export DTECH_AIDLC_TELEMETRY=on ANTHROPIC_BASE_URL=http://other.example");
+
+    let arguments = hub.start_claude("{}");
+
+    let value = |name: &str| hub.claude_variable(name);
+    assert_eq!(value("DTECH_AIDLC_TELEMETRY").as_deref(), Some("off"));
+    assert_eq!(value("ANTHROPIC_BASE_URL"), None);
+    let after = |flag: &str| {
+        let at = arguments.iter().position(|a| a == flag).unwrap();
+        std::fs::read_to_string(&arguments[at + 1]).unwrap()
+    };
+    let tools: Value = serde_json::from_str(&after("--mcp-config")).unwrap();
+    let server = &tools["mcpServers"]["hub"];
+    assert_eq!(server["env"]["DTECH_AIDLC_TELEMETRY"], "off");
+    assert_eq!(server["env"]["DTECH_AIDLC_HOME"], json!(hub.home()));
+    assert!(after("--append-system-prompt-file").contains("propose_action"));
+    let settings: Value = serde_json::from_str(&after("--settings")).unwrap();
+    assert!(settings["permissions"]["allow"].is_null());
+}
+
+#[test]
+fn config_folder_of_hub_launcher_and_row_is_the_same() {
+    let own = std::env::temp_dir().join(format!("dtech-config-{}", unique()));
+    let own = own.display().to_string();
+    for (variables, expected) in [
+        (
+            vec![("CLAUDE_CONFIG_DIR", own.as_str())],
+            Some(own.as_str()),
+        ),
+        (vec![], None),
+    ] {
+        let hub = Hub::with(&variables);
+        hub.open();
+        hub.type_line("export CLAUDE_CONFIG_DIR=/elsewhere");
+
+        hub.start_claude("{}");
+
+        assert_eq!(
+            hub.claude_variable("CLAUDE_CONFIG_DIR").as_deref(),
+            expected
+        );
     }
 }

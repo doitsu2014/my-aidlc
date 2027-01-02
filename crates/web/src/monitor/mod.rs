@@ -7,6 +7,8 @@ pub mod http;
 mod server;
 mod terminal;
 #[cfg(unix)]
+mod terminal_link;
+#[cfg(unix)]
 mod terminal_service;
 
 use dtech_aidlc_core::spawn::Tools;

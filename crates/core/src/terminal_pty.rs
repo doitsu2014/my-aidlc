@@ -19,7 +19,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
 
 /// What the page shows: `xterm.js`, whatever the hub itself was started in.
 const TERM: &str = "xterm-256color";
@@ -181,6 +181,32 @@ impl Shell {
     pub fn foreground(&self) -> Option<u32> {
         let group = tcgetpgrp(&self.master).ok()?;
         u32::try_from(group.as_raw_pid()).ok()
+    }
+
+    /// The program that has the terminal now, with its arguments; none while the shell reads.
+    pub fn foreground_command(&self) -> Option<Vec<String>> {
+        let group = self
+            .foreground()
+            .filter(|g| *g != self.pid.as_raw_pid().unsigned_abs())?;
+        let pid = sysinfo::Pid::from_u32(group);
+        let mut system = System::new().ok()?;
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        );
+        let arguments = system.process(pid)?.cmd().iter();
+        Some(
+            arguments
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect(),
+        )
+    }
+
+    /// Whether the program `pid` runs in this terminal.
+    pub fn has(&self, pid: u32) -> bool {
+        let pid = i32::try_from(pid).ok().and_then(Pid::from_raw);
+        pid.is_some_and(|p| rustix::process::getsid(Some(p)).is_ok_and(|s| s == self.pid))
     }
 
     /// Whether the shell itself has ended, for example after `exit`.
@@ -521,6 +547,9 @@ mod tests {
         type_line(&shell, "cat");
         wait_for("program", || !shell.shell_reads());
         assert_ne!(shell.foreground(), Some(shell.pid.as_raw_pid() as u32));
+        assert_eq!(shell.foreground_command(), Some(vec!["cat".to_owned()]));
+        assert!(shell.has(shell.foreground().unwrap()));
+        assert!(!shell.has(std::process::id()));
         shell.write(b"\x03").unwrap();
 
         wait_for("shell", || shell.shell_reads());

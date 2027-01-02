@@ -2,12 +2,15 @@
 //! It follows the switch, which the command line changes from another process.
 
 use super::http::ct_eq;
+use super::terminal_link::{Bound, Link};
 use axum::body::{Body, Bytes};
 use dtech_aidlc_core::terminal::{
-    self, Clock, Event, Input, Pty, Session, Settings, State, SystemClock, MAX_VIEWERS,
+    self, Action, Clock, EnterError, Event, Input, Pty, Session, Settings, State, SystemClock,
+    Timer, MAX_VIEWERS,
 };
-use dtech_aidlc_core::terminal_pty::{Output, Shell, Size};
-use dtech_aidlc_core::{home, util};
+use dtech_aidlc_core::terminal_link::{Report, Start, SOCKET_ENV};
+use dtech_aidlc_core::terminal_pty::{shell_env, Output, Shell, Size};
+use dtech_aidlc_core::{assistant, home, session_usage, spawn, util};
 use hyper::body::Frame;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -18,13 +21,18 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 
 /// How often an open terminal and a stream look whether they may go on.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// Of the looks of a stream, every so many send a comment that keeps the connection open.
 const KEEP_ALIVE: u32 = 10;
+/// After Ctrl+C the shell shows a new prompt: no output for so long, and the longest wait for that.
+const QUIET: Duration = Duration::from_millis(150);
+const QUIET_LIMIT: Duration = Duration::from_secs(1);
+/// From entering the command to the call of the launcher.
+const LAUNCHER_LIMIT: Duration = Duration::from_secs(3);
 /// The output of one event.
 const EVENT_BYTES: usize = 32 * 1024;
 
@@ -34,6 +42,8 @@ pub(crate) enum Refused {
     NotAvailable,
     Off,
     NoTerminal,
+    /// A program runs in the shell, so the hub enters nothing.
+    Busy,
     /// The program in the terminal does not read.
     InputWaits,
     TooManyViewers,
@@ -43,13 +53,33 @@ pub(crate) enum Refused {
     NotStarted(io::Error),
 }
 
+/// The hub that the terminal works for, as its server knows it.
+#[derive(Clone)]
+pub(crate) struct Place {
+    pub(crate) hub: PathBuf,
+    pub(crate) claude: PathBuf,
+    /// The variables of the server.
+    pub(crate) env: Vec<(String, String)>,
+}
+
+/// A start of Claude Code that the hub allowed.
+pub(super) struct Started {
+    pub(super) start: Start,
+    /// Its number.
+    pub(super) run: u64,
+}
+
 pub(crate) struct Service {
+    /// For its own threads.
+    me: Weak<Service>,
     home: PathBuf,
     clock: Arc<dyn Clock + Send + Sync>,
     /// Held while a terminal opens or closes, which can take seconds. Taken before `inner`.
     life: Mutex<Life>,
     /// Held for moments only.
     inner: Mutex<Inner>,
+    /// Held while the command that starts Claude Code is entered.
+    entering: Mutex<()>,
     viewers: Arc<Semaphore>,
     /// Tells the streams about new output and a new state.
     news: Arc<watch::Sender<()>>,
@@ -64,13 +94,27 @@ struct Life {
 struct Inner {
     session: Session,
     open: Option<Open>,
+    /// Dropped with its terminal.
+    link: Option<Link>,
+    /// The Claude Code that the launcher runs.
+    run: Option<Run>,
+    runs: u64,
+    /// The session that ran last, for a page that reopens it.
+    last_session: Option<String>,
     /// Where the output of the next terminal starts. Positions never repeat while the hub runs, so
     /// a page cannot go on in another terminal by mistake.
     next_start: u64,
 }
 
+struct Run {
+    number: u64,
+    session: String,
+    mode: terminal::Mode,
+}
+
 #[derive(Clone)]
 struct Open {
+    place: Arc<Place>,
     shell: Arc<Shell>,
     start: u64,
     last_use_ms: Arc<AtomicI64>,
@@ -92,15 +136,21 @@ impl Service {
     }
 
     fn with(home: &Path, clock: Arc<dyn Clock + Send + Sync>, state: State) -> Arc<Service> {
-        Arc::new(Service {
+        Arc::new_cyclic(|me| Service {
+            me: Weak::clone(me),
             home: home.to_owned(),
             clock,
             life: Mutex::default(),
             inner: Mutex::new(Inner {
                 session: Session::new(state),
                 open: None,
+                link: None,
+                run: None,
+                runs: 0,
+                last_session: None,
                 next_start: 0,
             }),
+            entering: Mutex::default(),
             viewers: Arc::new(Semaphore::new(MAX_VIEWERS)),
             news: Arc::new(watch::channel(()).0),
         })
@@ -124,12 +174,36 @@ impl Service {
     }
 
     fn happened(&self, event: Event) {
-        let mut inner = lock(&self.inner);
-        let before = inner.session.state();
-        inner.session.handle(Input::Terminal(event));
-        if inner.session.state() != before {
+        self.handle(&mut lock(&self.inner), Input::Terminal(event));
+    }
+
+    /// Gives `input` to the session and does what it asks for, one input at a time because the
+    /// caller holds `inner`.
+    fn handle(&self, inner: &mut Inner, input: Input) {
+        let before = (inner.session.state(), inner.session.lock());
+        for action in inner.session.handle(input) {
+            match action {
+                Action::SetTimer { timer, after_ms } => self.set_timer(timer, after_ms),
+                // The chat does not use the session yet.
+                Action::SendToMod { .. }
+                | Action::Refuse(_)
+                | Action::AnswerPromptHook
+                | Action::Save { .. } => {}
+            }
+        }
+        if (inner.session.state(), inner.session.lock()) != before {
             self.news.send_replace(());
         }
+    }
+
+    fn set_timer(&self, timer: Timer, after_ms: i64) {
+        let service = Weak::clone(&self.me);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(after_ms.unsigned_abs()));
+            if let Some(service) = service.upgrade() {
+                service.handle(&mut lock(&service.inner), Input::TimeIsUp(timer));
+            }
+        });
     }
 
     pub(crate) fn require_on(&self) -> Result<(), Refused> {
@@ -152,12 +226,7 @@ impl Service {
     }
 
     /// Opens the terminal, or keeps the one that is open.
-    pub(crate) fn open(
-        self: &Arc<Self>,
-        folder: &Path,
-        env: &[(String, String)],
-        size: Size,
-    ) -> Result<(), Refused> {
+    pub(crate) fn open(&self, place: Place, size: Size) -> Result<(), Refused> {
         let life = lock(&self.life);
         if life.stopping {
             return Err(Refused::Stopping);
@@ -176,12 +245,17 @@ impl Service {
             Arc::clone(&last_use_ms),
             Arc::clone(&self.news),
         );
-        let started = Shell::open(env, folder, size, move || {
-            used.store(clock.now_ms(), Ordering::Relaxed);
-            news.send_replace(());
+        let started = Bound::create().and_then(|bound| {
+            let mut env = shell_env(&place.env);
+            env.push((SOCKET_ENV.into(), bound.socket().display().to_string()));
+            let shell = Shell::open(&env, &place.hub, size, move || {
+                used.store(clock.now_ms(), Ordering::Relaxed);
+                news.send_replace(());
+            })?;
+            Ok((Arc::new(shell), bound))
         });
-        let shell = match started {
-            Ok(shell) => Arc::new(shell),
+        let (shell, bound) = match started {
+            Ok(started) => started,
             Err(e) => {
                 self.record_close("not_started");
                 return Err(Refused::NotStarted(e));
@@ -189,15 +263,16 @@ impl Service {
         };
         {
             let mut inner = lock(&self.inner);
+            inner.link = Some(bound.listen(Weak::clone(&self.me), Arc::downgrade(&shell)));
             inner.open = Some(Open {
+                place: Arc::new(place),
                 shell: Arc::clone(&shell),
                 start: inner.next_start,
                 last_use_ms,
             });
-            inner.session.handle(Input::Terminal(Event::TerminalOpened));
+            self.handle(&mut inner, Input::Terminal(Event::TerminalOpened));
         }
-        self.news.send_replace(());
-        let (service, shell) = (Arc::downgrade(self), Arc::downgrade(&shell));
+        let (service, shell) = (Weak::clone(&self.me), Arc::downgrade(&shell));
         std::thread::spawn(move || watch_over(&service, &shell));
         Ok(())
     }
@@ -225,23 +300,144 @@ impl Service {
 
     /// The caller holds `life`.
     fn close_now(&self, reason: &str) {
-        let open = {
+        let (open, link) = {
             let mut inner = lock(&self.inner);
             let Some(open) = inner.open.take() else {
                 return;
             };
-            inner.session.handle(Input::Terminal(Event::TerminalClosed));
-            open
+            self.handle(&mut inner, Input::Terminal(Event::TerminalClosed));
+            self.run_ended(&mut inner);
+            (open, inner.link.take())
         };
         self.news.send_replace(());
         open.shell.close();
+        drop(link);
         lock(&self.inner).next_start = open.start + open.shell.position() + 1;
         self.record_close(reason);
     }
 
     fn record_close(&self, reason: &str) {
-        if terminal::record(&self.home, "close", &[("reason", reason)]).is_err() {
-            eprintln!("audit: append failed for terminal close");
+        self.record("close", &[("reason", reason)]);
+    }
+
+    /// Enters the command that starts Claude Code in the shell: with a new chat, or with `chat`. A
+    /// person can type the same. Returns when the launcher has called, or soon after.
+    pub(crate) fn start_claude(&self, chat: Option<&str>) -> Result<(), Refused> {
+        let _one_at_a_time = lock(&self.entering);
+        let open = self.current()?;
+        let in_shell = || lock(&self.inner).session.state() == State::Shell;
+        if !in_shell() {
+            return Err(Refused::Busy);
+        }
+        let program = std::env::current_exe().map_err(Refused::NotStarted)?;
+        let mut command = format!("{} claude", quoted(&program.display().to_string()));
+        if let Some(chat) = chat {
+            command += &format!(" --resume {}", quoted(chat));
+        }
+        open.last_use_ms
+            .store(self.clock.now_ms(), Ordering::Relaxed);
+        let entered = terminal::enter(&*open.shell, &command, || wait_until_quiet(&open.shell));
+        entered.map_err(|e| match e {
+            EnterError::Busy => Refused::Busy,
+            EnterError::Io(e) if e.kind() == io::ErrorKind::WouldBlock => Refused::InputWaits,
+            EnterError::Io(_) => Refused::NoTerminal,
+        })?;
+        let start = Instant::now();
+        while in_shell() && start.elapsed() < LAUNCHER_LIMIT {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    /// A launcher in `shell` wants to start Claude Code. The error is for the person who started it.
+    pub(super) fn launcher_called(
+        &self,
+        shell: &Shell,
+        pid: u32,
+        resume: Option<&str>,
+    ) -> Result<Started, &'static str> {
+        const NOT_HERE: &str = "this command works only in the terminal that the hub has open";
+        let settings = self
+            .read_switch()
+            .map_err(|_| "the hub cannot read its settings")?;
+        let mut inner = lock(&self.inner);
+        let open = inner.open.clone().filter(|o| o.is(shell) && shell.has(pid));
+        let place = open.ok_or(NOT_HERE)?.place;
+        if inner.is_left_open() {
+            return Err("Terminal view is off");
+        }
+        if inner.run.is_some() {
+            return Err("Claude Code already runs in this terminal");
+        }
+        let session = match resume {
+            Some(chat) => {
+                assistant::require_chat(&place.hub, chat)
+                    .map_err(|_| "this chat does not exist any more")?;
+                chat.to_owned()
+            }
+            None => util::uuid_v4().map_err(|_| "the system gives no random numbers")?,
+        };
+        let var = |name: &str| place.env.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+        let own_config = var("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty());
+        let config =
+            session_usage::claude_config(own_config.map(Into::into), var("HOME").map(Into::into))
+                .map_err(|_| "the hub has no HOME, so it cannot find the files of Claude Code")?;
+        let start = Start {
+            claude: spawn::resolved(&place.claude, &place.env),
+            telemetry: var("DTECH_AIDLC_TELEMETRY").is_none_or(|v| v != "off"),
+            hub: place.hub.clone(),
+            home: self.home.clone(),
+            session: session.clone(),
+            mode: settings.mode(),
+            config,
+            config_is_set: own_config.is_some(),
+        };
+        inner.runs += 1;
+        let run = inner.runs;
+        inner.last_session = Some(session.clone());
+        inner.run = Some(Run {
+            number: run,
+            session,
+            mode: start.mode,
+        });
+        // The launcher has the terminal, so a `claude` that was typed by hand has ended.
+        if inner.session.state() == State::ByHand {
+            self.handle(&mut inner, Input::Terminal(Event::ClaudeEnded));
+        }
+        self.handle(&mut inner, Input::Terminal(Event::LauncherStarted));
+        Ok(Started { start, run })
+    }
+
+    pub(super) fn launcher_reported(&self, run: u64, report: Report) {
+        let mut inner = lock(&self.inner);
+        let Some(current) = inner.run.as_ref().filter(|r| r.number == run) else {
+            return;
+        };
+        match report {
+            Report::Started => self.record("claude_started", &current.audit_details()),
+            Report::TooOld => self.handle(&mut inner, Input::ClaudeTooOld),
+        }
+    }
+
+    /// The connection of the launcher is closed, so Claude Code has ended.
+    pub(super) fn launcher_gone(&self, run: u64) {
+        let mut inner = lock(&self.inner);
+        if inner.run.as_ref().is_some_and(|r| r.number == run) {
+            self.handle(&mut inner, Input::Terminal(Event::ClaudeEnded));
+            self.run_ended(&mut inner);
+        }
+    }
+
+    fn run_ended(&self, inner: &mut Inner) {
+        if let Some(run) = inner.run.take() {
+            self.record("claude_ended", &run.audit_details());
+            self.news.send_replace(());
+        }
+    }
+
+    fn record(&self, event: &str, details: &[(&str, &str)]) {
+        if terminal::record(&self.home, event, details).is_err() {
+            eprintln!("audit: append failed for terminal {event}");
         }
     }
 
@@ -296,8 +492,8 @@ impl Service {
             "available": state != State::NotAvailable,
             "state": state.as_str(),
             "lock": locked,
-            "session": null,
-            "mode": null,
+            "session": inner.last_session,
+            "mode": inner.run.as_ref().map(|r| r.mode.as_str()),
             "skip_permissions": settings.skip_permissions,
             "viewers": MAX_VIEWERS - self.viewers.available_permits(),
         })
@@ -315,12 +511,33 @@ impl Service {
         } else if terminal::is_idle(&*self.clock, last_use_ms) {
             "idle"
         } else {
+            self.look_for_claude(shell);
             return true;
         };
         self.close_if(reason, |inner| {
             inner.open.as_ref().is_some_and(|o| o.is(shell))
         });
         false
+    }
+
+    /// Whether a person started Claude Code without the launcher, or ended it.
+    fn look_for_claude(&self, shell: &Shell) {
+        let found = shell
+            .foreground_command()
+            .is_some_and(|c| terminal::is_claude(&c));
+        let mut inner = lock(&self.inner);
+        if !inner.open.as_ref().is_some_and(|o| o.is(shell)) || inner.run.is_some() {
+            return;
+        }
+        match (inner.session.state(), found) {
+            (State::Shell, true) => {
+                self.handle(&mut inner, Input::Terminal(Event::FoundByHand));
+            }
+            (State::ByHand, false) => {
+                self.handle(&mut inner, Input::Terminal(Event::ClaudeEnded));
+            }
+            _ => {}
+        }
     }
 
     /// The output from `from` on as server-sent events, until the terminal closes, Terminal view
@@ -359,6 +576,29 @@ impl Service {
         let now = home::token(&self.home).ok()?;
         let settings = self.read_switch().ok()?;
         (ct_eq(now.as_bytes(), token.as_bytes()) && settings.on).then_some(settings)
+    }
+}
+
+impl Run {
+    fn audit_details(&self) -> [(&'static str, &str); 2] {
+        [("session", &self.session), ("mode", self.mode.as_str())]
+    }
+}
+
+/// The word that a shell reads as exactly `text`.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// Until the shell has written its next prompt, at most [`QUIET_LIMIT`].
+fn wait_until_quiet(shell: &Shell) {
+    let start = Instant::now();
+    let (mut position, mut since) = (shell.position(), start);
+    while since.elapsed() < QUIET && start.elapsed() < QUIET_LIMIT {
+        std::thread::sleep(Duration::from_millis(10));
+        if shell.position() != position {
+            (position, since) = (shell.position(), Instant::now());
+        }
     }
 }
 
@@ -561,7 +801,12 @@ mod tests {
         }
 
         fn open(&self) -> Result<Arc<Shell>, Refused> {
-            self.service.open(&self.home, &[], SIZE)?;
+            let place = Place {
+                hub: self.home.clone(),
+                claude: "claude".into(),
+                env: Vec::new(),
+            };
+            self.service.open(place, SIZE)?;
             Ok(self.service.current()?.shell)
         }
 

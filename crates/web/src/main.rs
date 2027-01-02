@@ -9,6 +9,8 @@ dtech-aidlc-web [--port <n>] [--hub <name>] [--no-run]
     dashboard for all registered repos on 127.0.0.1 (default port 7420);
     --hub picks the registered hub whose board opens and runs its queued intents;
     --no-run serves the board without running queued intents
+dtech-aidlc-web claude [--resume <chat>]
+    start Claude Code for the Assistant; only in Terminal view of the hub
 dtech-aidlc-web --version
     print the version";
 
@@ -63,6 +65,12 @@ fn main() -> ExitCode {
     {
         return assistant_tools(rest);
     }
+    #[cfg(unix)]
+    match &args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["claude"] => return claude(None),
+        ["claude", "--resume", chat] => return claude(Some(chat)),
+        _ => {}
+    }
     let Ok(o) = parse(&args) else {
         return usage_error();
     };
@@ -103,6 +111,29 @@ fn assistant_tools(args: &[&str]) -> ExitCode {
     };
     let code = assistant_tools::serve(&ctx, std::io::stdin().lock(), std::io::stdout().lock());
     ExitCode::from(u8::from(code != 0))
+}
+
+/// Runs Claude Code in the terminal of the hub.
+#[cfg(all(feature = "ssr", unix))]
+fn claude(resume: Option<&str>) -> ExitCode {
+    use dtech_aidlc_core::{spawn, terminal_launcher};
+    use tokio::signal::unix::{signal, SignalKind};
+    // A terminal that closes hangs up this process too. It must live on to end Claude Code. Claude
+    // Code itself starts with the normal reaction, because a handler does not survive its start.
+    let hangups = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .and_then(|rt| {
+            let _in_rt = rt.enter();
+            let hangup = signal(SignalKind::hangup())?;
+            Ok((hangup, rt))
+        });
+    if let Err(e) = &hangups {
+        eprintln!("dtech-aidlc-web: {e}");
+        return ExitCode::from(1);
+    }
+    let env = spawn::utf8_env(std::env::vars_os());
+    ExitCode::from(terminal_launcher::run(resume, &env))
 }
 
 #[cfg(feature = "ssr")]

@@ -656,16 +656,32 @@ pub enum EnterError {
     Io(io::Error),
 }
 
-/// Enters a command of the hub in the shell, after clearing what a person left on the line.
-/// Text of the chat never goes this way.
-pub fn enter(pty: &impl Pty, command: &str) -> Result<(), EnterError> {
-    const TO_LINE_END: char = '\u{5}';
-    const CLEAR_LINE: char = '\u{15}';
-    if !pty.shell_reads() {
-        return Err(EnterError::Busy);
+/// Enters a command of the hub in the shell. Ctrl+C first clears what a person left there, also a
+/// command of several lines; `wait` returns when the shell has shown its next prompt. Text of the
+/// chat never goes this way.
+pub fn enter(pty: &impl Pty, command: &str, wait: impl FnOnce()) -> Result<(), EnterError> {
+    const CTRL_C: &[u8] = b"\x03";
+    let only_to_the_shell = |bytes: &[u8]| {
+        if pty.shell_reads() {
+            pty.write(bytes).map_err(EnterError::Io)
+        } else {
+            Err(EnterError::Busy)
+        }
+    };
+    only_to_the_shell(CTRL_C)?;
+    wait();
+    only_to_the_shell(format!("{command}\r").as_bytes())
+}
+
+/// Whether the program with these arguments is Claude Code, started by hand.
+pub fn is_claude(arguments: &[String]) -> bool {
+    let named = |path: &str| Path::new(path).file_name().is_some_and(|n| n == "claude");
+    match arguments {
+        // As a script, its path comes after that of the interpreter.
+        [program, script, ..] => named(program) || (script.contains('/') && named(script)),
+        [program] => named(program),
+        [] => false,
     }
-    pty.write(format!("{TO_LINE_END}{CLEAR_LINE}{command}\r").as_bytes())
-        .map_err(EnterError::Io)
 }
 
 /// One message of a person in Claude Code's transcript.
@@ -710,6 +726,12 @@ impl Mode {
             Mode::Manual => "manual",
             Mode::Skip => "skip",
         }
+    }
+
+    pub fn parse(name: &str) -> Option<Mode> {
+        [Mode::Manual, Mode::Skip]
+            .into_iter()
+            .find(|m| m.as_str() == name)
     }
 }
 
@@ -800,7 +822,7 @@ fn withdraw(home: &Path, key: &str, event: &str, via: Via) -> Result<(), String>
     Ok(())
 }
 
-/// Writes that a terminal opened or closed, with `details` such as the reason. Never what was typed
+/// Writes that a terminal or Claude Code in it started or ended, with `details` such as the reason. Never what was typed
 /// or shown.
 pub fn record(home: &Path, event: &str, details: &[(&str, &str)]) -> Result<(), String> {
     let mut line = audit_line(event, Via::Board);
@@ -1188,11 +1210,23 @@ mod tests {
         };
         let (busy, free) = (pty(false), pty(true));
 
-        assert!(matches!(enter(&busy, "start"), Err(EnterError::Busy)));
-        assert!(enter(&free, "start").is_ok());
+        assert!(matches!(
+            enter(&busy, "start", || {}),
+            Err(EnterError::Busy)
+        ));
+        assert!(enter(&free, "start", || {}).is_ok());
 
         assert!(busy.written.borrow().is_empty());
-        assert_eq!(*free.written.borrow(), b"\x05\x15start\r");
+        assert_eq!(*free.written.borrow(), b"\x03start\r");
+    }
+
+    #[test]
+    fn is_claude_by_its_own_path_or_that_of_its_script() {
+        let is = |line: &str| is_claude(&line.split(' ').map(str::to_owned).collect::<Vec<_>>());
+
+        assert!(is("claude") && is("/opt/bin/claude --resume") && is("/bin/sh /opt/claude"));
+        // The last one is the launcher.
+        assert!(!is("vim claude.md") && !is("less claude") && !is("/opt/dtech-aidlc-web claude"));
     }
 
     struct Lines(&'static [(&'static str, &'static str)]);
