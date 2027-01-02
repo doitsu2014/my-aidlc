@@ -121,6 +121,11 @@ fn serve(service: &Weak<Service>, shell: &Weak<Shell>, stream: UnixStream) {
             }
         }
         Caller::Mod => serve_mod(&service, &shell, connection),
+        Caller::Tools { run } => {
+            let chat = service.chat_of(&shell, run);
+            // The tool server is gone: nobody waits for the answer.
+            let _ = connection.send(&terminal_link::chat_answer(chat.as_deref()));
+        }
     }
 }
 

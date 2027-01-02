@@ -178,14 +178,55 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
     json!({
         "permissions": {
             "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TodoWrite"],
-            "deny": deny_rules(home, hub, stage, base_clones),
+            "deny": stage_deny(home, hub, stage, base_clones),
         },
         "hooks": {"Stop": [{"hooks": [{"type": "command", "command": install::HOOK, "timeout": 5}]}]},
     })
 }
 
+/// What a stage may not do: Plan and Design also leave the base clones as they are.
+fn stage_deny(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBuf]) -> Vec<String> {
+    let mut deny = shared_deny(home, hub);
+    if matches!(stage, "plan" | "design") {
+        deny.extend(
+            base_clones
+                .iter()
+                .map(|c| format!("Edit(/{}/**)", c.display())),
+        );
+    }
+    deny
+}
+
+/// The commands that do what a proposal of the Assistant does, and `terminal`, which is the
+/// person's switch for its session. The commands in [`shared_deny`] come on top.
+const ASSISTANT_DENIED: [&str; 15] = [
+    "review",
+    "task new",
+    "task edit",
+    "task done",
+    "start",
+    "intent run",
+    "intent resume",
+    "intent retry",
+    "intent pause",
+    "intent answer",
+    "intent commit",
+    "intent pr",
+    "intent ship",
+    "hub run",
+    "terminal",
+];
+
+/// What the Assistant may not do, so that a change goes through a proposal. It prevents mistakes;
+/// it does not stop a program that wants to get around it.
+fn assistant_deny(home: &Path, hub: &Path) -> Vec<String> {
+    let mut deny = shared_deny(home, hub);
+    deny.extend(ASSISTANT_DENIED.map(|c| format!("Bash(dtech-aidlc {c}:*)")));
+    deny
+}
+
 /// What no session may do, whatever its mode.
-fn deny_rules(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBuf]) -> Vec<String> {
+fn shared_deny(home: &Path, hub: &Path) -> Vec<String> {
     let mut deny: Vec<String> = ["approve", "reject", "back", "skip", "close", "decide"]
         .iter()
         .map(|c| format!("Bash(dtech-aidlc {c}:*)"))
@@ -220,16 +261,13 @@ fn deny_rules(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBuf]) -> 
         .collect();
     // Runner state, AI tests and the audits live in the machine database (and its -wal, -shm).
     paths.push(format!("/{}/{}*", home.display(), crate::db::FILE));
-    if matches!(stage, "plan" | "design") {
-        paths.extend(base_clones.iter().map(|c| format!("/{}/**", c.display())));
-    }
     // Claude Code matches file-permission denies only on `Edit(path)`, which covers every
     // file-editing tool; a `Write(path)` rule is rejected as "not matched by file permission checks".
     deny.extend(paths.iter().map(|p| format!("Edit({p})")));
     deny
 }
 
-/// The settings of the Assistant's live session: the deny rules of every session, and `hooks`. It
+/// The settings of the Assistant's live session: its deny rules and `hooks`. It
 /// allows only to read the images of the hub's chats; for all else Claude Code asks in its manual
 /// mode.
 pub fn assistant_settings(home: &Path, hub: &Path, hooks: Value, options: &ProfileEnv) -> Value {
@@ -240,7 +278,7 @@ pub fn assistant_settings(home: &Path, hub: &Path, hooks: Value, options: &Profi
         .map(|folder| format!("Read(/{}/**)", folder.display()))
         .collect();
     let mut settings = json!({
-        "permissions": {"deny": deny_rules(home, hub, "assistant", &[]), "allow": allow},
+        "permissions": {"deny": assistant_deny(home, hub), "allow": allow},
         "hooks": hooks,
     });
     options.add_to(&mut settings);
@@ -683,6 +721,7 @@ pub fn small_model(p: &ai::Profile) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assistant::ActionKind;
 
     fn tmp(name: &str) -> PathBuf {
         let d =
@@ -1409,9 +1448,8 @@ mod tests {
 
     /// Else manual mode would not ask.
     #[test]
-    fn session_argv_settings_allow_only_chat_images_and_deny_like_a_stage() {
+    fn session_argv_settings_allow_only_chat_images() {
         let (home, hub) = (Path::new("/home"), Path::new("/hub"));
-        let stage = settings_json(home, hub, "build", &[]);
 
         let settings = assistant_settings(home, hub, json!({}), &ProfileEnv::default());
 
@@ -1420,10 +1458,80 @@ mod tests {
             settings["permissions"]["allow"],
             json!([format!("Read(/{}/**)", images.display())])
         );
-        assert_eq!(
-            settings["permissions"]["deny"],
-            stage["permissions"]["deny"]
-        );
+    }
+
+    fn denied(settings: &Value) -> Vec<&str> {
+        let deny = settings["permissions"]["deny"].as_array().unwrap();
+        deny.iter().map(|r| r.as_str().unwrap()).collect()
+    }
+
+    /// Every command with the effect of `kind`. A new kind needs its commands here.
+    fn commands_like(kind: &ActionKind) -> &'static [&'static str] {
+        match kind {
+            ActionKind::CreateTask { .. } => &["task new"],
+            ActionKind::EditTask { .. } => &["task edit", "task done"],
+            ActionKind::Start { .. } => &["start"],
+            ActionKind::Run { .. } => &["intent run", "intent resume", "hub run"],
+            ActionKind::Retry { .. } => &["intent retry", "intent answer"],
+            ActionKind::Pause { .. } => {
+                &["intent pause", "intent commit", "intent pr", "intent ship"]
+            }
+            ActionKind::Answer { .. } => &["intent answer"],
+            ActionKind::Approve { .. } => &["approve", "decide", "review"],
+            ActionKind::Reject { .. } => &["reject", "decide", "review"],
+            ActionKind::GoBack { .. } => &["back", "decide"],
+        }
+    }
+
+    #[test]
+    fn assistant_rules_deny_every_command_with_the_effect_of_a_proposal_kind() {
+        let (home, hub) = (Path::new("/home"), Path::new("/hub"));
+        let settings = assistant_settings(home, hub, json!({}), &ProfileEnv::default());
+        let deny = denied(&settings);
+
+        let text = |s: &str| s.to_owned();
+        let (task, intent, stage) = (text("t-0001"), text("i"), text("design"));
+        let (title, reason) = (text("T"), text("R"));
+        for kind in crate::assistant::KINDS {
+            let all = json!({"kind": kind, "title": title, "task": task, "intent": intent,
+                "stage": stage, "to": "plan", "reason": reason, "note": "N"});
+            let taken: &[&str] = match kind {
+                "create_task" => &["title"],
+                "edit_task" | "start" => &["task", "title"],
+                "answer" => &["intent", "note"],
+                "approve" => &["intent", "stage"],
+                "reject" => &["intent", "stage", "reason"],
+                "go_back" => &["intent", "to", "reason"],
+                _ => &["intent"],
+            };
+            let fields = ["kind"].iter().chain(taken);
+            let action: Map<String, Value> =
+                fields.map(|f| ((*f).to_owned(), all[*f].clone())).collect();
+            let action = ActionKind::parse(&Value::Object(action)).unwrap();
+            for command in commands_like(&action) {
+                let rule = format!("Bash(dtech-aidlc {command}:*)");
+                assert!(deny.contains(&rule.as_str()), "{kind}: {rule}");
+            }
+        }
+        assert!(deny.contains(&"Bash(dtech-aidlc terminal:*)"));
+        let stage = settings_json(home, hub, "build", &[]);
+        for rule in denied(&stage) {
+            assert!(deny.contains(&rule), "{rule}");
+        }
+    }
+
+    #[test]
+    fn stage_rules_still_allow_review() {
+        for stage in stages::STAGES.iter().map(|s| s.id) {
+            let settings = settings_json(Path::new("/home"), Path::new("/hub"), stage, &[]);
+            for command in ASSISTANT_DENIED {
+                let rule = format!("Bash(dtech-aidlc {command}:*)");
+                assert!(
+                    !denied(&settings).contains(&rule.as_str()),
+                    "{stage}: {rule}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -831,4 +831,23 @@ mod tests {
         assert_eq!(given["updatedInput"]["questions"], input["questions"]);
         assert_eq!(f.view("a")["answered"]["text"], "How old?");
     }
+
+    #[test]
+    fn tool_server_gets_the_new_chat_after_clear() {
+        let mut f = Fixture::new();
+        f.live("first");
+        let shell = f.service.current_shell();
+        let chat_of = |run| f.service.chat_of(&shell, run);
+        assert_eq!(chat_of(1).as_deref(), Some("first"));
+
+        f.hook(
+            json!({"hook_event_name": "SessionStart", "session_id": "second",
+            "source": "clear"}),
+        );
+
+        assert_eq!(chat_of(1).as_deref(), Some("second"));
+        assert_eq!(chat_of(2), None, "another start of Claude Code");
+        f.service.launcher_gone(1);
+        assert_eq!(chat_of(1), None, "it has ended");
+    }
 }

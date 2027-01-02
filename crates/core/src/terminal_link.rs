@@ -128,6 +128,8 @@ pub enum Caller {
     Hook(Value),
     /// The helper of the chat mod. The hub sends it messages, and it sends [`ModSays`].
     Mod,
+    /// The hub's tool server of the Claude Code that is `run`. It asks for the [`current_chat`].
+    Tools { run: u64 },
 }
 
 impl Caller {
@@ -138,6 +140,7 @@ impl Caller {
             }
             Caller::Hook(input) => json!({"caller": "hook", "input": input}),
             Caller::Mod => json!({"caller": "mod"}),
+            Caller::Tools { run } => json!({"caller": "tools", "run": run}),
         }
     }
 
@@ -149,6 +152,9 @@ impl Caller {
             }),
             "hook" => Some(Caller::Hook(v["input"].clone())),
             "mod" => Some(Caller::Mod),
+            "tools" => Some(Caller::Tools {
+                run: v["run"].as_u64()?,
+            }),
             _ => None,
         }
     }
@@ -165,6 +171,8 @@ pub struct Start {
     pub home: PathBuf,
     /// The id of the session and of its chat.
     pub session: String,
+    /// Names this start of Claude Code, also after `/clear` has changed the session.
+    pub run: u64,
     pub mode: Mode,
     /// Claude Code's configuration folder.
     pub config: PathBuf,
@@ -176,7 +184,7 @@ pub struct Start {
 impl Start {
     pub fn to_json(&self) -> Value {
         json!({"claude": self.claude, "telemetry": self.telemetry, "hub": self.hub,
-            "home": self.home, "session": self.session, "mode": self.mode.as_str(),
+            "home": self.home, "session": self.session, "run": self.run, "mode": self.mode.as_str(),
             "config": self.config, "config_is_set": self.config_is_set})
     }
 
@@ -193,6 +201,7 @@ impl Start {
                 hub: path("hub")?,
                 home: path("home")?,
                 session: v["session"].as_str()?.to_owned(),
+                run: v["run"].as_u64()?,
                 mode: Mode::parse(v["mode"].as_str()?)?,
                 config: path("config")?,
                 config_is_set: v["config_is_set"].as_bool()?,
@@ -287,6 +296,20 @@ pub fn run_hook(socket: &Path, input: impl Read, mut output: impl Write) -> io::
         Some(answer) if !answer["output"].is_null() => send_line(&mut output, &answer["output"]),
         _ => Ok(()),
     }
+}
+
+// The tool server
+
+/// The hub's answer to [`Caller::Tools`]; none when that Claude Code runs no more.
+pub fn chat_answer(chat: Option<&str>) -> Value {
+    json!({ "chat": chat })
+}
+
+/// The chat of `run` now: `/clear` and `/resume` change it while the tool server runs.
+pub fn current_chat(socket: &Path, run: u64) -> io::Result<Option<String>> {
+    let mut hub = Connection::to_hub(socket, &Caller::Tools { run })?;
+    let answer = hub.receive()?.unwrap_or_default();
+    Ok(answer["chat"].as_str().map(str::to_owned))
 }
 
 // The chat mod
@@ -420,6 +443,7 @@ mod tests {
             hub: "/hub".into(),
             home: "/home".into(),
             session: "a-1".into(),
+            run: 7,
             mode: Mode::Skip,
             config: "/config".into(),
             config_is_set: true,
@@ -457,6 +481,24 @@ mod tests {
 
             assert_eq!(hub.join().unwrap(), Some(Caller::Hook(json!({"x": 2}))));
             assert_eq!(String::from_utf8(output).unwrap(), printed);
+        }
+    }
+
+    #[test]
+    fn tool_server_asks_for_the_chat_of_its_run() {
+        for chat in [Some("b-2"), None] {
+            let (folder, listener) = Folder::create_in(&std::env::temp_dir()).unwrap();
+            let hub = std::thread::spawn(move || {
+                let mut tools = Connection::new(listener.accept().unwrap().0);
+                let heard = tools.receive().unwrap().unwrap();
+                tools.send(&chat_answer(chat)).unwrap();
+                Caller::from_json(&heard)
+            });
+
+            let answer = current_chat(&folder.socket(), 7).unwrap();
+
+            assert_eq!(answer.as_deref(), chat);
+            assert_eq!(hub.join().unwrap(), Some(Caller::Tools { run: 7 }));
         }
     }
 

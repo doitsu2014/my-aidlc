@@ -525,18 +525,19 @@ impl Service {
         let config =
             session_usage::claude_config(own_config.map(Into::into), var("HOME").map(Into::into))
                 .map_err(|_| "the hub has no HOME, so it cannot find the files of Claude Code")?;
+        inner.runs += 1;
+        let run = inner.runs;
         let start = Start {
             claude: spawn::resolved(&place.claude, &place.env),
             telemetry: var("DTECH_AIDLC_TELEMETRY").is_none_or(|v| v != "off"),
             hub: place.hub.clone(),
             home: self.home.clone(),
             session: session.clone(),
+            run,
             mode: settings.mode(),
             config,
             config_is_set: own_config.is_some(),
         };
-        inner.runs += 1;
-        let run = inner.runs;
         (inner.last_session, inner.ended_ms) = (Some(session.clone()), None);
         inner.reply_is_new();
         inner.run = Some(Run {
@@ -698,6 +699,13 @@ impl Service {
         let number = run.number;
         self.handle(&mut inner, Input::ModConnected);
         Some(number)
+    }
+
+    /// The chat of the Claude Code `run` in `shell`, as long as it runs.
+    pub(super) fn chat_of(&self, shell: &Shell, run: u64) -> Option<String> {
+        let inner = lock(&self.inner);
+        let current = inner.run.as_ref().filter(|r| r.number == run)?;
+        inner.is_open_in(shell).then(|| current.session.clone())
     }
 
     pub(super) fn mod_said(&self, run: u64, said: ModSays) {

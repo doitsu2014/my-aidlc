@@ -63,10 +63,6 @@ fn main() -> ExitCode {
         println!("dtech-aidlc-web {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    if let ["assistant-tools", rest @ ..] = &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
-    {
-        return assistant_tools(rest);
-    }
     #[cfg(unix)]
     match &args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["claude"] => return claude(None),
@@ -76,6 +72,7 @@ fn main() -> ExitCode {
                 terminal_link::run_hook(socket, std::io::stdin().lock(), std::io::stdout().lock())
             })
         }
+        ["assistant-tools", rest @ ..] => return assistant_tools(rest),
         ["assistant-link"] => return assistant_link(terminal_link::run_mod_helper),
         _ => {}
     }
@@ -91,12 +88,17 @@ fn main() -> ExitCode {
     }
 }
 
-/// The tools of the Assistant's `claude` on stdio, started by the hub itself: not in the usage.
-#[cfg(feature = "ssr")]
+/// The tools of the Assistant's `claude` on stdio, for the Claude Code that the hub counts as
+/// `--run`: not in the usage.
+#[cfg(all(feature = "ssr", unix))]
 fn assistant_tools(args: &[&str]) -> ExitCode {
-    use dtech_aidlc_core::{assistant_tools, home, hub, keychain::Keychain, spawn};
-    let &["--hub", path, "--chat", chat] = args else {
-        eprintln!("dtech-aidlc-web assistant-tools --hub <path> --chat <id>");
+    use dtech_aidlc_core::{ask, assistant_tools, home, hub, keychain::Keychain, spawn};
+    let run = match args {
+        ["--hub", path, "--run", run] => run.parse::<u64>().ok().map(|run| (*path, run)),
+        _ => None,
+    };
+    let Some((path, run)) = run else {
+        eprintln!("dtech-aidlc-web assistant-tools --hub <path> --run <number>");
         return ExitCode::from(2);
     };
     let found = home::dir().and_then(|home| {
@@ -111,10 +113,19 @@ fn assistant_tools(args: &[&str]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let socket = std::env::var_os(terminal_link::SOCKET_ENV).unwrap_or_default();
+    let current_chat = move || {
+        let chat = terminal_link::current_chat(std::path::Path::new(&socket), run);
+        chat.ok().flatten().ok_or_else(|| ask::Refused {
+            status: 409,
+            code: "no_session",
+            message: "the hub has no open chat for this session, so nothing was stored".into(),
+        })
+    };
     let ctx = assistant_tools::Ctx {
         hub,
         home,
-        chat: chat.to_owned(),
+        chat: Box::new(current_chat),
         keychain: Keychain::from_env(&spawn::utf8_env(std::env::vars_os())),
     };
     let code = assistant_tools::serve(&ctx, std::io::stdin().lock(), std::io::stdout().lock());

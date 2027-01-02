@@ -6,6 +6,7 @@ mod chat_tests;
 mod hub_tests;
 mod message_tests;
 mod model;
+mod proposal_tests;
 
 use dtech_aidlc_core::audit::{self, Scope, Via};
 use dtech_aidlc_core::{db, home, hub, terminal};
@@ -63,6 +64,8 @@ fn visible(shown: &[u8]) -> String {
 /// first time but has seen its introduction. And the scripted model.
 struct Places {
     root: PathBuf,
+    /// What the hub has in its environment besides the usual.
+    more_env: Vec<(String, String)>,
     model: Model,
 }
 
@@ -79,6 +82,7 @@ impl Places {
         .unwrap();
         let places = Places {
             model: Model::start(),
+            more_env: Vec::new(),
             root,
         };
         // The hub passes no endpoint on, as for a person who is logged in.
@@ -152,7 +156,9 @@ impl Places {
             ),
         ]
         .map(|(k, v)| (k.to_owned(), v))
-        .into()
+        .into_iter()
+        .chain(self.more_env.clone())
+        .collect()
     }
 
     /// The processes that have a folder of this test or the session `id` in their arguments.

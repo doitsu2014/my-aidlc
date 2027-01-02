@@ -104,6 +104,7 @@ fn serve(state: &Arc<Mutex<Played>>, places: &Places, stream: UnixStream) {
                 hub: places.hub(),
                 home: places.home(),
                 session: id.clone(),
+                run: 1,
                 mode: Mode::Manual,
                 config: places.config(),
                 config_is_set: false,
@@ -124,6 +125,10 @@ fn serve(state: &Arc<Mutex<Played>>, places: &Places, stream: UnixStream) {
             if let (Ok(()), Some(note)) = (sent, note) {
                 handle(state, &mut lock(state), Input::NoteTold(note));
             }
+        }
+        Caller::Tools { .. } => {
+            let chat = lock(state).id.clone();
+            let _ = caller.send(&terminal_link::chat_answer(Some(&chat)));
         }
         Caller::Mod => {
             lock(state).chat_mod = Some(caller.sender().unwrap());

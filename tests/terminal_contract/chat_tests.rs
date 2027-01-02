@@ -379,7 +379,7 @@ fn level_of_the_profile_beats_personal_settings() {
 // Permission prompts and questions
 
 impl Hub {
-    fn answer(&self, id: &Value, answer: &Value) -> (u16, Value) {
+    pub fn answer(&self, id: &Value, answer: &Value) -> (u16, Value) {
         let route = format!("{PAGE}/permissions/{}", id.as_str().unwrap());
         self.ask("POST", &route, &answer.to_string())
     }

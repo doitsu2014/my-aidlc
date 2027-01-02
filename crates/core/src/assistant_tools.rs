@@ -16,11 +16,14 @@ pub const RESULT_CHARS: usize = 40_000;
 /// Enough bytes for the last `RESULT_CHARS` characters of a log.
 const TAIL_BYTES: u64 = 4 * RESULT_CHARS as u64;
 
+/// Finds the chat that is open now. `/clear` changes it while the tool server runs.
+pub type CurrentChat = Box<dyn Fn() -> Result<String, Refused>>;
+
 /// The hub and the chat the tools work for.
 pub struct Ctx {
     pub hub: PathBuf,
     pub home: PathBuf,
-    pub chat: String,
+    pub chat: CurrentChat,
     pub keychain: Keychain,
 }
 
@@ -203,9 +206,9 @@ fn run(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, Refused> {
             Ok(json!({"text": read_end(&path, None)?}))
         }
         "resources_read" => Ok(host_stats::read(hub)),
-        "propose_action" => assistant::propose(hub, &ctx.chat, args, now)
+        "propose_action" => assistant::propose(hub, &(ctx.chat)()?, args, now)
             .map(|id| json!({"proposal": id, "state": "waits for a person"})),
-        "propose_memory" => assistant::propose_memory(hub, &ctx.chat, text("text")?, now)
+        "propose_memory" => assistant::propose_memory(hub, &(ctx.chat)()?, text("text")?, now)
             .map(|id| json!({"memory": id, "state": "waits for a person"})),
         _ => Err(bad("unknown tool")),
     }
@@ -324,7 +327,7 @@ mod tests {
         let ctx = Ctx {
             hub,
             home,
-            chat,
+            chat: Box::new(move || Ok(chat.clone())),
             keychain,
         };
         (ctx, id)
@@ -371,6 +374,35 @@ mod tests {
         for other in ["Bash", "approve", "settings", "resume"] {
             assert!(call(&ctx, other, &json!({})).is_none(), "{other}");
         }
+    }
+
+    #[test]
+    fn proposal_goes_to_the_chat_that_is_open_at_the_call() {
+        let (mut ctx, _) = fixture("current-chat");
+        let chats = ["Before", "After"].map(|t| assistant::new_chat(&ctx.hub, t, 1).unwrap());
+        for chat in chats {
+            let now = chat.clone();
+            ctx.chat = Box::new(move || Ok(now.clone()));
+            let wanted = json!({"kind": "create_task", "title": chat});
+
+            answer(&ctx, "propose_action", wanted).unwrap();
+
+            let all = assistant::proposals(&ctx.hub, &chat, 1).unwrap();
+            assert_eq!(all.as_array().unwrap().len(), 1);
+            assert_eq!(all[0]["action"]["title"], chat);
+        }
+    }
+
+    #[test]
+    fn proposal_without_an_open_chat_is_refused() {
+        let (mut ctx, _) = fixture("no-chat");
+        ctx.chat = Box::new(|| Err(refuse(409, "no_session", "gone")));
+
+        let action = json!({"kind": "create_task", "title": "T"});
+        let refused = answer(&ctx, "propose_action", action).unwrap_err();
+
+        assert_eq!(refused["error"], "no_session");
+        assert!(answer(&ctx, "hub_overview", json!({})).is_ok());
     }
 
     /// AC11: a log with the three secrets shows none of them; what was cut off hides none either.

@@ -94,8 +94,7 @@ fn launch(resume: Option<&str>, env: &[(String, String)]) -> Result<u8, String> 
             text(OLDEST)
         ));
     }
-    let folder = socket.parent().unwrap_or(Path::new("/"));
-    let command = command(&start, env, &session, folder, &program)?;
+    let command = command(&start, env, &session, &socket, &program)?;
     run_in_terminal(command, hub)
         .map_err(|e| format!("cannot start {}: {e}", start.claude.display()))
 }
@@ -158,18 +157,19 @@ fn parse_version(text: &str) -> Option<[u32; 3]> {
     Some([number()?, number()?, number()?])
 }
 
-/// Claude Code with the files it reads, which go into the private `folder`.
+/// Claude Code with the files it reads, which go into the private folder of `socket`.
 fn command(
     start: &Start,
     env: &[(String, String)],
     session: &SessionEnv,
-    folder: &Path,
+    socket: &Path,
     program: &Path,
 ) -> Result<Command, String> {
+    let folder = socket.parent().unwrap_or(Path::new("/"));
     let memory = assistant::saved_memory(&start.hub).map_err(|e| e.message)?;
     let options = spawn::chat_profile_env(&start.hub, &session.profile);
     let settings = spawn::assistant_settings(&start.home, &start.hub, hooks(program), &options);
-    let tools = tool_server(start, env, program);
+    let tools = tool_server(start, env, socket, program);
     let file = |name: &str, text: &str| {
         let path = folder.join(name);
         write_private(&path, text)
@@ -212,13 +212,14 @@ fn command(
 }
 
 /// The hub's tool server. It reads the secrets itself to mask them, so it is told where they are;
-/// the values are in no file and no argument.
-fn tool_server(start: &Start, env: &[(String, String)], program: &Path) -> Value {
+/// the values are in no file and no argument. It asks the hub at `socket` for the chat of its run.
+fn tool_server(start: &Start, env: &[(String, String)], socket: &Path, program: &Path) -> Value {
     let mut places: Map<String, Value> = env
         .iter()
         .filter(|(name, _)| name == "DTECH_AIDLC_HOME" || keychain::is_place(name))
         .map(|(name, value)| (name.clone(), json!(value)))
         .collect();
+    places.insert(SOCKET_ENV.into(), json!(socket));
     if !start.telemetry {
         let [name, value] = TELEMETRY_OFF;
         places.insert(name.into(), json!(value));
@@ -227,8 +228,8 @@ fn tool_server(start: &Start, env: &[(String, String)], program: &Path) -> Value
         "assistant-tools",
         "--hub",
         start.hub,
-        "--chat",
-        start.session
+        "--run",
+        start.run.to_string()
     ]);
     let server = json!({"command": program, "args": arguments, "env": places});
     json!({"mcpServers": {assistant_run::SERVER: server}})
@@ -390,6 +391,7 @@ mod tests {
             hub: root.join("hub"),
             home: root.join("home"),
             session: "a-1".into(),
+            run: 7,
             mode: Mode::Manual,
             config: root.join("config"),
             config_is_set,
@@ -463,14 +465,21 @@ mod tests {
         .map(|(n, v)| (n.to_owned(), v.to_owned()))
         .into();
 
-        let config = tool_server(&start(false, false), &env, Path::new("/web"));
+        let config = tool_server(
+            &start(false, false),
+            &env,
+            Path::new("/p/hub.sock"),
+            Path::new("/web"),
+        );
 
         let server = &config["mcpServers"]["hub"];
         assert_eq!(
             server["env"],
             json!({"DTECH_AIDLC_HOME": "/home", "DTECH_AIDLC_SECRET_DIR": "/secrets",
                 "DBUS_SESSION_BUS_ADDRESS": "unix:path=/bus", "XDG_RUNTIME_DIR": "/run/1",
-                "DTECH_AIDLC_TELEMETRY": "off"})
+                "DTECH_AIDLC_ASSISTANT_SOCKET": "/p/hub.sock", "DTECH_AIDLC_TELEMETRY": "off"})
         );
+        let arguments = server["args"].as_array().unwrap();
+        assert_eq!(arguments[3..], [json!("--run"), json!("7")]);
     }
 }
