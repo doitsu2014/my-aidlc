@@ -1,5 +1,5 @@
-// Browser check: the Assistant page (AC9, AC12, AC17, AC18, AC19), with the keyboard only. Its replies come from
-// fake-chat.py through the hub's real tool server. Usage: node assistant.mjs <screenshot-dir> [ui]; `ui` runs only the
+// Browser check: the Assistant page (AC9, AC12, AC17, AC18, AC19), with the keyboard only. Claude Code is
+// fake-claude.py in the hub's real terminal, with the hub's real hooks, socket and tool server. Usage: node assistant.mjs <screenshot-dir> [ui]; `ui` runs only the
 // checks of assistant-ui.mjs, which otherwise follow on the same hub. See README.md.
 import path from "node:path";
 import { assistantUi } from "./assistant-ui.mjs";
@@ -49,6 +49,8 @@ await main(async () => {
       await page.change("/api/resources", (v) => ({ ...v, host: "hub-host", gpus: gpus(v.gpus) }));
 
       // ---- A new chat, and a reply while it is written ----
+      await hub.noChats();
+      await hub.live();
       await hub.open(page, "/assistant");
       check("AC18", await has(page, "#assistant-notice", 'go to the AI provider of profile "machine"'), `${name}: the page says where the text goes`);
       check("AC18", (await textOf(page, "#memory")).includes("can still be in the text of old chats"), `${name}: the page says what clearing does not do`);
@@ -75,7 +77,7 @@ await main(async () => {
       check("AC18", await until(async () => (await focused(page)).startsWith("proposal-")), `${name}: the focus moves to the new card`);
       await idle();
       await shot("3-confirm");
-      await toButton(page, card, "Create task");
+      await toButton(page, card, "Confirm");
       await page.keyboard.press("Enter");
       check("AC12", await has(page, card, "Done. Confirmed by a person"), `${name}: the card says that it is done`);
       check("AC12", tasks() === before + 1, `${name}: one task more`);
@@ -131,15 +133,6 @@ await main(async () => {
       check("AC13", !!(await page.$(`${LOG} a[href="/board/intent/${intent}"]`)), `${name}: and links to the decision`);
       await shot("6-gate");
 
-      // ---- The profile cannot be used ----
-      hub.cli(["ai", "profile", "set", "corp"], JSON.stringify({ kind: "apikey" }));
-      hub.cli(["ai", "use", "corp"]);
-      await say("Keep this message");
-      check("AC9", await has(page, "#assistant-problem", "no key set"), `${name}: the profile's problem shows`);
-      check("AC9", (await page.$eval("#assistant-text", (e) => e.value)) === "Keep this message", `${name}: the message is kept`);
-      await shot("7-profile-error");
-      hub.cli(["ai", "use", "machine"]);
-
       // ---- After a reload ----
       await hub.open(page, "/assistant");
       check("AC9", await has(page, LOG, "Why is the export intent blocked?"), `${name}: a reload keeps the chat`);
@@ -154,12 +147,17 @@ await main(async () => {
       await page.screenshot({ path: path.join(out, `assistant-${name}-9-full.png`), fullPage: true });
 
       // ---- Delete ----
+      check("AC10", await page.$eval("#chat-delete", (b) => b.disabled), `${name}: a chat cannot be deleted while its session runs`);
+      await hub.types("/exit\r");
+      check("AC9", await has(page, "#chat-notice", "Claude Code ended"), `${name}: the page says that the session ended`);
+      check("AC9", (await has(page, LOG, "I cannot decide gates")) && (await page.$eval("#assistant-text", (e) => e.disabled)), `${name}: the chat can be read, and nothing can be written`);
+      await shot("7-ended");
       await toId(page, "chat-delete");
       await page.keyboard.press("Enter");
       await until(() => page.$(`${DIALOG} .btn-danger`));
       await toButton(page, DIALOG, "Delete chat");
       await page.keyboard.press("Enter");
-      check("AC10", await has(page, LOG, "Ask why an intent is blocked"), `${name}: the deleted chat is gone`);
+      check("AC10", await has(page, LOG, "No Claude Code session"), `${name}: the deleted chat is gone`);
       check("AC19", page.problems.length === 0, `${name}: no script error or policy message ${page.problems.join("; ")}`);
       await page.close();
     }

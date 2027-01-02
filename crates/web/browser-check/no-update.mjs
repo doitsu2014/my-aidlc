@@ -119,7 +119,7 @@ const oldCheck = (now) => ({ at_ms: now - 48 * 60 * MINUTE, good_at_ms: now - 48
 
 /** A hub with an old check date. Returns what is left to do after the wait. */
 async function noLookUp() {
-  const hub = new Hub({ ownHome: true, bin: BIN });
+  const hub = new Hub({ bin: BIN });
   const recorder = new Recorder(hub.tmp);
   const task = hub.task("Export report");
   const build = hub.intent("Export it", "build", { task, repos: ["api"], reports: true });
@@ -144,7 +144,7 @@ async function noLookUp() {
 
 /** A home that a branch build left behind in the middle of an update. */
 async function leftovers() {
-  const hub = new Hub({ ownHome: true, bin: BIN });
+  const hub = new Hub({ bin: BIN });
   try {
     const recorder = new Recorder(hub.tmp);
     const bin = hub.installed();
@@ -162,6 +162,8 @@ async function leftovers() {
     const session = () => JSON.parse(hub.cli(["status", id, "--json"])).runner;
     check("AC42", await until(() => session().spawns > 0, 30000), `a queued intent starts a session, it is ${session().state}`);
 
+    // The release build asks the real secret store, which has nothing of this hub.
+    await hub.live();
     const sent = await ask(hub, "/api/assistant/messages", { text: "Remember that" });
     const chat = sent.body.chat;
     const overview = async (id) => (await ask(hub, `/api/assistant?chat=${id}`)).body;

@@ -57,15 +57,14 @@ const inChat = async (page, name, width) => {
 
 /** A chat of the new version with a proposal in every state, opened by the old one, and by the new one again. */
 async function goBack() {
-  const hub = new Hub({ ownHome: true });
+  const hub = new Hub();
   try {
     await hub.serve();
-    let chat;
-    const overview = async () => (await ask(hub, `/api/assistant${chat ? `?chat=${chat}` : ""}`)).body;
+    const chat = await hub.live();
+    const overview = async () => (await ask(hub, `/api/assistant?chat=${chat}`)).body;
     const propose = async () => {
       const known = (await overview()).proposals.length;
-      const sent = await ask(hub, "/api/assistant/messages", { text: "Make a task of it", ...(chat && { chat }) });
-      chat ??= sent.body.chat;
+      const sent = await ask(hub, "/api/assistant/messages", { text: "Make a task of it", chat });
       const page = await until(async () => {
         const now = await overview();
         return !now.busy && now.proposals.length === known + 1 && now;
@@ -144,7 +143,7 @@ function withImages(route, intent) {
 
 /** A home and a hub of the old version, upgraded as docs/installation.md says. */
 async function upgradeByHand() {
-  const hub = new Hub({ ownHome: true, bin: OLD });
+  const hub = new Hub({ bin: OLD });
   try {
     const bin = hub.installed();
     const task = hub.task("Export report", { type: "bug", hints: ["api"], description: "As CSV" });
@@ -152,10 +151,9 @@ async function upgradeByHand() {
     const done = hub.intent("Page the list", "done", { repos: ["web"], reports: true });
     hub.cli(["settings", "general", "--name", "Payments"]);
     hub.cli(["settings", "workflow", "--max-parallel", "2"]);
+    const chat = hub.chat("Remember that", { old: true, messages: [{ role: "person", text: "Remember that" }, { role: "assistant", text: "I can remember that." }], facts: [{ text: "Prefer small tasks." }] });
     await hub.serve({ bin });
-    const said = await ask(hub, "/api/assistant/messages", { text: "Remember that" });
-    const chat = said.body.chat;
-    check("AC19", await until(async () => !(await ask(hub, `/api/assistant?chat=${chat}`)).body.busy && (await ask(hub, `/api/assistant?chat=${chat}`)).body.messages.length === 2), "the old hub has a chat");
+    check("AC19", (await ask(hub, `/api/assistant?chat=${chat}`)).body.messages.length === 2, "the old hub has a chat");
     const proposed = (await ask(hub, "/api/assistant/memory")).body.entries.at(-1);
     await ask(hub, "/api/assistant/memory", { proposal: proposed.id });
     const routes = ["tasks", `tasks/${task}`, "intents", `intents/${build}`, `intents/${done}`, "settings/general", "settings/workflow", "settings/repos", `assistant?chat=${chat}`, "assistant/memory"];

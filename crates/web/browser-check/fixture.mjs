@@ -26,10 +26,13 @@ const TOOL_PATH = 150;
 /** Answers `--version`, before the script reads stdin or logs a call. */
 const versioned = (script, version) => script.replace("#!/bin/sh\n", `#!/bin/sh\nif [ "$1" = --version ]; then echo "${version}"; exit 0; fi\n`);
 
-// Each call is one line of claude.calls; claude.mode says how it ends. The question on stdin is read first. Only a
-// reply of the Assistant asks for partial messages.
+// The shell of the terminal: a prompt without a real name, and a Claude Code that a person starts by hand.
+const SHELL_START = "PS1='sam@hub-host:~$ '\nclaude() { (exec -a claude sleep 600); }\n";
+
+// Each call is one line of claude.calls; claude.mode says how it ends. The question on stdin is read first. Only the
+// session in the terminal has a mod.
 const FAKE_CLAUDE = `#!/bin/sh
-case " $* " in *" --include-partial-messages "*) exec python3 -I "${path.join(here, "fake-chat.py")}" "__DIR__" "$@" ;; esac
+case " $* " in *" --plugin-dir "*) exec python3 -I "${path.join(here, "fake-claude.py")}" "__DIR__" "$@" ;; esac
 cat > /dev/null
 echo call >> "__DIR__/claude.calls"
 title='{"is_error":false,"result":"Hide cancelled orders and page the list"}'
@@ -100,8 +103,8 @@ export async function until(probe, limit = 15000) {
 }
 
 export class Hub {
-  /** With `ownHome` it also has a `HOME` of its own, so nothing of the person's is read. `bin` is the folder of its programs. */
-  constructor({ ownHome = false, bin = BIN } = {}) {
+  /** It has a `HOME` of its own, so nothing of the person's is read. `bin` is the folder of its programs. */
+  constructor({ bin = BIN } = {}) {
     this.bin = bin;
     // The real path: macOS links its temp folder.
     this.tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "aidlc-browser-check-")));
@@ -112,7 +115,7 @@ export class Hub {
     // The length is in this folder and not in TMPDIR: Chrome does not start with a long one.
     this.tools = path.join(this.tmp, "a-long-folder-name-".repeat(8).slice(0, TOOL_PATH - this.tmp.length - "//gh".length));
     fs.mkdirSync(this.tools);
-    this.script("claude", versioned(FAKE_CLAUDE, "2.1.45 (Claude Code)"));
+    this.script("claude", versioned(FAKE_CLAUDE, "2.1.352 (Claude Code)"));
     // One answer per branch: `pr list --repo <slug> --head <branch>`.
     const gh = fs.readFileSync(path.join(here, "../../../tests/fixtures/fake-gh.sh"), "utf8");
     this.script("gh", versioned(gh, "gh version 2.83.0 (2026-11-04)").replace('$(echo "$4" | tr / -)"', '$(echo "$4-$6" | tr / -)"').replace('"__DIR__/gh.pr.fail"', '"__DIR__/gh.pr.fail-$(echo "$6" | tr / -)"'));
@@ -125,12 +128,15 @@ export class Hub {
       DTECH_AIDLC_GH: path.join(this.tools, "gh"),
       DTECH_AIDLC_FAKE_KEYCHAIN: path.join(this.tmp, "keychain"),
     };
-    if (ownHome) {
-      this.env.HOME = path.join(this.tmp, "sam");
-      fs.mkdirSync(this.env.HOME);
-    }
+    // The shell of the terminal starts there. Its prompt names no real person and no real machine.
+    this.env.HOME = path.join(this.tmp, "sam");
+    this.env.SHELL = "/bin/bash";
+    fs.mkdirSync(this.env.HOME);
+    for (const name of [".bashrc", ".bash_profile"]) fs.writeFileSync(path.join(this.env.HOME, name), SHELL_START);
+    // Ubuntu greets without it.
+    fs.writeFileSync(path.join(this.env.HOME, ".hushlogin"), "");
     // An agent may run these scripts: its session must not look like the hub's. Monitor needs telemetry.
-    for (const name of ["CLAUDECODE", "DTECH_AIDLC_INTENT", "DTECH_AIDLC_ROOT", "DTECH_AIDLC_TELEMETRY"]) delete this.env[name];
+    for (const name of ["CLAUDECODE", "CLAUDE_CONFIG_DIR", "DTECH_AIDLC_INTENT", "DTECH_AIDLC_ROOT", "DTECH_AIDLC_TELEMETRY"]) delete this.env[name];
     this.cli(["init", "--hub", this.dir, "--name", "Sample hub"]);
     fs.writeFileSync(path.join(this.aidlc, "repos.json"), JSON.stringify({ repos: REPOS.map((name) => ({ name, github: `acme/${name}`, description: name })) }));
     for (const name of REPOS) this.clone(name);
@@ -146,25 +152,79 @@ export class Hub {
     fs.writeFileSync(path.join(this.tmp, "claude.mode"), mode);
   }
 
+  /** How the fake Claude Code of the terminal behaves: a file `chat.<name>` in the temp folder, see fake-claude.py. */
+  chatHas(name, yes) {
+    const file = path.join(this.tmp, `chat.${name}`);
+    yes ? fs.writeFileSync(file, "") : fs.rmSync(file, { force: true });
+  }
+
   /** Whether a reply of the Assistant that says why the build stopped may end. */
   chatMayEnd(yes) {
-    const file = path.join(this.tmp, "chat.go");
-    yes ? fs.writeFileSync(file, "") : fs.rmSync(file, { force: true });
+    this.chatHas("go", yes);
   }
 
   /** Whether a reply to "Think…" may say its first word. */
   chatMayStart(yes) {
-    const file = path.join(this.tmp, "chat.first");
-    yes ? fs.writeFileSync(file, "") : fs.rmSync(file, { force: true });
+    this.chatHas("first", yes);
+  }
+
+  /** Asks the hub as the page does: `{status, body}`. */
+  async api(route, body, method = body ? "POST" : "GET") {
+    const token = new URLSearchParams(this.fragment.slice(1)).get("token");
+    const headers = { Authorization: `Bearer ${token}`, Origin: this.origin, "Content-Type": "application/json" };
+    const r = await fetch(this.origin + route, { method, headers, body: body && JSON.stringify(body) });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  }
+
+  /** What the hub says about the terminal, once its state is one of `states`. */
+  async terminalIs(...states) {
+    let last;
+    const found = await until(async () => {
+      last = (await this.api("/api/assistant/terminal")).body;
+      return states.includes(last.state) && last;
+    });
+    if (!found) throw new Error(`the terminal is not ${states}: ${JSON.stringify(last)}`);
+    return found;
+  }
+
+  /** Types into the terminal, as Terminal view does. */
+  async types(text) {
+    const r = await this.api("/api/assistant/terminal/input", { text });
+    if (r.status !== 200) throw new Error(`input: ${r.status} ${JSON.stringify(r.body)}`);
+  }
+
+  /** Ends the terminal with what runs in it. */
+  async noTerminal() {
+    await this.api("/api/assistant/terminal/close", {});
+    await this.terminalIs("closed", "off");
+  }
+
+  /** A new terminal with a session of the fake Claude Code: a new chat, or `chat` again. Returns the id of the chat. */
+  async live({ chat, skip = false } = {}) {
+    this.cli(["terminal", "on"]);
+    await this.noTerminal();
+    const asked = async (route, body, method) => {
+      const r = await this.api(`/api/assistant/terminal${route}`, body, method);
+      if (r.status !== 200) throw new Error(`terminal${route}: ${r.status} ${JSON.stringify(r.body)}`);
+    };
+    await asked("/open", { cols: 100, rows: 30 });
+    await asked("", skip ? { skip_permissions: true, accept: true } : { skip_permissions: false }, "PUT");
+    await asked("/claude", chat ? { chat } : {});
+    return (await this.terminalIs("live")).session;
   }
 
   /**
    * A chat with an id of its own, `minutes` old: `messages` are `{role, state, text}`, `proposals` `{state, action, result,
-   * error}` and `facts` proposed memory entries, all of the last message's time unless they have `minutes`. Returns its id.
+   * error}` and `facts` proposed memory entries, all of the last message's time unless they have `minutes`. With `old` it
+   * is from before Terminal view; otherwise its session has ended and can be opened again. Returns its id.
    */
-  chat(title, { minutes = 0, messages = [], proposals = [], facts = [] } = {}) {
+  chat(title, { minutes = 0, messages = [], proposals = [], facts = [], old = false } = {}) {
     const id = randomUUID();
     const at = (m) => Date.now() - Math.round(60000 * (m ?? minutes));
+    if (!old) {
+      this.sql(`c.execute("INSERT INTO assistant_sessions(hub,chat,config,mode,ended_ms) VALUES(?,?,?,'manual',?)", args)`, this.dir, id, this.claudeConfig, at());
+      this.transcript(id, messages.map((m) => ({ ...m, at: at(m.minutes) })));
+    }
     this.sql(`
 hub, chat, title, at, messages, proposals, facts = args
 c.execute("INSERT INTO assistant_chats(hub,id,title,created_ms,updated_ms) VALUES(?,?,?,?,?)", (hub, chat, title, at, at))
@@ -174,18 +234,37 @@ for p in proposals:
     c.execute("INSERT INTO assistant_actions(hub,chat,state,at_ms,json) VALUES(?,?,?,?,?)", (hub, chat, p["state"], p["at"], json.dumps({k: p.get(k) for k in ("action", "result", "error")})))
 for f in facts:
     c.execute("INSERT INTO assistant_memory(hub,chat,state,text,at_ms) VALUES(?,?,'proposed',?,?)", (hub, chat, f["text"], f["at"]))`,
-      this.dir, id, title, at(), ...[messages, proposals, facts].map((all) => all.map((x) => ({ ...x, at: at(x.minutes) }))));
+      this.dir, id, title, at(), ...[old ? messages : [], proposals, facts].map((all) => all.map((x) => ({ ...x, at: at(x.minutes) }))));
     return id;
   }
 
-  /** No chat, no memory: for a check that starts from nothing. */
-  noChats() {
-    this.sql("for t in ('chats', 'messages', 'actions', 'memory'): c.execute(f'DELETE FROM assistant_{t} WHERE hub=?', (args[0],))", this.dir);
-    // The number of a message is given again, and its images would show in the new one.
-    this.sql("c.execute('DELETE FROM message_images')");
+  /** Where the fake Claude Code keeps its transcripts. */
+  get claudeConfig() {
+    return path.join(this.env.HOME, ".claude");
   }
 
-  /** Each reply of the Assistant that was started: `{images, text, model}`. */
+  /** What Claude Code wrote down about a session, as `messages` of `chat`, all from Terminal view. */
+  transcript(id, messages) {
+    const folder = path.join(this.claudeConfig, "projects", "sample");
+    fs.mkdirSync(folder, { recursive: true });
+    const rows = messages.flatMap(({ role, state, text, at }) => {
+      const row = (type, content, more) => ({ type, uuid: randomUUID(), sessionId: id, timestamp: new Date(at).toISOString(), message: { role: type, content }, ...more });
+      if (role === "person") return [row("user", text, { promptId: randomUUID(), origin: { kind: "human" } })];
+      const said = row("assistant", [{ type: "text", text }], state === "failed" ? { isApiErrorMessage: true } : {});
+      return state === "interrupted" ? [said, row("user", [{ type: "text", text: "[Request interrupted by user]" }])] : [said];
+    });
+    fs.writeFileSync(path.join(folder, `${id}.jsonl`), rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
+  }
+
+  /** No chat, no memory and no terminal: for a check that starts from nothing. */
+  async noChats() {
+    await this.noTerminal();
+    this.sql("for t in ('chats', 'messages', 'actions', 'memory', 'sessions'): c.execute(f'DELETE FROM assistant_{t} WHERE hub=?', (args[0],))", this.dir);
+    // The number of a message is given again, and its images would show in the new one.
+    this.sql("for t in ('message_images', 'assistant_deliveries'): c.execute(f'DELETE FROM {t}')");
+  }
+
+  /** Each message that the fake Claude Code got: its `text`, and the `note` that the hub's hook added. */
   chatCalls() {
     const log = path.join(this.tmp, "chat.calls");
     return fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
@@ -447,9 +526,11 @@ for i, u in enumerate(args[1]):
     return dir;
   }
 
-  /** Serves the hub without a runner, so no session starts; with `run` queued intents start. `bin` is the folder of the programs. */
-  async serve({ bin = this.bin, env = {}, run = false } = {}) {
-    const port = 20000 + Math.floor(Math.random() * 20000);
+  /**
+   * Serves the hub without a runner, so no session starts; with `run` queued intents start. `bin` is the folder of the programs, and
+   * `port` one that it used before, for pages that stay open.
+   */
+  async serve({ bin = this.bin, env = {}, run = false, port = 20000 + Math.floor(Math.random() * 20000) } = {}) {
     const args = [...(run ? [] : ["--no-run"]), "--port", String(port), "--hub", path.basename(this.dir)];
     this.server = spawn(path.join(bin, "dtech-aidlc-web"), args, { cwd: this.home, env: { ...this.env, ...env }, stdio: ["ignore", "ignore", "pipe"] });
     let log = "";
@@ -457,6 +538,7 @@ for i, u in enumerate(args[1]):
     const link = await until(() => log.match(/(http:\/\/127\.0\.0\.1:\d+)\/board(#token=\S+)/));
     if (!link) throw new Error(`no startup line: ${log}`);
     [, this.origin, this.fragment] = link;
+    this.printed = () => log.slice(link.index + link[0].length);
     this.browser ??= await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-first-run", "--no-sandbox", `--user-data-dir=${path.join(this.tmp, "profile")}`] });
     this.chrome = await this.browser.version();
   }

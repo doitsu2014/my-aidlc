@@ -10,6 +10,8 @@
 | `task-delete.mjs` | deleting a task with its worktrees | yes, job `site` |
 | `board-table.mjs` | the Board's task table | yes, job `site` |
 | `assistant.mjs` | the Assistant: chat, confirm, dismiss, memory, resources, all by keyboard | yes, job `site` |
+| `chat-states.mjs` | every state of the approved screens of Chat box view | yes, job `site` |
+| `terminal.mjs` | every state of the approved screens of Terminal view, a reload, F6, and where the token is | yes, job `site` |
 | `no-update.mjs` | a release build looks for no other version, and ignores what an update of a branch build left | yes, job `no-update` of `release-assets.yml` |
 | `old-version.mjs` | an older version on the data of this one, and the upgrade by hand | no, it needs the older programs |
 | `images.mjs` | images in a message and in a task description, their limits, and models that do not see them | yes, job `site` |
@@ -34,7 +36,7 @@ session writes. `BIN_DIR` overrides `target/debug`.
 Each prints `ok <AC> <what>` or `FAIL <AC> <what>` per check, ends with `<n> ok, <m> failed`, and runs at
 1440x900 and 375x812. They share `fixture.mjs`: a throwaway hub with two git repos, a fake keychain, a fake `gh` and a
 fake `claude`, served with `--no-run`. The fake `claude` logs each call and ends as `claude.mode` says (`title`,
-`slow`, `junk`, `hang`, `test`, `fail`), so no real model, account or key is used. The fixture unsets `CLAUDECODE`,
+`slow`, `junk`, `hang`, `test`, `fail`), so no real model, account or key is used. The fixture unsets `CLAUDECODE`, `CLAUDE_CONFIG_DIR`,
 `DTECH_AIDLC_INTENT` and `DTECH_AIDLC_ROOT`, so an agent can run the scripts too. Telemetry stays on, because
 Monitor's rows come from events.
 
@@ -106,23 +108,45 @@ Lines that end in `(canned answer)` use an answer the hub does not give by itsel
 
 ## assistant.mjs: the Assistant page
 
-For a chat the fake `claude` runs `fake-chat.py`, which starts the hub's real tool server, so a proposal is a real one.
-`chatMayEnd(false)` holds a reply open, to look at the page while it is written. The script sends, confirms, dismisses
-and clears by keyboard only, reloads, and shows a gate request, a profile problem and a machine without a GPU. The host
-name in the pictures is made up. The real `claude` is covered by `tests/claude_contract.rs`.
+In the hub's terminal the fake `claude` is `fake-claude.py`, an interactive program. It runs the real hook of the hub,
+connects to its real socket as the chat mod does, writes a transcript and uses the real tool server. So the hub, the
+launcher, the socket and the page are the real ones. What the real Claude Code does is tested in `tests/claude_contract.rs`.
+The shell of that terminal reads a made-up `HOME`, so its prompt is `sam@hub-host`.
+
+- `hub.live({ chat, skip })` opens a terminal and starts a session, or opens `chat` again. `hub.noTerminal()` ends it, and
+  `hub.types(text)` types into it.
+- `hub.chatHas(name, yes)` changes the fake: `trust` and `warns` ask something before the session starts, `nomod` starts
+  without the chat mod, `silent` never confirms a message, and `stuck` has a command that Stop cannot end.
+- `chatMayEnd(false)` holds a reply open, to look at the page while it is written.
+
+The script sends, confirms, dismisses and clears by keyboard only, reloads, and shows a gate request, the end of the
+session and a machine without a GPU. The host name in the pictures is made up.
 
 `assistant-ui.mjs` runs after that on the same hub, at both sizes, and prints its own count (`assistant-ui: n ok, m failed`).
 `node assistant.mjs <screenshot-dir> ui` runs only this part. Its labels are `UI-AC1` and so on: the acceptance criteria of
 the intent that redesigned the page. It covers the chat list, a new chat, messages and their copy buttons, a message while
 the hub has not answered, motion, scrolling, the six states of a proposal, "Try again", the message field, the notice, the
-page without the Assistant, and the keyboard.
+page on a system without a terminal, and the keyboard.
 
-- `hub.chat(title, {messages, proposals, facts, minutes})` puts a chat into the hub's database, for states that a person
-  cannot make quickly (expired, result unknown). `hub.noChats()` empties the page.
+- `hub.chat(title, {messages, proposals, facts, minutes})` makes a chat whose session ended: rows in the hub's
+  database and a transcript, for states that a person cannot make quickly (expired, result unknown). With `old: true` it
+  is from before Terminal view. `hub.noChats()` empties the page and ends the terminal.
 - A word in the message picks the fake reply: "Fail" fails, "Think" waits for `chatMayStart(true)` before its first word,
   "report" gives a table and two code blocks, and "explain" proposes something and then goes on, so that it can be stopped.
+  "logs" asks for permission, "Ask me" asks a question and "Plan it" shows a plan.
 - The clipboard is the real one. The checks of a refused and a missing one replace it in the page.
 - One check waits up to 35 s for a proposal to expire on an idle page, on desktop only.
+
+## chat-states.mjs and terminal.mjs: the approved screens
+
+Both go through every state at 1280x812 and 375x812, check its text and that the page does not scroll sideways, and save
+`chat-<state>-<width>.png` and `terminal-<state>-<width>.png`. They end, kill and restart the hub and its sessions for real.
+A line that ends in `(canned answer)` uses an answer that this hub does not give: no connection, Windows, an old Claude
+Code, a refused start of the shell, a Stop that came too late. Two checks wait for real limits: 20 seconds for a session
+that does not open, and 10 for a message that is not confirmed.
+
+`terminal.mjs` also searches the addresses of all requests, the output of the hub after its first link and all its files,
+with the audit, for the token.
 
 ## images.mjs: images in messages and descriptions
 
@@ -130,8 +154,8 @@ It pastes, picks and removes made-up pictures, sends them, reloads and restarts 
 and pictures that are made smaller, looks at Preview in the form of a new and an old task, and reads what the page says when the model is
 marked "no" or not marked. No model is called.
 
-- `fake-chat.py` reads the `stream-json` input of a chat with images and answers "I see 2 images". `hub.chatCalls()` lists each
-  reply that was started, with its text, model and number of images.
+- `fake-claude.py` opens the images that the hub's hook names and answers "I see 2 images". "Ignore" in the message opens
+  none. `hub.chatCalls()` lists each message that it got, with the note of the hook.
 - `hub.ai(edit)` changes the AI settings in the hub's config, for example the image mark of a model.
 - `hub.png(name, width, height)` makes a picture, and `pick(page, input, ...files)` chooses files.
 

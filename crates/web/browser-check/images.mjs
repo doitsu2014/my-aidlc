@@ -8,7 +8,7 @@ const out = outDir();
 const LOG = ".chat-log";
 const FORM = ".chat-form";
 const DIALOG = '[role="dialog"].modal';
-const NOTICE = "Your messages and saved memory go to the AI provider of profile \"machine\" as they are, with nothing masked. Hub text the Assistant reads goes there too, with known secrets masked. Images go there too, and nothing in them is masked. Check them for passwords, keys and personal data.";
+const NOTICE = 'Messages, memory, images and what Claude reads on this machine go to the AI provider of profile "machine" as they are. This page hides the secrets that the hub knows; Terminal view does not.';
 const TASK_NOTICE = "The AI sees them when it works on this task. They go to the AI provider unmasked. They are deleted with the task.";
 const MODEL = "sample-model-1";
 
@@ -69,9 +69,12 @@ const model = (hub, mark) =>
 /** AC1, AC9, AC10, AC15: the Assistant. */
 async function assistant({ hub, page, name, file, shot }) {
   const calls = () => hub.chatCalls();
+  /** How many images the hub's note on a message names. */
+  const named = (call) => (call.note.match(/\.(png|jpg|webp)\b/g) ?? []).length;
   const idle = () => until(() => page.$eval(LOG, (e) => e.ariaBusy === "false"));
   hub.ai(() => null);
-  hub.noChats();
+  await hub.noChats();
+  await hub.live();
   await hub.open(page, "/assistant");
   await page.waitForSelector("#assistant-text");
   await has(page, "#assistant-notice", "machine");
@@ -111,8 +114,9 @@ async function assistant({ hub, page, name, file, shot }) {
   await page.keyboard.press("Enter");
   check("AC1", await has(page, LOG, "I see 2 images."), `${name}: the reply uses them`);
   await idle();
-  check("AC10", calls().at(-1).images === 2 && calls().at(-1).model === null, `${name}: without AI settings they are sent without a model`);
+  check("AC10", named(calls().at(-1)) === 2, `${name}: Claude is told where both are`);
   check("AC1", (await shows(page, `${LOG} .msg-me`, 2)) && (await shows(page, FORM, 0)), `${name}: they are in the message, and the field is empty`);
+  check("AC11", await has(page, `${LOG} .msg-me`, "Claude opened the images."), `${name}: and the page says that Claude opened them`);
 
   await hub.open(page, "/assistant");
   check("AC1", await shows(page, `${LOG} .msg-me`, 2), `${name}: they show after a reload`);
@@ -120,6 +124,8 @@ async function assistant({ hub, page, name, file, shot }) {
   await hub.serve();
   await hub.open(page, "/assistant");
   check("AC1", (await shows(page, `${LOG} .msg-me`, 2)) && (await names(page, `${LOG} .msg-me`)) === "board.png,photo.jpg", `${name}: and after a restart of the hub`);
+  await hub.live({ chat: (await hub.api("/api/assistant")).body.chats[0].id });
+  await until(() => page.$eval("#assistant-text", (e) => !e.disabled));
 
   await page.focus("#assistant-text");
   await page.keyboard.type("Compare these two with the board above.");
@@ -151,8 +157,9 @@ async function assistant({ hub, page, name, file, shot }) {
   // ---- A model that is not known to see images ----
   for (const [mark, why] of [[null, `It is not known whether ${MODEL} sees images.`], ["no", `${MODEL} cannot see images.`]]) {
     const what = `${name}, mark ${mark ?? "unknown"}`;
-    hub.noChats();
+    await hub.noChats();
     model(hub, mark);
+    await hub.live();
     await hub.open(page, "/assistant");
     await page.waitForSelector("#assistant-text");
     const before = calls().length;
@@ -163,7 +170,7 @@ async function assistant({ hub, page, name, file, shot }) {
     await page.click("#assistant-send");
     check("AC10", (await has(page, "#assistant-problem", "Not sent.")) && (await textOf(page, "#assistant-problem")).includes(why), `${what}: the page names the model`);
     check("AC10", (await field(page)) === "What is wrong with this board?" && (await shows(page, FORM, 2)), `${what}: the text and the images stay`);
-    check("AC10", calls().length === before && (await page.$$(".chat-row")).length === 0, `${what}: claude is not started, and no message is stored`);
+    check("AC10", calls().length === before && !(await page.$(".msg")), `${what}: Claude gets nothing, and no message is stored`);
     check("AC10", (await page.$eval("#assistant-problem a", (a) => new URL(a.href).pathname)) === "/settings", `${what}: with a link to the profile`);
     if (!mark) await shot("assistant-unknown-model");
     check("AC10", (await page.$eval("#assistant-problem a", (a) => a.target)) === "_blank", `${what}: which opens beside the message`);
@@ -172,7 +179,7 @@ async function assistant({ hub, page, name, file, shot }) {
     await until(() => failing.held.length === 1);
     await failing.fail();
     failing.stop();
-    check("AC10", (await has(page, "#assistant-problem", "Your message is kept")) && (await field(page)) === "What is wrong with this board?" && (await shows(page, FORM, 2)), `${what}: when that send fails, the text and the images come back`);
+    check("AC10", (await has(page, "#assistant-problem", "Your message is still here")) && (await field(page)) === "What is wrong with this board?" && (await shows(page, FORM, 2)), `${what}: when that send fails, the text and the images come back`);
     await page.click("#assistant-send");
     await has(page, "#assistant-problem", "Not sent.");
     hub.chatMayEnd(true);
@@ -180,28 +187,27 @@ async function assistant({ hub, page, name, file, shot }) {
     check("AC10", await has(page, LOG, "10,000 rows"), `${what}: "Send without images" gets a reply`);
     await idle();
     const last = calls().at(-1);
-    check("AC10", calls().length === before + 1 && last.images === 0 && last.text === "What is wrong with this board?", `${what}: to the text only`);
+    check("AC10", calls().length === before + 1 && named(last) === 0 && last.text === "What is wrong with this board?", `${what}: to the text only`);
     check("AC10", (await shows(page, FORM, 0)) && (await field(page)) === "" && !(await page.$("#assistant-problem")), `${what}: and the field is empty`);
   }
 
   // ---- The chat holds images, and the model changed ----
-  hub.noChats();
+  await hub.noChats();
   model(hub, "yes");
+  await hub.live();
   await hub.open(page, "/assistant");
   await page.waitForSelector("#assistant-text");
   await pick(page, "#assistant-images", ...file("board.png"));
   await shows(page, FORM, 1);
   await page.click("#assistant-send");
-  check("AC1", (await has(page, LOG, "I see 1 image.")) && calls().at(-1).model === MODEL, `${name}: an image without text is a message`);
+  check("AC1", (await has(page, LOG, "I see 1 image.")) && named(calls().at(-1)) === 1, `${name}: an image without text is a message`);
   await idle();
-  model(hub, "no");
   await page.focus("#assistant-text");
-  await page.keyboard.type("And now?");
-  await page.keyboard.press("Enter");
-  check("AC10", await has(page, "#assistant-problem", "This chat holds images"), `${name}: a chat with images sends nothing to a model that sees none`);
-  await press(page, "#assistant-problem", "Send without images in a new chat");
-  check("AC10", (await has(page, LOG, "10,000 rows")) && (await shows(page, LOG, 0)), `${name}: a new chat gets the text`);
-  check("AC10", await until(async () => (await page.$$(".chat-row")).length === 2), `${name}: and the old chat is still there`);
+  await page.keyboard.type("Ignore this one.");
+  await pick(page, "#assistant-images", ...file("phone.png"));
+  await shows(page, FORM, 1);
+  await page.click("#assistant-send");
+  check("AC11", await until(() => page.$$eval(`${LOG} .msg-me`, (all) => all.at(-1).textContent.includes("did not open"))), `${name}: an image that Claude did not open is named`);
 }
 
 /** AC4, AC9, AC15: the description of a task. Returns the id of a task with an image. */

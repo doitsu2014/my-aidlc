@@ -1000,7 +1000,13 @@ pub fn AssistantView() -> impl IntoView {
 
 /// Moves the focus to the message field, once what changes is drawn; without a field to "New chat".
 fn focus_field() {
-    next_tick(|| client::focus_first_of(&["assistant-text", "chat-new"]));
+    next_tick(|| {
+        client::focus("assistant-text");
+        // A locked field takes no focus; the notice above it says what to do.
+        if client::focused() != "assistant-text" {
+            client::focus("chat-notice");
+        }
+    });
 }
 
 /// Reads the chat again and again: often while Claude works, and else now and then, because a person

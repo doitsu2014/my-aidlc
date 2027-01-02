@@ -34,7 +34,7 @@ const DIALOG = '[aria-modal="true"]:not(#sidebar)';
 
 /**
  * What each hub holds and its screens, with the checks that follow on the same hub. A screen is
- * `{ name, route, anchor, open, limit, ... }`; see `look`.
+ * `{ name, route, anchor, open, limit, ... }`; see `look`. `serving` runs once the hub answers.
  */
 const HUBS = [
   { screens: (hub) => [...intentScreens(hub), ...monitorScreens()], after: [repoFilter, sidebar, dialogKeys] },
@@ -43,7 +43,7 @@ const HUBS = [
   { screens: sampleBoard },
   { screens: extensionScreens, after: [layersKept] },
   { screens: settingsScreens },
-  { screens: assistantScreens },
+  { screens: assistantScreens, serving: assistantSession },
 ];
 
 /** Every state of the intent page this hub can make, its tabs, its open forms and its two dialogs. */
@@ -523,8 +523,8 @@ EXPORT_ROWS=10000 cargo test --test export -- --nocapture --test-threads=1 large
 - The limit is in \`api/tests/export.rs\`.`;
 
 /**
- * The Assistant: a new chat, a long one, proposals in every state, a failed reply, memory with resources, and eight older
- * chats in the list.
+ * The Assistant: a new chat, a long one, proposals in every state, a failed reply, a permission prompt, a message that
+ * waits, the question before a session ends, memory with resources, Terminal view, and eight older chats in the list.
  */
 function assistantScreens(hub) {
   const add = (name, ready, more = {}) => ({ name: `assistant-${name}`, route: "/assistant", limit: "assistant", ready, inView: [["#assistant-text"], ["#assistant-send"]], ...more });
@@ -535,19 +535,12 @@ function assistantScreens(hub) {
       if (row?.ariaCurrent !== "true") row?.click();
       return row?.ariaCurrent === "true";
     }, title), 1500);
-  const ask = async (page, text, ready) => {
-    // Every size and theme uses the same chat.
-    if (await until(() => page.$(ready), 1500)) return;
-    await page.type("#assistant-text", text);
-    await page.keyboard.press("Enter");
-    await page.waitForSelector(ready);
-    await page.waitForSelector("#assistant-send");
+  /** Changes what the hub says, until the next screen that does so. Only one card waits then, as in the approved screens. */
+  const says = (edit, facts = false) => async (page) => {
+    for (const stop of page.says ?? []) stop();
+    page.says = [await page.change("/api/assistant", edit), await page.change("/api/assistant/memory", (v) => ({ ...v, entries: v.entries.filter((m) => facts || m.state === "saved") }))];
   };
-  const work = async (page) => {
-    if (!(await shows("Make a task for it")(page))) await page.click("#chat-new");
-    await ask(page, "Make a task for it", '[id^="proposal-"]');
-    await ask(page, "Remember this", '[id^="fact-"]');
-  };
+  const talk = (v) => ({ ...v, proposals: [], messages: v.messages.slice(0, 2) });
   const memory = (button) => async (page) => {
     await page.click("#chat-details");
     await page.click(`#memory-${button}`);
@@ -572,29 +565,51 @@ for text in ("Release only when no session runs.", "The export has to stay fast 
   });
   hub.chat("Look at the failed run", { minutes: 3, messages: [said("person", "Look at the failed run"), said("assistant", "I looked at the first run.\n\nThe AI call failed: 529 overloaded", "failed")] });
   const details = async (page) => {
-    await shows("Which runs failed?")(page);
     await page.click("#chat-details");
     // The pictures show no real machine.
     await until(() => page.evaluate(() => document.querySelector("#resources")?.textContent.includes("hub-host")));
   };
   return [
-    add("new", ".memory-row", { primaries: 1, open: (page) => page.click("#chat-new") }),
-    add("proposals", '[id^="fact-"]', { open: work }),
+    add("proposals", '[id^="proposal-"]', { before: says((v) => v) }),
+    add("fact", '[id^="fact-"]', { before: says((v) => ({ ...v, proposals: [] }), true) }),
     // Two replies and one code block have a copy button each; these grow with the chat.
-    add("long", ".md-copy", { open: shows("Which runs failed?"), extra: 3 }),
+    add("long", ".md-copy", { before: says((v) => v), open: shows("Which runs failed?"), extra: 3 }),
     add("decided", ".proposal.unknown", { open: shows("Plan the work") }),
-    add("failed", "#retry", { open: shows("Look at the failed run") }),
-    add("details", ".memory-row", { open: details, before: (page) => page.change("/api/resources", (v) => ({ ...v, host: "hub-host" })) }),
+    add("failed", ".msg-failed", { open: shows("Look at the failed run") }),
+    add("details", ".memory-row", { open: async (page) => { await shows("Which runs failed?")(page); await details(page); }, before: (page) => page.change("/api/resources", (v) => ({ ...v, host: "hub-host" })) }),
+    add("switch", "#chat-notice .callout", { before: says(talk), open: (page) => page.click("#chat-new") }),
+    add("terminal", "#terminal-view[data-state=session] iframe", { inView: undefined, open: (page) => press(page, "main", "Terminal view") }),
+    // Canned answers: one session cannot be in all these states.
+    add("permission", '[id^="prompt-"]', { before: says((v) => ({ ...talk(v), busy: v.session, permission: PERMISSION })) }),
+    add("queued", "#assistant-stop", { before: says((v) => ({ ...talk(v), busy: v.session, messages: [...talk(v).messages, WAITS] })) }),
+    add("new", ".chat-prompt", { primaries: 1, before: says((v) => ({ ...v, messages: [], proposals: [] })) }),
     add("images", ".chat-form .img-thumb img", {
-      open: async (page) => {
-        await page.click("#chat-new");
-        await pick(page, "#assistant-images", hub.png("board.png"), hub.png("wide.png", 2400, 600), path.join(hub.tmp, "claude.mode"));
-      },
+      before: says(talk),
+      open: (page) => pick(page, "#assistant-images", hub.png("board.png"), hub.png("wide.png", 2400, 600), path.join(hub.tmp, "claude.mode")),
       more: async (page, what) => check("AC9", await until(() => page.$("#assistant-refused")), `${what}: the file that is no image is named`),
     }),
     add("memory", `${DIALOG} textarea`, { limit: undefined, inView: undefined, dialog: true, open: memory("add") }),
     add("clear", `${DIALOG} .btn-danger`, { limit: undefined, inView: undefined, dialog: true, open: memory("clear") }),
   ];
+}
+
+const PERMISSION = { id: "p", tool: "Bash", text: "find ~/app/logs -name '*.log' -mtime +30 -delete", folder: "~/.dtech-aidlc/assistant", marked: false, answerable: true, message: null, at_ms: Date.now() };
+const WAITS = {
+  id: 999, role: "person", state: "done", text: "And the invoices?", at_ms: Date.now(), images: [], delivery: "waiting", late_stop: false, image_opened: null, from_terminal: false,
+  reason: { code: "waiting", message: "Waiting. Claude gets it when this reply is finished. Stop gives it back to you." },
+};
+
+/** The session of the Assistant's screens, with a task and a fact that wait for a person. */
+async function assistantSession(hub) {
+  const chat = await hub.live();
+  for (const text of ["Make a task for it", "Remember this"]) {
+    await hub.api("/api/assistant/messages", { text });
+    const came = await until(async () => {
+      const now = (await hub.api(`/api/assistant?chat=${chat}`)).body;
+      return !now.busy && now.messages.at(-1)?.role === "assistant" && now.messages.at(-2).text === text;
+    });
+    if (!came) throw new Error(`no reply to "${text}"`);
+  }
 }
 
 /** The nine sections of Settings, each opened by its link, and the forms that open on demand. */
@@ -711,12 +726,13 @@ function boardDialogs() {
 await main(async () => {
   // A part of a name picks the screens to look at, for work on one page.
   const [only] = process.argv.slice(3);
-  for (const { screens, after = [] } of HUBS) {
+  for (const { screens, serving, after = [] } of HUBS) {
     const hub = new Hub();
     try {
       const all = screens(hub).filter((s) => !only || s.name.includes(only));
       if (!all.length) continue;
       await hub.serve();
+      await serving?.(hub);
       for (const route of new Set(all.map((s) => s.route.split("#")[0]))) {
         const policy = (await fetch(hub.origin + route)).headers.get("content-security-policy");
         check("AC16", policy?.replace(/'nonce-[^']+'/, "'nonce-'") === POLICY, `${route}: the security policy did not change`);
