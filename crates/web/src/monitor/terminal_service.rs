@@ -11,8 +11,8 @@ use dtech_aidlc_core::ask;
 use dtech_aidlc_core::assistant::SessionStart;
 use dtech_aidlc_core::assistant_history::{Live, Log};
 use dtech_aidlc_core::terminal::{
-    self, Action, Clock, EnterError, Event, Input, LockReason, Note, Pty, Refusal, Session,
-    Settings, State, SystemClock, Timer, Why, MAX_VIEWERS,
+    self, Action, Clock, EnterError, Event, Input, LockReason, Note, Prompting, Pty, Refusal,
+    Session, Settings, State, SystemClock, Timer, Why, MAX_VIEWERS,
 };
 use dtech_aidlc_core::terminal_launcher::quoted;
 use dtech_aidlc_core::terminal_link::{self, ModSays, Report, Start, SOCKET_ENV};
@@ -110,6 +110,8 @@ pub(crate) struct Service {
     pub(super) secrets: Mutex<Option<(Instant, Arc<Vec<String>>)>>,
     /// How long a hook of a permission prompt waits for an answer in the chat.
     pub(super) answer_limit: Duration,
+    /// The path of this program, read at the start: after an update the system adds " (deleted)".
+    program: io::Result<PathBuf>,
     /// Held while the command that starts Claude Code is entered.
     entering: Mutex<()>,
     viewers: Arc<Semaphore>,
@@ -165,7 +167,17 @@ pub(super) struct Run {
     chat_mod: Option<UnixStream>,
     /// Changes with `/clear` and `/resume`.
     pub(super) session: String,
-    pub(super) mode: terminal::Mode,
+    /// What it was started with.
+    mode: terminal::Mode,
+    /// What the newest hook said about it: a person can change it in the terminal.
+    pub(super) prompting: Prompting,
+    /// The chat has a row, so it can be opened again.
+    is_kept: bool,
+    /// The last session before this one and its end, if this one is for a new chat.
+    before: Option<(Option<String>, Option<i64>)>,
+    /// Claude Code said that it stops, and nothing came after that. A hook of the person can make
+    /// it go on, so the end of the turn in the chat mod counts while that is connected.
+    may_have_stopped: bool,
 }
 
 #[derive(Clone)]
@@ -231,6 +243,7 @@ impl Service {
             history: Mutex::default(),
             secrets: Mutex::default(),
             answer_limit,
+            program: std::env::current_exe(),
             entering: Mutex::default(),
             viewers: Arc::new(Semaphore::new(MAX_VIEWERS)),
             news: Arc::new(watch::channel(()).0),
@@ -451,7 +464,9 @@ impl Service {
         if !in_shell() {
             return Err(Refused::Busy);
         }
-        let program = std::env::current_exe().map_err(Refused::NotStarted)?;
+        let program = self.program.as_ref();
+        let program =
+            program.map_err(|e| Refused::NotStarted(io::Error::new(e.kind(), e.to_string())))?;
         let mut command = format!("{} claude", quoted(&program.display().to_string()));
         if let Some(chat) = chat {
             command += &format!(" --resume {}", quoted(chat));
@@ -538,7 +553,10 @@ impl Service {
             config,
             config_is_set: own_config.is_some(),
         };
-        (inner.last_session, inner.ended_ms) = (Some(session.clone()), None);
+        let before = (
+            inner.last_session.replace(session.clone()),
+            inner.ended_ms.take(),
+        );
         inner.reply_is_new();
         inner.run = Some(Run {
             number: run,
@@ -549,6 +567,10 @@ impl Service {
             chat_mod: None,
             session,
             mode: start.mode,
+            prompting: start.mode.into(),
+            is_kept: resume.is_some(),
+            before: resume.is_none().then_some(before),
+            may_have_stopped: false,
         });
         // The launcher has the terminal, so a `claude` that was typed by hand has ended.
         if inner.session.state() == State::ByHand {
@@ -585,6 +607,10 @@ impl Service {
             let now_ms = self.clock.now_ms();
             run.session_ended(&run.session, reason, now_ms);
             inner.ended_ms = Some(now_ms);
+            if let (Some(before), false) = (&run.before, run.is_kept) {
+                // Nothing was kept of it, so it cannot be reopened.
+                (inner.last_session, inner.ended_ms) = before.clone();
+            }
             inner.stop_problem_ms = None;
             inner.asked = Prompts::default();
             self.record("claude_ended", &run.audit_details());
@@ -603,6 +629,12 @@ impl Service {
         // A subagent has the same session, but what it says is not for the chat.
         let of_main = input["agent_id"].is_null();
         let event = text("hook_event_name");
+        if of_main {
+            self.take_prompting(&mut inner, input);
+            if let Some(run) = &mut inner.run {
+                run.may_have_stopped = false;
+            }
+        }
         match event {
             // Claude made its conversation shorter; the session and the reply go on.
             "SessionStart" if text("source") == "compact" => {}
@@ -641,13 +673,31 @@ impl Service {
                 inner.asked.tool_called(event, input, self.clock.now_ms());
                 self.prompts_changed(&mut inner);
             }
-            "Stop" | "StopFailure" if of_main => self.turn_ended(&mut inner),
+            "Stop" | "StopFailure" if of_main => match &mut inner.run {
+                Some(run) if run.chat_mod.is_some() => run.may_have_stopped = true,
+                _ => self.turn_ended(&mut inner),
+            },
             _ => {}
         }
         HookAnswer::default()
     }
 
+    /// Both views show what Claude Code does now, as far as its newest hook says it.
+    pub(super) fn take_prompting(&self, inner: &mut Inner, input: &Value) {
+        let (Some(run), Some(name)) = (&mut inner.run, input["permission_mode"].as_str()) else {
+            return;
+        };
+        let now = Prompting::of_hook(name);
+        if run.prompting != now {
+            run.prompting = now;
+            self.news.send_replace(());
+        }
+    }
+
     fn turn_ended(&self, inner: &mut Inner) {
+        if let Some(run) = &mut inner.run {
+            run.may_have_stopped = false;
+        }
         self.handle(inner, Input::TurnEnded);
         inner.asked.turn_ended(self.clock.now_ms());
         self.prompts_changed(inner);
@@ -677,6 +727,7 @@ impl Service {
         let (hub, now_ms) = (&run.place.hub, self.clock.now_ms());
         match assistant::session_started(hub, session, &run.config, run.mode, now_ms) {
             Ok(start) => {
+                run.is_kept = true;
                 let old_chat = start == SessionStart::OldChat;
                 let note = start == SessionStart::Followed { note: true };
                 self.handle(inner, Input::SessionStartHook { old_chat, note });
@@ -743,7 +794,11 @@ impl Service {
         let mut inner = lock(&self.inner);
         if let Some(run) = inner.run.as_mut().filter(|r| r.number == run) {
             run.chat_mod = None;
+            let has_stopped = run.may_have_stopped;
             self.handle(&mut inner, Input::ModLost);
+            if has_stopped {
+                self.turn_ended(&mut inner);
+            }
         }
     }
 
@@ -807,7 +862,7 @@ impl Service {
             "state": state.as_str(),
             "lock": locked.map(|(why, at_ms)| lock_json(why, at_ms)),
             "session": inner.last_session,
-            "mode": inner.run.as_ref().map(|r| r.mode.as_str()),
+            "mode": inner.run.as_ref().map(|r| r.prompting.as_str()),
             "skip_permissions": settings.skip_permissions,
             "viewers": MAX_VIEWERS - self.viewers.available_permits(),
         })
@@ -1142,6 +1197,10 @@ pub(super) fn played_run(place: Place, chat: &str, launcher: UnixStream, mod_: U
         chat_mod: Some(mod_),
         session: chat.to_owned(),
         mode: terminal::Mode::Manual,
+        prompting: Prompting::Manual,
+        is_kept: true,
+        before: None,
+        may_have_stopped: false,
     }
 }
 

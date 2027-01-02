@@ -84,6 +84,10 @@ struct Chat {
     reads: StoredValue<Order>,
     memory_reads: StoredValue<Order>,
     sent: StoredValue<u32>,
+    /// A message of which nobody knows whether the hub has it. Its text is in the field again.
+    unsure: StoredValue<Option<Pending>>,
+    /// The texts that this page sent, by the number of the message: the hub hides secrets in its own.
+    originals: StoredValue<Vec<(i64, String)>>,
     log: NodeRef<leptos::html::Div>,
     /// Whether the end of the conversation is in view, so new text is followed.
     at_end: RwSignal<bool>,
@@ -109,12 +113,29 @@ struct Pending {
 impl Pending {
     /// Whether it is one of the hub's messages now.
     fn arrived(&self, messages: &[Value]) -> bool {
-        messages.iter().any(|m| {
-            let is_new = m["id"].as_i64().is_some_and(|id| !self.known.contains(&id));
-            // Without words the hub writes its own.
-            let same = self.text.trim().is_empty() || m["text"] == self.text.trim();
-            is_new && m["role"] == "person" && same
+        self.found(messages).is_some()
+    }
+
+    /// Its number, once it is one of the hub's messages.
+    fn found(&self, messages: &[Value]) -> Option<i64> {
+        messages.iter().find_map(|m| {
+            let id = m["id"].as_i64().filter(|id| !self.known.contains(id))?;
+            // Without words the hub writes its own, and a secret it hides.
+            let same = self.text.trim().is_empty()
+                || m["masked"] == true
+                || text(&m["text"]).trim() == self.text.trim();
+            (m["role"] == "person" && m["from_terminal"] != true && same).then_some(id)
         })
+    }
+}
+
+/// Whether the hub refused the message, so that Claude surely did not get it. A lost answer and an
+/// error of the hub leave that open.
+fn is_refused(e: &client::ApiError) -> bool {
+    match e {
+        client::ApiError::Unauthorized => true,
+        client::ApiError::Status(status, _) => (400..500).contains(status),
+        client::ApiError::Network => false,
     }
 }
 
@@ -166,8 +187,25 @@ enum Retry {
     },
 }
 
+impl Retry {
+    /// With the text as the person wrote it: the message of the hub can have a part hidden.
+    fn with_text(self, original: Option<String>) -> Retry {
+        match (self, original) {
+            (Retry::Ready { reply, images, .. }, Some(text)) => Retry::Ready {
+                reply,
+                text,
+                images,
+            },
+            (Retry::Ready { .. }, None) => Retry::Off(Some(Why::Hidden)),
+            (other, _) => other,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Why {
+    /// The hub hides a secret of the message, and this page does not have it.
+    Hidden,
     /// This page waits for the answer to a decision.
     Waiting,
     Unknown,
@@ -178,6 +216,7 @@ enum Why {
 impl Why {
     fn words(self) -> &'static str {
         match self {
+            Why::Hidden => "Your message holds a secret that is hidden here, so it cannot be sent again as it was. Write it again.",
             Why::Waiting => "Wait for the result of the proposal.",
             Why::Unknown => "A proposal from this reply has an unknown result: it may have happened. Look at the board first. If it is still needed, write a new message.",
             Why::CarriedOut => "A proposal from this reply was already carried out, and trying again could do it twice. Write a new message instead.",
@@ -378,6 +417,8 @@ impl Chat {
             reads: StoredValue::default(),
             memory_reads: StoredValue::default(),
             sent: StoredValue::new(0),
+            unsure: StoredValue::new(None),
+            originals: StoredValue::default(),
             log: NodeRef::new(),
             at_end: RwSignal::new(true),
             new_card: RwSignal::new(false),
@@ -504,7 +545,8 @@ impl Chat {
     /// Shows a newer answer of the hub.
     fn take(self, page: Value) {
         let is_first = self.page.with_untracked(Value::is_null);
-        let (shown, returned) = without_returned(rows_of(&page["messages"]));
+        let all = rows_of(&page["messages"]);
+        let (shown, returned) = without_returned(all.clone());
         // In one go, so nothing shows twice or goes away for a moment.
         if self.messages.with_untracked(|m| *m != shown) {
             self.messages.set(shown);
@@ -512,12 +554,13 @@ impl Chat {
         if self.page.with_untracked(|p| *p != page) {
             self.page.set(page);
         }
-        let arrived = |p: &Pending| self.messages.with_untracked(|m| p.arrived(m));
-        if self
-            .pending
-            .with_untracked(|p| p.as_ref().is_some_and(arrived))
-        {
+        let found = |p: &Pending| p.found(&all).map(|id| (id, p.text.clone()));
+        if let Some(sent) = self.pending.with_untracked(|p| p.as_ref().and_then(found)) {
+            self.originals.update_value(|all| all.push(sent));
             self.pending.set(None);
+        }
+        if let Some(sent) = self.unsure.with_value(|p| p.as_ref().and_then(found)) {
+            self.came_after_all(sent);
         }
         let id = self.id.get_untracked();
         if self.of_chat.with_untracked(|of| *of != id) {
@@ -538,13 +581,39 @@ impl Chat {
         }
     }
 
+    /// The message of a lost answer is there. What the person did not change in the field goes away,
+    /// so that it is not sent twice.
+    fn came_after_all(self, sent: (i64, String)) {
+        self.unsure.set_value(None);
+        if self.draft.with_untracked(|d| *d == sent.1) {
+            self.draft.set(String::new());
+            self.images.set(vec![]);
+        }
+        self.problem.set(None);
+        self.originals.update_value(|all| all.push(sent));
+    }
+
+    /// The text of a message as it was written; none when the hub hides a part of it and this page
+    /// did not send it.
+    fn original(self, message: &Value) -> Option<String> {
+        if message["masked"] != true {
+            return Some(text(&message["text"]));
+        }
+        let known = |all: &Vec<(i64, String)>| {
+            let found = all.iter().rfind(|(id, _)| message["id"] == *id);
+            found.map(|(_, text)| text.clone())
+        };
+        self.originals.with_value(known)
+    }
+
     /// Puts a message that Claude did not get back into the field, once.
     fn take_back(self, message: Option<Value>) {
         if let Some((m, id)) = message.as_ref().and_then(|m| Some((m, m["id"].as_i64()?))) {
             if !self.given_back.with_value(|all| all.contains(&id)) {
                 self.given_back.update_value(|all| all.push(id));
-                let words = text(&m["text"]);
-                self.draft.update(|d| *d = put_back(&words, d));
+                if let Some(words) = self.original(m) {
+                    self.draft.update(|d| *d = put_back(&words, d));
+                }
                 self.images
                     .update(|now| *now = [images_of(m), std::mem::take(now)].concat());
             }
@@ -633,7 +702,9 @@ impl Chat {
     fn start_or_ask(self, which: Opening) {
         let (runs, is_session) = untrack(move || (self.runs(), self.is_session()));
         let ends_another = runs && (which == Opening::New || !is_session);
-        if ends_another {
+        // The same session goes on afterwards, but not what Claude does now.
+        let works = self.page.with_untracked(terminal::work_of) != terminal::Work::Ready;
+        if ends_another || (runs && works) {
             self.asked.set(Some(which));
         } else {
             self.start(which, runs);
@@ -700,6 +771,7 @@ impl Chat {
         self.messages.set(vec![]);
         self.pending.set(None);
         self.returned.set(None);
+        self.unsure.set_value(None);
         self.asked.set(None);
         self.settled.set(None);
         self.page.update(|p| {
@@ -756,8 +828,12 @@ impl Chat {
             let deciding = self.deciding.with(|all| all.iter().any(|(c, _)| c == id));
             let proposals = self.page.with(|p| rows_of(&p["proposals"]));
             self.messages.with(|messages| {
-                self.memory
-                    .with(|memory| retry(id, messages, &proposals, memory, deciding, settled, busy))
+                let asked = messages.iter().rfind(|m| m["role"] == "person");
+                let original = asked.and_then(|m| self.original(m));
+                self.memory.with(|memory| {
+                    retry(id, messages, &proposals, memory, deciding, settled, busy)
+                        .with_text(original)
+                })
             })
         })
     }
@@ -833,17 +909,19 @@ impl Chat {
         let serial = self.sent.get_value() + 1;
         self.sent.set_value(serial);
         self.problem.set(None);
+        self.unsure.set_value(None);
         self.to_end();
         let known = self
             .messages
             .with_untracked(|m| m.iter().filter_map(|m| m["id"].as_i64()).collect());
-        self.pending.set(Some(Pending {
+        let pending = Pending {
             serial,
             text: message.clone(),
             images: images.clone(),
             known,
             at_ms: client::now_ms(),
-        }));
+        };
+        self.pending.set(Some(pending.clone()));
         spawn(async move {
             let sent = self
                 .session
@@ -857,6 +935,10 @@ impl Chat {
                     if self.read().await && self.is_pending(serial) {
                         self.pending.set(None);
                     }
+                    return;
+                }
+                Err(e) if !is_refused(&e) => {
+                    self.look_for(pending, left_out, from, &chat).await;
                     return;
                 }
                 Err(e) => {
@@ -883,6 +965,46 @@ impl Chat {
             }
             self.read().await;
         });
+    }
+
+    /// The answer about a message was lost, so nobody knows whether Claude got it. It is looked for
+    /// in the chat before anything is said, because a message that is sent again runs twice.
+    async fn look_for(self, sent: Pending, left_out: Vec<Added>, from: Source, chat: &str) {
+        self.read().await;
+        let Some(now) = self.id.try_get_untracked() else {
+            return;
+        };
+        // A first message gives the chat its id; the page has moved there.
+        if chat.is_empty() && !now.is_empty() {
+            self.read().await;
+        } else if now != chat {
+            return;
+        }
+        self.pending.set(None);
+        let shown = self.messages.with_untracked(|m| sent.found(m));
+        let found = shown.or_else(|| {
+            let returned = self.returned.get_untracked();
+            sent.found(returned.as_slice())
+        });
+        if let Some(id) = found {
+            self.originals.update_value(|all| all.push((id, sent.text)));
+            return;
+        }
+        let words = match from {
+            Source::Field => "It is not known whether your message was sent, because the answer of the hub was lost. Look in the chat first: if you send it again, Claude may do it twice.",
+            Source::Reply => "It is not known whether the message was sent again, because the answer of the hub was lost. Look in the chat first.",
+        };
+        self.problem.set(Some(Problem {
+            text: words.to_owned(),
+            profile: false,
+            blind: None,
+        }));
+        if from == Source::Field {
+            self.draft.update(|d| *d = put_back(&sent.text, d));
+            self.images
+                .update(|now| *now = [sent.images.clone(), left_out, std::mem::take(now)].concat());
+            self.unsure.set_value(Some(sent));
+        }
     }
 
     fn is_pending(self, serial: u32) -> bool {
@@ -1238,6 +1360,62 @@ mod tests {
         newer.push(json!({"id": 4, "role": "person", "state": "done", "at_ms": 200}));
         newer.push(json!({"id": 5, "role": "assistant", "state": "done", "at_ms": 200}));
         assert_eq!(of(&newer), Retry::None);
+    }
+
+    /// The hub hides the secret, so only the text that this page sent may go out again.
+    #[test]
+    fn retry_of_a_hidden_text_needs_the_original() {
+        let original = Some("Use key sk-1234".to_owned());
+        let Retry::Ready { text, reply, .. } = ready().with_text(original) else {
+            panic!("it can be sent again");
+        };
+        assert_eq!((text.as_str(), reply), ("Use key sk-1234", 3));
+        assert_eq!(ready().with_text(None), off(Why::Hidden));
+        assert_eq!(off(Why::Open).with_text(None), off(Why::Open));
+    }
+
+    /// R4: "Not sent" only when it is sure.
+    #[test]
+    fn message_is_refused_only_when_the_hub_says_so() {
+        use client::ApiError;
+        for status in [400, 403, 404, 409] {
+            assert!(is_refused(&ApiError::Status(status, json!({}))), "{status}");
+        }
+        assert!(is_refused(&ApiError::Unauthorized));
+        for status in [500, 502, 503] {
+            assert!(
+                !is_refused(&ApiError::Status(status, json!({}))),
+                "{status}"
+            );
+        }
+        assert!(!is_refused(&ApiError::Network));
+    }
+
+    #[test]
+    fn pending_message_is_found_by_its_text_or_its_hidden_secret() {
+        let pending = Pending {
+            serial: 1,
+            text: "Hi ".to_owned(),
+            images: vec![],
+            known: vec![1],
+            at_ms: 0.0,
+        };
+        let row = |id: i64, more: Value| {
+            let mut row = json!({"id": id, "role": "person", "text": "Hi"});
+            for (name, value) in more.as_object().unwrap() {
+                row[name] = value.clone();
+            }
+            row
+        };
+        let found = |row: Value| pending.found(&[row]);
+        assert_eq!(found(row(2, json!({}))), Some(2));
+        assert_eq!(
+            found(row(2, json!({"text": "...abcd", "masked": true}))),
+            Some(2)
+        );
+        assert_eq!(found(row(2, json!({"text": "Another"}))), None);
+        assert_eq!(found(row(1, json!({}))), None, "it was there before");
+        assert_eq!(found(row(2, json!({"from_terminal": true}))), None);
     }
 
     /// AC9: nothing is done twice.

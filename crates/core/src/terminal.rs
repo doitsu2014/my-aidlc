@@ -165,7 +165,7 @@ impl LockReason {
 
     pub fn sentence(self) -> &'static str {
         match self {
-            LockReason::Off => "Terminal view is off. Turn it on at the machine with: dtech-aidlc terminal on",
+            LockReason::Off => "Terminal view is off. Turn it on at the machine with: dtech-aidlc terminal on (on Docker: docker compose -f deploy/compose.yaml exec aidlc dtech-aidlc terminal on)",
             LockReason::NotAvailable => "Terminal view is not available on this system.",
             LockReason::NoTerminal => "No terminal is open.",
             LockReason::NoClaude => "Claude Code is not running in the terminal.",
@@ -1010,6 +1010,57 @@ impl Mode {
     }
 }
 
+/// What a running session does before it acts. It starts as [`Mode`] says, and a person can change it
+/// in the terminal, which Claude Code names in its hooks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prompting {
+    /// It asks.
+    Manual,
+    Skip,
+    AcceptEdits,
+    Plan,
+    Auto,
+    DontAsk,
+    /// A mode that this version does not know. It must not look like [`Prompting::Manual`].
+    Other,
+}
+
+impl Prompting {
+    /// From `permission_mode` in the input of a hook.
+    pub fn of_hook(name: &str) -> Prompting {
+        match name {
+            "default" | "manual" => Prompting::Manual,
+            "bypassPermissions" => Prompting::Skip,
+            "acceptEdits" => Prompting::AcceptEdits,
+            "plan" => Prompting::Plan,
+            "auto" => Prompting::Auto,
+            "dontAsk" => Prompting::DontAsk,
+            _ => Prompting::Other,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Prompting::Manual => Mode::Manual.as_str(),
+            Prompting::Skip => Mode::Skip.as_str(),
+            Prompting::AcceptEdits => "accept_edits",
+            Prompting::Plan => "plan",
+            Prompting::Auto => "auto",
+            Prompting::DontAsk => "dont_ask",
+            Prompting::Other => "other",
+        }
+    }
+}
+
+impl From<Mode> for Prompting {
+    fn from(mode: Mode) -> Prompting {
+        match mode {
+            Mode::Manual => Prompting::Manual,
+            Mode::Skip => Prompting::Skip,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub on: bool,
@@ -1126,6 +1177,23 @@ mod tests {
         State::Live,
         State::ByHand,
     ];
+
+    #[test]
+    fn prompting_looks_like_manual_only_when_claude_code_asks() {
+        for (name, shown) in [
+            ("default", "manual"),
+            ("manual", "manual"),
+            ("bypassPermissions", "skip"),
+            ("acceptEdits", "accept_edits"),
+            ("plan", "plan"),
+            ("auto", "auto"),
+            ("dontAsk", "dont_ask"),
+            ("a newer mode", "other"),
+            ("", "other"),
+        ] {
+            assert_eq!(Prompting::of_hook(name).as_str(), shown, "{name}");
+        }
+    }
 
     #[test]
     fn step_for_every_state_and_event_matches_the_table() {

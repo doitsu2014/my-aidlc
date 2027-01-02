@@ -21,6 +21,8 @@ const QUESTION: &str = "AskUserQuestion";
 const PLAN: &str = "ExitPlanMode";
 const IN_TERMINAL: &str = "Answer in Terminal view.";
 const TOO_LATE: &str = "This can no longer be answered here. Answer in Terminal view.";
+/// The most characters of one more field on a card. The rest is in the terminal.
+const FIELD_CHARS: usize = 1_000;
 const DENIED: &str = "The person said no to this in the chat.";
 
 /// A prompt that is open in Claude Code.
@@ -54,17 +56,37 @@ pub(super) struct Prompts {
 }
 
 impl Prompt {
+    /// The field of the input that says the most.
+    fn main_field(&self) -> Option<(&'static str, &str)> {
+        let name = match self.tool.as_str() {
+            "Bash" => "command",
+            "Read" | "Write" | "Edit" => "file_path",
+            "NotebookEdit" => "notebook_path",
+            _ => return None,
+        };
+        Some((name, self.input[name].as_str()?))
+    }
+
     /// The command or the file, or all that the tool gets.
     fn text(&self) -> String {
-        let named = match self.tool.as_str() {
-            "Bash" => &self.input["command"],
-            "Read" | "Write" | "Edit" => &self.input["file_path"],
-            "NotebookEdit" => &self.input["notebook_path"],
-            QUESTION => &self.input["questions"][0]["question"],
-            _ => &Value::Null,
-        };
+        let question = self.input["questions"][0]["question"].as_str();
+        let main = self.main_field().map(|(_, text)| text);
         let all = || serde_json::to_string_pretty(&self.input).unwrap_or_default();
-        named.as_str().map_or_else(all, str::to_owned)
+        main.or(question.filter(|_| self.tool == QUESTION))
+            .map_or_else(all, str::to_owned)
+    }
+
+    /// What `text` leaves out, such as the new content of a file: who allows it must know of it.
+    fn more(&self) -> Vec<(&str, String)> {
+        let Some((main, _)) = self.main_field() else {
+            return Vec::new();
+        };
+        let fields = self.input.as_object().into_iter().flatten();
+        let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+        fields
+            .filter(|(name, _)| *name != main)
+            .map(|(name, value)| (name.as_str(), text(value)))
+            .collect()
     }
 
     /// Why it cannot be answered in the chat.
@@ -180,8 +202,20 @@ impl Prompts {
                 }).collect::<Vec<_>>()});
                 &mut question
             } else {
+                let mut is_cut = false;
+                let more: Vec<_> = p
+                    .more()
+                    .into_iter()
+                    .map(|(name, value)| {
+                        // Masked as a whole: a part of a secret is not found.
+                        let value = text(&value);
+                        let shown: String = value.chars().take(FIELD_CHARS).collect();
+                        is_cut |= shown.len() < value.len();
+                        json!({"name": text(name), "value": shown})
+                    })
+                    .collect();
                 permission = json!({"tool": text(&p.tool), "text": text(&p.text()),
-                    "folder": text(&p.folder)});
+                    "folder": text(&p.folder), "more": more, "is_cut": is_cut});
                 &mut permission
             };
             let refusal = p.refusal().or(secrets.is_none().then_some(IN_TERMINAL));
@@ -291,6 +325,10 @@ impl Service {
         let mut inner = lock(&self.inner);
         if inner.run.is_none() || !inner.is_open_in(shell) {
             return None;
+        }
+        // A subagent can have a mode of its own.
+        if input["agent_id"].is_null() {
+            self.take_prompting(&mut inner, input);
         }
         inner.asked.answered = None;
         inner.asked.open.push(Prompt {

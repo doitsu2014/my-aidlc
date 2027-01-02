@@ -657,6 +657,12 @@ function intercept(page) {
   };
   /** Answers each request whose path ends in `end` here, so it never reaches the hub: a canned answer. */
   page.reply = (method, end, status, body) => rule(method, end, (r) => r.respond({ status, contentType: "application/json", body: JSON.stringify(body) }));
+  /** The hub gets each request whose path ends in `end`, but the page never gets the answer: the connection breaks. */
+  page.lose = (method, end) =>
+    rule(method, end, async (r) => {
+      await fetch(r.url(), { method, headers: { ...r.headers(), origin: new URL(r.url()).origin }, body: r.postData() }).then((got) => got.text());
+      await r.abort("connectionreset");
+    });
   /** Changes the hub's JSON answer to each `GET` whose path ends in `end`. A check that uses it says "(canned answer)". */
   page.change = (end, edit) =>
     rule("GET", end, async (r) => {

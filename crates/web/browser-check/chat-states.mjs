@@ -52,7 +52,7 @@ function tools(hub, page, width) {
   const ready = () => marks("Claude Code: ready");
   const fresh = async (options) => {
     await hub.noChats();
-    for (const name of ["go", "first", "trust", "warns", "nomod", "silent", "stuck"]) hub.chatHas(name, name === "go");
+    for (const name of ["go", "first", "trust", "warns", "nomod", "silent", "stuck", "auto"]) hub.chatHas(name, name === "go");
     const id = await hub.live(options);
     await hub.open(page, "/assistant");
     await ready();
@@ -164,7 +164,7 @@ async function prompts({ hub, page, state, say, ready, fresh, button, width, has
   await fresh();
   const card = '[id^="prompt-"]';
   await say("Delete the old logs in ~/app/logs, please.");
-  await state("permission", CHAT, ["Claude Code: waiting for you", "Claude Code asks for permission", "It wants to use Bash", "find ~/app/logs", "Allow once", "Deny",
+  await state("permission", CHAT, ["Claude Code: waiting for you", "Claude Code asks for permission", "It wants to use Bash", "find ~/app/logs", "description", "Delete the old logs", "Allow once", "Deny",
     "If it was already answered in Terminal view, the buttons here have no effect. To stop the command, press Stop."]);
   check("AC32", await until(async () => (await focused(page)).startsWith("prompt-")), `${width}: the card takes the focus`);
   // The command comes first: a long one scrolls with the keyboard.
@@ -196,6 +196,11 @@ async function prompts({ hub, page, state, say, ready, fresh, button, width, has
   await state("plan", LOG, ["Answer in Terminal view", "Open Terminal view"]);
   await hub.types("1\r");
   check("AC32", await has(LOG, "I start with the first step."), `${width}: the plan is answered in the terminal`);
+  await fresh();
+  hub.chatHas("auto", true);
+  await say("Create a file hello.txt.");
+  await has(LOG, "exists and has one line.");
+  await state("mode-changed", CHAT, ["Claude Code: ready", "Auto mode: acts without asking you"]);
   await fresh({ skip: true });
   await state("skip", CHAT, ["Claude Code: ready", "Permission prompts skipped"]);
 }
@@ -291,8 +296,43 @@ async function oldChat({ hub, page, state, width }) {
   await state("chats", "main", ["Read-only, from before 2.44.0"]);
 }
 
+/** The answer about a message is lost: "Not sent" would be a guess, and sending it again would run it twice. */
+async function lostAnswers({ hub, page, state, say, fresh, ready, has, field, width }) {
+  await fresh();
+  const told = (text) => hub.chatCalls().filter((c) => c.text === text).length;
+  const arrived = `Create a file hello.txt, please (${width}).`;
+  const found = await page.lose("POST", MESSAGES);
+  await say(arrived);
+  await has(LOG, "exists and has one line.");
+  await ready();
+  const chat = await textOf(page, CHAT);
+  check("AC5", told(arrived) === 1 && (await field()) === "" && !chat.includes("Not sent") && !chat.includes("not known whether"), `${width}: the answer is lost and the message arrived: it is in the chat, not in the field`);
+  found();
+
+  // The hub never got this one, but the page cannot know that.
+  const lost = `Is it there (${width})?`;
+  const broken = await page.reply("POST", MESSAGES, 502, { error: "bad_gateway" });
+  await say(lost);
+  await state("unknown", CHAT, ["It is not known whether your message was sent", "Look in the chat first"], " (canned answer)");
+  const shown = await textOf(page, CHAT);
+  check("AC5", (await field()) === lost && !shown.includes("Not sent") && told(lost) === 0, `${width}: a broken gateway: the text is in the field, and nothing says "Not sent"`);
+  broken();
+
+  // The hub takes it only after the page has looked.
+  const late = await page.change("/api/assistant", (v) => ({ ...v, messages: v.messages.filter((m) => m.text !== lost) }));
+  const gone = await page.lose("POST", MESSAGES);
+  await page.click("#assistant-text");
+  await page.keyboard.press("Enter");
+  await has(CHAT, "It is not known whether your message was sent");
+  gone();
+  late();
+  check("AC5", await until(async () => (await field()) === "" && (await textOf(page, LOG)).includes(lost)), `${width}: a message that shows up later leaves the field`);
+  check("AC5", told(lost) === 1, `${width}: and Claude got it once`);
+  await ready();
+}
+
 /** What a hub with this fake cannot show: the answers are canned. */
-async function canned({ hub, page, state, say, fresh, ready }) {
+async function canned({ hub, page, state, say, fresh, ready, has, field, width }) {
   const at = " (canned answer)";
   const held = await page.hold("/api/assistant");
   // Not `hub.open`, which waits for every answer.
@@ -327,6 +367,7 @@ async function canned({ hub, page, state, say, fresh, ready }) {
   await hub.open(page, "/assistant");
   await state("permission-late", LOG, ["invisible characters", "This can no longer be answered here.", "Open Terminal view"], at);
   marked();
+  await lostAnswers({ hub, page, state, say, fresh, ready, has, field, width });
   const refused = await page.reply("POST", MESSAGES, 409, { error: "message_waits", message: "One message waits already." });
   await hub.open(page, "/assistant");
   await say("One more.");

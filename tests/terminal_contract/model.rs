@@ -144,7 +144,9 @@ fn answer(request: &Value, has_tools: bool) -> (Value, Vec<String>) {
     if asked("DOPLAN").is_some() {
         return tool("ExitPlanMode", &json!({"plan": "# Plan\n\nstep one"}));
     }
-    if asked("DOSLOW").is_some() {
+    // Claude Code puts words of its own before what a hook says.
+    let goes_on = has_tools && said.iter().any(|s| s.contains("GOONSLOWLY"));
+    if goes_on || asked("DOSLOW").is_some() {
         return text((0..60).map(|n| format!("slow{n}\n\n")).collect());
     }
     if result.is_some() {

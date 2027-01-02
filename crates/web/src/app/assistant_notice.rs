@@ -55,6 +55,8 @@ struct Known<'a> {
     asked: Option<&'a Opening>,
     /// The message that Claude did not get.
     returned: Option<&'a Value>,
+    /// Its text is in the field again. Not when the hub hides a secret in it.
+    has_text: bool,
     /// The next message is on its way to the hub. The hub keeps the returned one until it has it.
     is_sending: bool,
     newest: Option<&'a Value>,
@@ -71,7 +73,7 @@ fn notice(known: &Known) -> Option<Notice> {
     }
     let is_session = !known.chat.is_empty() && page["session"] == known.chat;
     if let Some(asked) = known.asked {
-        return Some(question(asked, is_session));
+        return Some(question(asked, is_session, terminal::work_of(page)));
     }
     let reason = page["lock"]["reason"].as_str().unwrap_or_default();
     let is_starting = reason == "starting" && !known.chat.is_empty();
@@ -91,7 +93,7 @@ fn notice(known: &Known) -> Option<Notice> {
         });
     }
     if let Some(message) = known.returned.filter(|_| !known.is_sending) {
-        return Some(came_back(&message["reason"], known.chat));
+        return Some(came_back(&message["reason"], known.chat, known.has_text));
     }
     let is_unsure = known
         .newest
@@ -104,15 +106,24 @@ fn notice(known: &Known) -> Option<Notice> {
     })
 }
 
-fn question(asked: &Opening, is_session: bool) -> Notice {
+fn question(asked: &Opening, is_session: bool, work: Work) -> Notice {
     let (heading, label) = match asked {
         Opening::New => ("Start a new chat?", "Start new chat"),
+        Opening::Reopen(_) if is_session => (
+            match work {
+                Work::WaitsForPerson => "Claude waits for your answer. Reopen this session?",
+                Work::Working => "Claude is working. Reopen this session?",
+                Work::Ready => "Reopen this session?",
+            },
+            "Reopen this session",
+        ),
         Opening::Reopen(_) => ("Continue this chat?", "Continue this chat"),
     };
     let words = match (asked, is_session) {
         (Opening::New, true) => "Claude Code ends this session and starts a new one in the same terminal. This chat stays in the list, and you can open it again.",
         (Opening::New, false) => "Claude Code ends the session that runs and starts a new one in the same terminal. Its chat stays in the list, and you can open it again.",
-        (Opening::Reopen(_), _) => "Claude Code ends the session that runs and opens this one in the same terminal. The other chat stays in the list, and you can open it again.",
+        (Opening::Reopen(_), true) => "Claude Code ends and breaks off what it does now. Then it opens this session again, with its messages.",
+        (Opening::Reopen(_), false) => "Claude Code ends the session that runs and opens this one in the same terminal. The other chat stays in the list, and you can open it again.",
     };
     Notice {
         tone: "warn",
@@ -138,6 +149,11 @@ fn being_started(opening: &Opening) -> Notice {
         words,
         ..Notice::default()
     }
+}
+
+/// Whether a session can be started on this machine now.
+fn can_run(page: &Value) -> bool {
+    page["state"] != "off" && page["state"] != "not_available"
 }
 
 fn locked(reason: &str, known: &Known) -> Notice {
@@ -183,9 +199,23 @@ fn locked(reason: &str, known: &Known) -> Notice {
         "mod_missing" => Notice {
             tone: "err",
             is_alert: true,
-            heading: "The session did not open within 20 seconds.".into(),
+            heading: match known.page["state"] == "live" {
+                true => "The chat lost its connection to Claude Code.",
+                false => "The session did not open within 20 seconds.",
+            }
+            .into(),
             words: "Claude Code may ask something in Terminal view, or its hooks or mods are switched off.".into(),
             acts: vec![(start.0, "Try again"), TO_TERMINAL],
+            ..Notice::default()
+        },
+        "old_chat" if !can_run(known.page) => Notice {
+            tone: "info",
+            heading: "This chat is read-only.".into(),
+            words: match known.page["state"] == "off" {
+                true => "It is from before Terminal view. Terminal view is off, so no new chat can start.",
+                false => "It is from before Terminal view. Terminal view is not available on this system, so no new chat can start.",
+            }
+            .into(),
             ..Notice::default()
         },
         "old_chat" => Notice {
@@ -208,19 +238,28 @@ fn locked(reason: &str, known: &Known) -> Notice {
 }
 
 /// A message that Claude did not get; its text is in the field again.
-fn came_back(reason: &Value, chat: &str) -> Notice {
+fn came_back(reason: &Value, chat: &str, has_text: bool) -> Notice {
     let why = text(&reason["message"]);
+    const HIDDEN: &str = "It holds a secret that is hidden here, so its text is not back in the box. Write it again.";
+    let still = if has_text {
+        "Your message is still here."
+    } else {
+        HIDDEN
+    };
     match reason["code"].as_str() {
         Some("stopped") => Notice {
             heading: "Stopped.".into(),
-            words: why,
+            words: match has_text {
+                true => why,
+                false => format!("Your waiting message was not sent. {HIDDEN}"),
+            },
             ..Notice::default()
         },
         Some("esc") => Notice {
             tone: "warn",
             is_alert: true,
             heading: "Not sent.".into(),
-            words: format!("{why} Your message is still here."),
+            words: format!("{why} {still}"),
             acts: vec![
                 (
                     Act::Start(Opening::Reopen(chat.to_owned())),
@@ -234,7 +273,7 @@ fn came_back(reason: &Value, chat: &str) -> Notice {
             tone: "warn",
             is_alert: true,
             heading: "Not sent.".into(),
-            words: format!("{why} Your message is still here."),
+            words: format!("{why} {still}"),
             ..Notice::default()
         },
     }
@@ -255,6 +294,7 @@ pub(super) fn NoticeCard(chat: Chat) -> impl IntoView {
                     opening: opening.as_ref(),
                     asked: asked.as_ref(),
                     returned: returned.as_ref(),
+                    has_text: returned.as_ref().is_none_or(|m| chat.original(m).is_some()),
                     is_sending,
                     newest: newest.as_ref(),
                     now_ms: client::now_ms(),
@@ -334,7 +374,7 @@ pub(super) fn can_start_new(chat: Chat) -> bool {
     }
     match chat.lock().as_str() {
         "" | "ended" | "hub_restarted" | "old_chat" | "other_chat" => {
-            chat.page.with(|p| p["available"] != false)
+            chat.page.with(|p| p["available"] != false && can_run(p))
         }
         "no_terminal" | "no_claude" | "claude_too_old" | "mod_missing" => !chat.is_new(),
         _ => false,
@@ -357,9 +397,10 @@ fn marks(page: &Value, chat: &str) -> Vec<(&'static str, &'static str)> {
         "starting" if !chat.is_empty() => ("badge", "Claude Code: ended"),
         _ => ("badge", "Locked"),
     };
-    let skips = page["mode"] == "skip" && page["session"] == chat;
-    let skips = skips.then_some(("badge err", "Permission prompts skipped"));
-    std::iter::once(first).chain(skips).collect()
+    // That it asks is nothing to warn of; every other mode is said here too.
+    let differs = page["mode"] != "manual" && page["session"] == chat;
+    let mode = differs.then(|| terminal::prompts_mark(&page["mode"]));
+    std::iter::once(first).chain(mode.flatten()).collect()
 }
 
 /// How the session of this chat is, and which one it is.
@@ -393,6 +434,7 @@ mod tests {
             opening: None,
             asked: None,
             returned: None,
+            has_text: true,
             is_sending: false,
             newest: None,
             now_ms: 0.0,
@@ -572,6 +614,66 @@ mod tests {
     }
 
     #[test]
+    fn notice_asks_before_work_of_the_same_session_is_broken_off() {
+        for (page, heading) in [
+            (
+                json!({"session": "c", "busy": "c"}),
+                "Claude is working. Reopen this session?",
+            ),
+            (
+                json!({"session": "c", "permission": {}}),
+                "Claude waits for your answer. Reopen this session?",
+            ),
+        ] {
+            let asked = Opening::Reopen("c".into());
+            let got = notice(&Known {
+                asked: Some(&asked),
+                ..of(&page, "c")
+            })
+            .unwrap();
+            assert_eq!(got.heading, heading);
+            assert_eq!(labels(&got), ["Reopen this session", "Cancel"]);
+        }
+    }
+
+    #[test]
+    fn notice_of_a_hidden_message_does_not_say_that_its_text_is_back() {
+        let page = json!({"session": "c", "mode": "manual", "lock": null});
+        for code in ["stopped", "esc", "refused"] {
+            let returned =
+                json!({"reason": {"code": code, "message": "Why. It is back in the box."}});
+            let got = notice(&Known {
+                returned: Some(&returned),
+                has_text: false,
+                ..of(&page, "c")
+            })
+            .unwrap();
+            assert!(got.words.ends_with("Write it again."), "{}", got.words);
+            assert!(!got.words.contains("still here"), "{}", got.words);
+        }
+    }
+
+    #[test]
+    fn notice_of_a_lost_connection_names_no_20_seconds() {
+        let page = json!({"session": "c", "state": "live", "lock": {"reason": "mod_missing"}});
+        let got = notice(&of(&page, "c")).unwrap();
+        assert_eq!(got.heading, "The chat lost its connection to Claude Code.");
+    }
+
+    #[test]
+    fn notice_of_an_old_chat_offers_no_new_one_that_cannot_start() {
+        for (state, why) in [
+            ("off", "Terminal view is off"),
+            ("not_available", "not available"),
+        ] {
+            let page = json!({"state": state, "lock": {"reason": "old_chat"}});
+            let got = notice(&of(&page, "old")).unwrap();
+            assert_eq!(labels(&got), Vec::<&str>::new());
+            assert!(got.words.contains(why), "{}", got.words);
+        }
+    }
+
+    #[test]
     fn notice_shows_that_a_session_is_being_reopened() {
         let chat = "3f2a9c1e-0000";
         let page = json!({"session": chat, "mode": "manual", "lock": {"reason": "starting"}});
@@ -611,6 +713,14 @@ mod tests {
         assert_eq!(
             words(json!({"lock": null, "mode": "skip", "session": "c"})),
             ["Claude Code: ready", "Permission prompts skipped"]
+        );
+        assert_eq!(
+            words(json!({"lock": null, "mode": "auto", "session": "c"})),
+            ["Claude Code: ready", "Auto mode: acts without asking you"]
+        );
+        assert_eq!(
+            words(json!({"lock": null, "mode": "manual", "session": "c"})),
+            ["Claude Code: ready"]
         );
         assert_eq!(words(Value::Null), Vec::<&str>::new());
     }

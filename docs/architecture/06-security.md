@@ -138,6 +138,8 @@ A proxy that makes the hub public has to rewrite `Host` and `Origin`, so the che
 ### What the Assistant may do
 
 - **The mode is fixed at each start:** `--permission-mode manual`, or `--dangerously-skip-permissions` when a person chose it. Claude Code's own warning about skipping is answered only by a person, in the terminal.
+- **A person can change the mode in the terminal afterwards,** with Shift+Tab or "switch to auto mode" in a prompt. Both views show the mode that Claude Code named last in a hook, and only its asking mode shows as "Permission prompts: on". After Shift+Tab alone no hook runs, so until the next message, tool or reply both views still show the mode from before.
+- **The card of a permission prompt shows every field of the request,** each up to 1,000 characters besides the command or the file. It says when a field is cut; the whole request is then only in Terminal view.
 - **Deny rules hold in both modes.** They are those of a stage session and the commands that do the same as a proposal: `dtech-aidlc review`, `task new`, `task edit`, `task done`, `start`, `intent run`, `intent resume`, `intent retry`, `intent pause`, `intent answer`, `intent commit`, `intent pr`, `intent ship`, `hub run` and `terminal`. The commands below come on top. All of them prevent mistakes and are not a barrier: a process of this user can read the token or write the database.
 - **The Assistant changes no settings with `dtech-aidlc`, it only reads them.** This counts for the Assistant only, not for stage sessions:
 
@@ -169,6 +171,8 @@ git diff <reviewed commit>..<PR head> -- \
   crates/core/src/spawn.rs crates/core/src/keychain.rs crates/core/src/home.rs \
   crates/core/src/audit.rs crates/core/src/db.rs crates/core/Cargo.toml \
   crates/cli/src/settings.rs crates/web/src/main.rs crates/web/src/app/terminal.rs \
+  crates/web/src/app/assistant.rs crates/web/src/app/assistant_log.rs \
+  crates/web/src/app/assistant_notice.rs crates/web/src/app/assistant_prompt.rs \
   crates/web/src/monitor/assistant.rs crates/web/src/monitor/terminal.rs \
   crates/web/src/monitor/terminal_service.rs crates/web/src/monitor/terminal_chat.rs \
   crates/web/src/monitor/terminal_prompts.rs crates/web/src/monitor/terminal_link.rs \
@@ -180,6 +184,7 @@ git diff <reviewed commit>..<PR head> -- \
 
 Open points for this review:
 
+- **Two servers on one hub.** Nothing stops a second `dtech-aidlc-web` for the same hub on another port. When it starts, it marks the live session of the first one as ended and its open messages as not taken, and each server can open a terminal of its own. Run one server per hub.
 - **`.claude/settings.local.json` of the work folder.** An "always allow" or other setting written in a session that skips prompts also counts later with prompts on. **Untested.**
 - **Deny rules match the text of a command.** The Assistant has rules for an option before the command. Stage sessions do not: `dtech-aidlc --json approve …` is not matched there.
 - **On macOS** a program that the hub starts in the moment in which a terminal opens can inherit that terminal.

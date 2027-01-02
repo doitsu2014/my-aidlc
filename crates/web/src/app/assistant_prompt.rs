@@ -172,7 +172,7 @@ pub(super) fn PromptCard(chat: Chat, id: String) -> impl IntoView {
 }
 
 /// Invisible characters could hide a part of a command, so the hub shows them as marks.
-fn marks_note(prompt: &Value) -> Option<AnyView> {
+pub(super) fn marks_note(prompt: &Value) -> Option<AnyView> {
     (prompt["marked"] == true).then(|| {
         ui! { <p class="m-0 text-xs text-warn">"It has invisible characters. They are shown as marks, such as ⟨U+202E⟩."</p> }.into_any()
     })
@@ -184,9 +184,21 @@ fn permission(prompt: &Value, answered: &Value) -> AnyView {
         let words = format!("Runs in {folder} as the user who runs the hub, with full rights.");
         ui! { <p class="m-0 text-xs text-muted">{words}</p> }
     });
+    let more = rows_of(&prompt["more"]);
+    let more = (!more.is_empty()).then(|| {
+        let rows = more
+            .iter()
+            .map(|f| ui! { <div><dt>{text(&f["name"])}</dt><dd>{text(&f["value"])}</dd></div> });
+        ui! { <dl class="proposal-fields">{rows.collect_view()}</dl> }
+    });
+    let cut = (prompt["is_cut"] == true).then(|| {
+        ui! { <p class="m-0 text-xs text-warn">"This is not all: a field is too long to show here. Look at the rest in Terminal view before you allow it."</p> }
+    });
     ui! {
         <p class="m-0">"It wants to use "<b>{text(&known["tool"])}</b>":"</p>
         <pre class="chat-cmd" tabindex="0">{text(&known["text"])}</pre>
+        {more}
+        {cut}
         {marks_note(prompt)}
         {folder}
     }

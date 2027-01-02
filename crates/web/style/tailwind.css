@@ -361,7 +361,7 @@
   .proposal-bd { display: flex; flex-direction: column; gap: 10px; padding: 0 14px 12px; overflow-wrap: anywhere; }
   .proposal-fields { display: flex; flex-direction: column; gap: 4px; margin: 0; font-size: 13px; }
   .proposal-fields > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 8px; }
-  .proposal-fields dt { color: var(--color-muted); }
+  .proposal-fields dt { color: var(--color-muted); overflow-wrap: anywhere; }
   .proposal-fields dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .memory-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
   .memory-row { padding: 8px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-2); font-size: 13px; overflow-wrap: anywhere; }

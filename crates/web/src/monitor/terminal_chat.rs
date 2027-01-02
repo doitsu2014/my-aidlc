@@ -76,7 +76,8 @@ impl Service {
             let mut view = json!({
                 "lock": lock.map(|(why, at_ms)| lock_json(why, at_ms)),
                 "session": inner.last_session,
-                "mode": run.map(|r| r.mode.as_str()),
+                "state": inner.session.state().as_str(),
+                "mode": run.map(|r| r.prompting.as_str()),
                 "busy": run.filter(|_| works).map(|r| &r.session),
                 "doing": doing.map(|(tool, detail)| json!({"tool": tool, "detail": mask(detail)})),
                 "stop_problem": inner.stop_problem_ms
@@ -348,10 +349,14 @@ mod tests {
 
         fn place(&self) -> Place {
             let keychain = self.root.join("keychain").display().to_string();
+            let home = self.root.display().to_string();
             Place {
                 hub: self.root.join("hub"),
                 claude: "claude".into(),
-                env: vec![("DTECH_AIDLC_FAKE_KEYCHAIN".into(), keychain)],
+                env: vec![
+                    ("DTECH_AIDLC_FAKE_KEYCHAIN".into(), keychain),
+                    ("HOME".into(), home),
+                ],
             }
         }
 
@@ -570,6 +575,63 @@ mod tests {
         assert_eq!(f.view("a")["stop_problem"], Value::Null);
     }
 
+    /// R9: what Claude Code does now, and never "on" when that is not sure.
+    #[test]
+    fn mode_follows_what_the_hooks_of_the_main_conversation_say() {
+        let mut f = Fixture::new();
+        f.live("a");
+        let modes = || {
+            (
+                f.view("a")["mode"].clone(),
+                f.service.view().unwrap()["mode"].clone(),
+            )
+        };
+        let both = |mode: &str| (json!(mode), json!(mode));
+        assert_eq!(modes(), both("manual"));
+
+        f.hook(json!({"hook_event_name": "PostToolUse", "permission_mode": "auto"}));
+        assert_eq!(modes(), both("auto"));
+        f.hook(
+            json!({"hook_event_name": "PreToolUse", "permission_mode": "default",
+            "agent_id": "s"}),
+        );
+        f.hook(json!({"hook_event_name": "MessageDisplay"}));
+        assert_eq!(
+            modes(),
+            both("auto"),
+            "nothing new about the main conversation"
+        );
+        f.hook(json!({"hook_event_name": "UserPromptSubmit", "permission_mode": "newMode"}));
+        assert_eq!(modes(), both("other"));
+        f.hook(json!({"hook_event_name": "Stop", "permission_mode": "default"}));
+        assert_eq!(modes(), both("manual"));
+    }
+
+    /// A Stop hook of the person can make Claude go on.
+    #[test]
+    fn stop_hook_ends_the_turn_only_without_the_chat_mod() {
+        let mut f = Fixture::new();
+        f.live("a");
+        let stop = json!({"hook_event_name": "Stop", "session_id": "a"});
+        let is_busy = || f.view("a")["busy"] == "a";
+
+        f.hear(Input::TurnStarted);
+        f.hook(stop.clone());
+        assert!(is_busy());
+        f.service.mod_said(1, ModSays::Turn(false));
+        assert!(!is_busy());
+
+        // The mod is lost before it could say that the turn ended.
+        f.hear(Input::TurnStarted);
+        f.hook(stop.clone());
+        f.service.mod_gone(1);
+        assert!(!is_busy());
+
+        f.hear(Input::TurnStarted);
+        f.hook(stop);
+        assert!(!is_busy());
+    }
+
     #[test]
     fn delete_running_chat_is_refused() {
         let mut f = Fixture::new();
@@ -679,6 +741,11 @@ mod tests {
             ("marked", json!(true)),
             ("answerable", json!(true)),
             ("message", Value::Null),
+            (
+                "more",
+                json!([{"name": "description", "value": "harmless"}]),
+            ),
+            ("is_cut", json!(false)),
         ] {
             assert_eq!(card[name], value, "{name}");
         }
@@ -702,6 +769,122 @@ mod tests {
             assert!(line.contains(part), "{part}: {line}");
         }
         assert!(!line.contains("rm a"), "{line}");
+    }
+
+    /// Who allows a change of a file must see the change, or that there is more.
+    #[test]
+    fn card_shows_every_field_or_says_that_it_is_cut() {
+        let mut f = Fixture::new();
+        f.live("a");
+        let long = "x".repeat(5_000);
+        let _hook = f.ask(
+            "Edit",
+            &json!({"file_path": "/a", "old_string": "one", "new_string": long, "replace_all": true}),
+        );
+
+        let card = f.view("a")["permission"].clone();
+
+        assert_eq!(card["text"], "/a");
+        let more = card["more"].as_array().unwrap();
+        let value = |name: &str| more.iter().find(|m| m["name"] == name).unwrap()["value"].clone();
+        assert_eq!(more.len(), 3);
+        assert_eq!(
+            (value("old_string"), value("replace_all")),
+            (json!("one"), json!("true"))
+        );
+        assert_eq!(value("new_string"), "x".repeat(1_000));
+        assert_eq!(card["is_cut"], true);
+    }
+
+    /// A start that never became a session leaves nothing that can be reopened.
+    #[test]
+    fn failed_start_keeps_the_last_session() {
+        let mut f = Fixture::new();
+        f.live("a");
+        f.service.launcher_gone(1);
+        let pid = {
+            let file = f.root.join("pid");
+            f.service
+                .input(&format!("echo $$ > '{}'\r", file.display()))
+                .unwrap();
+            let start = Instant::now();
+            loop {
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    break pid;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let before = f.service.view().unwrap();
+        let start = || {
+            let shell = f.service.current_shell();
+            let (launcher, _) = UnixStream::pair().unwrap();
+            let started = f.service.launcher_called(&shell, pid, None, launcher);
+            started.unwrap()
+        };
+
+        let failed = start();
+        assert_eq!(f.service.view().unwrap()["session"], failed.start.session);
+        f.service.launcher_gone(failed.run);
+        assert_eq!(f.service.view().unwrap()["session"], "a");
+        assert_eq!(before["session"], "a");
+
+        let kept = start();
+        let id = kept.start.session.clone();
+        f.hook(json!({"hook_event_name": "SessionStart", "session_id": id}));
+        f.service.launcher_gone(kept.run);
+        assert_eq!(f.service.view().unwrap()["session"], id);
+    }
+
+    /// The clock of a machine can be set back while a message is on its way.
+    #[test]
+    fn message_shows_once_when_the_clock_was_set_back() {
+        let f = Fixture::new();
+        let (hub, chat) = (f.root.join("hub"), f.chat("a"));
+        let sent_ms = util::now_ms() + 20_000;
+        let id = assistant::add_sent(&hub, &chat, "Hi", &[], sent_ms).unwrap();
+        assistant::save_delivery(&hub, id, terminal::Delivery::Delivered).unwrap();
+        let line = json!({"type": "user", "uuid": "u", "timestamp": util::now_iso(),
+            "origin": {"kind": "plugin"}, "message": {"content": "Hi"}});
+        f.write_transcript(&chat, &[line]);
+
+        let messages = f.view(&chat)["messages"].clone();
+
+        assert_eq!(messages.as_array().unwrap().len(), 1, "{messages:#}");
+        assert_eq!(messages[0]["id"], id);
+    }
+
+    /// A message that Claude never took must not get the line of an older one with the same text.
+    #[test]
+    fn older_line_with_the_same_text_stays_with_its_own_message() {
+        let f = Fixture::new();
+        let (hub, chat) = (f.root.join("hub"), f.chat("a"));
+        let now_ms = util::now_ms();
+        let first = assistant::add_sent(&hub, &chat, "Hi", &[], now_ms - 5_000).unwrap();
+        let second = assistant::add_sent(&hub, &chat, "Hi", &[], now_ms + 5_000).unwrap();
+        assistant::save_delivery(&hub, first, terminal::Delivery::Delivered).unwrap();
+        assistant::save_delivery(&hub, second, terminal::Delivery::NotTaken).unwrap();
+        let line = json!({"type": "user", "uuid": "u", "timestamp": util::now_iso(),
+            "origin": {"kind": "plugin"}, "message": {"content": "Hi"}});
+        f.write_transcript(&chat, &[line]);
+
+        let messages = f.view(&chat)["messages"].clone();
+
+        let states: Vec<_> = messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (&m["id"], &m["delivery"]))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (&json!(first), &json!("delivered")),
+                (&json!(second), &json!("not_taken"))
+            ]
+        );
     }
 
     /// AC13.

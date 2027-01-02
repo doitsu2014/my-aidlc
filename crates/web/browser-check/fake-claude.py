@@ -128,7 +128,7 @@ class Session:
     def start_hook(self, event, **more):
         command = SETTINGS["hooks"][event][0]["hooks"][0]["command"]
         running = subprocess.Popen(["sh", "-c", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
-        mode = "bypassPermissions" if SKIPS else "default"
+        mode = "auto" if has("chat.auto") else "bypassPermissions" if SKIPS else "default"
         told = {"session_id": self.id, "transcript_path": self.transcript(), "cwd": os.getcwd(), "permission_mode": mode, "hook_event_name": event, **more}
         running.stdin.write(json.dumps(told))
         running.stdin.close()

@@ -377,3 +377,67 @@ fn mod_calls_no_tool_but_task_stop() {
     assert_eq!(calls.len(), 1);
     assert!(calls[0].starts_with("{ tool: 'TaskStop', task_id:"));
 }
+
+/// AC16: both views show what Claude Code does now, not what it was started with.
+#[test]
+#[ignore = "runs the real claude"]
+fn mode_that_a_person_changes_in_the_terminal_shows_in_both_views() {
+    let hub = Hub::new();
+    let chat = hub.start();
+    let both_say = |mode: &str| {
+        wait(mode, 15, || {
+            hub.view()["mode"] == mode && hub.page(&chat)["mode"] == mode
+        });
+    };
+    both_say("manual");
+
+    // Claude Code says it with the next message.
+    hub.type_keys("\u{1b}[Z");
+    pause(500);
+    hub.type_line("with edits");
+    both_say("accept_edits");
+    hub.wait_for_reply(&chat, "ECHO with edits");
+
+    for _ in 0..4 {
+        if hub.view()["mode"] == "manual" {
+            break;
+        }
+        hub.type_keys("\u{1b}[Z");
+        pause(500);
+        hub.type_line("next mode");
+        pause(1_500);
+    }
+    both_say("manual");
+
+    hub.type_line("DOBASH touch switched.txt");
+    hub.wait_for_screen("switch to auto mode");
+    pause(500);
+    hub.type_keys("3");
+    hub.wait_for_reply(&chat, "TOOL DONE");
+    both_say("auto");
+}
+
+/// A hook of the person can make Claude go on when it wants to stop. Then it still works.
+#[test]
+#[ignore = "runs the real claude"]
+fn claude_that_goes_on_after_a_stop_hook_of_the_person_still_works() {
+    let places = Places::new();
+    let (script, seen) = (places.root.join("go-on"), places.root.join("went-on"));
+    let text = format!(
+        "#!/bin/sh\n[ -e '{0}' ] && exit 0\ntouch '{0}'\necho '{{\"decision\":\"block\",\"reason\":\"GOONSLOWLY\"}}'\n",
+        seen.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    let hooks = json!({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": format!("sh '{}'", script.display())}]}]}});
+    std::fs::write(places.config().join("settings.json"), hooks.to_string()).unwrap();
+    let hub = Hub::with(places);
+    let chat = hub.start();
+
+    hub.send(&chat, "the first part");
+    hub.wait_for_screen("slow5");
+
+    assert_eq!(hub.page(&chat)["busy"], chat.as_str());
+    hub.stop();
+    wait("end of the turn", 5, || hub.page(&chat)["busy"].is_null());
+}

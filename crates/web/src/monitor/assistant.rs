@@ -3,7 +3,7 @@
 
 use super::http::{bad, refused, shape, Ctx, Obj, Response};
 use dtech_aidlc_core::ask::Refused;
-use dtech_aidlc_core::{ai, assistant, home, spawn, util};
+use dtech_aidlc_core::{ai, assistant, home, spawn, util, visible};
 use serde_json::{json, Value};
 
 type Answer = Result<Value, Refused>;
@@ -56,7 +56,7 @@ fn chat_view(_: &Ctx, h: &home::Root, chat: Option<&str>, after: i64) -> Answer 
         }
     }
     Ok(
-        json!({"lock": super::terminal::lock_json(lock, None), "session": null, "mode": null,
+        json!({"lock": super::terminal::lock_json(lock, None), "state": "not_available", "session": null, "mode": null,
         "busy": null, "doing": null, "permission": null, "question": null, "answered": null,
         "stop_problem": null, "history_error": null, "messages": messages}),
     )
@@ -76,6 +76,9 @@ fn overview(ctx: &Ctx, h: &home::Root, chat: Option<&str>, after: i64) -> Answer
     if let Some(chat) = chat {
         assistant::require_chat(hub, chat)?;
         proposals = assistant::proposals(hub, chat, util::now_ms())?;
+        for proposal in proposals.as_array_mut().into_iter().flatten() {
+            proposal["marked"] = json!(mark(&mut proposal["action"]));
+        }
     }
     let active = ai::load(hub).map(|a| a.active).ok();
     let not_sent = active
@@ -97,8 +100,37 @@ fn overview(ctx: &Ctx, h: &home::Root, chat: Option<&str>, after: i64) -> Answer
     Ok(all)
 }
 
+/// The entries. `text` is what a person edits, `shown` the same with marks.
 fn memory(h: &home::Root) -> Answer {
-    Ok(json!({ "entries": assistant::memory(&h.path)? }))
+    let mut entries = assistant::memory(&h.path)?;
+    for entry in entries.as_array_mut().into_iter().flatten() {
+        entry["shown"] = entry["text"].clone();
+        entry["marked"] = json!(mark(&mut entry["shown"]));
+    }
+    Ok(json!({ "entries": entries }))
+}
+
+/// Shows invisible characters in every text of `value` as marks: a person decides on what they see.
+/// Whether there was one.
+fn mark(value: &mut Value) -> bool {
+    match value {
+        Value::String(text) => {
+            let (shown, has_marks) = visible::marked(text);
+            *text = shown;
+            has_marks
+        }
+        Value::Array(all) => all.iter_mut().fold(false, |has, v| mark(v) | has),
+        Value::Object(fields) => {
+            let mut has = false;
+            for (name, mut v) in std::mem::take(fields) {
+                let (name, is_marked) = visible::marked(&name);
+                has |= mark(&mut v) | is_marked;
+                fields.insert(name, v);
+            }
+            has
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn write(ctx: &Ctx, h: &home::Root, put: bool, path: &[&str], o: &Obj) -> Response {
@@ -285,6 +317,36 @@ mod tests {
 
     fn tasks(ctx: &Ctx) -> usize {
         task::list(hub(ctx)).unwrap().as_array().unwrap().len()
+    }
+
+    /// A person decides on what they see, and edits what is stored.
+    #[test]
+    fn invisible_characters_of_proposals_and_memory_are_marked() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let chat = assistant::new_chat(hub(&ctx), "Chat", util::now_ms()).unwrap();
+        for title in ["Ex\u{202e}port", "Export"] {
+            let create = json!({"kind": "create_task", "title": title});
+            assistant::propose(hub(&ctx), &chat, &create, util::now_ms()).unwrap();
+        }
+        assistant::propose_memory(hub(&ctx), &chat, "a\u{200b}b", 1).unwrap();
+
+        let page = json(&get(&ctx, &format!("{PAGE}?chat={chat}"), &token));
+        let memory = json(&get(&ctx, &format!("{PAGE}/memory"), &token));
+
+        let proposals = &page["proposals"];
+        assert_eq!(proposals[0]["action"]["title"], "Ex⟨U+202E⟩port");
+        assert_eq!(proposals[1]["action"]["title"], "Export");
+        assert_eq!(
+            (&proposals[0]["marked"], &proposals[1]["marked"]),
+            (&json!(true), &json!(false))
+        );
+        let entry = &memory["entries"][0];
+        assert_eq!(
+            (&entry["shown"], &entry["marked"]),
+            (&json!("a⟨U+200B⟩b"), &json!(true))
+        );
+        assert_eq!(entry["text"], "a\u{200b}b");
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// AC12: confirm acts once; a decided, an unknown and an expired proposal are refused.

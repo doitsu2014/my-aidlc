@@ -822,7 +822,7 @@ fn ActionCard(chat: Chat, id: i64) -> impl IntoView {
             .into_iter()
             .map(|(name, value)| ui! { <div><dt>{name}</dt><dd>{value}</dd></div> })
             .collect_view();
-        let fields = ui! { <dl class="proposal-fields">{fields}</dl> };
+        let fields = ui! { <dl class="proposal-fields">{fields}</dl>{prompt::marks_note(&p)} };
         let says = match decides.get() {
             true => "Working…".to_owned(),
             false => action_state(&p, chat.lock() == "old_chat"),
@@ -865,7 +865,9 @@ fn card_head(heading: impl IntoView + 'static, look: Look) -> impl IntoView {
 /// A fact the Assistant wants to remember; it is in no prompt before a person saves it.
 #[component]
 fn MemoryCard(chat: Chat, id: i64) -> impl IntoView {
-    let words = move || chat.memory.with(|m| text(&row(m, id)["text"]));
+    let entry = Memo::new(move |_| chat.memory.with(|m| row(m, id)));
+    let words = move || entry.with(|e| text(&e["shown"]));
+    let marks = move || entry.with(prompt::marks_note);
     let decides = Memo::new(move |_| chat.decides(&Entry::Memory(id)));
     let says = move || match decides.get() {
         true => "Working…",
@@ -882,6 +884,7 @@ fn MemoryCard(chat: Chat, id: i64) -> impl IntoView {
             {card_head("Remember this", card_look("open"))}
             <div class="proposal-bd">
                 <p class="m-0 whitespace-pre-wrap">{words}</p>
+                {marks}
                 <p class="m-0 text-xs text-muted">{says}</p>
                 <div class="acts">
                     <button type="button" class="btn btn-primary" disabled=decides on:click=save>"Save to memory"</button>

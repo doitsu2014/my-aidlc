@@ -228,6 +228,8 @@ Claude Code asks before it runs a command or changes a file. You can answer in b
 
 "Skip permission prompts" in Terminal view is one choice for the whole machine, and it is off by default. **Skipping permission prompts means that Claude Code runs any command and changes any file of that user without asking.** Text in a web page, a log or a task can then trick it into harmful commands. The choice counts from the next start of Claude Code. Sessions of stages never use it.
 
+**You can also change the mode in the terminal,** with Shift+Tab or "switch to auto mode" in a prompt. Then Claude Code acts without asking too. Both views name such a mode, such as "Auto mode: acts without asking you". Claude Code tells the hub its mode only with the next message, tool or reply, so right after Shift+Tab both views still show the mode from before.
+
 Changes to the hub, such as a new task or an approval, are still proposals that you confirm on the card. The Assistant can read the settings of `dtech-aidlc`, but its commands that change them are refused, also when prompts are skipped. That prevents mistakes; it is [not a hard barrier](architecture/06-security.md#what-the-assistant-may-do).
 
 ### What it loads

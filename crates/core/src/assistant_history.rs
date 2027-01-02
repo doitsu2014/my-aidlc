@@ -242,6 +242,9 @@ fn text_of(content: &Value) -> String {
     }
 }
 
+/// The clock can be set back between the message of the hub and the line of Claude Code.
+const CLOCK_STEP_MS: i64 = 60_000;
+
 /// The messages that came from the chat since some time.
 struct FromChat<'a> {
     log: &'a Log,
@@ -266,6 +269,13 @@ impl Transcript for FromChat<'_> {
 /// Looks for the lines of messages that Claude took, and empties the text that the hub kept until
 /// now. The line also proves what was never confirmed.
 pub fn find_lines(hub: &Path, log: &Log, sent: &mut [Sent]) -> Result<(), String> {
+    // First what the times say: an earlier line with the same text belongs to an earlier message.
+    find_lines_since(hub, log, sent, 0)?;
+    find_lines_since(hub, log, sent, CLOCK_STEP_MS)
+}
+
+/// Lines can be older than their message by `slack_ms`.
+fn find_lines_since(hub: &Path, log: &Log, sent: &mut [Sent], slack_ms: i64) -> Result<(), String> {
     let mut taken: Vec<String> = sent.iter().filter_map(|s| s.line.clone()).collect();
     for message in sent.iter_mut().rev().filter(|s| s.line.is_none()) {
         let may_be_there = matches!(
@@ -282,7 +292,7 @@ pub fn find_lines(hub: &Path, log: &Log, sent: &mut [Sent]) -> Result<(), String
         }
         let lines = FromChat {
             log,
-            since_ms: message.at_ms,
+            since_ms: message.at_ms - slack_ms,
         };
         let Some(line) = terminal::line_of(&lines, &message.text, &taken)? else {
             continue;
@@ -413,7 +423,7 @@ fn is_shown(log: &Log, sent: &Sent) -> bool {
 fn message(id: i64, role: &str, state: &str, text: &str, at_ms: i64) -> Value {
     json!({"id": id, "role": role, "state": state, "text": text, "at_ms": at_ms, "images": [],
         "delivery": null, "reason": null, "late_stop": false, "image_opened": null,
-        "from_terminal": false})
+        "from_terminal": false, "masked": false})
 }
 
 fn shown(hub: &Path, entry: &Entry, sent: &[Sent], in_work: bool) -> Value {
@@ -463,7 +473,10 @@ fn add_way(hub: &Path, row: &mut Value, sent: &Sent, opened: Option<(&[String], 
 
 fn masked(mut row: Value, secrets: &[String]) -> Value {
     let text = row["text"].as_str().unwrap_or_default();
-    row["text"] = json!(util::mask_secrets(text, secrets));
+    let shown = util::mask_secrets(text, secrets);
+    // Then the page must not send it again as it is.
+    row["masked"] = json!(shown != text);
+    row["text"] = json!(shown);
     row
 }
 
@@ -622,6 +635,12 @@ mod tests {
 
         assert_eq!(shown.as_array().unwrap().len(), 4);
         assert!(!shown.to_string().contains(KEY), "{shown}");
+        // The page must not send such a text again as it is.
+        assert!(shown
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["masked"] == true));
     }
 
     #[test]

@@ -112,11 +112,19 @@ impl State {
     }
 }
 
-/// Whether a session asks before it acts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Prompts {
-    On,
-    Skipped,
+/// What the mark about permission prompts says: its class and words. The hub names the mode of the
+/// session that runs; `None` without one. Only a session that asks looks safe.
+pub(super) fn prompts_mark(mode: &Value) -> Option<(&'static str, &'static str)> {
+    Some(match mode.as_str()? {
+        "manual" => ("badge ok", "Permission prompts: on"),
+        "skip" => ("badge err", "Permission prompts skipped"),
+        "accept_edits" => ("badge warn", "File edits without asking"),
+        "auto" => ("badge err", "Auto mode: acts without asking you"),
+        "plan" => ("badge info", "Plan mode"),
+        "dont_ask" => ("badge warn", "Refuses instead of asking"),
+        // Also a mode that this page does not know.
+        _ => ("badge warn", "Permission mode unknown"),
+    })
 }
 
 /// Why the chat is locked.
@@ -135,8 +143,8 @@ struct Known {
     lock: Lock,
     /// Empty without one.
     session: String,
-    /// Of the session that runs; it can differ from the choice.
-    prompts: Option<Prompts>,
+    /// The mode of the session that runs, from the hub; it can differ from the choice.
+    mode: Value,
     /// The choice for the next start.
     skips_next: bool,
 }
@@ -152,11 +160,7 @@ impl Known {
                 at_ms: lock["at_ms"].as_f64(),
             },
             session: text(&answer["session"]),
-            prompts: match answer["mode"].as_str() {
-                Some("manual") => Some(Prompts::On),
-                Some("skip") => Some(Prompts::Skipped),
-                _ => None,
-            },
+            mode: answer["mode"].clone(),
             skips_next: answer["skip_permissions"] == true,
         })
     }
@@ -280,13 +284,11 @@ fn notice(
             "claude_too_old" | "mod_missing" => Notice::Start(Some(known.lock.message.clone())),
             _ => Notice::Start(None),
         },
-        (State::Starting, _) => {
-            explains("mod_missing").unwrap_or(if known.prompts == Some(Prompts::Skipped) {
-                Notice::SkipWarning
-            } else {
-                Notice::Trust
-            })
-        }
+        (State::Starting, _) => explains("mod_missing").unwrap_or(if known.mode == "skip" {
+            Notice::SkipWarning
+        } else {
+            Notice::Trust
+        }),
         (State::ByHand, _) => Notice::ByHand,
         _ => explains("mod_missing").unwrap_or(Notice::None),
     }
@@ -314,9 +316,9 @@ fn name(place: &Place, notice: &Notice, known: Option<&Known>, work: Work) -> &'
         (_, Notice::Busy(_)) => "busy",
         (_, Notice::Ended { .. }) => "ended",
         (_, Notice::None) if work == Work::WaitsForPerson => "permission",
-        (_, Notice::None) => match known.and_then(|k| k.prompts) {
-            Some(Prompts::Skipped) => "session-skip",
-            _ => "session",
+        (_, Notice::None) => match known.is_some_and(|k| k.mode == "skip") {
+            true => "session-skip",
+            false => "session",
         },
     }
 }
@@ -334,10 +336,7 @@ fn badges(known: &Known, link: Link, work: Work) -> Vec<(&'static str, &'static 
         _ => ("badge ok", "Terminal open"),
     }];
     if matches!(known.state, State::Starting | State::Live) {
-        all.extend(known.prompts.map(|prompts| match prompts {
-            Prompts::On => ("badge ok", "Permission prompts: on"),
-            Prompts::Skipped => ("badge err", "Permission prompts skipped"),
-        }));
+        all.extend(prompts_mark(&known.mode));
     }
     all
 }
@@ -891,6 +890,8 @@ fn turn_off_button(terminal: Terminal, class: &'static str) -> AnyView {
 
 fn off_panel() -> AnyView {
     const TURN_ON: &str = "dtech-aidlc terminal on";
+    const TURN_ON_DOCKER: &str =
+        "docker compose -f deploy/compose.yaml exec aidlc dtech-aidlc terminal on";
     ui! {
         <div class="tpanel">
             <h2>"Terminal view is off"</h2>
@@ -898,6 +899,9 @@ fn off_panel() -> AnyView {
             <p><b>"Turn it on from the machine itself."</b>" This page cannot do it. That makes misuse of a stolen hub token harder, but does not rule it out: the token can also start stage sessions, and they run commands as the same user. Sign in to the machine and run:"</p>
             <pre class="tcmd" tabindex="0">{TURN_ON}</pre>
             <div class="acts"><CopyButton label="Copy command" text=TURN_ON.to_owned()/></div>
+            <p>"On Docker, run it in the folder with the files of the release:"</p>
+            <pre class="tcmd" tabindex="0">{TURN_ON_DOCKER}</pre>
+            <div class="acts"><CopyButton label="Copy Docker command" text=TURN_ON_DOCKER.to_owned()/></div>
             <div class="callout warn" role="note">{icon(Icon::Warning)}
                 <div class="cbody"><b>"Can others reach this hub over the internet?"</b>" Then put a login in front of its address first. Without one, the hub token is the only guard."</div>
             </div>
@@ -1606,7 +1610,7 @@ mod tests {
                 "Then put a login in front of its address first.",
                 "This page changes by itself when it is on.",
             ],
-            &["Copy command"],
+            &["Copy command", "Copy Docker command"],
         );
         check(
             "windows",
