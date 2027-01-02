@@ -207,6 +207,38 @@
   .icon { flex: none; width: 16px; height: 16px; }
   .icon svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
   .assistant { flex: 1 0 420px; min-height: 420px; height: 0; display: grid; grid-template-columns: 264px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .assistant[hidden] { display: none; }
+  /* Terminal view takes the place of the chat. Its box is dark in both themes, as the frame in it. */
+  .vseg { flex: none; margin-left: 12px; }
+  .tview { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px 24px; }
+  .tview:focus { outline: 0; }
+  .tview > * { flex: none; }
+  .tview .callout { font-weight: 400; color: var(--color-text); }
+  .tview .callout.warn .icon { color: var(--color-warn); }
+  .cbody { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .cbody ul { margin: 6px 0; padding-left: 18px; list-style: disc; }
+  .cbody .acts { margin-top: 8px; }
+  .cbody .chat-live { display: flex; }
+  .twait { display: grid; place-items: center; min-height: 200px; padding: 24px; }
+  .tview > .twait { flex: 1; }
+  .tpanel { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; width: 100%; max-width: 640px; margin: 24px auto; font-size: 14px; }
+  .tpanel h2 { margin: 0; font-size: 20px; font-weight: 650; }
+  .tpanel p { margin: 0; }
+  .tcmd { width: 100%; margin: 0; padding: 10px 12px; border-left: 3px solid var(--color-accent); border-radius: var(--radius-md); background: var(--color-surface-2); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .tbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+  .tstat { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: var(--color-muted); }
+  .startp { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-surface); font-size: 13.5px; }
+  .choice { display: flex; align-items: flex-start; gap: 10px; }
+  .choice .switch { margin-top: 2px; }
+  .choice .switch.on { background: var(--color-err); border-color: var(--color-err); }
+  .choice.on small { color: var(--color-err-text); }
+  .choice small { display: block; font-size: 12.5px; color: var(--color-muted); }
+  .choice code { font-size: 12px; color: var(--color-muted); overflow-wrap: anywhere; }
+  .tview > .tbox { flex: 1 0 200px; display: flex; overflow: hidden; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: #0b0b0e; }
+  .tbox iframe { flex: 1; min-width: 0; border: 0; }
+  .tbox.dim { opacity: .45; }
+  .tkeys { display: none; }
+  .thint { margin: 0; font-size: 12px; color: var(--color-muted); }
   .chat-rail { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--color-border); background: color-mix(in srgb, var(--color-surface) 55%, transparent); }
   .chat-rail-hd { flex: none; display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 16px; }
   .chat-rail-hd h2 { flex: 1; min-width: 0; margin: 0; font-size: 13px; font-weight: 600; }
@@ -681,6 +713,13 @@
     .ext > *:last-child { border-bottom: 0; }
     /* The Assistant: the side column takes the place of the chat while it is open. */
     .assistant { grid-template-columns: minmax(0, 1fr); }
+    /* The switch between the views takes the row of "Jump to…". */
+    #view-assistant #palette-open { display: none; }
+    .vseg { order: 1; width: 100%; margin: 0; }
+    .vseg button { flex: 1; }
+    .tview { padding: 10px 12px; }
+    .tkeys { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
+    .tkeys .btn { flex: none; justify-content: center; min-width: 44px; }
     .chat-rail { display: none; border: 0; }
     .assistant[data-open] .chat-rail { display: flex; }
     .assistant[data-open] .chat { display: none; }

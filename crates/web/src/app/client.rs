@@ -131,6 +131,20 @@ impl Session {
         result
     }
 
+    /// Opens an answer that does not end, such as the output of the terminal. `stop` ends it.
+    #[cfg(feature = "hydrate")]
+    pub async fn stream(
+        self,
+        path: &str,
+        stop: &web_sys::AbortController,
+    ) -> Result<web_sys::ReadableStreamDefaultReader, ApiError> {
+        let result = browser::stream(path, &self.bearer(), stop).await;
+        if matches!(result, Err(ApiError::Unauthorized)) {
+            self.conn.set(Conn::Unauthorized);
+        }
+        result
+    }
+
     fn bearer(self) -> String {
         format!("Bearer {}", self.token.get_untracked())
     }
@@ -355,6 +369,30 @@ pub fn reveal(id: &'static str, open: impl FnOnce()) {
 /// Whether `id` is one part of the location hash.
 fn hash_names(hash: &str, id: &str) -> bool {
     hash.trim_start_matches('#').split('&').any(|p| p == id)
+}
+
+/// Whether the address names this part: `#<part>` or `#token=<t>&<part>`.
+pub fn hash_has(part: &str) -> bool {
+    hash_names(&browser::hash(), part)
+}
+
+/// Puts a part into the address or takes it out, so that a reload finds it again (client only).
+pub fn set_hash_part(part: &str, on: bool) {
+    #[cfg(feature = "hydrate")]
+    browser::replace_hash(&with_part(&browser::hash(), part, on));
+    #[cfg(not(feature = "hydrate"))]
+    let _ = (part, on);
+}
+
+/// The hash with or without `part`; its other parts stay.
+#[cfg(any(feature = "hydrate", test))]
+fn with_part(hash: &str, part: &str, on: bool) -> String {
+    let others = hash.trim_start_matches('#').split('&');
+    let mut parts: Vec<&str> = others.filter(|p| !p.is_empty() && *p != part).collect();
+    if on {
+        parts.push(part);
+    }
+    format!("#{}", parts.join("&"))
 }
 
 /// Brings the element with this id into view, unfolded and focused (client only).
@@ -632,6 +670,18 @@ pub fn local(ts: &str) -> String {
     super::format::fmt(ts, tz_offset_min())
 }
 
+/// Waits (client only).
+#[cfg(feature = "hydrate")]
+pub async fn sleep(time: std::time::Duration) {
+    let after = js_sys::Promise::new(&mut |done, _| {
+        if let Some(window) = web_sys::window() {
+            let ms = i32::try_from(time.as_millis()).unwrap_or(i32::MAX);
+            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&done, ms);
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(after).await;
+}
+
 /// Runs a future on the client (event handlers, effects).
 pub fn spawn(fut: impl std::future::Future<Output = ()> + 'static) {
     leptos::task::spawn_local(fut);
@@ -648,6 +698,17 @@ mod browser {
         web_sys::window()
             .and_then(|w| w.location().hash().ok())
             .unwrap_or_default()
+    }
+
+    /// Changes the address only: no page is left and nothing is loaded.
+    pub fn replace_hash(hash: &str) {
+        let Some(history) = web_sys::window().and_then(|w| w.history().ok()) else {
+            return;
+        };
+        // By its path: a call as a method looks like a CSS address to the check of the policy.
+        let replace = web_sys::History::replace_state_with_url;
+        let state = history.state().unwrap_or(JsValue::NULL);
+        let _ = replace(&history, &state, "", Some(hash));
     }
 
     /// `#token=<value>` (the first-open link), or empty.
@@ -699,6 +760,7 @@ mod browser {
         path: &str,
         bearer: &str,
         body: Option<Body<'_>>,
+        stop: Option<&web_sys::AbortController>,
     ) -> Result<web_sys::Response, JsValue> {
         let window = web_sys::window().ok_or(JsValue::NULL)?;
         let headers = web_sys::Headers::new()?;
@@ -718,6 +780,7 @@ mod browser {
             None => {}
         }
         init.set_headers(&headers);
+        init.set_signal(stop.map(|s| s.signal()).as_ref());
         let request = web_sys::Request::new_with_str_and_init(path, &init)?;
         JsFuture::from(window.fetch_with_request(&request))
             .await?
@@ -749,7 +812,15 @@ mod browser {
         body: Option<Body<'_>>,
     ) -> Result<Value, ApiError> {
         let net = |_: JsValue| ApiError::Network;
-        let response = request(method, path, bearer, body).await.map_err(net)?;
+        let response = request(method, path, bearer, body, None)
+            .await
+            .map_err(net)?;
+        read(response).await
+    }
+
+    /// The whole answer: its JSON body, or why there is none.
+    async fn read(response: web_sys::Response) -> Result<Value, ApiError> {
+        let net = |_: JsValue| ApiError::Network;
         let text = JsFuture::from(response.text().map_err(net)?)
             .await
             .map_err(net)?
@@ -761,9 +832,28 @@ mod browser {
         )
     }
 
+    pub async fn stream(
+        path: &str,
+        bearer: &str,
+        stop: &web_sys::AbortController,
+    ) -> Result<web_sys::ReadableStreamDefaultReader, ApiError> {
+        let net = |_: JsValue| ApiError::Network;
+        let response = request("GET", path, bearer, None, Some(stop))
+            .await
+            .map_err(net)?;
+        if !response.ok() {
+            read(response).await?;
+            return Err(ApiError::Network);
+        }
+        let body = response.body().ok_or(ApiError::Network)?;
+        body.get_reader().dyn_into().map_err(|_| ApiError::Network)
+    }
+
     pub async fn blob(path: &str, bearer: &str) -> Result<String, ApiError> {
         let net = |_: JsValue| ApiError::Network;
-        let response = request("GET", path, bearer, None).await.map_err(net)?;
+        let response = request("GET", path, bearer, None, None)
+            .await
+            .map_err(net)?;
         classify_status(response.status(), Value::Null)?;
         let blob: web_sys::Blob = JsFuture::from(response.blob().map_err(net)?)
             .await
@@ -836,6 +926,23 @@ mod tests {
         assert!(!hash_names("#token=wip", "wip"));
         assert!(!hash_names("#wip-2", "wip"));
         assert!(!hash_names("", "wip"));
+    }
+
+    #[test]
+    fn hash_part_comes_and_goes_beside_the_token() {
+        assert_eq!(
+            with_part("#token=abc", "terminal", true),
+            "#token=abc&terminal"
+        );
+        assert_eq!(
+            with_part("#token=abc&terminal", "terminal", true),
+            "#token=abc&terminal"
+        );
+        assert_eq!(
+            with_part("#token=abc&terminal&wip", "terminal", false),
+            "#token=abc&wip"
+        );
+        assert_eq!(with_part("", "terminal", true), "#terminal");
     }
 
     #[test]

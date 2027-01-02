@@ -32,6 +32,7 @@ pub mod sidebar;
 pub mod stage_cards;
 pub mod task_delete;
 pub mod task_table;
+pub mod terminal;
 pub mod theme;
 
 use leptos::prelude::*;
@@ -184,6 +185,9 @@ pub fn PageBar(
     #[prop(into)] title: Signal<String>,
     #[prop(optional)] parent: Option<Crumb>,
     #[prop(optional)] msg: Option<RwSignal<String>>,
+    /// What belongs to the title, such as a switch between two views of the page.
+    #[prop(optional, into)]
+    beside: Option<ViewFn>,
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
     // Absent only in component tests that render a view without `App`.
@@ -203,6 +207,7 @@ pub fn PageBar(
                 {parent}
                 <h1 id="page-title" tabindex="-1" class="m-0 text-base font-semibold tracking-tight text-text">{move || title.get()}</h1>
             </nav>
+            {beside.map(|b| b.run())}
             <span class="flex-1"></span>
             <button id="palette-open" type="button" class="btn btn-ghost" aria-keyshortcuts="Meta+K Control+K" on:click=open_palette>
                 "Jump to…"<span class="kbd">"⌘K"</span>

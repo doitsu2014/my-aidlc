@@ -16,6 +16,7 @@ use super::images::{Added, Picker, Place};
 use super::palette::next_tick;
 use super::settings::{rows_of, text};
 use super::sidebar::Tasks;
+use super::terminal::{self, TerminalView, View, ViewSwitch};
 use super::{ui, Modal, PageBar};
 use composer::{Composer, NotSent, ProblemNote};
 use icon::{icon, Icon};
@@ -29,6 +30,8 @@ const POLL: std::time::Duration = std::time::Duration::from_millis(700);
 const MEMORY_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 /// While a proposal can expire, or its result can become known.
 const PROPOSALS: std::time::Duration = std::time::Duration::from_secs(30);
+/// While Terminal view is open, which shows what Claude does.
+const WORK: std::time::Duration = std::time::Duration::from_secs(2);
 const API: &str = "/api/assistant";
 
 /// The state of the page.
@@ -99,13 +102,13 @@ impl Pending {
 /// Numbers requests, so that a slow old answer never replaces a newer one: it could show a decided
 /// proposal as open again.
 #[derive(Default)]
-struct Order {
+pub(super) struct Order {
     asked: u64,
     stored: u64,
 }
 
 impl Order {
-    fn ask(&mut self) -> u64 {
+    pub(super) fn ask(&mut self) -> u64 {
         self.asked += 1;
         self.asked
     }
@@ -115,7 +118,7 @@ impl Order {
     }
 
     /// Whether this answer may be stored.
-    fn store(&mut self, number: u64) -> bool {
+    pub(super) fn store(&mut self, number: u64) -> bool {
         let new = !self.is_late(number);
         if new {
             self.stored = number;
@@ -363,6 +366,11 @@ impl Chat {
             })
         });
         title.unwrap_or_else(|| "New chat".to_owned())
+    }
+
+    /// The chat that was used last; empty without one.
+    fn last(self) -> String {
+        self.page.with(|p| text(&p["chats"][0]["id"]))
     }
 
     /// Whether a reply is being written, in this chat or in another one.
@@ -753,14 +761,16 @@ impl Chat {
 #[component]
 pub fn AssistantView() -> impl IntoView {
     let chat = Chat::new();
+    let view = RwSignal::new(View::Chat);
     Effect::new(move |_| {
+        view.set(terminal::view_of_address());
         spawn(async move {
             chat.read_memory().await;
             chat.read().await;
             // A reload goes on with the chat that was used last.
-            let last = chat.page.try_with_untracked(|p| text(&p["chats"][0]["id"]));
-            if let Some(last) = last.filter(|id| !id.is_empty()) {
-                if chat.id.try_with_untracked(String::is_empty) == Some(true) {
+            if chat.id.try_with_untracked(String::is_empty) == Some(true) {
+                let last = untrack(move || chat.last());
+                if !last.is_empty() {
                     chat.show(last);
                 }
             }
@@ -769,6 +779,15 @@ pub fn AssistantView() -> impl IntoView {
     follow_reply(chat);
     follow_proposals(chat);
     settle(chat);
+    follow_work(chat, view);
+    let is_terminal = move || view.get() == View::Terminal;
+    let terminal = move || {
+        ui! {
+            <TerminalView last=Signal::derive(move || chat.last())
+                work=Signal::derive(move || chat.page.with(terminal::work_of))
+                open_chat=move |()| terminal::show_view(view, View::Chat)/>
+        }
+    };
     let available = Memo::new(move |_| chat.page.with(|p| p["available"] != false));
     let reason = move || chat.page.with(|p| text(&p["reason"]));
     let side_open = move || chat.side.open.get().then_some("");
@@ -777,8 +796,9 @@ pub fn AssistantView() -> impl IntoView {
     };
     ui! {
         <main id="view-assistant">
-            <PageBar title="Assistant"/>
-            <div class="assistant" data-open=side_open>
+            <PageBar title="Assistant" beside=move || ui! { <ViewSwitch view/> }/>
+            <Show when=is_terminal>{terminal}</Show>
+            <div class="assistant" data-open=side_open hidden=is_terminal>
                 <Rail chat/>
                 <section class="chat" aria-label="Chat">
                     <ChatHeader chat/>
@@ -849,6 +869,24 @@ fn follow_proposals(chat: Chat) {
                 }
             };
             if let Ok(h) = set_interval_with_handle(look, PROPOSALS) {
+                on_cleanup(move || h.clear());
+            }
+        }
+    });
+}
+
+/// Reads now and then while Terminal view is open: the work there changes without this page.
+fn follow_work(chat: Chat, view: RwSignal<View>) {
+    Effect::new(move |_| {
+        if view.get() == View::Terminal {
+            let look = move || {
+                if !page_hidden() {
+                    spawn(async move {
+                        chat.read().await;
+                    });
+                }
+            };
+            if let Ok(h) = set_interval_with_handle(look, WORK) {
                 on_cleanup(move || h.clear());
             }
         }
