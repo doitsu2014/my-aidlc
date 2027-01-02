@@ -113,6 +113,10 @@ pub fn send_line(to: &mut impl Write, value: &Value) -> io::Result<()> {
 pub enum Caller {
     /// Stays connected as long as Claude Code runs, and gets a [`Start`] or a [`refusal`].
     Launcher { pid: u32, resume: Option<String> },
+    /// A hook of Claude Code with its input. It waits for a [`hook_answer`].
+    Hook(Value),
+    /// The helper of the chat mod. The hub sends it messages, and it sends [`ModSays`].
+    Mod,
 }
 
 impl Caller {
@@ -121,6 +125,8 @@ impl Caller {
             Caller::Launcher { pid, resume } => {
                 json!({"caller": "launcher", "pid": pid, "resume": resume})
             }
+            Caller::Hook(input) => json!({"caller": "hook", "input": input}),
+            Caller::Mod => json!({"caller": "mod"}),
         }
     }
 
@@ -130,6 +136,8 @@ impl Caller {
                 pid: u32::try_from(v["pid"].as_u64()?).ok()?,
                 resume: v["resume"].as_str().map(str::to_owned),
             }),
+            "hook" => Some(Caller::Hook(v["input"].clone())),
+            "mod" => Some(Caller::Mod),
             _ => None,
         }
     }
@@ -213,6 +221,99 @@ impl Report {
     }
 }
 
+// Hooks
+
+/// The events of Claude Code that the hub hears.
+pub const HOOKS: [&str; 10] = [
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "MessageDisplay",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "Stop",
+    "StopFailure",
+];
+
+/// What the hook prints for Claude Code; nothing for `None`.
+pub fn hook_answer(output: Option<Value>) -> Value {
+    json!({ "output": output })
+}
+
+/// `dtech-aidlc-web assistant-hook`: gives the hook's input to the hub and its answer to Claude
+/// Code. Without an answer it prints nothing, which allows nothing.
+pub fn run_hook(socket: &Path, input: impl Read, mut output: impl Write) -> io::Result<()> {
+    let input: Value = serde_json::from_reader(input)?;
+    let mut hub = Connection::to_hub(socket, &Caller::Hook(input))?;
+    match hub.receive()? {
+        Some(answer) if !answer["output"].is_null() => send_line(&mut output, &answer["output"]),
+        _ => Ok(()),
+    }
+}
+
+// The chat mod
+
+/// `dtech-aidlc-web assistant-link`: carries the lines between the chat mod and the hub, until one
+/// of them is gone.
+pub fn run_mod_helper(socket: &Path) -> io::Result<()> {
+    let hub = Connection::to_hub(socket, &Caller::Mod)?;
+    let mut to_hub = hub.sender()?;
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut to_hub);
+        // Claude Code has ended.
+        std::process::exit(0);
+    });
+    let (mut lines, mut out) = (hub.reader, io::stdout().lock());
+    let mut line = Vec::new();
+    while lines.read_until(b'\n', &mut line)? > 0 {
+        out.write_all(&line)?;
+        out.flush()?;
+        line.clear();
+    }
+    Ok(())
+}
+
+/// A chat message for the mod.
+pub fn message(id: i64, text: &str) -> Value {
+    json!({"id": id, "text": text})
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModSays {
+    /// A turn of the main conversation started or ended.
+    Turn(bool),
+    /// It keeps the message until the turn ends.
+    Waits(i64),
+    /// Claude Code took this text.
+    Entered(i64, String),
+    /// Claude Code refused the message, for this reason.
+    Dropped(i64, String),
+    /// The message that waited comes back because of Stop.
+    Back(i64),
+}
+
+impl ModSays {
+    pub fn from_json(v: &Value) -> Option<ModSays> {
+        if let Some(runs) = v["turn"].as_bool() {
+            return Some(ModSays::Turn(runs));
+        }
+        let (id, text) = (v["id"].as_i64()?, |name: &str| v[name].as_str());
+        if let Some(entered) = text("entered") {
+            Some(ModSays::Entered(id, entered.to_owned()))
+        } else if let Some(why) = text("drop") {
+            Some(ModSays::Dropped(id, why.to_owned()))
+        } else if v["waits"] == true {
+            Some(ModSays::Waits(id))
+        } else if v["back"] == true {
+            Some(ModSays::Back(id))
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,5 +371,45 @@ mod tests {
             Err("It runs already.".into())
         );
         assert!(hub.receive().unwrap().is_none());
+    }
+
+    #[test]
+    fn hook_prints_only_what_the_hub_answers() {
+        for (answer, printed) in [(Some(json!({"a": 1})), "{\"a\":1}\n"), (None, "")] {
+            let (folder, listener) = Folder::create_in(&std::env::temp_dir()).unwrap();
+            let hub = std::thread::spawn(move || {
+                let mut hook = Connection::new(listener.accept().unwrap().0);
+                let heard = hook.receive().unwrap().unwrap();
+                hook.send(&hook_answer(answer)).unwrap();
+                Caller::from_json(&heard)
+            });
+
+            let mut output = Vec::new();
+            run_hook(&folder.socket(), &br#"{"x":2}"#[..], &mut output).unwrap();
+
+            assert_eq!(hub.join().unwrap(), Some(Caller::Hook(json!({"x": 2}))));
+            assert_eq!(String::from_utf8(output).unwrap(), printed);
+        }
+    }
+
+    #[test]
+    fn mod_lines_are_read_as_the_mod_writes_them() {
+        let read = |v: Value| ModSays::from_json(&v);
+
+        assert_eq!(read(json!({"turn": false})), Some(ModSays::Turn(false)));
+        assert_eq!(
+            read(json!({"id": 3, "waits": true})),
+            Some(ModSays::Waits(3))
+        );
+        assert_eq!(
+            read(json!({"id": 3, "entered": "hi"})),
+            Some(ModSays::Entered(3, "hi".into()))
+        );
+        assert_eq!(
+            read(json!({"id": 3, "drop": "busy"})),
+            Some(ModSays::Dropped(3, "busy".into()))
+        );
+        assert_eq!(read(json!({"id": 3, "back": true})), Some(ModSays::Back(3)));
+        assert_eq!(read(json!({"id": 3})), None);
     }
 }

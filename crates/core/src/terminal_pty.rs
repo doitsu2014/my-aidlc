@@ -5,7 +5,7 @@ use crate::terminal::{Pty, HANGUP_MS, KEPT_OUTPUT_BYTES};
 use crate::{home, keychain};
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
-use rustix::termios::{tcgetpgrp, tcsetwinsize, Winsize};
+use rustix::termios::{tcgetattr, tcgetpgrp, tcsetwinsize, LocalModes, Winsize};
 use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
@@ -175,6 +175,13 @@ impl Shell {
     /// The position after the newest output.
     pub fn position(&self) -> u64 {
         lock(&self.ring).end
+    }
+
+    /// Whether the shell edits a line at its prompt, as bash, zsh and fish do. A shell that still
+    /// reads its start files does not.
+    pub fn edits_a_line(&self) -> bool {
+        self.shell_reads()
+            && tcgetattr(&self.master).is_ok_and(|t| !t.local_modes.contains(LocalModes::ICANON))
     }
 
     /// The process group that has the terminal now.

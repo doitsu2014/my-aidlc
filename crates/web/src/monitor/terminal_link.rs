@@ -2,7 +2,7 @@
 //! connection. What is said is handled by `terminal_service`.
 
 use super::terminal_service::{Service, Started};
-use dtech_aidlc_core::terminal_link::{self, Caller, Connection, Folder, Report};
+use dtech_aidlc_core::terminal_link::{self, Caller, Connection, Folder, ModSays, Report};
 use dtech_aidlc_core::terminal_pty::Shell;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -109,6 +109,11 @@ fn serve(service: &Weak<Service>, shell: &Weak<Shell>, stream: UnixStream) {
         Caller::Launcher { pid, resume } => {
             serve_launcher(&service, &shell, connection, pid, resume.as_deref());
         }
+        Caller::Hook(input) => {
+            let output = service.hook_called(&shell, &input);
+            let _ = connection.send(&terminal_link::hook_answer(output));
+        }
+        Caller::Mod => serve_mod(&service, &shell, connection),
     }
 }
 
@@ -134,4 +139,20 @@ fn serve_launcher(
         }
     }
     service.launcher_gone(run);
+}
+
+fn serve_mod(service: &Service, shell: &Shell, mut helper: Connection) {
+    let Some(run) = helper
+        .sender()
+        .ok()
+        .and_then(|sender| service.mod_connected(shell, sender))
+    else {
+        return;
+    };
+    while let Ok(Some(line)) = helper.receive() {
+        if let Some(said) = ModSays::from_json(&line) {
+            service.mod_said(run, said);
+        }
+    }
+    service.mod_gone(run);
 }

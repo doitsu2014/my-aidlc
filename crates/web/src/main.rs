@@ -1,5 +1,7 @@
 //! `dtech-aidlc-web`: the dashboard and hub board for all registered repos on 127.0.0.1.
 
+#[cfg(all(feature = "ssr", unix))]
+use dtech_aidlc_core::terminal_link;
 #[cfg(feature = "ssr")]
 use std::process::ExitCode;
 
@@ -69,6 +71,12 @@ fn main() -> ExitCode {
     match &args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["claude"] => return claude(None),
         ["claude", "--resume", chat] => return claude(Some(chat)),
+        ["assistant-hook"] => {
+            return assistant_link(|socket| {
+                terminal_link::run_hook(socket, std::io::stdin().lock(), std::io::stdout().lock())
+            })
+        }
+        ["assistant-link"] => return assistant_link(terminal_link::run_mod_helper),
         _ => {}
     }
     let Ok(o) = parse(&args) else {
@@ -134,6 +142,16 @@ fn claude(resume: Option<&str>) -> ExitCode {
     }
     let env = spawn::utf8_env(std::env::vars_os());
     ExitCode::from(terminal_launcher::run(resume, &env))
+}
+
+/// What Claude Code starts to reach the hub: not in the usage. It says nothing about a failure,
+/// because Claude Code would show it to the person; the hub sees that nothing arrives.
+#[cfg(all(feature = "ssr", unix))]
+fn assistant_link(run: impl FnOnce(&std::path::Path) -> std::io::Result<()>) -> ExitCode {
+    if let Some(socket) = std::env::var_os(terminal_link::SOCKET_ENV) {
+        let _ = run(std::path::Path::new(&socket));
+    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(feature = "ssr")]

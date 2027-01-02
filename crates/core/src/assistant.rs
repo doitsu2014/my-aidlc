@@ -8,13 +8,15 @@
 use crate::ask::{refuse, Refused};
 use crate::audit::{self, Scope, Via};
 use crate::task::{self, Edit, TaskType};
-use crate::{db, images, intent, runner, util};
+use crate::{db, images, intent, runner, terminal, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
 /// A proposal is about what the person sees now, so it does not stay open for long.
 const EXPIRES_MS: i64 = 15 * 60_000;
+/// The title of a chat in which nothing was said yet.
+const NEW_CHAT: &str = "New chat";
 pub const MEMORY_ENTRIES: usize = 100;
 pub const MEMORY_CHARS: usize = 500;
 /// The hub's audit log of confirmed proposals.
@@ -560,6 +562,74 @@ pub fn require_chat(hub: &Path, chat: &str) -> Result<(), Refused> {
     Ok(())
 }
 
+/// A live session of Claude Code runs in the terminal, and its id is the chat's. Adds the chat when
+/// it is new. Returns false for an old chat, which has no session of this kind and gets none.
+pub fn session_started(
+    hub: &Path,
+    chat: &str,
+    config: &Path,
+    mode: terminal::Mode,
+    now_ms: i64,
+) -> Result<bool, Refused> {
+    let mut c = open()?;
+    let tx = db::immediate(&mut c).map_err(unavailable)?;
+    let key = db::key(hub);
+    let is_new = tx
+        .execute(
+            "INSERT OR IGNORE INTO assistant_chats(hub, id, title, created_ms, updated_ms)
+             VALUES(?1, ?2, ?3, ?4, ?4)",
+            params![key, chat, NEW_CHAT, now_ms],
+        )
+        .map_err(unavailable)?
+        == 1;
+    if !is_new && !has_session_in(&tx, hub, chat)? {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO assistant_sessions(hub, chat, config, mode) VALUES(?1, ?2, ?3, ?4)
+         ON CONFLICT(hub, chat) DO UPDATE SET config = excluded.config, mode = excluded.mode,
+         ended_ms = NULL, reason = NULL",
+        params![key, chat, config.display().to_string(), mode.as_str()],
+    )
+    .map_err(unavailable)?;
+    tx.commit().map_err(unavailable)?;
+    Ok(true)
+}
+
+/// Whether the chat can go on in the terminal.
+pub fn has_session(hub: &Path, chat: &str) -> Result<bool, Refused> {
+    has_session_in(&open()?, hub, chat)
+}
+
+fn has_session_in(c: &Connection, hub: &Path, chat: &str) -> Result<bool, Refused> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM assistant_sessions WHERE hub = ?1 AND chat = ?2)",
+        params![db::key(hub), chat],
+        |r| r.get(0),
+    )
+    .map_err(unavailable)
+}
+
+/// The session of `chat` has ended, unless it had already.
+pub fn session_ended(hub: &Path, chat: &str, reason: &str, now_ms: i64) -> Result<(), Refused> {
+    end_sessions("AND chat = ?4", params![db::key(hub), reason, now_ms, chat])
+}
+
+/// At the start of the hub: a session that did not end was ended with the hub before.
+pub fn end_lost_sessions(hub: &Path, now_ms: i64) -> Result<(), Refused> {
+    let reason = terminal::LockReason::HubRestarted.as_str();
+    end_sessions("", params![db::key(hub), reason, now_ms])
+}
+
+fn end_sessions(which: &str, values: &[&dyn rusqlite::ToSql]) -> Result<(), Refused> {
+    let sql = format!(
+        "UPDATE assistant_sessions SET reason = ?2, ended_ms = ?3
+         WHERE hub = ?1 AND ended_ms IS NULL {which}"
+    );
+    open()?.execute(&sql, values).map_err(unavailable)?;
+    Ok(())
+}
+
 /// Deletes the chat with its messages, their images and its proposals. What was confirmed stays in the audit log.
 pub fn delete_chat(hub: &Path, chat: &str) -> Result<(), Refused> {
     require_chat(hub, chat)?;
@@ -568,7 +638,11 @@ pub fn delete_chat(hub: &Path, chat: &str) -> Result<(), Refused> {
     let key = db::key(hub);
     let mut c = open()?;
     let tx = db::immediate(&mut c).map_err(unavailable)?;
-    for table in ["assistant_messages", "assistant_actions"] {
+    for table in [
+        "assistant_messages",
+        "assistant_actions",
+        "assistant_sessions",
+    ] {
         let sql = format!("DELETE FROM {table} WHERE hub = ?1 AND chat = ?2");
         tx.execute(&sql, params![key, chat]).map_err(unavailable)?;
     }
@@ -1040,6 +1114,53 @@ mod tests {
     fn open_intent(hub: &Path) -> String {
         let v = intent::start(hub, "cli", "Work", None).unwrap();
         v["id"].as_str().unwrap().to_owned()
+    }
+
+    fn start_session(hub: &Path, chat: &str) -> bool {
+        session_started(hub, chat, Path::new("/c"), terminal::Mode::Manual, NOW).unwrap()
+    }
+
+    fn end_reason(hub: &Path, chat: &str) -> Option<String> {
+        let sql = "SELECT reason FROM assistant_sessions WHERE hub = ?1 AND chat = ?2";
+        let row = params![db::key(hub), chat];
+        open().unwrap().query_row(sql, row, |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn session_start_adds_its_chat_and_never_takes_an_old_one() {
+        let (hub, old) = hub("session-start");
+
+        assert!(start_session(&hub, "new"));
+        assert!(!start_session(&hub, &old));
+
+        assert!(has_session(&hub, "new").unwrap());
+        assert!(!has_session(&hub, &old).unwrap());
+        assert!(require_chat(&hub, "new").is_ok());
+    }
+
+    #[test]
+    fn session_keeps_its_first_end_until_it_starts_again() {
+        let (hub, _) = hub("session-end");
+        start_session(&hub, "a");
+        start_session(&hub, "b");
+
+        session_ended(&hub, "a", "ended", NOW).unwrap();
+        end_lost_sessions(&hub, NOW).unwrap();
+
+        assert_eq!(end_reason(&hub, "a").as_deref(), Some("ended"));
+        assert_eq!(end_reason(&hub, "b").as_deref(), Some("hub_restarted"));
+        assert!(start_session(&hub, "b"));
+        assert_eq!(end_reason(&hub, "b"), None);
+    }
+
+    #[test]
+    fn deleted_chat_leaves_no_session() {
+        let (hub, _) = hub("session-delete");
+        start_session(&hub, "a");
+
+        delete_chat(&hub, "a").unwrap();
+
+        assert!(!has_session(&hub, "a").unwrap());
     }
 
     /// Everything a proposal could change: tasks, intents with their history, and runner rows.

@@ -4,6 +4,7 @@
 //! of the image intent), against a scripted model on 127.0.0.1. No login and no real key; HOME is a temp folder. Ignored in CI:
 //! `cargo build && cargo test --test claude_contract -- --ignored --nocapture`.
 mod common;
+mod terminal_contract;
 
 use common::tmp;
 use dtech_aidlc_core::assistant_run::{Replies, Setup};
@@ -936,4 +937,19 @@ fn max_output_tokens_is_sent() {
         println!("max_tokens: {}", r["max_tokens"]);
         assert_eq!(r["max_tokens"], 64_000);
     }
+}
+
+/// The bytes of a base64 text.
+fn plain(base64: &str) -> Vec<u8> {
+    const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (mut out, mut bits, mut count) = (Vec::new(), 0u32, 0);
+    for c in base64.bytes().filter(|c| *c != b'=') {
+        bits = bits << 6 | DIGITS.iter().position(|d| *d == c).unwrap() as u32;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    out
 }

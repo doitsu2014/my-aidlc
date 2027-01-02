@@ -229,10 +229,13 @@ fn deny_rules(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBuf]) -> 
     deny
 }
 
-/// The settings of the Assistant's live session: the deny rules of every session. It allows
-/// nothing in advance, so that Claude Code asks in its manual mode.
-pub fn assistant_settings(home: &Path, hub: &Path, options: &ProfileEnv) -> Value {
-    let mut settings = json!({"permissions": {"deny": deny_rules(home, hub, "assistant", &[])}});
+/// The settings of the Assistant's live session: the deny rules of every session, and `hooks`. It
+/// allows nothing in advance, so that Claude Code asks in its manual mode.
+pub fn assistant_settings(home: &Path, hub: &Path, hooks: Value, options: &ProfileEnv) -> Value {
+    let mut settings = json!({
+        "permissions": {"deny": deny_rules(home, hub, "assistant", &[])},
+        "hooks": hooks,
+    });
     options.add_to(&mut settings);
     settings
 }
@@ -665,6 +668,8 @@ pub struct SessionFiles<'a> {
     pub settings: &'a Path,
     pub mcp: &'a Path,
     pub system: &'a Path,
+    /// The folder of the chat mod.
+    pub plugin: &'a Path,
 }
 
 /// The Assistant's live session in the terminal. The settings of the work folder keep an "always
@@ -689,6 +694,7 @@ pub fn session_argv(
     };
     a.extend(["--setting-sources".into(), sources.into()]);
     a.extend(["--settings".into(), files.settings.into()]);
+    a.extend(["--plugin-dir".into(), files.plugin.into()]);
     a.extend(["--mcp-config".into(), files.mcp.into()]);
     a.extend(["--strict-mcp-config", "--allowedTools", "mcp__hub"].map(OsString::from));
     a.extend(["--append-system-prompt-file".into(), files.system.into()]);
@@ -1382,6 +1388,7 @@ mod tests {
             settings: Path::new("/p/settings.json"),
             mcp: Path::new("/p/mcp.json"),
             system: Path::new("/p/system.md"),
+            plugin: Path::new("/p/mod"),
         };
         let profile = ai::Profile::from_json("p", &json!({ "kind": kind }));
         strs(&session_argv(&profile, session, mode, &files))
@@ -1393,7 +1400,7 @@ mod tests {
         for (kind, sources) in [
             ("machine", "user,local"),
             ("oauth", "local"),
-            ("api_key", "local"),
+            ("apikey", "local"),
             ("endpoint", "local"),
         ] {
             let args = live(kind, ChatSession::New("a-1"), Mode::Manual);
@@ -1437,6 +1444,8 @@ mod tests {
                 "user,local",
                 "--settings",
                 "/p/settings.json",
+                "--plugin-dir",
+                "/p/mod",
                 "--mcp-config",
                 "/p/mcp.json",
                 "--strict-mcp-config",
@@ -1456,7 +1465,7 @@ mod tests {
         let (home, hub) = (Path::new("/home"), Path::new("/hub"));
         let stage = settings_json(home, hub, "build", &[]);
 
-        let settings = assistant_settings(home, hub, &ProfileEnv::default());
+        let settings = assistant_settings(home, hub, json!({}), &ProfileEnv::default());
 
         assert!(settings["permissions"]["allow"].is_null());
         assert_eq!(

@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 const PAGE: &str = "/api/assistant/terminal";
 const SIZE: &str = r#"{"cols":80,"rows":24}"#;
 
-/// Says what it was started with, and answers each line that is typed. It ends with `/exit`.
+/// Says what it was started with, and answers each line that is typed. It ends with `/exit`, and
+/// calls its hook with the JSON after `hook`.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then
   if [ -e '{ROOT}/old' ]; then echo '2.1.351 (Claude Code)'; else echo '2.1.352 (Claude Code)'; fi
@@ -27,7 +28,10 @@ stty -echo
 echo $$ > '{ROOT}/fake-ready.new'
 mv '{ROOT}/fake-ready.new' '{ROOT}/fake-ready'
 while read -r line; do
-  if [ "$line" = /exit ]; then exit; fi
+  case "$line" in
+    /exit) exit ;;
+    "hook "*) printf '%s' "${line#hook }" | "$DTECH_AIDLC_ASSISTANT_LINK" assistant-hook ;;
+  esac
   echo "claude heard $line"
 done
 "#;
@@ -217,6 +221,24 @@ impl Hub {
         let env = std::fs::read_to_string(self.fake("env")).unwrap();
         env.lines()
             .find_map(|l| l.strip_prefix(&format!("{name}=")).map(str::to_owned))
+    }
+
+    /// Calls the hook as Claude Code does at the start of a session; its id and the lock reason.
+    fn hook_session_start(&self) -> (String, Value) {
+        let id = self.view()["session"].as_str().unwrap().to_owned();
+        let input =
+            json!({"hook_event_name": "SessionStart", "source": "startup", "session_id": id});
+        self.type_line(&format!("hook {input}"));
+        wait_for("row of the session", || self.session_row(&id).is_some());
+        (id, self.lock_reason())
+    }
+
+    /// The configuration folder and the reason of the end.
+    fn session_row(&self, chat: &str) -> Option<(String, Option<String>)> {
+        let c = dtech_aidlc_core::db::open(&self.home()).unwrap();
+        let sql = "SELECT config, reason FROM assistant_sessions WHERE chat = ?1";
+        c.query_row(sql, [chat], |r| Ok((r.get(0)?, r.get(1)?)))
+            .ok()
     }
 
     fn lock_reason(&self) -> Value {
@@ -809,5 +831,43 @@ fn config_folder_of_hub_launcher_and_row_is_the_same() {
             hub.claude_variable("CLAUDE_CONFIG_DIR").as_deref(),
             expected
         );
+        let (session, _) = hub.hook_session_start();
+        let default = hub.root.join(".claude").display().to_string();
+        let row = hub.session_row(&session).unwrap().0;
+        assert_eq!(row, expected.map_or(default, str::to_owned));
     }
+}
+
+#[test]
+fn start_right_after_opening_waits_for_slow_start_files_of_bash() {
+    let hub = Hub::with(&[("SHELL", "/bin/bash")]);
+    let marker = hub.root.join("read-to-the-end");
+    let slow = format!(
+        "echo hello\nif true; then sleep 1; touch '{}'; fi\n",
+        marker.display()
+    );
+    for name in [".bashrc", ".bash_profile"] {
+        std::fs::write(hub.root.join(name), &slow).unwrap();
+    }
+    hub.post("/open", SIZE);
+
+    hub.start_claude("{}");
+
+    assert!(marker.exists());
+}
+
+#[test]
+fn session_row_ends_with_the_claude_of_the_terminal() {
+    let hub = Hub::new();
+    hub.open();
+    hub.start_claude("{}");
+
+    // Without the mod the chat stays closed.
+    let (session, reason) = hub.hook_session_start();
+    assert_eq!(reason, "starting");
+    assert_eq!(hub.session_row(&session).unwrap().1, None);
+    hub.type_line("/exit");
+
+    let ended = Some("ended".to_owned());
+    wait_for("end", || hub.session_row(&session).unwrap().1 == ended);
 }

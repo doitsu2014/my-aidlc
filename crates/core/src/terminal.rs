@@ -191,6 +191,17 @@ pub enum Why {
     Refused,
 }
 
+impl Why {
+    /// From the reason that Claude Code gives when it refuses a message.
+    pub fn of_drop(reason: &str) -> Why {
+        if reason.contains("session was stopped") {
+            Why::EscPressed
+        } else {
+            Why::Refused
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
     Sending,
@@ -346,8 +357,14 @@ pub enum Input {
     Terminal(Event),
     /// The launcher refused the installed Claude Code.
     ClaudeTooOld,
-    SessionStartHook,
+    /// Claude Code reports a session: the first one, or another after `/clear` or `/resume`.
+    SessionStartHook {
+        /// The chat of this session is from before Terminal view.
+        old_chat: bool,
+    },
     ModConnected,
+    /// The helper of the chat mod is gone, but Claude Code may still run.
+    ModLost,
     Send {
         id: i64,
         text: String,
@@ -369,6 +386,7 @@ pub enum Input {
     PromptHook {
         text: String,
     },
+    TurnStarted,
     TurnEnded,
     /// A permission prompt or a question opened or closed.
     PromptOpen(bool),
@@ -409,6 +427,7 @@ pub struct Session {
     why: Option<LockReason>,
     hook: bool,
     connected: bool,
+    old_chat: bool,
     turn: bool,
     prompt: bool,
     messages: Vec<Message>,
@@ -422,6 +441,7 @@ impl Session {
             why: None,
             hook: false,
             connected: false,
+            old_chat: false,
             turn: false,
             prompt: false,
             messages: Vec::new(),
@@ -436,7 +456,8 @@ impl Session {
     /// Why the chat is locked; none while it is open.
     pub fn lock(&self) -> Option<LockReason> {
         let plain = match self.state {
-            State::Live => return None,
+            State::Live if !self.connected => return Some(LockReason::ModMissing),
+            State::Live => return self.old_chat.then_some(LockReason::OldChat),
             State::Off => return Some(LockReason::Off),
             State::NotAvailable => return Some(LockReason::NotAvailable),
             State::ByHand => return Some(LockReason::ByHand),
@@ -471,21 +492,30 @@ impl Session {
                 self.why = Some(LockReason::ClaudeTooOld);
                 actions
             }
-            Input::SessionStartHook => {
-                self.hook = true;
+            Input::SessionStartHook { old_chat } => {
+                (self.hook, self.old_chat) = (true, old_chat);
+                (self.turn, self.prompt) = (false, false);
                 self.ready()
             }
             Input::ModConnected => {
                 self.connected = true;
                 self.ready()
             }
+            Input::ModLost => {
+                self.connected = false;
+                Vec::new()
+            }
             Input::Send { id, text } => self.send(id, text),
             Input::ModWaits { id } => self.change(id, Message::waits),
             Input::ModEntered { id, text } => self.change(id, |m| m.confirm(Source::Mod, &text)),
             Input::ModGaveBack { id, why } => self.change(id, |m| m.given_back(why)),
             Input::PromptHook { text } => self.prompt_hook(&text),
+            Input::TurnStarted => {
+                self.turn = true;
+                Vec::new()
+            }
             Input::TurnEnded => {
-                self.turn = false;
+                (self.turn, self.prompt) = (false, false);
                 self.confirm_timer()
             }
             Input::PromptOpen(open) => {
@@ -994,6 +1024,8 @@ mod tests {
 
     // Session
 
+    const STARTED: Input = Input::SessionStartHook { old_chat: false };
+
     fn starting() -> Session {
         let mut s = Session::new(State::Closed);
         s.handle(Input::Terminal(Event::TerminalOpened));
@@ -1003,7 +1035,7 @@ mod tests {
 
     fn live() -> Session {
         let mut s = starting();
-        s.handle(Input::SessionStartHook);
+        s.handle(STARTED);
         s.handle(Input::ModConnected);
         assert_eq!(s.lock(), None);
         s
@@ -1043,7 +1075,7 @@ mod tests {
 
     #[test]
     fn session_with_hook_or_mod_alone_stays_locked() {
-        for report in [Input::SessionStartHook, Input::ModConnected] {
+        for report in [STARTED, Input::ModConnected] {
             let mut s = starting();
             s.handle(report);
             assert_eq!(s.lock(), Some(LockReason::Starting));
@@ -1051,16 +1083,41 @@ mod tests {
     }
 
     #[test]
-    fn session_that_reports_after_20_seconds_opens_the_chat() {
+    fn hook_and_link_after_the_20_seconds_open_the_chat() {
         let mut s = Session::new(State::Shell);
         let timer = timer_of(&s.handle(Input::Terminal(Event::LauncherStarted)));
         s.handle(Input::TimeIsUp(timer));
         assert_eq!(s.lock(), Some(LockReason::ModMissing));
 
-        s.handle(Input::SessionStartHook);
+        s.handle(STARTED);
         s.handle(Input::ModConnected);
 
         assert_eq!((s.state(), s.lock()), (State::Live, None));
+    }
+
+    #[test]
+    fn old_chat_resumed_in_the_terminal_locks_the_chat_until_another_session() {
+        let mut s = live();
+
+        s.handle(Input::SessionStartHook { old_chat: true });
+        assert_eq!(
+            (s.state(), s.lock()),
+            (State::Live, Some(LockReason::OldChat))
+        );
+
+        s.handle(STARTED);
+        assert_eq!(s.lock(), None);
+    }
+
+    #[test]
+    fn link_lost_locks_the_chat_until_it_is_back() {
+        let mut s = live();
+
+        s.handle(Input::ModLost);
+        assert_eq!(s.lock(), Some(LockReason::ModMissing));
+
+        s.handle(Input::ModConnected);
+        assert_eq!(s.lock(), None);
     }
 
     #[test]

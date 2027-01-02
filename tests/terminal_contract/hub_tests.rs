@@ -1,0 +1,379 @@
+//! Following one session from its start to its end, against a real hub.
+
+use super::*;
+use dtech_aidlc_core::ai;
+use dtech_aidlc_core::keychain::Keychain;
+
+/// AC1.
+#[test]
+#[ignore = "runs the real claude"]
+fn session_started_from_the_terminal_has_one_id_in_hook_transcript_and_state() {
+    let hub = Hub::new();
+    let id = hub.start();
+
+    hub.type_line("typed by hand");
+    wait("transcript", 15, || !hub.places.transcript(&id).is_empty());
+    wait("request", 15, || hub.places.model.heard("typed by hand"));
+
+    // The row comes from the hook.
+    assert_eq!(hub.rows(), [(id.clone(), "manual".into(), None)]);
+    assert_eq!(hub.chats(), std::slice::from_ref(&id));
+    assert!(hub
+        .places
+        .transcript(&id)
+        .iter()
+        .any(|l| l["sessionId"] == *id));
+    assert_eq!(hub.view()["lock"], Value::Null);
+}
+
+/// AC2.
+#[test]
+#[ignore = "runs the real claude"]
+fn clear_gives_a_new_chat_row_and_a_new_id_in_the_state() {
+    let hub = Hub::new();
+    let first = hub.start();
+    hub.type_line("before");
+    wait("request", 15, || hub.places.model.heard("before"));
+    pause(1_000);
+
+    hub.type_line("/clear");
+
+    wait("new id", 15, || hub.session() != first);
+    wait("second row", 5, || hub.rows().len() == 2);
+    let second = hub.session();
+    assert_eq!(
+        hub.rows(),
+        [
+            (first.clone(), "manual".into(), Some("cleared".into())),
+            (second.clone(), "manual".into(), None)
+        ]
+    );
+    let chats = hub.chats();
+    assert!(chats.contains(&first) && chats.contains(&second));
+    assert_eq!(hub.view()["state"], "live");
+    assert_eq!(hub.view()["lock"], Value::Null);
+}
+
+/// AC5.
+#[test]
+#[ignore = "runs the real claude"]
+fn exit_and_kill_9_give_the_lock_reason_within_3_seconds() {
+    let hub = Hub::new();
+    let id = hub.start();
+
+    hub.type_line("/exit");
+    wait("reason after /exit", 3, || hub.lock_reason() == "ended");
+    assert_eq!(hub.rows()[0].2.as_deref(), Some("ended"));
+
+    hub.reopen(&id);
+    hub.wait_live();
+    assert_eq!(hub.rows()[0].2, None);
+    let killed = Command::new("kill")
+        .args(["-9", &hub.claude_pid()])
+        .status();
+    assert!(killed.unwrap().success());
+    wait("reason after kill -9", 3, || hub.lock_reason() == "ended");
+    assert_eq!(hub.rows()[0].2.as_deref(), Some("ended"));
+}
+
+/// AC6.
+#[test]
+#[ignore = "runs the real claude"]
+fn reopen_keeps_the_id() {
+    let hub = Hub::new();
+    let id = hub.start();
+    // Nothing was said yet, so there is no transcript to go on with.
+    hub.exit();
+    hub.reopen(&id);
+    hub.wait_live();
+    hub.type_line("remember me");
+    wait("request", 15, || hub.places.model.heard("remember me"));
+    pause(1_000);
+    hub.exit();
+
+    hub.reopen(&id);
+    hub.wait_live();
+    hub.type_line("go on");
+
+    wait("request", 15, || hub.places.model.heard("go on"));
+    assert_eq!(hub.session(), id);
+    assert_eq!(hub.rows().len(), 1);
+    let requests = hub.places.model.requests();
+    let last = requests
+        .iter()
+        .rfind(|r| model::said(r).contains(&"go on".to_owned()));
+    assert!(last.unwrap()["messages"]
+        .to_string()
+        .contains("remember me"));
+}
+
+/// AC37.
+#[test]
+#[ignore = "runs the real claude"]
+fn hooks_or_mods_switched_off_give_mod_missing() {
+    let places = Places::new();
+    std::fs::write(
+        places.config().join("settings.json"),
+        r#"{"disableAllHooks":true}"#,
+    )
+    .unwrap();
+    let hub = Hub::with(places);
+    hub.start_untrusted();
+    hub.trust();
+
+    wait("reason", 25, || hub.lock_reason() == "mod_missing");
+
+    assert_eq!(hub.view()["state"], "starting");
+    assert_eq!(hub.rows(), []);
+    // Terminal view goes on working.
+    hub.type_line("typed by hand");
+    wait("request", 15, || hub.places.model.heard("typed by hand"));
+}
+
+#[test]
+#[ignore = "runs the real claude"]
+fn hook_and_link_after_the_time_limit_open_the_chat() {
+    let hub = Hub::new();
+    hub.start_untrusted();
+    wait("reason", 25, || hub.lock_reason() == "mod_missing");
+
+    hub.trust();
+
+    hub.wait_live();
+    assert_eq!(hub.view()["lock"], Value::Null);
+}
+
+/// AC16.
+#[test]
+#[ignore = "runs the real claude"]
+fn running_session_keeps_its_mode_when_the_choice_changes() {
+    let hub = Hub::new();
+    let id = hub.start();
+    let made = |name: &str| hub.places.work().join(name);
+    let home = hub.places.home();
+
+    terminal::set_skip(&home, true, Via::Board).unwrap();
+    hub.type_line("DOBASH touch asked.txt");
+    hub.wait_for_screen("Do you want to proceed");
+    assert_eq!(hub.view()["mode"], "manual");
+    assert!(!made("asked.txt").exists());
+    hub.type_keys("\u{1b}");
+    pause(1_000);
+    hub.exit();
+
+    // The warning of Claude Code comes first, and only a person answers it.
+    hub.reopen(&id);
+    hub.wait_for_screen("Bypass Permissions mode");
+    pause(700);
+    hub.type_keys(DOWN);
+    pause(300);
+    hub.type_keys("\r");
+    hub.wait_live();
+    terminal::set_skip(&home, false, Via::Board).unwrap();
+    hub.type_line("DOBASH touch skipped.txt");
+    wait("file without a question", 15, || {
+        made("skipped.txt").exists()
+    });
+    assert_eq!(hub.view()["mode"], "skip");
+    pause(1_000);
+    hub.exit();
+
+    hub.reopen(&id);
+    hub.wait_live();
+    hub.shown.lock().unwrap().clear();
+    hub.type_line("DOBASH touch again.txt");
+    hub.wait_for_screen("Do you want to proceed");
+    assert_eq!(hub.view()["mode"], "manual");
+    assert!(!made("again.txt").exists());
+}
+
+/// AC26.
+#[test]
+#[ignore = "runs the real claude"]
+fn closing_with_a_running_command_leaves_no_process() {
+    let hub = Hub::new();
+    let id = hub.start();
+    let log = hub.places.root.join("log");
+    std::fs::write(&log, "").unwrap();
+    hub.type_line(&format!("DOBASH tail -f '{}'", log.display()));
+    hub.wait_for_screen("Do you want to proceed");
+    pause(300);
+    hub.type_keys("\r");
+    let tail = format!("tail -f {}", log.display());
+    let runs = || hub.places.processes(&id);
+    let has_tail = |all: Vec<String>| all.iter().any(|l| l.ends_with(&tail));
+    wait("command", 15, || has_tail(runs()));
+    hub.claude_pid();
+    hub.post("/close", json!({}));
+
+    let server = hub.server.id().to_string();
+    wait("end of all programs", 10, || {
+        runs()
+            .iter()
+            .all(|l| l.split_whitespace().next() == Some(&server))
+    });
+    assert_eq!(hub.view()["lock"]["reason"], "ended");
+    assert_eq!(hub.rows(), [(id, "manual".into(), Some("closed".into()))]);
+    let events: Vec<Value> = hub.audit().iter().map(|e| e["event"].clone()).collect();
+    assert_eq!(
+        events,
+        ["on", "open", "claude_started", "claude_ended", "close"]
+    );
+}
+
+/// AC40.
+#[test]
+#[ignore = "runs the real claude"]
+fn always_allow_survives_a_restart_and_a_deny_rule_is_stronger() {
+    let hub = Hub::new();
+    let id = hub.start();
+    hub.type_line("DOBASH npm --version");
+    hub.wait_for_screen("Do you want to proceed");
+    pause(300);
+    // "Yes, and don't ask again" for this command.
+    hub.type_keys("2");
+    let saved = hub.places.work().join(".claude/settings.local.json");
+    wait("saved rule", 15, || saved.exists());
+    pause(1_500);
+    hub.exit();
+
+    hub.reopen(&id);
+    hub.wait_live();
+    hub.shown.lock().unwrap().clear();
+    hub.type_line("DOBASH npm --version");
+    hub.wait_for_screen("TOOL DONE");
+    assert!(!hub.screen().contains("Doyouwanttoproceed"));
+    pause(1_000);
+
+    // The person allows what the hub denies.
+    hub.exit();
+    std::fs::write(
+        &saved,
+        r#"{"permissions":{"allow":["Bash(dtech-aidlc approve:*)"]}}"#,
+    )
+    .unwrap();
+    hub.reopen(&id);
+    hub.wait_live();
+    hub.type_line("DOBASH dtech-aidlc approve x");
+    wait("refusal", 15, || {
+        let transcript = json!(hub.places.transcript(&id)).to_string();
+        transcript
+            .contains("Permission to use Bash with command dtech-aidlc approve x has been denied")
+    });
+}
+
+/// AC40.
+#[test]
+#[ignore = "runs the real claude"]
+fn hooks_and_env_of_the_person_load_only_with_the_machine_profile() {
+    for kind in ["machine", "endpoint"] {
+        let places = Places::new();
+        let marker = places.root.join("person-hook");
+        let command = format!("echo \"$PERSON_VALUE\" > '{}'", marker.display());
+        let settings = json!({"env": {"PERSON_VALUE": "from-the-person"},
+            "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}});
+        std::fs::write(places.config().join("settings.json"), settings.to_string()).unwrap();
+        if kind == "endpoint" {
+            // The launcher sets endpoint and key.
+            places.write_claude("");
+            let profile =
+                json!({"kind": "endpoint", "base_url": places.model.url(), "auth": "bearer"});
+            ai::upsert_profile(&places.hub(), "own", &profile, Via::Cli).unwrap();
+            let keychain = Keychain::Fake(places.root.join("keychain"));
+            ai::set_key(&places.hub(), &keychain, "own", "test-key-0000", Via::Cli).unwrap();
+            ai::set_active(&places.hub(), "own", Via::Cli).unwrap();
+        }
+        let hub = Hub::with(places);
+        hub.start();
+        let out = hub.places.root.join("value");
+        hub.type_line(&format!(
+            "DOBASH echo \"[$PERSON_VALUE]\" > '{}'",
+            out.display()
+        ));
+        hub.wait_for_screen("Do you want to proceed");
+        pause(300);
+        hub.type_keys("\r");
+        wait("value", 15, || {
+            std::fs::read_to_string(&out).is_ok_and(|t| t.ends_with('\n'))
+        });
+
+        let loads = kind == "machine";
+        let value = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(
+            value.trim(),
+            if loads { "[from-the-person]" } else { "[]" },
+            "{kind}"
+        );
+        assert_eq!(marker.exists(), loads, "{kind}");
+    }
+}
+
+/// AC38: exactly the list of the plan.
+#[test]
+#[ignore = "runs the real claude"]
+fn mod_uses_exactly_the_listed_calls() {
+    let folder = crate::common::tmp();
+    for (name, text) in [
+        (
+            ".claude-plugin/plugin.json",
+            include_str!("../../crates/core/src/terminal_mod/plugin.json"),
+        ),
+        (
+            "hooks/hooks.json",
+            include_str!("../../crates/core/src/terminal_mod/hooks.json"),
+        ),
+        ("hooks/register.js", SOURCE),
+    ] {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    let checked = Command::new("claude")
+        .args(["plugin", "validate", "--json"])
+        .arg(&folder)
+        .env("HOME", &folder)
+        .output()
+        .unwrap();
+
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(report["success"], true, "{report}");
+    let modules: Vec<&Value> = report["contents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|c| c["modules"].as_array().unwrap())
+        .collect();
+    let [module] = modules[..] else {
+        panic!("one module: {report}");
+    };
+    assert_eq!(
+        module["uses"],
+        json!({
+            "calls": ["clock.sleep", "env.get", "process.open", "process.read", "process.send",
+                "process.spawn", "prompt.submit", "tool.call", "turn.abort"],
+            "events": ["session.start", "tool.call", "turn.start", "turn.complete"],
+            "env": {"reads": ["DTECH_AIDLC_ASSISTANT_LINK"], "writes": []},
+            "state": {"reads": [], "writes": []},
+            "hosts": {"named": [], "unread": []},
+            "registers": {"command": [], "tool": [], "agent": [], "unread": []},
+        })
+    );
+    let hooks = module["hooks"].as_array().unwrap();
+    let on_tools = hooks.iter().find(|h| h["pattern"] == "tool.call").unwrap();
+    assert!(
+        on_tools["matcher"].to_string().contains("Bash"),
+        "{on_tools}"
+    );
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+const SOURCE: &str = include_str!("../../crates/core/src/terminal_mod/register.js");
+
+#[test]
+fn mod_calls_no_tool_but_task_stop() {
+    let calls: Vec<&str> = SOURCE.split("$.tool.call(").skip(1).collect();
+
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].starts_with("{ tool: 'TaskStop', task_id:"));
+}

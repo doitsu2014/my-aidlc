@@ -4,7 +4,7 @@
 
 use crate::keychain::{self, Keychain};
 use crate::spawn::{self, ChatSession, SessionEnv, SessionFiles};
-use crate::terminal_link::{Caller, Connection, Report, Start, LINK_ENV, SOCKET_ENV};
+use crate::terminal_link::{Caller, Connection, Report, Start, HOOKS, LINK_ENV, SOCKET_ENV};
 use crate::{assistant, assistant_run, home, session_usage, terminal};
 use rustix::process::{kill_process_group, waitpid, Pid, Signal, WaitOptions, WaitStatus};
 use rustix::termios::{isatty, tcsetpgrp};
@@ -25,6 +25,21 @@ const STOPPED: Duration = Duration::from_millis(300);
 /// What a crashed Claude Code can leave behind: bracketed paste, mouse and focus reports, key
 /// modes, a hidden cursor and colours.
 const TERMINAL_RESET: &str = "\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[<u\x1b[>4m\x1b[?25h\x1b[0m";
+
+/// The chat mod, as Claude Code finds its files.
+const CHAT_MOD: [(&str, &str); 3] = [
+    (
+        ".claude-plugin/plugin.json",
+        include_str!("terminal_mod/plugin.json"),
+    ),
+    ("hooks/hooks.json", include_str!("terminal_mod/hooks.json")),
+    (
+        "hooks/register.js",
+        include_str!("terminal_mod/register.js"),
+    ),
+];
+/// How long Claude Code waits for a hook, in seconds. The hub answers much sooner.
+const HOOK_TIMEOUT: u32 = 60;
 
 type Env = Vec<(String, String)>;
 
@@ -145,7 +160,7 @@ fn command(
 ) -> Result<Command, String> {
     let memory = assistant::saved_memory(&start.hub).map_err(|e| e.message)?;
     let options = spawn::chat_profile_env(&start.hub, &session.profile);
-    let settings = spawn::assistant_settings(&start.home, &start.hub, &options);
+    let settings = spawn::assistant_settings(&start.home, &start.hub, hooks(program), &options);
     let tools = tool_server(start, env, program);
     let file = |name: &str, text: &str| {
         let path = folder.join(name);
@@ -153,7 +168,10 @@ fn command(
             .map(|()| path)
             .map_err(|e| format!("cannot write {name}: {e}"))
     };
+    let plugin = folder.join("mod");
+    write_chat_mod(&plugin).map_err(|e| format!("cannot write the chat mod: {e}"))?;
     let files = SessionFiles {
+        plugin: &plugin,
         settings: &file("settings.json", &settings.to_string())?,
         mcp: &file("mcp.json", &tools.to_string())?,
         system: &file("system.md", &assistant_run::session_prompt(&memory))?,
@@ -206,6 +224,35 @@ fn tool_server(start: &Start, env: &[(String, String)], program: &Path) -> Value
     ]);
     let server = json!({"command": program, "args": arguments, "env": places});
     json!({"mcpServers": {assistant_run::SERVER: server}})
+}
+
+/// The hooks that report to the hub.
+fn hooks(program: &Path) -> Value {
+    let command = format!("{} assistant-hook", quoted(&program.display().to_string()));
+    let hook = json!([{"hooks": [
+        {"type": "command", "command": command, "timeout": HOOK_TIMEOUT}
+    ]}]);
+    HOOKS
+        .iter()
+        .map(|name| ((*name).to_owned(), hook.clone()))
+        .collect()
+}
+
+/// The word that a shell reads as exactly `text`.
+pub fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+fn write_chat_mod(folder: &Path) -> io::Result<()> {
+    for (name, text) in CHAT_MOD {
+        let path = folder.join(name);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path.parent().unwrap_or(folder))?;
+        write_private(&path, text)?;
+    }
+    Ok(())
 }
 
 fn write_private(path: &Path, text: &str) -> io::Result<()> {

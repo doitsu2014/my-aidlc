@@ -5,10 +5,11 @@ use super::http::ct_eq;
 use super::terminal_link::{Bound, Link};
 use axum::body::{Body, Bytes};
 use dtech_aidlc_core::terminal::{
-    self, Action, Clock, EnterError, Event, Input, Pty, Session, Settings, State, SystemClock,
-    Timer, MAX_VIEWERS,
+    self, Action, Clock, EnterError, Event, Input, LockReason, Pty, Session, Settings, State,
+    SystemClock, Timer, Why, MAX_VIEWERS,
 };
-use dtech_aidlc_core::terminal_link::{Report, Start, SOCKET_ENV};
+use dtech_aidlc_core::terminal_launcher::quoted;
+use dtech_aidlc_core::terminal_link::{self, ModSays, Report, Start, SOCKET_ENV};
 use dtech_aidlc_core::terminal_pty::{shell_env, Output, Shell, Size};
 use dtech_aidlc_core::{assistant, home, session_usage, spawn, util};
 use hyper::body::Frame;
@@ -16,6 +17,7 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::io;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -31,6 +33,8 @@ const KEEP_ALIVE: u32 = 10;
 /// After Ctrl+C the shell shows a new prompt: no output for so long, and the longest wait for that.
 const QUIET: Duration = Duration::from_millis(150);
 const QUIET_LIMIT: Duration = Duration::from_secs(1);
+/// For the first prompt of a shell, whose start files can take a while.
+const PROMPT_LIMIT: Duration = Duration::from_secs(5);
 /// From entering the command to the call of the launcher.
 const LAUNCHER_LIMIT: Duration = Duration::from_secs(3);
 /// The output of one event.
@@ -108,6 +112,12 @@ struct Inner {
 
 struct Run {
     number: u64,
+    place: Arc<Place>,
+    /// Claude Code's configuration folder.
+    config: PathBuf,
+    /// The chat mod listens here, as soon as it is connected.
+    chat_mod: Option<UnixStream>,
+    /// Changes with `/clear` and `/resume`.
     session: String,
     mode: terminal::Mode,
 }
@@ -181,14 +191,15 @@ impl Service {
     /// caller holds `inner`.
     fn handle(&self, inner: &mut Inner, input: Input) {
         let before = (inner.session.state(), inner.session.lock());
-        for action in inner.session.handle(input) {
+        let actions = inner.session.handle(input);
+        for action in actions {
             match action {
                 Action::SetTimer { timer, after_ms } => self.set_timer(timer, after_ms),
+                Action::SendToMod { id, text } => {
+                    inner.send_to_mod(&terminal_link::message(id, &text))
+                }
                 // The chat does not use the session yet.
-                Action::SendToMod { .. }
-                | Action::Refuse(_)
-                | Action::AnswerPromptHook
-                | Action::Save { .. } => {}
+                Action::Refuse(_) | Action::AnswerPromptHook | Action::Save { .. } => {}
             }
         }
         if (inner.session.state(), inner.session.lock()) != before {
@@ -306,7 +317,7 @@ impl Service {
                 return;
             };
             self.handle(&mut inner, Input::Terminal(Event::TerminalClosed));
-            self.run_ended(&mut inner);
+            self.run_ended(&mut inner, reason);
             (open, inner.link.take())
         };
         self.news.send_replace(());
@@ -336,6 +347,7 @@ impl Service {
         }
         open.last_use_ms
             .store(self.clock.now_ms(), Ordering::Relaxed);
+        wait_for_prompt(&open.shell);
         let entered = terminal::enter(&*open.shell, &command, || wait_until_quiet(&open.shell));
         entered.map_err(|e| match e {
             EnterError::Busy => Refused::Busy,
@@ -373,7 +385,11 @@ impl Service {
             Some(chat) => {
                 assistant::require_chat(&place.hub, chat)
                     .map_err(|_| "this chat does not exist any more")?;
-                chat.to_owned()
+                match assistant::has_session(&place.hub, chat) {
+                    Ok(true) => chat.to_owned(),
+                    Ok(false) => return Err("this chat is from before Terminal view"),
+                    Err(_) => return Err("the hub cannot read its database"),
+                }
             }
             None => util::uuid_v4().map_err(|_| "the system gives no random numbers")?,
         };
@@ -397,6 +413,9 @@ impl Service {
         inner.last_session = Some(session.clone());
         inner.run = Some(Run {
             number: run,
+            config: start.config.clone(),
+            place,
+            chat_mod: None,
             session,
             mode: start.mode,
         });
@@ -422,16 +441,114 @@ impl Service {
     /// The connection of the launcher is closed, so Claude Code has ended.
     pub(super) fn launcher_gone(&self, run: u64) {
         let mut inner = lock(&self.inner);
-        if inner.run.as_ref().is_some_and(|r| r.number == run) {
+        if inner.is_run(run) {
             self.handle(&mut inner, Input::Terminal(Event::ClaudeEnded));
-            self.run_ended(&mut inner);
+            self.run_ended(&mut inner, LockReason::Ended.as_str());
         }
     }
 
-    fn run_ended(&self, inner: &mut Inner) {
+    fn run_ended(&self, inner: &mut Inner, reason: &str) {
         if let Some(run) = inner.run.take() {
+            run.session_ended(&run.session, reason);
             self.record("claude_ended", &run.audit_details());
             self.news.send_replace(());
+        }
+    }
+
+    /// A hook of Claude Code in `shell`: what it prints, or nothing.
+    pub(super) fn hook_called(&self, shell: &Shell, input: &Value) -> Option<Value> {
+        let text = |name: &str| input[name].as_str().unwrap_or_default();
+        let session = text("session_id");
+        let mut inner = lock(&self.inner);
+        if !inner.open.as_ref().is_some_and(|o| o.is(shell)) {
+            return None;
+        }
+        match text("hook_event_name") {
+            "SessionStart" if util::valid_id(session) => {
+                self.session_started(&mut inner, session);
+            }
+            "SessionEnd" if matches!(text("reason"), "clear" | "resume") => {
+                if let Some(run) = &inner.run {
+                    run.session_ended(session, "cleared");
+                }
+            }
+            "UserPromptSubmit" => {
+                let text = text("prompt").to_owned();
+                self.handle(&mut inner, Input::PromptHook { text });
+            }
+            "PermissionRequest" => self.handle(&mut inner, Input::PromptOpen(true)),
+            "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => {
+                self.handle(&mut inner, Input::PromptOpen(false));
+            }
+            "Stop" | "StopFailure" => self.handle(&mut inner, Input::TurnEnded),
+            _ => {}
+        }
+        None
+    }
+
+    /// Both views follow the session that Claude Code names, also after `/clear`.
+    fn session_started(&self, inner: &mut Inner, session: &str) {
+        let Some(run) = &mut inner.run else {
+            return;
+        };
+        if run.session != session {
+            run.session_ended(&run.session, "cleared");
+            run.session = session.to_owned();
+            inner.last_session = Some(session.to_owned());
+            self.news.send_replace(());
+        }
+        let (hub, now_ms) = (&run.place.hub, self.clock.now_ms());
+        match assistant::session_started(hub, session, &run.config, run.mode, now_ms) {
+            Ok(is_live) => {
+                let old_chat = !is_live;
+                self.handle(inner, Input::SessionStartHook { old_chat });
+            }
+            // The chat stays locked, because its messages could not be kept either.
+            Err(e) => eprintln!("assistant: {}", e.message),
+        }
+    }
+
+    /// The helper of the chat mod in `shell` listens on `sender`; the run that it belongs to.
+    pub(super) fn mod_connected(&self, shell: &Shell, sender: UnixStream) -> Option<u64> {
+        let mut inner = lock(&self.inner);
+        if !inner.open.as_ref().is_some_and(|o| o.is(shell)) {
+            return None;
+        }
+        // It reads all the time, so a write that waits means that it hangs.
+        sender.set_write_timeout(Some(LOOK_EVERY)).ok()?;
+        let run = inner.run.as_mut().filter(|r| r.chat_mod.is_none())?;
+        run.chat_mod = Some(sender);
+        let number = run.number;
+        self.handle(&mut inner, Input::ModConnected);
+        Some(number)
+    }
+
+    pub(super) fn mod_said(&self, run: u64, said: ModSays) {
+        let input = match said {
+            ModSays::Turn(true) => Input::TurnStarted,
+            ModSays::Turn(false) => Input::TurnEnded,
+            ModSays::Waits(id) => Input::ModWaits { id },
+            ModSays::Entered(id, text) => Input::ModEntered { id, text },
+            ModSays::Dropped(id, reason) => {
+                let why = Why::of_drop(&reason);
+                Input::ModGaveBack { id, why }
+            }
+            ModSays::Back(id) => {
+                let why = Why::Stopped;
+                Input::ModGaveBack { id, why }
+            }
+        };
+        let mut inner = lock(&self.inner);
+        if inner.is_run(run) {
+            self.handle(&mut inner, input);
+        }
+    }
+
+    pub(super) fn mod_gone(&self, run: u64) {
+        let mut inner = lock(&self.inner);
+        if let Some(run) = inner.run.as_mut().filter(|r| r.number == run) {
+            run.chat_mod = None;
+            self.handle(&mut inner, Input::ModLost);
         }
     }
 
@@ -580,14 +697,16 @@ impl Service {
 }
 
 impl Run {
+    fn session_ended(&self, session: &str, reason: &str) {
+        let hub = &self.place.hub;
+        if let Err(e) = assistant::session_ended(hub, session, reason, util::now_ms()) {
+            eprintln!("assistant: {}", e.message);
+        }
+    }
+
     fn audit_details(&self) -> [(&'static str, &str); 2] {
         [("session", &self.session), ("mode", self.mode.as_str())]
     }
-}
-
-/// The word that a shell reads as exactly `text`.
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// Until the shell has written its next prompt, at most [`QUIET_LIMIT`].
@@ -602,6 +721,22 @@ fn wait_until_quiet(shell: &Shell) {
     }
 }
 
+/// Ctrl+C while the shell reads its start files would break them off. A shell without a line editor
+/// is ready when it has shown something and nothing follows.
+fn wait_for_prompt(shell: &Shell) {
+    let start = Instant::now();
+    let (mut position, mut since) = (shell.position(), start);
+    while start.elapsed() < PROMPT_LIMIT && !shell.edits_a_line() {
+        if position > 0 && since.elapsed() >= QUIET_LIMIT {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        if shell.position() != position {
+            (position, since) = (shell.position(), Instant::now());
+        }
+    }
+}
+
 impl Open {
     fn is(&self, shell: &Shell) -> bool {
         std::ptr::eq(Arc::as_ptr(&self.shell), shell)
@@ -609,6 +744,17 @@ impl Open {
 }
 
 impl Inner {
+    fn is_run(&self, number: u64) -> bool {
+        self.run.as_ref().is_some_and(|r| r.number == number)
+    }
+
+    /// When the mod does not get it, its connection ends and the timers of the session count.
+    fn send_to_mod(&mut self, line: &Value) {
+        if let Some(chat_mod) = self.run.as_mut().and_then(|r| r.chat_mod.as_mut()) {
+            let _ = terminal_link::send_line(chat_mod, line);
+        }
+    }
+
     /// Whether the terminal is open although the rules say that it is closed: it was turned off.
     fn is_left_open(&self) -> bool {
         self.open.is_some() && matches!(self.session.state(), State::Off | State::Closed)
