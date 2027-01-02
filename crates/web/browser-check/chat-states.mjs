@@ -329,6 +329,23 @@ async function lostAnswers({ hub, page, state, say, fresh, ready, has, field, wi
   check("AC5", await until(async () => (await field()) === "" && (await textOf(page, LOG)).includes(lost)), `${width}: a message that shows up later leaves the field`);
   check("AC5", told(lost) === 1, `${width}: and Claude got it once`);
   await ready();
+
+  // A message that came back does not count as the one that is sent again.
+  const again = `And now (${width})?`;
+  hub.chatMayEnd(false);
+  await say("Create a file hello.txt.");
+  await has(LOG, "mkdir -p");
+  await say(again);
+  await has(LOG, "Waiting. Claude gets it");
+  await page.click("#assistant-stop");
+  await until(async () => (await field()) === again);
+  await ready();
+  hub.chatMayEnd(true);
+  const gateway = await page.reply("POST", MESSAGES, 502, { error: "bad_gateway" });
+  await page.click("#assistant-text");
+  await page.keyboard.press("Enter");
+  check("AC5", (await has(CHAT, "It is not known whether your message was sent")) && (await field()) === again, `${width}: a message that came back is sent again, and its lost answer is said (canned answer)`);
+  gateway();
 }
 
 /** What a hub with this fake cannot show: the answers are canned. */

@@ -129,6 +129,13 @@ impl Pending {
     }
 }
 
+/// The numbers of all messages of a page, also of those that came back: the same text can be sent
+/// again, and the old one must not count as the new one.
+fn ids_of_messages(page: &Value) -> Vec<i64> {
+    let all = rows_of(&page["messages"]);
+    all.iter().filter_map(|m| m["id"].as_i64()).collect()
+}
+
 /// Whether the hub refused the message, so that Claude surely did not get it. A lost answer and an
 /// error of the hub leave that open.
 fn is_refused(e: &client::ApiError) -> bool {
@@ -911,9 +918,7 @@ impl Chat {
         self.problem.set(None);
         self.unsure.set_value(None);
         self.to_end();
-        let known = self
-            .messages
-            .with_untracked(|m| m.iter().filter_map(|m| m["id"].as_i64()).collect());
+        let known = self.page.with_untracked(ids_of_messages);
         let pending = Pending {
             serial,
             text: message.clone(),
@@ -1389,6 +1394,20 @@ mod tests {
             );
         }
         assert!(!is_refused(&ApiError::Network));
+    }
+
+    #[test]
+    fn message_that_came_back_is_not_found_for_the_next_one_with_its_text() {
+        let back = json!({"id": 5, "role": "person", "text": "Hi", "delivery": "not_sent"});
+        let page = json!({"messages": [back]});
+        let pending = Pending {
+            serial: 2,
+            text: "Hi".to_owned(),
+            images: vec![],
+            known: ids_of_messages(&page),
+            at_ms: 0.0,
+        };
+        assert_eq!(pending.found(&rows_of(&page["messages"])), None);
     }
 
     #[test]
