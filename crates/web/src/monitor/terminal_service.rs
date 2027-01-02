@@ -4,9 +4,10 @@
 use super::http::ct_eq;
 use super::terminal_link::{Bound, Link};
 use axum::body::{Body, Bytes};
+use dtech_aidlc_core::assistant::SessionStart;
 use dtech_aidlc_core::terminal::{
-    self, Action, Clock, EnterError, Event, Input, LockReason, Pty, Session, Settings, State,
-    SystemClock, Timer, Why, MAX_VIEWERS,
+    self, Action, Clock, EnterError, Event, Input, LockReason, Note, Pty, Session, Settings, State,
+    SystemClock, Timer, Why, MAX_VIEWERS, STOP_NOTE,
 };
 use dtech_aidlc_core::terminal_launcher::quoted;
 use dtech_aidlc_core::terminal_link::{self, ModSays, Report, Start, SOCKET_ENV};
@@ -36,6 +37,8 @@ const QUIET_LIMIT: Duration = Duration::from_secs(1);
 /// For the first prompt of a shell, whose start files can take a while.
 const PROMPT_LIMIT: Duration = Duration::from_secs(5);
 /// From entering the command to the call of the launcher.
+/// The session answers a prompt before this, also when the chat mod does not answer Stop.
+const HOOK_LIMIT: Duration = Duration::from_secs(5);
 const LAUNCHER_LIMIT: Duration = Duration::from_secs(3);
 /// The output of one event.
 const EVENT_BYTES: usize = 32 * 1024;
@@ -73,6 +76,14 @@ pub(super) struct Started {
     pub(super) run: u64,
 }
 
+/// What a hook of Claude Code prints.
+#[derive(Default)]
+pub(super) struct HookAnswer {
+    pub(super) output: Option<Value>,
+    /// The note that it holds. The session keeps it until the hook has it.
+    pub(super) note: Option<Note>,
+}
+
 pub(crate) struct Service {
     /// For its own threads.
     me: Weak<Service>,
@@ -103,6 +114,8 @@ struct Inner {
     /// The Claude Code that the launcher runs.
     run: Option<Run>,
     runs: u64,
+    /// Prompts whose hook waits for its answer, the oldest first.
+    prompts: VecDeque<std::sync::mpsc::Sender<Option<Note>>>,
     /// The session that ran last, for a page that reopens it.
     last_session: Option<String>,
     /// Where the output of the next terminal starts. Positions never repeat while the hub runs, so
@@ -157,6 +170,7 @@ impl Service {
                 link: None,
                 run: None,
                 runs: 0,
+                prompts: VecDeque::new(),
                 last_session: None,
                 next_start: 0,
             }),
@@ -198,8 +212,23 @@ impl Service {
                 Action::SendToMod { id, text } => {
                     inner.send_to_mod(&terminal_link::message(id, &text))
                 }
-                // The chat does not use the session yet.
-                Action::Refuse(_) | Action::AnswerPromptHook | Action::Save { .. } => {}
+                Action::SendStop { id } => inner.send_to_mod(&terminal_link::stop(id)),
+                Action::AnswerPromptHook { note } => {
+                    if let Some(prompt) = inner.prompts.pop_front() {
+                        // The hook may be gone; then the note stays due.
+                        let _ = prompt.send(note);
+                    }
+                }
+                Action::SaveNote(is_due) => {
+                    let now_ms = is_due.then(|| self.clock.now_ms());
+                    inner.save(|hub, chat| assistant::save_stop(hub, chat, now_ms));
+                }
+                Action::Save { id, delivery } => {
+                    inner.save(|hub, _| assistant::save_delivery(hub, id, delivery));
+                    self.news.send_replace(());
+                }
+                // The chat does not send over the session yet.
+                Action::Refuse(_) => {}
             }
         }
         if (inner.session.state(), inner.session.lock()) != before {
@@ -455,13 +484,13 @@ impl Service {
         }
     }
 
-    /// A hook of Claude Code in `shell`: what it prints, or nothing.
-    pub(super) fn hook_called(&self, shell: &Shell, input: &Value) -> Option<Value> {
+    /// A hook of Claude Code in `shell`. A prompt can wait for the answer to Stop.
+    pub(super) fn hook_called(&self, shell: &Shell, input: &Value) -> HookAnswer {
         let text = |name: &str| input[name].as_str().unwrap_or_default();
         let session = text("session_id");
         let mut inner = lock(&self.inner);
         if !inner.open.as_ref().is_some_and(|o| o.is(shell)) {
-            return None;
+            return HookAnswer::default();
         }
         match text("hook_event_name") {
             "SessionStart" if util::valid_id(session) => {
@@ -474,7 +503,15 @@ impl Service {
             }
             "UserPromptSubmit" => {
                 let text = text("prompt").to_owned();
+                let (answer, answered) = std::sync::mpsc::channel();
+                inner.prompts.push_back(answer);
                 self.handle(&mut inner, Input::PromptHook { text });
+                drop(inner);
+                let note = answered.recv_timeout(HOOK_LIMIT).ok().flatten();
+                return HookAnswer {
+                    output: note.map(|_| terminal_link::beside_the_prompt(STOP_NOTE)),
+                    note,
+                };
             }
             "PermissionRequest" => self.handle(&mut inner, Input::PromptOpen(true)),
             "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => {
@@ -483,7 +520,12 @@ impl Service {
             "Stop" | "StopFailure" => self.handle(&mut inner, Input::TurnEnded),
             _ => {}
         }
-        None
+        HookAnswer::default()
+    }
+
+    /// The hook has the answer with `note`.
+    pub(super) fn note_told(&self, note: Note) {
+        self.handle(&mut lock(&self.inner), Input::NoteTold(note));
     }
 
     /// Both views follow the session that Claude Code names, also after `/clear`.
@@ -499,9 +541,10 @@ impl Service {
         }
         let (hub, now_ms) = (&run.place.hub, self.clock.now_ms());
         match assistant::session_started(hub, session, &run.config, run.mode, now_ms) {
-            Ok(is_live) => {
-                let old_chat = !is_live;
-                self.handle(inner, Input::SessionStartHook { old_chat });
+            Ok(start) => {
+                let old_chat = start == SessionStart::OldChat;
+                let note = start == SessionStart::Followed { note: true };
+                self.handle(inner, Input::SessionStartHook { old_chat, note });
             }
             // The chat stays locked, because its messages could not be kept either.
             Err(e) => eprintln!("assistant: {}", e.message),
@@ -537,6 +580,7 @@ impl Service {
                 let why = Why::Stopped;
                 Input::ModGaveBack { id, why }
             }
+            ModSays::Stopped { id, stopped, held } => Input::ModStopped { id, stopped, held },
         };
         let mut inner = lock(&self.inner);
         if inner.is_run(run) {
@@ -746,6 +790,15 @@ impl Open {
 impl Inner {
     fn is_run(&self, number: u64) -> bool {
         self.run.as_ref().is_some_and(|r| r.number == number)
+    }
+
+    /// Writes to the chat of the session that runs.
+    fn save(&self, write: impl FnOnce(&Path, &str) -> Result<(), dtech_aidlc_core::ask::Refused>) {
+        if let Some(run) = &self.run {
+            if let Err(e) = write(&run.place.hub, &run.session) {
+                eprintln!("assistant: {}", e.message);
+            }
+        }
     }
 
     /// When the mod does not get it, its connection ends and the timers of the session count.

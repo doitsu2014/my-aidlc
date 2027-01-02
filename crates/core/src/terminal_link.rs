@@ -237,6 +237,12 @@ pub const HOOKS: [&str; 10] = [
     "StopFailure",
 ];
 
+/// What the `UserPromptSubmit` hook prints to tell Claude `note` beside the prompt.
+pub fn beside_the_prompt(note: &str) -> Value {
+    json!({"hookSpecificOutput":
+        {"hookEventName": "UserPromptSubmit", "additionalContext": note}})
+}
+
 /// What the hook prints for Claude Code; nothing for `None`.
 pub fn hook_answer(output: Option<Value>) -> Value {
     json!({ "output": output })
@@ -280,6 +286,11 @@ pub fn message(id: i64, text: &str) -> Value {
     json!({"id": id, "text": text})
 }
 
+/// Stop for the mod.
+pub fn stop(id: u64) -> Value {
+    json!({"id": id, "stop": true})
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModSays {
     /// A turn of the main conversation started or ended.
@@ -292,12 +303,27 @@ pub enum ModSays {
     Dropped(i64, String),
     /// The message that waited comes back because of Stop.
     Back(i64),
+    /// Its answer to Stop: whether a reply ran and was ended, and the messages that Claude Code has
+    /// already.
+    Stopped {
+        id: u64,
+        stopped: bool,
+        held: Vec<i64>,
+    },
 }
 
 impl ModSays {
     pub fn from_json(v: &Value) -> Option<ModSays> {
         if let Some(runs) = v["turn"].as_bool() {
             return Some(ModSays::Turn(runs));
+        }
+        if let Some(stopped) = v["stopped"].as_bool() {
+            let held = v["held"].as_array()?.iter();
+            return Some(ModSays::Stopped {
+                id: v["id"].as_u64()?,
+                stopped,
+                held: held.filter_map(Value::as_i64).collect(),
+            });
         }
         let (id, text) = (v["id"].as_i64()?, |name: &str| v[name].as_str());
         if let Some(entered) = text("entered") {
@@ -410,6 +436,14 @@ mod tests {
             Some(ModSays::Dropped(3, "busy".into()))
         );
         assert_eq!(read(json!({"id": 3, "back": true})), Some(ModSays::Back(3)));
+        assert_eq!(
+            read(json!({"id": 4, "stopped": true, "held": [3]})),
+            Some(ModSays::Stopped {
+                id: 4,
+                stopped: true,
+                held: vec![3]
+            })
+        );
         assert_eq!(read(json!({"id": 3})), None);
     }
 }

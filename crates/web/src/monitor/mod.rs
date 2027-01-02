@@ -93,6 +93,9 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
         if let Err(e) = dtech_aidlc_core::assistant::interrupt_messages(&h.path) {
             eprintln!("monitor: {}", e.message);
         }
+        if let Err(e) = dtech_aidlc_core::assistant::end_lost_deliveries(&h.path) {
+            eprintln!("monitor: {}", e.message);
+        }
         let now_ms = dtech_aidlc_core::util::now_ms();
         if let Err(e) = dtech_aidlc_core::assistant::end_lost_sessions(&h.path, now_ms) {
             eprintln!("monitor: {}", e.message);

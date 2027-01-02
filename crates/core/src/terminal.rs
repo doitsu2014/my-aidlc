@@ -26,6 +26,12 @@ pub const HANGUP_MS: i64 = 5_000;
 pub const START_MS: i64 = 20_000;
 /// Both confirmations of a message should come within this time while Claude is idle.
 pub const CONFIRM_MS: i64 = 10_000;
+/// How long a prompt waits for the chat mod's answer to Stop, which decides about the note.
+pub const STOP_MS: i64 = 2_000;
+/// Told to Claude beside the next message after Stop, because Claude Code does not tell it.
+pub const STOP_NOTE: &str =
+    "A person pressed Stop during your last reply. The action of that reply \
+    was ended. Do not repeat it and do not go on with it unless the person asks for that.";
 /// The longest chat message, in characters.
 pub const MAX_MESSAGE: usize = 8_000;
 
@@ -208,6 +214,8 @@ pub enum Delivery {
     /// The chat mod keeps it until Claude has finished.
     Waiting,
     Delivered,
+    /// Stop came too late for it: Claude answers it after the stopped reply.
+    DeliveredAfterStop,
     NotSent(Why),
     /// Not both confirmations came in time. A late one still counts.
     NotConfirmed,
@@ -216,12 +224,16 @@ pub enum Delivery {
 }
 
 impl Delivery {
+    /// The state in the row of the message.
     pub fn as_str(self) -> &'static str {
         match self {
             Delivery::Sending => "sending",
             Delivery::Waiting => "waiting",
             Delivery::Delivered => "delivered",
-            Delivery::NotSent(_) => "not_sent",
+            Delivery::DeliveredAfterStop => "delivered_after_stop",
+            Delivery::NotSent(Why::Stopped) => "not_sent_stopped",
+            Delivery::NotSent(Why::EscPressed) => "not_sent_esc",
+            Delivery::NotSent(Why::Refused) => "not_sent_refused",
             Delivery::NotConfirmed => "not_confirmed",
             Delivery::NotTaken => "not_taken",
         }
@@ -248,6 +260,10 @@ pub struct Message {
     delivery: Delivery,
     by_mod: bool,
     by_hook: bool,
+    /// Claude had begun with it when Stop was pressed, so Stop ended its reply.
+    begun_before_stop: bool,
+    /// The chat mod could not take it back at Stop.
+    held_at_stop: bool,
 }
 
 impl Message {
@@ -258,6 +274,8 @@ impl Message {
             delivery: Delivery::Sending,
             by_mod: false,
             by_hook: false,
+            begun_before_stop: false,
+            held_at_stop: false,
         }
     }
 
@@ -276,8 +294,20 @@ impl Message {
             Source::Hook => self.by_hook = true,
         }
         if self.by_mod && self.by_hook {
-            self.delivery = Delivery::Delivered;
+            self.delivery = if self.held_at_stop {
+                Delivery::DeliveredAfterStop
+            } else {
+                Delivery::Delivered
+            };
         }
+    }
+
+    fn stop_was_pressed(&mut self) {
+        self.begun_before_stop = self.by_hook;
+    }
+
+    fn held_at_stop(&mut self) {
+        self.held_at_stop = !self.begun_before_stop;
     }
 
     fn can_be_confirmed(&self) -> bool {
@@ -361,6 +391,8 @@ pub enum Input {
     SessionStartHook {
         /// The chat of this session is from before Terminal view.
         old_chat: bool,
+        /// Claude was not told yet about a Stop in this chat.
+        note: bool,
     },
     ModConnected,
     /// The helper of the chat mod is gone, but Claude Code may still run.
@@ -382,10 +414,22 @@ pub enum Input {
         id: i64,
         why: Why,
     },
+    /// A person pressed Stop.
+    Stop,
+    /// The chat mod's answer to Stop `id`.
+    ModStopped {
+        id: u64,
+        /// Whether a reply ran and was ended.
+        stopped: bool,
+        /// Messages that Claude Code has already; nobody can take them back.
+        held: Vec<i64>,
+    },
     /// The `UserPromptSubmit` hook; it waits for an answer.
     PromptHook {
         text: String,
     },
+    /// The hook got its answer with this note.
+    NoteTold(Note),
     TurnStarted,
     TurnEnded,
     /// A permission prompt or a question opened or closed.
@@ -398,7 +442,13 @@ pub enum Input {
 pub enum Timer {
     Start(u64),
     Confirm(u64),
+    /// For the Stop with this number.
+    Stop(u64),
 }
+
+/// A Stop that Claude is not told about yet, by the number of the Stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Note(u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -407,7 +457,15 @@ pub enum Action {
         text: String,
     },
     Refuse(Refusal),
-    AnswerPromptHook,
+    SendStop {
+        id: u64,
+    },
+    /// Answers the hook that waits longest, with the note about Stop if there is one.
+    AnswerPromptHook {
+        note: Option<Note>,
+    },
+    /// The row of the session says whether a note is due.
+    SaveNote(bool),
     /// The row of message `id` has this state now.
     Save {
         id: i64,
@@ -432,6 +490,19 @@ pub struct Session {
     prompt: bool,
     messages: Vec<Message>,
     timers: u64,
+    stops: u64,
+    /// The Stop that the chat mod has not answered yet.
+    stop: Option<PendingStop>,
+    note: Option<Note>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PendingStop {
+    id: u64,
+    /// Whether a reply ran when it was pressed.
+    turn: bool,
+    /// Prompts whose hook waits for the answer.
+    hooks: usize,
 }
 
 impl Session {
@@ -446,6 +517,9 @@ impl Session {
             prompt: false,
             messages: Vec::new(),
             timers: 0,
+            stops: 0,
+            stop: None,
+            note: None,
         }
     }
 
@@ -492,7 +566,8 @@ impl Session {
                 self.why = Some(LockReason::ClaudeTooOld);
                 actions
             }
-            Input::SessionStartHook { old_chat } => {
+            Input::SessionStartHook { old_chat, note } => {
+                self.note = note.then_some(Note(self.stops));
                 (self.hook, self.old_chat) = (true, old_chat);
                 (self.turn, self.prompt) = (false, false);
                 self.ready()
@@ -503,13 +578,20 @@ impl Session {
             }
             Input::ModLost => {
                 self.connected = false;
-                Vec::new()
+                self.stop_unanswered()
             }
             Input::Send { id, text } => self.send(id, text),
             Input::ModWaits { id } => self.change(id, Message::waits),
             Input::ModEntered { id, text } => self.change(id, |m| m.confirm(Source::Mod, &text)),
             Input::ModGaveBack { id, why } => self.change(id, |m| m.given_back(why)),
+            Input::Stop => self.press_stop(),
+            Input::ModStopped { id, stopped, held } => self.mod_stopped(id, stopped, &held),
             Input::PromptHook { text } => self.prompt_hook(&text),
+            Input::NoteTold(note) if self.note == Some(note) => {
+                self.note = None;
+                vec![Action::SaveNote(false)]
+            }
+            Input::NoteTold(_) => Vec::new(),
             Input::TurnStarted => {
                 self.turn = true;
                 Vec::new()
@@ -550,9 +632,10 @@ impl Session {
 
     fn claude_ended(&mut self) -> Vec<Action> {
         (self.turn, self.prompt) = (false, false);
-        let saved = self.change_all(|_| true, Message::claude_ended);
+        let mut actions = self.stop_unanswered();
+        actions.extend(self.change_all(|_| true, Message::claude_ended));
         self.messages.clear();
-        saved
+        actions
     }
 
     fn ready(&mut self) -> Vec<Action> {
@@ -587,9 +670,70 @@ impl Session {
             .iter()
             .find(|m| !m.by_hook && m.text == text)
             .map(|m| m.id);
-        let mut actions = vec![Action::AnswerPromptHook];
+        // The answer to Stop decides about the note, so the prompt waits for it.
+        let mut actions = match &mut self.stop {
+            Some(stop) => {
+                stop.hooks += 1;
+                Vec::new()
+            }
+            None => vec![Action::AnswerPromptHook { note: self.note }],
+        };
         if let Some(id) = named {
             actions.extend(self.change(id, |m| m.confirm(Source::Hook, text)));
+        }
+        actions
+    }
+
+    fn press_stop(&mut self) -> Vec<Action> {
+        if let Some(reason) = self.lock() {
+            return vec![Action::Refuse(Refusal::Locked(reason))];
+        }
+        let mut actions = self.stop_unanswered();
+        for m in &mut self.messages {
+            m.stop_was_pressed();
+        }
+        self.stops += 1;
+        let id = self.stops;
+        self.stop = Some(PendingStop {
+            id,
+            turn: self.turn,
+            hooks: 0,
+        });
+        actions.push(Action::SendStop { id });
+        actions.push(Action::SetTimer {
+            timer: Timer::Stop(id),
+            after_ms: STOP_MS,
+        });
+        actions
+    }
+
+    fn mod_stopped(&mut self, id: u64, stopped: bool, held: &[i64]) -> Vec<Action> {
+        let mut actions = self.change_all(|m| held.contains(&m.id), Message::held_at_stop);
+        // A late answer changes nothing about the note: the waiting prompt has gone on.
+        if self.stop.is_some_and(|s| s.id == id) {
+            actions.extend(self.stop_done(stopped));
+        }
+        actions
+    }
+
+    /// Nobody knows whether the reply was ended, so Claude is told when one ran.
+    fn stop_unanswered(&mut self) -> Vec<Action> {
+        let ran = self.stop.is_some_and(|s| s.turn);
+        self.stop_done(ran)
+    }
+
+    fn stop_done(&mut self, stopped: bool) -> Vec<Action> {
+        let Some(stop) = self.stop.take() else {
+            return Vec::new();
+        };
+        let mut actions = Vec::new();
+        if stopped {
+            self.note = Some(Note(stop.id));
+            actions.push(Action::SaveNote(true));
+        }
+        for n in 0..stop.hooks {
+            let note = self.note.filter(|_| n == 0);
+            actions.push(Action::AnswerPromptHook { note });
         }
         actions
     }
@@ -604,6 +748,7 @@ impl Session {
             Timer::Confirm(n) if n == self.timers && !self.turn => {
                 self.change_all(|_| true, Message::time_is_up)
             }
+            Timer::Stop(id) if self.stop.is_some_and(|s| s.id == id) => self.stop_unanswered(),
             _ => Vec::new(),
         }
     }
@@ -1024,7 +1169,10 @@ mod tests {
 
     // Session
 
-    const STARTED: Input = Input::SessionStartHook { old_chat: false };
+    const STARTED: Input = Input::SessionStartHook {
+        old_chat: false,
+        note: false,
+    };
 
     fn starting() -> Session {
         let mut s = Session::new(State::Closed);
@@ -1099,7 +1247,10 @@ mod tests {
     fn old_chat_resumed_in_the_terminal_locks_the_chat_until_another_session() {
         let mut s = live();
 
-        s.handle(Input::SessionStartHook { old_chat: true });
+        s.handle(Input::SessionStartHook {
+            old_chat: true,
+            note: false,
+        });
         assert_eq!(
             (s.state(), s.lock()),
             (State::Live, Some(LockReason::OldChat))
@@ -1143,7 +1294,7 @@ mod tests {
     }
 
     #[test]
-    fn message_confirmed_by_mod_and_hook_in_any_order_is_delivered() {
+    fn hook_before_mod_answer_and_after_it_gives_delivered() {
         for inputs in [
             [entered(1, "hello"), hook("hello")],
             [hook("hello"), entered(1, "hello")],
@@ -1154,7 +1305,7 @@ mod tests {
 
             let actions: Vec<Action> = inputs.into_iter().flat_map(|i| s.handle(i)).collect();
 
-            assert!(actions.contains(&Action::AnswerPromptHook));
+            assert!(actions.contains(&Action::AnswerPromptHook { note: None }));
             assert_eq!(actions.last(), Some(&save(1, Delivery::Delivered)));
         }
     }
@@ -1204,7 +1355,7 @@ mod tests {
     }
 
     #[test]
-    fn message_refusals_come_in_order() {
+    fn refusals_come_in_order() {
         let refused = |s: &mut Session, text: &str| send(s, 9, text);
         let mut locked = Session::new(State::Shell);
         let mut s = live();
@@ -1225,6 +1376,165 @@ mod tests {
             [Action::Refuse(Refusal::PromptOpen)]
         );
         assert_eq!(waits, [Action::Refuse(Refusal::MessageWaits)]);
+    }
+
+    // Stop
+
+    /// Presses Stop; its number.
+    fn stop(s: &mut Session) -> u64 {
+        match s.handle(Input::Stop)[..] {
+            [Action::SendStop { id }, Action::SetTimer { .. }] => id,
+            ref other => panic!("{other:?}"),
+        }
+    }
+
+    fn stopped(id: u64, stopped: bool, held: &[i64]) -> Input {
+        let held = held.to_vec();
+        Input::ModStopped { id, stopped, held }
+    }
+
+    /// Whether the answers to the hook hold the note, in order.
+    fn notes(actions: &[Action]) -> Vec<bool> {
+        let note = |a: &Action| match a {
+            Action::AnswerPromptHook { note } => Some(note.is_some()),
+            _ => None,
+        };
+        actions.iter().filter_map(note).collect()
+    }
+
+    /// Enters a prompt and tells the session that its hook was answered.
+    fn answered_prompt(s: &mut Session) -> Vec<bool> {
+        let actions = s.handle(hook("next"));
+        for a in &actions {
+            if let Action::AnswerPromptHook { note: Some(note) } = a {
+                assert_eq!(s.handle(Input::NoteTold(*note)), [Action::SaveNote(false)]);
+            }
+        }
+        notes(&actions)
+    }
+
+    #[test]
+    fn stop_while_the_chat_is_locked_is_refused() {
+        assert_eq!(
+            Session::new(State::Shell).handle(Input::Stop),
+            [Action::Refuse(Refusal::Locked(LockReason::NoClaude))]
+        );
+    }
+
+    #[test]
+    fn stop_without_a_turn_leaves_no_note() {
+        let mut s = live();
+
+        let id = stop(&mut s);
+        assert_eq!(s.handle(stopped(id, false, &[])), []);
+        assert_eq!(answered_prompt(&mut s), [false]);
+
+        // Also when the mod does not answer.
+        s.handle(Input::TurnEnded);
+        let id = stop(&mut s);
+        assert_eq!(s.handle(Input::TimeIsUp(Timer::Stop(id))), []);
+        assert_eq!(answered_prompt(&mut s), [false]);
+    }
+
+    #[test]
+    fn one_note_for_one_stop() {
+        let mut s = live();
+        s.handle(Input::TurnStarted);
+        let id = stop(&mut s);
+        assert_eq!(s.handle(stopped(id, true, &[])), [Action::SaveNote(true)]);
+
+        // The answer could not be written, so the note is still due.
+        assert_eq!(notes(&s.handle(hook("lost"))), [true]);
+
+        assert_eq!(answered_prompt(&mut s), [true]);
+        assert_eq!(answered_prompt(&mut s), [false]);
+        assert_eq!(s.handle(stopped(id, true, &[])), []);
+        assert_eq!(answered_prompt(&mut s), [false]);
+    }
+
+    #[test]
+    fn note_of_a_second_stop_is_not_cleared_by_the_first() {
+        let mut s = live();
+        s.handle(Input::TurnStarted);
+        let first = stop(&mut s);
+        s.handle(stopped(first, true, &[]));
+        let second = stop(&mut s);
+        s.handle(stopped(second, true, &[]));
+
+        assert_eq!(s.handle(Input::NoteTold(Note(first))), []);
+
+        assert_eq!(answered_prompt(&mut s), [true]);
+    }
+
+    #[test]
+    fn note_from_before_reopen_reaches_the_next_prompt() {
+        let mut s = live();
+        s.handle(Input::SessionStartHook {
+            old_chat: false,
+            note: true,
+        });
+
+        assert_eq!(answered_prompt(&mut s), [true]);
+        assert_eq!(answered_prompt(&mut s), [false]);
+    }
+
+    #[test]
+    fn held_message_hook_before_the_stop_answer_still_gets_the_note() {
+        let mut s = live();
+        send(&mut s, 1, "hello");
+        s.handle(Input::TurnStarted);
+        let id = stop(&mut s);
+
+        assert_eq!(s.handle(hook("hello")), []);
+        let actions = s.handle(stopped(id, true, &[1]));
+        assert_eq!(notes(&actions), [true]);
+
+        assert_eq!(
+            s.handle(entered(1, "hello")),
+            [save(1, Delivery::DeliveredAfterStop)]
+        );
+    }
+
+    #[test]
+    fn message_whose_reply_stop_ended_is_not_late() {
+        let mut s = live();
+        send(&mut s, 1, "hello");
+        s.handle(hook("hello"));
+
+        let id = stop(&mut s);
+        s.handle(stopped(id, true, &[1]));
+
+        assert_eq!(
+            s.handle(entered(1, "hello")),
+            [save(1, Delivery::Delivered)]
+        );
+    }
+
+    #[test]
+    fn link_lost_during_stop_keeps_the_note_if_a_turn_ran() {
+        for (turn, after) in [(true, vec![Action::SaveNote(true)]), (false, vec![])] {
+            for lost in [Input::ModLost, Input::Terminal(Event::ClaudeEnded)] {
+                let mut s = live();
+                if turn {
+                    s.handle(Input::TurnStarted);
+                }
+                stop(&mut s);
+
+                assert_eq!(s.handle(lost), after);
+            }
+        }
+    }
+
+    #[test]
+    fn prompt_waits_for_the_answer_to_stop_only_until_its_time_is_up() {
+        let mut s = live();
+        s.handle(Input::TurnStarted);
+        let id = stop(&mut s);
+        assert_eq!(s.handle(hook("typed")), []);
+
+        let actions = s.handle(Input::TimeIsUp(Timer::Stop(id)));
+
+        assert_eq!(notes(&actions), [true]);
     }
 
     // Ports

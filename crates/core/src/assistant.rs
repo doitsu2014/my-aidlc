@@ -8,6 +8,7 @@
 use crate::ask::{refuse, Refused};
 use crate::audit::{self, Scope, Via};
 use crate::task::{self, Edit, TaskType};
+use crate::terminal::Delivery;
 use crate::{db, images, intent, runner, terminal, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
@@ -562,15 +563,26 @@ pub fn require_chat(hub: &Path, chat: &str) -> Result<(), Refused> {
     Ok(())
 }
 
+/// What the hub knows about the chat of a session that starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionStart {
+    /// From before Terminal view: it has no session of this kind and gets none.
+    OldChat,
+    Followed {
+        /// Claude was not told yet that a person pressed Stop.
+        note: bool,
+    },
+}
+
 /// A live session of Claude Code runs in the terminal, and its id is the chat's. Adds the chat when
-/// it is new. Returns false for an old chat, which has no session of this kind and gets none.
+/// it is new.
 pub fn session_started(
     hub: &Path,
     chat: &str,
     config: &Path,
     mode: terminal::Mode,
     now_ms: i64,
-) -> Result<bool, Refused> {
+) -> Result<SessionStart, Refused> {
     let mut c = open()?;
     let tx = db::immediate(&mut c).map_err(unavailable)?;
     let key = db::key(hub);
@@ -583,7 +595,7 @@ pub fn session_started(
         .map_err(unavailable)?
         == 1;
     if !is_new && !has_session_in(&tx, hub, chat)? {
-        return Ok(false);
+        return Ok(SessionStart::OldChat);
     }
     tx.execute(
         "INSERT INTO assistant_sessions(hub, chat, config, mode) VALUES(?1, ?2, ?3, ?4)
@@ -592,8 +604,26 @@ pub fn session_started(
         params![key, chat, config.display().to_string(), mode.as_str()],
     )
     .map_err(unavailable)?;
+    let note = tx
+        .query_row(
+            "SELECT stopped_ms IS NOT NULL FROM assistant_sessions WHERE hub = ?1 AND chat = ?2",
+            params![key, chat],
+            |r| r.get(0),
+        )
+        .map_err(unavailable)?;
     tx.commit().map_err(unavailable)?;
-    Ok(true)
+    Ok(SessionStart::Followed { note })
+}
+
+/// Keeps when a person pressed Stop until Claude was told; `None` afterwards.
+pub fn save_stop(hub: &Path, chat: &str, stopped_ms: Option<i64>) -> Result<(), Refused> {
+    open()?
+        .execute(
+            "UPDATE assistant_sessions SET stopped_ms = ?3 WHERE hub = ?1 AND chat = ?2",
+            params![db::key(hub), chat, stopped_ms],
+        )
+        .map(drop)
+        .map_err(unavailable)
 }
 
 /// Whether the chat can go on in the terminal.
@@ -727,6 +757,31 @@ pub(crate) fn add_message_in(
     )
     .map_err(unavailable)?;
     Ok(c.last_insert_rowid())
+}
+
+/// What happened to a message of a person on its way to Claude. Its text stays.
+pub fn save_delivery(hub: &Path, id: i64, delivery: Delivery) -> Result<(), Refused> {
+    open()?
+        .execute(
+            "UPDATE assistant_messages SET state = ?3
+             WHERE hub = ?1 AND id = ?2 AND role = 'person'",
+            params![db::key(hub), id, delivery.as_str()],
+        )
+        .map(drop)
+        .map_err(unavailable)
+}
+
+/// At the start of the hub: nobody can confirm any more what was under way. Nothing is sent again.
+pub fn end_lost_deliveries(hub: &Path) -> Result<(), Refused> {
+    let [sending, waiting, not_taken] =
+        [Delivery::Sending, Delivery::Waiting, Delivery::NotTaken].map(Delivery::as_str);
+    open()?
+        .execute(
+            "UPDATE assistant_messages SET state = ?4 WHERE hub = ?1 AND state IN (?2, ?3)",
+            params![db::key(hub), sending, waiting, not_taken],
+        )
+        .map(drop)
+        .map_err(unavailable)
 }
 
 /// Replaces the text of a message that is being written.
@@ -1116,7 +1171,7 @@ mod tests {
         v["id"].as_str().unwrap().to_owned()
     }
 
-    fn start_session(hub: &Path, chat: &str) -> bool {
+    fn start_session(hub: &Path, chat: &str) -> SessionStart {
         session_started(hub, chat, Path::new("/c"), terminal::Mode::Manual, NOW).unwrap()
     }
 
@@ -1130,8 +1185,9 @@ mod tests {
     fn session_start_adds_its_chat_and_never_takes_an_old_one() {
         let (hub, old) = hub("session-start");
 
-        assert!(start_session(&hub, "new"));
-        assert!(!start_session(&hub, &old));
+        let followed = SessionStart::Followed { note: false };
+        assert_eq!(start_session(&hub, "new"), followed);
+        assert_eq!(start_session(&hub, &old), SessionStart::OldChat);
 
         assert!(has_session(&hub, "new").unwrap());
         assert!(!has_session(&hub, &old).unwrap());
@@ -1149,8 +1205,59 @@ mod tests {
 
         assert_eq!(end_reason(&hub, "a").as_deref(), Some("ended"));
         assert_eq!(end_reason(&hub, "b").as_deref(), Some("hub_restarted"));
-        assert!(start_session(&hub, "b"));
+        start_session(&hub, "b");
         assert_eq!(end_reason(&hub, "b"), None);
+    }
+
+    #[test]
+    fn stop_is_kept_over_a_new_start_until_claude_was_told() {
+        let (hub, _) = hub("session-stop");
+        start_session(&hub, "a");
+
+        save_stop(&hub, "a", Some(NOW)).unwrap();
+        session_ended(&hub, "a", "ended", NOW).unwrap();
+        assert_eq!(
+            start_session(&hub, "a"),
+            SessionStart::Followed { note: true }
+        );
+
+        save_stop(&hub, "a", None).unwrap();
+        assert_eq!(
+            start_session(&hub, "a"),
+            SessionStart::Followed { note: false }
+        );
+    }
+
+    #[test]
+    fn messages_under_way_when_the_hub_stopped_are_not_taken() {
+        let (hub, chat) = hub("deliveries");
+        let states = [
+            (Delivery::Sending, "not_taken"),
+            (Delivery::Waiting, "not_taken"),
+            (Delivery::Delivered, "delivered"),
+            (Delivery::NotConfirmed, "not_confirmed"),
+        ];
+        let add = || {
+            let (role, state) = (Role::Person, MessageState::Done);
+            add_message(&hub, &chat, role, state, "kept text", NOW).unwrap()
+        };
+        let ids = states.map(|(delivery, _)| {
+            let id = add();
+            save_delivery(&hub, id, delivery).unwrap();
+            id
+        });
+
+        end_lost_deliveries(&hub).unwrap();
+
+        let shown = messages(&hub, &chat, 0).unwrap();
+        for (id, (_, after)) in ids.into_iter().zip(states) {
+            let rows = shown.as_array().unwrap();
+            let row = rows.iter().find(|m| m["id"] == id).unwrap();
+            assert_eq!(
+                (&row["state"], &row["text"]),
+                (&json!(after), &json!("kept text"))
+            );
+        }
     }
 
     #[test]

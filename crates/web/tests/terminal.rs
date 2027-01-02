@@ -871,3 +871,57 @@ fn session_row_ends_with_the_claude_of_the_terminal() {
     let ended = Some("ended".to_owned());
     wait_for("end", || hub.session_row(&session).unwrap().1 == ended);
 }
+
+/// AC9: only what a person types and the fixed start line get to the terminal.
+#[test]
+fn chat_text_has_no_way_to_the_pty() {
+    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/src");
+    // Without spaces, comments and tests.
+    let code = |file: &Path| -> String {
+        let text = std::fs::read_to_string(file).unwrap();
+        let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let lines = text.lines().filter(|l| !l.trim_start().starts_with("//"));
+        lines.flat_map(str::split_whitespace).collect()
+    };
+    let users = |files: &Path, word: &str| -> Vec<String> {
+        let all = files_under(files);
+        let rust = all
+            .iter()
+            .filter(|f| f.extension().is_some_and(|e| e == "rs"));
+        let with = rust.filter(|f| code(f).contains(word));
+        with.map(|f| f.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // The trait that writes, and who can call it.
+    for word in ["Pty,", "Pty}", "Pty;", "::Pty"] {
+        let found = users(&web, word);
+        assert!(
+            found.iter().all(|f| f == "terminal_service.rs"),
+            "{found:?}"
+        );
+    }
+    assert_eq!(users(&core, "pty.write("), ["terminal.rs"]);
+    assert_eq!(users(&web, "terminal::enter("), ["terminal_service.rs"]);
+
+    let service = code(&web.join("monitor/terminal_service.rs"));
+    let (before, after) = service.split_once("shell.write(").unwrap();
+    assert!(after.starts_with("text.as_bytes())") && !after.contains("shell.write("));
+    let function = &before[before.rfind("fn").unwrap()..];
+    assert!(
+        function.starts_with("fninput(&self,text:&str)"),
+        "{function}"
+    );
+    assert_eq!(service.matches("terminal::enter(").count(), 1);
+    assert_eq!(service.matches("&command,").count(), 1);
+
+    // Only the route for typed text calls it.
+    assert_eq!(users(&web.join("monitor"), ".input("), ["terminal.rs"]);
+    assert_eq!(
+        code(&web.join("monitor/terminal.rs"))
+            .matches(".input(")
+            .count(),
+        1
+    );
+}

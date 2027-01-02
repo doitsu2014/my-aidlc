@@ -102,18 +102,16 @@ fn answer(request: &Value, has_tools: bool) -> (Value, Vec<String>) {
         .as_array()
         .and_then(|m| m.iter().rev().find(|m| m["role"] == "user").cloned());
     let content = last.map(|m| m["content"].clone()).unwrap_or_default();
-    let is_result = content
-        .as_array()
-        .is_some_and(|c| c.iter().any(|b| b["type"] == "tool_result"));
-    if is_result {
-        return text(vec!["TOOL DONE".into()]);
-    }
-    let said = said(request);
+    // What the person said after an interrupted tool comes in one message with its result.
+    let blocks = content.as_array().cloned().unwrap_or_default();
+    let result = blocks.iter().rposition(|b| b["type"] == "tool_result");
+    let said = match result {
+        Some(n) => texts(&json!(blocks[n..])),
+        None => texts(&content),
+    };
     let asked = |word: &str| {
-        said.iter()
-            .rev()
-            .find_map(|s| s.strip_prefix(word))
-            .filter(|_| has_tools)
+        let found = said.iter().rev().find_map(|s| s.strip_prefix(word));
+        found.filter(|_| has_tools)
     };
     if let Some(command) = asked("DOBASH ") {
         return tool(
@@ -133,7 +131,10 @@ fn answer(request: &Value, has_tools: bool) -> (Value, Vec<String>) {
         return tool("ExitPlanMode", &json!({"plan": "# Plan\n\nstep one"}));
     }
     if asked("DOSLOW").is_some() {
-        return text((0..60).map(|n| format!("slow{n} ")).collect());
+        return text((0..60).map(|n| format!("slow{n}\n\n")).collect());
+    }
+    if result.is_some() {
+        return text(vec!["TOOL DONE".into()]);
     }
     let echo = said.last().map(|s| s.chars().take(60).collect::<String>());
     text(vec![format!("ECHO {}", echo.unwrap_or_default())])

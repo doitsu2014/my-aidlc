@@ -1,7 +1,7 @@
 //! The hub's end of the private socket of its terminal: who may connect, and one thread for each
 //! connection. What is said is handled by `terminal_service`.
 
-use super::terminal_service::{Service, Started};
+use super::terminal_service::{HookAnswer, Service, Started};
 use dtech_aidlc_core::terminal_link::{self, Caller, Connection, Folder, ModSays, Report};
 use dtech_aidlc_core::terminal_pty::Shell;
 use std::io;
@@ -110,8 +110,11 @@ fn serve(service: &Weak<Service>, shell: &Weak<Shell>, stream: UnixStream) {
             serve_launcher(&service, &shell, connection, pid, resume.as_deref());
         }
         Caller::Hook(input) => {
-            let output = service.hook_called(&shell, &input);
-            let _ = connection.send(&terminal_link::hook_answer(output));
+            let HookAnswer { output, note } = service.hook_called(&shell, &input);
+            let sent = connection.send(&terminal_link::hook_answer(output));
+            if let (Ok(()), Some(note)) = (sent, note) {
+                service.note_told(note);
+            }
         }
         Caller::Mod => serve_mod(&service, &shell, connection),
     }

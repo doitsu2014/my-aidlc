@@ -1,7 +1,9 @@
 //! Contract with the real `claude` in the hub's terminal: a real hub, a scripted model on
 //! 127.0.0.1, and a person who types. No login and no real key.
 
+mod bench;
 mod hub_tests;
+mod message_tests;
 mod model;
 
 use dtech_aidlc_core::audit::{self, Scope, Via};
@@ -35,6 +37,25 @@ fn wait(what: &str, seconds: u64, mut is_so: impl FnMut() -> bool) {
 
 fn pause(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
+}
+
+/// The visible text without spaces, because Claude Code moves the cursor instead.
+fn visible(shown: &[u8]) -> String {
+    let (text, mut plain) = (String::from_utf8_lossy(shown), String::new());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            let kind = chars.next();
+            if kind == Some('[') {
+                chars.by_ref().find(|c| ('@'..='~').contains(c));
+            } else if kind == Some(']') {
+                chars.by_ref().find(|c| *c == '\u{7}');
+            }
+        } else if !c.is_whitespace() {
+            plain.push(c);
+        }
+    }
+    plain
 }
 
 /// The folders of one test: a hub, its home and the home of a person who uses Claude Code for the
@@ -147,6 +168,17 @@ impl Places {
             })
             .map(str::to_owned)
             .collect()
+    }
+}
+
+impl Places {
+    /// The process of Claude Code itself.
+    fn claude_pid(&self, session: &str) -> String {
+        let all = self.processes(session);
+        let is_claude = |l: &&String| l.contains("--settings") && !l.contains("dtech-aidlc-web");
+        let line = all.iter().find(is_claude);
+        let line = line.unwrap_or_else(|| panic!("no claude in {all:#?}"));
+        line.split_whitespace().next().unwrap().to_owned()
     }
 }
 
@@ -270,24 +302,8 @@ impl Hub {
         self.type_keys("\r");
     }
 
-    /// The visible text without spaces, because Claude Code moves the cursor instead.
     fn screen(&self) -> String {
-        let shown = self.shown.lock().unwrap().clone();
-        let (text, mut plain) = (String::from_utf8_lossy(&shown).into_owned(), String::new());
-        let mut chars = text.chars();
-        while let Some(c) = chars.next() {
-            if c == '\u{1b}' {
-                let kind = chars.next();
-                if kind == Some('[') {
-                    chars.by_ref().find(|c| ('@'..='~').contains(c));
-                } else if kind == Some(']') {
-                    chars.by_ref().find(|c| *c == '\u{7}');
-                }
-            } else if !c.is_whitespace() {
-                plain.push(c);
-            }
-        }
-        plain
+        visible(&self.shown.lock().unwrap())
     }
 
     fn wait_for_screen(&self, text: &str) {
@@ -351,13 +367,8 @@ impl Hub {
         wait("end of claude", 10, || self.view()["state"] == "shell");
     }
 
-    /// The process of Claude Code itself.
     fn claude_pid(&self) -> String {
-        let all = self.places.processes(&self.session());
-        let is_claude = |l: &&String| l.contains("--settings") && !l.contains("dtech-aidlc-web");
-        let line = all.iter().find(is_claude);
-        let line = line.unwrap_or_else(|| panic!("no claude in {all:#?}"));
-        line.split_whitespace().next().unwrap().to_owned()
+        self.places.claude_pid(&self.session())
     }
 
     /// The rows of `assistant_sessions`: chat, mode and reason.
