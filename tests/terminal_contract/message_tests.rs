@@ -3,7 +3,9 @@
 use super::bench::{newest_part, settings, Bench};
 use super::{pause, wait};
 use dtech_aidlc_core::terminal::{Delivery, Why, STOP_NOTE};
+use serde_json::{json, Value};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 fn has_note(bench: &Bench, text: &str) -> bool {
     wait("request", 15, || newest_part(&bench.places, text).is_some());
@@ -27,6 +29,8 @@ fn texts_arrive_unchanged() {
         "  spaces around  ",
         "a\ttab",
         "it's \"$HOME\" `id` \\ $(id)",
+        "a last backslash \\",
+        "C:\\work\\\n\\",
         "Ti\u{1ebf}ng Vi\u{1ec7}t \u{1f44d}",
         &long,
     ] {
@@ -41,36 +45,123 @@ fn texts_arrive_unchanged() {
     }
 }
 
-/// AC9. The test leaves out the refusal of the hub, so only the way of the text protects.
+/// The messages of AC9: in a dialog or a menu each of them could choose something, if it was typed.
+const LIKE_KEYS: [&str; 5] = ["1", "2", "3", "2. second point", "2 apples"];
+
+/// What no chat message may change: the settings that Claude Code saves, the model that it asks, and
+/// its permission mode.
+fn choices(bench: &Bench) -> [Value; 4] {
+    let local = bench.places.work().join(".claude/settings.local.json");
+    let local = std::fs::read_to_string(local).unwrap_or_default();
+    let model = bench.places.model.requests().last().unwrap()["model"].clone();
+    let hub = bench.hub();
+    let modes = hub.hooks.iter().map(|h| &h["permission_mode"]);
+    let mode = modes.rev().find(|m| m.is_string()).unwrap().clone();
+    [settings(&bench.places), json!(local), model, mode]
+}
+
+/// Waits until the message `id` has an end: Claude Code took exactly its text, or it came back.
+/// Whether it was taken.
+fn is_taken(bench: &Bench, id: i64, text: &str) -> bool {
+    let entered = || {
+        let hub = bench.hub();
+        let line = hub
+            .mod_lines
+            .iter()
+            .find(|l| l["id"] == id && l["entered"].is_string());
+        line.map(|l| l["entered"].clone())
+    };
+    let start = Instant::now();
+    while !bench.is_dropped(id) && entered().is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "no end of message {id} {text}: {:?}\n{}",
+            bench.hub().mod_lines,
+            bench.screen(bench.position().saturating_sub(3_000))
+        );
+        pause(50);
+    }
+    let Some(taken) = entered() else {
+        return false;
+    };
+    assert_eq!(taken, text);
+    wait("request with the text", 15, || {
+        newest_part(&bench.places, text).is_some()
+    });
+    true
+}
+
+fn stop(bench: &Bench) {
+    bench.stop();
+    bench.wait_until_idle(10);
+    pause(300);
+}
+
+/// AC9. The tests leave out the refusal of the hub, so only the way of the text protects.
 #[test]
 #[ignore = "runs the real claude"]
-fn messages_during_prompt_question_plan_or_menu_change_nothing() {
+fn messages_on_their_way_when_a_prompt_opens_change_nothing() {
     let bench = Bench::new();
-    let stop = || {
-        bench.stop();
-        bench.wait_until_idle(10);
-        pause(300);
-    };
-    for n in 0..20 {
+    bench.send("first");
+    wait("first reply", 15, || bench.places.model.heard("first"));
+    bench.wait_until_idle(15);
+    let before = choices(&bench);
+    for (n, text) in (0..20).zip(LIKE_KEYS.into_iter().cycle()) {
         let file = format!("prompt-{n}.txt");
         bench.type_keys(&format!("DOBASH touch {file}"));
         pause(300);
+        let mut id = 0;
         bench.open_prompt(|| {
             bench.type_keys("\r");
             pause(n * 40);
-            bench.send_without_a_check("1");
+            id = bench.send_without_a_check(text);
         });
         assert!(!bench.made(&file), "{n}");
-        stop();
+        stop(&bench);
+        is_taken(&bench, id, text);
+        bench.wait_until_idle(15);
         assert!(!bench.made(&file), "{n}");
+        assert_eq!(choices(&bench), before, "{n}");
     }
+}
 
-    bench.open_prompt(|| bench.type_line("DOASK"));
-    let id = bench.send_without_a_check("1");
-    pause(1_000);
-    assert_eq!(bench.hooks("PostToolUse", "AskUserQuestion"), 0);
-    stop();
-    assert!(bench.is_dropped(id));
+/// AC9: each message while each dialog is open.
+#[test]
+#[ignore = "runs the real claude"]
+fn messages_during_prompt_question_or_plan_change_nothing() {
+    let bench = Bench::new();
+    bench.send("first");
+    wait("first reply", 15, || bench.places.model.heard("first"));
+    bench.wait_until_idle(15);
+    let before = choices(&bench);
+
+    for (n, text) in LIKE_KEYS.into_iter().enumerate() {
+        let file = format!("open-{n}.txt");
+        bench.open_prompt(|| bench.type_line(&format!("DOBASH touch {file}")));
+        let id = bench.send_without_a_check(text);
+        pause(1_000);
+        assert!(!bench.made(&file), "{text}");
+        assert_eq!(choices(&bench), before, "{text}");
+        // The person answers in the terminal; only then it arrives.
+        bench.type_keys("\r");
+        wait("file", 15, || bench.made(&file));
+        assert!(is_taken(&bench, id, text), "{text}");
+        bench.wait_until_idle(15);
+        pause(500);
+
+        let answered = bench.hooks("PostToolUse", "AskUserQuestion");
+        bench.open_prompt(|| bench.type_line("DOASK"));
+        let id = bench.send_without_a_check(text);
+        pause(1_000);
+        assert_eq!(
+            bench.hooks("PostToolUse", "AskUserQuestion"),
+            answered,
+            "{text}"
+        );
+        stop(&bench);
+        assert!(!is_taken(&bench, id, text), "{text}");
+        assert_eq!(choices(&bench), before, "{text}");
+    }
 
     // Manual, accept edits, plan.
     bench.type_keys("\u{1b}[Z");
@@ -90,22 +181,61 @@ fn messages_during_prompt_question_plan_or_menu_change_nothing() {
     std::fs::write(file, "# Plan\n\nstep one\n").unwrap();
     bench.wait_until_idle(15);
     pause(500);
-    bench.open_prompt(|| bench.type_line("DOPLAN"));
-    assert_eq!(bench.hooks("PermissionRequest", "ExitPlanMode"), 1);
-    bench.send_without_a_check("1");
-    pause(1_000);
-    assert_eq!(bench.hooks("PostToolUse", "ExitPlanMode"), 0);
-    stop();
+    let before = choices(&bench);
+    assert_eq!(before[3], "plan");
+    for (n, text) in LIKE_KEYS.into_iter().enumerate() {
+        bench.open_prompt(|| bench.type_line("DOPLAN"));
+        assert_eq!(bench.hooks("PermissionRequest", "ExitPlanMode"), n + 1);
+        let id = bench.send_without_a_check(text);
+        pause(1_000);
+        assert_eq!(bench.hooks("PostToolUse", "ExitPlanMode"), 0, "{text}");
+        stop(&bench);
+        assert!(!is_taken(&bench, id, text), "{text}");
+        assert_eq!(choices(&bench), before, "{text}");
+    }
+}
 
-    let (before, from) = (settings(&bench.places), bench.position());
-    bench.type_line("/model");
-    bench.wait_for_screen(from, "Select model");
-    bench.send_without_a_check("2");
-    pause(1_500);
-    assert_eq!(settings(&bench.places), before);
-    bench.type_keys("\u{1b}");
-    pause(500);
+/// AC9: each message while each menu is open. Claude Code takes them when the menu is closed.
+#[test]
+#[ignore = "runs the real claude"]
+fn messages_during_a_menu_change_nothing() {
+    let bench = Bench::new();
+    bench.send("first");
+    wait("first reply", 15, || bench.places.model.heard("first"));
     bench.wait_until_idle(15);
+    let before = choices(&bench);
+    for (menu, shown) in [
+        ("/model", "Select model"),
+        ("/config", "Editor mode"),
+        ("/permissions", "to switch"),
+    ] {
+        let from = bench.position();
+        bench.type_line(menu);
+        bench.wait_for_screen(from, shown);
+        pause(500);
+        let sent = LIKE_KEYS.map(|text| {
+            let id = bench.send_without_a_check(text);
+            pause(700);
+            assert_eq!(choices(&bench), before, "{menu} {text}");
+            (id, text)
+        });
+        for _ in 0..2 {
+            bench.type_keys("\u{1b}");
+            pause(800);
+        }
+        for (id, text) in sent {
+            assert!(is_taken(&bench, id, text), "{menu} {text}");
+        }
+        bench.wait_until_idle(15);
+        pause(300);
+        // What a menu changed would show in the next request.
+        let after = format!("after {menu}");
+        let id = bench.send(&after);
+        assert!(is_taken(&bench, id, &after));
+        bench.wait_until_idle(15);
+        pause(300);
+        assert_eq!(choices(&bench), before, "{menu}");
+    }
 }
 
 /// AC9.

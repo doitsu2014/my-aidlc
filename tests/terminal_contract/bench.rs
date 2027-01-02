@@ -466,7 +466,9 @@ pub fn newest_part(places: &Places, text: &str) -> Option<Vec<String>> {
             .iter()
             .flat_map(|m| super::model::texts(&m["content"]))
             .collect();
-        texts.iter().any(|t| t == text).then_some(texts)
+        // Claude Code ends each of several messages in one request with a line break.
+        let is_it = |t: &String| t == text || t.strip_suffix('\n') == Some(text);
+        texts.iter().any(is_it).then_some(texts)
     })
 }
 
