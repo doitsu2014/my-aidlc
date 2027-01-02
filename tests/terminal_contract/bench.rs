@@ -26,6 +26,18 @@ pub struct Bench {
     last_id: std::cell::Cell<i64>,
 }
 
+/// What the played hub does with the hook of a permission prompt.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum OnPrompt {
+    /// Answers that it allows nothing, as the hub does when its time limit is over.
+    #[default]
+    NoAnswer,
+    /// Closes the connection without a word, as a hub that is gone.
+    Gone,
+    /// Keeps the hook waiting.
+    Silent,
+}
+
 /// What the played hub knows.
 pub struct Played {
     session: Session,
@@ -44,6 +56,7 @@ pub struct Played {
     pub mod_lines: Vec<Value>,
     /// The input of every hook.
     pub hooks: Vec<Value>,
+    pub on_prompt: OnPrompt,
     /// Keeps the next prompts in their hook.
     pub hold_prompts: bool,
     /// Messages do not get to the chat mod; they are kept here.
@@ -120,6 +133,17 @@ fn serve(state: &Arc<Mutex<Played>>, places: &Places, stream: UnixStream) {
         }
         Caller::Hook(input) => {
             let note = heard(state, &input);
+            if input["hook_event_name"] == "PermissionRequest" {
+                let on_prompt = lock(state).on_prompt;
+                match on_prompt {
+                    OnPrompt::NoAnswer => {}
+                    OnPrompt::Gone => return,
+                    OnPrompt::Silent => {
+                        while let Ok(Some(_)) = caller.receive() {}
+                        return;
+                    }
+                }
+            }
             let output = note.map(|_| terminal_link::beside_the_prompt(STOP_NOTE));
             let sent = caller.send(&terminal_link::hook_answer(output));
             if let (Ok(()), Some(note)) = (sent, note) {
@@ -222,6 +246,7 @@ impl Bench {
             mod_lines: Vec::new(),
             hooks: Vec::new(),
             hold_prompts: false,
+            on_prompt: OnPrompt::default(),
             withhold: false,
             withheld: Vec::new(),
         }));

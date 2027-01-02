@@ -3,7 +3,7 @@
 // line says so. Usage: node chat-states.mjs <screenshot-dir>. See README.md.
 import fs from "node:fs";
 import path from "node:path";
-import { check, focused, Hub, main, outDir, pick, picture, press, scrollsSideways, textOf, until } from "./fixture.mjs";
+import { check, focused, Hub, main, outDir, pick, picture, press, scrollsSideways, tabProblems, textOf, until } from "./fixture.mjs";
 
 const out = outDir();
 const SIZES = [[1280, 812], [375, 812]];
@@ -41,6 +41,8 @@ function tools(hub, page, width) {
     await new Promise((r) => setTimeout(r, 200));
     check("AC32", came && !sideways, `${width} ${name}${why}${came ? "" : ` shows "${(await textOf(page, CHAT)).slice(0, 700)}"`}${sideways ? " scrolls sideways" : ""}`);
     await page.screenshot({ path: path.join(out, `chat-${name}-${width}.png`) });
+    const unreached = await tabProblems(page, CHAT);
+    check("AC32", unreached.length === 0, `${width} ${name}: Tab reaches its actions, and the focus shows${unreached.length ? `: ${unreached.join("; ")}` : ""}`);
   };
   const say = async (text) => {
     await until(() => page.$eval("#assistant-text", (e) => !e.disabled));

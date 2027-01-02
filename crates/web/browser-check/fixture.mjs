@@ -731,6 +731,57 @@ export const textOf = (page, selector) => page.$eval(selector, (e) => e.textCont
 /** The id of the focused element. */
 export const focused = (page) => page.evaluate(() => document.activeElement?.id ?? "");
 
+/**
+ * The buttons, links and fields shown in `root` that Tab does not reach, or that look the same with the focus. Each is
+ * tried from just before it, so this says nothing about the order of the whole page. Radio buttons are left out, and
+ * tabs that the arrow keys reach. The focus goes back to where it was.
+ */
+export async function tabProblems(page, root) {
+  const count = await page.evaluate((root) => {
+    const all = document.querySelectorAll(`${root} :is(button, a[href], summary, input:not([type=radio]), textarea, select)`);
+    window.tabBefore = document.activeElement;
+    window.tabTargets = [...all].filter((e) => e.checkVisibility({ visibilityProperty: true }) && !e.disabled && !e.closest("[inert]") && !(e.getAttribute("role") === "tab" && e.tabIndex < 0));
+    return window.tabTargets.length;
+  }, root);
+  const problems = [];
+  for (let i = 0; i < count; i++) {
+    const ready = await page.evaluate((i) => {
+      const target = window.tabTargets[i];
+      if (!target.isConnected) return false;
+      // The mark of the focus can be on the box around a field. The look without it comes first: the box has the mark
+      // already while the focus is just before the field.
+      window.tabLook = () => [target, target.parentElement, target.parentElement?.parentElement, target.closest(".chat-box")].map((e) => {
+        const s = e && getComputedStyle(e);
+        return s && `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor} ${s.boxShadow} ${s.borderColor} ${s.backgroundColor}`;
+      }).join("|");
+      document.activeElement?.blur();
+      window.tabPlain = window.tabLook();
+      const before = document.createElement("span");
+      before.tabIndex = 0;
+      before.id = "tab-from-here";
+      // Nothing but the summary of a closed `details` is shown.
+      (target.tagName === "SUMMARY" ? target.parentElement : target).before(before);
+      before.focus();
+      return true;
+    }, i);
+    if (!ready) continue;
+    await page.keyboard.press("Tab");
+    await new Promise((r) => setTimeout(r, 200));
+    const problem = await page.evaluate((i) => {
+      const target = window.tabTargets[i];
+      const name = `${target.tagName.toLowerCase()} "${(target.textContent.trim() || target.getAttribute("aria-label") || target.id).slice(0, 40)}"`;
+      const reached = document.activeElement === target;
+      const marked = window.tabLook() !== window.tabPlain;
+      document.getElementById("tab-from-here")?.remove();
+      if (!target.isConnected) return null;
+      return reached ? (marked ? null : `no focus mark on ${name}`) : `Tab does not reach ${name}`;
+    }, i);
+    if (problem) problems.push(problem);
+  }
+  await page.evaluate(() => (window.tabBefore?.isConnected && window.tabBefore !== document.body ? window.tabBefore.focus() : document.activeElement?.blur()));
+  return problems;
+}
+
 /** Whether the page itself scrolls sideways. */
 export const scrollsSideways = (page) => page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
 

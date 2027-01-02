@@ -1,6 +1,6 @@
 //! Chat messages and Stop, against the real Claude Code and its terminal.
 
-use super::bench::{newest_part, settings, Bench};
+use super::bench::{newest_part, settings, Bench, OnPrompt};
 use super::{pause, wait};
 use dtech_aidlc_core::terminal::{Delivery, Why, STOP_NOTE};
 use serde_json::{json, Value};
@@ -553,4 +553,70 @@ fn claude_creates_a_file_from_terminal_view() {
     wait("file", 15, || bench.made("made.txt"));
     let text = std::fs::read_to_string(bench.places.work().join("made.txt")).unwrap();
     assert_eq!(text, "made\n");
+}
+
+/// AC39: Stop during a running command.
+#[test]
+#[ignore = "runs the real claude"]
+fn note_after_stop_of_a_command_reaches_the_next_message_once() {
+    let bench = Bench::new();
+    let log = bench.places.root.join("log");
+    std::fs::write(&log, "").unwrap();
+    let from = bench.position();
+    bench.open_prompt(|| {
+        bench.send(&format!("DOBASH tail -f '{}'", log.display()));
+    });
+    bench.wait_for_screen(from, "Do you want to proceed");
+    pause(300);
+    bench.type_keys("\r");
+    let tail = format!("tail -f {}", log.display());
+    let runs = || {
+        bench
+            .places
+            .processes(&tail)
+            .iter()
+            .any(|l| l.ends_with(&tail))
+    };
+    wait("command", 15, runs);
+    pause(300);
+    bench.stop();
+    wait("end of the command", 3, || !runs());
+    bench.wait_until_idle(3);
+    pause(500);
+
+    for (text, noted) in [("after the command", true), ("one more", false)] {
+        let id = bench.send(text);
+        bench.wait_for(id, Delivery::Delivered, 15);
+        assert_eq!(has_note(&bench, text), noted, "{text}");
+        bench.wait_until_idle(15);
+        pause(300);
+    }
+}
+
+/// AC13. The hook of a prompt ends without an allow: with the answer that the hub gives when its
+/// time limit is over, without any answer as from a hub that is gone, and not at all. Each time
+/// nothing runs, and the prompt is still open in the terminal: an answer there still runs it.
+#[test]
+#[ignore = "runs the real claude"]
+fn prompt_without_an_answer_of_the_hub_stays_open_in_the_terminal() {
+    let bench = Bench::new();
+    let cases = [
+        (OnPrompt::NoAnswer, "late.txt"),
+        (OnPrompt::Gone, "gone.txt"),
+        (OnPrompt::Silent, "silent.txt"),
+    ];
+    for (hub_does, file) in cases {
+        bench.hub().on_prompt = hub_does;
+        let from = bench.position();
+        bench.open_prompt(|| bench.type_line(&format!("DOBASH touch {file}")));
+        bench.wait_for_screen(from, "Do you want to proceed");
+        pause(3000);
+        assert!(!bench.made(file), "{hub_does:?}");
+
+        bench.type_keys("\r");
+
+        wait("the command", 10, || bench.made(file));
+        bench.wait_until_idle(15);
+        pause(500);
+    }
 }

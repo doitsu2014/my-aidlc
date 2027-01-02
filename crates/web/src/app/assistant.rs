@@ -1367,6 +1367,28 @@ mod tests {
         assert_eq!(of(&newer), Retry::None);
     }
 
+    /// AC12: "Try again" sends the images of the message with it, also those of one without text.
+    #[test]
+    fn retry_passes_the_images_on() {
+        let image = |id: &str, name: &str| json!({"id": id, "name": name, "bytes": 5});
+        for asked in ["Make a task", ""] {
+            let mut messages = exchange("failed");
+            messages[1]["text"] = json!(asked);
+            messages[1]["images"] = json!([image("i1", "a.png"), image("i2", "b.png")]);
+            // Those of the reply are not sent.
+            messages[2]["images"] = json!([image("i3", "c.png")]);
+
+            let got = retry("c", &messages, &[], &[], false, Some(3), false);
+
+            let Retry::Ready { text, images, .. } = got else {
+                panic!("it can be sent again");
+            };
+            assert_eq!(text, asked);
+            let sent: Vec<_> = images.iter().map(|i| (&*i.id, &*i.name)).collect();
+            assert_eq!(sent, [("i1", "a.png"), ("i2", "b.png")]);
+        }
+    }
+
     /// The hub hides the secret, so only the text that this page sent may go out again.
     #[test]
     fn retry_of_a_hidden_text_needs_the_original() {

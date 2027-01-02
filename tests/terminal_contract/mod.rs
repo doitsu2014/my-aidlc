@@ -194,6 +194,39 @@ impl Places {
             .collect()
     }
 
+    /// Every process that `root` started, directly or not, and every one with a folder of this
+    /// test in its arguments: pid and arguments. Without `root` and without ended ones.
+    fn programs_under(&self, root: u32) -> Vec<(u32, String)> {
+        let asked = Command::new("ps")
+            .args(["-A", "-o", "pid=,ppid=,stat=,args="])
+            .output()
+            .unwrap();
+        let all = String::from_utf8_lossy(&asked.stdout).into_owned();
+        let rows: Vec<(u32, u32, bool, String)> = all
+            .lines()
+            .filter_map(|l| {
+                let mut words = l.split_whitespace();
+                let pid = words.next()?.parse().ok()?;
+                let parent = words.next()?.parse().ok()?;
+                let ended = words.next()?.starts_with('Z');
+                Some((pid, parent, ended, words.collect::<Vec<_>>().join(" ")))
+            })
+            .collect();
+        let mut under = vec![root];
+        let mut at = 0;
+        while at < under.len() {
+            let parent = under[at];
+            let children = rows.iter().filter(|r| r.1 == parent);
+            under.extend(children.map(|r| r.0));
+            at += 1;
+        }
+        let name = self.root.display().to_string();
+        rows.into_iter()
+            .filter(|r| r.0 != root && !r.2 && (under.contains(&r.0) || r.3.contains(&name)))
+            .map(|r| (r.0, r.3))
+            .collect()
+    }
+
     /// The process of Claude Code itself.
     fn claude_pid(&self, session: &str) -> String {
         let all = self.processes(session);

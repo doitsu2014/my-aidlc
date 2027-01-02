@@ -221,6 +221,116 @@ fn closing_with_a_running_command_leaves_no_process() {
     );
 }
 
+/// A hub whose Claude Code runs a command: the hub, its session, and all programs that it
+/// started, with the shell, the launcher, Claude Code and the command itself among them.
+fn with_a_running_command() -> (Hub, Vec<(u32, String)>) {
+    let hub = Hub::new();
+    hub.start();
+    let log = hub.places.root.join("log");
+    std::fs::write(&log, "").unwrap();
+    hub.type_line(&format!("DOBASH tail -f '{}'", log.display()));
+    hub.wait_for_screen("Do you want to proceed");
+    pause(300);
+    hub.type_keys("\r");
+    let tail = format!("tail -f {}", log.display());
+    let server = hub.server.id();
+    wait("command", 15, || {
+        let all = hub.places.programs_under(server);
+        all.iter().any(|p| p.1 == tail)
+    });
+    pause(500);
+    let all = hub.places.programs_under(server);
+    let has = |is_it: &dyn Fn(&str) -> bool| all.iter().any(|p| is_it(&p.1));
+    assert!(has(&|a| a == tail), "{all:#?}");
+    assert!(has(&|a| a == "/bin/bash -i"), "no shell in {all:#?}");
+    assert!(
+        has(&|a| a.contains("dtech-aidlc-web") && a.ends_with(" claude")),
+        "no launcher in {all:#?}"
+    );
+    assert!(has(&|a| a.contains("--settings")), "no claude in {all:#?}");
+    (hub, all)
+}
+
+/// Waits, 10 seconds from now, until none of `programs` and nothing new of this test runs.
+fn wait_for_no_program(hub: &Hub, programs: &[(u32, String)]) {
+    let server = hub.server.id();
+    let start = Instant::now();
+    loop {
+        let asked = Command::new("ps")
+            .args(["-A", "-o", "pid=,stat="])
+            .output()
+            .unwrap();
+        let running: Vec<u32> = String::from_utf8_lossy(&asked.stdout)
+            .lines()
+            .filter_map(|l| {
+                let (pid, stat) = l.trim().split_once(' ')?;
+                let pid = pid.parse().ok()?;
+                (!stat.trim().starts_with('Z')).then_some(pid)
+            })
+            .collect();
+        let mut left = hub.places.programs_under(server);
+        left.extend(programs.iter().filter(|p| running.contains(&p.0)).cloned());
+        if left.is_empty() {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "left: {left:#?}");
+        pause(100);
+    }
+}
+
+/// AC26: turned off in the page.
+#[test]
+#[ignore = "runs the real claude"]
+fn turning_off_in_the_page_with_a_running_command_leaves_no_process() {
+    let (hub, programs) = with_a_running_command();
+
+    let (status, answer) = hub.ask("PUT", PAGE, r#"{"on":false}"#);
+    assert_eq!(status, 200, "{answer}");
+
+    wait_for_no_program(&hub, &programs);
+    assert_eq!(hub.view()["on"], false);
+    assert_eq!(hub.view()["lock"]["reason"], "off");
+}
+
+/// AC26: turned off at the machine, as `dtech-aidlc terminal off` does.
+#[test]
+#[ignore = "runs the real claude"]
+fn turning_off_at_the_machine_with_a_running_command_leaves_no_process() {
+    let (hub, programs) = with_a_running_command();
+
+    terminal::turn_off(&hub.places.home(), Via::Cli).unwrap();
+
+    wait_for_no_program(&hub, &programs);
+    assert_eq!(hub.view()["lock"]["reason"], "off");
+}
+
+/// AC26: the hub is stopped.
+#[test]
+#[ignore = "runs the real claude"]
+fn hub_stopped_with_a_running_command_leaves_no_process() {
+    let (hub, programs) = with_a_running_command();
+
+    let stopped = Command::new("kill")
+        .arg(hub.server.id().to_string())
+        .status()
+        .unwrap();
+    assert!(stopped.success());
+
+    wait_for_no_program(&hub, &programs);
+}
+
+/// AC26: the hub is killed with SIGKILL.
+#[test]
+#[ignore = "runs the real claude"]
+fn hub_killed_with_a_running_command_leaves_no_process() {
+    let (mut hub, programs) = with_a_running_command();
+
+    hub.server.kill().unwrap();
+    hub.server.wait().unwrap();
+
+    wait_for_no_program(&hub, &programs);
+}
+
 /// AC40.
 #[test]
 #[ignore = "runs the real claude"]

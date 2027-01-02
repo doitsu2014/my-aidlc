@@ -3,7 +3,7 @@
 // ones, Claude Code is fake-claude.py. Usage: node terminal.mjs <screenshot-dir>. See README.md.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { check, focused, Hub, main, outDir, press, scrollsSideways, until } from "./fixture.mjs";
+import { check, focused, Hub, main, outDir, press, scrollsSideways, tabProblems, until } from "./fixture.mjs";
 
 const out = outDir();
 const SIZES = [[1280, 812], [375, 812]];
@@ -39,6 +39,8 @@ async function screens(hub, width, height, urls) {
     const sideways = await scrollsSideways(page);
     check(ac, came && !sideways, `${width} ${state}${why}${came ? "" : ` is ${await known()}`}${sideways ? " scrolls sideways" : ""}`);
     if (picture) await page.screenshot({ path: path.join(out, `terminal-${picture}-${width}.png`) });
+    const unreached = await tabProblems(page, VIEW);
+    check("AC32", unreached.length === 0, `${width} ${state}: Tab reaches its actions, and the focus shows${unreached.length ? `: ${unreached.join("; ")}` : ""}`);
   };
   const button = (label) => press(page, VIEW, label);
   const frame = () => page.frames().find((f) => f.url().endsWith("/terminal-frame"));
@@ -54,6 +56,13 @@ async function screens(hub, width, height, urls) {
   await hub.open(page, "/assistant");
   await button("Terminal view");
   await is("off");
+  const first = await page.hold(API);
+  await page.reload({ waitUntil: "load" });
+  await is("loading");
+  check("AC32", (await page.$eval("#terminal-view", (e) => e.innerText)).includes("Loading Terminal view"), `${width}: and says that it loads`);
+  first.stop();
+  await first.release();
+  await is("off", { picture: null });
   hub.cli(["terminal", "on"]);
   await is("closed", { why: ": the page changes by itself" });
   await button("Turn off Terminal view");
