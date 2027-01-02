@@ -9,6 +9,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The path of the socket, for the programs in the terminal.
 pub const SOCKET_ENV: &str = "DTECH_AIDLC_ASSISTANT_SOCKET";
@@ -94,6 +95,16 @@ impl Connection {
         serde_json::from_slice(&line)
             .map(Some)
             .map_err(|_| io::ErrorKind::InvalidData.into())
+    }
+
+    /// Whether the other end, which sends nothing more, is gone before `limit` is over.
+    pub fn ends_within(&mut self, limit: Duration) -> bool {
+        let is_late = |e: io::Error| {
+            use io::ErrorKind::{TimedOut, WouldBlock};
+            matches!(e.kind(), TimedOut | WouldBlock)
+        };
+        let limited = self.reader.get_ref().set_read_timeout(Some(limit));
+        limited.is_ok() && !self.receive().is_err_and(is_late)
     }
 
     /// A second handle that only sends.
@@ -241,6 +252,25 @@ pub const HOOKS: [&str; 10] = [
 pub fn beside_the_prompt(note: &str) -> Value {
     json!({"hookSpecificOutput":
         {"hookEventName": "UserPromptSubmit", "additionalContext": note}})
+}
+
+/// What the `PermissionRequest` hook prints to allow a tool, with `input` if that differs from what
+/// Claude asked for.
+pub fn allow(input: Option<Value>) -> Value {
+    let mut decision = json!({"behavior": "allow"});
+    if let Some(input) = input {
+        decision["updatedInput"] = input;
+    }
+    decided(&decision)
+}
+
+/// What the `PermissionRequest` hook prints to refuse a tool; Claude reads `why`.
+pub fn deny(why: &str) -> Value {
+    decided(&json!({"behavior": "deny", "message": why}))
+}
+
+fn decided(decision: &Value) -> Value {
+    json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
 }
 
 /// What the hook prints for Claude Code; nothing for `None`.

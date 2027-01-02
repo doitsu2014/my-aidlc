@@ -16,9 +16,40 @@ pub fn looks_different(c: char) -> bool {
             | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
 }
 
+/// `text` with a mark such as `⟨U+202E⟩` for each of them, and whether there was one.
+pub fn marked(text: &str) -> (String, bool) {
+    let mut shown = String::with_capacity(text.len());
+    let mut has_marks = false;
+    for c in text.chars() {
+        if looks_different(c) {
+            shown += &format!("⟨U+{:04X}⟩", u32::from(c));
+            has_marks = true;
+        } else {
+            shown.push(c);
+        }
+    }
+    (shown, has_marks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marked_shows_controls_and_direction_marks() {
+        for (text, shown) in [
+            ("rm a\u{202e}b", "rm a⟨U+202E⟩b"),
+            ("\u{2066}x", "⟨U+2066⟩x"),
+            ("a\u{200b}b", "a⟨U+200B⟩b"),
+            ("\u{feff}ls", "⟨U+FEFF⟩ls"),
+            ("\u{1b}[2K", "⟨U+001B⟩[2K"),
+            ("a\u{a0}b", "a⟨U+00A0⟩b"),
+        ] {
+            assert_eq!(marked(text), (shown.to_owned(), true));
+        }
+        let plain = "df -h .\n\t| tee 'Xin chào'";
+        assert_eq!(marked(plain), (plain.to_owned(), false));
+    }
 
     #[test]
     fn looks_different_for_readable_text_is_false() {

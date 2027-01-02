@@ -484,6 +484,13 @@ pub const ROWS: &[Row] = &[
     ),
     row(
         "POST",
+        "/api/assistant/permissions/*",
+        "",
+        "none",
+        "terminal_link::allow",
+    ),
+    row(
+        "POST",
         "/api/assistant/actions/*",
         "",
         "none",

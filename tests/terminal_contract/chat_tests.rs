@@ -375,3 +375,129 @@ fn level_of_the_profile_beats_personal_settings() {
         assert_eq!(asked.last().unwrap()["output_config"]["effort"], sent);
     }
 }
+
+// Permission prompts and questions
+
+impl Hub {
+    fn answer(&self, id: &Value, answer: &Value) -> (u16, Value) {
+        let route = format!("{PAGE}/permissions/{}", id.as_str().unwrap());
+        self.ask("POST", &route, &answer.to_string())
+    }
+
+    /// Sends `text`, which opens a prompt; the card of it.
+    fn open_card(&self, chat: &str, kind: &str, text: &str) -> Value {
+        self.send(chat, text);
+        wait(kind, 20, || !self.page(chat)[kind].is_null());
+        // Claude Code shows the prompt a moment later.
+        pause(500);
+        self.page(chat)[kind].clone()
+    }
+
+    fn made(&self, name: &str) -> bool {
+        self.places.work().join(name).exists()
+    }
+}
+
+/// AC10, AC13.
+#[test]
+#[ignore = "runs the real claude"]
+fn allow_once_runs_and_deny_does_not() {
+    let hub = Hub::new();
+    let chat = hub.start();
+
+    let card = hub.open_card(&chat, "permission", "DOBASH mkdir allowed");
+    assert_eq!(
+        (&card["tool"], &card["text"]),
+        (&json!("Bash"), &json!("mkdir allowed"))
+    );
+    assert_eq!(card["answerable"], true, "{card}");
+    assert!(!hub.made("allowed"));
+    let (status, refused) = hub.try_send(&json!({"chat": chat, "text": "Hi"}));
+    assert_eq!((status, &refused["error"]), (409, &json!("prompt_open")));
+    assert_eq!(hub.answer(&card["id"], &json!({"answer": "allow"})).0, 200);
+    hub.wait_for_reply(&chat, "TOOL DONE");
+    assert!(hub.made("allowed"));
+    assert_eq!(hub.page(&chat)["answered"]["answer"], "allowed");
+
+    let card = hub.open_card(&chat, "permission", "DOBASH mkdir denied");
+    assert_eq!(hub.answer(&card["id"], &json!({"answer": "deny"})).0, 200);
+    wait("end of the reply", 15, || hub.page(&chat)["busy"].is_null());
+    assert!(!hub.made("denied"));
+    assert_eq!(hub.page(&chat)["permission"], Value::Null);
+    // Once is once.
+    let card = hub.open_card(&chat, "permission", "DOBASH mkdir allowed2");
+    assert!(!hub.made("allowed2"), "{card}");
+}
+
+/// AC10.
+#[test]
+#[ignore = "runs the real claude"]
+fn answer_in_the_terminal_closes_the_card() {
+    let hub = Hub::new();
+    let chat = hub.start();
+
+    for (keys, is_made) in [("1", true), ("\u{1b}", false)] {
+        let name = format!("made{is_made}");
+        let card = hub.open_card(&chat, "permission", &format!("DOBASH mkdir {name}"));
+        hub.type_keys(keys);
+        wait("closed card", 5, || hub.page(&chat)["permission"].is_null());
+        let answered = hub.page(&chat)["answered"].clone();
+        assert_eq!(
+            (&answered["id"], &answered["answer"]),
+            (&card["id"], &json!("in_terminal"))
+        );
+        let (status, late) = hub.answer(&card["id"], &json!({"answer": "allow"}));
+        assert_eq!((status, &late["error"]), (409, &json!("not_open")));
+        wait("end of the reply", 15, || hub.page(&chat)["busy"].is_null());
+        assert_eq!(hub.made(&name), is_made);
+    }
+}
+
+#[test]
+#[ignore = "runs the real claude"]
+fn stop_closes_the_card() {
+    let hub = Hub::new();
+    let chat = hub.start();
+    hub.open_card(&chat, "permission", "DOBASH mkdir never");
+
+    hub.stop();
+
+    wait("closed card", 5, || hub.page(&chat)["permission"].is_null());
+    assert_eq!(hub.page(&chat)["answered"]["answer"], "closed");
+    assert!(!hub.made("never"));
+}
+
+/// AC12. The hub dies while the prompt waits for its answer.
+#[test]
+#[ignore = "runs the real claude"]
+fn hub_without_an_answer_allows_nothing() {
+    let mut hub = Hub::new();
+    let chat = hub.start();
+    hub.open_card(&chat, "permission", "DOBASH mkdir never");
+
+    hub.server.kill().unwrap();
+    hub.server.wait().unwrap();
+
+    pause(2000);
+    assert!(!hub.made("never"));
+}
+
+/// AC11.
+#[test]
+#[ignore = "runs the real claude"]
+fn question_answered_in_the_chat_reaches_claude() {
+    let hub = Hub::new();
+    let chat = hub.start();
+
+    let card = hub.open_card(&chat, "question", "DOASK");
+    assert_eq!(card["questions"][0]["question"], "Which one?");
+    assert_eq!(
+        hub.answer(&card["id"], &json!({"answers": {"0": [1]}})).0,
+        200
+    );
+    hub.wait_for_reply(&chat, "TOOL DONE");
+
+    let asked = hub.places.model.requests().last().unwrap()["messages"].to_string();
+    assert!(asked.contains("Which one?\\\"=\\\"Blue"), "{asked}");
+    assert_eq!(hub.page(&chat)["answered"]["answer"], "answered");
+}

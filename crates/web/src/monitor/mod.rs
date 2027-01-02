@@ -11,6 +11,8 @@ mod terminal_chat;
 #[cfg(unix)]
 mod terminal_link;
 #[cfg(unix)]
+mod terminal_prompts;
+#[cfg(unix)]
 mod terminal_service;
 
 use dtech_aidlc_core::spawn::Tools;

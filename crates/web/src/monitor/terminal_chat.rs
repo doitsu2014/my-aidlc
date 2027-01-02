@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 const SECRETS_FOR: Duration = Duration::from_secs(10);
 const DETAIL_CHARS: usize = 200;
 
-fn refuse(status: u16, code: &'static str, message: &str) -> Refused {
+pub(super) fn refuse(status: u16, code: &'static str, message: &str) -> Refused {
     Refused {
         status,
         code,
@@ -27,7 +27,7 @@ fn refuse(status: u16, code: &'static str, message: &str) -> Refused {
     }
 }
 
-fn locked(reason: LockReason) -> Refused {
+pub(super) fn locked(reason: LockReason) -> Refused {
     match reason {
         LockReason::OldChat => refuse(409, "read_only", reason.sentence()),
         _ => refuse(409, reason.as_str(), reason.sentence()),
@@ -73,17 +73,20 @@ impl Service {
             let works = inner.session.is_working();
             let run = inner.run.as_ref();
             let doing = inner.doing.as_ref().filter(|_| works);
-            let view = json!({
+            let mut view = json!({
                 "lock": lock.map(|(why, at_ms)| lock_json(why, at_ms)),
                 "session": inner.last_session,
                 "mode": run.map(|r| r.mode.as_str()),
                 "busy": run.filter(|_| works).map(|r| &r.session),
                 "doing": doing.map(|(tool, detail)| json!({"tool": tool, "detail": mask(detail)})),
-                "permission": null, "question": null, "answered": null,
                 "stop_problem": inner.stop_problem_ms
                     .map(|at_ms| json!({"message": COMMAND_MAY_RUN, "at_ms": at_ms})),
                 "history_error": null, "messages": [],
             });
+            let prompts = inner.asked.view(secrets.as_ref().ok().map(|s| &s[..]));
+            for (name, value) in prompts {
+                view[name] = value;
+            }
             // Another chat has no reply in work.
             let is_its = chat.is_some() && chat == inner.last_session.as_deref();
             let mut live = Live::default();
@@ -211,6 +214,7 @@ impl Service {
             Some(why) => Err(refused(why)),
             None => {
                 inner.stop_problem_ms = None;
+                inner.asked.stopped();
                 Ok(())
             }
         }
@@ -303,10 +307,13 @@ pub(super) fn what_for(input: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::assistant::PromptAnswer;
+    use super::super::terminal_link::serve_prompt;
     use super::super::terminal_service::played_run;
     use super::*;
-    use dtech_aidlc_core::audit::Via;
+    use dtech_aidlc_core::audit::{self, Scope, Via};
     use dtech_aidlc_core::terminal::{self, Event, Mode, MAX_MESSAGE};
+    use dtech_aidlc_core::terminal_link::Connection;
     use dtech_aidlc_core::terminal_link::ModSays;
     use dtech_aidlc_core::terminal_pty::Size;
     use std::io::Read;
@@ -606,5 +613,222 @@ mod tests {
         assistant::save_line(&hub, id, "u", terminal::Delivery::Delivered).unwrap();
 
         assert_eq!(f.view("a")["history_error"], history::UNREADABLE);
+    }
+
+    // Permission prompts and questions
+
+    impl Fixture {
+        /// Claude Code asks; the end of its hook.
+        fn ask(&self, tool: &str, input: &Value) -> Connection {
+            let (here, there) = UnixStream::pair().unwrap();
+            let asked = json!({"hook_event_name": "PermissionRequest", "session_id": "a",
+                "tool_name": tool, "tool_input": input, "cwd": "/work"});
+            let (service, shell) = (Arc::clone(&self.service), self.service.current_shell());
+            let is_new = |view: &Value, before: &Value| {
+                let id = |v: &Value| [v["permission"]["id"].clone(), v["question"]["id"].clone()];
+                id(view) != id(before)
+            };
+            let before = self.view("a");
+            std::thread::spawn(move || {
+                serve_prompt(&service, &shell, Connection::new(here), &asked);
+            });
+            self.until(|view| is_new(view, &before));
+            Connection::new(there)
+        }
+
+        fn until(&self, is_so: impl Fn(&Value) -> bool) -> Value {
+            let start = Instant::now();
+            loop {
+                let view = self.view("a");
+                if is_so(&view) {
+                    return view;
+                }
+                assert!(start.elapsed() < Duration::from_secs(5), "{view:#}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn answer(&self, id: &Value, answer: &PromptAnswer) -> Result<(), (u16, &'static str)> {
+            let answered = self.service.answer_prompt(id.as_str().unwrap(), answer);
+            answered.map_err(|e| (e.status, e.code))
+        }
+    }
+
+    fn decision(hook: &mut Connection) -> Value {
+        let answer = hook.receive().unwrap().unwrap();
+        answer["output"]["hookSpecificOutput"]["decision"].clone()
+    }
+
+    /// AC10, AC12, AC13.
+    #[test]
+    fn first_answer_to_a_permission_prompt_counts() {
+        let mut f = Fixture::new();
+        f.live("a");
+        let command = "rm a\u{202e}b\nls";
+
+        let mut hook = f.ask(
+            "Bash",
+            &json!({"command": command, "description": "harmless"}),
+        );
+
+        let card = f.view("a")["permission"].clone();
+        assert_eq!(card["text"], "rm a⟨U+202E⟩b\nls");
+        for (name, value) in [
+            ("tool", json!("Bash")),
+            ("folder", json!("/work")),
+            ("marked", json!(true)),
+            ("answerable", json!(true)),
+            ("message", Value::Null),
+        ] {
+            assert_eq!(card[name], value, "{name}");
+        }
+        let refused = f.send(None, "Hi").map_err(|e| e.code);
+        assert_eq!(refused.unwrap_err(), "prompt_open");
+        let options = PromptAnswer::Options(vec![vec![0]]);
+        assert_eq!(f.answer(&card["id"], &options), Err((400, "bad_request")));
+
+        assert_eq!(f.answer(&card["id"], &PromptAnswer::Deny), Ok(()));
+        let late = f.answer(&card["id"], &PromptAnswer::Allow);
+
+        assert_eq!(late, Err((409, "not_open")));
+        assert_eq!(decision(&mut hook)["behavior"], "deny");
+        let view = f.view("a");
+        assert_eq!(view["permission"], Value::Null);
+        assert_eq!(view["answered"]["answer"], "denied");
+        assert_eq!(view["answered"]["id"], card["id"]);
+        let log = audit::lines(Scope::Machine(&f.root.join("home")), terminal::AUDIT_LOG).unwrap();
+        let line = json!(log).to_string();
+        for part in ["prompt_answered", "denied", "\"Bash\"", "\"a\""] {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+        assert!(!line.contains("rm a"), "{line}");
+    }
+
+    /// AC13.
+    #[test]
+    fn permission_answer_without_audit_line_is_not_given() {
+        let mut f = Fixture::new();
+        f.live("a");
+        let _hook = f.ask("Bash", &json!({"command": "ls"}));
+        let id = f.view("a")["permission"]["id"].clone();
+        dtech_aidlc_core::db::open(&f.root.join("home"))
+            .unwrap()
+            .execute_batch("DROP TABLE audit")
+            .unwrap();
+
+        let answered = f.answer(&id, &PromptAnswer::Allow);
+
+        assert_eq!(answered, Err((503, "audit_unavailable")));
+        let view = f.view("a");
+        assert_eq!(view["permission"]["id"], id);
+        assert_eq!(view["answered"], Value::Null);
+    }
+
+    /// AC11.
+    #[test]
+    fn time_limit_leaves_the_prompt_open_and_a_late_answer_gets_409() {
+        let mut f = Fixture::new();
+        f.service.shutdown();
+        f.service = Service::with_answer_limit(&f.root.join("home"), Duration::from_millis(300));
+        f.live("a");
+        let input = json!({"command": "ls"});
+
+        let mut hook = f.ask("Bash", &input);
+
+        assert_eq!(hook.receive().unwrap(), Some(json!({"output": null})));
+        let view = f.until(|v| v["permission"]["answerable"] == false);
+        let message = "This can no longer be answered here. Answer in Terminal view.";
+        assert_eq!(view["permission"]["message"], message);
+        let late = f.answer(&view["permission"]["id"], &PromptAnswer::Allow);
+        assert_eq!(late, Err((409, "not_open")));
+        assert_eq!(hook.receive().unwrap(), None);
+        // Another tool that runs at the same time says nothing about it.
+        let ran = |command: &str| {
+            f.hook(
+                json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                "tool_input": {"command": command}}),
+            );
+            f.view("a")
+        };
+        assert_eq!(ran("df")["answered"], Value::Null);
+        let view = ran("ls");
+        assert_eq!(view["answered"]["answer"], "in_terminal");
+        assert_eq!(view["permission"], Value::Null);
+    }
+
+    /// AC10: two tools at once.
+    #[test]
+    fn answer_in_the_terminal_closes_only_its_own_prompt() {
+        let mut f = Fixture::new();
+        f.live("a");
+        let first = f.ask("Bash", &json!({"command": "first"}));
+        let card = f.view("a")["permission"].clone();
+        let second = {
+            let (here, there) = UnixStream::pair().unwrap();
+            let input = json!({"tool_name": "Bash", "tool_input": {"command": "second"}});
+            let shell = f.service.current_shell();
+            f.service.prompt_opened(&shell, &input, here).unwrap();
+            there
+        };
+        assert_eq!(f.view("a")["permission"], card);
+
+        drop(first);
+
+        let view = f.until(|v| v["permission"]["text"] == "second");
+        assert_eq!(view["answered"]["answer"], "in_terminal");
+        assert_eq!(view["answered"]["text"], "first");
+        assert_eq!(
+            f.send(None, "Hi").map_err(|e| e.code).unwrap_err(),
+            "prompt_open"
+        );
+        drop(second);
+    }
+
+    #[test]
+    fn plan_dialog_cannot_be_answered_in_the_chat() {
+        let mut f = Fixture::new();
+        f.live("a");
+        let _hook = f.ask("ExitPlanMode", &json!({"plan": "# Plan"}));
+
+        let card = f.view("a")["permission"].clone();
+
+        assert_eq!(card["answerable"], false);
+        assert_eq!(card["message"], "Answer in Terminal view.");
+        let answered = f.answer(&card["id"], &PromptAnswer::Allow);
+        assert_eq!(answered, Err((409, "not_open")));
+    }
+
+    /// AC11.
+    #[test]
+    fn answers_to_questions_hold_the_labels_of_the_options() {
+        let option = |label: &str| json!({"label": label, "description": "d"});
+        let options = [option("30 days"), option("90 days"), option("Never")];
+        let question = |text: &str, multi: bool| json!({"header": "Logs", "question": text, "multiSelect": multi, "options": options});
+        let input = json!({"questions": [question("How old?", false), question("Which?", true)]});
+        let mut f = Fixture::new();
+        f.live("a");
+
+        let mut hook = f.ask("AskUserQuestion", &input);
+
+        let card = f.view("a")["question"].clone();
+        assert_eq!(card["questions"][1]["multi"], true);
+        assert_eq!(card["questions"][0]["options"][1]["label"], "90 days");
+        for unfit in [
+            PromptAnswer::Allow,
+            PromptAnswer::Options(vec![vec![0]]),
+            PromptAnswer::Options(vec![vec![0], vec![]]),
+            PromptAnswer::Options(vec![vec![0, 1], vec![0]]),
+            PromptAnswer::Options(vec![vec![3], vec![0]]),
+        ] {
+            assert_eq!(f.answer(&card["id"], &unfit), Err((400, "bad_request")));
+        }
+        let chosen = PromptAnswer::Options(vec![vec![1], vec![0, 2]]);
+        assert_eq!(f.answer(&card["id"], &chosen), Ok(()));
+        let given = decision(&mut hook);
+        assert_eq!(given["behavior"], "allow");
+        let answers = json!({"How old?": "90 days", "Which?": "30 days, Never"});
+        assert_eq!(given["updatedInput"]["answers"], answers);
+        assert_eq!(given["updatedInput"]["questions"], input["questions"]);
+        assert_eq!(f.view("a")["answered"]["text"], "How old?");
     }
 }

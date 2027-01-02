@@ -40,6 +40,8 @@ const CHAT_MOD: [(&str, &str); 3] = [
 ];
 /// How long Claude Code waits for a hook, in seconds. The hub answers much sooner.
 const HOOK_TIMEOUT: u32 = 60;
+/// For a permission prompt, which waits for a person. The hub gives up a little earlier.
+const PROMPT_TIMEOUT: u32 = 600;
 
 type Env = Vec<(String, String)>;
 
@@ -235,12 +237,16 @@ fn tool_server(start: &Start, env: &[(String, String)], program: &Path) -> Value
 /// The hooks that report to the hub.
 fn hooks(program: &Path) -> Value {
     let command = format!("{} assistant-hook", quoted(&program.display().to_string()));
-    let hook = json!([{"hooks": [
-        {"type": "command", "command": command, "timeout": HOOK_TIMEOUT}
-    ]}]);
+    let hook = |name: &str| {
+        let timeout = match name {
+            "PermissionRequest" => PROMPT_TIMEOUT,
+            _ => HOOK_TIMEOUT,
+        };
+        json!([{"hooks": [{"type": "command", "command": command, "timeout": timeout}]}])
+    };
     HOOKS
         .iter()
-        .map(|name| ((*name).to_owned(), hook.clone()))
+        .map(|name| ((*name).to_owned(), hook(name)))
         .collect()
 }
 
@@ -353,6 +359,15 @@ mod tests {
     use super::*;
     use crate::terminal::Mode;
     use crate::util;
+
+    #[test]
+    fn permission_hook_has_600_seconds() {
+        let hooks = hooks(Path::new("/web"));
+        for name in HOOKS {
+            let expected = if name == "PermissionRequest" { 600 } else { 60 };
+            assert_eq!(hooks[name][0]["hooks"][0]["timeout"], expected, "{name}");
+        }
+    }
 
     #[test]
     fn parse_version_reads_the_first_word() {

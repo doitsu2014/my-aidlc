@@ -552,6 +552,7 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/assistant", "GET"),
     ("/api/assistant/messages", "POST"),
     ("/api/assistant/stop", "POST"),
+    ("/api/assistant/permissions/*", "POST"),
     ("/api/assistant/actions/*", "POST"),
     ("/api/assistant/chats/*/delete", "POST"),
     ("/api/assistant/memory", "GET, POST"),
@@ -696,7 +697,7 @@ fn hub_api(path: &str) -> bool {
         | ["api", "assistant", "messages" | "stop" | "memory" | "terminal"]
         | ["api", "assistant", "terminal", "open" | "close" | "input" | "claude" | "stream"]
         | ["api", "tasks" | "intents"] => true,
-        ["api", "assistant", "actions" | "memory", id]
+        ["api", "assistant", "actions" | "memory" | "permissions", id]
         | ["api", "assistant", "chats" | "memory", id, "delete"]
         | ["api", "images", id] => util::valid_id(id),
         ["api", "tasks", id]
@@ -2113,7 +2114,7 @@ pub(crate) mod tests {
             ["api", "intents", _, "artifacts", _] => "GET, PUT",
             // Added with the Assistant.
             ["api", "assistant", "messages" | "stop"]
-            | ["api", "assistant", "actions", _]
+            | ["api", "assistant", "actions" | "permissions", _]
             | ["api", "assistant", "memory", "clear"]
             | ["api", "assistant", "chats" | "memory", _, "delete"]
             // Added with the images of messages and tasks.

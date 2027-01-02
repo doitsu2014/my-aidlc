@@ -119,6 +119,10 @@ pub(super) fn write(ctx: &Ctx, h: &home::Root, put: bool, path: &[&str], o: &Obj
             }
         }
         (false, ["stop"]) if o.is_empty() => stop(ctx).map(done),
+        (false, ["permissions", id]) => match prompt_answer(o) {
+            Some(answer) => answer_prompt(ctx, id, &answer).map(done),
+            None => return bad(),
+        },
         (false, ["actions", id]) => {
             let id = number(id);
             match (
@@ -160,6 +164,33 @@ pub(super) fn write(ctx: &Ctx, h: &home::Root, put: bool, path: &[&str], o: &Obj
     answer.map_or_else(refused, Response::json)
 }
 
+/// What a person answered to a prompt of Claude Code.
+// Windows has no prompts, so nothing reads the answer there.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(super) enum PromptAnswer {
+    Allow,
+    Deny,
+    /// For each question, in their order, the numbers of the chosen options.
+    Options(Vec<Vec<usize>>),
+}
+
+fn prompt_answer(o: &Obj) -> Option<PromptAnswer> {
+    if shape(o, &["answers"], &[]) {
+        let answers = o["answers"].as_object()?;
+        let of_question = |n: usize| {
+            let chosen = answers.get(&n.to_string())?.as_array()?.iter();
+            chosen.map(|v| usize::try_from(v.as_u64()?).ok()).collect()
+        };
+        let all: Option<_> = (0..answers.len()).map(of_question).collect();
+        return all.map(PromptAnswer::Options);
+    }
+    match o.get("answer").and_then(Value::as_str) {
+        Some("allow") if shape(o, &["answer"], &[]) => Some(PromptAnswer::Allow),
+        Some("deny") if shape(o, &["answer"], &[]) => Some(PromptAnswer::Deny),
+        _ => None,
+    }
+}
+
 /// The ids of uploaded images, in the order of the message.
 fn image_ids(list: &Value) -> Option<Vec<String>> {
     let ids = list.as_array()?.iter();
@@ -178,6 +209,11 @@ fn stop(ctx: &Ctx) -> Result<(), Refused> {
 }
 
 #[cfg(unix)]
+fn answer_prompt(ctx: &Ctx, id: &str, answer: &PromptAnswer) -> Result<(), Refused> {
+    ctx.terminal.answer_prompt(id, answer)
+}
+
+#[cfg(unix)]
 fn send(ctx: &Ctx, h: &home::Root, chat: Option<&str>, text: &str, images: &[String]) -> Answer {
     let place = super::terminal::place(ctx, h);
     ctx.terminal.send(&place, chat, text, images)
@@ -192,6 +228,11 @@ fn delete_chat(ctx: &Ctx, h: &home::Root, chat: &str) -> Result<(), Refused> {
 #[cfg(not(unix))]
 fn reason() -> Option<&'static str> {
     Some(NOT_AVAILABLE)
+}
+
+#[cfg(not(unix))]
+fn answer_prompt(_: &Ctx, _: &str, _: &PromptAnswer) -> Result<(), Refused> {
+    Err(not_available())
 }
 
 #[cfg(not(unix))]

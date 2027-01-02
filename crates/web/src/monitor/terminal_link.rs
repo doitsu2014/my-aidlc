@@ -4,6 +4,7 @@
 use super::terminal_service::{HookAnswer, Service, Started};
 use dtech_aidlc_core::terminal_link::{self, Caller, Connection, Folder, ModSays, Report};
 use dtech_aidlc_core::terminal_pty::Shell;
+use serde_json::Value;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -109,6 +110,9 @@ fn serve(service: &Weak<Service>, shell: &Weak<Shell>, stream: UnixStream) {
         Caller::Launcher { pid, resume } => {
             serve_launcher(&service, &shell, connection, pid, resume.as_deref());
         }
+        Caller::Hook(input) if input["hook_event_name"] == "PermissionRequest" => {
+            serve_prompt(&service, &shell, connection, &input);
+        }
         Caller::Hook(input) => {
             let HookAnswer { output, note } = service.hook_called(&shell, &input);
             let sent = connection.send(&terminal_link::hook_answer(output));
@@ -117,6 +121,21 @@ fn serve(service: &Weak<Service>, shell: &Weak<Shell>, stream: UnixStream) {
             }
         }
         Caller::Mod => serve_mod(&service, &shell, connection),
+    }
+}
+
+/// The hook of a prompt that is open in Claude Code. It is gone when the prompt was answered there.
+pub(super) fn serve_prompt(service: &Service, shell: &Shell, mut hook: Connection, input: &Value) {
+    let Ok(to_hook) = hook.sender() else {
+        return;
+    };
+    let Some(id) = service.prompt_opened(shell, input, to_hook) else {
+        return;
+    };
+    if hook.ends_within(service.answer_limit) {
+        service.prompt_gone(&id);
+    } else {
+        service.prompt_time_over(&id);
     }
 }
 

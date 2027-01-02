@@ -5,6 +5,7 @@ use super::http::ct_eq;
 use super::terminal::lock_json;
 use super::terminal_chat::{beside_the_prompt, what_for};
 use super::terminal_link::{Bound, Link};
+use super::terminal_prompts::{Prompts, PROMPT_LIMIT as ANSWER_LIMIT};
 use axum::body::{Body, Bytes};
 use dtech_aidlc_core::ask;
 use dtech_aidlc_core::assistant::SessionStart;
@@ -107,6 +108,8 @@ pub(crate) struct Service {
     pub(super) history: Mutex<Option<Log>>,
     /// What must not be shown, and when it was read.
     pub(super) secrets: Mutex<Option<(Instant, Arc<Vec<String>>)>>,
+    /// How long a hook of a permission prompt waits for an answer in the chat.
+    pub(super) answer_limit: Duration,
     /// Held while the command that starts Claude Code is entered.
     entering: Mutex<()>,
     viewers: Arc<Semaphore>,
@@ -140,6 +143,8 @@ pub(super) struct Inner {
     pub(super) live: Live,
     /// The tool that runs now and what it works on.
     pub(super) doing: Option<(String, String)>,
+    /// The prompts of Claude Code that a person has to answer.
+    pub(super) asked: Prompts,
     /// When Stop could not end a command.
     pub(super) stop_problem_ms: Option<i64>,
     /// Where the output of the next terminal starts. Positions never repeat while the hub runs, so
@@ -187,6 +192,21 @@ impl Service {
     }
 
     fn with(home: &Path, clock: Arc<dyn Clock + Send + Sync>, state: State) -> Arc<Service> {
+        Service::with_limit(home, clock, state, ANSWER_LIMIT)
+    }
+
+    /// Whose prompts wait only for `limit` for an answer in the chat.
+    #[cfg(test)]
+    pub(super) fn with_answer_limit(home: &Path, limit: Duration) -> Arc<Service> {
+        Service::with_limit(home, Arc::new(SystemClock), State::at_start(false), limit)
+    }
+
+    fn with_limit(
+        home: &Path,
+        clock: Arc<dyn Clock + Send + Sync>,
+        state: State,
+        answer_limit: Duration,
+    ) -> Arc<Service> {
         Arc::new_cyclic(|me| Service {
             me: Weak::clone(me),
             home: home.to_owned(),
@@ -204,11 +224,13 @@ impl Service {
                 hub_restarted: false,
                 live: Live::default(),
                 doing: None,
+                asked: Prompts::default(),
                 stop_problem_ms: None,
                 next_start: 0,
             }),
             history: Mutex::default(),
             secrets: Mutex::default(),
+            answer_limit,
             entering: Mutex::default(),
             viewers: Arc::new(Semaphore::new(MAX_VIEWERS)),
             news: Arc::new(watch::channel(()).0),
@@ -563,6 +585,7 @@ impl Service {
             run.session_ended(&run.session, reason, now_ms);
             inner.ended_ms = Some(now_ms);
             inner.stop_problem_ms = None;
+            inner.asked = Prompts::default();
             self.record("claude_ended", &run.audit_details());
             self.news.send_replace(());
         }
@@ -573,7 +596,7 @@ impl Service {
         let text = |name: &str| input[name].as_str().unwrap_or_default();
         let session = text("session_id");
         let mut inner = lock(&self.inner);
-        if !inner.open.as_ref().is_some_and(|o| o.is(shell)) {
+        if !inner.is_open_in(shell) {
             return HookAnswer::default();
         }
         // A subagent has the same session, but what it says is not for the chat.
@@ -609,22 +632,24 @@ impl Service {
                 };
             }
             "MessageDisplay" if of_main => inner.live.hear(text("message_id"), text("delta")),
-            "PermissionRequest" => {
-                self.handle(&mut inner, Input::PromptOpen(true));
-            }
             "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => {
                 if of_main {
                     inner.doing = (event == "PreToolUse")
                         .then(|| (text("tool_name").to_owned(), what_for(&input["tool_input"])));
                 }
-                self.handle(&mut inner, Input::PromptOpen(false));
+                inner.asked.tool_called(event, input, self.clock.now_ms());
+                self.prompts_changed(&mut inner);
             }
-            "Stop" | "StopFailure" if of_main => {
-                self.handle(&mut inner, Input::TurnEnded);
-            }
+            "Stop" | "StopFailure" if of_main => self.turn_ended(&mut inner),
             _ => {}
         }
         HookAnswer::default()
+    }
+
+    fn turn_ended(&self, inner: &mut Inner) {
+        self.handle(inner, Input::TurnEnded);
+        inner.asked.turn_ended(self.clock.now_ms());
+        self.prompts_changed(inner);
     }
 
     /// The hook has the answer with `note`.
@@ -636,6 +661,7 @@ impl Service {
     fn session_started(&self, inner: &mut Inner, session: &str) {
         if inner.run.as_ref().is_some_and(|r| r.session != session) {
             inner.stop_problem_ms = None;
+            inner.asked = Prompts::default();
             inner.reply_is_new();
         }
         let Some(run) = &mut inner.run else {
@@ -662,7 +688,7 @@ impl Service {
     /// The helper of the chat mod in `shell` listens on `sender`; the run that it belongs to.
     pub(super) fn mod_connected(&self, shell: &Shell, sender: UnixStream) -> Option<u64> {
         let mut inner = lock(&self.inner);
-        if !inner.open.as_ref().is_some_and(|o| o.is(shell)) {
+        if !inner.is_open_in(shell) {
             return None;
         }
         // It reads all the time, so a write that waits means that it hangs.
@@ -677,7 +703,13 @@ impl Service {
     pub(super) fn mod_said(&self, run: u64, said: ModSays) {
         let input = match said {
             ModSays::Turn(true) => Input::TurnStarted,
-            ModSays::Turn(false) => Input::TurnEnded,
+            ModSays::Turn(false) => {
+                let mut inner = lock(&self.inner);
+                if inner.is_run(run) {
+                    self.turn_ended(&mut inner);
+                }
+                return;
+            }
             ModSays::Waits(id) => Input::ModWaits { id },
             ModSays::Entered(id, text) => Input::ModEntered { id, text },
             ModSays::Dropped(id, reason) => {
@@ -788,9 +820,7 @@ impl Service {
             self.look_for_claude(shell);
             return true;
         };
-        self.close_if(reason, |inner| {
-            inner.open.as_ref().is_some_and(|o| o.is(shell))
-        });
+        self.close_if(reason, |inner| inner.is_open_in(shell));
         false
     }
 
@@ -800,7 +830,7 @@ impl Service {
             .foreground_command()
             .is_some_and(|c| terminal::is_claude(&c));
         let mut inner = lock(&self.inner);
-        if !inner.open.as_ref().is_some_and(|o| o.is(shell)) || inner.run.is_some() {
+        if !inner.is_open_in(shell) || inner.run.is_some() {
             return;
         }
         match (inner.session.state(), found) {
@@ -936,8 +966,12 @@ impl Inner {
         }
     }
 
+    pub(super) fn is_open_in(&self, shell: &Shell) -> bool {
+        self.open.as_ref().is_some_and(|o| o.is(shell))
+    }
+
     /// Whether the terminal is open although the rules say that it is closed: it was turned off.
-    fn is_left_open(&self) -> bool {
+    pub(super) fn is_left_open(&self) -> bool {
         self.open.is_some() && matches!(self.session.state(), State::Off | State::Closed)
     }
 }
