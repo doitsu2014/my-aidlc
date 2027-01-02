@@ -43,6 +43,10 @@ const HOOK_TIMEOUT: u32 = 60;
 
 type Env = Vec<(String, String)>;
 
+/// Claude Code watches the folder of `--plugin-dir`, and its own first files in there can make it
+/// load the chat mod a second time. That one would know neither the turn nor the messages.
+const NO_RELOAD: (&str, &str) = ("CLAUDE_CODE_PLUGIN_DIR_WATCH", "0");
+
 const TELEMETRY_OFF: [&str; 2] = ["DTECH_AIDLC_TELEMETRY", "off"];
 
 /// Runs Claude Code with a new chat, or with the chat `resume`; the exit code. `env` is that of
@@ -106,8 +110,10 @@ fn session_env(
     let mut session = spawn::ai_env(&start.hub, &start.home, env, &keychain, None)?;
     let text = |path: &Path| path.display().to_string();
     let mut add: Env = spawn::CHAT_ENV
+        .into_iter()
+        .chain([NO_RELOAD])
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .into();
+        .collect();
     add.push((SOCKET_ENV.into(), text(socket)));
     add.push((LINK_ENV.into(), text(program)));
     if start.config_is_set {
@@ -409,7 +415,7 @@ mod tests {
             Some(start.config.to_str().unwrap())
         );
         assert_eq!(value(&env, "DTECH_AIDLC_TELEMETRY"), Some("off"));
-        for (name, switch) in spawn::CHAT_ENV {
+        for (name, switch) in spawn::CHAT_ENV.into_iter().chain([NO_RELOAD]) {
             assert_eq!(value(&env, name), Some(switch));
         }
         for name in ["ANTHROPIC_BASE_URL", "SSH_AUTH_SOCK", "DTECH_AIDLC_ROOT"] {

@@ -4,7 +4,7 @@
 
 use crate::keychain::Keychain;
 use crate::terminal::Mode;
-use crate::{ai, ai_caps, config, github, home, install, intent, stages};
+use crate::{ai, ai_caps, config, github, home, images, install, intent, stages};
 use serde_json::{json, Map, Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -230,10 +230,17 @@ fn deny_rules(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBuf]) -> 
 }
 
 /// The settings of the Assistant's live session: the deny rules of every session, and `hooks`. It
-/// allows nothing in advance, so that Claude Code asks in its manual mode.
+/// allows only to read the images of the hub's chats; for all else Claude Code asks in its manual
+/// mode.
 pub fn assistant_settings(home: &Path, hub: &Path, hooks: Value, options: &ProfileEnv) -> Value {
+    // Without that folder no image can be stored either. A rule with `//` is an absolute path.
+    let images = images::chats_folder(hub).ok();
+    let allow: Vec<String> = images
+        .iter()
+        .map(|folder| format!("Read(/{}/**)", folder.display()))
+        .collect();
     let mut settings = json!({
-        "permissions": {"deny": deny_rules(home, hub, "assistant", &[])},
+        "permissions": {"deny": deny_rules(home, hub, "assistant", &[]), "allow": allow},
         "hooks": hooks,
     });
     options.add_to(&mut settings);
@@ -593,7 +600,7 @@ pub fn ask_argv(p: &ai::Profile, system: &str, settings: &Path) -> Vec<OsString>
     a
 }
 
-/// The environment switches of a chat reply: no memory of its own, no `CLAUDE.md`, and an
+/// The environment switches of the Assistant's session: no memory of its own, no `CLAUDE.md`, and an
 /// `@file` in a message stays text.
 pub const CHAT_ENV: [(&str, &str); 3] = [
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
@@ -601,7 +608,7 @@ pub const CHAT_ENV: [(&str, &str); 3] = [
     ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1"),
 ];
 
-/// The session of a chat reply.
+/// The session of a chat.
 pub enum ChatSession<'a> {
     New(&'a str),
     Resume(&'a str),
@@ -614,53 +621,6 @@ impl<'a> ChatSession<'a> {
             ChatSession::Resume(id) => ("--resume", id),
         }
     }
-}
-
-/// One reply of a chat (the message goes on stdin): no built-in tools, only `tools` of the one
-/// server in `mcp`. The system prompt is a file, because every user of the machine can read
-/// arguments. Setting sources as in [`ask_argv`].
-pub fn chat_argv(
-    p: &ai::Profile,
-    session: ChatSession,
-    system: &Path,
-    mcp: &Value,
-    tools: &[String],
-    options: &ProfileEnv,
-) -> Vec<OsString> {
-    let mut settings = json!({"disableAllHooks": true});
-    options.add_to(&mut settings);
-    let sources = if p.kind == "machine" { "user" } else { "" };
-    let mut a: Vec<OsString> = [
-        "-p",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--tools",
-        "",
-        "--strict-mcp-config",
-        "--mcp-config",
-        &mcp.to_string(),
-        "--allowedTools",
-        &tools.join(","),
-        "--disable-slash-commands",
-        "--system-prompt-snapshot",
-        "off",
-        "--setting-sources",
-        sources,
-        "--settings",
-        &settings.to_string(),
-        "--system-prompt-file",
-    ]
-    .map(OsString::from)
-    .into();
-    a.push(system.into());
-    let (flag, id) = session.flag();
-    a.extend([flag.into(), id.into()]);
-    if let (Some(model), _, _) = ai::resolve_model(p, "inherit") {
-        a.extend(["--model".into(), model.into()]);
-    }
-    a
 }
 
 /// The files that the launcher writes for a live session.
@@ -1248,28 +1208,16 @@ mod tests {
         let mut settings = plain.clone();
         options.add_to(&mut settings);
         assert_eq!(settings.to_string(), plain.to_string());
-        let args = |o: &ProfileEnv| {
-            let tools = ["t".to_owned()];
-            let session = ChatSession::New("s");
-            strs(&chat_argv(
-                &p,
-                session,
-                Path::new("/p"),
-                &json!({}),
-                &tools,
-                o,
-            ))
-        };
-        assert!(args(&options).contains(&r#"{"disableAllHooks":true}"#.to_owned()));
+        let settings =
+            |o: &ProfileEnv| assistant_settings(Path::new("/h"), Path::new("/hub"), json!({}), o);
+        assert_eq!(settings(&options)["env"], Value::Null);
         let level =
             profile(json!({"kind": "machine", "reasoning": "max", "max_output_tokens": 64000}));
-        let with = args(&sent(&level, &["inherit"], Value::Null));
-        let settings = with.iter().position(|a| a == "--settings").unwrap() + 1;
-        let settings: Value = serde_json::from_str(&with[settings]).unwrap();
+        let settings = settings(&sent(&level, &["inherit"], Value::Null));
         assert_eq!(
-            settings,
-            json!({"disableAllHooks": true, "env": {"CLAUDE_CODE_EFFORT_LEVEL": "max",
-                "CLAUDE_CODE_ALWAYS_ENABLE_EFFORT": "1", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000"}})
+            settings["env"],
+            json!({"CLAUDE_CODE_EFFORT_LEVEL": "max",
+                "CLAUDE_CODE_ALWAYS_ENABLE_EFFORT": "1", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000"})
         );
     }
 
@@ -1461,13 +1409,17 @@ mod tests {
 
     /// Else manual mode would not ask.
     #[test]
-    fn session_argv_settings_allow_nothing_and_deny_like_a_stage() {
+    fn session_argv_settings_allow_only_chat_images_and_deny_like_a_stage() {
         let (home, hub) = (Path::new("/home"), Path::new("/hub"));
         let stage = settings_json(home, hub, "build", &[]);
 
         let settings = assistant_settings(home, hub, json!({}), &ProfileEnv::default());
 
-        assert!(settings["permissions"]["allow"].is_null());
+        let images = images::chats_folder(hub).unwrap();
+        assert_eq!(
+            settings["permissions"]["allow"],
+            json!([format!("Read(/{}/**)", images.display())])
+        );
         assert_eq!(
             settings["permissions"]["deny"],
             stage["permissions"]["deny"]

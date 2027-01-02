@@ -2,22 +2,27 @@
 //! It follows the switch, which the command line changes from another process.
 
 use super::http::ct_eq;
+use super::terminal::lock_json;
+use super::terminal_chat::{beside_the_prompt, what_for};
 use super::terminal_link::{Bound, Link};
 use axum::body::{Body, Bytes};
+use dtech_aidlc_core::ask;
 use dtech_aidlc_core::assistant::SessionStart;
+use dtech_aidlc_core::assistant_history::{Live, Log};
 use dtech_aidlc_core::terminal::{
-    self, Action, Clock, EnterError, Event, Input, LockReason, Note, Pty, Session, Settings, State,
-    SystemClock, Timer, Why, MAX_VIEWERS, STOP_NOTE,
+    self, Action, Clock, EnterError, Event, Input, LockReason, Note, Pty, Refusal, Session,
+    Settings, State, SystemClock, Timer, Why, MAX_VIEWERS,
 };
 use dtech_aidlc_core::terminal_launcher::quoted;
 use dtech_aidlc_core::terminal_link::{self, ModSays, Report, Start, SOCKET_ENV};
 use dtech_aidlc_core::terminal_pty::{shell_env, Output, Shell, Size};
-use dtech_aidlc_core::{assistant, home, session_usage, spawn, util};
+use dtech_aidlc_core::{ai, assistant, home, session_usage, spawn, util};
 use hyper::body::Frame;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::io;
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -36,12 +41,17 @@ const QUIET: Duration = Duration::from_millis(150);
 const QUIET_LIMIT: Duration = Duration::from_secs(1);
 /// For the first prompt of a shell, whose start files can take a while.
 const PROMPT_LIMIT: Duration = Duration::from_secs(5);
-/// From entering the command to the call of the launcher.
 /// The session answers a prompt before this, also when the chat mod does not answer Stop.
 const HOOK_LIMIT: Duration = Duration::from_secs(5);
+/// From entering the command to the call of the launcher.
 const LAUNCHER_LIMIT: Duration = Duration::from_secs(3);
+/// From asking the launcher to end Claude Code to its end: a little longer than it waits itself.
+const END_LIMIT: Duration = Duration::from_secs(8);
 /// The output of one event.
 const EVENT_BYTES: usize = 32 * 1024;
+
+/// The reason in the row of a session that ended because its hub was stopped.
+const HUB_STOPPED: &str = "hub_stopped";
 
 /// Why a request is refused.
 #[derive(Debug)]
@@ -87,12 +97,16 @@ pub(super) struct HookAnswer {
 pub(crate) struct Service {
     /// For its own threads.
     me: Weak<Service>,
-    home: PathBuf,
-    clock: Arc<dyn Clock + Send + Sync>,
+    pub(super) home: PathBuf,
+    pub(super) clock: Arc<dyn Clock + Send + Sync>,
     /// Held while a terminal opens or closes, which can take seconds. Taken before `inner`.
     life: Mutex<Life>,
     /// Held for moments only.
-    inner: Mutex<Inner>,
+    pub(super) inner: Mutex<Inner>,
+    /// The transcript of the chat that was read last. Never taken together with `inner`.
+    pub(super) history: Mutex<Option<Log>>,
+    /// What must not be shown, and when it was read.
+    pub(super) secrets: Mutex<Option<(Instant, Arc<Vec<String>>)>>,
     /// Held while the command that starts Claude Code is entered.
     entering: Mutex<()>,
     viewers: Arc<Semaphore>,
@@ -106,33 +120,47 @@ struct Life {
     stopping: bool,
 }
 
-struct Inner {
-    session: Session,
+pub(super) struct Inner {
+    pub(super) session: Session,
     open: Option<Open>,
     /// Dropped with its terminal.
     link: Option<Link>,
     /// The Claude Code that the launcher runs.
-    run: Option<Run>,
+    pub(super) run: Option<Run>,
     runs: u64,
     /// Prompts whose hook waits for its answer, the oldest first.
-    prompts: VecDeque<std::sync::mpsc::Sender<Option<Note>>>,
+    prompts: VecDeque<std::sync::mpsc::Sender<(Option<Note>, Option<i64>)>>,
     /// The session that ran last, for a page that reopens it.
-    last_session: Option<String>,
+    pub(super) last_session: Option<String>,
+    /// When that session ended.
+    pub(super) ended_ms: Option<i64>,
+    /// It ended with the hub before, and no terminal was opened since.
+    pub(super) hub_restarted: bool,
+    /// The reply that is written now, or was written last.
+    pub(super) live: Live,
+    /// The tool that runs now and what it works on.
+    pub(super) doing: Option<(String, String)>,
+    /// When Stop could not end a command.
+    pub(super) stop_problem_ms: Option<i64>,
     /// Where the output of the next terminal starts. Positions never repeat while the hub runs, so
     /// a page cannot go on in another terminal by mistake.
     next_start: u64,
 }
 
-struct Run {
+pub(super) struct Run {
     number: u64,
-    place: Arc<Place>,
+    pub(super) place: Arc<Place>,
+    /// When this ends, the launcher ends Claude Code.
+    launcher: UnixStream,
+    /// The AI profile that the session started with.
+    pub(super) profile: Option<ai::Profile>,
     /// Claude Code's configuration folder.
-    config: PathBuf,
+    pub(super) config: PathBuf,
     /// The chat mod listens here, as soon as it is connected.
     chat_mod: Option<UnixStream>,
     /// Changes with `/clear` and `/resume`.
-    session: String,
-    mode: terminal::Mode,
+    pub(super) session: String,
+    pub(super) mode: terminal::Mode,
 }
 
 #[derive(Clone)]
@@ -143,7 +171,7 @@ struct Open {
     last_use_ms: Arc<AtomicI64>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -172,8 +200,15 @@ impl Service {
                 runs: 0,
                 prompts: VecDeque::new(),
                 last_session: None,
+                ended_ms: None,
+                hub_restarted: false,
+                live: Live::default(),
+                doing: None,
+                stop_problem_ms: None,
                 next_start: 0,
             }),
+            history: Mutex::default(),
+            secrets: Mutex::default(),
             entering: Mutex::default(),
             viewers: Arc::new(Semaphore::new(MAX_VIEWERS)),
             news: Arc::new(watch::channel(()).0),
@@ -186,7 +221,7 @@ impl Service {
 
     /// Reads the switch and takes it over. A terminal that is open closes soon after "off", but
     /// from here on nothing more is let in.
-    fn read_switch(&self) -> Result<Settings, Refused> {
+    pub(super) fn read_switch(&self) -> Result<Settings, Refused> {
         let settings = terminal::settings(&self.home).map_err(|_| Refused::Settings)?;
         let event = if settings.on {
             Event::TurnedOn
@@ -201,9 +236,24 @@ impl Service {
         self.handle(&mut lock(&self.inner), Input::Terminal(event));
     }
 
+    /// For a hub that starts: the session that ended last, perhaps with the hub before.
+    pub(crate) fn remember(&self, hub: &Path) -> Result<(), ask::Refused> {
+        let Some((chat, ended_ms)) = assistant::last_session(hub)? else {
+            return Ok(());
+        };
+        let row = assistant::session(hub, &chat)?;
+        let mut inner = lock(&self.inner);
+        inner.hub_restarted = row
+            .and_then(|r| r.ended)
+            .is_some_and(|(_, reason)| ended_with_the_hub(&reason));
+        (inner.last_session, inner.ended_ms) = (Some(chat), Some(ended_ms));
+        Ok(())
+    }
+
     /// Gives `input` to the session and does what it asks for, one input at a time because the
-    /// caller holds `inner`.
-    fn handle(&self, inner: &mut Inner, input: Input) {
+    /// caller holds `inner`. Returns why the session refused it.
+    pub(super) fn handle(&self, inner: &mut Inner, input: Input) -> Option<Refusal> {
+        let mut refused = None;
         let before = (inner.session.state(), inner.session.lock());
         let actions = inner.session.handle(input);
         for action in actions {
@@ -213,10 +263,10 @@ impl Service {
                     inner.send_to_mod(&terminal_link::message(id, &text))
                 }
                 Action::SendStop { id } => inner.send_to_mod(&terminal_link::stop(id)),
-                Action::AnswerPromptHook { note } => {
+                Action::AnswerPromptHook { note, message } => {
                     if let Some(prompt) = inner.prompts.pop_front() {
                         // The hook may be gone; then the note stays due.
-                        let _ = prompt.send(note);
+                        let _ = prompt.send((note, message));
                     }
                 }
                 Action::SaveNote(is_due) => {
@@ -227,13 +277,14 @@ impl Service {
                     inner.save(|hub, _| assistant::save_delivery(hub, id, delivery));
                     self.news.send_replace(());
                 }
-                // The chat does not send over the session yet.
-                Action::Refuse(_) => {}
+                Action::CommandMayRun => inner.stop_problem_ms = Some(self.clock.now_ms()),
+                Action::Refuse(why) => refused = Some(why),
             }
         }
         if (inner.session.state(), inner.session.lock()) != before {
             self.news.send_replace(());
         }
+        refused
     }
 
     fn set_timer(&self, timer: Timer, after_ms: i64) {
@@ -310,6 +361,7 @@ impl Service {
                 start: inner.next_start,
                 last_use_ms,
             });
+            inner.hub_restarted = false;
             self.handle(&mut inner, Input::Terminal(Event::TerminalOpened));
         }
         let (service, shell) = (Weak::clone(&self.me), Arc::downgrade(&shell));
@@ -335,7 +387,7 @@ impl Service {
     pub(crate) fn shutdown(&self) {
         let mut life = lock(&self.life);
         life.stopping = true;
-        self.close_now("hub_stopped");
+        self.close_now(HUB_STOPPED);
     }
 
     /// The caller holds `life`.
@@ -361,11 +413,19 @@ impl Service {
     }
 
     /// Enters the command that starts Claude Code in the shell: with a new chat, or with `chat`. A
-    /// person can type the same. Returns when the launcher has called, or soon after.
-    pub(crate) fn start_claude(&self, chat: Option<&str>) -> Result<(), Refused> {
+    /// person can type the same. `end_running` ends the session that runs first. Returns when the
+    /// launcher has called, or soon after.
+    pub(crate) fn start_claude(
+        &self,
+        chat: Option<&str>,
+        end_running: bool,
+    ) -> Result<(), Refused> {
         let _one_at_a_time = lock(&self.entering);
         let open = self.current()?;
         let in_shell = || lock(&self.inner).session.state() == State::Shell;
+        if end_running {
+            self.end_claude();
+        }
         if !in_shell() {
             return Err(Refused::Busy);
         }
@@ -390,12 +450,28 @@ impl Service {
         Ok(())
     }
 
+    /// Ends the Claude Code that the launcher runs, and waits for it.
+    fn end_claude(&self) {
+        let runs = || {
+            let inner = lock(&self.inner);
+            inner
+                .run
+                .as_ref()
+                .map(|r| r.launcher.shutdown(Shutdown::Write))
+        };
+        let start = Instant::now();
+        while runs().is_some() && start.elapsed() < END_LIMIT {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// A launcher in `shell` wants to start Claude Code. The error is for the person who started it.
     pub(super) fn launcher_called(
         &self,
         shell: &Shell,
         pid: u32,
         resume: Option<&str>,
+        launcher: UnixStream,
     ) -> Result<Started, &'static str> {
         const NOT_HERE: &str = "this command works only in the terminal that the hub has open";
         let settings = self
@@ -439,9 +515,12 @@ impl Service {
         };
         inner.runs += 1;
         let run = inner.runs;
-        inner.last_session = Some(session.clone());
+        (inner.last_session, inner.ended_ms) = (Some(session.clone()), None);
+        inner.reply_is_new();
         inner.run = Some(Run {
             number: run,
+            launcher,
+            profile: ai::load(&place.hub).ok().map(|a| a.active),
             config: start.config.clone(),
             place,
             chat_mod: None,
@@ -463,7 +542,9 @@ impl Service {
         };
         match report {
             Report::Started => self.record("claude_started", &current.audit_details()),
-            Report::TooOld => self.handle(&mut inner, Input::ClaudeTooOld),
+            Report::TooOld => {
+                self.handle(&mut inner, Input::ClaudeTooOld);
+            }
         }
     }
 
@@ -478,7 +559,10 @@ impl Service {
 
     fn run_ended(&self, inner: &mut Inner, reason: &str) {
         if let Some(run) = inner.run.take() {
-            run.session_ended(&run.session, reason);
+            let now_ms = self.clock.now_ms();
+            run.session_ended(&run.session, reason, now_ms);
+            inner.ended_ms = Some(now_ms);
+            inner.stop_problem_ms = None;
             self.record("claude_ended", &run.audit_details());
             self.news.send_replace(());
         }
@@ -492,32 +576,52 @@ impl Service {
         if !inner.open.as_ref().is_some_and(|o| o.is(shell)) {
             return HookAnswer::default();
         }
-        match text("hook_event_name") {
+        // A subagent has the same session, but what it says is not for the chat.
+        let of_main = input["agent_id"].is_null();
+        let event = text("hook_event_name");
+        match event {
+            // Claude made its conversation shorter; the session and the reply go on.
+            "SessionStart" if text("source") == "compact" => {}
             "SessionStart" if util::valid_id(session) => {
                 self.session_started(&mut inner, session);
             }
             "SessionEnd" if matches!(text("reason"), "clear" | "resume") => {
                 if let Some(run) = &inner.run {
-                    run.session_ended(session, "cleared");
+                    run.session_ended(session, "cleared", self.clock.now_ms());
                 }
             }
             "UserPromptSubmit" => {
+                inner.reply_is_new();
+                inner.live = Live::new(text("prompt_id"), self.clock.now_ms());
+                let Some(place) = inner.run.as_ref().map(|r| Arc::clone(&r.place)) else {
+                    return HookAnswer::default();
+                };
                 let text = text("prompt").to_owned();
                 let (answer, answered) = std::sync::mpsc::channel();
                 inner.prompts.push_back(answer);
-                self.handle(&mut inner, Input::PromptHook { text });
+                self.handle(&mut inner, Input::PromptHook { text: text.clone() });
                 drop(inner);
-                let note = answered.recv_timeout(HOOK_LIMIT).ok().flatten();
+                self.name_chat(&place, session, &text);
+                let (note, message) = answered.recv_timeout(HOOK_LIMIT).unwrap_or_default();
                 return HookAnswer {
-                    output: note.map(|_| terminal_link::beside_the_prompt(STOP_NOTE)),
+                    output: beside_the_prompt(&place.hub, note, message),
                     note,
                 };
             }
-            "PermissionRequest" => self.handle(&mut inner, Input::PromptOpen(true)),
+            "MessageDisplay" if of_main => inner.live.hear(text("message_id"), text("delta")),
+            "PermissionRequest" => {
+                self.handle(&mut inner, Input::PromptOpen(true));
+            }
             "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => {
+                if of_main {
+                    inner.doing = (event == "PreToolUse")
+                        .then(|| (text("tool_name").to_owned(), what_for(&input["tool_input"])));
+                }
                 self.handle(&mut inner, Input::PromptOpen(false));
             }
-            "Stop" | "StopFailure" => self.handle(&mut inner, Input::TurnEnded),
+            "Stop" | "StopFailure" if of_main => {
+                self.handle(&mut inner, Input::TurnEnded);
+            }
             _ => {}
         }
         HookAnswer::default()
@@ -530,11 +634,15 @@ impl Service {
 
     /// Both views follow the session that Claude Code names, also after `/clear`.
     fn session_started(&self, inner: &mut Inner, session: &str) {
+        if inner.run.as_ref().is_some_and(|r| r.session != session) {
+            inner.stop_problem_ms = None;
+            inner.reply_is_new();
+        }
         let Some(run) = &mut inner.run else {
             return;
         };
         if run.session != session {
-            run.session_ended(&run.session, "cleared");
+            run.session_ended(&run.session, "cleared", self.clock.now_ms());
             run.session = session.to_owned();
             inner.last_session = Some(session.to_owned());
             self.news.send_replace(());
@@ -581,6 +689,9 @@ impl Service {
                 Input::ModGaveBack { id, why }
             }
             ModSays::Stopped { id, stopped, held } => Input::ModStopped { id, stopped, held },
+            ModSays::CommandsEnded(all) => Input::CommandsEnded { all },
+            // `terminal_link` ends the connection, which counts.
+            ModSays::Lost => return,
         };
         let mut inner = lock(&self.inner);
         if inner.is_run(run) {
@@ -609,6 +720,11 @@ impl Service {
             return Err(Refused::NoTerminal);
         }
         inner.open.clone().ok_or(Refused::NoTerminal)
+    }
+
+    #[cfg(test)]
+    pub(super) fn current_shell(&self) -> Arc<Shell> {
+        self.current().unwrap().shell
     }
 
     pub(crate) fn input(&self, text: &str) -> Result<(), Refused> {
@@ -644,15 +760,12 @@ impl Service {
     fn state(&self, settings: Settings) -> Value {
         let inner = lock(&self.inner);
         let state = inner.session.state();
-        let locked = inner
-            .session
-            .lock()
-            .map(|why| json!({"reason": why.as_str(), "message": why.sentence()}));
+        let locked = inner.lock_of_terminal();
         json!({
             "on": !matches!(state, State::Off | State::NotAvailable),
             "available": state != State::NotAvailable,
             "state": state.as_str(),
-            "lock": locked,
+            "lock": locked.map(|(why, at_ms)| lock_json(why, at_ms)),
             "session": inner.last_session,
             "mode": inner.run.as_ref().map(|r| r.mode.as_str()),
             "skip_permissions": settings.skip_permissions,
@@ -741,9 +854,9 @@ impl Service {
 }
 
 impl Run {
-    fn session_ended(&self, session: &str, reason: &str) {
+    fn session_ended(&self, session: &str, reason: &str, now_ms: i64) {
         let hub = &self.place.hub;
-        if let Err(e) = assistant::session_ended(hub, session, reason, util::now_ms()) {
+        if let Err(e) = assistant::session_ended(hub, session, reason, now_ms) {
             eprintln!("assistant: {}", e.message);
         }
     }
@@ -788,6 +901,21 @@ impl Open {
 }
 
 impl Inner {
+    /// Another reply comes, or none any more.
+    fn reply_is_new(&mut self) {
+        (self.live, self.doing) = (Live::default(), None);
+    }
+
+    /// Why nobody can write, and since when.
+    pub(super) fn lock_of_terminal(&self) -> Option<(LockReason, Option<i64>)> {
+        let reason = match self.session.lock()? {
+            LockReason::NoTerminal if self.hub_restarted => LockReason::HubRestarted,
+            other => other,
+        };
+        let has_time = matches!(reason, LockReason::Ended | LockReason::HubRestarted);
+        Some((reason, self.ended_ms.filter(|_| has_time)))
+    }
+
     fn is_run(&self, number: u64) -> bool {
         self.run.as_ref().is_some_and(|r| r.number == number)
     }
@@ -812,6 +940,11 @@ impl Inner {
     fn is_left_open(&self) -> bool {
         self.open.is_some() && matches!(self.session.state(), State::Off | State::Closed)
     }
+}
+
+/// Whether the reason in the row of a session says that it ended together with its hub.
+pub(super) fn ended_with_the_hub(reason: &str) -> bool {
+    reason == HUB_STOPPED || reason == LockReason::HubRestarted.as_str()
 }
 
 /// Runs on a thread of its own while the terminal is open. It keeps neither of them alive.
@@ -951,6 +1084,21 @@ impl hyper::body::Body for Events {
         self.0
             .poll_recv(cx)
             .map(|next| next.map(|b| Ok(Frame::data(b))))
+    }
+}
+
+/// As if the launcher had started Claude Code with the session `chat`.
+#[cfg(test)]
+pub(super) fn played_run(place: Place, chat: &str, launcher: UnixStream, mod_: UnixStream) -> Run {
+    Run {
+        number: 1,
+        launcher,
+        profile: ai::load(&place.hub).ok().map(|a| a.active),
+        config: place.hub.join("config"),
+        place: Arc::new(place),
+        chat_mod: Some(mod_),
+        session: chat.to_owned(),
+        mode: terminal::Mode::Manual,
     }
 }
 

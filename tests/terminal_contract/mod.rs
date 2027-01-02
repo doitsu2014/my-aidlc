@@ -2,6 +2,7 @@
 //! 127.0.0.1, and a person who types. No login and no real key.
 
 mod bench;
+mod chat_tests;
 mod hub_tests;
 mod message_tests;
 mod model;
@@ -172,6 +173,19 @@ impl Places {
 }
 
 impl Places {
+    /// The processes that `pid` started itself.
+    fn children_of(&self, pid: &str) -> Vec<String> {
+        let asked = Command::new("ps")
+            .args(["-A", "-o", "pid=,ppid=,args="])
+            .output()
+            .unwrap();
+        let all = String::from_utf8_lossy(&asked.stdout).into_owned();
+        all.lines()
+            .filter(|l| l.split_whitespace().nth(1) == Some(pid))
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// The process of Claude Code itself.
     fn claude_pid(&self, session: &str) -> String {
         let all = self.processes(session);

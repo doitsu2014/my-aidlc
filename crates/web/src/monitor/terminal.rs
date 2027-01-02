@@ -3,26 +3,32 @@
 
 use super::http::{Ctx, Obj, Response};
 use dtech_aidlc_core::home;
+use dtech_aidlc_core::terminal::LockReason;
 #[cfg(not(unix))]
-use dtech_aidlc_core::terminal::{LockReason, Settings, State};
+use dtech_aidlc_core::terminal::{Settings, State};
+use serde_json::{json, Value};
 
 #[cfg(unix)]
-pub(super) use on_unix::{get, stream, write};
+pub(super) use on_unix::{get, place, stream, write};
 
 /// The route of the output. It answers without an end, so `server` does not send it through `route`.
 pub(super) const STREAM: &str = "/api/assistant/terminal/stream";
 
-fn not_available() -> Response {
-    let message = dtech_aidlc_core::terminal::LockReason::NotAvailable.sentence();
+/// Why nobody can write, as both views get it.
+pub(super) fn lock_json(reason: LockReason, at_ms: Option<i64>) -> Value {
+    json!({"reason": reason.as_str(), "message": reason.sentence(), "at_ms": at_ms})
+}
+
+pub(super) fn not_available() -> Response {
+    let message = LockReason::NotAvailable.sentence();
     Response::err_msg(501, "not_available", message)
 }
 
 #[cfg(not(unix))]
 pub(super) fn get(_: &Ctx) -> Response {
-    Response::json(serde_json::json!({
+    Response::json(json!({
         "on": false, "available": false, "state": State::NotAvailable.as_str(),
-        "lock": {"reason": LockReason::NotAvailable.as_str(),
-                 "message": LockReason::NotAvailable.sentence()},
+        "lock": lock_json(LockReason::NotAvailable, None),
         "session": null, "mode": null,
         "skip_permissions": Settings::default().skip_permissions, "position": 0, "viewers": 0,
     }))
@@ -40,16 +46,15 @@ pub(super) async fn stream(_: &Ctx, _: Option<&str>, _: String) -> axum::respons
 
 #[cfg(unix)]
 mod on_unix {
-    use super::super::http::{bad, shape};
+    use super::super::http::{self, bad, shape};
     use super::super::server::to_axum;
     use super::super::terminal_service::{Place, Refused};
     use super::*;
     use axum::http::{header, HeaderValue};
     use dtech_aidlc_core::audit::Via;
-    use dtech_aidlc_core::terminal::{self, LockReason, MAX_INPUT_BYTES, MAX_VIEWERS};
+    use dtech_aidlc_core::terminal::{self, MAX_INPUT_BYTES, MAX_VIEWERS};
     use dtech_aidlc_core::terminal_pty::Size;
-    use dtech_aidlc_core::util;
-    use serde_json::Value;
+    use dtech_aidlc_core::{assistant, util};
 
     const MAX_SIDE: u64 = 1_000;
 
@@ -93,6 +98,15 @@ mod on_unix {
         }
     }
 
+    /// The hub of this server.
+    pub(in super::super) fn place(ctx: &Ctx, h: &home::Root) -> Place {
+        Place {
+            hub: h.path.clone(),
+            claude: ctx.tools.claude.clone(),
+            env: ctx.base_env.clone(),
+        }
+    }
+
     fn state(ctx: &Ctx) -> Response {
         ctx.terminal.view().map_or_else(refused, Response::json)
     }
@@ -110,14 +124,7 @@ mod on_unix {
         let done = match path {
             [] => return change(ctx, o),
             ["open"] => match size(o) {
-                Some(size) => {
-                    let place = Place {
-                        hub: h.path.clone(),
-                        claude: ctx.tools.claude.clone(),
-                        env: ctx.base_env.clone(),
-                    };
-                    service.open(place, size)
-                }
+                Some(size) => service.open(place(ctx, h), size),
                 None => return bad(),
             },
             ["close"] if o.is_empty() => {
@@ -138,13 +145,25 @@ mod on_unix {
                 }
                 _ => return bad(),
             },
-            ["claude"] => match o.get("chat").map(Value::as_str) {
-                None if o.is_empty() => service.start_claude(None),
-                Some(Some(chat)) if shape(o, &["chat"], &[]) && util::valid_id(chat) => {
-                    service.start_claude(Some(chat))
+            ["claude"] => {
+                let chat = o.get("chat").map(Value::as_str);
+                let end_running = o.get("end_running").map(Value::as_bool);
+                let (chat, end_running) = match (chat, end_running) {
+                    (None | Some(Some(_)), None | Some(Some(_)))
+                        if shape(o, &[], &["chat", "end_running"]) =>
+                    {
+                        (chat.flatten(), end_running.flatten().unwrap_or(false))
+                    }
+                    _ => return bad(),
+                };
+                if chat.is_some_and(|c| !util::valid_id(c)) {
+                    return bad();
                 }
-                _ => return bad(),
-            },
+                if let Some(Err(why)) = chat.map(|c| assistant::require_session(&h.path, c)) {
+                    return http::refused(why);
+                }
+                service.start_claude(chat, end_running)
+            }
             _ => return bad(),
         };
         match done {

@@ -12,7 +12,7 @@ use crate::terminal::Delivery;
 use crate::{db, images, intent, runner, terminal, util};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A proposal is about what the person sees now, so it does not stay open for long.
 const EXPIRES_MS: i64 = 15 * 60_000;
@@ -488,32 +488,26 @@ fn open() -> Result<Connection, Refused> {
 
 // ---- Chats ----
 
-/// Starts a chat; its id is also the id of its `claude` session.
+/// Adds a chat without a session, as versions before Terminal view did: it can only be read.
 pub fn new_chat(hub: &Path, title: &str, now_ms: i64) -> Result<String, Refused> {
-    new_chat_in(&open()?, hub, title, now_ms)
-}
-
-/// [`new_chat`] on an open connection, such as a transaction.
-pub(crate) fn new_chat_in(
-    c: &Connection,
-    hub: &Path,
-    title: &str,
-    now_ms: i64,
-) -> Result<String, Refused> {
     let id = util::uuid_v4().map_err(unavailable)?;
-    c.execute(
-        "INSERT INTO assistant_chats(hub, id, title, created_ms, updated_ms)
+    open()?
+        .execute(
+            "INSERT INTO assistant_chats(hub, id, title, created_ms, updated_ms)
              VALUES(?1, ?2, ?3, ?4, ?4)",
-        params![db::key(hub), id, title, now_ms],
-    )
-    .map_err(unavailable)?;
+            params![db::key(hub), id, title, now_ms],
+        )
+        .map_err(unavailable)?;
     Ok(id)
 }
 
-/// `[{id, title, updated_ms}]`, the last used first.
+/// `[{id, title, updated_ms, read_only}]`, the last used first. A chat from before Terminal view
+/// can only be read.
 pub fn chats(hub: &Path) -> Result<Value, Refused> {
     rows(
-        "SELECT json_object('id', id, 'title', title, 'updated_ms', updated_ms)
+        "SELECT json_object('id', id, 'title', title, 'updated_ms', updated_ms, 'read_only',
+           json(iif(EXISTS(SELECT 1 FROM assistant_sessions AS s
+             WHERE s.hub = assistant_chats.hub AND s.chat = assistant_chats.id), 'false', 'true')))
          FROM assistant_chats WHERE hub = ?1 ORDER BY updated_ms DESC, rowid DESC",
         &[&db::key(hub)],
     )
@@ -528,6 +522,17 @@ fn rows(sql: &str, values: &[&dyn rusqlite::ToSql]) -> Result<Value, Refused> {
     texts
         .map(|t| serde_json::from_str::<Value>(&t.map_err(unavailable)?).map_err(unavailable))
         .collect()
+}
+
+/// Names a chat that has no name yet after the first message, and moves it to the top of the list.
+pub fn name_chat(hub: &Path, chat: &str, title: &str, now_ms: i64) -> Result<(), Refused> {
+    let c = open()?;
+    c.execute(
+        "UPDATE assistant_chats SET title = ?3 WHERE hub = ?1 AND id = ?2 AND title = ?4",
+        params![db::key(hub), chat, title, NEW_CHAT],
+    )
+    .map_err(unavailable)?;
+    touch_chat(&c, hub, chat, now_ms)
 }
 
 /// Moves the chat to the top of the list.
@@ -626,6 +631,16 @@ pub fn save_stop(hub: &Path, chat: &str, stopped_ms: Option<i64>) -> Result<(), 
         .map_err(unavailable)
 }
 
+/// Refused when the hub has no such chat, or only its old messages.
+pub fn require_session(hub: &Path, chat: &str) -> Result<(), Refused> {
+    require_chat(hub, chat)?;
+    if !has_session(hub, chat)? {
+        let message = terminal::LockReason::OldChat.sentence();
+        return Err(refuse(409, "read_only", message));
+    }
+    Ok(())
+}
+
 /// Whether the chat can go on in the terminal.
 pub fn has_session(hub: &Path, chat: &str) -> Result<bool, Refused> {
     has_session_in(&open()?, hub, chat)
@@ -638,6 +653,46 @@ fn has_session_in(c: &Connection, hub: &Path, chat: &str) -> Result<bool, Refuse
         |r| r.get(0),
     )
     .map_err(unavailable)
+}
+
+/// What the hub kept of a session of Claude Code.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionRow {
+    /// Claude Code's configuration folder.
+    pub config: PathBuf,
+    /// When it ended and why; none while it runs.
+    pub ended: Option<(i64, String)>,
+}
+
+/// The session of `chat`; none for a chat from before Terminal view.
+pub fn session(hub: &Path, chat: &str) -> Result<Option<SessionRow>, Refused> {
+    open()?
+        .query_row(
+            "SELECT config, ended_ms, reason FROM assistant_sessions WHERE hub = ?1 AND chat = ?2",
+            params![db::key(hub), chat],
+            |r| {
+                let (ended_ms, reason): (Option<i64>, Option<String>) = (r.get(1)?, r.get(2)?);
+                Ok(SessionRow {
+                    config: r.get::<_, String>(0)?.into(),
+                    ended: ended_ms.map(|ms| (ms, reason.unwrap_or_default())),
+                })
+            },
+        )
+        .optional()
+        .map_err(unavailable)
+}
+
+/// The session that ended last, and when.
+pub fn last_session(hub: &Path) -> Result<Option<(String, i64)>, Refused> {
+    open()?
+        .query_row(
+            "SELECT chat, ended_ms FROM assistant_sessions WHERE hub = ?1 AND ended_ms IS NOT NULL
+             ORDER BY ended_ms DESC, rowid DESC LIMIT 1",
+            [db::key(hub)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(unavailable)
 }
 
 /// The session of `chat` has ended, unless it had already.
@@ -668,6 +723,12 @@ pub fn delete_chat(hub: &Path, chat: &str) -> Result<(), Refused> {
     let key = db::key(hub);
     let mut c = open()?;
     let tx = db::immediate(&mut c).map_err(unavailable)?;
+    tx.execute(
+        "DELETE FROM assistant_deliveries WHERE message IN
+           (SELECT id FROM assistant_messages WHERE hub = ?1 AND chat = ?2)",
+        params![key, chat],
+    )
+    .map_err(unavailable)?;
     for table in [
         "assistant_messages",
         "assistant_actions",
@@ -714,7 +775,7 @@ pub enum MessageState {
 }
 
 impl MessageState {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             MessageState::Writing => "writing",
             MessageState::Done => "done",
@@ -724,6 +785,7 @@ impl MessageState {
     }
 }
 
+/// Adds a message of a chat from before Terminal view.
 pub fn add_message(
     hub: &Path,
     chat: &str,
@@ -732,20 +794,8 @@ pub fn add_message(
     text: &str,
     now_ms: i64,
 ) -> Result<i64, Refused> {
-    add_message_in(&open()?, hub, chat, role, state, text, now_ms)
-}
-
-/// [`add_message`] on an open connection, such as a transaction.
-pub(crate) fn add_message_in(
-    c: &Connection,
-    hub: &Path,
-    chat: &str,
-    role: Role,
-    state: MessageState,
-    text: &str,
-    now_ms: i64,
-) -> Result<i64, Refused> {
-    touch_chat(c, hub, chat, now_ms)?;
+    let c = open()?;
+    touch_chat(&c, hub, chat, now_ms)?;
     let role = match role {
         Role::Person => "person",
         Role::Assistant => "assistant",
@@ -757,6 +807,108 @@ pub(crate) fn add_message_in(
     )
     .map_err(unavailable)?;
     Ok(c.last_insert_rowid())
+}
+
+/// A chat message for the session of `chat`, which the caller sends then. An earlier one that came
+/// back to the person is deleted: this one is in its place. All or nothing; the id.
+pub fn add_sent(
+    hub: &Path,
+    chat: &str,
+    text: &str,
+    images: &[String],
+    now_ms: i64,
+) -> Result<i64, Refused> {
+    let mut c = open()?;
+    let tx = db::immediate(&mut c).map_err(unavailable)?;
+    touch_chat(&tx, hub, chat, now_ms)?;
+    let given_back = "SELECT id FROM assistant_messages
+        WHERE hub = ?1 AND chat = ?2 AND state GLOB 'not_sent_*'";
+    for sql in [
+        format!("DELETE FROM message_images WHERE message IN ({given_back})"),
+        format!("DELETE FROM assistant_messages WHERE id IN ({given_back})"),
+    ] {
+        tx.execute(&sql, params![db::key(hub), chat])
+            .map_err(unavailable)?;
+    }
+    tx.execute(
+        "INSERT INTO assistant_messages(hub, chat, role, state, text, at_ms)
+         VALUES(?1, ?2, 'person', ?3, ?4, ?5)",
+        params![db::key(hub), chat, Delivery::Sending.as_str(), text, now_ms],
+    )
+    .map_err(unavailable)?;
+    let id = tx.last_insert_rowid();
+    let moves = images::bind_message(&tx, hub, chat, id, images)?;
+    tx.commit().map_err(unavailable)?;
+    moves.keep();
+    Ok(id)
+}
+
+/// A message of the chat, as the hub holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sent {
+    pub id: i64,
+    pub delivery: Option<Delivery>,
+    /// Empty as soon as the transcript has it.
+    pub text: String,
+    pub at_ms: i64,
+    pub images: Vec<images::Image>,
+    /// Claude Code's id of its line in the transcript.
+    pub line: Option<String>,
+}
+
+/// The messages that the chat sent to its session, oldest first.
+pub fn sent(hub: &Path, chat: &str) -> Result<Vec<Sent>, Refused> {
+    let c = open()?;
+    let mut st = c
+        .prepare(
+            "SELECT id, state, text, at_ms, line FROM assistant_messages
+             LEFT JOIN assistant_deliveries ON message = id
+             WHERE hub = ?1 AND chat = ?2 AND role = 'person' ORDER BY id",
+        )
+        .map_err(unavailable)?;
+    let rows = st
+        .query_map(params![db::key(hub), chat], |r| {
+            Ok(Sent {
+                id: r.get(0)?,
+                delivery: Delivery::parse(&r.get::<_, String>(1)?),
+                text: r.get(2)?,
+                at_ms: r.get(3)?,
+                images: Vec::new(),
+                line: r.get(4)?,
+            })
+        })
+        .map_err(unavailable)?;
+    rows.map(|row| {
+        let mut sent = row.map_err(unavailable)?;
+        sent.images = images::of_message(&c, hub, sent.id)?;
+        Ok(sent)
+    })
+    .collect()
+}
+
+/// The images of a message, for Claude to open.
+pub fn images_of(hub: &Path, message: i64) -> Result<Vec<images::Image>, Refused> {
+    images::of_message(&open()?, hub, message)
+}
+
+/// The transcript has the message in `line`, so the hub does not keep its text any longer.
+pub fn save_line(hub: &Path, id: i64, line: &str, delivery: Delivery) -> Result<(), Refused> {
+    let mut c = open()?;
+    let tx = db::immediate(&mut c).map_err(unavailable)?;
+    let found = tx
+        .execute(
+            "UPDATE assistant_messages SET text = '', state = ?3 WHERE hub = ?1 AND id = ?2",
+            params![db::key(hub), id, delivery.as_str()],
+        )
+        .map_err(unavailable)?;
+    if found == 1 {
+        tx.execute(
+            "INSERT OR IGNORE INTO assistant_deliveries(message, line) VALUES(?1, ?2)",
+            params![id, line],
+        )
+        .map_err(unavailable)?;
+    }
+    tx.commit().map_err(unavailable)
 }
 
 /// What happened to a message of a person on its way to Claude. Its text stays.
@@ -779,18 +931,6 @@ pub fn end_lost_deliveries(hub: &Path) -> Result<(), Refused> {
         .execute(
             "UPDATE assistant_messages SET state = ?4 WHERE hub = ?1 AND state IN (?2, ?3)",
             params![db::key(hub), sending, waiting, not_taken],
-        )
-        .map(drop)
-        .map_err(unavailable)
-}
-
-/// Replaces the text of a message that is being written.
-pub fn write_message(hub: &Path, id: i64, state: MessageState, text: &str) -> Result<(), Refused> {
-    open()?
-        .execute(
-            "UPDATE assistant_messages SET state = ?3, text = ?4
-             WHERE hub = ?1 AND id = ?2 AND state = 'writing'",
-            params![db::key(hub), id, state.as_str(), text],
         )
         .map(drop)
         .map_err(unavailable)
@@ -969,47 +1109,6 @@ fn claim(hub: &Path, id: i64, now_ms: i64) -> Result<(String, ActionKind), Refus
     .map_err(unavailable)?;
     tx.commit().map_err(unavailable)?;
     Ok((chat, action))
-}
-
-/// The newest proposals of the hub at one moment, to tell those of a later reply apart.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Mark {
-    pub action: i64,
-    pub memory: i64,
-}
-
-pub fn mark(hub: &Path) -> Result<Mark, Refused> {
-    let c = open()?;
-    let newest = |table: &str| {
-        let sql = format!("SELECT COALESCE(MAX(id), 0) FROM {table} WHERE hub = ?1");
-        c.query_row(&sql, [db::key(hub)], |r| r.get(0))
-            .map_err(unavailable)
-    };
-    Ok(Mark {
-        action: newest("assistant_actions")?,
-        memory: newest("assistant_memory")?,
-    })
-}
-
-/// Deletes what the chat proposed after `mark`: its reply cannot be trusted.
-pub fn forget_since(hub: &Path, chat: &str, mark: Mark) -> Result<(), Refused> {
-    let c = open()?;
-    for (sql, after) in [
-        (
-            "DELETE FROM assistant_actions
-             WHERE hub = ?1 AND chat = ?2 AND id > ?3 AND state = 'open'",
-            mark.action,
-        ),
-        (
-            "DELETE FROM assistant_memory
-             WHERE hub = ?1 AND chat = ?2 AND id > ?3 AND state = 'proposed'",
-            mark.memory,
-        ),
-    ] {
-        c.execute(sql, params![db::key(hub), chat, after])
-            .map_err(unavailable)?;
-    }
-    Ok(())
 }
 
 // ---- Memory ----
@@ -1627,18 +1726,16 @@ mod tests {
             &chat,
             Role::Assistant,
             MessageState::Writing,
-            "",
+            "Hel",
             NOW + 3,
         )
         .unwrap();
-        write_message(&hub, reply, MessageState::Writing, "Hel").unwrap();
         let listed = chats(&hub).unwrap();
         assert_eq!(
             [&listed[0]["id"], &listed[1]["id"]],
             [&json!(chat), &json!(other)]
         );
         interrupt_messages(&hub).unwrap();
-        write_message(&hub, reply, MessageState::Done, "too late").unwrap();
         let from_reply = messages(&hub, &chat, reply).unwrap();
         assert_eq!(from_reply.as_array().unwrap().len(), 1);
         assert_eq!(

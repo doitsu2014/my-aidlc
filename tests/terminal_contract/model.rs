@@ -1,5 +1,5 @@
 //! The scripted model. What it answers depends on the last thing that the person said: `DOBASH
-//! <command>` runs a command, `DOSLOW` is a long text, anything else is repeated.
+//! <command>` runs a command, `DOREAD <file>` opens a file, `DOSLOW` is a long text, anything else is repeated.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -118,6 +118,16 @@ fn answer(request: &Value, has_tools: bool) -> (Value, Vec<String>) {
             "Bash",
             &json!({"command": command.trim(), "description": "test"}),
         );
+    }
+    if let Some(file) = asked("DOREAD") {
+        // Without a name: the one that the hub's note gives.
+        let messages = request["messages"].as_array().into_iter().flatten();
+        let all: Vec<String> = messages.flat_map(|m| texts(&m["content"])).collect();
+        let note = |s: &String| Some(s.split_once("before you answer:\n")?.1.to_owned());
+        let noted = all.iter().rev().find_map(note);
+        let noted = noted.as_deref().and_then(|files| files.lines().next());
+        let file = Some(file.trim()).filter(|f| !f.is_empty()).or(noted);
+        return tool("Read", &json!({"file_path": file.unwrap_or("/missing")}));
     }
     if asked("DOASK").is_some() {
         let option = |label: &str| json!({"label": label, "description": label});

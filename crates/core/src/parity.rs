@@ -473,14 +473,14 @@ pub const ROWS: &[Row] = &[
         "/api/assistant/messages",
         "",
         "none",
-        "assistant_run::Replies::send",
+        "assistant::add_sent",
     ),
     row(
         "POST",
         "/api/assistant/stop",
         "",
         "none",
-        "assistant_run::Replies::stop",
+        "terminal::Session::handle",
     ),
     row(
         "POST",
@@ -494,7 +494,7 @@ pub const ROWS: &[Row] = &[
         "/api/assistant/chats/*/delete",
         "",
         "none",
-        "assistant_run::Replies::delete_chat",
+        "assistant_run::delete_chat",
     ),
     row(
         "GET",

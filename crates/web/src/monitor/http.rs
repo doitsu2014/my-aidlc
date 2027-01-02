@@ -178,9 +178,6 @@ pub(crate) struct Ctx {
     pub(crate) base_env: Vec<(String, String)>,
     /// Settings → Admin → Tools: the tool versions and the one install job of this server.
     pub(crate) toolbox: Arc<Toolbox>,
-    /// The Assistant's replies: one at a time.
-    #[cfg(unix)]
-    pub(crate) replies: Arc<dtech_aidlc_core::assistant_run::Replies>,
     /// Terminal view: one terminal per hub.
     #[cfg(unix)]
     pub(crate) terminal: Arc<super::terminal_service::Service>,
@@ -2256,8 +2253,6 @@ pub(crate) mod tests {
                 tools: test_tools(&parent),
                 base_env,
                 toolbox: Arc::new(Toolbox::new(Arc::new(RecordingRunner::default()))),
-                #[cfg(unix)]
-                replies: Arc::default(),
                 #[cfg(unix)]
                 terminal,
                 uploads: Arc::new(tokio::sync::Semaphore::new(UPLOADS)),

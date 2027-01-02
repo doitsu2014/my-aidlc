@@ -310,6 +310,10 @@ pub enum ModSays {
         stopped: bool,
         held: Vec<i64>,
     },
+    /// Its second answer to Stop: whether every command of the reply was ended.
+    CommandsEnded(bool),
+    /// It does not listen on this connection any more, and opens another one.
+    Lost,
 }
 
 impl ModSays {
@@ -324,6 +328,14 @@ impl ModSays {
                 stopped,
                 held: held.filter_map(Value::as_i64).collect(),
             });
+        }
+        if let Some(commands) = v["ended"].as_array() {
+            return Some(ModSays::CommandsEnded(
+                commands.iter().all(|c| c["ok"] == true),
+            ));
+        }
+        if v["lost"] == true {
+            return Some(ModSays::Lost);
         }
         let (id, text) = (v["id"].as_i64()?, |name: &str| v[name].as_str());
         if let Some(entered) = text("entered") {
@@ -444,6 +456,20 @@ mod tests {
                 held: vec![3]
             })
         );
+        for (commands, all) in [
+            (json!([]), true),
+            (json!([{"task": "b1", "ok": true}]), true),
+            (
+                json!([{"task": "b1", "ok": true}, {"task": "b2", "ok": false}]),
+                false,
+            ),
+        ] {
+            assert_eq!(
+                read(json!({"id": 4, "ended": commands})),
+                Some(ModSays::CommandsEnded(all))
+            );
+        }
+        assert_eq!(read(json!({"lost": true})), Some(ModSays::Lost));
         assert_eq!(read(json!({"id": 3})), None);
     }
 }

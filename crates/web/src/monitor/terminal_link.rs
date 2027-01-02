@@ -127,7 +127,10 @@ fn serve_launcher(
     pid: u32,
     resume: Option<&str>,
 ) {
-    let Started { start, run } = match service.launcher_called(shell, pid, resume) {
+    let Ok(to_launcher) = launcher.sender() else {
+        return;
+    };
+    let Started { start, run } = match service.launcher_called(shell, pid, resume, to_launcher) {
         Ok(started) => started,
         Err(why) => {
             let _ = launcher.send(&terminal_link::refusal(why));
@@ -153,8 +156,11 @@ fn serve_mod(service: &Service, shell: &Shell, mut helper: Connection) {
         return;
     };
     while let Ok(Some(line)) = helper.receive() {
-        if let Some(said) = ModSays::from_json(&line) {
-            service.mod_said(run, said);
+        match ModSays::from_json(&line) {
+            // The helper ends with its connection, and the chat mod opens the next one.
+            Some(ModSays::Lost) => break,
+            Some(said) => service.mod_said(run, said),
+            None => {}
         }
     }
     service.mod_gone(run);

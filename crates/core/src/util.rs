@@ -27,6 +27,28 @@ pub fn now_iso() -> String {
     iso(now_ms())
 }
 
+/// The time that [`iso`] writes.
+pub fn ms_of_iso(text: &str) -> Option<i64> {
+    let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
+    let numbers = |text: &str, between: &[char]| -> Option<Vec<i64>> {
+        text.split(between).map(|n| n.parse().ok()).collect()
+    };
+    let (date, time) = (numbers(date, &['-'])?, numbers(time, &[':', '.'])?);
+    let (&[y, m, d], &[hour, minute, second, milli]) = (&date[..], &time[..]) else {
+        return None;
+    };
+    if !(1..=12).contains(&m) {
+        return None;
+    }
+    // The number of days since 1970, with years that start in March.
+    let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
+    let days =
+        365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (153 * m + 2) / 5 + d
+            - 1
+            - 719_468;
+    Some((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + milli)
+}
+
 /// `<pid>-<ms>-<n>`, unique per call: test temp folders key rows in the shared test database
 /// (`target/test-home`), which outlives the run, so a reused pid must not see old rows.
 #[cfg(test)]

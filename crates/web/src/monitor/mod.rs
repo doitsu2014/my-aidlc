@@ -7,6 +7,8 @@ pub mod http;
 mod server;
 mod terminal;
 #[cfg(unix)]
+mod terminal_chat;
+#[cfg(unix)]
 mod terminal_link;
 #[cfg(unix)]
 mod terminal_service;
@@ -106,6 +108,10 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
     }
     #[cfg(unix)]
     let terminal = terminal_service::Service::new(&home);
+    #[cfg(unix)]
+    if let Some(Err(e)) = active.as_ref().map(|h| terminal.remember(&h.path)) {
+        eprintln!("monitor: {}", e.message);
+    }
     let ctx = http::Ctx {
         home,
         port,
@@ -114,19 +120,13 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
         base_env: env,
         toolbox: Arc::new(Toolbox::new(Arc::new(SystemRunner))),
         #[cfg(unix)]
-        replies: Arc::default(),
-        #[cfg(unix)]
         terminal: Arc::clone(&terminal),
         uploads: Arc::new(tokio::sync::Semaphore::new(http::UPLOADS)),
     };
-    #[cfg(unix)]
-    let replies = Arc::clone(&ctx.replies);
     rt.block_on(server::serve(listener, Arc::new(ctx), stop));
     // First what runs with the person's rights.
     #[cfg(unix)]
     terminal.shutdown();
-    #[cfg(unix)]
-    replies.shutdown();
     if let Some(r) = runner {
         r.stop.store(true, Ordering::SeqCst);
         let _ = r.thread.join();

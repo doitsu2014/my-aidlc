@@ -807,7 +807,62 @@ fn launcher_uses_the_claude_and_telemetry_of_the_hub() {
     assert_eq!(server["env"]["DTECH_AIDLC_HOME"], json!(hub.home()));
     assert!(after("--append-system-prompt-file").contains("propose_action"));
     let settings: Value = serde_json::from_str(&after("--settings")).unwrap();
-    assert!(settings["permissions"]["allow"].is_null());
+    let allowed = settings["permissions"]["allow"].as_array().unwrap();
+    assert_eq!(allowed.len(), 1, "{allowed:?}");
+    let images = hub.home().join("images");
+    assert!(allowed[0]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("Read(/{}/", images.display())));
+}
+
+/// AC12.
+#[test]
+fn memory_counts_from_the_next_start() {
+    let hub = Hub::new();
+    hub.open();
+    let told = |arguments: &[String]| {
+        let flag = "--append-system-prompt-file";
+        let at = arguments.iter().position(|a| a == flag).unwrap();
+        std::fs::read_to_string(&arguments[at + 1]).unwrap()
+    };
+    let first = hub.start_claude("{}");
+
+    let path = "/api/assistant/memory";
+    let (status, _) = hub.ask_with("POST", path, &hub.headers(), r#"{"text":"Likes tea"}"#);
+
+    assert_eq!(status, 200);
+    assert!(!told(&first).contains("Likes tea"));
+    let second = hub.start_claude(r#"{"end_running":true}"#);
+    assert!(told(&second).contains("Likes tea"));
+}
+
+#[test]
+fn end_running_ends_the_session_before_the_next_one_starts() {
+    let hub = Hub::new();
+    hub.open();
+    hub.start_claude("{}");
+    let (first, _) = hub.hook_session_start();
+    let old = hub.claude_pid();
+    let (status, answer) = hub.ask_with("POST", &format!("{PAGE}/claude"), &hub.headers(), "{}");
+    assert_eq!(
+        (status, &answer["error"]),
+        (409, &json!("terminal_busy")),
+        "only with the flag"
+    );
+
+    hub.start_claude(r#"{"end_running":true}"#);
+
+    assert!(!runs(old));
+    assert_ne!(hub.view()["session"], json!(first));
+    assert_eq!(hub.session_row(&first).unwrap().1.as_deref(), Some("ended"));
+    let (_, page) = hub.ask_with(
+        "GET",
+        &format!("/api/assistant?chat={first}"),
+        &hub.headers(),
+        "",
+    );
+    assert_eq!(page["lock"]["reason"], "starting");
 }
 
 #[test]

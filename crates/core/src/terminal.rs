@@ -126,10 +126,12 @@ pub enum LockReason {
     Ended,
     HubRestarted,
     OldChat,
+    /// Claude Code runs the session of another chat.
+    OtherChat,
 }
 
 impl LockReason {
-    pub const ALL: [LockReason; 11] = [
+    pub const ALL: [LockReason; 12] = [
         LockReason::Off,
         LockReason::NotAvailable,
         LockReason::NoTerminal,
@@ -141,6 +143,7 @@ impl LockReason {
         LockReason::Ended,
         LockReason::HubRestarted,
         LockReason::OldChat,
+        LockReason::OtherChat,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -156,6 +159,7 @@ impl LockReason {
             LockReason::Ended => "ended",
             LockReason::HubRestarted => "hub_restarted",
             LockReason::OldChat => "old_chat",
+            LockReason::OtherChat => "other_chat",
         }
     }
 
@@ -180,6 +184,7 @@ impl LockReason {
             LockReason::OldChat => {
                 "This chat is from before Terminal view. You can read it, but not continue it."
             }
+            LockReason::OtherChat => "Claude Code runs another chat now.",
         }
     }
 }
@@ -224,6 +229,18 @@ pub enum Delivery {
 }
 
 impl Delivery {
+    pub const ALL: [Delivery; 9] = [
+        Delivery::Sending,
+        Delivery::Waiting,
+        Delivery::Delivered,
+        Delivery::DeliveredAfterStop,
+        Delivery::NotSent(Why::Stopped),
+        Delivery::NotSent(Why::EscPressed),
+        Delivery::NotSent(Why::Refused),
+        Delivery::NotConfirmed,
+        Delivery::NotTaken,
+    ];
+
     /// The state in the row of the message.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -237,6 +254,50 @@ impl Delivery {
             Delivery::NotConfirmed => "not_confirmed",
             Delivery::NotTaken => "not_taken",
         }
+    }
+
+    pub fn parse(state: &str) -> Option<Delivery> {
+        Delivery::ALL.into_iter().find(|d| d.as_str() == state)
+    }
+
+    /// The name that the page knows.
+    pub fn name(self) -> &'static str {
+        match self {
+            Delivery::DeliveredAfterStop => "delivered",
+            Delivery::NotSent(_) => "not_sent",
+            other => other.as_str(),
+        }
+    }
+
+    /// What the person should know about it: a code and a sentence.
+    pub fn reason(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Delivery::Sending | Delivery::Delivered => return None,
+            Delivery::Waiting => (
+                "waiting",
+                "Waiting. Claude gets it when this reply is finished. Stop gives it back to you.",
+            ),
+            Delivery::DeliveredAfterStop => (
+                "late_stop",
+                "Stop came too late for this message. Claude is answering it.",
+            ),
+            Delivery::NotSent(Why::Stopped) => (
+                "stopped",
+                "Your waiting message was not sent. It is back in the box.",
+            ),
+            Delivery::NotSent(Why::EscPressed) => (
+                "esc",
+                "Someone stopped Claude with Esc in Terminal view. After that it takes no chat message until you type one there, or reopen the session.",
+            ),
+            Delivery::NotSent(Why::Refused) => {
+                ("refused", "Claude Code did not take this message.")
+            }
+            Delivery::NotConfirmed => (
+                "not_confirmed",
+                "Claude Code did not say that it got this message. Look in Terminal view before you send it again.",
+            ),
+            Delivery::NotTaken => ("not_taken", "Claude Code ended first."),
+        })
     }
 
     /// Whether it is still on its way.
@@ -370,6 +431,10 @@ pub fn check_message(text: &str) -> Result<(), TextError> {
     }
 }
 
+/// Stop ended the reply, but the chat mod does not know that its commands ended too.
+pub const COMMAND_MAY_RUN: &str =
+    "Stop could not end a command. It may still be running. Check in Terminal view.";
+
 /// Why a message is not accepted at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -424,6 +489,10 @@ pub enum Input {
         /// Messages that Claude Code has already; nobody can take them back.
         held: Vec<i64>,
     },
+    /// The chat mod's second answer to Stop: whether all commands of the reply were ended.
+    CommandsEnded {
+        all: bool,
+    },
     /// The `UserPromptSubmit` hook; it waits for an answer.
     PromptHook {
         text: String,
@@ -463,7 +532,11 @@ pub enum Action {
     /// Answers the hook that waits longest, with the note about Stop if there is one.
     AnswerPromptHook {
         note: Option<Note>,
+        /// The chat message that the hook named.
+        message: Option<i64>,
     },
+    /// Stop ended the reply, but perhaps not its command.
+    CommandMayRun,
     /// The row of the session says whether a note is due.
     SaveNote(bool),
     /// The row of message `id` has this state now.
@@ -493,16 +566,18 @@ pub struct Session {
     stops: u64,
     /// The Stop that the chat mod has not answered yet.
     stop: Option<PendingStop>,
+    /// A reply was ended, and the chat mod still ends its commands.
+    ends_commands: bool,
     note: Option<Note>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct PendingStop {
     id: u64,
     /// Whether a reply ran when it was pressed.
     turn: bool,
-    /// Prompts whose hook waits for the answer.
-    hooks: usize,
+    /// Prompts whose hook waits for the answer, with the chat message that each named.
+    hooks: Vec<Option<i64>>,
 }
 
 impl Session {
@@ -519,12 +594,18 @@ impl Session {
             timers: 0,
             stops: 0,
             stop: None,
+            ends_commands: false,
             note: None,
         }
     }
 
     pub fn state(&self) -> State {
         self.state
+    }
+
+    /// Whether Claude works on a reply. A prompt that waits for a person is part of it.
+    pub fn is_working(&self) -> bool {
+        self.turn
     }
 
     /// Why the chat is locked; none while it is open.
@@ -578,7 +659,11 @@ impl Session {
             }
             Input::ModLost => {
                 self.connected = false;
-                self.stop_unanswered()
+                let may_run = self.ends_commands || self.stop.as_ref().is_some_and(|s| s.turn);
+                self.ends_commands = false;
+                let mut actions = self.stop_unanswered();
+                actions.extend(may_run.then_some(Action::CommandMayRun));
+                actions
             }
             Input::Send { id, text } => self.send(id, text),
             Input::ModWaits { id } => self.change(id, Message::waits),
@@ -586,6 +671,13 @@ impl Session {
             Input::ModGaveBack { id, why } => self.change(id, |m| m.given_back(why)),
             Input::Stop => self.press_stop(),
             Input::ModStopped { id, stopped, held } => self.mod_stopped(id, stopped, &held),
+            Input::CommandsEnded { all } => {
+                self.ends_commands = false;
+                (!all)
+                    .then_some(Action::CommandMayRun)
+                    .into_iter()
+                    .collect()
+            }
             Input::PromptHook { text } => self.prompt_hook(&text),
             Input::NoteTold(note) if self.note == Some(note) => {
                 self.note = None;
@@ -631,7 +723,7 @@ impl Session {
     }
 
     fn claude_ended(&mut self) -> Vec<Action> {
-        (self.turn, self.prompt) = (false, false);
+        (self.turn, self.prompt, self.ends_commands) = (false, false, false);
         let mut actions = self.stop_unanswered();
         actions.extend(self.change_all(|_| true, Message::claude_ended));
         self.messages.clear();
@@ -673,10 +765,13 @@ impl Session {
         // The answer to Stop decides about the note, so the prompt waits for it.
         let mut actions = match &mut self.stop {
             Some(stop) => {
-                stop.hooks += 1;
+                stop.hooks.push(named);
                 Vec::new()
             }
-            None => vec![Action::AnswerPromptHook { note: self.note }],
+            None => vec![Action::AnswerPromptHook {
+                note: self.note,
+                message: named,
+            }],
         };
         if let Some(id) = named {
             actions.extend(self.change(id, |m| m.confirm(Source::Hook, text)));
@@ -697,7 +792,7 @@ impl Session {
         self.stop = Some(PendingStop {
             id,
             turn: self.turn,
-            hooks: 0,
+            hooks: Vec::new(),
         });
         actions.push(Action::SendStop { id });
         actions.push(Action::SetTimer {
@@ -710,15 +805,20 @@ impl Session {
     fn mod_stopped(&mut self, id: u64, stopped: bool, held: &[i64]) -> Vec<Action> {
         let mut actions = self.change_all(|m| held.contains(&m.id), Message::held_at_stop);
         // A late answer changes nothing about the note: the waiting prompt has gone on.
-        if self.stop.is_some_and(|s| s.id == id) {
+        if self.is_pending(id) {
+            self.ends_commands = stopped;
             actions.extend(self.stop_done(stopped));
         }
         actions
     }
 
+    fn is_pending(&self, stop: u64) -> bool {
+        self.stop.as_ref().is_some_and(|s| s.id == stop)
+    }
+
     /// Nobody knows whether the reply was ended, so Claude is told when one ran.
     fn stop_unanswered(&mut self) -> Vec<Action> {
-        let ran = self.stop.is_some_and(|s| s.turn);
+        let ran = self.stop.as_ref().is_some_and(|s| s.turn);
         self.stop_done(ran)
     }
 
@@ -731,9 +831,9 @@ impl Session {
             self.note = Some(Note(stop.id));
             actions.push(Action::SaveNote(true));
         }
-        for n in 0..stop.hooks {
+        for (n, message) in stop.hooks.into_iter().enumerate() {
             let note = self.note.filter(|_| n == 0);
-            actions.push(Action::AnswerPromptHook { note });
+            actions.push(Action::AnswerPromptHook { note, message });
         }
         actions
     }
@@ -748,7 +848,7 @@ impl Session {
             Timer::Confirm(n) if n == self.timers && !self.turn => {
                 self.change_all(|_| true, Message::time_is_up)
             }
-            Timer::Stop(id) if self.stop.is_some_and(|s| s.id == id) => self.stop_unanswered(),
+            Timer::Stop(id) if self.is_pending(id) => self.stop_unanswered(),
             _ => Vec::new(),
         }
     }
@@ -1095,7 +1195,7 @@ mod tests {
         sentences.sort_unstable();
         sentences.dedup();
 
-        assert_eq!((names.len(), sentences.len()), (11, 11));
+        assert_eq!((names.len(), sentences.len()), (12, 12));
     }
 
     // Messages
@@ -1305,7 +1405,10 @@ mod tests {
 
             let actions: Vec<Action> = inputs.into_iter().flat_map(|i| s.handle(i)).collect();
 
-            assert!(actions.contains(&Action::AnswerPromptHook { note: None }));
+            assert!(actions.contains(&Action::AnswerPromptHook {
+                note: None,
+                message: Some(1)
+            }));
             assert_eq!(actions.last(), Some(&save(1, Delivery::Delivered)));
         }
     }
@@ -1396,7 +1499,7 @@ mod tests {
     /// Whether the answers to the hook hold the note, in order.
     fn notes(actions: &[Action]) -> Vec<bool> {
         let note = |a: &Action| match a {
-            Action::AnswerPromptHook { note } => Some(note.is_some()),
+            Action::AnswerPromptHook { note, .. } => Some(note.is_some()),
             _ => None,
         };
         actions.iter().filter_map(note).collect()
@@ -1406,7 +1509,10 @@ mod tests {
     fn answered_prompt(s: &mut Session) -> Vec<bool> {
         let actions = s.handle(hook("next"));
         for a in &actions {
-            if let Action::AnswerPromptHook { note: Some(note) } = a {
+            if let Action::AnswerPromptHook {
+                note: Some(note), ..
+            } = a
+            {
                 assert_eq!(s.handle(Input::NoteTold(*note)), [Action::SaveNote(false)]);
             }
         }
@@ -1512,8 +1618,14 @@ mod tests {
 
     #[test]
     fn link_lost_during_stop_keeps_the_note_if_a_turn_ran() {
-        for (turn, after) in [(true, vec![Action::SaveNote(true)]), (false, vec![])] {
-            for lost in [Input::ModLost, Input::Terminal(Event::ClaudeEnded)] {
+        let noted = || vec![Action::SaveNote(true)];
+        // With Claude Code its command ends too.
+        let lost_mod = [noted(), vec![Action::CommandMayRun]].concat();
+        for (turn, after_loss, after_end) in [(true, lost_mod, noted()), (false, vec![], vec![])] {
+            for (lost, after) in [
+                (Input::ModLost, after_loss),
+                (Input::Terminal(Event::ClaudeEnded), after_end),
+            ] {
                 let mut s = live();
                 if turn {
                     s.handle(Input::TurnStarted);
@@ -1522,6 +1634,27 @@ mod tests {
 
                 assert_eq!(s.handle(lost), after);
             }
+        }
+    }
+
+    #[test]
+    fn stop_that_did_not_end_a_command_says_that_it_may_run() {
+        let answers = [
+            (Input::CommandsEnded { all: true }, vec![]),
+            (
+                Input::CommandsEnded { all: false },
+                vec![Action::CommandMayRun],
+            ),
+            (Input::ModLost, vec![Action::CommandMayRun]),
+        ];
+        for (answer, expected) in answers {
+            let mut s = live();
+            s.handle(Input::TurnStarted);
+            let id = stop(&mut s);
+            s.handle(stopped(id, true, &[]));
+
+            assert_eq!(s.handle(answer), expected);
+            assert_eq!(s.handle(Input::ModLost), []);
         }
     }
 

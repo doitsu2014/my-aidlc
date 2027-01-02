@@ -9,6 +9,7 @@ pub mod ai_proxy;
 pub mod artifact;
 pub mod ask;
 pub mod assistant;
+pub mod assistant_history;
 #[cfg(unix)]
 pub mod assistant_run;
 pub mod assistant_tools;

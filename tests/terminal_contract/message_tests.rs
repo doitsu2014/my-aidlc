@@ -187,6 +187,37 @@ fn no_answer_in_10_seconds_is_not_confirmed() {
     bench.wait_for(id, Delivery::Delivered, 15);
 }
 
+/// The helper can be killed, and a line can arrive broken; the chat must not stay dead and silent.
+#[test]
+#[ignore = "runs the real claude"]
+fn chat_mod_opens_a_new_link_after_a_lost_one() {
+    let bench = Bench::new();
+    let lose: [(&str, &dyn Fn()); 2] = [
+        ("broken line", &|| bench.send_nonsense()),
+        ("killed helper", &|| {
+            let id = bench.hub().id.clone();
+            let all = bench.places.children_of(&bench.places.claude_pid(&id));
+            let helper = all.iter().find(|l| l.contains("assistant-link")).unwrap();
+            let pid = helper.split_whitespace().next().unwrap();
+            assert!(Command::new("kill")
+                .args(["-9", pid])
+                .status()
+                .unwrap()
+                .success());
+        }),
+    ];
+    for (how, lose) in lose {
+        let from = bench.hub().links;
+        lose();
+        wait(how, 10, || bench.hub().links > from && bench.is_linked());
+
+        let id = bench.send(how);
+
+        bench.wait_for(id, Delivery::Delivered, 15);
+        bench.wait_until_idle(15);
+    }
+}
+
 /// AC35.
 #[test]
 #[ignore = "runs the real claude"]
@@ -226,6 +257,7 @@ fn stop_ends_reply_command_and_prompt() {
     bench.wait_until_idle(3);
     pause(500);
     assert!(!bench.made("stopped.txt"));
+    assert_eq!(bench.hub().commands_may_run, 0);
 
     let id = bench.send("still there?");
     bench.wait_for(id, Delivery::Delivered, 15);

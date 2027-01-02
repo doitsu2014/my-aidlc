@@ -51,33 +51,51 @@ async function stop($, { id }) {
   if (stopped) await say($, { id, ended: await endCommands($) })
 }
 
-// The abort moves a running command to the background; Stop must end it.
+// The abort moves a running command to the background; Stop must end it. What is not known to have
+// ended is said.
 async function endCommands($) {
   const ended = []
-  try {
-    for (let i = 0; running > 0 && i < 40; i++) await $.clock.sleep(50)
-    for (const task of left) {
+  for (let i = 0; running > 0 && i < 40; i++) await $.clock.sleep(50)
+  if (running > 0) ended.push({ ok: false })
+  for (const task of left) {
+    let ok = false
+    try {
       const done = await $.tool.call({ tool: 'TaskStop', task_id: task })
-      ended.push({ task, ok: !done.deny && !done.isError })
-    }
-  } catch {}
+      ok = !done.deny && !done.isError
+    } catch {}
+    ended.push({ task, ok })
+  }
   return ended
 }
 
-async function link($) {
-  const helper = await $.env.get('DTECH_AIDLC_ASSISTANT_LINK')
-  const opened = await $.process.open({ argv: [helper, 'assistant-link'] })
-  token = opened.token
+// Does what the hub says, until the helper has ended.
+async function listen($) {
   let rest = ''
   for (;;) {
     const piece = await $.process.read({ token })
-    if (piece.text === undefined) return
+    if (piece.exit !== undefined) return
+    if (piece.text === undefined) throw new Error('not text')
     const lines = (rest + piece.text).split('\n')
     rest = lines.pop()
     for (const line of lines) {
       const message = JSON.parse(line)
       void (message.stop ? stop($, message) : submit($, message)).catch(() => {})
     }
+  }
+}
+
+// Keeps a helper as long as Claude Code runs. A line that was not understood may have been a
+// message or Stop, so the hub is told and closes that connection: it must not wait for an answer.
+async function link($) {
+  const helper = await $.env.get('DTECH_AIDLC_ASSISTANT_LINK')
+  for (let pause = 250; ; pause = Math.min(pause * 2, 30000)) {
+    try {
+      token = (await $.process.open({ argv: [helper, 'assistant-link'] })).token
+      await listen($)
+    } catch {
+      await say($, { lost: true })
+    }
+    await $.clock.sleep(pause)
   }
 }
 

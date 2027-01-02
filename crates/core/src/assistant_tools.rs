@@ -122,7 +122,8 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Value, Value>>
         .find(|t| t["name"] == name)?
         .clone();
     // First: without the secrets nothing can be masked, so nothing is answered or stored.
-    let result = secrets(ctx).and_then(|secrets| {
+    let secrets = secrets(&ctx.hub, &ctx.home, &ctx.keychain);
+    let result = secrets.and_then(|secrets| {
         check_args(&schema["inputSchema"], args)
             .and_then(|()| run(ctx, name, args))
             .map(|v| limited(masked(v, &secrets)))
@@ -239,7 +240,7 @@ fn read_end(path: &Path, tail: Option<u64>) -> Result<String, Refused> {
 }
 
 /// The board token, the key of every AI profile and the hub's GitHub token.
-fn secrets(ctx: &Ctx) -> Result<Vec<String>, Refused> {
+pub fn secrets(hub: &Path, home: &Path, keychain: &Keychain) -> Result<Vec<String>, Refused> {
     let unknown = |_| {
         refuse(
             503,
@@ -247,11 +248,11 @@ fn secrets(ctx: &Ctx) -> Result<Vec<String>, Refused> {
             "the hub cannot read its secrets, so it cannot mask them",
         )
     };
-    let mut all = vec![home::token(&ctx.home).map_err(unknown)?];
-    for profile in ai::load(&ctx.hub).map_err(unknown)?.profiles {
-        all.extend(ai::key(&ctx.hub, &ctx.keychain, &profile.name).map_err(unknown)?);
+    let mut all = vec![home::token(home).map_err(unknown)?];
+    for profile in ai::load(hub).map_err(unknown)?.profiles {
+        all.extend(ai::key(hub, keychain, &profile.name).map_err(unknown)?);
     }
-    all.extend(github::token(&ctx.hub, &ctx.keychain).map_err(unknown)?);
+    all.extend(github::token(hub, keychain).map_err(unknown)?);
     Ok(all)
 }
 

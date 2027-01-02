@@ -31,11 +31,15 @@ pub struct Played {
     session: Session,
     pub id: String,
     chat_mod: Option<UnixStream>,
+    /// How often a chat mod connected.
+    pub links: usize,
     prompts: VecDeque<Sender<Option<Note>>>,
     /// As in the row of the session.
     pub note: bool,
     pub saves: Vec<(i64, Delivery)>,
     pub refusals: Vec<Refusal>,
+    /// How often Stop could not end a command.
+    pub commands_may_run: usize,
     /// All that the chat mod said.
     pub mod_lines: Vec<Value>,
     /// The input of every hook.
@@ -57,10 +61,11 @@ fn handle(state: &Arc<Mutex<Played>>, hub: &mut Played, input: Input) {
             Action::SendToMod { id, text } => hub.give_to_mod(terminal_link::message(id, &text)),
             Action::SendStop { id } => hub.give_to_mod(terminal_link::stop(id)),
             Action::Refuse(refusal) => hub.refusals.push(refusal),
-            Action::AnswerPromptHook { note } => {
+            Action::AnswerPromptHook { note, .. } => {
                 let _ = hub.prompts.pop_front().unwrap().send(note);
             }
             Action::SaveNote(is_due) => hub.note = is_due,
+            Action::CommandMayRun => hub.commands_may_run += 1,
             Action::Save { id, delivery } => hub.saves.push((id, delivery)),
             Action::SetTimer { timer, after_ms } => {
                 let state = Arc::downgrade(state);
@@ -122,6 +127,7 @@ fn serve(state: &Arc<Mutex<Played>>, places: &Places, stream: UnixStream) {
         }
         Caller::Mod => {
             lock(state).chat_mod = Some(caller.sender().unwrap());
+            lock(state).links += 1;
             handle(state, &mut lock(state), Input::ModConnected);
             while let Ok(Some(line)) = caller.receive() {
                 let mut hub = lock(state);
@@ -142,6 +148,8 @@ fn serve(state: &Arc<Mutex<Played>>, places: &Places, stream: UnixStream) {
                     Some(ModSays::Stopped { id, stopped, held }) => {
                         Input::ModStopped { id, stopped, held }
                     }
+                    Some(ModSays::CommandsEnded(all)) => Input::CommandsEnded { all },
+                    Some(ModSays::Lost) => break,
                     None => continue,
                 };
                 handle(state, &mut hub, input);
@@ -200,10 +208,12 @@ impl Bench {
             session,
             id: String::new(),
             chat_mod: None,
+            links: 0,
             prompts: VecDeque::new(),
             note: false,
             saves: Vec::new(),
             refusals: Vec::new(),
+            commands_may_run: 0,
             mod_lines: Vec::new(),
             hooks: Vec::new(),
             hold_prompts: false,
@@ -319,6 +329,18 @@ impl Bench {
         let id = self.next_id();
         self.hub().give_to_mod(terminal_link::message(id, text));
         id
+    }
+
+    /// Something that the chat mod cannot read.
+    pub fn send_nonsense(&self) {
+        use std::io::Write;
+        let mut hub = self.hub();
+        let chat_mod = hub.chat_mod.as_mut().unwrap();
+        chat_mod.write_all(b"not JSON\n").unwrap();
+    }
+
+    pub fn is_linked(&self) -> bool {
+        self.hub().chat_mod.is_some()
     }
 
     pub fn stop(&self) {

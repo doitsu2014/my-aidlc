@@ -231,6 +231,11 @@ fn folder(hub: &Path) -> Result<PathBuf, String> {
     Ok(home::dir()?.join("images").join(name))
 }
 
+/// The folder with the images of all chats of the hub.
+pub(crate) fn chats_folder(hub: &Path) -> Result<PathBuf, String> {
+    Ok(folder(hub)?.join("chats"))
+}
+
 /// The folder of a chat's or task's images.
 pub fn owner_folder(hub: &Path, owner: Owner) -> Result<PathBuf, String> {
     let (_, folder_name, id) = owner.parts();
@@ -511,22 +516,11 @@ fn sent(c: &Connection, hub: &Path, chat: &str) -> Result<Vec<Image>, Refused> {
     )
 }
 
-/// Whether the chat already holds images.
-pub fn chat_has_images(hub: &Path, chat: &str) -> Result<bool, Refused> {
-    let c = db::open_default().map_err(unavailable)?;
-    Ok(!sent(&c, hub, chat)?.is_empty())
-}
-
-/// Checks the limits of one more message with `ids` in `chat` (`None`: a new one).
-pub fn check_message(hub: &Path, chat: Option<&str>, ids: &[String]) -> Result<(), Refused> {
-    let c = db::open_default().map_err(unavailable)?;
-    checked_message(&c, hub, chat, ids).map(drop)
-}
-
+/// The images `ids` for one more message in `chat`, when they fit.
 fn checked_message(
     c: &Connection,
     hub: &Path,
-    chat: Option<&str>,
+    chat: &str,
     ids: &[String],
 ) -> Result<Vec<Image>, Refused> {
     if ids.len() > PER_MESSAGE {
@@ -538,8 +532,8 @@ fn checked_message(
         ));
     }
     let named: Vec<_> = ids.iter().map(|i| (i.clone(), i.clone())).collect();
-    let new = usable(c, hub, Owner::Chat(chat.unwrap_or_default()), &named)?;
-    let old = chat.map_or(Ok(Vec::new()), |chat| sent(c, hub, chat))?;
+    let new = usable(c, hub, Owner::Chat(chat), &named)?;
+    let old = sent(c, hub, chat)?;
     let full = |limit: &str| {
         refuse(
             409,
@@ -566,7 +560,7 @@ pub fn bind_message(
     ids: &[String],
 ) -> Result<Moves, Refused> {
     let mut moves = Moves::default();
-    let images = checked_message(tx, hub, Some(chat), ids)?;
+    let images = checked_message(tx, hub, chat, ids)?;
     let mut taken = HashSet::new();
     for (position, image) in images.iter().enumerate() {
         if image.kind == "draft" && taken.insert(&image.id) {
