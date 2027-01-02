@@ -40,6 +40,24 @@ pub(crate) const MERMAID_JS: &str = include_str!("assets/mermaid.min.js");
 /// The first-party glue that drives `mermaid.render` inside the frame and talks to the page by `postMessage`.
 pub(crate) const FRAME_JS: &str = include_str!("assets/mermaid-frame.js");
 
+/// Vendored xterm.js: unchanged bytes of `lib/xterm.js` and `css/xterm.css` of `@xterm/xterm` 6.0.0 and of
+/// `lib/addon-fit.js` of `@xterm/addon-fit` 0.11.0, from `npm pack`.
+/// sha256 14903579ff54664cd72f8e8699e6961a6272c21863ec1c3b118cdc8af5d4a972 (xterm.js),
+/// 854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6 (xterm.css),
+/// ba3ea256ce0620a0992a197d6c9baea64823fc93d8da07a9e366ca9943c18527 (xterm-fit.js).
+/// They run only inside the sandboxed `/terminal-frame` document. Update by hand with
+/// `crates/web/xterm/vendor.sh` (edit the versions and sha256 there), then update this comment and the
+/// sha256 in `xterm_assets_are_pinned`.
+pub(crate) const XTERM_JS: &str = include_str!("assets/xterm.js");
+pub(crate) const XTERM_CSS: &str = include_str!("assets/xterm.css");
+pub(crate) const XTERM_FIT_JS: &str = include_str!("assets/xterm-fit.js");
+
+/// The licences of xterm.js; they go with it into the frame document.
+pub(crate) const XTERM_NOTICES: &str = include_str!("../../xterm/THIRD_PARTY_NOTICES.txt");
+
+/// The first-party glue between xterm.js and the page.
+pub(crate) const TERMINAL_FRAME_JS: &str = include_str!("assets/terminal-frame.js");
+
 /// The first-party script of `/mockup-frame`, which puts a mockup into its inner frame.
 pub(crate) const MOCKUP_FRAME_JS: &str = include_str!("assets/mockup-frame.js");
 
@@ -5758,6 +5776,72 @@ pub(crate) mod tests {
         for required in ["securityLevel:'strict'", "event.source !== window.parent"] {
             assert!(FRAME_JS.contains(required), "mermaid-frame.js: {required}");
         }
+    }
+
+    /// The vendored xterm.js is the pinned release, and the frame's own script opens, copies and loads nothing.
+    #[test]
+    fn xterm_assets_are_pinned() {
+        use sha2::{Digest, Sha256};
+        for (name, text, pinned) in [
+            (
+                "xterm.js",
+                XTERM_JS,
+                "14903579ff54664cd72f8e8699e6961a6272c21863ec1c3b118cdc8af5d4a972",
+            ),
+            (
+                "xterm.css",
+                XTERM_CSS,
+                "854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6",
+            ),
+            (
+                "xterm-fit.js",
+                XTERM_FIT_JS,
+                "ba3ea256ce0620a0992a197d6c9baea64823fc93d8da07a9e366ca9943c18527",
+            ),
+        ] {
+            let digest: String = Sha256::digest(text.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(digest, pinned, "{name}");
+            let recorded = include_str!("http.rs").matches(pinned).count();
+            assert!(
+                recorded >= 2,
+                "the doc comment records the sha256 of {name}"
+            );
+            let vendor = include_str!("../../xterm/vendor.sh");
+            assert!(vendor.contains(pinned), "vendor.sh pins {name}");
+            for banned in ["eval(", "new Function", "</script", "</style", "<!--"] {
+                assert!(!text.contains(banned), "{name}: {banned}");
+            }
+        }
+        for banned in [
+            "innerHTML",
+            "eval(",
+            "new Function",
+            "document.write",
+            "</script",
+            "fetch(",
+            "window.open",
+            "clipboard.",
+            ".focus(",
+            "onTitleChange",
+        ] {
+            assert!(
+                !TERMINAL_FRAME_JS.contains(banned),
+                "terminal-frame.js: {banned}"
+            );
+        }
+        for required in [
+            "event.source !== window.parent",
+            "IGNORED_COMMANDS = [0, 1, 2, 8, 52]",
+        ] {
+            assert!(
+                TERMINAL_FRAME_JS.contains(required),
+                "terminal-frame.js: {required}"
+            );
+        }
+        assert!(XTERM_NOTICES.contains("The xterm.js authors") && !XTERM_NOTICES.contains("--"));
     }
 
     /// The vendored Chart.js: exact banner and its own ban list (pages and the UI source are checked
