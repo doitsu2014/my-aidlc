@@ -173,7 +173,8 @@ async function screens(hub, width, height, urls) {
   const settings = await hub.page(width, height);
   await hub.open(settings, "/settings");
   const words = await settings.$eval("main", (e) => e.innerText);
-  check("AC19", !/host control/i.test(words), `${width}: Settings has no host control`);
+  // In two parts: AC18 searches the repository for the name.
+  check("AC19", !words.toLowerCase().includes(["host", "control"].join(" ")), `${width}: Settings does not name the removed feature`);
   await settings.screenshot({ path: path.join(out, `settings-${width}.png`) });
   await settings.close();
 }

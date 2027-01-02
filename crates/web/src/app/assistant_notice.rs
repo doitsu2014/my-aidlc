@@ -55,6 +55,8 @@ struct Known<'a> {
     asked: Option<&'a Opening>,
     /// The message that Claude did not get.
     returned: Option<&'a Value>,
+    /// The next message is on its way to the hub. The hub keeps the returned one until it has it.
+    is_sending: bool,
     newest: Option<&'a Value>,
     now_ms: f64,
     offset_min: i32,
@@ -88,7 +90,7 @@ fn notice(known: &Known) -> Option<Notice> {
             ..Notice::default()
         });
     }
-    if let Some(message) = known.returned {
+    if let Some(message) = known.returned.filter(|_| !known.is_sending) {
         return Some(came_back(&message["reason"], known.chat));
     }
     let is_unsure = known
@@ -244,6 +246,7 @@ pub(super) fn NoticeCard(chat: Chat) -> impl IntoView {
         let (opening, asked) = (chat.opening.get(), chat.asked.get());
         let returned = chat.returned.get();
         let newest = chat.messages.with(|m| m.last().cloned());
+        let is_sending = chat.pending.with(Option::is_some);
         chat.page.with(|page| {
             chat.id.with(|id| {
                 notice(&Known {
@@ -252,6 +255,7 @@ pub(super) fn NoticeCard(chat: Chat) -> impl IntoView {
                     opening: opening.as_ref(),
                     asked: asked.as_ref(),
                     returned: returned.as_ref(),
+                    is_sending,
                     newest: newest.as_ref(),
                     now_ms: client::now_ms(),
                     offset_min: client::tz_offset_min(),
@@ -389,6 +393,7 @@ mod tests {
             opening: None,
             asked: None,
             returned: None,
+            is_sending: false,
             newest: None,
             now_ms: 0.0,
             offset_min: 0,
@@ -549,6 +554,21 @@ mod tests {
         assert_eq!(labels(&esc), ["Reopen this session", "Open Terminal view"]);
         assert_eq!(labels(&back("refused")), Vec::<&str>::new());
         assert_eq!(notice(&of(&page, "c")), None, "nothing to say");
+    }
+
+    #[test]
+    fn notice_of_a_message_that_came_back_goes_when_the_next_one_is_sent() {
+        let page = json!({"session": "c", "mode": "manual", "lock": null});
+        let returned = json!({"reason": {"code": "refused", "message": "Why."}});
+        let shown = |is_sending| {
+            notice(&Known {
+                returned: Some(&returned),
+                is_sending,
+                ..of(&page, "c")
+            })
+        };
+        assert!(shown(false).is_some(), "its text is in the field");
+        assert_eq!(shown(true), None, "the field is empty by now");
     }
 
     #[test]

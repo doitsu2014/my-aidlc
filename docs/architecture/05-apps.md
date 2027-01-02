@@ -80,7 +80,7 @@ Leptos with SSR plus WASM hydrate. The server render never reads the token, so a
 | `monitor.rs` | Four tabs (tiles and charts, intents, events, sessions) under one repo filter; refreshes every 5 s; charts redraw when the theme changes; selecting and removing finished intents |
 | `extensions.rs` · `settings.rs` | Extension layers and wizard · settings panels in an ARIA tablist |
 | `session_panel.rs` | The Session part of the Run log tab, with Compact |
-| `assistant.rs`, `assistant_{rail,log,composer,icon}.rs` · `resources.rs` | The chat of the Assistant page: its state and the rule of "Try again"; the side column with chats and memory, the conversation with the cards of proposals, permission prompts and questions, the message field, the icons · its resource numbers |
+| `assistant.rs`, `assistant_{rail,log,prompt,notice,composer,icon}.rs` · `resources.rs` | The chat of the Assistant page: its state and the rule of "Try again"; the side column with chats and memory, the conversation with the cards of proposals, permission prompts and questions, the notice that says why the chat is locked or a message came back, the message field, the icons · its resource numbers |
 | `terminal.rs` | Terminal view: its states, the switch between the two views, and the closed frame with `xterm.js` (`/terminal-frame`) |
 | `chart.rs` | Chart.js through a `wasm_bindgen` extern; configs go through `JSON.parse` (no eval); callbacks are Rust closures |
 | `format.rs` | Presentation helpers |
