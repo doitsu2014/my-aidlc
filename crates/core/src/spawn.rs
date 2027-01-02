@@ -3,7 +3,8 @@
 //! secrets through the core keychain seam.
 
 use crate::keychain::Keychain;
-use crate::{ai, ai_caps, config, github, home, install, intent, stages};
+use crate::terminal::Mode;
+use crate::{ai, ai_caps, config, github, home, images, install, intent, stages};
 use serde_json::{json, Map, Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -157,10 +158,152 @@ pub fn ai_env(
     })
 }
 
+/// Where `program` is, as a program with this `PATH` would find it.
+pub fn resolved(program: &Path, env: &[(String, String)]) -> PathBuf {
+    if program.components().count() > 1 {
+        return std::path::absolute(program).unwrap_or_else(|_| program.to_owned());
+    }
+    let path = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v);
+    path.into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|folder| folder.join(program))
+        .find(|file| file.is_file())
+        .unwrap_or_else(|| program.to_owned())
+}
+
 /// `runs/settings.json` for a session: allowed tools, denies (gate commands, the token, hub
 /// state files, the machine database, and base clones for Plan and Design) and the telemetry
 /// Stop hook.
 pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBuf]) -> Value {
+    json!({
+        "permissions": {
+            "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TodoWrite"],
+            "deny": stage_deny(home, hub, stage, base_clones),
+        },
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": install::HOOK, "timeout": 5}]}]},
+    })
+}
+
+/// What a stage may not do: Plan and Design also leave the base clones as they are.
+fn stage_deny(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBuf]) -> Vec<String> {
+    let mut deny = shared_deny(home, hub);
+    if matches!(stage, "plan" | "design") {
+        deny.extend(
+            base_clones
+                .iter()
+                .map(|c| format!("Edit(/{}/**)", c.display())),
+        );
+    }
+    deny
+}
+
+/// The commands that do what a proposal of the Assistant does, and `terminal`, which is the
+/// person's switch for its session. The commands in [`shared_deny`] come on top.
+const ASSISTANT_DENIED: [&str; 15] = [
+    "review",
+    "task new",
+    "task edit",
+    "task done",
+    "start",
+    "intent run",
+    "intent resume",
+    "intent retry",
+    "intent pause",
+    "intent answer",
+    "intent commit",
+    "intent pr",
+    "intent ship",
+    "hub run",
+    "terminal",
+];
+
+/// The commands that change settings, or store the result of a check in them. Settings are for a
+/// person. [`changing_arguments`] covers the commands that only print without an argument.
+const SETTINGS_DENIED: [&str; 21] = [
+    "install",
+    "init",
+    "config reload",
+    "repos add",
+    "repos edit",
+    "repos delete",
+    "repos check",
+    "extensions save",
+    "registry remove",
+    "github login",
+    "github switch",
+    "github test",
+    "github logout",
+    "github method",
+    "github set-token",
+    "github remove-token",
+    "ai profile",
+    "ai use",
+    "ai set-key",
+    "ai remove-key",
+    "ai test",
+];
+
+/// The options with which `settings general` and `settings workflow` change something.
+const SETTINGS_OPTIONS: [&str; 6] = [
+    "--name",
+    "--description",
+    "--gates",
+    "--max-parallel",
+    "--stage-timeout",
+    "--auto-compact",
+];
+
+/// What the Assistant may not do, so that a change goes through a proposal or a person. It prevents
+/// mistakes; it does not stop a program that wants to get around it.
+fn assistant_deny(home: &Path, hub: &Path) -> Vec<String> {
+    let mut deny = shared_deny(home, hub);
+    let own = ASSISTANT_DENIED.iter().chain(&SETTINGS_DENIED);
+    deny.extend(own.map(|c| format!("Bash(dtech-aidlc {c}:*)")));
+    let with_options: Vec<String> = deny.iter().flat_map(|r| option_before(r)).collect();
+    deny.extend(with_options);
+    deny.extend(changing_arguments());
+    deny
+}
+
+/// `rule` for the same command with an option before one of its words, such as `--json`: the
+/// program takes options in any place. Nothing for a rule of another kind.
+fn option_before(rule: &str) -> Vec<String> {
+    let command = rule
+        .strip_prefix("Bash(dtech-aidlc ")
+        .and_then(|r| r.strip_suffix(":*)"));
+    let Some(command) = command else {
+        return vec![];
+    };
+    let mut forms = vec![format!("--* {command}")];
+    if let Some((group, verb)) = command.split_once(' ') {
+        forms.push(format!("{group} --* {verb}"));
+    }
+    forms
+        .iter()
+        .flat_map(|f| ["", " *"].map(|end| format!("Bash(dtech-aidlc {f}{end})")))
+        .collect()
+}
+
+/// The commands that print settings, in the forms that change them. A single ` *` at the end of a
+/// rule would also match the command without an argument.
+fn changing_arguments() -> Vec<String> {
+    let mut forms: Vec<String> = SETTINGS_OPTIONS
+        .iter()
+        .flat_map(|o| [format!("settings *{o} *"), format!("*{o} * settings *")])
+        .collect();
+    forms.extend(["", "--* "].map(|before| format!("{before}config model * *")));
+    forms.push("config --* model * *".into());
+    for value in ["default", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"] {
+        forms.extend(["port ", "port --json ", "--json port "].map(|p| format!("{p}{value}*")));
+    }
+    forms
+        .iter()
+        .map(|f| format!("Bash(dtech-aidlc {f})"))
+        .collect()
+}
+
+/// What no session may do, whatever its mode.
+fn shared_deny(home: &Path, hub: &Path) -> Vec<String> {
     let mut deny: Vec<String> = ["approve", "reject", "back", "skip", "close", "decide"]
         .iter()
         .map(|c| format!("Bash(dtech-aidlc {c}:*)"))
@@ -195,19 +338,28 @@ pub fn settings_json(home: &Path, hub: &Path, stage: &str, base_clones: &[PathBu
         .collect();
     // Runner state, AI tests and the audits live in the machine database (and its -wal, -shm).
     paths.push(format!("/{}/{}*", home.display(), crate::db::FILE));
-    if matches!(stage, "plan" | "design") {
-        paths.extend(base_clones.iter().map(|c| format!("/{}/**", c.display())));
-    }
     // Claude Code matches file-permission denies only on `Edit(path)`, which covers every
     // file-editing tool; a `Write(path)` rule is rejected as "not matched by file permission checks".
     deny.extend(paths.iter().map(|p| format!("Edit({p})")));
-    json!({
-        "permissions": {
-            "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TodoWrite"],
-            "deny": deny,
-        },
-        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": install::HOOK, "timeout": 5}]}]},
-    })
+    deny
+}
+
+/// The settings of the Assistant's live session: its deny rules and `hooks`. It
+/// allows only to read the images of the hub's chats; for all else Claude Code asks in its manual
+/// mode.
+pub fn assistant_settings(home: &Path, hub: &Path, hooks: Value, options: &ProfileEnv) -> Value {
+    // Without that folder no image can be stored either. A rule with `//` is an absolute path.
+    let images = images::chats_folder(hub).ok();
+    let allow: Vec<String> = images
+        .iter()
+        .map(|folder| format!("Read(/{}/**)", folder.display()))
+        .collect();
+    let mut settings = json!({
+        "permissions": {"deny": assistant_deny(home, hub), "allow": allow},
+        "hooks": hooks,
+    });
+    options.add_to(&mut settings);
+    settings
 }
 
 /// What the AI profile's own keys add to a session: the `env` block of its `--settings`, because
@@ -563,7 +715,7 @@ pub fn ask_argv(p: &ai::Profile, system: &str, settings: &Path) -> Vec<OsString>
     a
 }
 
-/// The environment switches of a chat reply: no memory of its own, no `CLAUDE.md`, and an
+/// The environment switches of the Assistant's session: no memory of its own, no `CLAUDE.md`, and an
 /// `@file` in a message stays text.
 pub const CHAT_ENV: [(&str, &str); 3] = [
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
@@ -571,56 +723,57 @@ pub const CHAT_ENV: [(&str, &str); 3] = [
     ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1"),
 ];
 
-/// The session of a chat reply.
+/// The session of a chat.
 pub enum ChatSession<'a> {
     New(&'a str),
     Resume(&'a str),
 }
 
-/// One reply of a chat (the message goes on stdin): no built-in tools, only `tools` of the one
-/// server in `mcp`. The system prompt is a file, because every user of the machine can read
-/// arguments. Setting sources as in [`ask_argv`].
-pub fn chat_argv(
+impl<'a> ChatSession<'a> {
+    fn flag(&self) -> (&'static str, &'a str) {
+        match self {
+            ChatSession::New(id) => ("--session-id", id),
+            ChatSession::Resume(id) => ("--resume", id),
+        }
+    }
+}
+
+/// The files that the launcher writes for a live session.
+pub struct SessionFiles<'a> {
+    pub settings: &'a Path,
+    pub mcp: &'a Path,
+    pub system: &'a Path,
+    /// The folder of the chat mod.
+    pub plugin: &'a Path,
+}
+
+/// The Assistant's live session in the terminal. The settings of the work folder keep an "always
+/// allow" for the next start. The person's own settings load only for a `machine` profile: their
+/// `env` could send the chat to another endpoint.
+pub fn session_argv(
     p: &ai::Profile,
     session: ChatSession,
-    system: &Path,
-    mcp: &Value,
-    tools: &[String],
-    options: &ProfileEnv,
+    mode: Mode,
+    files: &SessionFiles,
 ) -> Vec<OsString> {
-    let mut settings = json!({"disableAllHooks": true});
-    options.add_to(&mut settings);
-    let sources = if p.kind == "machine" { "user" } else { "" };
-    let mut a: Vec<OsString> = [
-        "-p",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--tools",
-        "",
-        "--strict-mcp-config",
-        "--mcp-config",
-        &mcp.to_string(),
-        "--allowedTools",
-        &tools.join(","),
-        "--disable-slash-commands",
-        "--system-prompt-snapshot",
-        "off",
-        "--setting-sources",
-        sources,
-        "--settings",
-        &settings.to_string(),
-        "--system-prompt-file",
-    ]
-    .map(OsString::from)
-    .into();
-    a.push(system.into());
-    let (flag, id) = match session {
-        ChatSession::New(id) => ("--session-id", id),
-        ChatSession::Resume(id) => ("--resume", id),
+    let (flag, id) = session.flag();
+    let mut a: Vec<OsString> = vec![flag.into(), id.into()];
+    match mode {
+        Mode::Manual => a.extend(["--permission-mode".into(), "manual".into()]),
+        Mode::Skip => a.push("--dangerously-skip-permissions".into()),
+    }
+    let sources = if p.kind == "machine" {
+        "user,local"
+    } else {
+        "local"
     };
-    a.extend([flag.into(), id.into()]);
+    a.extend(["--setting-sources".into(), sources.into()]);
+    a.extend(["--settings".into(), files.settings.into()]);
+    a.extend(["--plugin-dir".into(), files.plugin.into()]);
+    a.extend(["--mcp-config".into(), files.mcp.into()]);
+    a.extend(["--strict-mcp-config", "--allowedTools", "mcp__hub"].map(OsString::from));
+    a.extend(["--append-system-prompt-file".into(), files.system.into()]);
+    a.extend(["--system-prompt-snapshot", "off"].map(OsString::from));
     if let (Some(model), _, _) = ai::resolve_model(p, "inherit") {
         a.extend(["--model".into(), model.into()]);
     }
@@ -645,6 +798,7 @@ pub fn small_model(p: &ai::Profile) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assistant::ActionKind;
 
     fn tmp(name: &str) -> PathBuf {
         let d =
@@ -1170,28 +1324,16 @@ mod tests {
         let mut settings = plain.clone();
         options.add_to(&mut settings);
         assert_eq!(settings.to_string(), plain.to_string());
-        let args = |o: &ProfileEnv| {
-            let tools = ["t".to_owned()];
-            let session = ChatSession::New("s");
-            strs(&chat_argv(
-                &p,
-                session,
-                Path::new("/p"),
-                &json!({}),
-                &tools,
-                o,
-            ))
-        };
-        assert!(args(&options).contains(&r#"{"disableAllHooks":true}"#.to_owned()));
+        let settings =
+            |o: &ProfileEnv| assistant_settings(Path::new("/h"), Path::new("/hub"), json!({}), o);
+        assert_eq!(settings(&options)["env"], Value::Null);
         let level =
             profile(json!({"kind": "machine", "reasoning": "max", "max_output_tokens": 64000}));
-        let with = args(&sent(&level, &["inherit"], Value::Null));
-        let settings = with.iter().position(|a| a == "--settings").unwrap() + 1;
-        let settings: Value = serde_json::from_str(&with[settings]).unwrap();
+        let settings = settings(&sent(&level, &["inherit"], Value::Null));
         assert_eq!(
-            settings,
-            json!({"disableAllHooks": true, "env": {"CLAUDE_CODE_EFFORT_LEVEL": "max",
-                "CLAUDE_CODE_ALWAYS_ENABLE_EFFORT": "1", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000"}})
+            settings["env"],
+            json!({"CLAUDE_CODE_EFFORT_LEVEL": "max",
+                "CLAUDE_CODE_ALWAYS_ENABLE_EFFORT": "1", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000"})
         );
     }
 
@@ -1301,5 +1443,304 @@ mod tests {
             json!({"thinking": {"type": "disabled"}, "temperature": 0.3})
         );
         assert_eq!(got.env["CLAUDE_CODE_EFFORT_LEVEL"], "auto");
+    }
+
+    // The live session
+
+    fn live(kind: &str, session: ChatSession, mode: Mode) -> Vec<String> {
+        let files = SessionFiles {
+            settings: Path::new("/p/settings.json"),
+            mcp: Path::new("/p/mcp.json"),
+            system: Path::new("/p/system.md"),
+            plugin: Path::new("/p/mod"),
+        };
+        let profile = ai::Profile::from_json("p", &json!({ "kind": kind }));
+        strs(&session_argv(&profile, session, mode, &files))
+    }
+
+    /// AC40: the person's own settings count only with the login that they belong to.
+    #[test]
+    fn session_argv_of_each_profile_kind_has_its_setting_sources() {
+        for (kind, sources) in [
+            ("machine", "user,local"),
+            ("oauth", "local"),
+            ("apikey", "local"),
+            ("endpoint", "local"),
+        ] {
+            let args = live(kind, ChatSession::New("a-1"), Mode::Manual);
+            let at = args.iter().position(|a| a == "--setting-sources").unwrap();
+            assert_eq!(args[at + 1], sources, "{kind}");
+        }
+    }
+
+    /// AC15.
+    #[test]
+    fn session_argv_skips_prompts_only_when_chosen() {
+        for session in [|| ChatSession::New("a-1"), || ChatSession::Resume("a-1")] {
+            let manual = live("machine", session(), Mode::Manual);
+            let skip = live("machine", session(), Mode::Skip);
+
+            let at = manual
+                .iter()
+                .position(|a| a == "--permission-mode")
+                .unwrap();
+            assert_eq!(manual[at + 1], "manual");
+            let flag = "--dangerously-skip-permissions".to_owned();
+            assert!(!manual.contains(&flag) && skip.contains(&flag));
+            assert!(!skip.contains(&"--permission-mode".to_owned()));
+        }
+    }
+
+    #[test]
+    fn session_argv_new_and_resumed() {
+        let new = live("machine", ChatSession::New("a-1"), Mode::Manual);
+        let resumed = live("machine", ChatSession::Resume("a-1"), Mode::Manual);
+
+        assert_eq!(new[..2], ["--session-id", "a-1"]);
+        assert_eq!(resumed[..2], ["--resume", "a-1"]);
+        assert_eq!(new[2..], resumed[2..]);
+        assert_eq!(
+            new[2..],
+            [
+                "--permission-mode",
+                "manual",
+                "--setting-sources",
+                "user,local",
+                "--settings",
+                "/p/settings.json",
+                "--plugin-dir",
+                "/p/mod",
+                "--mcp-config",
+                "/p/mcp.json",
+                "--strict-mcp-config",
+                "--allowedTools",
+                "mcp__hub",
+                "--append-system-prompt-file",
+                "/p/system.md",
+                "--system-prompt-snapshot",
+                "off",
+            ]
+        );
+    }
+
+    /// Else manual mode would not ask.
+    #[test]
+    fn session_argv_settings_allow_only_chat_images() {
+        let (home, hub) = (Path::new("/home"), Path::new("/hub"));
+
+        let settings = assistant_settings(home, hub, json!({}), &ProfileEnv::default());
+
+        let images = images::chats_folder(hub).unwrap();
+        assert_eq!(
+            settings["permissions"]["allow"],
+            json!([format!("Read(/{}/**)", images.display())])
+        );
+    }
+
+    fn denied(settings: &Value) -> Vec<&str> {
+        let deny = settings["permissions"]["deny"].as_array().unwrap();
+        deny.iter().map(|r| r.as_str().unwrap()).collect()
+    }
+
+    /// Every command with the effect of `kind`. A new kind needs its commands here.
+    fn commands_like(kind: &ActionKind) -> &'static [&'static str] {
+        match kind {
+            ActionKind::CreateTask { .. } => &["task new"],
+            ActionKind::EditTask { .. } => &["task edit", "task done"],
+            ActionKind::Start { .. } => &["start"],
+            ActionKind::Run { .. } => &["intent run", "intent resume", "hub run"],
+            ActionKind::Retry { .. } => &["intent retry", "intent answer"],
+            ActionKind::Pause { .. } => {
+                &["intent pause", "intent commit", "intent pr", "intent ship"]
+            }
+            ActionKind::Answer { .. } => &["intent answer"],
+            ActionKind::Approve { .. } => &["approve", "decide", "review"],
+            ActionKind::Reject { .. } => &["reject", "decide", "review"],
+            ActionKind::GoBack { .. } => &["back", "decide"],
+        }
+    }
+
+    #[test]
+    fn assistant_rules_deny_every_command_with_the_effect_of_a_proposal_kind() {
+        let (home, hub) = (Path::new("/home"), Path::new("/hub"));
+        let settings = assistant_settings(home, hub, json!({}), &ProfileEnv::default());
+        let deny = denied(&settings);
+
+        let text = |s: &str| s.to_owned();
+        let (task, intent, stage) = (text("t-0001"), text("i"), text("design"));
+        let (title, reason) = (text("T"), text("R"));
+        for kind in crate::assistant::KINDS {
+            let all = json!({"kind": kind, "title": title, "task": task, "intent": intent,
+                "stage": stage, "to": "plan", "reason": reason, "note": "N"});
+            let taken: &[&str] = match kind {
+                "create_task" => &["title"],
+                "edit_task" | "start" => &["task", "title"],
+                "answer" => &["intent", "note"],
+                "approve" => &["intent", "stage"],
+                "reject" => &["intent", "stage", "reason"],
+                "go_back" => &["intent", "to", "reason"],
+                _ => &["intent"],
+            };
+            let fields = ["kind"].iter().chain(taken);
+            let action: Map<String, Value> =
+                fields.map(|f| ((*f).to_owned(), all[*f].clone())).collect();
+            let action = ActionKind::parse(&Value::Object(action)).unwrap();
+            for command in commands_like(&action) {
+                let rule = format!("Bash(dtech-aidlc {command}:*)");
+                assert!(deny.contains(&rule.as_str()), "{kind}: {rule}");
+            }
+        }
+        assert!(deny.contains(&"Bash(dtech-aidlc terminal:*)"));
+        let stage = settings_json(home, hub, "build", &[]);
+        for rule in denied(&stage) {
+            assert!(deny.contains(&rule), "{rule}");
+        }
+    }
+
+    /// Whether Claude Code stops `command` by `rule`, as its documentation of Bash rules says. The
+    /// contract tests ask the real one.
+    fn stops(rule: &str, command: &str) -> bool {
+        let Some(pattern) = rule.strip_prefix("Bash(").and_then(|r| r.strip_suffix(')')) else {
+            return false;
+        };
+        if let Some(start) = pattern.strip_suffix(":*") {
+            return format!("{command} ").starts_with(&format!("{start} "));
+        }
+        let parts: Vec<&str> = pattern.split('*').collect();
+        // One ` *` at the end also stands for nothing.
+        if let [start, ""] = parts[..] {
+            if start.strip_suffix(' ') == Some(command) {
+                return true;
+            }
+        }
+        let (first, rest) = parts.split_first().unwrap();
+        let Some(mut left) = command.strip_prefix(first) else {
+            return false;
+        };
+        let Some((last, middle)) = rest.split_last() else {
+            return left.is_empty();
+        };
+        for part in middle {
+            let Some(at) = left.find(part) else {
+                return false;
+            };
+            left = &left[at + part.len()..];
+        }
+        left.ends_with(last)
+    }
+
+    #[test]
+    fn assistant_rules_deny_what_changes_settings_and_allow_what_reads() {
+        let settings = assistant_settings(
+            Path::new("/home"),
+            Path::new("/hub"),
+            json!({}),
+            &ProfileEnv::default(),
+        );
+        let rules = denied(&settings);
+        let is_denied = |command: &str| {
+            let command = format!("dtech-aidlc {command}");
+            rules.iter().any(|rule| stops(rule, &command))
+        };
+
+        for command in [
+            "install",
+            "--json install",
+            "--harness claude install",
+            "init --hub /x",
+            "--hub /x init",
+            "config model builder opus",
+            "--json config model builder opus",
+            "config --json model builder opus",
+            "config reload builder",
+            "repos add web --github o/r --description d",
+            "--hub h repos delete web",
+            "repos --hub h edit web",
+            "repos check web",
+            "settings general --name New",
+            "settings --name New general",
+            "--name New settings general",
+            "--json --description d settings general --hub h",
+            "settings workflow --gates plan=auto",
+            "settings workflow --hub h --max-parallel 3",
+            "settings workflow --stage-timeout 2h",
+            "settings workflow --auto-compact auto",
+            "extensions save agent builder --revision none",
+            "registry remove old",
+            "port 8000",
+            "port default",
+            "--json port 8000",
+            "port --json 8000",
+            "github login --device",
+            "github test",
+            "github set-token --hub h",
+            "ai profile set new",
+            "ai use new",
+            "ai test new --try reasoning=max",
+            "--json task new Bad",
+            "task --hints a new Bad",
+            "--note x approve i design",
+            "--hub h hub run",
+        ] {
+            assert!(is_denied(command), "{command} is allowed");
+        }
+        for command in [
+            "config model",
+            "config model --json",
+            "--json config model",
+            "repos",
+            "--json repos",
+            "settings general",
+            "settings general --hub h --json",
+            "--json settings workflow",
+            "--hub h settings workflow",
+            "extensions list",
+            "extensions show agent builder --hub h",
+            "registry",
+            "--json registry",
+            "port",
+            "port --json",
+            "--json port",
+            "github status --json",
+            "ai status",
+            "ai models new",
+            "status",
+            "--json status install-the-port",
+            "task list",
+            "task show t-0001 --json",
+            "monitor --limit 5",
+            "usage i",
+            "help",
+        ] {
+            assert!(!is_denied(command), "{command} is denied");
+        }
+    }
+
+    #[test]
+    fn stage_rules_still_allow_review() {
+        for stage in stages::STAGES.iter().map(|s| s.id) {
+            let settings = settings_json(Path::new("/home"), Path::new("/hub"), stage, &[]);
+            for command in ASSISTANT_DENIED.iter().chain(&SETTINGS_DENIED) {
+                let rule = format!("Bash(dtech-aidlc {command}:*)");
+                assert!(
+                    !denied(&settings).contains(&rule.as_str()),
+                    "{stage}: {rule}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resolved_program_is_the_first_on_the_path() {
+        let folder = tmp("resolved");
+        std::fs::write(folder.join("claude"), "").unwrap();
+        let env = env(&[("PATH", &format!("/nowhere:{}", folder.display()))]);
+
+        assert_eq!(resolved(Path::new("claude"), &env), folder.join("claude"));
+        assert_eq!(resolved(Path::new("other"), &env), Path::new("other"));
+        assert_eq!(
+            resolved(Path::new("/a/claude"), &env),
+            Path::new("/a/claude")
+        );
     }
 }

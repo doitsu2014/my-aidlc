@@ -382,6 +382,8 @@ Run the contract tests when `claude` is updated. They use the installed `claude`
 cargo build && cargo test --test claude_contract -- --ignored --nocapture
 ```
 
+They need no login and no key. CI runs them on Linux, on macOS and in the Docker image with `CLAUDE_CONTRACT=1`, so that a missing `claude` is a failure.
+
 Four checks need a real model or a person. They use a scratch hub, cost tokens, and run in a plain terminal, logged in to `claude`. Write no prompt text, token or key into the evidence files.
 
 ```sh
@@ -409,7 +411,7 @@ done
 |---|---|---|
 | Compact (`signal-3.md`) | `dtech-aidlc task new "Small change"`, `dtech-aidlc start "Small change" --task t-0001`. Repeat `dtech-aidlc session <id>` until **exactly one** subagent runs and has over 40,000 tokens. Press Compact once, or run `dtech-aidlc session <id> --compact`. Let the stage finish. Save the boundary lines, the tokens before and after, and `dtech-aidlc status <id>` | only the named agent has a boundary, exactly one; the second number is lower; the stage reported |
 | Threshold (`signal-5.md`) | `dtech-aidlc settings workflow --auto-compact 100000`, then run an intent whose task makes the session read about 80,000 tokens of files. Do not press Compact | an agent has a boundary with `preTokens` near 67,000 |
-| Memory (`signal-7.md`) | On Assistant, add an entry such as "The release day is Tuesday". New chat: "Which day is the release day?". Clear the memory, new chat, ask again | the first reply uses the fact, the second does not |
+| Memory (`signal-7.md`) | `dtech-aidlc terminal on`. On Assistant, add an entry such as "The release day is Tuesday". Start Claude Code and ask "Which day is the release day?". Clear the memory, press New chat, ask again | the first reply uses the fact, the second does not |
 | Resources (`signal-10.md`) | Under a steady load, compare five readings of the Assistant page with `top`, `free -b`, `df -B1 "$HUB"` and `nvidia-smi` (on WSL `/usr/lib/wsl/lib/nvidia-smi`) | each differs by at most 5 points |
 
 With several subagents the first check can only show at most one compaction per agent, so use one.
@@ -445,6 +447,7 @@ Add `--json` to any command. `dtech-aidlc help` prints the full list.
 | `dtech-aidlc init --hub <dir> [--name "<n>"]` | create and register a hub |
 | `dtech-aidlc registry` / `registry remove <name>` | registered repos and hubs / drop a missing one |
 | `dtech-aidlc port [<n>\|default]` / `token show\|rotate` | web app port / access token |
+| `dtech-aidlc terminal on\|off\|status` | Terminal view of the Assistant, off by default. `on` is for **you only** and is refused inside an agent session; not available on Windows. [Read this first](installation.md#8-the-assistant-and-terminal-view) |
 
 **Hub** (add `--hub <name>` when several hubs are registered)
 

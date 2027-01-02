@@ -176,5 +176,11 @@ wait_for_page
 grep -q "id=\"app-version\"[^>]*>v$version<" <<< "$(curl -fsS "http://127.0.0.1:$port/board")" || fail "the sidebar does not say v$version"
 save after
 compare before after || fail "the upgrade changed the data"
-api settings/host-control | check_json 'v["on"] is False' || fail "host control is not off"
-echo "ok   the upgrade from $old_source shows v$version, keeps the data, and host control is off"
+api assistant | check_json 'v["chats"]' || fail "the Assistant does not answer"
+api assistant/terminal | check_json 'v["state"] == "off"' || fail "Terminal view is not off"
+# The chat is from before Terminal view: it can be read, as compared above, and not continued.
+status=$(curl -sS --max-time 20 -o refused -w '%{http_code}' "http://127.0.0.1:$port/api/assistant/messages" \
+    -H "Authorization: Bearer $token" -H "Origin: http://127.0.0.1:$port" -H 'Content-Type: application/json' \
+    --data "{\"text\":\"And now?\",\"chat\":\"$chat\"}")
+[ "$status" = 409 ] && check_json 'v["error"] == "read_only"' <refused || fail "a message to the old chat: $status $(cat refused)"
+echo "ok   the upgrade from $old_source shows v$version and keeps the data; the old chat is read-only"

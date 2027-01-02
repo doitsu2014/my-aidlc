@@ -9,6 +9,7 @@ pub mod ai_proxy;
 pub mod artifact;
 pub mod ask;
 pub mod assistant;
+pub mod assistant_history;
 #[cfg(unix)]
 pub mod assistant_run;
 pub mod assistant_tools;
@@ -21,10 +22,6 @@ pub mod device_login;
 pub mod extension;
 pub mod github;
 pub mod home;
-pub mod host_control;
-#[cfg(unix)]
-pub mod host_run;
-pub mod host_sandbox;
 pub mod host_stats;
 pub mod hub;
 pub mod images;
@@ -58,7 +55,15 @@ pub mod store;
 pub mod task;
 pub mod task_deletion;
 pub mod telemetry;
+pub mod terminal;
+#[cfg(unix)]
+pub mod terminal_launcher;
+#[cfg(unix)]
+pub mod terminal_link;
+#[cfg(unix)]
+pub mod terminal_pty;
 pub mod title_suggest;
 pub mod toolbox;
 pub mod util;
+pub mod visible;
 pub mod worktree;

@@ -3,9 +3,17 @@
 //! home dir (`home::token`). Port: `--port`, else the saved port, else 7420; a busy port is an error.
 
 mod assistant;
-mod host;
 pub mod http;
 mod server;
+mod terminal;
+#[cfg(unix)]
+mod terminal_chat;
+#[cfg(unix)]
+mod terminal_link;
+#[cfg(unix)]
+mod terminal_prompts;
+#[cfg(unix)]
+mod terminal_service;
 
 use dtech_aidlc_core::spawn::Tools;
 use dtech_aidlc_core::toolbox::{SystemRunner, Toolbox};
@@ -89,14 +97,25 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
         if let Err(e) = dtech_aidlc_core::assistant::interrupt_messages(&h.path) {
             eprintln!("monitor: {}", e.message);
         }
+        if let Err(e) = dtech_aidlc_core::assistant::end_lost_deliveries(&h.path) {
+            eprintln!("monitor: {}", e.message);
+        }
+        let now_ms = dtech_aidlc_core::util::now_ms();
+        if let Err(e) = dtech_aidlc_core::assistant::end_lost_sessions(&h.path, now_ms) {
+            eprintln!("monitor: {}", e.message);
+        }
         if let Err(e) = dtech_aidlc_core::images::sweep(&h.path, dtech_aidlc_core::util::now_ms()) {
             eprintln!("monitor: images: {e}");
         }
     }
     #[cfg(unix)]
-    let host = active
-        .as_ref()
-        .map(|h| host::open(&h.path, &home, &env, port));
+    std::thread::spawn(dtech_aidlc_core::terminal_link::Folder::delete_left_over);
+    #[cfg(unix)]
+    let terminal = terminal_service::Service::new(&home);
+    #[cfg(unix)]
+    if let Some(Err(e)) = active.as_ref().map(|h| terminal.remember(&h.path)) {
+        eprintln!("monitor: {}", e.message);
+    }
     let ctx = http::Ctx {
         home,
         port,
@@ -105,20 +124,13 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
         base_env: env,
         toolbox: Arc::new(Toolbox::new(Arc::new(SystemRunner))),
         #[cfg(unix)]
-        replies: Arc::default(),
-        #[cfg(unix)]
-        host: host.clone(),
+        terminal: Arc::clone(&terminal),
         uploads: Arc::new(tokio::sync::Semaphore::new(http::UPLOADS)),
     };
-    #[cfg(unix)]
-    let replies = Arc::clone(&ctx.replies);
     rt.block_on(server::serve(listener, Arc::new(ctx), stop));
+    // First what runs with the person's rights.
     #[cfg(unix)]
-    {
-        // First: a stopped hub leaves no process of a command behind.
-        host.iter().for_each(|h| h.shutdown());
-        replies.shutdown();
-    }
+    terminal.shutdown();
     if let Some(r) = runner {
         r.stop.store(true, Ordering::SeqCst);
         let _ = r.thread.join();

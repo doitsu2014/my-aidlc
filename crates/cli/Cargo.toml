@@ -101,3 +101,11 @@ path = "../../tests/claude_contract.rs"
 [[test]]
 name = "docs"
 path = "../../tests/docs.rs"
+
+[[test]]
+name = "terminal_cli"
+path = "../../tests/terminal_cli.rs"
+
+[[test]]
+name = "stage_baseline"
+path = "../../tests/stage_baseline.rs"

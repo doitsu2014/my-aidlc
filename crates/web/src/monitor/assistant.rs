@@ -1,14 +1,15 @@
-//! The routes of the Assistant page. A reply needs a process group, so on Windows the chat says
-//! that it is not available; chats and memory stay readable.
+//! The routes of the Assistant page. A session needs a terminal, so on Windows the chat says that
+//! it is not available; old chats and memory stay readable.
 
-#[cfg(unix)]
-use super::http::kc;
 use super::http::{bad, refused, shape, Ctx, Obj, Response};
 use dtech_aidlc_core::ask::Refused;
-use dtech_aidlc_core::{ai, assistant, home, spawn, util};
+use dtech_aidlc_core::{ai, assistant, home, spawn, util, visible};
 use serde_json::{json, Value};
 
-pub(super) type Answer = Result<Value, Refused>;
+type Answer = Result<Value, Refused>;
+
+#[cfg(not(unix))]
+use dtech_aidlc_core::{assistant_history, terminal::LockReason};
 
 #[cfg(not(unix))]
 const NOT_AVAILABLE: &str = "The Assistant is not available on Windows.";
@@ -27,7 +28,7 @@ fn query(q: Option<&str>) -> Option<(Option<&str>, i64)> {
     Some((Some(chat), after))
 }
 
-pub(super) fn number(text: &str) -> Option<i64> {
+fn number(text: &str) -> Option<i64> {
     let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     text.parse().ok().filter(|_| digits)
 }
@@ -38,29 +39,46 @@ pub(super) fn get(ctx: &Ctx, h: &home::Root, path: &[&str], q: Option<&str>) -> 
             Some((chat, after)) => overview(ctx, h, chat, after),
             None => return Response::err(400, "bad_query"),
         },
-        ["memory"] => memory(ctx, h),
+        ["memory"] => memory(h),
         _ => return Response::err(404, "not_found"),
     };
     answer.map_or_else(refused, Response::json)
 }
 
-/// `{available, reason, profile, not_sent, busy, sees_images: {model, value}, chats, messages, proposals, machine}`; messages and proposals of `chat`, `machine` is what a host command runs as.
+/// What a hub without a session says about it: nothing runs here.
+#[cfg(not(unix))]
+fn chat_view(_: &Ctx, h: &home::Root, chat: Option<&str>, after: i64) -> Answer {
+    let (mut lock, mut messages) = (LockReason::NotAvailable, json!([]));
+    if let Some(chat) = chat {
+        messages = assistant_history::old_messages(&h.path, chat, after)?;
+        if !assistant::has_session(&h.path, chat)? {
+            lock = LockReason::OldChat;
+        }
+    }
+    Ok(
+        json!({"lock": super::terminal::lock_json(lock, None), "state": "not_available", "session": null, "mode": null,
+        "busy": null, "doing": null, "permission": null, "question": null, "answered": null,
+        "stop_problem": null, "history_error": null, "messages": messages}),
+    )
+}
+
+#[cfg(unix)]
+fn chat_view(ctx: &Ctx, h: &home::Root, chat: Option<&str>, after: i64) -> Answer {
+    let place = super::terminal::place(ctx, h);
+    ctx.terminal.chat_view(&place, chat, after)
+}
+
+/// The AI profile, the chats, and the session with the messages and proposals of `chat`. The
+/// document of the contract is `evidence/chat-api.md` of the intent.
 fn overview(ctx: &Ctx, h: &home::Root, chat: Option<&str>, after: i64) -> Answer {
     let hub = &h.path;
-    // Before the messages: a reply that ends in between is read again.
-    let busy = busy(ctx);
-    let chats = assistant::chats(hub)?;
-    let (mut messages, mut proposals) = (json!([]), json!([]));
+    let mut proposals = json!([]);
     if let Some(chat) = chat {
-        if !chats
-            .as_array()
-            .is_some_and(|c| c.iter().any(|c| c["id"] == chat))
-        {
-            return Err(refuse(404, "no_chat", "This chat does not exist any more."));
-        }
-        messages = assistant::messages(hub, chat, after)?;
+        assistant::require_chat(hub, chat)?;
         proposals = assistant::proposals(hub, chat, util::now_ms())?;
-        hide_held(&mut proposals, held(ctx).map(|m| m.action));
+        for proposal in proposals.as_array_mut().into_iter().flatten() {
+            proposal["marked"] = json!(mark(&mut proposal["action"]));
+        }
     }
     let active = ai::load(hub).map(|a| a.active).ok();
     let not_sent = active
@@ -71,32 +89,48 @@ fn overview(ctx: &Ctx, h: &home::Root, chat: Option<&str>, after: i64) -> Answer
         let (model, mark) = ai::reply_mark(hub, p);
         json!({"model": dtech_aidlc_core::ai_caps::shown(&model), "value": mark.value.as_str()})
     });
-    let profile = active.map(|p| p.name);
-    Ok(
-        json!({"available": reason().is_none(), "reason": reason(), "profile": profile, "not_sent": not_sent, "busy": busy,
-        "sees_images": sees, "chats": chats, "messages": messages, "proposals": proposals,
-        "machine": super::host::facts()}),
-    )
+    let mut all = chat_view(ctx, h, chat, after)?;
+    all["available"] = json!(reason().is_none());
+    all["reason"] = json!(reason());
+    all["profile"] = json!(active.map(|p| p.name));
+    all["not_sent"] = json!(not_sent);
+    all["sees_images"] = json!(sees);
+    all["chats"] = assistant::chats(hub)?;
+    all["proposals"] = proposals;
+    Ok(all)
 }
 
-fn memory(ctx: &Ctx, h: &home::Root) -> Answer {
+/// The entries. `text` is what a person edits, `shown` the same with marks.
+fn memory(h: &home::Root) -> Answer {
     let mut entries = assistant::memory(&h.path)?;
-    let held = held(ctx).map(|m| m.memory);
-    if let Some(all) = entries.as_array_mut() {
-        all.retain(|e| e["state"] == "saved" || !is_held(e["id"].as_i64(), held));
+    for entry in entries.as_array_mut().into_iter().flatten() {
+        entry["shown"] = entry["text"].clone();
+        entry["marked"] = json!(mark(&mut entry["shown"]));
     }
     Ok(json!({ "entries": entries }))
 }
 
-fn hide_held(rows: &mut Value, held: Option<i64>) {
-    if let Some(all) = rows.as_array_mut() {
-        all.retain(|row| !is_held(row["id"].as_i64(), held));
+/// Shows invisible characters in every text of `value` as marks: a person decides on what they see.
+/// Whether there was one.
+fn mark(value: &mut Value) -> bool {
+    match value {
+        Value::String(text) => {
+            let (shown, has_marks) = visible::marked(text);
+            *text = shown;
+            has_marks
+        }
+        Value::Array(all) => all.iter_mut().fold(false, |has, v| mark(v) | has),
+        Value::Object(fields) => {
+            let mut has = false;
+            for (name, mut v) in std::mem::take(fields) {
+                let (name, is_marked) = visible::marked(&name);
+                has |= mark(&mut v) | is_marked;
+                fields.insert(name, v);
+            }
+            has
+        }
+        _ => false,
     }
-}
-
-/// Whether the proposal comes from a reply whose tools are not checked yet.
-fn is_held(id: Option<i64>, held: Option<i64>) -> bool {
-    matches!((id, held), (Some(id), Some(held)) if id > held)
 }
 
 pub(super) fn write(ctx: &Ctx, h: &home::Root, put: bool, path: &[&str], o: &Obj) -> Response {
@@ -116,20 +150,31 @@ pub(super) fn write(ctx: &Ctx, h: &home::Root, put: bool, path: &[&str], o: &Obj
                 _ => return bad(),
             }
         }
-        (false, ["stop"]) if o.is_empty() => {
-            stop(ctx);
-            Ok(done(()))
+        (false, ["stop"]) if o.is_empty() => stop(ctx).map(done),
+        (false, ["permissions", id]) => match prompt_answer(o) {
+            Some(answer) => answer_prompt(ctx, id, &answer).map(done),
+            None => return bad(),
+        },
+        (false, ["actions", id]) => {
+            let id = number(id);
+            match (
+                shape(o, &["decision"], &[]),
+                id,
+                o.get("decision").and_then(Value::as_str),
+            ) {
+                (true, Some(id), Some("confirm")) => {
+                    assistant::confirm(hub, id, &util::who(), util::now_ms())
+                }
+                (true, Some(id), Some("dismiss")) => assistant::dismiss(hub, id).map(done),
+                _ => return bad(),
+            }
         }
-        (false, ["actions", id]) => return decide(ctx, h, id, o, held(ctx)),
         (false, ["chats", chat, "delete"]) if o.is_empty() => delete_chat(ctx, h, chat).map(done),
         (false, ["memory"]) => {
             let proposal = o.get("proposal").and_then(Value::as_i64);
             match (text(), proposal) {
                 (Some(text), None) if shape(o, &["text"], &[]) => {
                     assistant::add_memory(hub, text, util::now_ms()).map(|_| done(()))
-                }
-                (None, Some(_)) if is_held(proposal, held(ctx).map(|m| m.memory)) => {
-                    Err(unchecked())
                 }
                 (None, Some(id)) if shape(o, &["proposal"], &[]) => {
                     assistant::save_memory(hub, id).map(done)
@@ -151,30 +196,31 @@ pub(super) fn write(ctx: &Ctx, h: &home::Root, put: bool, path: &[&str], o: &Obj
     answer.map_or_else(refused, Response::json)
 }
 
-/// `{decision}`, and for a host command also `shown`. `held`: proposals after it are not checked.
-pub(super) fn decide(
-    ctx: &Ctx,
-    h: &home::Root,
-    id: &str,
-    o: &Obj,
-    held: Option<assistant::Mark>,
-) -> Response {
-    let (hub, decision) = (&h.path, o.get("decision").and_then(Value::as_str));
-    let (true, Some(id)) = (shape(o, &["decision"], &["shown"]), number(id)) else {
-        return bad();
-    };
-    let shown = match o.get("shown").map(super::host::shown) {
-        Some(None) => return bad(),
-        shown => shown.flatten(),
-    };
-    let answer = match (decision, shown) {
-        (Some("confirm"), _) if is_held(Some(id), held.map(|m| m.action)) => Err(unchecked()),
-        (Some("confirm"), None) => assistant::confirm(hub, id, &util::who(), util::now_ms()),
-        (Some("confirm"), Some(shown)) => super::host::confirm(ctx, h, id, &shown),
-        (Some("dismiss"), None) => assistant::dismiss(hub, id).map(|()| json!({"ok": true})),
-        _ => return bad(),
-    };
-    answer.map_or_else(refused, Response::json)
+/// What a person answered to a prompt of Claude Code.
+// Windows has no prompts, so nothing reads the answer there.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(super) enum PromptAnswer {
+    Allow,
+    Deny,
+    /// For each question, in their order, the numbers of the chosen options.
+    Options(Vec<Vec<usize>>),
+}
+
+fn prompt_answer(o: &Obj) -> Option<PromptAnswer> {
+    if shape(o, &["answers"], &[]) {
+        let answers = o["answers"].as_object()?;
+        let of_question = |n: usize| {
+            let chosen = answers.get(&n.to_string())?.as_array()?.iter();
+            chosen.map(|v| usize::try_from(v.as_u64()?).ok()).collect()
+        };
+        let all: Option<_> = (0..answers.len()).map(of_question).collect();
+        return all.map(PromptAnswer::Options);
+    }
+    match o.get("answer").and_then(Value::as_str) {
+        Some("allow") if shape(o, &["answer"], &[]) => Some(PromptAnswer::Allow),
+        Some("deny") if shape(o, &["answer"], &[]) => Some(PromptAnswer::Deny),
+        _ => None,
+    }
 }
 
 /// The ids of uploaded images, in the order of the message.
@@ -184,77 +230,31 @@ fn image_ids(list: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
-pub(super) fn refuse(status: u16, code: &'static str, message: &str) -> Refused {
-    Refused {
-        status,
-        code,
-        message: message.to_owned(),
-    }
-}
-
-fn unchecked() -> Refused {
-    refuse(
-        409,
-        "not_checked",
-        "The reply that proposed this is not checked yet. Try again in a moment.",
-    )
-}
-
 #[cfg(unix)]
 fn reason() -> Option<&'static str> {
     None
 }
 
 #[cfg(unix)]
-fn busy(ctx: &Ctx) -> Option<String> {
-    ctx.replies.busy()
+fn stop(ctx: &Ctx) -> Result<(), Refused> {
+    ctx.terminal.stop()
 }
 
 #[cfg(unix)]
-fn held(ctx: &Ctx) -> Option<assistant::Mark> {
-    ctx.replies.held()
-}
-
-#[cfg(unix)]
-fn stop(ctx: &Ctx) {
-    ctx.replies.stop();
-}
-
-#[cfg(unix)]
-fn with_setup<T>(
-    ctx: &Ctx,
-    h: &home::Root,
-    f: impl FnOnce(&dtech_aidlc_core::assistant_run::Setup) -> Result<T, Refused>,
-) -> Result<T, Refused> {
-    // This program also serves the Assistant's tools.
-    let server = std::env::current_exe().map_err(|e| {
-        refuse(
-            500,
-            "no_tool_server",
-            &format!("Cannot find the hub's program: {e}"),
-        )
-    })?;
-    f(&dtech_aidlc_core::assistant_run::Setup {
-        hub: &h.path,
-        home: &ctx.home,
-        base_env: &ctx.base_env,
-        keychain: &kc(ctx),
-        claude: &ctx.tools.claude,
-        server: &server,
-    })
+fn answer_prompt(ctx: &Ctx, id: &str, answer: &PromptAnswer) -> Result<(), Refused> {
+    ctx.terminal.answer_prompt(id, answer)
 }
 
 #[cfg(unix)]
 fn send(ctx: &Ctx, h: &home::Root, chat: Option<&str>, text: &str, images: &[String]) -> Answer {
-    with_setup(ctx, h, |s| {
-        ctx.replies.send(s, chat, text, images, util::now_ms())
-    })
-    .map(|chat| json!({ "chat": chat }))
+    let place = super::terminal::place(ctx, h);
+    ctx.terminal.send(&place, chat, text, images)
 }
 
 #[cfg(unix)]
 fn delete_chat(ctx: &Ctx, h: &home::Root, chat: &str) -> Result<(), Refused> {
-    with_setup(ctx, h, |s| ctx.replies.delete_chat(s, chat))
+    let place = super::terminal::place(ctx, h);
+    ctx.terminal.delete_chat(&place, chat)
 }
 
 #[cfg(not(unix))]
@@ -263,21 +263,30 @@ fn reason() -> Option<&'static str> {
 }
 
 #[cfg(not(unix))]
-fn busy(_: &Ctx) -> Option<String> {
-    None
+fn answer_prompt(_: &Ctx, _: &str, _: &PromptAnswer) -> Result<(), Refused> {
+    Err(not_available())
 }
 
 #[cfg(not(unix))]
-fn held(_: &Ctx) -> Option<assistant::Mark> {
-    None
+fn not_available() -> Refused {
+    Refused {
+        status: 501,
+        code: "not_available",
+        message: NOT_AVAILABLE.to_owned(),
+    }
 }
 
 #[cfg(not(unix))]
-fn stop(_: &Ctx) {}
+fn stop(_: &Ctx) -> Result<(), Refused> {
+    Err(not_available())
+}
 
 #[cfg(not(unix))]
-fn send(_: &Ctx, _: &home::Root, _: Option<&str>, _: &str, _: &[String]) -> Answer {
-    Err(refuse(501, "not_available", NOT_AVAILABLE))
+fn send(_: &Ctx, h: &home::Root, chat: Option<&str>, _: &str, _: &[String]) -> Answer {
+    if let Some(chat) = chat {
+        assistant::require_session(&h.path, chat)?;
+    }
+    Err(not_available())
 }
 
 #[cfg(not(unix))]
@@ -289,6 +298,7 @@ fn delete_chat(_: &Ctx, h: &home::Root, chat: &str) -> Result<(), Refused> {
 mod tests {
     use super::super::http::tests::{fixture, fixture_hub, get, json, post, put, request, ORIGIN};
     use super::*;
+    use dtech_aidlc_core::assistant::{MessageState, Role};
     use dtech_aidlc_core::task;
 
     const PAGE: &str = "/api/assistant";
@@ -307,6 +317,36 @@ mod tests {
 
     fn tasks(ctx: &Ctx) -> usize {
         task::list(hub(ctx)).unwrap().as_array().unwrap().len()
+    }
+
+    /// A person decides on what they see, and edits what is stored.
+    #[test]
+    fn invisible_characters_of_proposals_and_memory_are_marked() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let chat = assistant::new_chat(hub(&ctx), "Chat", util::now_ms()).unwrap();
+        for title in ["Ex\u{202e}port", "Export"] {
+            let create = json!({"kind": "create_task", "title": title});
+            assistant::propose(hub(&ctx), &chat, &create, util::now_ms()).unwrap();
+        }
+        assistant::propose_memory(hub(&ctx), &chat, "a\u{200b}b", 1).unwrap();
+
+        let page = json(&get(&ctx, &format!("{PAGE}?chat={chat}"), &token));
+        let memory = json(&get(&ctx, &format!("{PAGE}/memory"), &token));
+
+        let proposals = &page["proposals"];
+        assert_eq!(proposals[0]["action"]["title"], "Ex⟨U+202E⟩port");
+        assert_eq!(proposals[1]["action"]["title"], "Export");
+        assert_eq!(
+            (&proposals[0]["marked"], &proposals[1]["marked"]),
+            (&json!(true), &json!(false))
+        );
+        let entry = &memory["entries"][0];
+        assert_eq!(
+            (&entry["shown"], &entry["marked"]),
+            (&json!("a⟨U+200B⟩b"), &json!(true))
+        );
+        assert_eq!(entry["text"], "a\u{200b}b");
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// AC12: confirm acts once; a decided, an unknown and an expired proposal are refused.
@@ -480,52 +520,83 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
-    /// AC9: a message starts a chat, and a new server on the same home still has it.
-    #[cfg(unix)]
-    #[test]
-    fn chat_survives_a_new_server_until_it_is_deleted() {
-        let (mut ctx, parent, token) = fixture_hub(&[]);
-        let messages = format!("{PAGE}/messages");
-        // No program: the reply fails and says so.
-        let sent = post(&ctx, &messages, r#"{"text":"Why?"}"#, &token);
-        assert_eq!(sent.status, 200, "{}", sent.body);
-        let chat = json(&sent)["chat"].as_str().unwrap().to_owned();
-        let page = format!("{PAGE}?chat={chat}");
-        let t = std::time::Instant::now();
-        while !json(&get(&ctx, &page, &token))["busy"].is_null() {
-            assert!(t.elapsed().as_secs() < 20);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+    /// A chat as 2.43.0 stored it.
+    fn old_chat(ctx: &Ctx) -> String {
+        let chat = assistant::new_chat(hub(ctx), "Old", 1).unwrap();
+        for (role, state, text) in [
+            (Role::Person, MessageState::Done, "Why?"),
+            (Role::Assistant, MessageState::Done, "Because."),
+        ] {
+            assistant::add_message(hub(ctx), &chat, role, state, text, 2).unwrap();
         }
-        ctx.replies = std::sync::Arc::default();
+        chat
+    }
+
+    /// AC22.
+    #[test]
+    fn old_chat_can_be_read_and_not_continued() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let chat = old_chat(&ctx);
+        let page = format!("{PAGE}?chat={chat}");
+
         let got = json(&get(&ctx, &page, &token));
-        assert_eq!(got["chats"][0]["title"], "Why?");
-        assert_eq!(
-            [&got["messages"][0]["text"], &got["messages"][1]["state"]],
-            ["Why?", "failed"]
-        );
+        assert_eq!(got["chats"][0]["read_only"], true);
+        assert_eq!(got["lock"]["reason"], "old_chat");
+        let texts: Vec<&Value> = (0..2).map(|n| &got["messages"][n]["text"]).collect();
+        assert_eq!(texts, ["Why?", "Because."]);
+        assert_eq!(got["messages"][0]["delivery"], Value::Null);
+        assert_eq!(got["messages"][0]["late_stop"], false);
         let last = got["messages"][1]["id"].as_i64().unwrap();
         let newer = json(&get(&ctx, &format!("{page}&after={last}"), &token));
         assert_eq!(newer["messages"].as_array().unwrap().len(), 1);
 
-        for images in [r#""x""#, r#"["../x"]"#, r#"[1]"#, r#"["0123"]"#] {
-            let body = format!(r#"{{"text":"Hi","images":{images}}}"#);
-            assert_eq!(post(&ctx, &messages, &body, &token).status, 400, "{body}");
-        }
-        let unknown = r#"{"text":"Hi","chat":"no-chat"}"#;
-        assert_eq!(post(&ctx, &messages, unknown, &token).status, 404);
-        assert_eq!(post(&ctx, &messages, r#"{"text":" "}"#, &token).status, 400);
-        let delete = format!("{PAGE}/chats/{chat}/delete");
-        assert_eq!(post(&ctx, &delete, "{}", &token).status, 200);
-        assert_eq!(get(&ctx, &page, &token).status, 404);
+        let body = json!({"text": "Go on", "chat": chat}).to_string();
+        let sent = post(&ctx, &format!("{PAGE}/messages"), &body, &token);
+        assert_eq!(
+            (sent.status, &json(&sent)["error"]),
+            (409, &json!("read_only"))
+        );
+        assert_eq!(json(&get(&ctx, &page, &token))["messages"], got["messages"]);
         std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
-    fn proposals_after_the_mark_are_held_back() {
-        let mut rows = json!([{"id": 4}, {"id": 5}]);
-        hide_held(&mut rows, None);
-        assert_eq!(rows.as_array().unwrap().len(), 2);
-        hide_held(&mut rows, Some(4));
-        assert_eq!(rows, json!([{"id": 4}]));
+    fn old_chat_proposals_of_memory_can_be_saved_and_the_chat_deleted() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let chat = old_chat(&ctx);
+        let id = assistant::propose_memory(hub(&ctx), &chat, "Small tasks", 1).unwrap();
+
+        let save = format!(r#"{{"proposal":{id}}}"#);
+        let saved = post(&ctx, &format!("{PAGE}/memory"), &save, &token);
+        let delete = format!("{PAGE}/chats/{chat}/delete");
+
+        assert_eq!(saved.status, 200);
+        assert_eq!(post(&ctx, &delete, "{}", &token).status, 200);
+        assert_eq!(post(&ctx, &delete, "{}", &token).status, 404);
+        let page = format!("{PAGE}?chat={chat}");
+        assert_eq!(get(&ctx, &page, &token).status, 404);
+        let memory = json(&get(&ctx, &format!("{PAGE}/memory"), &token));
+        assert_eq!(memory["entries"][0]["state"], "saved");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn malformed_messages_are_400_and_an_unknown_chat_is_404() {
+        let (ctx, parent, token) = fixture_hub(&[]);
+        let messages = format!("{PAGE}/messages");
+        for body in [
+            "{}",
+            r#"{"text":1}"#,
+            r#"{"text":"Hi","chat":1}"#,
+            r#"{"text":"Hi","images":"x"}"#,
+            r#"{"text":"Hi","images":["../x"]}"#,
+            r#"{"text":"Hi","images":[1]}"#,
+        ] {
+            assert_eq!(post(&ctx, &messages, body, &token).status, 400, "{body}");
+        }
+        let unknown = r#"{"text":"Hi","chat":"no-chat"}"#;
+        assert_eq!(post(&ctx, &messages, unknown, &token).status, 404);
+        std::fs::remove_dir_all(parent).unwrap();
     }
 }

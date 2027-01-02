@@ -18,9 +18,6 @@ use std::time::Duration;
 /// (a 64 KiB description of control characters is 384 KiB).
 pub(crate) const MAX_BODY: usize = 512 * 1024;
 
-/// The body cap of a decision on a proposal: a host command is confirmed with its whole text.
-const MAX_CONFIRM: usize = 64 * 1024;
-
 /// How many uploads of an image may run at once.
 pub(crate) const UPLOADS: usize = 2;
 
@@ -42,6 +39,24 @@ pub(crate) const MERMAID_JS: &str = include_str!("assets/mermaid.min.js");
 
 /// The first-party glue that drives `mermaid.render` inside the frame and talks to the page by `postMessage`.
 pub(crate) const FRAME_JS: &str = include_str!("assets/mermaid-frame.js");
+
+/// Vendored xterm.js: unchanged bytes of `lib/xterm.js` and `css/xterm.css` of `@xterm/xterm` 6.0.0 and of
+/// `lib/addon-fit.js` of `@xterm/addon-fit` 0.11.0, from `npm pack`.
+/// sha256 14903579ff54664cd72f8e8699e6961a6272c21863ec1c3b118cdc8af5d4a972 (xterm.js),
+/// 854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6 (xterm.css),
+/// ba3ea256ce0620a0992a197d6c9baea64823fc93d8da07a9e366ca9943c18527 (xterm-fit.js).
+/// They run only inside the sandboxed `/terminal-frame` document. Update by hand with
+/// `crates/web/xterm/vendor.sh` (edit the versions and sha256 there), then update this comment and the
+/// sha256 in `xterm_assets_are_pinned`.
+pub(crate) const XTERM_JS: &str = include_str!("assets/xterm.js");
+pub(crate) const XTERM_CSS: &str = include_str!("assets/xterm.css");
+pub(crate) const XTERM_FIT_JS: &str = include_str!("assets/xterm-fit.js");
+
+/// The licences of xterm.js; they go with it into the frame document.
+pub(crate) const XTERM_NOTICES: &str = include_str!("../../xterm/THIRD_PARTY_NOTICES.txt");
+
+/// The first-party glue between xterm.js and the page.
+pub(crate) const TERMINAL_FRAME_JS: &str = include_str!("assets/terminal-frame.js");
 
 /// The first-party script of `/mockup-frame`, which puts a mockup into its inner frame.
 pub(crate) const MOCKUP_FRAME_JS: &str = include_str!("assets/mockup-frame.js");
@@ -96,7 +111,7 @@ impl Response {
     }
 
     /// `{"error": code, "message": message}` (502 `gh_failed` carries gh's first stderr line).
-    fn err_msg(status: u16, code: &str, message: &str) -> Response {
+    pub(super) fn err_msg(status: u16, code: &str, message: &str) -> Response {
         let body = serde_json::json!({"error": code, "message": message});
         Response::err_json(status, code, body)
     }
@@ -127,6 +142,7 @@ pub(crate) fn reason(status: u16) -> &'static str {
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
         421 => "Misdirected Request",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
@@ -162,12 +178,9 @@ pub(crate) struct Ctx {
     pub(crate) base_env: Vec<(String, String)>,
     /// Settings → Admin → Tools: the tool versions and the one install job of this server.
     pub(crate) toolbox: Arc<Toolbox>,
-    /// The Assistant's replies: one at a time.
+    /// Terminal view: one terminal per hub.
     #[cfg(unix)]
-    pub(crate) replies: Arc<dtech_aidlc_core::assistant_run::Replies>,
-    /// The host commands of the hub.
-    #[cfg(unix)]
-    pub(crate) host: Option<Arc<dtech_aidlc_core::host_run::Host>>,
+    pub(crate) terminal: Arc<super::terminal_service::Service>,
     /// The places of running image uploads (`UPLOADS`).
     pub(crate) uploads: Arc<tokio::sync::Semaphore>,
 }
@@ -277,9 +290,10 @@ pub(crate) fn check(r: &Request, port: u16) -> Result<(), Response> {
         return Err(bad());
     }
     // Row 4: the method table; anything else is 405 with `Allow`. Only a PUT or POST body is
-    // read.
+    // read. An unknown API path has no methods: it is refused last, so that Host and Origin come
+    // first there too.
     let allow = allowed(&r.path);
-    if !allow.split(", ").any(|m| m == method) {
+    if let Some(allow) = allow.filter(|a| !a.split(", ").any(|m| m == method)) {
         return Err(not_allowed(allow));
     }
     let (put, post) = (method == "PUT", method == "POST");
@@ -311,28 +325,21 @@ pub(crate) fn check(r: &Request, port: u16) -> Result<(), Response> {
     if (put || post || method == "DELETE") && origins[..] != [origin.as_str()] {
         return Err(Response::err(403, "origin_rejected"));
     }
+    if allow.is_none() {
+        return Err(Response::err(404, "not_found"));
+    }
     Ok(())
 }
 
 /// Whether the path exists and the token is right; the token. The only checks that need no body:
 /// `server` asks them before it reads an image.
 pub(crate) fn authorize(r: &Request, ctx: &Ctx) -> Result<String, Response> {
-    let (path, query) = (r.path.as_str(), r.query.as_deref());
+    let path = r.path.as_str();
     // Row 8 for /api: exact raw target, no percent-decoding, query only on /api/events, /api/usage,
     // /api/intents/<id>/log (`after=<offset>`) and /api/assistant (`chat=<id>&after=<message>`).
     // Pages and assets are served by `server` (no query, this mode only).
-    match (path, query) {
-        (
-            "/api/events"
-            | "/api/usage"
-            | "/api/settings/access"
-            | "/api/settings/registry"
-            | "/api/app",
-            _,
-        ) => {}
-        (p, _) if ext_api(p) => {}
-        (p, _) if ctx.hub.is_some() && hub_api(p) => {}
-        _ => return Err(Response::err(404, "not_found")),
+    if !(app_api(path) || ext_api(path) || (ctx.hub.is_some() && hub_api(path))) {
+        return Err(Response::err(404, "not_found"));
     }
     // Row 9: exactly one `Authorization: Bearer <token>`, checked against the token file on
     // every request, so a rotate takes effect at once.
@@ -421,18 +428,8 @@ pub(crate) fn route(r: &Request, ctx: &Ctx) -> Response {
                 (Some(h), ["api", "intents", id, "artifacts", stage]) if hub_api(p) => {
                     put_artifact(h, id, stage, &obj)
                 }
-                (Some(_), ["api", "assistant", "actions", _]) if r.body.len() > MAX_CONFIRM => {
-                    Response::err_msg(
-                        413,
-                        "body_too_large",
-                        "The text is too long for one confirmation (limit 64 KiB).",
-                    )
-                }
-                (Some(h), ["api", "assistant", "host-actions", id, "stop"]) if hub_api(p) => {
-                    super::host::stop(ctx, h, id, &obj)
-                }
-                (Some(h), ["api", "settings", "host-control", rest @ ..]) if hub_api(p) => {
-                    super::host::write(ctx, h, put, rest, &obj)
+                (Some(h), ["api", "assistant", "terminal", rest @ ..]) if hub_api(p) => {
+                    super::terminal::write(ctx, h, rest, &obj)
                 }
                 (Some(h), ["api", "assistant", rest @ ..]) if hub_api(p) => {
                     super::assistant::write(ctx, h, put, rest, &obj)
@@ -555,33 +552,50 @@ pub(crate) const METHODS: &[(&str, &str)] = &[
     ("/api/assistant", "GET"),
     ("/api/assistant/messages", "POST"),
     ("/api/assistant/stop", "POST"),
+    ("/api/assistant/permissions/*", "POST"),
     ("/api/assistant/actions/*", "POST"),
     ("/api/assistant/chats/*/delete", "POST"),
-    ("/api/assistant/host-actions/*", "GET"),
-    ("/api/assistant/host-actions/*/stop", "POST"),
-    ("/api/settings/host-control", "GET, PUT"),
-    ("/api/settings/host-control/check", "POST"),
     ("/api/assistant/memory", "GET, POST"),
     ("/api/assistant/memory/clear", "POST"),
     ("/api/assistant/memory/*", "PUT"),
     ("/api/assistant/memory/*/delete", "POST"),
+    ("/api/assistant/terminal", "GET, PUT"),
+    ("/api/assistant/terminal/open", "POST"),
+    ("/api/assistant/terminal/close", "POST"),
+    ("/api/assistant/terminal/input", "POST"),
+    ("/api/assistant/terminal/claude", "POST"),
+    ("/api/assistant/terminal/stream", "GET"),
     ("/api/images/chat", "POST"),
     ("/api/images/task", "POST"),
     ("/api/settings/tools", "GET"),
     ("/api/settings/tools/install", "POST"),
 ];
 
-/// The `Allow` value of `path` from `METHODS`; an unknown path answers GET only (P1 rule).
-fn allowed(path: &str) -> &'static str {
+/// The `Allow` value of `path`: from `METHODS`, or `GET` for pages, assets and the other API paths.
+/// `None` is an API path that does not exist, whatever the method.
+fn allowed(path: &str) -> Option<&'static str> {
     let segs = segments(path);
     let fits = |pattern: &str| {
         let parts: Vec<&str> = pattern.trim_start_matches('/').split('/').collect();
         parts.len() == segs.len() && parts.iter().zip(&segs).all(|(p, s)| *p == "*" || p == s)
     };
-    METHODS
-        .iter()
-        .find(|(p, _)| fits(p))
-        .map_or("GET", |(_, allow)| allow)
+    if let Some((_, allow)) = METHODS.iter().find(|(p, _)| fits(p)) {
+        return Some(allow);
+    }
+    let exists = segs[..1] != ["api"] || app_api(path) || ext_api(path) || hub_api(path);
+    exists.then_some("GET")
+}
+
+/// The API paths of the app itself, which exist without a hub.
+fn app_api(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/events"
+            | "/api/usage"
+            | "/api/settings/access"
+            | "/api/settings/registry"
+            | "/api/app"
+    )
 }
 
 /// `/board`, `/board/task/<id>`, `/board/intent/<id>` with a valid id.
@@ -679,13 +693,11 @@ fn hub_api(path: &str) -> bool {
         | ["api", "settings", "tools"]
         | ["api", "settings", "tools", "install"]
         | ["api", "resources"]
-        | ["api", "settings", "host-control"]
-        | ["api", "settings", "host-control", "check"]
         | ["api", "assistant"]
-        | ["api", "assistant", "messages" | "stop" | "memory"]
+        | ["api", "assistant", "messages" | "stop" | "memory" | "terminal"]
+        | ["api", "assistant", "terminal", "open" | "close" | "input" | "claude" | "stream"]
         | ["api", "tasks" | "intents"] => true,
-        ["api", "assistant", "actions" | "memory" | "host-actions", id]
-        | ["api", "assistant", "host-actions", id, "stop"]
+        ["api", "assistant", "actions" | "memory" | "permissions", id]
         | ["api", "assistant", "chats" | "memory", id, "delete"]
         | ["api", "images", id] => util::valid_id(id),
         ["api", "tasks", id]
@@ -1045,8 +1057,7 @@ fn get_hub(ctx: &Ctx, h: &home::Root, path: &str, query: Option<&str>) -> Respon
     use dtech_aidlc_core::{changes, intent, mockups, proof, removal, stages, task, task_deletion};
     match segments(path)[..] {
         ["api", "resources"] => Response::json(dtech_aidlc_core::host_stats::read(&h.path)),
-        ["api", "settings", "host-control"] => super::host::settings(ctx),
-        ["api", "assistant", "host-actions", id] => super::host::view(ctx, id),
+        ["api", "assistant", "terminal"] => super::terminal::get(ctx),
         ["api", "assistant", ref rest @ ..] => super::assistant::get(ctx, h, rest, query),
         ["api", "images", id] => get_image(h, id),
         ["api", "intents"] => intent::status(&h.path, None).map_or_else(intent_err, Response::json),
@@ -2103,17 +2114,16 @@ pub(crate) mod tests {
             ["api", "intents", _, "artifacts", _] => "GET, PUT",
             // Added with the Assistant.
             ["api", "assistant", "messages" | "stop"]
-            | ["api", "assistant", "actions", _]
+            | ["api", "assistant", "actions" | "permissions", _]
             | ["api", "assistant", "memory", "clear"]
             | ["api", "assistant", "chats" | "memory", _, "delete"]
             // Added with the images of messages and tasks.
             | ["api", "images", "chat" | "task"] => "POST",
+            // Added with Terminal view.
+            ["api", "assistant", "terminal"] => "GET, PUT",
+            ["api", "assistant", "terminal", "open" | "close" | "input" | "claude"] => "POST",
             ["api", "assistant", "memory"] => "GET, POST",
             ["api", "assistant", "memory", _] => "PUT",
-            // Added with the host commands.
-            ["api", "assistant", "host-actions", _, "stop"]
-            | ["api", "settings", "host-control", "check"] => "POST",
-            ["api", "settings", "host-control"] => "GET, PUT",
             ["api", "extensions", "hub" | "repo", _, _] => "PUT",
             // Added with Settings → Admin → Tools.
             ["api", "settings", "tools", "install"] => "POST",
@@ -2153,8 +2163,46 @@ pub(crate) mod tests {
             paths.push(p.into());
         }
         for p in &paths {
-            assert_eq!(allowed(p), old_allowed(p), "{p}");
+            assert_eq!(allowed(p).unwrap_or("GET"), old_allowed(p), "{p}");
         }
+    }
+
+    #[test]
+    fn allowed_on_an_unknown_api_path_is_none() {
+        for unknown in [
+            "/api",
+            "/api/",
+            "/api/made-up",
+            "/api/settings/other",
+            "/api/extensions/hub/template/../config",
+            "/api/tasks/t-0001/other",
+        ] {
+            assert_eq!(allowed(unknown), None, "{unknown}");
+        }
+        for known in ["/", "/board", "/api/app", "/api/events", "/api/resources"] {
+            assert_eq!(allowed(known), Some("GET"), "{known}");
+        }
+    }
+
+    /// A foreign page or a wrong host learns nothing more on an unknown path than on a known one.
+    #[test]
+    fn check_on_an_unknown_api_path_refuses_host_and_origin_first() {
+        let request = |host: &str, origin: &str| Request {
+            method: "POST".into(),
+            path: "/api/made-up".into(),
+            query: None,
+            headers: vec![
+                ("host".into(), host.into()),
+                ("origin".into(), origin.into()),
+            ],
+            body: Vec::new(),
+        };
+        let (host, origin) = ("127.0.0.1:7420", "http://127.0.0.1:7420");
+        let status = |r: Request| check(&r, 7420).unwrap_err().status;
+
+        assert_eq!(status(request("localhost:7420", origin)), 421);
+        assert_eq!(status(request(host, "https://invalid.example")), 403);
+        assert_eq!(status(request(host, origin)), 404);
     }
 
     /// P3b AC22: every web write route has a CLI parity row.
@@ -2196,6 +2244,8 @@ pub(crate) mod tests {
             "DTECH_AIDLC_FAKE_KEYCHAIN".into(),
             parent.join("keychain").display().to_string(),
         )];
+        #[cfg(unix)]
+        let terminal = super::super::terminal_service::Service::new(&home);
         (
             Ctx {
                 home,
@@ -2205,9 +2255,7 @@ pub(crate) mod tests {
                 base_env,
                 toolbox: Arc::new(Toolbox::new(Arc::new(RecordingRunner::default()))),
                 #[cfg(unix)]
-                replies: Arc::default(),
-                #[cfg(unix)]
-                host: None,
+                terminal,
                 uploads: Arc::new(tokio::sync::Semaphore::new(UPLOADS)),
             },
             parent,
@@ -2695,8 +2743,8 @@ pub(crate) mod tests {
                 "127.0.0.1:12345",
                 h(&[auth, ORIGIN, CT, cl]),
                 body,
-                405,
-                Some("GET"),
+                404,
+                None,
             ),
             (
                 "GET",
@@ -5726,6 +5774,72 @@ pub(crate) mod tests {
         }
     }
 
+    /// The vendored xterm.js is the pinned release, and the frame's own script opens, copies and loads nothing.
+    #[test]
+    fn xterm_assets_are_pinned() {
+        use sha2::{Digest, Sha256};
+        for (name, text, pinned) in [
+            (
+                "xterm.js",
+                XTERM_JS,
+                "14903579ff54664cd72f8e8699e6961a6272c21863ec1c3b118cdc8af5d4a972",
+            ),
+            (
+                "xterm.css",
+                XTERM_CSS,
+                "854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6",
+            ),
+            (
+                "xterm-fit.js",
+                XTERM_FIT_JS,
+                "ba3ea256ce0620a0992a197d6c9baea64823fc93d8da07a9e366ca9943c18527",
+            ),
+        ] {
+            let digest: String = Sha256::digest(text.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(digest, pinned, "{name}");
+            let recorded = include_str!("http.rs").matches(pinned).count();
+            assert!(
+                recorded >= 2,
+                "the doc comment records the sha256 of {name}"
+            );
+            let vendor = include_str!("../../xterm/vendor.sh");
+            assert!(vendor.contains(pinned), "vendor.sh pins {name}");
+            for banned in ["eval(", "new Function", "</script", "</style", "<!--"] {
+                assert!(!text.contains(banned), "{name}: {banned}");
+            }
+        }
+        for banned in [
+            "innerHTML",
+            "eval(",
+            "new Function",
+            "document.write",
+            "</script",
+            "fetch(",
+            "window.open",
+            "clipboard.",
+            ".focus(",
+            "onTitleChange",
+        ] {
+            assert!(
+                !TERMINAL_FRAME_JS.contains(banned),
+                "terminal-frame.js: {banned}"
+            );
+        }
+        for required in [
+            "event.source !== window.parent",
+            "IGNORED_COMMANDS = [0, 1, 2, 8, 52]",
+        ] {
+            assert!(
+                TERMINAL_FRAME_JS.contains(required),
+                "terminal-frame.js: {required}"
+            );
+        }
+        assert!(XTERM_NOTICES.contains("The xterm.js authors") && !XTERM_NOTICES.contains("--"));
+    }
+
     /// The vendored Chart.js: exact banner and its own ban list (pages and the UI source are checked
     /// by `server::tests::pages_are_csp_safe` and `app_sources_are_csp_safe`).
     #[test]
@@ -6220,7 +6334,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// AC7 (R6): hub Settings is one tablist of 10 tabs with exactly one panel and one selected tab.
+    /// AC7 (R6): hub Settings is one tablist of 9 tabs with exactly one panel and one selected tab.
     /// AC12 (R12), AC-C10 (R13): the section list is one vertical tablist grouped Machine, Hub,
     /// Integrations, with Tools under Machine; Mode 1 shows only Machine without Tools.
     #[test]
@@ -6314,7 +6428,7 @@ pub(crate) mod tests {
         let (hub, parent, _) = fixture_hub(&[]);
         let page = request(&hub, "GET", "/settings", "127.0.0.1:12345", "", b"").body;
         assert_eq!(page.matches("role=\"tablist\"").count(), 1);
-        assert_eq!(page.matches("role=\"tab\"").count(), 10);
+        assert_eq!(page.matches("role=\"tab\"").count(), 9);
         assert_eq!(page.matches("role=\"tabpanel\"").count(), 1);
         assert_eq!(page.matches("aria-selected=\"true\"").count(), 1);
         std::fs::remove_dir_all(parent).unwrap();
@@ -9037,7 +9151,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             (r.status, json(&r)),
-            (405, serde_json::json!({"error": "method_not_allowed"}))
+            (404, serde_json::json!({"error": "not_found"}))
         );
         assert_eq!(hub_tree(&ctx), before);
         assert!(ext_audit(&ctx).is_empty());

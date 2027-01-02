@@ -3,7 +3,7 @@
 Modernised UI/UX for `dtech-aidlc-web` (Board, Intent, Assistant, Monitor, Extensions, Settings).
 Open the HTML files in a browser; **◐ Theme** toggles light/dark.
 
-Seven pages. The Assistant shows version 2.40.0 and comes from the approved mockup of intent `redesign-the-assistant-chat-box-ui-ux-to` (2026-12-25). The other six show version 2.38.0 and are redrawn from the approved mockups of intent `redesign-my-aidlc-app-hub-ui-ux-with-cla` (2026-12-24). Where the built app differs from a mockup, the page follows the built app. All data in the pages is made up.
+Seven pages. The Assistant shows version 2.44.0 and comes from the approved mockup of intent `refactor-assistant-thanh-terminal-view-v` (2027-01-01). The other six show version 2.38.0 and are redrawn from the approved mockups of intent `redesign-my-aidlc-app-hub-ui-ux-with-cla` (2026-12-24). Where the built app differs from a mockup, the page follows the built app. All data in the pages is made up.
 
 One rule shapes every page: a page bar, then what needs you with one main action, then one open tab of detail. Rare forms open in a menu, a panel or a dialog.
 

@@ -322,24 +322,28 @@ impl Reader {
 
 impl Cursor {
     fn advance(&mut self, path: &Path, main: bool) -> std::io::Result<()> {
-        let meta = std::fs::symlink_metadata(path)?;
-        if !meta.is_file() || meta.len() <= self.offset {
-            return Ok(());
-        }
-        let mut file = std::fs::File::open(path)?;
-        file.seek(SeekFrom::Start(self.offset))?;
-        let mut new = Vec::new();
-        file.read_to_end(&mut new)?;
-        // The rest after the last newline is a line still being written.
-        let Some(end) = new.iter().rposition(|b| *b == b'\n') else {
-            return Ok(());
-        };
-        for line in new[..end].split(|b| *b == b'\n') {
+        for line in new_lines(path, &mut self.offset)?.split(|b| *b == b'\n') {
             self.context.read_line(line, main);
         }
-        self.offset += end as u64 + 1;
         Ok(())
     }
+}
+
+/// The full lines of a transcript after `offset`, which moves on.
+pub(crate) fn new_lines(path: &Path, offset: &mut u64) -> std::io::Result<Vec<u8>> {
+    let mut new = Vec::new();
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() <= *offset {
+        return Ok(new);
+    }
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(*offset))?;
+    file.read_to_end(&mut new)?;
+    // The rest after the last newline is a line still being written.
+    let end = new.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
+    *offset += end as u64;
+    new.truncate(end);
+    Ok(new)
 }
 
 // ---- Compaction on request (spec, "Compaction request") ----

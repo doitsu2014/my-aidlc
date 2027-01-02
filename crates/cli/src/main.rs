@@ -75,6 +75,15 @@ Settings (machine and hub)
 
 Add --json to any command for machine-readable output.";
 
+fn help() -> String {
+    let indented = |usage: &str| {
+        let lines: Vec<String> = usage.lines().map(|l| format!("  {l}")).collect();
+        lines.join("\n")
+    };
+    HELP.replace("{SETTINGS}", &indented(settings::USAGE))
+        .replace("{ADMIN}", &indented(admin::USAGE))
+}
+
 struct Args {
     pos: Vec<String>,
     flags: Vec<(String, String)>,
@@ -783,13 +792,7 @@ fn main() -> ExitCode {
     }
     match raw.first().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => {
-            let admin: Vec<String> = admin::USAGE.lines().map(|l| format!("  {l}")).collect();
-            let settings: Vec<String> = settings::USAGE.lines().map(|l| format!("  {l}")).collect();
-            println!(
-                "{}",
-                HELP.replace("{SETTINGS}", &settings.join("\n"))
-                    .replace("{ADMIN}", &admin.join("\n"))
-            );
+            println!("{}", help());
             return ExitCode::SUCCESS;
         }
         Some("token" | "github" | "ai") => {
@@ -852,14 +855,91 @@ mod tests {
         Args::parse(raw.iter().map(|s| s.to_string()).collect()).unwrap()
     }
 
-    /// An agent session has this program: it must not learn of a way to turn host control on.
+    /// What the Assistant may run through Bash: what reads, and the work of a stage's agents. A
+    /// command that changes something only with an argument also needs its rules in `core::spawn`.
+    const ALLOWED_TO_THE_ASSISTANT: [&str; 20] = [
+        "config model",
+        "repos",
+        "status",
+        "next",
+        "report",
+        "ask",
+        "task list",
+        "task show",
+        "monitor",
+        "telemetry collect-session",
+        "usage",
+        "settings general",
+        "settings workflow",
+        "extensions list",
+        "extensions show",
+        "registry",
+        "port",
+        "github status",
+        "ai status",
+        "ai models",
+    ];
+
+    /// A new command needs a decision: a deny rule for the Assistant, or a place in the list.
     #[test]
-    fn help_does_not_name_host_control() {
-        for text in [HELP, admin::USAGE, settings::USAGE] {
-            let text = text.to_lowercase();
-            for word in ["host control", "host-control", "host_control"] {
-                assert!(!text.contains(word), "{word}");
-            }
+    fn every_command_in_help_is_denied_or_listed_as_allowed() {
+        let (home, hub) = (Path::new("/home"), Path::new("/hub"));
+        let options = Default::default();
+        let settings =
+            dtech_aidlc_core::spawn::assistant_settings(home, hub, Value::Null, &options);
+        let rules = settings["permissions"]["deny"].as_array().unwrap();
+        let denied: Vec<&str> = rules
+            .iter()
+            .filter_map(|r| {
+                r.as_str()?
+                    .strip_prefix("Bash(dtech-aidlc ")?
+                    .strip_suffix(":*)")
+            })
+            .collect();
+        let help = help();
+        // The words before the first placeholder, option or explanation.
+        let name = |line: &str| -> Option<String> {
+            let command = line.trim_start().strip_prefix("dtech-aidlc ")?;
+            let words = command.split(' ');
+            let named = words.take_while(|w| w.starts_with(|c: char| c.is_ascii_lowercase()));
+            Some(named.collect::<Vec<_>>().join(" ")).filter(|n| !n.is_empty())
+        };
+        let commands: Vec<String> = help.lines().filter_map(name).collect();
+
+        for command in &commands {
+            let is_denied = denied
+                .iter()
+                .any(|d| format!("{command} ").starts_with(&format!("{d} ")));
+            let is_allowed = ALLOWED_TO_THE_ASSISTANT.contains(&command.as_str());
+            assert!(is_denied != is_allowed, "{command}");
+        }
+        for listed in denied.iter().chain(&ALLOWED_TO_THE_ASSISTANT) {
+            let is_it = |c: &String| format!("{c} ").starts_with(&format!("{listed} "));
+            assert!(commands.iter().any(is_it), "{listed} is no command");
+        }
+    }
+
+    /// `settings` prints without an option and changes with one, so each option needs its rules.
+    #[test]
+    fn every_option_of_settings_has_a_deny_rule_for_the_assistant() {
+        let (home, hub) = (Path::new("/home"), Path::new("/hub"));
+        let settings = dtech_aidlc_core::spawn::assistant_settings(
+            home,
+            hub,
+            Value::Null,
+            &Default::default(),
+        );
+        let rules = settings["permissions"]["deny"].as_array().unwrap();
+        let help = help();
+        let usage = help
+            .lines()
+            .filter(|l| l.trim_start().starts_with("dtech-aidlc settings "));
+        let options = usage.flat_map(|l| l.split('[').skip(1));
+        let options = options.map(|o| o.split(' ').next().unwrap());
+
+        for option in options.filter(|o| *o != "--hub") {
+            let rule = format!("Bash(dtech-aidlc settings *{option} *)");
+            assert!(rules.contains(&rule.clone().into()), "{rule}");
         }
     }
 

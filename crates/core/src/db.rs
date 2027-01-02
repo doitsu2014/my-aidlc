@@ -1,7 +1,7 @@
 //! The machine database `<home>/dtech-aidlc.db`: one SQLite file (WAL, `0600` on Unix) for all
 //! machine-local state. It holds the registry, the saved port, the settings and extensions
-//! audits, hub tasks, runner state, live session views, the Assistant's chats, its host control and
-//! host commands, AI test results, and the telemetry of every root. Rows of a
+//! audits, hub tasks, runner state, live session views, the Assistant's chats and sessions, AI
+//! test results, and the telemetry of every root. Rows of a
 //! root are keyed by its canonical path ([`key`]). The first open imports the old files once
 //! (`registry.json`, `app.json`, `settings-audit.jsonl`, and per registered root its `tasks/`,
 //! `runner.json`, `ai-tests.json`, audits and `telemetry/`; see `migrate`) and renames them to
@@ -63,16 +63,23 @@ CREATE TABLE IF NOT EXISTS message_images(message INTEGER NOT NULL, image TEXT N
 CREATE TABLE IF NOT EXISTS image_sessions(hub TEXT NOT NULL, task TEXT NOT NULL,
   session TEXT NOT NULL, config TEXT NOT NULL, tmp TEXT NOT NULL,
   PRIMARY KEY(hub, task, session));
-CREATE TABLE IF NOT EXISTS host_control(hub TEXT PRIMARY KEY, is_on INTEGER NOT NULL,
-  folders TEXT NOT NULL, \"by\" TEXT NOT NULL, at_ms INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS host_runs(action INTEGER PRIMARY KEY, hub TEXT NOT NULL,
-  chat TEXT NOT NULL, marker INTEGER NOT NULL, state TEXT NOT NULL, started_ms INTEGER NOT NULL,
-  ended_ms INTEGER, exit INTEGER, output TEXT NOT NULL, cut INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS host_runs_hub ON host_runs(hub, chat);
-PRAGMA user_version = 4;";
+CREATE TABLE IF NOT EXISTS assistant_sessions(hub TEXT NOT NULL, chat TEXT NOT NULL,
+  config TEXT NOT NULL, mode TEXT NOT NULL, ended_ms INTEGER, reason TEXT, stopped_ms INTEGER,
+  PRIMARY KEY(hub, chat));
+CREATE TABLE IF NOT EXISTS assistant_deliveries(message INTEGER PRIMARY KEY, line TEXT NOT NULL);";
 
-/// The version [`SCHEMA`] writes. It only ever adds objects, so an older program still opens the file.
-const VERSION: i64 = 4;
+/// From any older version to 5, after [`SCHEMA`]: host control of 2.43.0 is gone, and with it its
+/// two tables. Every chat is an old one at this moment, so no open proposal can be confirmed.
+const TO_VERSION_5: &str = "
+DROP INDEX IF EXISTS host_runs_hub;
+DROP TABLE IF EXISTS host_runs;
+DROP TABLE IF EXISTS host_control;
+UPDATE assistant_actions SET state = 'expired' WHERE state = 'open';
+PRAGMA user_version = 5;";
+
+/// The version that [`TO_VERSION_5`] writes. Versions 2 to 4 only added objects. 5 drops two tables:
+/// 2.43.0 still opens the file, but misses them.
+const VERSION: i64 = 5;
 
 /// Serializes opening in this process: concurrent `PRAGMA journal_mode=WAL` calls can race
 /// during setup on Windows. Held for the whole of [`open`]; nothing inside re-enters it.
@@ -124,13 +131,8 @@ pub fn open(home: &Path) -> Result<Connection, String> {
     // power loss can only drop the newest commits. FULL fsyncs every commit, which on Windows
     // is slow enough that concurrent writers ran out of their busy timeout.
     let _ = c.execute_batch("PRAGMA synchronous=NORMAL");
-    let version: i64 = c
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(|e| fail(&e))?;
-    if version < VERSION {
-        let tx = immediate(&mut c).map_err(|e| fail(&e))?;
-        tx.execute_batch(SCHEMA).map_err(|e| fail(&e))?;
-        tx.commit().map_err(|e| fail(&e))?;
+    if version(&c).map_err(|e| fail(&e))? < VERSION {
+        upgrade(&mut c).map_err(|e| fail(&e))?;
     }
     if !imported(&c).map_err(|e| fail(&e))? {
         let tx = immediate(&mut c).map_err(|e| fail(&e))?;
@@ -151,6 +153,21 @@ pub fn open(home: &Path) -> Result<Connection, String> {
     }
     migrate::pending_roots(&mut c).map_err(|e| fail(&e))?;
     Ok(c)
+}
+
+fn version(c: &Connection) -> rusqlite::Result<i64> {
+    c.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+/// Brings an older file to [`VERSION`], all or nothing. Another program can have done it while this
+/// one waited for the lock, and can have stored proposals since: then nothing happens.
+fn upgrade(c: &mut Connection) -> rusqlite::Result<()> {
+    let tx = immediate(c)?;
+    if version(&tx)? < VERSION {
+        tx.execute_batch(SCHEMA)?;
+        tx.execute_batch(TO_VERSION_5)?;
+    }
+    tx.commit()
 }
 
 /// Waits up to `limit` for a lock another connection holds.
@@ -242,27 +259,66 @@ mod tests {
         assert_eq!(count("SELECT COUNT(*) FROM assistant_memory"), 0);
     }
 
-    /// AC2: a file of 2.42.1 gets the two new tables, empty: nothing turns host control on.
-    #[test]
-    fn version_3_file_opens_with_host_control_off() {
-        let home = std::env::temp_dir().join(format!("dtech-aidlc-db-v3-{}", util::uniq()));
+    /// A database as version 4 left it, without the objects of version 5.
+    fn version_4(name: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("dtech-aidlc-db-{name}-{}", util::uniq()));
         drop(open(&home).unwrap());
         let old = Connection::open(path(&home)).unwrap();
         old.execute_batch(
-            "DROP TABLE host_control; DROP TABLE host_runs;
-             INSERT INTO assistant_actions(hub, chat, state, at_ms, json)
-             VALUES('h', 'c', 'done', 1, '{}');
-             PRAGMA user_version = 3;",
+            "DROP TABLE assistant_sessions; DROP TABLE assistant_deliveries;
+             CREATE TABLE host_runs(action INTEGER PRIMARY KEY);
+             PRAGMA user_version = 4;",
         )
         .unwrap();
-        drop(old);
+        home
+    }
 
-        let c = open(&home).unwrap();
+    fn open_proposal(c: &Connection) {
+        c.execute_batch(
+            "INSERT INTO assistant_actions(hub, chat, state, at_ms, json)
+             VALUES('h', 'c', 'open', 1, '{}');",
+        )
+        .unwrap();
+    }
 
-        let count = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
-        assert_eq!(count("PRAGMA user_version"), VERSION);
-        assert_eq!(count("SELECT COUNT(*) FROM host_control"), 0);
-        assert_eq!(count("SELECT COUNT(*) FROM host_runs"), 0);
-        assert_eq!(count("SELECT COUNT(*) FROM assistant_actions"), 1);
+    fn open_proposals(c: &Connection) -> i64 {
+        let sql = "SELECT COUNT(*) FROM assistant_actions WHERE state = 'open'";
+        c.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn tables(c: &Connection, name: &str) -> i64 {
+        let sql = "SELECT COUNT(*) FROM sqlite_master WHERE name = ?1";
+        c.query_row(sql, [name], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn open_by_a_second_process_that_waited_keeps_a_new_proposal() {
+        let home = version_4("waited");
+        let mut second = Connection::open(path(&home)).unwrap();
+        assert_eq!(version(&second).unwrap(), 4);
+        let first = open(&home).unwrap();
+        open_proposal(&first);
+
+        upgrade(&mut second).unwrap();
+
+        assert_eq!(version(&second).unwrap(), VERSION);
+        assert_eq!(open_proposals(&second), 1);
+    }
+
+    #[test]
+    fn open_failing_in_the_middle_leaves_version_4() {
+        let home = version_4("fails");
+        let old = Connection::open(path(&home)).unwrap();
+        open_proposal(&old);
+        // `DROP TABLE` refuses a view, after the other table was dropped.
+        old.execute_batch("CREATE VIEW host_control AS SELECT 1;")
+            .unwrap();
+
+        assert!(open(&home).is_err());
+
+        assert_eq!(version(&old).unwrap(), 4);
+        assert_eq!(open_proposals(&old), 1);
+        assert_eq!(tables(&old, "host_runs"), 1);
+        assert_eq!(tables(&old, "assistant_sessions"), 0);
     }
 }

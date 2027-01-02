@@ -545,6 +545,7 @@ fn events_answer_503_without_the_removal_log() {
 }
 
 /// AC13: the hidden tool server lists its nine tools and answers a call over stdio.
+#[cfg(unix)]
 #[test]
 fn assistant_tools_round_trip_over_stdio() {
     let t = tmp();
@@ -552,7 +553,7 @@ fn assistant_tools_round_trip_over_stdio() {
     dtech_aidlc_core::hub::init(&home, &hub, Some("Hub")).unwrap();
     dtech_aidlc_core::home::token_or_create(&home).unwrap();
     let hub = hub.display().to_string();
-    let mut child = app(&home, &["assistant-tools", "--hub", &hub, "--chat", "c"])
+    let mut child = app(&home, &["assistant-tools", "--hub", &hub, "--run", "1"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -580,7 +581,7 @@ fn assistant_tools_round_trip_over_stdio() {
     assert_eq!(overview["tasks"], serde_json::json!([]), "{text}");
     assert!(replies[3]["error"].is_object(), "{text}");
 
-    let not_a_hub = app(&home, &["assistant-tools", "--hub", "/", "--chat", "c"]);
+    let not_a_hub = app(&home, &["assistant-tools", "--hub", "/", "--run", "1"]);
     assert_eq!(run_bounded(not_a_hub).status.code(), Some(1));
 }
 

@@ -2,6 +2,7 @@
 
 use super::composer::ProblemNote;
 use super::icon::{icon, Icon};
+use super::notice::can_start_new;
 use super::{Chat, Dialog, API};
 use crate::app::client::{self, spawn};
 use crate::app::format::{fmt_ms, short_time};
@@ -90,8 +91,8 @@ pub(super) fn Rail(chat: Chat) -> impl IntoView {
     };
     let all_chats = move || {
         ui! {
-            <button type="button" id="rail-all" class="btn btn-ghost btn-sm" aria-label="All chats" title="All chats" on:click=move |_| side.show_chats(true)>
-                <span class="phone-only">{icon(Icon::Chats)}</span><span class="desk-only">"All chats"</span>
+            <button type="button" id="rail-all" class="btn btn-ghost btn-sm phone-only" aria-label="All chats" title="All chats" on:click=move |_| side.show_chats(true)>
+                {icon(Icon::Chats)}
             </button>
         }
     };
@@ -100,7 +101,10 @@ pub(super) fn Rail(chat: Chat) -> impl IntoView {
             <div class="chat-rail-hd">
                 <h2 id="rail-title" tabindex="-1">{title}</h2>
                 <Show when=move || details.get()>{all_chats}</Show>
-                <button type="button" id="rail-new" class="btn btn-ghost phone-only" aria-label="New chat" title="New chat"
+                <Show when=move || details.get()>
+                    <button type="button" id="rail-close" class="btn btn-ghost btn-sm desk-only" on:click=move |_| side.back()>"Back to chat"</button>
+                </Show>
+                <button type="button" id="rail-new" class="btn btn-ghost phone-only" aria-label="New chat" title="New chat" disabled=move || !can_start_new(chat)
                     on:click=move |_| chat.start_new()>{icon(Icon::Plus)}</button>
                 <button type="button" id="rail-back" class="btn btn-ghost phone-only" aria-label="Back to chat" on:click=move |_| side.back()>"Back"</button>
             </div>
@@ -147,6 +151,8 @@ fn ChatList(chat: Chat) -> impl IntoView {
         let fold = move || found.with(|(index, _)| folded(*index, current.get(), all.get()));
         let title = move || found.with(|(_, c)| text(&c["title"]));
         let at = move || found.with(|(_, c)| c["updated_ms"].as_f64().unwrap_or_default());
+        let is_old = move || found.with(|(_, c)| c["read_only"] == true);
+        let old = move || is_old().then(|| ui! { <small>"Read-only, from before 2.44.0"</small> });
         let open = move |_| {
             chat.side.close();
             chat.show(of_chat.get_value());
@@ -159,7 +165,7 @@ fn ChatList(chat: Chat) -> impl IntoView {
         ui! {
             <li class:chat-fold=fold>
                 <button type="button" id=row_id(&id) class="chat-row" aria-current=move || current.get().then_some("true") title=title on:click=open>
-                    <span>{title}</span>" "<Time at=Signal::derive(at)/>
+                    <span>{title}</span>" "<Time at=Signal::derive(at)/>{old}
                 </button>
             </li>
         }
@@ -234,7 +240,7 @@ fn Memory(chat: Chat) -> impl IntoView {
                     on:click=move |_| chat.dialog.set(Some(Dialog::ClearMemory))>"Clear all"</button>
             </div>
             {list}
-            <p class="m-0 text-xs text-muted">"Used in every new reply. A cleared fact can still be in the text of old chats; delete those chats too."</p>
+            <p class="m-0 text-xs text-muted">"Used from the next start of Claude Code. The session that runs now keeps the memory it started with. A cleared fact can still be in the text of old chats; delete those chats too."</p>
         </section>
     }
     .into_any()

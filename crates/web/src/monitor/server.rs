@@ -118,6 +118,40 @@ fn mockup_frame_response() -> axum::response::Response {
     resp
 }
 
+/// The policy of `/terminal-frame`: scripts only with this response's nonce, the styles that xterm.js
+/// writes, and nothing from any address. `sandbox` also holds when the document is opened by itself.
+pub(crate) fn terminal_csp(nonce: &str) -> String {
+    format!("sandbox allow-scripts; default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+}
+
+/// The display of Terminal view. It gets the output from the page around it and gives back keys
+/// and size; it knows no token.
+fn terminal_frame_response() -> axum::response::Response {
+    let nonce = leptos::nonce::Nonce::new();
+    let scripts: String = [http::XTERM_JS, http::XTERM_FIT_JS, http::TERMINAL_FRAME_JS]
+        .iter()
+        .map(|script| format!("<script nonce=\"{nonce}\">{script}</script>"))
+        .collect();
+    let html = format!(
+        "<!doctype html><!--\n{}--><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Terminal</title><style>{}{}</style></head><body><div id=\"terminal\"></div>{scripts}</body></html>",
+        http::XTERM_NOTICES,
+        http::XTERM_CSS,
+        "html,body{margin:0;height:100%;overflow:hidden;background:#0b0b0e}#terminal{position:absolute;inset:8px}body:focus-within{box-shadow:inset 0 0 0 2px #818cf8}",
+    );
+    let mut resp = axum::response::Response::new(Body::from(html));
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    if let Ok(csp) = HeaderValue::from_str(&terminal_csp(&nonce)) {
+        headers.insert(header::CONTENT_SECURITY_POLICY, csp);
+    }
+    // No policy directive stops `<link rel="prerender">` and WebRTC; this does.
+    headers.insert("connection-allowlist", HeaderValue::from_static("()"));
+    resp
+}
+
 /// The single seam production and the tests both use.
 pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
     let options = LeptosOptions::builder()
@@ -158,6 +192,10 @@ pub(crate) fn router(ctx: Arc<Ctx>) -> Router {
         )
         .route("/mermaid-frame", get(|| async { frame_response() }))
         .route("/mockup-frame", get(|| async { mockup_frame_response() }))
+        .route(
+            "/terminal-frame",
+            get(|| async { terminal_frame_response() }),
+        )
         .route("/pkg/{file}", get(site_file))
         .fallback(api)
         .with_state(ctx.clone())
@@ -194,7 +232,7 @@ fn page_or_asset(path: &str, hub: bool) -> Option<bool> {
         "/" | "/monitor" | "/settings" | "/chart.umd.min.js" | "/editor.min.js"
         | "/mermaid-frame" => Some(true),
         "/extensions" => Some(!hub),
-        "/assistant" | "/mockup-frame" => Some(hub),
+        "/assistant" | "/mockup-frame" | "/terminal-frame" => Some(hub),
         p if p.starts_with("/pkg/") => Some(true),
         p if p == "/board" || p.starts_with("/board/") => Some(hub && http::board_page(p)),
         _ => None,
@@ -280,6 +318,13 @@ async fn api(State(ctx): State<Arc<Ctx>>, req: axum::extract::Request) -> axum::
     let Some(mut r) = parts.extensions.get::<Request>().cloned() else {
         return to_axum(http::Response::err(500, "internal_error"));
     };
+    if r.path == super::terminal::STREAM {
+        // `guard` has checked method, host and origin.
+        return match http::authorize(&r, &ctx) {
+            Ok(token) => super::terminal::stream(&ctx, r.query.as_deref(), token).await,
+            Err(refused) => to_axum(refused),
+        };
+    }
     let upload = http::is_upload(&r.method, &r.path);
     let mut _place = None;
     if upload {
@@ -996,6 +1041,40 @@ mod tests {
         assert!(!h.contains_key("connection-allowlist"), "only on this page");
         assert_eq!(call(&hub, "GET", "/mockup-frame?x=1", &[]).0, 404);
         assert_eq!(call(&repo, "GET", "/mockup-frame", &[]).0, 404);
+        std::fs::remove_dir_all(parent).unwrap();
+        std::fs::remove_dir_all(parent2).unwrap();
+    }
+
+    /// The frame that shows the output of the terminal reaches no address and never holds the token.
+    #[test]
+    fn terminal_frame_has_a_closed_policy_and_no_token() {
+        let (hub, parent, token) = fixture_hub(&[]);
+        let (repo, parent2, _) = fixture(&[]);
+        let bearer = format!("Bearer {token}");
+
+        let (status, h, body) = call(
+            &hub,
+            "GET",
+            "/terminal-frame",
+            &[("authorization", &bearer)],
+        );
+
+        assert_eq!(status, 200);
+        assert_eq!(h["content-type"], "text/html; charset=utf-8");
+        assert_eq!(h.get_all("content-security-policy").iter().count(), 1);
+        let csp = h["content-security-policy"].to_str().unwrap();
+        let n = nonce(csp).to_owned();
+        assert_eq!(csp, format!("sandbox allow-scripts; default-src 'none'; script-src 'nonce-{n}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"));
+        assert_eq!(h["connection-allowlist"], "()");
+        assert_eq!(h["cache-control"], "no-store");
+        assert_eq!(body.matches("<script").count(), 3);
+        assert_eq!(body.matches(&format!("<script nonce=\"{n}\">")).count(), 3);
+        assert!(!body.contains(&token), "the frame holds the token");
+        let (_, h, _) = call(&hub, "GET", "/terminal-frame", &[]);
+        let next = h["content-security-policy"].to_str().unwrap();
+        assert_ne!(nonce(next), n, "nonce reused");
+        assert_eq!(call(&hub, "GET", "/terminal-frame?x=1", &[]).0, 404);
+        assert_eq!(call(&repo, "GET", "/terminal-frame", &[]).0, 404);
         std::fs::remove_dir_all(parent).unwrap();
         std::fs::remove_dir_all(parent2).unwrap();
     }

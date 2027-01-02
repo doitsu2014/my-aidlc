@@ -106,7 +106,7 @@ async function everyPage(hub, routes) {
 
 /** The old routes answer as routes that never existed. */
 async function oldRoutes(hub) {
-  const pairs = [["GET", "/api/update", "/api/made-up", 404], ["POST", "/api/update/check", "/api/made-up/check", 405], ["POST", "/api/update/install", "/api/made-up/install", 405]];
+  const pairs = [["GET", "/api/update", "/api/made-up", 404], ["POST", "/api/update/check", "/api/made-up/check", 404], ["POST", "/api/update/install", "/api/made-up/install", 404]];
   for (const [method, old, madeUp, status] of pairs) {
     const body = method === "POST" ? {} : undefined;
     const [a, b] = [await ask(hub, old, body), await ask(hub, madeUp, body)];
@@ -119,7 +119,7 @@ const oldCheck = (now) => ({ at_ms: now - 48 * 60 * MINUTE, good_at_ms: now - 48
 
 /** A hub with an old check date. Returns what is left to do after the wait. */
 async function noLookUp() {
-  const hub = new Hub({ ownHome: true, bin: BIN });
+  const hub = new Hub({ bin: BIN });
   const recorder = new Recorder(hub.tmp);
   const task = hub.task("Export report");
   const build = hub.intent("Export it", "build", { task, repos: ["api"], reports: true });
@@ -144,13 +144,13 @@ async function noLookUp() {
 
 /** A home that a branch build left behind in the middle of an update. */
 async function leftovers() {
-  const hub = new Hub({ ownHome: true, bin: BIN });
+  const hub = new Hub({ bin: BIN });
   try {
     const recorder = new Recorder(hub.tmp);
     const bin = hub.installed();
     const files = [path.join(hub.home, "update.lock"), path.join(hub.home, "update.json"), path.join(hub.home, "backups", "dtech-aidlc.db"), ...PROGRAMS.map((name) => path.join(bin, `${name}.previous`))];
     fs.mkdirSync(path.join(hub.home, "backups"));
-    for (const file of files) fs.writeFileSync(file, file.endsWith(".json") ? JSON.stringify({ state: "done", from: "2.42.1", to: "2.43.0" }) : "");
+    for (const file of files) fs.writeFileSync(file, file.endsWith(".json") ? JSON.stringify({ state: "done", from: "2.42.1", to: "2.44.0" }) : "");
     const contents = () => files.map((file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null)).join("\n");
     const before = contents();
     const id = hub.intent("Export report", "plan");
@@ -162,6 +162,8 @@ async function leftovers() {
     const session = () => JSON.parse(hub.cli(["status", id, "--json"])).runner;
     check("AC42", await until(() => session().spawns > 0, 30000), `a queued intent starts a session, it is ${session().state}`);
 
+    // The release build asks the real secret store, which has nothing of this hub.
+    await hub.live();
     const sent = await ask(hub, "/api/assistant/messages", { text: "Remember that" });
     const chat = sent.body.chat;
     const overview = async (id) => (await ask(hub, `/api/assistant?chat=${id}`)).body;
@@ -171,21 +173,6 @@ async function leftovers() {
     }));
     check("AC42", !!replied, `a reply of the Assistant ends ${sent.body.message ?? ""}`);
 
-    const on = await ask(hub, "/api/settings/host-control", { on: true, accept: true }, "PUT");
-    check("AC42", on.body.on === true, `host control can be turned on ${on.body.message ?? ""}`);
-    const wanted = await ask(hub, "/api/assistant/messages", { text: "Run for 60 s: echo still works" });
-    const proposal = wanted.body.chat && (await until(async () => {
-      const now = await overview(wanted.body.chat);
-      return !now.busy && now.proposals[0];
-    }));
-    if (!proposal) return check("AC42", false, `a host command is proposed ${wanted.body.message ?? ""}`);
-    const { command, folder, limit_s } = proposal.action;
-    const told = await ask(hub, `/api/assistant/actions/${proposal.id}`, { decision: "confirm", shown: { command, folder, limit_s } });
-    const view = await until(async () => {
-      const now = (await ask(hub, `/api/assistant/host-actions/${proposal.id}`)).body;
-      return now.state === "done" && now;
-    }, 30000);
-    check("AC42", !!view && view.output.includes("still works"), `a confirmed host command ends as done ${told.body.message ?? ""}`);
     check("AC42", contents() === before, "the files of the update are as before");
   } finally {
     await hub.close();

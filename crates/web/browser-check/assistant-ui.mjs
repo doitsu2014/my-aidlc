@@ -5,7 +5,7 @@ import path from "node:path";
 import { check, focused, scrollsSideways, textOf, until, VIEWPORTS } from "./fixture.mjs";
 
 const LOG = ".chat-log";
-const PROMPT_TEXT = "It cannot decide gates, merge, delete or change settings.";
+const PROMPT_TEXT = "Changes to tasks and intents are proposals that you confirm here.";
 
 const count = { ok: 0, failed: 0 };
 const ui = (ac, ok, what) => {
@@ -28,7 +28,7 @@ const nineChats = (hub) => TITLES.map((title, i) => hub.chat(title, { minutes: 1
 
 /** AC2, AC3, AC4: every chat can be found and opened. */
 async function chatList({ hub, page, name, phone, shot }) {
-  hub.noChats();
+  await hub.noChats();
   const ids = nineChats(hub);
   await hub.open(page, "/assistant");
   ui("AC2", await has(page, LOG, "Answer 1."), `${name}: the page opens the chat that was used last`);
@@ -67,8 +67,14 @@ async function chatList({ hub, page, name, phone, shot }) {
   await page.click("#chat-details");
   ui("AC22", await until(async () => (await focused(page)) === "rail-title"), `${name}: Memory and resources takes the focus`);
   ui("AC4", (await named(page, "New chat")) === 1 && (await seen(page, "#memory")) && (await seen(page, "#resources")), `${name}: one "New chat" beside Memory and resources`);
-  await page.click("#rail-all");
-  ui("AC3", (await until(async () => (await rows()).length === 9)) && (await until(async () => (await focused(page)) === "rail-title")), `${name}: "All chats" shows every chat`);
+  if (phone) {
+    await page.click("#rail-all");
+    ui("AC3", (await until(async () => (await rows()).length === 9)) && (await until(async () => (await focused(page)) === "rail-title")), `${name}: "All chats" shows every chat`);
+  } else {
+    await page.click("#rail-close");
+    ui("AC3", (await until(async () => (await focused(page)) === "chat-details")) && (await seen(page, ".chat-row")), `${name}: "Back to chat" shows the chats again`);
+    await page.click("#rail-more");
+  }
   await page.click(`#chat-${ids[5]}`);
   ui("AC3", await has(page, LOG, "Answer 6."), `${name}: and one press opens an old one`);
   if (!phone) {
@@ -88,7 +94,7 @@ async function chatList({ hub, page, name, phone, shot }) {
 
 /** AC20: a refusal shows where the person is. */
 async function errorsInView({ hub, page, name, phone }) {
-  hub.noChats();
+  await hub.noChats();
   hub.chat("What waits for me?", { messages: TWO });
   hub.sql("c.execute(\"INSERT INTO assistant_memory(hub,state,text,at_ms) VALUES(?,'saved','Release on Friday.',1)\", (args[0],))", hub.dir);
   await hub.open(page, "/assistant");
@@ -118,22 +124,24 @@ const button = (page, root, label) =>
 
 /** AC5: a new chat. */
 async function welcome({ hub, page, name, shot }) {
-  hub.noChats();
+  await hub.noChats();
+  await hub.live();
   await hub.open(page, "/assistant");
   ui("AC5", (await has(page, LOG, PROMPT_TEXT)) && (await page.$$(".chat-prompt")).length === 4, `${name}: a new chat has four prompts and says what the Assistant cannot do`);
   await shot("new");
   const [first, , , last] = await page.$$(".chat-prompt");
   await first.click();
-  ui("AC5", (await until(async () => (await focused(page)) === "assistant-text")) && (await field(page)) === "What waits for me?", `${name}: a prompt fills the field and moves the focus there`);
+  ui("AC5", (await until(async () => (await focused(page)) === "assistant-text")) && (await field(page)) === "Which intents wait for me?", `${name}: a prompt fills the field and moves the focus there`);
   await page.keyboard.type(" Be short.");
   await last.click();
-  ui("AC5", (await field(page)) === "What waits for me? Be short.\nMake a task for: ", `${name}: what was typed stays`);
+  ui("AC5", (await field(page)) === "Which intents wait for me? Be short.\nHow much disk space is free?", `${name}: what was typed stays`);
   ui("AC5", page.posts.length === 0, `${name}: nothing is sent`);
 }
 
 /** AC6, AC7: a long reply, its copy buttons, and a reply that failed. */
 async function messages({ hub, page, name, shot }) {
-  hub.noChats();
+  await hub.noChats();
+  await hub.live();
   await hub.open(page, "/assistant");
   await say(page, "Write the report of this week");
   await has(page, LOG, "SELECT id FROM orders");
@@ -170,16 +178,17 @@ async function messages({ hub, page, name, shot }) {
   ui("AC7", await (await press("Copy code block 1"))("Not copied"), `${name}: also without a clipboard`);
 
   await say(page, "Fail after a word");
-  ui("AC6", await has(page, ".msg-failed", "This reply failed.The AI call failed: 529 overloaded"), `${name}: a failed reply says why`);
+  ui("AC6", await has(page, ".msg-failed", "This reply failed.API Error: 529 overloaded"), `${name}: a failed reply says why`);
   ui("AC6", (await page.$$eval(".msg .md", (all) => all.at(-1).textContent)) === "I looked at the first run.", `${name}: apart from what it said`);
   await shot("failed");
 }
 
 /** AC10: what is sent shows at once, stays, and never shows twice. */
 async function sending({ hub, page, name, shot }) {
-  hub.noChats();
+  await hub.noChats();
+  await hub.live();
   await hub.open(page, "/assistant");
-  for (const [chat, text] of [["a new chat", "Think about the gate"], ["an old chat", "Think once more"]]) {
+  for (const [chat, text] of [["the first", "Think about the gate"], ["the next", "Think once more"]]) {
     hub.chatMayStart(false);
     const held = await page.hold("/messages", "POST");
     await page.evaluate((text) => {
@@ -191,37 +200,37 @@ async function sending({ hub, page, name, shot }) {
         window.seen.moments += 1;
         window.seen.least = Math.min(window.seen.least, n);
         window.seen.most = Math.max(window.seen.most, n);
-        window.seen.elsewhere ||= document.querySelector(".chat").textContent.includes("in another chat");
+        window.seen.elsewhere ||= document.querySelector(".chat").textContent.includes("another chat");
       });
       window.watch.observe(document.querySelector(".chat"), { childList: true, subtree: true, characterData: true });
     }, text);
     await say(page, text);
     const shows = () => page.evaluate((text) => {
       const all = [...document.querySelectorAll(".msg")].map((m) => m.textContent);
-      return all.at(-2)?.includes(text) && all.at(-1).includes("Thinking…") && !!document.getElementById("assistant-stop") && !document.getElementById("assistant-send");
+      const says = all.at(-1);
+      return all.filter((t) => t.includes(text)).length === 1 && (says.includes("Sending…") || says.includes("Claude is working"));
     }, text);
-    ui("AC10", await until(shows, 1000), `${name}, ${chat}: the message, "Thinking…" and Stop show within a second`);
+    ui("AC10", await until(shows, 1000), `${name}, ${chat}: the message and that it is being sent show within a second`);
     let stays = true;
     for (const end = performance.now() + 3000; performance.now() < end; await new Promise((r) => setTimeout(r, 100))) stays &&= await shows();
     ui("AC10", stays && held.held.length === 1, `${name}, ${chat}: and stay for 3 seconds while the hub has nothing`);
-    if (chat === "a new chat") await shot("sent");
+    if (chat === "the first") await shot("sent");
     await held.release();
-    await until(() => page.evaluate(() => document.querySelector(".chat-row[aria-current]")));
-    await new Promise((r) => setTimeout(r, 1600));
-    ui("AC10", await shows(), `${name}, ${chat}: also while the hub waits for the first word`);
+    ui("AC10", (await has(page, LOG, "Claude is working")) && (await shows()) && !!(await page.$("#assistant-stop")), `${name}, ${chat}: also while the hub waits for the first word, with Stop`);
     hub.chatMayStart(true);
     await until(async () => (await page.$$eval(".msg", (all) => all.at(-1).textContent)).includes("One gate waits"));
     await idle(page);
     const seen = await page.evaluate(() => (window.watch.disconnect(), window.seen));
-    ui("AC10", seen.least === 1 && seen.most === 1 && !seen.elsewhere, `${name}, ${chat}: no moment without it, twice or "in another chat" ${JSON.stringify(seen)}`);
+    ui("AC10", seen.least === 1 && seen.most === 1 && !seen.elsewhere, `${name}, ${chat}: no moment without it, twice or as of another chat ${JSON.stringify(seen)}`);
   }
 }
 
 /** AC11, AC12: a reply while it is written: motion, and what a person who scrolled up sees. */
 async function writing({ hub, page, name, phone, shot }) {
-  hub.noChats();
+  await hub.noChats();
   const talk = Array.from({ length: 12 }, (_, i) => ({ role: i % 2 ? "assistant" : "person", text: `Line ${i + 1}. ${"The export is slow. ".repeat(12)}` }));
   const id = hub.chat("Why is the export slow?", { minutes: 5, messages: talk });
+  await hub.live({ chat: id });
   await hub.open(page, "/assistant");
   await has(page, LOG, "Line 12.");
   const place = () => page.$eval(LOG, (e) => ({ top: e.scrollTop, left: e.scrollHeight - e.scrollTop - e.clientHeight }));
@@ -230,7 +239,7 @@ async function writing({ hub, page, name, phone, shot }) {
   hub.chatMayEnd(false);
   await say(page, "Why is it blocked?");
   await has(page, LOG, "The build stopped");
-  await has(page, LOG, "Writing…");
+  await has(page, LOG, "Claude is working");
   ui("AC12", (await until(async () => (await place()).left < 2)) && !(await page.$("#log-latest")), `${name}: the view follows new text at the end`);
   ui("AC7", !(await button(page, ".msg", "Copy reply")), `${name}: a reply in progress has no copy button`);
   // The machine may ask for reduced motion, as the macOS runner of CI does, so both preferences are set here.
@@ -264,11 +273,11 @@ const CARD = "article.proposal";
 const TASK = { kind: "create_task", title: "Export times out", type: "bug", repo_hints: ["api"], description: "Export stops after 30 s." };
 /** What each card shows: its badge, its icon and its words. */
 const cards = (page) =>
-  page.$$eval(CARD, (all) => all.map((c) => ({ word: c.querySelector(".badge").textContent, icon: c.querySelector(".badge path").getAttribute("d"), frame: getComputedStyle(c).borderStyle, text: c.textContent, buttons: [...c.querySelectorAll("button")].map((b) => b.textContent), links: [...c.querySelectorAll("a")].map((a) => new URL(a.href).pathname), folded: !!c.querySelector("details:not([open])") })));
+  page.$$eval(CARD, (all) => all.map((c) => ({ word: c.querySelector(".badge").textContent, icon: c.querySelector(".badge path").getAttribute("d"), frame: getComputedStyle(c).borderStyle, text: c.textContent, buttons: [...c.querySelectorAll("button")].map((b) => b.textContent), links: [...c.querySelectorAll("a")].map((a) => new URL(a.href).pathname) })));
 
 /** AC15, AC16, AC17: what a proposal shows in each state, and that it acts once. */
 async function proposals({ hub, page, name, shot }) {
-  hub.noChats();
+  await hub.noChats();
   const long = `${"The export stops when a report is large. ".repeat(130).slice(0, 4990)} The end.`;
   const run = { kind: "run", intent: "rename-orders" };
   hub.chat("Make a task for it", {
@@ -286,12 +295,12 @@ async function proposals({ hub, page, name, shot }) {
   await hub.open(page, "/assistant");
   await until(async () => (await cards(page).catch(() => [])).length === 6);
   const all = await cards(page);
-  ui("AC15", all.map((c) => c.word).join() === "Done,Dismissed,Expired,Not done,Result unknown,Needs your decision", `${name}: each state has its word`);
+  ui("AC15", all.map((c) => c.word).join() === "Done,Dismissed,Expired,Not done,Result unknown,Waiting for you", `${name}: each state has its word`);
   ui("AC15", new Set(all.map((c) => c.icon)).size === 6, `${name}: and its icon`);
   const [done, , , failed, unknown, open] = all;
-  ui("AC15", open.text.includes(long) && open.text.includes("Export times out") && !open.folded, `${name}: an open proposal shows every field in full`);
+  ui("AC15", open.text.includes(long) && open.text.includes("Export times out"), `${name}: an open proposal shows every field in full`);
   ui("AC15", await page.$$eval(`${CARD} .proposal-fields`, (all) => { const box = all.at(-1).closest("article"); return box.scrollHeight <= box.clientHeight + 3 && all.at(-1).checkVisibility(); }), `${name}: and cuts nothing`);
-  ui("AC15", all.slice(0, 5).every((c) => c.folded && !c.buttons.length), `${name}: a decided one folds its fields and has no decision`);
+  ui("AC15", all.slice(0, 5).every((c) => !c.buttons.length), `${name}: a decided one has no decision`);
   ui("AC15", unknown.links.join() === "/board/intent/rename-orders" && unknown.frame.includes("dashed") && unknown.text.includes("Look at the board before you ask again."), `${name}: an unknown result leads to its intent`);
   ui("AC15", done.links.join() === "/board/task/t-0021" && failed.text.includes("Not done: the intent is already running"), `${name}: the others keep their link and reason`);
   await shot("open-proposal");
@@ -301,7 +310,7 @@ async function proposals({ hub, page, name, shot }) {
 
   // ---- One confirmation, one task ----
   const tasks = () => JSON.parse(hub.cli(["task", "list", "--json"])).length;
-  hub.noChats();
+  await hub.noChats();
   const chat = hub.chat("Make a task for it", { messages: [{ role: "person", text: "Make a task for it" }], proposals: [{ state: "open", action: TASK }] });
   await hub.open(page, "/assistant");
   await page.waitForSelector(CARD);
@@ -310,7 +319,7 @@ async function proposals({ hub, page, name, shot }) {
   const held = await page.hold(`/actions/${id}`, "POST");
   // The hub answers "claimed" while it runs an action.
   const claimed = await page.change("/api/assistant", (v) => ({ ...v, proposals: v.proposals.map((p) => ({ ...p, state: "claimed" })) }));
-  const confirm = await button(page, CARD, "Create task");
+  const confirm = await button(page, CARD, "Confirm");
   await confirm.evaluate((b) => (b.click(), b.click()));
   ui("AC16", tasks() === before && (await has(page, CARD, "Working…")), `${name}: nothing happens before the hub has the confirmation`);
   ui("AC16", await page.$$eval(`${CARD} button`, (all) => all.length === 2 && all.every((b) => b.disabled)), `${name}: both buttons are off while it works`);
@@ -333,20 +342,21 @@ async function proposals({ hub, page, name, shot }) {
 
   // ---- It expires while the page is open; the real wait, once ----
   if (name !== "desktop") return;
-  hub.noChats();
+  await hub.noChats();
   const old = hub.chat("Make a task for it", { messages: [{ role: "person", text: "Make a task for it" }], proposals: [{ state: "open", action: TASK }] });
   await hub.open(page, "/assistant");
-  await has(page, CARD, "Needs your decision");
+  await has(page, CARD, "Waiting for you");
   hub.sql("c.execute('UPDATE assistant_actions SET at_ms = at_ms - 960000 WHERE hub=? AND chat=?', (args[0], args[1]))", hub.dir, old);
   ui("AC17", await until(async () => (await textOf(page, CARD)).includes("Expired after 15 minutes"), 35000), `${name}: an idle page shows within 35 seconds that a proposal expired`);
 }
 
 /** AC15: a memory entry that waits for a person. */
 async function memoryCard({ hub, page, name, shot }) {
-  hub.noChats();
-  hub.chat("Remember this", { messages: [{ role: "person", text: "Remember this" }, { role: "assistant", text: "I can remember that." }], facts: [{ text: "Prefer small tasks." }] });
+  await hub.noChats();
+  const chat = hub.chat("Remember this", { messages: [{ role: "person", text: "Remember this" }, { role: "assistant", text: "I can remember that." }], facts: [{ text: "Prefer small tasks." }] });
+  await hub.live({ chat });
   await hub.open(page, "/assistant");
-  ui("AC15", (await has(page, CARD, "Needs your decision")) && (await textOf(page, CARD)).includes("Prefer small tasks."), `${name}: a proposed memory entry looks like an open proposal`);
+  ui("AC15", (await has(page, CARD, "Waiting for you")) && (await textOf(page, CARD)).includes("Prefer small tasks."), `${name}: a proposed memory entry looks like an open proposal`);
   await shot("memory-proposal");
   await (await button(page, CARD, "Do not")).click();
   ui("AC19", (await until(async () => !(await page.$(CARD)))) && (await focused(page)) === "assistant-text", `${name}: after the decision it is gone, and the focus is in the field`);
@@ -376,7 +386,8 @@ async function tryAgain({ hub, page, name, shot }) {
   const chatId = () => page.$eval('.chat-row[aria-current="true"]', (r) => r.id.replace("chat-", ""));
 
   // ---- A failed reply, then a stopped one ----
-  hub.noChats();
+  await hub.noChats();
+  await hub.live();
   hub.chatMayEnd(true);
   await open();
   await say(page, "Fail now");
@@ -392,7 +403,7 @@ async function tryAgain({ hub, page, name, shot }) {
 
   let stop = await page.reply("POST", "/messages", 409, { error: "profile", message: 'profile "corp" has no key set' });
   await press();
-  ui("AC8", (await has(page, "#assistant-problem", "No reply")) && (await can()) && (await field(page)) === "My draft", `${name}: refused, it says so and the button stays (canned answer)`);
+  ui("AC8", (await has(page, "#assistant-problem", "Not sent")) && (await can()) && (await field(page)) === "My draft", `${name}: refused, it says so and the button stays (canned answer)`);
   stop();
   stop = await page.reply("GET", "/api/assistant", 500, { error: "hub_unavailable", message: "the hub does not answer" });
   page.posts.length = 0;
@@ -414,13 +425,14 @@ async function tryAgain({ hub, page, name, shot }) {
   await settle();
   ui("AC9", shown && sent().length === 0, `${name}: a tab that is out of date sends nothing and shows what is new`);
 
-  hub.noChats();
+  await hub.noChats();
+  await hub.live();
   await open();
   hub.chatMayEnd(false);
   await say(page, "Why is it blocked?");
   await has(page, LOG, "The build stopped");
   await page.click("#assistant-stop");
-  ui("AC8", (await has(page, LOG, "Stopped before the end.")) && (await can()), `${name}: a stopped reply can be asked for again`);
+  ui("AC8", (await has(page, LOG, "Stopped by you.")) && (await can()), `${name}: a stopped reply can be asked for again`);
   hub.chatMayEnd(true);
   page.posts.length = 0;
   await press();
@@ -430,14 +442,15 @@ async function tryAgain({ hub, page, name, shot }) {
 
   // ---- A stopped reply that proposed something ----
   const stopped = async () => {
-    hub.noChats();
+    await hub.noChats();
+    await hub.live();
     await open();
     hub.chatMayEnd(false);
     await say(page, "Make a task and explain it");
     await page.waitForSelector(CARD);
     await has(page, LOG, "I prepared it");
     await page.click("#assistant-stop");
-    await has(page, LOG, "Stopped before the end.");
+    await has(page, LOG, "Stopped by you.");
     hub.chatMayEnd(true);
   };
   await stopped();
@@ -453,7 +466,7 @@ async function tryAgain({ hub, page, name, shot }) {
   await stopped();
   const before = tasks();
   await off(OPEN);
-  await (await button(page, CARD, "Create task")).click();
+  await (await button(page, CARD, "Confirm")).click();
   ui("AC9", (await has(page, CARD, "Done. Confirmed")) && (await off(CARRIED_OUT)), `${name}: (b) off after the task was made`);
   await shot("stopped-done");
   await open();
@@ -465,8 +478,8 @@ async function tryAgain({ hub, page, name, shot }) {
   // ---- The other states ----
   const ended = [{ role: "person", text: "Make a task" }, { role: "assistant", state: "interrupted", text: "I prepared" }];
   const seeded = async (more, messages = ended) => {
-    hub.noChats();
-    hub.chat("Make a task", { messages, ...more });
+    await hub.noChats();
+    await hub.live({ chat: hub.chat("Make a task", { messages, ...more }) });
     await open();
   };
   await seeded({ proposals: [{ state: "claimed", action: TASK }] });
@@ -492,12 +505,12 @@ async function tryAgain({ hub, page, name, shot }) {
   ui("AC9", await off(CARRIED_OUT), `${name}: off after it was saved`);
 }
 
-const NOTICE = 'Your messages and saved memory go to the AI provider of profile "machine" as they are, with nothing masked. Hub text the Assistant reads goes there too, with known secrets masked. Images go there too, and nothing in them is masked. Check them for passwords, keys and personal data.';
+const NOTICE = 'Messages, memory, images and what Claude reads on this machine go to the AI provider of profile "machine" as they are. This page hides the secrets that the hub knows; Terminal view does not.';
 
 /** AC13, AC14, AC18: the message field, the height of the conversation, and where the text goes. */
 async function messageField({ hub, page, name, phone, shot }) {
-  hub.noChats();
-  hub.chat("What waits for me?", { messages: TWO });
+  await hub.noChats();
+  await hub.live({ chat: hub.chat("What waits for me?", { messages: TWO }) });
   await hub.open(page, "/assistant");
   await has(page, LOG, "One gate waits");
   const share = await page.$eval(LOG, (e) => e.getBoundingClientRect().height / innerHeight);
@@ -528,8 +541,8 @@ async function messageField({ hub, page, name, phone, shot }) {
   hub.chatMayStart(false);
   await say(page, "Think about it");
   await page.waitForSelector("#assistant-stop");
-  const stop = await box("#assistant-stop");
-  ui("AC13", stop.every((v, i) => Math.abs(v - send[i]) <= 1), `${name}: Stop is where Send was (${send.map(Math.round)}, ${stop.map(Math.round)})`);
+  const [stop, now] = [await box("#assistant-stop"), await box("#assistant-send")];
+  ui("AC13", now.every((v, i) => Math.abs(v - send[i]) <= 1) && stop[0] + stop[2] <= now[0] && Math.abs(stop[1] - now[1]) <= 8, `${name}: Send stays where it was, with Stop beside it (${now.map(Math.round)}, ${stop.map(Math.round)})`);
   hub.chatMayStart(true);
   await has(page, LOG, "One gate waits for you.");
   await idle(page);
@@ -537,16 +550,15 @@ async function messageField({ hub, page, name, phone, shot }) {
 
 /** AC20: without the Assistant the chats and the memory can still be read, and a refusal shows. */
 async function notAvailable({ hub, page, name, phone, shot }) {
-  hub.noChats();
-  const old = hub.chat("What waits for me?", { minutes: 90, messages: TWO });
-  hub.chat("Newer", { messages: [{ role: "person", text: "Newer" }] });
+  await hub.noChats();
+  const old = hub.chat("What waits for me?", { minutes: 90, messages: TWO, old: true });
+  hub.chat("Newer", { messages: [{ role: "person", text: "Newer" }], old: true });
   hub.sql("c.execute(\"INSERT INTO assistant_memory(hub,state,text,at_ms) VALUES(?,'saved','Release on Friday.',1)\", (args[0],))", hub.dir);
-  const reason = "The Assistant is not available on Windows.";
-  const stop = await page.change("/api/assistant", (v) => ({ ...v, available: false, reason }));
+  const reason = "Terminal view is not available on this system.";
+  const stop = await page.change("/api/assistant", (v) => ({ ...v, available: false, reason, lock: { reason: "not_available", message: reason, at_ms: null } }));
   await hub.open(page, "/assistant");
-  ui("AC20", (await has(page, ".chat-note", reason)) && !(await page.$("#assistant-text")), `${name}: the reason stands in place of the field (canned answer)`);
-  await page.click("#chat-new");
-  ui("AC20", (await has(page, LOG, PROMPT_TEXT)) && !(await page.$(".chat-prompt")), `${name}: a new chat has no prompts`);
+  ui("AC20", (await has(page, "#chat-notice", reason)) && (await page.$eval("#assistant-text", (e) => e.disabled)), `${name}: the reason stands above the field, which is off (canned answer)`);
+  ui("AC20", (await page.$eval("#chat-new", (b) => b.disabled)) && !(await page.$(".chat-prompt")), `${name}: no new chat can be started`);
   if (phone) await page.click("#chat-list-open");
   await page.click(`#chat-${old}`);
   ui("AC20", await has(page, LOG, "One gate waits"), `${name}: an old chat opens`);
@@ -554,7 +566,7 @@ async function notAvailable({ hub, page, name, phone, shot }) {
   await page.click("#chat-delete");
   await page.waitForSelector(".modal .btn-danger");
   await page.click(".modal .btn-danger");
-  ui("AC20", (await has(page, "#assistant-problem", "Not deleted: ")) && (await seen(page, "#assistant-problem")), `${name}: "Not deleted" is in view without a field (canned answer)`);
+  ui("AC20", (await has(page, "#assistant-problem", "Not deleted: ")) && (await seen(page, "#assistant-problem")), `${name}: "Not deleted" is in view (canned answer)`);
   await shot("not-available");
   refused();
   await page.click("#chat-details");
@@ -564,7 +576,7 @@ async function notAvailable({ hub, page, name, phone, shot }) {
 
 /** AC22: the actions of the page with the keyboard only. The focus is always visible, and every control has a name. */
 async function keyboard({ hub, page, name, phone }) {
-  hub.noChats();
+  await hub.noChats();
   const ids = nineChats(hub);
   hub.chatMayEnd(true);
   await hub.open(page, "/assistant");
@@ -601,8 +613,13 @@ async function keyboard({ hub, page, name, phone }) {
   ui("AC22", (await inLog()) && (await has(page, LOG, "Answer 9.")), `${name}: the keyboard opens the oldest chat`);
   await enter("#chat-details");
   await lands("rail-title");
-  await enter("#rail-all");
-  await lands("rail-title");
+  if (phone) {
+    await enter("#rail-all");
+    await lands("rail-title");
+  } else {
+    await enter("#rail-close");
+    await lands("chat-details");
+  }
   await enter(`#chat-${ids[0]}`);
   ui("AC22", (await inLog()) && (await has(page, LOG, "Answer 1.")), `${name}: and another one from Memory and resources`);
   await enter("#chat-new");
@@ -646,11 +663,14 @@ async function keyboard({ hub, page, name, phone }) {
   await enter("#retry");
   ui("AC22", (await lands("assistant-text")) && (await until(async () => (await page.$$(".msg-failed")).length === 2)), `${name}: "Try again" sends and leads to the field`);
   await idle(page);
+  // The chat of a session that runs cannot be deleted.
+  await hub.noTerminal();
+  await until(() => page.$eval("#chat-delete", (b) => !b.disabled));
   await enter("#chat-delete");
   await until(() => page.$(".modal .btn-danger"));
   await to(".modal .btn-danger");
   await page.keyboard.press("Enter");
-  ui("AC22", (await has(page, LOG, PROMPT_TEXT)) && (await lands("assistant-text")), `${name}: deleting a chat leads to the field`);
+  ui("AC22", (await until(async () => !(await seen(page, ".msg")))) && (await lands("chat-notice")), `${name}: deleting a chat leads to the notice that says what to do`);
   ui("AC22", unseen.size === 0, `${name}: the focus was always visible ${[...unseen]}`);
   const nameless = await page.$$eval("#view-assistant :is(button, a[href], textarea, select, input)", (all) => all.filter((e) => !(e.ariaLabel || e.textContent.trim() || e.labels?.length)).map((e) => e.id || e.outerHTML.slice(0, 60)));
   ui("AC22", nameless.length === 0, `${name}: every control has a name ${nameless}`);
@@ -658,6 +678,7 @@ async function keyboard({ hub, page, name, phone }) {
 
 /** Runs all of it at both sizes and prints its own count. */
 export async function assistantUi(hub, out) {
+  hub.cli(["terminal", "on"]);
   for (const [name, width, height] of VIEWPORTS) {
     const page = await hub.page(width, height);
     // The pictures show no real machine.

@@ -1,7 +1,7 @@
 //! The message field with Send and Stop, and where the text goes.
 
 use super::icon::{icon, Icon};
-use super::{writes_elsewhere, Blind, Chat};
+use super::{Blind, Chat};
 use crate::app::client;
 use crate::app::images::{PickerNotes, Thumbs, ACCEPT};
 use crate::app::settings::{rows_of, text};
@@ -13,19 +13,23 @@ use serde_json::json;
 const MESSAGE_CHARS: &str = "8000";
 const INPUT: &str = "assistant-images";
 
-/// Where messages, memory and hub text go, and what of it is masked: only what the tools of the
-/// Assistant read (`masked` in `assistant_tools.rs`).
+/// Where the text goes, and what of it is hidden where.
 fn provider_notice(profile: Option<&str>) -> String {
     let of = match profile {
         Some(name) => format!("profile \"{name}\""),
         None => "the active profile".to_owned(),
     };
-    format!("Your messages and saved memory go to the AI provider of {of} as they are, with nothing masked. Hub text the Assistant reads goes there too, with known secrets masked. Images go there too, and nothing in them is masked. Check them for passwords, keys and personal data.")
+    format!("Messages, memory, images and what Claude reads on this machine go to the AI provider of {of} as they are. This page hides the secrets that the hub knows; Terminal view does not.")
 }
 
 /// Why the last press did nothing.
 #[component]
 pub(super) fn ProblemNote(chat: Chat, id: &'static str) -> impl IntoView {
+    // Before the first answer the conversation says it.
+    let lost = move || {
+        let why = chat.lost.get().filter(|_| !chat.is_loading());
+        why.map(|why| ui! { <div id=id class="callout err" role="alert">{icon(Icon::Warning)}<span>{format!("Not updated: {why}")}</span></div> }.into_any())
+    };
     move || {
         chat.problem.get().map(|p| {
             if let Some(blind) = p.blind {
@@ -36,6 +40,7 @@ pub(super) fn ProblemNote(chat: Chat, id: &'static str) -> impl IntoView {
             });
             ui! { <div id=id class="callout err" role="alert">{icon(Icon::Warning)}<span>{p.text}{settings}</span></div> }.into_any()
         })
+        .or_else(lost)
     }
 }
 
@@ -46,22 +51,12 @@ fn NotSeen(chat: Chat, id: &'static str, reason: String, blind: Blind) -> impl I
     let unknown = chat
         .page
         .with_untracked(|p| p["sees_images"]["value"] == "unknown");
-    let (what, label) = match blind.in_chat {
-        true => (
-            " This chat holds images, and every message sends them again.",
-            "Send without images in a new chat",
-        ),
-        false if unknown => (
-            " Run its Test in Settings, or send without the images.",
-            "Send without images",
-        ),
-        false => (
-            " Use another profile, or send without the images.",
-            "Send without images",
-        ),
+    let what = match unknown {
+        true => " Run its Test in Settings, or send without the images.",
+        false => " Use another profile, or send without the images.",
     };
     let in_field = blind.text.is_none();
-    let off = move || chat.is_busy() || (in_field && chat.draft.with(|d| d.trim().is_empty()));
+    let off = move || !chat.is_open() || (in_field && chat.draft.with(|d| d.trim().is_empty()));
     let send = move |_| {
         chat.send_text_only(blind.clone());
         client::focus("assistant-text");
@@ -72,7 +67,7 @@ fn NotSeen(chat: Chat, id: &'static str, reason: String, blind: Blind) -> impl I
             <div class="flex flex-col gap-2 min-w-0">
                 <div><b>"Not sent. "</b>{reason}{what}</div>
                 <div class="flex flex-wrap items-center gap-3">
-                    <button type="button" class="btn btn-sm" disabled=off on:click=send>{label}</button>
+                    <button type="button" class="btn btn-sm" disabled=off on:click=send>"Send without images"</button>
                     <a href=chat.session.link("/settings", "ai") target="_blank" rel="noopener" aria-label="Open AI Profile in a new tab">"Open AI Profile"</a>
                 </div>
             </div>
@@ -94,10 +89,17 @@ pub(super) fn NotSent(chat: Chat) -> impl IntoView {
     .into_any()
 }
 
-/// The message field with Send, and Stop while a reply is written.
+/// The message field with Send, and Stop while Claude works. It is closed while the chat is locked
+/// or a prompt waits for its answer; Stop ends that prompt too.
 #[component]
 pub(super) fn Composer(chat: Chat) -> impl IntoView {
     let busy = Memo::new(move |_| chat.is_busy());
+    let is_off = Memo::new(move |_| !chat.is_open() || chat.has_prompt());
+    let placeholder = move || match (chat.is_open(), is_off.get()) {
+        (false, _) => "Locked",
+        (true, true) => "Answer the question first",
+        (true, false) => "Ask about this hub, or ask for a change",
+    };
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         chat.send();
@@ -122,39 +124,33 @@ pub(super) fn Composer(chat: Chat) -> impl IntoView {
         let images = chat.images.get();
         (!images.is_empty()).then(|| ui! { <Thumbs images remove/> })
     };
-    let send = move || {
-        ui! { <button type="submit" id="assistant-send" class="btn btn-primary chat-round" aria-label="Send" title="Send" disabled=move || picker.adding.get()>{icon(Icon::Up)}</button> }
+    let stop_button = move || {
+        ui! { <button type="button" id="assistant-stop" class="btn chat-round" aria-label="Stop" title="Stop" on:click=stop>{icon(Icon::Stop)}</button> }
     };
     let notice = move || chat.page.with(|p| provider_notice(p["profile"].as_str()));
-    let elsewhere = move || {
-        let other = chat.page.with(|p| {
-            let busy = p["busy"].as_str();
-            chat.id.with(|id| {
-                chat.pending
-                    .with(|sent| writes_elsewhere(busy, id, sent.as_ref()))
-            })
-        });
-        other.then(|| ui! { <p class="m-0 text-xs text-muted" role="status">"A reply is being written in another chat."</p> })
+    let dropped = move |ev: leptos::ev::DragEvent| {
+        if !is_off.get_untracked() {
+            picker.dropped(&ev);
+        }
     };
     ui! {
-        <form class="chat-form" on:submit=submit on:drop=move |ev| picker.dropped(&ev) on:dragover=move |ev| picker.dragged(&ev)>
-            {elsewhere}
+        <form class="chat-form" on:submit=submit on:drop=dropped on:dragover=move |ev| picker.dragged(&ev)>
             <label for="assistant-text" class="sr-only">"Message (Enter sends, Shift+Enter starts a new line)"</label>
             <PickerNotes picker id="assistant-refused"/>
             {thumbs}
-            <div class="chat-box">
-                <button type="button" id="assistant-add" class="btn btn-ghost chat-round" aria-label="Add images"
+            <div class="chat-box" class:is-off=is_off>
+                <button type="button" id="assistant-add" class="btn btn-ghost chat-round" disabled=is_off aria-label="Add images"
                     title="Add images: up to 5, PNG, JPEG or WebP. You can also paste or drop them." on:click=move |_| client::click(INPUT)>{icon(Icon::Picture)}</button>
                 <input type="file" id=INPUT accept=ACCEPT multiple hidden aria-label="Images" on:change=move |_| picker.picked(INPUT)/>
                 // The hidden copy of the text sets the height: the page's policy allows no style from a script.
                 <div class="chat-grow" data-value=move || chat.draft.get()>
                     <textarea id="assistant-text" rows="1" maxlength=MESSAGE_CHARS aria-describedby="assistant-notice"
-                        placeholder="Ask about this hub, or ask for a change" prop:value=move || chat.draft.get()
+                        placeholder=placeholder disabled=is_off prop:value=move || chat.draft.get()
                         on:input=move |ev| chat.draft.set(event_target_value(&ev)) on:keydown=keys on:paste=move |ev| picker.pasted(&ev)></textarea>
                 </div>
-                <Show when=move || busy.get() fallback=send>
-                    <button type="button" id="assistant-stop" class="btn chat-round" aria-label="Stop" title="Stop" on:click=stop>{icon(Icon::Stop)}</button>
-                </Show>
+                <Show when=move || busy.get()>{stop_button}</Show>
+                <button type="submit" id="assistant-send" class="btn btn-primary chat-round" aria-label="Send" title="Send"
+                    disabled=move || is_off.get() || picker.adding.get()>{icon(Icon::Up)}</button>
             </div>
             <div class="chat-hint">
                 <p id="assistant-notice">{notice}</p>
@@ -169,16 +165,13 @@ pub(super) fn Composer(chat: Chat) -> impl IntoView {
 mod tests {
     use super::*;
 
-    /// AC18: the whole text, because every word of it is a promise about what leaves the machine.
+    /// The whole text, because every word of it is a promise about what leaves the machine.
     #[test]
     fn provider_notice_names_the_profile() {
         assert_eq!(
             provider_notice(Some("machine")),
-            "Your messages and saved memory go to the AI provider of profile \"machine\" as they are, with nothing masked. Hub text the Assistant reads goes there too, with known secrets masked. Images go there too, and nothing in them is masked. Check them for passwords, keys and personal data."
+            "Messages, memory, images and what Claude reads on this machine go to the AI provider of profile \"machine\" as they are. This page hides the secrets that the hub knows; Terminal view does not."
         );
-        assert_eq!(
-            provider_notice(None),
-            "Your messages and saved memory go to the AI provider of the active profile as they are, with nothing masked. Hub text the Assistant reads goes there too, with known secrets masked. Images go there too, and nothing in them is masked. Check them for passwords, keys and personal data."
-        );
+        assert!(provider_notice(None).contains("the AI provider of the active profile as they are"));
     }
 }

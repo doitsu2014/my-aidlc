@@ -1,0 +1,30 @@
+{
+  "name": "Hub",
+  "description": "Sample hub",
+  "gates": {
+    "plan": "delegated",
+    "design": "delegated",
+    "build": "delegated",
+    "test": "delegated",
+    "deploy": "human",
+    "maintain": "human"
+  },
+  "max_parallel": 2,
+  "stage_timeout": "30m",
+  "ai": {
+    "active": "machine",
+    "profiles": {
+      "machine": {
+        "kind": "machine"
+      },
+      "corp": {
+        "kind": "endpoint",
+        "base_url": "https://gw.example",
+        "auth": "bearer",
+        "models": {
+          "sonnet": "gw-sonnet"
+        }
+      }
+    }
+  }
+}

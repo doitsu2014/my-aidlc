@@ -132,7 +132,7 @@ flowchart LR
 | **What** | One project | A folder that groups tasks across repos |
 | **Set up** | `dtech-aidlc install` in the repo | `dtech-aidlc init --hub <dir>` |
 | **Who runs stages** | You, with the slash commands in Claude Code | The runner spawns `claude -p` per stage |
-| **Web app** | Monitor, Extensions (read-only), Settings | Board, Intent review, Monitor, Extensions, Settings |
+| **Web app** | Monitor, Extensions (read-only), Settings | Board, Intent review, Assistant, Monitor, Extensions, Settings |
 
 Deep dive: [architecture docs](docs/architecture/README.md) (crates, state on disk, intent lifecycle, runner, apps, security).
 
@@ -141,7 +141,7 @@ Deep dive: [architecture docs](docs/architecture/README.md) (crates, state on di
 No Rust needed on Linux x86_64 and macOS:
 
 ```sh
-VERSION=2.43.0
+VERSION=2.44.0
 TARGET=x86_64-unknown-linux-musl   # macOS: aarch64-apple-darwin (Apple silicon) or x86_64-apple-darwin (Intel)
 archive=dtech-aidlc-$VERSION-$TARGET.tar.gz
 curl -fLO "https://github.com/doitsu2014/my-aidlc/releases/download/v$VERSION/$archive"
@@ -161,7 +161,7 @@ dtech-aidlc install                    # Claude Code (default harness); safe to 
 
 `install` adds the subagents, slash commands, gate deny rules and the MCP server to your project; your other settings stay. Restart Claude Code and approve the `dtech-aidlc` server. Rerun it after upgrading.
 
-🔄 **Upgrade:** stop the hub, copy its database, unpack the new archive over the old programs, and start it again. Each step is in the [installation guide](docs/installation.md#6-upgrade); [2.43.0](docs/installation.md#first-upgrade-to-2430) is the first version with archives.
+🔄 **Upgrade:** stop the hub, copy its database, unpack the new archive over the old programs, and start it again. Each step is in the [installation guide](docs/installation.md#6-upgrade); [2.44.0](docs/installation.md#first-upgrade-to-2440) is the first version with archives.
 
 🐳 **Docker:** `docker compose -f deploy/compose.yaml up -d` runs the web app with a hub in a container; see [deploy/README.md](deploy/README.md).
 

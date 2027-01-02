@@ -82,20 +82,51 @@ jobs:
       - name: Clippy core and CLI
         run: cargo clippy --locked -p dtech-aidlc-core -p dtech-aidlc --all-targets -- -D warnings
 
-  # Host control on real kernels: the tests that a developer's machine may skip.
-  # HOST_CONTRACT=1 makes a missing precondition a failure.
-  host-contract:
-    name: host-contract (${{ matrix.os }})
+      # The web crate on Windows. Its library (`cdylib`) and its program would both write
+      # `dtech_aidlc_web.pdb`, so the first step links neither and the second only a test program.
+      - name: Clippy web (Windows)
+        if: runner.os == 'Windows'
+        run: cargo clippy --locked -p dtech-aidlc-web --lib --bins -- -D warnings
+
+      # There is no terminal there: the page says so, and chats from before it can be read.
+      - name: Test old chats and "not available" (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          cargo test --locked -p dtech-aidlc-web --lib -- old_chat_ not_available 2>&1 | tee "$RUNNER_TEMP/windows.log"
+          # A filter that matches no test is a success for cargo.
+          grep -Eq '^test .*old_chat_.* \.\.\. ok' "$RUNNER_TEMP/windows.log"
+          grep -Eq '^test .*not_available.* \.\.\. ok' "$RUNNER_TEMP/windows.log"
+
+      # The program gets a file name of its own for its debug information. PowerShell, because bash
+      # on Windows changes an argument that starts with a slash.
+      - name: Link and start the web program (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo rustc --locked -p dtech-aidlc-web --bin dtech-aidlc-web -- -C 'link-arg=/PDB:target\web-program.pdb'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & target\debug\dtech-aidlc-web.exe --version
+          exit $LASTEXITCODE
+
+  # The real Claude Code against a scripted model on this machine: no login, no key, no secret.
+  claude-contract:
+    name: claude-contract (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
+        os: [ubuntu-latest, macos-latest]
     env:
-      HOST_CONTRACT: 1
+      CLAUDE_CONTRACT: 1
+      # The oldest version that the Assistant accepts.
+      CLAUDE_CODE_VERSION: 2.1.352
       # With debug information the web crate alone takes 17 GB on Linux, more than a runner may have.
       CARGO_PROFILE_DEV_DEBUG: 0
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
 
@@ -108,66 +139,43 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # The attack suite tries some probes in namespaces of its own, which Ubuntu 24.04 refuses. It
-      # also shows that each probe works outside the sandbox. Ubuntu's Yama refuses `ptrace` there
-      # too; without it, a refusal inside is the work of our sandbox alone.
-      - name: Prepare Linux
-        if: runner.os == 'Linux'
+      - name: Prepare macOS environment
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p /private/tmp/aidlc-test
+          echo "TMPDIR=/private/tmp/aidlc-test" >> "$GITHUB_ENV"
+
+      # As deploy/Dockerfile does, but in a fixed version.
+      - name: Install Claude Code
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends strace
-          limit=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
-          if [ -e "$limit" ]; then echo 0 | sudo tee "$limit"; fi
-          yama=/proc/sys/kernel/yama/ptrace_scope
-          if [ -e "$yama" ]; then echo 0 | sudo tee "$yama"; fi
-          unshare --user --map-current-user --pid --fork --mount-proc true
-          uname -rm
-          # landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)
-          python3 -c 'import ctypes; print("Landlock", ctypes.CDLL(None).syscall(444, None, ctypes.c_size_t(0), 1))'
+          curl -fsSL --retry 3 https://claude.ai/install.sh | bash -s -- "$CLAUDE_CODE_VERSION"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/claude" --version | tee "$RUNNER_TEMP/claude-version"
+          grep -qF "$CLAUDE_CODE_VERSION " "$RUNNER_TEMP/claude-version"
 
-      - name: Rules, checks and adapters
-        id: rules
-        run: cargo test --locked -p dtech-aidlc-core --lib host_ --no-fail-fast
+      # The contract tests start `dtech-aidlc-web` from target/debug.
+      - name: Build
+        run: cargo build --locked
 
-      # Also after a failure above, so that one run shows every result; the job stays failed. Not when
-      # the step above was skipped: then the machine is not prepared.
-      - name: Contract tests with the real programs
-        if: ${{ !cancelled() && steps.rules.outcome != 'skipped' }}
-        run: cargo test --locked -p dtech-aidlc-web --test 'host_*' --no-fail-fast
+      - name: Terminal tests
+        run: cargo test --locked -p dtech-aidlc-web --test terminal --no-fail-fast
 
-      # AC37 with the tools that people have before their first update. Also after a failure above, so
-      # that it does not hide this result.
-      - name: Tools of Ubuntu 26.04 as first released
-        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
-        run: crates/web/tests/old-coreutils.sh
-
-      # Host control is off on macOS (`STILL_OPEN` in host_sandbox/macos.rs), and the steps above
-      # test that. These show what its sandbox can do on a real Mac, for the decision to turn it
-      # on. No hub uses it, so a failure here is a result and does not fail the job.
-      - name: What the macOS sandbox can show
-        if: runner.os == 'macOS'
-        continue-on-error: true
+      # Each test runs Claude Code, a hub and a shell, and measures seconds: two at a time.
+      - name: Contract tests
         run: |
-          sw_vers
-          failed=0
-          cargo test --locked -p dtech-aidlc-core --lib host_sandbox::macos --no-fail-fast -- --ignored --test-threads=1 || failed=1
-          cargo test --locked -p dtech-aidlc-web --test host_macos --no-fail-fast -- --ignored --test-threads=1 || failed=1
-          exit "$failed"
+          set -euo pipefail
+          mkdir -p target/test-home
+          cargo test --locked -p dtech-aidlc --test claude_contract --no-fail-fast -- --ignored --test-threads=2 2>&1 | tee "$RUNNER_TEMP/contract.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/contract.log"
 
-      # The same as for the contract tests.
-      - name: Crash helper
-        if: ${{ !cancelled() && steps.rules.outcome != 'skipped' && runner.os == 'Linux' }}
-        run: crates/web/tests/crash-helper.sh
-
-  # The image: the manual upgrade from two older versions, and host control in the container.
-  host-docker:
-    name: host-docker
-    # Its C library is older than the one of the image, so test programs built here run there.
+  # The image: the manual upgrade from two older versions, Terminal view, and its own Claude Code.
+  docker-upgrade:
+    name: docker-upgrade
+    # Its C library is older than the one of the image, so a test program built here runs there.
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     env:
-      HOST_CONTRACT: 1
       # With debug information the web crate alone takes 17 GB on Linux, more than a runner may have.
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:
@@ -214,56 +222,27 @@ jobs:
           deploy/test-upgrade.sh test-2.42.1 0f4b74e test-new
           deploy/test-upgrade.sh test-2.41.0 v2.41.0 test-new
 
+      - name: Terminal view in the container
+        run: deploy/test-terminal.sh test-new
+
       - name: Install Rust 1.100
         run: |
           rustup toolchain install 1.100 --profile minimal
           rustup default 1.100
 
-      # The settings of compose.yaml, and nothing more than the folder with the test programs.
-      - name: Host control in the container
-        env:
-          # Not the project "deploy", which every checkout shares.
-          COMPOSE_PROJECT_NAME: aidlc-host-control-test
+      # The test program looks for the others where cargo puts them. In the container that folder has
+      # links to the programs of the image.
+      - name: Contract tests in the image
         run: |
           set -euo pipefail
-          docker tag test-new doitsu2014/my-aidlc:latest
-          mkdir -p deploy/repos && chmod 777 deploy/repos
-          printf 'services:\n  aidlc:\n    volumes:\n      - %s:%s:ro\n' "$PWD" "$PWD" > "$RUNNER_TEMP/tests.yaml"
-          compose() { docker compose -f deploy/compose.yaml -f "$RUNNER_TEMP/tests.yaml" "$@"; }
-          compose up -d
-          for _ in $(seq 150); do curl -fsS -o /dev/null http://127.0.0.1:7420/ && break; sleep 0.2; done
-          token=$(compose exec -T aidlc cat /data/token)
-          # Turning it on runs every check of the sandbox with the programs in /usr/local/bin.
-          curl -sS -X PUT http://127.0.0.1:7420/api/settings/host-control -H "Authorization: Bearer $token" \
-            -H 'Origin: http://127.0.0.1:7420' -H 'Content-Type: application/json' --data '{"on":true,"accept":true}' | tee "$RUNNER_TEMP/on.json"
-          python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("on") is not True)' "$RUNNER_TEMP/on.json"
-          test_program() {
-            cargo test --locked -p dtech-aidlc-web --test "$1" --no-run --message-format=json \
-              | python3 -c 'import json, sys; print(*[m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == sys.argv[1]])' "$1"
-          }
-          # One test makes a namespace of its own, which Docker's filter refuses. The job
-          # host-contract runs it on each Linux system.
-          for name in host_supervise host_marker host_tidy; do
-            program=$(test_program "$name")
-            compose exec -T -e HOST_CONTRACT=1 -w "$PWD" aidlc "$program" --skip tidy_that_cannot_finish_says_so
-          done
-          # AC9: a confirmed command, through the hub that the image serves.
-          program=$(test_program host_route)
-          said=$(compose exec -T -e HOST_CONTRACT=1 -w "$PWD" aidlc "$program" --ignored container 2>&1) || { echo "$said"; exit 1; }
-          echo "$said"
-          grep -q '^test container_.* \.\.\. ok' <<< "$said"
-
-      # AC7: the sandbox and a real Docker API.
-      - name: Docker is out of reach of a command
-        env:
-          HOST_DOCKER_IMAGE: test-new
-        run: |
-          set -euo pipefail
-          docker ps
-          said=$(cargo test --locked -p dtech-aidlc-web --test host_attack docker -- --ignored 2>&1) || { echo "$said"; exit 1; }
-          echo "$said"
-          # A filter that matches no test is a success for cargo.
-          grep -q '^test .*docker.* \.\.\. ok' <<< "$said"
+          program=$(cargo test --locked -p dtech-aidlc --test claude_contract --no-run --message-format=json \
+            | python3 -c 'import json, sys; print(*[m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "claude_contract"])')
+          links="$RUNNER_TEMP/programs"
+          mkdir "$links"
+          ln -s /usr/local/bin/dtech-aidlc /usr/local/bin/dtech-aidlc-web /usr/local/bin/dtech-aidlc-mcp "$links"
+          docker run --rm --init -e CLAUDE_CONTRACT=1 -v "$program:/contract:ro" -v "$links:$PWD/target/debug:ro" \
+            --entrypoint /contract test-new --ignored --test-threads=2 2>&1 | tee "$RUNNER_TEMP/contract.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/contract.log"
 
   # The web UI: the hydrate lib to wasm, Tailwind, and the ssr server with the site embedded.
   # macOS only: the site output is the same on every OS, and the Linux build runs in the
@@ -378,7 +357,7 @@ jobs:
           python3 --version
           npm ci
           failed=0
-          for script in monitor-remove logo suggest task-delete board-table intent check assistant layout images profiles mockup artifacts host-control; do
+          for script in monitor-remove logo suggest task-delete board-table intent check assistant chat-states terminal layout images profiles mockup artifacts; do
             node "$script.mjs" "$out" || failed=1
           done
           exit "$failed"

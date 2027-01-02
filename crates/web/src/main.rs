@@ -1,5 +1,7 @@
 //! `dtech-aidlc-web`: the dashboard and hub board for all registered repos on 127.0.0.1.
 
+#[cfg(all(feature = "ssr", unix))]
+use dtech_aidlc_core::terminal_link;
 #[cfg(feature = "ssr")]
 use std::process::ExitCode;
 
@@ -9,6 +11,8 @@ dtech-aidlc-web [--port <n>] [--hub <name>] [--no-run]
     dashboard for all registered repos on 127.0.0.1 (default port 7420);
     --hub picks the registered hub whose board opens and runs its queued intents;
     --no-run serves the board without running queued intents
+dtech-aidlc-web claude [--resume <chat>]
+    start Claude Code for the Assistant; only in Terminal view of the hub
 dtech-aidlc-web --version
     print the version";
 
@@ -59,16 +63,18 @@ fn main() -> ExitCode {
         println!("dtech-aidlc-web {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    if let ["assistant-tools", rest @ ..] = &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
-    {
-        return assistant_tools(rest);
-    }
-    // The parts of a host command, started by the hub itself: not in the usage.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if let [part @ ("host-inner" | "host-supervise")] =
-        args.iter().map(String::as_str).collect::<Vec<_>>()[..]
-    {
-        return host_command(part);
+    #[cfg(unix)]
+    match &args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["claude"] => return claude(None),
+        ["claude", "--resume", chat] => return claude(Some(chat)),
+        ["assistant-hook"] => {
+            return assistant_link(|socket| {
+                terminal_link::run_hook(socket, std::io::stdin().lock(), std::io::stdout().lock())
+            })
+        }
+        ["assistant-tools", rest @ ..] => return assistant_tools(rest),
+        ["assistant-link"] => return assistant_link(terminal_link::run_mod_helper),
+        _ => {}
     }
     let Ok(o) = parse(&args) else {
         return usage_error();
@@ -82,56 +88,81 @@ fn main() -> ExitCode {
     }
 }
 
-/// The tools of the Assistant's `claude` on stdio, started by the hub itself: not in the usage.
-#[cfg(feature = "ssr")]
+/// The tools of the Assistant's `claude` on stdio, for the Claude Code that the hub counts as
+/// `--run`: not in the usage.
+#[cfg(all(feature = "ssr", unix))]
 fn assistant_tools(args: &[&str]) -> ExitCode {
-    use dtech_aidlc_core::{assistant_tools, home, host_control, hub, keychain::Keychain, spawn};
-    let (path, chat, work) = match *args {
-        ["--hub", path, "--chat", chat] => (path, chat, None),
-        ["--hub", path, "--chat", chat, "--host", work] => (path, chat, Some(work)),
-        _ => {
-            eprintln!(
-                "dtech-aidlc-web assistant-tools --hub <path> --chat <id> [--host <work folder>]"
-            );
-            return ExitCode::from(2);
-        }
+    use dtech_aidlc_core::{ask, assistant_tools, home, hub, keychain::Keychain, spawn};
+    let run = match args {
+        ["--hub", path, "--run", run] => run.parse::<u64>().ok().map(|run| (*path, run)),
+        _ => None,
+    };
+    let Some((path, run)) = run else {
+        eprintln!("dtech-aidlc-web assistant-tools --hub <path> --run <number>");
+        return ExitCode::from(2);
     };
     let found = home::dir().and_then(|home| {
         let hub = hub::find(&home, std::path::Path::new(path));
-        let hub = hub.ok_or_else(|| format!("{path} is not a hub"))?;
-        let host = work.map(|work| {
-            let setting = host_control::load(&hub).map_err(|e| e.message)?;
-            Ok::<_, String>(setting.with_work(work.into()))
-        });
-        Ok((home, hub, host.transpose()?))
+        hub.map(|hub| (home, hub))
+            .ok_or_else(|| format!("{path} is not a hub"))
     });
-    let (home, hub, host) = match found {
+    let (home, hub) = match found {
         Ok(found) => found,
         Err(e) => {
             eprintln!("dtech-aidlc-web: {e}");
             return ExitCode::from(1);
         }
     };
+    let socket = std::env::var_os(terminal_link::SOCKET_ENV).unwrap_or_default();
+    let current_chat = move || {
+        let chat = terminal_link::current_chat(std::path::Path::new(&socket), run);
+        chat.ok().flatten().ok_or_else(|| ask::Refused {
+            status: 409,
+            code: "no_session",
+            message: "the hub has no open chat for this session, so nothing was stored".into(),
+        })
+    };
     let ctx = assistant_tools::Ctx {
         hub,
         home,
-        chat: chat.to_owned(),
+        chat: Box::new(current_chat),
         keychain: Keychain::from_env(&spawn::utf8_env(std::env::vars_os())),
-        host,
     };
     let code = assistant_tools::serve(&ctx, std::io::stdin().lock(), std::io::stdout().lock());
     ExitCode::from(u8::from(code != 0))
 }
 
-#[cfg(all(feature = "ssr", any(target_os = "linux", target_os = "macos")))]
-fn host_command(part: &str) -> ExitCode {
-    use dtech_aidlc_core::host_run::{inner, job::Program, supervise};
-    let inner = Program::this("host-inner");
-    let code = match part {
-        "host-supervise" => supervise::main(&inner),
-        _ => inner::main(&inner),
-    };
-    ExitCode::from(u8::from(code != 0))
+/// Runs Claude Code in the terminal of the hub.
+#[cfg(all(feature = "ssr", unix))]
+fn claude(resume: Option<&str>) -> ExitCode {
+    use dtech_aidlc_core::{spawn, terminal_launcher};
+    use tokio::signal::unix::{signal, SignalKind};
+    // A terminal that closes hangs up this process too. It must live on to end Claude Code. Claude
+    // Code itself starts with the normal reaction, because a handler does not survive its start.
+    let hangups = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .and_then(|rt| {
+            let _in_rt = rt.enter();
+            let hangup = signal(SignalKind::hangup())?;
+            Ok((hangup, rt))
+        });
+    if let Err(e) = &hangups {
+        eprintln!("dtech-aidlc-web: {e}");
+        return ExitCode::from(1);
+    }
+    let env = spawn::utf8_env(std::env::vars_os());
+    ExitCode::from(terminal_launcher::run(resume, &env))
+}
+
+/// What Claude Code starts to reach the hub: not in the usage. It says nothing about a failure,
+/// because Claude Code would show it to the person; the hub sees that nothing arrives.
+#[cfg(all(feature = "ssr", unix))]
+fn assistant_link(run: impl FnOnce(&std::path::Path) -> std::io::Result<()>) -> ExitCode {
+    if let Some(socket) = std::env::var_os(terminal_link::SOCKET_ENV) {
+        let _ = run(std::path::Path::new(&socket));
+    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(feature = "ssr")]

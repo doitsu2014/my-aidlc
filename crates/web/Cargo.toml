@@ -71,6 +71,10 @@ web-sys = { version = "0.3.107", optional = true, features = [
     "ImageBitmap",
     "CanvasRenderingContext2d",
     "console",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "AbortController",
+    "AbortSignal",
 ] }
 js-sys = { version = "0.3.107", optional = true }
 wasm-bindgen-futures = { version = "0.4.80", optional = true }

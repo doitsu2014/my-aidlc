@@ -1,0 +1,6 @@
+{
+  "name": "hub-chat",
+  "version": "1.0.0",
+  "description": "Hands messages of the hub's chat to this session",
+  "author": { "name": "dtech-aidlc" }
+}

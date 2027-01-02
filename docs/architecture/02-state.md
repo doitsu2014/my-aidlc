@@ -10,29 +10,27 @@ Path: `$DTECH_AIDLC_HOME` (must be absolute), else `$HOME/.dtech-aidlc` (`USERPR
 |---|---|---|
 | `dtech-aidlc.db` | The machine database (SQLite, WAL, mode 0600 on Unix; a symlinked file is refused), see below | `db::open` (any command); the first open runs the one-time import |
 | `token` | Board token, 32 hex characters, mode 0600 | first start of `dtech-aidlc-web`; `token rotate` |
-| `assistant/<hub fingerprint>/` | Empty work folder of the Assistant's `claude`, so `--resume` finds a chat. Beside it, while a reply runs, `<hub fingerprint>.prompt` (mode 0600): the system prompt with the saved memory | `assistant_run` |
+| `assistant/<hub fingerprint>/` | Work folder of the Assistant's Claude Code, so `--resume` finds a chat. `.claude/settings.local.json` in it holds what a person allowed with "always allow" | `terminal_launcher`, Claude Code |
 | `images/<hub fingerprint>/` | Images of chats and task descriptions, in `drafts/`, `chats/<chat>/` and `tasks/<task>/`. Folders 0700, files 0600. Outside the hub, so git never sees them | `images` |
-| `host.lock` | Lock of the one host command that runs on this machine | `host_run` |
-| `host-check` | Empty test file that a host command must not be able to open | `host_run` |
 
 ### Machine database
 
-`db::open(home)` creates the schema (`PRAGMA user_version = 4`; versions 2 to 4 only add tables, so an older program still opens the file). No foreign keys: rows of a root are keyed by its canonical path (`db::key`), so `registry remove` never deletes data rows and re-registering the same path shows them again. A moved hub's rows stay under the old path (no relink yet).
+`db::open(home)` creates the schema (`PRAGMA user_version = 5`; versions 2 to 4 only add tables. Version 5 adds two, drops the two that only 2.43.0 had, and expires the open proposals, in one transaction. To go back to an older version, put the copy of the file back). No foreign keys: rows of a root are keyed by its canonical path (`db::key`), so `registry remove` never deletes data rows and re-registering the same path shows them again. A moved hub's rows stay under the old path (no relink yet).
 
 | Table | Content | Written by |
 |---|---|---|
 | `meta(key, value)` | `machine_imported` marker | migration |
 | `imported_roots(path, at)` | roots already imported | migration |
 | `roots(id, path UNIQUE, name UNIQUE, hub)` | the registry; order = `id` | `install` (repo), `init --hub` (hub), Settings → Registry |
-| `app(key, value)` | saved port (default 7420) | Settings → Access, `dtech-aidlc port` |
-| `audit(id, scope, log, json)` | `scope` `machine` or the hub's key; `log` `settings`, `extensions`, `assistant` (confirmed proposals: the person, `via` `assistant`), `host` (each host command, a line before and one after it) or `removals` (`{id, outcome, by, origin, via, started_at, at, repos}`, `outcome` `started`, `removed` or `partial`; a task deletion adds `task`, `discarded_unsaved` and `discarded`) | `audit::record`, extension saves, `removal::remove`, `task_deletion::delete`, `assistant::confirm` |
+| `app(key, value)` | saved port (default 7420); `terminal.on` and `terminal.skip_permissions`, `1` or no row (off) | Settings → Access, `dtech-aidlc port`, `dtech-aidlc terminal` |
+| `audit(id, scope, log, json)` | `scope` `machine` or the hub's key; `log` `settings`, `extensions`, `assistant` (confirmed proposals: the person, `via` `assistant`) or `terminal` (Terminal view: on and off, open and close, start and end of Claude Code, permission answers given in the chat; no text that was typed or shown), or `removals` (`{id, outcome, by, origin, via, started_at, at, repos}`, `outcome` `started`, `removed` or `partial`; a task deletion adds `task`, `discarded_unsaved` and `discarded`) | `audit::record`, extension saves, `removal::remove`, `task_deletion::delete`, `assistant::confirm`, `terminal`, `terminal_service` |
 | `tasks(hub, id, n, json)` | hub tasks `{id, title, description, type, status, repo_hints, intents}` (`type` absent on older rows) | `task` |
 | `runner(hub, intent, json)` | runner state per intent | `runner::update` |
 | `ai_tests(hub, profile, json)` | last AI profile test results | `ai::record_test` |
 | `session_live(hub, intent, json)` | what the newest hub session of an intent shows: state, main session and active subagents with their tokens, and the last compaction request | `runner_loop` (the view, on its tick, only when it changed), `session_live::request_compact` (the request) |
-| `assistant_chats`, `assistant_messages`, `assistant_actions`, `assistant_memory` (all with `hub`) | chats, their messages, proposals, and saved or proposed memory | `assistant`, `assistant_run`, `assistant_tools` (proposals only) |
-| `host_control(hub, is_on, folders, by, at_ms)` | whether host commands are allowed, and their folders; no row means off | `host_control`, only from Settings |
-| `host_runs(action, hub, chat, marker, state, …, exit, output, cut)` | confirmed host commands with their state and masked output | `host_run` |
+| `assistant_chats`, `assistant_messages`, `assistant_actions`, `assistant_memory` (all with `hub`) | chats, their messages, proposals, and saved or proposed memory. The history of a chat with a session row is read from Claude Code's transcript; its messages have a row only for what was sent from the chat | `assistant`, `assistant_run`, `assistant_tools` (proposals only) |
+| `assistant_sessions(hub, chat, config, mode, ended_ms, reason, stopped_ms)` | the Claude Code session of a chat: its configuration folder, permission mode, end and a Stop that Claude does not know of yet. A chat without a row is from an older version | `assistant` |
+| `assistant_deliveries(message, line)` | the transcript line of a message sent from the chat | `assistant` |
 | `images`, `message_images` | an image (owner, name, type, size, sides) and the images of a message in order | `images` |
 | `image_sessions(hub, task, session, config, tmp)` | sessions that could read the images of a task, with the folders where Claude Code keeps their copies; needed to delete them with the task | `images`, from `runner_loop` before the session starts |
 | `events(id, root, ts, event, trace_id, …, json)` | telemetry events; indexes on `root`, `(root, trace_id)`, `(root, session_id)` | `store::record_event` |
@@ -54,6 +52,10 @@ stateDiagram-v2
 A failed request never changes the run. How the runner carries it out is in [04](04-runner.md#session-view-and-compaction).
 
 Backup: copy `dtech-aidlc.db` while no dtech-aidlc process runs.
+
+### Folder of an open terminal
+
+While a terminal is open, the hub has a folder with a random name (mode 0700) in the temp directory: the private socket, and for each start of Claude Code the system prompt with the saved memory, the chat mod and the session settings. It is removed when the terminal closes.
 
 Other environment variables read by core: `DTECH_AIDLC_ACTOR` (actor name in audit), `CLAUDECODE` (marks the origin as Claude), `DTECH_AIDLC_TELEMETRY=off` (disables telemetry), and `CLAUDE_CONFIG_DIR` (transcript location).
 
@@ -156,7 +158,6 @@ Revisions use the format `fnv1a64:<16 hex>:<length>` (`util::fingerprint`). For 
 | `runner.lock` (`try_lock`) | one runner per hub | cross-process |
 | `worktrees/.trash/<id>.lock` (`try_lock`) | a removal, a task deletion, a session start and a save of a stage file of one intent | cross-process |
 | State lock `worktrees/.trash/<id>.state.lock` | every write of an intent's `state.json`, only in `state_file` | cross-process |
-| `host.lock` (`try_lock`) | one host command per machine | cross-process |
 | `EXT_LOCK` + expected revision (409) | hub extension saves | in-process mutex + optimistic check |
 
 **One writer of `state.json`.** `state_file` reads and checks without a lock, then takes the state lock, compares the file byte for byte with what was read, and saves. When it changed, nothing is saved and the writer starts again, at most 5 times. After that, or after 2 s of waiting for the lock, the answer is 409 `state_busy`. Git, hooks, network, database and telemetry never run under this lock. The order is worktree lock first, then state lock. Programs before 2.42.0 do not know it, so restart them all at the update.
