@@ -179,7 +179,7 @@ async function assistant({ hub, page, name, file, shot }) {
     await until(() => failing.held.length === 1);
     await failing.fail();
     failing.stop();
-    check("AC10", (await has(page, "#assistant-problem", "Your message is still here")) && (await field(page)) === "What is wrong with this board?" && (await shows(page, FORM, 2)), `${what}: when that send fails, the text and the images come back`);
+    check("AC10", (await has(page, "#assistant-problem", "It is not known whether your message was sent")) && !(await textOf(page, "#assistant-problem")).includes("Not sent") && (await field(page)) === "What is wrong with this board?" && (await shows(page, FORM, 2)), `${what}: when the hub fails at that send, the page does not say "Not sent", and the text and the images come back`);
     await page.click("#assistant-send");
     await has(page, "#assistant-problem", "Not sent.");
     hub.chatMayEnd(true);
