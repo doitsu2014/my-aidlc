@@ -130,6 +130,31 @@ fn hooks_or_mods_switched_off_give_mod_missing() {
     wait("request", 15, || hub.places.model.heard("typed by hand"));
 }
 
+/// AC37: the mod of the hub is switched off in the person's settings and the hooks stay on.
+#[test]
+#[ignore = "runs the real claude"]
+fn mod_switched_off_with_hooks_on_gives_mod_missing() {
+    let places = Places::new();
+    std::fs::write(
+        places.config().join("settings.json"),
+        r#"{"enabledPlugins":{"hub-chat@inline":false}}"#,
+    )
+    .unwrap();
+    let hub = Hub::with(places);
+    hub.start_untrusted();
+    hub.trust();
+
+    wait("reason", 25, || hub.lock_reason() == "mod_missing");
+
+    assert_eq!(hub.view()["state"], "starting");
+    // The row comes from the hook: hooks are on.
+    wait("row of the hook", 10, || hub.rows().len() == 1);
+    // Terminal view goes on working.
+    hub.type_line("typed by hand");
+    wait("request", 15, || hub.places.model.heard("typed by hand"));
+    assert_eq!(hub.lock_reason(), "mod_missing");
+}
+
 #[test]
 #[ignore = "runs the real claude"]
 fn hook_and_link_after_the_time_limit_open_the_chat() {
