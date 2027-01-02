@@ -6,7 +6,7 @@ use crate::terminal::Mode;
 use crate::util;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,6 +21,9 @@ const MAX_SOCKET_PATH: usize = 103;
 /// The longest line. A hook names the whole result of a tool.
 const MAX_LINE: u64 = 64 * 1024 * 1024;
 
+/// The start of the name of a [`Folder`]; a random number follows.
+const FOLDER: &str = "dtech-aidlc-";
+
 /// The private folder of one terminal: the socket, and what the launcher writes for Claude Code.
 /// It is deleted when this is dropped.
 pub struct Folder(PathBuf);
@@ -33,7 +36,7 @@ impl Folder {
 
     fn create_in(temp: &Path) -> io::Result<(Folder, UnixListener)> {
         let random = util::uuid_v4().map_err(|e| io::Error::other(e.to_string()))?;
-        let name = format!("dtech-aidlc-{}", random.replace('-', ""));
+        let name = format!("{FOLDER}{}", random.replace('-', ""));
         let fits = |f: &Path| socket_in(f).as_os_str().len() <= MAX_SOCKET_PATH;
         let mut path = temp.join(&name);
         if !fits(&path) {
@@ -50,6 +53,45 @@ impl Folder {
     pub fn socket(&self) -> PathBuf {
         socket_in(&self.0)
     }
+
+    /// Deletes the folders of hubs that were killed. Can wait for a hub that is very busy.
+    pub fn delete_left_over() {
+        for temp in [std::env::temp_dir(), "/tmp".into()] {
+            Folder::delete_left_over_in(&temp);
+        }
+    }
+
+    fn delete_left_over_in(temp: &Path) {
+        for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+            if is_left_over(&entry.path()) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
+/// Whether `path` is surely the folder of a hub of this user that does not run any more: it looks in
+/// every way like one that [`Folder::create`] made, and nobody listens on its socket.
+fn is_left_over(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str());
+    let number = name
+        .and_then(|n| n.strip_prefix(FOLDER))
+        .unwrap_or_default();
+    if number.len() != 32 || !number.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let own = rustix::process::geteuid().as_raw();
+    // Never through a link.
+    let known = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .ok()
+            .filter(|m| m.uid() == own)
+    };
+    let is_private = known(path).is_some_and(|m| m.is_dir() && m.mode() & 0o777 == 0o700);
+    let socket = socket_in(path);
+    is_private
+        && known(&socket).is_some_and(|m| m.file_type().is_socket())
+        && UnixStream::connect(&socket).is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
 }
 
 fn socket_in(folder: &Path) -> PathBuf {
@@ -428,6 +470,38 @@ mod tests {
             assert!(!path.exists());
         }
         std::fs::remove_dir_all(long).unwrap();
+    }
+
+    #[test]
+    fn only_folders_of_hubs_that_do_not_run_are_deleted() {
+        let temp = std::env::temp_dir().join(util::uniq());
+        std::fs::create_dir_all(&temp).unwrap();
+        let (running, _listener) = Folder::create_in(&temp).unwrap();
+        // As after `kill -9`: nobody listens, and nobody deleted it.
+        let (killed, listener) = Folder::create_in(&temp).unwrap();
+        drop(listener);
+        let killed = std::mem::ManuallyDrop::new(killed);
+        // Without a socket, with other rights, with another name: not surely ours.
+        let random = |c: &str| temp.join(format!("{FOLDER}{}", c.repeat(32)));
+        let without = random("a");
+        std::fs::create_dir(&without).unwrap();
+        std::fs::set_permissions(&without, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (open, other_name) = (random("b"), temp.join("dtech-aidlc-build"));
+        for (folder, mode) in [(&open, 0o755), (&other_name, 0o700)] {
+            std::fs::create_dir(folder).unwrap();
+            drop(UnixListener::bind(socket_in(folder)).unwrap());
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let link = random("c");
+        std::os::unix::fs::symlink(&other_name, &link).unwrap();
+
+        Folder::delete_left_over_in(&temp);
+
+        assert!(!killed.0.exists());
+        for kept in [&running.0, &without, &open, &other_name, &link] {
+            assert!(kept.exists(), "{}", kept.display());
+        }
+        std::fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]

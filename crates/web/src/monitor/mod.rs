@@ -109,6 +109,8 @@ pub fn run(port: Option<&str>, hub: Option<&str>, no_run: bool) -> Result<u8, St
         }
     }
     #[cfg(unix)]
+    std::thread::spawn(dtech_aidlc_core::terminal_link::Folder::delete_left_over);
+    #[cfg(unix)]
     let terminal = terminal_service::Service::new(&home);
     #[cfg(unix)]
     if let Some(Err(e)) = active.as_ref().map(|h| terminal.remember(&h.path)) {
